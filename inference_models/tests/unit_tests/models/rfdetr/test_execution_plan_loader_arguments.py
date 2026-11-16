@@ -13,9 +13,12 @@ from inference_models.models.rfdetr.optimization.execution_plan import (
 )
 
 from .test_backend_execution_plan import config
+from .test_executorch_loader import FakeProgram
 
 
-@pytest.fixture(params=["torch-package", "torch-checkpoint", "torch-file", "onnx"])
+@pytest.fixture(
+    params=["torch-package", "torch-checkpoint", "torch-file", "onnx", "executorch"]
+)
 def _loader(request, monkeypatch):
     """Stub weights/session I/O while preserving loaders and model constructors."""
     if request.param == "onnx":
@@ -46,6 +49,21 @@ def _loader(request, monkeypatch):
             "unused-package",
             device=torch.device("cpu"),
             onnx_execution_providers=["CPUExecutionProvider"],
+        )
+    elif request.param == "executorch":
+        from inference_models.models.rfdetr import (
+            rfdetr_object_detection_executorch as adapter,
+        )
+
+        monkeypatch.setattr(
+            adapter,
+            "load_executorch_program",
+            Mock(return_value=FakeProgram(input_shape=(1, 3, 32, 32))),
+        )
+        loader = partial(
+            adapter.RFDetrForObjectDetectionExecuTorch.from_pretrained,
+            "unused-package",
+            device=torch.device("cpu"),
         )
     else:
         from inference_models.models.rfdetr import (

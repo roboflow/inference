@@ -128,6 +128,7 @@ def test_disabled_backends_parameter_turns_into_an_explicit_allowed_list(
 
     assert captured["backend"] is not None
     assert "onnx" not in captured["backend"]
+    assert "executorch" not in captured["backend"]
     assert "torch" in captured["backend"]
     assert captured["backend"] == sorted(captured["backend"])
 

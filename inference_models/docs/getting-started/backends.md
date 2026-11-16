@@ -178,6 +178,109 @@ runtime. Elsewhere the `coreml` extra installs nothing, Core ML packages are not
 load through their other backends. Installing or removing coremltools changes which package a cached model resolves to
 on its next load.
 
+### ExecuTorch
+
+**A `.pte` program exported with `torch.export`, no ONNX step.**
+
+- ✅ **Pros**: Exported straight from PyTorch; the same backend runs programs lowered to TensorRT on NVIDIA GPUs or to XNNPACK on the CPU, and parts TensorRT cannot convert can run on ExecuTorch's CUDA backend in the same file
+- ⚠️ **Cons**: Local packages only for now, fixed batch size per program, each call blocks all other Python threads (in a server or a video pipeline, run the model in its own process), a TensorRT program is tied to the GPU and TensorRT version it was built for
+- 🎯 **Best for**: Running RF-DETR models exported to ExecuTorch with `rfdetr`, Torch-TensorRT or ExecuTorch itself
+
+**Installation:**
+
+ExecuTorch is not installed by any extra. Install the package that matches how the program was exported, in the same
+command as `inference-models`:
+
+=== "uv"
+    ```bash
+    # programs that use TensorRT, alone or with ExecuTorch's CUDA backend (NVIDIA GPUs)
+    uv pip install inference-models "torch_tensorrt[executorch]>=2.15"
+    # programs that use XNNPACK (CPU)
+    uv pip install inference-models "executorch>=1.6"
+    ```
+
+=== "pip"
+    ```bash
+    # programs that use TensorRT, alone or with ExecuTorch's CUDA backend (NVIDIA GPUs)
+    pip install inference-models "torch_tensorrt[executorch]>=2.15"
+    # programs that use XNNPACK (CPU)
+    pip install inference-models "executorch>=1.6"
+    ```
+
+ExecuTorch 1.7 needs torch 2.16, which `inference-models` does not allow yet, so these commands install ExecuTorch 1.6.
+It pins `torch==2.15.0`; one command lets the installer pick a `torchvision` that matches it. On Linux, torch 2.15 and
+Torch-TensorRT 2.15 from PyPI use CUDA 13, so programs that run on NVIDIA GPUs need a driver that supports CUDA 13. On
+Linux ARM, Torch-TensorRT 2.15 has wheels only for glibc 2.39 or newer, such as JetPack 7 on Jetson. On Windows,
+ExecuTorch from PyPI has no CUDA libraries, so TensorRT programs do not run with it. On a Mac, ExecuTorch needs Apple
+Silicon and macOS 14 or newer.
+
+Torch-TensorRT brings TensorRT 11 under the same `tensorrt` module as the `trt10` and `trt11` extras, so keep them in
+separate environments. It also lets hosted models resolve to TensorRT packages: without `pycuda` these fail to load,
+with a warning, and another backend is used. Pass `backend="torch"` to avoid that. On an Apple Silicon Mac with Python
+3.13 or older, ExecuTorch 1.6 also installs coremltools, which lets hosted models resolve to Core ML packages, as
+described above.
+
+**Supported Models**: RF-DETR object detection
+
+A package is a directory. The program takes the same normalized NCHW tensor as the ONNX export and returns raw boxes,
+then class logits, so pre- and post-processing are shared with the ONNX backend. `rfdetr` writes such a program for
+XNNPACK with `model.export(format="executorch", backend="xnnpack")`; rename that file to `weights.pte`. For NVIDIA GPUs,
+compile the RF-DETR network with Torch-TensorRT; call the network's own `.export()` first, so that it returns these two
+tensors and not a dictionary. A program can contain compiled code, so load only packages you trust.
+
+Programs exported with device-resident inputs get their input on the GPU they expect; others get it in host memory and
+copy it themselves. Load a program that runs on a GPU with `device` set to the GPU it was exported on: its TensorRT
+engines run on the GPU they were built for (`CUDA_VISIBLE_DEVICES` can map another physical GPU to that index). For an
+XNNPACK program, pass `device=torch.device("cpu")` to keep pre- and post-processing on the CPU too.
+
+```
+rfdetr-executorch-package/
+├── weights.pte             # the ExecuTorch program
+├── weights.ptd             # only if the program keeps data outside the .pte (the CUDA backend does)
+├── class_names.txt         # one class name per line, in the model's output order
+├── inference_config.json   # input size, resize mode and normalization used in training
+└── model_config.json       # tells AutoModel which backend runs the package
+```
+
+`torch_tensorrt.save` writes that data next to the program as `<name>.ptd`, `aoti_cuda_blob.ptd` for the CUDA backend.
+Rename it to `weights.ptd`. To update it while a model uses it, rename a new file over it; do not write into it.
+
+The first line of `class_names.txt` names column 0 of the logits. A pretrained COCO model has 91 columns, numbered by
+COCO category id, so it needs the 91 names of `COCO_LABELS` in `inference_models.models.rfdetr.default_labels`. With the
+80 names of `model.class_names` in `rfdetr`, the package loads but the labels are wrong.
+
+If the model has a Roboflow package, copy `class_names.txt` and `inference_config.json` from it: they can contain
+preprocessing steps and class removals. For a model trained with `rfdetr` at 384x384 on RGB images,
+`inference_config.json` is:
+
+```json
+{
+  "network_input": {
+    "training_input_size": {"height": 384, "width": 384},
+    "dynamic_spatial_size_supported": false,
+    "color_mode": "rgb",
+    "resize_mode": "stretch",
+    "input_channels": 3,
+    "scaling_factor": 255,
+    "normalization": [[0.485, 0.456, 0.406], [0.229, 0.224, 0.225]]
+  }
+}
+```
+
+and `model_config.json` is:
+
+```json
+{"model_architecture": "rfdetr", "task_type": "object-detection", "backend_type": "executorch"}
+```
+
+Then load it by path:
+
+```python
+from inference_models import AutoModel
+
+model = AutoModel.from_pretrained("/path/to/rfdetr-executorch-package")
+```
+
 ### Hugging Face Transformers
 
 **Access to transformer-based models from Hugging Face Hub.**

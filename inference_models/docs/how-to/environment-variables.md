@@ -770,11 +770,11 @@ export INFERENCE_MODELS_RFDETR_TRITON_PREPROC_MAX_SOURCE_SHAPES="4"
 ```
 
 **`INFERENCE_MODELS_RFDETR_POSTPROCESSOR`**
-Default: `auto` (TensorRT prefers `triton-fused-v1`; Torch/ONNX use `base`)
+Default: `auto` (TensorRT prefers `triton-fused-v1`; other backends use `base`)
 
 Supported values: `base`, `auto`, `triton-fused-v1`.
 
-`triton-fused-v1` is registered only for TensorRT. Torch and ONNX accept `base`
+`triton-fused-v1` is registered only for TensorRT. Other backends accept `base`
 or `auto`; explicit TensorRT-only IDs raise an unknown-implementation error.
 
 ```bash
