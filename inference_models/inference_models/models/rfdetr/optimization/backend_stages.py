@@ -1,4 +1,4 @@
-"""Base stage adapters preserving Torch and ONNX object-detection operations.
+"""Base stage adapters preserving Torch, ONNX and ExecuTorch detection operations.
 
 The protected forward and backend-specific postprocessing remain callbacks owned
 by the model. These adapters describe and execute their boundaries without
