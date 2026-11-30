@@ -89,30 +89,8 @@ def _make_predictions(
     )
 
 
-@pytest.mark.parametrize(
-    "storage", ["dense", "rle"] if ENABLE_TENSOR_DATA_REPRESENTATION else ["dense"]
-)
-@pytest.mark.parametrize(
-    ("case", "offset_x", "offset_y", "scale"),
-    [
-        pytest.param(case, x, y, 1, id=f"{case}-{mapping}")
-        for case in (
-            "single",
-            "rectangles",
-            "rectangle_and_triangle",
-            "holes",
-            "empty",
-            "clipped_diagonal",
-        )
-        for mapping, x, y in (("identity", 0, 0), ("translation", 3, 2))
-    ]
-    + [
-        pytest.param("upscale", 0, 0, 3, id="rectangles-upscale"),
-        pytest.param("wide", 0, 0, 1, id="wide-identity"),
-    ],
-)
-def test_perspective_correction_preserves_mask_geometry(
-    case: str, offset_x: int, offset_y: int, scale: int, storage: str
+def _assert_perspective_correction_mask_geometry(
+    case: str, offset_x: int, offset_y: int, scale: int, storage: str, block_type: str
 ) -> None:
     """Run the real graph against exact mask and bounding-box oracles.
 
@@ -122,6 +100,7 @@ def test_perspective_correction_preserves_mask_geometry(
         offset_y (int): Top edge of the source rectangle.
         scale (int): Destination pixels per source pixel interval.
         storage (str): Instance-mask representation in tensor-native mode.
+        block_type (str): Registry name selecting the version to execute.
     """
     masks = _source_masks(case)
     boxes = _source_boxes(masks)
@@ -142,7 +121,7 @@ def test_perspective_correction_preserves_mask_geometry(
         ],
         "steps": [
             {
-                "type": "roboflow_core/perspective_correction@v1",
+                "type": block_type,
                 "name": "correct",
                 "images": "$inputs.image",
                 "predictions": "$inputs.segments",
@@ -168,6 +147,13 @@ def test_perspective_correction_preserves_mask_geometry(
     engine = ExecutionEngine.init(workflow_definition=definition, init_parameters={})
 
     try:
+        (registered,) = engine._engine._compiled_workflow.steps.values()
+        module = "v2" if block_type.endswith("@v2") else "v1"
+        if ENABLE_TENSOR_DATA_REPRESENTATION:
+            module += "_tensor"
+        assert type(registered.step).__module__.endswith(
+            f".perspective_correction.{module}"
+        )
         (result,) = engine.run(
             runtime_parameters={
                 "image": np.zeros((*masks.shape[1:], 3), dtype=np.uint8),
@@ -209,3 +195,47 @@ def test_perspective_correction_preserves_mask_geometry(
     np.testing.assert_array_equal(np.asarray(corrected.class_id), CLASS_IDS)
     np.testing.assert_allclose(np.asarray(corrected.confidence), CONFIDENCES)
     assert detection_ids == DETECTION_IDS
+
+
+@pytest.mark.parametrize(
+    "storage", ["dense", "rle"] if ENABLE_TENSOR_DATA_REPRESENTATION else ["dense"]
+)
+@pytest.mark.parametrize(
+    ("case", "offset_x", "offset_y", "scale"),
+    [
+        pytest.param(case, x, y, 1, id=f"{case}-{mapping}")
+        for case in (
+            "single",
+            "rectangles",
+            "rectangle_and_triangle",
+            "holes",
+            "empty",
+            "clipped_diagonal",
+        )
+        for mapping, x, y in (("identity", 0, 0), ("translation", 3, 2))
+    ]
+    + [
+        pytest.param("upscale", 0, 0, 3, id="rectangles-upscale"),
+        pytest.param("wide", 0, 0, 1, id="wide-identity"),
+    ],
+)
+def test_perspective_correction_v2_preserves_mask_geometry(
+    case: str, offset_x: int, offset_y: int, scale: int, storage: str
+) -> None:
+    """Compare v2 masks and boxes with the expected destination geometry."""
+    _assert_perspective_correction_mask_geometry(
+        case,
+        offset_x,
+        offset_y,
+        scale,
+        storage,
+        "roboflow_core/perspective_correction@v2",
+    )
+
+
+@pytest.mark.parametrize(
+    "block_type", ["roboflow_core/perspective_correction@v1", "PerspectiveCorrection"]
+)
+def test_perspective_correction_v1_names_still_select_v1(block_type: str) -> None:
+    """Keep both names accepted by existing workflows and preserve simple warps."""
+    _assert_perspective_correction_mask_geometry("single", 3, 2, 1, "dense", block_type)
