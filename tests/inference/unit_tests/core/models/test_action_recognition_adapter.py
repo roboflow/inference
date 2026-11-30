@@ -501,7 +501,7 @@ def test_cancellation_after_one_window_closes_decoder_and_source(monkeypatch):
     capture.release.assert_called_once()
 
 
-def test_time_covers_fetch_and_inference_and_excludes_cleanup(monkeypatch):
+def test_time_covers_fetch_and_inference_and_excludes_cleanup():
     from inference.core.models import inference_models_adapters as adapters
 
     clock = {"now": 0.0}
@@ -525,9 +525,10 @@ def test_time_covers_fetch_and_inference_and_excludes_cleanup(monkeypatch):
         sampling=VideoSampling(window_seconds=4.0, sample_fps=2.0, min_frames=1),
     )
     with _clip(frame_count=80, source_fps=10.0):
-        monkeypatch.setattr(adapters, "video_source_path", source)
-        monkeypatch.setattr(adapters, "perf_counter", lambda: clock["now"])
-        response = _adapter(model).infer_from_request(_request())
+        with patch.object(adapters, "video_source_path", source), patch.object(
+            adapters, "perf_counter", lambda: clock["now"]
+        ):
+            response = _adapter(model).infer_from_request(_request())
 
     assert len(model.calls) == 2
     assert response.time == 104.0
