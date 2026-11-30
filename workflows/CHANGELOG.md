@@ -28,6 +28,9 @@ for contributor and maintainer responsibilities.
 
 ### Fixed
 
+- Distance Measurement v1 reports zero when bounding-box projections touch on
+  the selected axis, even when the boxes are separated on the other axis.
+
 - Buffer v1 rejects a zero or negative `length` when validating a Workflow
   definition. Previously those values silently produced an empty history.
 - Tensor-native Detections Difference v1 uses per-detection labels for class
