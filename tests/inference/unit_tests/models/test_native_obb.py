@@ -274,6 +274,54 @@ def test_no_heading_policy_is_inferred_from_four_way_head(tmp_path):
         RFDetrForOrientedObjectDetectionONNX.from_pretrained(str(tmp_path))
 
 
+def test_package_heading_policy_loads_without_core_metadata(tmp_path):
+    package(tmp_path, side=1)
+    config = inference_config()
+    config["oriented_boxes"] = {"class_heading": {"plane": True, "stone": False}}
+    (tmp_path / "inference_config.json").write_text(json.dumps(config))
+
+    model = RFDetrForOrientedObjectDetectionONNX.from_pretrained(str(tmp_path))
+    result = model(np.zeros((64, 64, 3), np.uint8))[0]
+
+    assert result.class_names == ["plane"]
+    assert result.heading.tolist() == [True]
+
+
+def test_package_heading_policy_wins_over_matching_core_metadata(tmp_path):
+    package(tmp_path)
+    config = inference_config()
+    config["oriented_boxes"] = {"class_heading": metadata()["classHeading"]}
+    (tmp_path / "inference_config.json").write_text(json.dumps(config))
+
+    model = RFDetrForOrientedObjectDetectionONNX.from_pretrained(
+        str(tmp_path), oriented_box_metadata=metadata()
+    )
+
+    assert model.class_names == ["plane", "stone"]
+
+
+def test_package_and_core_heading_policies_must_agree(tmp_path):
+    package(tmp_path)
+    config = inference_config()
+    config["oriented_boxes"] = {"class_heading": {"plane": False, "stone": False}}
+    (tmp_path / "inference_config.json").write_text(json.dumps(config))
+
+    with pytest.raises(ValueError, match="differs"):
+        RFDetrForOrientedObjectDetectionONNX.from_pretrained(
+            str(tmp_path), oriented_box_metadata=metadata()
+        )
+
+
+def test_package_heading_policy_must_name_every_class(tmp_path):
+    package(tmp_path)
+    config = inference_config()
+    config["oriented_boxes"] = {"class_heading": {"plane": True}}
+    (tmp_path / "inference_config.json").write_text(json.dumps(config))
+
+    with pytest.raises(ValueError, match="disagree"):
+        RFDetrForOrientedObjectDetectionONNX.from_pretrained(str(tmp_path))
+
+
 def test_axial_class_ignores_heading_head_and_keeps_ordered_geometry(tmp_path):
     model = package(tmp_path, side=1, class_index=2)
     result = model(np.zeros((64, 64, 3), np.uint8))[0]

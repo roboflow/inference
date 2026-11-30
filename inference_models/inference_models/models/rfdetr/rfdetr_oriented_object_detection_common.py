@@ -119,12 +119,14 @@ def load_oriented_package(
 ) -> OrientedPackage:
     """Parse the files every native OBB package shares, plus the backend's *weights_files*.
 
+    The class heading policy is the package's ``inference_config.json`` ``oriented_boxes.class_heading``, frozen at
+    training. Packages trained before it was written there take it from Core's ``orientedBoxMetadata``
+    (*raw_metadata*).
+
     Raises:
-        ValueError: Without frozen class heading metadata, or when the package's classes disagree with it.
+        ValueError: Without a class heading policy, when the package's and Core's policies differ, or when the
+            package's classes disagree with the policy.
     """
-    if raw_metadata is None:
-        raise ValueError("Native OBB requires frozen orientedBoxMetadata from Core")
-    metadata = OrientedBoxMetadata.model_validate(raw_metadata)
     files = get_model_package_contents(
         model_package_dir=model_name_or_path,
         elements=["class_names.txt", "inference_config.json", *weights_files],
@@ -135,6 +137,24 @@ def load_oriented_package(
         allowed_resize_modes={ResizeMode.LETTERBOX, ResizeMode.CENTER_CROP},
         max_allowed_input_size=max_input_resolution,
     )
+    core_metadata = (
+        OrientedBoxMetadata.model_validate(raw_metadata)
+        if raw_metadata is not None
+        else None
+    )
+    if config.oriented_boxes is not None:
+        metadata = OrientedBoxMetadata(classHeading=config.oriented_boxes.class_heading)
+        if core_metadata is not None and core_metadata != metadata:
+            raise ValueError(
+                "Native OBB class heading policy in inference_config.json differs from orientedBoxMetadata"
+            )
+    elif core_metadata is not None:
+        metadata = core_metadata
+    else:
+        raise ValueError(
+            "Native OBB requires a class heading policy: inference_config.json oriented_boxes.class_heading, "
+            "or frozen orientedBoxMetadata from Core for packages without it"
+        )
     indices = list(range(len(class_names)))
     if config.class_names_operations:
         class_names, remapping = prepare_class_remapping(

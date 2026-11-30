@@ -42,8 +42,9 @@ The package declares the dataset version's resize, which the runtime reproduces 
 (padding in the declared value) or `center-crop`. Resize modes that change the aspect ratio are refused, since a
 rotated rectangle cannot follow them.
 
-Loading needs the model's frozen class heading policy, which the Roboflow weights provider supplies with the model
-metadata (`oriented_box_metadata`); loading a package without it raises an error.
+Loading needs the model's frozen class heading policy. The package carries it in `inference_config.json`
+(`"oriented_boxes": {"class_heading": {"forklift": true, "scissor-lift": false}}`); packages trained before that take
+it from the Roboflow model metadata (`oriented_box_metadata`). Loading a package with neither raises an error.
 
 ## Usage Example
 

@@ -15,9 +15,11 @@
   each class's front along the box's +x axis where the class has one. Preprocessing follows the package's declared
   `letterbox` or `center-crop` resize; other resize modes are refused. The ONNX model runs on the TensorRT, CUDA or
   CPU execution provider. See the [model page](models/rfdetr-oriented-object-detection.md).
-- `oriented_box_metadata` (the model's frozen class heading policy, `orientedBoxMetadata` in the Roboflow model
-  metadata) on `ModelMetadata`, `InferenceModelConfig`, the auto-resolution cache and offline manifests. The
-  oriented-box models need it to load, and a cached package whose stored policy differs from its manifest raises
+- `oriented_boxes.class_heading` in a package's `inference_config.json`: the oriented-box model's class heading
+  policy, frozen at training.
+- `oriented_box_metadata` (the same policy as `orientedBoxMetadata` in the Roboflow model metadata) on
+  `ModelMetadata`, `InferenceModelConfig`, the auto-resolution cache and offline manifests, for packages without it
+  in `inference_config.json`; a cached package whose stored policy differs from its manifest raises
   `CorruptedModelPackageError`.
 
 ## `0.39.10`

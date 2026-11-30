@@ -12,10 +12,14 @@ architecture `rfdetr`, task `oriented-object-detection`, backend `onnx`, with mo
 variant `rfdetr-obb-preview-2xl`. The registry also accepts the producer's
 `obb-detection` task alias; responses use `oriented-object-detection`.
 
-The model metadata response supplies `orientedBoxMetadata` with a `classHeading`
-map, taken from the model's frozen dataset version. This field is optional for other tasks and required by the native OBB
-loader. It follows the model through cached and offline loads. The runtime does
-not infer class heading capability from the graph's heading head.
+The package's `inference_config.json` carries the class heading policy, frozen from
+the model's dataset version at training: `"oriented_boxes": {"class_heading":
+{"<class>": true | false}}`. It travels with every copy of the package, compiled TRT
+packages included. Packages trained before it was written there take the policy from
+the model metadata response's `orientedBoxMetadata` `classHeading` map, which
+follows the model through cached and offline loads; when both are present they must
+agree. A package with neither is refused: the runtime does not infer class heading
+capability from the graph's heading head.
 
 The graph emits raw `dets[B,Q,5]`, `labels[B,Q,C]`, and `heading[B,Q,4]` before
 selection. `dets` contains normalized center and ordered side lengths, followed by
