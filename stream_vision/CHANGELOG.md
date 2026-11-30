@@ -4,6 +4,45 @@ This is the canonical changelog for the `streamvision` package.
 
 ## Unreleased
 
+## `0.2.0`
+
+### Added
+
+- `StreamsConfiguration.workflows_profiling_directory` (default
+  `./inference_profiling`) sets where `InferencePipeline` writes Workflow profiler
+  traces. The `inference` and `inference_server` hosts fill it from
+  `WORKFLOWS_PROFILING_DIRECTORY`.
+
+### Changed
+
+- The `workflows` extra now requires `roboflow-workflows>=0.3.0`.
+
+### Fixed
+
+- Workflow profiler traces are written as
+  `inference_pipeline_workflow_execution_track_<timestamp>.json`; the file name used
+  to say `tack`.
+
+- Cap the WebRTC extra's aiortc dependency below 1.17 while retaining PyAV 14.2.0.
+  aiortc 1.17 accesses `VideoFrame.duration`, which is unavailable in that PyAV
+  version, causing video decoding workers to crash.
+
+## `0.1.7`
+
+### Added
+
+- The GStreamer CUDA producer supports VP8 over RTSP with
+  `ROBOFLOW_RTSP_VIDEO_CODEC=vp8` on GPUs with a VP8 decoder.
+
+### Changed
+
+- The `workflows` extra now requires `roboflow-workflows>=0.2.17`.
+
+### Fixed
+
+- Preserve declared and measured FPS on replacement frames with `DROP_OLDEST`
+  and `ADAPTIVE_DROP_OLDEST`.
+
 ## `0.1.6`
 
 ### Changed
@@ -11,7 +50,7 @@ This is the canonical changelog for the `streamvision` package.
 - Pillow 13 is required on Python 3.11 and newer (`pillow>=13.0.0,<14.0.0`), so
   installs pick up its security fixes. Python 3.10 keeps `pillow>=12.3.0,<13.0.0`,
   because Pillow 13 does not support it.
-- The `workflows` extra requires `roboflow-workflows>=0.2.16rc1` instead of
+- The `workflows` extra requires `roboflow-workflows>=0.2.16` instead of
   `>=0.2.15`.
 - Python 3.10 is deprecated and planned for removal in inference 1.10.0. It stays
   on Pillow 12.3, which lacks the Pillow 13 security fixes; move to Python 3.11 or
