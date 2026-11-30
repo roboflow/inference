@@ -491,9 +491,18 @@ def grab_non_batch_parameters(operations_parameters: Dict[str, Any]) -> Dict[str
 def _resize_compact_masks(
     masks: sv.CompactMask, *, target_size_wh: Tuple[int, int]
 ) -> sv.CompactMask:
-    # Resizing a tight crop changes the nearest-neighbour sampling grid. Keep
-    # OpenCV's full-canvas sampling exactly, but materialise only one instance
-    # at a time instead of holding an N x H x W stack.
+    """Resize one mask at a time on OpenCV's full-canvas sampling grid.
+
+    Resizing tight crops independently changes nearest-neighbour pixels at
+    fractional scales, so each instance keeps the existing full-canvas resize.
+
+    Args:
+        masks: Non-empty compact mask collection.
+        target_size_wh: Output canvas width and height.
+
+    Returns:
+        Compact resized masks with the same pixels as the dense resize path.
+    """
     resized = []
     width, height = target_size_wh
     for mask in masks:
