@@ -61,6 +61,7 @@ nav:
           - YOLOv8: models/yolov8-classification.md
           - YOLOv11: models/yolov11-classification.md
           - ResNet: models/resnet-classification.md
+          - ConvNeXt: models/convnext-classification.md
           - ViT: models/vit-classification.md
           - DINOv3: models/dinov3-classification.md
           - PatchCore: models/patchcore-anomaly-detection.md
@@ -134,6 +135,7 @@ nav:
       - Core Classes:
           - AutoModel: api-reference/auto-model.md
           - AutoModelPipeline: api-reference/auto-model-pipeline.md
+          - Action Recognition Contract: api-reference/action-recognition-contract.md
       - Prediction Types:
           - Detections: api-reference/detections.md
           - InstanceDetections: api-reference/instance-detections.md
