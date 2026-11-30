@@ -12,7 +12,10 @@ Terminal statuses:
   of this PUT succeeded);
 * ``expired`` - 400 whose body names ``ExpiredToken``;
 * ``upload_failed`` - any other 4xx except 408/429 (for example
-  ``MalformedSecurityHeader``) or a clip larger than the budget allows;
+  ``MalformedSecurityHeader``), a clip larger than
+  ``WORKFLOWS_VIDEO_CLIP_MAX_CLIP_BYTES``, or a clip whose real size did not fit
+  ``WORKFLOWS_VIDEO_CLIP_BUDGET_BYTES`` when it was muxed (``error`` starts with
+  ``budget_exceeded``; the clip was released without a PUT);
 * ``clip_failed`` - the capture produced no clip;
 * ``cancelled`` - the capture was released before it finished;
 * ``shutdown_deadline`` - the clip was not uploaded by
@@ -443,21 +446,9 @@ class ClipUploader:
     def _on_clip_ready(self, job: _UploadJob) -> None:
         # Runs on the ring's finalizer thread (or the submitting thread when the
         # clip was already done): never block here.
+        # The budget already claimed the clip's real size when it was muxed.
         job.ready_at = _now_iso()
-        self._count_built_clip(job)
         self._work.put(job)
-
-    def _count_built_clip(self, job: _UploadJob) -> None:
-        # The clip exists now and may wait for a worker: count its real size from
-        # here on, in place of the estimate the ticket was admitted with.
-        if job.admission_ticket is None:
-            return None
-
-        capture_future = job.capture.future
-        if capture_future.cancelled() or capture_future.exception() is not None:
-            return None
-
-        job.admission_ticket.set_bytes(capture_future.result().size_bytes)
 
     def _worker_loop(self) -> None:
         while not self._stop_event.is_set():
@@ -514,6 +505,11 @@ class ClipUploader:
 
         artifact = capture_future.result()
         job.report = artifact.report
+        budget_rejection = getattr(job.admission_ticket, "rejection", None)
+        if budget_rejection is not None:
+            self._finish(job, status=STATUS_UPLOAD_FAILED, error=budget_rejection)
+            return None
+
         if artifact.size_bytes > self._budget.max_clip_bytes:
             self._finish(
                 job,
@@ -529,8 +525,6 @@ class ClipUploader:
             if job.finished:
                 return None
             job.uploading = True
-        if job.admission_ticket is not None:
-            job.admission_ticket.set_bytes(artifact.size_bytes)
         status, message = self._put_with_retries(job, artifact)
         if status == STATUS_PUT_ACCEPTED:
             job.uploaded_at = _now_iso()
@@ -649,25 +643,46 @@ class ClipUploader:
             error=error,
         )
         if status == STATUS_PUT_ACCEPTED and job.confirm_ingestion:
-            if self._reserve_ingestion_probe():
-                threading.Thread(
-                    target=self._confirm_and_complete,
-                    args=(job, completion),
-                    name="video-clip-ingestion-probe",
-                    daemon=True,
-                ).start()
+            if self._start_ingestion_probe(job, completion):
                 return None
 
             # The clip was uploaded; only its confirmation is skipped.
+            completion.ingestion = INGESTION_PENDING
+
+        self._complete(job, completion)
+
+    def _start_ingestion_probe(
+        self, job: _UploadJob, completion: ClipCompletion
+    ) -> bool:
+        # True when a probe thread now owns the job's completion. Otherwise the
+        # caller completes the job itself, so its future always resolves.
+        if not self._reserve_ingestion_probe():
             logger.debug(
                 "Ingestion of video %s is not polled: %d confirmations are "
                 "already running.",
                 job.video_id,
                 self._max_ingestion_probes,
             )
-            completion.ingestion = INGESTION_PENDING
+            return False
 
-        self._complete(job, completion)
+        try:
+            threading.Thread(
+                target=self._confirm_and_complete,
+                args=(job, completion),
+                name="video-clip-ingestion-probe",
+                daemon=True,
+            ).start()
+        except Exception as error:
+            self._release_ingestion_probe()
+            logger.warning(
+                "Ingestion of video %s is not polled: the confirmation thread "
+                "could not start (%s).",
+                job.video_id,
+                type(error).__name__,
+            )
+            return False
+
+        return True
 
     def _reserve_ingestion_probe(self) -> bool:
         with self._lock:
@@ -677,14 +692,17 @@ class ClipUploader:
 
         return True
 
+    def _release_ingestion_probe(self) -> None:
+        with self._lock:
+            self._active_ingestion_probes -= 1
+
     def _confirm_and_complete(
         self, job: _UploadJob, completion: ClipCompletion
     ) -> None:
         try:
             completion.ingestion = self._poll_ingestion(job)
         finally:
-            with self._lock:
-                self._active_ingestion_probes -= 1
+            self._release_ingestion_probe()
         self._complete(job, completion)
 
     def _poll_ingestion(self, job: _UploadJob) -> str:

@@ -742,6 +742,10 @@ class BaseEncodedRing(abc.ABC):
         self._lock = threading.RLock()
         self._close_lock = threading.Lock()
         self._queue: "Queue[_Job]" = Queue()
+        # The tick job at the tail of `_queue`, if any (ring lock held). Later
+        # ticks advance it instead of queueing their own, so the queue holds at
+        # most one tick between two frames.
+        self._tail_tick: Optional[_Job] = None
         self._finalize_queue: "Queue[Optional[_CaptureState]]" = Queue()
         self._store = PacketStore()
         self._pending: List[_CaptureState] = []
@@ -1098,7 +1102,7 @@ class BaseEncodedRing(abc.ABC):
                 self._decimated += 1
                 self._decimated_times.append(t)
                 if self._pending:
-                    self._queue.put(_Job(kind=_TICK, t=t))
+                    self._queue_tick_locked(t)
                 return None
             if self._queue_items >= self._queue_depth:
                 self._record_queue_drop(t)
@@ -1133,6 +1137,7 @@ class BaseEncodedRing(abc.ABC):
                 discard = frame
             else:
                 self._queue_bytes += frame.nbytes
+                self._tail_tick = None
                 self._queue.put(
                     _Job(
                         kind=_FRAME,
@@ -1162,6 +1167,8 @@ class BaseEncodedRing(abc.ABC):
                     self._encode_job(job)
                 elif job is not None and job.kind == _TICK:
                     with self._lock:
+                        if self._tail_tick is job:
+                            self._tail_tick = None
                         self._observe_processed(job.t)
                 with self._lock:
                     self._expire_stalled()
@@ -1534,10 +1541,13 @@ class BaseEncodedRing(abc.ABC):
         self._finalize_queue.put(state)
 
     def _cancel_capture(self, state: _CaptureState) -> None:
+        # Called only when the capture's future was cancelled, so the finalizer
+        # has not started reading its packets and never will: a capture still
+        # waiting for footage and one already queued for the finalizer both
+        # drop their packet references now.
         with self._lock:
-            if state not in self._pending:
-                return None
-            self._pending.remove(state)
+            if state in self._pending:
+                self._pending.remove(state)
             self._release_packets_locked(state.packets)
 
     def _release_packets(self, packets: List[EncodedPacket]) -> None:
@@ -1585,7 +1595,18 @@ class BaseEncodedRing(abc.ABC):
         self._startup_dropped += 1
         self._startup_drop_times.append(t)
 
+    def _queue_tick_locked(self, t: float) -> None:
+        # A tick only says that source time reached `t`: when the queue already
+        # ends with a tick, advancing that one keeps the order relative to frames.
+        if self._tail_tick is not None:
+            self._tail_tick.t = max(self._tail_tick.t, t)
+            return None
+
+        self._tail_tick = _Job(kind=_TICK, t=t)
+        self._queue.put(self._tail_tick)
+
     def _drain_queue_locked(self) -> List[PreparedFrame]:
+        self._tail_tick = None
         dropped: List[PreparedFrame] = []
         while True:
             try:
@@ -1607,6 +1628,7 @@ class BaseEncodedRing(abc.ABC):
                 self._encoder_thread is not None and self._encoder_thread.is_alive()
             )
             if encoder_alive:
+                self._tail_tick = None
                 self._queue.put(_Job(kind=_STOP, reason=reason))
                 return None
             # No encoder thread ever ran, so there is no encoder to release.

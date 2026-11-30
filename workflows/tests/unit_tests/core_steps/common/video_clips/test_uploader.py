@@ -8,6 +8,7 @@ from urllib.parse import quote
 
 import pytest
 import requests
+from roboflow_workflows.core_steps.common.video_clips import uploader as uploader_module
 from roboflow_workflows.core_steps.common.video_clips.admission import Budget
 from roboflow_workflows.core_steps.common.video_clips.artifact import (
     ClipArtifact,
@@ -635,6 +636,102 @@ def test_built_clip_waiting_for_a_worker_counts_with_its_real_size() -> None:
         budget.release_upload_slot()
     assert future.result(timeout=5).terminal_status == STATUS_PUT_ACCEPTED
     assert budget.usage().ticket_bytes == 0
+    uploader.shutdown(0)
+
+
+def test_clip_that_does_not_fit_the_budget_once_built_is_not_uploaded() -> None:
+    # given: two captures admitted with 0-byte estimates whose clips are built
+    # before the event hands them over, under a budget that fits only one clip
+    budget = Budget(budget_bytes=len(CLIP_BYTES) + 50, max_clip_bytes=10_000)
+    captures = [_capture(), _capture()]
+    decisions = []
+    for capture in captures:
+        capture.estimated_size_bytes = 0
+        decisions.append(budget.admit(capture))
+    released: list = []
+    captures[0].future.set_result(_artifact())
+    captures[1].future.set_result(_artifact(released))
+    put = _FakePut([_Response(200)])
+    uploader = ClipUploader(budget=budget, http_put=put)
+
+    # when
+    completions = [
+        _submit(
+            uploader,
+            capture,
+            video_id=f"video-{index}",
+            admission_ticket=decision.ticket,
+        ).result(timeout=5)
+        for index, (capture, decision) in enumerate(zip(captures, decisions))
+    ]
+
+    # then: only the clip that fits is uploaded; the other is released and its
+    # completion record says why
+    assert [completion.terminal_status for completion in completions] == [
+        STATUS_PUT_ACCEPTED,
+        STATUS_UPLOAD_FAILED,
+    ]
+    assert completions[1].error.startswith("budget_exceeded")
+    assert completions[1].report is not None
+    assert len(put.calls) == 1
+    assert released == [True]
+    assert budget.usage().ticket_bytes == 0
+    assert budget.usage().pending_captures == 0
+    uploader.shutdown(0)
+
+
+def test_confirmation_thread_that_fails_to_start_still_resolves_the_upload(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # given: one confirmation slot, and the first confirmation thread cannot start
+    real_thread = threading.Thread
+    refused: List[str] = []
+
+    class _Thread(real_thread):
+        def start(self) -> None:
+            if self.name == "video-clip-ingestion-probe" and not refused:
+                refused.append(self.name)
+                raise RuntimeError("can't start new thread")
+            super().start()
+
+    monkeypatch.setattr(uploader_module.threading, "Thread", _Thread)
+    probed: List[str] = []
+
+    def _probe(video_id: str) -> str:
+        probed.append(video_id)
+        return "confirmed"
+
+    uploader = ClipUploader(
+        budget=Budget(), http_put=_FakePut([_Response(200)]), max_ingestion_probes=1
+    )
+
+    # when
+    first = _submit(
+        uploader,
+        _capture(_artifact()),
+        video_id="video-1",
+        confirm_ingestion=True,
+        ingestion_probe=_probe,
+    ).result(timeout=5)
+
+    # then: the upload still resolves, as accepted with ingestion pending, and the
+    # slot is free again
+    assert refused == ["video-clip-ingestion-probe"]
+    assert first.terminal_status == STATUS_PUT_ACCEPTED
+    assert first.ingestion == "pending"
+    assert uploader._active_ingestion_probes == 0
+    assert uploader.pending_jobs() == 0
+
+    # and: the next clip's confirmation uses the slot
+    second = _submit(
+        uploader,
+        _capture(_artifact()),
+        video_id="video-2",
+        confirm_ingestion=True,
+        ingestion_probe=_probe,
+    ).result(timeout=5)
+    assert second.ingestion == "confirmed"
+    assert probed == ["video-2"]
     uploader.shutdown(0)
 
 

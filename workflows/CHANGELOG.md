@@ -83,7 +83,9 @@ Engine version: `1.18.0` (was `1.17.4`).
     background as soon as its post-roll is recorded.
   - Each clip's final outcome is logged once as a `vision_event_clip_completed`
     record. It carries a clip report: requested and actual window, frames, missing
-    frames by cause, and timings.
+    frames by cause, and timings. With `confirm_ingestion`, a clip whose
+    confirmation cannot be polled is still reported, as `put_accepted` with
+    `ingestion: pending`.
   - Requests without `video_clips` are unchanged. Local Event Store mode sends the
     event without video (`unavailable:unsupported_sink_mode`).
 - **Video clip settings.** The `WORKFLOWS_VIDEO_CLIP_*` environment variables set
@@ -91,8 +93,12 @@ Engine version: `1.18.0` (was `1.17.4`).
   options. `docs/workflows/video_clips.md` lists them with their defaults and
   describes the clip contract, host support and the measured performance.
   - `WORKFLOWS_VIDEO_CLIP_BUDGET_BYTES` (1 GiB) bounds the clips of a process:
-    captured, built and being uploaded. Recording buffers are bounded per stream
-    and are not counted against it.
+    captured, built and being uploaded. A capture counts with its estimated size
+    and claims its real size as soon as its MP4 is built; a clip that no longer
+    fits is released and completes as `upload_failed` with a `budget_exceeded`
+    error. Recording buffers are bounded per stream and are not counted against
+    it; the encoder queue holds at most 30 frames and one merged progress
+    notification between two frames.
 
 ## `0.3.0`
 

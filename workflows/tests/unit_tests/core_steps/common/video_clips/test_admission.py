@@ -1,5 +1,6 @@
 import importlib
 import threading
+from concurrent.futures import Future
 
 import pytest
 from roboflow_workflows.core_steps.common import video_clips
@@ -15,6 +16,16 @@ from roboflow_workflows.core_steps.common.video_clips.admission import (
 class _Capture:
     def __init__(self, estimated_size_bytes: int = 0):
         self.estimated_size_bytes = estimated_size_bytes
+        self.future: Future = Future()
+        self.released = False
+
+    def release(self) -> None:
+        self.released = True
+
+
+class _Artifact:
+    def __init__(self, size_bytes: int):
+        self.size_bytes = size_bytes
         self.released = False
 
     def release(self) -> None:
@@ -69,7 +80,7 @@ def test_byte_cap_counts_admitted_clips_and_the_new_estimate() -> None:
     # given
     budget = Budget(budget_bytes=1000, max_clip_bytes=1000)
     admitted = budget.admit(_Capture(estimated_size_bytes=100))
-    admitted.ticket.set_bytes(700)
+    assert admitted.ticket.claim_bytes(700) is True
 
     # when
     rejected = budget.admit(_Capture(estimated_size_bytes=400))
@@ -102,6 +113,62 @@ def test_captures_admitted_together_cannot_use_the_same_free_bytes() -> None:
     # and: the bytes are free again once the first clip reaches a terminal status
     first.ticket.release()
     assert budget.admit(_Capture(estimated_size_bytes=112)).admitted is True
+
+
+def test_finished_clips_claim_their_real_size_and_one_that_does_not_fit_is_released() -> (
+    None
+):
+    # given: two cold cameras, so each capture is admitted with a 0-byte estimate,
+    # under a 5,500-byte budget that fits either clip but not both
+    budget = Budget(budget_bytes=5_500, max_clip_bytes=5_500)
+    first_capture = _Capture(estimated_size_bytes=0)
+    second_capture = _Capture(estimated_size_bytes=0)
+    first = budget.admit(first_capture)
+    second = budget.admit(second_capture)
+    assert first.admitted and second.admitted
+    assert budget.usage().ticket_bytes == 0
+
+    # when: both MP4s finish at 4,164 bytes, before any event hands them over
+    first_artifact = _Artifact(size_bytes=4_164)
+    second_artifact = _Artifact(size_bytes=4_164)
+    first_capture.future.set_result(first_artifact)
+    second_capture.future.set_result(second_artifact)
+
+    # then: the first claims its size, the second is released and says why
+    assert first.ticket.bytes == 4_164
+    assert first.ticket.rejection is None
+    assert first_artifact.released is False
+    assert second.ticket.bytes == 0
+    assert second.ticket.rejection.startswith(REJECT_BUDGET_EXCEEDED)
+    assert "4164-byte clip" in second.ticket.rejection
+    assert "1336 bytes left" in second.ticket.rejection
+    assert second_artifact.released is True
+    assert budget.usage().ticket_bytes == 4_164
+
+    # and: a third event's capture is admitted only against what is really left
+    assert budget.admit(_Capture(estimated_size_bytes=1_337)).reason == (
+        REJECT_BUDGET_EXCEEDED
+    )
+    assert budget.admit(_Capture(estimated_size_bytes=1_336)).admitted is True
+
+
+def test_clip_finished_before_admission_claims_its_size_at_admission() -> None:
+    # given: a clip whose MP4 was built before the sink asked for admission
+    budget = Budget(budget_bytes=1_000, max_clip_bytes=1_000)
+    holder = budget.admit(_Capture(estimated_size_bytes=600))
+    capture = _Capture(estimated_size_bytes=0)
+    artifact = _Artifact(size_bytes=500)
+    capture.future.set_result(artifact)
+
+    # when
+    decision = budget.admit(capture)
+
+    # then
+    assert holder.admitted is True
+    assert decision.admitted is True
+    assert decision.ticket.rejection.startswith(REJECT_BUDGET_EXCEEDED)
+    assert artifact.released is True
+    assert budget.usage().ticket_bytes == 600
 
 
 def test_recording_memory_does_not_count_against_the_byte_cap() -> None:

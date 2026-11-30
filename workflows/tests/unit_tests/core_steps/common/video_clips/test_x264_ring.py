@@ -11,7 +11,10 @@ import numpy as np
 import pytest
 from roboflow_workflows.core_steps.common.video_clips import artifact as artifact_module
 from roboflow_workflows.core_steps.common.video_clips import ring as ring_module
-from roboflow_workflows.core_steps.common.video_clips.admission import Budget
+from roboflow_workflows.core_steps.common.video_clips.admission import (
+    REJECT_CLIP_TOO_LARGE,
+    Budget,
+)
 from roboflow_workflows.core_steps.common.video_clips.artifact import ClipArtifact
 from roboflow_workflows.core_steps.common.video_clips.capture import (
     PARTIAL_RESOLUTION_CHANGE,
@@ -521,6 +524,88 @@ def test_capture_taken_during_an_encoder_backlog_stays_within_the_lead() -> None
     finally:
         recorder.gate.set()
         recorder.close()
+
+
+def test_skipped_frames_add_at_most_one_tick_between_two_queued_frames() -> None:
+    # given: a 30 fps source recorded at 1 fps behind a stalled encoder, with a
+    # capture waiting for its post-roll
+    recorder = _GatedX264Ring(
+        "camera-1",
+        pre_roll_seconds=2.0,
+        budget=Budget(),
+        queue_depth=30,
+        clip_fps=1.0,
+    )
+    try:
+        capture = recorder.capture(_ts(0), _ts(100 * FPS))
+
+        # when: 1,501 frames, 50 s of source video, arrive
+        for index in range(1501):
+            recorder.submit(_ts(index), index, _image(index))
+
+        # then: the queue holds the 30 frames and at most one tick between two
+        # frames, in source-time order
+        jobs = list(recorder._queue.queue)
+        kinds = [job.kind for job in jobs]
+        assert recorder.stats().queue_depth == kinds.count(ring_module._FRAME)
+        assert kinds.count(ring_module._FRAME) <= 30
+        assert len(jobs) <= 2 * 30 + 1
+        assert all(
+            not (previous == ring_module._TICK and current == ring_module._TICK)
+            for previous, current in zip(kinds, kinds[1:])
+        )
+        times = [job.t for job in jobs]
+        assert times == sorted(times)
+        assert jobs[-1].kind == ring_module._TICK
+        assert jobs[-1].t == pytest.approx(ring_module.to_seconds(_ts(1499)))
+        capture.release()
+    finally:
+        recorder.gate.set()
+        recorder.close()
+
+
+def test_capture_rejected_while_queued_behind_a_busy_writer_frees_its_packets(
+    ring, monkeypatch
+) -> None:
+    # given: the clip writer is busy with an earlier clip, and the recorder has
+    # already recorded the window the next captures ask for
+    real_mux = ring_module.mux_h264_packets
+    writer_busy = threading.Event()
+    writer_free = threading.Event()
+
+    def _gated_mux(packets, **kwargs):
+        writer_busy.set()
+        writer_free.wait(timeout=30)
+        real_mux(packets, **kwargs)
+
+    monkeypatch.setattr(ring_module, "mux_h264_packets", _gated_mux)
+    recorder = ring()
+    try:
+        _feed(recorder, range(5 * FPS))
+        earlier = recorder.capture(_ts(4 * FPS), _ts(4 * FPS + 10))
+        assert writer_busy.wait(timeout=10)
+        [earlier_state] = list(recorder._outstanding)
+        earlier_bytes = sum(packet.nbytes for packet in earlier_state.packets)
+
+        # when: ten captures of the second before it are queued for the writer,
+        # then rejected by the budget
+        budget = Budget(max_clip_bytes=1)
+        rejected = []
+        for _ in range(10):
+            capture = recorder.capture(_ts(3 * FPS), _ts(3 * FPS + 15))
+            assert capture not in [state.pending for state in recorder._pending]
+            assert budget.admit(capture).reason == REJECT_CLIP_TOO_LARGE
+            rejected.append(capture)
+        _feed(recorder, range(5 * FPS, 12 * FPS))
+
+        # then: once their footage ages out of the ring, only the clip being
+        # written still holds packets
+        assert all(capture.future.cancelled() for capture in rejected)
+        assert recorder.stats().held_bytes == earlier_bytes
+    finally:
+        writer_free.set()
+    earlier.future.result(timeout=10).release()
+    _wait_for(lambda: recorder.stats().held_bytes == 0)
 
 
 class _UnstageableX264Ring(X264Ring):

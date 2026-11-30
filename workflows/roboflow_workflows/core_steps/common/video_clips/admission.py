@@ -5,10 +5,14 @@ process. It enforces, at admission time:
 
 * ``WORKFLOWS_VIDEO_CLIP_BUDGET_BYTES`` (default 1 GiB) over the clips of the
   process: every admitted capture counts with its estimated size from admission
-  on and with its real size once it is muxed, until its terminal status, plus
-  the new capture's estimate. Recording memory (ring packets, ingest queues) is
-  not counted: each ring bounds its own, and counting it would let large
-  buffers alone reject every clip;
+  on, plus the new capture's estimate. When its MP4 is muxed, the capture claims
+  its real size in place of the estimate, under the budget lock; a clip whose
+  real size does not fit what the other captures leave is released at once and
+  its ticket carries the reason (`AdmissionTicket.rejection`). The claim lasts
+  until the capture's terminal status. Recording memory (ring packets, ingest
+  queues) and the temporary file of the one MP4 being muxed are not counted:
+  each ring bounds its own memory, and counting it would let large buffers
+  alone reject every clip;
 * ``WORKFLOWS_VIDEO_CLIP_MAX_PENDING_CAPTURES`` (default 16) admitted captures
   that have not reached a terminal status;
 * ``WORKFLOWS_VIDEO_CLIP_MAX_CLIP_BYTES`` (default 512 MiB) on the estimated
@@ -20,8 +24,10 @@ and it holds the process-wide upload slots,
 
 import threading
 import weakref
+from concurrent.futures import Future
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, Iterator, Optional, Protocol
 
 from roboflow_workflows.core_steps.common.video_clips import (
@@ -79,6 +85,7 @@ class AdmissionTicket:
         self._budget = budget
         self._bytes = max(0, int(estimated_bytes))
         self._released = False
+        self._rejection: Optional[str] = None
 
     @property
     def bytes(self) -> int:
@@ -90,15 +97,49 @@ class AdmissionTicket:
         """True once `release()` was called."""
         return self._released
 
-    def set_bytes(self, size_bytes: int) -> None:
-        """Replace the estimate with the real size of the capture's artifact.
+    @property
+    def rejection(self) -> Optional[str]:
+        """Why the finished clip was refused by the budget, else ``None``.
+
+        Set when the clip's real size did not fit the budget; the clip was then
+        released and its bytes no longer count.
+        """
+        return self._rejection
+
+    def claim_bytes(self, size_bytes: int) -> bool:
+        """Claim the real size of the capture's clip in place of its estimate.
+
+        Checked against the byte cap under the budget lock: the claim succeeds
+        only when the other admitted captures leave room for ``size_bytes``.
+        A failed claim counts zero bytes and records `rejection`.
 
         Args:
             size_bytes: Artifact size in bytes.
+
+        Returns:
+            True when the size was claimed (or the ticket is already released).
         """
+        size_bytes = max(0, int(size_bytes))
         with self._budget._lock:
-            if not self._released:
-                self._bytes = max(0, int(size_bytes))
+            if self._released:
+                return True
+
+            other_bytes = sum(
+                ticket.bytes for ticket in self._budget._tickets if ticket is not self
+            )
+            available_bytes = max(0, self._budget.budget_bytes - other_bytes)
+            if size_bytes > available_bytes:
+                self._bytes = 0
+                self._rejection = (
+                    f"{REJECT_BUDGET_EXCEEDED}: the {size_bytes}-byte clip does not "
+                    f"fit the {available_bytes} bytes left of "
+                    f"WORKFLOWS_VIDEO_CLIP_BUDGET_BYTES={self._budget.budget_bytes}"
+                )
+                return False
+
+            self._bytes = size_bytes
+
+        return True
 
     def release(self) -> None:
         """Return the claim to the budget. Idempotent."""
@@ -202,6 +243,9 @@ class Budget:
         """Admit or reject a pending capture.
 
         A rejected capture is released here, so its packets are freed at once.
+        An admitted capture claims its clip's real size as soon as the clip is
+        muxed (`AdmissionTicket.claim_bytes`); a clip that does not fit then is
+        released at once and its ticket says why.
 
         Args:
             capture: A `PendingCapture` (needs ``estimated_size_bytes`` and
@@ -227,6 +271,9 @@ class Budget:
 
         if reason is not None:
             capture.release()
+        future = getattr(capture, "future", None)
+        if ticket is not None and isinstance(future, Future):
+            future.add_done_callback(partial(_claim_clip_bytes, ticket))
         decision = AdmissionDecision(reason=reason, ticket=ticket)
 
         return decision
@@ -267,6 +314,19 @@ class Budget:
             ticket._released = True
             ticket._bytes = 0
             self._tickets.discard(ticket)
+
+
+def _claim_clip_bytes(ticket: AdmissionTicket, future: "Future[Any]") -> None:
+    # Runs on the ring's finalizer thread as the clip is muxed, before the
+    # uploader sees it (callbacks run in registration order).
+    if future.cancelled() or future.exception() is not None:
+        return None
+
+    artifact = future.result()
+    if ticket.claim_bytes(getattr(artifact, "size_bytes", 0)):
+        return None
+
+    artifact.release()
 
 
 _DEFAULT_BUDGET: Optional[Budget] = None

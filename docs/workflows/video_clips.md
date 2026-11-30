@@ -187,8 +187,14 @@ Each clip's outcome is logged once, at INFO level, as a structured
 | `terminal_status` | `put_accepted`, `upload_failed`, `expired`, `clip_failed`, `cancelled` or `shutdown_deadline` |
 | `report` | The clip report below, when a clip exists |
 | `timings` | ISO timestamps `captured_at`, `ready_at`, `uploaded_at` |
-| `ingestion` | `null`, or with `confirm_ingestion: true` one of `confirmed`, `pending`, `failed` after polling for up to 5 minutes. At most 4 clips per sink are polled at once; a clip uploaded meanwhile is reported as `pending` without being polled |
+| `ingestion` | `null`, or with `confirm_ingestion: true` one of `confirmed`, `pending`, `failed` after polling for up to 5 minutes. At most 4 clips per sink are polled at once; a clip uploaded meanwhile, or one whose polling thread could not start, is reported as `pending` without being polled |
 | `error` | Redacted error text for failed statuses |
+
+`upload_failed` covers a PUT the storage refused, a clip larger than
+`WORKFLOWS_VIDEO_CLIP_MAX_CLIP_BYTES`, and a clip whose real size did not fit
+`WORKFLOWS_VIDEO_CLIP_BUDGET_BYTES` once it was built. In the last case `error`
+starts with `budget_exceeded`, names the clip size and the bytes that were left,
+and the clip was released without being uploaded.
 
 `put_accepted` means the storage accepted the upload; the platform may still be
 ingesting it. Transient upload errors (connection errors, 5xx, 408, 429) are retried
@@ -325,12 +331,22 @@ Two things use memory, and they are bounded separately:
 
 * **Clips** are bounded per process by `WORKFLOWS_VIDEO_CLIP_BUDGET_BYTES` (1 GiB by
   default). A clip counts from the moment the sink captures it, with its estimated
-  size, then with its real size once it is built, until its upload ends. A capture
-  that does not fit is rejected with `rejected:budget_exceeded`; the event is still
-  sent. `WORKFLOWS_VIDEO_CLIP_MAX_PENDING_CAPTURES` and
+  size, until its upload ends. A capture whose estimate does not fit is rejected
+  with `rejected:budget_exceeded`; the event is still sent. The estimate comes from
+  the recent bitrate and can be 0 while a recorder has less than a second of video,
+  so each clip claims its real size as soon as its MP4 is built, before the event
+  hands it to the uploader. A clip that does not fit the bytes the other clips
+  leave is released at once and completes as `upload_failed` with a
+  `budget_exceeded` error; the event keeps its video id without an upload. The
+  temporary file of the MP4 being built is not counted: clips are built one at a
+  time per process, so it adds at most one clip.
+  `WORKFLOWS_VIDEO_CLIP_MAX_PENDING_CAPTURES` and
   `WORKFLOWS_VIDEO_CLIP_MAX_CLIP_BYTES` bound the number and the size of clips.
 * **Recording** is bounded per stream, not by the budget: the rolling buffer by its
-  window (the figures above) and the encoder queue by 30 frames. Size it as
+  window (the figures above) and the encoder queue by 30 frames. Frames the
+  recorder skips (`clip_fps`, `playback_speed`) share that queue as progress
+  notifications; consecutive ones are merged, so at most one waits between two
+  frames. A capture released before it is written frees its frames at once. Size it as
   streams x recorder steps x (buffer + encoder memory). Large buffers do not take
   room from clips.
 
