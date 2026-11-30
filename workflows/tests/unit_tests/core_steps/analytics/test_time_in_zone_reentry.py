@@ -11,7 +11,6 @@ from roboflow_workflows.execution_engine.entities.base import (
 )
 
 
-@pytest.mark.parametrize("version", [1, 2, 3])
 @pytest.mark.parametrize("tensor_native", [False, True], ids=["numpy", "tensor"])
 @pytest.mark.parametrize(
     ("remove", "reset", "expected_exit", "expected_reentry"),
@@ -23,7 +22,6 @@ from roboflow_workflows.execution_engine.entities.base import (
     ],
 )
 def test_time_in_zone_reentry(
-    version: int,
     tensor_native: bool,
     remove: bool,
     reset: bool,
@@ -37,9 +35,9 @@ def test_time_in_zone_reentry(
 
     suffix = "_tensor" if tensor_native else ""
     module = import_module(
-        f"roboflow_workflows.core_steps.analytics.time_in_zone.v{version}{suffix}"
+        f"roboflow_workflows.core_steps.analytics.time_in_zone.v4{suffix}"
     )
-    block = getattr(module, f"TimeInZoneBlockV{version}")()
+    block = module.TimeInZoneBlockV4()
     zone = [[10, 10], [10, 30], [30, 30], [30, 10]]
     pixels = np.zeros((64, 64, 3), dtype=np.uint8)
     timestamp = datetime.datetime(2024, 1, 1, tzinfo=datetime.timezone.utc)
@@ -78,7 +76,6 @@ def test_time_in_zone_reentry(
             triggering_anchor="CENTER",
             remove_out_of_zone_detections=remove,
             reset_out_of_zone_detections=reset,
-            **({"metadata": metadata} if version == 1 else {}),
         )["timed_detections"]
         if tensor_native:
             tracks = [

@@ -12,8 +12,13 @@ from roboflow_workflows.execution_engine.entities.base import (
 )
 
 
+@pytest.mark.parametrize("version", ["v3", "v4"])
 @pytest.mark.parametrize("remove", [False, True], ids=["keep-outside", "drop-outside"])
-def test_workflow_time_in_zone_reentry_preserves_first_entry(remove: bool) -> None:
+@pytest.mark.parametrize("reset", [False, True], ids=["preserve-entry", "reset-entry"])
+def test_workflow_time_in_zone_reentry_for_each_version(
+    version: str, remove: bool, reset: bool
+) -> None:
+    """Keep the existing timer behavior for v3 and separate output filtering in v4."""
     # given
     if ENABLE_TENSOR_DATA_REPRESENTATION:
         torch = pytest.importorskip("torch")
@@ -32,13 +37,13 @@ def test_workflow_time_in_zone_reentry_preserves_first_entry(remove: bool) -> No
         ],
         "steps": [
             {
-                "type": "roboflow_core/time_in_zone@v3",
+                "type": f"roboflow_core/time_in_zone@{version}",
                 "name": "timer",
                 "image": "$inputs.image",
                 "detections": "$inputs.detections",
                 "zone": [[10, 10], [10, 30], [30, 30], [30, 10]],
                 "remove_out_of_zone_detections": remove,
-                "reset_out_of_zone_detections": False,
+                "reset_out_of_zone_detections": reset,
             }
         ],
         "outputs": [
@@ -57,6 +62,9 @@ def test_workflow_time_in_zone_reentry_preserves_first_entry(remove: bool) -> No
     # when
     elapsed = []
     try:
+        (registered,) = engine._engine._compiled_workflow.steps.values()
+        backend = version + ("_tensor" if ENABLE_TENSOR_DATA_REPRESENTATION else "")
+        assert type(registered.step).__module__.endswith(f".time_in_zone.{backend}")
         for frame_number, center in enumerate([16, 16, 42, 16]):
             image = WorkflowImageData(
                 parent_metadata=ImageParentMetadata(parent_id="test-frame"),
@@ -96,4 +104,6 @@ def test_workflow_time_in_zone_reentry_preserves_first_entry(remove: bool) -> No
         engine.close()
 
     # then
-    assert elapsed == [0.0, 1.0, None if remove else 0.0, 3.0]
+    should_reset = reset or (version == "v3" and not remove)
+    expected_reentry = 0.0 if should_reset else 3.0
+    assert elapsed == [0.0, 1.0, None if remove else 0.0, expected_reentry]
