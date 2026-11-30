@@ -38,6 +38,6 @@ These numbers measure the conversion seam, not a ten-minute video or an 8-GiB
 worker's safe concurrency. Fragmented masks can require more RLE storage.
 Unit tests compare every mask pixel, geometry, metadata, input immutability and
 serialized RLE/polygon outputs against the dense path, including fractional and
-anisotropic resizing, holes, empty masks and frame edges. Translation tests
+anisotropic resizing, holes, empty masks and crop edges. Translation tests
 reject full-frame materialization; resizing retains at most per-instance dense
 temporaries rather than an N-instance stack.

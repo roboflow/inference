@@ -1812,3 +1812,37 @@ def test_compact_anisotropic_scaling_matches_dense(target_size):
     assert isinstance(actual.mask, sv.CompactMask)
     np.testing.assert_array_equal(np.asarray(actual.mask), expected.mask)
     np.testing.assert_array_equal(actual.xyxy, expected.xyxy)
+
+
+@pytest.mark.parametrize("overflow", [False, True])
+def test_compact_root_boundary_matches_dense_placement(overflow):
+    """Root-edge crops stay compact; overflowing crops retain the dense error."""
+    root = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="root"),
+        numpy_image=np.zeros((40, 60, 3), dtype=np.uint8),
+    )
+    crop = WorkflowImageData.create_crop(
+        origin_image_data=root,
+        crop_identifier="crop",
+        cropped_image=np.zeros((10, 15, 3), dtype=np.uint8),
+        offset_x=45 + int(overflow),
+        offset_y=30 + int(overflow),
+    )
+    masks = np.ones((1, 10, 15), dtype=bool)
+    dense = attach_parents_coordinates_to_sv_detections(
+        detections=sv.Detections(xyxy=sv.mask_to_xyxy(masks), mask=masks), image=crop
+    )
+    compact = deepcopy(dense)
+    compact.mask = sv.CompactMask.from_dense(masks, dense.xyxy, (10, 15))
+
+    if overflow:
+        with pytest.raises(ValueError) as expected:
+            sv_detections_to_root_coordinates(dense)
+        with pytest.raises(ValueError) as actual:
+            sv_detections_to_root_coordinates(compact)
+        assert str(actual.value) == str(expected.value)
+    else:
+        expected = sv_detections_to_root_coordinates(dense)
+        actual = sv_detections_to_root_coordinates(compact)
+        assert isinstance(actual.mask, sv.CompactMask)
+        np.testing.assert_array_equal(actual.mask.to_dense(), expected.mask)
