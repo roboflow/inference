@@ -215,3 +215,43 @@ def test_rate_limiter_uses_frame_timestamp_when_video_time_is_not_available(
 
     # then
     assert result == [True, False, True, True]
+
+
+@pytest.mark.parametrize(
+    "fps, cooldown_seconds",
+    [(10, 0.1), (10, 0.3), (30, 0.1), (5, 0.2)],
+)
+@mock.patch.object(rate_limiter_v1, "datetime")
+def test_rate_limiter_lets_video_file_frames_through_exactly_at_fractional_cooldown(
+    datetime_mock: MagicMock,
+    fps: float,
+    cooldown_seconds: float,
+) -> None:
+    # given
+    datetime_mock.now.return_value = datetime.fromtimestamp(1726570875)
+    frames_per_cooldown = round(cooldown_seconds * fps)
+    images = [_video_frame(frame_number, fps=fps) for frame_number in range(1, 31)]
+
+    # when
+    result = _run_frames(images, cooldown_seconds=cooldown_seconds)
+
+    # then
+    expected = [index % frames_per_cooldown == 0 for index in range(30)]
+    assert (
+        result == expected
+    ), "Expected frames landing exactly on the cooldown boundary to pass despite float error"
+
+
+@mock.patch.object(rate_limiter_v1, "datetime")
+def test_rate_limiter_throttles_video_file_frames_just_before_fractional_cooldown(
+    datetime_mock: MagicMock,
+) -> None:
+    # given
+    datetime_mock.now.return_value = datetime.fromtimestamp(1726570875)
+    images = [_video_frame(frame_number, fps=10) for frame_number in range(1, 11)]
+
+    # when
+    result = _run_frames(images, cooldown_seconds=0.1000011)
+
+    # then
+    assert result == [index % 2 == 0 for index in range(10)]

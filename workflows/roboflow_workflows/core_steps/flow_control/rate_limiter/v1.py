@@ -29,6 +29,8 @@ from roboflow_workflows.prototypes.block import (
     actual_restrictions_of,
 )
 
+_ELAPSED_TIME_DECIMALS = 6
+
 LONG_DESCRIPTION = """
 Enforce a minimum time interval between executions of downstream workflow steps, throttling execution frequency and preventing over-execution by ensuring connected steps run no more frequently than a specified cooldown period.
 
@@ -178,7 +180,13 @@ class RateLimiterBlockV1(WorkflowBlock):
         current_time = _get_current_time_seconds(video_reference_image)
         should_throttle = False
         if self._last_executed_at is not None:
-            should_throttle = (current_time - self._last_executed_at) < cooldown_seconds
+            # Microsecond precision, as `datetime` has, so float error never
+            # throttles a frame that lands exactly on the cooldown boundary
+            # (0.3 - 0.2 == 0.09999999999999998).
+            elapsed_seconds = round(
+                current_time - self._last_executed_at, _ELAPSED_TIME_DECIMALS
+            )
+            should_throttle = elapsed_seconds < cooldown_seconds
         if should_throttle:
             return FlowControl(mode="terminate_branch")
         self._last_executed_at = current_time
