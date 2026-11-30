@@ -19,7 +19,7 @@ from inference_models.models.rfdetr.rfdetr_oriented_object_detection_onnx import
 
 
 def metadata():
-    return {"classHeading": {"plane": True, "stone": False}, "classHeadingRevision": 3}
+    return {"classHeading": {"plane": True, "stone": False}}
 
 
 def inference_config(size=64, **network_input):
@@ -248,15 +248,24 @@ def test_nonfinite_predictions_are_rejected(tmp_path, name):
         model(np.zeros((64, 64, 3), np.uint8))
 
 
-@pytest.mark.parametrize("field", ["classHeading", "classHeadingRevision"])
-def test_missing_frozen_core_metadata_rejects(tmp_path, field):
+def test_missing_frozen_class_heading_rejects(tmp_path):
     package(tmp_path)
     value = metadata()
-    del value[field]
+    del value["classHeading"]
     with pytest.raises(ValueError):
         RFDetrForOrientedObjectDetectionONNX.from_pretrained(
             str(tmp_path), oriented_box_metadata=value
         )
+
+
+def test_metadata_without_heading_revision_loads(tmp_path):
+    # Core's orientedBoxMetadata carries the classHeading map only.
+    package(tmp_path)
+    model = RFDetrForOrientedObjectDetectionONNX.from_pretrained(
+        str(tmp_path),
+        oriented_box_metadata={"classHeading": metadata()["classHeading"]},
+    )
+    assert model.class_names == ["plane", "stone"]
 
 
 def test_no_heading_policy_is_inferred_from_four_way_head(tmp_path):

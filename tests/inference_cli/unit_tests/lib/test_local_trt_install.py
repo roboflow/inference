@@ -236,9 +236,7 @@ def test_install_records_the_oriented_box_class_heading_policy(
         OrientedBoxMetadata,
     )
 
-    policy = OrientedBoxMetadata.model_validate(
-        {"classHeading": {"class-a": True}, "classHeadingRevision": 2}
-    )
+    policy = OrientedBoxMetadata.model_validate({"classHeading": {"class-a": True}})
 
     _run_installer(
         model_id="workspace/rfdetr-obb",

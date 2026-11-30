@@ -54,7 +54,7 @@ def _verified_model_config(tmp_path, oriented_box_metadata):
 
 def test_verification_loads_oriented_models_with_their_class_heading_policy(tmp_path):
     policy = OrientedBoxMetadata.model_validate(
-        {"classHeading": {"ship": True, "tank": False}, "classHeadingRevision": 1}
+        {"classHeading": {"ship": True, "tank": False}}
     )
 
     config = _verified_model_config(tmp_path, policy)
