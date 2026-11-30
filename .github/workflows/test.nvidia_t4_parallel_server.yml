@@ -42,7 +42,7 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
       - name: 🛎️ Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - name: 🔨 Build Test Docker - Parallel GPU
         run: |
           docker build -t roboflow/roboflow-inference-server-gpu-parallel:test -f docker/dockerfiles/Dockerfile.onnx.gpu.parallel .
@@ -71,7 +71,7 @@ jobs:
             --device cuda --output /evidence/results.json
       - name: Upload ONNX allocation benchmark
         if: ${{ !cancelled() && inputs.run_iobinding_benchmark }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: onnx-iobinding-benchmark
           path: ${{ runner.temp }}/onnx-iobinding-benchmark/

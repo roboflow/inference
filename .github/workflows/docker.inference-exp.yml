@@ -43,7 +43,7 @@ jobs:
       release-version: ${{ steps.runtime-version.outputs.version }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
       - name: Read version from pyproject.toml
         run: |
@@ -137,7 +137,7 @@ jobs:
 
       - name: Checkout code
         if: steps.should-build.outputs.should-build == 'true'
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
       - name: Select release image tags
         if: steps.should-build.outputs.should-build == 'true' && github.event_name == 'release'
