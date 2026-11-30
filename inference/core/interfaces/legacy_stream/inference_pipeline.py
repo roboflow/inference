@@ -105,6 +105,7 @@ from inference.core.env import (
     MAX_ACTIVE_MODELS,
     PREDICTIONS_QUEUE_SIZE,
     WORKFLOWS_PROFILER_BUFFER_SIZE,
+    WORKFLOWS_PROFILING_DIRECTORY,
 )
 from inference.core.exceptions import CannotInitialiseModelError, MissingApiKeyError
 from inference.core.interfaces.legacy_stream.model_handlers.roboflow_models import (
@@ -356,13 +357,11 @@ class InferencePipeline(HostNeutralInferencePipeline):
                 and "API_KEY" variables. API key, passed in some form is required.
             max_fps (Optional[Union[float, int]]): Specific value passed as this parameter will be used to
                 dictate max FPS of each video source.
-                The implementation details of this option has been changed in release `v0.26.0`. Prior to the release
-                this value, when applied to video files caused the processing to wait `1 / max_fps` seconds before next
-                frame is processed - the new implementation drops the intermediate frames, which seems to be more
-                aligned with peoples expectations.
-                New behaviour is now enabled in experimental mode, by setting environmental variable flag
-                `ENABLE_FRAME_DROP_ON_VIDEO_FILE_RATE_LIMITING=True`. Please note that the new behaviour will
-                be the default one end of Q4 2024!
+                For streams, intermediate frames are dropped. For video files, by default every frame is
+                processed and the pipeline waits between frames to stay under `max_fps`, so the whole file is
+                processed at reduced speed. To drop intermediate frames of video files instead, set the
+                environmental variable `ENABLE_FRAME_DROP_ON_VIDEO_FILE_RATE_LIMITING=True` (the `inference` CLI
+                sets it automatically).
             watchdog (Optional[PipelineWatchDog]): Implementation of class that allows profiling of
                 inference pipeline - if not given null implementation (doing nothing) will be used.
             status_update_handlers (Optional[List[Callable[[StatusUpdate], None]]]): List of handlers to intercept
@@ -566,13 +565,11 @@ class InferencePipeline(HostNeutralInferencePipeline):
                 Roboflow Object Detection prediction.
             max_fps (Optional[Union[float, int]]): Specific value passed as this parameter will be used to
                 dictate max FPS of each video source.
-                The implementation details of this option has been changed in release `v0.26.0`. Prior to the release
-                this value, when applied to video files caused the processing to wait `1 / max_fps` seconds before next
-                frame is processed - the new implementation drops the intermediate frames, which seems to be more
-                aligned with peoples expectations.
-                New behaviour is now enabled in experimental mode, by setting environmental variable flag
-                `ENABLE_FRAME_DROP_ON_VIDEO_FILE_RATE_LIMITING=True`. Please note that the new behaviour will
-                be the default one end of Q4 2024!
+                For streams, intermediate frames are dropped. For video files, by default every frame is
+                processed and the pipeline waits between frames to stay under `max_fps`, so the whole file is
+                processed at reduced speed. To drop intermediate frames of video files instead, set the
+                environmental variable `ENABLE_FRAME_DROP_ON_VIDEO_FILE_RATE_LIMITING=True` (the `inference` CLI
+                sets it automatically).
             watchdog (Optional[PipelineWatchDog]): Implementation of class that allows profiling of
                 inference pipeline - if not given null implementation (doing nothing) will be used.
             status_update_handlers (Optional[List[Callable[[StatusUpdate], None]]]): List of handlers to intercept
@@ -719,7 +716,7 @@ class InferencePipeline(HostNeutralInferencePipeline):
         batch_collection_timeout: Optional[float] = None,
         video_processing_mode: Optional[Union[str, VideoProcessingMode]] = None,
         max_staleness: Optional[float] = None,
-        profiling_directory: str = "./inference_profiling",
+        profiling_directory: str = WORKFLOWS_PROFILING_DIRECTORY,
         use_workflow_definition_cache: bool = True,
         serialize_results: bool = False,
         predictions_queue_size: int = PREDICTIONS_QUEUE_SIZE,
@@ -757,13 +754,11 @@ class InferencePipeline(HostNeutralInferencePipeline):
                 once prediction is ready - passing both decoded frame, their metadata and dict with workflow output.
             max_fps (Optional[Union[float, int]]): Specific value passed as this parameter will be used to
                 dictate max FPS of each video source.
-                The implementation details of this option has been changed in release `v0.26.0`. Prior to the release
-                this value, when applied to video files caused the processing to wait `1 / max_fps` seconds before next
-                frame is processed - the new implementation drops the intermediate frames, which seems to be more
-                aligned with peoples expectations.
-                New behaviour is now enabled in experimental mode, by setting environmental variable flag
-                `ENABLE_FRAME_DROP_ON_VIDEO_FILE_RATE_LIMITING=True`. Please note that the new behaviour will
-                be the default one end of Q4 2024!
+                For streams, intermediate frames are dropped. For video files, by default every frame is
+                processed and the pipeline waits between frames to stay under `max_fps`, so the whole file is
+                processed at reduced speed. To drop intermediate frames of video files instead, set the
+                environmental variable `ENABLE_FRAME_DROP_ON_VIDEO_FILE_RATE_LIMITING=True` (the `inference` CLI
+                sets it automatically).
             watchdog (Optional[PipelineWatchDog]): Implementation of class that allows profiling of
                 inference pipeline - if not given null implementation (doing nothing) will be used.
             status_update_handlers (Optional[List[Callable[[StatusUpdate], None]]]): List of handlers to intercept

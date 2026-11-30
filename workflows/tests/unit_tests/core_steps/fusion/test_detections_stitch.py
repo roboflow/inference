@@ -1,3 +1,4 @@
+from copy import deepcopy
 from typing import Union
 
 import numpy as np
@@ -699,78 +700,6 @@ def test_detections_stitch_peak_memory_is_bounded_for_sliced_segmentation() -> N
     assert peak < survivors_bytes + 512 * 1024 * 1024, f"peak={peak / 2**30:.2f} GiB"
 
 
-@pytest.mark.parametrize("strategy", ["none", "nms", "nmm"])
-@pytest.mark.parametrize("mixed", [False, True])
-@pytest.mark.parametrize("enabled", [False, True])
-def test_stitch_preserves_compact_opt_in_and_dense_fallback(
-    strategy, mixed, enabled, monkeypatch
-):
-    from copy import deepcopy
-
-    from supervision import CompactMask
-
-    rng = np.random.default_rng(17)
-    dense_predictions = [
-        _random_slice_detections(
-            rng,
-            count=6,
-            slice_shape=(100, 100),
-            parent_offset=offset,
-            parent_dims=(200, 300),
-        )
-        for offset in [(0, 0), (40, 30), (-20, -30), (270, 180)]
-    ]
-    block = DetectionsStitchBlockV1()
-    arguments = dict(
-        reference_image=make_test_image(width=300, height=200),
-        overlap_filtering_strategy=strategy,
-        iou_threshold=0.3,
-    )
-    expected = block.run(predictions=dense_predictions, **arguments)["predictions"]
-    predictions = deepcopy(dense_predictions)
-    for index, detection in enumerate(predictions):
-        if mixed and index == 0:
-            continue
-        detection.mask = CompactMask.from_dense(
-            detection.mask, sv.mask_to_xyxy(detection.mask), (100, 100)
-        )
-
-    def forbidden(*args, **kwargs):
-        raise AssertionError("All-compact stitching must not densify masks")
-
-    with monkeypatch.context() as patch:
-        # Supervision NMM currently densifies merge candidates internally.
-        # NMS and unfiltered stitching must remain entirely compact.
-        if enabled and not mixed and strategy != "nmm":
-            patch.setattr(CompactMask, "to_dense", forbidden)
-            patch.setattr(CompactMask, "__array__", forbidden)
-        actual = block.run(
-            predictions=predictions, use_compact_masks=enabled, **arguments
-        )["predictions"]
-    assert isinstance(actual.mask, CompactMask if enabled and not mixed else np.ndarray)
-    np.testing.assert_array_equal(actual.xyxy, expected.xyxy)
-    np.testing.assert_array_equal(actual.confidence, expected.confidence)
-    np.testing.assert_array_equal(np.asarray(actual.mask), expected.mask)
-    np.testing.assert_array_equal(
-        np.asarray(predictions[-1].mask), dense_predictions[-1].mask
-    )
-
-
-@pytest.mark.parametrize("tensor", [False, True])
-def test_compact_stitch_manifest_is_opt_in(tensor):
-    from roboflow_workflows.core_steps.fusion.detections_stitch import v1, v1_tensor
-
-    manifest = (v1_tensor if tensor else v1).BlockManifest
-    fields = dict(
-        type="roboflow_core/detections_stitch@v1",
-        name="stitch",
-        reference_image="$inputs.image",
-        predictions="$steps.sam3.predictions",
-    )
-    assert manifest(**fields).use_compact_masks is False
-    assert manifest(**fields, use_compact_masks=True).use_compact_masks is True
-
-
 def test_detections_stitch_without_filtering_does_not_round_trip_compact_masks(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -839,7 +768,7 @@ def test_detections_stitch_without_filtering_clips_like_move_masks(
         _random_slice_detections(
             rng,
             count=4,
-            slice_shape=(100, 100) if len(offsets) > 1 else (320, 240),
+            slice_shape=(100, 100) if len(offsets) > 1 else (320, 400),
             parent_offset=offset,
             parent_dims=(200, 300),
         )
@@ -938,3 +867,293 @@ def test_detections_stitch_without_filtering_allocates_only_the_output_stack() -
     assert result.mask.nbytes == output_bytes
     # a single extra full-frame copy would add another output_bytes (~580 MB)
     assert peak < output_bytes + 64 * 1024 * 1024, f"peak={peak / 2**30:.2f} GiB"
+
+
+def _with_compact_mask(detections: sv.Detections) -> sv.Detections:
+    """Replace a crop's dense mask stack with its ``CompactMask`` form, as a
+    model block emitting compact masks would hand it over."""
+    from supervision.detection.compact_mask import CompactMask
+
+    masks = detections.mask
+    detections.mask = CompactMask.from_dense(
+        masks, sv.mask_to_xyxy(masks), masks.shape[1:]
+    )
+    return detections
+
+
+@pytest.mark.parametrize("strategy", ["none", "nms", "nmm"])
+def test_detections_stitch_compact_mask_inputs_match_dense_inputs(
+    strategy: str,
+) -> None:
+    # given - the same crops once with dense masks and once already compact
+    rng = np.random.default_rng(7)
+    block = DetectionsStitchBlockV1()
+    reference_image = make_test_image(width=300, height=200)
+    offsets = [(0, 0), (80, 0), (0, 80), (220, 130)]
+    dense_predictions = [
+        _random_slice_detections(
+            rng,
+            count=6,
+            slice_shape=(100, 100),
+            parent_offset=offset,
+            parent_dims=(200, 300),
+        )
+        for offset in offsets
+    ]
+    compact_predictions = [
+        _with_compact_mask(deepcopy(detections)) for detections in dense_predictions
+    ]
+
+    # when
+    from_dense = block.run(
+        reference_image=reference_image,
+        predictions=dense_predictions,
+        overlap_filtering_strategy=strategy,
+        iou_threshold=0.3,
+    )["predictions"]
+    from_compact = block.run(
+        reference_image=reference_image,
+        predictions=compact_predictions,
+        overlap_filtering_strategy=strategy,
+        iou_threshold=0.3,
+    )["predictions"]
+
+    # then
+    assert np.array_equal(from_compact.xyxy, from_dense.xyxy)
+    assert isinstance(from_compact.mask, np.ndarray)
+    assert np.array_equal(from_compact.mask, from_dense.mask)
+
+
+@pytest.mark.parametrize("strategy", ["none", "nms"])
+def test_detections_stitch_decodes_compact_mask_inputs_one_crop_at_a_time(
+    strategy: str,
+) -> None:
+    """Inputs that already carry ``CompactMask`` masks must not all be decoded
+    up front: 12 crops x 25 masks at 640x640 is ~117 MiB of dense masks that
+    would stay alive until the block returns. Each crop is decoded while it
+    is converted (filtering) or copied into the output (no filtering)."""
+    import tracemalloc
+
+    rng = np.random.default_rng(3)
+    block = DetectionsStitchBlockV1()
+    width, height = 1920, 1012
+    reference_image = make_test_image(width=width, height=height)
+    offsets = [(x, y) for y in (0, 372, 372) for x in (0, 427, 854, 1280)]
+    predictions = [
+        _with_compact_mask(
+            _random_slice_detections(
+                rng,
+                count=25,
+                slice_shape=(640, 640),
+                parent_offset=offset,
+                parent_dims=(height, width),
+            )
+        )
+        for offset in offsets
+    ]
+    one_crop_dense_bytes = int(np.prod(predictions[0].mask.shape))
+
+    tracemalloc.start()
+    try:
+        result = block.run(
+            reference_image=reference_image,
+            predictions=predictions,
+            overlap_filtering_strategy=strategy,
+            iou_threshold=0.3,
+        )["predictions"]
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert len(result) > 0
+    output_bytes = result.mask.nbytes
+    # decoding one crop at a time adds one crop's dense stack on top of the
+    # output; a retained previous crop would add a second one
+    assert peak < output_bytes + one_crop_dense_bytes * 3 // 2, (
+        f"peak={peak / 2**20:.1f} MiB output={output_bytes / 2**20:.1f} MiB "
+        f"crop={one_crop_dense_bytes / 2**20:.1f} MiB"
+    )
+
+
+def _two_mask_crop(mask_a: np.ndarray, mask_b: np.ndarray) -> sv.Detections:
+    """One 10x10 crop at the reference origin holding two same-class
+    detections with confidences 0.9 and 0.8."""
+    masks = np.stack([mask_a, mask_b])
+    return sv.Detections(
+        xyxy=sv.mask_to_xyxy(masks).astype(np.float32),
+        mask=masks,
+        confidence=np.array([0.9, 0.8], dtype=np.float32),
+        class_id=np.array([0, 0]),
+        data={
+            "class_name": np.array(["a", "a"]),
+            PARENT_COORDINATES_KEY: np.array([(0, 0)] * 2),
+            PARENT_DIMENSIONS_KEY: np.array([(10, 10)] * 2),
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    "iou_threshold, expected_kept",
+    [(0.29, 1), (0.3, 2), (0.31, 2)],
+)
+def test_detections_stitch_nms_keeps_both_masks_when_iou_equals_threshold(
+    iou_threshold: float,
+    expected_kept: int,
+) -> None:
+    """Intersection 30, union 100: the mask IoU is exactly 0.3. NMS suppresses
+    on IoU > threshold, so at 0.3 both detections stay. Dense float32 IoU gave
+    0.30000001 and suppressed one; that rounding artifact must not come back,
+    whichever mask representation supervision uses internally."""
+    # given
+    block = DetectionsStitchBlockV1()
+    reference_image = make_test_image(width=10, height=10)
+    mask_a = np.zeros((10, 10), dtype=bool)
+    mask_a[:, 0:5] = True
+    mask_b = np.zeros((10, 10), dtype=bool)
+    mask_b[:, 2:10] = True
+    predictions = [_two_mask_crop(mask_a, mask_b)]
+
+    # when
+    result = block.run(
+        reference_image=reference_image,
+        predictions=predictions,
+        overlap_filtering_strategy="nms",
+        iou_threshold=iou_threshold,
+    )["predictions"]
+
+    # then
+    assert len(result) == expected_kept
+    assert isinstance(result.mask, np.ndarray)
+    assert result.mask.dtype == np.bool_
+    assert result.mask.shape == (expected_kept, 10, 10)
+    expected_masks = np.stack([mask_a, mask_b])[:expected_kept]
+    expected_xyxy = np.array([[0, 0, 4, 9], [2, 0, 9, 9]], dtype=np.float32)
+    assert np.array_equal(result.mask, expected_masks)
+    assert np.array_equal(result.xyxy, expected_xyxy[:expected_kept])
+    assert np.allclose(result.confidence, [0.9, 0.8][:expected_kept])
+    assert np.array_equal(result.class_id, [0, 0][:expected_kept])
+    assert list(result.data["class_name"]) == ["a", "a"][:expected_kept]
+    # inputs untouched
+    assert np.array_equal(predictions[0].mask, np.stack([mask_a, mask_b]))
+    assert np.array_equal(predictions[0].xyxy, expected_xyxy)
+
+
+@pytest.mark.parametrize(
+    "iou_threshold, expected_kept",
+    [(0.69, 1), (0.7, 1), (0.71, 2)],
+)
+def test_detections_stitch_nmm_merges_masks_when_iou_equals_threshold(
+    iou_threshold: float,
+    expected_kept: int,
+) -> None:
+    """A 70-pixel mask inside a 100-pixel mask: the mask IoU is exactly 0.7.
+    NMM merges on IoU >= threshold, so at 0.7 the two become one. Dense float32
+    IoU gave 0.69999999 and kept them apart; that rounding artifact must not
+    come back, whichever mask representation supervision uses internally."""
+    # given
+    block = DetectionsStitchBlockV1()
+    reference_image = make_test_image(width=10, height=10)
+    mask_outer = np.ones((10, 10), dtype=bool)
+    mask_inner = np.zeros((10, 10), dtype=bool)
+    mask_inner[:, 0:7] = True
+    predictions = [_two_mask_crop(mask_outer, mask_inner)]
+
+    # when
+    result = block.run(
+        reference_image=reference_image,
+        predictions=predictions,
+        overlap_filtering_strategy="nmm",
+        iou_threshold=iou_threshold,
+    )["predictions"]
+
+    # then
+    assert len(result) == expected_kept
+    assert isinstance(result.mask, np.ndarray)
+    assert result.mask.dtype == np.bool_
+    assert result.mask.shape == (expected_kept, 10, 10)
+    assert np.array_equal(result.class_id, [0, 0][:expected_kept])
+    if expected_kept == 1:
+        # the merged detection covers the union of both masks
+        assert np.array_equal(result.mask[0], mask_outer | mask_inner)
+        assert np.array_equal(result.xyxy, [[0, 0, 9, 9]])
+        assert list(result.data["class_name"]) == ["a"]
+    else:
+        assert np.array_equal(result.mask, np.stack([mask_outer, mask_inner]))
+        assert np.array_equal(result.xyxy, [[0, 0, 9, 9], [0, 0, 6, 9]])
+        assert np.allclose(result.confidence, [0.9, 0.8])
+        assert list(result.data["class_name"]) == ["a", "a"]
+    # inputs untouched
+    assert np.array_equal(predictions[0].mask, np.stack([mask_outer, mask_inner]))
+    assert np.array_equal(predictions[0].xyxy, [[0, 0, 9, 9], [0, 0, 6, 9]])
+
+
+@pytest.mark.parametrize("strategy", ["none", "nms", "nmm"])
+@pytest.mark.parametrize("mixed", [False, True])
+@pytest.mark.parametrize("enabled", [False, True])
+def test_stitch_preserves_compact_opt_in_and_dense_fallback(
+    strategy, mixed, enabled, monkeypatch
+):
+    from copy import deepcopy
+
+    from supervision import CompactMask
+
+    rng = np.random.default_rng(17)
+    dense_predictions = [
+        _random_slice_detections(
+            rng,
+            count=6,
+            slice_shape=(100, 100),
+            parent_offset=offset,
+            parent_dims=(200, 300),
+        )
+        for offset in [(0, 0), (40, 30), (-20, -30), (270, 180)]
+    ]
+    block = DetectionsStitchBlockV1()
+    arguments = dict(
+        reference_image=make_test_image(width=300, height=200),
+        overlap_filtering_strategy=strategy,
+        iou_threshold=0.3,
+    )
+    expected = block.run(predictions=dense_predictions, **arguments)["predictions"]
+    predictions = deepcopy(dense_predictions)
+    for index, detection in enumerate(predictions):
+        if mixed and index == 0:
+            continue
+        detection.mask = CompactMask.from_dense(
+            detection.mask, sv.mask_to_xyxy(detection.mask), (100, 100)
+        )
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("All-compact stitching must not densify masks")
+
+    with monkeypatch.context() as patch:
+        # Supervision NMM currently densifies merge candidates internally.
+        # NMS and unfiltered stitching must remain entirely compact.
+        if enabled and not mixed and strategy != "nmm":
+            patch.setattr(CompactMask, "to_dense", forbidden)
+            patch.setattr(CompactMask, "__array__", forbidden)
+        actual = block.run(
+            predictions=predictions, use_compact_masks=enabled, **arguments
+        )["predictions"]
+    assert isinstance(actual.mask, CompactMask if enabled and not mixed else np.ndarray)
+    np.testing.assert_array_equal(actual.xyxy, expected.xyxy)
+    np.testing.assert_array_equal(actual.confidence, expected.confidence)
+    np.testing.assert_array_equal(np.asarray(actual.mask), expected.mask)
+    np.testing.assert_array_equal(
+        np.asarray(predictions[-1].mask), dense_predictions[-1].mask
+    )
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+def test_compact_stitch_manifest_is_opt_in(tensor):
+    from roboflow_workflows.core_steps.fusion.detections_stitch import v1, v1_tensor
+
+    manifest = (v1_tensor if tensor else v1).BlockManifest
+    fields = dict(
+        type="roboflow_core/detections_stitch@v1",
+        name="stitch",
+        reference_image="$inputs.image",
+        predictions="$steps.sam3.predictions",
+    )
+    assert manifest(**fields).use_compact_masks is False
+    assert manifest(**fields, use_compact_masks=True).use_compact_masks is True

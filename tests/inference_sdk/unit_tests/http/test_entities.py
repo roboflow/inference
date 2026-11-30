@@ -1,12 +1,20 @@
-from inference_sdk.config import outbound_service_secret
+import os
+import subprocess
+import sys
+
+import pytest
+
+from inference_sdk.config import outbound_service_secret, usage_source_tags
 from inference_sdk.http.entities import (
     CLASSIFICATION_TASK,
     DEFAULT_IMAGE_EXTENSIONS,
+    INSTANCE_SEGMENTATION_TASK,
     OBJECT_DETECTION_TASK,
     HTTPClientMode,
     InferenceConfiguration,
     get_non_empty_attributes,
 )
+from inference_sdk.http.utils.profilling import save_workflows_profiler_trace
 
 REFERENCE_IMAGE_CONFIGURATION = InferenceConfiguration(
     confidence_threshold=0.5,
@@ -81,6 +89,60 @@ def test_source_attributes() -> None:
     }
 
 
+@pytest.mark.parametrize(
+    "serializer",
+    [
+        "to_object_detection_parameters",
+        "to_classification_parameters",
+        "to_keypoints_detection_parameters",
+        "to_instance_segmentation_parameters",
+        "to_legacy_call_parameters",
+    ],
+)
+def test_source_context_overrides_block_defaults_at_send_time(serializer) -> None:
+    """Use request attribution even when a client was configured earlier.
+
+    Args:
+        serializer (str): Configuration serializer for the outgoing model call.
+    """
+    configuration = InferenceConfiguration(
+        source="workflow-execution", source_info="block-default"
+    )
+    token = usage_source_tags.set({"source": "app", "source_info": "workflowEvals"})
+    try:
+        parameters = getattr(configuration, serializer)()
+    finally:
+        usage_source_tags.reset(token)
+
+    assert parameters["source"] == "app"
+    assert parameters["source_info"] == "workflowEvals"
+    if serializer == "to_legacy_call_parameters":
+        assert parameters["source_info_origin"] == "context"
+    else:
+        assert "source_info_origin" not in parameters
+
+    direct_parameters = getattr(configuration, serializer)()
+    assert direct_parameters["source_info"] == "block-default"
+    assert "source_info_origin" not in direct_parameters
+
+
+def test_source_context_does_not_change_billing_suppression() -> None:
+    """Forward attribution alongside an authenticated billing opt-out."""
+    source_token = usage_source_tags.set({"source_info": "labelAssist"})
+    secret_token = outbound_service_secret.set("ctx-secret")
+    try:
+        parameters = InferenceConfiguration(
+            count_inference=True
+        ).to_legacy_call_parameters()
+    finally:
+        outbound_service_secret.reset(secret_token)
+        usage_source_tags.reset(source_token)
+
+    assert parameters["source_info"] == "labelAssist"
+    assert parameters["service_secret"] == "ctx-secret"
+    assert parameters["countinference"] is False
+
+
 def test_to_api_call_parameters_for_api_v0() -> None:
     # when
     result = REFERENCE_IMAGE_CONFIGURATION.to_api_call_parameters(
@@ -93,6 +155,7 @@ def test_to_api_call_parameters_for_api_v0() -> None:
         "format": "json",
         "labels": True,
         "mask_decode_mode": "fast",
+        "allow_reduced_mask_resolution": False,
         "tradeoff_factor": 0.0,
         "max_detections": 20,
         "overlap": 0.7,
@@ -282,3 +345,108 @@ def test_to_legacy_call_parameters_context_overrides_explicit_count_inference_tr
     # then
     assert parameters["countinference"] is False
     assert parameters["service_secret"] == "ctx-secret"
+
+
+@pytest.mark.parametrize("client_mode", [HTTPClientMode.V0, HTTPClientMode.V1])
+@pytest.mark.parametrize("requested", [None, False, True])
+def test_include_anomaly_map_reaches_both_api_versions(client_mode, requested):
+    # given - the anomaly heatmap is requested the same way on the legacy route and v1
+    configuration = InferenceConfiguration(include_anomaly_map=requested)
+
+    # when
+    parameters = configuration.to_api_call_parameters(
+        client_mode=client_mode, task_type=CLASSIFICATION_TASK
+    )
+
+    # then
+    if requested is None:
+        assert "include_anomaly_map" not in parameters
+    else:
+        assert parameters["include_anomaly_map"] is requested
+
+
+@pytest.mark.parametrize("client_mode", [HTTPClientMode.V0, HTTPClientMode.V1])
+@pytest.mark.parametrize("opt_in", [None, False, True])
+def test_mask_resolution_opt_in_is_serialized_only_when_selected(client_mode, opt_in):
+    configuration = InferenceConfiguration(allow_reduced_mask_resolution=opt_in)
+
+    parameters = configuration.to_api_call_parameters(
+        client_mode=client_mode, task_type=INSTANCE_SEGMENTATION_TASK
+    )
+
+    if opt_in is None:
+        assert "allow_reduced_mask_resolution" not in parameters
+    else:
+        assert parameters["allow_reduced_mask_resolution"] is opt_in
+
+
+def test_mask_resolution_opt_in_does_not_leak_to_object_detection():
+    configuration = InferenceConfiguration(allow_reduced_mask_resolution=True)
+
+    parameters = configuration.to_api_call_parameters(
+        client_mode=HTTPClientMode.V1, task_type=OBJECT_DETECTION_TASK
+    )
+
+    assert "allow_reduced_mask_resolution" not in parameters
+
+
+@pytest.mark.parametrize("client_mode", [HTTPClientMode.V0, HTTPClientMode.V1])
+def test_mask_resolution_opt_in_defaults_to_false(client_mode):
+    configuration = InferenceConfiguration()
+    assert configuration.allow_reduced_mask_resolution is False
+    assert (
+        configuration.to_api_call_parameters(
+            client_mode=client_mode, task_type=INSTANCE_SEGMENTATION_TASK
+        )["allow_reduced_mask_resolution"]
+        is False
+    )
+
+
+_PROFILING_DIRECTORY_SCRIPT = (
+    "from inference_sdk.http.entities import InferenceConfiguration; "
+    "print(InferenceConfiguration().profiling_directory)"
+)
+
+
+@pytest.mark.parametrize(
+    "overrides, expected",
+    [
+        ({}, "./inference_profiling"),
+        ({"WORKFLOWS_PROFILING_DIRECTORY": "/data/profiling"}, "/data/profiling"),
+    ],
+    ids=["omitted", "explicit-value"],
+)
+def test_inference_configuration_profiling_directory_follows_the_environment(
+    overrides, expected
+):
+    # The default is read at import, so a fresh interpreter is needed to change it.
+    environment = {
+        name: value
+        for name, value in os.environ.items()
+        if name != "WORKFLOWS_PROFILING_DIRECTORY"
+    }
+    environment.update(overrides)
+
+    completed = subprocess.run(
+        [sys.executable, "-c", _PROFILING_DIRECTORY_SCRIPT],
+        capture_output=True,
+        text=True,
+        env=environment,
+        timeout=120,
+    )
+
+    assert completed.returncode == 0, completed.stderr[-4000:]
+    assert completed.stdout.strip().splitlines()[-1] == expected
+
+
+def test_inference_configuration_profiling_directory_custom():
+    config = InferenceConfiguration(profiling_directory="/custom/profiling/dir")
+    assert config.profiling_directory == "/custom/profiling/dir"
+
+
+def test_save_workflows_profiler_trace_filename(empty_directory: str):
+    save_workflows_profiler_trace(empty_directory, [{"test": "trace"}])
+    files = os.listdir(empty_directory)
+    assert len(files) == 1
+    assert files[0].startswith("workflow_execution_track_")
+    assert files[0].endswith(".json")

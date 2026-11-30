@@ -1,6 +1,6 @@
-from typing import List, Type
+from typing import Dict, List, Type
 
-from roboflow_workflows._compat_names import to_legacy_module
+from roboflow_workflows._compat_names import to_historic_plugin_module, to_legacy_module
 from roboflow_workflows.configuration import get_configuration
 from roboflow_workflows.core_steps.analytics.data_aggregator.v1 import (
     DataAggregatorBlockV1,
@@ -243,6 +243,7 @@ else:
 
 from roboflow_workflows.core_steps.common.deserializers import (
     deserialize_action_recognition_prediction_kind,
+    deserialize_action_recognition_result_kind,
     deserialize_boolean_kind,
     deserialize_bytes_kind,
     deserialize_classification_prediction_kind,
@@ -265,6 +266,7 @@ from roboflow_workflows.core_steps.common.entities import StepExecutionMode
 from roboflow_workflows.core_steps.common.serializers import (
     serialise_image,
     serialize_action_recognition_prediction_kind,
+    serialize_action_recognition_result_kind,
     serialize_secret,
     serialize_timestamp,
     serialize_video_metadata_kind,
@@ -321,6 +323,9 @@ from roboflow_workflows.core_steps.flow_control.delta_filter.v1 import (
 )
 from roboflow_workflows.core_steps.flow_control.inner_workflow.v1 import (
     InnerWorkflowBlockV1,
+)
+from roboflow_workflows.core_steps.flow_control.openai_decisions_switch.v1 import (
+    OpenAIDecisionsSwitchBlockV1,
 )
 from roboflow_workflows.core_steps.flow_control.rate_limiter.v1 import (
     RateLimiterBlockV1,
@@ -445,6 +450,20 @@ if not ENABLE_TENSOR_DATA_REPRESENTATION:
 else:
     from roboflow_workflows.core_steps.math.cosine_similarity.v1_tensor import (
         CosineSimilarityBlockV1,
+    )
+
+# visual_search emits only dict/scalar/image outputs, so it needs no _tensor sibling.
+from roboflow_workflows.core_steps.integrations.roboflow.visual_search.v1 import (
+    RoboflowVisualSearchBlockV1,
+)
+
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.integrations.roboflow.visual_search_classifier.v1 import (
+        RoboflowVisualSearchClassifierBlockV1,
+    )
+else:
+    from roboflow_workflows.core_steps.integrations.roboflow.visual_search_classifier.v1_tensor import (
+        RoboflowVisualSearchClassifierBlockV1,
     )
 
 from roboflow_workflows.core_steps.models.foundation.anthropic_claude.v1 import (
@@ -586,6 +605,9 @@ from roboflow_workflows.core_steps.models.foundation.lmm_classifier.v1 import (
 from roboflow_workflows.core_steps.models.foundation.meta_vlm.v1 import MetaVlmBlockV1
 from roboflow_workflows.core_steps.models.foundation.meta_vlm.v2 import MetaVlmBlockV2
 from roboflow_workflows.core_steps.models.foundation.meta_vlm.v3 import MetaVlmBlockV3
+from roboflow_workflows.core_steps.models.foundation.mistral_vlm.v1 import (
+    MistralVlmBlockV1,
+)
 
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.models.foundation.moondream2.v1 import (
@@ -611,6 +633,9 @@ from roboflow_workflows.core_steps.models.foundation.openai.v6 import OpenAIBloc
 from roboflow_workflows.core_steps.models.foundation.openai.v7 import OpenAIBlockV7
 from roboflow_workflows.core_steps.models.foundation.openai_compatible.v1 import (
     OpenAICompatibleBlockV1,
+)
+from roboflow_workflows.core_steps.models.foundation.openai_decisions.v1 import (
+    OpenAIDecisionsBlockV1,
 )
 from roboflow_workflows.core_steps.models.foundation.openrouter.v1 import (
     OpenRouterBlockV1,
@@ -843,6 +868,14 @@ else:
         RoboflowKeypointDetectionModelBlockV3,
     )
 if ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.models.roboflow.embedding.v1_tensor import (
+        EmbeddingModelBlockV1,
+    )
+else:
+    from roboflow_workflows.core_steps.models.roboflow.embedding.v1 import (
+        EmbeddingModelBlockV1,
+    )
+if ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.models.roboflow.multi_class_classification.v1_tensor import (
         RoboflowClassificationModelBlockV1,
     )
@@ -865,6 +898,14 @@ if ENABLE_TENSOR_DATA_REPRESENTATION:
 else:
     from roboflow_workflows.core_steps.models.roboflow.multi_class_classification.v3 import (
         RoboflowClassificationModelBlockV3,
+    )
+if ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.models.roboflow.anomaly_detection.v1_tensor import (
+        AnomalyDetectionModelBlockV1,
+    )
+else:
+    from roboflow_workflows.core_steps.models.roboflow.anomaly_detection.v1 import (
+        AnomalyDetectionModelBlockV1,
     )
 if ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.models.roboflow.multi_label_classification.v1_tensor import (
@@ -894,9 +935,15 @@ if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.models.roboflow.action_recognition.v1 import (
         ActionRecognitionModelBlockV1,
     )
+    from roboflow_workflows.core_steps.models.roboflow.action_recognition.v2 import (
+        ActionRecognitionModelBlockV2,
+    )
 else:
     from roboflow_workflows.core_steps.models.roboflow.action_recognition.v1_tensor import (
         ActionRecognitionModelBlockV1,
+    )
+    from roboflow_workflows.core_steps.models.roboflow.action_recognition.v2_tensor import (
+        ActionRecognitionModelBlockV2,
     )
 if ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.models.roboflow.object_detection.v1_tensor import (
@@ -987,6 +1034,66 @@ else:
         ONVIFSinkBlockV1,
     )
 
+from roboflow_workflows.core_steps.sinks.roboflow.asset_library_attributes.v1 import (
+    RoboflowAssetLibraryAttributesBlockV1,
+)
+
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.sinks.roboflow.custom_metadata.v1 import (
+        RoboflowCustomMetadataBlockV1,
+    )
+else:
+    from roboflow_workflows.core_steps.sinks.roboflow.custom_metadata.v1_tensor import (
+        RoboflowCustomMetadataBlockV1,
+    )
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.sinks.roboflow.dataset_upload.v1 import (
+        RoboflowDatasetUploadBlockV1,
+    )
+else:
+    from roboflow_workflows.core_steps.sinks.roboflow.dataset_upload.v1_tensor import (
+        RoboflowDatasetUploadBlockV1,
+    )
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.sinks.roboflow.dataset_upload.v2 import (
+        RoboflowDatasetUploadBlockV2,
+    )
+else:
+    from roboflow_workflows.core_steps.sinks.roboflow.dataset_upload.v2_tensor import (
+        RoboflowDatasetUploadBlockV2,
+    )
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.sinks.roboflow.model_monitoring_inference_aggregator.v1 import (
+        ModelMonitoringInferenceAggregatorBlockV1,
+    )
+else:
+    from roboflow_workflows.core_steps.sinks.roboflow.model_monitoring_inference_aggregator.v1_tensor import (
+        ModelMonitoringInferenceAggregatorBlockV1,
+    )
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.sinks.roboflow.vision_events.v1 import (
+        RoboflowVisionEventsBlockV1,
+    )
+else:
+    from roboflow_workflows.core_steps.sinks.roboflow.vision_events.v1_tensor import (
+        RoboflowVisionEventsBlockV1,
+    )
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.sinks.roboflow.vision_events_bundle.v1 import (
+        VisionEventBundleSinkBlockV1,
+    )
+else:
+    from roboflow_workflows.core_steps.sinks.roboflow.vision_events_bundle.v1_tensor import (
+        VisionEventBundleSinkBlockV1,
+    )
+
+from roboflow_workflows.core_steps.integrations.databricks.availability import (
+    DATABRICKS_SQL_IMAGE_SOURCE_TYPE,
+    databricks_unavailability_reason,
+)
+from roboflow_workflows.core_steps.integrations.databricks.sql_image_source.v1 import (
+    DatabricksSQLImageSourceBlockV1,
+)
 from roboflow_workflows.core_steps.sinks.s3.v1 import S3SinkBlockV1
 from roboflow_workflows.core_steps.sinks.slack.notification.v1 import (
     SlackNotificationBlockV1,
@@ -1118,6 +1225,16 @@ else:
     from roboflow_workflows.core_steps.transformations.dynamic_crop.v1_tensor import (
         DynamicCropBlockV1,
     )
+
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.transformations.dynamic_crop.v2 import (
+        DynamicCropBlockV2,
+    )
+else:
+    from roboflow_workflows.core_steps.transformations.dynamic_crop.v2_tensor import (
+        DynamicCropBlockV2,
+    )
+
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.transformations.dynamic_zones.v1 import (
         DynamicZonesBlockV1,
@@ -1207,6 +1324,14 @@ else:
     )
 
 # Visualizers
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.visualizations.anomaly_heatmap.v1 import (
+        AnomalyHeatmapVisualizationBlockV1,
+    )
+else:
+    from roboflow_workflows.core_steps.visualizations.anomaly_heatmap.v1_tensor import (
+        AnomalyHeatmapVisualizationBlockV1,
+    )
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.visualizations.background_color.v1 import (
         BackgroundColorVisualizationBlockV1,
@@ -1410,6 +1535,9 @@ else:
         RichLabelVisualizationBlockV1,
     )
 
+from roboflow_workflows.core_steps.visualizations.action_recognition.v1 import (
+    ActionRecognitionVisualizationBlockV1,
+)
 from roboflow_workflows.core_steps.visualizations.text_display.v1 import (
     TextDisplayVisualizationBlockV1,
 )
@@ -1433,6 +1561,7 @@ else:
 
 from roboflow_workflows.execution_engine.entities.types import (
     ACTION_RECOGNITION_PREDICTION_KIND,
+    ACTION_RECOGNITION_RESULT_KIND,
     BAR_CODE_DETECTION_KIND,
     BOOLEAN_KIND,
     BYTES_KIND,
@@ -1521,6 +1650,7 @@ KINDS_SERIALIZERS = {
     IMAGE_KIND.name: serialise_image,
     VIDEO_METADATA_KIND.name: serialize_video_metadata_kind,
     ACTION_RECOGNITION_PREDICTION_KIND.name: serialize_action_recognition_prediction_kind,
+    ACTION_RECOGNITION_RESULT_KIND.name: serialize_action_recognition_result_kind,
     OBJECT_DETECTION_PREDICTION_KIND.name: serialise_sv_detections,
     INSTANCE_SEGMENTATION_PREDICTION_KIND.name: serialise_sv_detections,
     RLE_INSTANCE_SEGMENTATION_PREDICTION_KIND.name: serialise_rle_sv_detections,
@@ -1569,6 +1699,7 @@ KINDS_DESERIALIZERS = {
     IMAGE_KIND.name: deserialize_image_kind,
     VIDEO_METADATA_KIND.name: deserialize_video_metadata_kind,
     ACTION_RECOGNITION_PREDICTION_KIND.name: deserialize_action_recognition_prediction_kind,
+    ACTION_RECOGNITION_RESULT_KIND.name: deserialize_action_recognition_result_kind,
     OBJECT_DETECTION_PREDICTION_KIND.name: deserialize_detections_kind,
     INSTANCE_SEGMENTATION_PREDICTION_KIND.name: deserialize_detections_kind,
     RLE_INSTANCE_SEGMENTATION_PREDICTION_KIND.name: deserialize_rle_detections_kind,
@@ -1641,22 +1772,28 @@ def _should_filter_block(block_class: Type[WorkflowBlock]) -> bool:
         # 2. The full module path
         # 3. The block name from schema if available
         block_class_name = block_class.__name__.lower()
-        # Match against BOTH the canonical (`roboflow_workflows.*`) and the
-        # historic (`inference.core.workflows.*` / `inference.enterprise.*`)
-        # module paths. Operator-supplied WORKFLOW_DISABLED_BLOCK_PATTERNS
-        # values reference the historic paths; canonical paths appear here
-        # because `class.__module__` is left canonical for pickling.
-        canonical_module = block_class.__module__.lower()
-        legacy_module = to_legacy_module(block_class.__module__).lower()
+        # Match against the canonical (`roboflow_workflows.*`) module path and
+        # every historic one: `inference.core.workflows.*` /
+        # `inference.enterprise.*`, plus - for the Roboflow-platform blocks -
+        # the `inference.roboflow_workflows_plugin.*` path of 1.6.1-1.7.2.
+        # Operator-supplied WORKFLOW_DISABLED_BLOCK_PATTERNS values reference
+        # the historic paths; canonical paths appear here because
+        # `class.__module__` is left canonical for pickling.
+        module_names = [
+            block_class.__module__.lower(),
+            to_legacy_module(block_class.__module__).lower(),
+        ]
+        plugin_module = to_historic_plugin_module(block_class.__module__)
+        if plugin_module is not None:
+            module_names.append(plugin_module.lower())
         block_name = schema.get("name", "").lower()
 
         for pattern in WORKFLOW_DISABLED_BLOCK_PATTERNS:
             pattern_lower = pattern.lower()
             if (
                 pattern_lower in block_class_name
-                or pattern_lower in canonical_module
-                or pattern_lower in legacy_module
                 or pattern_lower in block_name
+                or any(pattern_lower in module for module in module_names)
             ):
                 return True
 
@@ -1672,17 +1809,23 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
     blocks = [
         AbsoluteStaticCropBlockV1,
         DynamicCropBlockV1,
+        DynamicCropBlockV2,
         DetectionsFilterBlockV1,
         DetectionOffsetBlockV1,
         PerClassConfidenceFilterBlockV1,
         DepthEstimationBlockV1,
+        RoboflowVisualSearchBlockV1,
+        RoboflowVisualSearchClassifierBlockV1,
         ByteTrackerBlockV1,
         RelativeStaticCropBlockV1,
         DetectionsTransformationBlockV1,
+        RoboflowDatasetUploadBlockV1,
+        RoboflowAssetLibraryAttributesBlockV1,
         ContinueIfBlockV1,
         InnerWorkflowBlockV1,
         RateLimiterBlockV1,
         SwitchCaseBlockV1,
+        OpenAIDecisionsSwitchBlockV1,
         PerspectiveCorrectionBlockV1,
         DeltaFilterBlockV1,
         CameraCalibrationBlockV1,
@@ -1708,6 +1851,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         SpaceXAIBlockV2,
         SpaceXAIBlockV3,
         CosineSimilarityBlockV1,
+        AnomalyHeatmapVisualizationBlockV1,
         BackgroundColorVisualizationBlockV1,
         BarcodeDetectorBlockV1,
         BlurVisualizationBlockV1,
@@ -1782,6 +1926,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         OpenAIBlockV5,
         OpenAIBlockV6,
         OpenAIBlockV7,
+        OpenAIDecisionsBlockV1,
         PathDeviationAnalyticsBlockV1,
         PathDeviationAnalyticsBlockV2,
         PixelateVisualizationBlockV1,
@@ -1791,6 +1936,10 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         PolygonZoneVisualizationBlockV1,
         QRCodeDetectorBlockV1,
         RoboflowClassificationModelBlockV1,
+        RoboflowCustomMetadataBlockV1,
+        ModelMonitoringInferenceAggregatorBlockV1,
+        RoboflowDatasetUploadBlockV2,
+        EmbeddingModelBlockV1,
         RoboflowInstanceSegmentationModelBlockV1,
         RoboflowKeypointDetectionModelBlockV1,
         RoboflowMultiLabelClassificationModelBlockV1,
@@ -1821,6 +1970,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         TrackClassLockBlockV1,
         TriangleVisualizationBlockV1,
         TextDisplayVisualizationBlockV1,
+        ActionRecognitionVisualizationBlockV1,
         VLMAsClassifierBlockV1,
         VLMAsDetectorBlockV1,
         YoloWorldModelBlockV1,
@@ -1850,9 +2000,11 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         RoboflowKeypointDetectionModelBlockV3,
         RoboflowClassificationModelBlockV2,
         RoboflowClassificationModelBlockV3,
+        AnomalyDetectionModelBlockV1,
         RoboflowMultiLabelClassificationModelBlockV2,
         RoboflowMultiLabelClassificationModelBlockV3,
         ActionRecognitionModelBlockV1,
+        ActionRecognitionModelBlockV2,
         RoboflowObjectDetectionModelBlockV2,
         RoboflowObjectDetectionModelBlockV3,
         VLMAsClassifierBlockV2,
@@ -1869,6 +2021,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         MetaVlmBlockV1,
         MetaVlmBlockV2,
         MetaVlmBlockV3,
+        MistralVlmBlockV1,
         GoogleGemmaBlockV1,
         GoogleGemmaBlockV2,
         GoogleGemmaBlockV3,
@@ -1898,6 +2051,8 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         Moondream2BlockV1,
         OverlapBlockV1,
         ONVIFSinkBlockV1,
+        RoboflowVisionEventsBlockV1,
+        VisionEventBundleSinkBlockV1,
         GLMOCRBlockV1,
         EasyOCRBlockV1,
         PPOCRBlockV1,
@@ -1910,6 +2065,10 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
     ]
     if SAM3_3D_OBJECTS_ENABLED:
         blocks.append(SegmentAnything3_3D_ObjectsBlockV1)
+    # Databricks is offered only where it can run: connector installed and the
+    # runtime policy allows it. `load_unavailable_blocks()` explains the rest.
+    if databricks_unavailability_reason() is None:
+        blocks.append(DatabricksSQLImageSourceBlockV1)
 
     # Filter blocks if any disable configuration is set
     if WORKFLOW_DISABLED_BLOCK_TYPES or WORKFLOW_DISABLED_BLOCK_PATTERNS:
@@ -1919,12 +2078,28 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
     return blocks
 
 
+def load_unavailable_blocks() -> Dict[str, str]:
+    """Map block types that exist in this release but are not offered here to the reason.
+
+    Returns:
+        Block type identifiers that ``load_blocks()`` left out on this server,
+        each with a human-readable explanation (missing optional dependency or
+        runtime policy).
+    """
+    unavailable: Dict[str, str] = {}
+    databricks_reason = databricks_unavailability_reason()
+    if databricks_reason is not None:
+        unavailable[DATABRICKS_SQL_IMAGE_SOURCE_TYPE] = databricks_reason
+    return unavailable
+
+
 def load_kinds() -> List[Kind]:
     return [
         WILDCARD_KIND,
         IMAGE_KIND,
         VIDEO_METADATA_KIND,
         ACTION_RECOGNITION_PREDICTION_KIND,
+        ACTION_RECOGNITION_RESULT_KIND,
         ROBOFLOW_MODEL_ID_KIND,
         ROBOFLOW_PROJECT_KIND,
         ROBOFLOW_SOLUTION_KIND,

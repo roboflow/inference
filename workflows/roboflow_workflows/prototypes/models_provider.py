@@ -105,7 +105,40 @@ class ModelsProvider(Protocol):
         disable_active_learning: Optional[bool] = None,
         active_learning_target_dataset: Optional[str] = None,
         inference_kwargs: Optional[Dict[str, Any]] = None,
+        include_anomaly_map: bool = False,
     ) -> List[dict]: ...
+
+    def run_image_embeddings(
+        self,
+        model_id: str,
+        images: List[Any],
+        api_key: Optional[str] = None,
+        output_type: str = "feature_vector",
+    ) -> dict: ...
+
+    def run_tensor_image_embeddings(
+        self,
+        model_id: str,
+        images: List[Any],
+        *,
+        input_color_format: str,
+        api_key: Optional[str] = None,
+        output_type: str = "feature_vector",
+    ) -> dict:
+        """Generate embeddings without serializing model inputs or outputs.
+
+        Args:
+            model_id: Previously registered classification model version.
+            images: Materialized CHW RGB tensors or HWC BGR NumPy images.
+            input_color_format: Color ordering of the supplied images.
+            api_key: Credential used to register the model.
+            output_type: Feature vector or pre-activation logits.
+
+        Returns:
+            Mapping with a batched tensor under ``embeddings`` and plain
+            compatibility metadata under ``embedding_info``.
+        """
+        ...
 
     def run_keypoints_detection(
         self,
@@ -262,6 +295,7 @@ class ModelsProvider(Protocol):
         request_model_id: Union[str, None, _Unset] = UNSET,
         multimask_output: Union[bool, None, _Unset] = UNSET,
         threshold: Union[float, None, _Unset] = UNSET,
+        format: Union[str, None, _Unset] = UNSET,
     ) -> List[Any]: ...
 
     def run_sam3_segmentation(

@@ -3,6 +3,7 @@ import math
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
+from functools import wraps
 from typing import (
     Any,
     Callable,
@@ -23,6 +24,7 @@ from roboflow_workflows.core_steps.common.keypoints import (
     KEYPOINT_PADDING_CLASS_NAME,
     validate_keypoints_padding,
 )
+from roboflow_workflows.errors import RuntimeInputError
 from roboflow_workflows.execution_engine.constants import (
     DETECTION_ID_KEY,
     HEIGHT_KEY,
@@ -68,7 +70,34 @@ from roboflow_workflows.prototypes.models_provider import (
 )
 from supervision.config import CLASS_NAME_DATA_FIELD, ORIENTED_BOX_COORDINATES
 
+from inference_models.errors import ModelInputError
+
 T = TypeVar("T")
+
+# Brittle but necessary: CLIP models signal a text prompt exceeding the context
+# length only via ModelInputError with this message (inference_models
+# clip/preprocessing.py and inference/models/clip/clip_model.py). Other
+# ModelInputErrors are usually server-side bugs and must stay 5xx.
+CLIP_TEXT_TOO_LONG_ERROR_MARKER = "too long for the model context length"
+
+
+def raise_runtime_input_error_on_clip_text_too_long(
+    run_locally: Callable[..., BlockResult],
+) -> Callable[..., BlockResult]:
+    @wraps(run_locally)
+    def wrapper(*args, **kwargs) -> BlockResult:
+        try:
+            return run_locally(*args, **kwargs)
+        except ModelInputError as error:
+            if CLIP_TEXT_TOO_LONG_ERROR_MARKER not in str(error):
+                raise
+            raise RuntimeInputError(
+                public_message=f"Text input of CLIP step is invalid. Details: {error}",
+                context="workflow_execution | step_execution",
+                inner_error=error,
+            ) from error
+
+    return wrapper
 
 
 def load_core_model(
@@ -396,6 +425,7 @@ def sv_detections_to_root_coordinates(
             ORIENTED_BOX_COORDINATES
         ] + np.asarray([shift_x, shift_y])
     if detections_copy.mask is not None:
+        source_mask_hw = tuple(detections_copy.mask.shape[1:])
         origin_mask_base = np.full((origin_height, origin_width), False)
         new_anchored_masks = np.array(
             [origin_mask_base.copy() for _ in detections_copy]
@@ -410,6 +440,19 @@ def sv_detections_to_root_coordinates(
                 original_mask
             )
         detections_copy.mask = new_anchored_masks
+        masks_moved = (
+            shift_x != 0
+            or shift_y != 0
+            or source_mask_hw != (origin_height, origin_width)
+        )
+        if masks_moved and RLE_MASK_KEY_IN_SV_DETECTIONS in detections_copy.data:
+            # The stored RLE encodes the source canvas: re-encode the re-anchored
+            # masks so the serialised RLE lines up with the root boxes. RLE-only
+            # predictions (`mask=None`) pass through untouched, as in
+            # `scale_sv_detections`.
+            detections_copy.data[RLE_MASK_KEY_IN_SV_DETECTIONS] = (
+                _dense_masks_to_coco_rle(masks=new_anchored_masks)
+            )
     new_root_metadata = ImageParentMetadata(
         parent_id=root_parent_id,
         origin_coordinates=OriginCoordinatesSystem(
@@ -467,6 +510,24 @@ def grab_non_batch_parameters(operations_parameters: Dict[str, Any]) -> Dict[str
         for key, value in operations_parameters.items()
         if not isinstance(value, Batch)
     }
+
+
+def _dense_masks_to_coco_rle(masks: np.ndarray) -> np.ndarray:
+    """Encode each ``(H, W)`` mask as COCO RLE with string counts, empty masks
+    included, so the result stays aligned with the detections."""
+    # pycocotools is not a base dependency - it ships with the extras that
+    # produce RLE predictions - so keep the import deferred and only reach it
+    # when RLE masks are actually involved.
+    from pycocotools import mask as mask_utils
+
+    rle_masks = []
+    for mask in masks:
+        rle_mask = mask_utils.encode(np.asfortranarray(mask.astype(np.uint8)))
+        if isinstance(rle_mask["counts"], bytes):
+            rle_mask["counts"] = rle_mask["counts"].decode("utf-8")
+        rle_masks.append(rle_mask)
+    encoded_masks = np.array(rle_masks, dtype=object)
+    return encoded_masks
 
 
 def scale_sv_detections(
@@ -559,13 +620,6 @@ def scale_sv_detections(
         scaled_w = max(1, scaled_w)
         scaled_h = max(1, scaled_h)
         if (scaled_w, scaled_h) != original_mask_size_wh:
-            rle_masks_present = RLE_MASK_KEY_IN_SV_DETECTIONS in detections_copy.data
-            if rle_masks_present:
-                # pycocotools is not a base dependency - it ships with the extras
-                # that produce RLE predictions - so keep the import deferred and
-                # only reach it when RLE masks are actually involved.
-                from pycocotools import mask as mask_utils
-
             resized_masks = np.array(
                 [
                     cv2.resize(
@@ -577,20 +631,12 @@ def scale_sv_detections(
                 ]
             )
             detections_copy.mask = resized_masks
-            if rle_masks_present:
+            if RLE_MASK_KEY_IN_SV_DETECTIONS in detections_copy.data:
                 # Source RLE counts encode the old canvas and cannot be scaled
                 # arithmetically. Re-encode every resized mask, including valid
                 # all-zero masks, to preserve detection-to-RLE alignment.
-                resized_rle_masks = []
-                for detection_mask in resized_masks:
-                    rle_mask = mask_utils.encode(
-                        np.asfortranarray(detection_mask.astype(np.uint8))
-                    )
-                    if isinstance(rle_mask["counts"], bytes):
-                        rle_mask["counts"] = rle_mask["counts"].decode("utf-8")
-                    resized_rle_masks.append(rle_mask)
-                detections_copy.data[RLE_MASK_KEY_IN_SV_DETECTIONS] = np.array(
-                    resized_rle_masks, dtype=object
+                detections_copy.data[RLE_MASK_KEY_IN_SV_DETECTIONS] = (
+                    _dense_masks_to_coco_rle(masks=resized_masks)
                 )
 
     if POLYGON_KEY_IN_SV_DETECTIONS in detections_copy.data:

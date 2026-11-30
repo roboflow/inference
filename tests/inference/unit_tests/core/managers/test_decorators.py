@@ -1,5 +1,7 @@
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from inference.core.managers.base import ModelManager
 from inference.core.managers.decorators import fixed_size_cache
 from inference.core.managers.decorators.base import ModelManagerDecorator
@@ -12,6 +14,7 @@ from inference.core.managers.model_load_collector import (
     current_request_path,
     request_model_ids,
 )
+from inference.core.models.embeddings import model_cache_key
 
 
 def test_model_manager_decorator_records_request_metadata_for_warm_model() -> None:
@@ -99,6 +102,32 @@ def test_fixed_size_cache_skips_online_authorization_in_offline_mode() -> None:
     assert "some/1" in model_manager.models()
 
 
+def test_nested_decorators_refresh_native_embedding_model_cache() -> None:
+    embedding_key = model_cache_key("some/1", ["image_embeddings"], "logits")
+    model = MagicMock()
+    result = {"embeddings": object(), "embedding_info": {"output_type": "logits"}}
+    model.run_tensor_native_embeddings.return_value = result
+    base_manager = ModelManager(model_registry=MagicMock())
+    base_manager._models = {embedding_key: model, "other/1": MagicMock()}
+    decorator = WithFixedSizeCache(
+        LockedLoadModelManagerDecorator(base_manager), max_size=2
+    )
+    images = [object()]
+
+    actual = decorator.run_tensor_native_embeddings(
+        model_id=embedding_key,
+        images=images,
+        output_type="logits",
+        input_color_format="rgb",
+    )
+
+    assert actual is result
+    assert list(decorator._key_queue) == ["other/1", embedding_key]
+    model.run_tensor_native_embeddings.assert_called_once_with(
+        images=images, output_type="logits", input_color_format="rgb"
+    )
+
+
 def test_nested_decorators_record_request_metadata_for_warm_model() -> None:
     base_manager = ModelManager(model_registry=MagicMock())
     base_manager._models = {"some/1": MagicMock()}
@@ -120,3 +149,22 @@ def test_nested_decorators_record_request_metadata_for_warm_model() -> None:
     assert description.request_aliases == []
     assert description.request_paths == ["/infer/object_detection"]
     assert ids.get_ids() == {"some/1"}
+
+
+@pytest.mark.parametrize("disk_cache_cleanup", [True, False])
+def test_fixed_size_cache_clear_passes_disk_cache_cleanup_to_models(
+    disk_cache_cleanup: bool,
+) -> None:
+    # given
+    model_manager = ModelManager(model_registry=MagicMock())
+    model = MagicMock()
+    model_manager._models = {"some/1": model}
+    decorator = WithFixedSizeCache(model_manager, max_size=8)
+
+    # when
+    with patch.object(fixed_size_cache, "DISK_CACHE_CLEANUP", disk_cache_cleanup):
+        decorator.clear()
+
+    # then
+    model.clear_cache.assert_called_once_with(delete_from_disk=disk_cache_cleanup)
+    assert model_manager.models() == {}

@@ -3,12 +3,8 @@ from typing import Any, List
 from unittest import mock
 
 import pytest
-
-from inference.core.cache import MemoryCache
-from inference.roboflow_workflows_plugin.sinks.asset_library_attributes import (
-    v1,
-)
-from inference.roboflow_workflows_plugin.sinks.asset_library_attributes.v1 import (
+from roboflow_workflows.core_steps.sinks.roboflow.asset_library_attributes import v1
+from roboflow_workflows.core_steps.sinks.roboflow.asset_library_attributes.v1 import (
     SKIPPED_EMPTY_UPDATE_MESSAGE,
     UPDATE_SUCCESS_MESSAGE,
     BlockManifest,
@@ -18,6 +14,8 @@ from inference.roboflow_workflows_plugin.sinks.asset_library_attributes.v1 impor
     _normalize_to_per_row,
     build_effective_updates,
 )
+
+from inference.core.cache import MemoryCache
 from inference.core.workflows.execution_engine.entities.base import Batch
 
 
@@ -26,28 +24,33 @@ def make_batch(content: List[Any]) -> Batch:
 
 
 @pytest.fixture
-def block() -> RoboflowAssetLibraryAttributesBlockV1:
+def platform_client() -> mock.MagicMock:
+    platform_client = mock.MagicMock()
+    platform_client.batch_update_image_metadata_at_roboflow.return_value = {
+        "taskId": "task-123"
+    }
+    platform_client.update_image_metadata_at_roboflow.return_value = {"status": "ok"}
+    return platform_client
+
+
+@pytest.fixture
+def block(platform_client) -> RoboflowAssetLibraryAttributesBlockV1:
     return RoboflowAssetLibraryAttributesBlockV1(
         cache=MemoryCache(),
         api_key="my_api_key",
         update_attributes_offloader=None,
+        platform_client=platform_client,
     )
 
 
 @pytest.fixture
-def mocked_v1():
-    with (
-        mock.patch.object(v1, "get_workspace_name") as workspace_mock,
-        mock.patch.object(v1, "batch_update_image_metadata_at_roboflow") as batch_mock,
-        mock.patch.object(v1, "update_image_metadata_at_roboflow") as single_mock,
-    ):
+def mocked_v1(platform_client):
+    with mock.patch.object(v1, "get_workspace_name") as workspace_mock:
         workspace_mock.return_value = "my-workspace"
-        batch_mock.return_value = {"taskId": "task-123"}
-        single_mock.return_value = {"status": "ok"}
         yield SimpleNamespace(
             workspace=workspace_mock,
-            update_batch=batch_mock,
-            update_single=single_mock,
+            update_batch=platform_client.batch_update_image_metadata_at_roboflow,
+            update_single=platform_client.update_image_metadata_at_roboflow,
         )
 
 
@@ -313,6 +316,65 @@ def test_normalize_to_per_row_list_with_batch_values() -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    "key, expected_key",
+    [
+        ("counts_per_class.traffic light", "counts_per_class.traffic_light"),
+        ("counts_per_class.a\\.b", "counts_per_class.a_.b"),
+        ("counts_per_class/person", "counts_per_class_person"),
+        (".hidden", "_.hidden"),
+        ("already_valid.key_1", "already_valid.key_1"),
+        (3, "3"),
+    ],
+)
+def test_build_effective_updates_normalizes_metadata_keys(
+    key: Any, expected_key: str
+) -> None:
+    effective = build_effective_updates(
+        source_ids=make_batch(["img-1"]),
+        metadata={key: 1},
+        tags=["My Tag/1"],
+    )
+
+    assert effective.updates == [
+        {"imageId": "img-1", "metadata": {expected_key: 1}, "addTags": ["My Tag/1"]}
+    ]
+
+
+@pytest.mark.parametrize(
+    "metadata, expected_message",
+    [
+        (
+            {"this_key": 1, "this key": 2},
+            'Sanitizing Asset Library metadata key "this key" to "this_key" failed as '
+            'there is already a key named "this_key". Please sanitize your keys yourself.',
+        ),
+        (
+            {"this key": 1, "this_key": 2},
+            'Sanitizing Asset Library metadata key "this key" to "this_key" failed as '
+            'there is already a key named "this_key". Please sanitize your keys yourself.',
+        ),
+        (
+            {"this key": 1, "this/key": 2},
+            'Sanitizing Asset Library metadata key "this key" to "this_key" failed as '
+            'key "this/key" sanitizes to "this_key" as well. '
+            "Please sanitize your keys yourself.",
+        ),
+    ],
+)
+def test_build_effective_updates_raises_when_normalized_metadata_keys_collide(
+    metadata: dict, expected_message: str
+) -> None:
+    with pytest.raises(ValueError) as error:
+        build_effective_updates(
+            source_ids=make_batch(["img-1"]),
+            metadata=metadata,
+            tags=None,
+        )
+
+    assert str(error.value) == expected_message
+
+
 def test_build_effective_updates_resolves_batch_values_in_metadata_and_tags() -> None:
     effective = build_effective_updates(
         source_ids=make_batch(["img-1", "img-2"]),
@@ -326,7 +388,9 @@ def test_build_effective_updates_resolves_batch_values_in_metadata_and_tags() ->
     ]
 
 
-def test_run_uses_injected_offloader_instead_of_calling_api(mocked_v1) -> None:
+def test_run_uses_injected_offloader_instead_of_calling_api(
+    mocked_v1, platform_client
+) -> None:
     offloader = mock.MagicMock(
         return_value={"error_status": False, "message": "queued"}
     )
@@ -334,6 +398,7 @@ def test_run_uses_injected_offloader_instead_of_calling_api(mocked_v1) -> None:
         cache=MemoryCache(),
         api_key="my_api_key",
         update_attributes_offloader=offloader,
+        platform_client=platform_client,
     )
 
     result = block.run(
@@ -355,3 +420,18 @@ def test_run_uses_injected_offloader_instead_of_calling_api(mocked_v1) -> None:
         {"error_status": False, "message": "queued"},
         {"error_status": False, "message": "queued"},
     ]
+
+
+def test_workspace_is_resolved_through_the_platform_client(platform_client) -> None:
+    platform_client.get_roboflow_workspace.return_value = "ws-from-api"
+    cache = MemoryCache()
+
+    first = v1.get_workspace_name(
+        api_key="my_api_key", cache=cache, platform_client=platform_client
+    )
+    second = v1.get_workspace_name(
+        api_key="my_api_key", cache=cache, platform_client=platform_client
+    )
+
+    assert first == second == "ws-from-api"
+    platform_client.get_roboflow_workspace.assert_called_once_with(api_key="my_api_key")

@@ -372,6 +372,8 @@ LMM_ENABLED = str2bool(os.getenv("LMM_ENABLED", False))
 
 COSMOS3_ENABLED = str2bool(os.getenv("COSMOS3_ENABLED", True))
 
+VJEPA2_1_ENABLED = str2bool(os.getenv("VJEPA2_1_ENABLED", True))
+
 QWEN_2_5_ENABLED = str2bool(os.getenv("QWEN_2_5_ENABLED", True))
 
 QWEN_3_ENABLED = str2bool(os.getenv("QWEN_3_ENABLED", True))
@@ -425,6 +427,15 @@ VIDEO_DOWNLOAD_TIMEOUT_SECONDS = float(
 # a clip is a model call, so this bounds the time one request can hold the
 # server, which the size cap alone does not. -1 removes the limit.
 MAX_VIDEO_DURATION_SECONDS = float(os.getenv("MAX_VIDEO_DURATION_SECONDS", "600"))
+ACTION_RECOGNITION_PROCESSING_TIMEOUT_SECONDS = float(
+    os.getenv("ACTION_RECOGNITION_PROCESSING_TIMEOUT_SECONDS", "600")
+)
+MAX_ACTION_RECOGNITION_CANDIDATES = int(
+    os.getenv("MAX_ACTION_RECOGNITION_CANDIDATES", "250000")
+)
+MAX_ACTION_RECOGNITION_RESPONSE_BYTES = int(
+    os.getenv("MAX_ACTION_RECOGNITION_RESPONSE_BYTES", str(64 * 1024 * 1024))
+)
 
 MAX_INFERENCE_MODELS_CACHE_SIZE_MB = int(
     os.getenv("MAX_INFERENCE_MODELS_CACHE_SIZE_MB", "-1")
@@ -609,6 +620,29 @@ if OFFLINE_MODE and (LAMBDA or GCP_SERVERLESS):
         "deployments - authentication and usage accounting require API "
         "connectivity. Unset OFFLINE_MODE for serverless runtimes."
     )
+
+# Databricks SQL Image Source block. DATABRICKS_SQL_IMAGE_SOURCE_ENABLED is the
+# rollout switch: unset, the block is enabled on self-hosted servers and
+# disabled on the Roboflow hosted platform (GCP_SERVERLESS / LAMBDA); an
+# explicit value wins everywhere. Like every variable here it is read at
+# startup, so changing it is a redeployment, not a live kill switch. The block
+# refuses warehouse hosts that resolve to non-global addresses unless an
+# operator opts in, and the byte / pixel budgets apply per block invocation.
+DATABRICKS_SQL_IMAGE_SOURCE_ENABLED = str2bool(
+    os.getenv("DATABRICKS_SQL_IMAGE_SOURCE_ENABLED", not (GCP_SERVERLESS or LAMBDA))
+)
+ALLOW_DATABRICKS_WORKFLOWS_SOURCE_TO_NON_GLOBAL_ADDRESSES = str2bool(
+    os.getenv("ALLOW_DATABRICKS_WORKFLOWS_SOURCE_TO_NON_GLOBAL_ADDRESSES", False)
+)
+DATABRICKS_SQL_IMAGE_SOURCE_MAX_RUN_BYTES = int(
+    os.getenv("DATABRICKS_SQL_IMAGE_SOURCE_MAX_RUN_BYTES", 1024 * 1024 * 1024)
+)
+DATABRICKS_SQL_IMAGE_SOURCE_MAX_IMAGE_BYTES = int(
+    os.getenv("DATABRICKS_SQL_IMAGE_SOURCE_MAX_IMAGE_BYTES", 32 * 1024 * 1024)
+)
+DATABRICKS_SQL_IMAGE_SOURCE_MAX_IMAGE_PIXELS = int(
+    os.getenv("DATABRICKS_SQL_IMAGE_SOURCE_MAX_IMAGE_PIXELS", 25_000_000)
+)
 
 # This variable affects extra headers passed to new weights provider created for
 # `inference-models` - only effective when `USE_INFERENCE_MODELS` is True and
@@ -1068,6 +1102,12 @@ elif (
     )
     WORKFLOWS_STEP_EXECUTION_MODE = "local"
 WORKFLOWS_MAX_CONCURRENT_STEPS = int(os.getenv("WORKFLOWS_MAX_CONCURRENT_STEPS", "8"))
+MAX_CONCURRENT_INFERENCE_REQUESTS = int(
+    os.getenv("MAX_CONCURRENT_INFERENCE_REQUESTS", "0")
+)
+CONCURRENT_INFERENCE_REQUESTS_QUEUE_TIMEOUT = float(
+    os.getenv("CONCURRENT_INFERENCE_REQUESTS_QUEUE_TIMEOUT", "30")
+)
 WORKFLOWS_MAX_INNER_WORKFLOW_DEPTH = int(
     os.getenv("WORKFLOWS_MAX_INNER_WORKFLOW_DEPTH", "4")
 )
@@ -1265,6 +1305,9 @@ DOCKER_SOCKET_PATH: Optional[str] = os.getenv("DOCKER_SOCKET_PATH")
 
 ENABLE_WORKFLOWS_PROFILING = str2bool(os.getenv("ENABLE_WORKFLOWS_PROFILING", "False"))
 WORKFLOWS_PROFILER_BUFFER_SIZE = int(os.getenv("WORKFLOWS_PROFILER_BUFFER_SIZE", "64"))
+WORKFLOWS_PROFILING_DIRECTORY = os.getenv(
+    "WORKFLOWS_PROFILING_DIRECTORY", "./inference_profiling"
+)
 WORKFLOWS_DEFINITION_CACHE_EXPIRY = int(
     os.getenv("WORKFLOWS_DEFINITION_CACHE_EXPIRY", 15 * 60)
 )
@@ -1348,21 +1391,7 @@ if LOAD_ENTERPRISE_BLOCKS:
             [ENTERPRISE_BLOCKS_PLUGIN] + _workflows_plugins
         )
 
-# The Roboflow-platform blocks (dataset upload, custom metadata, model
-# monitoring, vision events, asset-library attributes, visual search) live in
-# their own package so `inference/core/workflows` stops importing
-# `roboflow_api` and `active_learning`. They are always listed - they were
-# always part of the core block set - so there is no enable flag to honour;
-# the block-DISABLE policy (WORKFLOW_DISABLED_BLOCK_TYPES / _PATTERNS) is
-# applied inside the plugin's load_blocks(), exactly as the core loader does.
-# NORMALISED (not just prepended-if-absent) after the enterprise expansion:
-# any occurrence already in WORKFLOWS_PLUGINS - wherever it sits, e.g. because
-# an operator listed it explicitly - is removed and the plugin is prepended
-# exactly once, so the resulting order is always roboflow -> enterprise ->
-# user plugins, matching the historical core-then-enterprise ordering of
-# `load_workflow_blocks()`. Only prepending when absent would leave an
-# explicitly-listed entry wherever the operator put it (e.g. after enterprise,
-# or after a custom plugin), silently violating that order.
+# Listed once, first: the stub loads no blocks but initialises the host in children.
 ROBOFLOW_BLOCKS_PLUGIN = "inference.roboflow_workflows_plugin.loader"
 _workflows_plugins = [
     plugin
@@ -1390,6 +1419,19 @@ TRANSIENT_ROBOFLOW_API_ERRORS_RETRY_INTERVAL = int(
 ROBOFLOW_API_REQUEST_TIMEOUT = os.getenv("ROBOFLOW_API_REQUEST_TIMEOUT", "120")
 if ROBOFLOW_API_REQUEST_TIMEOUT:
     ROBOFLOW_API_REQUEST_TIMEOUT = int(ROBOFLOW_API_REQUEST_TIMEOUT)
+# Timeout (seconds) of a POST to the Roboflow API proxy (`apiproxy/...`,
+# `api-proxy/...`), which waits on a third-party model's answer. Unset, it is
+# ROBOFLOW_API_REQUEST_TIMEOUT. A deployment that runs batch jobs on large models
+# can wait longer for those answers than for the rest of the Roboflow API.
+# Empty or blank, it is unset.
+ROBOFLOW_API_PROXY_REQUEST_TIMEOUT = os.getenv(
+    "ROBOFLOW_API_PROXY_REQUEST_TIMEOUT", ""
+).strip()
+ROBOFLOW_API_PROXY_REQUEST_TIMEOUT = (
+    int(ROBOFLOW_API_PROXY_REQUEST_TIMEOUT)
+    if ROBOFLOW_API_PROXY_REQUEST_TIMEOUT
+    else ROBOFLOW_API_REQUEST_TIMEOUT
+)
 
 
 # Control SSL certificate verification for requests to the Roboflow API
@@ -1436,7 +1478,12 @@ HOT_MODELS_QUEUE_LOCK_ACQUIRE_TIMEOUT = float(
 # 1440 -> ~5G
 # 1600 -> ~10G
 # 2048 -> ~22G
-RFDETR_ONNX_MAX_RESOLUTION = int(os.getenv("RFDETR_ONNX_MAX_RESOLUTION", "1600"))
+# 0 (or negative) disables the cap — mirrored by inference_models'
+# RFDETR_MAX_INPUT_RESOLUTION default so both load paths agree.
+_RFDETR_ONNX_MAX_RESOLUTION_RAW = int(os.getenv("RFDETR_ONNX_MAX_RESOLUTION", "1600"))
+RFDETR_ONNX_MAX_RESOLUTION = (
+    _RFDETR_ONNX_MAX_RESOLUTION_RAW if _RFDETR_ONNX_MAX_RESOLUTION_RAW > 0 else None
+)
 
 # Timeout in seconds for resolving asynchronous workflow / RF-DETR stream
 # pipeline futures on the main execution path.
@@ -1481,6 +1528,10 @@ WEBRTC_MODAL_WATCHDOG_TIMEMOUT = int(os.getenv("WEBRTC_MODAL_WATCHDOG_TIMEMOUT",
 # seconds
 WEBRTC_MODAL_FUNCTION_TIME_LIMIT = int(
     os.getenv("WEBRTC_MODAL_FUNCTION_TIME_LIMIT", "3600")
+)
+# Separate budget for imports, model downloads and compilation before inputs.
+WEBRTC_MODAL_FUNCTION_STARTUP_TIMEOUT = int(
+    os.getenv("WEBRTC_MODAL_FUNCTION_STARTUP_TIMEOUT", "3600")
 )
 # seconds
 WEBRTC_MODAL_FUNCTION_MAX_TIME_LIMIT = int(

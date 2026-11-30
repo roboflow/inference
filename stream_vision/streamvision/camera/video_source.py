@@ -1,4 +1,5 @@
 import logging
+import math
 import os
 import random
 import time
@@ -16,6 +17,7 @@ from streamvision.camera.buffer_strategies import (
     BufferConsumptionStrategy,
     BufferFillingStrategy,
 )
+from streamvision.camera.capture_properties import apply_capture_properties
 from streamvision.camera.entities import (
     SourceProperties,
     StatusUpdate,
@@ -28,6 +30,7 @@ from streamvision.camera.exceptions import (
     EndOfStreamError,
     StreamOperationNotAllowedError,
 )
+from streamvision.camera.fourcc import parse_fourcc
 from streamvision.camera.source_reference_sanitizer import (
     redact_credentials_in_text,
     sanitize_source_reference,
@@ -162,10 +165,10 @@ class CV2VideoFrameProducer(VideoFrameProducer):
     def retrieve(self) -> Tuple[bool, ndarray]:
         return self.stream.retrieve()
 
-    def initialize_source_properties(self, properties: Dict[str, float]) -> None:
-        for property_id, value in properties.items():
-            cv2_id = getattr(cv2, "CAP_PROP_" + property_id.upper())
-            self.stream.set(cv2_id, value)
+    def initialize_source_properties(
+        self, properties: Dict[str, Union[float, str]]
+    ) -> None:
+        apply_capture_properties(self.stream, properties=properties)
 
     def discover_source_properties(self) -> SourceProperties:
         width = int(self.stream.get(cv2.CAP_PROP_FRAME_WIDTH))
@@ -187,6 +190,29 @@ class CV2VideoFrameProducer(VideoFrameProducer):
             fps=fps,
             timestamp_created=timestamp_created,
         )
+
+    def _verify_camera_mode(self, properties: Dict[str, Union[float, str]]) -> None:
+        for name, requested in properties.items():
+            name = name.lower()
+            if name not in {"fourcc", "frame_width", "frame_height", "fps"}:
+                continue
+
+            expected = parse_fourcc(requested) if name == "fourcc" else requested
+            effective = self.stream.get(getattr(cv2, "CAP_PROP_" + name.upper()))
+            # UVC commonly reports rounded NTSC rates rather than exact fractions.
+            tolerance = 0.001 if name == "fps" else 0
+            try:
+                matches = expected is not None and math.isclose(
+                    float(expected), float(effective), rel_tol=0, abs_tol=tolerance
+                )
+            except (TypeError, ValueError, OverflowError):
+                matches = False
+            if not matches:
+                raise ValueError(
+                    f"cv2 camera mode mismatch: {name}: requested {requested!r}, "
+                    f"effective {effective!r}. Native capture is unavailable and "
+                    "the CPU fallback cannot honor the requested camera mode."
+                )
 
     def release(self):
         self.stream.release()
@@ -299,7 +325,7 @@ class VideoSource:
         adaptive_mode_reader_pace_tolerance: float = DEFAULT_ADAPTIVE_MODE_READER_PACE_TOLERANCE,
         minimum_adaptive_mode_samples: int = DEFAULT_MINIMUM_ADAPTIVE_MODE_SAMPLES,
         maximum_adaptive_frames_dropped_in_row: int = DEFAULT_MAXIMUM_ADAPTIVE_FRAMES_DROPPED_IN_ROW,
-        video_source_properties: Optional[Dict[str, float]] = None,
+        video_source_properties: Optional[Dict[str, Union[float, str]]] = None,
         source_id: Optional[int] = None,
         desired_fps: Optional[Union[float, int]] = None,
         allow_tensor_frames: bool = False,
@@ -460,7 +486,7 @@ class VideoSource:
         status_update_handlers: List[Callable[[StatusUpdate], None]],
         buffer_consumption_strategy: Optional[BufferConsumptionStrategy],
         video_consumer: "VideoConsumer",
-        video_source_properties: Optional[Dict[str, float]],
+        video_source_properties: Optional[Dict[str, Union[float, str]]],
         source_id: Optional[int],
         allow_tensor_frames: bool = False,
     ):
@@ -752,7 +778,13 @@ class VideoSource:
                 )
                 self._video = CV2VideoFrameProducer(self._stream_reference)
                 self._initialise_selected_video()
-            self._video_consumer.reset(source_properties=self._source_properties)
+            self._video_consumer.reset(
+                source_properties=self._source_properties,
+                initial_seek=any(
+                    str(key).lower().startswith("pos_")
+                    for key in self._video_source_properties
+                ),
+            )
             if self._source_properties.is_file:
                 self._set_file_mode_consumption_strategies()
             else:
@@ -780,6 +812,13 @@ class VideoSource:
                 classification_text=underlying_error,
             )
         self._video.initialize_source_properties(self._video_source_properties)
+        if (
+            type(self._video) is CV2VideoFrameProducer
+            and ENABLE_TENSOR_DATA_REPRESENTATION
+            and not callable(self._stream_reference)
+            and _consumes_camera_on_jetson(video=self._stream_reference)
+        ):
+            self._video._verify_camera_mode(self._video_source_properties)
         self._source_properties = self._video.discover_source_properties()
 
     def _interrupt_video(self) -> None:
@@ -1019,6 +1058,8 @@ class VideoConsumer:
         self._desired_fps = desired_fps
         self._declared_source_fps = None
         self._is_source_video_file = None
+        self._source_total_frames: Optional[int] = None
+        self._initial_seek = False
         self._timestamp_created: Optional[datetime] = None
         self._status_update_handlers = status_update_handlers
         self._next_frame_from_video_to_accept = 1
@@ -1028,7 +1069,21 @@ class VideoConsumer:
     def buffer_filling_strategy(self) -> Optional[BufferFillingStrategy]:
         return self._buffer_filling_strategy
 
-    def reset(self, source_properties: SourceProperties) -> None:
+    def reset(
+        self, source_properties: SourceProperties, *, initial_seek: bool = False
+    ) -> None:
+        """Prepare the consumer for a fresh start of the video source.
+
+        Frame numbering continues across resets, so the source frame count is
+        withheld once it no longer matches the frame position.
+
+        Args:
+            source_properties: Properties of the (re)opened source.
+            initial_seek: Whether the source was opened at a seek position.
+        """
+        self._initial_seek = initial_seek
+        if self._frame_counter > 0 or initial_seek:
+            self._source_total_frames = None
         if source_properties.is_file:
             self._set_file_mode_buffering_strategies()
         else:
@@ -1059,6 +1114,12 @@ class VideoConsumer:
             self._is_source_video_file = source_properties.is_file
             self._declared_source_fps = source_properties.fps
             self._timestamp_created = source_properties.timestamp_created
+            if (
+                source_properties.is_file
+                and source_properties.total_frames > 0
+                and not self._initial_seek
+            ):
+                self._source_total_frames = source_properties.total_frames
 
         if self._timestamp_created:
             frame_timestamp = self._timestamp_created + timedelta(
@@ -1175,36 +1236,38 @@ class VideoConsumer:
             return True
         self._adaptive_frames_dropped_in_row = 0
         if (
-            not buffer.full()
-            or self._buffer_filling_strategy is BufferFillingStrategy.WAIT
+            buffer.full()
+            and self._buffer_filling_strategy is not BufferFillingStrategy.WAIT
         ):
-            return decode_video_frame_to_buffer(
-                frame_timestamp=frame_timestamp,
-                frame_id=self._frame_counter,
-                video=video,
-                buffer=buffer,
-                decoding_pace_monitor=self._decoding_pace_monitor,
-                source_id=source_id,
-                declared_source_fps=declared_source_fps,
-                measured_source_fps=measured_source_fps,
-                comes_from_video_file=is_source_video_file,
-            )
-        if self._buffer_filling_strategy in DROP_OLDEST_STRATEGIES:
-            return self._process_stream_frame_dropping_oldest(
-                frame_timestamp=frame_timestamp,
-                video=video,
-                buffer=buffer,
-                source_id=source_id,
-                is_video_file=is_source_video_file,
-            )
-        send_frame_drop_update(
+            if self._buffer_filling_strategy in DROP_OLDEST_STRATEGIES:
+                drop_single_frame_from_buffer(
+                    buffer=buffer,
+                    cause="DROP_OLDEST strategy",
+                    status_update_handlers=self._status_update_handlers,
+                )
+            else:
+                send_frame_drop_update(
+                    frame_timestamp=frame_timestamp,
+                    frame_id=self._frame_counter,
+                    cause="DROP_LATEST strategy",
+                    status_update_handlers=self._status_update_handlers,
+                    source_id=source_id,
+                )
+                return True
+
+        decoded = decode_video_frame_to_buffer(
             frame_timestamp=frame_timestamp,
             frame_id=self._frame_counter,
-            cause="DROP_LATEST strategy",
-            status_update_handlers=self._status_update_handlers,
+            video=video,
+            buffer=buffer,
+            decoding_pace_monitor=self._decoding_pace_monitor,
             source_id=source_id,
+            declared_source_fps=declared_source_fps,
+            measured_source_fps=measured_source_fps,
+            comes_from_video_file=is_source_video_file,
+            total_frames=self._source_total_frames,
         )
-        return True
+        return decoded
 
     def _frame_should_be_adaptively_dropped(
         self, declared_source_fps: Optional[float], buffer: Queue
@@ -1277,29 +1340,6 @@ class VideoConsumer:
             # we are too fast for the reader - time to save compute on decoding
             return True
         return False
-
-    def _process_stream_frame_dropping_oldest(
-        self,
-        frame_timestamp: datetime,
-        video: VideoFrameProducer,
-        buffer: Queue,
-        source_id: Optional[int],
-        is_video_file: bool,
-    ) -> bool:
-        drop_single_frame_from_buffer(
-            buffer=buffer,
-            cause="DROP_OLDEST strategy",
-            status_update_handlers=self._status_update_handlers,
-        )
-        return decode_video_frame_to_buffer(
-            frame_timestamp=frame_timestamp,
-            frame_id=self._frame_counter,
-            video=video,
-            buffer=buffer,
-            decoding_pace_monitor=self._decoding_pace_monitor,
-            source_id=source_id,
-            comes_from_video_file=is_video_file,
-        )
 
 
 def get_from_queue(
@@ -1410,6 +1450,7 @@ def decode_video_frame_to_buffer(
     declared_source_fps: Optional[float] = None,
     measured_source_fps: Optional[float] = None,
     comes_from_video_file: Optional[bool] = None,
+    total_frames: Optional[int] = None,
 ) -> bool:
     success, image = video.retrieve()
     if not success:
@@ -1423,6 +1464,7 @@ def decode_video_frame_to_buffer(
         measured_fps=measured_source_fps,
         source_id=source_id,
         comes_from_video_file=comes_from_video_file,
+        total_frames=total_frames,
     )
     buffer.put(video_frame)
     return True

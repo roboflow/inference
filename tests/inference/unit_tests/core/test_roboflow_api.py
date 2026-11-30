@@ -1,7 +1,8 @@
 import json
 import os
+from contextlib import nullcontext
 from pathlib import Path
-from typing import Any, List, Optional, Type
+from typing import Any, Dict, List, Optional, Type
 from unittest import mock
 from unittest.mock import MagicMock
 
@@ -11,7 +12,7 @@ import requests.exceptions
 from aioresponses import aioresponses
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import TimeoutError as RedisTimeoutError
-from requests_mock import Mocker
+from requests_mock import ANY, Mocker
 from yarl import URL
 
 from inference.core import roboflow_api
@@ -27,6 +28,7 @@ from inference.core.exceptions import (
     RoboflowAPIIAlreadyAnnotatedError,
     RoboflowAPIIAnnotationRejectionError,
     RoboflowAPIImageUploadRejectionError,
+    RoboflowAPIImageUploadUncertainError,
     RoboflowAPINotAuthorizedError,
     RoboflowAPINotNotFoundError,
     RoboflowAPITimeoutError,
@@ -1146,8 +1148,10 @@ def test_get_roboflow_model_data_when_wrong_api_key_used(requests_mock: Mocker) 
         assert param in requests_mock.last_request.query
 
 
+@pytest.mark.parametrize("api_key", [None, "my_api_key"])
 def test_get_model_metadata_from_inference_models_registry_when_wrong_api_key_used(
     requests_mock: Mocker,
+    api_key,
 ) -> None:
     # given
     requests_mock.get(
@@ -1158,12 +1162,17 @@ def test_get_model_metadata_from_inference_models_registry_when_wrong_api_key_us
     # when
     with pytest.raises(RoboflowAPINotAuthorizedError):
         _ = get_model_metadata_from_inference_models_registry(
-            api_key="my_api_key",
+            api_key=api_key,
             model_id="coins_detection/1",
         )
 
     assert "modelid=coins_detection%2f1" in requests_mock.last_request.query
-    assert requests_mock.last_request.headers["Authorization"] == "Bearer my_api_key"
+    if api_key:
+        assert (
+            requests_mock.last_request.headers["Authorization"] == f"Bearer {api_key}"
+        )
+    else:
+        assert "Authorization" not in requests_mock.last_request.headers
 
 
 def test_get_roboflow_model_data_when_wrong_model_used(requests_mock: Mocker) -> None:
@@ -1365,8 +1374,11 @@ def test_get_roboflow_model_data_excludes_api_key_when_local(
     assert result == expected_response
 
 
+@pytest.mark.parametrize("api_key", [None, "", "my_api_key"])
+@mock.patch.object(roboflow_api, "MODELS_CACHE_AUTH_ENABLED", True)
 def test_get_model_metadata_from_inference_models_registry_when_valid_response_expected(
     requests_mock: Mocker,
+    api_key,
 ) -> None:
     # given
     expected_response = {
@@ -1387,13 +1399,18 @@ def test_get_model_metadata_from_inference_models_registry_when_valid_response_e
 
     # when
     result = get_model_metadata_from_inference_models_registry(
-        api_key="my_api_key",
+        api_key=api_key,
         model_id="coins_detection/1",
     )
 
     # then
     assert "modelid=coins_detection%2f1" in requests_mock.last_request.query
-    assert requests_mock.last_request.headers["Authorization"] == "Bearer my_api_key"
+    if api_key:
+        assert (
+            requests_mock.last_request.headers["Authorization"] == f"Bearer {api_key}"
+        )
+    else:
+        assert "Authorization" not in requests_mock.last_request.headers
     assert result == {
         "modelType": "rfdetr",
         "taskType": "object-detection",
@@ -1778,6 +1795,85 @@ def test_register_image_at_roboflow_when_response_parsing_error_occurs(
     )
 
 
+@pytest.mark.parametrize("operation", ["upload", "annotate"])
+@pytest.mark.parametrize(
+    "failure, expected_error",
+    [
+        (503, RoboflowAPIUnsuccessfulRequestError),
+        (requests.exceptions.ConnectionError, RoboflowAPIConnectionError),
+        (requests.exceptions.Timeout, RoboflowAPITimeoutError),
+    ],
+)
+@pytest.mark.parametrize(
+    "retry_enabled, failures, expected_attempts",
+    [(False, 1, 1), (True, 1, 2), (True, 3, 3)],
+)
+def test_dataset_upload_post_retries(
+    requests_mock: Mocker,
+    monkeypatch: pytest.MonkeyPatch,
+    operation: str,
+    failure,
+    expected_error,
+    retry_enabled: bool,
+    failures: int,
+    expected_attempts: int,
+) -> None:
+    monkeypatch.setattr(
+        roboflow_api, "TRANSIENT_ROBOFLOW_API_ERRORS", {503} if retry_enabled else set()
+    )
+    monkeypatch.setattr(
+        roboflow_api, "RETRY_CONNECTION_ERRORS_TO_ROBOFLOW_API", retry_enabled
+    )
+    bodies = []
+
+    def respond(request, context):
+        body = request.body
+        if hasattr(body, "read"):
+            body = body.read()
+        if isinstance(body, str):
+            body = body.encode()
+        bodies.append(body)
+        if len(bodies) <= failures:
+            if isinstance(failure, int):
+                context.status_code = failure
+                return {}
+            raise failure("Transient error")
+        return {"success": True, "id": "roboflow_id"}
+
+    endpoint = "upload" if operation == "upload" else "annotate/roboflow_id"
+    request_mock = requests_mock.post(
+        url=wrap_url(f"{API_BASE_URL}/dataset/coins_detection/{endpoint}"),
+        json=respond,
+    )
+    succeeds = retry_enabled and failures == 1
+    with nullcontext() if succeeds else pytest.raises(expected_error):
+        if operation == "upload":
+            response = register_image_at_roboflow(
+                api_key="my_api_key",
+                dataset_id="coins_detection",
+                local_image_id="local_id",
+                image_bytes=b"SOME_IMAGE_BYTES",
+                batch_name="my-batch",
+            )
+        else:
+            response = annotate_image_at_roboflow(
+                api_key="my_api_key",
+                dataset_id="coins_detection",
+                local_image_id="local_id",
+                roboflow_image_id="roboflow_id",
+                annotation_content="some",
+                annotation_file_type="txt",
+            )
+        assert response == {"success": True, "id": "roboflow_id"}
+
+    assert request_mock.call_count == expected_attempts
+    if operation == "upload":
+        assert all(b"SOME_IMAGE_BYTES" in body for body in bodies)
+        assert all(b"local_id.jpg" in body for body in bodies)
+    else:
+        assert bodies == [b"some"] * expected_attempts
+
+
 def test_register_image_at_roboflow_when_valid_response_returned(
     requests_mock: Mocker,
 ) -> None:
@@ -1867,6 +1963,52 @@ def test_register_image_at_roboflow_when_duplicate_response_returned(
         "image/jpeg",
     )
     assert response == {"duplicate": True, "id": "xxx"}
+
+
+@pytest.mark.parametrize(
+    "first_attempt_fails, annotation_follows, expect_error",
+    [(True, True, True), (True, False, False), (False, True, False)],
+)
+def test_register_image_at_roboflow_when_duplicate_returned_after_failed_attempt(
+    requests_mock: Mocker,
+    monkeypatch: pytest.MonkeyPatch,
+    first_attempt_fails: bool,
+    annotation_follows: bool,
+    expect_error: bool,
+) -> None:
+    # given
+    monkeypatch.setattr(roboflow_api, "RETRY_CONNECTION_ERRORS_TO_ROBOFLOW_API", True)
+    duplicate = {"json": {"duplicate": True, "id": "xxx"}}
+    request_mock = requests_mock.post(
+        url=wrap_url(f"{API_BASE_URL}/dataset/coins_detection/upload"),
+        response_list=(
+            [{"exc": requests.exceptions.ReadTimeout}, duplicate]
+            if first_attempt_fails
+            else [duplicate]
+        ),
+    )
+
+    # when
+    with (
+        pytest.raises(
+            RoboflowAPIImageUploadUncertainError,
+            match="may already have been uploaded .* ReadTimeout",
+        )
+        if expect_error
+        else nullcontext()
+    ):
+        response = register_image_at_roboflow(
+            api_key="my_api_key",
+            dataset_id="coins_detection",
+            local_image_id="local_id",
+            image_bytes=b"SOME_IMAGE_BYTES",
+            batch_name="my-batch",
+            annotation_follows=annotation_follows,
+        )
+        assert response == {"duplicate": True, "id": "xxx"}
+
+    # then
+    assert request_mock.call_count == (2 if first_attempt_fails else 1)
 
 
 def test_register_image_at_roboflow_when_error_response_returned(
@@ -2033,11 +2175,12 @@ def test_annotate_image_at_roboflow_when_wrong_image_id_selected_used(
     )
 
 
+@mock.patch.object(roboflow_api, "TRANSIENT_ROBOFLOW_API_ERRORS", {503})
 def test_annotate_image_at_roboflow_when_image_already_annotated(
     requests_mock: Mocker,
 ) -> None:
     # given
-    requests_mock.post(
+    request_mock = requests_mock.post(
         url=wrap_url(f"{API_BASE_URL}/dataset/coins_detection/annotate/roboflow_id"),
         status_code=409,
     )
@@ -2055,6 +2198,7 @@ def test_annotate_image_at_roboflow_when_image_already_annotated(
         )
 
     # then
+    assert request_mock.call_count == 1
     assert (
         requests_mock.last_request.query
         == "api_key=my_api_key&name=local_id.txt&prediction=true"
@@ -4627,8 +4771,11 @@ def test_get_workflow_specification_when_not_found_returned_and_ephemeral_cache_
 
 def test_get_workflow_specification_when_internal_error_returned_and_cache_disabled(
     requests_mock: Mocker,
+    monkeypatch,
+    tmp_path,
 ) -> None:
     # given
+    monkeypatch.setattr(roboflow_api, "MODEL_CACHE_DIR", str(tmp_path))
     requests_mock.get(
         url=wrap_url(f"{API_BASE_URL}/my_workspace/workflows/some_workflow"),
         status_code=500,
@@ -4649,8 +4796,11 @@ def test_get_workflow_specification_when_internal_error_returned_and_cache_disab
 
 def test_get_workflow_specification_when_internal_error_returned_and_ephemeral_cache_miss_detected(
     requests_mock: Mocker,
+    monkeypatch,
+    tmp_path,
 ) -> None:
     # given
+    monkeypatch.setattr(roboflow_api, "MODEL_CACHE_DIR", str(tmp_path))
     requests_mock.get(
         url=wrap_url(f"{API_BASE_URL}/my_workspace/workflows/some_workflow"),
         status_code=500,
@@ -4863,7 +5013,7 @@ def test_get_workflow_specification_when_valid_response_given_on_consecutive_req
     requests_mock: Mocker,
 ) -> None:
     # given
-    requests_mock.get(
+    workflow_request = requests_mock.get(
         url=wrap_url(f"{API_BASE_URL}/my_workspace/workflows/some_workflow"),
         json={
             "workflow": {
@@ -4987,7 +5137,7 @@ def test_get_workflow_specification_with_version_id_uses_separate_cache(
     requests_mock: Mocker,
 ) -> None:
     # given
-    requests_mock.get(
+    workflow_request = requests_mock.get(
         url=wrap_url(f"{API_BASE_URL}/my_workspace/workflows/some_workflow"),
         json={
             "workflow": {
@@ -5211,6 +5361,94 @@ def test_post_to_roboflow_api_does_not_use_api_proxy_base_url_for_other_endpoint
     assert requests_mock.last_request.url == expected_url
 
 
+@mock.patch.object(roboflow_api, "ROBOFLOW_API_REQUEST_TIMEOUT", 120)
+@mock.patch.object(roboflow_api, "ROBOFLOW_API_PROXY_REQUEST_TIMEOUT", 330)
+@pytest.mark.parametrize(
+    "endpoint, expected_timeout, expected_client_timeout_header",
+    [
+        ("apiproxy/gemini/gemini-4-carbon", 330, "330"),
+        ("/api-proxy/openai/", 330, "330"),
+        ("apiproxy", 330, "330"),
+        ("some/endpoint", 120, None),
+        ("apiproxyfoo", 120, None),
+        ("x/apiproxy/y", 120, None),
+    ],
+)
+def test_post_to_roboflow_api_waits_and_declares_the_api_proxy_timeout(
+    requests_mock: Mocker,
+    endpoint: str,
+    expected_timeout: int,
+    expected_client_timeout_header: Optional[str],
+) -> None:
+    requests_mock.post(ANY, json={"status": "ok"})
+
+    post_to_roboflow_api(endpoint=endpoint, api_key="my_api_key")
+
+    assert requests_mock.last_request.timeout == expected_timeout
+    assert (
+        requests_mock.last_request.headers.get("X-Roboflow-Client-Timeout")
+        == expected_client_timeout_header
+    )
+
+
+@mock.patch.object(roboflow_api, "ROBOFLOW_API_PROXY_REQUEST_TIMEOUT", 330)
+@pytest.mark.parametrize(
+    "extra_headers",
+    [
+        {"X-Roboflow-Client-Timeout": "10", "x-roboflow-client-timeout": "20"},
+        {"x-roboflow-client-timeout": "20", "X-Roboflow-Client-Timeout": "10"},
+    ],
+)
+def test_post_to_roboflow_api_sends_one_client_timeout_whatever_the_extra_headers(
+    requests_mock: Mocker,
+    extra_headers: Dict[str, str],
+) -> None:
+    requests_mock.post(ANY, json={"status": "ok"})
+
+    with mock.patch.object(
+        roboflow_api,
+        "ROBOFLOW_API_EXTRA_HEADERS",
+        json.dumps({**extra_headers, "x-allow-chunked": "false", "X-Other": "kept"}),
+    ):
+        post_to_roboflow_api(endpoint="apiproxy/gemini", api_key="my_api_key")
+
+    sent_headers = requests_mock.last_request.headers
+    client_timeouts = [
+        value
+        for name, value in sent_headers.items()
+        if name.lower() == "x-roboflow-client-timeout"
+    ]
+    assert client_timeouts == ["330"]
+    assert sent_headers["X-Allow-Chunked"] == "true"
+    assert sent_headers["X-Other"] == "kept"
+
+
+def test_build_roboflow_api_headers_drops_every_spelling_of_an_explicit_header() -> (
+    None
+):
+    with mock.patch.object(
+        roboflow_api,
+        "ROBOFLOW_API_EXTRA_HEADERS",
+        json.dumps(
+            {
+                "x-roboflow-client-timeout": "20",
+                "X-ROBOFLOW-INFERENCE-VERSION": "extra",
+                "X-Other": "kept",
+            }
+        ),
+    ):
+        headers = roboflow_api.build_roboflow_api_headers(
+            explicit_headers={"X-Roboflow-Client-Timeout": "330"}
+        )
+
+    assert headers == {
+        "X-Other": "kept",
+        "X-Roboflow-Client-Timeout": "330",
+        roboflow_api.ROBOFLOW_INFERENCE_VERSION_HEADER: roboflow_api.__version__,
+        roboflow_api.ALLOW_CHUNKED_RESPONSE_HEADER: "true",
+    }
+
+
 @mock.patch.object(roboflow_api, "RETRY_CONNECTION_ERRORS_TO_ROBOFLOW_API", False)
 @mock.patch.object(roboflow_api, "TRANSIENT_ROBOFLOW_API_ERRORS", set())
 def test_get_from_url_when_no_retires_possible(
@@ -5227,6 +5465,46 @@ def test_get_from_url_when_no_retires_possible(
     # when
     with pytest.raises(RoboflowAPIUnsuccessfulRequestError):
         _ = get_from_url(url=wrap_url(f"{API_BASE_URL}/some"), json_response=True)
+
+
+@pytest.mark.parametrize("retry_connections", [False, True])
+def test_get_from_url_retries_interrupted_body(
+    requests_mock: Mocker, monkeypatch, retry_connections: bool
+) -> None:
+    monkeypatch.setattr(
+        roboflow_api, "RETRY_CONNECTION_ERRORS_TO_ROBOFLOW_API", retry_connections
+    )
+    monkeypatch.setattr(roboflow_api, "MD5_VERIFICATION_ENABLED", False)
+    url = wrap_url(f"{API_BASE_URL}/weights")
+    requests_mock.get(
+        url,
+        response_list=[
+            {"exc": requests.exceptions.ChunkedEncodingError("incomplete body")},
+            {"content": b"complete weights"},
+        ],
+    )
+
+    response = get_from_url(url, json_response=False)
+
+    assert response.content == b"complete weights"
+    assert requests_mock.call_count == 2
+
+
+def test_get_from_url_stops_retrying_interrupted_body(
+    requests_mock: Mocker, monkeypatch
+) -> None:
+    monkeypatch.setattr(roboflow_api, "RETRY_CONNECTION_ERRORS_TO_ROBOFLOW_API", False)
+    url = wrap_url(f"{API_BASE_URL}/weights")
+    requests_mock.get(
+        url, exc=requests.exceptions.ChunkedEncodingError("incomplete body")
+    )
+
+    with pytest.raises(requests.exceptions.ChunkedEncodingError):
+        get_from_url(url, json_response=False)
+
+    assert (
+        requests_mock.call_count == roboflow_api.TRANSIENT_ROBOFLOW_API_ERRORS_RETRIES
+    )
 
 
 @mock.patch.object(roboflow_api, "RETRY_CONNECTION_ERRORS_TO_ROBOFLOW_API", True)
@@ -5425,6 +5703,77 @@ def test_get_workflow_specification_raises_timeout_when_no_cache(
             workflow_id="timeout_no_cache_workflow",
             use_cache=False,
         )
+
+
+@pytest.mark.parametrize("status_code", [500, 502, 503, 504])
+@pytest.mark.parametrize("retried", [False, True])
+def test_workflow_file_cache_survives_server_errors(
+    monkeypatch, tmp_path, status_code, retried
+) -> None:
+    monkeypatch.setattr(roboflow_api, "MODEL_CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(roboflow_api, "USE_FILE_CACHE_FOR_WORKFLOWS_DEFINITIONS", True)
+    response = requests.Response()
+    response.status_code = status_code
+    error = requests.exceptions.HTTPError(response=response)
+    if retried:
+        error = RetryRequestError(message="Retries exhausted", inner_error=error)
+    fetch = MagicMock(
+        side_effect=[
+            {"workflow": {"config": json.dumps({"specification": {"steps": []}})}},
+            error,
+        ]
+    )
+    monkeypatch.setattr(roboflow_api, "_get_from_url", fetch)
+    params = dict(
+        api_key="my_api_key",
+        workspace_id="my_workspace",
+        workflow_id="some_workflow",
+        workflow_version_id="pinned-version",
+        use_cache=False,
+    )
+    expected = get_workflow_specification(**params)
+
+    result = get_workflow_specification(**params)
+
+    assert result == expected
+    assert fetch.call_count == 2
+
+
+@pytest.mark.parametrize("status_code", [401, 403, 404, 429, 500, 503])
+@pytest.mark.parametrize("has_cache", [False, True])
+def test_workflow_server_error_fallback_preserves_other_failures(
+    monkeypatch, tmp_path, status_code, has_cache
+) -> None:
+    monkeypatch.setattr(roboflow_api, "MODEL_CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(roboflow_api, "USE_FILE_CACHE_FOR_WORKFLOWS_DEFINITIONS", True)
+    params = dict(
+        api_key="my_api_key",
+        workspace_id="my_workspace",
+        workflow_id="some_workflow",
+        use_cache=False,
+    )
+    fetch = MagicMock(
+        return_value={"workflow": {"config": json.dumps({"specification": {}})}}
+    )
+    monkeypatch.setattr(roboflow_api, "_get_from_url", fetch)
+    if has_cache:
+        get_workflow_specification(**params)
+
+    response = requests.Response()
+    response.status_code = status_code
+    fetch.side_effect = requests.exceptions.HTTPError(response=response)
+    # A cached workflow must not bypass an authorization/resource error, and a
+    # missing cache must preserve a server error. Disabled file caching also
+    # preserves server errors even when an older cache entry exists.
+    if status_code >= 500 and has_cache:
+        monkeypatch.setattr(
+            roboflow_api, "USE_FILE_CACHE_FOR_WORKFLOWS_DEFINITIONS", False
+        )
+    with pytest.raises(RoboflowAPIUnsuccessfulRequestError) as exc_info:
+        get_workflow_specification(**params)
+
+    assert isinstance(exc_info.value.__cause__, requests.exceptions.HTTPError)
+    assert exc_info.value.__cause__.response.status_code == status_code
 
 
 @mock.patch.object(roboflow_api.requests, "get")

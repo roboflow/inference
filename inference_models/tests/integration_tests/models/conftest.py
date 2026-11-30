@@ -1,5 +1,6 @@
 import os
 import zipfile
+from pathlib import Path
 
 import pytest
 import requests
@@ -30,6 +31,8 @@ MOONDREAM2_BASE_FT_URL = (
 GLM_OCR_BASE_FT_URL = (
     "https://storage.googleapis.com/roboflow-tests-assets/glm-ocr/glm-ocr.zip"
 )
+VJEPA_ACTION_RECOGNITION_T23_URL = "https://storage.googleapis.com/roboflow-tests-assets/vjepa2_1/action-recognition-vitb-384-t23.zip"
+VJEPA_PREDICTION_VIDEO_URL = "https://storage.googleapis.com/roboflow-tests-assets/vjepa2_1/synthetic-086-first-window-h264-v1.mp4"
 COIN_COUNTING_RFDETR_NANO_TORCH_CS_STRETCH_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/coin-counting-rfdetr-nano-torch-cs-stretch-640.zip"
 COIN_COUNTING_RFDETR_NANO_ONNX_CS_STRETCH_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/rfdetr-nano-onnx-cs-stretch-640.zip"
 COIN_COUNTING_RFDETR_NANO_ONNX_STATIC_CROP_LETTERBOX_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/rfdetr-nano-onnx-static-crop-letterbox-640.zip"
@@ -41,6 +44,12 @@ COIN_COUNTING_RFDETR_NANO_ONNX_STATIC_CROP_CENTER_CROP_URL = "https://storage.go
 COIN_COUNTING_RFDETR_NANO_TORCH_STATIC_CROP_CENTER_CROP_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/rfdetr-nano-torch-static-crop-center-crop-640.zip"
 COIN_COUNTING_RFDETR_NANO_ONNX_STATIC_BS_NONSQUARE_LETTERBOX_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/rfdetr-nano-onnx-static-bs-nonsquare-letterbox.zip"
 COIN_COUNTING_RFDETR_NANO_TORCH_STATIC_BS_NONSQUARE_LETTERBOX_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/rfdetr-nano-torch-static-bs-nonsquare-letterbox.zip"
+COIN_COUNTING_RFDETR_ATTO_TORCH_STRETCH_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/coin-counting-rfdetr-atto-torch-stretch.zip"
+COIN_COUNTING_RFDETR_ATTO_ONNX_STRETCH_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/coin-counting-rfdetr-atto-onnx-stretch.zip"
+COIN_COUNTING_RFDETR_FEMTO_TORCH_STRETCH_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/coin-counting-rfdetr-femto-torch-stretch.zip"
+COIN_COUNTING_RFDETR_FEMTO_ONNX_STRETCH_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/coin-counting-rfdetr-femto-onnx-stretch.zip"
+COIN_COUNTING_RFDETR_PICO_TORCH_STRETCH_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/coin-counting-rfdetr-pico-torch-stretch.zip"
+COIN_COUNTING_RFDETR_PICO_ONNX_STRETCH_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/coin-counting-rfdetr-pico-onnx-stretch.zip"
 RFDETR_KP_PREVIEW_ONNX_GLUE_STICKS_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/rfdetr-kp-preview-onnx-glue-sticks.zip"
 RFDETR_KP_PREVIEW_TRT_PACKAGE_ENV = "INFERENCE_MODELS_RFDETR_KP_TRT_PACKAGE"
 
@@ -157,10 +166,21 @@ SNAKES_RFDETR_SEG_ONNX_STATIC_BS_STATIC_CROP_CENTER_CROP_URL = "https://storage.
 SNAKES_RFDETR_SEG_ONNX_STATIC_BS_NONSQUARE_LETTERBOX_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/rfdetr-seg-onnx-static-bs-nonsquare-letterbox.zip"
 SNAKES_RFDETR_SEG_TORCH_STATIC_BS_NONSQUARE_LETTERBOX_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/rfdetr-seg-torch-static-bs-nonsquare-letterbox.zip"
 
+BALLOONS_RFDETR_SEM_NANO_ONNX_STATIC_BS_STRETCH_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/rfdetr-sem-nano-onnx-static-bs-stretch.zip"
+BALLOONS_RFDETR_SEM_NANO_TORCH_STRETCH_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/rfdetr-sem-nano-torch-stretch.zip"
+BALLOONS_RFDETR_SEM_NANO_T4_TRT_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/rfdetr-sem-nano-t4-trt.zip"
+
 DINOV3_CLASSIFICATION_ONNX_STATIC_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/dinov3-classification-onnx.zip"
 DINOV3_MULTI_LABEL_ONNX_STATIC_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/dinov3-multi-label-onnx.zip"
 DINOV3_CLASSIFICATION_TORCH_STATIC_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/dinov3-classification-torch.zip"
 DINOV3_MULTI_LABEL_TORCH_STATIC_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/dinov3-multi-label-torch.zip"
+
+CONVNEXT_SINGLE_LABEL_ONNX_STATIC_BS_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/convnext-single-label-onnx-static-bs.zip"
+CONVNEXT_SINGLE_LABEL_ONNX_DYNAMIC_BS_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/convnext-single-label-onnx-dynamic-bs.zip"
+CONVNEXT_SINGLE_LABEL_TORCH_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/convnext-single-label-torch.zip"
+CONVNEXT_MULTI_LABEL_ONNX_STATIC_BS_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/convnext-multi-label-onnx-static-bs.zip"
+CONVNEXT_MULTI_LABEL_ONNX_DYNAMIC_BS_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/convnext-multi-label-onnx-dynamic-bs.zip"
+CONVNEXT_MULTI_LABEL_TORCH_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/convnext-multi-label-torch.zip"
 
 YOLO26N_SEG_SNAKES_STRETCH_ONNX_STATIC_URL = "https://storage.googleapis.com/roboflow-tests-assets/yolo26n-packages/yolo26n-seg-snakes-stretch-onnx-static.zip"
 YOLO26N_SEG_SNAKES_STRETCH_ONNX_DYNAMIC_URL = "https://storage.googleapis.com/roboflow-tests-assets/yolo26n-packages/yolo26n-seg-snakes-stretch-onnx-dynamic.zip"
@@ -426,10 +446,96 @@ def download_model_package(
 
 
 @pytest.fixture(scope="module")
+def vjepa_action_recognition_package() -> Path:
+    """Locate the trained t23 package, or download the published test fixture.
+
+    Returns:
+        Directory containing the flat V-JEPA export.
+    """
+    local_dir = os.environ.get("VJEPA_ACTION_RECOGNITION_PACKAGE_DIR")
+    if local_dir:
+        package_dir = Path(local_dir).expanduser().resolve()
+    else:
+        package_dir = Path(
+            download_model_package(
+                model_package_zip_url=VJEPA_ACTION_RECOGNITION_T23_URL,
+                package_name="vjepa2-1-action-recognition-t23",
+            )
+        ).resolve()
+
+    return package_dir
+
+
+@pytest.fixture(scope="module")
+def vjepa_prediction_video() -> Path:
+    """Locate the H.264 clip for the prediction regression.
+
+    Returns:
+        Path to the 16-second clip at 4 fps from synthetic test video 086.
+    """
+    local_path = os.environ.get("VJEPA_ACTION_RECOGNITION_VIDEO_PATH")
+    if local_path:
+        path = Path(local_path).expanduser()
+    else:
+        path = Path(ASSETS_DIR) / "synthetic-086-first-window-h264-v1.mp4"
+        _download_if_not_exists(file_path=str(path), url=VJEPA_PREDICTION_VIDEO_URL)
+
+    return path
+
+
+@pytest.fixture(scope="module")
 def coin_counting_rfdetr_nano_torch_cs_stretch_package() -> str:
     return download_model_package(
         model_package_zip_url=COIN_COUNTING_RFDETR_NANO_TORCH_CS_STRETCH_URL,
         package_name="coin-counting-rfdetr-nano-torch-cs-stretch",
+    )
+
+
+@pytest.fixture(scope="module")
+def coin_counting_rfdetr_atto_torch_stretch_package() -> str:
+    return download_model_package(
+        model_package_zip_url=COIN_COUNTING_RFDETR_ATTO_TORCH_STRETCH_URL,
+        package_name="coin-counting-rfdetr-atto-torch-stretch",
+    )
+
+
+@pytest.fixture(scope="module")
+def coin_counting_rfdetr_atto_onnx_stretch_package() -> str:
+    return download_model_package(
+        model_package_zip_url=COIN_COUNTING_RFDETR_ATTO_ONNX_STRETCH_URL,
+        package_name="coin-counting-rfdetr-atto-onnx-stretch",
+    )
+
+
+@pytest.fixture(scope="module")
+def coin_counting_rfdetr_femto_torch_stretch_package() -> str:
+    return download_model_package(
+        model_package_zip_url=COIN_COUNTING_RFDETR_FEMTO_TORCH_STRETCH_URL,
+        package_name="coin-counting-rfdetr-femto-torch-stretch",
+    )
+
+
+@pytest.fixture(scope="module")
+def coin_counting_rfdetr_femto_onnx_stretch_package() -> str:
+    return download_model_package(
+        model_package_zip_url=COIN_COUNTING_RFDETR_FEMTO_ONNX_STRETCH_URL,
+        package_name="coin-counting-rfdetr-femto-onnx-stretch",
+    )
+
+
+@pytest.fixture(scope="module")
+def coin_counting_rfdetr_pico_torch_stretch_package() -> str:
+    return download_model_package(
+        model_package_zip_url=COIN_COUNTING_RFDETR_PICO_TORCH_STRETCH_URL,
+        package_name="coin-counting-rfdetr-pico-torch-stretch",
+    )
+
+
+@pytest.fixture(scope="module")
+def coin_counting_rfdetr_pico_onnx_stretch_package() -> str:
+    return download_model_package(
+        model_package_zip_url=COIN_COUNTING_RFDETR_PICO_ONNX_STRETCH_URL,
+        package_name="coin-counting-rfdetr-pico-onnx-stretch",
     )
 
 
@@ -1353,6 +1459,30 @@ def snakes_rfdetr_seg_torch_static_bs_nonsquare_letterbox_package() -> str:
 
 
 @pytest.fixture(scope="module")
+def balloons_rfdetr_sem_nano_onnx_static_bs_stretch_package() -> str:
+    return download_model_package(
+        model_package_zip_url=BALLOONS_RFDETR_SEM_NANO_ONNX_STATIC_BS_STRETCH_URL,
+        package_name="balloons-rfdetr-sem-nano-onnx-static-bs-stretch",
+    )
+
+
+@pytest.fixture(scope="module")
+def balloons_rfdetr_sem_nano_torch_stretch_package() -> str:
+    return download_model_package(
+        model_package_zip_url=BALLOONS_RFDETR_SEM_NANO_TORCH_STRETCH_URL,
+        package_name="balloons-rfdetr-sem-nano-torch-stretch",
+    )
+
+
+@pytest.fixture(scope="module")
+def balloons_rfdetr_sem_nano_t4_trt_package() -> str:
+    return download_model_package(
+        model_package_zip_url=BALLOONS_RFDETR_SEM_NANO_T4_TRT_URL,
+        package_name="balloons-rfdetr-sem-nano-t4-trt",
+    )
+
+
+@pytest.fixture(scope="module")
 def depth_anything_v2_small_package() -> str:
     return download_model_package(
         model_package_zip_url=DEPTH_ANYTHING_V2_SMALL_PACKAGE_URL,
@@ -1434,6 +1564,54 @@ def dinov3_multi_label_torch_static_package() -> str:
     return download_model_package(
         model_package_zip_url=DINOV3_MULTI_LABEL_TORCH_STATIC_URL,
         package_name="dinov3-multi-label-torch-static",
+    )
+
+
+@pytest.fixture(scope="module")
+def convnext_single_label_onnx_static_bs_package() -> str:
+    return download_model_package(
+        model_package_zip_url=CONVNEXT_SINGLE_LABEL_ONNX_STATIC_BS_URL,
+        package_name="convnext-single-label-onnx-static-bs",
+    )
+
+
+@pytest.fixture(scope="module")
+def convnext_single_label_onnx_dynamic_bs_package() -> str:
+    return download_model_package(
+        model_package_zip_url=CONVNEXT_SINGLE_LABEL_ONNX_DYNAMIC_BS_URL,
+        package_name="convnext-single-label-onnx-dynamic-bs",
+    )
+
+
+@pytest.fixture(scope="module")
+def convnext_single_label_torch_package() -> str:
+    return download_model_package(
+        model_package_zip_url=CONVNEXT_SINGLE_LABEL_TORCH_URL,
+        package_name="convnext-single-label-torch",
+    )
+
+
+@pytest.fixture(scope="module")
+def convnext_multi_label_onnx_static_bs_package() -> str:
+    return download_model_package(
+        model_package_zip_url=CONVNEXT_MULTI_LABEL_ONNX_STATIC_BS_URL,
+        package_name="convnext-multi-label-onnx-static-bs",
+    )
+
+
+@pytest.fixture(scope="module")
+def convnext_multi_label_onnx_dynamic_bs_package() -> str:
+    return download_model_package(
+        model_package_zip_url=CONVNEXT_MULTI_LABEL_ONNX_DYNAMIC_BS_URL,
+        package_name="convnext-multi-label-onnx-dynamic-bs",
+    )
+
+
+@pytest.fixture(scope="module")
+def convnext_multi_label_torch_package() -> str:
+    return download_model_package(
+        model_package_zip_url=CONVNEXT_MULTI_LABEL_TORCH_URL,
+        package_name="convnext-multi-label-torch",
     )
 
 

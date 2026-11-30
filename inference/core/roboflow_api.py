@@ -54,6 +54,7 @@ from inference.core.env import (
     OFFLINE_MODE,
     RETRY_CONNECTION_ERRORS_TO_ROBOFLOW_API,
     ROBOFLOW_API_EXTRA_HEADERS,
+    ROBOFLOW_API_PROXY_REQUEST_TIMEOUT,
     ROBOFLOW_API_REQUEST_TIMEOUT,
     ROBOFLOW_API_VERIFY_SSL,
     ROBOFLOW_ASSUME_IDENTITY_SERVICE_ACCESS_TOKEN,
@@ -78,8 +79,10 @@ from inference.core.exceptions import (
     RoboflowAPIIAlreadyAnnotatedError,
     RoboflowAPIIAnnotationRejectionError,
     RoboflowAPIImageUploadRejectionError,
+    RoboflowAPIImageUploadUncertainError,
     RoboflowAPINotAuthorizedError,
     RoboflowAPINotNotFoundError,
+    RoboflowAPIRateLimitedError,
     RoboflowAPITimeoutError,
     RoboflowAPIUnsuccessfulRequestError,
     RoboflowAPIUsagePausedError,
@@ -182,6 +185,10 @@ NOT_FOUND_ERROR_MESSAGE = (
 
 ROBOFLOW_INFERENCE_VERSION_HEADER = "X-Roboflow-Inference-Version"
 ALLOW_CHUNKED_RESPONSE_HEADER = "X-Allow-Chunked"
+# Seconds this client waits for an API proxy call. The proxy keeps waiting on the
+# model provider for up to a little less than that, so a deployment that waits
+# longer (ROBOFLOW_API_PROXY_REQUEST_TIMEOUT) gets answers that take longer.
+ROBOFLOW_CLIENT_TIMEOUT_HEADER = "X-Roboflow-Client-Timeout"
 API_PROXY_ENDPOINT_PREFIXES = ("apiproxy", "api-proxy")
 
 
@@ -226,6 +233,11 @@ DEFAULT_ERROR_HANDLERS = {
         RoboflowAPIUsagePausedError,
         "Roboflow API usage is paused. Please contact your workspace administrator to re-enable api keys.",
     ),
+    429: lambda e: raise_from_lambda(
+        e,
+        RoboflowAPIRateLimitedError,
+        "Roboflow API rate limit or usage limit reached for this workspace. Retry later or verify your workspace billing page.",
+    ),
 }
 
 
@@ -246,19 +258,23 @@ def wrap_roboflow_api_errors(
                         return function(*args, **kwargs)
                     except RetryRequestError as error:
                         raise error.inner_error
-                except Timeout as error:
-                    record_error(error)
-                    raise RoboflowAPITimeoutError(
+                except Timeout:
+                    # Transport exceptions can include credentialed URLs. Keep
+                    # their raw messages/chains out of spans and public traces.
+                    safe_error = RoboflowAPITimeoutError(
                         "Timeout when attempting to connect to Roboflow API."
-                    ) from error
+                    )
+                    record_error(safe_error)
+                    raise safe_error from None
                 except (
                     requests.exceptions.ConnectionError,
                     ConnectionError,
-                ) as error:
-                    record_error(error)
-                    raise RoboflowAPIConnectionError(
+                ):
+                    safe_error = RoboflowAPIConnectionError(
                         "Could not connect to Roboflow API."
-                    ) from error
+                    )
+                    record_error(safe_error)
+                    raise safe_error from None
                 except requests.exceptions.HTTPError as error:
                     record_error(error)
                     user_handler_override = (
@@ -279,6 +295,18 @@ def wrap_roboflow_api_errors(
                     raise MalformedRoboflowAPIResponseError(
                         "Could not decode JSON response from Roboflow API."
                     ) from error
+                except (
+                    requests.exceptions.MissingSchema,
+                    requests.exceptions.InvalidSchema,
+                    requests.exceptions.InvalidURL,
+                ):
+                    # requests puts the whole URL, with api_key and
+                    # service_secret, in the text of these errors.
+                    safe_error = RoboflowAPIConnectionError(
+                        "Could not build a valid Roboflow API URL. Check API_BASE_URL."
+                    )
+                    record_error(safe_error)
+                    raise safe_error from None
                 finally:
                     record_api_call(function.__name__, time.perf_counter() - t_start)
 
@@ -304,16 +332,20 @@ def wrap_roboflow_api_errors_async(
                         return await function(*args, **kwargs)
                     except RetryRequestError as error:
                         raise error.inner_error
-                except asyncio.TimeoutError as error:
-                    record_error(error)
-                    raise RoboflowAPITimeoutError(
+                except asyncio.TimeoutError:
+                    # Match the sync wrapper: neither telemetry nor formatted
+                    # exception chains may contain raw transport credentials.
+                    safe_error = RoboflowAPITimeoutError(
                         "Timeout when attempting to connect to Roboflow API."
-                    ) from error
-                except (aiohttp.ClientConnectionError, ConnectionError) as error:
-                    record_error(error)
-                    raise RoboflowAPIConnectionError(
+                    )
+                    record_error(safe_error)
+                    raise safe_error from None
+                except (aiohttp.ClientConnectionError, ConnectionError):
+                    safe_error = RoboflowAPIConnectionError(
                         "Could not connect to Roboflow API."
-                    ) from error
+                    )
+                    record_error(safe_error)
+                    raise safe_error from None
                 except (aiohttp.ContentTypeError, JSONDecodeError) as error:
                     record_error(error)
                     raise MalformedRoboflowAPIResponseError(
@@ -593,14 +625,30 @@ def get_roboflow_model_data(
     device_id: str,
     countinference: Optional[bool] = None,
     service_secret: Optional[str] = None,
+    use_cache: bool = True,
 ) -> dict:
+    """Fetch model metadata and artifact URLs from Roboflow.
+
+    Args:
+        api_key (str): API key used to authorize the request.
+        model_id (str): Model identifier.
+        endpoint_type (Union[str, ModelEndpointType]): Model API endpoint type.
+        device_id (str): Identifier of the requesting device.
+        countinference (Optional[bool]): Whether to count inference usage.
+        service_secret (Optional[str]): Secret authorizing internal usage settings.
+        use_cache (bool): Whether cached metadata may satisfy the request. Set
+            to False to obtain fresh signed artifact URLs after a download fails.
+
+    Returns:
+        dict: Model metadata, also stored in the metadata cache.
+    """
     # Workflow blocks pass the plain string `core_model` so they do not have to
     # import this enum (prototypes/models_provider.CORE_MODEL_ENDPOINT_TYPE).
     # `ModelEndpointType(member)` is the identity for real members.
     endpoint_type = ModelEndpointType(endpoint_type)
     api_data_cache_key = f"roboflow_api_data:{endpoint_type.value}:{model_id}"
     api_data = None
-    if not MODELS_CACHE_AUTH_ENABLED:
+    if use_cache and not MODELS_CACHE_AUTH_ENABLED:
         api_data = cache.get(api_data_cache_key)
     if api_data is not None:
         logger.debug(f"Loaded model data from cache with key: {api_data_cache_key}.")
@@ -705,7 +753,7 @@ def get_model_metadata_from_inference_models_registry(
         return api_data
     query = [("modelId", model_id)]
     headers = {}
-    if api_key is not None and api_key != LOCAL_API_KEY:
+    if api_key and api_key != LOCAL_API_KEY:
         headers["Authorization"] = f"Bearer {api_key}"
     if GCP_SERVERLESS:
         headers[ENFORCE_INTERNAL_ARTIFACTS_URLS_HEADER] = "true"
@@ -811,7 +859,29 @@ def register_image_at_roboflow(
     tags: Optional[List[str]] = None,
     inference_id: Optional[str] = None,
     metadata: Optional[Dict[str, Any]] = None,
+    annotation_follows: bool = False,
 ) -> dict:
+    """Upload an image using the configured API retry policy.
+
+    Args:
+        api_key: Roboflow API key.
+        dataset_id: Target dataset URL identifier.
+        local_image_id: Filename stem for the uploaded image.
+        image_bytes: Encoded JPEG image.
+        batch_name: Labeling batch receiving the image.
+        tags: Tags attached to the image.
+        inference_id: Associated inference result identifier, if available.
+        metadata: Optional custom image metadata.
+        annotation_follows: Whether the caller will annotate the image next.
+
+    Returns:
+        API response containing the image ID and success or duplicate status.
+
+    Raises:
+        RoboflowAPIImageUploadUncertainError: When `annotation_follows` is set and
+            a retry reports a duplicate. The failed attempt may have saved the
+            image, and callers skip annotating duplicates.
+    """
     if OFFLINE_MODE:
         # callers consume the response (e.g. `["id"]`) - raise so existing
         # error handling reports a clear cause instead of a KeyError
@@ -828,29 +898,28 @@ def register_image_at_roboflow(
     tags = tags if tags is not None else []
     for tag in tags:
         params.append(("tag", tag))
-    wrapped_url = wrap_url(_add_params_to_url(url=url, params=params))
+    url = _add_params_to_url(url=url, params=params)
     fields = {
         "name": f"{local_image_id}.jpg",
         "file": ("imageToUpload", image_bytes, "image/jpeg"),
     }
     if metadata is not None:
         fields["metadata"] = json.dumps(metadata)
-    m = MultipartEncoder(fields=fields)
-    headers = build_roboflow_api_headers(
-        explicit_headers={"Content-Type": m.content_type},
+    failed_attempts = []
+    response = _post_to_url(
+        url, multipart_fields=fields, failed_attempts=failed_attempts
     )
-    response = requests.post(
-        url=wrapped_url,
-        data=m,
-        headers=headers,
-        timeout=ROBOFLOW_API_REQUEST_TIMEOUT,
-        verify=ROBOFLOW_API_VERIFY_SSL,
-    )
-    api_key_safe_raise_for_status(response=response)
     parsed_response = response.json()
     if not parsed_response.get("duplicate") and not parsed_response.get("success"):
         raise RoboflowAPIImageUploadRejectionError(
             f"Server rejected image: {parsed_response}"
+        )
+    if parsed_response.get("duplicate") and failed_attempts and annotation_follows:
+        raise RoboflowAPIImageUploadUncertainError(
+            f"Image {local_image_id} may already have been uploaded by an earlier "
+            f"attempt that failed with {type(failed_attempts[-1]).__name__}, but its "
+            f"annotation was not uploaded. Server response to the retry: "
+            f"{parsed_response}"
         )
     return parsed_response
 
@@ -873,6 +942,20 @@ def annotate_image_at_roboflow(
     annotation_file_type: str,
     is_prediction: bool = True,
 ) -> dict:
+    """Upload an annotation using the configured API retry policy.
+
+    Args:
+        api_key: Roboflow API key.
+        dataset_id: Target dataset URL identifier.
+        local_image_id: Filename stem for the annotation.
+        roboflow_image_id: Existing image ID receiving the annotation.
+        annotation_content: Serialized annotation body.
+        annotation_file_type: Annotation filename extension.
+        is_prediction: Whether the annotation contains model predictions.
+
+    Returns:
+        Successful annotation API response.
+    """
     if OFFLINE_MODE:
         raise RoboflowAPIConnectionError(
             "Cannot annotate image at Roboflow - OFFLINE_MODE is enabled."
@@ -883,18 +966,8 @@ def annotate_image_at_roboflow(
         ("name", f"{local_image_id}.{annotation_file_type}"),
         ("prediction", str(is_prediction).lower()),
     ]
-    wrapped_url = wrap_url(_add_params_to_url(url=url, params=params))
-    headers = build_roboflow_api_headers(
-        explicit_headers={"Content-Type": "text/plain"},
-    )
-    response = requests.post(
-        wrapped_url,
-        data=annotation_content,
-        headers=headers,
-        timeout=ROBOFLOW_API_REQUEST_TIMEOUT,
-        verify=ROBOFLOW_API_VERIFY_SSL,
-    )
-    api_key_safe_raise_for_status(response=response)
+    url = _add_params_to_url(url=url, params=params)
+    response = _post_to_url(url, data=annotation_content)
     parsed_response = response.json()
     if "error" in parsed_response or not parsed_response.get("success"):
         raise RoboflowAPIIAnnotationRejectionError(
@@ -1603,6 +1676,8 @@ def get_workflow_specification(
 
     When ephemeral cache (Redis/Dragonfly) is enabled but unreachable, falls back
     to the Roboflow API instead of failing the request.
+    When file caching is enabled, connection failures, timeouts and server errors
+    fall back to the cached response for the same workflow, version and API key.
 
     Args:
         api_key: Roboflow API key, or None for unauthenticated fetches.
@@ -1681,8 +1756,21 @@ def get_workflow_specification(
             requests.exceptions.ConnectionError,
             ConnectionError,
             requests.exceptions.Timeout,
+            requests.exceptions.HTTPError,
+            RetryRequestError,
         ) as error:
-            if not USE_FILE_CACHE_FOR_WORKFLOWS_DEFINITIONS:
+            failure = (
+                error.inner_error if isinstance(error, RetryRequestError) else error
+            )
+            unavailable = isinstance(
+                failure,
+                (requests.exceptions.ConnectionError, ConnectionError, Timeout),
+            ) or (
+                isinstance(failure, requests.exceptions.HTTPError)
+                and failure.response is not None
+                and 500 <= failure.response.status_code < 600
+            )
+            if not USE_FILE_CACHE_FOR_WORKFLOWS_DEFINITIONS or not unavailable:
                 raise error
             response = load_cached_workflow_response(
                 workspace_id=workspace_id,
@@ -1868,7 +1956,7 @@ def get_from_url(
 
 @backoff.on_exception(
     backoff.constant,
-    exception=RetryRequestError,
+    exception=(RetryRequestError, requests.exceptions.ChunkedEncodingError),
     max_tries=TRANSIENT_ROBOFLOW_API_ERRORS_RETRIES,
     interval=TRANSIENT_ROBOFLOW_API_ERRORS_RETRY_INTERVAL,
 )
@@ -1933,6 +2021,66 @@ def _get_from_url(
 
     if json_response:
         return response.json()
+    return response
+
+
+@backoff.on_exception(
+    backoff.constant,
+    exception=RetryRequestError,
+    max_tries=TRANSIENT_ROBOFLOW_API_ERRORS_RETRIES,
+    interval=TRANSIENT_ROBOFLOW_API_ERRORS_RETRY_INTERVAL,
+)
+def _post_to_url(
+    url: str,
+    *,
+    data: Optional[str] = None,
+    multipart_fields: Optional[dict] = None,
+    failed_attempts: Optional[List[Exception]] = None,
+) -> Response:
+    """POST with the GET retry policy, rebuilding multipart data per attempt.
+
+    Errors that trigger a retry are appended to `failed_attempts`, so callers can
+    tell when a retried request may already have taken effect.
+    """
+    body = (
+        MultipartEncoder(fields=multipart_fields)
+        if multipart_fields is not None
+        else data
+    )
+    content_type = (
+        body.content_type if isinstance(body, MultipartEncoder) else "text/plain"
+    )
+    try:
+        response = requests.post(
+            wrap_url(url),
+            data=body,
+            headers=build_roboflow_api_headers(
+                explicit_headers={"Content-Type": content_type},
+            ),
+            timeout=ROBOFLOW_API_REQUEST_TIMEOUT,
+            verify=ROBOFLOW_API_VERIFY_SSL,
+        )
+    except (ConnectionError, Timeout, requests.exceptions.ConnectionError) as error:
+        if RETRY_CONNECTION_ERRORS_TO_ROBOFLOW_API:
+            if failed_attempts is not None:
+                failed_attempts.append(error)
+            raise RetryRequestError(
+                message="Connectivity error", inner_error=error
+            ) from error
+        raise error
+
+    try:
+        api_key_safe_raise_for_status(response=response)
+    except requests.exceptions.HTTPError as error:
+        if response.status_code in TRANSIENT_ROBOFLOW_API_ERRORS:
+            if failed_attempts is not None:
+                failed_attempts.append(error)
+            raise RetryRequestError(
+                message=f"Transient HTTP error: {response.status_code}",
+                inner_error=error,
+            ) from error
+        raise error
+
     return response
 
 
@@ -2020,12 +2168,17 @@ def _add_params_to_url(url: str, params: List[Tuple[str, str]]) -> str:
     return f"{url}?{parameters_string}"
 
 
-def _api_base_url_for_endpoint(endpoint: str) -> str:
+def _is_api_proxy_endpoint(endpoint: str) -> bool:
     endpoint_path = endpoint.strip("/")
-    if any(
+    is_api_proxy_endpoint = any(
         endpoint_path == prefix or endpoint_path.startswith(f"{prefix}/")
         for prefix in API_PROXY_ENDPOINT_PREFIXES
-    ):
+    )
+    return is_api_proxy_endpoint
+
+
+def _api_base_url_for_endpoint(endpoint: str) -> str:
+    if _is_api_proxy_endpoint(endpoint=endpoint):
         return API_PROXY_BASE_URL
     return API_BASE_URL
 
@@ -2084,8 +2237,15 @@ def build_roboflow_api_headers(
         return explicit_headers
     try:
         extra_headers: dict = json.loads(ROBOFLOW_API_EXTRA_HEADERS)
-        if explicit_headers:
-            extra_headers.update(explicit_headers)
+        # Header names are case-insensitive: drop every spelling an explicit
+        # header replaces, or requests could send the extra one instead.
+        explicit_names = {name.lower() for name in explicit_headers}
+        extra_headers = {
+            name: value
+            for name, value in extra_headers.items()
+            if name.lower() not in explicit_names
+        }
+        extra_headers.update(explicit_headers)
         return extra_headers
     except ValueError:
         logger.warning("Could not decode ROBOFLOW_API_EXTRA_HEADERS")
@@ -2101,7 +2261,14 @@ def post_to_roboflow_api(
         Dict[int, Callable[[Union[requests.exceptions.HTTPError]], None]]
     ] = None,
 ) -> dict:
-    """Generic function to make a POST request to the Roboflow API.
+    """Make a JSON POST request to the Roboflow API.
+
+    The OCR proxy retries HTTP 502, 503, and 504 up to three total attempts,
+    waiting one and then two seconds. Other endpoints make one attempt.
+    An attempt on an API proxy endpoint (``apiproxy/...``, ``api-proxy/...``)
+    waits ``ROBOFLOW_API_PROXY_REQUEST_TIMEOUT`` seconds and sends that wait
+    in ``X-Roboflow-Client-Timeout``; any other one waits
+    ``ROBOFLOW_API_REQUEST_TIMEOUT``.
 
     Args:
         endpoint: API endpoint path
@@ -2109,6 +2276,12 @@ def post_to_roboflow_api(
         payload: JSON payload
         params: Additional URL parameters
         http_errors_handlers: Optional custom HTTP error handlers by status code
+
+    Returns:
+        dict: The decoded JSON response.
+
+    Raises:
+        RoboflowAPIRequestError: If the request or response fails.
     """
 
     if OFFLINE_MODE:
@@ -2130,15 +2303,38 @@ def post_to_roboflow_api(
         )
         wrapped_url = wrap_url(full_url)
 
-        headers = build_roboflow_api_headers()
-
-        response = requests.post(
-            url=wrapped_url,
-            json=payload,
-            headers=headers,
-            timeout=ROBOFLOW_API_REQUEST_TIMEOUT,
-            verify=ROBOFLOW_API_VERIFY_SSL,
+        is_api_proxy_endpoint = _is_api_proxy_endpoint(endpoint=endpoint)
+        timeout = (
+            ROBOFLOW_API_PROXY_REQUEST_TIMEOUT
+            if is_api_proxy_endpoint
+            else ROBOFLOW_API_REQUEST_TIMEOUT
         )
+        headers = build_roboflow_api_headers(
+            explicit_headers=(
+                {ROBOFLOW_CLIENT_TIMEOUT_HEADER: str(timeout)}
+                if is_api_proxy_endpoint
+                else None
+            )
+        )
+
+        for attempt in range(3):
+            response = requests.post(
+                url=wrapped_url,
+                json=payload,
+                headers=headers,
+                timeout=timeout,
+                verify=ROBOFLOW_API_VERIFY_SSL,
+            )
+            if (
+                endpoint.strip("/") != "apiproxy/google_vision_ocr"
+                or response.status_code not in (502, 503, 504)
+                or attempt == 2
+            ):
+                break
+
+            response.close()
+            time.sleep(attempt + 1)
+
         api_key_safe_raise_for_status(response=response)
         return response.json()
 

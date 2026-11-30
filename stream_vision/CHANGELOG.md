@@ -4,6 +4,111 @@ This is the canonical changelog for the `streamvision` package.
 
 ## Unreleased
 
+## `0.2.0`
+
+### Added
+
+- `StreamsConfiguration.workflows_profiling_directory` (default
+  `./inference_profiling`) sets where `InferencePipeline` writes Workflow profiler
+  traces. The `inference` and `inference_server` hosts fill it from
+  `WORKFLOWS_PROFILING_DIRECTORY`.
+
+### Changed
+
+- The `workflows` extra now requires `roboflow-workflows>=0.3.0`.
+
+### Fixed
+
+- Workflow profiler traces are written as
+  `inference_pipeline_workflow_execution_track_<timestamp>.json`; the file name used
+  to say `tack`.
+
+- Cap the WebRTC extra's aiortc dependency below 1.17 while retaining PyAV 14.2.0.
+  aiortc 1.17 accesses `VideoFrame.duration`, which is unavailable in that PyAV
+  version, causing video decoding workers to crash.
+
+## `0.1.7`
+
+### Added
+
+- The GStreamer CUDA producer supports VP8 over RTSP with
+  `ROBOFLOW_RTSP_VIDEO_CODEC=vp8` on GPUs with a VP8 decoder.
+
+### Changed
+
+- The `workflows` extra now requires `roboflow-workflows>=0.2.17`.
+
+### Fixed
+
+- Preserve declared and measured FPS on replacement frames with `DROP_OLDEST`
+  and `ADAPTIVE_DROP_OLDEST`.
+
+## `0.1.6`
+
+### Changed
+
+- Pillow 13 is required on Python 3.11 and newer (`pillow>=13.0.0,<14.0.0`), so
+  installs pick up its security fixes. Python 3.10 keeps `pillow>=12.3.0,<13.0.0`,
+  because Pillow 13 does not support it.
+- The `workflows` extra requires `roboflow-workflows>=0.2.16` instead of
+  `>=0.2.15`.
+- Python 3.10 is deprecated and planned for removal in inference 1.10.0. It stays
+  on Pillow 12.3, which lacks the Pillow 13 security fixes; move to Python 3.11 or
+  newer.
+
+## `0.1.5`
+
+### Changed
+
+- The `workflows` extra requires `roboflow-workflows>=0.2.15` instead of
+  `>=0.2.13`.
+
+### Fixed
+
+- Jetson USB camera capture honors requested format, dimensions and frame rate before startup, including automatic format selection and rounded NTSC rates. Bridge diagnostics are safe before deferred capture starts and after release.
+- When tensor-native Jetson USB capture falls back to OpenCV, startup fails with an error state if the effective camera format, dimensions or frame rate differ from the requested mode, including drivers that silently ignore property writes.
+
+## `0.1.4`
+
+### Changed
+
+- Security maintenance release, no functional change. The lockfile is refreshed for three advisories in transitive dependencies: `certifi` 2026.7.22 -> 2026.10.23 (GHSA-6q48-6c7w-9gw2, bundled emSign root CAs whose intermediate CA keys were compromised), `GitPython` 3.1.62 -> 3.2.1 (GHSA-83vg-56qc-22m7, remote code execution through a submodule `.git` path) and `setuptools` 84.0.0 -> 84.2.1 (GHSA-xmj3-9gf7-h52w, Windows path escape during legacy wheel installation). Declared dependency ranges are unchanged.
+
+## `0.1.3`
+
+### Changed
+
+- The `workflows` extra requires `roboflow-workflows>=0.2.13` instead of
+  `>=0.2.11rc1`, providing the execution-engine cleanup used below.
+
+### Documentation
+
+- Clarify `max_fps` behavior: video files retain every frame and wait by default; streams drop intermediate frames. `ENABLE_FRAME_DROP_ON_VIDEO_FILE_RATE_LIMITING=True` enables frame dropping for files, and the Inference CLI sets this flag automatically.
+
+### Fixed
+
+- Joining a workflow `InferencePipeline` (after end of stream, `terminate()` or an inference error) now closes the workflow's blocks through `ExecutionEngine.close()`, after the workflow thread pools are shut down. Blocks with background connections, such as the OPC UA Reader, MQTT Reader and Kafka Consumer, no longer keep their threads and broker or server sessions while a stopped pipeline object is still referenced. With a `roboflow-workflows` that has no `ExecutionEngine.close()`, nothing changes.
+
+## `0.1.2`
+
+### Changed
+
+- The `workflows` extra requires `aiohttp~=3.14.4`, the aiohttp release that fixes GHSA-2g87-pp6c-29x5 and GHSA-5wr8-gcqf-gqf3.
+- The `workflows` extra requires `roboflow-workflows>=0.2.11rc1` (previously `>=0.2.4rc3`).
+
+## `0.1.1`
+
+### Added
+
+- `VideoFrame.total_frames` carries the source video file's frame count (`None` for streams, unknown counts, realtime WebRTC uploads, and after a source restart or initial seek). `InferencePipeline` workflow runs and WebRTC video-file uploads pass it into workflow `VideoMetadata.total_frames`.
+
+### Fixed
+
+- WebRTC sessions await peer/transport cleanup on cancellation and setup failures, finish in-flight inference, and join workflow thread pools before returning. Normal connection closure is no longer logged as fatal.
+- WebRTC worker logs TURN channel binds the relay refuses (403) at debug level instead of asyncio "Task exception was never retrieved" tracebacks.
+
+## `0.1.0`
+
 ### Added
 
 - Camera, stream and stream-manager runtime moved here from `inference.core.interfaces`.
@@ -25,6 +130,7 @@ This is the canonical changelog for the `streamvision` package.
 
 - Declare Pillow directly for camera imports and Torch in the `workflows` and supported-platform `nvdec` extras; GPU decoding still requires a compatible CUDA-enabled Torch build.
 
+- Video source properties are applied in a camera-safe order: `fourcc` first, `fps` last, others in the given order. USB/V4L2 cameras (e.g. Logitech C920) no longer stay at the frame rate clamped for their startup pixel format when `fps` arrived before `fourcc`. `fourcc` also accepts a case-sensitive four-character code such as `"MJPG"`; the stream manager API rejects invalid values with a validation error, other invalid values are logged and skipped, and a `fourcc` the device rejects is logged as a warning.
 - The stream manager no longer blocks forever on a command sent to a pipeline process that has exited; the caller gets a `not_found` error.
 - `GstreamerCudaVideoFrameProducer` decodes container files such as MP4 and MKV; the previous pipeline never produced a frame for them.
 - Declared dependencies are enough to import the workflows runtime, and the `test` extra installs `pytest-asyncio` and `pytest-timeout`.

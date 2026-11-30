@@ -57,6 +57,11 @@ def build_configuration_from_env() -> WorkflowsConfiguration:
             disabled_block_patterns=tuple(env.WORKFLOW_DISABLED_BLOCK_PATTERNS),
             allow_webhook_sink_to_non_global_addresses=env.ALLOW_WEBHOOK_WORKFLOWS_SINK_TO_NON_GLOBAL_ADDRESSES,
             allow_postgresql_sink_to_non_global_addresses=env.ALLOW_POSTGRESQL_WORKFLOWS_SINK_TO_NON_GLOBAL_ADDRESSES,
+            databricks_sql_image_source_enabled=env.DATABRICKS_SQL_IMAGE_SOURCE_ENABLED,
+            allow_databricks_source_to_non_global_addresses=env.ALLOW_DATABRICKS_WORKFLOWS_SOURCE_TO_NON_GLOBAL_ADDRESSES,
+            databricks_sql_image_source_max_run_bytes=env.DATABRICKS_SQL_IMAGE_SOURCE_MAX_RUN_BYTES,
+            databricks_sql_image_source_max_image_bytes=env.DATABRICKS_SQL_IMAGE_SOURCE_MAX_IMAGE_BYTES,
+            databricks_sql_image_source_max_image_pixels=env.DATABRICKS_SQL_IMAGE_SOURCE_MAX_IMAGE_PIXELS,
             # env.py leaves these as None when unset / as `set` when the env
             # var is present. Copy as sorted tuple for frozen equality;
             # the workflows environment facade reconstructs a `set` for the
@@ -124,6 +129,7 @@ def build_configuration_from_env() -> WorkflowsConfiguration:
             model_cache_dir=env.MODEL_CACHE_DIR,
         ),
         models=ModelsConfiguration(
+            use_inference_models=env.USE_INFERENCE_MODELS,
             lmm_enabled=env.LMM_ENABLED,
             vlm_segmentation_max_polygon_vertices=env.WORKFLOWS_VLM_SEGMENTATION_MAX_POLYGON_VERTICES,
             clip_version_id=env.CLIP_VERSION_ID,

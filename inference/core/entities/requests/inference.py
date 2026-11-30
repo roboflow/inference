@@ -1,7 +1,7 @@
 from typing import Any, ClassVar, List, Literal, Optional, Union
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic.json_schema import SkipJsonSchema
 
 from inference.core import logger
@@ -134,13 +134,23 @@ class DepthEstimationRequest(InferenceRequest):
         "lossy for geometric use).",
     )
 
-    @validator("model_id", always=True)
-    def validate_model_id(cls, value, values):
-        if value is not None:
-            return value
-        if values.get("depth_version_id") is None:
-            return None
-        return f"depth-anything-v2/{values['depth_version_id']}"
+    @model_validator(mode="after")
+    def validate_model_id(self) -> "DepthEstimationRequest":
+        """Derive the model ID after the depth version has been validated.
+
+        Returns:
+            The request with its explicit or derived model ID.
+        """
+        if (
+            self.model_id is None
+            and "depth_version_id" in self.model_fields_set
+            and self.depth_version_id is not None
+        ):
+            self.model_id = f"depth-anything-v2/{self.depth_version_id}"
+            # A derived ID is not an explicit body ID for path conflict checks.
+            self.model_fields_set.discard("model_id")
+
+        return self
 
 
 class ObjectDetectionInferenceRequest(CVInferenceRequest):
@@ -254,12 +264,28 @@ class InstanceSegmentationInferenceRequest(ObjectDetectionInferenceRequest):
     mask_decode_mode: Optional[str] = Field(
         default="accurate",
         examples=["accurate"],
-        description="The mode used to decode instance segmentation masks, one of 'accurate', 'fast', 'tradeoff'",
+        description="Mask decoding mode: 'accurate' (default), 'fast', or 'tradeoff'. "
+        "On inference_models, accurate uses full-resolution masks, fast keeps the "
+        "model mask grid, and tradeoff interpolates between those grids. Lower "
+        "resolution factors do not guarantee smaller masks or lower end-to-end latency.",
     )
     tradeoff_factor: Optional[float] = Field(
         default=0.0,
         examples=[0.5],
-        description="The amount to tradeoff between 0='fast' and 1='accurate'",
+        description="Factor in [0.0, 1.0], used only with mask_decode_mode='tradeoff'; "
+        "defaults to 0.0. On inference_models, 0.0 selects the model mask grid and "
+        "1.0 selects image resolution. Intermediate values interpolate mask-grid "
+        "dimensions; the legacy backend uses a different interpolation schedule.",
+    )
+    allow_reduced_mask_resolution: bool = Field(
+        default=False,
+        examples=[True],
+        description="Opt into mask_decode_mode and tradeoff_factor on the "
+        "inference_models backend. Without this flag, masks stay at image "
+        "resolution. With it, boxes, polygon points and RLE masks all use the "
+        "selected mask grid, reported in image. original_image retains the input "
+        "dimensions and mask_metadata maps output coordinates back to the input. The legacy "
+        "backend retains its existing decoding behavior regardless of this flag.",
     )
     response_mask_format: Literal["polygon", "rle"] = Field(
         default="polygon",
@@ -267,7 +293,10 @@ class InstanceSegmentationInferenceRequest(ObjectDetectionInferenceRequest):
         description="Requested output mask format - `polygon` is the default Roboflow format, which however is "
         "not capable representing certain shapes - RLE is compact and more standard representation, yet "
         "require special decoding on the caller side - currently supported in `opt-in` mode when server is "
-        "running with `USE_INFERENCE_MODELS=True` - otherwise it's ignored.",
+        "running with `USE_INFERENCE_MODELS=True` - otherwise it's ignored. "
+        "RLE size records the encoded mask grid. With allow_reduced_mask_resolution=True, "
+        "both formats and bounding boxes use this grid, matching response image dimensions. "
+        "original_image and mask_metadata provide the mapping to the input image.",
     )
     enforce_dense_masks_in_inference_models: Optional[bool] = Field(
         default=False,
