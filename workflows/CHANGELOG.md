@@ -18,9 +18,12 @@ for contributor and maintainer responsibilities.
 
 ### Fixed
 
+- Dynamic Crop and Relative Static Crop clip crop regions to image bounds before
+  slicing pixels or recording origin metadata. Negative coordinates no longer
+  wrap to the opposite edge; Dynamic Crop masks use the same clipped region,
+  and Relative Static Crop video identities describe the visible region.
 - Distance Measurement v1 reports zero when bounding-box projections touch on
   the selected axis, even when the boxes are separated on the other axis.
-
 - Buffer v1 rejects a zero or negative `length` when validating a Workflow
   definition. Previously those values silently produced an empty history.
 - Tensor-native Detections Difference v1 uses per-detection labels for class
