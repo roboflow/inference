@@ -52,7 +52,7 @@ jobs:
       models_version: ${{ steps.ver.outputs.models_version }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - name: Read package versions
         id: ver
         run: |
@@ -105,7 +105,7 @@ jobs:
     name: build-${{ matrix.name }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - name: Set up Depot CLI
         uses: depot/setup-action@91bc8495a33ebfc504ffc89e5674379ccf23c29c # v1.7.2
       # jp5.1.1 base (roboflow/l4t-ml) is private on Docker Hub.
