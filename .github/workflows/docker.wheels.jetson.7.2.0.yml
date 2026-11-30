@@ -52,11 +52,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6
       - name: Set up Depot CLI
-        uses: depot/setup-action@v1
+        uses: depot/setup-action@91bc8495a33ebfc504ffc89e5674379ccf23c29c # v1.7.2
       - name: Build Torch
         id: torch
         background: true
-        uses: depot/bake-action@v1
+        uses: depot/bake-action@1d58c2668346981089b088b7ef36755b206b20e9 # v1.13.0
         with:
           files: ./docker/docker-bake.jetson.7.2.0.hcl
           targets: jetson-wheels-torch-jp72
@@ -64,19 +64,19 @@ jobs:
 
       - parallel:
           - name: Build ONNX Runtime
-            uses: depot/bake-action@v1
+            uses: depot/bake-action@1d58c2668346981089b088b7ef36755b206b20e9 # v1.13.0
             with:
               files: ./docker/docker-bake.jetson.7.2.0.hcl
               targets: jetson-wheels-ort-jp72
               project: v1xzfwkc4b
           - name: Fetch Triton
-            uses: depot/bake-action@v1
+            uses: depot/bake-action@1d58c2668346981089b088b7ef36755b206b20e9 # v1.13.0
             with:
               files: ./docker/docker-bake.jetson.7.2.0.hcl
               targets: jetson-wheels-triton-jp72
               project: v1xzfwkc4b
           - name: Build PyCUDA
-            uses: depot/bake-action@v1
+            uses: depot/bake-action@1d58c2668346981089b088b7ef36755b206b20e9 # v1.13.0
             with:
               files: ./docker/docker-bake.jetson.7.2.0.hcl
               targets: jetson-wheels-pycuda-jp72
@@ -87,13 +87,13 @@ jobs:
 
       - parallel:
           - name: Build torchvision
-            uses: depot/bake-action@v1
+            uses: depot/bake-action@1d58c2668346981089b088b7ef36755b206b20e9 # v1.13.0
             with:
               files: ./docker/docker-bake.jetson.7.2.0.hcl
               targets: jetson-wheels-torchvision-jp72
               project: v1xzfwkc4b
           - name: Build FlashAttention
-            uses: depot/bake-action@v1
+            uses: depot/bake-action@1d58c2668346981089b088b7ef36755b206b20e9 # v1.13.0
             with:
               files: ./docker/docker-bake.jetson.7.2.0.hcl
               targets: jetson-wheels-flash-attn-jp72
@@ -112,7 +112,7 @@ jobs:
     steps:
       - name: Login to Docker Hub
         if: ${{ github.event_name == 'release' || inputs.force_push == true }}
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -130,9 +130,9 @@ jobs:
           force_push: ${{ inputs.force_push }}
           token: ${{ secrets.GITHUB_TOKEN }}
       - name: Set up Depot CLI
-        uses: depot/setup-action@v1
+        uses: depot/setup-action@91bc8495a33ebfc504ffc89e5674379ccf23c29c # v1.7.2
       - name: Build image
-        uses: depot/bake-action@v1
+        uses: depot/bake-action@1d58c2668346981089b088b7ef36755b206b20e9 # v1.13.0
         env:
           JETSON_WHEELS_TAGS: ${{ steps.tags.outputs.image_tags }}
         with:
