@@ -26,10 +26,10 @@ for contributor and maintainer responsibilities.
   producers attached (for example `image_dimensions` and parent/root lineage on
   `sv.Detections.metadata`), so a serialised empty prediction reports the real
   image width and height instead of `null`. `sv.Detections.merge` discards
-  empty inputs before merging; the block now applies supervision's strict
-  metadata merge to metadata-bearing inputs in that case, so agreeing values
+  empty inputs before merging; the block now reconciles collection
+  metadata on those inputs, so agreeing values
   are preserved and conflicting or asymmetric non-empty metadata dictionaries
-  raise supervision's `ValueError` instead of being dropped silently. A bare
+  raise `ValueError` instead of being dropped silently. A bare
   empty collection contributes no metadata and can be combined with a
   metadata-bearing empty. Non-empty inputs are unchanged.
 

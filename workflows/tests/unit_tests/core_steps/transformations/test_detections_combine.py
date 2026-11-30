@@ -390,3 +390,23 @@ def test_detections_combine_heterogeneous_populated_fields_still_rejected() -> N
         ValueError, match="All data dictionaries must have the same keys"
     ):
         block.run(prediction_one=prediction_one, prediction_two=prediction_two)
+
+
+def test_detections_combine_preserves_matching_nan_metadata_on_empty_inputs() -> None:
+    first, second = sv.Detections.empty(), sv.Detections.empty()
+    first.metadata["scores"] = np.array([np.nan, 0.5])
+    second.metadata["scores"] = first.metadata["scores"].copy()
+
+    result = DetectionsCombineBlockV1().run(first, second)["predictions"]
+
+    np.testing.assert_array_equal(result.metadata["scores"], first.metadata["scores"])
+    assert result.metadata is not first.metadata
+
+
+def test_detections_combine_reports_key_for_ambiguous_empty_metadata() -> None:
+    first, second = sv.Detections.empty(), sv.Detections.empty()
+    first.metadata["coordinates"] = [np.array([10, 20])]
+    second.metadata["coordinates"] = [np.array([10, 20])]
+
+    with pytest.raises(ValueError, match="Conflicting metadata for key: 'coordinates'"):
+        DetectionsCombineBlockV1().run(first, second)

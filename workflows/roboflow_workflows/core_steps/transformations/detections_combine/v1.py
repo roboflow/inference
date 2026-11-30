@@ -21,7 +21,6 @@ from roboflow_workflows.prototypes.block import (
     WorkflowBlock,
     WorkflowBlockManifest,
 )
-from supervision.detection.utils.internal import merge_metadata
 
 LONG_DESCRIPTION = """
 Combine two sets of detection predictions into a single unified set of detections by merging both detection sets together, preserving all detections from both inputs for multi-source detection aggregation, combining results from multiple models, and consolidating detection sets from different processing stages into one workflow output.
@@ -142,18 +141,32 @@ class DetectionsCombineBlockV1(WorkflowBlock):
     ) -> BlockResult:
         merged = sv.Detections.merge([prediction_one, prediction_two])
         if merged.is_empty():
-            # sv.Detections.merge filters out empty inputs before merging, so
-            # an all-empty combine discards the collection metadata producers
-            # attach to zero-row results (image dimensions, parent/root
-            # lineage). Re-applying supervision's own strict metadata merge to
-            # metadata-bearing inputs preserves agreeing values and raises
-            # supervision's ValueError on conflicts. A bare empty contributes
-            # no metadata to reconcile.
-            merged.metadata = merge_metadata(
-                [
-                    prediction.metadata
-                    for prediction in (prediction_one, prediction_two)
-                    if prediction.metadata
-                ]
+            # Supervision drops empty collections before merging their metadata.
+            merged.metadata = _merge_empty_metadata(
+                prediction_one.metadata, prediction_two.metadata
             )
         return {"predictions": merged}
+
+
+def _merge_empty_metadata(first: dict, second: dict) -> dict:
+    if first and second:
+        if first.keys() != second.keys():
+            raise ValueError(
+                "All metadata dictionaries must have the same keys to merge."
+            )
+        for key, value in first.items():
+            if not _metadata_values_equal(second[key], value):
+                raise ValueError(f"Conflicting metadata for key: '{key}'.")
+    return (first or second).copy()
+
+
+def _metadata_values_equal(left: object, right: object) -> bool:
+    if isinstance(left, np.ndarray) and isinstance(right, np.ndarray):
+        both_float = left.dtype.kind == right.dtype.kind == "f"
+        return np.array_equal(left, right, equal_nan=both_float)
+    if isinstance(left, np.ndarray) or isinstance(right, np.ndarray):
+        return False
+    try:
+        return bool(left == right)
+    except (ValueError, RuntimeError, TypeError):
+        return False
