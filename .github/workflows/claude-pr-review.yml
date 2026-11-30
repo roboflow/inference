@@ -4,8 +4,8 @@ run-name: 'Claude review PR #${{ github.event.pull_request.number || inputs.pr_n
 
 permissions:
   contents: read
-  issues: write
-  pull-requests: write
+  issues: read # gate reads PR comments for the review-start marker
+  pull-requests: read # gate reads PR state and labels
 
 on:
   # Always use the default-branch definition. Forks are excluded before any job
@@ -148,6 +148,10 @@ jobs:
     if: needs.gate.outputs.should_review == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    permissions:
+      contents: read
+      issues: write # posts the review-start marker and consumes the re-review label
+      pull-requests: write # the review action publishes PR comments
     outputs:
       verdict: ${{ steps.claude.outputs.structured_output }}
 
