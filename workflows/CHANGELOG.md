@@ -16,6 +16,20 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Fixed
+
+- Buffer v1 rejects a zero or negative `length` when validating a Workflow
+  definition. Previously those values silently produced an empty history.
+- Tensor-native Detections Difference v1 uses per-detection labels for class
+  matching when they are present, including labels that share a class ID.
+- Tensor-native Detections Classes Replacement v1 preserves each detection's
+  replacement label when different text labels share a class ID. Detections
+  Filter reads the per-detection label before the image-level class map.
+- Stitch Images v1 sizes the panorama from both source images, so a positive
+  horizontal or vertical warp offset preserves the nonoverlapping edge.
+- Velocity v1 accepts empty detections without tracker IDs and preserves history
+  for tracks that reappear on later frames.
+  
 ## `0.3.0`
 
 Bundled execution engine: `1.17.4`.
@@ -205,6 +219,8 @@ Bundled execution engine: `1.17.2`.
 
 ### Fixed
 
+- `roboflow_core/detections_nearest_neighbor@v1` accepts empty keypoint
+  prediction sets on the NumPy path and returns no matches for them.
 - Workflows' standalone image codec now reports non-ASCII base64 payloads as
   `WorkflowImageLoadError` instead of allowing a raw `ValueError` to escape.
 - `roboflow_core/embedding_model@v1` no longer crashes in remote step execution. The block passed `api_key_transport` to the `InferenceHTTPClient` constructor, which does not accept it, so every remote run raised `TypeError` before sending a request. The transport now goes through `InferenceConfiguration`, and the request reaches `POST /infer/embeddings` with `WORKFLOWS_REMOTE_API_KEY_TRANSPORT` applied. Hosted serverless does not expose that route, so remote runs against it still fail, now on the HTTP call.
