@@ -33,7 +33,11 @@ for contributor and maintainer responsibilities.
 - Velocity v1 accepts empty detections without tracker IDs and preserves history
   for tracks that reappear on later frames.
 - Size Measurement v1 accepts fractional coordinates in reference polygons.
-
+- `roboflow_core/path_deviation_analytics` v1 and v2, and their tensor variants,
+  now convert `triggering_anchor` to `sv.Position`. Every workflow using the
+  block used to fail at runtime with `<anchor> is not supported.`, for example
+  `CENTER is not supported.` for the default anchor.
+  
 ## `0.3.0`
 
 Bundled execution engine: `1.17.4`.
