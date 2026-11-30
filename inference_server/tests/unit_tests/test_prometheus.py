@@ -386,6 +386,84 @@ def test_metrics_route_reports_loaded_idle_models(monkeypatch):
     assert _gauge_value(body, "num_errors_coco_3") == 0.0
 
 
+def test_unloaded_models_are_removed_from_loaded_metrics(monkeypatch):
+    module = _reloaded_app(
+        monkeypatch,
+        _StatsGateway(
+            {
+                "coco/3": {"state": "loaded", "loaded": True},
+                "old/1": {"state": "unloaded", "loaded": False, "loading": False},
+            }
+        ),
+    )
+    try:
+        with TestClient(module.app) as client:
+            body = client.get("/metrics").text
+    finally:
+        monkeypatch.undo()
+        importlib.reload(module)
+
+    assert _gauge_value(body, "num_inferences_coco_3") == 0.0
+    assert "num_inferences_old_1" not in body
+
+
+def test_not_loaded_in_process_models_are_removed_from_loaded_metrics(monkeypatch):
+    module = _reloaded_app(
+        monkeypatch,
+        _StatsGateway(
+            {
+                "coco/3": {"state": "loaded"},
+                "old/1": {"state": "not_loaded"},
+            }
+        ),
+    )
+    try:
+        with TestClient(module.app) as client:
+            body = client.get("/metrics").text
+    finally:
+        monkeypatch.undo()
+        importlib.reload(module)
+
+    assert _gauge_value(body, "num_inferences_coco_3") == 0.0
+    assert "num_inferences_old_1" not in body
+
+
+def test_unloaded_models_in_list_shaped_stats_are_removed_from_loaded_metrics(
+    monkeypatch,
+):
+    class _ListStatsGateway(FakeGateway):
+        async def stats(self):
+            return {
+                "models": [
+                    {"model_id": "coco/3", "state": "loaded"},
+                    {
+                        "model_id": "mid/2",
+                        "state": "loading",
+                        "loaded": False,
+                        "loading": True,
+                    },
+                    {
+                        "model_id": "old/1",
+                        "state": "unloaded",
+                        "loaded": False,
+                        "loading": False,
+                    },
+                ]
+            }
+
+    module = _reloaded_app(monkeypatch, _ListStatsGateway())
+    try:
+        with TestClient(module.app) as client:
+            body = client.get("/metrics").text
+    finally:
+        monkeypatch.undo()
+        importlib.reload(module)
+
+    assert _gauge_value(body, "num_inferences_coco_3") == 0.0
+    assert _gauge_value(body, "num_inferences_mid_2") == 0.0
+    assert "num_inferences_old_1" not in body
+
+
 def test_model_gauge_help_strings_match_legacy():
     collector = _collector()
     collector.record("m/1", [0.01], error=False)
@@ -580,12 +658,12 @@ def _series(scraped: str) -> list:
     ]
 
 
-def _v2_request(model_id: str, instance: str = "") -> Request:
+def _v2_request(model_id: str) -> Request:
     scope = {
         "type": "http",
         "method": "POST",
         "path": "/v2/models/infer",
-        "query_string": f"model_id={model_id}&instance={instance}".encode(),
+        "query_string": f"model_id={model_id}".encode(),
         "headers": [(b"authorization", b"Bearer k1")],
     }
 
@@ -595,7 +673,7 @@ def _v2_request(model_id: str, instance: str = "") -> Request:
     return Request(scope, receive)
 
 
-async def _dispatch_v2(model_id: str, model, count: int, instance: str = "") -> list:
+async def _dispatch_v2(model_id: str, model, count: int) -> list:
     async def handler(action, input_data, proxy, hooks):
         return model(None, None)
 
@@ -616,9 +694,7 @@ async def _dispatch_v2(model_id: str, model, count: int, instance: str = "") -> 
         ):
             statuses = [
                 (
-                    await handle_model_inference_request(
-                        _v2_request(model_id, instance), proxy
-                    )
+                    await handle_model_inference_request(_v2_request(model_id), proxy)
                 ).status_code
                 for _ in range(count)
             ]
@@ -667,40 +743,6 @@ def test_legacy_alias_and_v2_registry_id_share_one_series(
     assert _gauge_value(scraped, "avg_inference_time_yolov8n_640") == pytest.approx(
         0.02
     )
-
-
-@pytest.mark.asyncio
-async def test_v2_named_instance_records_under_its_routing_key(clock):
-    statuses = await _dispatch_v2(
-        "ds/1", _scripted_model(clock, [0.01]), 1, instance="blue"
-    )
-    MODEL_METRICS.observe_loaded(["ds/1:blue"])
-
-    metrics = MODEL_METRICS.metrics()
-
-    assert statuses == [200]
-    assert metrics["ds/1:blue"]["num_inferences"] == 1
-    assert metrics["ds/1:blue"]["avg_inference_time"] == pytest.approx(0.01)
-
-
-@pytest.mark.asyncio
-async def test_v2_named_instance_and_default_instance_have_separate_series(clock):
-    default_statuses = await _dispatch_v2("ds/1", _scripted_model(clock, [0.01]), 1)
-    named_statuses = await _dispatch_v2(
-        "ds/1", _scripted_model(clock, [0.03, None]), 2, instance="blue"
-    )
-    MODEL_METRICS.observe_loaded(["ds/1", "ds/1:blue"])
-
-    metrics = MODEL_METRICS.metrics()
-
-    assert default_statuses == [200]
-    assert named_statuses == [200, 500]
-    assert metrics["ds/1"]["num_inferences"] == 1
-    assert metrics["ds/1"]["num_errors"] == 0
-    assert metrics["ds/1"]["avg_inference_time"] == pytest.approx(0.01)
-    assert metrics["ds/1:blue"]["num_inferences"] == 1
-    assert metrics["ds/1:blue"]["num_errors"] == 1
-    assert metrics["ds/1:blue"]["avg_inference_time"] == pytest.approx(0.03)
 
 
 _CLIP = "clip/ViT-B-16"

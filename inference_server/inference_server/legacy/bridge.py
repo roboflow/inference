@@ -33,7 +33,11 @@ from inference_server.framework.model_stat import (
     _TtlLruCache,
     stat_model_details_while_checking_auth,
 )
-from inference_server.gateway import ModelManagerGateway, ReloadAfterEvictionError
+from inference_server.gateway import (
+    ModelManagerGateway,
+    ReloadAfterEvictionError,
+    loaded_model_entries,
+)
 from inference_server.legacy.common import (
     ImagePayload,
     _url_fetch_error,
@@ -647,6 +651,8 @@ class LegacyModelBridge:
             state = result[0] if result else "error"
             if state == "model_ready":
                 return
+            if state == "server_full":
+                raise _not_ready_error()
             if state == "error":
                 code = result[1] if len(result) > 1 else None
                 if code == _ERR_NOT_LOADED:
@@ -697,6 +703,8 @@ class LegacyModelBridge:
             except asyncio.TimeoutError as error:
                 raise _not_ready_error() from error
             state = result[0] if result else "error"
+            if state in ("load_timeout", "server_full"):
+                raise _not_ready_error()
             if state != "ok":
                 raise _load_error(result)
         except (Exception, asyncio.CancelledError):
@@ -1094,7 +1102,7 @@ class LegacyModelBridge:
 
     async def _stats_models(self) -> dict:
         stats = await self.gateway.stats()
-        models = stats.get("models") or {}
+        models = loaded_model_entries(stats.get("models") or {})
         self._loaded_ids = set(models)
         for route in self._routes.values():
             if route.registry_id not in self._loaded_ids:
