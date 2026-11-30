@@ -16,6 +16,10 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Fixed
+- Buffer v1 rejects a zero or negative `length` when validating a Workflow
+  definition. Previously those values silently produced an empty history.
+
 ## `0.3.0`
 
 Bundled execution engine: `1.17.4`.
