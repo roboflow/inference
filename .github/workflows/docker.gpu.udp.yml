@@ -1,16 +1,13 @@
-# Official releases are orchestrated by publish.pypi.yml / release.image.yml.
 name: Build and Push UDP GPU Container
 permissions:
   contents: read
 on:
+  release:
+    types: [created]
   push:
     branches: [main]
   workflow_dispatch:
     inputs:
-      custom_tag:
-        type: string
-        default: ""
-        description: Diagnostic tag suffix; stable release tags are reserved
       force_push:
         type: boolean
         description: "Do you want to push image after build?"
@@ -37,28 +34,26 @@ jobs:
       contents: read
     steps:
       - name: Login to Docker Hub
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
       - name: 🛎️ Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - name: Read version from file
         run: echo "VERSION=$(DISABLE_VERSION_CHECK=true python ./inference/core/version.py)" >> $GITHUB_ENV
-      - name: Determine diagnostic image tags
+      - name: Determine image tags
         id: tags
         uses: ./.github/actions/determine-tags
         with:
-          official-release-only: 'true'
           version: ${{ env.VERSION }}
           base_image: roboflow/roboflow-inference-server-udp-gpu
-          token: ${{ github.token }}
           force_push: ${{ inputs.force_push }}
-          custom_tag: ${{ inputs.custom_tag }}
+          token: ${{ github.token }}
       - name: Set up Depot CLI
-        uses: depot/setup-action@v1
+        uses: depot/setup-action@91bc8495a33ebfc504ffc89e5674379ccf23c29c # v1.7.2
       - name: Build and Push
-        uses: depot/build-push-action@v1
+        uses: depot/build-push-action@0f27be7c41d76663a98518dfe68f1c46582242c4 # v1.19.0
         with:
           push: ${{ github.event_name == 'release' || (github.event.inputs.force_push == 'true')}}
           project: grl7ffzxd7

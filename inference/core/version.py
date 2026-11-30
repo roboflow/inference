@@ -1,4 +1,4 @@
-__version__ = "1.8.5-post4"
+__version__ = "1.9.0"
 
 
 if __name__ == "__main__":
