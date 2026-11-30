@@ -16,6 +16,16 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Changed
+
+- **Credential properties are marked `private` in their manifests.** This covers
+  S3 sink `aws_access_key_id` and `aws_secret_access_key`, ONVIF `camera_password`,
+  the `password` of the MQTT writer (v1, v2), OPC writer, Microsoft SQL Server and
+  PostgreSQL sinks, Kafka producer `headers`, and Webhook `headers` and
+  `query_parameters`. Roboflow's workflow sharing strips private string values, so
+  shared runs stop using the owner's value for the string fields. `headers` and
+  `query_parameters` are objects, which that sharing code leaves alone for now.
+
 ### Fixed
 
 - Buffer v1 rejects a zero or negative `length` when validating a Workflow
@@ -30,6 +40,11 @@ for contributor and maintainer responsibilities.
 - Velocity v1 accepts empty detections without tracker IDs and preserves history
   for tracks that reappear on later frames.
 - Size Measurement v1 accepts fractional coordinates in reference polygons.
+- **`private` reaches the schema of Email v2, Twilio v1 and v2, and Qwen VLM v1 to
+  v4.** Email `sender_email_password`, Twilio `twilio_auth_token`, Twilio v2
+  `twilio_account_sid` and Qwen `api_key` declared `private=True` next to
+  `json_schema_extra`, which Pydantic ignores, so the flag never reached the
+  manifest. It now lives in `json_schema_extra`.
 
 ## `0.3.0`
 
@@ -199,13 +214,6 @@ Bundled execution engine: `1.17.2`.
 - Camera Focus v2 reduces CPU zebra-overlay allocations with byte-sized stripe
   generation, a bounded mask cache, and lookup-table blending. Output pixels,
   exposure thresholds, and focus scores are unchanged.
-- **Credential properties are marked `private` in their manifests.** This covers
-  S3 sink `aws_access_key_id` and `aws_secret_access_key`, ONVIF `camera_password`,
-  the `password` of the MQTT writer (v1, v2), OPC writer, Microsoft SQL Server and
-  PostgreSQL sinks, Kafka producer `headers`, and Webhook `headers` and
-  `query_parameters`. Roboflow's workflow sharing strips private string values, so
-  shared runs stop using the owner's value for the string fields. `headers` and
-  `query_parameters` are objects, which that sharing code leaves alone for now.
 
 ### Added
 
@@ -240,11 +248,6 @@ Bundled execution engine: `1.17.2`.
   newer result. The cache does not cancel the original synchronous download.
   Its retained-string byte budget now includes Unicode storage and Python
   string headers.
-- **`private` reaches the schema of Email v2, Twilio v1 and v2, and Qwen VLM v1 to
-  v4.** Email `sender_email_password`, Twilio `twilio_auth_token`, Twilio v2
-  `twilio_account_sid` and Qwen `api_key` declared `private=True` next to
-  `json_schema_extra`, which Pydantic ignores, so the flag never reached the
-  manifest. It now lives in `json_schema_extra`.
 
 ### Execution engine
 
