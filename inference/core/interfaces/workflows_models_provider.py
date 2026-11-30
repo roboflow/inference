@@ -38,6 +38,7 @@ from inference.core.entities.requests.clip import (
 )
 from inference.core.entities.requests.doctr import DoctrOCRInferenceRequest
 from inference.core.entities.requests.easy_ocr import EasyOCRInferenceRequest
+from inference.core.entities.requests.embeddings import ImageEmbeddingRequest
 from inference.core.entities.requests.inference import (
     ClassificationInferenceRequest,
     DepthEstimationRequest,
@@ -64,6 +65,7 @@ from inference.core.entities.requests.sam3 import Sam3Prompt, Sam3SegmentationRe
 from inference.core.entities.requests.sam3_3d import Sam3_3D_Objects_InferenceRequest
 from inference.core.entities.requests.yolo_world import YOLOWorldInferenceRequest
 from inference.core.managers.base import ModelManager
+from inference.core.models.embeddings import IMAGE_EMBEDDINGS, model_cache_key
 from inference.core.roboflow_api import ModelEndpointType
 from inference.core.workflows.prototypes.models_provider import (
     UNSET,
@@ -157,7 +159,11 @@ class ModelManagerModelsProvider:
         disable_active_learning: Optional[bool] = None,
         active_learning_target_dataset: Optional[str] = None,
         inference_kwargs: Optional[Dict[str, Any]] = None,
+        include_anomaly_map: bool = False,
     ) -> List[dict]:
+        # Set only when asked, so the request a classification block builds is
+        # field-for-field what it was before the anomaly block existed.
+        anomaly_arguments = {"include_anomaly_map": True} if include_anomaly_map else {}
         request = ClassificationInferenceRequest(
             api_key=api_key,
             model_id=model_id,
@@ -166,10 +172,61 @@ class ModelManagerModelsProvider:
             disable_active_learning=disable_active_learning,
             source=_WORKFLOW_SOURCE,
             active_learning_target_dataset=active_learning_target_dataset,
+            **anomaly_arguments,
         )
         return self._dump(
             self._infer(model_id=model_id, request=request, **(inference_kwargs or {}))
         )
+
+    def run_image_embeddings(
+        self,
+        model_id: str,
+        images: List[Any],
+        api_key: Optional[str] = None,
+        output_type: str = "feature_vector",
+    ) -> dict:
+        request = ImageEmbeddingRequest(
+            model_id=model_id,
+            image=images,
+            api_key=api_key,
+            output_type=output_type,
+            source=_WORKFLOW_SOURCE,
+        )
+        response = self._infer(
+            model_id=model_cache_key(model_id, [IMAGE_EMBEDDINGS], output_type),
+            request=request,
+        )[0]
+        return response.model_dump(exclude_none=True)
+
+    def run_tensor_image_embeddings(
+        self,
+        model_id: str,
+        images: List[Any],
+        *,
+        input_color_format: str,
+        api_key: Optional[str] = None,
+        output_type: str = "feature_vector",
+    ) -> dict:
+        """Execute a registered embedding model without HTTP response conversion.
+
+        Args:
+            model_id: Classification model version or alias.
+            images: Tensor or NumPy images retained in their existing format.
+            input_color_format: RGB for tensor images or BGR for NumPy images.
+            api_key: Registration credential; registration precedes this call.
+            output_type: Feature vector or pre-activation logits.
+
+        Returns:
+            Batched embedding tensor and compatibility metadata.
+        """
+        result = self._model_manager.run_tensor_native_embeddings(
+            model_id=model_cache_key(model_id, [IMAGE_EMBEDDINGS], output_type),
+            images=images,
+            input_color_format=input_color_format,
+            output_type=output_type,
+        )
+
+        return result
 
     def run_keypoints_detection(
         self,
@@ -506,11 +563,13 @@ class ModelManagerModelsProvider:
         request_model_id: Union[str, None, _Unset] = UNSET,
         multimask_output: Union[bool, None, _Unset] = UNSET,
         threshold: Union[float, None, _Unset] = UNSET,
+        format: Union[str, None, _Unset] = UNSET,
     ) -> List[Any]:
         # segment_anything2/v1.py passes sam2_version_id, threshold and
         # multimask_output; segment_anything3_interactive/v1.py passes model_id
-        # and multimask_output. Each is forwarded exactly as passed - None
-        # included: `multimask_output: bool` rejects it, as it did inline.
+        # and multimask_output, plus format="rle" for RLE output. Each is
+        # forwarded exactly as passed - None included: `multimask_output: bool`
+        # rejects it, as it did inline.
         request = Sam2SegmentationRequest(
             image=image,
             api_key=api_key,
@@ -521,6 +580,7 @@ class ModelManagerModelsProvider:
                 model_id=request_model_id,
                 multimask_output=multimask_output,
                 threshold=threshold,
+                format=format,
             ),
         )
         return self._infer(model_id=model_id, request=request)

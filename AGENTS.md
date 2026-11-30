@@ -7,7 +7,7 @@ This guide governs the entire repository. If a subfolder provides its own
 Roboflow Inference is a set of Python packages that run computer vision models
 locally and expose them via an HTTP API and command line interface. The repo
 contains the core library, CLI, SDK, and Dockerfiles for building CPU or GPU
-images. Supported Python versions are 3.10–3.12.
+images. Supported Python versions are 3.10–3.13.
 
 ## Project Structure
 - `inference/` – core library with model loading and streaming utilities.
@@ -133,7 +133,7 @@ do not need access to Roboflow's Slack or Slab; follow the general guidelines ab
   with a finding, explain why in a PR comment beginning
   `/maintainer-review <reason>` to escalate. The handoff requires an open,
   non-draft, same-repository PR; escalation also requires repository write access
-  or higher. Coordinate in the linked Slack thread and record final approval in
+  or higher. Coordinate in the Slack thread and record final approval in
   GitHub. See [handoff behavior](.github/maintainer-review-slack.md) for details.
 
 ## Workflows Package (roboflow-workflows)
@@ -169,8 +169,9 @@ Read `.cursor/rules/execution-engine-version-changelog.mdc` for engine compatibi
 versioning and release metadata. Maintainers: at release, bump `version` in
 `workflows/pyproject.toml`, the pin in `requirements/requirements.workflows.txt`,
 the hardcoded `roboflow_workflows-<version>-py3-none-any.whl` in
-`.github/workflows/*.yml`, and run `cd workflows && uv lock`. Publishing uses
-`skip-existing`, so an unbumped version is silently not re-published.
+`.github/workflows/*.yml`, and run `cd workflows && uv lock`. Publishing verifies
+existing files against the candidate before uploading missing files; changed
+contents require a new version.
 
 ### Font provisioning
 
@@ -258,8 +259,8 @@ stream_vision/
 `streamvision` is published to PyPI separately from `inference` and pinned by
 `requirements/requirements.streamvision.txt`. Maintainers: at release, bump
 `version` in `stream_vision/pyproject.toml` and the pin, then run
-`cd stream_vision && uv lock`. Publishing uses `skip-existing`, so an unbumped
-version is silently not re-published.
+`cd stream_vision && uv lock`. Publishing verifies existing files against the
+candidate before uploading missing files; changed contents require a new version.
 
 ### Building the wheel
 
@@ -323,6 +324,8 @@ Before editing or reviewing Python code, read:
 - `.cursor/rules/return-values.mdc`
 
 Also read the following rule when its condition applies:
+
+- `.cursor/rules/trusted-integration-subprocesses.mdc` when adding or changing integration subprocess workers.
 
 - `.cursor/rules/cli-options.mdc` for Python command-line interfaces.
 - `.cursor/rules/pydantic-field-descriptions.mdc` for Pydantic models.

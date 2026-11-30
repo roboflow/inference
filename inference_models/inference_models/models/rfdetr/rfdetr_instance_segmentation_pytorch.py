@@ -45,6 +45,7 @@ from inference_models.models.rfdetr.class_remapping import (
 )
 from inference_models.models.rfdetr.common import (
     parse_model_type,
+    parse_num_queries,
     post_process_instance_segmentation_results,
     post_process_instance_segmentation_results_to_rle_masks,
 )
@@ -164,6 +165,14 @@ class RFDetrForInstanceSegmentationTorch(
                 help_url="https://inference-models.roboflow.com/errors/model-loading/#invalidmodelinitparametererror",
             )
         model_config = CONFIG_FOR_MODEL_TYPE[model_type](device=device)
+        num_queries = parse_num_queries(
+            config_path=model_package_content["model_type.json"]
+        )
+        if num_queries is not None:
+            # The query embeddings in the weights are sized by the trained count;
+            # one prediction per query, as the ONNX and TRT packages decode.
+            model_config.num_queries = num_queries
+            model_config.num_select = num_queries
         checkpoint_num_classes = weights_dict["class_embed.bias"].shape[0]
         model_config.num_classes = checkpoint_num_classes - 1
         model_config.resolution = (
@@ -430,6 +439,7 @@ class RFDetrForInstanceSegmentationTorch(
         confidence: Confidence = "default",
         mask_format: InstanceSegmentationMaskFormat = "dense",
         max_detections: Optional[int] = INFERENCE_MODELS_RFDETR_DEFAULT_MAX_DETECTIONS,
+        masks_resolution_factor: float = 1.0,
         **kwargs,
     ) -> List[InstanceDetections]:
         if mask_format not in self.supported_mask_formats:
@@ -462,6 +472,7 @@ class RFDetrForInstanceSegmentationTorch(
                 num_classes=len(self.class_names),
                 classes_re_mapping=self._classes_re_mapping,
                 max_detections=max_detections,
+                masks_resolution_factor=masks_resolution_factor,
             )
         else:
             results = post_process_instance_segmentation_results_to_rle_masks(
@@ -473,5 +484,6 @@ class RFDetrForInstanceSegmentationTorch(
                 num_classes=len(self.class_names),
                 classes_re_mapping=self._classes_re_mapping,
                 max_detections=max_detections,
+                masks_resolution_factor=masks_resolution_factor,
             )
         return results

@@ -57,6 +57,12 @@ from roboflow_workflows.utils.images import encode_image_to_jpeg_bytes, load_ima
 
 logger = get_logger(__name__)
 
+# Upper bound the Roboflow proxy accepts for `max_tokens` (observed live:
+# "Parameter 'max_tokens' must be an integer in [1, 16384]"). Sent when a
+# block leaves `max_tokens` unset, since omitting it makes the proxy apply
+# its own 500-token default.
+PROXY_MAX_TOKENS_CEILING = 16384
+
 # ---------------------------------------------------------------------------
 # Privacy level
 # ---------------------------------------------------------------------------
@@ -137,7 +143,7 @@ BF16_NATIVE_FP8_FLOOR = FP8_NATIVE
 # model's native release precision and what OpenRouter providers serve today.
 #
 # Absent models get no filter, because a filter would leave them with zero
-# providers: single-provider hosted SKUs (Muse Spark 1.1/1.2, Qwen
+# providers: single-provider hosted SKUs (Muse Spark 1.1/1.2, Muse Wonder, Qwen
 # Flash/Plus/Max, the Qwen 3.7 line, GLM-5V-Turbo, DeepSeek V4 Flash Vision
 # Exp) report `unknown` precision; DeepSeek V4 is natively FP4+FP8; the only
 # endpoints for Qwen3 VL 8B Thinking and 32B Instruct report `unknown`.
@@ -274,7 +280,7 @@ class OpenRouterWorkflowBlockBase(WorkflowBlock):
         openrouter_api_key: str,
         model: str,
         prompts: List[List[dict]],
-        max_tokens: int,
+        max_tokens: Optional[int],
         temperature: Optional[float],
         privacy_level: str,
         max_concurrent_requests: Optional[int],
@@ -310,7 +316,7 @@ class OpenRouterWorkflowBlockBase(WorkflowBlock):
         openrouter_api_key: str,
         model: str,
         prompts: List[List[dict]],
-        max_tokens: int,
+        max_tokens: Optional[int],
         temperature: Optional[float],
         privacy_level: str,
         max_concurrent_requests: Optional[int],
@@ -325,7 +331,10 @@ class OpenRouterWorkflowBlockBase(WorkflowBlock):
         on the returned :class:`OpenRouterResult` objects.
 
         ``temperature`` set to ``None`` omits the parameter so the provider
-        default applies. ``reasoning`` is an optional OpenRouter reasoning
+        default applies. ``max_tokens`` set to ``None`` does the same on the
+        direct path; the proxied path sends :data:`PROXY_MAX_TOKENS_CEILING`
+        instead because the proxy requires the field.
+        ``reasoning`` is an optional OpenRouter reasoning
         config object (e.g. ``{"effort": "low"}`` or ``{"enabled": False}``)
         forwarded verbatim; when the target model rejects the config, the
         request is retried once without it.
@@ -384,15 +393,63 @@ class OpenRouterWorkflowBlockBase(WorkflowBlock):
 # ---------------------------------------------------------------------------
 
 
+def _openrouter_error_message(data: Any, *, fallback: str, depth: int = 0) -> str:
+    """Keep provider messages from OpenRouter envelopes, including metadata.raw."""
+    if depth > 8:
+        return fallback
+
+    if isinstance(data, str):
+        try:
+            parsed = json.loads(data)
+        except (ValueError, TypeError):
+            return data or fallback
+        if isinstance(parsed, (dict, str)) and parsed != data:
+            message = _openrouter_error_message(
+                parsed, fallback=fallback, depth=depth + 1
+            )
+            return message
+        return data or fallback
+
+    if not isinstance(data, dict):
+        return fallback
+
+    parts = []
+    for key in ("message", "details", "error"):
+        value = data.get(key)
+        if isinstance(value, (str, dict)):
+            message = _openrouter_error_message(value, fallback="", depth=depth + 1)
+            if message and message not in parts:
+                parts.append(message)
+    metadata = data.get("metadata")
+    if isinstance(metadata, dict):
+        raw = metadata.get("raw")
+        if isinstance(raw, (str, dict)):
+            message = _openrouter_error_message(raw, fallback="", depth=depth + 1)
+            if message and message not in parts:
+                parts.append(message)
+    message = ": ".join(parts) or fallback
+    return message
+
+
+def _enrich_openrouter_sdk_error(error: Exception) -> None:
+    """Preserve the SDK exception type and status while exposing provider details."""
+    if not isinstance(error, APIStatusError):
+        return
+
+    details = _openrouter_error_message(error.body, fallback="")
+    if details and details not in str(error):
+        message = f"{error}: {details}"
+        error.message = message
+        error.args = (message,)
+
+
 def _build_proxy_error_handler(
     status_code: int,
 ) -> Callable[[Exception], None]:
     def _handler(http_error: Exception) -> None:
         try:
             error_data = http_error.response.json()
-            api_msg = (
-                error_data.get("details") or error_data.get("error") or str(http_error)
-            )
+            api_msg = _openrouter_error_message(error_data, fallback=str(http_error))
         except Exception:
             api_msg = str(http_error)
         if status_code == 403:
@@ -469,7 +526,7 @@ def _execute_proxied_openrouter_request(
     openrouter_api_key: str,
     model: str,
     messages: List[dict],
-    max_tokens: int,
+    max_tokens: Optional[int],
     temperature: Optional[float],
     privacy_level: str,
     reasoning: Optional[dict] = None,
@@ -479,7 +536,11 @@ def _execute_proxied_openrouter_request(
         "openrouter_api_key": openrouter_api_key,
         "model": model,
         "messages": messages,
-        "max_tokens": max_tokens,
+        # The proxy requires the field (absent -> its own 500-token default,
+        # which truncates detection JSON) and rejects values above the cap.
+        "max_tokens": (
+            max_tokens if max_tokens is not None else PROXY_MAX_TOKENS_CEILING
+        ),
         "privacy_level": privacy_level,
     }
     if temperature is not None:
@@ -515,11 +576,9 @@ def _execute_proxied_openrouter_request(
         )
     choices = response_data.get("choices") or []
     if not choices:
-        err_msg = (
-            (response_data.get("error") or {}).get("message")
-            if isinstance(response_data.get("error"), dict)
-            else None
-        ) or "no choices returned"
+        err_msg = _openrouter_error_message(
+            response_data.get("error"), fallback="no choices returned"
+        )
         raise RuntimeError(
             "OpenRouter returned no completion via Roboflow proxy. "
             f"Details: {err_msg}"
@@ -558,7 +617,7 @@ def _execute_direct_openrouter_request(
     api_key: str,
     model: str,
     messages: List[dict],
-    max_tokens: int,
+    max_tokens: Optional[int],
     temperature: Optional[float],
     privacy_level: str,
     reasoning: Optional[dict] = None,
@@ -574,8 +633,9 @@ def _execute_direct_openrouter_request(
     request_kwargs: Dict[str, Any] = {
         "model": model,
         "messages": messages,
-        "max_tokens": max_tokens,
     }
+    if max_tokens is not None:
+        request_kwargs["max_tokens"] = max_tokens
     if temperature is not None:
         request_kwargs["temperature"] = temperature
     try:
@@ -585,6 +645,7 @@ def _execute_direct_openrouter_request(
         )
     except Exception as error:
         if reasoning is None or not _is_unsupported_reasoning_error(error):
+            _enrich_openrouter_sdk_error(error)
             raise
         logger.warning(
             "OpenRouter rejected the reasoning config %s for model %s "
@@ -595,14 +656,18 @@ def _execute_direct_openrouter_request(
             error,
         )
         retry_extra_body = {k: v for k, v in extra_body.items() if k != "reasoning"}
-        response = client.chat.completions.create(
-            **request_kwargs,
-            extra_body=retry_extra_body,
-        )
+        try:
+            response = client.chat.completions.create(
+                **request_kwargs,
+                extra_body=retry_extra_body,
+            )
+        except Exception as retry_error:
+            _enrich_openrouter_sdk_error(retry_error)
+            raise
     if not response.choices:
-        error_detail = getattr(response, "error", {}) or {}
-        if isinstance(error_detail, dict):
-            error_detail = error_detail.get("message", "N/A")
+        error_detail = _openrouter_error_message(
+            getattr(response, "error", None), fallback="N/A"
+        )
         raise RuntimeError(
             "OpenRouter provider failed in delivering response. This issue "
             "happens from time to time - raise issue to OpenRouter if that's "

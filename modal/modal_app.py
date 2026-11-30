@@ -10,6 +10,7 @@ import asyncio
 import base64
 import gzip
 import hashlib
+import importlib
 import inspect
 import json
 import os
@@ -30,8 +31,8 @@ _install_lock = threading.Lock()
 
 
 WEBEXEC_MODAL_APP_NAME = os.environ.get("WEBEXEC_MODAL_APP_NAME", "webexec")
-WEBEXEC_MODAL_CLOUD = os.environ.get("WEBEXEC_MODAL_CLOUD", "aws")
-WEBEXEC_MODAL_REGION = os.environ.get("WEBEXEC_MODAL_REGION", "us-east-1")
+WEBEXEC_MODAL_CLOUD = os.environ.get("WEBEXEC_MODAL_CLOUD") or None
+WEBEXEC_MODAL_REGION = os.environ.get("WEBEXEC_MODAL_REGION", "us") or None
 WEBEXEC_MODAL_ROUTING_REGION = os.environ.get("WEBEXEC_MODAL_ROUTING_REGION")
 
 # Hard cap on how long one websocket connection is served before this side
@@ -444,8 +445,6 @@ _executor_decorator_kwargs = {
     "timeout": 700,
     "enable_memory_snapshot": True,  # Enable memory snapshotting for faster cold starts
     "scaledown_window": 60,
-    "cloud": WEBEXEC_MODAL_CLOUD,
-    "region": WEBEXEC_MODAL_REGION,
     "buffer_containers": 1,
     "env": {
         "WEBEXEC_WS_MAX_CONNECTION_SECONDS": str(WEBEXEC_WS_MAX_CONNECTION_SECONDS),
@@ -453,6 +452,10 @@ _executor_decorator_kwargs = {
         "WEBEXEC_WS_MAX_REQUEST_BYTES": str(WEBEXEC_WS_MAX_REQUEST_BYTES),
     },
 }
+if WEBEXEC_MODAL_CLOUD:
+    _executor_decorator_kwargs["cloud"] = WEBEXEC_MODAL_CLOUD
+if WEBEXEC_MODAL_REGION:
+    _executor_decorator_kwargs["region"] = WEBEXEC_MODAL_REGION
 if WEBEXEC_MODAL_ROUTING_REGION:
     _executor_decorator_kwargs["routing_region"] = WEBEXEC_MODAL_ROUTING_REGION
 
@@ -513,6 +516,27 @@ class Executor:
         )
         self._ws_response_cache = _WsResponseCache()
         self._ws_inflight: Dict[str, "asyncio.Task"] = {}
+
+    @modal.enter()
+    def preload_legacy_workflows_modules(self):
+        # The handlers import these lazily. On a pinned image whose
+        # inference/_workflows_compat.py predates the import race fix, concurrent
+        # first imports of a legacy path fail with "cannot import name ...
+        # (unknown location)". Enter hooks run before any input is served.
+        for module_name in (
+            "inference.core.workflows.core_steps.common.deserializers",
+            "inference.core.workflows.core_steps.common.serializers",
+            "inference.core.workflows.execution_engine.entities.base",
+            "inference.core.workflows.prototypes.block",
+        ):
+            importlib.import_module(module_name)
+        # Guarded like the TENSOR_NATIVE_IMPORTS_LINES import it warms.
+        try:
+            importlib.import_module(
+                "inference.core.workflows.execution_engine.v1.dynamic_blocks.block_scaffolding"
+            )
+        except ImportError:
+            pass
 
     def _get_code_hash(self, code_str: str, imports: list) -> str:
         """Compute a stable hash for the code to identify unique blocks."""

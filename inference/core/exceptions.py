@@ -172,7 +172,15 @@ class RoboflowAPIUsagePausedError(RoboflowAPIUnsuccessfulRequestError):
     pass
 
 
+class RoboflowAPIRateLimitedError(RoboflowAPIUnsuccessfulRequestError):
+    pass
+
+
 class RoboflowAPIImageUploadRejectionError(RoboflowAPIRequestError):
+    pass
+
+
+class RoboflowAPIImageUploadUncertainError(RoboflowAPIRequestError):
     pass
 
 

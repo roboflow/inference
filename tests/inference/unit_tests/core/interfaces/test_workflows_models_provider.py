@@ -3,8 +3,10 @@ import inspect
 from unittest.mock import MagicMock
 
 import pytest
+import torch
 
 import inference.core.interfaces.workflows_models_provider as adapter_module
+from inference.core.entities.responses.embeddings import ImageEmbeddingResponse
 from inference.core.entities.responses.inference import (
     InferenceResponseImage,
     ObjectDetectionInferenceResponse,
@@ -12,6 +14,7 @@ from inference.core.entities.responses.inference import (
 from inference.core.interfaces.workflows_models_provider import (
     ModelManagerModelsProvider,
 )
+from inference.core.models.embeddings import make_embedding_info
 from inference.core.workflows.prototypes.models_provider import ModelsProvider
 
 # A payload `InferenceRequestImage` accepts. A bare string does not validate.
@@ -36,6 +39,76 @@ def captured_request(manager):
     assert manager.infer_from_request_sync.call_count == 1
     call = manager.infer_from_request_sync.call_args
     return call.kwargs["request"] if "request" in call.kwargs else call.args[1]
+
+
+@pytest.mark.parametrize("output_type", ["feature_vector", "logits"])
+def test_image_embeddings_use_capability_cache_key_and_workflow_source(output_type):
+    response = ImageEmbeddingResponse(
+        embeddings=[[2.0, 3.0], [4.0, 5.0]],
+        embedding_info=make_embedding_info(
+            "my-project/1",
+            {
+                "feature_definition": "classifier-linear-input@v1",
+                "normalization": "none",
+            },
+            {},
+            "onnx",
+            "float32",
+            2,
+        ),
+    )
+    manager = manager_returning(response)
+    provider = ModelManagerModelsProvider(manager)
+    result = provider.run_image_embeddings(
+        "my-project/1", [IMAGE, IMAGE], api_key="key", output_type=output_type
+    )
+    assert result["embeddings"] == [[2.0, 3.0], [4.0, 5.0]]
+    assert result["embedding_info"]["space_id"] == response.embedding_info.space_id
+    assert manager.infer_from_request_sync.call_args.kwargs["model_id"] == (
+        "my-project/1:capabilities=image_embeddings"
+        + (":output_type=logits" if output_type == "logits" else "")
+    )
+    request = captured_request(manager)
+    assert request.model_id == "my-project/1"
+    assert request.api_key == "key"
+    assert request.output_type == output_type
+    assert request.source == "workflow-execution"
+    assert len(request.image) == 2
+    manager.add_model.assert_not_called()
+
+
+@pytest.mark.parametrize("output_type", ["feature_vector", "logits"])
+def test_native_embeddings_forward_tensor_images_without_response_conversion(
+    output_type,
+):
+    images = [torch.zeros((3, 16, 16), dtype=torch.uint8)]
+    result = {
+        "embeddings": torch.tensor([[2.0, -3.0]]),
+        "embedding_info": {"space_id": "space"},
+    }
+    manager = MagicMock()
+    manager.run_tensor_native_embeddings.return_value = result
+    provider = ModelManagerModelsProvider(manager)
+
+    actual = provider.run_tensor_image_embeddings(
+        "project/1",
+        images,
+        input_color_format="rgb",
+        api_key="key",
+        output_type=output_type,
+    )
+
+    assert actual is result
+    manager.run_tensor_native_embeddings.assert_called_once_with(
+        model_id="project/1:capabilities=image_embeddings"
+        + (":output_type=logits" if output_type == "logits" else ""),
+        images=images,
+        input_color_format="rgb",
+        output_type=output_type,
+    )
+    assert manager.run_tensor_native_embeddings.call_args.kwargs["images"] is images
+    manager.infer_from_request_sync.assert_not_called()
+    manager.add_model.assert_not_called()
 
 
 def test_adapter_implements_every_port_member() -> None:
@@ -351,6 +424,41 @@ def test_run_semantic_segmentation_still_rejects_an_explicit_none_confidence() -
             model_id="m/1", images=IMAGES, api_key="k", confidence=None
         )
     manager.infer_from_request_sync.assert_not_called()
+
+
+def test_run_classification_requests_the_anomaly_map_when_asked() -> None:
+    """The anomaly detection block asks for the heatmap through the port; the
+    request field defaults to False so plain classification is unchanged."""
+    from inference.core.entities.responses.inference import (
+        ClassificationInferenceResponse,
+    )
+
+    manager = manager_returning(
+        ClassificationInferenceResponse(
+            image=InferenceResponseImage(width=10, height=20),
+            predictions=[],
+            top="normal",
+            confidence=0.9,
+        )
+    )
+    ModelManagerModelsProvider(manager).run_classification(
+        model_id="m/1",
+        images=IMAGES,
+        api_key="k",
+        confidence="default",
+        include_anomaly_map=True,
+    )
+    request = captured_request(manager)
+    assert request.include_anomaly_map is True
+    assert "include_anomaly_map" in request.model_fields_set
+
+    manager.infer_from_request_sync.reset_mock()
+    ModelManagerModelsProvider(manager).run_classification(
+        model_id="m/1", images=IMAGES, api_key="k", confidence="default"
+    )
+    request = captured_request(manager)
+    assert request.include_anomaly_map is False
+    assert "include_anomaly_map" not in request.model_fields_set
 
 
 def test_run_classification_forwards_extra_inference_kwargs() -> None:
@@ -853,6 +961,37 @@ def test_run_sam2_segmentation_accepts_an_explicit_request_model_id() -> None:
         multimask_output=True,
     )
     assert captured_request(manager).model_id == "sam3-interactive"
+
+
+def test_run_sam2_segmentation_forwards_a_requested_mask_format() -> None:
+    manager = manager_returning(object())
+    ModelManagerModelsProvider(manager).run_sam2_segmentation(
+        model_id="sam3-interactive",
+        image=IMAGE,
+        prompts=[{"box": {"x": 1.0, "y": 1.0, "width": 2.0, "height": 2.0}}],
+        api_key="k",
+        request_model_id="sam3-interactive",
+        multimask_output=False,
+        format="rle",
+    )
+    request = captured_request(manager)
+    assert request.format == "rle"
+    assert "format" in request.model_fields_set
+
+
+def test_run_sam2_segmentation_leaves_the_mask_format_unset_by_default() -> None:
+    manager = manager_returning(object())
+    ModelManagerModelsProvider(manager).run_sam2_segmentation(
+        model_id="sam3-interactive",
+        image=IMAGE,
+        prompts=[{"box": {"x": 1.0, "y": 1.0, "width": 2.0, "height": 2.0}}],
+        api_key="k",
+        request_model_id="sam3-interactive",
+        multimask_output=False,
+    )
+    request = captured_request(manager)
+    assert request.format == "json"
+    assert "format" not in request.model_fields_set
 
 
 def test_run_sam3_segmentation_revives_text_prompts() -> None:

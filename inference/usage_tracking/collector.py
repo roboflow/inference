@@ -74,8 +74,10 @@ from .decorator_helpers import (
     get_workflow_block_resource_details_from_kwargs,
     get_workflow_block_resource_id_from_kwargs,
     get_workflow_resource_details_from_kwargs,
+    read_batch_billing_context,
     read_source_tags_bound_to_call,
     resolve_workflow_block_execution,
+    usage_batch_billing_context,
     usage_billing_suppressed,
     usage_source_tags,
     usage_workflow_is_preview,
@@ -179,6 +181,7 @@ class UsageCollector:
             except Exception as exc:
                 logger.debug("Unable to create instance of SQLiteQueue, %s", exc)
         self._queue_lock = Lock()
+        self._enqueue_lock = Lock()
 
         self._system_info_lock = Lock()
         self._system_info: Dict[str, Any] = {}
@@ -189,6 +192,7 @@ class UsageCollector:
                 Tuple[
                     ResourceCategory,
                     ResourceID,
+                    bool,
                     bool,
                     str,
                     Optional[str],
@@ -404,6 +408,17 @@ class UsageCollector:
             usage_key = f"{usage_key}:error_type={error_type}"
             if error_status_code is not None:
                 usage_key = f"{usage_key}:error_status_code={error_status_code}"
+        source_tags = [
+            (resource_details or {}).get("source"),
+            (resource_details or {}).get("source_info"),
+        ]
+        if any(tag is not None for tag in source_tags):
+            usage_key = f"{usage_key}:source_tags={sha256_hash(json.dumps(source_tags), length=64)}"
+        billing_context = (resource_details or {}).get("billing_context")
+        if billing_context is not None:
+            usage_key = (
+                f"{usage_key}:billing_context={sha256_hash(billing_context, length=64)}"
+            )
         if stream_session_id:
             usage_key = f"{usage_key}:{stream_session_id}"
         return usage_key
@@ -433,6 +448,18 @@ class UsageCollector:
         resource_id: str = "",
         api_key: str = "",
     ):
+        """Cache resource metadata without per-call origins or batch billing.
+
+        Args:
+            category: Usage category owning the resource.
+            resource_details: Metadata to cache; the caller's mapping is unchanged.
+            resource_id: Resource identifier, derived from cacheable metadata
+                when omitted.
+            api_key: API key whose resource metadata is cached.
+
+        Raises:
+            ValueError: The usage category is empty.
+        """
         if not category:
             raise ValueError("Category is compulsory when recording resource details.")
         if not resource_details or not isinstance(resource_details, dict):
@@ -441,6 +468,11 @@ class UsageCollector:
             )
             return
         resource_details = self._normalize_error_metadata(resource_details)
+        # Origins and batch billing belong to the current call. Caching a job's
+        # context would retain it indefinitely or attach it to another call.
+        resource_details.pop("source", None)
+        resource_details.pop("source_info", None)
+        resource_details.pop("billing_context", None)
 
         if not resource_id:
             resource_id = UsageCollector._calculate_resource_hash(
@@ -559,8 +591,14 @@ class UsageCollector:
             resource_details or {}
         )
         if not resource_id and provided_resource_details:
+            # Match the cache's resource ID; a batch job does not define a new
+            # resource. Its context still partitions the usage key below.
             resource_id = UsageCollector._calculate_resource_hash(
-                resource_details=provided_resource_details
+                resource_details={
+                    key: value
+                    for key, value in provided_resource_details.items()
+                    if key not in {"source", "source_info", "billing_context"}
+                }
             )
         resource_details_key = self._resource_details_key(
             category=category,
@@ -728,11 +766,15 @@ class UsageCollector:
         self._enqueue_usage_payload()
 
     def _enqueue_usage_payload(self):
-        if not self._usage:
-            return
-        with UsageCollector._lock:
-            self._enqueue_payload(payload=self._usage)
-            self._usage = self.empty_usage_dict(exec_session_id=self._exec_session_id)
+        with self._enqueue_lock:
+            if not self._usage:
+                return
+            with UsageCollector._lock:
+                payload = self._usage
+                self._usage = self.empty_usage_dict(
+                    exec_session_id=self._exec_session_id
+                )
+            self._enqueue_payload(payload=payload)
 
     def _usage_sender(self):
         while True:
@@ -857,6 +899,9 @@ class UsageCollector:
             resource_id = usage_workflow_id
             workflow_resource_details["is_preview"] = usage_workflow_preview
             resource_details = {**resource_details, **workflow_resource_details}
+            source_tag = usage_source_tags.get().get("source")
+            if source_tag:
+                resource_details["source"] = source_tag
         elif category == "model":
             model_id = get_model_id_from_kwargs(func_kwargs)
             if model_id:
@@ -926,6 +971,10 @@ class UsageCollector:
             resource_id = "unknown"
             category = "unknown"
 
+        billing_context = usage_batch_billing_context.get()
+        if billing_context is not None:
+            resource_details["billing_context"] = billing_context
+
         source_info = get_source_info_from_kwargs(func_kwargs)
         if source_info:
             resource_details["source_info"] = source_info
@@ -969,7 +1018,14 @@ class UsageCollector:
                 # variable never expose it through any bound parameter.
                 usage_api_key = header_api_key.get() or ""
 
-        roboflow_service_name = func_kwargs.get("source_info") or source_info
+        # Only the explicit legacy parameter can override service identity;
+        # inherited source_info identifies the caller's feature.
+        roboflow_service_name = func_kwargs.get("source_info")
+        request = func_kwargs.get("request")
+        query_params = getattr(request, "query_params", {})
+        if query_params.get("source_info_origin") == "context":
+            roboflow_service_name = None
+
         roboflow_internal_secret = func_kwargs.get("service_secret")
 
         return {
@@ -1061,6 +1117,12 @@ class UsageCollector:
             ) -> T:
                 # Bound once, then held for the call and its usage recording, so
                 # nested decorators inherit the caller's billing intent.
+                batch_context = read_batch_billing_context(func, args, kwargs)
+                batch_token = (
+                    usage_batch_billing_context.set(batch_context)
+                    if batch_context is not None
+                    else None
+                )
                 authenticated_opt_out = call_carries_authenticated_non_billable_intent(
                     func, args, kwargs
                 )
@@ -1144,6 +1206,8 @@ class UsageCollector:
                         usage_workflow_is_preview.reset(preview_token)
                     if outbound_token is not None:
                         outbound_service_secret.reset(outbound_token)
+                    if batch_token is not None:
+                        usage_batch_billing_context.reset(batch_token)
                     if source_token is not None:
                         usage_source_tags.reset(source_token)
 
@@ -1160,6 +1224,12 @@ class UsageCollector:
             ) -> T:
                 # Bound once, then held for the call and its usage recording, so
                 # nested decorators inherit the caller's billing intent.
+                batch_context = read_batch_billing_context(func, args, kwargs)
+                batch_token = (
+                    usage_batch_billing_context.set(batch_context)
+                    if batch_context is not None
+                    else None
+                )
                 authenticated_opt_out = call_carries_authenticated_non_billable_intent(
                     func, args, kwargs
                 )
@@ -1243,6 +1313,8 @@ class UsageCollector:
                         usage_workflow_is_preview.reset(preview_token)
                     if outbound_token is not None:
                         outbound_service_secret.reset(outbound_token)
+                    if batch_token is not None:
+                        usage_batch_billing_context.reset(batch_token)
                     if source_token is not None:
                         usage_source_tags.reset(source_token)
 

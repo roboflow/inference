@@ -238,19 +238,6 @@ class DetectionsStitchBlockV1(WorkflowBlock):
         reference_height, reference_width = reference_image.numpy_image.shape[:2]
         resolution_wh = (reference_width, reference_height)
 
-        # Masks travel separately from the rest of the detections and are
-        # only materialised at reference resolution once the survivors are
-        # known. Moving every crop mask to a full-size dense array first costs
-        # N x H x W bytes before any filtering: a 1080p frame sliced 12 ways
-        # with ~25 masks per slice took ~3 GiB inside this block and
-        # OOM-killed an 8 GiB video worker (2026-09-28).
-        #
-        # With overlap filtering every crop's masks become crop-scoped
-        # CompactMask (RLE of each mask's bounding box); merge / NMS / NMM run
-        # on the compact form, so peak memory is bounded by the survivors.
-        # Without filtering dense inputs produce dense output, so
-        # the RLE round trip is pure overhead (7x slower on fragmented
-        # masks); the crop masks are copied straight into the output stack.
         overlap_filter = choose_overlap_filter_strategy(
             overlap_filtering_strategy=overlap_filtering_strategy,
         )
@@ -288,9 +275,8 @@ class DetectionsStitchBlockV1(WorkflowBlock):
             )
 
         merged = sv.Detections.merge(detections_list=re_aligned_predictions)
-        if overlap_filter is OverlapFilter.NONE and not any(
-            isinstance(masks, CompactMask) for masks, _ in crop_masks
-        ):
+        preserve_compact = use_compact_masks and compact_inputs_only
+        if overlap_filter is OverlapFilter.NONE and not preserve_compact:
             if crop_masks:
                 merged.mask = stitch_masks_dense(
                     crop_masks=crop_masks, resolution_wh=resolution_wh
@@ -301,7 +287,9 @@ class DetectionsStitchBlockV1(WorkflowBlock):
             merged.mask = CompactMask.merge(
                 [
                     compact_mask_for_crop(
-                        masks, offset=offset, resolution_wh=resolution_wh
+                        masks if preserve_compact else np.asarray(masks),
+                        offset=offset,
+                        resolution_wh=resolution_wh,
                     )
                     for masks, offset in crop_masks
                 ]
@@ -315,9 +303,7 @@ class DetectionsStitchBlockV1(WorkflowBlock):
         # Preserve the explicit compact opt-in across stitch. Dense or mixed
         # inputs retain the established dense output contract.
         result = (
-            filtered
-            if use_compact_masks and compact_inputs_only
-            else _with_dense_masks(detections=filtered)
+            filtered if preserve_compact else _with_dense_masks(detections=filtered)
         )
         return {"predictions": result}
 
@@ -370,7 +356,7 @@ def visible_crop_region(
 
 
 def stitch_masks_dense(
-    crop_masks: List[Tuple[np.ndarray, np.ndarray]],
+    crop_masks: List[Tuple[Union[np.ndarray, CompactMask], np.ndarray]],
     *,
     resolution_wh: Tuple[int, int],
 ) -> np.ndarray:
@@ -384,10 +370,14 @@ def stitch_masks_dense(
     writing the whole crop window per mask was 2x slower and left ~50% more
     resident memory on 300 masks from 640x640 crops.
 
+    A crop given as ``CompactMask`` is decoded inside the loop, so at most
+    one crop's dense ``(n_i, crop_h, crop_w)`` stack is alive at a time.
+
     Args:
         crop_masks: ``(masks, offset)`` per crop, in output order; ``masks``
-            is dense ``(n_i, crop_h, crop_w)`` and ``offset`` is the crop's
-            ``(x, y)`` position in the reference image.
+            is ``(n_i, crop_h, crop_w)``, dense or ``CompactMask``, and
+            ``offset`` is the crop's ``(x, y)`` position in the reference
+            image.
         resolution_wh: ``(width, height)`` of the reference image.
 
     Returns:
@@ -404,7 +394,7 @@ def stitch_masks_dense(
         )
         if region is not None:
             (sy1, sy2, sx1, sx2), (ty1, _, tx1, _) = region
-            visible = masks[:, sy1:sy2, sx1:sx2]
+            visible = np.asarray(masks)[:, sy1:sy2, sx1:sx2]
             # half-open boxes; an empty mask comes back as all zeros and is
             # skipped, which leaves its output rows False
             tight = sv.mask_to_xyxy(masks=visible, coordinate_convention="exclusive")
@@ -414,6 +404,8 @@ def stitch_masks_dense(
                 stitched[row + index, ty1 + y1 : ty1 + y2, tx1 + x1 : tx1 + x2] = (
                     visible[index, y1:y2, x1:x2]
                 )
+            # drop the decoded crop before the next one is decoded
+            del visible
         row += count
     return stitched
 

@@ -2,12 +2,19 @@ from functools import lru_cache
 from typing import Dict, List, Optional, Tuple, Type, Union
 
 import pydantic
-from pydantic import BaseModel, Field, create_model
-from roboflow_workflows.errors import WorkflowBlockError, WorkflowSyntaxError
+from pydantic import BaseModel, ConfigDict, Field, create_model
+from roboflow_workflows.errors import (
+    WorkflowBlockError,
+    WorkflowDefinitionError,
+    WorkflowSyntaxError,
+)
 from roboflow_workflows.execution_engine.entities.base import InputType, JsonField
 from roboflow_workflows.execution_engine.introspection.blocks_loader import (
     _get_env_configuration_state,
     load_workflow_blocks,
+)
+from roboflow_workflows.execution_engine.introspection.manifest_cache import (
+    is_dynamic_manifest,
 )
 from roboflow_workflows.execution_engine.profiling.core import (
     WorkflowsProfiler,
@@ -56,6 +63,9 @@ def parse_workflow_definition(
             outputs=workflow_definition.outputs,
         )
     except pydantic.ValidationError as e:
+        _raise_if_unavailable_block_referenced(
+            raw_workflow_definition=raw_workflow_definition, inner_error=e
+        )
         blocks_errors = {}
         for error in e.errors():
             loc = error["loc"]
@@ -101,26 +111,46 @@ def parse_workflow_definition(
 def build_workflow_definition_entity(
     available_blocks: List[BlockSpecification],
 ) -> Type[BaseModel]:
-    cache_key = WORKFLOW_DEFINITION_ENTITIES_CACHE.get_hash_key(
-        available_blocks=available_blocks
+    """Build the workflow validation model without caching dynamic manifests.
+
+    Args:
+        available_blocks: Block classes and manifests available to the workflow.
+
+    Returns:
+        Pydantic model that validates the workflow definition.
+    """
+    cacheable = not any(
+        is_dynamic_manifest(block.manifest_class) for block in available_blocks
     )
-    cached_value = WORKFLOW_DEFINITION_ENTITIES_CACHE.get(key=cache_key)
-    if cached_value is not None:
-        return cached_value
+    if cacheable:
+        cache_key = WORKFLOW_DEFINITION_ENTITIES_CACHE.get_hash_key(
+            available_blocks=available_blocks
+        )
+        cached_value = WORKFLOW_DEFINITION_ENTITIES_CACHE.get(key=cache_key)
+        if cached_value is not None:
+            return cached_value
+
     steps_manifests = tuple(block.manifest_class for block in available_blocks)
     block_manifest_types_union = Union[steps_manifests]
     block_type = Annotated[block_manifest_types_union, Field(discriminator="type")]
     entity = create_model(
         "WorkflowSpecificationV1",
+        # Rendered validation errors would otherwise repeat each failing step's raw
+        # input, secrets in literal fields included (passwords, credentials in a URL),
+        # into server logs and the `inner_error_message` of API responses. Messages
+        # and error locations are unaffected.
+        __config__=ConfigDict(hide_input_in_errors=True),
         version=(str, ...),
         inputs=(List[InputType], ...),
         steps=(List[block_type], ...),
         outputs=(List[JsonField], ...),
     )
-    WORKFLOW_DEFINITION_ENTITIES_CACHE.cache(
-        key=cache_key,
-        value=entity,
-    )
+    if cacheable:
+        WORKFLOW_DEFINITION_ENTITIES_CACHE.cache(
+            key=cache_key,
+            value=entity,
+        )
+
     return entity
 
 
@@ -153,3 +183,31 @@ def get_workflow_schema() -> dict:
     """
     env_state = _get_env_configuration_state()
     return _cached_workflow_schema(env_state=env_state)
+
+
+def _raise_if_unavailable_block_referenced(
+    raw_workflow_definition: dict, inner_error: Exception
+) -> None:
+    # A step whose type is a known block that this server does not offer (an
+    # optional dependency is missing, or the runtime policy disables it) gets
+    # the reason instead of a generic "unknown type" validation error.
+    from roboflow_workflows.core_steps.loader import load_unavailable_blocks
+
+    unavailable = load_unavailable_blocks()
+    if not unavailable:
+        return
+    steps = raw_workflow_definition.get("steps") or []
+    for step in steps:
+        if not isinstance(step, dict):
+            continue
+        reason = unavailable.get(str(step.get("type")))
+        if reason is None:
+            continue
+        raise WorkflowDefinitionError(
+            public_message=(
+                f"Block `{step.get('type')}` (step `{step.get('name')}`) is not "
+                f"available on this server: {reason}."
+            ),
+            context="workflow_compilation | workflow_definition_parsing",
+            inner_error=inner_error,
+        )

@@ -81,6 +81,7 @@ provided in a form of dictionary presented below, if `video_metadata` is intende
         "measured_fps": 20.05,
         "frame_number": 24,
         "frame_timestamp": "2024-08-21T11:13:44.313999", 
+        "total_frames": 1440,  # optional - only for video files with known length
     }  
 }
 ```
@@ -134,6 +135,7 @@ The kind has different internal end external representation. As input we support
     "measured_fps": 20.05,
     "frame_number": 24,
     "frame_timestamp": "2024-08-21T11:13:44.313999", 
+    "total_frames": 1440,
 }   
 ```
 Internally, [`VideoMetadata`](/workflows/internal_data_types/#videometadata) is used. If you are a
@@ -169,6 +171,35 @@ ACTION_RECOGNITION_PREDICTION_KIND = Kind(
     docs=ACTION_RECOGNITION_PREDICTION_KIND_DOCS,
     serialised_data_type="List[dict]",
     internal_data_type="List[ActionRecognitionPrediction]",
+)
+
+ACTION_RECOGNITION_RESULT_KIND_DOCS = """
+This kind represents the output of an action recognition model for one video
+frame. The serialized value is a dictionary with these keys:
+
+* `timeline`: List of classified frame segments (same entries as
+  `action_recognition_prediction`, each with `start_frame_idx`,
+  `end_frame_idx`, `class`, `class_id`, and optional `confidence`).
+* `analyzed_from_frame`: Inclusive first source frame covered by the latest
+  successful classification window, or null before the first success.
+* `analyzed_until_frame`: Inclusive last source frame covered by the latest
+  successful classification window, or null before the first success.
+* `covered_frame_ranges`: Ordered pairs of inclusive source-frame indices covering
+  successful windows in the most recent 900 seconds, including quiet windows.
+  Earlier producers may omit this field.
+* `stream_generation`: Opaque identifier for this lifetime of the model stream.
+  It changes on reset. Earlier producers may omit this field.
+* `source_fps`: Pinned source frames per second used by the model to schedule and
+  retain windows. Earlier producers may omit this field.
+* `error_status`: Error or gap message for the current frame, or an empty
+  string when no error occurred.
+"""
+ACTION_RECOGNITION_RESULT_KIND = Kind(
+    name="action_recognition_result",
+    description="Action recognition timeline, analyzed frame bounds, and error status",
+    docs=ACTION_RECOGNITION_RESULT_KIND_DOCS,
+    serialised_data_type="dict",
+    internal_data_type="ActionRecognitionResult",
 )
 
 ROBOFLOW_MODEL_ID_KIND_DOCS = """
@@ -827,6 +858,9 @@ in form of [`sv.Detections(...)`](https://supervision.roboflow.com/latest/detect
 
 The masks are stored in `sv.Detections.data["rle_mask"]` as a numpy array of RLE dictionaries
 in COCO format: `{"size": [H, W], "counts": "encoded_string"}`.
+
+`size` describes the grid the counts were encoded on. The instance-segmentation
+model blocks retain image-resolution masks. Reduced-grid workflow support is deferred.
 
 When visualization blocks need numpy masks, they decode RLE on-demand using pycocotools.
 

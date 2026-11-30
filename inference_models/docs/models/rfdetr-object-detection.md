@@ -21,7 +21,7 @@ RF-DETR features:
 
 RF-DETR is released under the Apache 2.0 license, making it free for both commercial and non-commercial use.
 
-Learn more: [Apache 2.0 License](https://github.com/roboflow/inference/blob/main/inference_models/models/rfdetr/LICENSE.txt)
+Learn more: [Apache 2.0 License](https://github.com/roboflow/inference/blob/main/inference_models/inference_models/models/rfdetr/LICENSE.txt)
 
 ## Pre-trained Model IDs
 
@@ -35,6 +35,22 @@ All pre-trained RF-DETR object detection models are trained on the COCO dataset 
 | Medium | `rfdetr-medium` | ~75M |
 | Large | `rfdetr-large` | 129M |
 
+### Atto, Femto and Pico
+
+`rfdetr-atto`, `rfdetr-femto` and `rfdetr-pico` are smaller sizes built on the PE-Core-T backbone,
+released under the [Platform Model License 1.0](https://github.com/roboflow/rf-detr/blob/develop/rfdetr/platform/LICENSE.platform).
+They are available for models fine-tuned on the Roboflow platform and have no COCO pre-trained model IDs.
+Their `torch` backend needs `timm>=1.0.18`.
+Checkpoints fine-tuned with the `rfdetr_plus` package also load from file. For a checkpoint
+fine-tuned at another resolution, pass that `resolution`: as in training, these sizes use a
+position-embedding grid of `resolution // patch_size` patches per side.
+
+| Model Size | Model type | Input size |
+|------------|------------|------------|
+| Atto | `rfdetr-atto` | 380 |
+| Femto | `rfdetr-femto` | 384 |
+| Pico | `rfdetr-pico` | 560 |
+
 ## Supported Backends
 
 For the composable five-stage Torch, ONNX and TensorRT execution-plan architecture, see
@@ -45,6 +61,7 @@ For the composable five-stage Torch, ONNX and TensorRT execution-plan architectu
 | `torch` | `torch-cpu`, `torch-cu118`, `torch-cu124`, `torch-cu126`, `torch-cu128`, `torch-jp6-cu126` |
 | `onnx` | `onnx-cpu`, `onnx-cu12`, `onnx-cu118`, `onnx-jp6-cu126` |
 | `trt` | `trt10` |
+| `coreml` | `coreml` (macOS 13+ on Apple Silicon) |
 
 ## Roboflow Platform Compatibility
 
@@ -66,6 +83,7 @@ Install with one of the following extras depending on your backend:
 - **PyTorch**: `torch-cpu`, `torch-cu118`, `torch-cu124`, `torch-cu126`, `torch-cu128`, `torch-jp6-cu126`
 - **ONNX**: `onnx-cpu`, `onnx-cu12`
 - **TensorRT**: `trt10` (requires CUDA 12.x)
+- **Core ML**: `coreml` (macOS 13+ on Apple Silicon)
 
 ## Usage Example
 
@@ -205,7 +223,7 @@ cv2.imwrite("annotated.jpg", annotated_image)
 
 **Important parameters:**
 
-- **`model_type`** (required) - Specifies the RF-DETR architecture variant. Must be one of: `rfdetr-nano`, `rfdetr-small`, `rfdetr-base`, `rfdetr-medium`, `rfdetr-large`
+- **`model_type`** (required) - Specifies the RF-DETR architecture variant. Must be one of: `rfdetr-nano`, `rfdetr-small`, `rfdetr-base`, `rfdetr-medium`, `rfdetr-large`, `rfdetr-atto`, `rfdetr-femto`, `rfdetr-pico`
 - **`labels`** (optional) - Class names for your model. Can be:
     - A list of class names: `["person", "car", "dog"]`
     - A registered label set name: `"coco"` (for COCO dataset classes)
