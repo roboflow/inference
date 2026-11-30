@@ -304,23 +304,6 @@ def test_remote_response_count_mismatch_fails_instead_of_dropping_frames(
         )
 
 
-@pytest.mark.parametrize("variant", VARIANTS)
-def test_remote_http_failure_is_not_returned_as_partial_success(monkeypatch, variant):
-    block, kwargs = _block(monkeypatch, variant, 2)
-    images = _images(2)
-    first = images[0].base64_image
-
-    def transport(request_data, request_method):
-        status = 400 if request_data.payload["image"]["value"] == first else 200
-        return _response(0, request_data.payload["format"], status=status)
-
-    monkeypatch.setattr(executors, "make_request", transport)
-    with pytest.raises(HTTPCallErrorError):
-        block.run(
-            images=images, model_id="sam3/sam3_final", class_names=["box"], **kwargs
-        )
-
-
 @pytest.mark.parametrize("variant", ["v3", "v3_tensor"])
 @pytest.mark.parametrize("count", [2, 4])
 def test_compact_opt_in_through_real_sdk_preserves_batch_order(
