@@ -29,7 +29,8 @@ for contributor and maintainer responsibilities.
   horizontal or vertical warp offset preserves the nonoverlapping edge.
 - Velocity v1 accepts empty detections without tracker IDs and preserves history
   for tracks that reappear on later frames.
-  
+- Size Measurement v1 accepts fractional coordinates in reference polygons.
+
 ## `0.3.0`
 
 Bundled execution engine: `1.17.4`.
