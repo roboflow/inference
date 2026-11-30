@@ -330,6 +330,17 @@ KEYS_REQUIRED_TO_EMBED_IN_ROOT_COORDINATES = {
 def sv_detections_to_root_coordinates(
     detections: sv.Detections, keypoints_key: str = KEYPOINTS_XY_KEY_IN_SV_DETECTIONS
 ) -> sv.Detections:
+    """Move predictions into the root image without expanding compact mask stacks.
+
+    Args:
+        detections: Predictions with root-coordinate lineage metadata.
+        keypoints_key: Data key containing keypoint coordinates.
+
+    Returns:
+        An independent prediction with root geometry and metadata. Compact masks
+        remain compact for crops contained in the root image; dense masks retain
+        their existing representation and placement behavior.
+    """
     detections_copy = deepcopy(detections)
     if len(detections_copy) == 0:
         root_dimensions = detections_copy.metadata.get(ROOT_PARENT_DIMENSIONS_KEY)
@@ -395,7 +406,15 @@ def sv_detections_to_root_coordinates(
         detections_copy.data[ORIENTED_BOX_COORDINATES] = detections_copy.data[
             ORIENTED_BOX_COORDINATES
         ] + np.asarray([shift_x, shift_y])
-    if detections_copy.mask is not None:
+    if (
+        isinstance(detections_copy.mask, sv.CompactMask)
+        and 0 <= shift_x <= origin_width - detections_copy.mask.shape[2]
+        and 0 <= shift_y <= origin_height - detections_copy.mask.shape[1]
+    ):
+        detections_copy.mask = detections_copy.mask.with_offset(
+            shift_x, shift_y, new_image_shape=(origin_height, origin_width)
+        )
+    elif detections_copy.mask is not None:
         origin_mask_base = np.full((origin_height, origin_width), False)
         new_anchored_masks = np.array(
             [origin_mask_base.copy() for _ in detections_copy]
@@ -467,6 +486,27 @@ def grab_non_batch_parameters(operations_parameters: Dict[str, Any]) -> Dict[str
         for key, value in operations_parameters.items()
         if not isinstance(value, Batch)
     }
+
+
+def _resize_compact_masks(
+    masks: sv.CompactMask, *, target_size_wh: Tuple[int, int]
+) -> sv.CompactMask:
+    # Resizing a tight crop changes the nearest-neighbour sampling grid. Keep
+    # OpenCV's full-canvas sampling exactly, but materialise only one instance
+    # at a time instead of holding an N x H x W stack.
+    resized = []
+    width, height = target_size_wh
+    for mask in masks:
+        dense = cv2.resize(
+            mask.astype(np.uint8), target_size_wh, interpolation=cv2.INTER_NEAREST
+        ).astype(bool)[np.newaxis]
+        resized.append(
+            sv.CompactMask.from_dense(
+                dense, xyxy=sv.mask_to_xyxy(dense), image_shape=(height, width)
+            )
+        )
+    result = sv.CompactMask.merge(resized)
+    return result
 
 
 def scale_sv_detections(
@@ -566,16 +606,21 @@ def scale_sv_detections(
                 # only reach it when RLE masks are actually involved.
                 from pycocotools import mask as mask_utils
 
-            resized_masks = np.array(
-                [
-                    cv2.resize(
-                        detection_mask.astype(np.uint8),
-                        (scaled_w, scaled_h),
-                        interpolation=cv2.INTER_NEAREST,
-                    ).astype(bool)
-                    for detection_mask in detections_copy.mask
-                ]
-            )
+            if isinstance(detections_copy.mask, sv.CompactMask):
+                resized_masks = _resize_compact_masks(
+                    detections_copy.mask, target_size_wh=(scaled_w, scaled_h)
+                )
+            else:
+                resized_masks = np.array(
+                    [
+                        cv2.resize(
+                            detection_mask.astype(np.uint8),
+                            (scaled_w, scaled_h),
+                            interpolation=cv2.INTER_NEAREST,
+                        ).astype(bool)
+                        for detection_mask in detections_copy.mask
+                    ]
+                )
             detections_copy.mask = resized_masks
             if rle_masks_present:
                 # Source RLE counts encode the old canvas and cannot be scaled
