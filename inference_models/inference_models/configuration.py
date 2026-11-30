@@ -23,6 +23,12 @@ ONNXRUNTIME_EXECUTION_PROVIDERS = parse_comma_separated_values(
     .strip("[")
     .strip("]")
 )
+ONNXRUNTIME_INTRA_OP_NUM_THREADS = get_integer_from_env(
+    variable_name="ONNXRUNTIME_INTRA_OP_NUM_THREADS", default=0
+)
+ONNXRUNTIME_ALLOW_SPINNING = get_boolean_from_env(
+    variable_name="ONNXRUNTIME_ALLOW_SPINNING", default=True
+)
 DISABLED_INFERENCE_MODELS_BACKENDS = set(
     parse_comma_separated_values(
         values=os.getenv("DISABLED_INFERENCE_MODELS_BACKENDS", "")
@@ -284,6 +290,10 @@ INFERENCE_MODELS_DEFAULT_SKIP_SPECIAL_TOKENS = get_boolean_from_env(
 
 
 # Model-specific parameters defaults
+INFERENCE_MODELS_CONVNEXT_DEFAULT_CONFIDENCE = get_float_from_env(
+    variable_name="INFERENCE_MODELS_CONVNEXT_DEFAULT_CONFIDENCE",
+    default=INFERENCE_MODELS_DEFAULT_CONFIDENCE,
+)
 INFERENCE_MODELS_DEEP_LAB_V3_PLUS_DEFAULT_CONFIDENCE = get_float_from_env(
     variable_name="INFERENCE_MODELS_DEEP_LAB_V3_PLUS_DEFAULT_CONFIDENCE",
     default=0.5,
