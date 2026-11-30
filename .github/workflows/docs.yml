@@ -48,6 +48,8 @@ jobs:
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "22"
+          # Release runs deploy docs; never restore a cache PR runs could write.
+          package-manager-cache: false
 
       - name: Set up Python
         uses: actions/setup-python@v6
