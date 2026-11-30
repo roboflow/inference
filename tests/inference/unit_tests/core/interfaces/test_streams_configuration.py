@@ -703,7 +703,7 @@ def test_the_field_table_matches_the_facade_exports() -> None:
     tabled = {name for name, _ in FIELDS}
 
     assert tabled == _facade_exports()
-    assert len(FIELDS) == 55
+    assert len(FIELDS) == 56
 
 
 def test_host_only_settings_are_not_package_configuration() -> None:
