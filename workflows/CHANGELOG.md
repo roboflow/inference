@@ -25,7 +25,9 @@ for contributor and maintainer responsibilities.
 - Tensor-native Detections Classes Replacement v1 preserves each detection's
   replacement label when different text labels share a class ID. Detections
   Filter reads the per-detection label before the image-level class map.
- 
+ - Stitch Images v1 sizes the panorama from both source images, so a positive
+  horizontal or vertical warp offset preserves the nonoverlapping edge.
+  
 ## `0.3.0`
 
 Bundled execution engine: `1.17.4`.
