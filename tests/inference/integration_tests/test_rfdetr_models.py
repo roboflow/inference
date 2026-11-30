@@ -27,6 +27,9 @@ RFDETR_DETECTION_ALIASES = {
     "rfdetr-large": "coco/50",
     "rfdetr-xlarge": "coco/47",
     "rfdetr-2xlarge": "coco/48",
+    "rfdetr-atto": "rfdetr-pretrains/rfdetr-atto-coco",
+    "rfdetr-femto": "rfdetr-pretrains/rfdetr-femto-coco",
+    "rfdetr-pico": "rfdetr-pretrains/rfdetr-pico-coco",
 }
 RFDETR_SEGMENTATION_ALIASES = {
     "rfdetr-seg-preview": "coco-dataset-vdnr1/26",
