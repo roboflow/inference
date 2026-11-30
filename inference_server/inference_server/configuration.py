@@ -245,6 +245,9 @@ MULTIPART_SPOOL_MB = get_integer_from_env("INFERENCE_MULTIPART_SPOOL_MB", defaul
 # ── Preload / readiness (routers/v2_server) ────────────────────────────────
 INFERENCE_PRELOAD_MODELS_ENV = "INFERENCE_PRELOAD_MODELS"
 PINNED_MODELS_ENV = "PINNED_MODELS"
+PINNED_PRELOAD_MAX_WAIT_S = get_float_from_env(
+    "PINNED_PRELOAD_MAX_WAIT_S", default=300.0
+)
 PRELOAD_HF_IDS_ENV = "PRELOAD_HF_IDS"
 
 
@@ -473,6 +476,12 @@ WORKFLOWS_THREAD_POOL_WORKERS = get_integer_from_env(
 WORKFLOWS_THREAD_POOL_ENABLED = get_boolean_from_env(
     "HTTP_API_SHARED_WORKFLOWS_THREAD_POOL_ENABLED", default=True
 )
+MAX_CONCURRENT_INFERENCE_REQUESTS = get_integer_from_env(
+    "MAX_CONCURRENT_INFERENCE_REQUESTS", default=0
+)
+CONCURRENT_INFERENCE_REQUESTS_QUEUE_TIMEOUT = get_float_from_env(
+    "CONCURRENT_INFERENCE_REQUESTS_QUEUE_TIMEOUT", default=30.0
+)
 HTTP_API_THREADPOOL_WORKERS = _optional_positive_integer_from_env(
     "HTTP_API_THREADPOOL_WORKERS"
 )
@@ -481,6 +490,9 @@ ENABLE_WORKFLOWS_PROFILING = get_boolean_from_env(
 )
 WORKFLOWS_PROFILER_BUFFER_SIZE = get_integer_from_env(
     "WORKFLOWS_PROFILER_BUFFER_SIZE", default=64
+)
+WORKFLOWS_PROFILING_DIRECTORY = os.environ.get(
+    "WORKFLOWS_PROFILING_DIRECTORY", "./inference_profiling"
 )
 WORKFLOWS_DEFINITION_CACHE_TTL_S = get_integer_from_env(
     "WORKFLOWS_DEFINITION_CACHE_EXPIRY", default=15 * 60

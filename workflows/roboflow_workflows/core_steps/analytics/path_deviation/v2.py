@@ -14,12 +14,12 @@ from roboflow_workflows.execution_engine.entities.base import (
     WorkflowImageData,
 )
 from roboflow_workflows.execution_engine.entities.types import (
+    IMAGE_KIND,
     INSTANCE_SEGMENTATION_PREDICTION_KIND,
     LIST_OF_VALUES_KIND,
     OBJECT_DETECTION_PREDICTION_KIND,
     STRING_KIND,
     Selector,
-    WorkflowImageSelector,
 )
 from roboflow_workflows.execution_engine.entities.workload import (
     Discovery,
@@ -134,7 +134,7 @@ class PathDeviationManifest(WorkflowBlockManifest):
         }
     )
     type: Literal["roboflow_core/path_deviation_analytics@v2"]
-    image: WorkflowImageSelector = Field(
+    image: Selector(kind=[IMAGE_KIND]) = Field(
         description="Image with embedded video metadata. The video_metadata contains video_identifier to maintain separate path tracking state for different videos. Required for persistent path accumulation across frames.",
     )
     detections: Selector(
@@ -221,7 +221,9 @@ class PathDeviationAnalyticsBlockV2(WorkflowBlock):
         if video_id not in self._object_paths:
             self._object_paths[video_id] = {}
 
-        anchor_points = detections.get_anchors_coordinates(anchor=triggering_anchor)
+        anchor_points = detections.get_anchors_coordinates(
+            anchor=sv.Position(triggering_anchor)
+        )
         result_detections = []
         for i, tracker_id in enumerate(detections.tracker_id):
             detection = detections[i]
