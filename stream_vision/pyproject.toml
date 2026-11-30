@@ -17,7 +17,7 @@ dependencies = [
 [project.optional-dependencies]
 webrtc = [
   "aiortc>=1.9.0",
-  "av==14.2.0",
+  "av==15.1.0",
   "orjson>=3.11.6,<4.0.0",
   "requests>=2.33.0,<3.0.0",
 ]

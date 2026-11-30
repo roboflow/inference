@@ -1,5 +1,5 @@
 aiortc>=1.9.0
-av==14.2.0 # pinning due to: https://github.com/PyAV-Org/PyAV/issues/2082
+av==15.1.0
 APScheduler>=3.10.1,<4.0.0
 cachetools<6.0.0
 cython~=3.0.0

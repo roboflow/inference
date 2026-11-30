@@ -15,6 +15,8 @@ This is the canonical changelog for the `streamvision` package.
 
 ### Changed
 
+- Pin the `webrtc` extra to PyAV 15.1.0 to meet upcoming Supervision requirements. Decoded pixels and timestamps match in the tested cases; H.264 encoder identification metadata changes.
+
 - `roboflow-workflows` moved from base dependencies to the `workflows` extra; install `streamvision[workflows]` for `InferencePipeline.init_with_workflow` and the stream manager.
 - `StreamsConfiguration` manager address fields default to `None`; the manager then reads `STREAM_MANAGER_HOST`, `STREAM_MANAGER_PORT` and `STREAM_MANAGER_SOCKET_TIMEOUT`.
 - Requires `supervision>=0.30.6,<0.31.0` (was `>=0.29.0,<0.30.0`); the `workflows` extra requires `roboflow-workflows>=0.2.4rc3`.
