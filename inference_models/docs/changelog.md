@@ -2,10 +2,6 @@
 
 ## Unreleased
 
-- Retry a Roboflow artifact download once after HTTP 403 by refreshing its signed
-  URL, including through `SECURE_GATEWAY`, while preserving the selected package
-  contract and cached files.
-
 ### Added
 
 - RF-DETR oriented object detection (preview, RF-DETR 2X Large): task `oriented-object-detection` (also registered
@@ -17,6 +13,29 @@
   CPU execution provider. See the [model page](models/rfdetr-oriented-object-detection.md).
 - `oriented_boxes.class_heading` in a package's `inference_config.json`: the oriented-box model's class heading
   policy, frozen at training.
+
+## `0.40.0`
+
+### Added
+
+- `get_action_recognition_contract(model_id, api_key=...)` returns an
+  `ActionRecognitionContract` (class names, `VideoSampling`, confidence and
+  observed-duration support, span convention and frame storage transform)
+  without downloading weights. It suits clients that window video themselves
+  and run the model elsewhere, such as the Action Recognition Model workflow
+  block under REMOTE execution.
+- `ActionRecognitionModel.contract_from_package(package_dir)` and
+  `ActionRecognitionModel.contract_files`. V-JEPA 2.1 and Cosmos3 Edge action
+  recognition implement them, and their loaders read the package through the
+  same code. Other subclasses raise `ModelImplementationNotFoundError`.
+- `ActionRecognitionModel.end_exclusive_spans` states whether predictions use
+  half-open spans. V-JEPA 2.1 sets it.
+
+### Fixed
+
+- Retry a Roboflow artifact download once after HTTP 403 by refreshing its signed
+  URL, including through `SECURE_GATEWAY`, while preserving the selected package
+  contract and cached files.
 
 ## `0.39.10`
 
@@ -59,6 +78,10 @@
   up to 3 × `VLLM_REQUEST_TIMEOUT_S` (6 minutes at the default 120 s) where the
   former `500` failed after one attempt. Lower `VLLM_REQUEST_TIMEOUT_S` where
   that wait is too long.
+- `filelock` 4 is allowed (`filelock>=3.20.3,<5.0.0`), so `inference-models` can be
+  installed next to packages that need it, such as Torch-TensorRT 2.15
+  (`filelock>=4.2.1`). filelock 4.0 changed only `SoftReadWriteLock`;
+  `inference-models` uses `FileLock`.
 
 ### Fixed
 
