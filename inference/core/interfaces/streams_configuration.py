@@ -62,6 +62,7 @@ def build_configuration_from_env() -> StreamsConfiguration:
         enable_workflows_profiling=env.ENABLE_WORKFLOWS_PROFILING,
         workflows_profiler_buffer_size=env.WORKFLOWS_PROFILER_BUFFER_SIZE,
         workflows_block_close_deadline_seconds=env.WORKFLOWS_BLOCK_CLOSE_DEADLINE_SECONDS,
+        workflows_profiling_directory=env.WORKFLOWS_PROFILING_DIRECTORY,
         predictions_queue_size=env.PREDICTIONS_QUEUE_SIZE,
         predictions_queue_size_explicit=(
             "INFERENCE_PIPELINE_PREDICTIONS_QUEUE_SIZE" in os.environ

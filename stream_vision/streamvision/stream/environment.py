@@ -45,6 +45,7 @@ WORKFLOWS_PROFILER_BUFFER_SIZE = _CONFIGURATION.workflows_profiler_buffer_size
 WORKFLOWS_BLOCK_CLOSE_DEADLINE_SECONDS = (
     _CONFIGURATION.workflows_block_close_deadline_seconds
 )
+WORKFLOWS_PROFILING_DIRECTORY = _CONFIGURATION.workflows_profiling_directory
 PREDICTIONS_QUEUE_SIZE = _CONFIGURATION.predictions_queue_size
 PREDICTIONS_QUEUE_SIZE_EXPLICIT = _CONFIGURATION.predictions_queue_size_explicit
 STREAM_MANAGER_MAX_ACTIVE_PIPELINES = _CONFIGURATION.stream_manager_max_active_pipelines

@@ -27,12 +27,28 @@ This is the canonical changelog for the `streamvision` package.
   `WORKFLOWS_BLOCK_CLOSE_DEADLINE_SECONDS`. Sessions without a time limit use the
   default.
 
+## `0.2.0`
+
+### Added
+
+- `StreamsConfiguration.workflows_profiling_directory` (default
+  `./inference_profiling`) sets where `InferencePipeline` writes Workflow profiler
+  traces. The `inference` and `inference_server` hosts fill it from
+  `WORKFLOWS_PROFILING_DIRECTORY`.
+
+### Changed
+
+- The `workflows` extra now requires `roboflow-workflows>=0.3.0`.
+
 ### Fixed
+
+- Workflow profiler traces are written as
+  `inference_pipeline_workflow_execution_track_<timestamp>.json`; the file name used
+  to say `tack`.
 
 - Cap the WebRTC extra's aiortc dependency below 1.17 while retaining PyAV 14.2.0.
   aiortc 1.17 accesses `VideoFrame.duration`, which is unavailable in that PyAV
   version, causing video decoding workers to crash.
-
 
 ## `0.1.7`
 

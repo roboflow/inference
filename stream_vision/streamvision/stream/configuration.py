@@ -65,6 +65,7 @@ class StreamsConfiguration:
     workflows_profiler_buffer_size: int = 64
     # Seconds a pipeline end gives workflow blocks between `prepare_close` and `close`.
     workflows_block_close_deadline_seconds: float = 30.0
+    workflows_profiling_directory: str = "./inference_profiling"
     predictions_queue_size: int = 512
     # Whether set explicitly; the tensor pipeline's cap applies to an omitted size only.
     predictions_queue_size_explicit: bool = False

@@ -18,6 +18,7 @@ STREAM_ENV_NAMES = (
     "ENABLE_WORKFLOWS_PROFILING",
     "WORKFLOWS_PROFILER_BUFFER_SIZE",
     "WORKFLOWS_BLOCK_CLOSE_DEADLINE_SECONDS",
+    "WORKFLOWS_PROFILING_DIRECTORY",
     "OFFLINE_MODE",
     "STREAM_MANAGER_HOST",
     "STREAM_MANAGER_PORT",
@@ -72,6 +73,7 @@ EXPLICIT_VALUES = {
     "ENABLE_WORKFLOWS_PROFILING": "True",
     "WORKFLOWS_PROFILER_BUFFER_SIZE": "12",
     "WORKFLOWS_BLOCK_CLOSE_DEADLINE_SECONDS": "5",
+    "WORKFLOWS_PROFILING_DIRECTORY": "/data/profiling",
     "CLASS_AGNOSTIC_NMS": "True",
 }
 
@@ -141,6 +143,11 @@ EXPECTED_FIELDS = [
         "workflows_block_close_deadline_seconds",
         5.0,
     ),
+    (
+        "WORKFLOWS_PROFILING_DIRECTORY",
+        "workflows_profiling_directory",
+        "/data/profiling",
+    ),
 ]
 
 _DUMP_CODE = (
@@ -190,6 +197,7 @@ def test_build_streams_configuration_defaults_match_legacy():
     assert built["restart_attempt_delay"] == 1
     assert built["webrtc_realtime_processing"] is True
     assert built["enable_tensor_data_representation"] is False
+    assert built["workflows_profiling_directory"] == "./inference_profiling"
     assert built["offline_mode"] is False
     assert built["model_config_defaults"] == {
         "class_agnostic_nms_env": "CLASS_AGNOSTIC_NMS",
