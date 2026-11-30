@@ -22,7 +22,10 @@ for contributor and maintainer responsibilities.
   definition. Previously those values silently produced an empty history.
 - Tensor-native Detections Difference v1 uses per-detection labels for class
   matching when they are present, including labels that share a class ID.
-  
+- Tensor-native Detections Classes Replacement v1 preserves each detection's
+  replacement label when different text labels share a class ID. Detections
+  Filter reads the per-detection label before the image-level class map.
+ 
 ## `0.3.0`
 
 Bundled execution engine: `1.17.4`.
