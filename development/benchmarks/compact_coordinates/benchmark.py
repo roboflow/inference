@@ -22,7 +22,8 @@ from roboflow_workflows.execution_engine.entities.base import (
 )
 
 
-def _benchmark():
+def _benchmark() -> None:
+    """Report conversion allocations and process peak RSS for a fixed crop fixture."""
     root = WorkflowImageData(
         parent_metadata=ImageParentMetadata(parent_id="root"),
         numpy_image=np.zeros((1080, 1920, 3), dtype=np.uint8),

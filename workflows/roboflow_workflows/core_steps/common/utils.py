@@ -495,13 +495,6 @@ def _resize_compact_masks(
 
     Resizing tight crops independently changes nearest-neighbour pixels at
     fractional scales, so each instance keeps the existing full-canvas resize.
-
-    Args:
-        masks: Non-empty compact mask collection.
-        target_size_wh: Output canvas width and height.
-
-    Returns:
-        Compact resized masks with the same pixels as the dense resize path.
     """
     resized = []
     width, height = target_size_wh
@@ -515,6 +508,7 @@ def _resize_compact_masks(
             )
         )
     result = sv.CompactMask.merge(resized)
+
     return result
 
 
@@ -540,6 +534,14 @@ def scale_sv_detections(
             lineage metadata. Set to ``False`` for terminal consumers, such as
             Dataset Upload, when using different X/Y scales. An anisotropic
             transform cannot be represented by the existing scalar metadata.
+
+    Returns:
+        Independent predictions with scaled geometry and metadata. Compact masks
+        retain their representation and match the dense path pixel for pixel.
+
+    Raises:
+        ValueError: If anisotropic scaling is requested with scalar lineage
+            metadata updates enabled.
     """
     detections_copy = deepcopy(detections)
     if len(detections_copy) == 0:

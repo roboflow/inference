@@ -1,12 +1,16 @@
 import math
 from copy import deepcopy
+from typing import Tuple
 
 import cv2
 import numpy as np
 import pytest
 import supervision as sv
 from pycocotools import mask as mask_utils
-from roboflow_workflows.core_steps.common.serializers import serialise_rle_sv_detections
+from roboflow_workflows.core_steps.common.serializers import (
+    serialise_rle_sv_detections,
+    serialise_sv_detections,
+)
 from roboflow_workflows.core_steps.common.utils import (
     ANTHROPIC_DETECTION_MAX_EDGE_PIXELS,
     ANTHROPIC_DETECTION_MAX_IMAGE_TOKENS,
@@ -39,6 +43,9 @@ from roboflow_workflows.execution_engine.entities.base import (
     ImageParentMetadata,
     OriginCoordinatesSystem,
     WorkflowImageData,
+)
+from roboflow_workflows.execution_engine.v1.executor.output_constructor import (
+    _prepare_data_piece_for_output,
 )
 from supervision.config import ORIENTED_BOX_COORDINATES
 
@@ -1720,12 +1727,11 @@ def test_compute_anthropic_upload_dimensions_preserves_invariants(
 
 @pytest.mark.parametrize("scale", [1.0, 0.5, 1.5, 2.3])
 @pytest.mark.parametrize("with_rle", [False, True])
-def test_compact_root_coordinates_preserve_dense_outputs(scale, with_rle, monkeypatch):
-    from roboflow_workflows.core_steps.common.serializers import serialise_sv_detections
-    from roboflow_workflows.execution_engine.v1.executor.output_constructor import (
-        _prepare_data_piece_for_output,
-    )
-
+def test_compact_root_coordinates_preserve_dense_outputs(
+    scale: float, with_rle: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Compact crop results preserve dense pixels, metadata and serialized outputs."""
+    # given
     root = WorkflowImageData(
         parent_metadata=ImageParentMetadata(parent_id="root"),
         numpy_image=np.zeros((200, 300, 3), dtype=np.uint8),
@@ -1772,9 +1778,10 @@ def test_compact_root_coordinates_preserve_dense_outputs(scale, with_rle, monkey
     )
     expected = _prepare_data_piece_for_output(detections, True, True)
 
-    def forbidden(*args, **kwargs):
+    def forbidden(*args: object, **kwargs: object) -> None:
         raise AssertionError("Root conversion must not expand the compact mask stack")
 
+    # when
     with monkeypatch.context() as patch:
         patch.setattr(sv.CompactMask, "to_dense", forbidden)
         patch.setattr(sv.CompactMask, "__array__", forbidden)
@@ -1782,6 +1789,7 @@ def test_compact_root_coordinates_preserve_dense_outputs(scale, with_rle, monkey
             patch.setattr(sv.CompactMask, "__getitem__", forbidden)
         actual = _prepare_data_piece_for_output(compact, True, True)
 
+    # then
     assert isinstance(actual.mask, sv.CompactMask)
     np.testing.assert_array_equal(np.asarray(actual.mask), expected.mask)
     for field in ("xyxy", "confidence", "class_id", "tracker_id"):
@@ -1796,7 +1804,11 @@ def test_compact_root_coordinates_preserve_dense_outputs(scale, with_rle, monkey
 
 
 @pytest.mark.parametrize("target_size", [(23, 15), (91, 63), (47, 31)])
-def test_compact_anisotropic_scaling_matches_dense(target_size):
+def test_compact_anisotropic_scaling_matches_dense(
+    target_size: Tuple[int, int],
+) -> None:
+    """Compact masks preserve the dense sampling grid when each axis scales differently."""
+    # given
     rng = np.random.default_rng(12)
     masks = rng.random((7, 31, 47)) > 0.8
     dense = sv.Detections(xyxy=sv.mask_to_xyxy(masks), mask=masks)
@@ -1808,15 +1820,20 @@ def test_compact_anisotropic_scaling_matches_dense(target_size):
         update_scaling_metadata=False,
     )
     expected = scale_sv_detections(dense, **kwargs)
+
+    # when
     actual = scale_sv_detections(compact, **kwargs)
+
+    # then
     assert isinstance(actual.mask, sv.CompactMask)
     np.testing.assert_array_equal(np.asarray(actual.mask), expected.mask)
     np.testing.assert_array_equal(actual.xyxy, expected.xyxy)
 
 
 @pytest.mark.parametrize("overflow", [False, True])
-def test_compact_root_boundary_matches_dense_placement(overflow):
+def test_compact_root_boundary_matches_dense_placement(overflow: bool) -> None:
     """Root-edge crops stay compact; overflowing crops retain the dense error."""
+    # given
     root = WorkflowImageData(
         parent_metadata=ImageParentMetadata(parent_id="root"),
         numpy_image=np.zeros((40, 60, 3), dtype=np.uint8),
@@ -1835,6 +1852,7 @@ def test_compact_root_boundary_matches_dense_placement(overflow):
     compact = deepcopy(dense)
     compact.mask = sv.CompactMask.from_dense(masks, dense.xyxy, (10, 15))
 
+    # when / then
     if overflow:
         with pytest.raises(ValueError) as expected:
             sv_detections_to_root_coordinates(dense)
