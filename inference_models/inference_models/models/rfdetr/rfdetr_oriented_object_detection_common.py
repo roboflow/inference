@@ -29,9 +29,6 @@ from inference_models.models.common.roboflow.model_packages import (
     parse_class_names_file,
     parse_inference_config,
 )
-from inference_models.models.common.roboflow.oriented_box_metadata import (
-    OrientedBoxMetadata,
-)
 from inference_models.models.common.roboflow.pre_processing import (
     apply_pre_processing_to_numpy_image,
 )
@@ -104,7 +101,7 @@ class OrientedPreprocessingMetadata:
 class OrientedPackage:
     """A native OBB package's parsed contract, independent of the backend."""
 
-    metadata: OrientedBoxMetadata
+    class_heading: Dict[str, bool]
     class_names: List[str]
     output_indices: List[int]
     inference_config: InferenceConfig
@@ -113,19 +110,16 @@ class OrientedPackage:
 
 def load_oriented_package(
     model_name_or_path: str,
-    raw_metadata: Optional[dict],
     weights_files: List[str],
     max_input_resolution=None,
 ) -> OrientedPackage:
     """Parse the files every native OBB package shares, plus the backend's *weights_files*.
 
-    The class heading policy is the package's ``inference_config.json`` ``oriented_boxes.class_heading``, frozen at
-    training. Packages trained before it was written there take it from Core's ``orientedBoxMetadata``
-    (*raw_metadata*).
+    The class heading policy (which classes have a front) is the package's ``inference_config.json``
+    ``oriented_boxes.class_heading``, frozen at training.
 
     Raises:
-        ValueError: Without a class heading policy, when the package's and Core's policies differ, or when the
-            package's classes disagree with the policy.
+        ValueError: Without a class heading policy, or when the package's classes disagree with it.
     """
     files = get_model_package_contents(
         model_package_dir=model_name_or_path,
@@ -137,24 +131,11 @@ def load_oriented_package(
         allowed_resize_modes={ResizeMode.LETTERBOX, ResizeMode.CENTER_CROP},
         max_allowed_input_size=max_input_resolution,
     )
-    core_metadata = (
-        OrientedBoxMetadata.model_validate(raw_metadata)
-        if raw_metadata is not None
-        else None
-    )
-    if config.oriented_boxes is not None:
-        metadata = OrientedBoxMetadata(classHeading=config.oriented_boxes.class_heading)
-        if core_metadata is not None and core_metadata != metadata:
-            raise ValueError(
-                "Native OBB class heading policy in inference_config.json differs from orientedBoxMetadata"
-            )
-    elif core_metadata is not None:
-        metadata = core_metadata
-    else:
+    if config.oriented_boxes is None:
         raise ValueError(
-            "Native OBB requires a class heading policy: inference_config.json oriented_boxes.class_heading, "
-            "or frozen orientedBoxMetadata from Core for packages without it"
+            "Native OBB requires the class heading policy in inference_config.json (oriented_boxes.class_heading)"
         )
+    class_heading = dict(config.oriented_boxes.class_heading)
     indices = list(range(len(class_names)))
     if config.class_names_operations:
         class_names, remapping = prepare_class_remapping(
@@ -163,14 +144,12 @@ def load_oriented_package(
             device=torch.device("cpu"),
         )
         indices = remapping.remaining_class_ids.tolist()
-    if not class_names or any(
-        name not in metadata.classHeading for name in class_names
-    ):
+    if not class_names or any(name not in class_heading for name in class_names):
         raise ValueError(
             "Native OBB class names disagree with frozen class heading policy"
         )
     return OrientedPackage(
-        metadata=metadata,
+        class_heading=class_heading,
         class_names=class_names,
         output_indices=indices,
         inference_config=config,
@@ -237,14 +216,14 @@ class RFDetrForOrientedObjectDetectionBase(ObjectDetectionModel):
     def __init__(
         self,
         *,
-        metadata: OrientedBoxMetadata,
+        class_heading: Dict[str, bool],
         class_names: List[str],
         output_indices: List[int],
         image_pre_processing: ImagePreProcessing,
         network_input: NetworkInputDefinition,
         resolution: int,
     ):
-        self.metadata = metadata
+        self.class_heading = class_heading
         self.image_pre_processing = image_pre_processing
         self._resize_mode = network_input.resize_mode
         self._padding_value = network_input.padding_value
@@ -385,7 +364,7 @@ class RFDetrForOrientedObjectDetectionBase(ObjectDetectionModel):
             chosen = image_boxes[query].clone().float()
             sides = image_heading[query].argmax(-1)
             directed = torch.tensor(
-                [self.metadata.classHeading[self._class_names[int(c)]] for c in cls],
+                [self.class_heading[self._class_names[int(c)]] for c in cls],
                 dtype=torch.bool,
             )
             sides = torch.where(directed, sides, 0)
@@ -411,7 +390,7 @@ class RFDetrForOrientedObjectDetectionBase(ObjectDetectionModel):
                 OrientedDetections(
                     image_metadata={
                         "native_obb": True,
-                        "class_heading": dict(self.metadata.classHeading),
+                        "class_heading": dict(self.class_heading),
                         "image_dimensions": [
                             meta.original_size.height,
                             meta.original_size.width,

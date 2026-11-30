@@ -17,10 +17,6 @@
   CPU execution provider. See the [model page](models/rfdetr-oriented-object-detection.md).
 - `oriented_boxes.class_heading` in a package's `inference_config.json`: the oriented-box model's class heading
   policy, frozen at training.
-- `oriented_box_metadata` (the same policy as `orientedBoxMetadata` in the Roboflow model metadata) on
-  `ModelMetadata`, `InferenceModelConfig`, the auto-resolution cache and offline manifests, for packages without it
-  in `inference_config.json`; a cached package whose stored policy differs from its manifest raises
-  `CorruptedModelPackageError`.
 
 ## `0.39.10`
 

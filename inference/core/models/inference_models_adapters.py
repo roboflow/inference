@@ -2663,7 +2663,7 @@ class InferenceModelsOrientedObjectDetectionAdapter(
                     image=InferenceResponseImage(
                         width=meta.original_size.width, height=meta.original_size.height
                     ),
-                    class_heading=self._model.metadata.classHeading,
+                    class_heading=self._model.class_heading,
                 )
             )
         return responses

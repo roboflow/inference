@@ -90,7 +90,7 @@ class RFDetrForOrientedObjectDetectionTRT(RFDetrForOrientedObjectDetectionBase):
             engine_host_code_allowed: Whether TensorRT may execute engine host code.
             trt_cuda_graph_cache: Optional CUDA graph cache to reuse across models.
             default_trt_cuda_graph_cache_size: Cache size used when no cache is provided.
-            **kwargs: oriented_box_metadata (required) and rf_detr_max_input_resolution, as for the ONNX backend.
+            **kwargs: rf_detr_max_input_resolution, as for the ONNX backend.
 
         Returns:
             Initialized native model.
@@ -98,7 +98,7 @@ class RFDetrForOrientedObjectDetectionTRT(RFDetrForOrientedObjectDetectionBase):
         Raises:
             ModelRuntimeError: If ``device`` is not a CUDA device.
             CorruptedModelPackageError: If the engine does not have one square image input and the three outputs.
-            ValueError: For missing metadata or preprocessing other than the training one.
+            ValueError: For a missing class heading policy or preprocessing other than the training one.
         """
         if device.type != "cuda":
             raise ModelRuntimeError(
@@ -108,7 +108,6 @@ class RFDetrForOrientedObjectDetectionTRT(RFDetrForOrientedObjectDetectionBase):
         maximum = kwargs.get("rf_detr_max_input_resolution")
         package = load_oriented_package(
             model_name_or_path,
-            raw_metadata=kwargs.get("oriented_box_metadata"),
             weights_files=["trt_config.json", "engine.plan"],
             max_input_resolution=maximum,
         )
@@ -150,7 +149,7 @@ class RFDetrForOrientedObjectDetectionTRT(RFDetrForOrientedObjectDetectionBase):
                 default_cuda_graph_cache_size=default_trt_cuda_graph_cache_size,
                 cuda_graph_cache=trt_cuda_graph_cache,
             ),
-            metadata=package.metadata,
+            class_heading=package.class_heading,
             class_names=package.class_names,
             output_indices=package.output_indices,
             image_pre_processing=package.inference_config.image_pre_processing,

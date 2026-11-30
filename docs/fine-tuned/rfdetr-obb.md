@@ -14,12 +14,9 @@ variant `rfdetr-obb-preview-2xl`. The registry also accepts the producer's
 
 The package's `inference_config.json` carries the class heading policy, frozen from
 the model's dataset version at training: `"oriented_boxes": {"class_heading":
-{"<class>": true | false}}`. It travels with every copy of the package, compiled TRT
-packages included. Packages trained before it was written there take the policy from
-the model metadata response's `orientedBoxMetadata` `classHeading` map, which
-follows the model through cached and offline loads; when both are present they must
-agree. A package with neither is refused: the runtime does not infer class heading
-capability from the graph's heading head.
+{"<class>": true | false}}`. It travels with every copy of the package: cached and
+offline loads and compiled TRT packages included. A package without it is refused:
+the runtime does not infer class heading capability from the graph's heading head.
 
 The graph emits raw `dets[B,Q,5]`, `labels[B,Q,C]`, and `heading[B,Q,4]` before
 selection. `dets` contains normalized center and ordered side lengths, followed by
@@ -121,7 +118,7 @@ workspace admission checks; ordinary AABB upload paths are not advertised for OB
 | Query-language `DetectionsShift` / `DetectionsOffset` | Excluded; native NumPy/tensor inputs reject before geometry mutation |
 | Hosted production serving | Requires compatible package releases, trained artifact registration and serving deployment; no hosted/cloud run claimed |
 | ONNX Runtime CUDA and TensorRT execution providers | Implemented; the ONNX package runs on TensorRT, CUDA or CPU providers (environment selection, TensorRT FP16 engine cached in the package directory). On a trained 2XL export (1024 px, L4) CUDA and TensorRT match CPU within 0.24 px and 0.0005 rad |
-| Compiled TRT packages (TRT compilation job) | Implemented; `RFDetrForOrientedObjectDetectionTRT` runs `engine.plan` with the shared native preprocessing and decoding. The compiler passes the model's frozen class heading policy to package verification and the local install. A trained 2XL export compiled to FP32/FP16 engines (L4) gives the ONNX detections within 0.21 px and 0.0012 rad |
+| Compiled TRT packages (TRT compilation job) | Implemented; `RFDetrForOrientedObjectDetectionTRT` runs `engine.plan` with the shared native preprocessing and decoding. The compiled package keeps the class heading policy in its `inference_config.json`. A trained 2XL export compiled to FP32/FP16 engines (L4) gives the ONNX detections within 0.21 px and 0.0012 rad |
 | CoreML, OpenVINO, browser inferencejs | Excluded from this backend registration |
 | Legacy `roboflow-python` `version.model` | Excluded; current Inference SDK support does not add legacy task dispatch |
 

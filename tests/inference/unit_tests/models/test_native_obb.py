@@ -18,8 +18,8 @@ from inference_models.models.rfdetr.rfdetr_oriented_object_detection_onnx import
 )
 
 
-def metadata():
-    return {"classHeading": {"plane": True, "stone": False}}
+def class_heading():
+    return {"plane": True, "stone": False}
 
 
 def inference_config(size=64, **network_input):
@@ -38,6 +38,7 @@ def inference_config(size=64, **network_input):
         "class_names_operations": [
             {"type": "class_name_removal", "class_name": "background_class83422"}
         ],
+        "oriented_boxes": {"class_heading": class_heading()},
     }
     config["network_input"].update(network_input)
     return config
@@ -83,7 +84,7 @@ def package(
         json.dumps(inference_config(**(network_input or {})))
     )
     return RFDetrForOrientedObjectDetectionONNX.from_pretrained(
-        str(tmp_path), oriented_box_metadata=metadata(), **loader_options
+        str(tmp_path), **loader_options
     )
 
 
@@ -248,68 +249,15 @@ def test_nonfinite_predictions_are_rejected(tmp_path, name):
         model(np.zeros((64, 64, 3), np.uint8))
 
 
-def test_missing_frozen_class_heading_rejects(tmp_path):
+def test_package_without_class_heading_policy_is_refused(tmp_path):
+    # No heading capability is inferred from the graph's four-way heading head.
     package(tmp_path)
-    value = metadata()
-    del value["classHeading"]
-    with pytest.raises(ValueError):
-        RFDetrForOrientedObjectDetectionONNX.from_pretrained(
-            str(tmp_path), oriented_box_metadata=value
-        )
+    config = inference_config()
+    del config["oriented_boxes"]
+    (tmp_path / "inference_config.json").write_text(json.dumps(config))
 
-
-def test_metadata_without_heading_revision_loads(tmp_path):
-    # Core's orientedBoxMetadata carries the classHeading map only.
-    package(tmp_path)
-    model = RFDetrForOrientedObjectDetectionONNX.from_pretrained(
-        str(tmp_path),
-        oriented_box_metadata={"classHeading": metadata()["classHeading"]},
-    )
-    assert model.class_names == ["plane", "stone"]
-
-
-def test_no_heading_policy_is_inferred_from_four_way_head(tmp_path):
-    package(tmp_path)
-    with pytest.raises(ValueError, match="orientedBoxMetadata"):
+    with pytest.raises(ValueError, match="oriented_boxes"):
         RFDetrForOrientedObjectDetectionONNX.from_pretrained(str(tmp_path))
-
-
-def test_package_heading_policy_loads_without_core_metadata(tmp_path):
-    package(tmp_path, side=1)
-    config = inference_config()
-    config["oriented_boxes"] = {"class_heading": {"plane": True, "stone": False}}
-    (tmp_path / "inference_config.json").write_text(json.dumps(config))
-
-    model = RFDetrForOrientedObjectDetectionONNX.from_pretrained(str(tmp_path))
-    result = model(np.zeros((64, 64, 3), np.uint8))[0]
-
-    assert result.class_names == ["plane"]
-    assert result.heading.tolist() == [True]
-
-
-def test_package_heading_policy_wins_over_matching_core_metadata(tmp_path):
-    package(tmp_path)
-    config = inference_config()
-    config["oriented_boxes"] = {"class_heading": metadata()["classHeading"]}
-    (tmp_path / "inference_config.json").write_text(json.dumps(config))
-
-    model = RFDetrForOrientedObjectDetectionONNX.from_pretrained(
-        str(tmp_path), oriented_box_metadata=metadata()
-    )
-
-    assert model.class_names == ["plane", "stone"]
-
-
-def test_package_and_core_heading_policies_must_agree(tmp_path):
-    package(tmp_path)
-    config = inference_config()
-    config["oriented_boxes"] = {"class_heading": {"plane": False, "stone": False}}
-    (tmp_path / "inference_config.json").write_text(json.dumps(config))
-
-    with pytest.raises(ValueError, match="differs"):
-        RFDetrForOrientedObjectDetectionONNX.from_pretrained(
-            str(tmp_path), oriented_box_metadata=metadata()
-        )
 
 
 def test_package_heading_policy_must_name_every_class(tmp_path):
@@ -344,9 +292,7 @@ def test_optional_actual_exported_model(tmp_path):
     (tmp_path / "weights.onnx").symlink_to(Path(fixture))
     (tmp_path / "class_names.txt").write_text("background_class83422\nplane\nstone\n")
     (tmp_path / "inference_config.json").write_text(json.dumps(inference_config()))
-    model = RFDetrForOrientedObjectDetectionONNX.from_pretrained(
-        str(tmp_path), oriented_box_metadata=metadata()
-    )
+    model = RFDetrForOrientedObjectDetectionONNX.from_pretrained(str(tmp_path))
     result = model(np.zeros((35, 73, 3), np.uint8), confidence=0, max_detections=4)[0]
     assert result.obb.shape == (4, 5)
     assert torch.isfinite(result.obb).all()
@@ -362,7 +308,6 @@ def test_auto_loader_and_request_consumer(tmp_path, monkeypatch):
                 "model_architecture": "rfdetr",
                 "task_type": "oriented-object-detection",
                 "backend_type": "onnx",
-                "oriented_box_metadata": metadata(),
             }
         )
     )
@@ -419,9 +364,7 @@ def test_static_crop_preprocessing_is_inverted_before_response(tmp_path):
             }
         )
     )
-    model = RFDetrForOrientedObjectDetectionONNX.from_pretrained(
-        str(tmp_path), oriented_box_metadata=metadata()
-    )
+    model = RFDetrForOrientedObjectDetectionONNX.from_pretrained(str(tmp_path))
     result = model(np.zeros((35, 73, 3), np.uint8), confidence=0.5)[0]
     assert result.obb[0, :2].tolist() == pytest.approx([25, 6.5])
 
@@ -437,7 +380,6 @@ def test_workflow_block_executes_installed_onnx_request_and_native_transport(
                 "model_architecture": "rfdetr",
                 "task_type": "oriented-object-detection",
                 "backend_type": "onnx",
-                "oriented_box_metadata": metadata(),
             }
         )
     )
@@ -537,17 +479,16 @@ def test_workflow_block_executes_installed_onnx_request_and_native_transport(
 
 def test_unused_frozen_classes_are_retained_without_output_mapping(tmp_path):
     package(tmp_path)
-    frozen = metadata()
-    frozen["classHeading"]["unused"] = True
-    loaded = RFDetrForOrientedObjectDetectionONNX.from_pretrained(
-        str(tmp_path), oriented_box_metadata=frozen
-    )
+    config = inference_config()
+    config["oriented_boxes"]["class_heading"]["unused"] = True
+    (tmp_path / "inference_config.json").write_text(json.dumps(config))
+    loaded = RFDetrForOrientedObjectDetectionONNX.from_pretrained(str(tmp_path))
     result = loaded(np.zeros((64, 64, 3), np.uint8), confidence=0.5)[0]
     assert result.image_metadata["class_heading"]["unused"] is True
 
 
 @pytest.mark.parametrize("task", ["oriented-object-detection", "obb-detection"])
-def test_core_metadata_and_standard_train_package_survive_cache_and_offline(
+def test_standard_train_package_survives_cache_and_offline(
     tmp_path, monkeypatch, requests_mock, task
 ):
     from inference_models.configuration import ROBOFLOW_API_HOST
@@ -588,7 +529,6 @@ def test_core_metadata_and_standard_train_package_survive_cache_and_offline(
                 "modelId": "native/1",
                 "modelArchitecture": "rfdetr",
                 "taskType": task,
-                "orientedBoxMetadata": metadata(),
                 "modelPackages": [
                     {
                         "type": "external-model-package-v1",
@@ -635,7 +575,7 @@ def test_core_metadata_and_standard_train_package_survive_cache_and_offline(
     image = np.zeros((35, 73, 3), np.uint8)
     expected = fresh(image)[0]
     for loaded in (cached, offline):
-        assert loaded.metadata == fresh.metadata
+        assert loaded.class_heading == fresh.class_heading
         result = loaded(image)[0]
         torch.testing.assert_close(result.obb, expected.obb)
         assert result.class_id.tolist() == [0]
@@ -690,7 +630,7 @@ def test_core_metadata_and_standard_train_package_survive_cache_and_offline(
     response = client.infer(image, model_id="native/1")
     assert response["task_type"] == "oriented-object-detection"
     assert response["image"] == {"width": 73, "height": 35}
-    assert response["class_heading"] == metadata()["classHeading"]
+    assert response["class_heading"] == class_heading()
     assert response["predictions"][0]["obb"] == pytest.approx(expected.obb[0].tolist())
     batch = client.infer([image, image], model_id="native/1")
     assert len(batch) == 2
@@ -701,26 +641,6 @@ def test_core_metadata_and_standard_train_package_survive_cache_and_offline(
     )
     if os.environ.get("OBB_SMOKE_RESPONSE"):
         Path(os.environ["OBB_SMOKE_RESPONSE"]).write_text(json.dumps(response))
-
-    manifest = (
-        Path(
-            model_cache_paths.generate_model_package_cache_path(
-                model_id="native/1", package_id="nativeonnx"
-            )
-        )
-        / "model_config.json"
-    )
-    contents = json.loads(manifest.read_text())
-    contents["oriented_box_metadata"]["classHeading"]["plane"] = False
-    manifest.write_text(json.dumps(contents))
-    from inference_models.errors import ModelPackageAlternativesExhaustedError
-
-    with pytest.raises(
-        ModelPackageAlternativesExhaustedError, match="Offline oriented-box semantics"
-    ):
-        core.AutoModel.from_pretrained(
-            "native/1", use_auto_resolution_cache=False, **options
-        )
 
 
 @pytest.mark.parametrize("task", ["oriented-object-detection", "object-detection"])

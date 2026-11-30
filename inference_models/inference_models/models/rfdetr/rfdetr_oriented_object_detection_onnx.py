@@ -1,6 +1,6 @@
 """Native RF-DETR OBB ONNX consumer. Angles are clockwise image-space radians."""
 
-from typing import List
+from typing import Dict, List
 
 import numpy as np
 
@@ -8,9 +8,6 @@ from inference_models.configuration import DEFAULT_DEVICE
 from inference_models.models.common.onnx import (
     create_onnx_inference_session,
     set_onnx_execution_provider_defaults,
-)
-from inference_models.models.common.roboflow.oriented_box_metadata import (
-    OrientedBoxMetadata,
 )
 from inference_models.models.rfdetr.rfdetr_oriented_object_detection_common import (  # noqa: F401
     OUTPUT_NAMES,
@@ -42,7 +39,7 @@ class RFDetrForOrientedObjectDetectionONNX(RFDetrForOrientedObjectDetectionBase)
 
     @classmethod
     def from_pretrained(cls, model_name_or_path: str, **kwargs):
-        """Load a standard RF-DETR package with Core-owned frozen class semantics.
+        """Load a standard RF-DETR package with its frozen class heading policy.
 
         Args:
             model_name_or_path: Local package directory with standard RF-DETR ONNX files.
@@ -54,12 +51,11 @@ class RFDetrForOrientedObjectDetectionONNX(RFDetrForOrientedObjectDetectionBase)
             Initialized native model.
 
         Raises:
-            ValueError: For unsupported backend, malformed outputs or missing metadata.
+            ValueError: For unsupported backend, malformed outputs or a missing class heading policy.
         """
         maximum = kwargs.get("rf_detr_max_input_resolution")
         package = load_oriented_package(
             model_name_or_path,
-            raw_metadata=kwargs.get("oriented_box_metadata"),
             weights_files=["weights.onnx"],
             max_input_resolution=maximum,
         )
@@ -88,7 +84,7 @@ class RFDetrForOrientedObjectDetectionONNX(RFDetrForOrientedObjectDetectionBase)
         )
         model = cls(
             session=session,
-            metadata=package.metadata,
+            class_heading=package.class_heading,
             class_names=package.class_names,
             output_indices=package.output_indices,
             image_pre_processing=package.inference_config.image_pre_processing,
@@ -101,7 +97,7 @@ class RFDetrForOrientedObjectDetectionONNX(RFDetrForOrientedObjectDetectionBase)
         self,
         *,
         session,
-        metadata: OrientedBoxMetadata,
+        class_heading: Dict[str, bool],
         class_names: List[str],
         output_indices: List[int],
         image_pre_processing,
@@ -117,7 +113,7 @@ class RFDetrForOrientedObjectDetectionONNX(RFDetrForOrientedObjectDetectionBase)
             {o.name: tuple(o.shape) for o in session.get_outputs()}, output_indices
         )
         super().__init__(
-            metadata=metadata,
+            class_heading=class_heading,
             class_names=class_names,
             output_indices=output_indices,
             image_pre_processing=image_pre_processing,
