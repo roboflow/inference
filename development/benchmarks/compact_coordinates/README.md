@@ -20,10 +20,15 @@ Supervision 0.30.6, torch 2.6.0), run the **same** benchmark file:
 PYTHONPATH=.:workflows:inference_models python /absolute/path/to/benchmark.py
 ```
 
-Use baseline commit `5c10a74ea34761fe205f52a767b7ede918ce7972` and this branch.
+The measurements below compare historical baseline
+`5c10a74ea34761fe205f52a767b7ede918ce7972` with this optimization before the main
+integration; they are not fresh measurements against the current PR base.
 The fixture has 300 compact masks from a 320x320 crop in a 1920x1080 image,
 including holes, and tests translation alone and translation with 1.5x scaling.
-No model, GPU, network or video is involved. Each checkout runs in a fresh
+The fixture has no cached `rle_mask`, so it excludes RLE refresh. SAM3 RLE
+predictions need additional full-frame decoding and encoding one instance at a
+time after geometry changes. No model, GPU, network or video is involved.
+Each checkout runs in a fresh
 process. `tracemalloc` measures peak allocations during conversion; peak RSS
 includes imports and fixture setup, and is a process high-water mark.
 
@@ -39,5 +44,5 @@ worker's safe concurrency. Fragmented masks can require more RLE storage.
 Unit tests compare every mask pixel, geometry, metadata, input immutability and
 serialized RLE/polygon outputs against the dense path, including fractional and
 anisotropic resizing, holes, empty masks and crop edges. Translation tests
-reject full-frame materialization; resizing retains at most per-instance dense
-temporaries rather than an N-instance stack.
+without cached RLE reject full-frame materialization. With RLE refresh or
+resizing, dense temporaries are per instance rather than an N-instance stack.
