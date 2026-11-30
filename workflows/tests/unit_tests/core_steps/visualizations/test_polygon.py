@@ -252,7 +252,14 @@ def test_polygon_visualization_draws_rle_contour_not_box(block_cls) -> None:
 
 
 @pytest.mark.parametrize(
-    "box", [[20, 10, 80, 70], [25, 15, 50, 40], [-30, -30, 90, 90], [80, 80, 90, 90]]
+    "box",
+    [
+        [20, 10, 80, 70],
+        [10, 5, 80, 70],
+        [25, 15, 50, 40],
+        [-30, -30, 90, 90],
+        [80, 80, 90, 90],
+    ],
 )
 def test_polygon_compact_crops_match_dense_slicing(box, monkeypatch):
     mask = np.zeros((1, 100, 100), dtype=bool)

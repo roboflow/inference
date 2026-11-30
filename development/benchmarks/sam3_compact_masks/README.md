@@ -1,6 +1,6 @@
 # SAM3 compact mask follow-up
 
-This change builds on the combined #3073 + #3098 staging branch (`5ba0902dc`).
+This change builds on main at `94f3074de`, which includes #3073 and #3098.
 A SAM3 frame with hundreds of instances currently allocates one full-resolution
 boolean mask per instance even when the server returns compressed RLE. The new
 path converts the RLE directly to Supervision's existing `CompactMask` type.
@@ -37,7 +37,8 @@ allocation cost at that boundary. Do not enable this globally in the worker.
   densifies individual merge candidates internally; this change does not fix it.
 - Mask visualization already supports compact crops; polygon visualization now
   reads them directly, retaining the existing bounding-box slicing semantics.
-- RLE serialization retains the original response payload and does not densify.
+- RLE serialization uses the cached payload without densifying. Root-coordinate
+  conversion refreshes that payload when mask geometry changes.
   Consumers that serialize polygons or explicitly materialize masks may still
   allocate dense arrays.
 
@@ -77,5 +78,5 @@ Local Apple Silicon, Python 3.11.15, NumPy 2.4.6, Supervision 0.30.6:
 The 500-mask dense stack alone occupies 1,036,800,000 bytes. Performance depends
 on mask complexity and crop coverage. These synthetic results do not establish
 production latency or an 8-GiB worker's safe concurrency. Compare the same video
-with both prerequisite PRs deployed, using identical worker limits, workflow,
-and output boundaries before making a rollout performance claim.
+on main and this branch, using identical worker limits, workflow, and output
+boundaries before making a rollout performance claim.
