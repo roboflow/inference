@@ -18,6 +18,10 @@ for contributor and maintainer responsibilities.
 
 ### Fixed
 
+- Buffer v1 rejects a zero or negative `length` when validating a Workflow
+  definition. Previously those values silently produced an empty history.
+- Tensor-native Detections Difference v1 uses per-detection labels for class
+  matching when they are present, including labels that share a class ID.
 - Rate Limiter (`roboflow_core/rate_limiter@v1`) falls back to wall-clock time when `video_reference_image` carries no video metadata, for example a still image sent over HTTP or the output of a step that builds a new image (`stitch_images@v1`, `grid_visualization@v1`, the Stability AI blocks). The block used to read the placeholder metadata such images report (frame 0 at 30 FPS), so its time never advanced and it suppressed `next_steps` on every run after the first. Video time (`frame_number / fps`) is now used only for frames from a video file with a known, non-zero FPS; stream frames, frames whose source is unknown and video files without FPS use the frame timestamp, as Time in Zone and Velocity do. Streams that report FPS used to be timed by `frame_number / fps`. The new `WorkflowImageData.has_video_metadata()` tells real video metadata from the placeholder.
 
 ## `0.3.0`
@@ -209,6 +213,8 @@ Bundled execution engine: `1.17.2`.
 
 ### Fixed
 
+- `roboflow_core/detections_nearest_neighbor@v1` accepts empty keypoint
+  prediction sets on the NumPy path and returns no matches for them.
 - Workflows' standalone image codec now reports non-ASCII base64 payloads as
   `WorkflowImageLoadError` instead of allowing a raw `ValueError` to escape.
 - `roboflow_core/embedding_model@v1` no longer crashes in remote step execution. The block passed `api_key_transport` to the `InferenceHTTPClient` constructor, which does not accept it, so every remote run raised `TypeError` before sending a request. The transport now goes through `InferenceConfiguration`, and the request reaches `POST /infer/embeddings` with `WORKFLOWS_REMOTE_API_KEY_TRANSPORT` applied. Hosted serverless does not expose that route, so remote runs against it still fail, now on the HTTP call.
