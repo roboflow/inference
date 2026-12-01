@@ -18,12 +18,20 @@ for contributor and maintainer responsibilities.
 
 ### Added
 
-- SAM3 v3: opt-in `use_compact_masks` for RLE predictions avoids allocating a dense mask stack. Defaults to false; polygon output and tensor-native predictions are unchanged. Enable only with compact-compatible downstream consumers. Detections Stitch also requires `use_compact_masks=true` to preserve compact output when all non-empty inputs are compact; dense or mixed inputs retain dense output. Polygon visualization reads compact crops directly.
+- SAM3 v3: opt-in `use_compact_masks` for RLE predictions avoids allocating a dense mask stack. Defaults to false; polygon output and tensor-native predictions are unchanged. Enable only with compact-compatible downstream consumers. Detections Stitch also requires `use_compact_masks=true` to preserve compact output when all non-empty inputs are compact; dense or mixed inputs retain dense output. Polygon visualization reads compact crops directly. Compact decoding takes the canvas from the RLE `size` (matching the dense decode), Dynamic Crop densifies the selected compact mask before cropping instead of raising `TypeError`; the returned mask retains only the crop buffer.
 
 ### Fixed
 
 - Compact segmentation masks stay compact when converting crop predictions to root coordinates. Resizing compact predictions uses the existing nearest-neighbour sampling one instance at a time, preserving mask pixels and serialized outputs without allocating a full dense mask stack. Dense and tensor-native paths are unchanged.
 
+- Detections Stitch drops cached crop-canvas `rle_mask` payloads whenever it re-anchors masks, in both dense and compact modes, so serializers encode the stitched geometry.
+
+- Dynamic Crop and Relative Static Crop clip crop regions to image bounds before
+  slicing pixels or recording origin metadata. Negative coordinates no longer
+  wrap to the opposite edge; Dynamic Crop masks use the same clipped region,
+  and Relative Static Crop video identities describe the visible region.
+- Distance Measurement v1 reports zero when bounding-box projections touch on
+  the selected axis, even when the boxes are separated on the other axis.
 - Buffer v1 rejects a zero or negative `length` when validating a Workflow
   definition. Previously those values silently produced an empty history.
 - Tensor-native Detections Difference v1 uses per-detection labels for class
@@ -36,7 +44,11 @@ for contributor and maintainer responsibilities.
 - Velocity v1 accepts empty detections without tracker IDs and preserves history
   for tracks that reappear on later frames.
 - Size Measurement v1 accepts fractional coordinates in reference polygons.
-
+- `roboflow_core/path_deviation_analytics` v1 and v2, and their tensor variants,
+  now convert `triggering_anchor` to `sv.Position`. Every workflow using the
+  block used to fail at runtime with `<anchor> is not supported.`, for example
+  `CENTER is not supported.` for the default anchor.
+  
 ## `0.3.0`
 
 Bundled execution engine: `1.17.4`.
