@@ -2,8 +2,6 @@
 
 ## Unreleased
 
-## `0.40.0`
-
 ### Added
 
 - `Cosmos3EdgeActionRecognition.infer(..., prompt=...)` replaces the zero-shot
@@ -11,6 +9,22 @@
   is always appended, so the output still parses into spans. A fine-tuned model
   raises `ModelInputError` when given a prompt. `ActionRecognitionModel` gains
   `supports_prompt` (default `False`).
+
+## `0.40.2`
+
+### Added
+
+- `ONNXRUNTIME_INTRA_OP_NUM_THREADS` and `ONNXRUNTIME_ALLOW_SPINNING` set the
+  intra-op thread count and busy-waiting of every ONNX model session. By default
+  each session starts one thread per physical core and those threads spin, so
+  several models running on the CPU in one process oversubscribe it. Unset, both
+  keep onnxruntime's defaults. All ONNX model loaders now create their sessions
+  through `create_onnx_inference_session`, which applies them.
+
+## `0.40.0`
+
+### Added
+
 - `get_action_recognition_contract(model_id, api_key=...)` returns an
   `ActionRecognitionContract` (class names, `VideoSampling`, confidence and
   observed-duration support, span convention and frame storage transform)
@@ -34,12 +48,6 @@
 
 ### Added
 
-- `ONNXRUNTIME_INTRA_OP_NUM_THREADS` and `ONNXRUNTIME_ALLOW_SPINNING` set the
-  intra-op thread count and busy-waiting of every ONNX model session. By default
-  each session starts one thread per physical core and those threads spin, so
-  several models running on the CPU in one process oversubscribe it. Unset, both
-  keep onnxruntime's defaults. All ONNX model loaders now create their sessions
-  through `create_onnx_inference_session`, which applies them.
 - [ConvNeXt](https://arxiv.org/abs/2201.03545) classifiers trained on the Roboflow
   platform, single-label and multi-label, with their own default confidence
   (`INFERENCE_MODELS_CONVNEXT_DEFAULT_CONFIDENCE`). ONNX and PyTorch packages
