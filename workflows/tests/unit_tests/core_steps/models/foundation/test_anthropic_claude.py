@@ -1178,7 +1178,7 @@ def test_v1_returns_text_when_thinking_block_comes_first(
     result = execute_claude_request_v1(
         system_prompt=None,
         messages=[{"role": "user", "content": "Hello"}],
-        model_version="claude-sonnet-5-5",
+        model_version="claude-fable-5",
         max_tokens=100,
         temperature=None,
         api_key="test-key",
@@ -1186,7 +1186,7 @@ def test_v1_returns_text_when_thinking_block_comes_first(
 
     # then
     assert result == "answer"
-    assert mock_client.messages.create.call_args.kwargs["model"] == "claude-sonnet-5-5"
+    assert mock_client.messages.create.call_args.kwargs["model"] == "claude-fable-5"
 
 
 @patch(
@@ -1204,7 +1204,7 @@ def test_v1_raises_when_response_has_no_text_block(mock_anthropic_class: Mock) -
         _ = execute_claude_request_v1(
             system_prompt=None,
             messages=[{"role": "user", "content": "Hello"}],
-            model_version="claude-sonnet-5-5",
+            model_version="claude-fable-5",
             max_tokens=100,
             temperature=None,
             api_key="test-key",

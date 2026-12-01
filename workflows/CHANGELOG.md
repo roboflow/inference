@@ -27,8 +27,8 @@ Bundled execution engine: `1.18.0`.
   retired `claude-sonnet-4-5-20250929` on November 30, 2026, so every step that
   used it, by default or by choice, failed with the provider's `404`. Steps that
   relied on the default work again with no change to the Workflow definition.
-  Claude Sonnet 5.5 is added to the model options of the four versions. It does
-  not accept `temperature`; a configured value is dropped with a warning, as for
+  Claude Sonnet 5.5 is added to the model options of v2 to v4. It does not
+  accept `temperature`; a configured value is dropped with a warning, as for
   the other models released since Claude Opus 4.7. v1 stays on Claude Sonnet
   4.6 because its `max_tokens` default of 450 was sized for a model that does
   not think by default. A definition that sets `model_version` to
