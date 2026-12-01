@@ -3,8 +3,6 @@
 import asyncio
 from typing import Any, Awaitable, Callable, Optional
 
-from aioice.turn import TurnClientTcpProtocol, TurnClientUdpProtocol, TurnTransport
-
 from inference_sdk.utils.logging import get_logger
 
 logger = get_logger("webrtc.cleanup")
@@ -18,21 +16,34 @@ def _abort_peer_transports(peer: Any) -> None:
     carrier rather than exposing abort itself. Keep those private compatibility
     boundaries here; never search a loop or the process for unrelated sockets.
     """
-    ice_transports = []
+    try:
+        from aioice.turn import (
+            TurnClientTcpProtocol,
+            TurnClientUdpProtocol,
+            TurnTransport,
+        )
+    except ImportError:
+        logger.warning(
+            "WebRTC ICE transport abort is unavailable with this aioice version",
+            exc_info=True,
+        )
+        return
+
     sctp = getattr(peer, "sctp", None)
-    if sctp is not None:
-        ice_transports.append(sctp.transport.transport)
+    dtls_transports = [getattr(sctp, "transport", None)]
 
     get_transceivers = getattr(peer, "getTransceivers", None)
     if callable(get_transceivers):
         for transceiver in get_transceivers():
-            ice_transports.append(transceiver.receiver.transport.transport)
+            receiver = getattr(transceiver, "receiver", None)
+            dtls_transports.append(getattr(receiver, "transport", None))
 
     seen = set()
-    errors = []
-    for ice in ice_transports:
+    for dtls in dtls_transports:
+        ice = getattr(dtls, "transport", None)
         connection = getattr(ice, "_connection", None)
-        for protocol in tuple(getattr(connection, "_protocols", ())):
+        protocols = getattr(connection, "_protocols", None) or ()
+        for protocol in tuple(protocols):
             transport = getattr(protocol, "transport", None)
             if transport is None:
                 continue
@@ -42,18 +53,16 @@ def _abort_peer_transports(peer: Any) -> None:
                     if not isinstance(
                         inner, (TurnClientUdpProtocol, TurnClientTcpProtocol)
                     ):
-                        raise RuntimeError("Unsupported WebRTC TURN transport layout")
+                        logger.warning("Unsupported WebRTC TURN transport layout")
+                        continue
                     transport = inner.transport
                 if id(transport) in seen:
                     continue
                 seen.add(id(transport))
                 transport.abort()
-            except Exception as error:
+            except Exception:
                 # One failing socket must not strand the rest of this peer.
-                errors.append(error)
-
-    if errors:
-        raise RuntimeError("Failed to abort a WebRTC ICE transport") from errors[0]
+                logger.warning("Failed to abort a WebRTC ICE transport", exc_info=True)
 
 
 def _remember_cleanup_error(
@@ -77,8 +86,9 @@ async def _await_cleanup(
     cancel_timeout: float,
     phase: str,
     on_timeout: Optional[Callable[[], None]] = None,
+    raise_task_error: bool = True,
 ) -> None:
-    """Give an operation finite grace without prematurely cancelling its future."""
+    """Bound the wait and let the operation's owner report its result when asked."""
     task = asyncio.ensure_future(operation)
     try:
         done, _ = await asyncio.wait({task}, timeout=timeout)
@@ -94,7 +104,10 @@ async def _await_cleanup(
         if not done:
             raise TimeoutError(f"WebRTC {phase} cleanup timed out")
 
-        task.result()
+        if raise_task_error:
+            task.result()
+        elif not task.cancelled():
+            task.exception()
     finally:
         if not task.done():
             task.cancel()
@@ -103,7 +116,10 @@ async def _await_cleanup(
                 logger.error("WebRTC %s task did not respond to cancellation", phase)
             elif not task.cancelled():
                 # Retrieve any secondary error without masking the primary one.
-                try:
-                    task.result()
-                except Exception:
-                    logger.exception("WebRTC %s task failed during cancellation", phase)
+                error = task.exception()
+                if error is not None:
+                    logger.error(
+                        "WebRTC %s task failed during cancellation",
+                        phase,
+                        exc_info=(type(error), error, error.__traceback__),
+                    )

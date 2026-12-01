@@ -1156,7 +1156,7 @@ class TestCloseMethod:
         assert not session._loop_thread.is_alive()
 
     def test_close_warns_when_event_loop_thread_does_not_stop(self, mock_session):
-        """Test that a timed-out event-loop join is visible to callers."""
+        """Test that a timed-out event-loop join is logged."""
         loop = MagicMock(spec=asyncio.AbstractEventLoop)
         loop.is_closed.return_value = False
         loop_thread = MagicMock(spec=threading.Thread)
@@ -1167,10 +1167,7 @@ class TestCloseMethod:
         mock_session._source = None
         mock_session._state = SessionState.STARTED
 
-        with (
-            patch("inference_sdk.webrtc.session.logger.warning") as log_warning,
-            pytest.raises(TimeoutError, match="event-loop thread did not stop"),
-        ):
+        with patch("inference_sdk.webrtc.session.logger.warning") as log_warning:
             mock_session.close()
 
         loop.call_soon_threadsafe.assert_called_once_with(loop.stop)
@@ -1178,6 +1175,6 @@ class TestCloseMethod:
             timeout=WEBRTC_EVENT_LOOP_SHUTDOWN_TIMEOUT
         )
         log_warning.assert_called_once_with(
-            "WebRTC event loop thread did not stop "
-            f"within {WEBRTC_EVENT_LOOP_SHUTDOWN_TIMEOUT}s"
+            "WebRTC event loop thread did not stop within %ss",
+            WEBRTC_EVENT_LOOP_SHUTDOWN_TIMEOUT,
         )
