@@ -21,7 +21,9 @@ for contributor and maintainer responsibilities.
   in box size alone no longer move the predicted box during detection gaps.
 - Detections Merge v2 preserves the input image frame so merged boxes can be
   returned in root-image coordinates. Empty results keep image dimensions.
- 
+- Time in Zone v4 preserves the original entry time when reset is disabled,
+  regardless of whether detections outside the zone are kept in the output.
+
 ### Changed
 
 - **Credential properties are marked `private` in their manifests.** This covers

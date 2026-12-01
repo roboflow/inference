@@ -59,6 +59,9 @@ if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.analytics.time_in_zone.v3 import (
         TimeInZoneBlockV3,
     )
+    from roboflow_workflows.core_steps.analytics.time_in_zone.v4 import (
+        TimeInZoneBlockV4,
+    )
     from roboflow_workflows.core_steps.analytics.velocity.v1 import VelocityBlockV1
 else:
     from roboflow_workflows.core_steps.analytics.overlap.v1_tensor import (
@@ -78,6 +81,9 @@ else:
     )
     from roboflow_workflows.core_steps.analytics.time_in_zone.v3_tensor import (
         TimeInZoneBlockV3,
+    )
+    from roboflow_workflows.core_steps.analytics.time_in_zone.v4_tensor import (
+        TimeInZoneBlockV4,
     )
     from roboflow_workflows.core_steps.analytics.velocity.v1_tensor import (
         VelocityBlockV1,
@@ -1987,6 +1993,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         TimeInZoneBlockV1,
         TimeInZoneBlockV2,
         TimeInZoneBlockV3,
+        TimeInZoneBlockV4,
         TrackClassLockBlockV1,
         TriangleVisualizationBlockV1,
         TextDisplayVisualizationBlockV1,
