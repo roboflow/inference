@@ -5817,3 +5817,27 @@ async def test_infer_async_refuses_a_video_model_and_names_the_async_clip_door()
         ModelTaskTypeNotSupportedError, match=r"infer_on_video_async\(\)"
     ):
         await api_client.infer_async("https://example.com/frame.jpg", model_id="some/1")
+
+
+@pytest.mark.asyncio
+async def test_infer_from_owlv2_async_preserves_image_order_and_prompts():
+    http_client = InferenceHTTPClient(api_key="key", api_url="http://localhost:9001")
+    first, second = {"predictions": [1]}, {"predictions": [2]}
+    images = [
+        np.zeros((8, 8, 3), dtype=np.uint8),
+        np.full((8, 8, 3), 255, dtype=np.uint8),
+    ]
+    execute = AsyncMock(return_value=[first, second])
+    with mock.patch.object(client, "execute_requests_packages_async", execute):
+        result = await http_client.infer_from_owlv2_async(
+            images, "workspace/model", ["dog"], 0.2
+        )
+    assert result == [first, second]
+    requests_data = execute.await_args.kwargs["requests_data"]
+    assert len(requests_data) == 2
+    for request in requests_data:
+        assert request.url.split("?")[0] == "http://localhost:9001/owlv2/infer"
+        assert request.payload["text"] == ["dog"]
+        assert request.payload["model_id"] == "workspace/model"
+        assert request.payload["confidence"] == 0.2
+    assert requests_data[0].payload["image"] != requests_data[1].payload["image"]
