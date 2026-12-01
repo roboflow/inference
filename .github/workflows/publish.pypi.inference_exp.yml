@@ -48,7 +48,7 @@ jobs:
         python-version: ["3.12"]
     steps:
       - name: 🛎️ Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
       - name: Verify the requested candidate revision and version
@@ -62,7 +62,7 @@ jobs:
           jq -r 'to_entries[] | "\(.key)=\(.value)"' release-evidence/selection-inference-models.json >> "$GITHUB_OUTPUT"
       - name: Download retained candidate inference-models
         if: ${{ steps.candidate.outputs.reused == 'true' }}
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           artifact-ids: ${{ steps.candidate.outputs.id }}
           merge-multiple: true
@@ -72,7 +72,7 @@ jobs:
         run: bash .release/pypi/candidate.sh restore --profile inference-models
       - name: 🐍 Set up Python ${{ matrix.python-version }}
         if: ${{ steps.candidate.outputs.reused != 'true' }}
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: ${{ matrix.python-version }}
           check-latest: true
@@ -92,7 +92,7 @@ jobs:
         run: bash .release/pypi/candidate.sh seal --profile inference-models
       - name: Retain candidate inference-models
         if: ${{ steps.candidate.outputs.reused != 'true' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: candidate-inference-models
           retention-days: 90
@@ -118,7 +118,7 @@ jobs:
       - name: Verify the complete published inventory
         if: ${{ github.event.inputs.publish == 'true' }}
         run: bash .release/pypi/publish.sh verify --profile inference-models --directory inference_models/dist --upload-directory release-upload --wait-seconds 600 --receipt release-evidence/publication-receipt.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ always() && github.event.inputs.publish == 'true' }}
         with:
           name: inference-models-dependencies-${{ github.run_attempt }}
