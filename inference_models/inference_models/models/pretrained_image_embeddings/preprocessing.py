@@ -47,15 +47,25 @@ class _StrictModel(BaseModel):
 
 
 class ShortestEdgeSize(_StrictModel):
+    """Resize target that fixes the shorter image edge and keeps the aspect ratio."""
+
     shortest_edge: PositiveInt
 
 
 class HeightWidthSize(_StrictModel):
+    """Explicit height and width, for resizing or center cropping."""
+
     height: PositiveInt
     width: PositiveInt
 
 
 class ImageProcessorConfig(_StrictModel):
+    """Supported subset of a Hugging Face `preprocessor_config.json`.
+
+    Fields mirror the Hugging Face file. Validation rejects processors and settings
+    this module cannot reproduce exactly.
+    """
+
     image_processor_type: str
     do_convert_rgb: Optional[bool] = None
     do_resize: bool
@@ -87,50 +97,73 @@ class ImageProcessorConfig(_StrictModel):
                 f"image_processor_type `{self.image_processor_type}` is not supported, "
                 f"use one of {sorted(RESCALE_BEFORE_RESIZE_BY_PROCESSOR)}"
             )
+
         if self.do_resize:
             if self.size is None:
                 raise ValueError("do_resize requires size")
+
             if self.resample not in RESAMPLE_INTERPOLATIONS:
                 raise ValueError(
                     f"resample must be one of {sorted(RESAMPLE_INTERPOLATIONS)} "
                     f"(2 = bilinear, 3 = bicubic), got {self.resample}"
                 )
+
         if self.do_center_crop and self.crop_size is None:
             raise ValueError("do_center_crop requires crop_size")
+
         if self.do_rescale and self.rescale_factor is None:
             raise ValueError("do_rescale requires rescale_factor")
+
         if self.do_normalize and (self.image_mean is None or self.image_std is None):
             raise ValueError("do_normalize requires image_mean and image_std")
+
         if self.output_size is None:
             raise ValueError(
                 "preprocessing must produce a fixed image size: enable do_center_crop "
                 "or resize to an explicit height and width"
             )
+
         return self
 
     @property
     def processor_type(self) -> str:
-        return self.image_processor_type.removesuffix("Fast")
+        """Processor class name without the `Fast` suffix of torchvision processors."""
+        processor_type = self.image_processor_type.removesuffix("Fast")
+
+        return processor_type
 
     @property
     def rescale_before_resize(self) -> bool:
-        return RESCALE_BEFORE_RESIZE_BY_PROCESSOR[self.processor_type]
+        """Whether the processor rescales pixel values before resizing."""
+        rescale_before_resize = RESCALE_BEFORE_RESIZE_BY_PROCESSOR[self.processor_type]
+
+        return rescale_before_resize
 
     @property
     def output_size(self) -> Optional[Tuple[int, int]]:
+        """Height and width of the produced images, or None when they vary."""
         if self.do_center_crop:
             return self.crop_size.height, self.crop_size.width
+
         if self.do_resize and isinstance(self.size, HeightWidthSize):
             return self.size.height, self.size.width
+
         return None
 
     @property
     def interpolation(self) -> InterpolationMode:
-        return RESAMPLE_INTERPOLATIONS[self.resample]
+        """Torchvision interpolation matching the processor's `resample`."""
+        interpolation = RESAMPLE_INTERPOLATIONS[self.resample]
+
+        return interpolation
 
     def describe(self) -> dict:
-        """Effective preprocessing as JSON; parameters of disabled steps are None."""
-        return {
+        """Describe the effective preprocessing as JSON.
+
+        Returns:
+            Every step and its parameters; parameters of disabled steps are None.
+        """
+        description = {
             "image_processor_type": self.processor_type,
             "do_convert_rgb": bool(self.do_convert_rgb),
             "do_resize": self.do_resize,
@@ -145,8 +178,22 @@ class ImageProcessorConfig(_StrictModel):
             "image_std": list(self.image_std) if self.do_normalize else None,
         }
 
+        return description
+
 
 def parse_image_processor_config(config_path: str) -> ImageProcessorConfig:
+    """Read and validate the `preprocessor_config.json` of a model package.
+
+    Args:
+        config_path: Path of the `preprocessor_config.json` file.
+
+    Returns:
+        The validated preprocessing configuration.
+
+    Raises:
+        CorruptedModelPackageError: If the file cannot be read or declares
+            preprocessing this module does not support.
+    """
     try:
         raw_config = read_json(path=config_path)
     except (IOError, OSError, ValueError) as error:
@@ -154,17 +201,33 @@ def parse_image_processor_config(config_path: str) -> ImageProcessorConfig:
             message=f"Could not read `preprocessor_config.json` of the model package: {error}",
             help_url=CORRUPTED_PACKAGE_HELP_URL,
         ) from error
-    return image_processor_config_from_dict(raw_config=raw_config)
+
+    config = image_processor_config_from_dict(raw_config=raw_config)
+
+    return config
 
 
 def image_processor_config_from_dict(raw_config: dict) -> ImageProcessorConfig:
+    """Validate the content of a `preprocessor_config.json`.
+
+    Args:
+        raw_config: Parsed JSON content of the file.
+
+    Returns:
+        The validated preprocessing configuration.
+
+    Raises:
+        CorruptedModelPackageError: If the content is not a JSON object or declares
+            preprocessing this module does not support.
+    """
     if not isinstance(raw_config, dict):
         raise CorruptedModelPackageError(
             message="`preprocessor_config.json` of the model package must be a JSON object.",
             help_url=CORRUPTED_PACKAGE_HELP_URL,
         )
+
     try:
-        return ImageProcessorConfig.model_validate(raw_config)
+        config = ImageProcessorConfig.model_validate(raw_config)
     except ValidationError as error:
         raise CorruptedModelPackageError(
             message=f"`preprocessor_config.json` of the model package declares unsupported "
@@ -172,9 +235,12 @@ def image_processor_config_from_dict(raw_config: dict) -> ImageProcessorConfig:
             help_url=CORRUPTED_PACKAGE_HELP_URL,
         ) from error
 
+    return config
+
 
 def pre_process_images(
     images: Union[torch.Tensor, List[torch.Tensor], np.ndarray, List[np.ndarray]],
+    *,
     config: ImageProcessorConfig,
     device: torch.device,
     input_color_format: Optional[ColorFormat] = None,
@@ -183,15 +249,30 @@ def pre_process_images(
 
     Numpy images default to BGR and tensors to RGB, as elsewhere in the library.
     Tensors hold pixel values in the 0-255 range, in channels-first layout.
+
+    Args:
+        images: One image or a list of images, as numpy arrays or tensors.
+        config: Preprocessing of the model package.
+        device: Device the batch is produced on.
+        input_color_format: Channel order of the images; None for the default of
+            their type.
+
+    Returns:
+        The preprocessed batch, contiguous, in NCHW layout.
     """
     tensors = inputs_to_tensor(
         images=images, device=device, input_color_format=input_color_format
     )
     if isinstance(tensors, torch.Tensor):
-        return _transform(batch=tensors, config=config)
-    return torch.cat(
+        batch = _transform(batch=tensors, config=config)
+
+        return batch
+
+    batch = torch.cat(
         [_transform(batch=tensor, config=config) for tensor in tensors], dim=0
     ).contiguous()
+
+    return batch
 
 
 def _transform(batch: torch.Tensor, config: ImageProcessorConfig) -> torch.Tensor:
@@ -214,12 +295,16 @@ def _transform(batch: torch.Tensor, config: ImageProcessorConfig) -> torch.Tenso
         batch = F.normalize(
             batch, mean=list(config.image_mean), std=list(config.image_std)
         )
-    return batch.contiguous()
+
+    contiguous_batch = batch.contiguous()
+
+    return contiguous_batch
 
 
 def _resized_size(height: int, width: int, config: ImageProcessorConfig) -> List[int]:
     if isinstance(config.size, HeightWidthSize):
         return [config.size.height, config.size.width]
+
     # Same rounding as transformers' `get_resize_output_image_size`.
     short, long = (width, height) if width <= height else (height, width)
     new_short = config.size.shortest_edge
@@ -244,6 +329,9 @@ def _center_crop(batch: torch.Tensor, crop_size: HeightWidthSize) -> torch.Tenso
             ),
         )
         height, width = batch.shape[-2:]
+
     top = (height - crop_size.height) // 2
     left = (width - crop_size.width) // 2
-    return batch[..., top : top + crop_size.height, left : left + crop_size.width]
+    cropped = batch[..., top : top + crop_size.height, left : left + crop_size.width]
+
+    return cropped

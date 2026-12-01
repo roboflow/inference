@@ -368,7 +368,9 @@ def test_preprocessing_matches_transformers(config, processor_name, pil, image_s
     parsed = image_processor_config_from_dict(config)
     device = torch.device("cpu")
 
-    result = pre_process_images(image, parsed, device, input_color_format="rgb")
+    result = pre_process_images(
+        image, config=parsed, device=device, input_color_format="rgb"
+    )
 
     assert result.shape == reference.shape
     assert result.dtype == torch.float32
@@ -377,11 +379,15 @@ def test_preprocessing_matches_transformers(config, processor_name, pil, image_s
     torch.testing.assert_close(result, reference, atol=atol, rtol=0)
     assert (result - reference).abs().mean() < (0.5 * level if pil else 1e-3)
     assert torch.equal(
-        pre_process_images(np.ascontiguousarray(image[:, :, ::-1]), parsed, device),
+        pre_process_images(
+            np.ascontiguousarray(image[:, :, ::-1]), config=parsed, device=device
+        ),
         result,
     )
     assert torch.equal(
-        pre_process_images(torch.from_numpy(image).permute(2, 0, 1), parsed, device),
+        pre_process_images(
+            torch.from_numpy(image).permute(2, 0, 1), config=parsed, device=device
+        ),
         result,
     )
 
