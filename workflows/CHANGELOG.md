@@ -19,7 +19,9 @@ for contributor and maintainer responsibilities.
 ### Added
 - Stabilize Detections v2 measures motion from bounding-box centers, so changes
   in box size alone no longer move the predicted box during detection gaps.
-
+- Detections Merge v2 preserves the input image frame so merged boxes can be
+  returned in root-image coordinates. Empty results keep image dimensions.
+ 
 ### Changed
 
 - **Credential properties are marked `private` in their manifests.** This covers
