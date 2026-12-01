@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+### Fixed
+
+- OWLv2 (`OWLv2HF`) raises `ModelInputError` that names each text query longer than the text
+  encoder limit (16 tokens for the released checkpoints). Such queries previously failed in the
+  tokenizer with an unrelated tensor error.
+- OWLv2 (`OWLv2HF`) text-query inference accepts `input_color_format`. With `"bgr"`, `infer`
+  converts the images to RGB before the processor reads them. Servers that declare the colour
+  order of decoded images previously sent BGR arrays that the model read as RGB. The default
+  (`None`) keeps the previous behaviour, and the reference-example methods are unchanged.
+
+## `0.40.2`
+
+### Added
+
+- `ONNXRUNTIME_INTRA_OP_NUM_THREADS` and `ONNXRUNTIME_ALLOW_SPINNING` set the
+  intra-op thread count and busy-waiting of every ONNX model session. By default
+  each session starts one thread per physical core and those threads spin, so
+  several models running on the CPU in one process oversubscribe it. Unset, both
+  keep onnxruntime's defaults. All ONNX model loaders now create their sessions
+  through `create_onnx_inference_session`, which applies them.
+
 ## `0.40.0`
 
 ### Added
@@ -29,12 +50,6 @@
 
 ### Added
 
-- `ONNXRUNTIME_INTRA_OP_NUM_THREADS` and `ONNXRUNTIME_ALLOW_SPINNING` set the
-  intra-op thread count and busy-waiting of every ONNX model session. By default
-  each session starts one thread per physical core and those threads spin, so
-  several models running on the CPU in one process oversubscribe it. Unset, both
-  keep onnxruntime's defaults. All ONNX model loaders now create their sessions
-  through `create_onnx_inference_session`, which applies them.
 - [ConvNeXt](https://arxiv.org/abs/2201.03545) classifiers trained on the Roboflow
   platform, single-label and multi-label, with their own default confidence
   (`INFERENCE_MODELS_CONVNEXT_DEFAULT_CONFIDENCE`). ONNX and PyTorch packages
@@ -84,16 +99,6 @@
   logger instead of a Python one, so a TensorRT call never waits for the GIL.
   TensorRT runtime messages now go to the process output, and a corrupted engine
   error points there instead of embedding them.
-
-### Fixed
-
-- OWLv2 (`OWLv2HF`) raises `ModelInputError` that names each text query longer than the text
-  encoder limit (16 tokens for the released checkpoints). Such queries previously failed in the
-  tokenizer with an unrelated tensor error.
-- OWLv2 (`OWLv2HF`) text-query inference accepts `input_color_format`. With `"bgr"`, `infer`
-  converts the images to RGB before the processor reads them. Servers that declare the colour
-  order of decoded images previously sent BGR arrays that the model read as RGB. The default
-  (`None`) keeps the previous behaviour, and the reference-example methods are unchanged.
 
 ## `0.39.9`
 
