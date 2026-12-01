@@ -167,6 +167,7 @@ def test_dynamic_crop_preserves_mixed_detection_order(image_pixels: np.ndarray) 
 def test_dynamic_crop_accepts_compact_masks_like_dense_masks(
     image_pixels: np.ndarray, mask_opacity: float
 ) -> None:
+    """Compact crops match dense pixels without retaining full-frame buffers."""
     image = WorkflowImageData(
         parent_metadata=ImageParentMetadata(parent_id="image"),
         numpy_image=image_pixels,
@@ -192,6 +193,7 @@ def test_dynamic_crop_accepts_compact_masks_like_dense_masks(
 
     assert len(result) == len(expected) == 2
     for actual_crop, expected_crop in zip(result, expected):
+        assert actual_crop["predictions"].mask.flags.owndata
         np.testing.assert_array_equal(
             actual_crop["crops"].numpy_image, expected_crop["crops"].numpy_image
         )

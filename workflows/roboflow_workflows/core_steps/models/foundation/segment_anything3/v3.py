@@ -1080,10 +1080,9 @@ class SegmentAnything3BlockV3(WorkflowBlock):
                 and RLE_MASK_KEY_IN_SV_DETECTIONS in detection.data
             ):
                 rle_masks = detection.data[RLE_MASK_KEY_IN_SV_DETECTIONS]
-                # Filtered-to-empty predictions keep the RLE key with no rows
-                # (and no image dimensions); the dense decode handles them.
+                # An empty RLE list uses the dense decode's empty-mask handling.
                 if use_compact_masks and len(rle_masks) > 0:
-                    # Server boxes are computed from these RLE masks with an
+                    # This block computes boxes from these RLE masks with an
                     # exclusive far edge, so the inclusive crop keeps every
                     # foreground pixel (plus at most a one-pixel margin). Take
                     # the canvas from the RLE itself: it may differ from the

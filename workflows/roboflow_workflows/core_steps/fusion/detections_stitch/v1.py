@@ -310,6 +310,7 @@ class DetectionsStitchBlockV1(WorkflowBlock):
 
 
 def _copy_without_mask(detections: sv.Detections) -> sv.Detections:
+    """Copy metadata without mask buffers or their stale cached crop RLE."""
     # Deep copy sharing nothing with the input, minus the mask: crop masks are
     # carried separately as CompactMask, so the dense crop stack is not copied.
     shallow = copy(detections)

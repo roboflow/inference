@@ -89,9 +89,9 @@ def test_conversion_rendering_and_serialization_parity_without_densifying(
     masks, payload, image = sample
     block = _block()
     predictions = _predictions(block, payload)
-    dense = block._post_process_result([image], [deepcopy(predictions)], "rle")[0][
-        "predictions"
-    ]
+    dense = block._post_process_result(
+        [image], [deepcopy(predictions)], output_format="rle"
+    )[0]["predictions"]
     np.testing.assert_array_equal(dense.mask, masks)
     expected_json = serialise_rle_sv_detections(dense)
     expected_polygon = PolygonAnnotator().annotate(image.numpy_image.copy(), dense)
@@ -116,7 +116,10 @@ def test_conversion_rendering_and_serialization_parity_without_densifying(
         patch.setattr(sv.CompactMask, "__array__", forbidden)
         patch.setattr(sv.CompactMask, "__getitem__", forbidden)
         compact = block._post_process_result(
-            [image], [deepcopy(predictions)], "rle", use_compact_masks=True
+            [image],
+            [deepcopy(predictions)],
+            output_format="rle",
+            use_compact_masks=True,
         )[0]["predictions"]
         assert isinstance(compact.mask, sv.CompactMask)
         assert serialise_rle_sv_detections(compact) == expected_json
