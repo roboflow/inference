@@ -1219,6 +1219,15 @@ else:
         DetectionsMergeBlockV1,
     )
 
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.transformations.detections_merge.v2 import (
+        DetectionsMergeBlockV2,
+    )
+else:
+    from roboflow_workflows.core_steps.transformations.detections_merge.v2_tensor import (
+        DetectionsMergeBlockV2,
+    )
+
 from roboflow_workflows.core_steps.transformations.detections_transformation.v1 import (
     DetectionsTransformationBlockV1,
 )
@@ -1297,6 +1306,15 @@ if not ENABLE_TENSOR_DATA_REPRESENTATION:
 else:
     from roboflow_workflows.core_steps.transformations.stabilize_detections.v1_tensor import (
         StabilizeTrackedDetectionsBlockV1,
+    )
+
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.transformations.stabilize_detections.v2 import (
+        StabilizeTrackedDetectionsBlockV2,
+    )
+else:
+    from roboflow_workflows.core_steps.transformations.stabilize_detections.v2_tensor import (
+        StabilizeTrackedDetectionsBlockV2,
     )
 
 from roboflow_workflows.core_steps.transformations.stitch_images.v1 import (
@@ -1864,6 +1882,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         BoundingBoxVisualizationBlockV1,
         BoundingRectBlockV1,
         DetectionsMergeBlockV1,
+        DetectionsMergeBlockV2,
         ByteTrackerBlockV2,
         CacheGetBlockV1,
         CacheSetBlockV1,
@@ -1965,6 +1984,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         StabilityAIImageGenBlockV1,
         StabilityAIOutpaintingBlockV1,
         StabilizeTrackedDetectionsBlockV1,
+        StabilizeTrackedDetectionsBlockV2,
         GeoTagDetectionBlockV1,
         StitchImagesBlockV1,
         StitchOCRDetectionsBlockV2,
