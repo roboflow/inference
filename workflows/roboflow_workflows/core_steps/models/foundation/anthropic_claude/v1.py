@@ -182,6 +182,7 @@ class BlockManifest(WorkflowBlockManifest):
             "claude-fable-5",
             "claude-opus-4-7",
             "claude-opus-4-6",
+            "claude-sonnet-5-5",
             "claude-sonnet-4-6",
             "claude-opus-4-5",
             "claude-haiku-4-5",
@@ -194,7 +195,7 @@ class BlockManifest(WorkflowBlockManifest):
             "claude-3-haiku",
         ],
     ] = Field(
-        default="claude-sonnet-4-6",
+        default="claude-sonnet-5-5",
         description="Model to be used",
         examples=["claude-sonnet-4", "$inputs.claude"],
     )
@@ -425,6 +426,7 @@ EXACT_MODELS_VERSIONS_MAPPING = {
     "claude-fable-5": "claude-fable-5",
     "claude-opus-4-7": "claude-opus-4-7",
     "claude-opus-4-6": "claude-opus-4-6",
+    "claude-sonnet-5-5": "claude-sonnet-5-5",
     "claude-sonnet-4-6": "claude-sonnet-4-6",
     "claude-opus-4-5": "claude-opus-4-5-20251101",
     "claude-haiku-4-5": "claude-haiku-4-5-20251001",
@@ -459,7 +461,11 @@ def execute_claude_request(
         model=EXACT_MODELS_VERSIONS_MAPPING[model_version],
         temperature=temperature,
     )
-    return result.content[0].text
+    # Models with adaptive thinking may put thinking blocks before the text
+    for block in result.content:
+        if getattr(block, "type", None) == "text":
+            return block.text
+    raise ValueError("Claude API returned no text content in response.")
 
 
 def prepare_unconstrained_prompt(

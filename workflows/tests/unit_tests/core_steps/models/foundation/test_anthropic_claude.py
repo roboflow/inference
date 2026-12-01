@@ -1078,7 +1078,7 @@ def test_proxied_request_translates_controls_for_new_generation_model(
 # ---------------------------------------------------------------------------
 # Claude Sonnet 4.5 (claude-sonnet-4-5-20250929) was retired on 2026-11-30;
 # https://platform.claude.com/docs/en/about-claude/model-deprecations
-# Blocks v1 to v4 no longer offer it and default to Claude Sonnet 4.6.
+# Blocks v1 to v4 no longer offer it and default to Claude Sonnet 5.5.
 
 _MANIFESTS_AND_EXACT_VERSIONS = [
     ("v1", BlockManifestV1, EXACT_MODEL_VERSIONS_V1),
@@ -1102,15 +1102,15 @@ def _claude_specification(block_version: str) -> dict:
 @pytest.mark.parametrize(
     "block_version, manifest_class, exact_versions", _MANIFESTS_AND_EXACT_VERSIONS
 )
-def test_default_model_version_is_claude_sonnet_4_6(
+def test_default_model_version_is_claude_sonnet_5_5(
     block_version: str, manifest_class: Any, exact_versions: dict
 ) -> None:
     # when
     result = manifest_class.model_validate(_claude_specification(block_version))
 
     # then
-    assert result.model_version == "claude-sonnet-4-6"
-    assert exact_versions[result.model_version] == "claude-sonnet-4-6"
+    assert result.model_version == "claude-sonnet-5-5"
+    assert exact_versions[result.model_version] == "claude-sonnet-5-5"
 
 
 @pytest.mark.parametrize(
@@ -1151,3 +1151,53 @@ def test_v1_rejects_aliases_of_retired_claude_sonnet_4_5(alias: str) -> None:
 
     # then
     assert alias not in EXACT_MODEL_VERSIONS_V1
+
+
+@patch(
+    "roboflow_workflows.core_steps.models.foundation.anthropic_claude.v1.anthropic.Anthropic"
+)
+def test_v1_returns_text_when_thinking_block_comes_first(
+    mock_anthropic_class: Mock,
+) -> None:
+    # given
+    mock_client = _mock_streaming_client(mock_anthropic_class, text="answer")
+    mock_thinking_block = Mock()
+    mock_thinking_block.type = "thinking"
+    mock_result = mock_client.messages.create.return_value
+    mock_result.content = [mock_thinking_block] + mock_result.content
+
+    # when
+    result = execute_claude_request_v1(
+        system_prompt=None,
+        messages=[{"role": "user", "content": "Hello"}],
+        model_version="claude-sonnet-5-5",
+        max_tokens=100,
+        temperature=None,
+        api_key="test-key",
+    )
+
+    # then
+    assert result == "answer"
+    assert mock_client.messages.create.call_args.kwargs["model"] == "claude-sonnet-5-5"
+
+
+@patch(
+    "roboflow_workflows.core_steps.models.foundation.anthropic_claude.v1.anthropic.Anthropic"
+)
+def test_v1_raises_when_response_has_no_text_block(mock_anthropic_class: Mock) -> None:
+    # given
+    mock_client = _mock_streaming_client(mock_anthropic_class)
+    mock_thinking_block = Mock()
+    mock_thinking_block.type = "thinking"
+    mock_client.messages.create.return_value.content = [mock_thinking_block]
+
+    # when
+    with pytest.raises(ValueError):
+        _ = execute_claude_request_v1(
+            system_prompt=None,
+            messages=[{"role": "user", "content": "Hello"}],
+            model_version="claude-sonnet-5-5",
+            max_tokens=100,
+            temperature=None,
+            api_key="test-key",
+        )
