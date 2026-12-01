@@ -139,4 +139,34 @@ class DetectionsCombineBlockV1(WorkflowBlock):
         prediction_one: sv.Detections,
         prediction_two: sv.Detections,
     ) -> BlockResult:
-        return {"predictions": sv.Detections.merge([prediction_one, prediction_two])}
+        merged = sv.Detections.merge([prediction_one, prediction_two])
+        if merged.is_empty():
+            # Supervision drops empty collections before merging their metadata.
+            merged.metadata = _merge_empty_metadata(
+                prediction_one.metadata, prediction_two.metadata
+            )
+        return {"predictions": merged}
+
+
+def _merge_empty_metadata(first: dict, second: dict) -> dict:
+    if first and second:
+        if first.keys() != second.keys():
+            raise ValueError(
+                "All metadata dictionaries must have the same keys to merge."
+            )
+        for key, value in first.items():
+            if not _metadata_values_equal(second[key], value):
+                raise ValueError(f"Conflicting metadata for key: '{key}'.")
+    return (first or second).copy()
+
+
+def _metadata_values_equal(left: object, right: object) -> bool:
+    if isinstance(left, np.ndarray) and isinstance(right, np.ndarray):
+        both_float = left.dtype.kind == right.dtype.kind == "f"
+        return np.array_equal(left, right, equal_nan=both_float)
+    if isinstance(left, np.ndarray) or isinstance(right, np.ndarray):
+        return False
+    try:
+        return bool(left == right)
+    except (ValueError, RuntimeError, TypeError):
+        return False
