@@ -24,7 +24,7 @@ Images are decoded with OpenCV, as the tests do, and converted to RGB.
 import argparse
 import hashlib
 import json
-import os
+from pathlib import Path
 from typing import Dict, List
 
 import cv2
@@ -37,17 +37,13 @@ from huggingface_hub import hf_hub_download
 from PIL import Image
 from transformers import AutoImageProcessor, AutoModel, SiglipVisionModel
 
-DEFAULT_OUTPUT = os.path.abspath(
-    os.path.join(
-        os.path.dirname(__file__),
-        "..",
-        "..",
-        "tests",
-        "integration_tests",
-        "models",
-        "fixtures",
-        "pretrained_image_embeddings_references.json",
-    )
+DEFAULT_OUTPUT = (
+    Path(__file__).resolve().parents[2]
+    / "tests"
+    / "integration_tests"
+    / "models"
+    / "fixtures"
+    / "pretrained_image_embeddings_references.json"
 )
 IMAGE_URLS = {
     "dog": "https://storage.googleapis.com/roboflow-tests-assets/test-images/dog.jpeg",
@@ -70,19 +66,26 @@ DINOV3_PACKAGE_TRANSFORM = {
 
 
 def main() -> int:
+    """Compute the reference embeddings and write them as JSON.
+
+    Returns:
+        Exit status of the script, 0 once the references are written.
+    """
     args = _parse_args()
     torch.set_grad_enabled(False)
-    images = _download_images(os.path.join(args.download_dir, "images"))
+
+    download_dir = Path(args.download_dir)
+    images = _download_images(download_dir / "images")
     rgb_images = [image["rgb"] for image in images.values()]
     models = {
         "dinov2/small": _dinov2_reference(
-            rgb_images, os.path.join(args.download_dir, "dinov2")
+            rgb_images, cache_dir=download_dir / "dinov2"
         ),
         "dinov3/vits16": _dinov3_reference(
-            rgb_images, os.path.join(args.download_dir, "dinov3")
+            rgb_images, cache_dir=download_dir / "dinov3"
         ),
         "siglip2/base-patch16-224": _siglip2_reference(
-            rgb_images, os.path.join(args.download_dir, "siglip2")
+            rgb_images, cache_dir=download_dir / "siglip2"
         ),
     }
     for model in models.values():
@@ -91,6 +94,7 @@ def main() -> int:
             name: [float(f"{value:.7g}") for value in vector]
             for name, vector in zip(images, vectors.tolist())
         }
+
     references = {
         "versions": {
             "torch": torch.__version__,
@@ -103,12 +107,13 @@ def main() -> int:
         },
         "models": models,
     }
-    _write_references(args.output, references)
+    _write_references(path=Path(args.output), references=references)
     print(f"wrote {args.output}")
+
     return 0
 
 
-def _dinov2_reference(images: List[np.ndarray], cache_dir: str) -> dict:
+def _dinov2_reference(images: List[np.ndarray], *, cache_dir: Path) -> dict:
     model = AutoModel.from_pretrained(
         DINOV2_REPOSITORY,
         revision=DINOV2_REVISION,
@@ -119,10 +124,12 @@ def _dinov2_reference(images: List[np.ndarray], cache_dir: str) -> dict:
     processor = AutoImageProcessor.from_pretrained(
         DINOV2_REPOSITORY, revision=DINOV2_REVISION, cache_dir=cache_dir
     )
+
     outputs = model(**processor(images=_to_pil(images), return_tensors="pt"))
     if not torch.equal(outputs.pooler_output, outputs.last_hidden_state[:, 0]):
         raise SystemExit("DINOv2 pooler_output is not the layer-normed CLS token")
-    return {
+
+    reference = {
         "implementation": f"transformers {type(model).__name__}",
         "repository": DINOV2_REPOSITORY,
         "revision": DINOV2_REVISION,
@@ -131,8 +138,10 @@ def _dinov2_reference(images: List[np.ndarray], cache_dir: str) -> dict:
         "vectors": outputs.pooler_output,
     }
 
+    return reference
 
-def _siglip2_reference(images: List[np.ndarray], cache_dir: str) -> dict:
+
+def _siglip2_reference(images: List[np.ndarray], *, cache_dir: Path) -> dict:
     model = SiglipVisionModel.from_pretrained(
         SIGLIP2_REPOSITORY,
         revision=SIGLIP2_REVISION,
@@ -143,8 +152,10 @@ def _siglip2_reference(images: List[np.ndarray], cache_dir: str) -> dict:
     processor = AutoImageProcessor.from_pretrained(
         SIGLIP2_REPOSITORY, revision=SIGLIP2_REVISION, cache_dir=cache_dir
     )
+
     outputs = model(**processor(images=_to_pil(images), return_tensors="pt"))
-    return {
+
+    reference = {
         "implementation": f"transformers {type(model).__name__}",
         "repository": SIGLIP2_REPOSITORY,
         "revision": SIGLIP2_REVISION,
@@ -153,8 +164,10 @@ def _siglip2_reference(images: List[np.ndarray], cache_dir: str) -> dict:
         "vectors": outputs.pooler_output,
     }
 
+    return reference
 
-def _dinov3_reference(images: List[np.ndarray], cache_dir: str) -> dict:
+
+def _dinov3_reference(images: List[np.ndarray], *, cache_dir: Path) -> dict:
     weights = hf_hub_download(
         DINOV3_REPOSITORY,
         "model.safetensors",
@@ -167,6 +180,7 @@ def _dinov3_reference(images: List[np.ndarray], cache_dir: str) -> dict:
         pretrained_cfg_overlay={"file": weights},
         img_size=DINOV3_PACKAGE_TRANSFORM["input_size"][1:],
     ).eval()
+
     data_config = {
         **timm.data.resolve_model_data_config(model),
         **DINOV3_PACKAGE_TRANSFORM,
@@ -174,7 +188,8 @@ def _dinov3_reference(images: List[np.ndarray], cache_dir: str) -> dict:
     transform = timm.data.create_transform(**data_config, is_training=False)
     batch = torch.stack([transform(image) for image in _to_pil(images)])
     vectors = model.forward_features(batch)[:, 0]
-    return {
+
+    reference = {
         "implementation": f"timm {DINOV3_TIMM_MODEL}",
         "repository": DINOV3_REPOSITORY,
         "revision": DINOV3_REVISION,
@@ -183,40 +198,47 @@ def _dinov3_reference(images: List[np.ndarray], cache_dir: str) -> dict:
         "vectors": vectors,
     }
 
+    return reference
 
-def _download_images(directory: str) -> Dict[str, dict]:
-    os.makedirs(directory, exist_ok=True)
+
+def _download_images(directory: Path) -> Dict[str, dict]:
+    directory.mkdir(parents=True, exist_ok=True)
     images = {}
     for name, url in IMAGE_URLS.items():
-        path = os.path.join(directory, os.path.basename(url))
-        if not os.path.exists(path):
+        path = directory / url.rsplit("/", maxsplit=1)[-1]
+        if not path.exists():
             response = requests.get(url, timeout=60)
             response.raise_for_status()
-            with open(path, "wb") as file:
-                file.write(response.content)
-        with open(path, "rb") as file:
-            digest = hashlib.sha256(file.read()).hexdigest()
-        image = cv2.imread(path)
+            path.write_bytes(response.content)
+
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        image = cv2.imread(str(path))
         if image is None:
             raise SystemExit(f"could not decode {path}")
+
         images[name] = {
             "url": url,
             "sha256": digest,
             "rgb": np.ascontiguousarray(image[:, :, ::-1]),
         }
+
     return images
 
 
 def _to_pil(images: List[np.ndarray]) -> List[Image.Image]:
-    return [Image.fromarray(image) for image in images]
+    pil_images = [Image.fromarray(image) for image in images]
+
+    return pil_images
 
 
 def _describe(config: dict) -> str:
-    return ", ".join(f"{key}={value!r}" for key, value in sorted(config.items()))
+    description = ", ".join(f"{key}={value!r}" for key, value in sorted(config.items()))
+
+    return description
 
 
 def _is_numeric_list(value) -> bool:
-    return (
+    is_numeric_list = (
         isinstance(value, list)
         and len(value) > 0
         and all(
@@ -225,8 +247,10 @@ def _is_numeric_list(value) -> bool:
         )
     )
 
+    return is_numeric_list
 
-def _write_references(path: str, references: dict) -> None:
+
+def _write_references(*, path: Path, references: dict) -> None:
     # One line per vector keeps the file short and its diffs readable.
     compact_lists = {}
 
@@ -236,18 +260,26 @@ def _write_references(path: str, references: dict) -> None:
             compact_lists[placeholder] = (
                 "[" + ", ".join(json.dumps(item) for item in node) + "]"
             )
+
             return placeholder
+
         if isinstance(node, list):
-            return [collapse(item) for item in node]
+            collapsed_list = [collapse(item) for item in node]
+
+            return collapsed_list
+
         if isinstance(node, dict):
-            return {key: collapse(item) for key, item in node.items()}
+            collapsed_dict = {key: collapse(item) for key, item in node.items()}
+
+            return collapsed_dict
+
         return node
 
     content = json.dumps(collapse(references), indent=2)
     for placeholder, compact in compact_lists.items():
         content = content.replace(json.dumps(placeholder), compact)
-    with open(path, "w") as file:
-        file.write(content + "\n")
+
+    path.write_text(content + "\n")
 
 
 def _parse_args() -> argparse.Namespace:
@@ -257,8 +289,10 @@ def _parse_args() -> argparse.Namespace:
         required=True,
         help="Directory for the images and reference weights, one subdirectory each.",
     )
-    parser.add_argument("--output", default=DEFAULT_OUTPUT)
-    return parser.parse_args()
+    parser.add_argument("--output", default=str(DEFAULT_OUTPUT))
+    args = parser.parse_args()
+
+    return args
 
 
 if __name__ == "__main__":
