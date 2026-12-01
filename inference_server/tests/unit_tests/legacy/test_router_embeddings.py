@@ -848,6 +848,33 @@ def test_pretrained_embedding_models_have_no_logits(legacy_client, fake_stat, mo
     assert gw.calls == []
 
 
+@pytest.mark.parametrize(
+    "model_id", ["dinov2/small", "dinov3/vits16", "siglip2/base-patch16-224"]
+)
+def test_pretrained_embedding_models_have_no_logits_offline(
+    legacy_client, fake_stat, monkeypatch, model_id
+):
+    monkeypatch.setattr("inference_server.legacy.bridge.LEGACY_OFFLINE_MODE", True)
+    gw = _pretrained_gateway(model_id=model_id)
+
+    r = legacy_client(gw).post(
+        "/infer/embeddings",
+        json={
+            "model_id": model_id,
+            "api_key": "k",
+            "image": _image(),
+            "output_type": "logits",
+        },
+    )
+
+    assert r.status_code == 400, r.text
+    assert r.json() == {
+        "message": FEATURE_VECTOR_ONLY,
+        "help_url": INPUT_VALIDATION_HELP_URL,
+    }
+    assert gw.calls == []
+
+
 def test_classifier_space_keeps_the_request_overrides(legacy_client, fake_stat):
     fake_stat["my-classifier/1"] = ("classification", "infer")
     preprocessing = {

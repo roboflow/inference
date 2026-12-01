@@ -39,6 +39,7 @@ from inference_server.legacy.active_learning_registration import register_infere
 from inference_server.legacy.bridge import (
     LegacyModelBridge,
     Route,
+    is_pretrained_image_embedding_model,
     request_alias_for,
     requested_model_id_for,
     resolved_model_for,
@@ -774,7 +775,11 @@ async def infer_embeddings(
             raise LegacyHTTPError(500, SERVICE_MISCONFIGURATION_MESSAGE)
         if text_image.action is None:
             raise LegacyHTTPError(501, _IMAGE_EMBEDDINGS_UNSUPPORTED_MESSAGE)
-    if text_image is not None or task_type == PRETRAINED_IMAGE_EMBEDDING_TASK_TYPE:
+    # Offline the registry reports no task type; legacy still knows these full ids.
+    pretrained = task_type == PRETRAINED_IMAGE_EMBEDDING_TASK_TYPE or (
+        is_pretrained_image_embedding_model(inference_request.model_id)
+    )
+    if text_image is not None or pretrained:
         require_feature_vector_output(inference_request.output_type)
 
     alias = request_alias_for(inference_request.model_id)

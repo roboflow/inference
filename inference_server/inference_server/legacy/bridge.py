@@ -448,6 +448,24 @@ def registry_id_for(model_id: str) -> str:
     return f"{alias}{separator}{version}"
 
 
+def is_pretrained_image_embedding_model(model_id: str) -> bool:
+    """Tell whether a model id names a pretrained image embedding model.
+
+    Legacy resolves these full ids from GENERIC_MODELS, without the registry, so
+    this answers offline as well.
+
+    Args:
+        model_id: Model id as requested, alias included.
+
+    Returns:
+        True for `dinov2/small`, `dinov3/vits16` and `siglip2/base-patch16-224`.
+    """
+    registry_id = registry_id_for(model_id)
+    is_pretrained = registry_id in _PRETRAINED_IMAGE_EMBEDDING_MODEL_IDS
+
+    return is_pretrained
+
+
 def _plain_registry_id(model_id: str) -> str:
     if has_capability_marker(model_id):
         raise LegacyHTTPError(404, NOT_FOUND_MESSAGE)
