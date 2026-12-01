@@ -17,12 +17,33 @@ for contributor and maintainer responsibilities.
 ## Unreleased
 
 ### Added
-
 - Pixel Color Count v2 adds explicit color and grayscale modes and rejects
   images that do not match the selected mode.
+- Stabilize Detections v2 measures motion from bounding-box centers, so changes
+  in box size alone no longer move the predicted box during detection gaps.
+- Detections Merge v2 preserves the input image frame so merged boxes can be
+  returned in root-image coordinates. Empty results keep image dimensions.
+- Time in Zone v4 preserves the original entry time when reset is disabled,
+  regardless of whether detections outside the zone are kept in the output.
+
+### Changed
+
+- **Credential properties are marked `private` in their manifests.** This covers
+  S3 sink `aws_access_key_id` and `aws_secret_access_key`, ONVIF `camera_password`,
+  the `password` of the MQTT writer (v1, v2), OPC writer, Microsoft SQL Server and
+  PostgreSQL sinks, Kafka producer `headers`, and Webhook `headers` and
+  `query_parameters`. Roboflow's workflow sharing strips private string values, so
+  shared runs stop using the owner's value for the string fields. `headers` and
+  `query_parameters` are objects, which that sharing code leaves alone for now.
 
 ### Fixed
 
+- Dynamic Crop and Relative Static Crop clip crop regions to image bounds before
+  slicing pixels or recording origin metadata. Negative coordinates no longer
+  wrap to the opposite edge; Dynamic Crop masks use the same clipped region,
+  and Relative Static Crop video identities describe the visible region.
+- Distance Measurement v1 reports zero when bounding-box projections touch on
+  the selected axis, even when the boxes are separated on the other axis.
 - Buffer v1 rejects a zero or negative `length` when validating a Workflow
   definition. Previously those values silently produced an empty history.
 - Tensor-native Detections Difference v1 uses per-detection labels for class
@@ -35,7 +56,16 @@ for contributor and maintainer responsibilities.
 - Velocity v1 accepts empty detections without tracker IDs and preserves history
   for tracks that reappear on later frames.
 - Size Measurement v1 accepts fractional coordinates in reference polygons.
-
+- `roboflow_core/path_deviation_analytics` v1 and v2, and their tensor variants,
+  now convert `triggering_anchor` to `sv.Position`. Every workflow using the
+  block used to fail at runtime with `<anchor> is not supported.`, for example
+  `CENTER is not supported.` for the default anchor.
+- **`private` reaches the schema of Email v2, Twilio v1 and v2, and Qwen VLM v1 to
+  v4.** Email `sender_email_password`, Twilio `twilio_auth_token`, Twilio v2
+  `twilio_account_sid` and Qwen `api_key` declared `private=True` next to
+  `json_schema_extra`, which Pydantic ignores, so the flag never reached the
+  manifest. It now lives in `json_schema_extra`.
+  
 ## `0.3.0`
 
 Bundled execution engine: `1.17.4`.
@@ -260,6 +290,18 @@ Bundled execution engine: `1.17.1`.
 
 - Add Claude Fable 5.2 to the Anthropic Claude v5 model options.
 - Add Muse Ember to the Meta VLM v3 model options.
+
+- Detections Combine (`roboflow_core/detections_combine@v1`): when **both**
+  inputs are empty, the combined result now keeps the collection metadata the
+  producers attached (for example `image_dimensions` and parent/root lineage on
+  `sv.Detections.metadata`), so a serialised empty prediction reports the real
+  image width and height instead of `null`. `sv.Detections.merge` discards
+  empty inputs before merging; the block now reconciles collection
+  metadata on those inputs, so agreeing values
+  are preserved and conflicting or asymmetric non-empty metadata dictionaries
+  raise `ValueError` instead of being dropped silently. A bare
+  empty collection contributes no metadata and can be combined with a
+  metadata-bearing empty. Non-empty inputs are unchanged.
 
 ## `0.2.15`
 
