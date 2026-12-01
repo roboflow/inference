@@ -8,7 +8,6 @@ from roboflow_workflows.core_steps.common.utils import (
     convert_inference_detections_batch_to_sv_detections,
 )
 from roboflow_workflows.environment import (
-    ENABLE_TENSOR_DATA_REPRESENTATION,
     HOSTED_CORE_MODEL_URL,
     LOCAL_INFERENCE_API_URL,
     WORKFLOWS_REMOTE_API_KEY_TRANSPORT,
@@ -79,15 +78,7 @@ class BlockManifest(WorkflowBlockManifest):
 
     @classmethod
     def describe_outputs(cls) -> List[OutputDefinition]:
-        if ENABLE_TENSOR_DATA_REPRESENTATION:
-            from roboflow_workflows.execution_engine.entities.tensor_native_types import (
-                TENSOR_NATIVE_OBJECT_DETECTION_PREDICTION_KIND,
-            )
-
-            kind = TENSOR_NATIVE_OBJECT_DETECTION_PREDICTION_KIND
-        else:
-            kind = OBJECT_DETECTION_PREDICTION_KIND
-        return [OutputDefinition(name="predictions", kind=[kind])]
+        return [OutputDefinition(name="predictions", kind=[OBJECT_DETECTION_PREDICTION_KIND])]
 
     def discover_dependent_resources(self) -> List[DependentResource]:
         return [roboflow_platform_model(model_id=self.model_id)]
@@ -169,25 +160,10 @@ class OwlV2ModelBlockV1(WorkflowBlock):
                 text_prompts=text_prompts,
                 confidence=confidence,
             )
-        if ENABLE_TENSOR_DATA_REPRESENTATION:
-            from roboflow_workflows.core_steps.common.tensor_native import (
-                native_detections_from_inference_predictions,
-            )
-            from roboflow_workflows.environment import WORKFLOWS_IMAGE_TENSOR_DEVICE
+        return self._format_predictions(images, responses, text_prompts)
 
-            names = dict(enumerate(text_prompts))
-            return [
-                {
-                    "predictions": native_detections_from_inference_predictions(
-                        image=image,
-                        predictions=response["predictions"],
-                        class_names=names,
-                        prediction_type="object-detection",
-                        device=WORKFLOWS_IMAGE_TENSOR_DEVICE,
-                    )
-                }
-                for image, response in zip(images, responses)
-            ]
+    @staticmethod
+    def _format_predictions(images, responses, text_prompts) -> BlockResult:
         predictions = convert_inference_detections_batch_to_sv_detections(responses)
         predictions = attach_prediction_type_info_to_sv_detections_batch(
             predictions=predictions, prediction_type="object-detection"
