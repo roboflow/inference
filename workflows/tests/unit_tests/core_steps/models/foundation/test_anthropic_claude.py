@@ -1078,8 +1078,8 @@ def test_proxied_request_translates_controls_for_new_generation_model(
 # ---------------------------------------------------------------------------
 # Claude Sonnet 4.5 (claude-sonnet-4-5-20250929) was retired on 2026-11-30;
 # https://platform.claude.com/docs/en/about-claude/model-deprecations
-# Blocks v1 to v4 no longer offer it. v1 defaults to Claude Sonnet 4.6, which
-# keeps the request and response shape of 4.5; v2 to v4 default to Sonnet 5.5.
+# Blocks v1 to v4 no longer offer it. v1 to v3 default to Claude Sonnet 4.6,
+# the newest Sonnet they offer; v4 defaults to Claude Sonnet 5.
 
 _MANIFESTS_AND_EXACT_VERSIONS = [
     ("v1", BlockManifestV1, EXACT_MODEL_VERSIONS_V1),
@@ -1089,9 +1089,9 @@ _MANIFESTS_AND_EXACT_VERSIONS = [
 ]
 _EXPECTED_DEFAULT_MODEL = {
     "v1": "claude-sonnet-4-6",
-    "v2": "claude-sonnet-5-5",
-    "v3": "claude-sonnet-5-5",
-    "v4": "claude-sonnet-5-5",
+    "v2": "claude-sonnet-4-6",
+    "v3": "claude-sonnet-4-6",
+    "v4": "claude-sonnet-5",
 }
 
 

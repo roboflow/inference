@@ -16,6 +16,21 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+## `0.4.2`
+
+Bundled execution engine: `1.18.0`.
+
+### Changed
+
+- **Anthropic Claude v2 and v3 default to `claude-sonnet-4-6`, and v4 defaults
+  to `claude-sonnet-5`.** Release `0.4.1` moved the three defaults to
+  `claude-sonnet-5-5` and added that model to their options. Each version now
+  defaults to the newest Sonnet it offered before `0.4.1`, and
+  `claude-sonnet-5-5` is no longer an option in v2 to v4; use v5 for it. v1
+  keeps `claude-sonnet-4-6` and v5 keeps `claude-sonnet-5-5`. Claude Sonnet 5
+  does not accept `temperature`; a configured value is dropped with a warning,
+  as for the other models released since Claude Opus 4.7.
+
 ## `0.4.1`
 
 Bundled execution engine: `1.18.0`.

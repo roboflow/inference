@@ -100,9 +100,9 @@ def test_anthropic_claude_v2_maps_default_model_version_to_exact_id() -> None:
         }
     )
 
-    # default label "claude-sonnet-5-5" resolves to its API id
+    # default label "claude-sonnet-4-6" resolves to its API id
     assert manifest.discover_dependent_resources() == [
-        third_party_model(provider="anthropic", model_id="claude-sonnet-5-5"),
+        third_party_model(provider="anthropic", model_id="claude-sonnet-4-6"),
     ]
 
 
@@ -156,8 +156,8 @@ def test_anthropic_claude_v2_returns_selector_fed_model_version_verbatim() -> No
 
 def test_anthropic_claude_v3_discovery_maps_labels_to_exact_model_versions() -> None:
     cases = {
-        # default model_version ("claude-sonnet-5-5") resolves to its API id
-        None: "claude-sonnet-5-5",
+        # default model_version ("claude-sonnet-4-6") resolves to its API id
+        None: "claude-sonnet-4-6",
         "claude-haiku-4-5": "claude-haiku-4-5-20251001",
         # selectors are not present in the mapping — pass-through verbatim
         "$inputs.claude_model": "$inputs.claude_model",
