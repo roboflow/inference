@@ -16,6 +16,22 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+## `0.4.1`
+
+Bundled execution engine: `1.18.0`.
+
+### Changed
+
+- **Anthropic Claude v1 to v4 no longer offer Claude Sonnet 4.5 and default to
+  `claude-sonnet-4-6`.** Anthropic retired `claude-sonnet-4-5-20250929` on
+  November 30, 2026, so every step that used it, by default or by choice,
+  failed with the provider's `404`. Steps that relied on the default now call
+  Claude Sonnet 4.6 with no change to the Workflow definition. A definition that
+  sets `model_version` to `claude-sonnet-4-5` is rejected when the Workflow is
+  validated; pick another model. In v1 the same applies to the aliases
+  `claude-3-5-sonnet` and `claude-3-5-sonnet-v2`, which resolved to the retired
+  model.
+
 ## `0.4.0`
 
 Bundled execution engine: `1.18.0`.
