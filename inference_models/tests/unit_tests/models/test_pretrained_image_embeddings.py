@@ -401,3 +401,34 @@ def test_registry_resolves_pretrained_embedding_architectures(architecture):
     )
 
     assert model_class is PretrainedImageEmbeddingOnnx
+
+
+@pytest.mark.parametrize("height, width", [(4, 256), (256, 4)])
+def test_shortest_edge_resize_accepts_images_up_to_the_aspect_ratio_limit(
+    height: int, width: int
+) -> None:
+    # given
+    config = image_processor_config_from_dict(DINOV2_SMALL_PREPROCESSOR)
+    image = np.zeros((height, width, 3), dtype=np.uint8)
+
+    # when
+    batch = pre_process_images(image, config=config, device=torch.device("cpu"))
+
+    # then
+    assert tuple(batch.shape) == (1, 3, 224, 224)
+
+
+@pytest.mark.parametrize("height, width", [(4, 8192), (8192, 4), (4, 260)])
+def test_shortest_edge_resize_rejects_too_elongated_images(
+    height: int, width: int
+) -> None:
+    # given
+    config = image_processor_config_from_dict(DINOV2_SMALL_PREPROCESSOR)
+    image = np.zeros((height, width, 3), dtype=np.uint8)
+
+    # when
+    with pytest.raises(ModelInputError) as error:
+        pre_process_images(image, config=config, device=torch.device("cpu"))
+
+    # then
+    assert f"Image of {width}x{height} is too elongated" in str(error.value)

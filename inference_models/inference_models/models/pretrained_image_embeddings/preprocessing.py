@@ -22,11 +22,18 @@ from torchvision.transforms import InterpolationMode
 from torchvision.transforms.v2 import functional as F
 
 from inference_models.entities import ColorFormat
-from inference_models.errors import CorruptedModelPackageError
+from inference_models.errors import CorruptedModelPackageError, ModelInputError
 from inference_models.models.clip.preprocessing import inputs_to_tensor
 from inference_models.utils.file_system import read_json
 
 CORRUPTED_PACKAGE_HELP_URL = "https://inference-models.roboflow.com/errors/model-loading/#corruptedmodelpackageerror"
+INPUT_VALIDATION_HELP_URL = (
+    "https://inference-models.roboflow.com/errors/input-validation/#modelinputerror"
+)
+# A shortest-edge resize scales the long edge by the same factor, so a very
+# elongated image grows into a huge intermediate before the center crop: 8192x4
+# would become 524288x256. Images up to 64:1 keep it under 64 shortest-edge squares.
+MAX_SHORTEST_EDGE_ASPECT_RATIO = 64
 
 RESAMPLE_INTERPOLATIONS = {
     2: InterpolationMode.BILINEAR,
@@ -309,6 +316,14 @@ def _resized_size(
 
     # Same rounding as transformers' `get_resize_output_image_size`.
     short, long = (width, height) if width <= height else (height, width)
+    if long > MAX_SHORTEST_EDGE_ASPECT_RATIO * short:
+        raise ModelInputError(
+            message=f"Image of {width}x{height} is too elongated: resizing its shorter "
+            f"edge would stretch the longer one by the same factor. Use images with an "
+            f"aspect ratio up to {MAX_SHORTEST_EDGE_ASPECT_RATIO}:1.",
+            help_url=INPUT_VALIDATION_HELP_URL,
+        )
+
     new_short = config.size.shortest_edge
     new_long = int(new_short * long / short)
     resized_size = [new_long, new_short] if width <= height else [new_short, new_long]
