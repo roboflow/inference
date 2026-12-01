@@ -121,7 +121,7 @@ def _described_model_hooks(action):
         ([b"a", b"b"], [[[0.25, 0.5]], [[0.5, 0.25]]]),
     ],
 )
-async def test_embed_images_of_a_described_model_answers_with_bare_vectors(
+async def test_embed_images_of_a_described_model_answers_with_its_space(
     images, expected
 ):
     proxy = _DescribedEmbeddingsProxy()
@@ -134,9 +134,27 @@ async def test_embed_images_of_a_described_model_answers_with_bare_vectors(
 
     predictions = json.loads(response.body)["predictions"]
     assert predictions == [
-        {"type": "roboflow-embeddings-compact-v1", "embeddings": vectors}
+        {
+            "type": "roboflow-image-embeddings-v1",
+            "embeddings": vectors,
+            "embedding_info": {"feature_definition": "dinov2-cls-token@v1"},
+        }
         for vectors in expected
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("images", [[b"a"], [b"a", b"b"]])
+async def test_embed_images_forwards_the_request_params_for_every_image(images):
+    proxy = _DescribedEmbeddingsProxy()
+    hooks = _described_model_hooks("embed_images")
+    params = {"output_type": "logits"}
+
+    await handle_embeddings(
+        "embed_images", {"images": images, "params": params}, proxy, hooks
+    )
+
+    assert [call[3] for call in proxy.calls] == [params] * len(images)
 
 
 @pytest.mark.asyncio

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import math
-from typing import Any
+from typing import Any, Optional
 
 from inference_server.framework.entities import ServerHooks
 from inference_server.framework.fanout import gather_bounded
@@ -28,25 +28,26 @@ def _image_vectors(result: Any) -> Any:
     """Return the vectors of an `embed_images` result.
 
     Models that describe their embedding space, such as the pretrained image
-    embedding models, return the vectors with their `embedding_info`. The native
-    API answers with the vectors alone, as for the other embedding models.
+    embedding models, return the vectors with their `embedding_info`.
     """
     if isinstance(result, dict) and "embeddings" in result:
-        return result["embeddings"]
+        vectors = result["embeddings"]
+
+        return vectors
+
     return result
 
 
-async def _embed_image(proxy, common, hooks, image: bytes):
+async def _embed_image(proxy, common, hooks, image: bytes, *, params: Optional[dict] = None):
     result = await proxy.infer(
         model_id=common.model_id,
         image=image,
         action="embed_images",
-        params={},
+        params=params or {},
         request=hooks.request,
     )
-    vectors = _image_vectors(result)
 
-    return vectors
+    return result
 
 
 async def _embed_texts(proxy, common, hooks, texts: list[str]):
@@ -71,19 +72,17 @@ async def handle_embeddings(
 
     if action == "embed_images":
         if len(images) == 1:
-            result = await proxy.infer(
-                model_id=common.model_id,
-                image=images[0],
-                action="embed_images",
-                params=params,
-                request=hooks.request,
+            prediction = await _embed_image(
+                proxy, common, hooks, images[0], params=params
             )
-            vectors = _image_vectors(result)
 
-            return vectors
-        return await gather_bounded(
-            *(_embed_image(proxy, common, hooks, img) for img in images)
+            return prediction
+
+        predictions = await gather_bounded(
+            *(_embed_image(proxy, common, hooks, img, params=params) for img in images)
         )
+
+        return predictions
 
     if action == "embed_text":
         return await _embed_texts(proxy, common, hooks, params["texts"])
@@ -97,13 +96,15 @@ async def handle_embeddings(
         subject_emb = _flatten(await _embed_texts(proxy, common, hooks, [subject_text]))
         prompt_images = images
     else:
-        subject_emb = _flatten(await _embed_image(proxy, common, hooks, images[0]))
+        subject_emb = _flatten(
+            _image_vectors(await _embed_image(proxy, common, hooks, images[0]))
+        )
         prompt_images = images[1:]
 
     prompt_embs = []
     if prompt_images:
         prompt_embs.extend(
-            _flatten(e)
+            _flatten(_image_vectors(e))
             for e in await gather_bounded(
                 *(_embed_image(proxy, common, hooks, img) for img in prompt_images)
             )
