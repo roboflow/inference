@@ -1,8 +1,40 @@
 import numpy as np
+import pytest
 from roboflow_workflows.core_steps.models.foundation.owlv2 import v1
 
+from inference.core.env import USE_INFERENCE_MODELS
 from inference.core.workflows.core_steps.common.entities import StepExecutionMode
 from inference.core.workflows.execution_engine.core import ExecutionEngine
+from tests.inference.owlv2_fixture import (
+    BASE_MODEL_ID,
+    TEXT_PROMPTS,
+    assert_dogs_detected,
+    owlv2_workflow,
+)
+
+
+@pytest.mark.skipif(
+    not USE_INFERENCE_MODELS, reason="Text queries require inference-models"
+)
+def test_local_workflow_detects_dogs_with_google_weights(
+    model_manager, dogs_image, roboflow_api_key
+):
+    engine = ExecutionEngine.init(
+        workflow_definition=owlv2_workflow(BASE_MODEL_ID),
+        init_parameters={
+            "workflows_core.step_execution_mode": StepExecutionMode.LOCAL,
+            "workflows_core.model_manager": model_manager,
+            "workflows_core.api_key": roboflow_api_key,
+        },
+    )
+    try:
+        outputs = engine.run(
+            runtime_parameters={"image": dogs_image, "prompts": TEXT_PROMPTS},
+            serialize_results=True,
+        )
+    finally:
+        engine.close()
+    assert_dogs_detected(outputs[0]["boxes"]["predictions"])
 
 
 def test_remote_workflow_sends_runtime_prompts_and_returns_labeled_boxes(
@@ -25,32 +57,8 @@ def test_remote_workflow_sends_runtime_prompts_and_returns_labeled_boxes(
         f"{api_url}/owlv2/infer",
         json={"image": {"width": 8, "height": 8}, "predictions": [box]},
     )
-    workflow = {
-        "version": "1.0",
-        "inputs": [
-            {"type": "WorkflowImage", "name": "image"},
-            {"type": "WorkflowParameter", "name": "prompts"},
-        ],
-        "steps": [
-            {
-                "type": "roboflow_core/owlv2_model@v1",
-                "name": "detect",
-                "images": "$inputs.image",
-                "model_id": "ds/1",
-                "text_prompts": "$inputs.prompts",
-                "confidence": 0.4,
-            }
-        ],
-        "outputs": [
-            {
-                "type": "JsonField",
-                "name": "boxes",
-                "selector": "$steps.detect.predictions",
-            }
-        ],
-    }
     engine = ExecutionEngine.init(
-        workflow_definition=workflow,
+        workflow_definition=owlv2_workflow("ds/1", confidence=0.4),
         init_parameters={
             "workflows_core.step_execution_mode": StepExecutionMode.REMOTE,
             "workflows_core.model_manager": model_manager,

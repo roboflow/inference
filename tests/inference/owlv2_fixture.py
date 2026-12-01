@@ -2,9 +2,11 @@ from pathlib import Path
 
 import numpy as np
 
-
 BASE_MODEL_ID = "owlv2/owlv2-base-patch16-ensemble"
-DOGS_IMAGE = Path(__file__).resolve().parents[1] / "workflows/integration_tests/execution/assets/dogs.jpg"
+DOGS_IMAGE = (
+    Path(__file__).resolve().parents[1]
+    / "workflows/integration_tests/execution/assets/dogs.jpg"
+)
 TEXT_PROMPTS = ["a city bus", "dog"]
 
 
@@ -20,3 +22,30 @@ def assert_dogs_detected(predictions):
         atol=30,
         rtol=0,
     )
+
+
+def owlv2_workflow(model_id, confidence=0.2):
+    return {
+        "version": "1.0",
+        "inputs": [
+            {"type": "WorkflowImage", "name": "image"},
+            {"type": "WorkflowParameter", "name": "prompts"},
+        ],
+        "steps": [
+            {
+                "type": "roboflow_core/owlv2_model@v1",
+                "name": "detect",
+                "images": "$inputs.image",
+                "model_id": model_id,
+                "text_prompts": "$inputs.prompts",
+                "confidence": confidence,
+            }
+        ],
+        "outputs": [
+            {
+                "type": "JsonField",
+                "name": "boxes",
+                "selector": "$steps.detect.predictions",
+            }
+        ],
+    }
