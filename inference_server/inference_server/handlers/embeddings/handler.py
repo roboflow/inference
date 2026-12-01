@@ -38,7 +38,9 @@ def _image_vectors(result: Any) -> Any:
     return result
 
 
-async def _embed_image(proxy, common, hooks, image: bytes, *, params: Optional[dict] = None):
+async def _embed_image(
+    proxy, common, hooks, image: bytes, *, params: Optional[dict] = None
+):
     result = await proxy.infer(
         model_id=common.model_id,
         image=image,
@@ -66,6 +68,18 @@ async def handle_embeddings(
     proxy: Any,
     hooks: ServerHooks,
 ):
+    """Embed images or texts, or compare them, for the native embedding routes.
+
+    Args:
+        action: `embed_images`, `embed_text` or `compare`.
+        input_data: Parsed request images and params.
+        proxy: Model manager gateway.
+        hooks: The request and its common parameters.
+
+    Returns:
+        One `embed_images` result per image (a single one for one image), the
+        text embeddings, or a `roboflow-comparison-v1` result.
+    """
     images: list[bytes] = input_data["images"]
     params: dict = input_data["params"]
     common = hooks.common
@@ -79,7 +93,10 @@ async def handle_embeddings(
             return prediction
 
         predictions = await gather_bounded(
-            *(_embed_image(proxy, common, hooks, img, params=params) for img in images)
+            *(
+                _embed_image(proxy, common, hooks, img, params=params)
+                for img in images
+            )
         )
 
         return predictions
@@ -96,9 +113,8 @@ async def handle_embeddings(
         subject_emb = _flatten(await _embed_texts(proxy, common, hooks, [subject_text]))
         prompt_images = images
     else:
-        subject_emb = _flatten(
-            _image_vectors(await _embed_image(proxy, common, hooks, images[0]))
-        )
+        subject_result = await _embed_image(proxy, common, hooks, images[0])
+        subject_emb = _flatten(_image_vectors(subject_result))
         prompt_images = images[1:]
 
     prompt_embs = []

@@ -469,6 +469,7 @@ def is_pretrained_image_embedding_model(model_id: str) -> bool:
 def _plain_registry_id(model_id: str) -> str:
     if has_capability_marker(model_id):
         raise LegacyHTTPError(404, NOT_FOUND_MESSAGE)
+
     registry_id = registry_id_for(model_id)
     if (
         registry_id in _PRETRAINED_IMAGE_EMBEDDING_MODEL_IDS
@@ -476,6 +477,7 @@ def _plain_registry_id(model_id: str) -> str:
     ):
         # Legacy has no model class for them then: ModelNotRecognisedError.
         raise LegacyHTTPError(500, SERVICE_MISCONFIGURATION_MESSAGE)
+
     return registry_id
 
 

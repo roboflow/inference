@@ -989,7 +989,7 @@ def build_image_embedding_params(request: Any) -> dict:
 
 
 def pretrained_embedding_preprocessing(
-    model_preprocessing: dict, overrides: dict
+    model_preprocessing: dict, *, overrides: dict
 ) -> dict:
     """Combine a pretrained or CLIP model's preprocessing with the request override.
 
@@ -1043,8 +1043,9 @@ def make_embedding_info(model_id: str, info: dict, overrides: dict) -> Embedding
         }
     else:
         preprocessing = pretrained_embedding_preprocessing(
-            model_preprocessing, overrides
+            model_preprocessing, overrides=overrides
         )
+
     identity = {
         "model_id": model_id,
         "feature_definition": info["feature_definition"],
