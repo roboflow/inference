@@ -196,7 +196,9 @@ A few legacy behaviours are not (yet) available here:
   `/infer/embeddings`. On `/v2/models/infer` their `embed_images` answers
   `roboflow-image-embeddings-v1`, the vectors with the manager's
   `embedding_info`. Until one is loaded, `/v2/models/interface` describes the
-  generic `embedding` task, including `embed_text`, which they lack.
+  generic `embedding` task, including `embed_text`, which they lack. A loaded
+  CLIP model also lists `embed_images_with_info`, the model-manager action
+  `/infer/embeddings` uses; `/v2/models/infer` does not serve it.
 - Prediction visualization (`format=image`, `visualize_predictions`) uses the
   class colours the model manager reports, else the legacy default palette; the
   per-model colour mapping is not fetched from the Roboflow API.

@@ -64,7 +64,7 @@ With `token_index` set, the output is read as `[batch, tokens, dimension]` and t
 
 Preprocessing follows the package's `preprocessor_config.json`, implemented with torch on the model's device. The supported subset of the Hugging Face image processors (`BitImageProcessor`, `SiglipImageProcessor`, `DINOv3ViTImageProcessor`):
 
-- `do_resize` with `size` `{"shortest_edge": N}` (shorter side to N, aspect ratio kept) or `{"height": H, "width": W}` (stretched)
+- `do_resize` with `size` `{"shortest_edge": N}` (shorter side to N, aspect ratio kept; images more elongated than 64:1 raise `ModelInputError`, since the longer side would grow by the same factor) or `{"height": H, "width": W}` (stretched)
 - `resample` `2` (bilinear) or `3` (bicubic), antialiased
 - `do_center_crop` with `crop_size`
 - `do_rescale` with `rescale_factor`, and `do_normalize` with `image_mean` and `image_std`
