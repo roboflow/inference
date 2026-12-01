@@ -1,7 +1,6 @@
 from unittest.mock import Mock
 
 import numpy as np
-import pytest
 from roboflow_workflows.core_steps.common.entities import StepExecutionMode
 from roboflow_workflows.core_steps.models.foundation.owlv2 import v1
 from roboflow_workflows.execution_engine.entities.base import (
@@ -33,13 +32,3 @@ def test_local_block_sends_the_image_and_prompts_to_the_workspace_model():
         api_key="key",
     )
     assert len(result) == 1 and "predictions" in result[0]
-
-
-def test_remote_block_explains_how_to_upgrade_an_older_sdk(monkeypatch):
-    monkeypatch.setattr(v1, "InferenceHTTPClient", Mock(return_value=object()))
-    block = v1.OwlV2ModelBlockV1(Mock(), "key", StepExecutionMode.REMOTE)
-
-    with pytest.raises(
-        RuntimeError, match="Upgrade inference-sdk or use local execution"
-    ):
-        block.run(Batch([], indices=[]), "ds/1", ["bus"], 0.4)

@@ -78,7 +78,11 @@ class BlockManifest(WorkflowBlockManifest):
 
     @classmethod
     def describe_outputs(cls) -> List[OutputDefinition]:
-        return [OutputDefinition(name="predictions", kind=[OBJECT_DETECTION_PREDICTION_KIND])]
+        return [
+            OutputDefinition(
+                name="predictions", kind=[OBJECT_DETECTION_PREDICTION_KIND]
+            )
+        ]
 
     def discover_dependent_resources(self) -> List[DependentResource]:
         return [roboflow_platform_model(model_id=self.model_id)]
@@ -142,12 +146,6 @@ class OwlV2ModelBlockV1(WorkflowBlock):
                 ),
                 api_key=self._api_key,
             )
-            if not hasattr(client, "infer_from_owlv2"):
-                raise RuntimeError(
-                    "Remote OWLv2 execution requires an inference-sdk release with "
-                    "infer_from_owlv2. Upgrade inference-sdk or use local execution."
-                )
-
             client.configure(
                 InferenceConfiguration(
                     api_key_transport=WORKFLOWS_REMOTE_API_KEY_TRANSPORT,
