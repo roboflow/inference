@@ -93,10 +93,7 @@ async def handle_embeddings(
             return prediction
 
         predictions = await gather_bounded(
-            *(
-                _embed_image(proxy, common, hooks, img, params=params)
-                for img in images
-            )
+            *(_embed_image(proxy, common, hooks, img, params=params) for img in images)
         )
 
         return predictions

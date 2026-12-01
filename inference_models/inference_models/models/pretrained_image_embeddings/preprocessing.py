@@ -275,7 +275,7 @@ def pre_process_images(
     return batch
 
 
-def _transform(batch: torch.Tensor, config: ImageProcessorConfig) -> torch.Tensor:
+def _transform(batch: torch.Tensor, *, config: ImageProcessorConfig) -> torch.Tensor:
     rescale_first = config.do_rescale and config.rescale_before_resize
     if rescale_first:
         batch = batch.to(torch.float32) * config.rescale_factor
@@ -301,7 +301,9 @@ def _transform(batch: torch.Tensor, config: ImageProcessorConfig) -> torch.Tenso
     return contiguous_batch
 
 
-def _resized_size(height: int, width: int, config: ImageProcessorConfig) -> List[int]:
+def _resized_size(
+    height: int, width: int, *, config: ImageProcessorConfig
+) -> List[int]:
     if isinstance(config.size, HeightWidthSize):
         return [config.size.height, config.size.width]
 
@@ -309,10 +311,12 @@ def _resized_size(height: int, width: int, config: ImageProcessorConfig) -> List
     short, long = (width, height) if width <= height else (height, width)
     new_short = config.size.shortest_edge
     new_long = int(new_short * long / short)
-    return [new_long, new_short] if width <= height else [new_short, new_long]
+    resized_size = [new_long, new_short] if width <= height else [new_short, new_long]
+
+    return resized_size
 
 
-def _center_crop(batch: torch.Tensor, crop_size: HeightWidthSize) -> torch.Tensor:
+def _center_crop(batch: torch.Tensor, *, crop_size: HeightWidthSize) -> torch.Tensor:
     # transformers crops at the floor of the offset and pads smaller images with
     # zeros, the extra pixel of odd padding going to the right and bottom.
     height, width = batch.shape[-2:]
