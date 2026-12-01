@@ -23,6 +23,10 @@ not give a vector of the declared dimension.
 All three source repositories are public; no Hugging Face token is needed. Meta's
 `facebook/dinov3-*` repositories are gated, but `dinov3/vits16` is built from the
 onnx-community export, which is not. Its weights remain under the DINOv3 License.
+
+Packages carry no license file. As for every model in this repository, the license
+texts ship with the model code: `LICENSE.Apache-2.0.txt` (DINOv2, SigLIP2) and
+`LICENSE.DINOv3.txt` in `inference_models/models/pretrained_image_embeddings/`.
 """
 
 import argparse
