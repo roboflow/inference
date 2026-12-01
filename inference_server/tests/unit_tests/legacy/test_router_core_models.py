@@ -352,8 +352,8 @@ def _owlv2_client(monkeypatch, fake_stat, gateway, task_type="object-detection")
     return TestClient(app, raise_server_exceptions=False)
 
 
-def test_owlv2_text_uses_the_uploaded_model_and_query_labels(monkeypatch, fake_stat):
-    model_id = "workspace/uploaded-owlv2"
+@pytest.mark.parametrize("model_id", ["workspace/uploaded-owlv2", "owlv2/owlv2-base-patch16-ensemble"])
+def test_owlv2_text_uses_selected_model_and_query_labels(monkeypatch, fake_stat, model_id):
     fake_stat[model_id] = (
         "open-vocabulary-object-detection",
         "infer",

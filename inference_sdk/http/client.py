@@ -2926,7 +2926,7 @@ class InferenceHTTPClient:
         text_prompts: List[str],
         confidence: Optional[float] = None,
     ) -> List[dict]:
-        """Return bounding boxes for text queries using an uploaded OWLv2 detector."""
+        """Return bounding boxes for text queries using a pretrained or uploaded OWLv2 detector."""
         encoded_inputs = load_static_inference_input(inference_input=inference_input)
         requests_data = self._prepare_owlv2_requests(
             encoded_inputs, model_id, text_prompts, confidence

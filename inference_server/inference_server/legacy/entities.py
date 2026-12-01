@@ -810,7 +810,7 @@ class Sam3_3D_Objects_InferenceRequest(BaseRequest):
 
 
 class OwlV2TextInferenceRequest(DynamicClassBaseInferenceRequest):
-    """Detect the supplied text queries with registered OWLv2 weights."""
+    """Detect the supplied text queries with pretrained or uploaded OWLv2 weights."""
 
     model_id: str = Field(min_length=1, pattern=r"^[A-Za-z0-9_-]+/[A-Za-z0-9_-]+$")
     text: List[str] = Field(min_length=1)

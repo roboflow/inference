@@ -4383,7 +4383,7 @@ class HttpInterface(BaseInterface):
                         List[ObjectDetectionInferenceResponse],
                     ],
                     summary="OWLv2 object detection",
-                    description="Detect with text queries and an uploaded model ID, or with visual examples and a core OWLv2 model.",
+                    description="Detect with text queries and a pretrained or uploaded OWLv2 model, or with visual examples and a core OWLv2 model.",
                 )
                 @with_route_exceptions
                 @usage_collector("request")
@@ -4437,7 +4437,7 @@ class HttpInterface(BaseInterface):
                         ):
                             raise HTTPException(
                                 status_code=400,
-                                detail="Expected an uploaded OWLv2 model.",
+                                detail="Expected an OWLv2 model.",
                             )
                     else:
                         owl2_model_id = load_owlv2_model(

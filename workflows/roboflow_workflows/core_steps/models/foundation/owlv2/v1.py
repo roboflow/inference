@@ -53,8 +53,8 @@ class BlockManifest(WorkflowBlockManifest):
             "name": "OWLv2 Model",
             "version": "v1",
             "block_type": "model",
-            "short_description": "Detect objects with uploaded OWLv2 weights and text queries.",
-            "long_description": "Supply the uploaded model ID and one text query for each object class. Each output box uses the matching query as its class name.",
+            "short_description": "Detect objects with pretrained or uploaded OWLv2 weights and text queries.",
+            "long_description": "Supply a pretrained model ID such as owlv2/owlv2-base-patch16-ensemble or an uploaded model ID. Provide one text query per class. Each output box uses the matching query as its class name.",
             "license": "Apache-2.0",
             "ui_manifest": {
                 "section": "model",

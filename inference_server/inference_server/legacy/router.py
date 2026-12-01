@@ -942,7 +942,7 @@ async def infer_sam3_3d(request: Request) -> Response:
         ObjectDetectionInferenceResponse, List[ObjectDetectionInferenceResponse]
     ],
     summary="OWLv2 object detection",
-    description="Detect with text queries and an uploaded model ID, or with visual examples and a core OWLv2 model.",
+    description="Detect with text queries and a pretrained or uploaded OWLv2 model, or with visual examples and a core OWLv2 model.",
 )
 @with_legacy_errors
 @report_request_usage
@@ -1219,7 +1219,7 @@ async def _resolve_core_model(
         and route.model_architecture != "owlv2"
         and route.model_class_name != "OWLv2HF"
     ):
-        raise LegacyHTTPError(400, "Expected an uploaded OWLv2 model.")
+        raise LegacyHTTPError(400, "Expected an OWLv2 model.")
     bridge.record_request(route, core_model_id, request.scope["path"])
     return route, core_model_id, api_key
 
