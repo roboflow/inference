@@ -161,3 +161,43 @@ def test_dynamic_crop_preserves_mixed_detection_order(image_pixels: np.ndarray) 
     np.testing.assert_array_equal(
         result[2]["crops"].numpy_image, image_pixels[5:17, 3:14]
     )
+
+
+@pytest.mark.parametrize("mask_opacity", [0.0, 0.5])
+def test_dynamic_crop_accepts_compact_masks_like_dense_masks(
+    image_pixels: np.ndarray, mask_opacity: float
+) -> None:
+    image = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="image"),
+        numpy_image=image_pixels,
+    )
+    xyxy = np.array([[4, 7, 9, 11], [20, 2, 28, 9]], dtype=np.float64)
+    dense_mask = np.zeros((2, 20, 30), dtype=bool)
+    dense_mask[0, 7:11, 4:9] = True
+    dense_mask[1, 2:9, 20:28] = True
+    data = {"detection_id": np.array(["first", "second"])}
+    dense = sv.Detections(xyxy=xyxy, mask=dense_mask, data=data)
+    compact = sv.Detections(
+        xyxy=xyxy,
+        mask=sv.CompactMask.from_dense(dense_mask, xyxy, image_shape=(20, 30)),
+        data=data,
+    )
+
+    expected = crop_image(
+        image, dense, mask_opacity=mask_opacity, background_color=(0, 0, 0)
+    )
+    result = crop_image(
+        image, compact, mask_opacity=mask_opacity, background_color=(0, 0, 0)
+    )
+
+    assert len(result) == len(expected) == 2
+    for actual_crop, expected_crop in zip(result, expected):
+        np.testing.assert_array_equal(
+            actual_crop["crops"].numpy_image, expected_crop["crops"].numpy_image
+        )
+        np.testing.assert_array_equal(
+            actual_crop["predictions"].mask, expected_crop["predictions"].mask
+        )
+        np.testing.assert_array_equal(
+            actual_crop["predictions"].xyxy, expected_crop["predictions"].xyxy
+        )

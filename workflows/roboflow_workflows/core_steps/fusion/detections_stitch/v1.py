@@ -11,6 +11,7 @@ from roboflow_workflows.execution_engine.constants import (
     IMAGE_DIMENSIONS_KEY,
     PARENT_COORDINATES_KEY,
     PARENT_DIMENSIONS_KEY,
+    RLE_MASK_KEY_IN_SV_DETECTIONS,
     SCALING_RELATIVE_TO_PARENT_KEY,
 )
 from roboflow_workflows.execution_engine.entities.base import (
@@ -313,7 +314,18 @@ def _copy_without_mask(detections: sv.Detections) -> sv.Detections:
     # carried separately as CompactMask, so the dense crop stack is not copied.
     shallow = copy(detections)
     shallow.mask = None
+    if detections.mask is not None:
+        # Cached RLE encodes the crop canvas, while the stitched mask is
+        # re-anchored to the reference image. Drop it so serializers encode
+        # the stitched mask instead of misplaced crop geometry. RLE-only
+        # predictions (`mask=None`) pass through untouched.
+        shallow.data = {
+            key: value
+            for key, value in detections.data.items()
+            if key != RLE_MASK_KEY_IN_SV_DETECTIONS
+        }
     detections_copy = deepcopy(shallow)
+
     return detections_copy
 
 

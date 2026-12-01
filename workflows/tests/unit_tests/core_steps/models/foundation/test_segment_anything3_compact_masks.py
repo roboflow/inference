@@ -185,9 +185,60 @@ def test_run_routes_opt_in_without_changing_model_request(sample, monkeypatch, m
 def test_empty_predictions_and_polygon_output_are_unchanged(sample):
     _, _, image = sample
     block = _block()
-    result = block._post_process_result([image], [sv.Detections.empty()], "rle", True)
+    result = block._post_process_result(
+        [image],
+        [sv.Detections.empty()],
+        output_format="rle",
+        use_compact_masks=True,
+    )
     assert len(result[0]["predictions"]) == 0
     masks = np.ones((1, 192, 256), dtype=bool)
     predictions = sv.Detections(xyxy=np.array([[0, 0, 256, 192]]), mask=masks)
-    result = block._post_process_result([image], [predictions], "polygons", True)
+    result = block._post_process_result(
+        [image],
+        [predictions],
+        output_format="polygons",
+        use_compact_masks=True,
+    )
     assert result[0]["predictions"].mask is masks
+
+
+def test_compact_masks_use_rle_canvas_when_it_differs_from_image_dimensions(sample):
+    masks, payload, image = sample
+    block = _block()
+    predictions = block._convert_rle_json_response_to_sv_detections(
+        resp_json=payload,
+        class_names=["box"],
+        confidence=0.3,
+        image_height=96,
+        image_width=128,
+    )
+
+    dense = block._post_process_result(
+        [image], [deepcopy(predictions)], output_format="rle"
+    )[0]["predictions"]
+    compact = block._post_process_result(
+        [image],
+        [deepcopy(predictions)],
+        output_format="rle",
+        use_compact_masks=True,
+    )[0]["predictions"]
+
+    assert isinstance(compact.mask, sv.CompactMask)
+    np.testing.assert_array_equal(np.asarray(compact.mask), np.asarray(dense.mask))
+    np.testing.assert_array_equal(np.asarray(compact.mask), masks)
+
+
+def test_compact_masks_handle_filtered_empty_rle_predictions(sample):
+    _, payload, image = sample
+    block = _block()
+    predictions = _predictions(block, payload)[[]]
+
+    result = block._post_process_result(
+        [image],
+        [predictions],
+        output_format="rle",
+        use_compact_masks=True,
+    )[0]["predictions"]
+
+    assert len(result) == 0

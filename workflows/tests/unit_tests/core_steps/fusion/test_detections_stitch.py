@@ -11,6 +11,7 @@ from roboflow_workflows.core_steps.fusion.detections_stitch.v1 import (
 from roboflow_workflows.execution_engine.constants import (
     PARENT_COORDINATES_KEY,
     PARENT_DIMENSIONS_KEY,
+    RLE_MASK_KEY_IN_SV_DETECTIONS,
     SCALING_RELATIVE_TO_PARENT_KEY,
 )
 from roboflow_workflows.execution_engine.entities.base import (
@@ -1157,3 +1158,69 @@ def test_compact_stitch_manifest_is_opt_in(tensor):
     )
     assert manifest(**fields).use_compact_masks is False
     assert manifest(**fields, use_compact_masks=True).use_compact_masks is True
+
+
+@pytest.mark.parametrize("overlap_filtering_strategy", ["none", "nms"])
+@pytest.mark.parametrize("use_compact_masks", [False, True])
+def test_detections_stitch_drops_crop_canvas_rle_for_stitched_masks(
+    overlap_filtering_strategy: str, use_compact_masks: bool
+) -> None:
+    # given
+    block = DetectionsStitchBlockV1()
+    reference_image = make_test_image(width=200, height=100)
+    detections = make_test_detections(
+        boxes=np.array([[10.0, 10.0, 30.0, 30.0]]),
+        parent_offset=(50, 20),
+        parent_dims=(100, 200),
+        with_mask=True,
+        mask_shape=(40, 40),
+    )
+    if use_compact_masks:
+        detections.mask = sv.CompactMask.from_dense(
+            detections.mask, detections.xyxy, image_shape=(40, 40)
+        )
+    detections[RLE_MASK_KEY_IN_SV_DETECTIONS] = np.array(
+        [{"size": [40, 40], "counts": "stale"}], dtype=object
+    )
+
+    # when
+    result = block.run(
+        reference_image=reference_image,
+        predictions=[detections],
+        overlap_filtering_strategy=overlap_filtering_strategy,
+        iou_threshold=0.3,
+        use_compact_masks=use_compact_masks,
+    )
+
+    # then
+    merged = result["predictions"]
+    assert RLE_MASK_KEY_IN_SV_DETECTIONS not in merged.data
+    assert np.asarray(merged.mask).shape == (1, 100, 200)
+    assert np.asarray(merged.mask)[0, 30:50, 60:80].all()
+    assert RLE_MASK_KEY_IN_SV_DETECTIONS in detections.data
+
+
+def test_detections_stitch_keeps_rle_for_rle_only_predictions() -> None:
+    # given
+    block = DetectionsStitchBlockV1()
+    reference_image = make_test_image(width=200, height=100)
+    rle = {"size": [100, 200], "counts": "kept"}
+    detections = make_test_detections(
+        boxes=np.array([[10.0, 10.0, 30.0, 30.0]]),
+        parent_offset=(0, 0),
+        parent_dims=(100, 200),
+    )
+    detections[RLE_MASK_KEY_IN_SV_DETECTIONS] = np.array([rle], dtype=object)
+
+    # when
+    result = block.run(
+        reference_image=reference_image,
+        predictions=[detections],
+        overlap_filtering_strategy="none",
+        iou_threshold=0.3,
+    )
+
+    # then
+    merged = result["predictions"]
+    assert merged.mask is None
+    assert merged[RLE_MASK_KEY_IN_SV_DETECTIONS].tolist() == [rle]

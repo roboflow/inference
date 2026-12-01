@@ -1080,10 +1080,15 @@ class SegmentAnything3BlockV3(WorkflowBlock):
                 and RLE_MASK_KEY_IN_SV_DETECTIONS in detection.data
             ):
                 rle_masks = detection.data[RLE_MASK_KEY_IN_SV_DETECTIONS]
-                if use_compact_masks:
-                    # Boxes were computed from these RLE masks with toBbox, so
-                    # cropping preserves all foreground pixels, including edges.
-                    image_shape = tuple(detection.data[IMAGE_DIMENSIONS_KEY][0])
+                # Filtered-to-empty predictions keep the RLE key with no rows
+                # (and no image dimensions); the dense decode handles them.
+                if use_compact_masks and len(rle_masks) > 0:
+                    # Server boxes are computed from these RLE masks with an
+                    # exclusive far edge, so the inclusive crop keeps every
+                    # foreground pixel (plus at most a one-pixel margin). Take
+                    # the canvas from the RLE itself: it may differ from the
+                    # local image shape, which the dense decode tolerates.
+                    image_shape = tuple(int(v) for v in rle_masks[0]["size"])
                     detection.mask = sv.CompactMask.from_coco_rle(
                         rles=list(rle_masks),
                         xyxy=detection.xyxy,
