@@ -24,14 +24,29 @@ def _flatten(embedding) -> list[float]:
     return embedding
 
 
+def _image_vectors(result: Any) -> Any:
+    """Return the vectors of an `embed_images` result.
+
+    Models that describe their embedding space, such as the pretrained image
+    embedding models, return the vectors with their `embedding_info`. The native
+    API answers with the vectors alone, as for the other embedding models.
+    """
+    if isinstance(result, dict) and "embeddings" in result:
+        return result["embeddings"]
+    return result
+
+
 async def _embed_image(proxy, common, hooks, image: bytes):
-    return await proxy.infer(
+    result = await proxy.infer(
         model_id=common.model_id,
         image=image,
         action="embed_images",
         params={},
         request=hooks.request,
     )
+    vectors = _image_vectors(result)
+
+    return vectors
 
 
 async def _embed_texts(proxy, common, hooks, texts: list[str]):
@@ -56,13 +71,16 @@ async def handle_embeddings(
 
     if action == "embed_images":
         if len(images) == 1:
-            return await proxy.infer(
+            result = await proxy.infer(
                 model_id=common.model_id,
                 image=images[0],
                 action="embed_images",
                 params=params,
                 request=hooks.request,
             )
+            vectors = _image_vectors(result)
+
+            return vectors
         return await gather_bounded(
             *(_embed_image(proxy, common, hooks, img) for img in images)
         )
