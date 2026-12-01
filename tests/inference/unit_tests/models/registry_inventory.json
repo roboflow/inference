@@ -2204,6 +2204,18 @@
         [
           "embed",
           "siglip2"
+        ],
+        [
+          "embedding",
+          "dinov2"
+        ],
+        [
+          "embedding",
+          "dinov3"
+        ],
+        [
+          "embedding",
+          "siglip2"
         ]
       ],
       "inference.models.perception_encoder.perception_encoder_inference_models:InferenceModelsPerceptionEncoderAdapter": [
@@ -3553,6 +3565,18 @@
         ],
         [
           "embed",
+          "siglip2"
+        ],
+        [
+          "embedding",
+          "dinov2"
+        ],
+        [
+          "embedding",
+          "dinov3"
+        ],
+        [
+          "embedding",
           "siglip2"
         ]
       ],

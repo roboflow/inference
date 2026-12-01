@@ -1,11 +1,16 @@
+import json
+import runpy
 from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
 import torch
 
+from inference.core import env
 from inference.core.entities.requests.embeddings import ImageEmbeddingRequest
 from inference.core.entities.responses.embeddings import ImageEmbeddingResponse
+from inference.core.registries import roboflow
+from inference.models import utils
 from inference.models.pretrained_image_embeddings import (
     pretrained_image_embeddings_inference_models,
 )
@@ -183,3 +188,34 @@ def test_logits_are_rejected_as_bad_input_before_loading_weights(monkeypatch) ->
     with pytest.raises(ModelInputError):
         adapter.run_tensor_native_embeddings(images=images, output_type="logits")
     backend.embed_images.assert_not_called()
+
+
+@pytest.mark.parametrize("architecture", ["dinov2", "dinov3", "siglip2"])
+def test_local_packages_resolve_to_the_adapter(
+    monkeypatch, tmp_path, architecture
+) -> None:
+    # given a package laid out as the packaging script writes it
+    model_config = {
+        "model_architecture": architecture,
+        "task_type": "embedding",
+        "backend_type": "onnx",
+    }
+    (tmp_path / "model_config.json").write_text(json.dumps(model_config))
+    monkeypatch.setattr(roboflow, "USE_INFERENCE_MODELS", True)
+    monkeypatch.setattr(
+        roboflow, "ALLOW_INFERENCE_MODELS_DIRECTLY_ACCESS_LOCAL_PACKAGES", True
+    )
+    monkeypatch.setattr(env, "USE_INFERENCE_MODELS", True)
+    monkeypatch.setattr(env, "CORE_MODEL_PRETRAINED_IMAGE_EMBEDDINGS_ENABLED", True)
+    registry = runpy.run_path(utils.__file__)["ROBOFLOW_MODEL_TYPES"]
+
+    # when
+    key = roboflow.get_model_type(model_id=str(tmp_path), api_key="k")
+
+    # then
+    assert key == ("embedding", architecture)
+    assert registry._entries[key].path == (
+        "inference.models.pretrained_image_embeddings."
+        "pretrained_image_embeddings_inference_models:"
+        "InferenceModelsPretrainedImageEmbeddingAdapter"
+    )

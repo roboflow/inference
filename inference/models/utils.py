@@ -1562,10 +1562,13 @@ if USE_INFERENCE_MODELS:
             warning_category=ModelDependencyMissing,
         )
 
+        # ("embed", ...) comes from GENERIC_MODELS; ("embedding", ...) is the task
+        # type of their packages, read for a directly loaded local package.
         for variant in ["dinov2", "dinov3", "siglip2"]:
-            ROBOFLOW_MODEL_TYPES[("embed", variant)] = (
-                _PretrainedImageEmbeddingModelClass
-            )
+            for task in ["embed", "embedding"]:
+                ROBOFLOW_MODEL_TYPES[(task, variant)] = (
+                    _PretrainedImageEmbeddingModelClass
+                )
 
     # Models loaded directly from a local directory
     # (ALLOW_INFERENCE_MODELS_DIRECTLY_ACCESS_LOCAL_PACKAGES).
