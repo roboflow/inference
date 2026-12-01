@@ -46,6 +46,7 @@ from inference_sdk.http.entities import (
 from inference_sdk.http.errors import (
     HTTPCallErrorError,
     HTTPClientError,
+    HTTPServerConnectionError,
     InvalidInputFormatError,
     InvalidModelIdentifier,
     InvalidParameterError,
@@ -267,7 +268,7 @@ def test_wrap_errors_when_connection_error_occurs() -> None:
         raise ConnectionError()
 
     # when
-    with pytest.raises(HTTPClientError):
+    with pytest.raises(HTTPServerConnectionError):
         example()
 
 
@@ -279,7 +280,7 @@ async def test_wrap_errors_async_when_connection_error_occurs() -> None:
         raise ClientConnectionError()
 
     # when
-    with pytest.raises(HTTPClientError):
+    with pytest.raises(HTTPServerConnectionError):
         await example()
 
 
@@ -348,7 +349,7 @@ def test_setting_model_statically() -> None:
 
     # then
     assert previous_model is None
-    assert new_model is "some/1"
+    assert new_model == "some/1"
 
 
 def test_setting_model_with_context_manager() -> None:
@@ -362,7 +363,7 @@ def test_setting_model_with_context_manager() -> None:
 
     # then
     assert previous_model is None
-    assert new_model is "some/1"
+    assert new_model == "some/1"
     assert http_client.selected_model is None
 
 
