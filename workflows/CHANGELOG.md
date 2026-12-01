@@ -22,16 +22,18 @@ Bundled execution engine: `1.18.0`.
 
 ### Changed
 
-- **Anthropic Claude v1 to v4 no longer offer Claude Sonnet 4.5 and default to
-  `claude-sonnet-5-5`.** Anthropic retired `claude-sonnet-4-5-20250929` on
-  November 30, 2026, so every step that used it, by default or by choice,
-  failed with the provider's `404`. Steps that relied on the default now call
-  Claude Sonnet 5.5, which is added to the model options of the four versions,
-  with no change to the Workflow definition. Claude Sonnet 5.5 does not accept
-  `temperature`; a configured value is dropped with a warning, as for the other
-  models released since Claude Opus 4.7. A definition that sets `model_version`
-  to `claude-sonnet-4-5` is rejected when the Workflow is validated; pick
-  another model. In v1 the same applies to the aliases `claude-3-5-sonnet` and
+- **Anthropic Claude v1 to v4 no longer offer Claude Sonnet 4.5; v1 defaults to
+  `claude-sonnet-4-6` and v2 to v4 default to `claude-sonnet-5-5`.** Anthropic
+  retired `claude-sonnet-4-5-20250929` on November 30, 2026, so every step that
+  used it, by default or by choice, failed with the provider's `404`. Steps that
+  relied on the default work again with no change to the Workflow definition.
+  Claude Sonnet 5.5 is added to the model options of the four versions. It does
+  not accept `temperature`; a configured value is dropped with a warning, as for
+  the other models released since Claude Opus 4.7. v1 stays on Claude Sonnet
+  4.6 because its `max_tokens` default of 450 was sized for a model that does
+  not think by default. A definition that sets `model_version` to
+  `claude-sonnet-4-5` is rejected when the Workflow is validated; pick another
+  model. In v1 the same applies to the aliases `claude-3-5-sonnet` and
   `claude-3-5-sonnet-v2`, which resolved to the retired model.
 
 ### Fixed

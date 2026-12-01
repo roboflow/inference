@@ -195,7 +195,7 @@ class BlockManifest(WorkflowBlockManifest):
             "claude-3-haiku",
         ],
     ] = Field(
-        default="claude-sonnet-5-5",
+        default="claude-sonnet-4-6",
         description="Model to be used",
         examples=["claude-sonnet-4", "$inputs.claude"],
     )

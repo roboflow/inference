@@ -1078,7 +1078,8 @@ def test_proxied_request_translates_controls_for_new_generation_model(
 # ---------------------------------------------------------------------------
 # Claude Sonnet 4.5 (claude-sonnet-4-5-20250929) was retired on 2026-11-30;
 # https://platform.claude.com/docs/en/about-claude/model-deprecations
-# Blocks v1 to v4 no longer offer it and default to Claude Sonnet 5.5.
+# Blocks v1 to v4 no longer offer it. v1 defaults to Claude Sonnet 4.6, which
+# keeps the request and response shape of 4.5; v2 to v4 default to Sonnet 5.5.
 
 _MANIFESTS_AND_EXACT_VERSIONS = [
     ("v1", BlockManifestV1, EXACT_MODEL_VERSIONS_V1),
@@ -1086,6 +1087,12 @@ _MANIFESTS_AND_EXACT_VERSIONS = [
     ("v3", BlockManifestV3, EXACT_MODEL_VERSIONS_V3),
     ("v4", BlockManifestV4, EXACT_MODEL_VERSIONS_V4),
 ]
+_EXPECTED_DEFAULT_MODEL = {
+    "v1": "claude-sonnet-4-6",
+    "v2": "claude-sonnet-5-5",
+    "v3": "claude-sonnet-5-5",
+    "v4": "claude-sonnet-5-5",
+}
 
 
 def _claude_specification(block_version: str) -> dict:
@@ -1102,15 +1109,16 @@ def _claude_specification(block_version: str) -> dict:
 @pytest.mark.parametrize(
     "block_version, manifest_class, exact_versions", _MANIFESTS_AND_EXACT_VERSIONS
 )
-def test_default_model_version_is_claude_sonnet_5_5(
+def test_default_model_version_is_an_active_model(
     block_version: str, manifest_class: Any, exact_versions: dict
 ) -> None:
     # when
     result = manifest_class.model_validate(_claude_specification(block_version))
 
     # then
-    assert result.model_version == "claude-sonnet-5-5"
-    assert exact_versions[result.model_version] == "claude-sonnet-5-5"
+    expected_model = _EXPECTED_DEFAULT_MODEL[block_version]
+    assert result.model_version == expected_model
+    assert exact_versions[result.model_version] == expected_model
 
 
 @pytest.mark.parametrize(

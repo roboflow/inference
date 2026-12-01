@@ -39,9 +39,9 @@ def test_anthropic_claude_v1_maps_default_model_version_to_exact_id() -> None:
         }
     )
 
-    # default label "claude-sonnet-5-5" resolves to its API id
+    # default label "claude-sonnet-4-6" resolves to its API id
     assert manifest.discover_dependent_resources() == [
-        third_party_model(provider="anthropic", model_id="claude-sonnet-5-5"),
+        third_party_model(provider="anthropic", model_id="claude-sonnet-4-6"),
     ]
 
 
