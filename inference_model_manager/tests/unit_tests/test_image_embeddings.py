@@ -280,3 +280,39 @@ def test_text_image_models_without_a_space_description_have_no_described_action(
 
     assert "embed_images" in actions
     assert IMAGE_EMBEDDINGS_WITH_INFO_ACTION not in actions
+
+
+class PretrainedImageEmbeddingOnnx(ImageEmbeddingModel):
+    """Stand-in named like the real class, whose actions are registered by class
+    name; the real one needs onnxruntime."""
+
+    def pre_process(self, images, **kwargs):
+        return images
+
+    def forward_embedding(self, pre_processed_images, output_type=None):
+        return torch.tensor([[0.25, 0.5]], dtype=torch.float32)
+
+    def get_embedding_info(self, output_type=None):
+        return {
+            "feature_definition": "dinov2-cls-token@v1",
+            "output_type": "feature_vector",
+            "normalization": "none",
+        }
+
+    @property
+    def embedding_preprocessing(self):
+        return {"do_resize": True}
+
+
+def test_pretrained_backbones_embed_images_by_default():
+    model = PretrainedImageEmbeddingOnnx()
+    lazy_register(type(model))
+
+    default_action, entry = resolve_action(model)
+    result = invoke_action(model, images=["image"])
+
+    assert default_action == IMAGE_EMBEDDINGS_ACTION
+    assert entry.response_type == IMAGE_EMBEDDINGS_RESPONSE_TYPE
+    assert list(list_actions(model)) == [IMAGE_EMBEDDINGS_ACTION]
+    assert result["embeddings"].tolist() == [[0.25, 0.5]]
+    assert result["embedding_info"]["feature_definition"] == "dinov2-cls-token@v1"

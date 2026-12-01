@@ -598,6 +598,19 @@ _ACTION_CONFIGS: dict[str, list[tuple[str, str, bool, dict, str, str, str]]] = {
             IMAGE_EMBEDDINGS_RESPONSE_TYPE,
         ),
     ],
+    # Pretrained image backbones have no other action: unlike classifiers, they
+    # embed images by default.
+    "PretrainedImageEmbeddingOnnx": [
+        (
+            IMAGE_EMBEDDINGS_ACTION,
+            IMAGE_EMBEDDINGS_ACTION,
+            True,
+            _p(_P_IMAGES, _P_IMAGE_EMBEDDINGS, _K_PREPROC),
+            "validate_images_required",
+            "serialize_image_embeddings",
+            IMAGE_EMBEDDINGS_RESPONSE_TYPE,
+        ),
+    ],
     # Text-image models that describe their image embedding space; Perception
     # Encoder does not, so it has no such action.
     "ClipOnnx": _E_TEXT_IMAGE_EMBEDDINGS_WITH_INFO,
