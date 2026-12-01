@@ -59,6 +59,9 @@ if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.analytics.time_in_zone.v3 import (
         TimeInZoneBlockV3,
     )
+    from roboflow_workflows.core_steps.analytics.time_in_zone.v4 import (
+        TimeInZoneBlockV4,
+    )
     from roboflow_workflows.core_steps.analytics.velocity.v1 import VelocityBlockV1
 else:
     from roboflow_workflows.core_steps.analytics.overlap.v1_tensor import (
@@ -78,6 +81,9 @@ else:
     )
     from roboflow_workflows.core_steps.analytics.time_in_zone.v3_tensor import (
         TimeInZoneBlockV3,
+    )
+    from roboflow_workflows.core_steps.analytics.time_in_zone.v4_tensor import (
+        TimeInZoneBlockV4,
     )
     from roboflow_workflows.core_steps.analytics.velocity.v1_tensor import (
         VelocityBlockV1,
@@ -1213,6 +1219,15 @@ else:
         DetectionsMergeBlockV1,
     )
 
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.transformations.detections_merge.v2 import (
+        DetectionsMergeBlockV2,
+    )
+else:
+    from roboflow_workflows.core_steps.transformations.detections_merge.v2_tensor import (
+        DetectionsMergeBlockV2,
+    )
+
 from roboflow_workflows.core_steps.transformations.detections_transformation.v1 import (
     DetectionsTransformationBlockV1,
 )
@@ -1300,6 +1315,15 @@ if not ENABLE_TENSOR_DATA_REPRESENTATION:
 else:
     from roboflow_workflows.core_steps.transformations.stabilize_detections.v1_tensor import (
         StabilizeTrackedDetectionsBlockV1,
+    )
+
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.transformations.stabilize_detections.v2 import (
+        StabilizeTrackedDetectionsBlockV2,
+    )
+else:
+    from roboflow_workflows.core_steps.transformations.stabilize_detections.v2_tensor import (
+        StabilizeTrackedDetectionsBlockV2,
     )
 
 from roboflow_workflows.core_steps.transformations.stitch_images.v1 import (
@@ -1868,6 +1892,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         BoundingBoxVisualizationBlockV1,
         BoundingRectBlockV1,
         DetectionsMergeBlockV1,
+        DetectionsMergeBlockV2,
         ByteTrackerBlockV2,
         CacheGetBlockV1,
         CacheSetBlockV1,
@@ -1969,6 +1994,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         StabilityAIImageGenBlockV1,
         StabilityAIOutpaintingBlockV1,
         StabilizeTrackedDetectionsBlockV1,
+        StabilizeTrackedDetectionsBlockV2,
         GeoTagDetectionBlockV1,
         StitchImagesBlockV1,
         StitchOCRDetectionsBlockV2,
@@ -1977,6 +2003,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         TimeInZoneBlockV1,
         TimeInZoneBlockV2,
         TimeInZoneBlockV3,
+        TimeInZoneBlockV4,
         TrackClassLockBlockV1,
         TriangleVisualizationBlockV1,
         TextDisplayVisualizationBlockV1,
