@@ -48,6 +48,13 @@ for contributor and maintainer responsibilities.
   Elapsed time is compared with the cooldown at microsecond precision, so a
   frame landing exactly on the cooldown (for example every frame at 10 FPS with
   a 0.1 s cooldown) passes, as in v1.
+- Stabilize Detections v2 measures motion from bounding-box centers, so changes
+  in box size alone no longer move the predicted box during detection gaps.
+- Detections Merge v2 preserves the input image frame so merged boxes can be
+  returned in root-image coordinates. Empty results keep image dimensions.
+- Time in Zone v4 preserves the original entry time when reset is disabled,
+  regardless of whether detections outside the zone are kept in the output.
+
 
 ### Changed
 
@@ -172,6 +179,7 @@ Bundled execution engine: `1.17.4`.
 
 ### Fixed
 
+- ByteTrack blocks (`roboflow_core/byte_tracker@v1`, `@v2`, `@v3` and their tensor-native variants) initialize a video's tracker at 30 fps when its `VideoMetadata.fps` is missing, zero, negative or not finite, matching the blocks in `core_steps/trackers`. v2 and v3 used to build the tracker with `frame_rate=0`, which makes supervision remove a lost track almost immediately, so an object missed for three frames came back with a new tracker ID and line counters, time in zone and similar logic could miss or double-count it. v1 used to raise `ValueError` on every such frame. The warning is now logged once per `video_identifier`, when its tracker is created, instead of on every frame. Videos that declare a frame rate are unchanged.
 - OpenAI Decisions Switch (`roboflow_core/open_ai_decisions_switch@v1`): the example `context` now holds the `boxes` value that the example `context_operations` reduces, so the block's generated example definition validates. The description states the 0.9 `min_confidence` default and that a probability that is not a number from 0 to 1 runs `default_next_steps`.
 
 - OpenAI Decisions (`roboflow_core/open_ai_decisions@v1`): the description no longer states how the Decisions API bills.
@@ -313,6 +321,18 @@ Bundled execution engine: `1.17.1`.
 
 - Add Claude Fable 5.2 to the Anthropic Claude v5 model options.
 - Add Muse Ember to the Meta VLM v3 model options.
+
+- Detections Combine (`roboflow_core/detections_combine@v1`): when **both**
+  inputs are empty, the combined result now keeps the collection metadata the
+  producers attached (for example `image_dimensions` and parent/root lineage on
+  `sv.Detections.metadata`), so a serialised empty prediction reports the real
+  image width and height instead of `null`. `sv.Detections.merge` discards
+  empty inputs before merging; the block now reconciles collection
+  metadata on those inputs, so agreeing values
+  are preserved and conflicting or asymmetric non-empty metadata dictionaries
+  raise `ValueError` instead of being dropped silently. A bare
+  empty collection contributes no metadata and can be combined with a
+  metadata-bearing empty. Non-empty inputs are unchanged.
 
 ## `0.2.15`
 
