@@ -100,7 +100,7 @@ def test_openai_managed_key_path_uses_the_injected_client() -> None:
         (
             ".models.foundation.anthropic_claude.v5",
             "AnthropicClaudeBlockV5",
-            "claude-sonnet-4-5",
+            "claude-sonnet-4-6",
         ),
         (
             ".models.foundation.google_gemini.v6",
