@@ -525,7 +525,7 @@ def test_manual_models_workflow_protects_final_version_tag(
     publisher = next(
         step
         for step in config["jobs"]["build"]["steps"]
-        if step.get("uses") == "depot/build-push-action@v1"
+        if step.get("uses", "").startswith("depot/build-push-action@")
     )
     assert publisher["with"]["tags"] == "${{ steps.image-tags.outputs.tags }}"
     assert publisher["with"]["push"] == (
