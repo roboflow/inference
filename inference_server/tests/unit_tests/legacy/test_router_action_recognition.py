@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import os
 import tempfile
@@ -124,6 +125,31 @@ def test_route_stamps_the_request_id(legacy_client, fake_stat, clip):
 
     assert response.status_code == 200, response.text
     assert response.json()["inference_id"] == "req-7"
+
+
+def test_route_merges_spans_off_the_event_loop(
+    legacy_client, fake_stat, clip, monkeypatch
+):
+    merge_window_segments = action_recognition.merge_window_segments
+    ran_on_event_loop = []
+
+    def recording_merge(**kwargs):
+        try:
+            asyncio.get_running_loop()
+            ran_on_event_loop.append(True)
+        except RuntimeError:
+            ran_on_event_loop.append(False)
+        merge_window_segments(**kwargs)
+
+    monkeypatch.setattr(action_recognition, "merge_window_segments", recording_merge)
+
+    response = legacy_client(_gateway(fake_stat)).post(
+        "/infer/action_recognition", json=_request(clip)
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["timeline"] == EXPECTED_TIMELINE
+    assert ran_on_event_loop == [False] * len(PLANNED_WINDOWS)
 
 
 @pytest.mark.parametrize(

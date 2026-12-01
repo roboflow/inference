@@ -140,7 +140,10 @@ async def classify_video(
                 segments = await bridge.infer_params_only(
                     route, api_key, ACTION_RECOGNITION_ACTION, params
                 )
-                merge_window_segments(
+                # Off the event loop: a low confidence threshold can return one
+                # span per frame and class, and merging them is quadratic.
+                await asyncio.to_thread(
+                    merge_window_segments,
                     timeline=timeline,
                     frame_numbers=window.frame_indices[: len(frames)],
                     segments=segments,
