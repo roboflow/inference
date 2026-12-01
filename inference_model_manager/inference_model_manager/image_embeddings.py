@@ -30,6 +30,7 @@ def describe_image_embeddings(
             "image_pre_processing": config.image_pre_processing.model_dump(mode="json"),
             "network_input": config.network_input.model_dump(mode="json"),
         }
+
     info = dict(model.get_embedding_info(kwargs.get("output_type")))
     info.update(
         dimension=int(embeddings.shape[1]),
@@ -37,6 +38,7 @@ def describe_image_embeddings(
         backend=type(model).__name__,
         precision=str(embeddings.dtype),
     )
+
     result = {"embeddings": embeddings, "embedding_info": info}
 
     return result

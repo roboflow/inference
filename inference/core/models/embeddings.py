@@ -76,7 +76,7 @@ def load_embedding_request_images(request) -> List[np.ndarray]:
     return decoded
 
 
-def pretrained_embedding_preprocessing(model_preprocessing, kwargs):
+def pretrained_embedding_preprocessing(model_preprocessing, *, kwargs):
     """Combine a pretrained or CLIP model's preprocessing with the request override.
 
     These models decode the image with or without EXIF auto-orientation, so

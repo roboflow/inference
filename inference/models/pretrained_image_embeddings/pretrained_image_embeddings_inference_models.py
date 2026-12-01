@@ -86,10 +86,12 @@ class InferenceModelsPretrainedImageEmbeddingAdapter(Model):
         """
         started = perf_counter()
         require_feature_vector_output(request.output_type)
+
         images = load_embedding_request_images(request)
         features = self._model.embed_images(
             images, output_type=request.output_type, input_color_format="bgr"
         )
+
         info = self._embedding_metadata(
             features=features,
             output_type=request.output_type,
@@ -128,9 +130,11 @@ class InferenceModelsPretrainedImageEmbeddingAdapter(Model):
             ModelInputError: If logits are requested.
         """
         require_feature_vector_output(output_type)
+
         features = self._model.embed_images(
             images, output_type=output_type, input_color_format=input_color_format
         )
+
         info = self._embedding_metadata(
             features=features, output_type=output_type, kwargs=kwargs
         )
@@ -142,6 +146,15 @@ class InferenceModelsPretrainedImageEmbeddingAdapter(Model):
         return result
 
     def infer_from_request(self, request: InferenceRequest):
+        """Refuse inference routes other than image embeddings.
+
+        Args:
+            request: Request of another inference route.
+
+        Raises:
+            ModelDeploymentNotSupportedError: Always; the backbones have no task
+                head.
+        """
         raise ModelDeploymentNotSupportedError(
             f"Model {self._embedding_model_id} only produces image embeddings. "
             f"Use POST /infer/embeddings."
@@ -154,10 +167,11 @@ class InferenceModelsPretrainedImageEmbeddingAdapter(Model):
             model_id=self._embedding_model_id,
             feature_info=self._model.get_embedding_info(output_type),
             preprocessing=pretrained_embedding_preprocessing(
-                self._model.embedding_preprocessing, kwargs
+                self._model.embedding_preprocessing, kwargs=kwargs
             ),
             backend=type(self._model).__name__,
             precision=str(features.dtype),
             dimension=features.shape[1],
         )
+
         return info

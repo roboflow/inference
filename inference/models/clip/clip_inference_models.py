@@ -128,8 +128,10 @@ class InferenceModelsClipAdapter(Model):
         """
         started = perf_counter()
         require_feature_vector_output(request.output_type)
+
         images = load_embedding_request_images(request)
         features = self._model.embed_images(images=images, input_color_format="bgr")
+
         response = ImageEmbeddingResponse(
             embeddings=features.detach().cpu().float().tolist(),
             embedding_info=self._embedding_metadata(
@@ -167,9 +169,11 @@ class InferenceModelsClipAdapter(Model):
             ModelInputError: If logits are requested.
         """
         require_feature_vector_output(output_type)
+
         features = self._model.embed_images(
             images=images, input_color_format=input_color_format
         )
+
         result = {
             "embeddings": features.detach(),
             "embedding_info": self._embedding_metadata(
@@ -186,12 +190,13 @@ class InferenceModelsClipAdapter(Model):
             model_id=self._embedding_model_id,
             feature_info=self._model.get_embedding_info(output_type),
             preprocessing=pretrained_embedding_preprocessing(
-                self._model.embedding_preprocessing, kwargs
+                self._model.embedding_preprocessing, kwargs=kwargs
             ),
             backend=type(self._model).__name__,
             precision=str(features.dtype),
             dimension=features.shape[1],
         )
+
         return info
 
     def run_tensor_native_inference(
