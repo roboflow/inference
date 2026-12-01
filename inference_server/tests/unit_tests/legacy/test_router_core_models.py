@@ -352,8 +352,12 @@ def _owlv2_client(monkeypatch, fake_stat, gateway, task_type="object-detection")
     return TestClient(app, raise_server_exceptions=False)
 
 
-@pytest.mark.parametrize("model_id", ["workspace/uploaded-owlv2", "owlv2/owlv2-base-patch16-ensemble"])
-def test_owlv2_text_uses_selected_model_and_query_labels(monkeypatch, fake_stat, model_id):
+@pytest.mark.parametrize(
+    "model_id", ["workspace/uploaded-owlv2", "owlv2/owlv2-base-patch16-ensemble"]
+)
+def test_owlv2_text_uses_selected_model_and_query_labels(
+    monkeypatch, fake_stat, model_id
+):
     fake_stat[model_id] = (
         "open-vocabulary-object-detection",
         "infer",
@@ -701,10 +705,9 @@ def _sam3_3d_client(monkeypatch):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
+    from inference_server.legacy.bridge import LegacyModelBridge
     from inference_server.legacy.router import include_legacy_routers
     from inference_server.middlewares.model_load import ModelLoadHeadersMiddleware
-
-    from inference_server.legacy.bridge import LegacyModelBridge
 
     monkeypatch.setattr("inference_server.configuration.SAM3_3D_OBJECTS_ENABLED", True)
     app = FastAPI()
@@ -1649,3 +1652,20 @@ def test_lmm_load_failure_of_a_generic_class_is_still_500(legacy_client, fake_st
     r = _lmm_load_failure_status(legacy_client, fake_stat, "SomethingElseError")
 
     assert r.status_code == 500
+
+
+def test_owlv2_text_prompt_limits():
+    from pydantic import ValidationError
+
+    from inference_server.configuration import OWLV2_MAX_TEXT_PROMPTS
+    from inference_server.legacy.entities import OwlV2TextInferenceRequest
+
+    request = {
+        "model_id": "workspace/model",
+        "image": {"type": "url", "value": "https://example.com/image.jpg"},
+    }
+    prompts = ["dog"] * OWLV2_MAX_TEXT_PROMPTS
+    assert OwlV2TextInferenceRequest(**request, text=prompts).text == prompts
+    for invalid in [prompts + ["cat"], ["a" * 1025]]:
+        with pytest.raises(ValidationError):
+            OwlV2TextInferenceRequest(**request, text=invalid)

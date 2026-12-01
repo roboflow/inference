@@ -1,4 +1,4 @@
-from typing import List, Optional, Union
+from typing import Annotated, List, Optional, Union
 
 from pydantic import BaseModel, Field, validator
 
@@ -10,7 +10,7 @@ from inference.core.entities.requests.inference import (
     BaseRequest,
     InferenceRequestImage,
 )
-from inference.core.env import OWLV2_VERSION_ID
+from inference.core.env import OWLV2_MAX_TEXT_PROMPTS, OWLV2_VERSION_ID
 
 
 class TrainBox(BaseModel):
@@ -38,7 +38,9 @@ class OwlV2TextInferenceRequest(DynamicClassBaseInferenceRequest):
     """Detect the supplied text queries with pretrained or uploaded OWLv2 weights."""
 
     model_id: str = Field(min_length=1, pattern=r"^[A-Za-z0-9_-]+/[A-Za-z0-9_-]+$")
-    text: List[str] = Field(min_length=1)
+    text: List[Annotated[str, Field(max_length=1024)]] = Field(
+        min_length=1, max_length=OWLV2_MAX_TEXT_PROMPTS
+    )
     confidence: float = Field(default=0.1, ge=0, le=1)
 
 

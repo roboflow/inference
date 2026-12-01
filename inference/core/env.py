@@ -256,6 +256,7 @@ GAZE_VERSION_ID = os.getenv("GAZE_VERSION_ID", "L2CS")
 GAZE_MODEL_ID = f"gaze/{GAZE_VERSION_ID}"
 
 # OWLv2 version ID, default is "owlv2-large-patch14-ensemble"
+OWLV2_MAX_TEXT_PROMPTS = int(os.getenv("OWLV2_MAX_TEXT_PROMPTS", 64))
 OWLV2_VERSION_ID = os.getenv("OWLV2_VERSION_ID", "owlv2-large-patch14-ensemble")
 
 # OWLv2 image cache size, default is 10000 since each image has max <MAX_DETECTIONS> boxes at ~4kb each
