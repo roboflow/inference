@@ -20,6 +20,7 @@ from inference_server.legacy.bridge import Route
 from inference_server.legacy.entities import (
     ActionRecognitionInferenceResponse,
     ActionRecognitionPrediction,
+    Confidence,
 )
 from inference_server.legacy.errors import LegacyHTTPError
 from inference_server.legacy.video import (
@@ -104,6 +105,7 @@ async def classify_video(
     video_value: Any,
     class_filter: Optional[List[str]],
     prompt: Optional[str] = None,
+    confidence: Optional[Confidence] = None,
 ) -> ActionRecognitionInferenceResponse:
     """Classify the actions in a clip with the model behind ``route``.
 
@@ -128,6 +130,7 @@ async def classify_video(
             all of them.
         prompt: Instruction for zero-shot Cosmos 3, sent to the model only
             when given; ``None`` keeps the model's own.
+        confidence: Optional prediction threshold for models that score spans.
 
     Returns:
         The classified ranges covering the clip, sorted by start frame and
@@ -173,10 +176,15 @@ async def classify_video(
                 }
                 if prompt is not None:
                     params["prompt"] = prompt
+                if confidence is not None:
+                    params["confidence"] = confidence
                 segments = await bridge.infer_params_only(
                     route, api_key, ACTION_RECOGNITION_ACTION, params
                 )
-                merge_window_segments(
+                # Off the event loop: a low confidence threshold can return one
+                # span per frame and class, and merging them is quadratic.
+                await asyncio.to_thread(
+                    merge_window_segments,
                     timeline=timeline,
                     frame_numbers=window.frame_indices[: len(frames)],
                     segments=segments,

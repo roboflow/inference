@@ -18,6 +18,90 @@ for contributor and maintainer responsibilities.
 
 ### Execution engine
 
+- **`WorkflowImageData.has_video_metadata()`** (engine `1.18.0`). The new method
+  tells video metadata supplied by the image's producer from the placeholder
+  that `WorkflowImageData.video_metadata` returns for an image without metadata
+  (frame 0 at 30 FPS). Blocks that derive time from video metadata can use it to
+  pick another clock for such images. Compilation and execution of existing
+  Workflows do not change. A block that calls the method must declare
+  `>=1.18.0` in `get_execution_engine_compatibility()`; Rate Limiter v2 does.
+
+### Added
+
+- **Rate Limiter v2** (`roboflow_core/rate_limiter@v2`, requires engine
+  `>=1.18.0`). v1 is unchanged. v2 picks the clock for the cooldown from
+  `video_reference_image`:
+  - no reference image, or an image without video metadata: wall-clock time.
+    v1 reads the placeholder metadata such an image reports (frame 0 at 30 FPS),
+    so its time never advances and it suppresses `next_steps` on every run after
+    the first. This shows in long-running engines (InferencePipeline, WebRTC)
+    when the reference image comes from a step that builds a new image, such as
+    `stitch_images@v1`, `grid_visualization@v1` or `dynamic_crop@v1`;
+  - a frame from a video file with a known, non-zero FPS: video time
+    (`frame_number / fps`), as in v1;
+  - a stream frame, a frame whose source is unknown, or a video file without
+    FPS: the frame timestamp, as Time in Zone and Velocity do. v1 times stream
+    frames that report FPS by `frame_number / fps`, so on a stream processed
+    below its declared FPS v2 lets `next_steps` run more often than v1, at the
+    configured wall-clock interval.
+
+  Elapsed time is compared with the cooldown at microsecond precision, so a
+  frame landing exactly on the cooldown (for example every frame at 10 FPS with
+  a 0.1 s cooldown) passes, as in v1.
+- Stabilize Detections v2 measures motion from bounding-box centers, so changes
+  in box size alone no longer move the predicted box during detection gaps.
+- Detections Merge v2 preserves the input image frame so merged boxes can be
+  returned in root-image coordinates. Empty results keep image dimensions.
+- Time in Zone v4 preserves the original entry time when reset is disabled,
+  regardless of whether detections outside the zone are kept in the output.
+
+
+### Changed
+
+- **Credential properties are marked `private` in their manifests.** This covers
+  S3 sink `aws_access_key_id` and `aws_secret_access_key`, ONVIF `camera_password`,
+  the `password` of the MQTT writer (v1, v2), OPC writer, Microsoft SQL Server and
+  PostgreSQL sinks, Kafka producer `headers`, and Webhook `headers` and
+  `query_parameters`. Roboflow's workflow sharing strips private string values, so
+  shared runs stop using the owner's value for the string fields. `headers` and
+  `query_parameters` are objects, which that sharing code leaves alone for now.
+
+### Fixed
+
+- Dynamic Crop and Relative Static Crop clip crop regions to image bounds before
+  slicing pixels or recording origin metadata. Negative coordinates no longer
+  wrap to the opposite edge; Dynamic Crop masks use the same clipped region,
+  and Relative Static Crop video identities describe the visible region.
+- Distance Measurement v1 reports zero when bounding-box projections touch on
+  the selected axis, even when the boxes are separated on the other axis.
+- Buffer v1 rejects a zero or negative `length` when validating a Workflow
+  definition. Previously those values silently produced an empty history.
+- Tensor-native Detections Difference v1 uses per-detection labels for class
+  matching when they are present, including labels that share a class ID.
+- Tensor-native Detections Classes Replacement v1 preserves each detection's
+  replacement label when different text labels share a class ID. Detections
+  Filter reads the per-detection label before the image-level class map.
+- Stitch Images v1 sizes the panorama from both source images, so a positive
+  horizontal or vertical warp offset preserves the nonoverlapping edge.
+- Velocity v1 accepts empty detections without tracker IDs and preserves history
+  for tracks that reappear on later frames.
+- Size Measurement v1 accepts fractional coordinates in reference polygons.
+- `roboflow_core/path_deviation_analytics` v1 and v2, and their tensor variants,
+  now convert `triggering_anchor` to `sv.Position`. Every workflow using the
+  block used to fail at runtime with `<anchor> is not supported.`, for example
+  `CENTER is not supported.` for the default anchor.
+- **`private` reaches the schema of Email v2, Twilio v1 and v2, and Qwen VLM v1 to
+  v4.** Email `sender_email_password`, Twilio `twilio_auth_token`, Twilio v2
+  `twilio_account_sid` and Qwen `api_key` declared `private=True` next to
+  `json_schema_extra`, which Pydantic ignores, so the flag never reached the
+  manifest. It now lives in `json_schema_extra`.
+  
+## `0.3.0`
+
+Bundled execution engine: `1.17.4`.
+
+### Execution engine
+
 - **Custom Python requests to Modal no longer follow redirects.** The syntax
   check and the HTTP execution request to the Modal `execute-block` endpoint,
   and the websocket connection to `wsapp`, used to follow a 3xx response and
@@ -82,6 +166,10 @@ for contributor and maintainer responsibilities.
     Query-language operations can opt in to this behavior by setting
     `stop_chain_on_none_result = True` on their operation definition class.
 
+- Action Recognition Visualization (`roboflow_core/action_recognition_visualization@v1`) draws the results of Action Recognition Model `@v2` on its video from the original `image` and the model's `predictions` (`action_recognition_result`). `live` display shows the current frame with a strip of the last `history_seconds`: one lane per class, a bar per action range and a hatched zone for frames not analyzed yet. Its badge names the most recent action on the strip and how long ago it ended, so a quiet latest window does not hide it. It keeps no frames. `synchronized` display plays the video late so each label sits on its frame; the delay follows `predictions.analyzed_until_frame` instead of a fixed setting, capped by `max_delay_seconds`, and a badge shows the current delay. It tracks the window ranges from `predictions.analyzed_from_frame` and `predictions.analyzed_until_frame`, so frames in failed or skipped windows show `not_analyzed` instead of "No action" and those gaps are hatched in the strip. Delayed frames are stored compressed within `max_buffer_mb`; a budget that is too small shortens the delay and reports the status `behind` instead of raising. Outputs the image, the displayed frame number, the actions and their frame number, and a status. Implements `close()` to release buffered frames. Needs persistent video state; `synchronized` does not show the delayed tail of a video file.
+  - Model v2 supplies recent successful window ranges and a stream identifier. The display can resume after a conditional step, recover quiet windows, and discard frames from an earlier model configuration.
+  - Synchronized playback respects fractional delay limits and shows late-reported actions when a covered frame is still buffered within the configured limits. The buffer keeps downscaled JPEGs and restores each displayed image to its original dimensions for downstream coordinates. The badge reserves space for the age or delay before drawing action names.
+
 ### Changed
 
 - Anthropic Claude block (v5) defaults `model_version` to `claude-sonnet-5-5`.
@@ -91,6 +179,7 @@ for contributor and maintainer responsibilities.
 
 ### Fixed
 
+- ByteTrack blocks (`roboflow_core/byte_tracker@v1`, `@v2`, `@v3` and their tensor-native variants) initialize a video's tracker at 30 fps when its `VideoMetadata.fps` is missing, zero, negative or not finite, matching the blocks in `core_steps/trackers`. v2 and v3 used to build the tracker with `frame_rate=0`, which makes supervision remove a lost track almost immediately, so an object missed for three frames came back with a new tracker ID and line counters, time in zone and similar logic could miss or double-count it. v1 used to raise `ValueError` on every such frame. The warning is now logged once per `video_identifier`, when its tracker is created, instead of on every frame. Videos that declare a frame rate are unchanged.
 - OpenAI Decisions Switch (`roboflow_core/open_ai_decisions_switch@v1`): the example `context` now holds the `boxes` value that the example `context_operations` reduces, so the block's generated example definition validates. The description states the 0.9 `min_confidence` default and that a probability that is not a number from 0 to 1 runs `default_next_steps`.
 
 - OpenAI Decisions (`roboflow_core/open_ai_decisions@v1`): the description no longer states how the Decisions API bills.
@@ -197,6 +286,8 @@ Bundled execution engine: `1.17.2`.
 
 ### Fixed
 
+- `roboflow_core/detections_nearest_neighbor@v1` accepts empty keypoint
+  prediction sets on the NumPy path and returns no matches for them.
 - Workflows' standalone image codec now reports non-ASCII base64 payloads as
   `WorkflowImageLoadError` instead of allowing a raw `ValueError` to escape.
 - `roboflow_core/embedding_model@v1` no longer crashes in remote step execution. The block passed `api_key_transport` to the `InferenceHTTPClient` constructor, which does not accept it, so every remote run raised `TypeError` before sending a request. The transport now goes through `InferenceConfiguration`, and the request reaches `POST /infer/embeddings` with `WORKFLOWS_REMOTE_API_KEY_TRANSPORT` applied. Hosted serverless does not expose that route, so remote runs against it still fail, now on the HTTP call.
@@ -230,6 +321,18 @@ Bundled execution engine: `1.17.1`.
 
 - Add Claude Fable 5.2 to the Anthropic Claude v5 model options.
 - Add Muse Ember to the Meta VLM v3 model options.
+
+- Detections Combine (`roboflow_core/detections_combine@v1`): when **both**
+  inputs are empty, the combined result now keeps the collection metadata the
+  producers attached (for example `image_dimensions` and parent/root lineage on
+  `sv.Detections.metadata`), so a serialised empty prediction reports the real
+  image width and height instead of `null`. `sv.Detections.merge` discards
+  empty inputs before merging; the block now reconciles collection
+  metadata on those inputs, so agreeing values
+  are preserved and conflicting or asymmetric non-empty metadata dictionaries
+  raise `ValueError` instead of being dropped silently. A bare
+  empty collection contributes no metadata and can be combined with a
+  metadata-bearing empty. Non-empty inputs are unchanged.
 
 ## `0.2.15`
 

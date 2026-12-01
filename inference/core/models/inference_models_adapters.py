@@ -2293,6 +2293,7 @@ class InferenceModelsActionRecognitionAdapter(Model):
         *,
         processing_control: Optional[VideoProcessingControl] = None,
     ) -> ActionRecognitionInferenceResponse:
+        started = perf_counter()
         control = processing_control or VideoProcessingControl(
             timeout_seconds=ACTION_RECOGNITION_PROCESSING_TIMEOUT_SECONDS
         )
@@ -2492,8 +2493,10 @@ class InferenceModelsActionRecognitionAdapter(Model):
                 )
             if decode_state.reached_end:
                 frame_count = decode_state.frame_count
-        timeline.sort(key=lambda entry: (entry.start_frame_idx, entry.class_id))
+            timeline.sort(key=lambda entry: (entry.start_frame_idx, entry.class_id))
+            processing_time = perf_counter() - started
         response = ActionRecognitionInferenceResponse(
+            time=processing_time,
             timeline=timeline,
             source_fps=source_fps,
             frame_count=frame_count,
