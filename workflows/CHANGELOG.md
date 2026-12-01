@@ -16,6 +16,10 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Added
+- Stabilize Detections v2 measures motion from bounding-box centers, so changes
+  in box size alone no longer move the predicted box during detection gaps.
+
 ### Changed
 
 - **Credential properties are marked `private` in their manifests.** This covers
