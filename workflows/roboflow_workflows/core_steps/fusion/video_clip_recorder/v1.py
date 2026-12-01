@@ -649,7 +649,7 @@ class VideoClipRecorderBlockV1(WorkflowBlock):
         # inputs of an HTTP request, so it cannot tell a stream host by itself.
         # Stored metadata only. `video_metadata` above synthesises a default for
         # still images and does not store it, so it cannot answer the second check.
-        if not self._host_manages_block_lifecycle or not image.has_video_metadata:
+        if not self._host_manages_block_lifecycle or not image.has_video_metadata():
             return self._unavailable_anchor(
                 video_identifier=video_identifier,
                 frame_timestamp=frame_timestamp,

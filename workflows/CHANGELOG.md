@@ -18,6 +18,14 @@ for contributor and maintainer responsibilities.
 
 ### Execution engine
 
+- **`WorkflowImageData.has_video_metadata()`** (engine `1.18.0`). The new method
+  tells video metadata supplied by the image's producer from the placeholder
+  that `WorkflowImageData.video_metadata` returns for an image without metadata
+  (frame 0 at 30 FPS). Blocks that derive time from video metadata can use it to
+  pick another clock for such images. Compilation and execution of existing
+  Workflows do not change. A block that calls the method must declare
+  `>=1.18.0` in `get_execution_engine_compatibility()`; Rate Limiter v2 does.
+
 Engine version: `1.18.0` (was `1.17.4`).
 
 - **`host_manages_block_lifecycle` init parameter.** A host sets
@@ -50,6 +58,33 @@ Engine version: `1.18.0` (was `1.17.4`).
   count as anchors. Workflows without a recorder are unaffected.
 
 ### Added
+
+- **Rate Limiter v2** (`roboflow_core/rate_limiter@v2`, requires engine
+  `>=1.18.0`). v1 is unchanged. v2 picks the clock for the cooldown from
+  `video_reference_image`:
+  - no reference image, or an image without video metadata: wall-clock time.
+    v1 reads the placeholder metadata such an image reports (frame 0 at 30 FPS),
+    so its time never advances and it suppresses `next_steps` on every run after
+    the first. This shows in long-running engines (InferencePipeline, WebRTC)
+    when the reference image comes from a step that builds a new image, such as
+    `stitch_images@v1`, `grid_visualization@v1` or `dynamic_crop@v1`;
+  - a frame from a video file with a known, non-zero FPS: video time
+    (`frame_number / fps`), as in v1;
+  - a stream frame, a frame whose source is unknown, or a video file without
+    FPS: the frame timestamp, as Time in Zone and Velocity do. v1 times stream
+    frames that report FPS by `frame_number / fps`, so on a stream processed
+    below its declared FPS v2 lets `next_steps` run more often than v1, at the
+    configured wall-clock interval.
+
+  Elapsed time is compared with the cooldown at microsecond precision, so a
+  frame landing exactly on the cooldown (for example every frame at 10 FPS with
+  a 0.1 s cooldown) passes, as in v1.
+- Stabilize Detections v2 measures motion from bounding-box centers, so changes
+  in box size alone no longer move the predicted box during detection gaps.
+- Detections Merge v2 preserves the input image frame so merged boxes can be
+  returned in root-image coordinates. Empty results keep image dimensions.
+- Time in Zone v4 preserves the original entry time when reset is disabled,
+  regardless of whether detections outside the zone are kept in the output.
 
 - **Video Clip Recorder** (`roboflow_core/video_clip_recorder@v1`). Keeps a rolling
   H.264 buffer of the frames a workflow processes, per `video_identifier`, and
@@ -99,12 +134,6 @@ Engine version: `1.18.0` (was `1.17.4`).
     error. Recording buffers are bounded per stream and are not counted against
     it; the encoder queue holds at most 30 frames and one merged progress
     notification between two frames.
-- Stabilize Detections v2 measures motion from bounding-box centers, so changes
-  in box size alone no longer move the predicted box during detection gaps.
-- Detections Merge v2 preserves the input image frame so merged boxes can be
-  returned in root-image coordinates. Empty results keep image dimensions.
-- Time in Zone v4 preserves the original entry time when reset is disabled,
-  regardless of whether detections outside the zone are kept in the output.
 
 ### Changed
 

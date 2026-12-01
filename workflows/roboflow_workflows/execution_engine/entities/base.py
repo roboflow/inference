@@ -743,16 +743,13 @@ class WorkflowImageData:
         ).decode("ascii")
         return self._base64_image
 
-    @property
     def has_video_metadata(self) -> bool:
-        """Whether video metadata is already stored on this image.
+        """Whether the image carries video metadata supplied by its producer.
 
-        ``True`` when metadata was supplied. ``False`` when it is unset, which
-        is the case for still images. Reading ``video_metadata`` in that case
-        synthesises a default and does not store it; this property does neither.
-
-        Returns:
-            Whether stored video metadata is present.
+        ``video_metadata`` never fails: for an image without metadata (a still image,
+        or a step output built without copying the origin's metadata) it synthesises
+        a placeholder with ``frame_number=0`` and ``fps=30``. Blocks that derive time
+        from video metadata use this check to tell the placeholder from a real frame.
         """
         return self._video_metadata is not None
 
