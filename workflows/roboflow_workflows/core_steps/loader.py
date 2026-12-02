@@ -834,10 +834,16 @@ from roboflow_workflows.core_steps.models.foundation.stability_ai.outpainting.v1
 )
 
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.models.foundation.owlv2.v1 import (
+        OwlV2ModelBlockV1,
+    )
     from roboflow_workflows.core_steps.models.foundation.yolo_world.v1 import (
         YoloWorldModelBlockV1,
     )
 else:
+    from roboflow_workflows.core_steps.models.foundation.owlv2.v1_tensor import (
+        OwlV2ModelBlockV1,
+    )
     from roboflow_workflows.core_steps.models.foundation.yolo_world.v1_tensor import (
         YoloWorldModelBlockV1,
     )
@@ -2022,6 +2028,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         VLMAsClassifierBlockV1,
         VLMAsDetectorBlockV1,
         YoloWorldModelBlockV1,
+        OwlV2ModelBlockV1,
         KeypointVisualizationBlockV1,
         DataAggregatorBlockV1,
         DetectionEventLogBlockV1,
