@@ -13,7 +13,7 @@ import subprocess
 logger = logging.getLogger(__name__)
 
 
-def read_display_rotation(path: str, timeout: float = 5.0) -> int:
+def read_display_rotation(path: str) -> int:
     """Return the first video stream's display rotation in degrees, as ffprobe reports it.
 
     ``-90`` is an iPhone portrait video. Returns 0 when the file has no rotation or
@@ -34,7 +34,7 @@ def read_display_rotation(path: str, timeout: float = 5.0) -> int:
             ],
             capture_output=True,
             text=True,
-            timeout=timeout,
+            timeout=5,
         )
     except FileNotFoundError:
         logger.warning("ffprobe not available; video rotation not read")
