@@ -14,10 +14,15 @@ logger = logging.getLogger(__name__)
 
 
 def read_display_rotation(path: str) -> int:
-    """Return the first video stream's display rotation in degrees, as ffprobe reports it.
+    """Read the first video stream's display rotation, as ffprobe reports it.
 
-    ``-90`` is an iPhone portrait video. Returns 0 when the file has no rotation or
-    ``ffprobe`` cannot read it, which leaves the frames as they are stored.
+    Args:
+        path: Path to a local video file.
+
+    Returns:
+        Rotation in degrees, such as ``-90`` for an iPhone portrait video. ``0`` when
+        the file has no rotation or ``ffprobe`` cannot read it, which leaves the
+        frames as they are stored.
     """
     try:
         result = subprocess.run(
@@ -36,19 +41,23 @@ def read_display_rotation(path: str) -> int:
             text=True,
             timeout=5,
         )
-    except FileNotFoundError:
-        logger.warning("ffprobe not available; video rotation not read")
+    except OSError as error:
+        # Missing or unusable ffprobe: keep the stored orientation, as before.
+        logger.warning("ffprobe could not run; video rotation not read: %s", error)
         return 0
     except subprocess.TimeoutExpired:
         logger.warning("ffprobe timed out; video rotation not read")
         return 0
+
     if result.returncode != 0:
         logger.warning("ffprobe failed: %s", result.stderr.strip())
         return 0
+
     try:
         streams = json.loads(result.stdout).get("streams") or []
         if not streams:
             return 0
+
         stream = streams[0]
         # ffprobe 5+ reports only the display matrix; older versions also
         # copy it into a "rotate" tag.
@@ -61,15 +70,26 @@ def read_display_rotation(path: str) -> int:
     except (ValueError, TypeError, AttributeError) as error:
         logger.warning("Could not parse the video rotation: %s", error)
         return 0
+
     if rotation:
         logger.info("Video rotation detected: %d°", rotation)
     return rotation
 
 
 def upright_quarter_turns(rotation: int) -> int:
-    """Counterclockwise quarter turns (``rot90`` ``k``) that make stored frames upright.
+    """Convert a display rotation into the quarter turns that make stored frames upright.
 
-    Returns 0 for no rotation and for angles that are not quarter turns.
+    Args:
+        rotation: Display rotation in degrees, as ``read_display_rotation`` returns it.
+
+    Returns:
+        Counterclockwise quarter turns, the ``k`` of ``numpy.rot90`` or ``torch.rot90``
+        over the height and width axes. ``0`` for no rotation and for angles that are
+        not quarter turns.
     """
     rotation = round(rotation) % 360
-    return rotation // 90 if rotation % 90 == 0 else 0
+    if rotation % 90:
+        return 0
+
+    quarter_turns = rotation // 90
+    return quarter_turns

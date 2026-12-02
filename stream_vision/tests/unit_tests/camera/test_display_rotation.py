@@ -94,13 +94,34 @@ def test_unreadable_file_has_no_rotation(tmp_path) -> None:
     assert read_display_rotation(str(path)) == 0
 
 
-def test_missing_ffprobe_means_no_rotation(monkeypatch) -> None:
-    def missing(*args, **kwargs):
-        raise FileNotFoundError("ffprobe")
+@pytest.mark.parametrize(
+    "error",
+    [FileNotFoundError("ffprobe"), PermissionError(13, "Permission denied")],
+    ids=["missing", "not executable"],
+)
+def test_unusable_ffprobe_means_no_rotation(monkeypatch, error) -> None:
+    def run(*args, **kwargs):
+        raise error
 
-    monkeypatch.setattr(display_rotation.subprocess, "run", missing)
+    monkeypatch.setattr(display_rotation.subprocess, "run", run)
 
     assert read_display_rotation("video.mp4") == 0
+
+
+@pytest.mark.parametrize("rotation", [-90, 270, 90, -270, 180, -180])
+def test_quarter_turns_match_the_webrtc_worker_rotation(rotation) -> None:
+    # The WebRTC worker turns uploaded videos with cv2.rotate; both readers must
+    # agree. Runs without ffmpeg, so CI pins the direction of every angle.
+    pytest.importorskip("av")
+    from streamvision.webrtc_worker.utils import get_cv2_rotation_code
+
+    stored = np.arange(2 * 3 * 3, dtype=np.uint8).reshape(2, 3, 3)
+
+    turned = np.rot90(stored, upright_quarter_turns(rotation))
+
+    np.testing.assert_array_equal(
+        turned, cv2.rotate(stored, get_cv2_rotation_code(rotation))
+    )
 
 
 @pytest.mark.parametrize(

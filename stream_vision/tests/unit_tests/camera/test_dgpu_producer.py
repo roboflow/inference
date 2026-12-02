@@ -76,17 +76,16 @@ class _FakeSimpleDecoder:
         return SimpleNamespace(width=4, height=2, average_fps=30.0, num_frames=2)
 
 
-def _producer_for(monkeypatch, rotation):
-    pytest.importorskip("torch")
+def _producer_for(monkeypatch, rotation, **kwargs):
     from streamvision.camera import dgpu_producer
 
     fake = SimpleNamespace(
         SimpleDecoder=_FakeSimpleDecoder,
-        OutputColorType=SimpleNamespace(RGBP="RGBP"),
+        OutputColorType=SimpleNamespace(RGBP="RGBP", NATIVE="NATIVE"),
     )
     monkeypatch.setitem(sys.modules, "PyNvVideoCodec", fake)
     monkeypatch.setattr(dgpu_producer, "read_display_rotation", lambda video: rotation)
-    return PyNvVideoCodecFrameProducer("phone.mp4")
+    return PyNvVideoCodecFrameProducer("phone.mp4", **kwargs)
 
 
 def _frames(producer):
@@ -102,8 +101,7 @@ def _frames(producer):
 def test_rotated_file_yields_upright_frames_and_properties(
     monkeypatch, rotation, turns
 ) -> None:
-    import torch
-
+    torch = pytest.importorskip("torch")
     producer = _producer_for(monkeypatch, rotation)
 
     properties = producer.discover_source_properties()
@@ -122,10 +120,14 @@ def test_rotated_file_yields_upright_frames_and_properties(
         assert frame.data_ptr() != stored.data_ptr()
 
 
-def test_unrotated_file_yields_frames_as_stored(monkeypatch) -> None:
-    import torch
-
-    producer = _producer_for(monkeypatch, 0)
+@pytest.mark.parametrize(
+    "rotation,kwargs",
+    [(0, {}), (-90, {"output_color_type": "NATIVE"})],
+    ids=["unrotated file", "rotated file, non-planar output"],
+)
+def test_frames_keep_the_stored_orientation(monkeypatch, rotation, kwargs) -> None:
+    torch = pytest.importorskip("torch")
+    producer = _producer_for(monkeypatch, rotation, **kwargs)
 
     properties = producer.discover_source_properties()
     frames = _frames(producer)

@@ -9,6 +9,7 @@ NVDEC ignores a file's display-matrix rotation (portrait phone video). The produ
 it once and turns each frame upright, as the cv2 file decoder does.
 """
 
+import logging
 from typing import TYPE_CHECKING, Dict, Optional, Tuple, Union
 
 from streamvision.camera.display_rotation import (
@@ -23,6 +24,8 @@ from streamvision.camera.entities import (
 
 if TYPE_CHECKING:
     import torch
+
+logger = logging.getLogger(__name__)
 
 _DEFAULT_OUTPUT_COLOR_TYPE = "RGBP"
 NVDEC_INSTALL_HINT = 'Install it with: pip install "streamvision[nvdec]"'
@@ -66,7 +69,17 @@ class PyNvVideoCodecFrameProducer(VideoFrameProducer):
         self._iterator = iter(self._decoder)
         self._last_frame = None
         self._opened = True
-        self._quarter_turns = upright_quarter_turns(read_display_rotation(video))
+
+        quarter_turns = upright_quarter_turns(read_display_rotation(video))
+        if quarter_turns and output_color_type != _DEFAULT_OUTPUT_COLOR_TYPE:
+            # Turning is only defined for planar CHW frames; NV12 and interleaved
+            # RGB would be scrambled, so they keep the stored orientation.
+            logger.warning(
+                "Video rotation not applied: output color type %s is not planar RGB",
+                output_color_type,
+            )
+            quarter_turns = 0
+        self._quarter_turns = quarter_turns
 
     def isOpened(self) -> bool:
         return self._opened
@@ -88,14 +101,17 @@ class PyNvVideoCodecFrameProducer(VideoFrameProducer):
         if frame is None:
             return False, None
         tensor = torch.from_dlpack(frame)
-        if self._quarter_turns:
-            # Frames are CHW or HW: turn the last two axes. rot90 copies, so the
-            # consumer still gets storage independent of the decoder's surface.
-            return (
-                True,
-                torch.rot90(tensor, self._quarter_turns, dims=(-2, -1)).contiguous(),
-            )
-        return True, tensor.clone()
+        if not self._quarter_turns:
+            frame_copy = tensor.clone()
+            return True, frame_copy
+
+        # Planar CHW: turn the height and width axes. rot90 copies, so the consumer
+        # gets storage independent of the decoder's surface; contiguous() makes a
+        # quarter turn's strided result dense.
+        upright_frame = torch.rot90(
+            tensor, self._quarter_turns, dims=(-2, -1)
+        ).contiguous()
+        return True, upright_frame
 
     def initialize_source_properties(
         self, properties: Dict[str, Union[float, str]]

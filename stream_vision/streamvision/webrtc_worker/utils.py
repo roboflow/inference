@@ -293,7 +293,8 @@ def get_video_rotation(filepath: str) -> int:
         Rotation in degrees (-90, 0, 90, 180, 270) or 0 if not found.
         Negative values indicate counter-clockwise rotation.
     """
-    return read_display_rotation(filepath)
+    rotation = read_display_rotation(filepath)
+    return rotation
 
 
 def get_cv2_rotation_code(rotation: int) -> Optional[int]:
