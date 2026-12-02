@@ -53,7 +53,6 @@ pytestmark = [
         os.getenv("USE_INFERENCE_MODELS", "false").lower() != "true",
         reason="Native oriented object detection requires USE_INFERENCE_MODELS=true",
     ),
-    pytest.mark.skipif(api_key is None, reason="OBB_API_KEY is not set"),
 ]
 
 

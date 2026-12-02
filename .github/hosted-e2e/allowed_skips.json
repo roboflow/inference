@@ -3,7 +3,5 @@
   "tests/inference/hosted_platform_tests/test_workflows.py::test_workflow_run_with_dynamic_blocks[legacy]",
   "tests/inference/hosted_platform_tests/test_workflows.py::test_workflow_run_with_dynamic_blocks[header]",
   "tests/inference/hosted_platform_tests/test_workflows.py::test_workflow_validate_with_dynamic_blocks[legacy]",
-  "tests/inference/hosted_platform_tests/test_workflows.py::test_workflow_validate_with_dynamic_blocks[header]",
-  "tests/inference/hosted_platform_tests/test_rfdetr_obb_models.py::test_infer_from_rfdetr_oriented_object_detection_model_when_valid_response_expected[legacy]",
-  "tests/inference/hosted_platform_tests/test_rfdetr_obb_models.py::test_infer_from_rfdetr_oriented_object_detection_model_when_valid_response_expected[header]"
+  "tests/inference/hosted_platform_tests/test_workflows.py::test_workflow_validate_with_dynamic_blocks[header]"
 ]
