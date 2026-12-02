@@ -155,6 +155,7 @@ SNAKES_RFDETR_SEG_TORCH_STRETCH_URL = "https://storage.googleapis.com/roboflow-t
 SNAKES_RFDETR_SEG_ONNX_STATIC_BS_STRETCH_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/rfdetr-seg-onnx-static-bs-stretch.zip"
 SNAKES_RFDETR_SEG_TORCH_LETTERBOX_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/rfdetr-seg-torch-letterbox.zip"
 SNAKES_RFDETR_SEG_ONNX_STATIC_BS_LETTERBOX_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/rfdetr-seg-onnx-static-bs-letterbox.zip"
+FORKLIFTS_RFDETR_OBB_2XL_ONNX_STATIC_BS_LETTERBOX_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/forklifts-rfdetr-obb-2xl-onnx-static-bs-letterbox-1024.zip"
 SNAKES_RFDETR_SEG_TORCH_CENTER_CROP_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/rfdetr-seg-torch-center-crop.zip"
 SNAKES_RFDETR_SEG_ONNX_STATIC_BS_CENTER_CROP_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/rfdetr-seg-onnx-static-bs-center-crop.zip"
 SNAKES_RFDETR_SEG_TORCH_STATIC_CROP_STRETCH_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/rfdetr-seg-torch-static-crop-stretch.zip"
@@ -234,6 +235,7 @@ RFDETR_SEG_NANO_T4_TRT_PACKAGE_URL = "https://storage.googleapis.com/roboflow-te
 YOLOV8N_640_T4_TRT_PACKAGE_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/yolov8n-640-t4-trt.zip"
 COIN_COUNTING_TRT_PACKAGE_YOLO_V8_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/yolov8-coin-counting-trt-t4-package.zip"
 COIN_COUNTING_TRT_PACKAGE_RF_DETR_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/rfdetr-coin-counting-trt-t4-package.zip"
+FORKLIFTS_RFDETR_OBB_2XL_T4_TRT_PACKAGE_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/forklifts-rfdetr-obb-2xl-t4-trt.zip"
 COIN_COUNTING_TRT_PACKAGE_YOLO_NAS_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/yolo-nas-coin-counting-trt-t4-package.zip"
 COIN_COUNTING_TRT_PACKAGE_YOLO_26_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/yolo26-coin-counting-trt-t4-package.zip"
 
@@ -1379,6 +1381,14 @@ def snakes_rfdetr_seg_onnx_static_bs_letterbox_package() -> str:
 
 
 @pytest.fixture(scope="module")
+def forklifts_rfdetr_obb_onnx_static_bs_letterbox_package() -> str:
+    return download_model_package(
+        model_package_zip_url=FORKLIFTS_RFDETR_OBB_2XL_ONNX_STATIC_BS_LETTERBOX_URL,
+        package_name="forklifts-rfdetr-obb-2xl-onnx-static-bs-letterbox",
+    )
+
+
+@pytest.fixture(scope="module")
 def snakes_rfdetr_seg_torch_center_crop_package() -> str:
     return download_model_package(
         model_package_zip_url=SNAKES_RFDETR_SEG_TORCH_CENTER_CROP_URL,
@@ -1870,6 +1880,14 @@ def rfdetr_coin_counting_trt_package() -> str:
     return download_model_package(
         model_package_zip_url=COIN_COUNTING_TRT_PACKAGE_RF_DETR_URL,
         package_name="coin-counting-rfdetr-trt",
+    )
+
+
+@pytest.fixture(scope="module")
+def forklifts_rfdetr_obb_t4_trt_package() -> str:
+    return download_model_package(
+        model_package_zip_url=FORKLIFTS_RFDETR_OBB_2XL_T4_TRT_PACKAGE_URL,
+        package_name="forklifts-rfdetr-obb-2xl-t4-trt",
     )
 
 
