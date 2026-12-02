@@ -692,18 +692,10 @@ def test_query_rename_declaration_excludes_native_kind():
 
 
 @pytest.mark.parametrize("tensor", [False, True])
-@pytest.mark.parametrize("fusion", ["consensus", "combine"])
 @pytest.mark.parametrize("consumer", ["per_class", "parent_class", "filter"])
 def test_native_colliding_class_ids_keep_row_names_through_filter(
-    monkeypatch, tensor, fusion, consumer
+    monkeypatch, tensor, consumer
 ):
-    from roboflow_workflows.core_steps.fusion.detections_consensus.v1 import (
-        AggregationMode,
-        MaskAggregationMode,
-    )
-    from roboflow_workflows.core_steps.fusion.detections_consensus.v2 import (
-        DetectionsConsensusBlockV2,
-    )
     from roboflow_workflows.core_steps.transformations.detections_combine import (
         v1 as combine,
     )
@@ -723,23 +715,8 @@ def test_native_colliding_class_ids_keep_row_names_through_filter(
         row["parent_id"] = "image"
         source = native_obb_from_inference({**value, "predictions": [row]})
         sources.append(native_obb_to_tensor(source) if tensor else source)
-    if fusion == "combine":
-        module = combine_tensor if tensor else combine
-        merged = module.DetectionsCombineBlockV1().run(*sources)["predictions"]
-    else:
-        merged = DetectionsConsensusBlockV2().run(
-            predictions_batches=[[source] for source in sources],
-            required_votes=1,
-            class_aware=True,
-            iou_threshold=0.5,
-            confidence=0,
-            classes_to_consider=None,
-            required_objects=None,
-            presence_confidence_aggregation=AggregationMode.MAX,
-            detections_merge_confidence_aggregation=AggregationMode.AVERAGE,
-            detections_merge_coordinates_aggregation=AggregationMode.AVERAGE,
-            detections_merge_mask_aggregation=MaskAggregationMode.UNION,
-        )[0]["predictions"]
+    module = combine_tensor if tensor else combine
+    merged = module.DetectionsCombineBlockV1().run(*sources)["predictions"]
     from roboflow_workflows.core_steps.common.query_language.entities.operations import (
         DetectionsProperty,
     )
@@ -855,19 +832,13 @@ def test_compiled_native_perspective_roundtrip_preserves_ordered_subpixel_quad(e
                 "transformed_rect_height": 83,
                 "extend_perspective_polygon_by_detections_anchor": "CENTER",
                 "warp_image": False,
-            },
-            {
-                "type": "roboflow_core/detections_consensus@v2",
-                "name": "consumer",
-                "predictions_batches": ["$steps.warp.corrected_coordinates"],
-                "required_votes": 1,
-            },
+            }
         ],
         "outputs": [
             {
                 "type": "JsonField",
                 "name": "result",
-                "selector": "$steps.consumer.predictions",
+                "selector": "$steps.warp.corrected_coordinates",
                 "coordinates_system": "own",
             }
         ],

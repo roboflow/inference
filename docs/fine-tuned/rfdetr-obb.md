@@ -95,15 +95,7 @@ The existing Detections Merge block fits a union AABB and is not compatible with
 this native kind. Row combination concatenates detections without refitting them.
 Query-language `DetectionsShift` and `DetectionsOffset` are also excluded and reject
 native inputs at execution, because their geometry operations only update AABBs.
-Opt-in `roboflow_core/detections_consensus@v2` compares native footprints using
-rotated IoU and retains the highest-confidence contributor of the selected class,
-including its ordered geometry, front and identity. It reuses v1 voting and class
-selection, with configured confidence aggregation. Its geometry overlap code ports
-Agis Kounelis's [PR #2420](https://github.com/roboflow/inference/pull/2420) at
-`ee7fe5288255df1c8401877feda3ddaca0118eef`. Frozen class policies survive consensus
-and combination, including empty outputs; incompatible policies or mixed tasks
-raise errors. Ordinary tensor inputs remain unsupported by v2; v1 retains its
-existing behavior.
+Detections Consensus does not accept this native kind.
 Dataset writeback and annotation acceptance need the platform's native adapters and
 workspace admission checks; ordinary AABB upload paths are not advertised for OBB.
 
@@ -139,7 +131,7 @@ required by these consumers:
 | --- | --- | --- |
 | `inference-sdk` | first after `1.8.6` | Remote native task dispatch in Workflows and model evaluation |
 | `inference-models` | first after `0.39.10` | Native RF-DETR ONNX/TRT registry/runtime |
-| `roboflow-workflows` | first after `0.2.17` | Canonical native response entities, blocks and consensus v2 |
+| `roboflow-workflows` | first after `0.2.17` | Canonical native response entities and blocks |
 | `inference`, `inference-cpu`, `inference-gpu`, `inference-core` | first after `1.8.6` | HTTP server and model adapters |
 
 ### Build validation before release
