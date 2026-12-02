@@ -5841,3 +5841,57 @@ async def test_infer_from_owlv2_async_preserves_image_order_and_prompts():
         assert request.payload["model_id"] == "workspace/model"
         assert request.payload["confidence"] == 0.2
     assert requests_data[0].payload["image"] != requests_data[1].payload["image"]
+
+
+@mock.patch.object(client, "load_static_inference_input")
+def test_infer_from_owlv2_preserves_image_order_and_prompts(
+    load_static_inference_input_mock: MagicMock,
+    requests_mock: Mocker,
+) -> None:
+    api_url = "http://some.com"
+    http_client = InferenceHTTPClient(api_key="my-api-key", api_url=api_url)
+    load_static_inference_input_mock.return_value = [
+        ("first_image", None),
+        ("second_image", None),
+    ]
+    requests_mock.post(
+        f"{api_url}/owlv2/infer",
+        json=lambda request, _: {"predictions": [request.json()["image"]["value"]]},
+    )
+
+    result = http_client.infer_from_owlv2(
+        ["/some/first.jpg", "/some/second.jpg"],
+        model_id="workspace/model",
+        text_prompts=["a city bus", "dog"],
+        confidence=0.2,
+    )
+
+    assert result == [
+        {"predictions": ["first_image"]},
+        {"predictions": ["second_image"]},
+    ], "Each image must get its own response, in input order"
+    assert len(requests_mock.request_history) == 2
+    for request in requests_mock.request_history:
+        payload = request.json()
+        assert payload["model_id"] == "workspace/model"
+        assert payload["text"] == ["a city bus", "dog"]
+        assert payload["confidence"] == 0.2
+        assert payload["image"]["type"] == "base64"
+
+
+@mock.patch.object(client, "load_static_inference_input")
+def test_infer_from_owlv2_leaves_confidence_to_the_server_when_not_given(
+    load_static_inference_input_mock: MagicMock,
+    requests_mock: Mocker,
+) -> None:
+    api_url = "http://some.com"
+    http_client = InferenceHTTPClient(api_key="my-api-key", api_url=api_url)
+    load_static_inference_input_mock.return_value = [("base64_image", None)]
+    requests_mock.post(f"{api_url}/owlv2/infer", json={"predictions": []})
+
+    result = http_client.infer_from_owlv2(
+        "/some/image.jpg", model_id="workspace/model", text_prompts=["dog"]
+    )
+
+    assert result == [{"predictions": []}]
+    assert "confidence" not in requests_mock.request_history[0].json()
