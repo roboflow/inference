@@ -151,6 +151,7 @@ MODELS_TO_BE_USED = {
         "yolov8n-pose-640": "yolov8n-pose-640",
         "rfdetr-od": "rfdetr-nano",
         "rfdetr-is": "rfdetr-seg-nano",
+        "rfdetr-obb": "paul-guerrie-tang1/obb-for-inference-test-7-rfdetr-obb-preview-2xl-t1",
         "anomaly-foundad": "paul-guerrie-tang1/anomaly-det-algbq-1-foundad-t1",
         "anomaly-patchcore": "paul-guerrie-tang1/anomaly-det-algbq-1-patchcore-t2",
     },
@@ -300,6 +301,16 @@ def rfdetr_od_model_id(platform_environment: PlatformEnvironment) -> str:
 @pytest.fixture(scope="session")
 def rfdetr_is_model_id(platform_environment: PlatformEnvironment) -> str:
     return MODELS_TO_BE_USED[platform_environment]["rfdetr-is"]
+
+
+@pytest.fixture(scope="session")
+def rfdetr_obb_model_id(platform_environment: PlatformEnvironment) -> str:
+    model_id = MODELS_TO_BE_USED[platform_environment].get("rfdetr-obb")
+    if model_id is None:
+        pytest.skip(
+            f"No oriented-box model is registered for {platform_environment.value}"
+        )
+    return model_id
 
 
 @pytest.fixture(scope="session")
