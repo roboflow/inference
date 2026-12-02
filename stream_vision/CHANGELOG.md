@@ -9,7 +9,7 @@ This is the canonical changelog for the `streamvision` package.
 - The NVDEC file producer (`PyNvVideoCodecFrameProducer`) applies a video's
   display-matrix rotation, as the cv2 file decoder already does. Portrait phone
   videos used to reach the Workflow sideways on dGPU hosts. The producer reads the
-  rotation once with `ffprobe` and turns each frame on the GPU; width and height in
+  rotation once with OpenCV and turns each frame on the GPU; width and height in
   the source properties follow the upright frame.
 
 ## `0.2.0`

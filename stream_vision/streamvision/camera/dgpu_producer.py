@@ -6,16 +6,12 @@ consumer independent storage. ``SimpleDecoder`` accepts file sources. Its runtim
 closure includes ``libnvidia-encode`` and requires the NVIDIA ``video`` driver capability.
 
 NVDEC ignores a file's display-matrix rotation (portrait phone video). The producer reads
-it once and turns each frame upright, as the cv2 file decoder does.
+it with OpenCV, as the cv2 file decoder does, and turns each frame upright.
 """
 
-import logging
 from typing import TYPE_CHECKING, Dict, Optional, Tuple, Union
 
-from streamvision.camera.display_rotation import (
-    read_display_rotation,
-    upright_quarter_turns,
-)
+import cv2
 from streamvision.camera.entities import (
     FrameImage,
     SourceProperties,
@@ -24,8 +20,6 @@ from streamvision.camera.entities import (
 
 if TYPE_CHECKING:
     import torch
-
-logger = logging.getLogger(__name__)
 
 _DEFAULT_OUTPUT_COLOR_TYPE = "RGBP"
 NVDEC_INSTALL_HINT = 'Install it with: pip install "streamvision[nvdec]"'
@@ -69,17 +63,7 @@ class PyNvVideoCodecFrameProducer(VideoFrameProducer):
         self._iterator = iter(self._decoder)
         self._last_frame = None
         self._opened = True
-
-        quarter_turns = upright_quarter_turns(read_display_rotation(video))
-        if quarter_turns and output_color_type != _DEFAULT_OUTPUT_COLOR_TYPE:
-            # Turning is only defined for planar CHW frames; NV12 and interleaved
-            # RGB would be scrambled, so they keep the stored orientation.
-            logger.warning(
-                "Video rotation not applied: output color type %s is not planar RGB",
-                output_color_type,
-            )
-            quarter_turns = 0
-        self._quarter_turns = quarter_turns
+        self._quarter_turns = _upright_quarter_turns(video)
 
     def isOpened(self) -> bool:
         return self._opened
@@ -105,9 +89,8 @@ class PyNvVideoCodecFrameProducer(VideoFrameProducer):
             frame_copy = tensor.clone()
             return True, frame_copy
 
-        # Planar CHW: turn the height and width axes. rot90 copies, so the consumer
-        # gets storage independent of the decoder's surface; contiguous() makes a
-        # quarter turn's strided result dense.
+        # RGBP frames are CHW: turn the height and width axes. rot90 copies;
+        # contiguous() makes a quarter turn's strided result dense.
         upright_frame = torch.rot90(
             tensor, self._quarter_turns, dims=(-2, -1)
         ).contiguous()
@@ -154,3 +137,16 @@ class PyNvVideoCodecFrameProducer(VideoFrameProducer):
         self._iterator = None
         self._decoder = None
         self._opened = False
+
+
+def _upright_quarter_turns(video: str) -> int:
+    """Counterclockwise quarter turns (``rot90`` ``k``) that make the stored frames upright."""
+    capture = cv2.VideoCapture(video)
+    try:
+        # Degrees the stored picture turns clockwise for display; 0 when absent.
+        rotation = int(capture.get(cv2.CAP_PROP_ORIENTATION_META))
+    finally:
+        capture.release()
+
+    quarter_turns = (-rotation // 90) % 4 if rotation % 90 == 0 else 0
+    return quarter_turns
