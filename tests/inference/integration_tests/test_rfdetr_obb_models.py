@@ -9,7 +9,8 @@ from tests.inference.integration_tests.conftest import (
     without_api_key_in_header_mode,
 )
 
-api_key = os.environ.get("API_KEY")
+# The model's workspace has its own key (CI: LOAD_TEST_PRODUCTION_API_KEY, the hosted platform tests' production key).
+api_key = os.environ.get("OBB_API_KEY")
 port = os.environ.get("PORT", 9001)
 base_url = os.environ.get("BASE_URL", "http://localhost")
 
@@ -47,10 +48,13 @@ def assert_native_obb_response(response: requests.Response) -> None:
         assert abs(_wrapped(prediction["obb"][4] - obb[4])) < 0.01
 
 
-pytestmark = pytest.mark.skipif(
-    os.getenv("USE_INFERENCE_MODELS", "false").lower() != "true",
-    reason="Native oriented object detection requires USE_INFERENCE_MODELS=true",
-)
+pytestmark = [
+    pytest.mark.skipif(
+        os.getenv("USE_INFERENCE_MODELS", "false").lower() != "true",
+        reason="Native oriented object detection requires USE_INFERENCE_MODELS=true",
+    ),
+    pytest.mark.skipif(api_key is None, reason="OBB_API_KEY is not set"),
+]
 
 
 def test_rfdetr_obb_via_v1_endpoint(

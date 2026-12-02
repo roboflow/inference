@@ -1,4 +1,5 @@
 import math
+import os
 
 import cv2
 import numpy as np
@@ -61,6 +62,15 @@ ORIENTED_OBJECT_DETECTION_WORKFLOW = {
 }
 
 
+@pytest.fixture
+def obb_api_key() -> str:
+    """The model's workspace has its own key (CI: LOAD_TEST_PRODUCTION_API_KEY, the hosted platform tests' one)."""
+    api_key = os.environ.get("OBB_API_KEY")
+    if api_key is None:
+        pytest.skip("OBB_API_KEY is not set")
+    return api_key
+
+
 @pytest.fixture(scope="module")
 def forklift_and_scissor_lift_image() -> np.ndarray:
     response = requests.get(IMAGE_URL, timeout=60)
@@ -80,7 +90,7 @@ def _wrapped(angle: float) -> float:
 )
 def test_oriented_object_detection_workflow(
     model_manager: ModelManagerModelsProvider,
-    roboflow_api_key: str,
+    obb_api_key: str,
     forklift_and_scissor_lift_image: np.ndarray,
 ) -> None:
     # given
@@ -88,7 +98,7 @@ def test_oriented_object_detection_workflow(
         workflow_definition=ORIENTED_OBJECT_DETECTION_WORKFLOW,
         init_parameters={
             "workflows_core.model_manager": model_manager,
-            "workflows_core.api_key": roboflow_api_key,
+            "workflows_core.api_key": obb_api_key,
             "workflows_core.step_execution_mode": StepExecutionMode.LOCAL,
         },
         max_concurrent_steps=WORKFLOWS_MAX_CONCURRENT_STEPS,
