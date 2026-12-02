@@ -2,7 +2,7 @@
 
 from typing import List, Literal, Optional, Union
 
-from pydantic import ConfigDict, Field
+from pydantic import ConfigDict, Field, PositiveInt
 from roboflow_workflows.core_steps.common.entities import StepExecutionMode
 from roboflow_workflows.core_steps.common.oriented import (
     native_obb_from_inference,
@@ -22,9 +22,13 @@ from roboflow_workflows.execution_engine.entities.base import (
     WorkflowImageData,
 )
 from roboflow_workflows.execution_engine.entities.types import (
+    FLOAT_ZERO_TO_ONE_KIND,
     IMAGE_KIND,
+    INTEGER_KIND,
+    LIST_OF_VALUES_KIND,
     ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
     ROBOFLOW_MODEL_ID_KIND,
+    FloatZeroToOne,
     ImageInputField,
     RoboflowModelField,
     Selector,
@@ -75,14 +79,22 @@ class BlockManifest(WorkflowBlockManifest):
     type: Literal["roboflow_core/roboflow_oriented_object_detection_model@v1"]
     images: Selector(kind=[IMAGE_KIND]) = ImageInputField
     model_id: Union[Selector(kind=[ROBOFLOW_MODEL_ID_KIND]), str] = RoboflowModelField
-    confidence: float = Field(
-        default=0.5, ge=0, le=1, description="Minimum sigmoid class confidence."
+    confidence: Union[FloatZeroToOne, Selector(kind=[FLOAT_ZERO_TO_ONE_KIND])] = Field(
+        default=0.5,
+        description="Minimum sigmoid class confidence.",
+        examples=[0.5, "$inputs.confidence"],
     )
-    max_detections: int = Field(
-        default=300, gt=0, description="Maximum native detections per image."
+    max_detections: Union[PositiveInt, Selector(kind=[INTEGER_KIND])] = Field(
+        default=300,
+        description="Maximum native detections per image.",
+        examples=[300, "$inputs.max_detections"],
     )
-    class_filter: Optional[List[str]] = Field(
-        default=None, description="Optional frozen class names to retain."
+    class_filter: Union[Optional[List[str]], Selector(kind=[LIST_OF_VALUES_KIND])] = (
+        Field(
+            default=None,
+            description="Optional frozen class names to retain.",
+            examples=[["forklift"], "$inputs.class_filter"],
+        )
     )
 
     @classmethod

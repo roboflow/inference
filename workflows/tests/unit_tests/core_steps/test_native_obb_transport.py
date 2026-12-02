@@ -1132,6 +1132,50 @@ def test_native_model_block_refuses_hosted_remote_steps(monkeypatch):
         )
 
 
+def test_native_model_block_takes_thresholds_and_class_filter_from_inputs():
+    """Like other model blocks, numeric thresholds and the class filter can come from workflow inputs."""
+    from roboflow_workflows.core_steps.models.roboflow.oriented_object_detection import (
+        v1,
+    )
+
+    manifest = v1.BlockManifest.model_validate(
+        {
+            "type": "roboflow_core/roboflow_oriented_object_detection_model@v1",
+            "name": "model",
+            "images": "$inputs.image",
+            "model_id": "$inputs.model_id",
+            "confidence": "$inputs.confidence",
+            "max_detections": "$inputs.max_detections",
+            "class_filter": "$inputs.class_filter",
+        }
+    )
+
+    assert (manifest.confidence, manifest.max_detections, manifest.class_filter) == (
+        "$inputs.confidence",
+        "$inputs.max_detections",
+        "$inputs.class_filter",
+    )
+
+
+@pytest.mark.parametrize("field,value", [("confidence", 1.5), ("max_detections", 0)])
+def test_native_model_block_still_validates_literal_values(field, value):
+    from pydantic import ValidationError
+    from roboflow_workflows.core_steps.models.roboflow.oriented_object_detection import (
+        v1,
+    )
+
+    with pytest.raises(ValidationError):
+        v1.BlockManifest.model_validate(
+            {
+                "type": "roboflow_core/roboflow_oriented_object_detection_model@v1",
+                "name": "model",
+                "images": "$inputs.image",
+                "model_id": "workspace/model",
+                field: value,
+            }
+        )
+
+
 def test_native_model_block_declares_hosted_remote_steps_unsupported():
     from roboflow_workflows.core_steps.common.entities import StepExecutionMode
     from roboflow_workflows.core_steps.models.roboflow.oriented_object_detection import (

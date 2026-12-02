@@ -32,6 +32,7 @@ ORIENTED_OBJECT_DETECTION_WORKFLOW = {
     "inputs": [
         {"type": "WorkflowImage", "name": "image"},
         {"type": "WorkflowParameter", "name": "model_id", "default_value": MODEL_ID},
+        {"type": "WorkflowParameter", "name": "confidence", "default_value": 0.5},
     ],
     "steps": [
         {
@@ -39,7 +40,7 @@ ORIENTED_OBJECT_DETECTION_WORKFLOW = {
             "name": "model",
             "images": "$inputs.image",
             "model_id": "$inputs.model_id",
-            "confidence": 0.5,
+            "confidence": "$inputs.confidence",
         },
         {
             "type": "roboflow_core/oriented_box_visualization@v1",
