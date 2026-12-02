@@ -1,7 +1,7 @@
 """Google Gemini workflow block (v7).
 
 Same surface as v6, plus ``on_selected_model_discontinuation``: a model
-Google retired stays a valid ``model_version`` value and is either run on
+Google retires stays a valid ``model_version`` value and is either run on
 its successor from ``DISCONTINUED_MODEL_SUCCESSORS`` or rejected.
 
 Like v6, it decodes the model answer inside the block: object-detection,
@@ -257,23 +257,26 @@ MODEL_DISCONTINUATION_POLICIES_METADATA = {
     },
 }
 
+# Placeholder: Google still serves every model this block version offers.
+# When Google retires one of them:
+#   1. delete the model from `GEMINI_MODELS` above,
+#   2. add `"<retired model>": "<successor model>"` below, using the same
+#      values `model_version` takes.
+# The retired value stays valid for `model_version`, so saved workflows keep
+# compiling, and `on_selected_model_discontinuation` decides what the block
+# does with it. A successor that is retired later gets its own entry: the chain
+# is followed to the model still served. Do not add models retired before this
+# block version existed - no workflow using this version can hold them.
 DISCONTINUED_MODEL_SUCCESSORS: Dict[str, str] = {}
-"""Models Google no longer serves, mapped to the model that replaces each.
 
-To retire a model: delete its entry from the models list above and add
-``"<retired id>": "<successor id>"`` here. The retired id stays a valid
-``model_version`` value, so saved workflows keep compiling. A successor may be
-retired later - give it its own entry and the chain is followed to the end.
-"""
-
-SELECTABLE_MODEL_VERSION_IDS = [*MODEL_VERSION_IDS, *DISCONTINUED_MODEL_SUCCESSORS]
+SELECTABLE_MODEL_VERSIONS = [*MODEL_VERSION_IDS, *DISCONTINUED_MODEL_SUCCESSORS]
 
 
 def get_model_successor(model_version: str) -> str:
     """Follow the discontinuation chain to the model Google still serves.
 
     Args:
-        model_version: Model identifier selected in the workflow.
+        model_version: Value of `model_version` selected in the workflow.
 
     Returns:
         The last successor in ``DISCONTINUED_MODEL_SUCCESSORS``, or
@@ -293,7 +296,7 @@ def resolve_model_version(
     """Pick the model to call, applying the discontinuation policy.
 
     Args:
-        model_version: Model identifier selected in the workflow.
+        model_version: Value of `model_version` selected in the workflow.
         on_selected_model_discontinuation: ``substitute_with_successor`` or
             ``raise_error``.
 
@@ -323,6 +326,7 @@ def resolve_model_version(
     return successor
 
 
+# Discontinued models stay in the drop-down data, marked so the UI can hide them.
 MODEL_VERSION_METADATA = {
     **MODEL_VERSION_METADATA,
     **{
@@ -399,10 +403,11 @@ You can specify arbitrary text prompts or predefined ones, the block supports th
 ## Version Differences
 
 This version (v7) adds `on_selected_model_discontinuation`. Google retires
-models over time; a retired model stays a valid `model_version` value, and this
-field decides what happens to it: `substitute_with_successor` (default) runs the
-model that replaced it, `raise_error` fails the step. Earlier versions drop a
-retired model from their options, which breaks every workflow that selected it.
+models over time. From this version on, a retired model stays a valid
+`model_version` value, and the field decides what happens to it:
+`substitute_with_successor` (default) runs the model that replaced it,
+`raise_error` fails the step. Earlier versions drop a retired model from their
+options, which breaks every workflow that selected it.
 
 Instance segmentation is available for supported Gemini 4 models. It uses lossless PNG
 images up to 1600 pixels on the long edge and normalized YX polygons with
@@ -614,11 +619,11 @@ class BlockManifest(WorkflowBlockManifest):
     )
     model_version: Union[
         Selector(kind=[STRING_KIND]),
-        Literal[tuple(SELECTABLE_MODEL_VERSION_IDS)],
+        Literal[tuple(SELECTABLE_MODEL_VERSIONS)],
     ] = Field(
         default="gemini-3.1-pro-preview",
-        description="Model to be used. A model the provider discontinued stays accepted - "
-        "see `on_selected_model_discontinuation`.",
+        description="Model to be used. A model the provider discontinues later "
+        "stays accepted - see `on_selected_model_discontinuation`.",
         examples=["gemini-3.1-pro-preview", "$inputs.gemini_model"],
         json_schema_extra={
             "values_metadata": MODEL_VERSION_METADATA,

@@ -50,6 +50,7 @@ PROXY_BLOCKS = [
     (".models.foundation.qwen_vlm.v2", "QwenVlmBlockV2"),
     (".models.foundation.qwen_vlm.v3", "QwenVlmBlockV3"),
     (".models.foundation.qwen_vlm.v4", "QwenVlmBlockV4"),
+    (".models.foundation.qwen_vlm.v5", "QwenVlmBlockV5"),
 ]
 
 

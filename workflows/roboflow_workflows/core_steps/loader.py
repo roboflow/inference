@@ -601,6 +601,9 @@ from roboflow_workflows.core_steps.models.foundation.google_gemma.v3 import (
 from roboflow_workflows.core_steps.models.foundation.google_gemma.v4 import (
     GoogleGemmaBlockV4,
 )
+from roboflow_workflows.core_steps.models.foundation.google_gemma.v5 import (
+    GoogleGemmaBlockV5,
+)
 
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.models.foundation.google_vision_ocr.v1 import (
@@ -620,6 +623,9 @@ from roboflow_workflows.core_steps.models.foundation.kimi_openrouter.v2 import (
 from roboflow_workflows.core_steps.models.foundation.kimi_openrouter.v3 import (
     KimiOpenrouterBlockV3,
 )
+from roboflow_workflows.core_steps.models.foundation.kimi_openrouter.v4 import (
+    KimiOpenrouterBlockV4,
+)
 from roboflow_workflows.core_steps.models.foundation.llama_vision.v1 import (
     LlamaVisionBlockV1,
 )
@@ -633,8 +639,12 @@ from roboflow_workflows.core_steps.models.foundation.lmm_classifier.v1 import (
 from roboflow_workflows.core_steps.models.foundation.meta_vlm.v1 import MetaVlmBlockV1
 from roboflow_workflows.core_steps.models.foundation.meta_vlm.v2 import MetaVlmBlockV2
 from roboflow_workflows.core_steps.models.foundation.meta_vlm.v3 import MetaVlmBlockV3
+from roboflow_workflows.core_steps.models.foundation.meta_vlm.v4 import MetaVlmBlockV4
 from roboflow_workflows.core_steps.models.foundation.mistral_vlm.v1 import (
     MistralVlmBlockV1,
+)
+from roboflow_workflows.core_steps.models.foundation.mistral_vlm.v2 import (
+    MistralVlmBlockV2,
 )
 
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
@@ -734,8 +744,10 @@ from roboflow_workflows.core_steps.models.foundation.qwen_vlm.v1 import QwenVlmB
 from roboflow_workflows.core_steps.models.foundation.qwen_vlm.v2 import QwenVlmBlockV2
 from roboflow_workflows.core_steps.models.foundation.qwen_vlm.v3 import QwenVlmBlockV3
 from roboflow_workflows.core_steps.models.foundation.qwen_vlm.v4 import QwenVlmBlockV4
+from roboflow_workflows.core_steps.models.foundation.qwen_vlm.v5 import QwenVlmBlockV5
 from roboflow_workflows.core_steps.models.foundation.zai_vlm.v1 import ZaiVlmBlockV1
 from roboflow_workflows.core_steps.models.foundation.zai_vlm.v2 import ZaiVlmBlockV2
+from roboflow_workflows.core_steps.models.foundation.zai_vlm.v3 import ZaiVlmBlockV3
 
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.models.foundation.seg_preview.v1 import (
@@ -2088,11 +2100,14 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         MetaVlmBlockV1,
         MetaVlmBlockV2,
         MetaVlmBlockV3,
+        MetaVlmBlockV4,
         MistralVlmBlockV1,
+        MistralVlmBlockV2,
         GoogleGemmaBlockV1,
         GoogleGemmaBlockV2,
         GoogleGemmaBlockV3,
         GoogleGemmaBlockV4,
+        GoogleGemmaBlockV5,
         ImageSlicerBlockV2,
         Cosmos3EdgeBlockV1,
         Qwen25VLBlockV1,
@@ -2105,12 +2120,15 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         QwenVlmBlockV2,
         QwenVlmBlockV3,
         QwenVlmBlockV4,
+        QwenVlmBlockV5,
         ZaiVlmBlockV1,
         ZaiVlmBlockV2,
+        ZaiVlmBlockV3,
         OpenAICompatibleBlockV1,
         KimiOpenRouterBlockV1,
         KimiOpenrouterBlockV2,
         KimiOpenrouterBlockV3,
+        KimiOpenrouterBlockV4,
         OpenRouterBlockV1,
         OpenRouterBlockV2,
         OpenRouterBlockV3,

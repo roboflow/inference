@@ -18,9 +18,9 @@ for contributor and maintainer responsibilities.
 
 ### Added
 
-- Anthropic Claude v6 (`roboflow_core/anthropic_claude@v6`), Google Gemini v7 (`roboflow_core/google_gemini@v7`), OpenAI v8 (`roboflow_core/open_ai@v8`) and SpaceXAI v4 (`roboflow_core/spacexai@v4`) add `on_selected_model_discontinuation`.
-  A model the provider retired stays a valid `model_version` value. `substitute_with_successor` (default) runs the model that replaced it; `raise_error` fails the step, at compilation for a fixed value and at execution for a value provided as input.
-  Each block keeps its own `DISCONTINUED_MODEL_SUCCESSORS` table. Claude v6 maps the retired `claude-sonnet-4-5` to `claude-sonnet-4-6`; the other three tables are empty.
+- Ten new block versions add `on_selected_model_discontinuation`: Anthropic Claude v6 (`roboflow_core/anthropic_claude@v6`), Google Gemini v7 (`roboflow_core/google_gemini@v7`), OpenAI v8 (`roboflow_core/open_ai@v8`), SpaceXAI v4 (`roboflow_core/spacexai@v4`), Kimi v4 (`roboflow_core/kimi_openrouter@v4`), Google Gemma v5 (`roboflow_core/google_gemma@v5`), Meta v4 (`roboflow_core/meta_vlm@v4`), Mistral v2 (`roboflow_core/mistral_vlm@v2`), Z.ai v3 (`roboflow_core/zai_vlm@v3`) and Qwen v5 (`roboflow_core/qwen_vlm@v5`, OpenRouter backend).
+  From these versions on, a model the provider retires stays a valid value of the model field. `substitute_with_successor` (default) runs the model that replaced it; `raise_error` fails the step, at compilation for a fixed value and at execution for a value provided as input.
+  Each block keeps its own `DISCONTINUED_MODEL_SUCCESSORS` table. All tables start empty; to retire a model, remove it from the block's model list and add it to the table.
 
 - The OWLv2 Model block (`roboflow_core/owlv2_model@v1`) detects objects with an uploaded model and text prompts from each request.
   Local execution calls `ModelsProvider.run_owlv2_text`. Remote execution calls `InferenceHTTPClient.infer_from_owlv2`.
