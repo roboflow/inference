@@ -14,6 +14,17 @@
 - `oriented_boxes.class_heading` in a package's `inference_config.json`: the oriented-box model's class heading
   policy, frozen at training.
 
+## `0.40.2`
+
+### Added
+
+- `ONNXRUNTIME_INTRA_OP_NUM_THREADS` and `ONNXRUNTIME_ALLOW_SPINNING` set the
+  intra-op thread count and busy-waiting of every ONNX model session. By default
+  each session starts one thread per physical core and those threads spin, so
+  several models running on the CPU in one process oversubscribe it. Unset, both
+  keep onnxruntime's defaults. All ONNX model loaders now create their sessions
+  through `create_onnx_inference_session`, which applies them.
+
 ## `0.40.0`
 
 ### Added
