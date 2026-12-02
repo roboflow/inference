@@ -2,8 +2,30 @@
 
 ## Unreleased
 
-- Require Python 3.11–3.13 and Pillow 13 on all supported interpreters.
-- On JetPack 6.2, use the Python 3.12 Docker image or install the JP6 extras with the matching native [CUDA wheels](getting-started/installation.md#jetpack-62-on-orin-cuda-126).
+### Changed
+
+- Dropped Python 3.10 support after interpreter EOL.
+
+## `0.41.0`
+
+### Added
+
+- RF-DETR oriented object detection (preview, RF-DETR 2X Large): task `oriented-object-detection` (also registered
+  as `obb-detection`, the training task name) for the `onnx` and `trt` backends, as
+  `RFDetrForOrientedObjectDetectionONNX` and `RFDetrForOrientedObjectDetectionTRT`. They return
+  `[cx, cy, width, height, theta]` boxes in original-image pixels (clockwise radians), with each class's front
+  along the box's +x axis where the class has one. Preprocessing follows the package's declared `letterbox` or
+  `center-crop` resize; other resize modes are refused. As for the other models, NumPy images are BGR and tensors
+  RGB unless `input_color_format` says otherwise. The ONNX model runs on the TensorRT, CUDA or CPU execution
+  provider. See the [model page](models/rfdetr-oriented-object-detection.md).
+- `ObjectDetectionModelWithOrientedBoxes`: base class for models that predict rotated boxes. It is not an
+  `ObjectDetectionModel`, so code that expects axis-aligned `Detections` does not pick such a model up.
+- `OrientedDetections`: the prediction of those models. It stores `obb`, `class_id`, `confidence` and an optional
+  `heading` flag per box (the box's +x axis points to the object's front); `xyxyxyxy` (ordered corners) and `xyxy`
+  (axis-aligned bounds) are derived from `obb`. `to_supervision()` puts the corners, `obb` and `heading` in `data`.
+- `oriented_boxes.class_heading` in a package's `inference_config.json`: the RF-DETR oriented-box model's class
+  heading policy (which classes have a front), frozen at training. Each `OrientedDetections` of that model carries
+  it in `image_metadata["class_heading"]`.
 
 ## `0.40.2`
 
