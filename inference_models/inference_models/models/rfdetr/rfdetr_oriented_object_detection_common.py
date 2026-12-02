@@ -240,8 +240,8 @@ class RFDetrForOrientedObjectDetectionBase(ObjectDetectionModel):
         """Apply the package's resize (letterbox or center crop) and ImageNet normalization, as in training.
 
         Args:
-            images: RGB uint8 HWC NumPy images or CHW tensors; lists/batches accepted.
-            **kwargs: input_color_format may explicitly be rgb or bgr.
+            images: uint8 HWC NumPy images (BGR, as cv2 reads them) or CHW tensors (RGB); lists/batches accepted.
+            **kwargs: input_color_format ("rgb" or "bgr") overrides that default channel order.
 
         Returns:
             Float32 BCHW array and exact per-image inverse transform metadata.
@@ -252,11 +252,15 @@ class RFDetrForOrientedObjectDetectionBase(ObjectDetectionModel):
             raise ValueError("Native OBB requires a nonempty image batch")
         arrays, metas = [], []
         for image in images:
+            # The library's convention: NumPy images are BGR and tensors RGB unless the caller says otherwise.
+            color_format = kwargs.get("input_color_format") or (
+                "rgb" if isinstance(image, torch.Tensor) else "bgr"
+            )
             if isinstance(image, torch.Tensor):
                 image = image.detach().cpu().permute(1, 2, 0).numpy()
             if image.dtype != np.uint8 or image.ndim != 3 or image.shape[2] != 3:
                 raise ValueError("Native OBB requires uint8 three-channel images")
-            if kwargs.get("input_color_format", "rgb") == "bgr":
+            if color_format == "bgr":
                 image = image[:, :, ::-1]
             original_height, original_width = image.shape[:2]
             image, crop = apply_pre_processing_to_numpy_image(

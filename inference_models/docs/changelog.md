@@ -9,7 +9,8 @@
   `RFDetrForOrientedObjectDetectionONNX` and `RFDetrForOrientedObjectDetectionTRT`. They return
   `OrientedDetections`: `[cx, cy, width, height, theta]` boxes in original-image pixels (clockwise radians), with
   each class's front along the box's +x axis where the class has one. Preprocessing follows the package's declared
-  `letterbox` or `center-crop` resize; other resize modes are refused. The ONNX model runs on the TensorRT, CUDA or
+  `letterbox` or `center-crop` resize; other resize modes are refused. As for the other models, NumPy images are BGR
+  and tensors RGB unless `input_color_format` says otherwise. The ONNX model runs on the TensorRT, CUDA or
   CPU execution provider. See the [model page](models/rfdetr-oriented-object-detection.md).
 - `oriented_boxes.class_heading` in a package's `inference_config.json`: the oriented-box model's class heading
   policy, frozen at training.

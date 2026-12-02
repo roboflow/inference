@@ -226,7 +226,8 @@ def test_matches_producer_letterbox_pixels_and_inverts_target_geometry(
         np.arange(height * width * 3, dtype=np.uint32).reshape(height, width, 3) % 251
     ).astype(np.uint8)
     model = package(tmp_path, box=(*[value / 64 for value in transformed], 0.3))
-    inputs, _ = model.pre_process([image])
+    # The producer letterboxes RGB images.
+    inputs, _ = model.pre_process([image], input_color_format="rgb")
     rgb = np.rint(
         (
             inputs[0].transpose(1, 2, 0) * np.array([0.229, 0.224, 0.225])
@@ -240,6 +241,46 @@ def test_matches_producer_letterbox_pixels_and_inverts_target_geometry(
     assert result.obb[0].tolist() == pytest.approx(
         [width * 0.43, height * 0.37, width * 0.23, height * 0.17, 0.3], abs=1e-5
     )
+
+
+class TestInputColorFormat:
+    """NumPy images are BGR (as cv2 reads them) and tensors RGB, like the other models; input_color_format overrides."""
+
+    @staticmethod
+    def rgb_image():
+        return (
+            np.arange(35 * 73 * 3, dtype=np.uint32).reshape(35, 73, 3) % 251
+        ).astype(np.uint8)
+
+    def test_numpy_defaults_to_bgr(self, tmp_path):
+        model = package(tmp_path)
+        rgb = self.rgb_image()
+
+        from_bgr, _ = model.pre_process([np.ascontiguousarray(rgb[:, :, ::-1])])
+        from_rgb, _ = model.pre_process([rgb], input_color_format="rgb")
+
+        np.testing.assert_array_equal(from_bgr, from_rgb)
+
+    def test_tensor_defaults_to_rgb(self, tmp_path):
+        model = package(tmp_path)
+        rgb = self.rgb_image()
+
+        from_tensor, _ = model.pre_process([torch.from_numpy(rgb).permute(2, 0, 1)])
+        from_rgb, _ = model.pre_process([rgb], input_color_format="rgb")
+
+        np.testing.assert_array_equal(from_tensor, from_rgb)
+
+    def test_explicit_bgr_tensor_is_converted(self, tmp_path):
+        model = package(tmp_path)
+        rgb = self.rgb_image()
+        bgr_tensor = torch.from_numpy(np.ascontiguousarray(rgb[:, :, ::-1])).permute(
+            2, 0, 1
+        )
+
+        from_tensor, _ = model.pre_process([bgr_tensor], input_color_format="bgr")
+        from_rgb, _ = model.pre_process([rgb], input_color_format="rgb")
+
+        np.testing.assert_array_equal(from_tensor, from_rgb)
 
 
 @pytest.mark.parametrize("name", ["dets", "labels", "heading"])
