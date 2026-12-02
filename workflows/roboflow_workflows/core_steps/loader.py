@@ -503,6 +503,9 @@ from roboflow_workflows.core_steps.models.foundation.anthropic_claude.v4 import 
 from roboflow_workflows.core_steps.models.foundation.anthropic_claude.v5 import (
     AnthropicClaudeBlockV5,
 )
+from roboflow_workflows.core_steps.models.foundation.anthropic_claude.v6 import (
+    AnthropicClaudeBlockV6,
+)
 
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.models.foundation.clip.v1 import ClipModelBlockV1
@@ -583,6 +586,9 @@ from roboflow_workflows.core_steps.models.foundation.google_gemini.v5 import (
 from roboflow_workflows.core_steps.models.foundation.google_gemini.v6 import (
     GoogleGeminiBlockV6,
 )
+from roboflow_workflows.core_steps.models.foundation.google_gemini.v7 import (
+    GoogleGeminiBlockV7,
+)
 from roboflow_workflows.core_steps.models.foundation.google_gemma.v1 import (
     GoogleGemmaBlockV1,
 )
@@ -653,6 +659,7 @@ from roboflow_workflows.core_steps.models.foundation.openai.v4 import OpenAIBloc
 from roboflow_workflows.core_steps.models.foundation.openai.v5 import OpenAIBlockV5
 from roboflow_workflows.core_steps.models.foundation.openai.v6 import OpenAIBlockV6
 from roboflow_workflows.core_steps.models.foundation.openai.v7 import OpenAIBlockV7
+from roboflow_workflows.core_steps.models.foundation.openai.v8 import OpenAIBlockV8
 from roboflow_workflows.core_steps.models.foundation.openai_compatible.v1 import (
     OpenAICompatibleBlockV1,
 )
@@ -671,6 +678,7 @@ from roboflow_workflows.core_steps.models.foundation.openrouter.v3 import (
 from roboflow_workflows.core_steps.models.foundation.spacexai.v1 import SpaceXAIBlockV1
 from roboflow_workflows.core_steps.models.foundation.spacexai.v2 import SpaceXAIBlockV2
 from roboflow_workflows.core_steps.models.foundation.spacexai.v3 import SpaceXAIBlockV3
+from roboflow_workflows.core_steps.models.foundation.spacexai.v4 import SpaceXAIBlockV4
 
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.models.foundation.perception_encoder.v1 import (
@@ -1898,9 +1906,11 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         AnthropicClaudeBlockV3,
         AnthropicClaudeBlockV4,
         AnthropicClaudeBlockV5,
+        AnthropicClaudeBlockV6,
         SpaceXAIBlockV1,
         SpaceXAIBlockV2,
         SpaceXAIBlockV3,
+        SpaceXAIBlockV4,
         CosineSimilarityBlockV1,
         AnomalyHeatmapVisualizationBlockV1,
         BackgroundColorVisualizationBlockV1,
@@ -1943,6 +1953,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         GoogleGeminiBlockV4,
         GoogleGeminiBlockV5,
         GoogleGeminiBlockV6,
+        GoogleGeminiBlockV7,
         GoogleVisionOCRBlockV1,
         GridVisualizationBlockV1,
         HaloVisualizationBlockV1,
@@ -1978,6 +1989,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         OpenAIBlockV5,
         OpenAIBlockV6,
         OpenAIBlockV7,
+        OpenAIBlockV8,
         OpenAIDecisionsBlockV1,
         PathDeviationAnalyticsBlockV1,
         PathDeviationAnalyticsBlockV2,
