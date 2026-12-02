@@ -78,7 +78,9 @@ from inference_models.models.base.keypoints_detection import (
 from inference_models.models.base.object_detection import (
     Detections,
     ObjectDetectionModel,
+    ObjectDetectionModelWithOrientedBoxes,
     OpenVocabularyObjectDetectionModel,
+    OrientedDetections,
 )
 from inference_models.models.base.semantic_segmentation import SemanticSegmentationModel
 from inference_models.models.base.types import InstancesRLEMasks
