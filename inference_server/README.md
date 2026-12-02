@@ -3,7 +3,9 @@
 HTTP server for model inference. Wraps `inference-model-manager` with FastAPI endpoints.
 
 The experimental JetPack 6.2 image uses the production server's Python 3.12
-CUDA runtime. JetPack 6.0 users need to upgrade to JetPack 6.2 for new builds.
+CUDA runtime. Build it from the repository root with
+`docker buildx build --platform linux/arm64 -f inference_server/docker/Dockerfile.jetson.6.2.0 .`.
+JetPack 6.0 users need to upgrade to JetPack 6.2 for new builds.
 
 ## Install
 

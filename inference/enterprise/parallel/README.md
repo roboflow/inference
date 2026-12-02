@@ -11,7 +11,9 @@ These changes result in as much as a *76% speedup* on one measured workload.
 > We require a Roboflow Enterprise License to use this in production. See inference/enterpise/LICENSE.txt for details.
 
 ## How To Use Concurrent Processing
-The Python 3.10 GPU parallel image is retired. For new releases, use `roboflow/roboflow-inference-server-gpu`. To run a previously published parallel image, select its tag in `run.sh`.
+You can build the server using `./inference/enterprise/parallel/build.sh` and run it using `./inference/enterprise/parallel/run.sh`
+
+We provide a container at Docker Hub that you can pull using `docker pull roboflow/roboflow-inference-server-gpu-parallel:latest`. If you are pulling a pinned tag, be sure to change the `$TAG` variable in `run.sh`.
 
 This is a drop in replacement for the old server, so you can send requests using the [same API calls](https://inference.roboflow.com/quickstart/http_inference/#step-2-run-inference) you were using previously.
 

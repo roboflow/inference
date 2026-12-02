@@ -880,21 +880,3 @@ LABEL org.opencontainers.image.description="Inference Server - Jetson 6.2.0 (PyT
 EXPOSE 9001
 
 ENTRYPOINT ["/usr/local/bin/run_uvicorn.sh", "gpu_http:app"]
-
-# The experimental server shares the production image's cp312 CUDA backends.
-FROM runtime AS experimental-server
-WORKDIR /app
-COPY inference_models /app/inference_models
-COPY inference_model_manager /app/inference_model_manager
-COPY inference_server /app/inference_server
-COPY inference/landing/out /app/landing
-ENV LANDING_DIR=/app/landing
-RUN python -m pip install ./inference_models ./inference_model_manager \
-        "./inference_server[workflows,otel,redis,enterprise,streams,databricks]" && \
-    python -c "import torch, onnxruntime; assert torch.version.cuda == '12.6' and 'CUDAExecutionProvider' in onnxruntime.get_available_providers()"
-WORKDIR /app/inference_server
-COPY inference_server/inference_server/entrypoints/gpu_http.py /app/inference_server/gpu_http.py
-COPY inference_server/inference_server/entrypoints/cpu_http.py /app/inference_server/cpu_http.py
-
-# Default target used by the production build.
-FROM runtime

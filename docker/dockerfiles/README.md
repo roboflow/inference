@@ -11,18 +11,13 @@ Dockerfile.onnx.jetson.4.5.0 **DEPRECATED** | [roboflow/roboflow-inference-serve
 Dockerfile.onnx.jetson.4.6.1 | [roboflow/roboflow-inference-server-jetson-4.6.1](https://hub.docker.com/repository/docker/roboflow/roboflow-inference-server-jetson-4.6.1/general) | No |
 Dockerfile.onnx.jetson.5.1.0 | [roboflow/roboflow-inference-server-jetson-5.1.0](https://hub.docker.com/repository/docker/roboflow/roboflow-inference-server-jetson-5.1.0/general) | No |
 Dockerfile.onnx.lambda | Not Published | Yes |
+Dockerfile.onnx.trt | Deprecated | No |
 Dockerfile.onnx.trt.base | Deprecated | No |
+Dockerfile.onnx.udp.gpu | Deprecated | No |
 
-## Retired Python 3.10 images
+## GPU image variants
 
-New releases use the standard GPU image. Previously published tags for the retired images remain available.
-
-| Retired image | Replacement |
-|---|---|
-| `roboflow/roboflow-inference-server-gpu-slim` | `roboflow/roboflow-inference-server-gpu` |
-| `roboflow/roboflow-inference-server-gpu-parallel` | `roboflow/roboflow-inference-server-gpu` |
-| `roboflow/roboflow-inference-server-trt` | `roboflow/roboflow-inference-server-gpu` |
-| `roboflow/roboflow-inference-server-udp-gpu` | `roboflow/roboflow-inference-server-gpu` |
+The GPU slim, GPU parallel, TensorRT and UDP GPU images use Python 3.12 and CUDA 12.4. The parallel test image inherits the Python environment of the GPU parallel server.
 
 ## GPU image on Ubuntu 24.04
 

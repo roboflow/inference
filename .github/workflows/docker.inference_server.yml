@@ -74,7 +74,7 @@ jobs:
             {"name":"gpu","dockerfile":"inference_server/docker/Dockerfile.gpu","platform":"linux/amd64","depot_project":"grl7ffzxd7","sel":"$GPU"},
             {"name":"cpu","dockerfile":"inference_server/docker/Dockerfile.cpu","platform":"linux/amd64,linux/arm64","depot_project":"grl7ffzxd7","sel":"$CPU"},
             {"name":"jetson-5.1.1","dockerfile":"inference_server/docker/Dockerfile.jetson.5.1.1","platform":"linux/arm64","depot_project":"2rp7mfjw7q","sel":"$J511"},
-            {"name":"jetson-6.2.0","dockerfile":"docker/dockerfiles/Dockerfile.onnx.jetson.6.2.0","target":"experimental-server","platform":"linux/arm64","depot_project":"2rp7mfjw7q","sel":"$J620"}
+            {"name":"jetson-6.2.0","dockerfile":"inference_server/docker/Dockerfile.jetson.6.2.0","platform":"linux/arm64","depot_project":"2rp7mfjw7q","sel":"$J620"}
           ]
           EOF
           )
@@ -82,14 +82,14 @@ jobs:
           if [ "$(echo "$selected" | jq 'length')" -eq 0 ]; then
             selected="$all_json"
           fi
-          matrix=$(echo "$selected" | jq -c '{include: [.[] | {name, dockerfile, platform, depot_project, target}]}')
+          matrix=$(echo "$selected" | jq -c '{include: [.[] | {name, dockerfile, platform, depot_project}]}')
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
           echo "$matrix" | jq .
 
   build:
     needs: setup
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ matrix.name == 'jetson-6.2.0' && 480 || 180 }}
+    timeout-minutes: 180
     permissions:
       id-token: write
       contents: read
@@ -114,7 +114,6 @@ jobs:
           project: ${{ matrix.depot_project }}
           context: .
           file: ${{ matrix.dockerfile }}
-          target: ${{ matrix.target }}
           platforms: ${{ matrix.platform }}
           pull: true
           push: ${{ inputs.push }}
