@@ -1650,7 +1650,7 @@ wheels = [
 
 [[package]]
 name = "inference-models"
-version = "0.39.9rc1"
+version = "0.40.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "accelerate" },
@@ -1706,14 +1706,14 @@ dependencies = [
     { name = "transformers" },
     { name = "urllib3" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/87/4b/f3e8a2e9c79df310cb4de7ddf984278b0f73c515155b1f71fbb1c3912faa/inference_models-0.39.9rc1.tar.gz", hash = "sha256:76e0aba6b98a7bdd64c8fdff5591c9fd294c9612f3b46b51c5ca1ba42677cb63", size = 1995714, upload-time = "2026-11-05T19:00:59.71Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/0a/28/cdc7620882e2596f71602cf1ca2695ca1a7fa3462edae5adcece80741c88/inference_models-0.40.2.tar.gz", hash = "sha256:859ee9c56d06d0b4a5ceae9d78ecd00a86ec908ce19b5e13c1f324b72d56655c", size = 2013171, upload-time = "2026-12-01T16:01:27.435Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/b0/f3/c528b18d608cf0f6d1ca7bfb8ae0f3529432acba705123c49ffcda9317c1/inference_models-0.39.9rc1-py3-none-any.whl", hash = "sha256:218914e835a23e0929ff3f918f8e50d042c9899b80207f870ebd6f76f84ad4b9", size = 2254740, upload-time = "2026-11-05T19:00:57.437Z" },
+    { url = "https://files.pythonhosted.org/packages/67/2d/44a0e5301732b5025a88b58fb39d69baf505c46fa354b7b25e974e1030aa/inference_models-0.40.2-py3-none-any.whl", hash = "sha256:41f580e73593f0c6007accb925700e5f062eef4462b29a526b1aa319e69f2f99", size = 2273965, upload-time = "2026-12-01T16:01:25.777Z" },
 ]
 
 [[package]]
 name = "inference-sdk"
-version = "1.8.5rc1"
+version = "1.9.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp" },
@@ -1731,7 +1731,7 @@ dependencies = [
     { name = "urllib3" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/e4/59/6d6a2ba25e258745c88c63316d6014ee006ac7ae7053e409bd47e25e71c1/inference_sdk-1.8.5rc1-py3-none-any.whl", hash = "sha256:8286009893d1395905cd1663f11c25c9928b6aab8f4f90f04d2f496599864678", size = 109117, upload-time = "2026-11-05T19:02:27.522Z" },
+    { url = "https://files.pythonhosted.org/packages/8d/25/ffcf14c27806da53cd12f2551b88ba9f395abd1d3c4da82db212e8feec94/inference_sdk-1.9.1-py3-none-any.whl", hash = "sha256:c9b3b79e044a008f77b454ac8ce1e06c463443116a2cd23aae4f0582e2ccd43e", size = 109479, upload-time = "2026-12-01T16:00:57.932Z" },
 ]
 
 [[package]]
@@ -3215,6 +3215,15 @@ wheels = [
 ]
 
 [[package]]
+name = "pkgconfig"
+version = "1.6.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/52/fd/0adde075cd3bfecd557bc7d757e00e231d34d8a6edb4c8d1642759254c21/pkgconfig-1.6.0.tar.gz", hash = "sha256:4a5a6631ce937fafac457104a40d558785a658bbdca5c49b6295bc3fd651907f", size = 5691, upload-time = "2026-03-06T11:26:01.194Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/75/6f/f7ec07fba48f07c555cc4099481df644fbbc12067879072c17ac229f6556/pkgconfig-1.6.0-py3-none-any.whl", hash = "sha256:98e71754855e9563838d952a160eb577edabb57782e49853edb5381927e6bea1", size = 7086, upload-time = "2026-03-06T11:26:07.688Z" },
+]
+
+[[package]]
 name = "platformdirs"
 version = "4.12.1"
 source = { registry = "https://pypi.org/simple" }
@@ -3947,6 +3956,7 @@ version = "2.2.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cffi" },
+    { name = "pkgconfig" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/7b/88/f73dae807ec68b228fba72507105e3ba80a561dc0bade0004ce24fd118fc/pyvips-2.2.3.tar.gz", hash = "sha256:43bceced0db492654c93008246a58a508e0373ae1621116b87b322f2ac72212f", size = 56626, upload-time = "2024-04-28T11:19:58.158Z" }
 
@@ -4355,7 +4365,7 @@ wheels = [
 
 [[package]]
 name = "roboflow-workflows"
-version = "0.2.16"
+version = "0.4.2"
 source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },
@@ -4434,10 +4444,10 @@ requires-dist = [
     { name = "confluent-kafka", marker = "extra == 'enterprise'", specifier = ">=2.5,<3" },
     { name = "databricks-sql-connector", marker = "extra == 'databricks'", specifier = "==4.8.0" },
     { name = "fastapi", marker = "extra == 'enterprise'", specifier = ">=0.134,<0.142" },
-    { name = "filelock", specifier = ">=3.20.3,<=4.0.0" },
+    { name = "filelock", specifier = ">=3.20.3,<5.0.0" },
     { name = "httpx", specifier = "~=0.28.1" },
-    { name = "inference-models", specifier = ">=0.39.9rc1" },
-    { name = "inference-sdk", specifier = ">=1.8.5rc1" },
+    { name = "inference-models", specifier = ">=0.40.2" },
+    { name = "inference-sdk", specifier = ">=1.9.1" },
     { name = "matplotlib" },
     { name = "msgpack" },
     { name = "networkx", specifier = ">=3.0.0,<4.0.0" },
