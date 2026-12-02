@@ -17,14 +17,95 @@ for contributor and maintainer responsibilities.
 ## Unreleased
 
 ### Added
+
 - Pixel Color Count v2 adds explicit color and grayscale modes and rejects
   images that do not match the selected mode.
+
+## `0.4.2`
+
+Bundled execution engine: `1.18.0`.
+
+### Changed
+
+- **Anthropic Claude v2 and v3 default to `claude-sonnet-4-6`, and v4 defaults
+  to `claude-sonnet-5`.** Release `0.4.1` moved the three defaults to
+  `claude-sonnet-5-5` and added that model to their options. Each version now
+  defaults to the newest Sonnet it offered before `0.4.1`, and
+  `claude-sonnet-5-5` is no longer an option in v2 to v4; use v5 for it. v1
+  keeps `claude-sonnet-4-6` and v5 keeps `claude-sonnet-5-5`. Claude Sonnet 5
+  does not accept `temperature`; a configured value is dropped with a warning,
+  as for the other models released since Claude Opus 4.7.
+
+## `0.4.1`
+
+Bundled execution engine: `1.18.0`.
+
+### Changed
+
+- **Anthropic Claude v1 to v5 no longer offer Claude Sonnet 4.5; v1 defaults to
+  `claude-sonnet-4-6` and v2 to v4 default to `claude-sonnet-5-5`.** Anthropic
+  retired `claude-sonnet-4-5-20250929` on November 30, 2026, so every step that
+  used it, by default or by choice, failed with the provider's `404`. Steps that
+  relied on the default work again with no change to the Workflow definition.
+  Claude Sonnet 5.5 is added to the model options of v2 to v4. It does not
+  accept `temperature`; a configured value is dropped with a warning, as for
+  the other models released since Claude Opus 4.7. v1 stays on Claude Sonnet
+  4.6 because its `max_tokens` default of 450 was sized for a model that does
+  not think by default. v5 already defaults to `claude-sonnet-5-5`. In all five
+  versions a definition that sets `model_version` to `claude-sonnet-4-5` is
+  rejected when the Workflow is validated; pick another model. In v1 the same
+  applies to the aliases `claude-3-5-sonnet` and `claude-3-5-sonnet-v2`, which
+  resolved to the retired model.
+
+### Fixed
+
+- Anthropic Claude v1 returns the first text block of the response. It used to
+  read the first block of any type, which fails when a model that thinks by
+  default puts a thinking block first.
+
+## `0.4.0`
+
+Bundled execution engine: `1.18.0`.
+
+### Execution engine
+
+- **`WorkflowImageData.has_video_metadata()`** (engine `1.18.0`). The new method
+  tells video metadata supplied by the image's producer from the placeholder
+  that `WorkflowImageData.video_metadata` returns for an image without metadata
+  (frame 0 at 30 FPS). Blocks that derive time from video metadata can use it to
+  pick another clock for such images. Compilation and execution of existing
+  Workflows do not change. A block that calls the method must declare
+  `>=1.18.0` in `get_execution_engine_compatibility()`; Rate Limiter v2 does.
+
+### Added
+
+- **Rate Limiter v2** (`roboflow_core/rate_limiter@v2`, requires engine
+  `>=1.18.0`). v1 is unchanged. v2 picks the clock for the cooldown from
+  `video_reference_image`:
+  - no reference image, or an image without video metadata: wall-clock time.
+    v1 reads the placeholder metadata such an image reports (frame 0 at 30 FPS),
+    so its time never advances and it suppresses `next_steps` on every run after
+    the first. This shows in long-running engines (InferencePipeline, WebRTC)
+    when the reference image comes from a step that builds a new image, such as
+    `stitch_images@v1`, `grid_visualization@v1` or `dynamic_crop@v1`;
+  - a frame from a video file with a known, non-zero FPS: video time
+    (`frame_number / fps`), as in v1;
+  - a stream frame, a frame whose source is unknown, or a video file without
+    FPS: the frame timestamp, as Time in Zone and Velocity do. v1 times stream
+    frames that report FPS by `frame_number / fps`, so on a stream processed
+    below its declared FPS v2 lets `next_steps` run more often than v1, at the
+    configured wall-clock interval.
+
+  Elapsed time is compared with the cooldown at microsecond precision, so a
+  frame landing exactly on the cooldown (for example every frame at 10 FPS with
+  a 0.1 s cooldown) passes, as in v1.
 - Stabilize Detections v2 measures motion from bounding-box centers, so changes
   in box size alone no longer move the predicted box during detection gaps.
 - Detections Merge v2 preserves the input image frame so merged boxes can be
   returned in root-image coordinates. Empty results keep image dimensions.
 - Time in Zone v4 preserves the original entry time when reset is disabled,
   regardless of whether detections outside the zone are kept in the output.
+
 
 ### Changed
 
@@ -65,7 +146,21 @@ for contributor and maintainer responsibilities.
   `twilio_account_sid` and Qwen `api_key` declared `private=True` next to
   `json_schema_extra`, which Pydantic ignores, so the flag never reached the
   manifest. It now lives in `json_schema_extra`.
-  
+- ByteTrack blocks (`roboflow_core/byte_tracker@v1`, `@v2`, `@v3` and their tensor-native variants) initialize a video's tracker at 30 fps when its `VideoMetadata.fps` is missing, zero, negative or not finite, matching the blocks in `core_steps/trackers`. v2 and v3 used to build the tracker with `frame_rate=0`, which makes supervision remove a lost track almost immediately, so an object missed for three frames came back with a new tracker ID and line counters, time in zone and similar logic could miss or double-count it. v1 used to raise `ValueError` on every such frame. The warning is now logged once per `video_identifier`, when its tracker is created, instead of on every frame. Videos that declare a frame rate are unchanged.
+- `roboflow_core/detections_nearest_neighbor@v1` accepts empty keypoint
+  prediction sets on the NumPy path and returns no matches for them.
+- Detections Combine (`roboflow_core/detections_combine@v1`): when **both**
+  inputs are empty, the combined result now keeps the collection metadata the
+  producers attached (for example `image_dimensions` and parent/root lineage on
+  `sv.Detections.metadata`), so a serialised empty prediction reports the real
+  image width and height instead of `null`. `sv.Detections.merge` discards
+  empty inputs before merging; the block now reconciles collection
+  metadata on those inputs, so agreeing values
+  are preserved and conflicting or asymmetric non-empty metadata dictionaries
+  raise `ValueError` instead of being dropped silently. A bare
+  empty collection contributes no metadata and can be combined with a
+  metadata-bearing empty. Non-empty inputs are unchanged.
+
 ## `0.3.0`
 
 Bundled execution engine: `1.17.4`.
@@ -255,8 +350,6 @@ Bundled execution engine: `1.17.2`.
 
 ### Fixed
 
-- `roboflow_core/detections_nearest_neighbor@v1` accepts empty keypoint
-  prediction sets on the NumPy path and returns no matches for them.
 - Workflows' standalone image codec now reports non-ASCII base64 payloads as
   `WorkflowImageLoadError` instead of allowing a raw `ValueError` to escape.
 - `roboflow_core/embedding_model@v1` no longer crashes in remote step execution. The block passed `api_key_transport` to the `InferenceHTTPClient` constructor, which does not accept it, so every remote run raised `TypeError` before sending a request. The transport now goes through `InferenceConfiguration`, and the request reaches `POST /infer/embeddings` with `WORKFLOWS_REMOTE_API_KEY_TRANSPORT` applied. Hosted serverless does not expose that route, so remote runs against it still fail, now on the HTTP call.
@@ -290,18 +383,6 @@ Bundled execution engine: `1.17.1`.
 
 - Add Claude Fable 5.2 to the Anthropic Claude v5 model options.
 - Add Muse Ember to the Meta VLM v3 model options.
-
-- Detections Combine (`roboflow_core/detections_combine@v1`): when **both**
-  inputs are empty, the combined result now keeps the collection metadata the
-  producers attached (for example `image_dimensions` and parent/root lineage on
-  `sv.Detections.metadata`), so a serialised empty prediction reports the real
-  image width and height instead of `null`. `sv.Detections.merge` discards
-  empty inputs before merging; the block now reconciles collection
-  metadata on those inputs, so agreeing values
-  are preserved and conflicting or asymmetric non-empty metadata dictionaries
-  raise `ValueError` instead of being dropped silently. A bare
-  empty collection contributes no metadata and can be combined with a
-  metadata-bearing empty. Non-empty inputs are unchanged.
 
 ## `0.2.15`
 
