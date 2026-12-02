@@ -2,16 +2,16 @@
 
 From the repository root, run
 `workflows/.venv/bin/python development/benchmarks/s3_sink/benchmark.py`.
-Both block versions use their defaults. Entry arrivals use a virtual clock and
-an in-memory S3 client records uploads. The check covers payload volume and
-final contents. The historical HTTPS timings are linked in PR #3220.
+Compare immediate uploads (the default) with a 30-second interval on S3 Sink v1.
+Entry arrivals use a virtual clock and an in-memory S3 client records uploads.
+The check covers payload volume and final contents.
 """
 
 import json
 from contextlib import ExitStack
 from unittest.mock import patch
 
-from roboflow_workflows.core_steps.sinks.s3 import v1, v2
+from roboflow_workflows.core_steps.sinks.s3 import v1
 
 ENTRY_COUNT = 1024
 ENTRY_BYTES = 200
@@ -39,15 +39,14 @@ def make_entry(index):
     return json.dumps(record)
 
 
-def measure(block_class, entries, rate):
+def measure(entries, *, rate, interval):
     s3 = RecordingS3()
     now = 0.0
     with ExitStack() as stack:
         stack.enter_context(patch.object(v1, "create_s3_client", return_value=s3))
-        stack.enter_context(patch.object(v2, "monotonic", lambda: now))
-        block = block_class()
-        if isinstance(block, v2.S3SinkBlockV2):
-            stack.callback(block.close)
+        stack.enter_context(patch.object(v1, "monotonic", lambda: now))
+        block = v1.S3SinkBlockV1()
+        stack.callback(block.close)
         for index, content in enumerate(entries):
             now = index / rate if rate else 0.0
             result = block.run(
@@ -58,6 +57,7 @@ def measure(block_class, entries, rate):
                 s3_prefix="",
                 file_name_prefix="log",
                 max_entries_per_file=ENTRY_COUNT,
+                upload_interval_seconds=interval,
                 aws_access_key_id="benchmark",
                 aws_secret_access_key="benchmark",
             )
@@ -72,12 +72,16 @@ def measure(block_class, entries, rate):
 
 def main():
     entries = [make_entry(index) for index in range(ENTRY_COUNT)]
-    print("| Arrivals | v1 PUTs | v2 PUTs | v1 payload bytes | v2 payload bytes |")
+    print(
+        "| Arrivals | Immediate PUTs | 30s PUTs | Immediate payload bytes | 30s payload bytes |"
+    )
     print("| --- | ---: | ---: | ---: | ---: |")
     for name, rate in (("Back-to-back", None), ("30/s", 30), ("1/s", 1)):
-        v1_puts, v1_bytes = measure(v1.S3SinkBlockV1, entries, rate)
-        v2_puts, v2_bytes = measure(v2.S3SinkBlockV2, entries, rate)
-        print(f"| {name} | {v1_puts:,} | {v2_puts:,} | {v1_bytes:,} | {v2_bytes:,} |")
+        immediate_puts, immediate_bytes = measure(entries, rate=rate, interval=0)
+        buffered_puts, buffered_bytes = measure(entries, rate=rate, interval=30)
+        print(
+            f"| {name} | {immediate_puts:,} | {buffered_puts:,} | {immediate_bytes:,} | {buffered_bytes:,} |"
+        )
 
 
 if __name__ == "__main__":

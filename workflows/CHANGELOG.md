@@ -16,18 +16,14 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
-### Added
-
-- S3 Sink v2 buffers append-log entries between uploads (30 seconds by default).
-  The first entry, a full object, a change of destination and workflow teardown
-  also trigger a write. Set `upload_interval_seconds` to zero for immediate
-  writes. Buffered entries can be lost if the process crashes.
-
 ### Changed
 
-- S3 Sink v1 and v2 reuse up to 32 S3 clients by credentials and region.
-  Each append-log object is bound to its original destination. V1 continues
-  to upload every entry before returning success.
+- S3 Sink (`roboflow_core/s3_sink@v1`) reuses clients by credentials and region.
+  Append logs still upload every entry by default. Set `upload_interval_seconds`
+  to a positive value to batch uploads under the same key. The first entry, a
+  full object, a destination change and engine shutdown also trigger uploads.
+  Failed uploads retain the original object for retry. A process crash can
+  lose entries buffered since the last successful upload.
 
 ## `0.4.2`
 

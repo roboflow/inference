@@ -23,7 +23,6 @@ from roboflow_workflows.core_steps.sinks.onvif_movement.v1 import (
     BlockManifest as OnvifManifest,
 )
 from roboflow_workflows.core_steps.sinks.s3.v1 import BlockManifest as S3Manifest
-from roboflow_workflows.core_steps.sinks.s3.v2 import BlockManifest as S3ManifestV2
 from roboflow_workflows.core_steps.sinks.webhook.v1 import (
     BlockManifest as WebhookManifest,
 )
@@ -207,14 +206,11 @@ def test_a_local_write_is_not_declared_as_an_external_request() -> None:
         ("separate_files", []),
     ],
 )
-@pytest.mark.parametrize(
-    ("manifest_type", "version"), [(S3Manifest, "v1"), (S3ManifestV2, "v2")]
-)
 def test_s3_append_caveat_follows_the_literal_output_mode(
-    output_mode: str, expected: List[str], manifest_type, version: str
+    output_mode: str, expected: List[str]
 ) -> None:
-    manifest = manifest_type(
-        type=f"roboflow_core/s3_sink@{version}",
+    manifest = S3Manifest(
+        type="roboflow_core/s3_sink@v1",
         name="s3_sink",
         content="$steps.formatter.output",
         output_mode=output_mode,

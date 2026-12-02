@@ -5,9 +5,11 @@ from roboflow_workflows.core_steps.sinks.s3 import v1
 from roboflow_workflows.execution_engine.core import ExecutionEngine
 
 
-@pytest.mark.parametrize("version", ["v1", "v2"])
+@pytest.mark.parametrize(
+    "buffered", [False, True], ids=["default", "interval-selector"]
+)
 def test_s3_sink_keeps_batches_in_their_selected_bucket_and_flushes_on_close(
-    monkeypatch, version
+    monkeypatch, buffered
 ):
     client = Mock()
     monkeypatch.setattr(v1, "create_s3_client", lambda **kwargs: client)
@@ -19,7 +21,7 @@ def test_s3_sink_keeps_batches_in_their_selected_bucket_and_flushes_on_close(
         ],
         "steps": [
             {
-                "type": f"roboflow_core/s3_sink@{version}",
+                "type": "roboflow_core/s3_sink@v1",
                 "name": "log",
                 "content": "$inputs.text",
                 "bucket_name": "$inputs.bucket",
@@ -33,18 +35,28 @@ def test_s3_sink_keeps_batches_in_their_selected_bucket_and_flushes_on_close(
             {"type": "JsonField", "name": "message", "selector": "$steps.log.message"}
         ],
     }
+    parameters = {}
+    if buffered:
+        definition["inputs"].append(
+            {"type": "WorkflowParameter", "name": "interval", "kind": ["integer"]}
+        )
+        definition["steps"][0]["upload_interval_seconds"] = "$inputs.interval"
+        parameters["interval"] = 30
+
     engine = ExecutionEngine.init(
         workflow_definition=definition,
         init_parameters={"workflows_core.disable_sinks": False},
     )
     try:
         for bucket, entries in [("bucket-a", ["a1", "a2"]), ("bucket-b", ["b1", "b2"])]:
-            results = engine.run(runtime_parameters={"bucket": bucket, "text": entries})
+            results = engine.run(
+                runtime_parameters={"bucket": bucket, "text": entries, **parameters}
+            )
             assert results[0]["message"].startswith("Data saved")
             assert results[1]["message"].startswith(
-                "Data buffered" if version == "v2" else "Data saved"
+                "Data buffered" if buffered else "Data saved"
             )
-        assert client.put_object.call_count == (3 if version == "v2" else 4)
+        assert client.put_object.call_count == (3 if buffered else 4)
     finally:
         engine.close()
     engine.close()

@@ -4,12 +4,13 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from functools import lru_cache
 from threading import Lock
-from time import sleep
+from time import monotonic, sleep
 from typing import Any, List, Literal, Optional, Tuple, Type, Union
+from weakref import finalize
 
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError
-from pydantic import ConfigDict, Field, field_validator
+from pydantic import ConfigDict, Field, NonNegativeInt, PositiveInt
 from roboflow_workflows.core_steps.common.entities import StepExecutionMode
 from roboflow_workflows.core_steps.common.workload_presets import (
     S3_APPEND_BUFFER_RESTRICTION,
@@ -18,6 +19,7 @@ from roboflow_workflows.core_steps.sinks.noop import disabled_sink_response
 from roboflow_workflows.execution_engine.entities.base import OutputDefinition
 from roboflow_workflows.execution_engine.entities.types import (
     BOOLEAN_KIND,
+    INTEGER_KIND,
     SECRET_KIND,
     STRING_KIND,
     Selector,
@@ -57,6 +59,7 @@ NON_RETRYABLE_CLIENT_ERROR_CODES = {
 MAX_UPLOAD_RETRIES = 3  # additional attempts after the initial try
 UPLOAD_RETRY_INITIAL_DELAY = 1.0  # seconds; doubles on each subsequent retry
 
+DEFAULT_UPLOAD_INTERVAL_SECONDS = 0
 MAX_CACHED_S3_CLIENTS = 32
 _client_lock = Lock()
 
@@ -71,7 +74,7 @@ This block uploads string content from workflow steps to S3 objects. The block:
 2. Connects to AWS S3 using the credentials supplied by the workflow
 3. Selects the appropriate upload strategy based on `output_mode`:
    - **Separate Files Mode**: Creates a new S3 object for each input, generating unique keys with timestamps
-   - **Append Log Mode**: Adds each entry to the current object and uploads the accumulated content on every run
+   - **Append Log Mode**: Adds each entry to the current object and uploads it immediately by default
 4. For **separate files mode**: Generates a unique S3 key from the prefix, file name prefix, file type, and a timestamp, then uploads the content directly
 5. For **append log mode**:
    - Buffers content entries in memory under a single S3 key
@@ -82,7 +85,7 @@ This block uploads string content from workflow steps to S3 objects. The block:
    - Starts a new object when the destination changes or the previous object reaches `max_entries_per_file`
 6. Returns error status and messages indicating save success or failure
 
-The block supports two storage strategies: separate files mode creates individual timestamped S3 objects per input (useful for organizing outputs by execution), while append log mode accumulates entries in memory and uploads the accumulated object on every run (useful for time-series logging with controlled upload frequency). S3 key names include timestamps (format: `YYYY_MM_DD_HH_MM_SS_microseconds`) for unique keys and chronological ordering.
+The block supports two storage strategies: separate files mode creates individual timestamped S3 objects per input (useful for organizing outputs by execution), while append log mode groups entries under one key and optionally batches uploads. S3 key names include timestamps (format: `YYYY_MM_DD_HH_MM_SS_microseconds`) for unique keys and chronological ordering.
 
 ## AWS Credentials
 
@@ -104,7 +107,9 @@ If `s3_prefix` is empty, the key starts directly with the file name.
 
 ## Note on Append Log Mode
 
-Each successful run has already uploaded its entry to S3. Use S3 Sink v2 to group uploads over a configurable interval.
+The default interval of zero uploads every entry before returning success. Set `upload_interval_seconds` to a positive value to buffer entries between writes. The first entry is uploaded immediately. Later entries are uploaded by the first run that reaches the interval, when the object fills, on a change of destination, or when the engine closes. A buffered result identifies the pending S3 location. An idle workflow waits for another run or teardown. A process crash can lose entries since the last successful upload.
+
+If a previous object fails to upload during rotation, the block keeps it and returns its error before accepting the new entry. The next valid append retries. Teardown failures are logged.
 
 ## Common Use Cases
 
@@ -178,9 +183,11 @@ class BlockManifest(WorkflowBlockManifest):
             "always_visible": True,
         },
     )
-    max_entries_per_file: Union[int, Selector(kind=[STRING_KIND])] = Field(
+    max_entries_per_file: Union[
+        PositiveInt, Selector(kind=[STRING_KIND, INTEGER_KIND])
+    ] = Field(
         default=1024,
-        description="Maximum number of entries per object in append_log mode. The next entry starts an object with a fresh key. Only applies when output_mode is 'append_log'. Must be at least 1.",
+        description="Maximum entries per append-log object. The run that fills the object uploads it, and the next entry starts a new key.",
         examples=[1024],
         json_schema_extra={
             "relevant_for": {
@@ -190,6 +197,18 @@ class BlockManifest(WorkflowBlockManifest):
                 },
             }
         },
+    )
+    upload_interval_seconds: Union[NonNegativeInt, Selector(kind=[INTEGER_KIND])] = (
+        Field(
+            default=DEFAULT_UPLOAD_INTERVAL_SECONDS,
+            description="Seconds between append-log uploads. Zero (the default) writes every entry immediately. A positive interval also uploads the first entry, a full object, and pending entries on destination change or teardown.",
+            examples=[30, "$inputs.upload_interval"],
+            json_schema_extra={
+                "relevant_for": {
+                    "output_mode": {"values": ["append_log"], "required": False}
+                }
+            },
+        )
     )
     aws_access_key_id: Optional[
         Union[Selector(kind=[SECRET_KIND, STRING_KIND]), str]
@@ -212,13 +231,6 @@ class BlockManifest(WorkflowBlockManifest):
         description="AWS region where the bucket is located (e.g., 'us-east-1'). If not provided, boto3's default region is used (AWS_DEFAULT_REGION environment variable or ~/.aws/config).",
         examples=["us-east-1"],
     )
-
-    @field_validator("max_entries_per_file")
-    @classmethod
-    def ensure_max_entries_per_file_is_correct(cls, value: Any) -> Any:
-        if isinstance(value, int) and value < 1:
-            raise ValueError("`max_entries_per_file` cannot be lower than 1.")
-        return value
 
     @classmethod
     def describe_outputs(cls) -> List[OutputDefinition]:
@@ -286,13 +298,12 @@ class BlockManifest(WorkflowBlockManifest):
 
 
 @dataclass(frozen=True)
-class S3Destination:
-    """Resolved S3 location and authentication scope for one run."""
-
+class _S3Destination:
     bucket_name: str
     s3_prefix: str
     file_name_prefix: str
     file_type: str
+    # A cache eviction can replace the client without changing the destination.
     credentials_and_region: Tuple[Optional[str], Optional[str], Optional[str]] = field(
         repr=False
     )
@@ -302,68 +313,116 @@ class S3Destination:
     def log_extension(self) -> str:
         return "jsonl" if self.file_type == "json" else self.file_type
 
-    def new_key(self, extension: str) -> str:
-        """Generate a timestamped key in this destination."""
-        key = generate_s3_key(
-            s3_prefix=self.s3_prefix,
-            file_name_prefix=self.file_name_prefix,
-            file_type=extension,
+
+@dataclass
+class _LogObject:
+    destination: _S3Destination
+    key: str
+    entries: List[str] = field(default_factory=list)
+    pending: bool = False
+    full: bool = False
+    last_upload: Optional[float] = None
+
+    def upload(self) -> BlockResult:
+        result = upload_content_to_s3(
+            s3_client=self.destination.client,
+            bucket_name=self.destination.bucket_name,
+            s3_key=self.key,
+            content="".join(self.entries),
+            content_type=CONTENT_TYPES[self.destination.log_extension],
         )
-        return key
+        self.pending = result["error_status"]
+        # A failed PUT is due on the next run even if the interval selector changes.
+        self.last_upload = None if self.pending else monotonic()
+        return result
 
-    def upload_separate_file(self, content: str) -> BlockResult:
-        """Upload a single entry under a fresh key."""
-        return upload_content_to_s3(
-            s3_client=self.client,
-            bucket_name=self.bucket_name,
-            s3_key=self.new_key(self.file_type),
-            content=content,
-            content_type=CONTENT_TYPES[self.file_type],
-        )
+    def append(self, content: str, limit: int, interval: int) -> BlockResult:
+        if self.entries and self.destination.file_type == "csv":
+            content = deduct_csv_header(content)
+        if not content.endswith("\n"):
+            content += "\n"
+        self.entries.append(content)
+        self.pending = True
+        self.full = len(self.entries) >= limit
+
+        if (
+            self.last_upload is None
+            or self.full
+            or monotonic() - self.last_upload >= interval
+        ):
+            return self.upload()
+
+        return {
+            "error_status": False,
+            "message": f"Data buffered for upload to s3://{self.destination.bucket_name}/{self.key}",
+        }
 
 
-def resolve_destination(
-    *,
-    bucket_name: str,
-    s3_prefix: str,
-    file_name_prefix: str,
-    file_type: str,
-    aws_access_key_id: Optional[str],
-    aws_secret_access_key: Optional[str],
-    aws_region: Optional[str],
-) -> S3Destination:
-    """Bind the S3 client and normalized object location for this workflow input.
+class _AppendLog:
+    def __init__(self) -> None:
+        self.current: Optional[_LogObject] = None
+        self.lock = Lock()
 
-    Clients for identical credentials and region can be evicted and recreated.
-    The credentials and location determine log identity across those evictions.
-    """
-    client = create_s3_client(
-        aws_access_key_id=aws_access_key_id,
-        aws_secret_access_key=aws_secret_access_key,
-        aws_region=aws_region,
-    )
-    return S3Destination(
-        bucket_name=bucket_name,
-        s3_prefix=f"{s3_prefix.rstrip('/')}/" if s3_prefix else "",
-        file_name_prefix=file_name_prefix.rstrip("/"),
-        file_type=file_type,
-        credentials_and_region=(
-            aws_access_key_id,
-            aws_secret_access_key,
-            aws_region or None,
-        ),
-        client=client,
-    )
+    def _finish_current(self) -> Optional[BlockResult]:
+        if self.current is not None and self.current.pending:
+            result = self.current.upload()
+            if result["error_status"]:
+                location = (
+                    f"s3://{self.current.destination.bucket_name}/{self.current.key}"
+                )
+                return {
+                    "error_status": True,
+                    "message": f"Could not finish {location}: {result['message']}",
+                }
+
+        self.current = None
+        return None
+
+    def append(
+        self, destination: _S3Destination, content: str, limit: int, interval: int
+    ) -> BlockResult:
+        with self.lock:
+            if (
+                self.current is None
+                or self.current.destination != destination
+                or self.current.full
+                or len(self.current.entries) >= limit
+            ):
+                error = self._finish_current()
+                if error is not None:
+                    return error
+
+                self.current = _LogObject(
+                    destination=destination,
+                    key=generate_s3_key(
+                        s3_prefix=destination.s3_prefix,
+                        file_name_prefix=destination.file_name_prefix,
+                        file_type=destination.log_extension,
+                    ),
+                )
+            result = self.current.append(
+                content=content, limit=limit, interval=interval
+            )
+            if self.current.full and not self.current.pending:
+                self.current = None
+            return result
+
+    def close(self) -> None:
+        with self.lock:
+            error = self._finish_current()
+            if error is not None:
+                logging.warning("Could not flush S3 append log: %s", error["message"])
 
 
 class S3SinkBlockV1(WorkflowBlock):
+    """Upload separate files or append entries to a single S3 object."""
 
     def __init__(self, disable_sinks: bool = False):
-        self._lock = Lock()
-        self._buffer: List[str] = []
-        self._destination: Optional[S3Destination] = None
-        self._current_key: Optional[str] = None
         self._disable_sinks = disable_sinks
+        self._log = _AppendLog()
+        # Hosts that release the block without closing the engine still get a flush.
+        # The callback owns the log state and has no reference back to this block.
+        finalize(self, self._log.close)
 
     @classmethod
     def get_init_parameters(cls) -> List[str]:
@@ -373,6 +432,10 @@ class S3SinkBlockV1(WorkflowBlock):
     def get_manifest(cls) -> Type[WorkflowBlockManifest]:
         return BlockManifest
 
+    def close(self) -> None:
+        """Flush buffered entries when the execution engine closes."""
+        self._log.close()
+
     def run(
         self,
         content: str,
@@ -381,72 +444,86 @@ class S3SinkBlockV1(WorkflowBlock):
         bucket_name: str,
         s3_prefix: str,
         file_name_prefix: str,
-        max_entries_per_file: int,
+        max_entries_per_file: Union[int, str],
         aws_access_key_id: Optional[str] = None,
         aws_secret_access_key: Optional[str] = None,
         aws_region: Optional[str] = None,
+        upload_interval_seconds: int = DEFAULT_UPLOAD_INTERVAL_SECONDS,
     ) -> BlockResult:
+        """Write workflow content to S3 or buffer it for a later append-log upload.
+
+        Args:
+            content: Formatted workflow output.
+            file_type: Format of the incoming content.
+            output_mode: Write a separate file or grow the current log object.
+            bucket_name: Name of the destination bucket.
+            s3_prefix: Prefix for the S3 key.
+            file_name_prefix: Prefix of the timestamped filename.
+            max_entries_per_file: Maximum entries under one append-log key.
+            aws_access_key_id: Access key provided by the workflow.
+            aws_secret_access_key: Secret key paired with the access key.
+            aws_region: AWS region for this destination.
+            upload_interval_seconds: Time between append-log uploads. Zero writes
+                every entry immediately.
+
+        Returns:
+            An error status and a message identifying a saved or pending upload.
+
+        Raises:
+            ValueError: Credentials are missing or an append-log limit is invalid.
+        """
         if self._disable_sinks:
             return disabled_sink_response()
 
-        destination = resolve_destination(
-            bucket_name=bucket_name,
-            s3_prefix=s3_prefix,
-            file_name_prefix=file_name_prefix,
-            file_type=file_type,
+        client = create_s3_client(
             aws_access_key_id=aws_access_key_id,
             aws_secret_access_key=aws_secret_access_key,
             aws_region=aws_region,
         )
         if output_mode == "separate_files":
-            return destination.upload_separate_file(content)
-
-        with self._lock:
-            return self._append_to_buffer(
+            key = generate_s3_key(
+                s3_prefix=s3_prefix,
+                file_name_prefix=file_name_prefix,
+                file_type=file_type,
+            )
+            return upload_content_to_s3(
+                s3_client=client,
+                bucket_name=bucket_name,
+                s3_key=key,
                 content=content,
-                destination=destination,
-                max_entries_per_file=max_entries_per_file,
+                content_type=CONTENT_TYPES[file_type],
             )
 
-    def _append_to_buffer(
-        self,
-        content: str,
-        destination: S3Destination,
-        max_entries_per_file: int,
-    ) -> BlockResult:
-        if destination.file_type == "json":
+        # Older manifests allow an entry limit supplied by a string selector.
+        if isinstance(max_entries_per_file, str):
+            max_entries_per_file = int(max_entries_per_file)
+        if upload_interval_seconds < 0 or max_entries_per_file < 1:
+            raise ValueError(
+                "append_log requires a nonnegative upload interval and a positive entry limit."
+            )
+        if file_type == "json":
             try:
-                content = dump_json_inline(content=content)
-            except Exception as error:
-                logging.warning(
-                    f"Could not process JSON content in append mode: {error}"
-                )
+                content = dump_json_inline(content)
+            except (TypeError, ValueError, RecursionError):
                 return {"error_status": True, "message": "Invalid JSON content"}
 
-        if (
-            self._destination != destination
-            or len(self._buffer) >= max_entries_per_file
-        ):
-            self._buffer = []
-            self._destination = destination
-            self._current_key = destination.new_key(destination.log_extension)
-        elif destination.file_type == "csv":
-            content = deduct_csv_header(content=content)
-
-        if not content.endswith("\n"):
-            content = f"{content}\n"
-        self._buffer.append(content)
-
-        # Always upload the full accumulated buffer so that every run() call
-        # validates credentials and permissions, and errors are surfaced immediately
-        # rather than only when the buffer rotation limit is reached.
-        full_content = "".join(self._buffer)
-        return upload_content_to_s3(
-            s3_client=destination.client,
-            bucket_name=destination.bucket_name,
-            s3_key=self._current_key,
-            content=full_content,
-            content_type=CONTENT_TYPES[destination.log_extension],
+        destination = _S3Destination(
+            bucket_name=bucket_name,
+            s3_prefix=f"{s3_prefix.rstrip('/')}/" if s3_prefix else "",
+            file_name_prefix=file_name_prefix.rstrip("/"),
+            file_type=file_type,
+            credentials_and_region=(
+                aws_access_key_id,
+                aws_secret_access_key,
+                aws_region or None,
+            ),
+            client=client,
+        )
+        return self._log.append(
+            destination=destination,
+            content=content,
+            limit=max_entries_per_file,
+            interval=upload_interval_seconds,
         )
 
 
