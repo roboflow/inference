@@ -1,5 +1,4 @@
 import math
-import os
 
 import cv2
 import numpy as np
@@ -9,12 +8,10 @@ from roboflow_workflows.core_steps.common.entities import StepExecutionMode
 from roboflow_workflows.core_steps.common.oriented import serialise_native_obb
 from roboflow_workflows.execution_engine.core import ExecutionEngine
 
+from inference.core.env import USE_INFERENCE_MODELS, WORKFLOWS_MAX_CONCURRENT_STEPS
 from inference.core.interfaces.workflows_models_provider import (
     ModelManagerModelsProvider,
 )
-
-USE_INFERENCE_MODELS = os.getenv("USE_INFERENCE_MODELS", "").lower() == "true"
-WORKFLOWS_MAX_CONCURRENT_STEPS = int(os.getenv("WORKFLOWS_MAX_CONCURRENT_STEPS", "1"))
 
 # RF-DETR Oriented 2X Large trained on the Roboflow platform (forklifts; letterbox 1024). Forklifts have a front,
 # scissor lifts do not; the project's empty "obb-v1" class is part of its frozen class heading policy.
