@@ -253,7 +253,7 @@ RUN chmod +x /usr/local/bin/build_opencv /usr/local/bin/verify_opencv && \
     build_opencv && \
     du -sh /opt/opencv /opt/opencv-runtime
 
-FROM jetson-build-base AS native-backends
+FROM jetson-build-base AS builder
 
 ARG DEBIAN_FRONTEND=noninteractive
 ARG CMAKE_VERSION=4.2.0
@@ -423,17 +423,7 @@ RUN --mount=type=cache,target=/build/onnxruntime/onnxruntime/build/cuda12,sharin
         --cmake_extra_defines onnxruntime_USE_FLASH_ATTENTION=OFF \
         --cmake_extra_defines onnxruntime_USE_MEMORY_EFFICIENT_ATTENTION=OFF \
         --cmake_extra_defines CMAKE_POLICY_VERSION_MINIMUM=3.5 && \
-    python3 -m pip install build/cuda12/Release/dist/onnxruntime_gpu-*.whl && \
-    cp build/cuda12/Release/dist/onnxruntime_gpu-*.whl /build/
-
-# Export the same native wheels for Python 3.12 installations outside Docker.
-FROM scratch AS jp62-wheels
-COPY --from=native-backends /build/pytorch/pytorch/dist/torch-*.whl /
-COPY --from=native-backends /build/torchvision/vision/dist/torchvision-*.whl /
-COPY --from=native-backends /build/onnxruntime_gpu-*.whl /
-COPY --from=tensorrt /trt/python/*.whl /
-
-FROM native-backends AS builder
+    python3 -m pip install build/cuda12/Release/dist/onnxruntime_gpu-*.whl
 
 # Install flash-attn, built for Orin's actual architecture (sm87).
 # The previous build used the default arch list (sm80;sm90), so every kernel

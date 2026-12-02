@@ -7,8 +7,8 @@
 - Dropped Python 3.10 support after interpreter EOL.
 - The JetPack 6 extras raise the NumPy requirement on Python 3.12 from
   `<2.0` to `>=2.1,<2.4`. The previous
-  Python 3.10 wheel index was removed. Bare-metal installs must supply the
-  [exported Orin CUDA wheels](getting-started/installation.md#jetpack-62-on-orin-cuda-126) alongside the extras.
+  Python 3.10 wheel index was removed. Bare-metal installs must supply compatible
+  [Orin CUDA wheels](getting-started/installation.md#jetpack-62-on-orin-cuda-126) alongside the extras.
 
 ## `0.41.0`
 

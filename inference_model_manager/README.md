@@ -20,8 +20,8 @@ uv pip install -e ".[torch-cpu,onnx-cpu]"
 # CUDA 12.4
 uv pip install -e ".[torch-cu124,onnx-cu12]"
 
-# JetPack 6.2, after exporting the native wheels (see below)
-uv pip install ../jp62-wheels/*.whl -e ".[torch-jp6-cu126,onnx-jp6-cu126]"
+# JetPack 6.2, with your own Orin CUDA wheels (see below)
+uv pip install /path/to/orin-wheels/*.whl -e ".[torch-jp6-cu126,onnx-jp6-cu126]"
 ```
 
 Extras cascade to `inference-models`. See [JetPack 6.2 installation](../inference_models/docs/getting-started/installation.md#jetpack-62-on-orin-cuda-126) for the native wheels.

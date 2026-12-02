@@ -184,27 +184,13 @@ The JetPack 6.2 server image includes Python 3.12 and CUDA builds of PyTorch,
 torchvision, ONNX Runtime and TensorRT. For Docker deployment, see
 [Jetson images](docker.md#jetson-images).
 
-For a bare-metal Python 3.12 environment with matching JetPack 6.2 system
-libraries (CUDA 12.6, cuDNN and TensorRT 10.7), export the native wheels from the same Dockerfile. From the
-Inference repository root, run:
+Bare-metal installs require your own CPython 3.12 aarch64 wheels for PyTorch,
+torchvision and ONNX Runtime GPU built for Orin and CUDA 12.6. Supply these
+wheels when installing the JP6 extras. The extras alone resolve generic PyPI
+torch, and PyPI lacks the matching aarch64 ONNX Runtime GPU wheel.
 
-```bash
-docker buildx build --platform linux/arm64 --target jp62-wheels \
-  -f docker/dockerfiles/Dockerfile.onnx.jetson.6.2.0 \
-  --output type=local,dest=jp62-wheels .
-```
-
-The export contains Python bindings. Install the matching TensorRT 10.7 shared
-libraries from the [NVIDIA Tegra CUDA 12.6 archive](https://developer.download.nvidia.com/compute/machine-learning/tensorrt/10.7.0/tars/TensorRT-10.7.0.23.l4t.aarch64-gnu.cuda-12.6.tar.gz)
-and make its libraries available to the system dynamic linker.
-
-Install the exported wheels and extras in one command on the Jetson.
-Installing the extras alone resolves generic PyPI torch, and PyPI lacks the
-matching aarch64 ONNX Runtime GPU wheel.
-
-```bash
-uv pip install ./jp62-wheels/*.whl "inference-models[torch-jp6-cu126,onnx-jp6-cu126]"
-```
+TensorRT also requires the matching Python bindings and shared libraries from
+the [NVIDIA Tegra TensorRT 10.7 archive](https://developer.download.nvidia.com/compute/machine-learning/tensorrt/10.7.0/tars/TensorRT-10.7.0.23.l4t.aarch64-gnu.cuda-12.6.tar.gz).
 
 ## 🔧 Additional Features
 
