@@ -1104,6 +1104,7 @@ from roboflow_workflows.core_steps.integrations.databricks.sql_image_source.v1 i
     DatabricksSQLImageSourceBlockV1,
 )
 from roboflow_workflows.core_steps.sinks.s3.v1 import S3SinkBlockV1
+from roboflow_workflows.core_steps.sinks.s3.v2 import S3SinkBlockV2
 from roboflow_workflows.core_steps.sinks.slack.notification.v1 import (
     SlackNotificationBlockV1,
 )
@@ -2013,6 +2014,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         EmailNotificationBlockV2,
         LocalFileSinkBlockV1,
         S3SinkBlockV1,
+        S3SinkBlockV2,
         TraceVisualizationBlockV1,
         ReferencePathVisualizationBlockV1,
         ByteTrackerBlockV3,

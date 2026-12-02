@@ -673,24 +673,27 @@ PORTABLE_WITHOUT_LEGACY = {
 # Legacy entries with no active portable counterpart, keyed by
 # (block type, (code, severity, runtimes, step_execution_modes, input_modes)).
 LEGACY_WITHOUT_PORTABLE = {
-    (
-        "roboflow_core/s3_sink@v1",
+    **{
         (
-            "s3_append_buffer_resets_on_stateless_http",
-            "soft",
-            ("dedicated_deployment", "hosted_serverless"),
-            ("remote",),
-            (),
-        ),
-    ): (
-        "get_restrictions() is a CLASSMETHOD and cannot see output_mode, so it "
-        "declares the append-log caveat unconditionally; after Codex F003 the "
-        "portable hook emits it only for output_mode='append_log'. This census "
-        "builds a neutral instance (required fields None), so the two "
-        "legitimately disagree here. The real per-mode behaviour is pinned by "
-        "test_s3_append_caveat_follows_the_literal_output_mode in "
-        "tests/unit_tests/core_steps/sinks/test_workload_declarations.py"
-    ),
+            f"roboflow_core/s3_sink@{version}",
+            (
+                "s3_append_buffer_resets_on_stateless_http",
+                "soft",
+                ("dedicated_deployment", "hosted_serverless"),
+                ("remote",),
+                (),
+            ),
+        ): (
+            "get_restrictions() is a CLASSMETHOD and cannot see output_mode, so it "
+            "declares the append-log caveat unconditionally; after Codex F003 the "
+            "portable hook emits it only for output_mode='append_log'. This census "
+            "builds a neutral instance (required fields None), so the two "
+            "legitimately disagree here. The real per-mode behaviour is pinned by "
+            "test_s3_append_caveat_follows_the_literal_output_mode in "
+            "tests/unit_tests/core_steps/sinks/test_workload_declarations.py"
+        )
+        for version in ("v1", "v2")
+    },
     (
         "roboflow_core/continue_if@v1",
         (
