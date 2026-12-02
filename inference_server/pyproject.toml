@@ -6,7 +6,7 @@ readme = "README.md"
 requires-python = ">=3.11,<3.14"
 dependencies = [
   "inference-model-manager==0.5.4",
-  "inference-sdk>=1.6.0",
+  "inference-sdk>=1.10.0rc1",
   "fastapi>=0.115.0",
   "uvicorn[standard]>=0.30.0",
   "orjson>=3.9.0",

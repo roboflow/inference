@@ -24,7 +24,7 @@ dependencies = [
   "torch>=2.0.1,<3.0.0",
   "torchvision",
   "inference-models>=0.41.0",
-  "inference-sdk>=1.9.1",
+  "inference-sdk>=1.10.0rc1",
   "aiohttp~=3.14.4",
   "msgpack",
   "websocket-client~=1.9.0",
