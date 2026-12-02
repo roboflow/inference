@@ -16,6 +16,78 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+## `0.5.0`
+
+Bundled execution engine: `1.19.0`.
+
+### Execution engine
+
+- Add native `oriented_object_detection_prediction` with original-image float geometry and frozen class heading semantics. Native model, visualization, row filters, combination, crop offsets and serialization retain ordered fronts in NumPy and tensor carriers. Projective transforms retain ordered quadrilaterals instead of silently fitting new rectangle annotations.
+
+### Added
+
+- Oriented Object Detection Model (`roboflow_core/roboflow_oriented_object_detection_model@v1`) runs native oriented-box models and outputs `oriented_object_detection_prediction`; Oriented Box Visualization (`roboflow_core/oriented_box_visualization@v1`) draws their footprints and class fronts. As a remote step the model block needs a self-hosted inference server: with `WORKFLOWS_REMOTE_API_TARGET=hosted` it declares a hard restriction and raises, since no hosted API serves native oriented boxes.
+
+### Changed
+
+- Native oriented object detection needs `inference-models>=0.41.0` and the `inference-sdk` release that adds it; Supervision `<0.31.0` support is unchanged.
+
+### Fixed
+
+- Keep native OBB image headers through filtering, combination, crop/scale/root transforms and empty selections; derive Perspective bounds from ordered corners.
+
+- Preserve native class names across colliding model-local IDs, initialize external native input lineage, render empty tensor predictions, admit native perspective connections without rounding corners, and declare native blocks in workload discovery.
+
+- Keep legacy oriented-corner scaling and perspective rounding unchanged; float corner transport is specific to native OBB metadata.
+
+- Reject native oriented detections at ordinary detection conversion and input boundaries; use the dedicated native kind and model block.
+
+- Reject native oriented detections in query-language `DetectionsShift`, `DetectionsOffset`, and `DetectionsRename` before mutation; these operations are excluded from native kind compatibility.
+
+- Clip native Dynamic Crop extraction windows to image boundaries while retaining the complete ordered geometry relative to the visible crop.
+
+## `0.4.2`
+
+Bundled execution engine: `1.18.0`.
+
+### Changed
+
+- **Anthropic Claude v2 and v3 default to `claude-sonnet-4-6`, and v4 defaults
+  to `claude-sonnet-5`.** Release `0.4.1` moved the three defaults to
+  `claude-sonnet-5-5` and added that model to their options. Each version now
+  defaults to the newest Sonnet it offered before `0.4.1`, and
+  `claude-sonnet-5-5` is no longer an option in v2 to v4; use v5 for it. v1
+  keeps `claude-sonnet-4-6` and v5 keeps `claude-sonnet-5-5`. Claude Sonnet 5
+  does not accept `temperature`; a configured value is dropped with a warning,
+  as for the other models released since Claude Opus 4.7.
+
+## `0.4.1`
+
+Bundled execution engine: `1.18.0`.
+
+### Changed
+
+- **Anthropic Claude v1 to v5 no longer offer Claude Sonnet 4.5; v1 defaults to
+  `claude-sonnet-4-6` and v2 to v4 default to `claude-sonnet-5-5`.** Anthropic
+  retired `claude-sonnet-4-5-20250929` on November 30, 2026, so every step that
+  used it, by default or by choice, failed with the provider's `404`. Steps that
+  relied on the default work again with no change to the Workflow definition.
+  Claude Sonnet 5.5 is added to the model options of v2 to v4. It does not
+  accept `temperature`; a configured value is dropped with a warning, as for
+  the other models released since Claude Opus 4.7. v1 stays on Claude Sonnet
+  4.6 because its `max_tokens` default of 450 was sized for a model that does
+  not think by default. v5 already defaults to `claude-sonnet-5-5`. In all five
+  versions a definition that sets `model_version` to `claude-sonnet-4-5` is
+  rejected when the Workflow is validated; pick another model. In v1 the same
+  applies to the aliases `claude-3-5-sonnet` and `claude-3-5-sonnet-v2`, which
+  resolved to the retired model.
+
+### Fixed
+
+- Anthropic Claude v1 returns the first text block of the response. It used to
+  read the first block of any type, which fails when a model that thinks by
+  default puts a thinking block first.
+
 ## `0.4.0`
 
 Bundled execution engine: `1.18.0`.

@@ -151,6 +151,7 @@ MODELS_TO_BE_USED = {
         "yolov8n-pose-640": "yolov8n-pose-640",
         "rfdetr-od": "rfdetr-nano",
         "rfdetr-is": "rfdetr-seg-nano",
+        "rfdetr-obb": "paul-guerrie-tang1/obb-for-inference-test-7-rfdetr-obb-preview-2xl-t1",
         "anomaly-foundad": "paul-guerrie-tang1/anomaly-det-algbq-1-foundad-t1",
         "anomaly-patchcore": "paul-guerrie-tang1/anomaly-det-algbq-1-patchcore-t2",
     },
@@ -163,6 +164,7 @@ MODELS_TO_BE_USED = {
         "yolov8n-pose-640": "microsoft-coco-pose/1",
         "rfdetr-od": "rfdetr-nano",
         "rfdetr-is": "asl-instance-seg/160",
+        "rfdetr-obb": "paul-guerrie/obb-for-inference-test-7-rfdetr-obb-preview-2xl-t1",
         "anomaly-foundad": "paul-guerrie/anomaly-det-1-foundad-t1",
         "anomaly-patchcore": "paul-guerrie/anomaly-det-1-patchcore-t2",
     },
@@ -300,6 +302,11 @@ def rfdetr_od_model_id(platform_environment: PlatformEnvironment) -> str:
 @pytest.fixture(scope="session")
 def rfdetr_is_model_id(platform_environment: PlatformEnvironment) -> str:
     return MODELS_TO_BE_USED[platform_environment]["rfdetr-is"]
+
+
+@pytest.fixture(scope="session")
+def rfdetr_obb_model_id(platform_environment: PlatformEnvironment) -> str:
+    return MODELS_TO_BE_USED[platform_environment]["rfdetr-obb"]
 
 
 @pytest.fixture(scope="session")
