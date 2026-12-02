@@ -92,4 +92,5 @@ ENV CORE_MODEL_SAM3_ENABLED=False
 
 RUN python3 -c "import sys, torch; assert sys.version_info[:2] == (3, 12) and torch.version.cuda == '12.4'"
 
-ENTRYPOINT ["python3", "entrypoint.py"]
+COPY docker/entrypoint/with_venv.sh /usr/local/bin/with_venv.sh
+ENTRYPOINT ["/usr/local/bin/with_venv.sh", "python3", "entrypoint.py"]

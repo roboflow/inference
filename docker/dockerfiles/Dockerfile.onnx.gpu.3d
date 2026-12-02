@@ -151,4 +151,5 @@ ENV ATTN_BACKEND="flash_attn"
 ENV MODEL_LOCK_ACQUIRE_TIMEOUT="300"
 ENV SAM3_3D_OBJECTS_ENABLED=True
 
-ENTRYPOINT ["/usr/local/bin/run_uvicorn.sh", "gpu_http:app"]
+COPY docker/entrypoint/with_venv.sh /usr/local/bin/with_venv.sh
+ENTRYPOINT ["/usr/local/bin/with_venv.sh", "/usr/local/bin/run_uvicorn.sh", "gpu_http:app"]

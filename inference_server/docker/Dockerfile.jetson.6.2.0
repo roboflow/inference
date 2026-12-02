@@ -14,9 +14,10 @@ ENV LANDING_DIR=/app/landing PYTHONUNBUFFERED=1 \
     HOST=0.0.0.0 PORT=9001 NUM_WORKERS=1 \
     RUNNING_ON_JETSON=True ENABLE_STREAM_API=False
 RUN python workflows/build_scripts/download_fonts.py && \
-    python -m pip install ./workflows ./stream_vision ./inference_models ./inference_model_manager \
+    python -m pip install ./workflows ./stream_vision "./inference_models[torch-jp6-cu126,onnx-jp6-cu126]" ./inference_model_manager \
         "./inference_server[workflows,otel,redis,enterprise,streams,databricks]" && \
     python -c "import sys, torch, onnxruntime; from importlib.metadata import version; assert sys.version_info[:2] == (3, 12) and version('tensorrt') == '10.7.0' and torch.version.cuda == '12.6' and 'CUDAExecutionProvider' in onnxruntime.get_available_providers()"
+RUN python -c "from inference_models.models.sam3.sam3_torch import SAM3Torch"
 WORKDIR /app/inference_server
 COPY docker/entrypoint/run_uvicorn.sh /usr/local/bin/run_uvicorn.sh
 RUN chmod +x /usr/local/bin/run_uvicorn.sh

@@ -42,6 +42,10 @@ jobs:
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: ${{ matrix.python-version }}
+      - name: Create a clean environment for the wheel install test
+        run: |
+          python -m venv "$RUNNER_TEMP/wheel-install"
+          echo "$RUNNER_TEMP/wheel-install/bin" >> "$GITHUB_PATH"
       - name: 📦 Cache Python packages
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
@@ -75,9 +79,6 @@ jobs:
           export CPATH=/usr/local/cuda-12.5/targets/x86_64-linux/include:$CPATH
           export LIBRARY_PATH=/usr/local/cuda-12.5/targets/x86_64-linux/lib64:$LIBRARY_PATH
           pip install --find-links dist/ ./dist/inference_gpu-*-py3-none-any.whl ./dist/inference_sdk-*-py3-none-any.whl ./dist/inference_models-*-py3-none-any.whl "$(ls "${{ github.workspace }}"/dist/roboflow_workflows-*.whl)[enterprise]" "$(ls "${{ github.workspace }}"/dist/streamvision-*.whl)[webrtc]"
-          # Dependencies were resolved above; now replace any same-version
-          # build-environment installs with the exact checkout artifacts.
-          pip install --force-reinstall --no-deps ./dist/roboflow_workflows-*.whl ./dist/inference_sdk-*.whl ./dist/inference_models-*.whl ./dist/streamvision-*.whl
       - name: 🧪 Testing package installation
         working-directory: "/"
         run: |

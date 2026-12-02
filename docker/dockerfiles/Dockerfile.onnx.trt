@@ -145,4 +145,5 @@ ENV STREAM_API_PRELOADED_PROCESSES=2
 
 RUN python3 -c "import sys, torch; assert sys.version_info[:2] == (3, 12) and torch.version.cuda == '12.4'"
 
-ENTRYPOINT ["/usr/local/bin/run_uvicorn.sh", "gpu_http:app"]
+COPY docker/entrypoint/with_venv.sh /usr/local/bin/with_venv.sh
+ENTRYPOINT ["/usr/local/bin/with_venv.sh", "/usr/local/bin/run_uvicorn.sh", "gpu_http:app"]
