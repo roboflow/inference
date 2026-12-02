@@ -9,14 +9,20 @@ from roboflow_workflows.execution_engine.entities.base import OutputDefinition
 from roboflow_workflows.execution_engine.entities.tensor_native_types import (
     TENSOR_NATIVE_OBJECT_DETECTION_PREDICTION_KIND,
 )
-from roboflow_workflows.prototypes.block import BlockResult, WorkflowBlockManifest
+from roboflow_workflows.execution_engine.entities.workload import (
+    Discovery,
+    RuntimeRestriction,
+    WorkOperation,
+)
+from roboflow_workflows.prototypes.block import (
+    BlockResult,
+    DependentResource,
+    WorkflowBlockManifest,
+    roboflow_platform_model,
+)
 
 
 class BlockManifest(v1.BlockManifest):
-    discover_work_operations = v1.BlockManifest.discover_work_operations
-    discover_dependent_resources = v1.BlockManifest.discover_dependent_resources
-    get_actual_restrictions = v1.BlockManifest.get_actual_restrictions
-
     @classmethod
     def describe_outputs(cls) -> List[OutputDefinition]:
         return [
@@ -25,6 +31,19 @@ class BlockManifest(v1.BlockManifest):
                 kind=[TENSOR_NATIVE_OBJECT_DETECTION_PREDICTION_KIND],
             )
         ]
+
+    def discover_dependent_resources(self) -> List[DependentResource]:
+        return [roboflow_platform_model(model_id=self.model_id)]
+
+    def discover_work_operations(self) -> List[WorkOperation]:
+        return [WorkOperation.MODEL_INFERENCE]
+
+    def get_actual_restrictions(
+        self, *, ignore_environment_restrictions: bool = False
+    ) -> Discovery[RuntimeRestriction]:
+        return Discovery[RuntimeRestriction](
+            items=[], complete=True, unknown_reasons=[]
+        )
 
 
 class OwlV2ModelBlockV1(v1.OwlV2ModelBlockV1):
