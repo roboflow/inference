@@ -352,20 +352,19 @@ def _owlv2_client(monkeypatch, fake_stat, gateway, task_type="object-detection")
     return TestClient(app, raise_server_exceptions=False)
 
 
-@pytest.mark.parametrize(
-    "model_id", ["workspace/uploaded-owlv2", "owlv2/owlv2-base-patch16-ensemble"]
-)
+@pytest.mark.parametrize("model_id", ["workspace/uploaded-owlv2", _OWLV2_MODEL_ID])
 def test_owlv2_text_uses_selected_model_and_query_labels(
     monkeypatch, fake_stat, model_id
 ):
+    gw = FakeGateway(predictions={(model_id, "infer"): _det(class_id=1)})
+    client = _owlv2_client(monkeypatch, fake_stat, gw)
     fake_stat[model_id] = (
         "open-vocabulary-object-detection",
         "infer",
         "owlv2",
         "owlv2",
     )
-    gw = FakeGateway(predictions={(model_id, "infer"): _det(class_id=1)})
-    response = _owlv2_client(monkeypatch, fake_stat, gw).post(
+    response = client.post(
         "/owlv2/infer?api_key=workspace-key",
         json={
             "image": _image(),

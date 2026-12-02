@@ -2,7 +2,7 @@ from pathlib import Path
 
 import numpy as np
 
-BASE_MODEL_ID = "owlv2/owlv2-base-patch16-ensemble"
+BASE_MODEL_ID = "owlv2/owlv2-large-patch14-ensemble"
 DOGS_IMAGE = (
     Path(__file__).resolve().parents[1]
     / "workflows/integration_tests/execution/assets/dogs.jpg"
