@@ -2,6 +2,7 @@ import builtins
 import os
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 from streamvision.camera.dgpu_producer import PyNvVideoCodecFrameProducer
@@ -53,3 +54,83 @@ def test_camera_modules_import_cleanly_when_pynvvideocodec_is_missing() -> None:
         timeout=120,
     )
     assert result.returncode == 0, result.stderr
+
+
+class _FakeSimpleDecoder:
+    """Stands in for ``PyNvVideoCodec.SimpleDecoder``: yields CHW frames stored 4 wide, 2 high."""
+
+    frames = None
+
+    def __init__(self, video, gpu_id, use_device_memory, output_color_type):
+        import torch
+
+        _FakeSimpleDecoder.frames = [
+            torch.arange(24, dtype=torch.uint8).reshape(3, 2, 4) + index
+            for index in range(2)
+        ]
+
+    def __iter__(self):
+        return iter(self.frames)
+
+    def get_stream_metadata(self):
+        return SimpleNamespace(width=4, height=2, average_fps=30.0, num_frames=2)
+
+
+def _producer_for(monkeypatch, rotation):
+    pytest.importorskip("torch")
+    from streamvision.camera import dgpu_producer
+
+    fake = SimpleNamespace(
+        SimpleDecoder=_FakeSimpleDecoder,
+        OutputColorType=SimpleNamespace(RGBP="RGBP"),
+    )
+    monkeypatch.setitem(sys.modules, "PyNvVideoCodec", fake)
+    monkeypatch.setattr(dgpu_producer, "read_display_rotation", lambda video: rotation)
+    return PyNvVideoCodecFrameProducer("phone.mp4")
+
+
+def _frames(producer):
+    frames = []
+    while producer.grab():
+        ok, frame = producer.retrieve()
+        assert ok
+        frames.append(frame)
+    return frames
+
+
+@pytest.mark.parametrize("rotation,turns", [(-90, 3), (90, 1), (180, 2)])
+def test_rotated_file_yields_upright_frames_and_properties(
+    monkeypatch, rotation, turns
+) -> None:
+    import torch
+
+    producer = _producer_for(monkeypatch, rotation)
+
+    properties = producer.discover_source_properties()
+    frames = _frames(producer)
+
+    if turns % 2:
+        assert (properties.width, properties.height) == (2, 4)
+    else:
+        assert (properties.width, properties.height) == (4, 2)
+    assert len(frames) == 2
+    for frame, stored in zip(frames, _FakeSimpleDecoder.frames):
+        assert torch.equal(frame, torch.rot90(stored, turns, dims=(-2, -1)))
+        assert frame.shape[-1] == properties.width
+        assert frame.shape[-2] == properties.height
+        assert frame.is_contiguous()
+        assert frame.data_ptr() != stored.data_ptr()
+
+
+def test_unrotated_file_yields_frames_as_stored(monkeypatch) -> None:
+    import torch
+
+    producer = _producer_for(monkeypatch, 0)
+
+    properties = producer.discover_source_properties()
+    frames = _frames(producer)
+
+    assert (properties.width, properties.height) == (4, 2)
+    for frame, stored in zip(frames, _FakeSimpleDecoder.frames):
+        assert torch.equal(frame, stored)
+        assert frame.data_ptr() != stored.data_ptr()

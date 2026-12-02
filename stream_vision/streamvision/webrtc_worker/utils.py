@@ -10,6 +10,7 @@ import cv2 as cv
 import numpy as np
 from av import VideoFrame
 from roboflow_workflows.execution_engine.entities.base import WorkflowImageData
+from streamvision.camera.display_rotation import read_display_rotation
 from streamvision.camera.entities import VideoFrame as InferenceVideoFrame
 from streamvision.stream.environment import DEBUG_WEBRTC_PROCESSING_LATENCY
 from streamvision.stream.pipeline import InferencePipeline
@@ -292,54 +293,7 @@ def get_video_rotation(filepath: str) -> int:
         Rotation in degrees (-90, 0, 90, 180, 270) or 0 if not found.
         Negative values indicate counter-clockwise rotation.
     """
-    import json
-    import subprocess
-
-    try:
-        # Use -show_streams which is compatible with all ffprobe versions
-        result = subprocess.run(
-            [
-                "ffprobe",
-                "-v",
-                "error",
-                "-select_streams",
-                "v:0",
-                "-show_streams",
-                "-of",
-                "json",
-                filepath,
-            ],
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-        if result.returncode == 0:
-            data = json.loads(result.stdout)
-            streams = data.get("streams", [])
-            if streams:
-                stream = streams[0]
-                # Check displaymatrix side_data first
-                for sd in stream.get("side_data_list", []):
-                    if "rotation" in sd:
-                        rotation = int(sd["rotation"])
-                        logger.info("Video rotation detected: %d°", rotation)
-                        return rotation
-                # Fall back to rotate tag in stream tags
-                rotate_str = stream.get("tags", {}).get("rotate", "0")
-                rotation = int(rotate_str)
-                if rotation != 0:
-                    logger.info("Video rotation detected: %d°", rotation)
-                    return rotation
-        else:
-            logger.warning("ffprobe failed: %s", result.stderr.strip())
-    except FileNotFoundError:
-        logger.warning("ffprobe not available")
-    except subprocess.TimeoutExpired:
-        logger.warning("ffprobe timed out")
-    except Exception as e:
-        logger.warning("ffprobe rotation detection failed: %s", e)
-
-    return 0
+    return read_display_rotation(filepath)
 
 
 def get_cv2_rotation_code(rotation: int) -> Optional[int]:

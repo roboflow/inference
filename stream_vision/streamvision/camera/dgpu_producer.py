@@ -4,10 +4,17 @@ Decodes a video file through the NVIDIA Video Codec SDK and yields each frame as
 ``torch.Tensor`` on CUDA. DLPack wraps the decoded surface, then ``clone()`` gives the
 consumer independent storage. ``SimpleDecoder`` accepts file sources. Its runtime library
 closure includes ``libnvidia-encode`` and requires the NVIDIA ``video`` driver capability.
+
+NVDEC ignores a file's display-matrix rotation (portrait phone video). The producer reads
+it once and turns each frame upright, as the cv2 file decoder does.
 """
 
 from typing import TYPE_CHECKING, Dict, Optional, Tuple, Union
 
+from streamvision.camera.display_rotation import (
+    read_display_rotation,
+    upright_quarter_turns,
+)
 from streamvision.camera.entities import (
     FrameImage,
     SourceProperties,
@@ -59,6 +66,7 @@ class PyNvVideoCodecFrameProducer(VideoFrameProducer):
         self._iterator = iter(self._decoder)
         self._last_frame = None
         self._opened = True
+        self._quarter_turns = upright_quarter_turns(read_display_rotation(video))
 
     def isOpened(self) -> bool:
         return self._opened
@@ -80,6 +88,13 @@ class PyNvVideoCodecFrameProducer(VideoFrameProducer):
         if frame is None:
             return False, None
         tensor = torch.from_dlpack(frame)
+        if self._quarter_turns:
+            # Frames are CHW or HW: turn the last two axes. rot90 copies, so the
+            # consumer still gets storage independent of the decoder's surface.
+            return (
+                True,
+                torch.rot90(tensor, self._quarter_turns, dims=(-2, -1)).contiguous(),
+            )
         return True, tensor.clone()
 
     def initialize_source_properties(
@@ -89,6 +104,8 @@ class PyNvVideoCodecFrameProducer(VideoFrameProducer):
 
     def discover_source_properties(self) -> SourceProperties:
         width, height, fps, total_frames = self._read_stream_metadata()
+        if self._quarter_turns % 2:
+            width, height = height, width
         return SourceProperties(
             width=width,
             height=height,
