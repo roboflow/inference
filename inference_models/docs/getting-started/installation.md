@@ -27,7 +27,7 @@ This modular approach keeps installations lightweight and avoids dependency conf
 
 ## ✅ Prerequisites
 
-- **Python 3.10 - 3.12**
+- **Python 3.11 - 3.13**
 - **pip** or **uv** package manager
 - For GPU support: **CUDA-compatible GPU** with appropriate drivers
 
@@ -178,21 +178,19 @@ pip install "inference-models[torch-cu124,onnx-cu12,trt10]"
 
 For NVIDIA Jetson devices, see the [Hardware Compatibility](hardware-compatibility.md) guide for detailed installation instructions and platform-specific requirements.
 
-### Jetson with JetPack 6 (CUDA 12.6)
+### JetPack 6.2 on Orin (CUDA 12.6)
 
-```bash
-# Using uv (recommended)
-uv pip install --index-url https://pypi.jetson-ai-lab.io/jp6/cu126/+simple torch torchvision onnxruntime-gpu
-uv pip install "inference-models[torch-jp6-cu126,onnx-jp6-cu126]"
+The JetPack 6.2 server image includes Python 3.12 and CUDA builds of PyTorch,
+torchvision, ONNX Runtime and TensorRT. For Docker deployment, see
+[Jetson images](docker.md#jetson-images).
 
-# Using pip
-pip install --index-url https://pypi.jetson-ai-lab.io/jp6/cu126/+simple torch torchvision onnxruntime-gpu
-pip install "inference-models[torch-jp6-cu126,onnx-jp6-cu126]"
-```
+Bare-metal installs require your own CPython 3.12 aarch64 wheels for PyTorch,
+torchvision and ONNX Runtime GPU built for Orin and CUDA 12.6. Supply these
+wheels when installing the JP6 extras. The extras alone resolve generic PyPI
+torch, and PyPI lacks the matching aarch64 ONNX Runtime GPU wheel.
 
-!!! info "Jetson TensorRT"
-    Jetson installations should use the pre-compiled TensorRT package shipped with JetPack.
-    Do not install the `trt10` extra on Jetson devices.
+TensorRT also requires the matching Python bindings and shared libraries from
+the [NVIDIA Tegra TensorRT 10.7 archive](https://developer.download.nvidia.com/compute/machine-learning/tensorrt/10.7.0/tars/TensorRT-10.7.0.23.l4t.aarch64-gnu.cuda-12.6.tar.gz).
 
 ## 🔧 Additional Features
 

@@ -4,6 +4,8 @@ This is the canonical changelog for the `streamvision` package.
 
 ## Unreleased
 
+- Require Python 3.11–3.13 and Pillow 13 on all supported interpreters.
+
 ## `0.2.0`
 
 ### Added

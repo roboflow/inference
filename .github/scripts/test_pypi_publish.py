@@ -259,7 +259,7 @@ def _wheel(
         f"{name.replace('-', '_')}/__init__.py": b"payload\n",
         f"{stem}.dist-info/METADATA": (
             f"Metadata-Version: 2.4\nName: {name}\nVersion: {version}\n"
-            f"Requires-Dist: inference-sdk=={version}\nRequires-Python: >=3.10,<3.14\n\n"
+            f"Requires-Dist: inference-sdk=={version}\nRequires-Python: >=3.11,<3.14\n\n"
         ).encode(),
         f"{stem}.dist-info/WHEEL": b"Wheel-Version: 1.0\nTag: py3-none-any\n",
         f"{stem}.dist-info/RECORD": b"record\n",
@@ -743,7 +743,7 @@ def test_exact_local_inventory_and_runtime_sdk_contract_precede_network(
                             (
                                 b"inference-sdk==1"
                                 if fault == "wrong-sdk"
-                                else f'inference-sdk=={VERSION}; python_version>="3.10"'.encode()
+                                else f'inference-sdk=={VERSION}; python_version>="3.11"'.encode()
                             ),
                         )
                     target.writestr(entry, data)
