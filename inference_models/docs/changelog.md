@@ -2,6 +2,57 @@
 
 ## Unreleased
 
+## `0.41.0`
+
+### Added
+
+- RF-DETR oriented object detection (preview, RF-DETR 2X Large): task `oriented-object-detection` (also registered
+  as `obb-detection`, the training task name) for the `onnx` and `trt` backends, as
+  `RFDetrForOrientedObjectDetectionONNX` and `RFDetrForOrientedObjectDetectionTRT`. They return
+  `[cx, cy, width, height, theta]` boxes in original-image pixels (clockwise radians), with each class's front
+  along the box's +x axis where the class has one. Preprocessing follows the package's declared `letterbox` or
+  `center-crop` resize; other resize modes are refused. As for the other models, NumPy images are BGR and tensors
+  RGB unless `input_color_format` says otherwise. The ONNX model runs on the TensorRT, CUDA or CPU execution
+  provider. See the [model page](models/rfdetr-oriented-object-detection.md).
+- `ObjectDetectionModelWithOrientedBoxes`: base class for models that predict rotated boxes. It is not an
+  `ObjectDetectionModel`, so code that expects axis-aligned `Detections` does not pick such a model up.
+- `OrientedDetections`: the prediction of those models. It stores `obb`, `class_id`, `confidence` and an optional
+  `heading` flag per box (the box's +x axis points to the object's front); `xyxyxyxy` (ordered corners) and `xyxy`
+  (axis-aligned bounds) are derived from `obb`. `to_supervision()` puts the corners, `obb` and `heading` in `data`.
+- `oriented_boxes.class_heading` in a package's `inference_config.json`: the RF-DETR oriented-box model's class
+  heading policy (which classes have a front), frozen at training. Each `OrientedDetections` of that model carries
+  it in `image_metadata["class_heading"]`.
+
+## `0.40.2`
+
+### Added
+
+- `ONNXRUNTIME_INTRA_OP_NUM_THREADS` and `ONNXRUNTIME_ALLOW_SPINNING` set the
+  intra-op thread count and busy-waiting of every ONNX model session. By default
+  each session starts one thread per physical core and those threads spin, so
+  several models running on the CPU in one process oversubscribe it. Unset, both
+  keep onnxruntime's defaults. All ONNX model loaders now create their sessions
+  through `create_onnx_inference_session`, which applies them.
+
+## `0.40.0`
+
+### Added
+
+- `get_action_recognition_contract(model_id, api_key=...)` returns an
+  `ActionRecognitionContract` (class names, `VideoSampling`, confidence and
+  observed-duration support, span convention and frame storage transform)
+  without downloading weights. It suits clients that window video themselves
+  and run the model elsewhere, such as the Action Recognition Model workflow
+  block under REMOTE execution.
+- `ActionRecognitionModel.contract_from_package(package_dir)` and
+  `ActionRecognitionModel.contract_files`. V-JEPA 2.1 and Cosmos3 Edge action
+  recognition implement them, and their loaders read the package through the
+  same code. Other subclasses raise `ModelImplementationNotFoundError`.
+- `ActionRecognitionModel.end_exclusive_spans` states whether predictions use
+  half-open spans. V-JEPA 2.1 sets it.
+
+### Fixed
+
 - Retry a Roboflow artifact download once after HTTP 403 by refreshing its signed
   URL, including through `SECURE_GATEWAY`, while preserving the selected package
   contract and cached files.

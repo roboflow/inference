@@ -5,6 +5,14 @@ from roboflow_workflows.configuration import get_configuration
 from roboflow_workflows.core_steps.analytics.data_aggregator.v1 import (
     DataAggregatorBlockV1,
 )
+from roboflow_workflows.core_steps.common.oriented import (
+    deserialize_native_obb,
+    serialise_native_obb,
+)
+from roboflow_workflows.core_steps.models.roboflow.oriented_object_detection.v1 import (
+    NativeOBBVisualizationBlockV1,
+    RoboflowOrientedObjectDetectionModelBlockV1,
+)
 from roboflow_workflows.environment import (
     ALLOW_WORKFLOW_BLOCKS_ACCESSING_ENVIRONMENTAL_VARIABLES,
     ALLOW_WORKFLOW_BLOCKS_ACCESSING_LOCAL_STORAGE,
@@ -16,6 +24,9 @@ from roboflow_workflows.environment import (
     WORKFLOW_DISABLED_BLOCK_TYPES,
     WORKFLOWS_INNER_WORKFLOW_REMOTE_TARGET,
     WORKFLOWS_STEP_EXECUTION_MODE,
+)
+from roboflow_workflows.execution_engine.entities.types import (
+    ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
 )
 
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
@@ -59,6 +70,9 @@ if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.analytics.time_in_zone.v3 import (
         TimeInZoneBlockV3,
     )
+    from roboflow_workflows.core_steps.analytics.time_in_zone.v4 import (
+        TimeInZoneBlockV4,
+    )
     from roboflow_workflows.core_steps.analytics.velocity.v1 import VelocityBlockV1
 else:
     from roboflow_workflows.core_steps.analytics.overlap.v1_tensor import (
@@ -78,6 +92,9 @@ else:
     )
     from roboflow_workflows.core_steps.analytics.time_in_zone.v3_tensor import (
         TimeInZoneBlockV3,
+    )
+    from roboflow_workflows.core_steps.analytics.time_in_zone.v4_tensor import (
+        TimeInZoneBlockV4,
     )
     from roboflow_workflows.core_steps.analytics.velocity.v1_tensor import (
         VelocityBlockV1,
@@ -280,6 +297,7 @@ from roboflow_workflows.execution_engine.entities.tensor_native_types import (
     TENSOR_NATIVE_INSTANCE_SEGMENTATION_PREDICTION_KIND,
     TENSOR_NATIVE_KEYPOINT_DETECTION_PREDICTION_KIND,
     TENSOR_NATIVE_OBJECT_DETECTION_PREDICTION_KIND,
+    TENSOR_NATIVE_ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
     TENSOR_NATIVE_QR_CODE_DETECTION_KIND,
     TENSOR_NATIVE_RLE_INSTANCE_SEGMENTATION_PREDICTION_KIND,
     TENSOR_NATIVE_SEMANTIC_SEGMENTATION_PREDICTION_KIND,
@@ -329,6 +347,9 @@ from roboflow_workflows.core_steps.flow_control.openai_decisions_switch.v1 impor
 )
 from roboflow_workflows.core_steps.flow_control.rate_limiter.v1 import (
     RateLimiterBlockV1,
+)
+from roboflow_workflows.core_steps.flow_control.rate_limiter.v2 import (
+    RateLimiterBlockV2,
 )
 from roboflow_workflows.core_steps.flow_control.switch_case.v1 import SwitchCaseBlockV1
 from roboflow_workflows.core_steps.formatters.csv.v1 import CSVFormatterBlockV1
@@ -396,6 +417,7 @@ else:
     from roboflow_workflows.core_steps.fusion.detections_consensus.v1_tensor import (
         DetectionsConsensusBlockV1,
     )
+
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.fusion.detections_list_rollup.v1 import (
         DetectionsListRollUpBlockV1,
@@ -1213,6 +1235,15 @@ else:
         DetectionsMergeBlockV1,
     )
 
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.transformations.detections_merge.v2 import (
+        DetectionsMergeBlockV2,
+    )
+else:
+    from roboflow_workflows.core_steps.transformations.detections_merge.v2_tensor import (
+        DetectionsMergeBlockV2,
+    )
+
 from roboflow_workflows.core_steps.transformations.detections_transformation.v1 import (
     DetectionsTransformationBlockV1,
 )
@@ -1291,6 +1322,15 @@ if not ENABLE_TENSOR_DATA_REPRESENTATION:
 else:
     from roboflow_workflows.core_steps.transformations.stabilize_detections.v1_tensor import (
         StabilizeTrackedDetectionsBlockV1,
+    )
+
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.transformations.stabilize_detections.v2 import (
+        StabilizeTrackedDetectionsBlockV2,
+    )
+else:
+    from roboflow_workflows.core_steps.transformations.stabilize_detections.v2_tensor import (
+        StabilizeTrackedDetectionsBlockV2,
     )
 
 from roboflow_workflows.core_steps.transformations.stitch_images.v1 import (
@@ -1535,6 +1575,9 @@ else:
         RichLabelVisualizationBlockV1,
     )
 
+from roboflow_workflows.core_steps.visualizations.action_recognition.v1 import (
+    ActionRecognitionVisualizationBlockV1,
+)
 from roboflow_workflows.core_steps.visualizations.text_display.v1 import (
     TextDisplayVisualizationBlockV1,
 )
@@ -1644,6 +1687,7 @@ REGISTERED_INITIALIZERS = {
 }
 
 KINDS_SERIALIZERS = {
+    ORIENTED_OBJECT_DETECTION_PREDICTION_KIND.name: serialise_native_obb,
     IMAGE_KIND.name: serialise_image,
     VIDEO_METADATA_KIND.name: serialize_video_metadata_kind,
     ACTION_RECOGNITION_PREDICTION_KIND.name: serialize_action_recognition_prediction_kind,
@@ -1693,6 +1737,7 @@ if ENABLE_TENSOR_DATA_REPRESENTATION:
     # swap above already selects serializers_tensor.serialize_wildcard_kind, whose
     # native arms serialise native values routed to `*` outputs to the standard dicts.
 KINDS_DESERIALIZERS = {
+    ORIENTED_OBJECT_DETECTION_PREDICTION_KIND.name: deserialize_native_obb,
     IMAGE_KIND.name: deserialize_image_kind,
     VIDEO_METADATA_KIND.name: deserialize_video_metadata_kind,
     ACTION_RECOGNITION_PREDICTION_KIND.name: deserialize_action_recognition_prediction_kind,
@@ -1804,6 +1849,8 @@ def _should_filter_block(block_class: Type[WorkflowBlock]) -> bool:
 
 def load_blocks() -> List[Type[WorkflowBlock]]:
     blocks = [
+        RoboflowOrientedObjectDetectionModelBlockV1,
+        NativeOBBVisualizationBlockV1,
         AbsoluteStaticCropBlockV1,
         DynamicCropBlockV1,
         DynamicCropBlockV2,
@@ -1821,6 +1868,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         ContinueIfBlockV1,
         InnerWorkflowBlockV1,
         RateLimiterBlockV1,
+        RateLimiterBlockV2,
         SwitchCaseBlockV1,
         OpenAIDecisionsSwitchBlockV1,
         PerspectiveCorrectionBlockV1,
@@ -1855,6 +1903,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         BoundingBoxVisualizationBlockV1,
         BoundingRectBlockV1,
         DetectionsMergeBlockV1,
+        DetectionsMergeBlockV2,
         ByteTrackerBlockV2,
         CacheGetBlockV1,
         CacheSetBlockV1,
@@ -1956,6 +2005,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         StabilityAIImageGenBlockV1,
         StabilityAIOutpaintingBlockV1,
         StabilizeTrackedDetectionsBlockV1,
+        StabilizeTrackedDetectionsBlockV2,
         GeoTagDetectionBlockV1,
         StitchImagesBlockV1,
         StitchOCRDetectionsBlockV2,
@@ -1964,9 +2014,11 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         TimeInZoneBlockV1,
         TimeInZoneBlockV2,
         TimeInZoneBlockV3,
+        TimeInZoneBlockV4,
         TrackClassLockBlockV1,
         TriangleVisualizationBlockV1,
         TextDisplayVisualizationBlockV1,
+        ActionRecognitionVisualizationBlockV1,
         VLMAsClassifierBlockV1,
         VLMAsDetectorBlockV1,
         YoloWorldModelBlockV1,
@@ -2091,6 +2143,11 @@ def load_unavailable_blocks() -> Dict[str, str]:
 
 def load_kinds() -> List[Kind]:
     return [
+        (
+            ORIENTED_OBJECT_DETECTION_PREDICTION_KIND
+            if not ENABLE_TENSOR_DATA_REPRESENTATION
+            else TENSOR_NATIVE_ORIENTED_OBJECT_DETECTION_PREDICTION_KIND
+        ),
         WILDCARD_KIND,
         IMAGE_KIND,
         VIDEO_METADATA_KIND,

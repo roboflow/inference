@@ -116,6 +116,13 @@ STATE_LOSS_CASES = [
         COOLDOWN_HTTP_SOFT_RESTRICTION,
     ),
     (
+        "roboflow_core/rate_limiter@v2",
+        {},
+        COOLDOWN_CODE,
+        None,
+        COOLDOWN_HTTP_SOFT_RESTRICTION,
+    ),
+    (
         "roboflow_core/s3_sink@v1",
         {"output_mode": "append_log"},
         S3_APPEND_CODE,
