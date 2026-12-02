@@ -5,16 +5,9 @@ import pytest
 from inference_sdk import InferenceConfiguration, InferenceHTTPClient
 from tests.inference.hosted_platform_tests.conftest import (
     ROBOFLOW_API_KEY,
-    PlatformEnvironment,
     apply_auth_mode,
 )
 
-# Remove these environments once hosted production serves native oriented-box models (an inference release with
-# roboflow/inference#3280 deployed to production serverless).
-OBB_NOT_DEPLOYED = {
-    PlatformEnvironment.ROBOFLOW_PLATFORM_LAMBDA,
-    PlatformEnvironment.ROBOFLOW_PLATFORM_SERVERLESS,
-}
 IMAGE_URL = "https://storage.googleapis.com/roboflow-tests-assets/test-images/forklift-and-scissor-lift.jpg"
 # RF-DETR Oriented 2X Large trained on the Roboflow platform (forklifts; letterbox 1024). Forklifts have a front,
 # scissor lifts do not; the project's empty "obb-v1" class is part of its frozen class heading policy.
@@ -32,15 +25,10 @@ def _wrapped(angle: float) -> float:
 
 @pytest.mark.flaky(retries=4, delay=1)
 def test_infer_from_rfdetr_oriented_object_detection_model_when_valid_response_expected(
-    platform_environment: PlatformEnvironment,
     object_detection_service_url: str,
     rfdetr_obb_model_id: str,
     auth_mode: str,
 ) -> None:
-    if platform_environment in OBB_NOT_DEPLOYED:
-        pytest.skip(
-            "Native oriented-box serving is not deployed to hosted production yet"
-        )
     # given
     client = InferenceHTTPClient(
         api_url=object_detection_service_url,

@@ -151,7 +151,8 @@ MODELS_TO_BE_USED = {
         "yolov8n-pose-640": "yolov8n-pose-640",
         "rfdetr-od": "rfdetr-nano",
         "rfdetr-is": "rfdetr-seg-nano",
-        "rfdetr-obb": "paul-guerrie-tang1/obb-for-inference-test-7-rfdetr-obb-preview-2xl-t1",
+        # Uncomment once hosted production serves native oriented boxes (roboflow/inference#3280).
+        # "rfdetr-obb": "paul-guerrie-tang1/obb-for-inference-test-7-rfdetr-obb-preview-2xl-t1",
         "anomaly-foundad": "paul-guerrie-tang1/anomaly-det-algbq-1-foundad-t1",
         "anomaly-patchcore": "paul-guerrie-tang1/anomaly-det-algbq-1-patchcore-t2",
     },
