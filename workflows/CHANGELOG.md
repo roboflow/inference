@@ -16,6 +16,10 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+## `0.5.0`
+
+Bundled execution engine: `1.19.0`.
+
 ### Execution engine
 
 - Add native `oriented_object_detection_prediction` with original-image float geometry and frozen class heading semantics. Native model, visualization, row filters, combination, crop offsets and serialization retain ordered fronts in NumPy and tensor carriers. Projective transforms retain ordered quadrilaterals instead of silently fitting new rectangle annotations.
@@ -26,7 +30,7 @@ for contributor and maintainer responsibilities.
 
 ### Changed
 
-- Native oriented object detection needs the `inference-models` and `inference-sdk` releases that add it; Supervision `<0.31.0` support is unchanged.
+- Native oriented object detection needs `inference-models>=0.41.0` and the `inference-sdk` release that adds it; Supervision `<0.31.0` support is unchanged.
 
 ### Fixed
 
