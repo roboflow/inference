@@ -13,6 +13,10 @@ from roboflow_workflows.prototypes.block import BlockResult, WorkflowBlockManife
 
 
 class BlockManifest(v1.BlockManifest):
+    discover_work_operations = v1.BlockManifest.discover_work_operations
+    discover_dependent_resources = v1.BlockManifest.discover_dependent_resources
+    get_actual_restrictions = v1.BlockManifest.get_actual_restrictions
+
     @classmethod
     def describe_outputs(cls) -> List[OutputDefinition]:
         return [
