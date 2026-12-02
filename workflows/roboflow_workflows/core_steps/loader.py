@@ -336,6 +336,9 @@ from roboflow_workflows.core_steps.flow_control.openai_decisions_switch.v1 impor
 from roboflow_workflows.core_steps.flow_control.rate_limiter.v1 import (
     RateLimiterBlockV1,
 )
+from roboflow_workflows.core_steps.flow_control.rate_limiter.v2 import (
+    RateLimiterBlockV2,
+)
 from roboflow_workflows.core_steps.flow_control.switch_case.v1 import SwitchCaseBlockV1
 from roboflow_workflows.core_steps.formatters.csv.v1 import CSVFormatterBlockV1
 from roboflow_workflows.core_steps.formatters.current_time.v1 import CurrentTimeBlockV1
@@ -1857,6 +1860,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         ContinueIfBlockV1,
         InnerWorkflowBlockV1,
         RateLimiterBlockV1,
+        RateLimiterBlockV2,
         SwitchCaseBlockV1,
         OpenAIDecisionsSwitchBlockV1,
         PerspectiveCorrectionBlockV1,

@@ -184,20 +184,17 @@ class BlockManifest(WorkflowBlockManifest):
             "claude-opus-4-6",
             "claude-sonnet-4-6",
             "claude-opus-4-5",
-            "claude-sonnet-4-5",
             "claude-haiku-4-5",
             "claude-opus-4-1",
             "claude-opus-4",
             "claude-sonnet-4",
             "claude-3-7-sonnet",
-            "claude-3-5-sonnet-v2",
             "claude-3-5-haiku",
-            "claude-3-5-sonnet",
             "claude-3-opus",
             "claude-3-haiku",
         ],
     ] = Field(
-        default="claude-sonnet-4-5",
+        default="claude-sonnet-4-6",
         description="Model to be used",
         examples=["claude-sonnet-4", "$inputs.claude"],
     )
@@ -430,17 +427,12 @@ EXACT_MODELS_VERSIONS_MAPPING = {
     "claude-opus-4-6": "claude-opus-4-6",
     "claude-sonnet-4-6": "claude-sonnet-4-6",
     "claude-opus-4-5": "claude-opus-4-5-20251101",
-    "claude-sonnet-4-5": "claude-sonnet-4-5-20250929",
     "claude-haiku-4-5": "claude-haiku-4-5-20251001",
     "claude-opus-4-1": "claude-opus-4-1-20250805",
     "claude-opus-4": "claude-opus-4-20250514",
     "claude-sonnet-4": "claude-sonnet-4-20250514",
     "claude-3-7-sonnet": "claude-3-7-sonnet-20250219",
-    "claude-3-5-sonnet-v2": "claude-sonnet-4-5-20250929",
-    "claude-4-5-sonnet-v2": "claude-sonnet-4-5-20250929",
     "claude-3-5-haiku": "claude-3-5-haiku-20241022",
-    "claude-3-5-sonnet": "claude-sonnet-4-5-20250929",
-    "claude-4-5-sonnet": "claude-sonnet-4-5-20250929",
     "claude-3-opus": "claude-3-opus-20240229",
     "claude-3-haiku": "claude-3-haiku-20240307",
 }
@@ -467,7 +459,11 @@ def execute_claude_request(
         model=EXACT_MODELS_VERSIONS_MAPPING[model_version],
         temperature=temperature,
     )
-    return result.content[0].text
+    # Models with adaptive thinking may put thinking blocks before the text
+    for block in result.content:
+        if getattr(block, "type", None) == "text":
+            return block.text
+    raise ValueError("Claude API returned no text content in response.")
 
 
 def prepare_unconstrained_prompt(

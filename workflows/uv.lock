@@ -1650,7 +1650,7 @@ wheels = [
 
 [[package]]
 name = "inference-models"
-version = "0.40.0"
+version = "0.40.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "accelerate" },
@@ -1706,14 +1706,14 @@ dependencies = [
     { name = "transformers" },
     { name = "urllib3" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/18/b3/96200cfb2b6d7950ba26b5f4d86b0144e6ee9c1a6e9e80140020329588c8/inference_models-0.40.0.tar.gz", hash = "sha256:4441d9c87db498684813160170c6952c8229afbbe1a1c17b5c6762168e8600d2", size = 2012333, upload-time = "2026-11-27T16:55:44.51Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/0a/28/cdc7620882e2596f71602cf1ca2695ca1a7fa3462edae5adcece80741c88/inference_models-0.40.2.tar.gz", hash = "sha256:859ee9c56d06d0b4a5ceae9d78ecd00a86ec908ce19b5e13c1f324b72d56655c", size = 2013171, upload-time = "2026-12-01T16:01:27.435Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/07/86/071cd6859aa5f4bdd62c7f87324f1529a6e479b4ea035ec1a127b4748796/inference_models-0.40.0-py3-none-any.whl", hash = "sha256:2e46c83eebb0838add27b58a97f722cda0ac521d4d0d700e9337b9578c9d549f", size = 2273680, upload-time = "2026-11-27T16:55:42.456Z" },
+    { url = "https://files.pythonhosted.org/packages/67/2d/44a0e5301732b5025a88b58fb39d69baf505c46fa354b7b25e974e1030aa/inference_models-0.40.2-py3-none-any.whl", hash = "sha256:41f580e73593f0c6007accb925700e5f062eef4462b29a526b1aa319e69f2f99", size = 2273965, upload-time = "2026-12-01T16:01:25.777Z" },
 ]
 
 [[package]]
 name = "inference-sdk"
-version = "1.9.0"
+version = "1.9.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp" },
@@ -1731,7 +1731,7 @@ dependencies = [
     { name = "urllib3" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/60/f2/846daa940fc3d4eec89cd5bbdfc0ceb680e16152d5eeb1cfcc11dd10a9ca/inference_sdk-1.9.0-py3-none-any.whl", hash = "sha256:e8576d0586115eac1a71efb0976227770a7b4de1a149d962221e6a6aad73784d", size = 109211, upload-time = "2026-11-27T16:52:16.986Z" },
+    { url = "https://files.pythonhosted.org/packages/8d/25/ffcf14c27806da53cd12f2551b88ba9f395abd1d3c4da82db212e8feec94/inference_sdk-1.9.1-py3-none-any.whl", hash = "sha256:c9b3b79e044a008f77b454ac8ce1e06c463443116a2cd23aae4f0582e2ccd43e", size = 109479, upload-time = "2026-12-01T16:00:57.932Z" },
 ]
 
 [[package]]
@@ -4365,7 +4365,7 @@ wheels = [
 
 [[package]]
 name = "roboflow-workflows"
-version = "0.3.0"
+version = "0.4.2"
 source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },
@@ -4446,8 +4446,8 @@ requires-dist = [
     { name = "fastapi", marker = "extra == 'enterprise'", specifier = ">=0.134,<0.142" },
     { name = "filelock", specifier = ">=3.20.3,<5.0.0" },
     { name = "httpx", specifier = "~=0.28.1" },
-    { name = "inference-models", specifier = ">=0.40.0" },
-    { name = "inference-sdk", specifier = ">=1.9.0" },
+    { name = "inference-models", specifier = ">=0.40.2" },
+    { name = "inference-sdk", specifier = ">=1.9.1" },
     { name = "matplotlib" },
     { name = "msgpack" },
     { name = "networkx", specifier = ">=3.0.0,<4.0.0" },
