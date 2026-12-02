@@ -3,6 +3,11 @@ import pytest
 from roboflow_workflows.core_steps.models.foundation.owlv2 import v1
 
 from inference.core.env import USE_INFERENCE_MODELS
+from inference.core.interfaces.workflows_models_provider import (
+    ModelManagerModelsProvider,
+)
+from inference.core.managers.base import ModelManager
+from inference.core.registries.roboflow import RoboflowModelRegistry
 from inference.core.workflows.core_steps.common.entities import StepExecutionMode
 from inference.core.workflows.execution_engine.core import ExecutionEngine
 from tests.inference.owlv2_fixture import (
@@ -16,9 +21,15 @@ from tests.inference.owlv2_fixture import (
 @pytest.mark.skipif(
     not USE_INFERENCE_MODELS, reason="Text queries require inference-models"
 )
-def test_local_workflow_detects_dogs_with_google_weights(
-    model_manager, dogs_image, roboflow_api_key
-):
+def test_local_workflow_detects_dogs_with_google_weights(dogs_image, roboflow_api_key):
+    from inference.models.owlv2.owlv2_inference_models import (
+        InferenceModelsOwlV2Adapter,
+    )
+
+    registry = RoboflowModelRegistry(
+        {("object-detection", "owlv2"): InferenceModelsOwlV2Adapter}
+    )
+    model_manager = ModelManagerModelsProvider(ModelManager(model_registry=registry))
     engine = ExecutionEngine.init(
         workflow_definition=owlv2_workflow(BASE_MODEL_ID),
         init_parameters={
