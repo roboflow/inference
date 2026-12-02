@@ -1,5 +1,5 @@
 import json
-from unittest.mock import MagicMock, call, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from botocore.exceptions import ClientError
@@ -9,6 +9,7 @@ from roboflow_workflows.core_steps.sinks.s3.v1 import (
     NON_RETRYABLE_CLIENT_ERROR_CODES,
     BlockManifest,
     S3SinkBlockV1,
+    _cached_s3_client,
     create_s3_client,
     deduct_csv_header,
     dump_json_inline,
@@ -273,7 +274,11 @@ def test_create_s3_client_rejects_missing_credentials(mock_boto3_client) -> None
 
 
 @patch("roboflow_workflows.core_steps.sinks.s3.v1.boto3.client")
-def test_create_s3_client_passes_explicit_credentials(mock_boto3_client) -> None:
+def test_create_s3_client_passes_explicit_credentials(
+    mock_boto3_client, request
+) -> None:
+    _cached_s3_client.cache_clear()
+    request.addfinalizer(_cached_s3_client.cache_clear)
     create_s3_client(
         aws_access_key_id="AKIA_TEST",
         aws_secret_access_key="SECRET_TEST",

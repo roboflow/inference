@@ -16,6 +16,15 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Changed
+
+- S3 Sink (`roboflow_core/s3_sink@v1`) reuses clients by credentials and region.
+  Append logs still upload every entry by default. Set `upload_interval_seconds`
+  to a positive value to batch uploads under the same key. The first entry, a
+  full object, a destination change and engine shutdown also trigger uploads.
+  Failed uploads retain the original object for retry. A process crash can
+  lose entries buffered since the last successful upload.
+
 ## `0.4.2`
 
 Bundled execution engine: `1.18.0`.
