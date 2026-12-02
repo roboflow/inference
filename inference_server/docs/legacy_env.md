@@ -254,6 +254,7 @@ definition; the last column is the new reader.
 | `WORKFLOWS_MAX_CONCURRENT_STEPS` | `env.py:1095` | `configuration.py:246` | `8` |
 | `ENABLE_WORKFLOWS_PROFILING` | `env.py:1291` | `configuration.py:252` | `False` |
 | `WORKFLOWS_PROFILER_BUFFER_SIZE` | `env.py:1292` | `configuration.py:255` | `64` |
+| `WORKFLOWS_PROFILING_DIRECTORY` | `env.py:1308` | `configuration.py:494`; directory where a stream pipeline writes its Workflow profiler trace | `./inference_profiling` |
 | `WORKFLOWS_DEFINITION_CACHE_EXPIRY` | `env.py:1293` | `configuration.py:258` | `900` |
 | `USE_FILE_CACHE_FOR_WORKFLOWS_DEFINITIONS` | `env.py:1296` | `configuration.py`; `workflows/host.py`, `workflows/definition_cache.py`: a saved Workflow definition fetched from the platform is written under `{MODEL_CACHE_DIR}/workflow/<workspace>/` in the legacy layout and served from there when the platform cannot be reached (connection error, timeout, offline mode); forced on in offline mode, where the file cache is the only source | `True` |
 | `SINGLE_TENANT_WORKFLOW_CACHE` | `env.py:1299` | `configuration.py`; `workflows/definition_cache.py`: `True` keeps definition files in the `.canonical-v2` namespace without a tenant fingerprint and reads the pre-namespace `<workspace>/<workflow>.json` files; forced on in offline mode, which also reads `.tenanted-v2` entries written online | `False` |
@@ -269,6 +270,8 @@ definition; the last column is the new reader.
 | `PINNED_MODELS` | `env.py:1351` | `configuration.py:133,163-174`; loaded pinned in `app.py:66-99,133-142` | unset |
 | `PRELOAD_HF_IDS` | `env.py:281` | `configuration.py:134,177-185`; loaded as `owlv2/<name>` in `hf_preload.py:27-52`, started by `app.py:134,143-151` | unset |
 | `CONFIDENCE_LOWER_BOUND_OOM_PREVENTION` | `env.py:1478` | `configuration.py:170` | `0.01` |
+| `MAX_CONCURRENT_INFERENCE_REQUESTS` | `env.py:1082` | `configuration.py:479`; `app.py` adds the limiter only when `>0` | `0` |
+| `CONCURRENT_INFERENCE_REQUESTS_QUEUE_TIMEOUT` | `env.py:1085` | `configuration.py:482`; used by the limiter in `app.py` | `30` |
 | `HTTP_API_SHARED_WORKFLOWS_THREAD_POOL_WORKERS` | `env.py:1651` | `configuration.py:374` | `16` |
 | `HTTP_API_SHARED_WORKFLOWS_THREAD_POOL_ENABLED` | `env.py:1648` | `configuration.py:377`; `app.py` lifespan: `False` creates no shared pool and the workflow routes pass `executor=None`, as legacy does | `True` |
 | `HTTP_API_THREADPOOL_WORKERS` | `env.py:1657` | `configuration.py:380`; `app.py` lifespan: when set, resizes the anyio default thread limiter and logs one line; a non-positive or non-integer value stops startup | unset (anyio default left untouched) |
@@ -370,6 +373,7 @@ definition; the last column is the new reader.
 | `ALLOW_WORKFLOW_BLOCKS_ACCESSING_ENVIRONMENTAL_VARIABLES` | `env.py:1316` | `host.py:164` | `True` |
 | `WORKFLOW_BLOCKS_WRITE_DIRECTORY` | `env.py:1327` | `host.py:167` | unset |
 | `ROBOFLOW_API_REQUEST_TIMEOUT` | `env.py:1415-1417` | `host.py:420-421` | `120` |
+| `ROBOFLOW_API_PROXY_REQUEST_TIMEOUT` | `env.py:1423-1428` | `platform_http.py:28-32`; `workflows/host.py`: timeout of the platform POSTs whose endpoint is under `apiproxy/` or `api-proxy/` | `ROBOFLOW_API_REQUEST_TIMEOUT` (also when empty) |
 | `WORKFLOWS_ASYNC_FUTURE_RESULT_TIMEOUT` | `env.py:1473` | `host.py:148` | `60.0` |
 | `OPENAI_COMPATIBLE_ALLOWED_BASE_URLS` | `env.py:1665-1670` | `host.py:268-277` | `*` |
 | `WORKFLOW_DISABLED_BLOCK_TYPES` | `env.py:1674-1680` | `host.py:168` | empty |
@@ -466,7 +470,8 @@ definitions.
 Also carried onto `StreamsConfiguration` from settings the server already
 reads: `ENABLE_TENSOR_DATA_REPRESENTATION` (`workflows/host.py`, through
 `SERVER_WORKFLOWS_CONFIGURATION.tensor.representation_enabled`),
-`ENABLE_WORKFLOWS_PROFILING`, `WORKFLOWS_PROFILER_BUFFER_SIZE`, `OFFLINE_MODE`
+`ENABLE_WORKFLOWS_PROFILING`, `WORKFLOWS_PROFILER_BUFFER_SIZE`,
+`WORKFLOWS_PROFILING_DIRECTORY`, `OFFLINE_MODE`
 and, for `ModelConfigDefaults`, `CLASS_AGNOSTIC_NMS` plus the
 `DEFAULT_CONFIDENCE` / `DEFAULT_IOU_THRESHOLD` / `DEFAULT_MAX_CANDIDATES` /
 `DEFAULT_MAX_DETECTIONS` fallbacks (`configuration.py:360-364`); the

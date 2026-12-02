@@ -15,6 +15,22 @@ Dockerfile.onnx.trt | Deprecated | No |
 Dockerfile.onnx.trt.base | Deprecated | No |
 Dockerfile.onnx.udp.gpu | Deprecated | No |
 
+## Python 3.10 images (deprecated)
+
+The four images below run Python 3.10 and stay on Pillow 12.3 without the Pillow 13 security fixes; they are deprecated since 1.8.5 and planned for removal in 1.10.0.
+
+| Deprecated image | Replacement |
+|---|---|
+| `roboflow/roboflow-inference-server-gpu-slim` | `roboflow/roboflow-inference-server-gpu` |
+| `roboflow/roboflow-inference-server-gpu-parallel` | `roboflow/roboflow-inference-server-gpu` |
+| `roboflow/roboflow-inference-server-trt` | `roboflow/roboflow-inference-server-gpu` |
+| `roboflow/roboflow-inference-server-udp-gpu` | `roboflow/roboflow-inference-server-gpu` |
+
+## GPU image on Ubuntu 24.04
+
+`Dockerfile.onnx.gpu.ubuntu24` builds the same image as `Dockerfile.onnx.gpu` on Ubuntu 24.04 and CUDA 12.6.3. It is published to the same repository with an `-ubuntu24.04` tag suffix, for example `roboflow/roboflow-inference-server-gpu:<version>-ubuntu24.04` and `roboflow/roboflow-inference-server-gpu:latest-ubuntu24.04`.
+
+It needs NVIDIA driver 560 or newer. The default image (Ubuntu 22.04, CUDA 12.4.1) is unchanged. Keep the two Dockerfiles in sync: only the base images and the Ubuntu 24.04 package names differ.
 
 ## Base image
 
