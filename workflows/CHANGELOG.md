@@ -21,6 +21,10 @@ for contributor and maintainer responsibilities.
 - The OWLv2 Model block (`roboflow_core/owlv2_model@v1`) detects objects with an uploaded model and text prompts from each request.
   Local execution calls `ModelsProvider.run_owlv2_text`. Remote execution calls `InferenceHTTPClient.infer_from_owlv2`.
 
+### Changed
+
+- OpenAI (`roboflow_core/open_ai@v3`) now defaults `model_version` to `gpt-5.1`, matching v4–v7, because OpenAI shuts down `gpt-5` on 2026-12-11; `gpt-5.1` is also accepted as an explicit value. Steps that set `model_version` explicitly are unchanged.
+
 ## `0.5.0`
 
 Bundled execution engine: `1.19.0`.
