@@ -4729,6 +4729,7 @@ test = [
 webrtc = [
     { name = "aiortc" },
     { name = "av" },
+    { name = "cryptography" },
     { name = "orjson" },
     { name = "requests" },
 ]
@@ -4743,6 +4744,7 @@ requires-dist = [
     { name = "aiohttp", marker = "extra == 'workflows'", specifier = "~=3.14.4" },
     { name = "aiortc", marker = "extra == 'webrtc'", specifier = ">=1.9.0,<1.17" },
     { name = "av", marker = "extra == 'webrtc'", specifier = "==14.2.0" },
+    { name = "cryptography", marker = "extra == 'webrtc'", specifier = "<51" },
     { name = "numpy", specifier = ">=2.0.0,<2.4.0" },
     { name = "opencv-python", specifier = ">=4.8.1.78,<4.13.0" },
     { name = "orjson", marker = "extra == 'webrtc'", specifier = ">=3.11.6,<4.0.0" },
