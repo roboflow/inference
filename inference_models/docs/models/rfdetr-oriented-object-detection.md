@@ -56,11 +56,13 @@ model = AutoModel.from_pretrained("my-obb-project/2", api_key="your_roboflow_api
 image = cv2.imread("path/to/image.jpg")
 
 detections = model(image, confidence=0.5)[0]  # OrientedDetections
-for obb, name, score, has_front in zip(
-    detections.obb.tolist(), detections.class_names, detections.confidence.tolist(), detections.heading.tolist()
+for obb, class_id, score, has_front in zip(
+    detections.obb.tolist(), detections.class_id.tolist(), detections.confidence.tolist(), detections.heading.tolist()
 ):
     cx, cy, width, height, theta = obb
-    print(name, round(score, 3), obb, "front along +x" if has_front else "no front")
+    print(model.class_names[class_id], round(score, 3), obb, "front along +x" if has_front else "no front")
+
+corners = detections.xyxyxyxy  # (n, 4, 2) ordered corners; detections.xyxy gives the axis-aligned bounds
 
 # Supervision detections with the ordered corners in data["xyxyxyxy"]
 sv_detections = detections.to_supervision()

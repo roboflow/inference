@@ -12,10 +12,25 @@ import pytest
 import torch
 from onnx import TensorProto, helper, numpy_helper
 
+from inference_models import (
+    ObjectDetectionModel,
+    ObjectDetectionModelWithOrientedBoxes,
+    OrientedDetections,
+)
 from inference_models.models.rfdetr.rfdetr_oriented_object_detection_onnx import (
     RFDetrForOrientedObjectDetectionONNX,
-    _corners,
 )
+
+
+def _corners(obb):
+    """Ordered corners of [cx, cy, width, height, theta] rows, through the public entity."""
+    count = len(obb)
+    return OrientedDetections(
+        obb=obb,
+        class_id=torch.zeros(count, dtype=torch.int32),
+        confidence=torch.ones(count),
+        heading=torch.zeros(count, dtype=torch.bool),
+    ).xyxyxyxy
 
 
 def class_heading():
@@ -131,7 +146,7 @@ def test_all_front_sides_preserve_footprint_and_directed_squares(tmp_path, side,
     assert result.class_id.tolist() == [
         0
     ]  # remapped class identity, never background output0
-    assert result.class_names == ["plane"]
+    assert [model.class_names[i] for i in result.class_id.tolist()] == ["plane"]
     assert result.heading.tolist() == [True]
     scale = (64 / 73 + 31 / 35) / 2
     center = [36.5, (32 - 16) / (31 / 35)]
@@ -150,22 +165,52 @@ def test_all_front_sides_preserve_footprint_and_directed_squares(tmp_path, side,
     assert result.xyxy.dtype.is_floating_point
 
 
-def test_detection_ids_are_unique_across_images_calls_and_models(tmp_path):
+def test_model_is_not_an_axis_aligned_object_detection_model(tmp_path):
+    """Code that dispatches on ObjectDetectionModel must not pick this model up and drop the angle."""
     model = package(tmp_path)
-    image = np.zeros((35, 73, 3), np.uint8)
-    results = [
-        *model([image, image], confidence=0),
-        *model(image, confidence=0),
-        *package(tmp_path)(image, confidence=0),
-    ]
-    ids = [identity for result in results for identity in result.detection_id]
-    assert len(ids) == 8
-    assert all(ids)
-    assert len(set(ids)) == len(ids)
-    for result in results:
-        assert (
-            result.to_supervision().data["detection_id"].tolist() == result.detection_id
-        )
+
+    assert isinstance(model, ObjectDetectionModelWithOrientedBoxes)
+    assert not isinstance(model, ObjectDetectionModel)
+
+
+def test_class_heading_travels_in_result_metadata(tmp_path):
+    """The base class knows nothing about fronts; the per-class table is result metadata."""
+    model = package(tmp_path)
+    result = model(np.zeros((35, 73, 3), np.uint8), confidence=0)[0]
+
+    assert not hasattr(ObjectDetectionModelWithOrientedBoxes, "class_heading")
+    assert result.image_metadata["class_heading"] == class_heading()
+    assert result.to_supervision().metadata["class_heading"] == class_heading()
+
+
+def test_oriented_detections_without_heading_convert_to_supervision():
+    detections = OrientedDetections(
+        obb=torch.tensor([[10.0, 20.0, 8.0, 4.0, 0.0]]),
+        class_id=torch.tensor([0], dtype=torch.int32),
+        confidence=torch.tensor([0.9]),
+    )
+
+    converted = detections.to_supervision()
+
+    assert detections.heading is None
+    assert "heading" not in converted.data
+    assert converted.xyxy.tolist() == [[6.0, 18.0, 14.0, 22.0]]
+
+
+def test_result_carries_geometry_only_and_derives_bounds_and_corners(tmp_path):
+    result = package(tmp_path)(np.zeros((35, 73, 3), np.uint8), confidence=0)[0]
+
+    assert isinstance(result, OrientedDetections)
+    assert not hasattr(result, "detection_id") and not hasattr(result, "class_names")
+    corners = result.xyxyxyxy
+    assert corners.shape == (len(result), 4, 2)
+    torch.testing.assert_close(
+        result.xyxy, torch.cat((corners.amin(1), corners.amax(1)), dim=-1)
+    )
+    converted = result.to_supervision()
+    np.testing.assert_allclose(converted.data["xyxyxyxy"], corners.numpy())
+    np.testing.assert_allclose(converted.data["obb"], result.obb.numpy())
+    assert converted.data["heading"].tolist() == result.heading.tolist()
 
 
 def test_realized_preprocessing_matches_model_similarity_on_odd_image(tmp_path):
@@ -315,7 +360,7 @@ def test_axial_class_ignores_heading_head_and_keeps_ordered_geometry(tmp_path):
     model = package(tmp_path, side=1, class_index=2)
     result = model(np.zeros((64, 64, 3), np.uint8))[0]
     assert result.class_id.tolist() == [1]
-    assert result.class_names == ["stone"]
+    assert [model.class_names[i] for i in result.class_id.tolist()] == ["stone"]
     assert result.heading.tolist() == [False]
     assert result.obb[0].tolist() == pytest.approx([32, 32, 25.6, 12.8, 0.3])
 
@@ -338,7 +383,6 @@ def test_optional_actual_exported_model(tmp_path):
     assert result.obb.shape == (4, 5)
     assert torch.isfinite(result.obb).all()
     assert set(result.class_id.tolist()) <= {0, 1}
-    assert len(set(result.detection_id)) == 4
 
 
 def test_auto_loader_and_request_consumer(tmp_path, monkeypatch):

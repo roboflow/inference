@@ -1,23 +1,30 @@
 """Native RF-DETR OBB ONNX consumer. Angles are clockwise image-space radians."""
 
-from typing import Dict, List
+from typing import Dict, List, Tuple
 
 import numpy as np
 
 from inference_models.configuration import DEFAULT_DEVICE
+from inference_models.models.base.object_detection import (
+    ObjectDetectionModelWithOrientedBoxes,
+    OrientedDetections,
+)
 from inference_models.models.common.onnx import (
     create_onnx_inference_session,
     set_onnx_execution_provider_defaults,
 )
-from inference_models.models.rfdetr.rfdetr_oriented_object_detection_common import (  # noqa: F401
+from inference_models.models.common.roboflow.model_packages import (
+    ImagePreProcessing,
+    NetworkInputDefinition,
+)
+from inference_models.models.rfdetr.rfdetr_oriented_object_detection_common import (
     OUTPUT_NAMES,
-    OrientedDetections,
     OrientedPreprocessingMetadata,
-    RFDetrForOrientedObjectDetectionBase,
-    _corners,
     check_model_input,
     check_output_shapes,
     load_oriented_package,
+    post_process_predictions,
+    pre_process_images,
 )
 from inference_models.utils.onnx_introspection import (
     get_selected_onnx_execution_providers,
@@ -31,11 +38,14 @@ SUPPORTED_EXECUTION_PROVIDERS = (
 )
 
 
-class RFDetrForOrientedObjectDetectionONNX(RFDetrForOrientedObjectDetectionBase):
-    """Run the three-output native OBB artifact with ONNX Runtime on TensorRT, CUDA or CPU.
-
-    Preprocessing and decoding are shared with the TRT backend (``RFDetrForOrientedObjectDetectionBase``).
-    """
+class RFDetrForOrientedObjectDetectionONNX(
+    ObjectDetectionModelWithOrientedBoxes[
+        np.ndarray,
+        List[OrientedPreprocessingMetadata],
+        Tuple[np.ndarray, np.ndarray, np.ndarray],
+    ]
+):
+    """Run the three-output native OBB artifact with ONNX Runtime on TensorRT, CUDA or CPU."""
 
     @classmethod
     def from_pretrained(cls, model_name_or_path: str, **kwargs):
@@ -100,8 +110,8 @@ class RFDetrForOrientedObjectDetectionONNX(RFDetrForOrientedObjectDetectionBase)
         class_heading: Dict[str, bool],
         class_names: List[str],
         output_indices: List[int],
-        image_pre_processing,
-        network_input,
+        image_pre_processing: ImagePreProcessing,
+        network_input: NetworkInputDefinition,
     ):
         inputs = session.get_inputs()
         if len(inputs) != 1 or len(inputs[0].shape) != 4:
@@ -112,17 +122,80 @@ class RFDetrForOrientedObjectDetectionONNX(RFDetrForOrientedObjectDetectionBase)
         check_output_shapes(
             {o.name: tuple(o.shape) for o in session.get_outputs()}, output_indices
         )
-        super().__init__(
-            class_heading=class_heading,
-            class_names=class_names,
-            output_indices=output_indices,
-            image_pre_processing=image_pre_processing,
-            network_input=network_input,
-            resolution=shape[2],
-        )
+        self._class_heading = class_heading
+        self._class_names = class_names
+        self._output_indices = output_indices
+        self._image_pre_processing = image_pre_processing
+        self._resize_mode = network_input.resize_mode
+        self._padding_value = network_input.padding_value
+        self.resolution = shape[2]
         self._session = session
         self._input_name = inputs[0].name
         self._input_batch_size = shape[0]
+
+    @property
+    def class_names(self) -> List[str]:
+        """Class names after the package's class remapping."""
+        return self._class_names
+
+    @property
+    def class_heading(self) -> Dict[str, bool]:
+        """Class name -> whether the class has a front; frozen at training.
+
+        Specific to this model family, so not part of the base class. Every result carries the same table in
+        ``image_metadata["class_heading"]``.
+        """
+        return self._class_heading
+
+    def pre_process(
+        self, images, **kwargs
+    ) -> Tuple[np.ndarray, List[OrientedPreprocessingMetadata]]:
+        """Resize and normalize images as in training.
+
+        Args:
+            images: uint8 HWC NumPy images (BGR, as cv2 reads them) or CHW tensors (RGB); lists/batches accepted.
+            **kwargs: input_color_format ("rgb" or "bgr") overrides that default channel order;
+                pre_processing_overrides.
+
+        Returns:
+            Float32 BCHW array and per-image inverse transform metadata.
+        """
+        return pre_process_images(
+            images=images,
+            image_pre_processing=self._image_pre_processing,
+            resize_mode=self._resize_mode,
+            padding_value=self._padding_value,
+            resolution=self.resolution,
+            input_color_format=kwargs.get("input_color_format"),
+            pre_processing_overrides=kwargs.get("pre_processing_overrides"),
+        )
+
+    def post_process(
+        self,
+        model_results,
+        pre_processing_meta: List[OrientedPreprocessingMetadata],
+        **kwargs,
+    ) -> List[OrientedDetections]:
+        """Decode raw outputs into rotated boxes in original-image pixels.
+
+        Args:
+            model_results: Raw dets, labels and heading outputs of ``forward``.
+            pre_processing_meta: Metadata returned by ``pre_process``.
+            **kwargs: confidence (default .5), max_detections (default 300).
+
+        Returns:
+            One ``OrientedDetections`` per image.
+        """
+        return post_process_predictions(
+            model_results=model_results,
+            pre_processing_meta=pre_processing_meta,
+            class_names=self._class_names,
+            class_heading=self._class_heading,
+            output_indices=self._output_indices,
+            resolution=self.resolution,
+            confidence=kwargs.get("confidence"),
+            max_detections=kwargs.get("max_detections"),
+        )
 
     def forward(self, pre_processed_images, **kwargs):
         """Execute the exported graph, respecting a fixed model batch dimension.

@@ -6,6 +6,7 @@ import torch
 # compiler for T4 in FP16. Expected values are the ONNX package's (test_rfdetr_obb_predictions_onnx.py); FP16 engines
 # stay within about 0.5 px and 0.001 rad of them, so the tolerances below leave room for the T4 build.
 CLASS_HEADING = {"forklift": True, "scissor-lift": False}
+# The package's classes, in class_id order: forklift (0), scissor-lift (1).
 # [cx, cy, width, height, theta]: original-image pixels, clockwise radians; a forklift's front is its +x axis.
 # NumPy images are BGR (as cv2 reads them) and tensors RGB, so both inputs give the same predictions.
 BOTH_CLASSES_OBB = np.array(
@@ -21,12 +22,12 @@ FORKLIFT_CONFIDENCE = np.array([0.9758])
 
 def _assert_oriented_detections(
     detections,
-    class_names: list,
+    class_ids: list,
     heading: list,
     obb: np.ndarray,
     confidence: np.ndarray,
 ) -> None:
-    assert detections.class_names == class_names
+    assert detections.class_id.tolist() == class_ids
     assert detections.heading.tolist() == heading
     actual = detections.obb.cpu().numpy()
     assert np.allclose(actual[:, :4], obb[:, :4], atol=2.0)
@@ -37,7 +38,7 @@ def _assert_oriented_detections(
 def _assert_both_classes(detections) -> None:
     _assert_oriented_detections(
         detections,
-        class_names=["scissor-lift", "forklift"],
+        class_ids=[1, 0],
         heading=[False, True],
         obb=BOTH_CLASSES_OBB,
         confidence=BOTH_CLASSES_CONFIDENCE,
@@ -47,7 +48,7 @@ def _assert_both_classes(detections) -> None:
 def _assert_forklift(detections) -> None:
     _assert_oriented_detections(
         detections,
-        class_names=["forklift"],
+        class_ids=[0],
         heading=[True],
         obb=FORKLIFT_OBB,
         confidence=FORKLIFT_CONFIDENCE,
@@ -168,4 +169,4 @@ def test_trt_package_confidence_threshold_filters_detections(
     predictions = model(forklift_and_scissor_lift_image_numpy, confidence=0.98)
 
     # then
-    assert predictions[0].class_names == ["scissor-lift"]
+    assert predictions[0].class_id.tolist() == [1]

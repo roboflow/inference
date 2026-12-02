@@ -1,12 +1,13 @@
 """Native RF-DETR OBB TensorRT consumer, for packages built by the TRT compilation job from the native OBB ONNX.
 
-Preprocessing and decoding are shared with the ONNX backend (``RFDetrForOrientedObjectDetectionBase``); this class
-loads ``engine.plan`` and runs it.
+This class loads ``engine.plan`` and runs it; preprocessing and decoding are the helper functions of
+``rfdetr_oriented_object_detection_common``.
 """
 
 import threading
-from typing import List, Optional
+from typing import Dict, List, Optional, Tuple
 
+import numpy as np
 import torch
 
 from inference_models.configuration import DEFAULT_DEVICE
@@ -15,11 +16,17 @@ from inference_models.errors import (
     MissingDependencyError,
     ModelRuntimeError,
 )
+from inference_models.models.base.object_detection import (
+    ObjectDetectionModelWithOrientedBoxes,
+    OrientedDetections,
+)
 from inference_models.models.common.cuda import (
     use_cuda_context,
     use_primary_cuda_context,
 )
 from inference_models.models.common.roboflow.model_packages import (
+    ImagePreProcessing,
+    NetworkInputDefinition,
     TRTConfig,
     parse_trt_config,
 )
@@ -33,10 +40,12 @@ from inference_models.models.common.trt import (
 )
 from inference_models.models.rfdetr.rfdetr_oriented_object_detection_common import (
     OUTPUT_NAMES,
-    RFDetrForOrientedObjectDetectionBase,
+    OrientedPreprocessingMetadata,
     check_model_input,
     check_output_shapes,
     load_oriented_package,
+    post_process_predictions,
+    pre_process_images,
 )
 
 try:
@@ -68,7 +77,11 @@ def _shape(engine: "trt.ICudaEngine", name: str) -> tuple:
     return tuple(int(shape[i]) for i in range(len(shape)))
 
 
-class RFDetrForOrientedObjectDetectionTRT(RFDetrForOrientedObjectDetectionBase):
+class RFDetrForOrientedObjectDetectionTRT(
+    ObjectDetectionModelWithOrientedBoxes[
+        np.ndarray, List[OrientedPreprocessingMetadata], List[torch.Tensor]
+    ]
+):
     """Run a compiled native OBB TensorRT engine (``dets``, ``labels``, ``heading``) on a CUDA device."""
 
     @classmethod
@@ -167,9 +180,20 @@ class RFDetrForOrientedObjectDetectionTRT(RFDetrForOrientedObjectDetectionBase):
         cuda_context: "cuda.Context",
         execution_context: "trt.IExecutionContext",
         trt_cuda_graph_cache: Optional[TRTCudaGraphCache],
-        **kwargs,
+        class_heading: Dict[str, bool],
+        class_names: List[str],
+        output_indices: List[int],
+        image_pre_processing: ImagePreProcessing,
+        network_input: NetworkInputDefinition,
+        resolution: int,
     ):
-        super().__init__(**kwargs)
+        self._class_heading = class_heading
+        self._class_names = class_names
+        self._output_indices = output_indices
+        self._image_pre_processing = image_pre_processing
+        self._resize_mode = network_input.resize_mode
+        self._padding_value = network_input.padding_value
+        self.resolution = resolution
         self._engine = engine
         self._input_name = input_name
         self._trt_config = trt_config
@@ -178,6 +202,70 @@ class RFDetrForOrientedObjectDetectionTRT(RFDetrForOrientedObjectDetectionBase):
         self._execution_context = execution_context
         self._trt_cuda_graph_cache = trt_cuda_graph_cache
         self._lock = threading.Lock()
+
+    @property
+    def class_names(self) -> List[str]:
+        """Class names after the package's class remapping."""
+        return self._class_names
+
+    @property
+    def class_heading(self) -> Dict[str, bool]:
+        """Class name -> whether the class has a front; frozen at training.
+
+        Specific to this model family, so not part of the base class. Every result carries the same table in
+        ``image_metadata["class_heading"]``.
+        """
+        return self._class_heading
+
+    def pre_process(
+        self, images, **kwargs
+    ) -> Tuple[np.ndarray, List[OrientedPreprocessingMetadata]]:
+        """Resize and normalize images as in training.
+
+        Args:
+            images: uint8 HWC NumPy images (BGR, as cv2 reads them) or CHW tensors (RGB); lists/batches accepted.
+            **kwargs: input_color_format ("rgb" or "bgr") overrides that default channel order;
+                pre_processing_overrides.
+
+        Returns:
+            Float32 BCHW array and per-image inverse transform metadata.
+        """
+        return pre_process_images(
+            images=images,
+            image_pre_processing=self._image_pre_processing,
+            resize_mode=self._resize_mode,
+            padding_value=self._padding_value,
+            resolution=self.resolution,
+            input_color_format=kwargs.get("input_color_format"),
+            pre_processing_overrides=kwargs.get("pre_processing_overrides"),
+        )
+
+    def post_process(
+        self,
+        model_results,
+        pre_processing_meta: List[OrientedPreprocessingMetadata],
+        **kwargs,
+    ) -> List[OrientedDetections]:
+        """Decode raw outputs into rotated boxes in original-image pixels.
+
+        Args:
+            model_results: Raw dets, labels and heading outputs of ``forward``.
+            pre_processing_meta: Metadata returned by ``pre_process``.
+            **kwargs: confidence (default .5), max_detections (default 300).
+
+        Returns:
+            One ``OrientedDetections`` per image.
+        """
+        return post_process_predictions(
+            model_results=model_results,
+            pre_processing_meta=pre_processing_meta,
+            class_names=self._class_names,
+            class_heading=self._class_heading,
+            output_indices=self._output_indices,
+            resolution=self.resolution,
+            confidence=kwargs.get("confidence"),
+            max_detections=kwargs.get("max_detections"),
+        )
 
     def forward(
         self, pre_processed_images, disable_cuda_graphs: bool = False, **kwargs

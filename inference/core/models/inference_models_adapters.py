@@ -2640,14 +2640,13 @@ class InferenceModelsOrientedObjectDetectionAdapter(
         responses = []
         for result, meta in zip(results, preprocess_return_metadata):
             native = []
-            for obb, confidence, class_id, heading, detection_id, name in zip(
+            for obb, confidence, class_id, heading in zip(
                 result.obb.tolist(),
                 result.confidence.tolist(),
                 result.class_id.tolist(),
                 result.heading.tolist(),
-                result.detection_id,
-                result.class_names,
             ):
+                name = self.class_names[class_id]
                 if kwargs.get("class_filter") and name not in kwargs["class_filter"]:
                     continue
                 native.append(
@@ -2656,7 +2655,7 @@ class InferenceModelsOrientedObjectDetectionAdapter(
                         confidence=confidence,
                         class_id=class_id,
                         heading=heading,
-                        detection_id=detection_id,
+                        detection_id=str(uuid4()),
                         **{"class": name},
                     )
                 )
@@ -2666,7 +2665,7 @@ class InferenceModelsOrientedObjectDetectionAdapter(
                     image=InferenceResponseImage(
                         width=meta.original_size.width, height=meta.original_size.height
                     ),
-                    class_heading=self._model.class_heading,
+                    class_heading=result.image_metadata["class_heading"],
                 )
             )
         return responses
