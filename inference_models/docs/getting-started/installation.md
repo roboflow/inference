@@ -27,7 +27,7 @@ This modular approach keeps installations lightweight and avoids dependency conf
 
 ## ✅ Prerequisites
 
-- **Python 3.10 - 3.12**
+- **Python 3.11 - 3.13**
 - **pip** or **uv** package manager
 - For GPU support: **CUDA-compatible GPU** with appropriate drivers
 
@@ -178,21 +178,28 @@ pip install "inference-models[torch-cu124,onnx-cu12,trt10]"
 
 For NVIDIA Jetson devices, see the [Hardware Compatibility](hardware-compatibility.md) guide for detailed installation instructions and platform-specific requirements.
 
-### Jetson with JetPack 6 (CUDA 12.6)
+### JetPack 6.2 on Orin (CUDA 12.6)
+
+The JetPack 6.2 server image includes Python 3.12 and CUDA builds of PyTorch,
+torchvision, ONNX Runtime and TensorRT. For Docker deployment, see
+[Jetson images](docker.md#jetson-images).
+
+For a bare-metal Python 3.12 environment with matching JetPack 6.2 system
+libraries (CUDA 12.6, cuDNN and TensorRT 10.7), export the native wheels from the same Dockerfile. From the
+Inference repository root, run:
 
 ```bash
-# Using uv (recommended)
-uv pip install --index-url https://pypi.jetson-ai-lab.io/jp6/cu126/+simple torch torchvision onnxruntime-gpu
-uv pip install "inference-models[torch-jp6-cu126,onnx-jp6-cu126]"
-
-# Using pip
-pip install --index-url https://pypi.jetson-ai-lab.io/jp6/cu126/+simple torch torchvision onnxruntime-gpu
-pip install "inference-models[torch-jp6-cu126,onnx-jp6-cu126]"
+docker buildx build --platform linux/arm64 --target jp62-wheels \
+  -f docker/dockerfiles/Dockerfile.onnx.jetson.6.2.0 \
+  --output type=local,dest=jp62-wheels .
 ```
 
-!!! info "Jetson TensorRT"
-    Jetson installations should use the pre-compiled TensorRT package shipped with JetPack.
-    Do not install the `trt10` extra on Jetson devices.
+On the Jetson, install those wheels together with the extras so the resolver
+uses the CUDA builds:
+
+```bash
+uv pip install ./jp62-wheels/*.whl "inference-models[torch-jp6-cu126,onnx-jp6-cu126]"
+```
 
 ## 🔧 Additional Features
 

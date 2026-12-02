@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Require Python 3.11–3.13 and Pillow 13 on all supported interpreters.
+- On JetPack 6.2, use the Python 3.12 Docker image or install the JP6 extras with the matching native [CUDA wheels](getting-started/installation.md#jetpack-62-on-orin-cuda-126).
+
 ## `0.40.2`
 
 ### Added

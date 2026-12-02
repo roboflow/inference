@@ -11,15 +11,13 @@ Dockerfile.onnx.jetson.4.5.0 **DEPRECATED** | [roboflow/roboflow-inference-serve
 Dockerfile.onnx.jetson.4.6.1 | [roboflow/roboflow-inference-server-jetson-4.6.1](https://hub.docker.com/repository/docker/roboflow/roboflow-inference-server-jetson-4.6.1/general) | No |
 Dockerfile.onnx.jetson.5.1.0 | [roboflow/roboflow-inference-server-jetson-5.1.0](https://hub.docker.com/repository/docker/roboflow/roboflow-inference-server-jetson-5.1.0/general) | No |
 Dockerfile.onnx.lambda | Not Published | Yes |
-Dockerfile.onnx.trt | Deprecated | No |
 Dockerfile.onnx.trt.base | Deprecated | No |
-Dockerfile.onnx.udp.gpu | Deprecated | No |
 
-## Python 3.10 images (deprecated)
+## Retired Python 3.10 images
 
-The four images below run Python 3.10 and stay on Pillow 12.3 without the Pillow 13 security fixes; they are deprecated since 1.8.5 and planned for removal in 1.10.0.
+New releases use the standard GPU image. Previously published tags for the retired images remain available.
 
-| Deprecated image | Replacement |
+| Retired image | Replacement |
 |---|---|
 | `roboflow/roboflow-inference-server-gpu-slim` | `roboflow/roboflow-inference-server-gpu` |
 | `roboflow/roboflow-inference-server-gpu-parallel` | `roboflow/roboflow-inference-server-gpu` |

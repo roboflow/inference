@@ -15,10 +15,6 @@ ACTION = ROOT / ".github/actions/determine-tags/action.yml"
 LEGACY = {
     "docker.cpu.slim.yml": "roboflow/roboflow-inference-server-cpu-slim",
     "docker.cpu.parallel.yml": "roboflow/roboflow-inference-server-cpu-parallel",
-    "docker.gpu.slim.yml": "roboflow/roboflow-inference-server-gpu-slim",
-    "docker.gpu.parallel.yml": "roboflow/roboflow-inference-server-gpu-parallel",
-    "docker.gpu.udp.yml": "roboflow/roboflow-inference-server-udp-gpu",
-    "docker.trt.yml": "roboflow/roboflow-inference-server-trt",
 }
 
 

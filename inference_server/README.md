@@ -2,9 +2,12 @@
 
 HTTP server for model inference. Wraps `inference-model-manager` with FastAPI endpoints.
 
+The experimental JetPack 6.2 image uses the production server's Python 3.12
+CUDA runtime. JetPack 6.0 users need to upgrade to JetPack 6.2 for new builds.
+
 ## Install
 
-Requires Python 3.10–3.13. From this directory:
+Requires Python 3.11–3.13. From this directory:
 
 ```bash
 python -m venv .venv

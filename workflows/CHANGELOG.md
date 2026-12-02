@@ -16,6 +16,8 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+- Require Python 3.11–3.13 and Pillow 13 on all supported interpreters.
+
 ## `0.4.2`
 
 Bundled execution engine: `1.18.0`.

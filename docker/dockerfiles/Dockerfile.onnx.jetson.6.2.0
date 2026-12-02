@@ -253,7 +253,7 @@ RUN chmod +x /usr/local/bin/build_opencv /usr/local/bin/verify_opencv && \
     build_opencv && \
     du -sh /opt/opencv /opt/opencv-runtime
 
-FROM jetson-build-base AS builder
+FROM jetson-build-base AS native-backends
 
 ARG DEBIAN_FRONTEND=noninteractive
 ARG CMAKE_VERSION=4.2.0
@@ -423,7 +423,17 @@ RUN --mount=type=cache,target=/build/onnxruntime/onnxruntime/build/cuda12,sharin
         --cmake_extra_defines onnxruntime_USE_FLASH_ATTENTION=OFF \
         --cmake_extra_defines onnxruntime_USE_MEMORY_EFFICIENT_ATTENTION=OFF \
         --cmake_extra_defines CMAKE_POLICY_VERSION_MINIMUM=3.5 && \
-    python3 -m pip install build/cuda12/Release/dist/onnxruntime_gpu-*.whl
+    python3 -m pip install build/cuda12/Release/dist/onnxruntime_gpu-*.whl && \
+    cp build/cuda12/Release/dist/onnxruntime_gpu-*.whl /build/
+
+# Export the same native wheels for Python 3.12 installations outside Docker.
+FROM scratch AS jp62-wheels
+COPY --from=native-backends /build/pytorch/pytorch/dist/torch-*.whl /
+COPY --from=native-backends /build/torchvision/vision/dist/torchvision-*.whl /
+COPY --from=native-backends /build/onnxruntime_gpu-*.whl /
+COPY --from=tensorrt /trt/python/*.whl /
+
+FROM native-backends AS builder
 
 # Install flash-attn, built for Orin's actual architecture (sm87).
 # The previous build used the default arch list (sm80;sm90), so every kernel
@@ -870,3 +880,21 @@ LABEL org.opencontainers.image.description="Inference Server - Jetson 6.2.0 (PyT
 EXPOSE 9001
 
 ENTRYPOINT ["/usr/local/bin/run_uvicorn.sh", "gpu_http:app"]
+
+# The experimental server shares the production image's cp312 CUDA backends.
+FROM runtime AS experimental-server
+WORKDIR /app
+COPY inference_models /app/inference_models
+COPY inference_model_manager /app/inference_model_manager
+COPY inference_server /app/inference_server
+COPY inference/landing/out /app/landing
+ENV LANDING_DIR=/app/landing
+RUN python -m pip install ./inference_models ./inference_model_manager \
+        "./inference_server[workflows,otel,redis,enterprise,streams,databricks]" && \
+    python -c "import torch, onnxruntime; assert torch.version.cuda == '12.6' and 'CUDAExecutionProvider' in onnxruntime.get_available_providers()"
+WORKDIR /app/inference_server
+COPY inference_server/inference_server/entrypoints/gpu_http.py /app/inference_server/gpu_http.py
+COPY inference_server/inference_server/entrypoints/cpu_http.py /app/inference_server/cpu_http.py
+
+# Default target used by the production build.
+FROM runtime

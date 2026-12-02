@@ -7,7 +7,7 @@ This guide governs the entire repository. If a subfolder provides its own
 Roboflow Inference is a set of Python packages that run computer vision models
 locally and expose them via an HTTP API and command line interface. The repo
 contains the core library, CLI, SDK, and Dockerfiles for building CPU or GPU
-images. Supported Python versions are 3.10–3.13.
+images. Supported Python versions are 3.11–3.13.
 
 ## Project Structure
 - `inference/` – core library with model loading and streaming utilities.
@@ -23,7 +23,7 @@ images. Supported Python versions are 3.10–3.13.
 Create a Python environment and install the repo in editable mode:
 
 ```bash
-conda create -n inference-development python=3.10
+conda create -n inference-development python=3.11
 conda activate inference-development
 pip install -e ./inference_models -e ./workflows -e ./stream_vision -e .
 # optional models

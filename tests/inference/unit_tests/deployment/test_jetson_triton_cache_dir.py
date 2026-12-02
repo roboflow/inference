@@ -31,7 +31,6 @@ def test_x86_gpu_images_using_triton_set_a_writable_cache_dir():
         if "verify_triton_jit_toolchain.py" in image.read_text()
     }
     assert toolchain_images >= {"Dockerfile.onnx.gpu", "Dockerfile.onnx.cu13.gpu"}
-    # The slim image skips the toolchain check but still takes the Triton path.
-    for name in sorted(toolchain_images | {"Dockerfile.onnx.gpu.slim"}):
+    for name in sorted(toolchain_images):
         source = (ROOT / "docker/dockerfiles" / name).read_text()
         assert "TRITON_CACHE_DIR=/tmp/triton-cache" in source, name
