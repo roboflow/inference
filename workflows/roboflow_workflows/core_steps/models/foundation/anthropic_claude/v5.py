@@ -164,12 +164,6 @@ CLAUDE_MODELS = [
         "max_output_tokens": 64000,
     },
     {
-        "id": "claude-sonnet-4-5",
-        "name": "Claude Sonnet 4.5",
-        "exact_version": "claude-sonnet-4-5-20250929",
-        "max_output_tokens": 64000,
-    },
-    {
         "id": "claude-haiku-4-5",
         "name": "Claude Haiku 4.5",
         "exact_version": "claude-haiku-4-5-20251001",
