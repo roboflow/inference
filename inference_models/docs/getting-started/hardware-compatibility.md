@@ -14,7 +14,7 @@ The following table shows the current testing and support status for different p
 | **NVIDIA GPU** | Ubuntu 22.04 LTS | Bare-metal, Docker | ✅ **Stable**                  |
 | **NVIDIA GPU** | Ubuntu 24.04 LTS | Bare-metal, Docker | ✅ **Stable**                  |
 | **NVIDIA GPU** | Other Linux distros | Bare-metal, Docker | ⚠️ **Requires verification**  |
-| **Jetson (JetPack 6.2)** | Ubuntu 22.04 (Jetson) | Docker | ✅ **Stable**                  |
+| **Jetson (JetPack 6.2)** | Ubuntu 22.04 (Jetson) | Docker | Python 3.12 test image                  |
 | **Jetson (JetPack 6.2)** | Ubuntu 22.04 (Jetson) | Bare-metal | ⚠️ **Experimental**           |
 | **Jetson (JetPack 5.1)** | Ubuntu 20.04 (Jetson) | Docker (custom build) | ✅ **Stable**                  |
 | **Jetson (JetPack 5.1)** | Ubuntu 20.04 (Jetson) | Bare-metal | ❌ **Not possible**            |
@@ -109,7 +109,7 @@ pip install inference-models
 
 | Method | Status | Description |
 |--------|--------|-------------|
-| **Docker** | ✅ **Stable** | Recommended for production use |
+| **Docker** | Python 3.12 test image | Inference Server with Jetson CUDA backends |
 | **Bare-metal** | ⚠️ **Experimental** | `pip install` works but not extensively tested; use at your own risk |
 
 **Docker installation (recommended):**

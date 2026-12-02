@@ -194,8 +194,13 @@ docker buildx build --platform linux/arm64 --target jp62-wheels \
   --output type=local,dest=jp62-wheels .
 ```
 
-On the Jetson, install those wheels together with the extras so the resolver
-uses the CUDA builds:
+The export contains Python bindings. Install the matching TensorRT 10.7 shared
+libraries from the [NVIDIA Tegra CUDA 12.6 archive](https://developer.download.nvidia.com/compute/machine-learning/tensorrt/10.7.0/tars/TensorRT-10.7.0.23.l4t.aarch64-gnu.cuda-12.6.tar.gz)
+and make its libraries available to the system dynamic linker.
+
+Install the exported wheels and extras in one command on the Jetson.
+Installing the extras alone resolves generic PyPI torch, and PyPI lacks the
+matching aarch64 ONNX Runtime GPU wheel.
 
 ```bash
 uv pip install ./jp62-wheels/*.whl "inference-models[torch-jp6-cu126,onnx-jp6-cu126]"

@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
-# Reuse the Python 3.12.16 Orin runtime built for #3530, including its
-# CUDA-enabled torch, torchvision, ONNX Runtime and native TensorRT bindings.
+# Temporary pin to the pre-merge Python 3.12.16 Orin image tested for #3530.
+# Replace with the first published JP6.2 release built from main with Python 3.12.
 FROM roboflow/roboflow-inference-server-jetson-6.2.0:1.9.0-py3.12-test@sha256:041a919e637c9bfa3cabd021db5fb78af675c4698e8f008d599b64de36560314
 
 WORKDIR /app
@@ -10,13 +10,16 @@ COPY inference_server /app/inference_server
 COPY workflows /app/workflows
 COPY stream_vision /app/stream_vision
 COPY inference/landing/out /app/landing
-ENV LANDING_DIR=/app/landing PYTHONUNBUFFERED=1
+ENV LANDING_DIR=/app/landing PYTHONUNBUFFERED=1 \
+    HOST=0.0.0.0 PORT=9001 NUM_WORKERS=1 \
+    RUNNING_ON_JETSON=True ENABLE_STREAM_API=False
 RUN python workflows/build_scripts/download_fonts.py && \
     python -m pip install ./workflows ./stream_vision ./inference_models ./inference_model_manager \
         "./inference_server[workflows,otel,redis,enterprise,streams,databricks]" && \
     python -c "import sys, torch, onnxruntime; from importlib.metadata import version; assert sys.version_info[:2] == (3, 12) and version('tensorrt') == '10.7.0' and torch.version.cuda == '12.6' and 'CUDAExecutionProvider' in onnxruntime.get_available_providers()"
 WORKDIR /app/inference_server
-COPY inference_server/inference_server/entrypoints/gpu_http.py /app/inference_server/gpu_http.py
-COPY inference_server/inference_server/entrypoints/cpu_http.py /app/inference_server/cpu_http.py
+COPY docker/entrypoint/run_uvicorn.sh /usr/local/bin/run_uvicorn.sh
+RUN chmod +x /usr/local/bin/run_uvicorn.sh
+COPY inference_server/inference_server/entrypoints/cpu_http.py inference_server/inference_server/entrypoints/gpu_http.py /app/inference_server/
 
 ENTRYPOINT ["/usr/local/bin/run_uvicorn.sh", "gpu_http:app"]

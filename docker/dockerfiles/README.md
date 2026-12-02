@@ -17,7 +17,7 @@ Dockerfile.onnx.udp.gpu | Deprecated | No |
 
 ## GPU image variants
 
-The GPU slim, GPU parallel, TensorRT and UDP GPU images use Python 3.12 and CUDA 12.4. The parallel test image inherits the Python environment of the GPU parallel server.
+The GPU slim, GPU parallel, TensorRT and UDP GPU images were deprecated in 1.8.5 with removal announced for 1.10.0. Their current build recipes use Python 3.12 and CUDA 12.4. The parallel test image inherits the Python environment of the GPU parallel server. The parallel server also inherits the NVIDIA base image’s CUDA 12.4 driver compatibility check.
 
 ## GPU image on Ubuntu 24.04
 
