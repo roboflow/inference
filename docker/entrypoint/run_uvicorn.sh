@@ -53,12 +53,11 @@ if is_truthy "$ENABLE_HTTPS"; then
     fi
 fi
 
-# Prometheus multiprocess mode. Each uvicorn worker is a separate process with
-# its own metric values; with this folder set, every worker writes its values
-# there and /metrics adds them up. Files left by a previous run are deleted, so
-# their values are not counted again. Only the file names prometheus_client
-# writes ({counter,gauge_<mode>,histogram,summary}_<pid>.db) are deleted, so
-# other files in a shared folder are left alone.
+# Prometheus multiprocess folder (see PROMETHEUS_MULTIPROC_DIR above). Files
+# left by a previous run are deleted, so their values are not counted again.
+# Only the file names prometheus_client writes
+# ({counter,gauge_<mode>,histogram,summary}_<pid>.db) are deleted, so other
+# files in a shared folder are left alone.
 if [ -z "${PROMETHEUS_MULTIPROC_DIR+set}" ]; then
     PROMETHEUS_MULTIPROC_DIR="/tmp/inference-prometheus-multiproc"
 fi
