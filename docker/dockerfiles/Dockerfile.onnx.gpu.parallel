@@ -1,5 +1,4 @@
-FROM nvcr.io/nvidia/cuda:12.4.1-cudnn-devel-ubuntu22.04 as base
-#has python 3.10
+FROM nvcr.io/nvidia/cuda:12.4.1-cudnn-devel-ubuntu22.04 AS base
 
 WORKDIR /app
 
@@ -32,9 +31,15 @@ COPY requirements/requirements.sam.txt \
     requirements/requirements.modal.txt \
     ./
 
+COPY --from=ghcr.io/astral-sh/uv:0.13.10 /uv /usr/local/bin/uv
+ENV UV_PYTHON_INSTALL_DIR=/opt/python \
+    VIRTUAL_ENV=/opt/venv \
+    PATH=/opt/venv/bin:$PATH
+RUN uv python install 3.12.16 && uv venv --seed --python 3.12.16 /opt/venv
+
 # the cu124 index dropped nvidia-cudnn-cu12==9.1.0.70 (torch's exact pin), so nvidia-*
 # deps must come from PyPI; +cu124 pins keep torch/torchvision on the pytorch index
-RUN pip3 install --upgrade pip && pip3 install \
+RUN pip3 install --no-cache-dir --upgrade pip && pip3 install --no-cache-dir \
     --index-url https://download.pytorch.org/whl/cu124 \
     --extra-index-url https://pypi.org/simple \
     torch==2.6.0+cu124 torchvision==0.21.0+cu124
@@ -56,12 +61,10 @@ RUN echo "deb [signed-by=/usr/share/keyrings/redis-archive-keyring.gpg] https://
 RUN apt-get update && apt-get install -y redis
 RUN echo net.core.somaxconn=1024 > /etc/sysctl.conf
 
-FROM scratch
-COPY --from=base / /
+FROM base
 
 WORKDIR /build
 COPY . .
-RUN ln -s /usr/bin/python3 /usr/bin/python
 RUN /bin/make create_wheels_for_gpu_notebook
 RUN pip3 install --find-links dist/ "$(ls dist/roboflow_workflows*.whl)[databricks]" dist/streamvision*.whl dist/inference_cli*.whl dist/inference_core*.whl dist/inference_gpu*.whl dist/inference_sdk*.whl "setuptools~=84.2.1"
 
@@ -87,4 +90,7 @@ ENV CORE_MODEL_TROCR_ENABLED=false
 ENV ENABLE_PROMETHEUS=True
 ENV CORE_MODEL_SAM3_ENABLED=False
 
-ENTRYPOINT python3 entrypoint.py
+RUN python3 -c "import sys, torch; assert sys.version_info[:2] == (3, 12) and torch.version.cuda == '12.4'"
+
+COPY docker/entrypoint/with_venv.sh /usr/local/bin/with_venv.sh
+ENTRYPOINT ["/usr/local/bin/with_venv.sh", "python3", "entrypoint.py"]

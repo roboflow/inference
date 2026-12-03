@@ -32,7 +32,7 @@ The reusable profiling modules expected by generated snippets are:
 Run generated profiles from the repository root after standard local setup:
 
 ```bash
-uv venv --python 3.10
+uv venv --python 3.11
 uv pip install -e .
 uv run python development/profiling/main.py --config <generated-config.yaml>
 ```

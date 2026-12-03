@@ -18,7 +18,6 @@ _DOCKERFILE_ENTRY_MODULES = {
     "Dockerfile.cpu": "cpu_http",
     "Dockerfile.gpu": "gpu_http",
     "Dockerfile.jetson.5.1.1": "gpu_http",
-    "Dockerfile.jetson.6.0.0": "gpu_http",
     "Dockerfile.jetson.6.2.0": "gpu_http",
 }
 _SCRIPT_PATH = "/usr/local/bin/run_uvicorn.sh"
@@ -173,6 +172,8 @@ def test_dockerfile_sets_the_script_environment_defaults(dockerfile_name):
     assert "HOST=0.0.0.0" in environment
     assert "PORT=9001" in environment
     assert "NUM_WORKERS=1" in environment
+    if dockerfile_name == "Dockerfile.jetson.6.2.0":
+        assert "ENABLE_STREAM_API=False" in environment
 
 
 def test_workflow_cannot_publish_under_legacy_image_names():
