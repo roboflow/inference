@@ -144,3 +144,62 @@ def test_tls_arguments_preserve_spaces_and_literal_metacharacters(tmp_path):
         ("--ssl-cert-reqs", "2"),
     ]:
         assert args[args.index(option) + 1] == value
+
+
+def _multiprocess_dir_seen_by_uvicorn(env: dict, tmp_path: Path) -> str:
+    """Run the script with a fake `uvicorn` that prints PROMETHEUS_MULTIPROC_DIR."""
+    bin_dir = tmp_path / "env-bin"
+    bin_dir.mkdir()
+    fake = bin_dir / "uvicorn"
+    fake.write_text('#!/bin/sh\necho "${PROMETHEUS_MULTIPROC_DIR-<unset>}"\n')
+    fake.chmod(0o755)
+    result = subprocess.run(
+        ["/bin/sh", str(SCRIPT_PATH), "cpu_http:app"],
+        env={"PATH": f"{bin_dir}:{os.environ.get('PATH', '')}", **env},
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+
+    return result.stdout.strip()
+
+
+def test_script_creates_and_exports_multiprocess_dir(tmp_path: Path) -> None:
+    multiprocess_dir = tmp_path / "metrics" / "nested"
+
+    seen = _multiprocess_dir_seen_by_uvicorn(
+        {"PROMETHEUS_MULTIPROC_DIR": str(multiprocess_dir)}, tmp_path
+    )
+
+    assert seen == str(multiprocess_dir)
+    assert multiprocess_dir.is_dir()
+
+
+def test_script_deletes_only_previous_run_metric_files(tmp_path: Path) -> None:
+    multiprocess_dir = tmp_path / "shared"
+    multiprocess_dir.mkdir()
+    metric_files = [
+        "counter_101.db",
+        "gauge_livesum_102.db",
+        "histogram_103.db",
+        "summary_104.db",
+    ]
+    other_files = ["service.db", "counter.db", "notes.txt"]
+    for name in metric_files + other_files:
+        (multiprocess_dir / name).write_text("data")
+
+    result = _run(
+        {"PROMETHEUS_MULTIPROC_DIR": str(multiprocess_dir)}, ["cpu_http:app"], tmp_path
+    )
+
+    assert result.returncode == 0, result.stderr
+    remaining = sorted(path.name for path in multiprocess_dir.iterdir())
+    assert remaining == sorted(other_files)
+
+
+def test_script_empty_multiprocess_dir_turns_multiprocess_mode_off(
+    tmp_path: Path,
+) -> None:
+    seen = _multiprocess_dir_seen_by_uvicorn({"PROMETHEUS_MULTIPROC_DIR": ""}, tmp_path)
+
+    assert seen == "<unset>"

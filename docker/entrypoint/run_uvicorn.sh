@@ -56,13 +56,17 @@ fi
 # Prometheus multiprocess mode. Each uvicorn worker is a separate process with
 # its own metric values; with this folder set, every worker writes its values
 # there and /metrics adds them up. Files left by a previous run are deleted, so
-# their values are not counted again.
+# their values are not counted again. Only the file names prometheus_client
+# writes ({counter,gauge_<mode>,histogram,summary}_<pid>.db) are deleted, so
+# other files in a shared folder are left alone.
 if [ -z "${PROMETHEUS_MULTIPROC_DIR+set}" ]; then
     PROMETHEUS_MULTIPROC_DIR="/tmp/inference-prometheus-multiproc"
 fi
 if [ -n "$PROMETHEUS_MULTIPROC_DIR" ]; then
     if mkdir -p "$PROMETHEUS_MULTIPROC_DIR" 2>/dev/null && [ -w "$PROMETHEUS_MULTIPROC_DIR" ]; then
-        find "$PROMETHEUS_MULTIPROC_DIR" -maxdepth 1 -type f -name '*.db' -delete
+        find "$PROMETHEUS_MULTIPROC_DIR" -maxdepth 1 -type f \
+            \( -name 'counter_[0-9]*.db' -o -name 'gauge_*_[0-9]*.db' \
+            -o -name 'histogram_[0-9]*.db' -o -name 'summary_[0-9]*.db' \) -delete
         export PROMETHEUS_MULTIPROC_DIR
     else
         echo "run_uvicorn.sh: PROMETHEUS_MULTIPROC_DIR ($PROMETHEUS_MULTIPROC_DIR) is not writable; metrics will report one worker per scrape" >&2
