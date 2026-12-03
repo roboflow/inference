@@ -1,6 +1,6 @@
 [project]
 name = "streamvision"
-version = "0.2.0"
+version = "0.2.1"
 description = "Video sources, InferencePipeline and the stream manager for Roboflow Inference"
 readme = "README.md"
 license = {file = "LICENSE"}
@@ -16,8 +16,8 @@ dependencies = [
 
 [project.optional-dependencies]
 webrtc = [
-  "aiortc>=1.9.0,<1.17", # 1.17 uses VideoFrame.duration, unavailable in av==14.2.0.
-  "av==15.1.0",
+  "aiortc>=1.14.0,<1.17", # floor: aiortc<1.14 requires av<15. cap: see the cryptography pin below.
+  "av==15.1.0", # exact pin: PyAV removes wheels of older releases from PyPI (https://github.com/PyAV-Org/PyAV/issues/2082).
   "cryptography<51", # 51.0.0 ships OpenSSL 4.1.1, which hangs the DTLS handshake in aiortc<1.17.1. Remove once aiortc>=1.17.1 is allowed.
   "orjson>=3.11.6,<4.0.0",
   "requests>=2.33.0,<3.0.0",
