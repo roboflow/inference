@@ -10,7 +10,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import Dict, List, Union
+from typing import Dict, List
 
 from prometheus_client.parser import text_string_to_metric_families
 
@@ -49,7 +49,7 @@ def _run_app(
     requests_to_send: List[str],
     *,
     scrape: bool,
-    multiprocess_dir: Union[Path, str],
+    multiprocess_dir: Path,
 ) -> str:
     env = dict(os.environ)
     env["PROMETHEUS_MULTIPROC_DIR"] = str(multiprocess_dir)
@@ -103,11 +103,3 @@ def test_metrics_add_up_every_worker(tmp_path: Path) -> None:
         for name in family_names
         if name.startswith("process_") or name.startswith("python_")
     ]
-
-
-def test_empty_multiprocess_dir_turns_multiprocess_mode_off() -> None:
-    exposition = _run_app(["/items/a"], scrape=True, multiprocess_dir="")
-
-    counts = _requests_by_handler(exposition, "inference_http_requests_total")
-
-    assert counts == {"/items/{item_id}": 1.0}

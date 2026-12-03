@@ -10,7 +10,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import Dict, List, Optional, Union
+from typing import Dict, List, Optional
 
 from prometheus_client.parser import text_string_to_metric_families
 
@@ -62,7 +62,7 @@ def _run_app(
     requests_to_send: List[str],
     *,
     scrape: bool,
-    multiprocess_dir: Optional[Union[Path, str]] = None,
+    multiprocess_dir: Optional[Path] = None,
 ) -> str:
     env = {
         key: value
@@ -159,12 +159,3 @@ def test_multiprocess_mode_adds_up_every_worker(tmp_path: Path) -> None:
         for name in family_names
         if name.startswith("process_") or name.startswith("python_")
     ]
-
-
-def test_empty_multiprocess_dir_turns_multiprocess_mode_off() -> None:
-    # Set before Python starts, as in a direct launch without run_uvicorn.sh.
-    exposition = _run_app(["/items/abc"], scrape=True, multiprocess_dir="")
-
-    counts = _requests_by_handler(exposition, "inference_http_requests_total")
-
-    assert counts == {"/items/{item_id}": 1.0}

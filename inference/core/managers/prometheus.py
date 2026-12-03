@@ -49,8 +49,6 @@ def get_multiprocess_dir() -> Optional[Path]:
     Returns:
         The folder, or ``None`` when multiprocess mode is off.
     """
-    # An empty value is removed from the environment when the package is
-    # imported (see the package ``__init__``).
     raw_dir = os.environ.get(MULTIPROCESS_DIR_ENV)
     if not raw_dir:
         return None
