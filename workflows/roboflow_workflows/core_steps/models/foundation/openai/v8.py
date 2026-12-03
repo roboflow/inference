@@ -43,6 +43,7 @@ from roboflow_workflows.core_steps.common.model_discontinuation import (
     MODEL_DISCONTINUATION_POLICIES_METADATA,
     MODEL_FIELD_DISCONTINUATION_NOTE,
     SUBSTITUTE_WITH_SUCCESSOR,
+    ModelDiscontinuationError,
     ModelTransition,
     apply_model_transition,
     list_selectable_models,
@@ -252,12 +253,6 @@ OPENAI_MODELS = [
         "detection_prompt_style": NORMALIZED_LEGACY_STYLE,
     },
     {
-        "id": "gpt-5",
-        "name": "GPT-5",
-        "reasoning_effort_values": ["minimal", "low", "medium", "high"],
-        "detection_prompt_style": NORMALIZED_LEGACY_STYLE,
-    },
-    {
         "id": "gpt-5-mini",
         "name": "GPT-5 mini",
         "reasoning_effort_values": ["minimal", "low", "medium", "high"],
@@ -314,6 +309,26 @@ MODEL_VERSION_METADATA = attach_reasoning_levels(
 
 MODEL_PROVIDER_NAME = "OpenAI"
 
+
+def _adapt_gpt_5_parameters_to_gpt_5_1(parameters: Dict[str, Any]) -> Dict[str, Any]:
+    # gpt-5 accepted reasoning_effort minimal / low / medium / high;
+    # gpt-5.1 accepts none / low / medium / high.
+    reasoning_effort = parameters.get("reasoning_effort")
+    if reasoning_effort == "minimal":
+        # "low" is the lowest effort of gpt-5.1 that still reasons.
+        return {**parameters, "reasoning_effort": "low"}
+
+    if reasoning_effort in ("xhigh", "max"):
+        # Neither model accepts these; gpt-5 rejected them as well.
+        raise ModelDiscontinuationError(
+            "Model `gpt-5` was discontinued by OpenAI. Its successor `gpt-5.1` "
+            f"does not support reasoning_effort {reasoning_effort!r}, and neither "
+            "did `gpt-5`. Use one of 'none', 'low', 'medium', 'high'."
+        )
+
+    return parameters
+
+
 # How to retire a model in this block version (no new block version needed):
 #   1. Pick a successor that is served, i.e. present in `OPENAI_MODELS`. Add it
 #      first if it is missing.
@@ -330,7 +345,11 @@ MODEL_PROVIDER_NAME = "OpenAI"
 #      move the default to a served model in the same commit.
 #   7. Run tests/unit_tests/core_steps/models/foundation/test_openai_v8.py.
 # Do not add models retired before this block version existed.
-DISCONTINUED_MODEL_TRANSITIONS: Dict[str, ModelTransition] = {}
+DISCONTINUED_MODEL_TRANSITIONS: Dict[str, ModelTransition] = {
+    "gpt-5": ModelTransition(
+        successor="gpt-5.1", adapt_parameters=_adapt_gpt_5_parameters_to_gpt_5_1
+    ),
+}
 
 SELECTABLE_MODEL_VERSIONS = list_selectable_models(
     MODEL_VERSION_IDS, DISCONTINUED_MODEL_TRANSITIONS

@@ -86,9 +86,9 @@ STRUCTURED_STYLE_MODEL = "gpt-5.2"
 # Has no `reasoning_effort`.
 PLAIN_STYLE_MODEL = "gpt-4.1"
 
-# Two models the block offers. The discontinuation tests pretend OpenAI
-# retired the first one and replaced it with the second.
-# `reasoning_effort`: minimal, low, medium, high.
+# The block's one real retirement: OpenAI discontinued `gpt-5`, and the block
+# runs it on `gpt-5.1` (see `DISCONTINUED_MODEL_TRANSITIONS` in the block).
+# `reasoning_effort` it accepted: minimal, low, medium, high.
 RETIRED_MODEL = "gpt-5"
 # `reasoning_effort`: none, low, medium, high.
 SERVED_MODEL = "gpt-5.1"
@@ -294,28 +294,13 @@ def _run_block(
     return results
 
 
-def _replace_minimal_reasoning_effort_with_low(
-    parameters: Dict[str, Any],
-) -> Dict[str, Any]:
-    """Adapt settings of RETIRED_MODEL for SERVED_MODEL, which has no `minimal`."""
-    if parameters.get("reasoning_effort") == "minimal":
-        return {**parameters, "reasoning_effort": "low"}
-
-    return parameters
-
-
 @pytest.fixture
 def retired_model(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Pretend OpenAI retired RETIRED_MODEL in favour of SERVED_MODEL."""
-    monkeypatch.setitem(
-        v8.DISCONTINUED_MODEL_TRANSITIONS,
-        RETIRED_MODEL,
-        ModelTransition(
-            successor=SERVED_MODEL,
-            adapt_parameters=_replace_minimal_reasoning_effort_with_low,
-        ),
-    )
-    # The substitution warning is logged once per process; start clean.
+    """Mark a test that relies on the block's retirement of RETIRED_MODEL.
+
+    The transition ships in the block, so nothing is patched in. The
+    substitution warning is logged once per process; start clean.
+    """
     monkeypatch.setattr(model_discontinuation, "_WARNINGS_EMITTED", set())
 
 
@@ -1560,9 +1545,56 @@ def test_fixed_model_is_reported_as_an_openai_model() -> None:
 # Model discontinuation
 #
 # The mechanism is shared code tested in `common/test_model_discontinuation.py`.
-# These tests cover this block's table, defaults and wiring. The table ships
-# empty, so the `retired_model` fixture pretends OpenAI retired a model.
+# These tests cover this block's table, defaults and wiring. The table holds
+# one real retirement, RETIRED_MODEL -> SERVED_MODEL, which the tests use.
 # --------------------------------------------------------------------------
+
+
+def test_retired_model_is_no_longer_offered_but_stays_a_valid_value() -> None:
+    # when
+    schema = BlockManifest.model_json_schema()
+    model_schema = schema["properties"]["model_version"]
+    accepted_models = [
+        model for option in model_schema["anyOf"] for model in option.get("enum", [])
+    ]
+
+    # then
+    assert RETIRED_MODEL not in v8.MODEL_VERSION_IDS
+    assert RETIRED_MODEL in accepted_models
+    assert SERVED_MODEL in v8.MODEL_VERSION_IDS
+
+
+def test_retired_model_is_marked_as_discontinued_in_the_drop_down_metadata() -> None:
+    # when
+    schema = BlockManifest.model_json_schema()
+    metadata = schema["properties"]["model_version"]["values_metadata"]
+
+    # then: it carries the successor's reasoning levels, so the UI offers
+    # only values that will be accepted
+    assert metadata[RETIRED_MODEL] == {
+        "name": "gpt-5 (discontinued)",
+        "reasoning_levels": ["none", "low", "medium", "high"],
+        "discontinued": True,
+        "successor": SERVED_MODEL,
+    }
+
+
+@pytest.mark.parametrize("reasoning_effort", ["xhigh", "max"])
+def test_retired_model_refuses_a_reasoning_effort_neither_model_supports(
+    reasoning_effort: str,
+) -> None:
+    # given
+    specification = _specification(
+        model_version=RETIRED_MODEL, reasoning_effort=reasoning_effort
+    )
+
+    # when
+    with pytest.raises(ValidationError) as error:
+        BlockManifest.model_validate(specification)
+
+    # then
+    assert "Model `gpt-5` was discontinued by OpenAI" in str(error.value)
+    assert f"does not support reasoning_effort {reasoning_effort!r}" in str(error.value)
 
 
 def _settings_rejected_without_naming_the_discontinuation(
