@@ -15,6 +15,21 @@ Events it sends. Two blocks work together:
 This page describes what a clip contains, how to wire the blocks, where they run,
 what they cost and how to configure them.
 
+## Enabling recording
+
+Recording is off by default. The operator of the process that runs the Workflow (an
+Inference server, a WebRTC worker, or a script that builds an `InferencePipeline`)
+enables it with an environment variable:
+
+```bash
+export WORKFLOWS_VIDEO_CLIP_RECORDING_ENABLED=True
+```
+
+Without it the Workflow still compiles and runs and the sink still sends its events,
+but every anchor is `unavailable:recording_disabled` and no clip is attached. The
+recorder starts no thread and keeps no footage. The variable is read once, when the
+process starts. A Workflow definition or a request input cannot set it.
+
 ## Wiring
 
 ```json
@@ -169,7 +184,7 @@ The sink's `videos` output has one entry per anchor, in request order:
 | --- | --- |
 | `pending` | Captured and admitted; the event references the video and the clip uploads when its post-roll is recorded |
 | `disabled`, `throttled` | The sink was disabled or in its cooldown; nothing was captured |
-| `unavailable:<reason>` | No clip: the recorder's anchor was unavailable (`no_timestamp`, `no_encoder`, `sinks_disabled`, `unsupported_host`, `too_many_streams`), the recorder was stopping (`closing`), the capture failed (`capture_failed`), the input was not an anchor (`no_anchor`, `invalid_anchor`), or the sink writes to the local Event Store (`unsupported_sink_mode`) |
+| `unavailable:<reason>` | No clip: the recorder's anchor was unavailable (`no_timestamp`, `no_encoder`, `sinks_disabled`, `recording_disabled`, `unsupported_host`, `too_many_streams`), the recorder was stopping (`closing`), the capture failed (`capture_failed`), the input was not an anchor (`no_anchor`, `invalid_anchor`), or the sink writes to the local Event Store (`unsupported_sink_mode`) |
 | `rejected:<reason>` | Captured but not attached: more than 4 anchors (`too_many_videos`), a resource cap (`budget_exceeded`, `too_many_pending_captures`, `clip_too_large`, or `admission_error` if the check itself failed), the event POST failed (`event_failed`), or the uploader was stopping (`uploader_unavailable`) |
 | `prepare_failed` | The upload slot request failed; the event is sent without that video |
 
@@ -352,6 +367,10 @@ Two things use memory, and they are bounded separately:
 
 ## Host support
 
+Every row assumes `WORKFLOWS_VIDEO_CLIP_RECORDING_ENABLED=True` in the process that
+runs the Workflow. Without it, each host sends the event without video
+(`unavailable:recording_disabled`).
+
 | Host | Video clips |
 | --- | --- |
 | InferencePipeline and the stream manager (self-hosted, RFDM devices) | Supported; frame density equals the processing rate |
@@ -423,6 +442,7 @@ warning.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
+| `WORKFLOWS_VIDEO_CLIP_RECORDING_ENABLED` | `False` | Turns clip recording on for the process. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off`. While it is off, anchors are `unavailable:recording_disabled` on every host |
 | `WORKFLOWS_VIDEO_CLIP_MAX_PRE_ROLL_SECONDS` | `60` | Largest accepted `pre_roll_seconds`; values above 300 are clamped to 300 |
 | `WORKFLOWS_VIDEO_CLIP_MAX_POST_ROLL_SECONDS` | `60` | Largest accepted `post_roll_seconds`; values above 300 are clamped to 300 |
 | `WORKFLOWS_VIDEO_CLIP_BUDGET_BYTES` | 1 GiB | Process-wide byte cap over clips: captured, built and being uploaded. Recording buffers are not counted |

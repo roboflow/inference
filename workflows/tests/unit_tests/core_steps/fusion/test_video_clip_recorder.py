@@ -1,4 +1,7 @@
 import logging
+import os
+import subprocess
+import sys
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -9,6 +12,7 @@ import numpy as np
 import pytest
 import torch
 from pydantic import ValidationError
+from roboflow_workflows.core_steps.common.video_clips import env_bool
 from roboflow_workflows.core_steps.common.video_clips.capture import (
     PARTIAL_ENCODER_FAILED,
     PARTIAL_RESET,
@@ -25,6 +29,7 @@ from roboflow_workflows.core_steps.fusion.video_clip_recorder.v1 import (
     MAX_TRACKED_VIDEOS,
     UNAVAILABLE_NO_ENCODER,
     UNAVAILABLE_NO_TIMESTAMP,
+    UNAVAILABLE_RECORDING_DISABLED,
     UNAVAILABLE_SINKS_DISABLED,
     UNAVAILABLE_TOO_MANY_STREAMS,
     UNAVAILABLE_UNSUPPORTED_HOST,
@@ -40,6 +45,17 @@ from roboflow_workflows.execution_engine.entities.base import (
 )
 
 MANIFEST_TYPE = "roboflow_core/video_clip_recorder@v1"
+
+
+@pytest.fixture(autouse=True)
+def recording_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Recording is off by default (WORKFLOWS_VIDEO_CLIP_RECORDING_ENABLED). The
+    # tests of this module run as on a host whose operator switched it on.
+    monkeypatch.setattr(
+        "roboflow_workflows.core_steps.fusion.video_clip_recorder.v1"
+        ".WORKFLOWS_VIDEO_CLIP_RECORDING_ENABLED",
+        True,
+    )
 
 
 class FakeRing:
@@ -606,6 +622,101 @@ def test_host_that_does_not_manage_block_lifecycle_is_unsupported_host(rings) ->
     assert rings.rings == []
     with pytest.raises(ClipUnavailableError):
         anchor.capture(1.0, 1.0)
+
+
+def test_recording_switched_off_idles_the_recorder_on_a_stream_host(
+    rings, monkeypatch
+) -> None:
+    # given: the operator did not enable recording; the host is a stream pipeline
+    monkeypatch.setattr(v1, "WORKFLOWS_VIDEO_CLIP_RECORDING_ENABLED", False)
+    block = VideoClipRecorderBlockV1(host_manages_block_lifecycle=True)
+
+    # when
+    anchors = [_run(block, _image(frame_number))[0] for frame_number in range(3)]
+
+    # then: nothing is recorded and no ring (and encoder thread) is created
+    assert [anchor.availability for anchor in anchors] == [
+        UNAVAILABLE_RECORDING_DISABLED
+    ] * 3
+    assert rings.rings == []
+    assert block.telemetry() == {}
+    with pytest.raises(ClipUnavailableError):
+        anchors[0].capture(1.0, 1.0)
+
+
+def test_block_init_does_not_warm_nvenc_up_with_recording_switched_off(
+    monkeypatch,
+) -> None:
+    # given
+    from roboflow_workflows.core_steps.common.video_clips import nvenc_ring
+
+    started: List[str] = []
+    monkeypatch.setattr(nvenc_ring, "should_warm_up", lambda device: True)
+    monkeypatch.setattr(nvenc_ring, "start_warm_up", lambda: started.append("x"))
+    monkeypatch.setattr(v1, "WORKFLOWS_VIDEO_CLIP_RECORDING_ENABLED", False)
+
+    # when
+    VideoClipRecorderBlockV1(host_manages_block_lifecycle=True)
+
+    # then
+    assert started == []
+
+
+@pytest.mark.parametrize(
+    "raw_value, expected",
+    [
+        ("True", True),
+        ("true", True),
+        ("1", True),
+        ("yes", True),
+        ("on", True),
+        ("False", False),
+        ("0", False),
+        ("no", False),
+        ("off", False),
+        ("", False),
+        ("  ", False),
+        ("enabled", False),
+    ],
+)
+def test_recording_switch_parses_its_environment_value(
+    monkeypatch, raw_value: str, expected: bool
+) -> None:
+    # given
+    monkeypatch.setenv("WORKFLOWS_VIDEO_CLIP_RECORDING_ENABLED", raw_value)
+
+    # when
+    result = env_bool("WORKFLOWS_VIDEO_CLIP_RECORDING_ENABLED", default=False)
+
+    # then: only an explicit "on" value enables recording
+    assert result is expected
+
+
+def test_recording_is_switched_off_when_the_variable_is_not_set() -> None:
+    # given: a fresh interpreter without the variable, as on a default host
+    environment = {
+        name: value
+        for name, value in os.environ.items()
+        if name != "WORKFLOWS_VIDEO_CLIP_RECORDING_ENABLED"
+    }
+
+    # when
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from roboflow_workflows.core_steps.common import video_clips;"
+            "print(video_clips.WORKFLOWS_VIDEO_CLIP_RECORDING_ENABLED)",
+        ],
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+    # then
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "False"
 
 
 def test_host_lifecycle_declaration_is_an_init_parameter() -> None:

@@ -11,6 +11,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Set
 
 import numpy as np
+import pytest
 from roboflow_workflows.execution_engine.core import ExecutionEngine
 
 RECORDER_WORKFLOW = {
@@ -26,6 +27,17 @@ RECORDER_WORKFLOW = {
     "outputs": [],
 }
 ENCODER_THREAD_PREFIX = "video-clip-x264-encoder-"
+
+
+@pytest.fixture(autouse=True)
+def recording_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Recording is off by default (WORKFLOWS_VIDEO_CLIP_RECORDING_ENABLED). The
+    # tests of this module run as on a host whose operator switched it on.
+    monkeypatch.setattr(
+        "roboflow_workflows.core_steps.fusion.video_clip_recorder.v1"
+        ".WORKFLOWS_VIDEO_CLIP_RECORDING_ENABLED",
+        True,
+    )
 
 
 def _frame_with_caller_supplied_video_metadata() -> Dict[str, Any]:

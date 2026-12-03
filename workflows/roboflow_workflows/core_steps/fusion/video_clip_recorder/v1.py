@@ -18,7 +18,10 @@ from typing import Any, Deque, Dict, List, Literal, Optional, Tuple, Type
 import numpy as np
 from pydantic import ConfigDict, Field, field_validator
 from roboflow_workflows._compat_names import get_logger
-from roboflow_workflows.core_steps.common.video_clips import env_positive_float
+from roboflow_workflows.core_steps.common.video_clips import (
+    WORKFLOWS_VIDEO_CLIP_RECORDING_ENABLED,
+    env_positive_float,
+)
 from roboflow_workflows.core_steps.common.video_clips.capture import (
     PARTIAL_ENCODER_FAILED,
     PARTIAL_RESET,
@@ -67,6 +70,7 @@ AVAILABILITY_OK = "ok"
 UNAVAILABLE_NO_TIMESTAMP = "unavailable:no_timestamp"
 UNAVAILABLE_NO_ENCODER = "unavailable:no_encoder"
 UNAVAILABLE_SINKS_DISABLED = "unavailable:sinks_disabled"
+UNAVAILABLE_RECORDING_DISABLED = "unavailable:recording_disabled"
 UNAVAILABLE_UNSUPPORTED_HOST = "unavailable:unsupported_host"
 UNAVAILABLE_TOO_MANY_STREAMS = "unavailable:too_many_streams"
 
@@ -152,6 +156,10 @@ Clips are approximate evidence with reported bounds:
 
 ## Requirements and Limitations
 
+- Recording is off by default. The operator of the server or pipeline process
+  enables it with the environment variable
+  `WORKFLOWS_VIDEO_CLIP_RECORDING_ENABLED=True`. Without it the anchor is
+  `unavailable:recording_disabled` and the event is sent without video.
 - Needs a video stream (an InferencePipeline, WebRTC or Serverless Streaming). The
   recorder only records when its host declares that it manages the lifecycle of
   the blocks (`InferencePipeline` does). On every other host, single-image HTTP
@@ -506,6 +514,9 @@ class VideoClipRecorderBlockV1(WorkflowBlock):
         # for a host that promised to call `close()` (a stream pipeline). A
         # request host that drops the engine after one run would leak the thread.
         self._host_manages_block_lifecycle = host_manages_block_lifecycle
+        # The operator's switch (WORKFLOWS_VIDEO_CLIP_RECORDING_ENABLED), off by
+        # default. Read once per block, like every other host-level setting.
+        self._recording_enabled = WORKFLOWS_VIDEO_CLIP_RECORDING_ENABLED
         self._lock = threading.RLock()
         self._close_lock = threading.Lock()
         # At most `MAX_TRACKED_VIDEOS` entries, in the order the streams were first seen.
@@ -520,7 +531,7 @@ class VideoClipRecorderBlockV1(WorkflowBlock):
         # GPU hosts: warm NVENC up now (on a background thread, once per process)
         # so the first frame never pays for it on the pipeline thread. Skipped on
         # hosts the recorder never records for.
-        if host_manages_block_lifecycle:
+        if host_manages_block_lifecycle and self._recording_enabled:
             _start_nvenc_warm_up()
 
     @classmethod
@@ -643,6 +654,15 @@ class VideoClipRecorderBlockV1(WorkflowBlock):
                 frame_number=frame_number,
                 settings=settings,
                 availability=UNAVAILABLE_SINKS_DISABLED,
+            )
+
+        if not self._recording_enabled:
+            return self._unavailable_anchor(
+                video_identifier=video_identifier,
+                frame_timestamp=frame_timestamp,
+                frame_number=frame_number,
+                settings=settings,
+                availability=UNAVAILABLE_RECORDING_DISABLED,
             )
 
         # The host's declaration comes first: video metadata can arrive in the

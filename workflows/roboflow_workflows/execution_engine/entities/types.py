@@ -177,7 +177,7 @@ never leaves the process:
   exposing it as a workflow output is a compile-time error.
 
 `availability` is `ok` or `unavailable:<reason>` (`no_timestamp`, `no_encoder`,
-`sinks_disabled`, `unsupported_host`).
+`sinks_disabled`, `recording_disabled`, `unsupported_host`).
 
 Internally, `ClipAnchor` from `roboflow_workflows.core_steps.common.video_clips` is
 used.

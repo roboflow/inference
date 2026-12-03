@@ -75,7 +75,11 @@ because the Video Clip Recorder declares it as its minimum engine version.
     `max_processing_lag_seconds`.
   - Frames are encoded with libx264 through PyAV, or with NVENC through
     PyNvVideoCodec when they are CUDA tensors and the library is installed.
-  - It records only on a host that sets
+  - Recording is off by default. The operator enables it per process with
+    `WORKFLOWS_VIDEO_CLIP_RECORDING_ENABLED=True`. Without it the anchor is
+    `unavailable:recording_disabled`, the recorder starts no thread and keeps no
+    footage, and the event is sent without video.
+  - With recording enabled, it records only on a host that sets
     `workflows_core.host_manages_block_lifecycle`, as stream pipelines do. On any
     other host, HTTP requests included, the anchor is
     `unavailable:unsupported_host`. With `disable_sinks` it is
@@ -102,7 +106,8 @@ because the Video Clip Recorder declares it as its minimum engine version.
     `ingestion: pending`.
   - Requests without `video_clips` are unchanged. Local Event Store mode sends the
     event without video (`unavailable:unsupported_sink_mode`).
-- **Video clip settings.** The `WORKFLOWS_VIDEO_CLIP_*` environment variables set
+- **Video clip settings.** The `WORKFLOWS_VIDEO_CLIP_*` environment variables switch
+  recording on (`WORKFLOWS_VIDEO_CLIP_RECORDING_ENABLED`, default `False`) and set
   the roll caps, the memory and upload limits, the temp directory and the NVENC
   options. `docs/workflows/video_clips.md` lists them with their defaults and
   describes the clip contract, host support and the measured performance.

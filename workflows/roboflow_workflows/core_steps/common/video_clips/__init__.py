@@ -21,6 +21,9 @@ below (the same convention as `inference/core/env.py`). Invalid or
 non-positive values fall back to the default with a warning. `read_env` is the
 package's only environment read; the recorder and NVENC backends read their own
 settings through `env_positive_float` / `env_positive_int`.
+
+Recording is off unless the operator sets
+`WORKFLOWS_VIDEO_CLIP_RECORDING_ENABLED=True` for the process.
 """
 
 import logging
@@ -30,6 +33,9 @@ from pathlib import Path
 from typing import Optional
 
 logger = logging.getLogger(__name__)
+
+_TRUE_VALUES = frozenset({"true", "1", "yes", "on"})
+_FALSE_VALUES = frozenset({"false", "0", "no", "off"})
 
 MIB = 1024 * 1024
 GIB = 1024 * MIB
@@ -104,6 +110,35 @@ def env_positive_int(name: str, *, default: int) -> int:
     return value
 
 
+def env_bool(name: str, *, default: bool) -> bool:
+    """Read an on/off setting from the environment.
+
+    Args:
+        name: Environment variable name.
+        default: Value used when the variable is unset, empty or invalid.
+
+    Returns:
+        ``True`` for ``true``, ``1``, ``yes`` or ``on`` and ``False`` for
+        ``false``, ``0``, ``no`` or ``off`` (any letter case), else ``default``.
+    """
+    raw_value = read_env(name)
+    if raw_value is None:
+        return default
+
+    normalised_value = raw_value.lower()
+    if normalised_value in _TRUE_VALUES:
+        return True
+
+    if normalised_value in _FALSE_VALUES:
+        return False
+
+    logger.warning(
+        "Ignoring %s=%r: expected true or false. Using %s.", name, raw_value, default
+    )
+
+    return default
+
+
 def env_optional_path(name: str) -> Optional[Path]:
     """Read an optional directory setting from the environment.
 
@@ -120,6 +155,11 @@ def env_optional_path(name: str) -> Optional[Path]:
     return Path(raw_value)
 
 
+# Off by default: an operator enables clip recording per process. Without it the
+# recorder starts no thread and keeps no footage on any host.
+WORKFLOWS_VIDEO_CLIP_RECORDING_ENABLED = env_bool(
+    "WORKFLOWS_VIDEO_CLIP_RECORDING_ENABLED", default=False
+)
 WORKFLOWS_VIDEO_CLIP_BUDGET_BYTES = env_positive_int(
     "WORKFLOWS_VIDEO_CLIP_BUDGET_BYTES", default=GIB
 )
