@@ -37,6 +37,7 @@ for contributor and maintainer responsibilities.
 - A video clip whose uploader worker thread cannot start completes at once as
   `upload_failed`. Its admission ticket and capture are released, and the next
   clip still uploads.
+- Compact segmentation masks stay compact when converting crop predictions to root coordinates. Resizing compact predictions uses the existing nearest-neighbour sampling one instance at a time, preserving mask pixels and serialized outputs without allocating a full dense mask stack. Dense and tensor-native paths are unchanged.
 
 ## `0.5.0`
 
