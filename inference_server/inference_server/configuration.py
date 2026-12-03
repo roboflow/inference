@@ -409,6 +409,9 @@ GET_MODEL_REGISTRY_ENABLED = get_boolean_from_env(
 CORE_MODELS_ENABLED = get_boolean_from_env("CORE_MODELS_ENABLED", default=True)
 CORE_MODEL_CLIP_ENABLED = get_boolean_from_env("CORE_MODEL_CLIP_ENABLED", default=True)
 CORE_MODEL_PE_ENABLED = get_boolean_from_env("CORE_MODEL_PE_ENABLED", default=True)
+CORE_MODEL_PRETRAINED_IMAGE_EMBEDDINGS_ENABLED = get_boolean_from_env(
+    "CORE_MODEL_PRETRAINED_IMAGE_EMBEDDINGS_ENABLED", default=True
+)
 CORE_MODEL_SAM_ENABLED = get_boolean_from_env("CORE_MODEL_SAM_ENABLED", default=True)
 CORE_MODEL_SAM2_ENABLED = get_boolean_from_env("CORE_MODEL_SAM2_ENABLED", default=True)
 CORE_MODEL_SAM3_ENABLED = get_boolean_from_env("CORE_MODEL_SAM3_ENABLED", default=True)
@@ -495,6 +498,12 @@ ENABLE_WORKFLOWS_PROFILING = get_boolean_from_env(
 )
 WORKFLOWS_PROFILER_BUFFER_SIZE = get_integer_from_env(
     "WORKFLOWS_PROFILER_BUFFER_SIZE", default=64
+)
+# Seconds a pipeline gives Workflow blocks to finish in-flight work (for example
+# the video clip recorder muxing pending clips) between `prepare_close()` and
+# `close()`.
+WORKFLOWS_BLOCK_CLOSE_DEADLINE_SECONDS = get_float_from_env(
+    "WORKFLOWS_BLOCK_CLOSE_DEADLINE_SECONDS", default=30.0
 )
 WORKFLOWS_PROFILING_DIRECTORY = os.environ.get(
     "WORKFLOWS_PROFILING_DIRECTORY", "./inference_profiling"
