@@ -238,7 +238,7 @@ _DEPTH_SINGLE_IMAGE_MESSAGE = "Depth estimation accepts a single image."
 _IMAGE_EMBEDDINGS_UNSUPPORTED_MESSAGE = (
     "Image embeddings require a ResNet, ConvNeXt, ViT or DINOv3 "
     "classifier, or a pretrained embedding model (CLIP, "
-    "DINOv2, DINOv3, SigLIP2)."
+    "DINOv2, SigLIP2)."
 )
 FINE_TUNED_SAM3_DEPLOYMENT_ERROR = (
     "Fine-tuned SAM 3 models are not supported on Serverless. "
@@ -745,7 +745,7 @@ async def infer_classification(
     summary="Image embeddings",
     description="Extract raw features or logits from a ResNet, ConvNeXt, ViT or "
     "DINOv3 classification model, or raw features from a pretrained embedding "
-    "model (CLIP, DINOv2, DINOv3, SigLIP2)",
+    "model (CLIP, DINOv2, SigLIP2)",
     response_model_exclude_none=True,
 )
 @with_legacy_errors

@@ -37,7 +37,7 @@ def test_supported_classifier_capabilities(architecture, backend, task):
     assert not supports_capabilities(architecture, task, "trt", ["image_embeddings"])
 
 
-@pytest.mark.parametrize("architecture", ["dinov2", "dinov3", "siglip2"])
+@pytest.mark.parametrize("architecture", ["dinov2", "siglip2"])
 def test_supported_pretrained_embedding_capabilities(architecture):
     assert supports_capabilities(
         architecture, "embedding", "onnx", ["image_embeddings"]

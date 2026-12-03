@@ -15,7 +15,7 @@ def test_get_model_id_chunks_when_invalid_input_given(value: Any) -> None:
 
 @pytest.mark.parametrize(
     "value",
-    ["some/other", "some-2/another-2", "dinov3/vits16", "siglip2/base-patch16-224"],
+    ["some/other", "some-2/another-2", "dinov2/small", "siglip2/base-patch16-224"],
 )
 def test_get_model_id_chunks_when_instant_model_id_given(value: Any) -> None:
     # when

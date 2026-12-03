@@ -1,6 +1,6 @@
 """Image embeddings from pretrained vision backbones exported to ONNX.
 
-One class serves DINOv2, DINOv3 and SigLIP2 packages. Each package holds the
+One class serves DINOv2 and SigLIP2 packages. Each package holds the
 graph (``model.onnx``, optionally with a ``model.onnx_data`` sidecar), the
 verbatim Hugging Face ``preprocessor_config.json`` and an
 ``embedding_config.json`` naming the graph output that holds the vector.
@@ -22,7 +22,10 @@ from inference_models.errors import (
     ModelInputError,
     ModelRuntimeError,
 )
-from inference_models.models.base.image_embeddings import ImageEmbeddingModel
+from inference_models.models.base.image_embeddings import (
+    ImageEmbeddingModel,
+    ImageEmbeddingOutputType,
+)
 from inference_models.models.common.model_packages import get_model_package_contents
 from inference_models.models.common.onnx import (
     align_device_with_onnx_session,
@@ -42,7 +45,7 @@ from inference_models.utils.onnx_introspection import (
     get_selected_onnx_execution_providers,
 )
 
-FEATURE_VECTOR_OUTPUT_TYPE = "feature_vector"
+FEATURE_VECTOR_OUTPUT_TYPE: ImageEmbeddingOutputType = "feature_vector"
 MODEL_FILE = "model.onnx"
 PREPROCESSOR_CONFIG_FILE = "preprocessor_config.json"
 EMBEDDING_CONFIG_FILE = "embedding_config.json"
@@ -101,7 +104,7 @@ def parse_embedding_config(config_path: str) -> EmbeddingConfig:
 class PretrainedImageEmbeddingOnnx(ImageEmbeddingModel):
     """ONNX image backbone that returns raw pretrained feature vectors.
 
-    It serves DINOv2, DINOv3 and SigLIP2 packages, which ship the Hugging Face
+    It serves DINOv2 and SigLIP2 packages, which ship the Hugging Face
     preprocessing verbatim and name the output that holds the vector.
     """
 
@@ -201,7 +204,7 @@ class PretrainedImageEmbeddingOnnx(ImageEmbeddingModel):
         device: torch.device,
         max_batch_size: int,
         min_batch_size: Optional[int] = None,
-    ):
+    ) -> None:
         self._session = session
         self._input_name = input_name
         self._output_index = output_index
@@ -212,7 +215,9 @@ class PretrainedImageEmbeddingOnnx(ImageEmbeddingModel):
         self._min_batch_size = min_batch_size
         self._session_thread_lock = Lock()
 
-    def prepare_image_embeddings(self, output_type: Optional[str] = None) -> None:
+    def prepare_image_embeddings(
+        self, output_type: Optional[ImageEmbeddingOutputType] = None
+    ) -> None:
         """Check, before any image, that the requested output exists.
 
         Args:
@@ -254,7 +259,9 @@ class PretrainedImageEmbeddingOnnx(ImageEmbeddingModel):
         return pre_processed_images
 
     def forward_embedding(
-        self, pre_processed_images: torch.Tensor, output_type: Optional[str] = None
+        self,
+        pre_processed_images: torch.Tensor,
+        output_type: Optional[ImageEmbeddingOutputType] = None,
     ) -> torch.Tensor:
         """Run the graph and take the embedding from its output.
 
@@ -305,14 +312,17 @@ class PretrainedImageEmbeddingOnnx(ImageEmbeddingModel):
 
         return float_embeddings
 
-    def get_embedding_info(self, output_type: Optional[str] = None) -> dict:
+    def get_embedding_info(
+        self, output_type: Optional[ImageEmbeddingOutputType] = None
+    ) -> dict:
         """Describe the vectors `embed_images` returns.
 
         Args:
             output_type: Requested embedding output; only `feature_vector` exists.
 
         Returns:
-            Feature definition, output type and normalization of the vectors.
+            Feature definition, output type and normalization of the vectors,
+            and the effective preprocessing of the package as JSON.
 
         Raises:
             ModelInputError: For an output type other than `feature_vector`.
@@ -321,25 +331,14 @@ class PretrainedImageEmbeddingOnnx(ImageEmbeddingModel):
             "feature_definition": self._embedding_config.feature_definition,
             "output_type": self._resolve_embedding_output_type(output_type),
             "normalization": "none",
+            "preprocessing": self._preprocessing.describe(),
         }
 
         return embedding_info
 
-    @property
-    def embedding_info(self) -> dict:
-        """Description of the default `feature_vector` output."""
-        embedding_info = self.get_embedding_info()
-
-        return embedding_info
-
-    @property
-    def embedding_preprocessing(self) -> dict:
-        """Effective preprocessing of the package, as JSON."""
-        preprocessing = self._preprocessing.describe()
-
-        return preprocessing
-
-    def _resolve_embedding_output_type(self, output_type: Optional[str]) -> str:
+    def _resolve_embedding_output_type(
+        self, output_type: Optional[ImageEmbeddingOutputType]
+    ) -> ImageEmbeddingOutputType:
         if output_type not in (None, FEATURE_VECTOR_OUTPUT_TYPE):
             raise ModelInputError(
                 message=f"Pretrained image embedding models produce only "

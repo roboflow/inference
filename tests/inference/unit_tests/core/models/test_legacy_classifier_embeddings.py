@@ -234,8 +234,8 @@ def test_auto_orient_override_changes_pretrained_and_clip_space_ids(
     backend.get_embedding_info.return_value = {
         "feature_definition": feature_definition,
         **FEATURE_VECTOR,
+        "preprocessing": preprocessing,
     }
-    backend.embedding_preprocessing = preprocessing
     monkeypatch.setattr(AutoModel, "from_pretrained", MagicMock(return_value=backend))
     adapter = adapter_class(model_id=model_id, api_key="key")
     image = np.zeros((4, 4, 3), dtype=np.uint8)

@@ -387,10 +387,6 @@ REGISTERED_MODELS: Dict[
         module_name="inference_models.models.pretrained_image_embeddings.pretrained_image_embeddings_onnx",
         class_name="PretrainedImageEmbeddingOnnx",
     ),
-    ("dinov3", EMBEDDING_TASK, BackendType.ONNX): LazyClass(
-        module_name="inference_models.models.pretrained_image_embeddings.pretrained_image_embeddings_onnx",
-        class_name="PretrainedImageEmbeddingOnnx",
-    ),
     ("siglip2", EMBEDDING_TASK, BackendType.ONNX): LazyClass(
         module_name="inference_models.models.pretrained_image_embeddings.pretrained_image_embeddings_onnx",
         class_name="PretrainedImageEmbeddingOnnx",

@@ -329,7 +329,7 @@ _REGISTRY_ID_ALIASES = {"perception_encoder": "perception-encoder"}
 # CORE_MODEL_PRETRAINED_IMAGE_EMBEDDINGS_ENABLED is on. Full ids only, as in
 # legacy GENERIC_MODELS.
 _PRETRAINED_IMAGE_EMBEDDING_MODEL_IDS = frozenset(
-    ["dinov2/small", "dinov3/vits16", "siglip2/base-patch16-224"]
+    ["dinov2/small", "siglip2/base-patch16-224"]
 )
 
 _LEGACY_CORE_MODEL_DESCRIPTORS: dict[str, tuple[str, str]] = {
@@ -458,7 +458,7 @@ def is_pretrained_image_embedding_model(model_id: str) -> bool:
         model_id: Model id as requested, alias included.
 
     Returns:
-        True for `dinov2/small`, `dinov3/vits16` and `siglip2/base-patch16-224`.
+        True for `dinov2/small` and `siglip2/base-patch16-224`.
     """
     registry_id = registry_id_for(model_id)
     is_pretrained = registry_id in _PRETRAINED_IMAGE_EMBEDDING_MODEL_IDS

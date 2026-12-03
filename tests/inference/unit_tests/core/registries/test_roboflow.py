@@ -1154,7 +1154,6 @@ def test_get_model_type_when_fine_tuned_sam3_is_cached_but_disabled(
             ("action-recognition", "cosmos-3-edge"),
         ),
         ("dinov2/small", ("embed", "dinov2")),
-        ("dinov3/vits16", ("embed", "dinov3")),
         ("siglip2/base-patch16-224", ("embed", "siglip2")),
     ],
 )

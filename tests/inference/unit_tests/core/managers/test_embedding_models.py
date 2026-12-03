@@ -83,7 +83,7 @@ def test_capability_check_resolves_lazily_registered_models(monkeypatch):
     registry = RoboflowModelRegistry(
         _LazyModelRegistry(
             {
-                ("embed", "dinov3"): _LazyModelClass(
+                ("embed", "dinov2"): _LazyModelClass(
                     "inference.models.pretrained_image_embeddings."
                     "pretrained_image_embeddings_inference_models:"
                     "InferenceModelsPretrainedImageEmbeddingAdapter",
@@ -103,7 +103,7 @@ def test_capability_check_resolves_lazily_registered_models(monkeypatch):
 
     try:
         manager.add_model(
-            "dinov3/vits16", "key", required_capabilities=["image_embeddings"]
+            "dinov2/small", "key", required_capabilities=["image_embeddings"]
         )
         with pytest.raises(
             ModelDeploymentNotSupportedError, match="pretrained embedding model"
@@ -114,5 +114,5 @@ def test_capability_check_resolves_lazily_registered_models(monkeypatch):
     finally:
         clear_recorded_model_descriptors()
 
-    assert "dinov3/vits16:capabilities=image_embeddings" in manager
+    assert "dinov2/small:capabilities=image_embeddings" in manager
     assert load_model.call_args.kwargs["required_capabilities"] == ["image_embeddings"]

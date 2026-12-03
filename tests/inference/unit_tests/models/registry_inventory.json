@@ -2199,19 +2199,11 @@
         ],
         [
           "embed",
-          "dinov3"
-        ],
-        [
-          "embed",
           "siglip2"
         ],
         [
           "embedding",
           "dinov2"
-        ],
-        [
-          "embedding",
-          "dinov3"
         ],
         [
           "embedding",
@@ -3561,19 +3553,11 @@
         ],
         [
           "embed",
-          "dinov3"
-        ],
-        [
-          "embed",
           "siglip2"
         ],
         [
           "embedding",
           "dinov2"
-        ],
-        [
-          "embedding",
-          "dinov3"
         ],
         [
           "embedding",

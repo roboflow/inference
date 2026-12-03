@@ -19,17 +19,19 @@ from inference.models.pretrained_image_embeddings.pretrained_image_embeddings_in
 )
 from inference_models.errors import ModelInputError
 
-DINOV3_PREPROCESSING = {
-    "image_processor_type": "DINOv3ViTImageProcessor",
+DINOV2_PREPROCESSING = {
+    "image_processor_type": "BitImageProcessor",
     "do_resize": True,
-    "size": {"height": 224, "width": 224},
+    "size": {"shortest_edge": 256},
+    "do_center_crop": True,
+    "crop_size": {"height": 224, "width": 224},
     "image_mean": [0.485, 0.456, 0.406],
 }
 
 
 class FakePretrainedEmbeddingModel:
     def __init__(self, preprocessing):
-        self.embedding_preprocessing = preprocessing
+        self._preprocessing = preprocessing
         self.embed_images = MagicMock(side_effect=self._embed)
 
     @staticmethod
@@ -40,14 +42,15 @@ class FakePretrainedEmbeddingModel:
 
     def get_embedding_info(self, output_type=None):
         return {
-            "feature_definition": "dinov3-cls-token@v1",
+            "feature_definition": "dinov2-cls-token@v1",
             "output_type": "feature_vector",
             "normalization": "none",
+            "preprocessing": self._preprocessing,
         }
 
 
-def load_adapter(monkeypatch, model_id="dinov3/vits16", preprocessing=None, **kwargs):
-    backend = FakePretrainedEmbeddingModel(preprocessing or DINOV3_PREPROCESSING)
+def load_adapter(monkeypatch, model_id="dinov2/small", preprocessing=None, **kwargs):
+    backend = FakePretrainedEmbeddingModel(preprocessing or DINOV2_PREPROCESSING)
     load_model = MagicMock(return_value=backend)
     monkeypatch.setattr(
         pretrained_image_embeddings_inference_models.AutoModel,
@@ -63,7 +66,7 @@ def load_adapter(monkeypatch, model_id="dinov3/vits16", preprocessing=None, **kw
 def embedding_request(images, is_batch=True, **kwargs):
     request_images = [{"type": "numpy_object", "value": image} for image in images]
     return ImageEmbeddingRequest(
-        model_id="dinov3/vits16",
+        model_id="dinov2/small",
         image=request_images if is_batch else request_images[0],
         **kwargs,
     )
@@ -91,13 +94,13 @@ def test_pretrained_embeddings_return_raw_vectors_with_model_preprocessing(
     assert response.inference_id == request.id
     assert response.time >= 0
     info = response.embedding_info
-    assert info.model_id == "dinov3/vits16"
-    assert info.feature_definition == "dinov3-cls-token@v1"
+    assert info.model_id == "dinov2/small"
+    assert info.feature_definition == "dinov2-cls-token@v1"
     assert info.output_type == "feature_vector"
     assert info.normalization == "none"
     assert info.dimension == 3
     assert info.preprocessing == {
-        **DINOV3_PREPROCESSING,
+        **DINOV2_PREPROCESSING,
         "overrides": {"disable_preproc_auto_orient": False},
     }
     assert info.backend == "FakePretrainedEmbeddingModel"
@@ -107,7 +110,7 @@ def test_pretrained_embeddings_return_raw_vectors_with_model_preprocessing(
     for actual, image in zip(passed_images, images):
         np.testing.assert_array_equal(actual, image)
     assert backend.embed_images.call_args.kwargs["input_color_format"] == "bgr"
-    assert load_model.call_args.kwargs["model_id_or_path"] == "dinov3/vits16"
+    assert load_model.call_args.kwargs["model_id_or_path"] == "dinov2/small"
     assert load_model.call_args.kwargs["required_capabilities"] == ["image_embeddings"]
     assert load_model.call_args.kwargs["output_type"] == "feature_vector"
 
@@ -122,16 +125,16 @@ def test_space_id_follows_model_and_preprocessing(monkeypatch) -> None:
         response = adapter.infer_embeddings_from_request(embedding_request(images))
         return response.embedding_info.space_id
 
-    reference = space_id("dinov3/vits16", DINOV3_PREPROCESSING)
-    assert space_id("dinov3/vits16", dict(DINOV3_PREPROCESSING)) == reference
+    reference = space_id("dinov2/small", DINOV2_PREPROCESSING)
+    assert space_id("dinov2/small", dict(DINOV2_PREPROCESSING)) == reference
     assert (
         space_id(
-            "dinov3/vits16",
-            {**DINOV3_PREPROCESSING, "size": {"height": 256, "width": 256}},
+            "dinov2/small",
+            {**DINOV2_PREPROCESSING, "size": {"shortest_edge": 224}},
         )
         != reference
     )
-    assert space_id("dinov2/small", DINOV3_PREPROCESSING) != reference
+    assert space_id("siglip2/base-patch16-224", DINOV2_PREPROCESSING) != reference
 
 
 def test_tensor_native_embeddings_keep_model_tensors(monkeypatch) -> None:
@@ -190,7 +193,7 @@ def test_logits_are_rejected_as_bad_input_before_loading_weights(monkeypatch) ->
     backend.embed_images.assert_not_called()
 
 
-@pytest.mark.parametrize("architecture", ["dinov2", "dinov3", "siglip2"])
+@pytest.mark.parametrize("architecture", ["dinov2", "siglip2"])
 def test_local_packages_resolve_to_the_adapter(
     monkeypatch, tmp_path, architecture
 ) -> None:

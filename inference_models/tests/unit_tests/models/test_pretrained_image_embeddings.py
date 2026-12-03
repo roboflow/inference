@@ -31,26 +31,6 @@ DINOV2_SMALL_PREPROCESSOR = {
     "rescale_factor": 0.00392156862745098,
     "size": {"shortest_edge": 256},
 }
-DINOV3_VITS16_PREPROCESSOR = {
-    "crop_size": None,
-    "data_format": "channels_first",
-    "default_to_square": True,
-    "device": None,
-    "disable_grouping": None,
-    "do_center_crop": None,
-    "do_convert_rgb": None,
-    "do_normalize": True,
-    "do_rescale": True,
-    "do_resize": True,
-    "image_mean": [0.485, 0.456, 0.406],
-    "image_processor_type": "DINOv3ViTImageProcessorFast",
-    "image_std": [0.229, 0.224, 0.225],
-    "input_data_format": None,
-    "resample": 2,
-    "rescale_factor": 0.00392156862745098,
-    "return_tensors": None,
-    "size": {"height": 224, "width": 224},
-}
 SIGLIP2_BASE_PREPROCESSOR = {
     "do_convert_rgb": None,
     "do_normalize": True,
@@ -279,26 +259,28 @@ def test_embedding_info_and_effective_preprocessing(tmp_path):
     write_package(tmp_path)
     model = load(tmp_path)
 
-    assert model.get_embedding_info() == {
+    info = model.get_embedding_info()
+
+    assert json.loads(json.dumps(info)) == {
         "feature_definition": "test-cls-token@v1",
         "output_type": "feature_vector",
         "normalization": "none",
+        "preprocessing": {
+            "image_processor_type": "SiglipImageProcessor",
+            "do_convert_rgb": False,
+            "do_resize": True,
+            "size": {"height": 16, "width": 16},
+            "resample": 2,
+            "do_center_crop": False,
+            "crop_size": None,
+            "do_rescale": True,
+            "rescale_factor": 0.00392156862745098,
+            "do_normalize": True,
+            "image_mean": [0.5, 0.5, 0.5],
+            "image_std": [0.5, 0.5, 0.5],
+        },
     }
-    assert model.embedding_info == model.get_embedding_info("feature_vector")
-    assert json.loads(json.dumps(model.embedding_preprocessing)) == {
-        "image_processor_type": "SiglipImageProcessor",
-        "do_convert_rgb": False,
-        "do_resize": True,
-        "size": {"height": 16, "width": 16},
-        "resample": 2,
-        "do_center_crop": False,
-        "crop_size": None,
-        "do_rescale": True,
-        "rescale_factor": 0.00392156862745098,
-        "do_normalize": True,
-        "image_mean": [0.5, 0.5, 0.5],
-        "image_std": [0.5, 0.5, 0.5],
-    }
+    assert model.get_embedding_info("feature_vector") == info
 
 
 def test_graph_with_external_weights_loads(tmp_path):
@@ -321,8 +303,6 @@ def test_graph_with_external_weights_loads(tmp_path):
         {"resample": 1},
         {"size": {"shortest_edge": 224, "longest_edge": 448}},
         {"do_center_crop": False},
-        {"do_pad": True},
-        {"return_tensors": "pt"},
     ],
 )
 def test_unsupported_preprocessor_configs_are_rejected(change):
@@ -351,7 +331,6 @@ def synthetic_rgb_image(height, width, seed):
     [
         (DINOV2_SMALL_PREPROCESSOR, "BitImageProcessor", False),
         (DINOV2_SMALL_PREPROCESSOR, "BitImageProcessorPil", True),
-        (DINOV3_VITS16_PREPROCESSOR, "DINOv3ViTImageProcessor", False),
         (SIGLIP2_BASE_PREPROCESSOR, "SiglipImageProcessor", False),
         (SIGLIP2_BASE_PREPROCESSOR, "SiglipImageProcessorPil", True),
     ],
@@ -392,7 +371,7 @@ def test_preprocessing_matches_transformers(config, processor_name, pil, image_s
     )
 
 
-@pytest.mark.parametrize("architecture", ["dinov2", "dinov3", "siglip2"])
+@pytest.mark.parametrize("architecture", ["dinov2", "siglip2"])
 def test_registry_resolves_pretrained_embedding_architectures(architecture):
     model_class = resolve_model_class(
         model_architecture=architecture,

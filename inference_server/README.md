@@ -190,7 +190,7 @@ A few legacy behaviours are not (yet) available here:
   use, so `X-Model-Id` and the `/model/registry` row read `clip/<version>`;
   legacy loads a separate `clip/<version>:capabilities=image_embeddings`
   instance. The `roboflow_core/embedding_model@v1` Workflow block embeds
-  classifiers and the pretrained embedding models (DINOv2, DINOv3, SigLIP2), but
+  classifiers and the pretrained embedding models (DINOv2, SigLIP2), but
   not CLIP. Pretrained embedding models sent to another inference route are
   refused like any model of another task, not with legacy's 501 pointing to
   `/infer/embeddings`. On `/v2/models/infer` their `embed_images` answers

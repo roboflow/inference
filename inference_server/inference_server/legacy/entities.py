@@ -696,7 +696,7 @@ class ImageEmbeddingRequest(CVInferenceRequest):
     model_id: str = Field(
         min_length=1,
         description="Classification model ID, pretrained classifier alias, or "
-        "pretrained embedding model ID such as `dinov3/vits16`",
+        "pretrained embedding model ID such as `dinov2/small`",
     )
     model_type: Literal["classification"] = "classification"
     output_type: Literal["feature_vector", "logits"] = Field(
@@ -1866,14 +1866,14 @@ class EmbeddingInfo(BaseModel):
 
     model_id: str = Field(
         description="Resolved model ID used to produce the vectors: a classifier version or a pretrained embedding model.",
-        examples=["my-classifier/1", "dinov3/vits16"],
+        examples=["my-classifier/1", "dinov2/small"],
     )
     feature_definition: str = Field(
         description="Versioned definition of the feature or logit extraction boundary.",
         examples=[
             "classifier-linear-input@v1",
             "classifier-linear-output@v1",
-            "dinov3-cls-token@v1",
+            "dinov2-cls-token@v1",
         ],
     )
     output_type: Literal["feature_vector", "logits"] = Field(

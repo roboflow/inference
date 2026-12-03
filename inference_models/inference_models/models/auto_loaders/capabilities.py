@@ -12,7 +12,6 @@ SUPPORTED_IMAGE_EMBEDDING_BACKENDS = {
 }
 SUPPORTED_PRETRAINED_IMAGE_EMBEDDING_BACKENDS = {
     "dinov2": {"onnx"},
-    "dinov3": {"onnx"},
     "siglip2": {"onnx"},
 }
 

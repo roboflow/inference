@@ -323,7 +323,8 @@ def test_text_image_models_keep_their_legacy_image_embedding_entry(model_id, act
 
 
 @pytest.mark.parametrize(
-    "model_id", ["dinov2/small", "dinov3/vits16", "resnet50", "ds/1", "clip-ds/1"]
+    "model_id",
+    ["dinov2/small", "siglip2/base-patch16-224", "resnet50", "ds/1", "clip-ds/1"],
 )
 def test_other_models_embed_through_the_capability(model_id):
     assert text_image_embeddings_for(model_id) is None

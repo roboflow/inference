@@ -186,11 +186,13 @@ class InferenceModelsClipAdapter(Model):
     def _embedding_metadata(
         self, *, features: torch.Tensor, output_type: str, kwargs: dict
     ) -> EmbeddingInfo:
+        feature_info = dict(self._model.get_embedding_info(output_type))
+        model_preprocessing = feature_info.pop("preprocessing")
         info = make_embedding_info(
             model_id=self._embedding_model_id,
-            feature_info=self._model.get_embedding_info(output_type),
+            feature_info=feature_info,
             preprocessing=pretrained_embedding_preprocessing(
-                self._model.embedding_preprocessing, kwargs=kwargs
+                model_preprocessing, kwargs=kwargs
             ),
             backend=type(self._model).__name__,
             precision=str(features.dtype),

@@ -1,12 +1,12 @@
 """Torch implementation of the Hugging Face image processors that pretrained
 embedding packages ship as a verbatim ``preprocessor_config.json``.
 
-Only the subset used by the BiT (DINOv2), SigLIP and DINOv3 processors is
-supported. Anything else is rejected while loading the package, so a package
-never runs with preprocessing that differs silently from its source model.
+Only the subset used by the BiT (DINOv2) and SigLIP processors is supported.
+Anything else is rejected while loading the package, so a package never runs
+with preprocessing that differs silently from its source model.
 """
 
-from typing import List, Literal, Optional, Tuple, Union
+from typing import List, Optional, Tuple, Union
 
 import numpy as np
 import torch
@@ -39,14 +39,9 @@ RESAMPLE_INTERPOLATIONS = {
     2: InterpolationMode.BILINEAR,
     3: InterpolationMode.BICUBIC,
 }
-# Supported processors, and whether each rescales before resizing: transformers
-# resizes the uint8 image and rescales afterwards, except for the DINOv3
-# processor, which rescales first and resizes the float image.
-RESCALE_BEFORE_RESIZE_BY_PROCESSOR = {
-    "BitImageProcessor": False,
-    "SiglipImageProcessor": False,
-    "DINOv3ViTImageProcessor": True,
-}
+# Supported processors. transformers resizes the uint8 image and rescales
+# afterwards for both, as `_transform` does.
+SUPPORTED_IMAGE_PROCESSORS = {"BitImageProcessor", "SiglipImageProcessor"}
 
 
 class _StrictModel(BaseModel):
@@ -85,24 +80,15 @@ class ImageProcessorConfig(_StrictModel):
     do_normalize: bool
     image_mean: Optional[Tuple[float, float, float]] = None
     image_std: Optional[Tuple[PositiveFloat, PositiveFloat, PositiveFloat]] = None
-    # Settings of transformers processors that do not change the pixel values
-    # produced for 3-channel images, accepted only with their neutral values.
+    # Processor bundle the image processor belongs to; it does not change pixels.
     processor_class: Optional[str] = None
-    data_format: Optional[Literal["channels_first"]] = None
-    input_data_format: None = None
-    return_tensors: None = None
-    device: None = None
-    disable_grouping: Optional[bool] = None
-    default_to_square: Optional[bool] = None
-    do_pad: Optional[Literal[False]] = None
-    pad_size: None = None
 
     @model_validator(mode="after")
     def _validate_supported_subset(self) -> "ImageProcessorConfig":
-        if self.processor_type not in RESCALE_BEFORE_RESIZE_BY_PROCESSOR:
+        if self.image_processor_type not in SUPPORTED_IMAGE_PROCESSORS:
             raise ValueError(
                 f"image_processor_type `{self.image_processor_type}` is not supported, "
-                f"use one of {sorted(RESCALE_BEFORE_RESIZE_BY_PROCESSOR)}"
+                f"use one of {sorted(SUPPORTED_IMAGE_PROCESSORS)}"
             )
 
         if self.do_resize:
@@ -133,20 +119,6 @@ class ImageProcessorConfig(_StrictModel):
         return self
 
     @property
-    def processor_type(self) -> str:
-        """Processor class name without the `Fast` suffix of torchvision processors."""
-        processor_type = self.image_processor_type.removesuffix("Fast")
-
-        return processor_type
-
-    @property
-    def rescale_before_resize(self) -> bool:
-        """Whether the processor rescales pixel values before resizing."""
-        rescale_before_resize = RESCALE_BEFORE_RESIZE_BY_PROCESSOR[self.processor_type]
-
-        return rescale_before_resize
-
-    @property
     def output_size(self) -> Optional[Tuple[int, int]]:
         """Height and width of the produced images, or None when they vary."""
         if self.do_center_crop:
@@ -171,7 +143,7 @@ class ImageProcessorConfig(_StrictModel):
             Every step and its parameters; parameters of disabled steps are None.
         """
         description = {
-            "image_processor_type": self.processor_type,
+            "image_processor_type": self.image_processor_type,
             "do_convert_rgb": bool(self.do_convert_rgb),
             "do_resize": self.do_resize,
             "size": self.size.model_dump() if self.do_resize else None,
@@ -283,9 +255,6 @@ def pre_process_images(
 
 
 def _transform(batch: torch.Tensor, *, config: ImageProcessorConfig) -> torch.Tensor:
-    rescale_first = config.do_rescale and config.rescale_before_resize
-    if rescale_first:
-        batch = batch.to(torch.float32) * config.rescale_factor
     if config.do_resize:
         batch = F.resize(
             batch,
@@ -296,7 +265,7 @@ def _transform(batch: torch.Tensor, *, config: ImageProcessorConfig) -> torch.Te
     if config.do_center_crop:
         batch = _center_crop(batch=batch, crop_size=config.crop_size)
     batch = batch.to(torch.float32)
-    if config.do_rescale and not rescale_first:
+    if config.do_rescale:
         batch = batch * config.rescale_factor
     if config.do_normalize:
         batch = F.normalize(

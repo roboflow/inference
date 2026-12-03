@@ -71,7 +71,7 @@ def test_clip_serves_image_embeddings_without_negotiating_the_capability(
     assert info.normalization == "none"
     assert info.dimension == 4
     assert info.preprocessing == {
-        **backend.embedding_preprocessing,
+        **backend.get_embedding_info()["preprocessing"],
         "overrides": {"disable_preproc_auto_orient": False},
     }
     assert info.preprocessing["image_size"] == 224

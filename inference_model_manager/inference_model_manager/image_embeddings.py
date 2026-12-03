@@ -22,19 +22,18 @@ def describe_image_embeddings(
         model's preprocessing configuration, backend class name and output
         dtype.
     """
-    if hasattr(model, "embedding_preprocessing"):
-        preprocessing = model.embedding_preprocessing
-    else:
+    info = dict(model.get_embedding_info(kwargs.get("output_type")))
+    # Pretrained embedding models and CLIP report their own preprocessing; a
+    # classifier's is its inference configuration.
+    if "preprocessing" not in info:
         config = model._inference_config
-        preprocessing = {
+        info["preprocessing"] = {
             "image_pre_processing": config.image_pre_processing.model_dump(mode="json"),
             "network_input": config.network_input.model_dump(mode="json"),
         }
 
-    info = dict(model.get_embedding_info(kwargs.get("output_type")))
     info.update(
         dimension=int(embeddings.shape[1]),
-        preprocessing=preprocessing,
         backend=type(model).__name__,
         precision=str(embeddings.dtype),
     )

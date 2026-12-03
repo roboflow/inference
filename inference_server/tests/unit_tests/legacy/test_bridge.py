@@ -2860,9 +2860,7 @@ def test_embedding_model_stand_ins_match_the_real_class_mros(
     assert real_mro_names == _stand_in_mro_names(class_name, bases)
 
 
-@pytest.mark.parametrize(
-    "model_id", ["dinov2/small", "dinov3/vits16", "siglip2/base-patch16-224"]
-)
+@pytest.mark.parametrize("model_id", ["dinov2/small", "siglip2/base-patch16-224"])
 @pytest.mark.asyncio
 async def test_pretrained_embedding_ids_resolve_as_requested(fake_stat, model_id):
     fake_stat[model_id] = ("embedding", "embed_images")
@@ -2892,9 +2890,7 @@ async def test_pretrained_embedding_ids_resolve_as_requested(fake_stat, model_id
     assert ("ensure_loaded", f"{model_id}:{instance}", "key") in gw.calls
 
 
-@pytest.mark.parametrize(
-    "model_id", ["dinov2/small", "dinov3/vits16", "siglip2/base-patch16-224"]
-)
+@pytest.mark.parametrize("model_id", ["dinov2/small", "siglip2/base-patch16-224"])
 @pytest.mark.asyncio
 async def test_disabled_pretrained_embedding_ids_answer_as_unregistered_in_legacy(
     fake_stat, monkeypatch, model_id

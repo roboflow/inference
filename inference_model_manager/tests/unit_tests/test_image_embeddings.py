@@ -142,9 +142,13 @@ def test_describe_image_embeddings_reports_only_model_side_preprocessing():
     ]
 
 
-def test_describe_image_embeddings_prefers_the_model_embedding_preprocessing():
+def test_describe_image_embeddings_keeps_the_preprocessing_the_model_reports():
     class PretrainedEmbeddings(FakeClassifier):
-        embedding_preprocessing = {"do_resize": True, "size": {"height": 224}}
+        def get_embedding_info(self, output_type=None):
+            return {
+                **super().get_embedding_info(output_type),
+                "preprocessing": {"do_resize": True, "size": {"height": 224}},
+            }
 
     model = PretrainedEmbeddings()
     del model._inference_config
@@ -201,11 +205,9 @@ class ClipOnnx(TextImageEmbeddingModel):
         return torch.zeros((1, 2))
 
     def get_embedding_info(self, output_type=None):
-        return describe_clip_image_embeddings(output_type=output_type)
-
-    @property
-    def embedding_preprocessing(self):
-        return describe_clip_preprocessing(image_size=self._image_size)
+        return describe_clip_image_embeddings(
+            image_size=self._image_size, output_type=output_type
+        )
 
 
 def _weightless_clip(image_size=224):
@@ -246,7 +248,7 @@ def test_clip_describes_its_image_embeddings_through_a_dedicated_action():
         "output_type": "feature_vector",
         "normalization": "none",
         "dimension": 3,
-        "preprocessing": model.embedding_preprocessing,
+        "preprocessing": describe_clip_preprocessing(image_size=224),
         "backend": "ClipOnnx",
         "precision": "torch.float32",
     }
@@ -297,11 +299,8 @@ class PretrainedImageEmbeddingOnnx(ImageEmbeddingModel):
             "feature_definition": "dinov2-cls-token@v1",
             "output_type": "feature_vector",
             "normalization": "none",
+            "preprocessing": {"do_resize": True},
         }
-
-    @property
-    def embedding_preprocessing(self):
-        return {"do_resize": True}
 
 
 def test_pretrained_backbones_embed_images_by_default():

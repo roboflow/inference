@@ -12,7 +12,7 @@ class ImageEmbeddingRequest(CVInferenceRequest):
     model_id: str = Field(
         min_length=1,
         description="Classification model ID, pretrained classifier alias, or "
-        "pretrained embedding model ID such as `dinov3/vits16`",
+        "pretrained embedding model ID such as `dinov2/small`",
     )
     model_type: Literal["classification"] = "classification"
     output_type: Literal["feature_vector", "logits"] = Field(

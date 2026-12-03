@@ -201,7 +201,7 @@ class ModelManager:
                         raise ModelDeploymentNotSupportedError(
                             "Image embeddings require a ResNet, ConvNeXt, ViT or "
                             "DINOv3 classifier, or a pretrained embedding model "
-                            "(CLIP, DINOv2, DINOv3, SigLIP2)."
+                            "(CLIP, DINOv2, SigLIP2)."
                         )
 
                     extra_init_kwargs = {}

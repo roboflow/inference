@@ -76,9 +76,7 @@ def test_embedding_endpoint_negotiates_capability_and_preserves_auth(
     assert manager.infer_from_request_sync.call_args.args[1].output_type == output_type
 
 
-@pytest.mark.parametrize(
-    "model_id", ["dinov2/small", "dinov3/vits16", "siglip2/base-patch16-224"]
-)
+@pytest.mark.parametrize("model_id", ["dinov2/small", "siglip2/base-patch16-224"])
 def test_embedding_endpoint_negotiates_capability_for_pretrained_models(
     monkeypatch, model_id
 ):
@@ -145,8 +143,8 @@ def test_pretrained_embedding_endpoint_returns_vectors_and_rejects_logits(
         "feature_definition": "siglip2-pooler-output@v1",
         "output_type": "feature_vector",
         "normalization": "none",
+        "preprocessing": {"do_resize": True},
     }
-    backend.embedding_preprocessing = {"do_resize": True}
     load_model = MagicMock(return_value=backend)
     monkeypatch.setattr(
         pretrained_image_embeddings_inference_models.AutoModel,

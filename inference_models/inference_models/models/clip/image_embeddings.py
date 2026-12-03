@@ -8,21 +8,26 @@ so both describe their embeddings through the helpers below.
 from typing import Optional
 
 from inference_models.errors import ModelInputError
+from inference_models.models.base.image_embeddings import ImageEmbeddingOutputType
 from inference_models.models.clip.preprocessing import MEAN, STD
 
 CLIP_IMAGE_FEATURE_DEFINITION = "clip-image-embeds@v1"
-FEATURE_VECTOR_OUTPUT_TYPE = "feature_vector"
+FEATURE_VECTOR_OUTPUT_TYPE: ImageEmbeddingOutputType = "feature_vector"
 
 
-def describe_clip_image_embeddings(output_type: Optional[str] = None) -> dict:
+def describe_clip_image_embeddings(
+    image_size: int, output_type: Optional[ImageEmbeddingOutputType] = None
+) -> dict:
     """Describe the representation CLIP's ``embed_images`` returns.
 
     Args:
+        image_size: Input size of the visual tower, in pixels.
         output_type: Requested representation. CLIP has no classification
             head, so only ``feature_vector`` (or None, meaning the same) exists.
 
     Returns:
-        Feature definition, output type and normalization of the vectors.
+        Feature definition, output type and normalization of the vectors, and
+        the preprocessing ``embed_images`` applies.
 
     Raises:
         ModelInputError: If ``output_type`` is not ``feature_vector``.
@@ -38,6 +43,7 @@ def describe_clip_image_embeddings(output_type: Optional[str] = None) -> dict:
         "feature_definition": CLIP_IMAGE_FEATURE_DEFINITION,
         "output_type": FEATURE_VECTOR_OUTPUT_TYPE,
         "normalization": "none",
+        "preprocessing": describe_clip_preprocessing(image_size=image_size),
     }
 
     return info

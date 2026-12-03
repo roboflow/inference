@@ -158,7 +158,7 @@ _CORE_MODEL_PE_DEPENDENCY_WARNING = (
 
 _CORE_MODEL_PRETRAINED_IMAGE_EMBEDDINGS_DEPENDENCY_WARNING = (
     "Your `inference` configuration does not support pretrained image embedding "
-    "models (DINOv2, DINOv3, SigLIP2). "
+    "models (DINOv2, SigLIP2). "
     "Use pip install 'inference[inference-models]' to install missing requirements."
     "To suppress this warning, set CORE_MODEL_PRETRAINED_IMAGE_EMBEDDINGS_ENABLED "
     "to False."
@@ -1564,7 +1564,7 @@ if USE_INFERENCE_MODELS:
 
         # ("embed", ...) comes from GENERIC_MODELS; ("embedding", ...) is the task
         # type of their packages, read for a directly loaded local package.
-        for variant in ["dinov2", "dinov3", "siglip2"]:
+        for variant in ["dinov2", "siglip2"]:
             for task in ["embed", "embedding"]:
                 ROBOFLOW_MODEL_TYPES[(task, variant)] = (
                     _PretrainedImageEmbeddingModelClass

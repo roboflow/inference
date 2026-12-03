@@ -43,11 +43,9 @@ def test_clip_describes_raw_image_feature_vectors(build, output_type) -> None:
     info = model.get_embedding_info(output_type)
 
     # then
-    assert info == {
-        "feature_definition": "clip-image-embeds@v1",
-        "output_type": "feature_vector",
-        "normalization": "none",
-    }
+    assert info["feature_definition"] == "clip-image-embeds@v1"
+    assert info["output_type"] == "feature_vector"
+    assert info["normalization"] == "none"
 
 
 @pytest.mark.parametrize("build", [weightless_clip_onnx, weightless_clip_torch])
@@ -72,7 +70,7 @@ def test_clip_embedding_preprocessing_is_the_visual_tower_input(
     model = build(image_size)
 
     # when
-    preprocessing = model.embedding_preprocessing
+    preprocessing = model.get_embedding_info()["preprocessing"]
 
     # then
     assert preprocessing == {
