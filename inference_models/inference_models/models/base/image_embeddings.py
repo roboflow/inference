@@ -2,8 +2,13 @@
 
 from pathlib import Path
 from threading import Lock
+from typing import Literal
 
 from inference_models.utils.onnx_embeddings import embedding_definition
+
+# Representation `embed_images` returns: backbone features, or the raw logits of
+# a classifier head.
+ImageEmbeddingOutputType = Literal["feature_vector", "logits"]
 
 
 class ImageEmbeddingModel:
