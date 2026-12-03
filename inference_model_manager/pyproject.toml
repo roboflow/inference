@@ -8,7 +8,7 @@ dependencies = [
   "inference-models>=0.40.2,<1.0",
   "numpy",
   "imagecodecs",
-  "filelock",
+  "filelock>=4.2.1,<5.0.0",
   "packaging",
 ]
 
