@@ -98,8 +98,6 @@ def test_metrics_add_up_every_worker(tmp_path: Path) -> None:
     assert new_counts == {"/items/{item_id}": 5.0}
     assert previous_counts == {"/items/{item_id}": 5.0}
     assert "num_inferences_total" in family_names
-    assert not [
-        name
-        for name in family_names
-        if name.startswith("process_") or name.startswith("python_")
-    ]
+    # process_* is only collected on Linux; python_* everywhere.
+    assert "python_info" in family_names
+    assert "python_gc_objects_collected" in family_names

@@ -62,13 +62,14 @@ def get_multiprocess_dir() -> Optional[Path]:
 def build_metrics_registry(collector: Collector) -> CollectorRegistry:
     """Build the registry that ``/metrics`` serves.
 
-    In multiprocess mode the registry reads every worker's values from the
-    multiprocess folder. ``collector`` is added on top: it reports what the
-    answering worker sees (its loaded models and the stream pipelines).
+    Without multiprocess mode the process-global registry is served, with
+    ``collector`` added to it.
 
-    Without multiprocess mode the process-global registry is served. The
-    ``process_*`` and ``python_*`` collectors are removed from it, so the
-    metric names are the same in both modes.
+    In multiprocess mode the registry reads every worker's values from the
+    multiprocess folder. ``collector`` and the ``process_*`` and ``python_*``
+    collectors are added on top; they report the worker that answers the
+    scrape, because their values can't be added up across workers. The metric
+    names are the same in both modes.
 
     Args:
         collector: Collector computed at scrape time by the answering worker.
@@ -80,15 +81,16 @@ def build_metrics_registry(collector: Collector) -> CollectorRegistry:
     if multiprocess_dir is not None:
         registry = CollectorRegistry()
         MultiProcessCollector(registry, path=str(multiprocess_dir))
-        registry.register(collector)
+        for served_collector in (
+            PROCESS_COLLECTOR,
+            PLATFORM_COLLECTOR,
+            GC_COLLECTOR,
+            collector,
+        ):
+            registry.register(served_collector)
 
         return registry
 
-    for default_collector in (PROCESS_COLLECTOR, PLATFORM_COLLECTOR, GC_COLLECTOR):
-        try:
-            REGISTRY.unregister(default_collector)
-        except KeyError:
-            pass
     REGISTRY.register(collector)
 
     return REGISTRY

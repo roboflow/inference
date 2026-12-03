@@ -105,6 +105,8 @@ def test_metrics_route_is_served_by_default(monkeypatch):
     body = response.text
     # Same families the legacy server exposes on /metrics.
     for name in (
+        "python_gc_objects_collected_total",
+        "python_info",
         "inference_http_requests_total",
         "http_requests_total",
         "http_request_size_bytes",
@@ -126,9 +128,6 @@ def test_metrics_route_is_served_by_default(monkeypatch):
         in body
     )
     assert '\nhttp_requests_total{handler="none",method="GET",status="4xx"} 1.0' in body
-    # process_* and python_* can't be added up across workers.
-    assert "# TYPE process_" not in body
-    assert "# TYPE python_" not in body
 
 
 def test_metrics_route_needs_no_auth_and_is_not_control_plane_gated(monkeypatch):
@@ -238,6 +237,7 @@ def test_metrics_route_renders_when_stats_fail():
         response = client.get("/metrics")
 
     assert response.status_code == 200
+    assert "python_gc_objects_collected_total" in response.text
     assert "num_inferences_total 0.0" in response.text
 
 

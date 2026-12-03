@@ -119,7 +119,7 @@ def test_single_process_exposes_new_counter_with_route_templates() -> None:
     assert counts == {"/items/{item_id}": 2.0, "none": 1.0}
 
 
-def test_single_process_keeps_previous_names_and_drops_process_metrics() -> None:
+def test_single_process_keeps_previous_names_and_process_metrics() -> None:
     exposition = _run_app(["/items/abc"], scrape=True)
 
     family_names = _family_names(exposition)
@@ -128,11 +128,9 @@ def test_single_process_keeps_previous_names_and_drops_process_metrics() -> None
     assert "http_request_duration_seconds" in family_names
     assert "num_inferences_total" in family_names
     assert "inference_sam3_visual_segment_embedding_cache" in family_names
-    assert not [
-        name
-        for name in family_names
-        if name.startswith("process_") or name.startswith("python_")
-    ]
+    # process_* is only collected on Linux; python_* everywhere.
+    assert "python_info" in family_names
+    assert "python_gc_objects_collected" in family_names
 
 
 def test_multiprocess_mode_adds_up_every_worker(tmp_path: Path) -> None:
@@ -154,8 +152,6 @@ def test_multiprocess_mode_adds_up_every_worker(tmp_path: Path) -> None:
     assert previous_counts == {"/items/{item_id}": 5.0}
     assert "num_inferences_total" in family_names
     assert "inference_sam3_visual_segment_embedding_cache" in family_names
-    assert not [
-        name
-        for name in family_names
-        if name.startswith("process_") or name.startswith("python_")
-    ]
+    # process_* is only collected on Linux; python_* everywhere.
+    assert "python_info" in family_names
+    assert "python_gc_objects_collected" in family_names

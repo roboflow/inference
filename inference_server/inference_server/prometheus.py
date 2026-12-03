@@ -8,6 +8,8 @@ existing scrape configs keep working:
 - The previous HTTP metric names from ``prometheus-fastapi-instrumentator``
   (``http_requests_total``, ``http_request_duration_seconds``, ...), kept for
   a deprecation window.
+- Process, platform and GC collectors from ``prometheus_client``
+  (``process_*``, ``python_info``, ``python_gc_*``).
 - Per-model gauges with the legacy names: ``num_inferences_<model>``,
   ``avg_inference_time_<model>``, ``num_errors_<model>`` and the
   ``*_total`` roll-ups, computed over a short time window.
@@ -21,9 +23,9 @@ errors.
 
 With several uvicorn workers, set ``PROMETHEUS_MULTIPROC_DIR``: every worker
 writes its HTTP metric values to that folder and ``/metrics`` adds them up.
-The per-model and stream gauges still report the worker that answers the
-scrape. ``process_*`` and ``python_*`` are not exposed, because they can't be
-added up across workers.
+The per-model and stream gauges and ``process_*`` and ``python_*`` still
+report the worker that answers the scrape, because their values can't be added
+up across workers.
 
 ``/v2/server/metrics`` (JSON snapshot, control-plane gated) is unrelated and
 left as is.
@@ -54,7 +56,13 @@ from typing import (
 from urllib.parse import SplitResult, urlsplit
 
 from fastapi import FastAPI, Request, Response
-from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
+from prometheus_client import (
+    CONTENT_TYPE_LATEST,
+    GCCollector,
+    PlatformCollector,
+    ProcessCollector,
+    generate_latest,
+)
 from prometheus_client.core import GaugeMetricFamily
 from prometheus_client.multiprocess import MultiProcessCollector
 from prometheus_client.registry import Collector, CollectorRegistry
@@ -566,18 +574,21 @@ def build_registries() -> Tuple[CollectorRegistry, CollectorRegistry]:
     Without multiprocess mode both are the same registry. In multiprocess
     mode, metric values live in the multiprocess folder: the served registry
     reads every worker's values from there, and the metric objects go to a
-    separate registry that is never served, so nothing is counted twice.
+    separate registry that is never served, so nothing is counted twice. The
+    served registry also gets the process, platform and GC collectors (in
+    multiprocess mode they report the worker that answers the scrape).
 
     Returns:
         The served registry and the registry to create metrics in.
     """
+    served_registry = CollectorRegistry()
+    ProcessCollector(registry=served_registry)
+    PlatformCollector(registry=served_registry)
+    GCCollector(registry=served_registry)
     multiprocess_dir = get_multiprocess_dir()
     if multiprocess_dir is None:
-        registry = CollectorRegistry()
+        return served_registry, served_registry
 
-        return registry, registry
-
-    served_registry = CollectorRegistry()
     MultiProcessCollector(served_registry, path=str(multiprocess_dir))
     metrics_registry = CollectorRegistry()
 
