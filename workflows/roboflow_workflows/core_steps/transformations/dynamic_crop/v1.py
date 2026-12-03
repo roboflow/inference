@@ -5,6 +5,10 @@ import cv2
 import numpy as np
 import supervision as sv
 from pydantic import AliasChoices, ConfigDict, Field
+from roboflow_workflows.core_steps.common.oriented import NATIVE_OBB
+from roboflow_workflows.core_steps.common.utils import (
+    attach_parents_coordinates_to_sv_detections,
+)
 from roboflow_workflows.execution_engine.constants import (
     DETECTION_ID_KEY,
     KEYPOINTS_XY_KEY_IN_SV_DETECTIONS,
@@ -21,6 +25,7 @@ from roboflow_workflows.execution_engine.entities.types import (
     INSTANCE_SEGMENTATION_PREDICTION_KIND,
     KEYPOINT_DETECTION_PREDICTION_KIND,
     OBJECT_DETECTION_PREDICTION_KIND,
+    ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
     RGB_COLOR_KIND,
     STRING_KIND,
     Selector,
@@ -104,6 +109,7 @@ class BlockManifest(WorkflowBlockManifest):
     predictions: Selector(
         kind=[
             OBJECT_DETECTION_PREDICTION_KIND,
+            ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
             INSTANCE_SEGMENTATION_PREDICTION_KIND,
             KEYPOINT_DETECTION_PREDICTION_KIND,
         ]
@@ -165,6 +171,7 @@ class BlockManifest(WorkflowBlockManifest):
                 name="predictions",
                 kind=[
                     OBJECT_DETECTION_PREDICTION_KIND,
+                    ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
                     INSTANCE_SEGMENTATION_PREDICTION_KIND,
                     KEYPOINT_DETECTION_PREDICTION_KIND,
                 ],
@@ -288,16 +295,18 @@ def crop_image(
         )
 
         selected_detection = detections[idx]
+        selected_mask = selected_detection.mask
+        if isinstance(selected_mask, sv.CompactMask):
+            # Copy the crop so its view cannot retain a full-frame decode.
+            selected_mask = selected_mask.to_dense()[:, y_min:y_max, x_min:x_max].copy()
+        elif selected_mask is not None:
+            selected_mask = selected_mask[:, y_min:y_max, x_min:x_max]
 
         translated_detection = replace(
             selected_detection,
             data=selected_detection.data.copy(),
             xyxy=sv.move_boxes(xyxy=selected_detection.xyxy, offset=(-x_min, -y_min)),
-            mask=(
-                selected_detection.mask[:, y_min:y_max, x_min:x_max]
-                if selected_detection.mask is not None
-                else None
-            ),
+            mask=selected_mask,
         )
 
         if KEYPOINTS_XY_KEY_IN_SV_DETECTIONS in detections.data:
@@ -318,6 +327,13 @@ def crop_image(
                 ORIENTED_BOX_COORDINATES
             ] - np.array([x_min, y_min])
 
+        if translated_detection.metadata.get(NATIVE_OBB):
+            dimensions = list(result.numpy_image.shape[:2])
+            translated_detection.metadata["image_dimensions"] = dimensions
+            translated_detection.data["image_dimensions"] = np.asarray([dimensions])
+            translated_detection = attach_parents_coordinates_to_sv_detections(
+                detections=translated_detection, image=result
+            )
         crops.append(
             {
                 "crops": result,

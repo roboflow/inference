@@ -69,10 +69,14 @@ from inference.core.entities.requests.inference import (
     KeypointsDetectionInferenceRequest,
     LMMInferenceRequest,
     ObjectDetectionInferenceRequest,
+    OrientedObjectDetectionInferenceRequest,
     SemanticSegmentationInferenceRequest,
     ensure_wire_safe_mask_format,
 )
-from inference.core.entities.requests.owlv2 import OwlV2InferenceRequest
+from inference.core.entities.requests.owlv2 import (
+    OwlV2InferenceRequest,
+    OwlV2TextInferenceRequest,
+)
 from inference.core.entities.requests.perception_encoder import (
     PerceptionEncoderCompareRequest,
     PerceptionEncoderImageEmbeddingRequest,
@@ -123,6 +127,7 @@ from inference.core.entities.responses.inference import (
     LMMInferenceResponse,
     MultiLabelClassificationInferenceResponse,
     ObjectDetectionInferenceResponse,
+    OrientedObjectDetectionInferenceResponse,
     SemanticSegmentationInferenceResponse,
     StubResponse,
 )
@@ -2232,6 +2237,27 @@ class HttpInterface(BaseInterface):
                 return process_inference_request(
                     inference_request,
                     api_key=api_key,
+                    countinference=countinference,
+                    service_secret=service_secret,
+                )
+
+            @app.post(
+                "/infer/oriented_object_detection",
+                response_model=Union[
+                    OrientedObjectDetectionInferenceResponse,
+                    List[OrientedObjectDetectionInferenceResponse],
+                ],
+                summary="Native oriented object detection",
+            )
+            @with_route_exceptions
+            @usage_collector("request")
+            def infer_oriented_objects(
+                inference_request: OrientedObjectDetectionInferenceRequest,
+                countinference: Optional[bool] = None,
+                service_secret: Optional[str] = None,
+            ):
+                return process_inference_request(
+                    inference_request,
                     countinference=countinference,
                     service_secret=service_secret,
                 )
@@ -4371,14 +4397,19 @@ class HttpInterface(BaseInterface):
 
                 @app.post(
                     "/owlv2/infer",
-                    response_model=ObjectDetectionInferenceResponse,
-                    summary="Owlv2 image prompting",
-                    description="Run the google owlv2 model to few-shot object detect",
+                    response_model=Union[
+                        ObjectDetectionInferenceResponse,
+                        List[ObjectDetectionInferenceResponse],
+                    ],
+                    summary="OWLv2 object detection",
+                    description="Detect with text queries and a pretrained or uploaded OWLv2 model, or with visual examples and a core OWLv2 model.",
                 )
                 @with_route_exceptions
                 @usage_collector("request")
                 def owlv2_infer(
-                    inference_request: OwlV2InferenceRequest,
+                    inference_request: Union[
+                        OwlV2InferenceRequest, OwlV2TextInferenceRequest
+                    ],
                     request: Request,
                     api_key: Optional[str] = Query(
                         None,
@@ -4399,12 +4430,41 @@ class HttpInterface(BaseInterface):
                         M.Sam2EmbeddingResponse or Response: The response affirming the image has been embedded
                     """
                     logger.debug(f"Reached /owlv2/infer")
-                    owl2_model_id = load_owlv2_model(
-                        inference_request,
-                        api_key=api_key,
-                        countinference=countinference,
-                        service_secret=service_secret,
-                    )
+                    if isinstance(inference_request, OwlV2TextInferenceRequest):
+                        owl2_model_id = inference_request.model_id
+                        inference_request.api_key = (
+                            api_key_fallback(api_key) or inference_request.api_key
+                        )
+                        if not USE_INFERENCE_MODELS:
+                            raise HTTPException(
+                                status_code=400,
+                                detail="Uploaded OWLv2 weights require USE_INFERENCE_MODELS.",
+                            )
+                        self.model_manager.add_model(
+                            owl2_model_id,
+                            inference_request.api_key,
+                            countinference=countinference,
+                            service_secret=service_secret,
+                        )
+                        from inference.models.owlv2.owlv2_inference_models import (
+                            InferenceModelsOwlV2Adapter,
+                        )
+
+                        if not isinstance(
+                            self.model_manager[owl2_model_id],
+                            InferenceModelsOwlV2Adapter,
+                        ):
+                            raise HTTPException(
+                                status_code=400,
+                                detail="Expected an OWLv2 model.",
+                            )
+                    else:
+                        owl2_model_id = load_owlv2_model(
+                            inference_request,
+                            api_key=api_key,
+                            countinference=countinference,
+                            service_secret=service_secret,
+                        )
                     model_response = self.model_manager.infer_from_request_sync(
                         owl2_model_id, inference_request
                     )
@@ -5142,6 +5202,8 @@ class HttpInterface(BaseInterface):
                 elif task_type == "classification":
                     inference_request_type = ClassificationInferenceRequest
                     args = {"include_anomaly_map": include_anomaly_map}
+                elif task_type == "oriented-object-detection":
+                    inference_request_type = OrientedObjectDetectionInferenceRequest
                 elif task_type == "keypoint-detection":
                     inference_request_type = KeypointsDetectionInferenceRequest
                     args = {"keypoint_confidence": keypoint_confidence}
@@ -5180,7 +5242,7 @@ class HttpInterface(BaseInterface):
                 inference_response = self.model_manager.infer_from_request_sync(
                     inference_request.model_id,
                     inference_request,
-                    active_learning_eligible=True,
+                    active_learning_eligible=task_type != "oriented-object-detection",
                     background_tasks=background_tasks,
                 )
                 logger.debug("Response ready.")
