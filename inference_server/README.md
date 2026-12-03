@@ -2,9 +2,14 @@
 
 HTTP server for model inference. Wraps `inference-model-manager` with FastAPI endpoints.
 
+The experimental JetPack 6.2 image uses the production server's Python 3.12
+CUDA runtime. Build it from the repository root with
+`docker buildx build --platform linux/arm64 -f inference_server/docker/Dockerfile.jetson.6.2.0 .`.
+JetPack 6.0 users need to upgrade to JetPack 6.2 for new builds.
+
 ## Install
 
-Requires Python 3.10–3.13. From this directory:
+Requires Python 3.11–3.13. From this directory:
 
 ```bash
 python -m venv .venv
@@ -186,6 +191,11 @@ A few legacy behaviours are not (yet) available here:
   of the real behaviour: `/sam3_3d/infer`; `/sam3/embed_image` with
   `SAM3_EXEC_MODE=remote` (concept and visual segmentation are proxied to the
   Roboflow API); `format=binary` on the SAM/SAM2/SAM3 segmentation routes is not implemented (embedding routes still return binary).
+- Native oriented object detection is not served here: `POST
+  /infer/oriented_object_detection` is not ported (it is listed in
+  `scripts/openapi_allowlist.txt`), `oriented-object-detection` models are not
+  supported on `/{dataset_id}/{version_id}`, and the Oriented Object Detection
+  workflow block (`run_oriented_object_detection`) answers 501.
 - Prediction visualization (`format=image`, `visualize_predictions`) uses the
   class colours the model manager reports, else the legacy default palette; the
   per-model colour mapping is not fetched from the Roboflow API.
