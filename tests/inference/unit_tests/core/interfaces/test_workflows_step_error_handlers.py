@@ -1,4 +1,7 @@
 import pytest
+from roboflow_workflows.core_steps.common.model_discontinuation import (
+    ModelDiscontinuationError,
+)
 
 from inference.core.exceptions import (
     CannotInitialiseModelDueToInputSizeError,
@@ -338,3 +341,24 @@ def test_extended_roboflow_errors_handler_translates_feature_deprecated_error_to
     assert captured.value.inner_error is inner
     assert isinstance(captured.value.inner_error, FeatureDeprecatedError)
     assert "feature_deprecated" in captured.value.context
+
+
+@pytest.mark.parametrize(
+    "handler", [legacy_step_error_handler, extended_roboflow_errors_handler]
+)
+def test_step_error_handlers_translate_model_discontinuation_error_to_400(
+    handler,
+) -> None:
+    # given: a block refused to run a model its provider discontinued
+    inner = ModelDiscontinuationError("Model `gpt-5` was discontinued by OpenAI.")
+
+    # when
+    with pytest.raises(ClientCausedStepExecutionError) as captured:
+        handler("step-id", inner)
+
+    # then: a client error, as when the same check fails at compilation
+    assert captured.value.status_code == 400
+    assert captured.value.block_id == "step-id"
+    assert captured.value.inner_error is inner
+    assert "Model `gpt-5` was discontinued by OpenAI." in captured.value.public_message
+    assert "model_discontinued" in captured.value.context

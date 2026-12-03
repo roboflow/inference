@@ -471,6 +471,9 @@ require_enterprise_blocks_plugin()
 
 import cv2  # noqa: E402
 import numpy as np  # noqa: E402
+from roboflow_workflows.core_steps.common.model_discontinuation import (  # noqa: E402
+    ModelDiscontinuationError,
+)
 from roboflow_workflows.errors import (  # noqa: E402
     ClientCausedStepExecutionError,
     RuntimeLimitsCausedStepExecutionError,
@@ -1698,6 +1701,16 @@ def _runtime_limited(step_name: str, message: str, error: Exception) -> None:
 
 
 def step_error_handler(step_name: str, error: Exception) -> None:
+    if isinstance(error, ModelDiscontinuationError):
+        # The step may not run a model its provider discontinued; the workflow
+        # author has to change it, as when the same check fails at compilation.
+        _client_caused(
+            step_name,
+            400,
+            f"Problem with Workflow Block configuration - {error}",
+            error,
+            "workflow_execution | step_execution | model_discontinued",
+        )
     if isinstance(error, FeatureDeprecatedError):
         _client_caused(
             step_name,
