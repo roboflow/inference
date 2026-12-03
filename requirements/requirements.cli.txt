@@ -12,5 +12,7 @@ py-cpuinfo~=9.0.0
 aiohttp~=3.14.4
 backoff~=2.2.0
 pandas>=2.2.3,<3.0.0
-pybase64~=1.0.0
-pydantic>=2.8.0,<2.12.0
+pybase64~=1.0.0; python_version < "3.14"
+pybase64>=1.4.2,<2.0.0; python_version >= "3.14"
+pydantic>=2.8.0,<2.12.0; python_version < "3.14"
+pydantic>=2.12.0,<2.13.0; python_version >= "3.14"
