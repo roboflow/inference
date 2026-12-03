@@ -15,16 +15,9 @@ Dockerfile.onnx.trt | Deprecated | No |
 Dockerfile.onnx.trt.base | Deprecated | No |
 Dockerfile.onnx.udp.gpu | Deprecated | No |
 
-## Python 3.10 images (deprecated)
+## GPU image variants
 
-The four images below run Python 3.10 and stay on Pillow 12.3 without the Pillow 13 security fixes; they are deprecated since 1.8.5 and planned for removal in 1.10.0.
-
-| Deprecated image | Replacement |
-|---|---|
-| `roboflow/roboflow-inference-server-gpu-slim` | `roboflow/roboflow-inference-server-gpu` |
-| `roboflow/roboflow-inference-server-gpu-parallel` | `roboflow/roboflow-inference-server-gpu` |
-| `roboflow/roboflow-inference-server-trt` | `roboflow/roboflow-inference-server-gpu` |
-| `roboflow/roboflow-inference-server-udp-gpu` | `roboflow/roboflow-inference-server-gpu` |
+The GPU slim, GPU parallel, TensorRT and UDP GPU images were deprecated in 1.8.5 with removal announced for 1.10.0. Their current build recipes use Python 3.12 and CUDA 12.4. The parallel test image inherits the Python environment of the GPU parallel server. The parallel server also inherits the NVIDIA base image’s CUDA 12.4 driver compatibility check.
 
 ## GPU image on Ubuntu 24.04
 
