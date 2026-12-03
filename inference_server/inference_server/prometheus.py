@@ -559,6 +559,10 @@ def get_multiprocess_dir() -> Optional[Path]:
     Returns:
         The folder, or ``None`` when ``PROMETHEUS_MULTIPROC_DIR`` is not set.
     """
+    # An empty value is "off" only through run_uvicorn.sh, which unsets it.
+    # In a direct launch, unset it instead: prometheus_client treats an empty
+    # value as multiprocess mode on (the legacy server then fails at startup,
+    # the new server writes metric files to the working folder).
     raw_dir = os.environ.get(MULTIPROCESS_DIR_ENV)
     if not raw_dir:
         return None
