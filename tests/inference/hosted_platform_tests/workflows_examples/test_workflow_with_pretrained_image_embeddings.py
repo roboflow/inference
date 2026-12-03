@@ -71,6 +71,7 @@ def test_workflow_with_pretrained_image_embedding_model(
     embedding = np.array(result[0]["embedding"])
     assert embedding.shape == (dimension,), "Expected one vector of the model size"
     assert np.all(np.isfinite(embedding)), "Expected finite values"
+    assert np.linalg.norm(embedding) > 0, "Expected a non-zero vector"
     info = result[0]["embedding_info"]
     assert info["model_id"] == model_id
     assert info["feature_definition"] == feature_definition
