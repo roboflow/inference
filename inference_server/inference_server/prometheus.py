@@ -58,7 +58,11 @@ from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from prometheus_client.core import GaugeMetricFamily
 from prometheus_client.multiprocess import MultiProcessCollector
 from prometheus_client.registry import Collector, CollectorRegistry
-from prometheus_fastapi_instrumentator import Instrumentator, metrics
+from prometheus_fastapi_instrumentator import metrics
+from prometheus_fastapi_instrumentator.middleware import (
+    PrometheusInstrumentatorMiddleware,
+)
+from prometheus_fastapi_instrumentator.routing import _get_route_name
 
 from inference_server import configuration
 from inference_server.gateway import is_loaded_model_entry, loaded_model_entries
@@ -586,6 +590,31 @@ def build_registries() -> Tuple[CollectorRegistry, CollectorRegistry]:
     return served_registry, metrics_registry
 
 
+class _RouteTemplateMiddleware(PrometheusInstrumentatorMiddleware):
+    """Label slash-redirected requests with their route template.
+
+    When ``/items/1/`` only matches a route as ``/items/1``, Starlette answers
+    with a redirect. prometheus-fastapi-instrumentator 8.x labels that request
+    with the literal path, so every ID would become its own time series. This
+    resolves the other slash form against the routes and uses its template.
+    """
+
+    def _get_handler(self, request: Request) -> Tuple[str, bool]:
+        handler, is_templated = super()._get_handler(request)
+        scope = request.scope
+        routes = request.app.routes
+        if not is_templated or _get_route_name(scope, routes) is not None:
+            return handler, is_templated
+
+        path = scope["path"]
+        alternate_path = path[:-1] if path.endswith("/") else path + "/"
+        template = _get_route_name({**scope, "path": alternate_path}, routes)
+        if template is None:
+            return handler, is_templated
+
+        return template, True
+
+
 def install_prometheus_metrics(
     app: FastAPI,
     endpoint: str = METRICS_ENDPOINT,
@@ -606,17 +635,21 @@ def install_prometheus_metrics(
         The per-model metrics collector.
     """
     registry, metrics_registry = build_registries()
-    instrumentator = Instrumentator(
+    # What Instrumentator(...).instrument(app) does, with the redirect-aware
+    # middleware.
+    app.add_middleware(
+        _RouteTemplateMiddleware,
         should_group_untemplated=True,
         excluded_handlers=EXCLUDED_HANDLERS,
         registry=metrics_registry,
+        instrumentations=[
+            # Previous metric names, kept for a deprecation window.
+            metrics.default(registry=metrics_registry),
+            metrics.requests(
+                metric_namespace=METRICS_NAMESPACE, registry=metrics_registry
+            ),
+        ],
     )
-    # Previous metric names, kept for a deprecation window.
-    instrumentator.add(metrics.default(registry=metrics_registry))
-    instrumentator.add(
-        metrics.requests(metric_namespace=METRICS_NAMESPACE, registry=metrics_registry)
-    )
-    instrumentator.instrument(app)
     registry.register(MODEL_METRICS)
     stream_collector = StreamMetricsCollector()
     registry.register(stream_collector)

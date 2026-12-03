@@ -151,6 +151,27 @@ def test_metrics_route_needs_no_auth_and_is_not_control_plane_gated(monkeypatch)
     assert v2_metrics.status_code == 403
 
 
+def test_slash_redirects_use_the_route_template():
+    app = FastAPI()
+
+    @app.get("/items/{item_id}")
+    def item(item_id: str):
+        return item_id
+
+    install_prometheus_metrics(app)
+    with TestClient(app, follow_redirects=False) as client:
+        assert client.get("/items/alpha/").status_code == 307
+        assert client.get("/items/beta/").status_code == 307
+        body = client.get("/metrics").text
+
+    assert "/items/alpha/" not in body
+    assert "/items/beta/" not in body
+    assert (
+        'inference_http_requests_total{handler="/items/{item_id}",method="GET",'
+        'status="3xx"} 2.0' in body
+    )
+
+
 def test_metrics_route_absent_when_disabled(monkeypatch):
     module = _reloaded_app(monkeypatch, _StatsGateway({}), ENABLE_PROMETHEUS=False)
     try:
