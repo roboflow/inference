@@ -383,8 +383,7 @@ class ClipUploader:
                 job,
                 status=STATUS_UPLOAD_FAILED,
                 error=(
-                    "uploader worker could not start "
-                    f"({type(start_error).__name__})"
+                    "uploader worker could not start " f"({type(start_error).__name__})"
                 ),
             )
             return job.future
