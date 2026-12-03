@@ -122,6 +122,39 @@ def apply_model_transition(
     return transition.successor, transitioned_parameters
 
 
+def resolve_selector_fed_model(
+    model: str,
+    *,
+    transitions: Dict[str, ModelTransition],
+    policy: str,
+) -> Optional[str]:
+    """Name the model a value delivered by a selector will run on.
+
+    Meant for the ``model_id_resolver`` of a block's dependent resource. A
+    resolver sees only the model value, never the step's other settings, so
+    ``adapt_parameters`` is not consulted: other settings may come from
+    selectors that have no value yet. A transition that later refuses the step
+    is therefore still reported as its successor.
+
+    Args:
+        model: Value substituted for the block's model field.
+        transitions: The block's table of discontinued models.
+        policy: Value of ``on_selected_model_discontinuation``.
+
+    Returns:
+        ``model`` when it is not discontinued, its successor under
+        ``substitute_with_successor``, and ``None`` under ``raise_error``:
+        the step fails before any request, so no model is used.
+    """
+    if not _is_discontinued(model, transitions=transitions):
+        return model
+
+    if policy == RAISE_ERROR:
+        return None
+
+    return transitions[model].successor
+
+
 def list_selectable_models(
     served_models: Sequence[str],
     transitions: Dict[str, ModelTransition],

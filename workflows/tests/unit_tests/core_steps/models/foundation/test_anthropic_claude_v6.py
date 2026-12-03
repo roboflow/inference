@@ -863,9 +863,35 @@ def test_manifest_leaves_a_model_selector_untouched(retired_model: None) -> None
     manifest = BlockManifest.model_validate(specification)
     (resource,) = manifest.discover_dependent_resources()
 
-    # then
+    # then: the selector is reported as it is. Under `raise_error` its
+    # resolver names a served model and declares a discontinued one
+    # unresolvable, because the step will fail before any request.
     assert manifest.model_version == "$inputs.model"
     assert resource.metadata.model_id == "$inputs.model"
+    assert (
+        resource.metadata.model_id_resolver(SERVED_MODEL) == SERVED_MODEL_EXACT_VERSION
+    )
+    assert resource.metadata.model_id_resolver(RETIRED_MODEL) is None
+
+
+def test_selector_resolver_names_the_successor_of_a_discontinued_model(
+    retired_model: None,
+) -> None:
+    # given
+    manifest = BlockManifest.model_validate(
+        _specification(model_version="$inputs.model")
+    )
+
+    # when
+    (resource,) = manifest.discover_dependent_resources()
+
+    # then
+    assert (
+        resource.metadata.model_id_resolver(SERVED_MODEL) == SERVED_MODEL_EXACT_VERSION
+    )
+    assert (
+        resource.metadata.model_id_resolver(RETIRED_MODEL) == SERVED_MODEL_EXACT_VERSION
+    )
 
 
 def test_discontinued_workflow_input_is_accepted_under_substitution(

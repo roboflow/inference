@@ -15,6 +15,7 @@ from roboflow_workflows.core_steps.common.model_discontinuation import (
     apply_model_transition,
     list_selectable_models,
     mark_discontinued_models,
+    resolve_selector_fed_model,
 )
 
 RETIRED_MODEL = "model-1"
@@ -235,6 +236,50 @@ def test_warning_names_every_setting_that_was_changed(
         "Model model-1 was discontinued by Provider; running its successor model-2 "
         "with reasoning_effort 'low' instead of 'minimal'.",
     ]
+
+
+# --------------------------------------------------------------------------
+# Model named for a value delivered by a selector (`model_id_resolver`)
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("policy", ["substitute_with_successor", "raise_error"])
+def test_selector_fed_served_model_is_named_as_it_is(policy: str) -> None:
+    # when
+    model = resolve_selector_fed_model(
+        SERVED_MODEL, transitions=TRANSITIONS, policy=policy
+    )
+
+    # then
+    assert model == SERVED_MODEL
+
+
+def test_selector_fed_discontinued_model_is_named_as_its_successor() -> None:
+    # given: the resolver sees only the model, so a transition that would
+    # refuse the step's task is still named by its successor
+    transitions = {
+        RETIRED_MODEL: ModelTransition(
+            successor=SERVED_MODEL, adapt_parameters=_refuse_segmentation
+        )
+    }
+
+    # when
+    model = resolve_selector_fed_model(
+        RETIRED_MODEL, transitions=transitions, policy="substitute_with_successor"
+    )
+
+    # then
+    assert model == SERVED_MODEL
+
+
+def test_selector_fed_discontinued_model_is_unresolvable_under_raise_error() -> None:
+    # when
+    model = resolve_selector_fed_model(
+        RETIRED_MODEL, transitions=TRANSITIONS, policy="raise_error"
+    )
+
+    # then: the step fails before any request, so no model is used
+    assert model is None
 
 
 # --------------------------------------------------------------------------

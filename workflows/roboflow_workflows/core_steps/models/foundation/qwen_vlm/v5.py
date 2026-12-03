@@ -53,6 +53,7 @@ from roboflow_workflows.core_steps.common.model_discontinuation import (
     apply_model_transition,
     list_selectable_models,
     mark_discontinued_models,
+    resolve_selector_fed_model,
 )
 from roboflow_workflows.core_steps.common.openrouter import (
     PRIVACY_LEVEL_LITERAL,
@@ -1303,20 +1304,30 @@ class BlockManifest(OpenRouterBlockManifestMixin):
 
         return effective_model_and_parameters
 
+    def _resolve_model_id(self, openrouter_model_version: str) -> Optional[str]:
+        """OpenRouter slug of a model delivered by a selector, or ``None`` when
+        the step will refuse it. Follows `DISCONTINUED_MODEL_TRANSITIONS`."""
+        served_model = resolve_selector_fed_model(
+            openrouter_model_version,
+            transitions=DISCONTINUED_MODEL_TRANSITIONS,
+            policy=self.on_selected_model_discontinuation,
+        )
+        if served_model is None:
+            return None
+
+        return MODEL_VARIANTS[served_model]["model_id"]
+
     def discover_dependent_resources(self) -> Optional[List[DependentResource]]:
         # Mirrors the model-id resolution performed in `run()`.
         if self.backend == "openrouter":
             if is_workflow_selector(self.openrouter_model_version):
                 # Friendly-label selector returned verbatim; the attached
-                # resolver performs the MODEL_VARIANTS lookup once the input
-                # value is substituted.
+                # resolver names the model the substituted input value runs on.
                 return [
                     third_party_model(
                         provider="openrouter",
                         model_id=self.openrouter_model_version,
-                        model_id_resolver=lambda label: MODEL_VARIANTS[label][
-                            "model_id"
-                        ],
+                        model_id_resolver=self._resolve_model_id,
                     )
                 ]
             # A discontinued fixed value is reported as its successor.

@@ -468,11 +468,29 @@ def test_manifest_leaves_a_model_selector_untouched(retired_model: None) -> None
     manifest = BlockManifest.model_validate(specification)
     (resource,) = manifest.discover_dependent_resources()
 
-    # then: like in v3, the selector is reported as it is and its resolver
-    # maps a served label to the OpenRouter slug
+    # then: the selector is reported as it is. Under `raise_error` its
+    # resolver names a served model and declares a discontinued one
+    # unresolvable, because the step will fail before any request.
     assert manifest.model_version == "$inputs.model"
     assert resource.metadata.model_id == "$inputs.model"
     assert resource.metadata.model_id_resolver(SERVED_LABEL) == SERVED_SLUG
+    assert resource.metadata.model_id_resolver(RETIRED_LABEL) is None
+
+
+def test_selector_resolver_names_the_successor_of_a_discontinued_model(
+    retired_model: None,
+) -> None:
+    # given
+    manifest = BlockManifest.model_validate(
+        _specification(model_version="$inputs.model")
+    )
+
+    # when
+    (resource,) = manifest.discover_dependent_resources()
+
+    # then
+    assert resource.metadata.model_id_resolver(SERVED_LABEL) == SERVED_SLUG
+    assert resource.metadata.model_id_resolver(RETIRED_LABEL) == SERVED_SLUG
 
 
 def test_discontinued_workflow_input_is_accepted_under_substitution(

@@ -39,6 +39,7 @@ from roboflow_workflows.core_steps.common.model_discontinuation import (
     apply_model_transition,
     list_selectable_models,
     mark_discontinued_models,
+    resolve_selector_fed_model,
 )
 from roboflow_workflows.core_steps.common.token_usage import (
     TOKEN_OUTPUT_DEFINITIONS,
@@ -594,17 +595,28 @@ class BlockManifest(WorkflowBlockManifest):
 
         return effective_model_and_parameters
 
+    def _resolve_model_id(self, model_version: str) -> Optional[str]:
+        """Exact Anthropic version of a model delivered by a selector, or ``None`` when
+        the step will refuse it. Follows `DISCONTINUED_MODEL_TRANSITIONS`."""
+        served_model = resolve_selector_fed_model(
+            model_version,
+            transitions=DISCONTINUED_MODEL_TRANSITIONS,
+            policy=self.on_selected_model_discontinuation,
+        )
+        if served_model is None:
+            return None
+
+        return EXACT_MODEL_VERSIONS.get(served_model, served_model)
+
     def discover_dependent_resources(self) -> Optional[List[DependentResource]]:
         if is_workflow_selector(self.model_version):
-            # Selector returned verbatim; the attached resolver performs the
-            # EXACT_MODEL_VERSIONS lookup once the input value is substituted.
+            # Selector returned verbatim; the attached resolver names the model
+            # the substituted input value runs on.
             return [
                 third_party_model(
                     provider="anthropic",
                     model_id=self.model_version,
-                    model_id_resolver=lambda label: EXACT_MODEL_VERSIONS.get(
-                        label, label
-                    ),
+                    model_id_resolver=self._resolve_model_id,
                 )
             ]
         # A discontinued fixed value is reported as its successor.
