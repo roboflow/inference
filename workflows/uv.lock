@@ -3482,7 +3482,7 @@ requires-dist = [
     { name = "fastapi", marker = "extra == 'enterprise'", specifier = ">=0.134,<0.142" },
     { name = "filelock", specifier = ">=4.2.1,<5.0.0" },
     { name = "httpx", specifier = "~=0.28.1" },
-    { name = "inference-models", specifier = ">=0.41.0" },
+    { name = "inference-models", specifier = ">=0.42.0" },
     { name = "inference-sdk", specifier = ">=1.10.0rc1" },
     { name = "matplotlib" },
     { name = "msgpack", specifier = ">=1.2.3" },
