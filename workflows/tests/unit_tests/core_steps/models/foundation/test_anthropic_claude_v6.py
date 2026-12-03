@@ -1,0 +1,870 @@
+"""Tests for the Anthropic Claude v6 block.
+
+The block is a full copy of v5 plus ``on_selected_model_discontinuation``, so
+this file covers the whole module on its own: manifest, prompt builders, image
+preparation, both request paths, ``run()`` wiring and model discontinuation.
+
+Decoding of model answers is shared code tested in
+``common/test_vlm_decoding.py``; here only its wiring into ``run()`` is checked.
+"""
+
+import base64
+from typing import Any, Dict, List, Optional
+from unittest.mock import MagicMock, Mock, patch
+
+import cv2
+import numpy as np
+import pytest
+from anthropic import NOT_GIVEN
+from pydantic import ValidationError
+from roboflow_workflows.core_steps.common.vlm_decoding import (
+    build_object_detection_prompt,
+)
+from roboflow_workflows.core_steps.models.foundation.anthropic_claude import v6
+from roboflow_workflows.core_steps.models.foundation.anthropic_claude.v6 import (
+    PROMPT_BUILDERS,
+    AnthropicClaudeBlockV6,
+    BlockManifest,
+    encode_image_for_task,
+    execute_claude_request,
+    get_model_successor,
+    resolve_model_version,
+)
+from roboflow_workflows.execution_engine.entities.base import (
+    Batch,
+    ImageParentMetadata,
+    WorkflowImageData,
+)
+
+from tests.unit_tests.core_steps._vlm_prediction_readers import (
+    detection_boxes,
+    detection_class_names,
+)
+from tests.unit_tests.prototypes.platform_client_double import RecordingPlatformClient
+
+BLOCK_TYPE = "roboflow_core/anthropic_claude@v6"
+ANTHROPIC_CLIENT = (
+    "roboflow_workflows.core_steps.models.foundation.anthropic_claude.v6"
+    ".anthropic.Anthropic"
+)
+
+# Accepts `temperature` and a manual thinking budget.
+LEGACY_MODEL = "claude-sonnet-4-6"
+# Rejects `temperature`; thinking is adaptive.
+NEW_GENERATION_MODEL = "claude-sonnet-5-5"
+
+# Three models the block offers. The discontinuation tests pretend Anthropic
+# retired the first two: RETIRED_MODEL -> ALSO_RETIRED_MODEL -> SERVED_MODEL.
+RETIRED_MODEL = "claude-opus-4"
+ALSO_RETIRED_MODEL = "claude-opus-4-1"
+SERVED_MODEL = "claude-opus-4-5"
+SERVED_MODEL_EXACT_VERSION = "claude-opus-4-5-20251101"
+
+MESSAGES = [{"role": "user", "content": "Hello"}]
+PROXY_RESPONSE = {
+    "stop_reason": "end_turn",
+    "content": [{"type": "text", "text": "ok"}],
+    "usage": {"input_tokens": 11, "output_tokens": 7},
+}
+
+
+def _specification(**overrides: Any) -> Dict[str, Any]:
+    specification = {
+        "type": BLOCK_TYPE,
+        "name": "step_1",
+        "images": "$inputs.image",
+        "task_type": "unconstrained",
+        "prompt": "describe the image",
+    }
+    specification.update(overrides)
+
+    return specification
+
+
+def _image(width: int, height: int) -> np.ndarray:
+    return np.zeros((height, width, 3), dtype=np.uint8)
+
+
+def _workflow_image(width: int, height: int) -> WorkflowImageData:
+    return WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="parent"),
+        numpy_image=_image(width, height),
+    )
+
+
+def _build_prompt(task_type: str, **overrides: Any) -> tuple:
+    arguments = {
+        "base64_image": "BASE64",
+        "prompt": "what is it?",
+        "classes": ["cat", "dog"],
+        "output_structure": {"color": "color of the object"},
+        "image_width": 640,
+        "image_height": 480,
+        "media_type": "image/png",
+    }
+    arguments.update(overrides)
+
+    return PROMPT_BUILDERS[task_type](**arguments)
+
+
+def _image_part(media_type: str = "image/jpeg") -> dict:
+    return {
+        "type": "image",
+        "source": {"type": "base64", "media_type": media_type, "data": "BASE64"},
+    }
+
+
+def _request_with_managed_key(
+    client: RecordingPlatformClient, **overrides: Any
+) -> tuple:
+    arguments = {
+        "roboflow_api_key": "workspace-key",
+        "anthropic_api_key": "rf_key:account",
+        "system_prompt": "be brief",
+        "messages": MESSAGES,
+        "model_version": LEGACY_MODEL,
+        "max_tokens": None,
+        "temperature": None,
+        "extended_thinking": None,
+        "thinking_budget_tokens": None,
+    }
+    arguments.update(overrides)
+
+    return execute_claude_request(platform_client=client, **arguments)
+
+
+def _anthropic_response(
+    stop_reason: str = "end_turn", blocks: Optional[List[Mock]] = None
+) -> Mock:
+    if blocks is None:
+        blocks = [Mock(type="text", text="ok")]
+
+    return Mock(
+        stop_reason=stop_reason,
+        content=blocks,
+        usage=Mock(input_tokens=11, output_tokens=7),
+    )
+
+
+def _request_with_own_key(response: Mock, **overrides: Any) -> tuple:
+    """Run a request with the user's Anthropic key against a mocked SDK client.
+
+    Returns the block's result and the arguments the SDK client was called with.
+    """
+    arguments = {
+        "roboflow_api_key": None,
+        "anthropic_api_key": "sk-ant-test",
+        "system_prompt": None,
+        "messages": MESSAGES,
+        "model_version": LEGACY_MODEL,
+        "max_tokens": 100,
+        "temperature": None,
+        "extended_thinking": None,
+        "thinking_budget_tokens": None,
+    }
+    arguments.update(overrides)
+    with patch(ANTHROPIC_CLIENT) as anthropic_class:
+        stream = MagicMock()
+        stream.__enter__.return_value = stream
+        stream.get_final_message.return_value = response
+        anthropic_class.return_value.messages.stream.return_value = stream
+        result = execute_claude_request(platform_client=MagicMock(), **arguments)
+        sdk_arguments = anthropic_class.return_value.messages.stream.call_args.kwargs
+
+    return result, sdk_arguments
+
+
+def _run_block(
+    client: RecordingPlatformClient,
+    *,
+    task_type: str = "caption",
+    classes: Optional[List[str]] = None,
+    image: Optional[WorkflowImageData] = None,
+    model_version: str = LEGACY_MODEL,
+    on_selected_model_discontinuation: str = "substitute_with_successor",
+) -> List[dict]:
+    block = AnthropicClaudeBlockV6(api_key="workspace-key", platform_client=client)
+    image = image if image is not None else _workflow_image(width=64, height=64)
+    results = block.run(
+        images=Batch.init(content=[image], indices=[(0,)]),
+        task_type=task_type,
+        prompt=None,
+        output_structure=None,
+        classes=classes,
+        model_version=model_version,
+        max_tokens=None,
+        temperature=None,
+        extended_thinking=None,
+        thinking_budget_tokens=None,
+        max_image_size=1024,
+        max_concurrent_requests=1,
+        api_key="rf_key:account",
+        on_selected_model_discontinuation=on_selected_model_discontinuation,
+    )
+
+    return results
+
+
+@pytest.fixture
+def retired_models(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pretend Anthropic retired RETIRED_MODEL and then its first successor."""
+    monkeypatch.setitem(
+        v6.DISCONTINUED_MODEL_SUCCESSORS, RETIRED_MODEL, ALSO_RETIRED_MODEL
+    )
+    monkeypatch.setitem(
+        v6.DISCONTINUED_MODEL_SUCCESSORS, ALSO_RETIRED_MODEL, SERVED_MODEL
+    )
+
+
+# --------------------------------------------------------------------------
+# Manifest
+# --------------------------------------------------------------------------
+
+
+def test_manifest_parses_minimal_specification_with_defaults() -> None:
+    # when
+    manifest = BlockManifest.model_validate(_specification())
+
+    # then
+    assert manifest.type == BLOCK_TYPE
+    assert manifest.model_version == "claude-sonnet-5-5"
+    assert manifest.api_key == "rf_key:account"
+    assert manifest.max_image_size == 1024
+    assert manifest.on_selected_model_discontinuation == "substitute_with_successor"
+
+
+@pytest.mark.parametrize(
+    "task_type, missing_field",
+    [
+        ("unconstrained", "prompt"),
+        ("visual-question-answering", "prompt"),
+        ("classification", "classes"),
+        ("multi-label-classification", "classes"),
+        ("object-detection", "classes"),
+        ("structured-answering", "output_structure"),
+    ],
+)
+def test_manifest_requires_the_field_each_task_depends_on(
+    task_type: str, missing_field: str
+) -> None:
+    # given
+    specification = _specification(task_type=task_type, prompt=None)
+
+    # when
+    with pytest.raises(ValidationError) as error:
+        BlockManifest.model_validate(specification)
+
+    # then
+    assert f"`{missing_field}` parameter required" in str(error.value)
+
+
+def test_manifest_accepts_tasks_that_need_no_extra_field() -> None:
+    # when
+    manifests = [
+        BlockManifest.model_validate(_specification(task_type=task_type, prompt=None))
+        for task_type in ("ocr", "caption", "detailed-caption")
+    ]
+
+    # then
+    assert [m.task_type for m in manifests] == ["ocr", "caption", "detailed-caption"]
+
+
+def test_manifest_rejects_temperature_combined_with_extended_thinking() -> None:
+    # given
+    specification = _specification(extended_thinking=True, temperature=0.5)
+
+    # when
+    with pytest.raises(ValidationError) as error:
+        BlockManifest.model_validate(specification)
+
+    # then
+    assert "`temperature` cannot be used" in str(error.value)
+
+
+def test_manifest_rejects_thinking_budget_not_below_max_tokens() -> None:
+    # given
+    specification = _specification(
+        extended_thinking=True, thinking_budget_tokens=4096, max_tokens=4096
+    )
+
+    # when
+    with pytest.raises(ValidationError) as error:
+        BlockManifest.model_validate(specification)
+
+    # then
+    assert "must be less than `max_tokens`" in str(error.value)
+
+
+def test_manifest_rejects_a_model_the_block_never_offered() -> None:
+    # when / then
+    with pytest.raises(ValidationError):
+        BlockManifest.model_validate(_specification(model_version="claude-2"))
+
+
+# --------------------------------------------------------------------------
+# Prompt builders
+# --------------------------------------------------------------------------
+
+
+def test_unconstrained_prompt_sends_the_user_prompt_without_system_prompt() -> None:
+    # when
+    system_prompt, messages = _build_prompt("unconstrained", prompt="what is it?")
+
+    # then
+    assert system_prompt is None
+    assert messages == [
+        {
+            "role": "user",
+            "content": [_image_part(), {"type": "text", "text": "what is it?"}],
+        }
+    ]
+
+
+def test_ocr_prompt_sends_only_the_image() -> None:
+    # when
+    system_prompt, messages = _build_prompt("ocr")
+
+    # then
+    assert system_prompt.startswith("You act as OCR model.")
+    assert messages == [{"role": "user", "content": [_image_part()]}]
+
+
+def test_vqa_prompt_sends_the_question() -> None:
+    # when
+    system_prompt, messages = _build_prompt(
+        "visual-question-answering", prompt="how many cats?"
+    )
+
+    # then
+    assert system_prompt.startswith("You act as Visual Question Answering model.")
+    assert messages[0]["content"] == [
+        _image_part(),
+        {"type": "text", "text": "Question: how many cats?"},
+    ]
+
+
+def test_caption_prompt_asks_for_a_short_caption() -> None:
+    # when
+    system_prompt, messages = _build_prompt("caption")
+
+    # then
+    assert system_prompt.endswith("Caption should be short.")
+    assert messages == [{"role": "user", "content": [_image_part()]}]
+
+
+def test_detailed_caption_prompt_asks_for_an_extensive_caption() -> None:
+    # when
+    system_prompt, messages = _build_prompt("detailed-caption")
+
+    # then
+    assert system_prompt.endswith("Caption should be extensive.")
+    assert messages == [{"role": "user", "content": [_image_part()]}]
+
+
+def test_classification_prompt_lists_the_classes_and_the_answer_structure() -> None:
+    # when
+    system_prompt, messages = _build_prompt("classification", classes=["cat", "dog"])
+
+    # then
+    assert '{"class_name": "class-name", "confidence": 0.4}' in system_prompt
+    assert messages[0]["content"] == [
+        _image_part(),
+        {
+            "type": "text",
+            "text": "List of all classes to be recognised by model: cat, dog",
+        },
+    ]
+
+
+def test_multi_label_classification_prompt_asks_for_a_list_of_classes() -> None:
+    # when
+    system_prompt, messages = _build_prompt(
+        "multi-label-classification", classes=["cat", "dog"]
+    )
+
+    # then
+    assert '{"predicted_classes": [{"class": "class-name-1"' in system_prompt
+    assert messages[0]["content"][1]["text"].endswith("model: cat, dog")
+
+
+def test_structured_answering_prompt_serialises_the_output_structure() -> None:
+    # when
+    system_prompt, messages = _build_prompt(
+        "structured-answering", output_structure={"color": "color of the object"}
+    )
+
+    # then
+    assert system_prompt.startswith("You are supposed to produce responses in JSON.")
+    assert messages[0]["content"][1]["text"] == (
+        "Specification of requirements regarding output fields: \n"
+        '{\n    "color": "color of the object"\n}'
+    )
+
+
+def test_object_detection_prompt_uses_the_absolute_pixel_template() -> None:
+    # given
+    expected_text = build_object_detection_prompt(
+        box_format="xyxy_absolute",
+        classes=["cat", "dog"],
+        upload_width=640,
+        upload_height=480,
+    )
+
+    # when
+    system_prompt, messages = _build_prompt(
+        "object-detection",
+        classes=["cat", "dog"],
+        image_width=640,
+        image_height=480,
+        media_type="image/png",
+    )
+
+    # then
+    assert system_prompt is None
+    assert messages[0]["content"] == [
+        _image_part(media_type="image/png"),
+        {"type": "text", "text": expected_text},
+    ]
+
+
+# --------------------------------------------------------------------------
+# Image preparation
+# --------------------------------------------------------------------------
+
+
+def test_detection_image_is_resized_to_claude_dimensions_and_sent_as_png() -> None:
+    # given: Claude resizes a 3200x1600 upload to 2576x1288
+    image = _image(width=3200, height=1600)
+
+    # when
+    encoded_image, media_type, width, height = encode_image_for_task(
+        image, task_type="object-detection", max_image_size=1024
+    )
+
+    # then
+    decoded_image = cv2.imdecode(
+        np.frombuffer(base64.b64decode(encoded_image), dtype=np.uint8),
+        cv2.IMREAD_COLOR,
+    )
+    assert media_type == "image/png"
+    assert (width, height) == (2576, 1288)
+    assert decoded_image.shape[:2] == (1288, 2576)
+
+
+def test_detection_image_falls_back_to_jpeg_when_the_png_is_too_large(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # given
+    monkeypatch.setattr(v6, "DETECTION_MAX_PNG_PAYLOAD_BYTES", 10)
+    image = _image(width=3200, height=1600)
+
+    # when
+    _, media_type, width, height = encode_image_for_task(
+        image, task_type="object-detection", max_image_size=1024
+    )
+
+    # then: the format changes, the resolution does not
+    assert media_type == "image/jpeg"
+    assert (width, height) == (2576, 1288)
+
+
+def test_other_tasks_downscale_the_image_to_max_image_size_as_jpeg() -> None:
+    # given
+    image = _image(width=3200, height=1600)
+
+    # when
+    _, media_type, width, height = encode_image_for_task(
+        image, task_type="caption", max_image_size=1024
+    )
+
+    # then
+    assert media_type == "image/jpeg"
+    assert (width, height) == (1024, 512)
+
+
+# --------------------------------------------------------------------------
+# Request through the Roboflow proxy (Roboflow-managed key)
+# --------------------------------------------------------------------------
+
+
+def test_managed_key_request_posts_the_payload_to_the_anthropic_proxy() -> None:
+    # given
+    client = RecordingPlatformClient(post_response=PROXY_RESPONSE)
+
+    # when
+    result = _request_with_managed_key(client, temperature=0.4)
+
+    # then
+    assert result == ("ok", 11, 7)
+    assert len(client.posts) == 1
+    assert client.posts[0]["endpoint"] == "apiproxy/anthropic"
+    assert client.posts[0]["api_key"] == "workspace-key"
+    assert client.posts[0]["payload"] == {
+        "model": LEGACY_MODEL,
+        "anthropic_api_key": "rf_key:account",
+        "messages": MESSAGES,
+        "max_tokens": v6.MAX_OUTPUT_TOKENS[LEGACY_MODEL],
+        "system": "be brief",
+        "temperature": 0.4,
+    }
+
+
+def test_managed_key_request_sends_a_thinking_budget_to_a_legacy_model() -> None:
+    # given
+    client = RecordingPlatformClient(post_response=PROXY_RESPONSE)
+
+    # when
+    _request_with_managed_key(
+        client,
+        model_version=LEGACY_MODEL,
+        extended_thinking=True,
+        thinking_budget_tokens=5000,
+    )
+
+    # then
+    payload = client.posts[0]["payload"]
+    assert payload["thinking"] == {"type": "enabled", "budget_tokens": 5000}
+    assert "temperature" not in payload
+
+
+def test_managed_key_request_adapts_controls_for_a_new_generation_model() -> None:
+    # given
+    client = RecordingPlatformClient(post_response=PROXY_RESPONSE)
+
+    # when
+    _request_with_managed_key(client, model_version=NEW_GENERATION_MODEL)
+    _request_with_managed_key(
+        client,
+        model_version=NEW_GENERATION_MODEL,
+        temperature=0.4,
+        extended_thinking=True,
+        thinking_budget_tokens=5000,
+    )
+
+    # then: temperature is dropped and thinking is adaptive
+    plain_payload, thinking_payload = [post["payload"] for post in client.posts]
+    assert "thinking" not in plain_payload
+    assert "temperature" not in thinking_payload
+    assert thinking_payload["thinking"] == {"type": "adaptive"}
+
+
+@pytest.mark.parametrize(
+    "response, expected_message",
+    [
+        ({"stop_reason": "max_tokens", "content": []}, "max_tokens limit was reached"),
+        ({"stop_reason": "refusal", "content": []}, "unexpected stop reason: refusal"),
+        ({"stop_reason": "end_turn", "content": []}, "returned no content"),
+        (
+            {"stop_reason": "end_turn", "content": [{"type": "thinking"}]},
+            "returned no text content",
+        ),
+    ],
+)
+def test_managed_key_request_raises_for_an_unusable_response(
+    response: dict, expected_message: str
+) -> None:
+    # given
+    client = RecordingPlatformClient(post_response=response)
+
+    # when / then
+    with pytest.raises(ValueError, match=expected_message):
+        _request_with_managed_key(client)
+
+
+# --------------------------------------------------------------------------
+# Request straight to Anthropic (user's own key)
+# --------------------------------------------------------------------------
+
+
+def test_own_key_request_calls_anthropic_with_the_exact_model_version() -> None:
+    # when
+    result, sdk_arguments = _request_with_own_key(
+        _anthropic_response(),
+        model_version="claude-haiku-4-5",
+        system_prompt="be brief",
+        temperature=0.4,
+    )
+
+    # then
+    assert result == ("ok", 11, 7)
+    assert sdk_arguments == {
+        "system": "be brief",
+        "messages": MESSAGES,
+        "max_tokens": 100,
+        "model": "claude-haiku-4-5-20251001",
+        "temperature": 0.4,
+    }
+
+
+def test_own_key_request_adapts_controls_for_a_new_generation_model() -> None:
+    # when
+    _, sdk_arguments = _request_with_own_key(
+        _anthropic_response(),
+        model_version=NEW_GENERATION_MODEL,
+        max_tokens=None,
+        temperature=0.4,
+        extended_thinking=True,
+        thinking_budget_tokens=5000,
+    )
+
+    # then
+    assert sdk_arguments["system"] is NOT_GIVEN
+    assert sdk_arguments["temperature"] is NOT_GIVEN
+    assert sdk_arguments["thinking"] == {"type": "adaptive"}
+    assert sdk_arguments["max_tokens"] == v6.MAX_OUTPUT_TOKENS[NEW_GENERATION_MODEL]
+
+
+def test_own_key_request_returns_the_text_that_follows_a_thinking_block() -> None:
+    # given
+    response = _anthropic_response(
+        blocks=[Mock(type="thinking"), Mock(type="text", text="the answer")]
+    )
+
+    # when
+    result, _ = _request_with_own_key(response)
+
+    # then
+    assert result == ("the answer", 11, 7)
+
+
+@pytest.mark.parametrize(
+    "response, expected_message",
+    [
+        (_anthropic_response(stop_reason="max_tokens"), "max_tokens limit was reached"),
+        (_anthropic_response(stop_reason="refusal"), "unexpected stop reason: refusal"),
+        (_anthropic_response(blocks=[Mock(type="thinking")]), "no text content"),
+    ],
+)
+def test_own_key_request_raises_for_an_unusable_response(
+    response: Mock, expected_message: str
+) -> None:
+    # when / then
+    with pytest.raises(ValueError, match=expected_message):
+        _request_with_own_key(response)
+
+
+# --------------------------------------------------------------------------
+# run(): wiring of the request and the shared decoder
+# --------------------------------------------------------------------------
+
+
+def test_run_decodes_detections_into_pixels_of_the_original_image() -> None:
+    # given: a 3200x1600 image is uploaded as 2576x1288, so the box Claude
+    # returns in upload pixels is 3200 / 2576 times smaller than the original
+    answer = '[{"box_2d": [644, 322, 1288, 966], "label": "cat"}]'
+    client = RecordingPlatformClient(
+        post_response={**PROXY_RESPONSE, "content": [{"type": "text", "text": answer}]}
+    )
+
+    # when
+    (result,) = _run_block(
+        client,
+        task_type="object-detection",
+        classes=["cat", "dog"],
+        image=_workflow_image(width=3200, height=1600),
+    )
+
+    # then
+    assert set(result) == {
+        "output",
+        "classes",
+        "input_tokens",
+        "output_tokens",
+        "predictions",
+        "error_status",
+        "inference_id",
+    }
+    assert result["output"] == answer
+    assert result["classes"] == ["cat", "dog"]
+    assert (result["input_tokens"], result["output_tokens"]) == (11, 7)
+    assert result["error_status"] is False
+    assert detection_boxes(result["predictions"]) == [[800.0, 400.0, 1600.0, 1200.0]]
+    assert detection_class_names(result["predictions"]) == ["cat"]
+
+
+# --------------------------------------------------------------------------
+# Dependent resources
+# --------------------------------------------------------------------------
+
+
+def test_fixed_model_is_reported_under_its_exact_version() -> None:
+    # given
+    manifest = BlockManifest.model_validate(
+        _specification(model_version="claude-haiku-4-5")
+    )
+
+    # when
+    (resource,) = manifest.discover_dependent_resources()
+
+    # then
+    assert resource.metadata.provider == "anthropic"
+    assert resource.metadata.model_id == "claude-haiku-4-5-20251001"
+
+
+# --------------------------------------------------------------------------
+# Model discontinuation
+# --------------------------------------------------------------------------
+
+
+def test_every_discontinued_model_leads_to_a_model_the_block_offers() -> None:
+    # given: the shipped table, which starts empty
+    successors = v6.DISCONTINUED_MODEL_SUCCESSORS
+
+    # then
+    for retired_model in successors:
+        assert retired_model not in v6.MODEL_VERSION_IDS
+        chain = [retired_model]
+        while chain[-1] in successors:
+            assert successors[chain[-1]] not in chain, f"cycle: {chain}"
+            chain.append(successors[chain[-1]])
+        assert chain[-1] in v6.MODEL_VERSION_IDS, f"dead end: {chain}"
+
+
+def test_served_model_is_kept_under_both_policies(retired_models: None) -> None:
+    # when
+    substituted = resolve_model_version(
+        SERVED_MODEL, on_selected_model_discontinuation="substitute_with_successor"
+    )
+    strict = resolve_model_version(
+        SERVED_MODEL, on_selected_model_discontinuation="raise_error"
+    )
+
+    # then
+    assert (substituted, strict) == (SERVED_MODEL, SERVED_MODEL)
+
+
+def test_discontinued_model_resolves_to_the_last_successor_in_the_chain(
+    retired_models: None,
+) -> None:
+    # when
+    successor = get_model_successor(RETIRED_MODEL)
+    resolved = resolve_model_version(
+        RETIRED_MODEL, on_selected_model_discontinuation="substitute_with_successor"
+    )
+
+    # then
+    assert (successor, resolved) == (SERVED_MODEL, SERVED_MODEL)
+
+
+def test_discontinued_model_raises_under_raise_error(retired_models: None) -> None:
+    # when
+    with pytest.raises(ValueError) as error:
+        resolve_model_version(
+            RETIRED_MODEL, on_selected_model_discontinuation="raise_error"
+        )
+
+    # then
+    assert f"Model `{RETIRED_MODEL}` was discontinued by Anthropic" in str(error.value)
+    assert f"its successor is `{SERVED_MODEL}`" in str(error.value)
+
+
+def test_policy_field_offers_two_named_options() -> None:
+    # when
+    schema = BlockManifest.model_json_schema()
+
+    # then
+    policy_schema = schema["properties"]["on_selected_model_discontinuation"]
+    assert policy_schema["default"] == "substitute_with_successor"
+    assert policy_schema["enum"] == ["substitute_with_successor", "raise_error"]
+    assert policy_schema["values_metadata"] == {
+        "substitute_with_successor": {
+            "name": "Substitute with successor",
+            "description": "Run the successor model the block maps the discontinued model to",
+        },
+        "raise_error": {
+            "name": "Raise error",
+            "description": "Fail the step, so the model never changes without your decision",
+        },
+    }
+
+
+def test_manifest_rejects_an_unknown_policy() -> None:
+    # when / then
+    with pytest.raises(ValidationError):
+        BlockManifest.model_validate(
+            _specification(on_selected_model_discontinuation="ignore")
+        )
+
+
+def test_manifest_replaces_a_fixed_discontinued_model_with_its_successor(
+    retired_models: None,
+) -> None:
+    # when
+    manifest = BlockManifest.model_validate(_specification(model_version=RETIRED_MODEL))
+    (resource,) = manifest.discover_dependent_resources()
+
+    # then
+    assert manifest.model_version == SERVED_MODEL
+    assert resource.metadata.model_id == SERVED_MODEL_EXACT_VERSION
+
+
+def test_manifest_rejects_a_fixed_discontinued_model_under_raise_error(
+    retired_models: None,
+) -> None:
+    # given
+    specification = _specification(
+        model_version=RETIRED_MODEL, on_selected_model_discontinuation="raise_error"
+    )
+
+    # when
+    with pytest.raises(ValidationError) as error:
+        BlockManifest.model_validate(specification)
+
+    # then
+    assert f"Model `{RETIRED_MODEL}` was discontinued by Anthropic" in str(error.value)
+
+
+def test_manifest_leaves_a_model_selector_for_resolution_at_execution(
+    retired_models: None,
+) -> None:
+    # given
+    specification = _specification(
+        model_version="$inputs.model", on_selected_model_discontinuation="raise_error"
+    )
+
+    # when
+    manifest = BlockManifest.model_validate(specification)
+    (resource,) = manifest.discover_dependent_resources()
+
+    # then
+    assert manifest.model_version == "$inputs.model"
+    assert resource.metadata.model_id == "$inputs.model"
+    assert resource.metadata.model_id_resolver(RETIRED_MODEL) == (
+        SERVED_MODEL_EXACT_VERSION
+    )
+
+
+def test_run_requests_the_successor_of_a_discontinued_input_model(
+    retired_models: None,
+) -> None:
+    # given
+    client = RecordingPlatformClient(post_response=PROXY_RESPONSE)
+
+    # when
+    (result,) = _run_block(
+        client,
+        model_version=RETIRED_MODEL,
+        on_selected_model_discontinuation="substitute_with_successor",
+    )
+
+    # then
+    assert result["output"] == "ok"
+    assert [post["payload"]["model"] for post in client.posts] == [SERVED_MODEL]
+
+
+def test_run_raises_for_a_discontinued_input_model_under_raise_error(
+    retired_models: None,
+) -> None:
+    # given
+    client = RecordingPlatformClient(post_response=PROXY_RESPONSE)
+
+    # when
+    with pytest.raises(ValueError, match="was discontinued by Anthropic"):
+        _run_block(
+            client,
+            model_version=RETIRED_MODEL,
+            on_selected_model_discontinuation="raise_error",
+        )
+
+    # then: the step failed before any request was sent
+    assert client.posts == []
