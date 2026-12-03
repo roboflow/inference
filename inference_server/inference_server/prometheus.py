@@ -624,6 +624,8 @@ def install_prometheus_metrics(
 
     Must run before the app starts (it adds middleware) and before any
     catch-all route or root static mount, which would shadow ``endpoint``.
+    Call it after adding the auth and limiter middleware: Starlette runs the
+    last added middleware first, so the responses they send are counted.
 
     Args:
         app: Application to instrument.

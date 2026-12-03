@@ -106,6 +106,11 @@ class InferenceInstrumentator:
     Instruments the app's HTTP requests and serves the metrics at
     ``endpoint``. When ``PROMETHEUS_MULTIPROC_DIR`` is set, the endpoint adds
     up the values of every uvicorn worker.
+
+    Create it after the auth and limiter middleware (Starlette runs the last
+    added middleware first, so the responses they send are counted) and
+    before any catch-all route or root static mount, which would shadow
+    ``endpoint``.
     """
 
     def __init__(self, app, model_manager, endpoint: str = "/metrics"):

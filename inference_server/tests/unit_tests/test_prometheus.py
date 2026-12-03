@@ -142,6 +142,8 @@ def test_metrics_route_needs_no_auth_and_is_not_control_plane_gated(monkeypatch)
         with TestClient(module.app) as client:
             metrics = client.get("/metrics")
             v2_metrics = client.get("/v2/server/metrics")
+            unauthorized = client.post("/v2/models/infer")
+            body = client.get("/metrics").text
     finally:
         monkeypatch.undo()
         importlib.reload(module)
@@ -149,6 +151,43 @@ def test_metrics_route_needs_no_auth_and_is_not_control_plane_gated(monkeypatch)
     assert metrics.status_code == 200
     # /v2/server/metrics keeps its own gate.
     assert v2_metrics.status_code == 403
+    assert unauthorized.status_code == 401
+    # Responses sent by the auth middleware are counted too.
+    assert (
+        'inference_http_requests_total{handler="/v2/server/metrics",method="GET",'
+        'status="4xx"} 1.0' in body
+    )
+    assert (
+        'inference_http_requests_total{handler="/v2/models/infer",method="POST",'
+        'status="4xx"} 1.0' in body
+    )
+
+
+def test_counter_includes_concurrency_limit_rejections(monkeypatch):
+    module = _reloaded_app(
+        monkeypatch,
+        _StatsGateway({}),
+        ENABLE_PROMETHEUS=True,
+        MAX_CONCURRENT_INFERENCE_REQUESTS=1,
+    )
+    monkeypatch.setattr(
+        module.ConcurrencyLimitMiddleware,
+        "_acquire_slot",
+        AsyncMock(return_value=False),
+    )
+    try:
+        with TestClient(module.app) as client:
+            rejected = client.post("/v2/models/infer")
+            body = client.get("/metrics").text
+    finally:
+        monkeypatch.undo()
+        importlib.reload(module)
+
+    assert rejected.status_code == 503
+    assert (
+        'inference_http_requests_total{handler="/v2/models/infer",method="POST",'
+        'status="5xx"} 1.0' in body
+    )
 
 
 def test_slash_redirects_use_the_route_template():
