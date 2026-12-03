@@ -6,6 +6,11 @@ import pytest
 import torch
 from onnx import helper, numpy_helper
 
+pytest.importorskip(
+    "onnxruntime",
+    reason="onnxruntime is not installed (requires the onnx-* extra)",
+)
+
 from inference_models.errors import CorruptedModelPackageError, ModelInputError
 from inference_models.models.auto_loaders.entities import BackendType
 from inference_models.models.auto_loaders.models_registry import resolve_model_class

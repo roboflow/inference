@@ -6,6 +6,11 @@ import clip
 import pytest
 import torch
 
+pytest.importorskip(
+    "onnxruntime",
+    reason="onnxruntime is not installed (requires the onnx-* extra)",
+)
+
 from inference_models.errors import ModelInputError
 from inference_models.models.clip.clip_onnx import ClipOnnx
 from inference_models.models.clip.clip_pytorch import ClipTorch
