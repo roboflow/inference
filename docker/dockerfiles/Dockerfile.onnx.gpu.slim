@@ -33,6 +33,10 @@ RUN pip3 install --upgrade pip && pip3 install \
     --index-url https://download.pytorch.org/whl/cu124 \
     --extra-index-url https://pypi.org/simple \
     torch==2.6.0+cu124 torchvision==0.21.0+cu124
+# Hold the CUDA torch build for every later pip install in this stage. Without the
+# constraint pip's resolver may backtrack and swap it for the PyPI default wheels.
+RUN printf 'torch==2.6.0+cu124\ntorchvision==0.21.0+cu124\n' > /opt/torch-constraints.txt
+ENV PIP_CONSTRAINT=/opt/torch-constraints.txt
 RUN pip3 install \
     -r _requirements.txt \
     -r requirements.http.txt \
@@ -46,7 +50,7 @@ RUN pip3 install \
 # Build & install roboflow-workflows from source. The wheel installs every
 # missing runtime dep (openai/anthropic/boto3/…) and embeds font assets. Torch
 # / torchvision are already at the CUDA-pinned +cu124 wheels, satisfy
-# workflows' constraints, and pip's resolver keeps them in place.
+# workflows' constraints, and PIP_CONSTRAINT keeps them in place.
 COPY workflows workflows
 COPY stream_vision stream_vision
 RUN python3 workflows/build_scripts/download_fonts.py \
