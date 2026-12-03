@@ -1,0 +1,176 @@
+"""End-to-end checks of what ``/metrics`` exposes on the legacy server.
+
+Each scenario runs in a fresh Python process: ``prometheus_client`` decides at
+import time whether it runs in multiprocess mode, and the legacy server
+registers its metrics in the process-global registry.
+"""
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from typing import Dict, List
+
+from prometheus_client.parser import text_string_to_metric_families
+
+REPO_ROOT = Path(__file__).resolve().parents[5]
+
+APP_SCRIPT = """
+import json
+import sys
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+import inference.core.managers.sam3_metrics  # registers a counter at import
+from inference.core.managers.prometheus import InferenceInstrumentator
+
+
+class _NoModels:
+    def models(self):
+        return {}
+
+
+requests_to_send, scrape = json.loads(sys.argv[1])
+
+app = FastAPI()
+
+
+@app.get("/items/{item_id}")
+def get_item(item_id: str):
+    return {"item_id": item_id}
+
+
+@app.get("/healthz")
+def healthz():
+    return {"status": "ok"}
+
+
+InferenceInstrumentator(app, model_manager=_NoModels(), endpoint="/metrics")
+
+with TestClient(app) as client:
+    for path in requests_to_send:
+        client.get(path)
+    if scrape:
+        response = client.get("/metrics")
+        sys.stdout.write(response.text)
+"""
+
+
+def _run_app(
+    requests_to_send: List[str],
+    *,
+    scrape: bool,
+    multiprocess_dir: Path = None,
+) -> str:
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if key != "PROMETHEUS_MULTIPROC_DIR"
+    }
+    env["PYTHONPATH"] = os.pathsep.join(
+        [str(REPO_ROOT), env.get("PYTHONPATH", "")]
+    ).rstrip(os.pathsep)
+    if multiprocess_dir is not None:
+        env["PROMETHEUS_MULTIPROC_DIR"] = str(multiprocess_dir)
+
+    completed = subprocess.run(
+        [sys.executable, "-c", APP_SCRIPT, json.dumps([requests_to_send, scrape])],
+        cwd=REPO_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+    assert completed.returncode == 0, completed.stderr
+
+    return completed.stdout
+
+
+def _requests_by_handler(exposition: str, metric_name: str) -> Dict[str, float]:
+    counts: Dict[str, float] = {}
+    for family in text_string_to_metric_families(exposition):
+        for sample in family.samples:
+            if sample.name != metric_name:
+                continue
+            handler = sample.labels["handler"]
+            counts[handler] = counts.get(handler, 0.0) + sample.value
+
+    return counts
+
+
+def _family_names(exposition: str) -> List[str]:
+    family_names = [
+        family.name for family in text_string_to_metric_families(exposition)
+    ]
+
+    return family_names
+
+
+def test_single_process_exposes_new_counter_with_route_templates() -> None:
+    exposition = _run_app(
+        ["/items/abc", "/items/def", "/healthz", "/metrics", "/not-a-route"],
+        scrape=True,
+    )
+
+    counts = _requests_by_handler(exposition, "inference_http_requests_total")
+
+    assert counts == {"/items/{item_id}": 2.0, "none": 1.0}
+
+
+def test_single_process_keeps_previous_names_and_drops_process_metrics() -> None:
+    exposition = _run_app(["/items/abc"], scrape=True)
+
+    family_names = _family_names(exposition)
+
+    assert "http_requests" in family_names
+    assert "http_request_duration_seconds" in family_names
+    assert "num_inferences_total" in family_names
+    assert "inference_sam3_visual_segment_embedding_cache" in family_names
+    assert not [
+        name
+        for name in family_names
+        if name.startswith("process_") or name.startswith("python_")
+    ]
+
+
+def test_multiprocess_mode_adds_up_every_worker(tmp_path: Path) -> None:
+    # Created before the processes start, like docker/entrypoint/run_uvicorn.sh
+    # does: counters created at import time need it.
+    multiprocess_dir = tmp_path / "prometheus"
+    multiprocess_dir.mkdir()
+
+    # Two processes stand in for two uvicorn workers sharing one folder.
+    _run_app(["/items/a"] * 3, scrape=False, multiprocess_dir=multiprocess_dir)
+    _run_app(["/items/b"] * 2, scrape=False, multiprocess_dir=multiprocess_dir)
+    exposition = _run_app([], scrape=True, multiprocess_dir=multiprocess_dir)
+
+    new_counts = _requests_by_handler(exposition, "inference_http_requests_total")
+    previous_counts = _requests_by_handler(exposition, "http_requests_total")
+    family_names = _family_names(exposition)
+
+    assert new_counts == {"/items/{item_id}": 5.0}
+    assert previous_counts == {"/items/{item_id}": 5.0}
+    assert "num_inferences_total" in family_names
+    assert "inference_sam3_visual_segment_embedding_cache" in family_names
+    assert not [
+        name
+        for name in family_names
+        if name.startswith("process_") or name.startswith("python_")
+    ]
+
+
+def test_empty_multiprocess_dir_turns_multiprocess_mode_off() -> None:
+    env_backup = os.environ.get("PROMETHEUS_MULTIPROC_DIR")
+    os.environ["PROMETHEUS_MULTIPROC_DIR"] = ""
+    try:
+        from inference.core.managers.prometheus import get_multiprocess_dir
+
+        multiprocess_dir = get_multiprocess_dir()
+
+        assert multiprocess_dir is None
+        assert "PROMETHEUS_MULTIPROC_DIR" not in os.environ
+    finally:
+        if env_backup is not None:
+            os.environ["PROMETHEUS_MULTIPROC_DIR"] = env_backup

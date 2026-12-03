@@ -3,10 +3,11 @@
 Mirrors what the legacy ``inference`` server exposes on the same path, so
 existing scrape configs keep working:
 
-- HTTP request metrics from ``prometheus-fastapi-instrumentator``
-  (``http_requests_total``, ``http_request_duration_seconds``, ...).
-- Process, platform and GC collectors from ``prometheus_client``
-  (``process_*``, ``python_info``, ``python_gc_*``).
+- ``inference_http_requests_total{handler, method, status}``. Scrapes and
+  probes are not counted.
+- The previous HTTP metric names from ``prometheus-fastapi-instrumentator``
+  (``http_requests_total``, ``http_request_duration_seconds``, ...), kept for
+  a deprecation window.
 - Per-model gauges with the legacy names: ``num_inferences_<model>``,
   ``avg_inference_time_<model>``, ``num_errors_<model>`` and the
   ``*_total`` roll-ups, computed over a short time window.
@@ -18,6 +19,12 @@ process-global ``prometheus_client.REGISTRY``, so building the app twice
 (tests reload ``inference_server.app``) never hits duplicated-timeseries
 errors.
 
+With several uvicorn workers, set ``PROMETHEUS_MULTIPROC_DIR``: every worker
+writes its HTTP metric values to that folder and ``/metrics`` adds them up.
+The per-model and stream gauges still report the worker that answers the
+scrape. ``process_*`` and ``python_*`` are not exposed, because they can't be
+added up across workers.
+
 ``/v2/server/metrics`` (JSON snapshot, control-plane gated) is unrelated and
 left as is.
 """
@@ -25,11 +32,13 @@ left as is.
 from __future__ import annotations
 
 import logging
+import os
 import re
 import threading
 import time
 from collections import deque
 from contextlib import contextmanager
+from pathlib import Path
 from typing import (
     Any,
     Callable,
@@ -45,16 +54,11 @@ from typing import (
 from urllib.parse import SplitResult, urlsplit
 
 from fastapi import FastAPI, Request, Response
-from prometheus_client import (
-    CONTENT_TYPE_LATEST,
-    GCCollector,
-    PlatformCollector,
-    ProcessCollector,
-    generate_latest,
-)
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from prometheus_client.core import GaugeMetricFamily
+from prometheus_client.multiprocess import MultiProcessCollector
 from prometheus_client.registry import Collector, CollectorRegistry
-from prometheus_fastapi_instrumentator import Instrumentator
+from prometheus_fastapi_instrumentator import Instrumentator, metrics
 
 from inference_server import configuration
 from inference_server.gateway import is_loaded_model_entry, loaded_model_entries
@@ -62,6 +66,21 @@ from inference_server.gateway import is_loaded_model_entry, loaded_model_entries
 logger = logging.getLogger(__name__)
 
 METRICS_ENDPOINT = "/metrics"
+METRICS_NAMESPACE = "inference"
+MULTIPROCESS_DIR_ENV = "PROMETHEUS_MULTIPROC_DIR"
+# Scrapes and probes are not traffic. The instrumentator matches these as
+# regular expressions with ``search``, so they are anchored to the whole path.
+EXCLUDED_HANDLERS = [
+    f"^{re.escape(path)}$"
+    for path in (
+        METRICS_ENDPOINT,
+        "/healthz",
+        "/readiness",
+        "/info",
+        "/v2/server/health",
+        "/v2/server/ready",
+    )
+]
 # Same window and per-scrape model cap as the legacy server.
 MODEL_METRICS_TIME_WINDOW_S = 10
 MODEL_METRICS_MAX_MODELS = 25
@@ -518,12 +537,53 @@ class StreamMetricsCollector(Collector):
         )
 
 
-def build_registry() -> CollectorRegistry:
-    registry = CollectorRegistry()
-    ProcessCollector(registry=registry)
-    PlatformCollector(registry=registry)
-    GCCollector(registry=registry)
-    return registry
+def get_multiprocess_dir() -> Optional[Path]:
+    """Return the Prometheus multiprocess folder, creating it when it is missing.
+
+    The folder must be emptied before the workers start (see
+    ``docker/entrypoint/run_uvicorn.sh``).
+
+    Returns:
+        The folder, or ``None`` when ``PROMETHEUS_MULTIPROC_DIR`` is not set.
+    """
+    raw_dir = os.environ.get(MULTIPROCESS_DIR_ENV)
+    if raw_dir is None:
+        return None
+
+    if not raw_dir:
+        # An empty value turns multiprocess mode off. prometheus_client already
+        # treats it that way, but the instrumentator would reject it.
+        os.environ.pop(MULTIPROCESS_DIR_ENV)
+        return None
+
+    multiprocess_dir = Path(raw_dir)
+    multiprocess_dir.mkdir(parents=True, exist_ok=True)
+
+    return multiprocess_dir
+
+
+def build_registries() -> Tuple[CollectorRegistry, CollectorRegistry]:
+    """Build the registry ``/metrics`` serves and the one metrics are created in.
+
+    Without multiprocess mode both are the same registry. In multiprocess
+    mode, metric values live in the multiprocess folder: the served registry
+    reads every worker's values from there, and the metric objects go to a
+    separate registry that is never served, so nothing is counted twice.
+
+    Returns:
+        The served registry and the registry to create metrics in.
+    """
+    multiprocess_dir = get_multiprocess_dir()
+    if multiprocess_dir is None:
+        registry = CollectorRegistry()
+
+        return registry, registry
+
+    served_registry = CollectorRegistry()
+    MultiProcessCollector(served_registry, path=str(multiprocess_dir))
+    metrics_registry = CollectorRegistry()
+
+    return served_registry, metrics_registry
 
 
 def install_prometheus_metrics(
@@ -545,8 +605,18 @@ def install_prometheus_metrics(
     Returns:
         The per-model metrics collector.
     """
-    registry = build_registry()
-    Instrumentator(registry=registry).instrument(app)
+    registry, metrics_registry = build_registries()
+    instrumentator = Instrumentator(
+        should_group_untemplated=True,
+        excluded_handlers=EXCLUDED_HANDLERS,
+        registry=metrics_registry,
+    )
+    # Previous metric names, kept for a deprecation window.
+    instrumentator.add(metrics.default(registry=metrics_registry))
+    instrumentator.add(
+        metrics.requests(metric_namespace=METRICS_NAMESPACE, registry=metrics_registry)
+    )
+    instrumentator.instrument(app)
     registry.register(MODEL_METRICS)
     stream_collector = StreamMetricsCollector()
     registry.register(stream_collector)

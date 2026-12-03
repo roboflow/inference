@@ -92,6 +92,7 @@ def test_metrics_route_is_served_by_default(monkeypatch):
     try:
         with TestClient(module.app) as client:
             client.get("/v2/server/health")
+            client.get("/not-a-route")
             record_inference("coco/3", [0.02], False)
             response = client.get("/metrics")
     finally:
@@ -104,8 +105,7 @@ def test_metrics_route_is_served_by_default(monkeypatch):
     body = response.text
     # Same families the legacy server exposes on /metrics.
     for name in (
-        "python_gc_objects_collected_total",
-        "python_info",
+        "inference_http_requests_total",
         "http_requests_total",
         "http_request_size_bytes",
         "http_response_size_bytes",
@@ -119,10 +119,16 @@ def test_metrics_route_is_served_by_default(monkeypatch):
         "num_errors_total",
     ):
         assert f"# TYPE {name}" in body or f"# HELP {name}" in body, name
+    # Probes are not traffic; unknown paths are grouped under "none".
+    assert "/v2/server/health" not in body
     assert (
-        'http_requests_total{handler="/v2/server/health",method="GET",status="2xx"} 1.0'
+        'inference_http_requests_total{handler="none",method="GET",status="4xx"} 1.0'
         in body
     )
+    assert '\nhttp_requests_total{handler="none",method="GET",status="4xx"} 1.0' in body
+    # process_* and python_* can't be added up across workers.
+    assert "# TYPE process_" not in body
+    assert "# TYPE python_" not in body
 
 
 def test_metrics_route_needs_no_auth_and_is_not_control_plane_gated(monkeypatch):
@@ -172,7 +178,6 @@ def test_metrics_route_renders_when_stats_fail():
         response = client.get("/metrics")
 
     assert response.status_code == 200
-    assert "python_gc_objects_collected_total" in response.text
     assert "num_inferences_total 0.0" in response.text
 
 

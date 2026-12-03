@@ -10,6 +10,10 @@
 #   SSL_KEYFILE              - path to PEM key  (required when HTTPS enabled)
 #   SSL_KEYFILE_PASSWORD     - optional key passphrase
 #   SSL_CA_CERTS             - optional CA bundle for client cert verification
+#   PROMETHEUS_MULTIPROC_DIR - folder where every worker writes its Prometheus
+#                              metrics, so /metrics adds them up. Defaults to
+#                              /tmp/inference-prometheus-multiproc; set it to an
+#                              empty value to turn multiprocess mode off.
 #
 # Any extra arguments are forwarded verbatim to uvicorn.
 set -e
@@ -47,6 +51,25 @@ if is_truthy "$ENABLE_HTTPS"; then
     if [ -n "$SSL_CA_CERTS" ]; then
         set -- --ssl-ca-certs "$SSL_CA_CERTS" --ssl-cert-reqs 2 "$@"
     fi
+fi
+
+# Prometheus multiprocess mode. Each uvicorn worker is a separate process with
+# its own metric values; with this folder set, every worker writes its values
+# there and /metrics adds them up. Files left by a previous run are deleted, so
+# their values are not counted again.
+if [ -z "${PROMETHEUS_MULTIPROC_DIR+set}" ]; then
+    PROMETHEUS_MULTIPROC_DIR="/tmp/inference-prometheus-multiproc"
+fi
+if [ -n "$PROMETHEUS_MULTIPROC_DIR" ]; then
+    if mkdir -p "$PROMETHEUS_MULTIPROC_DIR" 2>/dev/null && [ -w "$PROMETHEUS_MULTIPROC_DIR" ]; then
+        find "$PROMETHEUS_MULTIPROC_DIR" -maxdepth 1 -type f -name '*.db' -delete
+        export PROMETHEUS_MULTIPROC_DIR
+    else
+        echo "run_uvicorn.sh: PROMETHEUS_MULTIPROC_DIR ($PROMETHEUS_MULTIPROC_DIR) is not writable; metrics will report one worker per scrape" >&2
+        unset PROMETHEUS_MULTIPROC_DIR
+    fi
+else
+    unset PROMETHEUS_MULTIPROC_DIR
 fi
 
 if command -v uvicorn >/dev/null 2>&1; then
