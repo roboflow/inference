@@ -20,9 +20,7 @@ import pytest
 import requests
 from pydantic import ValidationError
 from roboflow_workflows.core_steps.common import model_discontinuation
-from roboflow_workflows.core_steps.common.model_discontinuation import (
-    ModelTransition,
-)
+from roboflow_workflows.core_steps.common.model_discontinuation import ModelTransition
 from roboflow_workflows.core_steps.common.vlm_decoding import (
     build_object_detection_prompt,
 )

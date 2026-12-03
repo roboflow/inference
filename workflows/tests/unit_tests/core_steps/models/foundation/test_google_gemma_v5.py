@@ -19,9 +19,7 @@ import numpy as np
 import pytest
 from pydantic import ValidationError
 from roboflow_workflows.core_steps.common import model_discontinuation
-from roboflow_workflows.core_steps.common.model_discontinuation import (
-    ModelTransition,
-)
+from roboflow_workflows.core_steps.common.model_discontinuation import ModelTransition
 from roboflow_workflows.core_steps.models.foundation.google_gemma import v5
 from roboflow_workflows.core_steps.models.foundation.google_gemma.v5 import (
     BlockManifest,
