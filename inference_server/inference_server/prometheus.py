@@ -550,14 +550,10 @@ def get_multiprocess_dir() -> Optional[Path]:
     Returns:
         The folder, or ``None`` when ``PROMETHEUS_MULTIPROC_DIR`` is not set.
     """
+    # An empty value is removed from the environment when the package is
+    # imported (see the package ``__init__``).
     raw_dir = os.environ.get(MULTIPROCESS_DIR_ENV)
-    if raw_dir is None:
-        return None
-
     if not raw_dir:
-        # An empty value turns multiprocess mode off. prometheus_client already
-        # treats it that way, but the instrumentator would reject it.
-        os.environ.pop(MULTIPROCESS_DIR_ENV)
         return None
 
     multiprocess_dir = Path(raw_dir)

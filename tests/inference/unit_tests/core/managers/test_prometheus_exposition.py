@@ -10,7 +10,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Optional, Union
 
 from prometheus_client.parser import text_string_to_metric_families
 
@@ -62,7 +62,7 @@ def _run_app(
     requests_to_send: List[str],
     *,
     scrape: bool,
-    multiprocess_dir: Path = None,
+    multiprocess_dir: Optional[Union[Path, str]] = None,
 ) -> str:
     env = {
         key: value
@@ -162,15 +162,9 @@ def test_multiprocess_mode_adds_up_every_worker(tmp_path: Path) -> None:
 
 
 def test_empty_multiprocess_dir_turns_multiprocess_mode_off() -> None:
-    env_backup = os.environ.get("PROMETHEUS_MULTIPROC_DIR")
-    os.environ["PROMETHEUS_MULTIPROC_DIR"] = ""
-    try:
-        from inference.core.managers.prometheus import get_multiprocess_dir
+    # Set before Python starts, as in a direct launch without run_uvicorn.sh.
+    exposition = _run_app(["/items/abc"], scrape=True, multiprocess_dir="")
 
-        multiprocess_dir = get_multiprocess_dir()
+    counts = _requests_by_handler(exposition, "inference_http_requests_total")
 
-        assert multiprocess_dir is None
-        assert "PROMETHEUS_MULTIPROC_DIR" not in os.environ
-    finally:
-        if env_backup is not None:
-            os.environ["PROMETHEUS_MULTIPROC_DIR"] = env_backup
+    assert counts == {"/items/{item_id}": 1.0}
