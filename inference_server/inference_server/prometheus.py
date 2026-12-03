@@ -56,6 +56,7 @@ from typing import (
 from urllib.parse import SplitResult, urlsplit
 
 from fastapi import FastAPI, Request, Response
+from fastapi.concurrency import run_in_threadpool
 from prometheus_client import (
     CONTENT_TYPE_LATEST,
     GCCollector,
@@ -691,8 +692,11 @@ def install_prometheus_metrics(
                 logger.debug("Failed to fetch stream metrics", exc_info=True)
                 stream_metrics = {}
             stream_collector.observe(stream_metrics)
+        # In multiprocess mode this reads every worker's files; keep it off
+        # the event loop.
+        content = await run_in_threadpool(generate_latest, registry)
         return Response(
-            content=generate_latest(registry),
+            content=content,
             headers={"Content-Type": CONTENT_TYPE_LATEST},
         )
 
