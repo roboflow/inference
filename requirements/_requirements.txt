@@ -1,5 +1,6 @@
 aiortc>=1.9.0,<1.17 # 1.17 uses VideoFrame.duration, unavailable in av==14.2.0.
 av==14.2.0 # pinning due to: https://github.com/PyAV-Org/PyAV/issues/2082
+cryptography<51 # 51.0.0 ships OpenSSL 4.1.1, which hangs the DTLS handshake in aiortc<1.17.1. Remove once aiortc>=1.17.1 is allowed.
 APScheduler>=3.10.1,<4.0.0
 cachetools<6.0.0
 cython~=3.0.0
@@ -9,8 +10,7 @@ fastapi>=0.134,<0.142  # be careful with upper pin - fastapi might remove suppor
 numpy>=2.0.0,<2.4.0
 opencv-python>=4.8.1.78,<4.13.0
 opencv-contrib-python>=4.8.1.78,<4.13.0  # Note: opencv-python considers this as a bad practice, but since our dependencies rely on both we pin both here
-pillow>=12.3.0,<13.0.0; python_version < "3.11"
-pillow>=13.0.0,<14.0.0; python_version >= "3.11"
+pillow>=13.0.0,<14.0.0
 prometheus-fastapi-instrumentator<=6.0.0
 psutil>=7.0.0
 redis~=5.0.0
@@ -44,7 +44,7 @@ tokenizers>=0.19.0,<0.23.0
 slack-sdk~=3.33.4
 twilio~=9.3.7
 httpx~=0.28.1
-msgpack
+msgpack>=1.2.3
 # Both are hard requirements of WEBEXEC_TRANSPORT=websocket (the custom Python
 # block transport in
 # inference/core/workflows/execution_engine/v1/dynamic_blocks/modal_executor.py).
@@ -52,7 +52,7 @@ msgpack
 # which made an opt-in transport depend on an unrelated package's dependency.
 websocket-client~=1.9.0
 backoff~=2.2.0
-filelock>=3.20.3,<5.0.0
+filelock>=4.2.1,<5.0.0
 onvif-zeep-async==2.0.0 # versions > 2.0.0 will not work with Python 3.9 despite docs
 simple-pid~=2.0.1
 qrcode~=8.0.0

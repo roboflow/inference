@@ -11,7 +11,7 @@ This model is currenlty in Beta state! The model is only available if "SAM3_3D_O
 ```bash
 pip install --no-cache-dir --no-build-isolation -r requirements/requirements.sam3_3d.txt
 ```
-We recommend using python 3.10
+We recommend using python 3.11
 
 ## Docker
 

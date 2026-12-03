@@ -363,8 +363,7 @@ unit/integration, SDK unit, CLI, or Docker/runtime smoke).
 ## Repository Conventions
 
 Per-surface architecture, contracts, and key files live in the dispatched
-skills. Target Python: 3.10 for `inference_models` (`>=3.10,<3.13`); 3.8+
-minimum for `inference`. Style: Black (88 columns), isort, flake8 via
+skills. Supported Python versions are 3.11–3.13. Style: Black (88 columns), isort, flake8 via
 `make check_code_quality`.
 
 ## Review-Only Constraints
