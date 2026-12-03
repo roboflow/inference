@@ -16,6 +16,12 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Fixed
+
+- A video clip whose uploader worker thread cannot start completes at once as
+  `upload_failed`. Its admission ticket and capture are released, and the next
+  clip still uploads.
+
 ## `0.4.0`
 
 Bundled execution engine: `1.18.0`.

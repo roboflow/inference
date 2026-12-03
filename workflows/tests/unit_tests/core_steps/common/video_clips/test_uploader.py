@@ -735,6 +735,56 @@ def test_confirmation_thread_that_fails_to_start_still_resolves_the_upload(
     uploader.shutdown(0)
 
 
+def test_uploader_worker_that_fails_to_start_does_not_keep_the_job(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # given: the first worker thread cannot start, and no later start fails
+    real_thread = threading.Thread
+    refused: List[str] = []
+
+    class _Thread(real_thread):
+        def start(self) -> None:
+            if not refused:
+                refused.append(self.name)
+                raise RuntimeError("can't start new thread")
+            super().start()
+
+    monkeypatch.setattr(uploader_module.threading, "Thread", _Thread)
+    budget = Budget()
+    capture = _capture()
+    ticket = budget.admit(capture).ticket
+    assert ticket is not None
+    put = _FakePut([_Response(200)])
+    uploader = ClipUploader(budget=budget, http_put=put, max_workers=1)
+
+    # when
+    completion = _submit(uploader, capture, admission_ticket=ticket).result(timeout=5)
+
+    # then: the clip fails at once, and its ticket, capture and job are released
+    assert refused == ["video-clip-uploader-0"]
+    assert completion.terminal_status == STATUS_UPLOAD_FAILED
+    assert completion.error == "uploader worker could not start (RuntimeError)"
+    assert uploader.pending_jobs() == 0
+    assert uploader._work.empty()
+    assert ticket.released is True
+    assert capture.released is True
+    assert capture.future.cancelled()
+    assert budget.usage().ticket_bytes == 0
+    assert budget.usage().pending_captures == 0
+    assert put.calls == []
+
+    # and: the next clip uploads on a worker that does start
+    second = _submit(uploader, _capture(_artifact())).result(timeout=5)
+    assert second.terminal_status == STATUS_PUT_ACCEPTED
+    assert len(put.calls) == 1
+
+    # and: shutdown does not wait out its deadline for the failed start
+    started = time.monotonic()
+    uploader.shutdown(5)
+    elapsed = time.monotonic() - started
+    assert elapsed < 1
+
+
 def test_confirm_ingestion_is_bounded_and_reports_pending() -> None:
     # given
     def _probe(video_id: str) -> str:

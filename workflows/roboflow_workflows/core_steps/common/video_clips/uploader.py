@@ -13,9 +13,11 @@ Terminal statuses:
 * ``expired`` - 400 whose body names ``ExpiredToken``;
 * ``upload_failed`` - any other 4xx except 408/429 (for example
   ``MalformedSecurityHeader``), a clip larger than
-  ``WORKFLOWS_VIDEO_CLIP_MAX_CLIP_BYTES``, or a clip whose real size did not fit
+  ``WORKFLOWS_VIDEO_CLIP_MAX_CLIP_BYTES``, a clip whose real size did not fit
   ``WORKFLOWS_VIDEO_CLIP_BUDGET_BYTES`` when it was muxed (``error`` starts with
-  ``budget_exceeded``; the clip was released without a PUT);
+  ``budget_exceeded``; the clip was released without a PUT), or an uploader
+  worker thread that could not start (the clip is released the same way, and
+  the next clip is still uploaded);
 * ``clip_failed`` - the capture produced no clip;
 * ``cancelled`` - the capture was released before it finished;
 * ``shutdown_deadline`` - the clip was not uploaded by
@@ -364,11 +366,29 @@ class ClipUploader:
             ingestion_probe=ingestion_probe,
             on_complete=on_complete,
         )
+        start_error = None
         with self._lock:
             shutting_down = self._shutting_down
             if not shutting_down:
-                self._jobs.append(job)
-                self._ensure_workers()
+                try:
+                    self._ensure_workers()
+                except Exception as error:
+                    # Do not register a job no worker can run.
+                    start_error = error
+                else:
+                    self._jobs.append(job)
+
+        if start_error is not None:
+            self._finish(
+                job,
+                status=STATUS_UPLOAD_FAILED,
+                error=(
+                    "uploader worker could not start "
+                    f"({type(start_error).__name__})"
+                ),
+            )
+            return job.future
+
         if shutting_down:
             self._finish(
                 job, status=STATUS_SHUTDOWN_DEADLINE, error="uploader shut down"
