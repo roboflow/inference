@@ -11,9 +11,12 @@
 #   SSL_KEYFILE_PASSWORD     - optional key passphrase
 #   SSL_CA_CERTS             - optional CA bundle for client cert verification
 #   PROMETHEUS_MULTIPROC_DIR - folder where every worker writes its Prometheus
-#                              metrics, so /metrics adds them up. Defaults to
-#                              /tmp/inference-prometheus-multiproc; set it to an
-#                              empty value to turn multiprocess mode off.
+#                              metrics, so /metrics adds them up. Must be used
+#                              only by this server: its *.db files are deleted
+#                              on start. When unset and NUM_WORKERS > 1, a new
+#                              folder is created for each launch under
+#                              ${TMPDIR:-/tmp}. An empty value turns
+#                              multiprocess mode off.
 #
 # Any extra arguments are forwarded verbatim to uvicorn.
 set -e
@@ -53,19 +56,20 @@ if is_truthy "$ENABLE_HTTPS"; then
     fi
 fi
 
-# Prometheus multiprocess folder (see PROMETHEUS_MULTIPROC_DIR above). Files
-# left by a previous run are deleted, so their values are not counted again.
-# Only the file names prometheus_client writes
-# ({counter,gauge_<mode>,histogram,summary}_<pid>.db) are deleted, so other
-# files in a shared folder are left alone.
-if [ -z "${PROMETHEUS_MULTIPROC_DIR+set}" ]; then
-    PROMETHEUS_MULTIPROC_DIR="/tmp/inference-prometheus-multiproc"
+# Prometheus multiprocess folder (see PROMETHEUS_MULTIPROC_DIR above). The
+# default folder is new for each launch, so two containers that share /tmp
+# never write to the same files. /metrics reads every *.db file in the folder,
+# so all of them are deleted on start: values from a previous run are not
+# counted again, and a file that is not a metric file can't break the scrape.
+if [ -z "${PROMETHEUS_MULTIPROC_DIR+set}" ] && [ "$NUM_WORKERS" -gt 1 ] 2>/dev/null; then
+    if ! PROMETHEUS_MULTIPROC_DIR="$(mktemp -d "${TMPDIR:-/tmp}/inference-prometheus-multiproc.XXXXXX" 2>/dev/null)"; then
+        echo "run_uvicorn.sh: could not create a Prometheus multiprocess folder in ${TMPDIR:-/tmp}; metrics will report one worker per scrape" >&2
+        PROMETHEUS_MULTIPROC_DIR=""
+    fi
 fi
 if [ -n "$PROMETHEUS_MULTIPROC_DIR" ]; then
     if mkdir -p "$PROMETHEUS_MULTIPROC_DIR" 2>/dev/null && [ -w "$PROMETHEUS_MULTIPROC_DIR" ]; then
-        find "$PROMETHEUS_MULTIPROC_DIR" -maxdepth 1 -type f \
-            \( -name 'counter_[0-9]*.db' -o -name 'gauge_*_[0-9]*.db' \
-            -o -name 'histogram_[0-9]*.db' -o -name 'summary_[0-9]*.db' \) -delete
+        find "$PROMETHEUS_MULTIPROC_DIR" -maxdepth 1 -type f -name '*.db' -delete
         export PROMETHEUS_MULTIPROC_DIR
     else
         echo "run_uvicorn.sh: PROMETHEUS_MULTIPROC_DIR ($PROMETHEUS_MULTIPROC_DIR) is not writable; metrics will report one worker per scrape" >&2
