@@ -16,6 +16,10 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Changed
+
+- Dropped Python 3.10 support after interpreter EOL.
+
 ### Added
 
 - Ten new block versions add `on_selected_model_discontinuation`: Anthropic Claude v6 (`roboflow_core/anthropic_claude@v6`), Google Gemini v7 (`roboflow_core/google_gemini@v7`), OpenAI v8 (`roboflow_core/open_ai@v8`), SpaceXAI v4 (`roboflow_core/spacexai@v4`), Kimi v4 (`roboflow_core/kimi_openrouter@v4`), Google Gemma v5 (`roboflow_core/google_gemma@v5`), Meta v4 (`roboflow_core/meta_vlm@v4`), Mistral v2 (`roboflow_core/mistral_vlm@v2`), Z.ai v3 (`roboflow_core/zai_vlm@v3`) and Qwen v5 (`roboflow_core/qwen_vlm@v5`, OpenRouter backend).
