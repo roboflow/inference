@@ -118,9 +118,11 @@ torch-jp6-cu126 = [
   "Mako>=1.4.2",
 ]
 # onnxruntime 1.24.1 is the first release with Python 3.14 wheels (CPU and GPU).
+# 1.28.0 and newer reject the YOLACT ONNX exports at load time
+# (`Node (Add_244) Op (Add) [ShapeInferenceError] Incompatible dimensions`).
 onnx-cpu = [
   "onnxruntime>=1.15.1,<1.23.0; python_version < '3.14'",
-  "onnxruntime>=1.24.1,<1.30.0; python_version >= '3.14'",
+  "onnxruntime>=1.24.1,<1.28.0; python_version >= '3.14'",
   "onnx>=1.22.0",
   "protobuf>=5.29.6",
 ]
@@ -134,7 +136,7 @@ onnx-cu118 = [
 ]
 onnx-cu12 = [
   "onnxruntime-gpu>=1.17.0,<1.23.0; platform_system != 'darwin' and python_version < '3.14'",
-  "onnxruntime-gpu>=1.24.1,<1.30.0; platform_system != 'darwin' and python_version >= '3.14'",
+  "onnxruntime-gpu>=1.24.1,<1.28.0; platform_system != 'darwin' and python_version >= '3.14'",
   "pycuda>=2025.0.0,<2026.0.0; platform_system != 'darwin' and python_version < '3.14'",
   "pycuda>=2026.1,<2027.0.0; platform_system != 'darwin' and python_version >= '3.14'",
   "onnx>=1.22.0",

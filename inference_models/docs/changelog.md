@@ -5,7 +5,7 @@
 ### Added
 
 - Python 3.14 support (`requires-python` is now `>=3.11,<3.15`). Every changed pin is gated on `python_version >= '3.14'`, so Python 3.11-3.13 installs resolve as before.
-  - `onnxruntime` and `onnxruntime-gpu` (`onnx-cpu`, `onnx-cu12`): `>=1.24.1,<1.30.0` on Python 3.14. 1.24.1 is the first release with Python 3.14 wheels.
+  - `onnxruntime` and `onnxruntime-gpu` (`onnx-cpu`, `onnx-cu12`): `>=1.24.1,<1.28.0` on Python 3.14. 1.24.1 is the first release with Python 3.14 wheels. 1.28.0 and newer fail to load YOLACT ONNX packages (`ShapeInferenceError` on node `Add_244`).
   - `scikit-image>=0.26.0,<0.27.0` and `pybase64>=1.4.2,<2.0.0` on Python 3.14, for the same reason.
   - `pycuda>=2026.1,<2027.0.0` on Python 3.14 in every GPU extra. `pycuda` 2025.x builds against `numpy<2.3`, which has no Python 3.14 wheels.
   - PyTorch: use `torch-cpu`, `torch-cu126`, `torch-cu128` or `torch-cu130`. The `torch-cu118` and `torch-cu124` indexes stop before torch 2.9, the first release with Python 3.14 wheels. `uv.lock` still records those two extras for Python 3.14, so `uv sync --locked` is not supported on Python 3.14 yet.
