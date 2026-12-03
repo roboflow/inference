@@ -2,7 +2,7 @@
 
 Same surface as v7, plus ``on_selected_model_discontinuation``: a model
 OpenAI retires stays a valid ``model_version`` value and is either run on
-its successor from ``DISCONTINUED_MODEL_SUCCESSORS`` or rejected.
+its successor from ``DISCONTINUED_MODEL_TRANSITIONS`` or rejected.
 
 Like v7, it decodes the model answer inside the block: object-detection
 and classification answers are turned into workflow ``predictions`` next to
@@ -39,7 +39,15 @@ import numpy as np
 import requests
 from openai import OpenAI
 from pydantic import ConfigDict, Field, model_validator
-from roboflow_workflows._compat_names import get_logger
+from roboflow_workflows.core_steps.common.model_discontinuation import (
+    MODEL_DISCONTINUATION_POLICIES_METADATA,
+    MODEL_FIELD_DISCONTINUATION_NOTE,
+    SUBSTITUTE_WITH_SUCCESSOR,
+    ModelTransition,
+    apply_model_transition,
+    list_selectable_models,
+    mark_discontinued_models,
+)
 from roboflow_workflows.core_steps.common.reasoning import (
     attach_reasoning_levels,
     models_supporting_reasoning,
@@ -121,7 +129,6 @@ from roboflow_workflows.prototypes.block import (
     DependentResource,
     WorkflowBlock,
     WorkflowBlockManifest,
-    is_workflow_selector,
     third_party_model,
 )
 from roboflow_workflows.prototypes.platform_client import (
@@ -140,8 +147,6 @@ from roboflow_workflows.utils.images import encode_image_to_jpeg_bytes, load_ima
 # - "plain-absolute": absolute pixel box_2d requested via free-text JSON.
 #   Safest for gpt-4.x/4o and nano-tier models, which regress under
 #   structured outputs.
-logger = get_logger(__name__)
-
 STRUCTURED_ABSOLUTE_STYLE = "structured-absolute"
 NORMALIZED_LEGACY_STYLE = "normalized-legacy"
 PLAIN_ABSOLUTE_STYLE = "plain-absolute"
@@ -305,102 +310,35 @@ MODEL_VERSION_METADATA = attach_reasoning_levels(
     MODEL_REASONING_EFFORT_VALUES,
 )
 
-SUBSTITUTE_WITH_SUCCESSOR = "substitute_with_successor"
-RAISE_ERROR = "raise_error"
+MODEL_PROVIDER_NAME = "OpenAI"
 
-MODEL_DISCONTINUATION_POLICIES_METADATA = {
-    SUBSTITUTE_WITH_SUCCESSOR: {
-        "name": "Substitute with successor",
-        "description": "Run the successor model the block maps the discontinued model to",
-    },
-    RAISE_ERROR: {
-        "name": "Raise error",
-        "description": "Fail the step, so the model never changes without your decision",
-    },
-}
+# How to retire a model in this block version (no new block version needed):
+#   1. Pick a successor that is served, i.e. present in `OPENAI_MODELS`. Add it
+#      first if it is missing.
+#   2. Delete the retired model from `OPENAI_MODELS`.
+#   3. Add `"<retired>": ModelTransition(successor="<successor>")` below. Keys are
+#      the values `model_version` takes.
+#   4. If the successor rejects a setting the retired model accepted (reasoning
+#      level, task), add `adapt_parameters`: change the setting, or raise
+#      ModelDiscontinuationError when it cannot be adapted. The test suite tells
+#      you when this is needed.
+#   5. Every entry must point at a served model. If an older entry points at the
+#      model you are retiring now, repoint it and re-check its `adapt_parameters`.
+#   6. If the retired model is a default (`default=`, default-model constants),
+#      move the default to a served model in the same commit.
+#   7. Run tests/unit_tests/core_steps/models/foundation/test_openai_v8.py.
+# Do not add models retired before this block version existed.
+DISCONTINUED_MODEL_TRANSITIONS: Dict[str, ModelTransition] = {}
 
-# Placeholder: OpenAI still serves every model this block version offers.
-# When OpenAI retires one of them:
-#   1. delete the model from `OPENAI_MODELS` above,
-#   2. add `"<retired model>": "<successor model>"` below, using the same
-#      values `model_version` takes.
-# The retired value stays valid for `model_version`, so saved workflows keep
-# compiling, and `on_selected_model_discontinuation` decides what the block
-# does with it. A successor that is retired later gets its own entry: the chain
-# is followed to the model still served. Do not add models retired before this
-# block version existed - no workflow using this version can hold them.
-DISCONTINUED_MODEL_SUCCESSORS: Dict[str, str] = {}
-
-SELECTABLE_MODEL_VERSIONS = [*MODEL_VERSION_IDS, *DISCONTINUED_MODEL_SUCCESSORS]
-
-
-def get_model_successor(model_version: str) -> str:
-    """Follow the discontinuation chain to the model OpenAI still serves.
-
-    Args:
-        model_version: Value of `model_version` selected in the workflow.
-
-    Returns:
-        The last successor in ``DISCONTINUED_MODEL_SUCCESSORS``, or
-        ``model_version`` itself when the model is not discontinued.
-    """
-    while model_version in DISCONTINUED_MODEL_SUCCESSORS:
-        model_version = DISCONTINUED_MODEL_SUCCESSORS[model_version]
-
-    return model_version
-
-
-def resolve_model_version(
-    model_version: str,
-    *,
-    on_selected_model_discontinuation: str,
-) -> str:
-    """Pick the model to call, applying the discontinuation policy.
-
-    Args:
-        model_version: Value of `model_version` selected in the workflow.
-        on_selected_model_discontinuation: ``substitute_with_successor`` or
-            ``raise_error``.
-
-    Returns:
-        ``model_version`` when OpenAI still serves it, otherwise its successor.
-
-    Raises:
-        ValueError: If the model is discontinued and the policy is ``raise_error``.
-    """
-    successor = get_model_successor(model_version)
-    if successor == model_version:
-        return model_version
-
-    if on_selected_model_discontinuation == RAISE_ERROR:
-        raise ValueError(
-            f"Model `{model_version}` was discontinued by OpenAI. Select another "
-            f"model (its successor is `{successor}`) or set "
-            f"`on_selected_model_discontinuation` to `{SUBSTITUTE_WITH_SUCCESSOR}`."
-        )
-
-    logger.warning(
-        "Model `%s` was discontinued by OpenAI; running its successor `%s`.",
-        model_version,
-        successor,
-    )
-
-    return successor
+SELECTABLE_MODEL_VERSIONS = list_selectable_models(
+    MODEL_VERSION_IDS, DISCONTINUED_MODEL_TRANSITIONS
+)
 
 
 # Discontinued models stay in the drop-down data, marked so the UI can hide them.
-MODEL_VERSION_METADATA = {
-    **MODEL_VERSION_METADATA,
-    **{
-        model: {
-            **MODEL_VERSION_METADATA.get(get_model_successor(model), {}),
-            "name": f"{model} (discontinued)",
-            "discontinued": True,
-            "successor": get_model_successor(model),
-        }
-        for model in DISCONTINUED_MODEL_SUCCESSORS
-    },
-}
+MODEL_VERSION_METADATA = mark_discontinued_models(
+    MODEL_VERSION_METADATA, DISCONTINUED_MODEL_TRANSITIONS
+)
 
 MODELS_SUPPORTING_REASONING_EFFORT = models_supporting_reasoning(
     MODEL_REASONING_EFFORT_VALUES
@@ -913,8 +851,7 @@ class BlockManifest(WorkflowBlockManifest):
         Literal[tuple(SELECTABLE_MODEL_VERSIONS)],
     ] = Field(
         default="gpt-5.1",
-        description="Model to be used. A model the provider discontinues later "
-        "stays accepted - see `on_selected_model_discontinuation`.",
+        description=f"Model to be used. {MODEL_FIELD_DISCONTINUATION_NOTE}",
         examples=["gpt-6.1-sol", "gpt-6-sol", "gpt-5.1", "$inputs.openai_model"],
         json_schema_extra={
             "values_metadata": MODEL_VERSION_METADATA,
@@ -925,9 +862,10 @@ class BlockManifest(WorkflowBlockManifest):
     ] = Field(
         default=SUBSTITUTE_WITH_SUCCESSOR,
         description="What the block does once OpenAI discontinues the selected "
-        "`model_version`. `substitute_with_successor` runs the model that replaced it. "
-        "`raise_error` fails the step - at workflow compilation for a fixed value, at "
-        "execution for a value provided as input.",
+        "`model_version`. `substitute_with_successor` runs the model that replaced it and "
+        "adjusts settings that model does not accept. `raise_error` fails the step: at "
+        "workflow compilation for a fixed value, at input validation for a value "
+        "provided as workflow input, at execution for a value produced by another step.",
         examples=["substitute_with_successor", "raise_error"],
         json_schema_extra={
             "values_metadata": MODEL_DISCONTINUATION_POLICIES_METADATA,
@@ -1008,13 +946,7 @@ class BlockManifest(WorkflowBlockManifest):
             # overridden, an explicit choice (a literal or a selector) is
             # always honoured.
             self.model_version = TASK_DEFAULT_MODELS[self.task_type]
-        if not is_workflow_selector(self.model_version):
-            effective_model_version = resolve_model_version(
-                self.model_version,
-                on_selected_model_discontinuation=self.on_selected_model_discontinuation,
-            )
-            if effective_model_version != self.model_version:
-                self.model_version = effective_model_version
+        effective_model, effective_parameters = self._effective_model_and_parameters()
         if self.task_type in TASKS_REQUIRING_PROMPT and self.prompt is None:
             raise ValueError(
                 f"`prompt` parameter required to be set for task `{self.task_type}`"
@@ -1067,8 +999,8 @@ class BlockManifest(WorkflowBlockManifest):
                 keypoint_skeletons=keypoint_skeletons,
             )
         validate_reasoning_level(
-            model=self.model_version,
-            level=self.reasoning_effort,
+            model=effective_model,
+            level=effective_parameters["reasoning_effort"],
             levels_by_model=MODEL_REASONING_EFFORT_VALUES,
         )
         return self
@@ -1108,16 +1040,28 @@ class BlockManifest(WorkflowBlockManifest):
     def get_execution_engine_compatibility(cls) -> Optional[str]:
         return ">=1.4.0,<2.0.0"
 
+    def _effective_model_and_parameters(self) -> Tuple[Any, Dict[str, Any]]:
+        """Model and settings the step runs with once discontinuation is applied."""
+        parameters = {
+            "task_type": self.task_type,
+            "reasoning_effort": self.reasoning_effort,
+        }
+        effective_model_and_parameters = apply_model_transition(
+            self.model_version,
+            parameters,
+            transitions=DISCONTINUED_MODEL_TRANSITIONS,
+            policy=self.on_selected_model_discontinuation,
+            provider_name=MODEL_PROVIDER_NAME,
+        )
+
+        return effective_model_and_parameters
+
     def discover_dependent_resources(self) -> Optional[List[DependentResource]]:
-        # A fixed value was already resolved by `validate`; a selector is
-        # resolved once the input value is substituted.
-        return [
-            third_party_model(
-                provider="openai",
-                model_id=self.model_version,
-                model_id_resolver=get_model_successor,
-            )
-        ]
+        # A discontinued fixed value is reported as its successor; a selector
+        # is reported as it is.
+        effective_model, _ = self._effective_model_and_parameters()
+
+        return [third_party_model(provider="openai", model_id=effective_model)]
 
     def discover_work_operations(self) -> List[WorkOperation]:
         return [
@@ -1177,10 +1121,14 @@ class OpenAIBlockV8(WorkflowBlock):
         keypoint_schema: Optional[Dict[str, Any]] = None,
         on_selected_model_discontinuation: str = SUBSTITUTE_WITH_SUCCESSOR,
     ) -> BlockResult:
-        model_version = resolve_model_version(
+        model_version, transitioned_parameters = apply_model_transition(
             model_version,
-            on_selected_model_discontinuation=on_selected_model_discontinuation,
+            {"task_type": task_type, "reasoning_effort": reasoning_effort},
+            transitions=DISCONTINUED_MODEL_TRANSITIONS,
+            policy=on_selected_model_discontinuation,
+            provider_name=MODEL_PROVIDER_NAME,
         )
+        reasoning_effort = transitioned_parameters["reasoning_effort"]
         resolved_output_classes = validate_output_classes(classes, output_classes)
         keypoint_skeletons = (
             resolve_keypoint_skeletons(keypoint_schema, classes=classes)

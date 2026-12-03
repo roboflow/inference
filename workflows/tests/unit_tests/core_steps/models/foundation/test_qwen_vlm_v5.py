@@ -11,6 +11,7 @@ the block hands to them, and their wiring into ``run()``, is checked.
 """
 
 import base64
+import logging
 from typing import Any, Dict, List, Optional
 from unittest.mock import MagicMock
 
@@ -18,7 +19,12 @@ import cv2
 import numpy as np
 import pytest
 from pydantic import ValidationError
+from roboflow_workflows.core_steps.common import model_discontinuation
 from roboflow_workflows.core_steps.common.entities import StepExecutionMode
+from roboflow_workflows.core_steps.common.model_discontinuation import (
+    ModelDiscontinuationError,
+    ModelTransition,
+)
 from roboflow_workflows.core_steps.common.vlm_decoding import (
     build_object_detection_prompt,
 )
@@ -30,13 +36,16 @@ from roboflow_workflows.core_steps.models.foundation.qwen_vlm.v5 import (
     _build_native_prompt,
     _coerce_native_response,
     encode_image_for_qwen_openrouter,
-    get_model_successor,
-    resolve_model_version,
 )
+from roboflow_workflows.errors import RuntimeInputError
 from roboflow_workflows.execution_engine.entities.base import (
     Batch,
     ImageParentMetadata,
     WorkflowImageData,
+)
+from roboflow_workflows.execution_engine.v1.compiler.entities import InputSubstitution
+from roboflow_workflows.execution_engine.v1.executor.runtime_input_validator import (
+    validate_runtime_input,
 )
 
 from tests.unit_tests.core_steps._vlm_prediction_readers import (
@@ -60,11 +69,10 @@ MODEL_REQUIRING_REASONING = "Qwen 3.8 Max"
 # The only model with the `xhigh` reasoning level; it has no `medium`.
 MODEL_WITH_XHIGH_REASONING = "Qwen 4 Max"
 
-# Three models the OpenRouter backend offers. The discontinuation tests pretend
-# OpenRouter retired the first two:
-# RETIRED_MODEL -> ALSO_RETIRED_MODEL -> SERVED_MODEL.
+# Two models the OpenRouter backend offers. The discontinuation tests pretend
+# OpenRouter retired the first one and replaced it with the second.
 RETIRED_MODEL = "Qwen 3.5 Plus 02-15"
-ALSO_RETIRED_MODEL = "Qwen 3.5 Plus"
+RETIRED_MODEL_SLUG = "qwen/qwen3.5-plus-02-15"
 SERVED_MODEL = "Qwen 3.6 Plus"
 SERVED_MODEL_SLUG = "qwen/qwen3.6-plus"
 
@@ -219,14 +227,15 @@ def _run_native_block(
 
 
 @pytest.fixture
-def retired_models(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Pretend OpenRouter retired RETIRED_MODEL and then its first successor."""
+def retired_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pretend OpenRouter retired RETIRED_MODEL in favour of SERVED_MODEL."""
     monkeypatch.setitem(
-        v5.DISCONTINUED_MODEL_SUCCESSORS, RETIRED_MODEL, ALSO_RETIRED_MODEL
+        v5.DISCONTINUED_MODEL_TRANSITIONS,
+        RETIRED_MODEL,
+        ModelTransition(successor=SERVED_MODEL),
     )
-    monkeypatch.setitem(
-        v5.DISCONTINUED_MODEL_SUCCESSORS, ALSO_RETIRED_MODEL, SERVED_MODEL
-    )
+    # The substitution warning is logged once per process; start clean.
+    monkeypatch.setattr(model_discontinuation, "_WARNINGS_EMITTED", set())
 
 
 # --------------------------------------------------------------------------
@@ -971,59 +980,61 @@ def test_fixed_native_model_is_reported_under_its_roboflow_model_id() -> None:
 
 # --------------------------------------------------------------------------
 # Model discontinuation (OpenRouter backend)
+#
+# The mechanism is shared code tested in `common/test_model_discontinuation.py`.
+# These tests cover this block's table, defaults and wiring. The table ships
+# empty, so the `retired_model` fixture pretends OpenRouter retired a model.
+# Only `openrouter_model_version` is covered by the table; the native backend
+# ignores it.
 # --------------------------------------------------------------------------
 
 
-def test_every_discontinued_model_leads_to_a_model_the_block_offers() -> None:
-    # given: the shipped table, which starts empty
-    successors = v5.DISCONTINUED_MODEL_SUCCESSORS
+def test_every_default_model_is_served() -> None:
+    # when
+    default_model = BlockManifest.model_fields["openrouter_model_version"].default
 
-    # then
-    for retired_model in successors:
+    # then: a default must never be a discontinued model
+    assert default_model in v5.OPENROUTER_VARIANT_LABELS
+
+
+def test_every_transition_points_at_a_served_model() -> None:
+    # then: a successor is never a retired model, so there is no chain to follow
+    for retired_model, transition in v5.DISCONTINUED_MODEL_TRANSITIONS.items():
         assert retired_model not in v5.OPENROUTER_VARIANT_LABELS
-        chain = [retired_model]
-        while chain[-1] in successors:
-            assert successors[chain[-1]] not in chain, f"cycle: {chain}"
-            chain.append(successors[chain[-1]])
-        assert chain[-1] in v5.OPENROUTER_VARIANT_LABELS, f"dead end: {chain}"
+        assert transition.successor in v5.OPENROUTER_VARIANT_LABELS
 
 
-def test_served_model_is_kept_under_both_policies(retired_models: None) -> None:
-    # when
-    substituted = resolve_model_version(
-        SERVED_MODEL, on_selected_model_discontinuation="substitute_with_successor"
-    )
-    strict = resolve_model_version(
-        SERVED_MODEL, on_selected_model_discontinuation="raise_error"
-    )
-
-    # then
-    assert (substituted, strict) == (SERVED_MODEL, SERVED_MODEL)
-
-
-def test_discontinued_model_resolves_to_the_last_successor_in_the_chain(
-    retired_models: None,
-) -> None:
-    # when
-    successor = get_model_successor(RETIRED_MODEL)
-    resolved = resolve_model_version(
-        RETIRED_MODEL, on_selected_model_discontinuation="substitute_with_successor"
-    )
-
-    # then
-    assert (successor, resolved) == (SERVED_MODEL, SERVED_MODEL)
-
-
-def test_discontinued_model_raises_under_raise_error(retired_models: None) -> None:
-    # when
-    with pytest.raises(ValueError) as error:
-        resolve_model_version(
-            RETIRED_MODEL, on_selected_model_discontinuation="raise_error"
+def test_every_transition_yields_settings_the_successor_accepts() -> None:
+    # given: every task the OpenRouter backend supports, with the fields each
+    # one requires,
+    # combined with the default reasoning level (field left out) and every
+    # level the field accepts
+    reasoning_settings = [{}] + [
+        {"reasoning_effort": level} for level in v5.REASONING_EFFORT_OPTIONS
+    ]
+    specifications = [
+        _specification(
+            backend="openrouter",
+            task_type=task_type,
+            prompt="describe the image",
+            classes=["cat", "dog"],
+            output_structure={"color": "color of the object"},
+            **reasoning_setting,
         )
+        for task_type in v5.SUPPORTED_TASK_TYPES_LIST
+        for reasoning_setting in reasoning_settings
+    ]
 
-    # then
-    assert f"Model `{RETIRED_MODEL}` was discontinued by OpenRouter" in str(error.value)
-    assert f"its successor is `{SERVED_MODEL}`" in str(error.value)
+    # then: a retired model either compiles or is refused as discontinued;
+    # any other error means the transition needs `adapt_parameters`
+    for retired_model in v5.DISCONTINUED_MODEL_TRANSITIONS:
+        for specification in specifications:
+            try:
+                BlockManifest.model_validate(
+                    {**specification, "openrouter_model_version": retired_model}
+                )
+            except ValidationError as error:
+                assert "was discontinued" in str(error), (retired_model, specification)
 
 
 def test_policy_field_offers_two_named_options() -> None:
@@ -1037,7 +1048,7 @@ def test_policy_field_offers_two_named_options() -> None:
     assert policy_schema["values_metadata"] == {
         "substitute_with_successor": {
             "name": "Substitute with successor",
-            "description": "Run the successor model the block maps the discontinued model to",
+            "description": "Run the model that replaced it, adjusting settings it does not accept",
         },
         "raise_error": {
             "name": "Raise error",
@@ -1054,8 +1065,8 @@ def test_manifest_rejects_an_unknown_policy() -> None:
         )
 
 
-def test_manifest_replaces_a_fixed_discontinued_model_with_its_successor(
-    retired_models: None,
+def test_manifest_keeps_a_fixed_discontinued_model_and_reports_its_successor(
+    retired_model: None,
 ) -> None:
     # when
     manifest = BlockManifest.model_validate(
@@ -1063,13 +1074,13 @@ def test_manifest_replaces_a_fixed_discontinued_model_with_its_successor(
     )
     (resource,) = manifest.discover_dependent_resources()
 
-    # then
-    assert manifest.openrouter_model_version == SERVED_MODEL
+    # then: the saved value is not rewritten; `run()` does the swap
+    assert manifest.openrouter_model_version == RETIRED_MODEL
     assert resource.metadata.model_id == SERVED_MODEL_SLUG
 
 
 def test_manifest_rejects_a_fixed_discontinued_model_under_raise_error(
-    retired_models: None,
+    retired_model: None,
 ) -> None:
     # given
     specification = _specification(
@@ -1084,11 +1095,124 @@ def test_manifest_rejects_a_fixed_discontinued_model_under_raise_error(
 
     # then
     assert f"Model `{RETIRED_MODEL}` was discontinued by OpenRouter" in str(error.value)
+    assert f"its successor is `{SERVED_MODEL}`" in str(error.value)
 
 
-def test_manifest_leaves_a_model_selector_for_resolution_at_execution(
-    retired_models: None,
+def test_manifest_rejects_a_task_the_transition_refuses(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # given: a successor that, unlike the retired model, cannot detect objects
+    def refuse_object_detection(parameters: Dict[str, Any]) -> Dict[str, Any]:
+        if parameters["task_type"] == "object-detection":
+            raise ModelDiscontinuationError(
+                f"Model `{RETIRED_MODEL}` was discontinued by OpenRouter. Its "
+                f"successor `{SERVED_MODEL}` does not support object detection."
+            )
+        return parameters
+
+    monkeypatch.setitem(
+        v5.DISCONTINUED_MODEL_TRANSITIONS,
+        RETIRED_MODEL,
+        ModelTransition(
+            successor=SERVED_MODEL, adapt_parameters=refuse_object_detection
+        ),
+    )
+
+    # when
+    caption_manifest = BlockManifest.model_validate(
+        _specification(
+            backend="openrouter",
+            openrouter_model_version=RETIRED_MODEL,
+            task_type="caption",
+        )
+    )
+    with pytest.raises(ValidationError) as error:
+        BlockManifest.model_validate(
+            _specification(
+                backend="openrouter",
+                openrouter_model_version=RETIRED_MODEL,
+                task_type="object-detection",
+                classes=["cat"],
+            )
+        )
+
+    # then
+    assert caption_manifest.openrouter_model_version == RETIRED_MODEL
+    assert "does not support object detection" in str(error.value)
+
+
+def test_reasoning_level_the_successor_lacks_is_adapted_by_the_transition(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # given: the retired model accepts `xhigh`, its successor does not, and
+    # the transition maps `xhigh` to the successor's highest level
+    def replace_xhigh_with_high(parameters: Dict[str, Any]) -> Dict[str, Any]:
+        if parameters.get("reasoning_effort") == "xhigh":
+            return {**parameters, "reasoning_effort": "high"}
+        return parameters
+
+    monkeypatch.setitem(
+        v5.DISCONTINUED_MODEL_TRANSITIONS,
+        MODEL_WITH_XHIGH_REASONING,
+        ModelTransition(
+            successor=SERVED_MODEL, adapt_parameters=replace_xhigh_with_high
+        ),
+    )
+    client = RecordingPlatformClient(post_response=PROXY_RESPONSE)
+
+    # when
+    manifest = BlockManifest.model_validate(
+        _specification(
+            backend="openrouter",
+            openrouter_model_version=MODEL_WITH_XHIGH_REASONING,
+            reasoning_effort="xhigh",
+        )
+    )
+    _run_block(
+        client,
+        openrouter_model_version=MODEL_WITH_XHIGH_REASONING,
+        reasoning_effort="xhigh",
+    )
+
+    # then: the saved values are kept; the request carries the adapted ones
+    assert manifest.openrouter_model_version == MODEL_WITH_XHIGH_REASONING
+    assert manifest.reasoning_effort == "xhigh"
+    (post,) = client.posts
+    assert post["payload"]["model"] == SERVED_MODEL_SLUG
+    assert post["payload"]["reasoning"] == {"effort": "high"}
+
+
+def test_reasoning_level_the_successor_lacks_is_rejected_without_adaptation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # given: the same retirement, but the transition does not adapt settings
+    monkeypatch.setitem(
+        v5.DISCONTINUED_MODEL_TRANSITIONS,
+        MODEL_WITH_XHIGH_REASONING,
+        ModelTransition(successor=SERVED_MODEL),
+    )
+
+    # when
+    with pytest.raises(ValidationError) as error:
+        BlockManifest.model_validate(
+            _specification(
+                backend="openrouter",
+                openrouter_model_version=MODEL_WITH_XHIGH_REASONING,
+                reasoning_effort="xhigh",
+            )
+        )
+
+    # then: the plain reasoning-level error of the successor, with no word
+    # about the discontinuation. This is the case
+    # `test_every_transition_yields_settings_the_successor_accepts` reports.
+    assert (
+        f"Model {SERVED_MODEL} supports reasoning_effort values "
+        "['none', 'low', 'medium', 'high'], got 'xhigh'." in str(error.value)
+    )
+    assert "was discontinued" not in str(error.value)
+
+
+def test_manifest_leaves_a_model_selector_untouched(retired_model: None) -> None:
     # given
     specification = _specification(
         backend="openrouter",
@@ -1100,34 +1224,86 @@ def test_manifest_leaves_a_model_selector_for_resolution_at_execution(
     manifest = BlockManifest.model_validate(specification)
     (resource,) = manifest.discover_dependent_resources()
 
-    # then
+    # then: the resolver maps a label to its own slug; it does not look up
+    # the successor
     assert manifest.openrouter_model_version == "$inputs.model"
     assert resource.metadata.model_id == "$inputs.model"
-    assert resource.metadata.model_id_resolver(RETIRED_MODEL) == SERVED_MODEL_SLUG
+    assert resource.metadata.model_id_resolver(SERVED_MODEL) == SERVED_MODEL_SLUG
+    assert resource.metadata.model_id_resolver(RETIRED_MODEL) == RETIRED_MODEL_SLUG
 
 
-def test_run_requests_the_successor_of_a_discontinued_input_model(
-    retired_models: None,
+def test_discontinued_workflow_input_is_accepted_under_substitution(
+    retired_model: None,
+) -> None:
+    # given
+    manifest = BlockManifest.model_validate(
+        _specification(backend="openrouter", openrouter_model_version="$inputs.model")
+    )
+
+    # when / then: the engine's input validation does not raise
+    validate_runtime_input(
+        runtime_parameters={"model": RETIRED_MODEL},
+        input_substitutions=[
+            InputSubstitution(
+                input_parameter_name="model",
+                step_manifest=manifest,
+                manifest_property="openrouter_model_version",
+            )
+        ],
+    )
+
+
+def test_discontinued_workflow_input_fails_input_validation_under_raise_error(
+    retired_model: None,
+) -> None:
+    # given
+    manifest = BlockManifest.model_validate(
+        _specification(
+            backend="openrouter",
+            openrouter_model_version="$inputs.model",
+            on_selected_model_discontinuation="raise_error",
+        )
+    )
+
+    # when: the engine validates workflow inputs before any step runs
+    with pytest.raises(RuntimeInputError) as error:
+        validate_runtime_input(
+            runtime_parameters={"model": RETIRED_MODEL},
+            input_substitutions=[
+                InputSubstitution(
+                    input_parameter_name="model",
+                    step_manifest=manifest,
+                    manifest_property="openrouter_model_version",
+                )
+            ],
+        )
+
+    # then
+    assert "was discontinued by OpenRouter" in str(error.value.inner_error)
+
+
+def test_run_requests_the_successor_of_a_discontinued_model(
+    retired_model: None,
 ) -> None:
     # given
     client = RecordingPlatformClient(post_response=PROXY_RESPONSE)
 
-    # when
+    # when: `run()` receives the retired label, fixed or delivered by a selector
     (result,) = _run_block(
         client,
         openrouter_model_version=RETIRED_MODEL,
         on_selected_model_discontinuation="substitute_with_successor",
     )
 
-    # then
+    # then: the request carries the successor's OpenRouter slug
     assert result["output"] == "ok"
     assert [post["payload"]["model"] for post in client.posts] == [SERVED_MODEL_SLUG]
 
 
-def test_run_raises_for_a_discontinued_input_model_under_raise_error(
-    retired_models: None,
+def test_run_raises_under_raise_error_for_a_model_produced_by_another_step(
+    retired_model: None,
 ) -> None:
-    # given
+    # given: a `$steps` selector value is not covered by input validation
     client = RecordingPlatformClient(post_response=PROXY_RESPONSE)
 
     # when
@@ -1142,8 +1318,26 @@ def test_run_raises_for_a_discontinued_input_model_under_raise_error(
     assert client.posts == []
 
 
-def test_native_backend_ignores_the_discontinuation_policy(
-    retired_models: None,
+def test_run_logs_the_substitution_once_across_calls(
+    retired_model: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    # given
+    client = RecordingPlatformClient(post_response=PROXY_RESPONSE)
+
+    # when
+    with caplog.at_level(logging.WARNING):
+        for _ in range(3):
+            _run_block(client, openrouter_model_version=RETIRED_MODEL)
+
+    # then
+    assert [record.getMessage() for record in caplog.records] == [
+        f"Model {RETIRED_MODEL} was discontinued by OpenRouter; "
+        f"running its successor {SERVED_MODEL}."
+    ]
+
+
+def test_native_backend_ignores_the_policy_and_the_transitions(
+    retired_model: None,
 ) -> None:
     # given: the hidden OpenRouter picker still holds a discontinued model
     specification = _specification(

@@ -11,12 +11,15 @@ the block hands to them, and their wiring into ``run()``, is checked.
 """
 
 import base64
+import logging
 from typing import Any, Dict, List, Optional
 
 import cv2
 import numpy as np
 import pytest
 from pydantic import ValidationError
+from roboflow_workflows.core_steps.common import model_discontinuation
+from roboflow_workflows.core_steps.common.model_discontinuation import ModelTransition
 from roboflow_workflows.core_steps.common.openrouter import PROXY_MAX_TOKENS_CEILING
 from roboflow_workflows.core_steps.common.vlm_decoding import (
     build_object_detection_prompt,
@@ -27,8 +30,6 @@ from roboflow_workflows.core_steps.models.foundation.mistral_vlm.v2 import (
     BlockManifest,
     MistralVlmBlockV2,
     encode_image_for_mistral_openrouter,
-    get_model_successor,
-    resolve_model_version,
 )
 from roboflow_workflows.execution_engine.entities.base import (
     Batch,
@@ -49,10 +50,9 @@ SERVED_MODEL = "Mistral Large 4"
 SERVED_MODEL_SLUG = "mistralai/mistral-large-4-0"
 
 # The block offers one model, so there is no offered model to retire. The
-# discontinuation tests use two made-up labels and pretend OpenRouter retired
-# them: RETIRED_MODEL -> ALSO_RETIRED_MODEL -> SERVED_MODEL.
-RETIRED_MODEL = "Mistral Large 2"
-ALSO_RETIRED_MODEL = "Mistral Large 3"
+# discontinuation tests use a made-up label and pretend OpenRouter retired it
+# and replaced it with SERVED_MODEL.
+RETIRED_MODEL = "Mistral Large 3"
 
 PROXY_RESPONSE = {
     "choices": [{"message": {"content": "ok", "reasoning": "thought"}}],
@@ -152,14 +152,15 @@ def _run_block(
 
 
 @pytest.fixture
-def retired_models(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Pretend OpenRouter retired RETIRED_MODEL and then its first successor."""
+def retired_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pretend OpenRouter retired RETIRED_MODEL in favour of SERVED_MODEL."""
     monkeypatch.setitem(
-        v2.DISCONTINUED_MODEL_SUCCESSORS, RETIRED_MODEL, ALSO_RETIRED_MODEL
+        v2.DISCONTINUED_MODEL_TRANSITIONS,
+        RETIRED_MODEL,
+        ModelTransition(successor=SERVED_MODEL),
     )
-    monkeypatch.setitem(
-        v2.DISCONTINUED_MODEL_SUCCESSORS, ALSO_RETIRED_MODEL, SERVED_MODEL
-    )
+    # The substitution warning is logged once per process; start clean.
+    monkeypatch.setattr(model_discontinuation, "_WARNINGS_EMITTED", set())
 
 
 # --------------------------------------------------------------------------
@@ -549,59 +550,68 @@ def test_fixed_model_is_reported_under_its_openrouter_slug() -> None:
 
 # --------------------------------------------------------------------------
 # Model discontinuation
+#
+# The mechanism is shared code tested in `common/test_model_discontinuation.py`.
+# These tests cover this block's table, defaults and wiring. The table ships
+# empty, so the `retired_model` fixture pretends OpenRouter retired a model.
+#
+# The block offers one model and the values `model_version` accepts are fixed
+# when the module is imported, so a test cannot put a retired model into a
+# manifest as a fixed value. Tests that need that are left out here:
+#   * the manifest keeps a fixed discontinued model and reports its successor,
+#   * the manifest rejects a fixed discontinued model under `raise_error`,
+#   * the manifest rejects a task the transition refuses,
+#   * a discontinued workflow input passes / fails input validation,
+#   * a reasoning level the successor lacks is adapted / rejected.
+# A discontinued model reaches `run()` as a plain string, so the `run()` tests
+# below use a made-up retired label.
 # --------------------------------------------------------------------------
 
 
-def test_every_discontinued_model_leads_to_a_model_the_block_offers() -> None:
-    # given: the shipped table, which starts empty
-    successors = v2.DISCONTINUED_MODEL_SUCCESSORS
+def test_every_default_model_is_served() -> None:
+    # when
+    default_model = BlockManifest.model_fields["model_version"].default
 
-    # then
-    for retired_model in successors:
+    # then: a default must never be a discontinued model
+    assert default_model in v2.MODEL_VARIANTS
+
+
+def test_every_transition_points_at_a_served_model() -> None:
+    # then: a successor is never a retired model, so there is no chain to follow
+    for retired_model, transition in v2.DISCONTINUED_MODEL_TRANSITIONS.items():
         assert retired_model not in v2.MODEL_VARIANTS
-        chain = [retired_model]
-        while chain[-1] in successors:
-            assert successors[chain[-1]] not in chain, f"cycle: {chain}"
-            chain.append(successors[chain[-1]])
-        assert chain[-1] in v2.MODEL_VARIANTS, f"dead end: {chain}"
+        assert transition.successor in v2.MODEL_VARIANTS
 
 
-def test_served_model_is_kept_under_both_policies(retired_models: None) -> None:
-    # when
-    substituted = resolve_model_version(
-        SERVED_MODEL, on_selected_model_discontinuation="substitute_with_successor"
-    )
-    strict = resolve_model_version(
-        SERVED_MODEL, on_selected_model_discontinuation="raise_error"
-    )
-
-    # then
-    assert (substituted, strict) == (SERVED_MODEL, SERVED_MODEL)
-
-
-def test_discontinued_model_resolves_to_the_last_successor_in_the_chain(
-    retired_models: None,
-) -> None:
-    # when
-    successor = get_model_successor(RETIRED_MODEL)
-    resolved = resolve_model_version(
-        RETIRED_MODEL, on_selected_model_discontinuation="substitute_with_successor"
-    )
-
-    # then
-    assert (successor, resolved) == (SERVED_MODEL, SERVED_MODEL)
-
-
-def test_discontinued_model_raises_under_raise_error(retired_models: None) -> None:
-    # when
-    with pytest.raises(ValueError) as error:
-        resolve_model_version(
-            RETIRED_MODEL, on_selected_model_discontinuation="raise_error"
+def test_every_transition_yields_settings_the_successor_accepts() -> None:
+    # given: every task the block supports, with the fields each one requires,
+    # combined with the default reasoning level (field left out) and every
+    # level the field accepts
+    reasoning_settings = [{}] + [
+        {"reasoning_effort": level} for level in v2.REASONING_EFFORT_OPTIONS
+    ]
+    specifications = [
+        _specification(
+            task_type=task_type,
+            prompt="describe the image",
+            classes=["cat", "dog"],
+            output_structure={"color": "color of the object"},
+            **reasoning_setting,
         )
+        for task_type in v2.SUPPORTED_TASK_TYPES_LIST
+        for reasoning_setting in reasoning_settings
+    ]
 
-    # then
-    assert f"Model `{RETIRED_MODEL}` was discontinued by OpenRouter" in str(error.value)
-    assert f"its successor is `{SERVED_MODEL}`" in str(error.value)
+    # then: a retired model either compiles or is refused as discontinued;
+    # any other error means the transition needs `adapt_parameters`
+    for retired_model in v2.DISCONTINUED_MODEL_TRANSITIONS:
+        for specification in specifications:
+            try:
+                BlockManifest.model_validate(
+                    {**specification, "model_version": retired_model}
+                )
+            except ValidationError as error:
+                assert "was discontinued" in str(error), (retired_model, specification)
 
 
 def test_policy_field_offers_two_named_options() -> None:
@@ -615,7 +625,7 @@ def test_policy_field_offers_two_named_options() -> None:
     assert policy_schema["values_metadata"] == {
         "substitute_with_successor": {
             "name": "Substitute with successor",
-            "description": "Run the successor model the block maps the discontinued model to",
+            "description": "Run the model that replaced it, adjusting settings it does not accept",
         },
         "raise_error": {
             "name": "Raise error",
@@ -633,25 +643,23 @@ def test_manifest_rejects_an_unknown_policy() -> None:
 
 
 def test_manifest_rejects_a_made_up_discontinued_model_as_a_fixed_value(
-    retired_models: None,
+    retired_model: None,
 ) -> None:
     # given: the values `model_version` accepts are fixed when the module is
     # imported (offered models + the discontinuation table as shipped). The
     # block offers one model, so a test cannot retire an offered model, and a
-    # label added to the table afterwards is not an accepted value. This is
-    # why this file has no "manifest replaces / rejects a fixed discontinued
-    # model" tests; a discontinued model reaches the block through a selector
-    # (see the tests below).
+    # label added to the table afterwards is not an accepted value.
     specification = _specification(model_version=RETIRED_MODEL)
 
-    # when / then
-    with pytest.raises(ValidationError):
+    # when
+    with pytest.raises(ValidationError) as error:
         BlockManifest.model_validate(specification)
 
+    # then: refused as an unknown value, not as a discontinued model
+    assert "was discontinued" not in str(error.value)
 
-def test_manifest_leaves_a_model_selector_for_resolution_at_execution(
-    retired_models: None,
-) -> None:
+
+def test_manifest_leaves_a_model_selector_untouched(retired_model: None) -> None:
     # given
     specification = _specification(
         model_version="$inputs.model", on_selected_model_discontinuation="raise_error"
@@ -661,34 +669,36 @@ def test_manifest_leaves_a_model_selector_for_resolution_at_execution(
     manifest = BlockManifest.model_validate(specification)
     (resource,) = manifest.discover_dependent_resources()
 
-    # then
+    # then: the resolver maps an offered label to its slug; it does not look
+    # up the successor of a retired one
     assert manifest.model_version == "$inputs.model"
     assert resource.metadata.model_id == "$inputs.model"
-    assert resource.metadata.model_id_resolver(RETIRED_MODEL) == SERVED_MODEL_SLUG
+    assert resource.metadata.model_id_resolver(SERVED_MODEL) == SERVED_MODEL_SLUG
+    assert resource.metadata.model_id_resolver(RETIRED_MODEL) is None
 
 
-def test_run_requests_the_successor_of_a_discontinued_input_model(
-    retired_models: None,
+def test_run_requests_the_successor_of_a_discontinued_model(
+    retired_model: None,
 ) -> None:
     # given
     client = RecordingPlatformClient(post_response=PROXY_RESPONSE)
 
-    # when
+    # when: `run()` receives the retired label, delivered by a selector
     (result,) = _run_block(
         client,
         model_version=RETIRED_MODEL,
         on_selected_model_discontinuation="substitute_with_successor",
     )
 
-    # then
+    # then: the request carries the successor's OpenRouter slug
     assert result["output"] == "ok"
     assert [post["payload"]["model"] for post in client.posts] == [SERVED_MODEL_SLUG]
 
 
-def test_run_raises_for_a_discontinued_input_model_under_raise_error(
-    retired_models: None,
+def test_run_raises_under_raise_error_for_a_model_produced_by_another_step(
+    retired_model: None,
 ) -> None:
-    # given
+    # given: a `$steps` selector value is not covered by input validation
     client = RecordingPlatformClient(post_response=PROXY_RESPONSE)
 
     # when
@@ -701,3 +711,21 @@ def test_run_raises_for_a_discontinued_input_model_under_raise_error(
 
     # then: the step failed before any request was sent
     assert client.posts == []
+
+
+def test_run_logs_the_substitution_once_across_calls(
+    retired_model: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    # given
+    client = RecordingPlatformClient(post_response=PROXY_RESPONSE)
+
+    # when
+    with caplog.at_level(logging.WARNING):
+        for _ in range(3):
+            _run_block(client, model_version=RETIRED_MODEL)
+
+    # then
+    assert [record.getMessage() for record in caplog.records] == [
+        f"Model {RETIRED_MODEL} was discontinued by OpenRouter; "
+        f"running its successor {SERVED_MODEL}."
+    ]

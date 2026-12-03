@@ -3,7 +3,7 @@
 Same surface as ``qwen_vlm@v4``, plus
 ``on_selected_model_discontinuation``: a model OpenRouter stops serving stays
 a valid ``openrouter_model_version`` value and is either run on its
-successor from ``DISCONTINUED_MODEL_SUCCESSORS`` or rejected.
+successor from ``DISCONTINUED_MODEL_TRANSITIONS`` or rejected.
 The native backend is not affected.
 
 Like v4, the block decodes the model
@@ -44,8 +44,16 @@ from uuid import uuid4
 import cv2
 import numpy as np
 from pydantic import ConfigDict, Field, field_validator, model_validator
-from roboflow_workflows._compat_names import get_logger
 from roboflow_workflows.core_steps.common.entities import StepExecutionMode
+from roboflow_workflows.core_steps.common.model_discontinuation import (
+    MODEL_DISCONTINUATION_POLICIES_METADATA,
+    MODEL_FIELD_DISCONTINUATION_NOTE,
+    SUBSTITUTE_WITH_SUCCESSOR,
+    ModelTransition,
+    apply_model_transition,
+    list_selectable_models,
+    mark_discontinued_models,
+)
 from roboflow_workflows.core_steps.common.openrouter import (
     PRIVACY_LEVEL_LITERAL,
     PRIVACY_LEVEL_METADATA,
@@ -122,8 +130,6 @@ from inference_sdk import InferenceHTTPClient
 # - OpenRouter model_ids are OpenRouter slugs (e.g. ``qwen/qwen3.7-plus``).
 #   ``reasoning_required`` marks models that reject
 #   ``reasoning: {"enabled": false}`` and must always receive an effort.
-
-logger = get_logger(__name__)
 
 MODEL_VARIANTS: Dict[str, Dict[str, Any]] = {
     # Native — models that run on Roboflow infrastructure.
@@ -275,87 +281,29 @@ OPENROUTER_VARIANT_LABELS = [
 NATIVE_DROPDOWN_LABELS = NATIVE_VARIANT_LABELS + [FINE_TUNED_NATIVE_LABEL]
 NativeModelVersion = Literal[tuple(NATIVE_DROPDOWN_LABELS)]
 
-SUBSTITUTE_WITH_SUCCESSOR = "substitute_with_successor"
-RAISE_ERROR = "raise_error"
+MODEL_PROVIDER_NAME = "OpenRouter"
 
-MODEL_DISCONTINUATION_POLICIES_METADATA = {
-    SUBSTITUTE_WITH_SUCCESSOR: {
-        "name": "Substitute with successor",
-        "description": "Run the successor model the block maps the discontinued model to",
-    },
-    RAISE_ERROR: {
-        "name": "Raise error",
-        "description": "Fail the step, so the model never changes without your decision",
-    },
-}
+# How to retire a model in this block version (no new block version needed):
+#   1. Pick a successor that is served, i.e. present in `MODEL_VARIANTS`. Add it
+#      first if it is missing.
+#   2. Delete the retired model from `MODEL_VARIANTS`.
+#   3. Add `"<retired>": ModelTransition(successor="<successor>")` below. Keys are
+#      the values `openrouter_model_version` takes.
+#   4. If the successor rejects a setting the retired model accepted (reasoning
+#      level, task), add `adapt_parameters`: change the setting, or raise
+#      ModelDiscontinuationError when it cannot be adapted. The test suite tells
+#      you when this is needed.
+#   5. Every entry must point at a served model. If an older entry points at the
+#      model you are retiring now, repoint it and re-check its `adapt_parameters`.
+#   6. If the retired model is a default (`default=`, default-model constants),
+#      move the default to a served model in the same commit.
+#   7. Run tests/unit_tests/core_steps/models/foundation/test_qwen_vlm_v5.py.
+# Do not add models retired before this block version existed.
+DISCONTINUED_MODEL_TRANSITIONS: Dict[str, ModelTransition] = {}
 
-# Placeholder: OpenRouter still serves every model this block version offers.
-# When OpenRouter retires one of them:
-#   1. delete the model from `MODEL_VARIANTS` above,
-#   2. add `"<retired model>": "<successor model>"` below, using the same
-#      values `openrouter_model_version` takes.
-# The retired value stays valid for `openrouter_model_version`, so saved workflows keep
-# compiling, and `on_selected_model_discontinuation` decides what the block
-# does with it. A successor that is retired later gets its own entry: the chain
-# is followed to the model still served. Do not add models retired before this
-# block version existed - no workflow using this version can hold them.
-DISCONTINUED_MODEL_SUCCESSORS: Dict[str, str] = {}
-
-SELECTABLE_MODEL_VERSIONS = [*OPENROUTER_VARIANT_LABELS, *DISCONTINUED_MODEL_SUCCESSORS]
-
-
-def get_model_successor(model_version: str) -> str:
-    """Follow the discontinuation chain to the model OpenRouter still serves.
-
-    Args:
-        model_version: Value of `openrouter_model_version` selected in the workflow.
-
-    Returns:
-        The last successor in ``DISCONTINUED_MODEL_SUCCESSORS``, or
-        ``model_version`` itself when the model is not discontinued.
-    """
-    while model_version in DISCONTINUED_MODEL_SUCCESSORS:
-        model_version = DISCONTINUED_MODEL_SUCCESSORS[model_version]
-
-    return model_version
-
-
-def resolve_model_version(
-    model_version: str,
-    *,
-    on_selected_model_discontinuation: str,
-) -> str:
-    """Pick the model to call, applying the discontinuation policy.
-
-    Args:
-        model_version: Value of `openrouter_model_version` selected in the workflow.
-        on_selected_model_discontinuation: ``substitute_with_successor`` or
-            ``raise_error``.
-
-    Returns:
-        ``model_version`` when OpenRouter still serves it, otherwise its successor.
-
-    Raises:
-        ValueError: If the model is discontinued and the policy is ``raise_error``.
-    """
-    successor = get_model_successor(model_version)
-    if successor == model_version:
-        return model_version
-
-    if on_selected_model_discontinuation == RAISE_ERROR:
-        raise ValueError(
-            f"Model `{model_version}` was discontinued by OpenRouter. Select another "
-            f"model (its successor is `{successor}`) or set "
-            f"`on_selected_model_discontinuation` to `{SUBSTITUTE_WITH_SUCCESSOR}`."
-        )
-
-    logger.warning(
-        "Model `%s` was discontinued by OpenRouter; running its successor `%s`.",
-        model_version,
-        successor,
-    )
-
-    return successor
+SELECTABLE_MODEL_VERSIONS = list_selectable_models(
+    OPENROUTER_VARIANT_LABELS, DISCONTINUED_MODEL_TRANSITIONS
+)
 
 
 OpenRouterModelVersion = Literal[tuple(SELECTABLE_MODEL_VERSIONS)]
@@ -442,18 +390,9 @@ OPENROUTER_MODEL_VERSION_METADATA = attach_reasoning_levels(
 )
 
 # Discontinued models stay in the drop-down data, marked so the UI can hide them.
-OPENROUTER_MODEL_VERSION_METADATA = {
-    **OPENROUTER_MODEL_VERSION_METADATA,
-    **{
-        model: {
-            **OPENROUTER_MODEL_VERSION_METADATA.get(get_model_successor(model), {}),
-            "name": f"{model} (discontinued)",
-            "discontinued": True,
-            "successor": get_model_successor(model),
-        }
-        for model in DISCONTINUED_MODEL_SUCCESSORS
-    },
-}
+OPENROUTER_MODEL_VERSION_METADATA = mark_discontinued_models(
+    OPENROUTER_MODEL_VERSION_METADATA, DISCONTINUED_MODEL_TRANSITIONS
+)
 
 # Fallback effort applied when reasoning is disabled by the user but the
 # selected model rejects `reasoning: {"enabled": false}`.
@@ -1060,7 +999,8 @@ class BlockManifest(OpenRouterBlockManifestMixin):
         default=DEFAULT_OPENROUTER_MODEL_VERSION,
         description=(
             "OpenRouter-hosted Qwen vision variant. The roster is every "
-            "current image-capable Qwen chat model except Qwen 2.5 VL."
+            "current image-capable Qwen chat model except Qwen 2.5 VL. "
+            + MODEL_FIELD_DISCONTINUATION_NOTE
         ),
         examples=[DEFAULT_OPENROUTER_MODEL_VERSION, "Qwen 3.8 Max"],
         json_schema_extra={
@@ -1076,9 +1016,10 @@ class BlockManifest(OpenRouterBlockManifestMixin):
     ] = Field(
         default=SUBSTITUTE_WITH_SUCCESSOR,
         description="What the block does once OpenRouter discontinues the selected "
-        "`openrouter_model_version`. `substitute_with_successor` runs the model that replaced it. "
-        "`raise_error` fails the step - at workflow compilation for a fixed value, at "
-        "execution for a value provided as input.",
+        "`openrouter_model_version`. `substitute_with_successor` runs the model that replaced it and "
+        "adjusts settings that model does not accept. `raise_error` fails the step: at "
+        "workflow compilation for a fixed value, at input validation for a value "
+        "provided as workflow input, at execution for a value produced by another step.",
         examples=["substitute_with_successor", "raise_error"],
         json_schema_extra={
             "values_metadata": MODEL_DISCONTINUATION_POLICIES_METADATA,
@@ -1270,16 +1211,12 @@ class BlockManifest(OpenRouterBlockManifestMixin):
                 "from your workspace."
             )
         if self.backend == "openrouter":
-            if not is_workflow_selector(self.openrouter_model_version):
-                effective_model_version = resolve_model_version(
-                    self.openrouter_model_version,
-                    on_selected_model_discontinuation=self.on_selected_model_discontinuation,
-                )
-                if effective_model_version != self.openrouter_model_version:
-                    self.openrouter_model_version = effective_model_version
+            effective_model, effective_parameters = (
+                self._effective_model_and_parameters()
+            )
             validate_reasoning_level(
-                model=self.openrouter_model_version,
-                level=self.reasoning_effort,
+                model=effective_model,
+                level=effective_parameters["reasoning_effort"],
                 levels_by_model=MODEL_REASONING_LEVELS,
             )
         return self
@@ -1350,6 +1287,22 @@ class BlockManifest(OpenRouterBlockManifestMixin):
         """
         return NATIVE_SUPPORTED_VARIANTS
 
+    def _effective_model_and_parameters(self) -> Tuple[Any, Dict[str, Any]]:
+        """Model and settings the step runs with once discontinuation is applied."""
+        parameters = {
+            "task_type": self.task_type,
+            "reasoning_effort": self.reasoning_effort,
+        }
+        effective_model_and_parameters = apply_model_transition(
+            self.openrouter_model_version,
+            parameters,
+            transitions=DISCONTINUED_MODEL_TRANSITIONS,
+            policy=self.on_selected_model_discontinuation,
+            provider_name=MODEL_PROVIDER_NAME,
+        )
+
+        return effective_model_and_parameters
+
     def discover_dependent_resources(self) -> Optional[List[DependentResource]]:
         # Mirrors the model-id resolution performed in `run()`.
         if self.backend == "openrouter":
@@ -1361,15 +1314,18 @@ class BlockManifest(OpenRouterBlockManifestMixin):
                     third_party_model(
                         provider="openrouter",
                         model_id=self.openrouter_model_version,
-                        model_id_resolver=lambda label: MODEL_VARIANTS[
-                            get_model_successor(label)
-                        ]["model_id"],
+                        model_id_resolver=lambda label: MODEL_VARIANTS[label][
+                            "model_id"
+                        ],
                     )
                 ]
+            # A discontinued fixed value is reported as its successor.
+            effective_model, _ = self._effective_model_and_parameters()
+
             return [
                 third_party_model(
                     provider="openrouter",
-                    model_id=MODEL_VARIANTS[self.openrouter_model_version]["model_id"],
+                    model_id=MODEL_VARIANTS[effective_model]["model_id"],
                 )
             ]
         if self.model_version == FINE_TUNED_NATIVE_LABEL:
@@ -1422,7 +1378,7 @@ class BlockManifest(OpenRouterBlockManifestMixin):
 
 
 class QwenVlmBlockV5(OpenRouterWorkflowBlockBase):
-    """Unified Qwen-VL block v4. Inherits OpenRouter routing/execution from
+    """Unified Qwen-VL block v5. Inherits OpenRouter routing/execution from
     base, uses Qwen-specific prompt building on the OpenRouter path, keeps
     the native local/remote dispatch from v1, and decodes detection and
     classification answers in-block on both backends.
@@ -1492,10 +1448,14 @@ class QwenVlmBlockV5(OpenRouterWorkflowBlockBase):
                     )
                 model_id = variant["model_id"]
         elif backend == "openrouter":
-            openrouter_model_version = resolve_model_version(
+            openrouter_model_version, transitioned_parameters = apply_model_transition(
                 openrouter_model_version,
-                on_selected_model_discontinuation=on_selected_model_discontinuation,
+                {"task_type": task_type, "reasoning_effort": reasoning_effort},
+                transitions=DISCONTINUED_MODEL_TRANSITIONS,
+                policy=on_selected_model_discontinuation,
+                provider_name=MODEL_PROVIDER_NAME,
             )
+            reasoning_effort = transitioned_parameters["reasoning_effort"]
             variant = MODEL_VARIANTS.get(openrouter_model_version)
             if variant is None or variant["backend"] != "openrouter":
                 raise ValueError(

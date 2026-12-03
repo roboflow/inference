@@ -2,7 +2,7 @@
 
 Same surface as v5, plus ``on_selected_model_discontinuation``: a model
 Anthropic retires stays a valid ``model_version`` value and is either run on
-its successor from ``DISCONTINUED_MODEL_SUCCESSORS`` or rejected.
+its successor from ``DISCONTINUED_MODEL_TRANSITIONS`` or rejected.
 
 Like v5, it decodes the model answer inside the block: object-detection
 and classification answers are turned into workflow ``predictions`` next to
@@ -31,7 +31,15 @@ import numpy as np
 import requests
 from anthropic import NOT_GIVEN
 from pydantic import ConfigDict, Field, model_validator
-from roboflow_workflows._compat_names import get_logger
+from roboflow_workflows.core_steps.common.model_discontinuation import (
+    MODEL_DISCONTINUATION_POLICIES_METADATA,
+    MODEL_FIELD_DISCONTINUATION_NOTE,
+    SUBSTITUTE_WITH_SUCCESSOR,
+    ModelTransition,
+    apply_model_transition,
+    list_selectable_models,
+    mark_discontinued_models,
+)
 from roboflow_workflows.core_steps.common.token_usage import (
     TOKEN_OUTPUT_DEFINITIONS,
     parse_responses_api_usage,
@@ -94,8 +102,6 @@ from roboflow_workflows.utils.images import (
     encode_image_to_jpeg_bytes,
     load_image,
 )
-
-logger = get_logger(__name__)
 
 CLAUDE_MODELS = [
     {
@@ -209,102 +215,35 @@ MODEL_VERSION_METADATA = {
     model["id"]: {"name": model["name"]} for model in CLAUDE_MODELS
 }
 
-SUBSTITUTE_WITH_SUCCESSOR = "substitute_with_successor"
-RAISE_ERROR = "raise_error"
+MODEL_PROVIDER_NAME = "Anthropic"
 
-MODEL_DISCONTINUATION_POLICIES_METADATA = {
-    SUBSTITUTE_WITH_SUCCESSOR: {
-        "name": "Substitute with successor",
-        "description": "Run the successor model the block maps the discontinued model to",
-    },
-    RAISE_ERROR: {
-        "name": "Raise error",
-        "description": "Fail the step, so the model never changes without your decision",
-    },
-}
+# How to retire a model in this block version (no new block version needed):
+#   1. Pick a successor that is served, i.e. present in `CLAUDE_MODELS`. Add it
+#      first if it is missing.
+#   2. Delete the retired model from `CLAUDE_MODELS`.
+#   3. Add `"<retired>": ModelTransition(successor="<successor>")` below. Keys are
+#      the values `model_version` takes.
+#   4. If the successor rejects a setting the retired model accepted (reasoning
+#      level, task), add `adapt_parameters`: change the setting, or raise
+#      ModelDiscontinuationError when it cannot be adapted. The test suite tells
+#      you when this is needed.
+#   5. Every entry must point at a served model. If an older entry points at the
+#      model you are retiring now, repoint it and re-check its `adapt_parameters`.
+#   6. If the retired model is a default (`default=`, default-model constants),
+#      move the default to a served model in the same commit.
+#   7. Run tests/unit_tests/core_steps/models/foundation/test_anthropic_claude_v6.py.
+# Do not add models retired before this block version existed.
+DISCONTINUED_MODEL_TRANSITIONS: Dict[str, ModelTransition] = {}
 
-# Placeholder: Anthropic still serves every model this block version offers.
-# When Anthropic retires one of them:
-#   1. delete the model from `CLAUDE_MODELS` above,
-#   2. add `"<retired model>": "<successor model>"` below, using the same
-#      values `model_version` takes.
-# The retired value stays valid for `model_version`, so saved workflows keep
-# compiling, and `on_selected_model_discontinuation` decides what the block
-# does with it. A successor that is retired later gets its own entry: the chain
-# is followed to the model still served. Do not add models retired before this
-# block version existed - no workflow using this version can hold them.
-DISCONTINUED_MODEL_SUCCESSORS: Dict[str, str] = {}
-
-SELECTABLE_MODEL_VERSIONS = [*MODEL_VERSION_IDS, *DISCONTINUED_MODEL_SUCCESSORS]
-
-
-def get_model_successor(model_version: str) -> str:
-    """Follow the discontinuation chain to the model Anthropic still serves.
-
-    Args:
-        model_version: Value of `model_version` selected in the workflow.
-
-    Returns:
-        The last successor in ``DISCONTINUED_MODEL_SUCCESSORS``, or
-        ``model_version`` itself when the model is not discontinued.
-    """
-    while model_version in DISCONTINUED_MODEL_SUCCESSORS:
-        model_version = DISCONTINUED_MODEL_SUCCESSORS[model_version]
-
-    return model_version
-
-
-def resolve_model_version(
-    model_version: str,
-    *,
-    on_selected_model_discontinuation: str,
-) -> str:
-    """Pick the model to call, applying the discontinuation policy.
-
-    Args:
-        model_version: Value of `model_version` selected in the workflow.
-        on_selected_model_discontinuation: ``substitute_with_successor`` or
-            ``raise_error``.
-
-    Returns:
-        ``model_version`` when Anthropic still serves it, otherwise its successor.
-
-    Raises:
-        ValueError: If the model is discontinued and the policy is ``raise_error``.
-    """
-    successor = get_model_successor(model_version)
-    if successor == model_version:
-        return model_version
-
-    if on_selected_model_discontinuation == RAISE_ERROR:
-        raise ValueError(
-            f"Model `{model_version}` was discontinued by Anthropic. Select another "
-            f"model (its successor is `{successor}`) or set "
-            f"`on_selected_model_discontinuation` to `{SUBSTITUTE_WITH_SUCCESSOR}`."
-        )
-
-    logger.warning(
-        "Model `%s` was discontinued by Anthropic; running its successor `%s`.",
-        model_version,
-        successor,
-    )
-
-    return successor
+SELECTABLE_MODEL_VERSIONS = list_selectable_models(
+    MODEL_VERSION_IDS, DISCONTINUED_MODEL_TRANSITIONS
+)
 
 
 # Discontinued models stay in the drop-down data, marked so the UI can hide them.
-MODEL_VERSION_METADATA = {
-    **MODEL_VERSION_METADATA,
-    **{
-        model: {
-            **MODEL_VERSION_METADATA.get(get_model_successor(model), {}),
-            "name": f"{model} (discontinued)",
-            "discontinued": True,
-            "successor": get_model_successor(model),
-        }
-        for model in DISCONTINUED_MODEL_SUCCESSORS
-    },
-}
+MODEL_VERSION_METADATA = mark_discontinued_models(
+    MODEL_VERSION_METADATA, DISCONTINUED_MODEL_TRANSITIONS
+)
 
 MAX_OUTPUT_TOKENS = {model["id"]: model["max_output_tokens"] for model in CLAUDE_MODELS}
 DEFAULT_MAX_OUTPUT_TOKENS = 64000
@@ -502,8 +441,7 @@ class BlockManifest(WorkflowBlockManifest):
         Literal[tuple(SELECTABLE_MODEL_VERSIONS)],
     ] = Field(
         default="claude-sonnet-5-5",
-        description="Model to be used. A model the provider discontinues later "
-        "stays accepted - see `on_selected_model_discontinuation`.",
+        description=f"Model to be used. {MODEL_FIELD_DISCONTINUATION_NOTE}",
         examples=[
             "claude-sonnet-5-5",
             "claude-opus-5-5",
@@ -519,9 +457,10 @@ class BlockManifest(WorkflowBlockManifest):
     ] = Field(
         default=SUBSTITUTE_WITH_SUCCESSOR,
         description="What the block does once Anthropic discontinues the selected "
-        "`model_version`. `substitute_with_successor` runs the model that replaced it. "
-        "`raise_error` fails the step - at workflow compilation for a fixed value, at "
-        "execution for a value provided as input.",
+        "`model_version`. `substitute_with_successor` runs the model that replaced it and "
+        "adjusts settings that model does not accept. `raise_error` fails the step: at "
+        "workflow compilation for a fixed value, at input validation for a value "
+        "provided as workflow input, at execution for a value produced by another step.",
         examples=["substitute_with_successor", "raise_error"],
         json_schema_extra={
             "values_metadata": MODEL_DISCONTINUATION_POLICIES_METADATA,
@@ -575,13 +514,8 @@ class BlockManifest(WorkflowBlockManifest):
 
     @model_validator(mode="after")
     def validate(self) -> "BlockManifest":
-        if not is_workflow_selector(self.model_version):
-            effective_model_version = resolve_model_version(
-                self.model_version,
-                on_selected_model_discontinuation=self.on_selected_model_discontinuation,
-            )
-            if effective_model_version != self.model_version:
-                self.model_version = effective_model_version
+        # Raises when the model is discontinued and may not be substituted.
+        self._effective_model_and_parameters()
         if self.task_type in TASKS_REQUIRING_PROMPT and self.prompt is None:
             raise ValueError(
                 f"`prompt` parameter required to be set for task `{self.task_type}`"
@@ -645,24 +579,41 @@ class BlockManifest(WorkflowBlockManifest):
     def get_execution_engine_compatibility(cls) -> Optional[str]:
         return ">=1.4.0,<2.0.0"
 
+    def _effective_model_and_parameters(self) -> Tuple[Any, Dict[str, Any]]:
+        """Model and settings the step runs with once discontinuation is applied."""
+        parameters = {
+            "task_type": self.task_type,
+        }
+        effective_model_and_parameters = apply_model_transition(
+            self.model_version,
+            parameters,
+            transitions=DISCONTINUED_MODEL_TRANSITIONS,
+            policy=self.on_selected_model_discontinuation,
+            provider_name=MODEL_PROVIDER_NAME,
+        )
+
+        return effective_model_and_parameters
+
     def discover_dependent_resources(self) -> Optional[List[DependentResource]]:
         if is_workflow_selector(self.model_version):
             # Selector returned verbatim; the attached resolver performs the
-            # successor and EXACT_MODEL_VERSIONS lookup once the input value is
-            # substituted. A fixed value was already resolved by `validate`.
+            # EXACT_MODEL_VERSIONS lookup once the input value is substituted.
             return [
                 third_party_model(
                     provider="anthropic",
                     model_id=self.model_version,
-                    model_id_resolver=_resolve_exact_model_version,
+                    model_id_resolver=lambda label: EXACT_MODEL_VERSIONS.get(
+                        label, label
+                    ),
                 )
             ]
+        # A discontinued fixed value is reported as its successor.
+        effective_model, _ = self._effective_model_and_parameters()
+
         return [
             third_party_model(
                 provider="anthropic",
-                model_id=EXACT_MODEL_VERSIONS.get(
-                    self.model_version, self.model_version
-                ),
+                model_id=EXACT_MODEL_VERSIONS.get(effective_model, effective_model),
             )
         ]
 
@@ -679,13 +630,6 @@ class BlockManifest(WorkflowBlockManifest):
         return Discovery[RuntimeRestriction](
             items=[], complete=True, unknown_reasons=[]
         )
-
-
-def _resolve_exact_model_version(label: str) -> str:
-    successor = get_model_successor(label)
-    exact_version = EXACT_MODEL_VERSIONS.get(successor, successor)
-
-    return exact_version
 
 
 class AnthropicClaudeBlockV6(WorkflowBlock):
@@ -727,9 +671,12 @@ class AnthropicClaudeBlockV6(WorkflowBlock):
         api_key: str = "rf_key:account",
         on_selected_model_discontinuation: str = SUBSTITUTE_WITH_SUCCESSOR,
     ) -> BlockResult:
-        model_version = resolve_model_version(
+        model_version, _ = apply_model_transition(
             model_version,
-            on_selected_model_discontinuation=on_selected_model_discontinuation,
+            {"task_type": task_type},
+            transitions=DISCONTINUED_MODEL_TRANSITIONS,
+            policy=on_selected_model_discontinuation,
+            provider_name=MODEL_PROVIDER_NAME,
         )
         inference_images = [i.to_inference_format() for i in images]
         raw_outputs = run_claude_prompting(

@@ -10,6 +10,7 @@ Decoding of model answers is shared code tested in
 
 import base64
 import json
+import logging
 from typing import Any, Dict, List, Optional
 from unittest.mock import MagicMock, Mock, patch
 
@@ -18,6 +19,10 @@ import numpy as np
 import pytest
 import requests
 from pydantic import ValidationError
+from roboflow_workflows.core_steps.common import model_discontinuation
+from roboflow_workflows.core_steps.common.model_discontinuation import (
+    ModelTransition,
+)
 from roboflow_workflows.core_steps.common.vlm_decoding import (
     build_instance_segmentation_prompt,
     build_object_detection_prompt,
@@ -41,11 +46,10 @@ from roboflow_workflows.core_steps.models.foundation.openai.v8 import (
     execute_openai_request,
     get_detection_box_format,
     get_detection_prompt_style,
-    get_model_successor,
-    resolve_model_version,
     serialise_detection_classes,
     validate_output_classes,
 )
+from roboflow_workflows.errors import RuntimeInputError
 from roboflow_workflows.execution_engine.entities.base import (
     Batch,
     ImageParentMetadata,
@@ -55,6 +59,10 @@ from roboflow_workflows.execution_engine.entities.types import (
     INSTANCE_SEGMENTATION_PREDICTION_KIND,
     KEYPOINT_DETECTION_PREDICTION_KIND,
     RLE_INSTANCE_SEGMENTATION_PREDICTION_KIND,
+)
+from roboflow_workflows.execution_engine.v1.compiler.entities import InputSubstitution
+from roboflow_workflows.execution_engine.v1.executor.runtime_input_validator import (
+    validate_runtime_input,
 )
 
 from tests.unit_tests.core_steps._vlm_prediction_readers import (
@@ -78,11 +86,12 @@ STRUCTURED_STYLE_MODEL = "gpt-5.2"
 # Has no `reasoning_effort`.
 PLAIN_STYLE_MODEL = "gpt-4.1"
 
-# Three models the block offers. The discontinuation tests pretend OpenAI
-# retired the first two: RETIRED_MODEL -> ALSO_RETIRED_MODEL -> SERVED_MODEL.
-RETIRED_MODEL = "gpt-4o-mini"
-ALSO_RETIRED_MODEL = "gpt-4.1-nano"
-SERVED_MODEL = "gpt-4.1-mini"
+# Two models the block offers. The discontinuation tests pretend OpenAI
+# retired the first one and replaced it with the second.
+# `reasoning_effort`: minimal, low, medium, high.
+RETIRED_MODEL = "gpt-5"
+# `reasoning_effort`: none, low, medium, high.
+SERVED_MODEL = "gpt-5.1"
 
 KEYPOINT_SCHEMA = {
     "plate": {
@@ -256,6 +265,7 @@ def _run_block(
     reference_examples: Optional[List[dict]] = None,
     image: Optional[WorkflowImageData] = None,
     model_version: str = LEGACY_STYLE_MODEL,
+    reasoning_effort: Optional[str] = None,
     service_tier: Optional[str] = None,
     on_selected_model_discontinuation: str = "substitute_with_successor",
 ) -> List[dict]:
@@ -268,7 +278,7 @@ def _run_block(
         output_structure=None,
         classes=classes,
         model_version=model_version,
-        reasoning_effort=None,
+        reasoning_effort=reasoning_effort,
         image_detail="auto",
         max_tokens=None,
         temperature=None,
@@ -284,15 +294,29 @@ def _run_block(
     return results
 
 
+def _replace_minimal_reasoning_effort_with_low(
+    parameters: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Adapt settings of RETIRED_MODEL for SERVED_MODEL, which has no `minimal`."""
+    if parameters.get("reasoning_effort") == "minimal":
+        return {**parameters, "reasoning_effort": "low"}
+
+    return parameters
+
+
 @pytest.fixture
-def retired_models(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Pretend OpenAI retired RETIRED_MODEL and then its first successor."""
+def retired_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pretend OpenAI retired RETIRED_MODEL in favour of SERVED_MODEL."""
     monkeypatch.setitem(
-        v8.DISCONTINUED_MODEL_SUCCESSORS, RETIRED_MODEL, ALSO_RETIRED_MODEL
+        v8.DISCONTINUED_MODEL_TRANSITIONS,
+        RETIRED_MODEL,
+        ModelTransition(
+            successor=SERVED_MODEL,
+            adapt_parameters=_replace_minimal_reasoning_effort_with_low,
+        ),
     )
-    monkeypatch.setitem(
-        v8.DISCONTINUED_MODEL_SUCCESSORS, ALSO_RETIRED_MODEL, SERVED_MODEL
-    )
+    # The substitution warning is logged once per process; start clean.
+    monkeypatch.setattr(model_discontinuation, "_WARNINGS_EMITTED", set())
 
 
 # --------------------------------------------------------------------------
@@ -1534,59 +1558,69 @@ def test_fixed_model_is_reported_as_an_openai_model() -> None:
 
 # --------------------------------------------------------------------------
 # Model discontinuation
+#
+# The mechanism is shared code tested in `common/test_model_discontinuation.py`.
+# These tests cover this block's table, defaults and wiring. The table ships
+# empty, so the `retired_model` fixture pretends OpenAI retired a model.
 # --------------------------------------------------------------------------
 
 
-def test_every_discontinued_model_leads_to_a_model_the_block_offers() -> None:
-    # given: the shipped table, which starts empty
-    successors = v8.DISCONTINUED_MODEL_SUCCESSORS
+def _settings_rejected_without_naming_the_discontinuation(
+    retired_model: str,
+) -> List[tuple]:
+    """List the (task, reasoning effort) pairs a retired model fails plainly on.
 
-    # then
-    for retired_model in successors:
+    Every task the block supports is tried with the fields it requires and with
+    every reasoning effort, unset included. A pair is listed when the manifest
+    rejects it with an error that does not say the model was discontinued.
+    """
+    rejected_settings = []
+    for task_type in v8.SUPPORTED_TASK_TYPES_LIST:
+        for reasoning_effort in [None, *v8.REASONING_EFFORT_VALUES]:
+            specification = _specification(
+                model_version=retired_model,
+                task_type=task_type,
+                prompt="describe the image",
+                classes=["plate"],
+                output_structure={"color": "color of the object"},
+                keypoint_schema=KEYPOINT_SCHEMA,
+                reasoning_effort=reasoning_effort,
+            )
+            try:
+                BlockManifest.model_validate(specification)
+            except ValidationError as error:
+                if "was discontinued" not in str(error):
+                    rejected_settings.append((task_type, reasoning_effort))
+
+    return rejected_settings
+
+
+def test_every_default_model_is_served() -> None:
+    # when
+    default_model = BlockManifest.model_fields["model_version"].default
+    task_default_models = list(TASK_DEFAULT_MODELS.values())
+
+    # then: a default must never be a discontinued model
+    assert default_model in v8.MODEL_VERSION_IDS
+    for task_default_model in task_default_models:
+        assert task_default_model in v8.MODEL_VERSION_IDS
+
+
+def test_every_transition_points_at_a_served_model() -> None:
+    # then: a successor is never a retired model, so there is no chain to follow
+    for retired_model, transition in v8.DISCONTINUED_MODEL_TRANSITIONS.items():
         assert retired_model not in v8.MODEL_VERSION_IDS
-        chain = [retired_model]
-        while chain[-1] in successors:
-            assert successors[chain[-1]] not in chain, f"cycle: {chain}"
-            chain.append(successors[chain[-1]])
-        assert chain[-1] in v8.MODEL_VERSION_IDS, f"dead end: {chain}"
+        assert transition.successor in v8.MODEL_VERSION_IDS
 
 
-def test_served_model_is_kept_under_both_policies(retired_models: None) -> None:
-    # when
-    substituted = resolve_model_version(
-        SERVED_MODEL, on_selected_model_discontinuation="substitute_with_successor"
-    )
-    strict = resolve_model_version(
-        SERVED_MODEL, on_selected_model_discontinuation="raise_error"
-    )
-
-    # then
-    assert (substituted, strict) == (SERVED_MODEL, SERVED_MODEL)
-
-
-def test_discontinued_model_resolves_to_the_last_successor_in_the_chain(
-    retired_models: None,
-) -> None:
-    # when
-    successor = get_model_successor(RETIRED_MODEL)
-    resolved = resolve_model_version(
-        RETIRED_MODEL, on_selected_model_discontinuation="substitute_with_successor"
-    )
-
-    # then
-    assert (successor, resolved) == (SERVED_MODEL, SERVED_MODEL)
-
-
-def test_discontinued_model_raises_under_raise_error(retired_models: None) -> None:
-    # when
-    with pytest.raises(ValueError) as error:
-        resolve_model_version(
-            RETIRED_MODEL, on_selected_model_discontinuation="raise_error"
-        )
-
-    # then
-    assert f"Model `{RETIRED_MODEL}` was discontinued by OpenAI" in str(error.value)
-    assert f"its successor is `{SERVED_MODEL}`" in str(error.value)
+def test_every_transition_yields_settings_the_successor_accepts() -> None:
+    # then: with a retired model, every task and reasoning effort either
+    # compiles or is refused as discontinued; any other error means the
+    # transition needs `adapt_parameters`
+    for retired_model in v8.DISCONTINUED_MODEL_TRANSITIONS:
+        assert (
+            _settings_rejected_without_naming_the_discontinuation(retired_model) == []
+        ), retired_model
 
 
 def test_policy_field_offers_two_named_options() -> None:
@@ -1600,7 +1634,7 @@ def test_policy_field_offers_two_named_options() -> None:
     assert policy_schema["values_metadata"] == {
         "substitute_with_successor": {
             "name": "Substitute with successor",
-            "description": "Run the successor model the block maps the discontinued model to",
+            "description": "Run the model that replaced it, adjusting settings it does not accept",
         },
         "raise_error": {
             "name": "Raise error",
@@ -1617,20 +1651,20 @@ def test_manifest_rejects_an_unknown_policy() -> None:
         )
 
 
-def test_manifest_replaces_a_fixed_discontinued_model_with_its_successor(
-    retired_models: None,
+def test_manifest_keeps_a_fixed_discontinued_model_and_reports_its_successor(
+    retired_model: None,
 ) -> None:
     # when
     manifest = BlockManifest.model_validate(_specification(model_version=RETIRED_MODEL))
     (resource,) = manifest.discover_dependent_resources()
 
-    # then
-    assert manifest.model_version == SERVED_MODEL
+    # then: the saved value is not rewritten; `run()` does the swap
+    assert manifest.model_version == RETIRED_MODEL
     assert resource.metadata.model_id == SERVED_MODEL
 
 
 def test_manifest_rejects_a_fixed_discontinued_model_under_raise_error(
-    retired_models: None,
+    retired_model: None,
 ) -> None:
     # given
     specification = _specification(
@@ -1643,11 +1677,10 @@ def test_manifest_rejects_a_fixed_discontinued_model_under_raise_error(
 
     # then
     assert f"Model `{RETIRED_MODEL}` was discontinued by OpenAI" in str(error.value)
+    assert f"its successor is `{SERVED_MODEL}`" in str(error.value)
 
 
-def test_manifest_leaves_a_model_selector_for_resolution_at_execution(
-    retired_models: None,
-) -> None:
+def test_manifest_leaves_a_model_selector_untouched(retired_model: None) -> None:
     # given
     specification = _specification(
         model_version="$inputs.model", on_selected_model_discontinuation="raise_error"
@@ -1660,16 +1693,64 @@ def test_manifest_leaves_a_model_selector_for_resolution_at_execution(
     # then
     assert manifest.model_version == "$inputs.model"
     assert resource.metadata.model_id == "$inputs.model"
-    assert resource.metadata.model_id_resolver(RETIRED_MODEL) == SERVED_MODEL
 
 
-def test_run_requests_the_successor_of_a_discontinued_input_model(
-    retired_models: None,
+def test_discontinued_workflow_input_is_accepted_under_substitution(
+    retired_model: None,
+) -> None:
+    # given
+    manifest = BlockManifest.model_validate(
+        _specification(model_version="$inputs.model")
+    )
+
+    # when / then: the engine's input validation does not raise
+    validate_runtime_input(
+        runtime_parameters={"model": RETIRED_MODEL},
+        input_substitutions=[
+            InputSubstitution(
+                input_parameter_name="model",
+                step_manifest=manifest,
+                manifest_property="model_version",
+            )
+        ],
+    )
+
+
+def test_discontinued_workflow_input_fails_input_validation_under_raise_error(
+    retired_model: None,
+) -> None:
+    # given
+    manifest = BlockManifest.model_validate(
+        _specification(
+            model_version="$inputs.model",
+            on_selected_model_discontinuation="raise_error",
+        )
+    )
+
+    # when: the engine validates workflow inputs before any step runs
+    with pytest.raises(RuntimeInputError) as error:
+        validate_runtime_input(
+            runtime_parameters={"model": RETIRED_MODEL},
+            input_substitutions=[
+                InputSubstitution(
+                    input_parameter_name="model",
+                    step_manifest=manifest,
+                    manifest_property="model_version",
+                )
+            ],
+        )
+
+    # then
+    assert "was discontinued by OpenAI" in str(error.value.inner_error)
+
+
+def test_run_requests_the_successor_of_a_discontinued_model(
+    retired_model: None,
 ) -> None:
     # given
     client = RecordingPlatformClient(post_response=PROXY_RESPONSE)
 
-    # when
+    # when: `run()` receives the retired value, fixed or delivered by a selector
     (result,) = _run_block(
         client,
         model_version=RETIRED_MODEL,
@@ -1681,10 +1762,10 @@ def test_run_requests_the_successor_of_a_discontinued_input_model(
     assert [post["payload"]["model"] for post in client.posts] == [SERVED_MODEL]
 
 
-def test_run_raises_for_a_discontinued_input_model_under_raise_error(
-    retired_models: None,
+def test_run_raises_under_raise_error_for_a_model_produced_by_another_step(
+    retired_model: None,
 ) -> None:
-    # given
+    # given: a `$steps` selector value is not covered by input validation
     client = RecordingPlatformClient(post_response=PROXY_RESPONSE)
 
     # when
@@ -1697,3 +1778,144 @@ def test_run_raises_for_a_discontinued_input_model_under_raise_error(
 
     # then: the step failed before any request was sent
     assert client.posts == []
+
+
+def test_run_logs_the_substitution_once_across_calls(
+    retired_model: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    # given
+    client = RecordingPlatformClient(post_response=PROXY_RESPONSE)
+
+    # when
+    with caplog.at_level(logging.WARNING):
+        for _ in range(3):
+            _run_block(client, model_version=RETIRED_MODEL)
+
+    # then
+    assert [record.getMessage() for record in caplog.records] == [
+        f"Model {RETIRED_MODEL} was discontinued by OpenAI; "
+        f"running its successor {SERVED_MODEL}."
+    ]
+
+
+def test_run_passes_a_model_value_that_is_not_a_string_to_the_request() -> None:
+    # given: a `$steps` selector can deliver any value, a list included
+    client = RecordingPlatformClient(post_response=PROXY_RESPONSE)
+
+    # when
+    with pytest.raises(TypeError, match="unhashable type: 'list'"):
+        _run_block(client, model_version=["x"])
+
+    # then: the transition lookup let the value through and the request was
+    # sent. The error comes later, from `get_detection_box_format()`, which
+    # uses the model as a dictionary key - the same failure as in the v7 block.
+    assert [post["payload"]["model"] for post in client.posts] == [["x"]]
+
+
+def test_fixed_reasoning_effort_is_adapted_for_the_successor(
+    retired_model: None,
+) -> None:
+    # given: `minimal` suits the retired model but not its successor
+    specification = _specification(
+        model_version=RETIRED_MODEL, reasoning_effort="minimal"
+    )
+    client = RecordingPlatformClient(post_response=PROXY_RESPONSE)
+
+    # when
+    manifest = BlockManifest.model_validate(specification)
+    _run_block(client, model_version=RETIRED_MODEL, reasoning_effort="minimal")
+
+    # then: the saved values are not rewritten; `run()` adapts them
+    assert manifest.model_version == RETIRED_MODEL
+    assert manifest.reasoning_effort == "minimal"
+    (post,) = client.posts
+    assert post["payload"]["model"] == SERVED_MODEL
+    assert post["payload"]["reasoning"] == {"effort": "low"}
+
+
+def test_reasoning_effort_from_workflow_input_is_adapted_for_the_successor(
+    retired_model: None,
+) -> None:
+    # given
+    manifest = BlockManifest.model_validate(
+        _specification(model_version=RETIRED_MODEL, reasoning_effort="$inputs.effort")
+    )
+    client = RecordingPlatformClient(post_response=PROXY_RESPONSE)
+
+    # when: the engine's input validation does not raise, then the step runs
+    validate_runtime_input(
+        runtime_parameters={"effort": "minimal"},
+        input_substitutions=[
+            InputSubstitution(
+                input_parameter_name="effort",
+                step_manifest=manifest,
+                manifest_property="reasoning_effort",
+            )
+        ],
+    )
+    _run_block(client, model_version=RETIRED_MODEL, reasoning_effort="minimal")
+
+    # then
+    (post,) = client.posts
+    assert post["payload"]["model"] == SERVED_MODEL
+    assert post["payload"]["reasoning"] == {"effort": "low"}
+
+
+def test_fixed_reasoning_effort_is_adapted_for_a_model_from_workflow_input(
+    retired_model: None,
+) -> None:
+    # given
+    manifest = BlockManifest.model_validate(
+        _specification(model_version="$inputs.model", reasoning_effort="minimal")
+    )
+    client = RecordingPlatformClient(post_response=PROXY_RESPONSE)
+
+    # when: the engine's input validation does not raise, then the step runs
+    validate_runtime_input(
+        runtime_parameters={"model": RETIRED_MODEL},
+        input_substitutions=[
+            InputSubstitution(
+                input_parameter_name="model",
+                step_manifest=manifest,
+                manifest_property="model_version",
+            )
+        ],
+    )
+    _run_block(client, model_version=RETIRED_MODEL, reasoning_effort="minimal")
+
+    # then
+    (post,) = client.posts
+    assert post["payload"]["model"] == SERVED_MODEL
+    assert post["payload"]["reasoning"] == {"effort": "low"}
+
+
+def test_manifest_rejects_a_reasoning_effort_the_transition_does_not_adapt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # given: the same retirement, declared without `adapt_parameters`
+    monkeypatch.setitem(
+        v8.DISCONTINUED_MODEL_TRANSITIONS,
+        RETIRED_MODEL,
+        ModelTransition(successor=SERVED_MODEL),
+    )
+    specification = _specification(
+        model_version=RETIRED_MODEL, reasoning_effort="minimal"
+    )
+
+    # when
+    with pytest.raises(ValidationError) as error:
+        BlockManifest.model_validate(specification)
+    rejected_settings = _settings_rejected_without_naming_the_discontinuation(
+        RETIRED_MODEL
+    )
+
+    # then: the plain reasoning-level error of the successor, which says
+    # nothing about the discontinuation. This is the failure that
+    # `test_every_transition_yields_settings_the_successor_accepts` reports
+    # to the maintainer who retires a model.
+    assert (
+        f"Model {SERVED_MODEL} supports reasoning_effort values "
+        "['none', 'low', 'medium', 'high'], got 'minimal'"
+    ) in str(error.value)
+    assert "was discontinued" not in str(error.value)
+    assert ("unconstrained", "minimal") in rejected_settings

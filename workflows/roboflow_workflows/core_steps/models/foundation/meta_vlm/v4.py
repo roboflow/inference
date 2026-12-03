@@ -3,7 +3,7 @@
 Same surface as ``meta_vlm@v3``, plus
 ``on_selected_model_discontinuation``: a model OpenRouter stops serving stays
 a valid ``model_version`` value and is either run on its
-successor from ``DISCONTINUED_MODEL_SUCCESSORS`` or rejected.
+successor from ``DISCONTINUED_MODEL_TRANSITIONS`` or rejected.
 
 Like v3, the block decodes the model
 answer: ``predictions``, ``error_status`` and ``inference_id`` outputs sit
@@ -19,13 +19,21 @@ on its own block.
 
 import base64
 import json
-from typing import Any, Dict, List, Literal, Optional, Type, Union
+from typing import Any, Dict, List, Literal, Optional, Tuple, Type, Union
 from uuid import uuid4
 
 import cv2
 import numpy as np
 from pydantic import ConfigDict, Field, field_validator, model_validator
-from roboflow_workflows._compat_names import get_logger
+from roboflow_workflows.core_steps.common.model_discontinuation import (
+    MODEL_DISCONTINUATION_POLICIES_METADATA,
+    MODEL_FIELD_DISCONTINUATION_NOTE,
+    SUBSTITUTE_WITH_SUCCESSOR,
+    ModelTransition,
+    apply_model_transition,
+    list_selectable_models,
+    mark_discontinued_models,
+)
 from roboflow_workflows.core_steps.common.openrouter import (
     PRIVACY_LEVEL_LITERAL,
     PRIVACY_LEVEL_METADATA,
@@ -81,8 +89,6 @@ from roboflow_workflows.utils.images import encode_image_to_jpeg_bytes
 # Spark and Wonder `none` is HTTP 400. Glimmer has no `minimal`.
 # Wonder probed live on 2026-10-13: `none` rejected ("Reasoning is
 # mandatory for this endpoint"), `minimal` through `xhigh` accepted.
-logger = get_logger(__name__)
-
 MODEL_VARIANTS: Dict[str, Dict[str, Any]] = {
     "Muse Ember": {
         "model_id": "meta/muse-ember",
@@ -125,102 +131,35 @@ MODEL_VERSION_METADATA = attach_reasoning_levels(
     MODEL_REASONING_LEVELS,
 )
 
-SUBSTITUTE_WITH_SUCCESSOR = "substitute_with_successor"
-RAISE_ERROR = "raise_error"
+MODEL_PROVIDER_NAME = "OpenRouter"
 
-MODEL_DISCONTINUATION_POLICIES_METADATA = {
-    SUBSTITUTE_WITH_SUCCESSOR: {
-        "name": "Substitute with successor",
-        "description": "Run the successor model the block maps the discontinued model to",
-    },
-    RAISE_ERROR: {
-        "name": "Raise error",
-        "description": "Fail the step, so the model never changes without your decision",
-    },
-}
+# How to retire a model in this block version (no new block version needed):
+#   1. Pick a successor that is served, i.e. present in `MODEL_VARIANTS`. Add it
+#      first if it is missing.
+#   2. Delete the retired model from `MODEL_VARIANTS`.
+#   3. Add `"<retired>": ModelTransition(successor="<successor>")` below. Keys are
+#      the values `model_version` takes.
+#   4. If the successor rejects a setting the retired model accepted (reasoning
+#      level, task), add `adapt_parameters`: change the setting, or raise
+#      ModelDiscontinuationError when it cannot be adapted. The test suite tells
+#      you when this is needed.
+#   5. Every entry must point at a served model. If an older entry points at the
+#      model you are retiring now, repoint it and re-check its `adapt_parameters`.
+#   6. If the retired model is a default (`default=`, default-model constants),
+#      move the default to a served model in the same commit.
+#   7. Run tests/unit_tests/core_steps/models/foundation/test_meta_vlm_v4.py.
+# Do not add models retired before this block version existed.
+DISCONTINUED_MODEL_TRANSITIONS: Dict[str, ModelTransition] = {}
 
-# Placeholder: OpenRouter still serves every model this block version offers.
-# When OpenRouter retires one of them:
-#   1. delete the model from `MODEL_VARIANTS` above,
-#   2. add `"<retired model>": "<successor model>"` below, using the same
-#      values `model_version` takes.
-# The retired value stays valid for `model_version`, so saved workflows keep
-# compiling, and `on_selected_model_discontinuation` decides what the block
-# does with it. A successor that is retired later gets its own entry: the chain
-# is followed to the model still served. Do not add models retired before this
-# block version existed - no workflow using this version can hold them.
-DISCONTINUED_MODEL_SUCCESSORS: Dict[str, str] = {}
-
-SELECTABLE_MODEL_VERSIONS = [*MODEL_VARIANTS, *DISCONTINUED_MODEL_SUCCESSORS]
-
-
-def get_model_successor(model_version: str) -> str:
-    """Follow the discontinuation chain to the model OpenRouter still serves.
-
-    Args:
-        model_version: Value of `model_version` selected in the workflow.
-
-    Returns:
-        The last successor in ``DISCONTINUED_MODEL_SUCCESSORS``, or
-        ``model_version`` itself when the model is not discontinued.
-    """
-    while model_version in DISCONTINUED_MODEL_SUCCESSORS:
-        model_version = DISCONTINUED_MODEL_SUCCESSORS[model_version]
-
-    return model_version
-
-
-def resolve_model_version(
-    model_version: str,
-    *,
-    on_selected_model_discontinuation: str,
-) -> str:
-    """Pick the model to call, applying the discontinuation policy.
-
-    Args:
-        model_version: Value of `model_version` selected in the workflow.
-        on_selected_model_discontinuation: ``substitute_with_successor`` or
-            ``raise_error``.
-
-    Returns:
-        ``model_version`` when OpenRouter still serves it, otherwise its successor.
-
-    Raises:
-        ValueError: If the model is discontinued and the policy is ``raise_error``.
-    """
-    successor = get_model_successor(model_version)
-    if successor == model_version:
-        return model_version
-
-    if on_selected_model_discontinuation == RAISE_ERROR:
-        raise ValueError(
-            f"Model `{model_version}` was discontinued by OpenRouter. Select another "
-            f"model (its successor is `{successor}`) or set "
-            f"`on_selected_model_discontinuation` to `{SUBSTITUTE_WITH_SUCCESSOR}`."
-        )
-
-    logger.warning(
-        "Model `%s` was discontinued by OpenRouter; running its successor `%s`.",
-        model_version,
-        successor,
-    )
-
-    return successor
+SELECTABLE_MODEL_VERSIONS = list_selectable_models(
+    MODEL_VARIANTS, DISCONTINUED_MODEL_TRANSITIONS
+)
 
 
 # Discontinued models stay in the drop-down data, marked so the UI can hide them.
-MODEL_VERSION_METADATA = {
-    **MODEL_VERSION_METADATA,
-    **{
-        model: {
-            **MODEL_VERSION_METADATA.get(get_model_successor(model), {}),
-            "name": f"{model} (discontinued)",
-            "discontinued": True,
-            "successor": get_model_successor(model),
-        }
-        for model in DISCONTINUED_MODEL_SUCCESSORS
-    },
-}
+MODEL_VERSION_METADATA = mark_discontinued_models(
+    MODEL_VERSION_METADATA, DISCONTINUED_MODEL_TRANSITIONS
+)
 
 ModelVersion = Literal[tuple(SELECTABLE_MODEL_VERSIONS)]
 DEFAULT_MODEL_VERSION = "Muse Wonder"
@@ -611,7 +550,7 @@ class BlockManifest(OpenRouterBlockManifestMixin):
     images: Selector(kind=[IMAGE_KIND]) = ImageInputField
     model_version: Union[Selector(kind=[STRING_KIND]), ModelVersion] = Field(
         default=DEFAULT_MODEL_VERSION,
-        description="Model to be used",
+        description=f"Model to be used. {MODEL_FIELD_DISCONTINUATION_NOTE}",
         examples=[DEFAULT_MODEL_VERSION],
         json_schema_extra={
             "values_metadata": MODEL_VERSION_METADATA,
@@ -622,9 +561,10 @@ class BlockManifest(OpenRouterBlockManifestMixin):
     ] = Field(
         default=SUBSTITUTE_WITH_SUCCESSOR,
         description="What the block does once OpenRouter discontinues the selected "
-        "`model_version`. `substitute_with_successor` runs the model that replaced it. "
-        "`raise_error` fails the step - at workflow compilation for a fixed value, at "
-        "execution for a value provided as input.",
+        "`model_version`. `substitute_with_successor` runs the model that replaced it and "
+        "adjusts settings that model does not accept. `raise_error` fails the step: at "
+        "workflow compilation for a fixed value, at input validation for a value "
+        "provided as workflow input, at execution for a value produced by another step.",
         examples=["substitute_with_successor", "raise_error"],
         json_schema_extra={
             "values_metadata": MODEL_DISCONTINUATION_POLICIES_METADATA,
@@ -733,13 +673,7 @@ class BlockManifest(OpenRouterBlockManifestMixin):
 
     @model_validator(mode="after")
     def validate(self) -> "BlockManifest":
-        if not is_workflow_selector(self.model_version):
-            effective_model_version = resolve_model_version(
-                self.model_version,
-                on_selected_model_discontinuation=self.on_selected_model_discontinuation,
-            )
-            if effective_model_version != self.model_version:
-                self.model_version = effective_model_version
+        effective_model, effective_parameters = self._effective_model_and_parameters()
         validate_task_type_required_fields(
             task_type=self.task_type,
             prompt=self.prompt,
@@ -747,8 +681,8 @@ class BlockManifest(OpenRouterBlockManifestMixin):
             output_structure=self.output_structure,
         )
         validate_reasoning_level(
-            model=self.model_version,
-            level=self.reasoning_effort,
+            model=effective_model,
+            level=effective_parameters["reasoning_effort"],
             levels_by_model=MODEL_REASONING_LEVELS,
         )
         return self
@@ -809,21 +743,38 @@ class BlockManifest(OpenRouterBlockManifestMixin):
     def get_execution_engine_compatibility(cls) -> Optional[str]:
         return ">=1.3.0,<2.0.0"
 
+    def _effective_model_and_parameters(self) -> Tuple[Any, Dict[str, Any]]:
+        """Model and settings the step runs with once discontinuation is applied."""
+        parameters = {
+            "task_type": self.task_type,
+            "reasoning_effort": self.reasoning_effort,
+        }
+        effective_model_and_parameters = apply_model_transition(
+            self.model_version,
+            parameters,
+            transitions=DISCONTINUED_MODEL_TRANSITIONS,
+            policy=self.on_selected_model_discontinuation,
+            provider_name=MODEL_PROVIDER_NAME,
+        )
+
+        return effective_model_and_parameters
+
     def discover_dependent_resources(self) -> Optional[List[DependentResource]]:
         if is_workflow_selector(self.model_version):
             return [
                 third_party_model(
                     provider="openrouter",
                     model_id=self.model_version,
-                    model_id_resolver=lambda label: MODEL_IDS.get(
-                        get_model_successor(label)
-                    ),
+                    model_id_resolver=lambda label: MODEL_IDS.get(label),
                 )
             ]
+        # A discontinued fixed value is reported as its successor.
+        effective_model, _ = self._effective_model_and_parameters()
+
         return [
             third_party_model(
                 provider="openrouter",
-                model_id=MODEL_IDS[self.model_version],
+                model_id=MODEL_IDS[effective_model],
             )
         ]
 
@@ -867,10 +818,14 @@ class MetaVlmBlockV4(OpenRouterWorkflowBlockBase):
         max_concurrent_requests: Optional[int],
         on_selected_model_discontinuation: str = SUBSTITUTE_WITH_SUCCESSOR,
     ) -> BlockResult:
-        model_version = resolve_model_version(
+        model_version, transitioned_parameters = apply_model_transition(
             model_version,
-            on_selected_model_discontinuation=on_selected_model_discontinuation,
+            {"task_type": task_type, "reasoning_effort": reasoning_effort},
+            transitions=DISCONTINUED_MODEL_TRANSITIONS,
+            policy=on_selected_model_discontinuation,
+            provider_name=MODEL_PROVIDER_NAME,
         )
+        reasoning_effort = transitioned_parameters["reasoning_effort"]
         model_id = MODEL_IDS.get(model_version)
         if model_id is None:
             raise ValueError(
