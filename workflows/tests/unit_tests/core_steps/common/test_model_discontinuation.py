@@ -10,13 +10,13 @@ from typing import Any, Dict
 import pytest
 from roboflow_workflows.core_steps.common import model_discontinuation
 from roboflow_workflows.core_steps.common.model_discontinuation import (
-    ModelDiscontinuationError,
     ModelTransition,
     apply_model_transition,
     list_selectable_models,
     mark_discontinued_models,
     resolve_selector_fed_model,
 )
+from roboflow_workflows.errors import ModelDiscontinuationError
 
 RETIRED_MODEL = "model-1"
 SERVED_MODEL = "model-2"

@@ -20,7 +20,6 @@ import pytest
 from pydantic import ValidationError
 from roboflow_workflows.core_steps.common import model_discontinuation
 from roboflow_workflows.core_steps.common.model_discontinuation import (
-    ModelDiscontinuationError,
     ModelTransition,
 )
 from roboflow_workflows.core_steps.common.vlm_decoding import (
@@ -33,7 +32,7 @@ from roboflow_workflows.core_steps.models.foundation.meta_vlm.v4 import (
     MetaVlmBlockV4,
     encode_image_for_muse_openrouter,
 )
-from roboflow_workflows.errors import RuntimeInputError
+from roboflow_workflows.errors import ModelDiscontinuationError, RuntimeInputError
 from roboflow_workflows.execution_engine.entities.base import (
     Batch,
     ImageParentMetadata,

@@ -471,11 +471,9 @@ require_enterprise_blocks_plugin()
 
 import cv2  # noqa: E402
 import numpy as np  # noqa: E402
-from roboflow_workflows.core_steps.common.model_discontinuation import (  # noqa: E402
-    ModelDiscontinuationError,
-)
 from roboflow_workflows.errors import (  # noqa: E402
     ClientCausedStepExecutionError,
+    ModelDiscontinuationError,
     RuntimeLimitsCausedStepExecutionError,
     WorkflowDefinitionError,
     WorkflowImageLoadError,

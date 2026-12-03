@@ -43,7 +43,6 @@ from roboflow_workflows.core_steps.common.model_discontinuation import (
     MODEL_DISCONTINUATION_POLICIES_METADATA,
     MODEL_FIELD_DISCONTINUATION_NOTE,
     SUBSTITUTE_WITH_SUCCESSOR,
-    ModelDiscontinuationError,
     ModelTransition,
     apply_model_transition,
     list_selectable_models,
@@ -103,6 +102,7 @@ from roboflow_workflows.core_steps.common.vlms import VLM_TASKS_METADATA
 from roboflow_workflows.environment import (
     WORKFLOWS_REMOTE_EXECUTION_MAX_STEP_CONCURRENT_REQUESTS,
 )
+from roboflow_workflows.errors import ModelDiscontinuationError
 from roboflow_workflows.execution_engine.entities.base import (
     Batch,
     OutputDefinition,

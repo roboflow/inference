@@ -20,7 +20,6 @@ from anthropic import NOT_GIVEN
 from pydantic import ValidationError
 from roboflow_workflows.core_steps.common import model_discontinuation
 from roboflow_workflows.core_steps.common.model_discontinuation import (
-    ModelDiscontinuationError,
     ModelTransition,
 )
 from roboflow_workflows.core_steps.common.vlm_decoding import (
@@ -34,7 +33,7 @@ from roboflow_workflows.core_steps.models.foundation.anthropic_claude.v6 import 
     encode_image_for_task,
     execute_claude_request,
 )
-from roboflow_workflows.errors import RuntimeInputError
+from roboflow_workflows.errors import ModelDiscontinuationError, RuntimeInputError
 from roboflow_workflows.execution_engine.entities.base import (
     Batch,
     ImageParentMetadata,

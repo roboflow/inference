@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from roboflow_workflows._compat_names import get_logger
+from roboflow_workflows.errors import ModelDiscontinuationError
 
 logger = get_logger(__name__)
 
@@ -37,14 +38,6 @@ MODEL_FIELD_DISCONTINUATION_NOTE = (
 )
 
 _WARNINGS_EMITTED: Set[Tuple[str, str, str, str]] = set()
-
-
-class ModelDiscontinuationError(ValueError):
-    """Raised when a discontinued model cannot be run on its successor.
-
-    Subclasses ``ValueError`` so that pydantic reports it as a
-    ``ValidationError`` when a manifest validator raises it.
-    """
 
 
 @dataclass(frozen=True)

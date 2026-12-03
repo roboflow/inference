@@ -1,7 +1,4 @@
 import pytest
-from roboflow_workflows.core_steps.common.model_discontinuation import (
-    ModelDiscontinuationError,
-)
 
 from inference.core.exceptions import (
     CannotInitialiseModelDueToInputSizeError,
@@ -23,6 +20,7 @@ from inference.core.interfaces.workflows_step_error_handlers import (
 )
 from inference.core.workflows.errors import (
     ClientCausedStepExecutionError,
+    ModelDiscontinuationError,
     RuntimeLimitsCausedStepExecutionError,
 )
 from inference_models.errors import (

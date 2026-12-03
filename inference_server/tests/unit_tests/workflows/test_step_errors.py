@@ -8,11 +8,9 @@ import pytest
 import requests_mock
 from inference_sdk.http.errors import HTTPCallErrorError
 from PIL import Image
-from roboflow_workflows.core_steps.common.model_discontinuation import (
-    ModelDiscontinuationError,
-)
 from roboflow_workflows.errors import (
     ClientCausedStepExecutionError,
+    ModelDiscontinuationError,
     RuntimeLimitsCausedStepExecutionError,
 )
 from roboflow_workflows.prototypes.platform_errors import (
