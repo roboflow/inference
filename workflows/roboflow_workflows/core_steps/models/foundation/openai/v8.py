@@ -311,9 +311,19 @@ MODEL_PROVIDER_NAME = "OpenAI"
 
 
 def _adapt_gpt_5_parameters_to_gpt_5_1(parameters: Dict[str, Any]) -> Dict[str, Any]:
-    # gpt-5 accepted reasoning_effort minimal / low / medium / high;
-    # gpt-5.1 accepts none / low / medium / high.
-    reasoning_effort = parameters.get("reasoning_effort")
+    # gpt-5 accepted reasoning_effort minimal / low / medium / high and used
+    # "medium" when none was sent. gpt-5.1 accepts none / low / medium / high
+    # and uses "none" when none was sent.
+    if "reasoning_effort" not in parameters:
+        # The value comes from a selector and is not known yet. Do not use
+        # `.get()` here: it cannot tell this case from an unset setting.
+        return parameters
+
+    reasoning_effort = parameters["reasoning_effort"]
+    if reasoning_effort is None:
+        # Unset meant "medium" on gpt-5. Send it, or the step stops reasoning.
+        return {**parameters, "reasoning_effort": "medium"}
+
     if reasoning_effort == "minimal":
         # "low" is the lowest effort of gpt-5.1 that still reasons.
         return {**parameters, "reasoning_effort": "low"}

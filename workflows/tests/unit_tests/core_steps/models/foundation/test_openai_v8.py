@@ -1844,7 +1844,8 @@ def test_run_logs_the_substitution_once_across_calls(
     # then
     assert [record.getMessage() for record in caplog.records] == [
         f"Model {RETIRED_MODEL} was discontinued by OpenAI; "
-        f"running its successor {SERVED_MODEL}."
+        f"running its successor {SERVED_MODEL} "
+        "with reasoning_effort 'medium' instead of None."
     ]
 
 
@@ -1881,6 +1882,56 @@ def test_fixed_reasoning_effort_is_adapted_for_the_successor(
     (post,) = client.posts
     assert post["payload"]["model"] == SERVED_MODEL
     assert post["payload"]["reasoning"] == {"effort": "low"}
+
+
+def test_unset_reasoning_effort_keeps_the_default_of_the_retired_model(
+    retired_model: None,
+) -> None:
+    # given: with no effort sent, OpenAI used `medium` for the retired model
+    # and uses `none` for its successor
+    manifest = BlockManifest.model_validate(_specification(model_version=RETIRED_MODEL))
+    client = RecordingPlatformClient(post_response=PROXY_RESPONSE)
+
+    # when
+    _run_block(client, model_version=RETIRED_MODEL, reasoning_effort=None)
+
+    # then: the block sends `medium`, so the step keeps reasoning
+    assert manifest.reasoning_effort is None
+    (post,) = client.posts
+    assert post["payload"]["model"] == SERVED_MODEL
+    assert post["payload"]["reasoning"] == {"effort": "medium"}
+
+
+def test_unset_reasoning_effort_of_a_served_model_is_still_not_sent() -> None:
+    # given
+    client = RecordingPlatformClient(post_response=PROXY_RESPONSE)
+
+    # when
+    _run_block(client, model_version=SERVED_MODEL, reasoning_effort=None)
+
+    # then: only the retired model gets an explicit effort
+    (post,) = client.posts
+    assert "reasoning" not in post["payload"]
+
+
+def test_manifest_with_reasoning_effort_from_a_selector_is_accepted(
+    retired_model: None,
+) -> None:
+    # given: the effort has no value yet, so it is neither adapted nor
+    # mistaken for an unset one
+    specification = _specification(
+        model_version=RETIRED_MODEL, reasoning_effort="$inputs.effort"
+    )
+
+    # when
+    manifest = BlockManifest.model_validate(specification)
+
+    # then
+    assert manifest.reasoning_effort == "$inputs.effort"
+    assert manifest._effective_model_and_parameters() == (
+        SERVED_MODEL,
+        {"task_type": manifest.task_type, "reasoning_effort": "$inputs.effort"},
+    )
 
 
 def test_reasoning_effort_from_workflow_input_is_adapted_for_the_successor(
