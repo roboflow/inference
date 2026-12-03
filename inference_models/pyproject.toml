@@ -3,7 +3,7 @@ name = "inference-models"
 version = "0.41.0"
 description = "The new inference engine for Computer Vision models"
 readme = "README.md"
-requires-python = ">=3.11,<3.14"
+requires-python = ">=3.11,<3.15"
 dependencies = [
   "numpy",
   "torch>=2.0.0,<3.0.0",
@@ -34,12 +34,16 @@ dependencies = [
   "pydantic>=2.11.7,<3.0.0",
   "filelock>=4.2.1,<5.0.0",
   "segmentation-models-pytorch>=0.5.0,<1.0.0",
-  "scikit-image>=0.24.0,<0.26.0",
+  "scikit-image>=0.24.0,<0.26.0; python_version < '3.14'",
+  # 0.26 is the first release with Python 3.14 wheels
+  "scikit-image>=0.26.0,<0.27.0; python_version >= '3.14'",
   "easyocr~=1.7.2",
   "sentencepiece>=0.2.1,<0.3.0",
   "rf_groundingdino==0.3.0",
   "tldextract~=5.1.2",
-  "pybase64~=1.0.0",
+  "pybase64~=1.0.0; python_version < '3.14'",
+  # 1.4.2 is the first release with Python 3.14 wheels
+  "pybase64>=1.4.2,<2.0.0; python_version >= '3.14'",
   "rf-segment-anything==1.0",
   "rf-sam-2==1.0.3",
   "pycocotools>=2.0.10,<2.1.0",
@@ -105,7 +109,13 @@ torch-jp6-cu126 = [
   "pycuda>=2025.0.0,<2026.0.0",
   "Mako>=1.4.2",
 ]
-onnx-cpu = ["onnxruntime>=1.15.1,<1.23.0", "onnx>=1.22.0", "protobuf>=5.29.6"]
+# onnxruntime 1.24.1 is the first release with Python 3.14 wheels (CPU and GPU).
+onnx-cpu = [
+  "onnxruntime>=1.15.1,<1.23.0; python_version < '3.14'",
+  "onnxruntime>=1.24.1,<1.30.0; python_version >= '3.14'",
+  "onnx>=1.22.0",
+  "protobuf>=5.29.6",
+]
 onnx-cu118 = [
   "onnxruntime-gpu>=1.15.1,<1.23.0; platform_system != 'darwin'",
   "pycuda>=2025.0.0,<2026.0.0; platform_system != 'darwin'",
@@ -114,7 +124,8 @@ onnx-cu118 = [
   "Mako>=1.4.2",
 ]
 onnx-cu12 = [
-  "onnxruntime-gpu>=1.17.0,<1.23.0; platform_system != 'darwin'",
+  "onnxruntime-gpu>=1.17.0,<1.23.0; platform_system != 'darwin' and python_version < '3.14'",
+  "onnxruntime-gpu>=1.24.1,<1.30.0; platform_system != 'darwin' and python_version >= '3.14'",
   "pycuda>=2025.0.0,<2026.0.0; platform_system != 'darwin'",
   "onnx>=1.22.0",
   "protobuf>=5.29.6",
