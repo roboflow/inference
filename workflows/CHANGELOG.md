@@ -16,6 +16,40 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Execution engine
+
+Engine version: `1.20.0` (was `1.19.0`). It is assigned before the package release
+because the Video Clip Recorder declares it as its minimum engine version.
+
+- **`host_manages_block_lifecycle` init parameter.** A host sets
+  `workflows_core.host_manages_block_lifecycle=True` to promise that it will call
+  `close()` on the engine. The default is `False`. A block that holds a thread, or
+  another resource garbage collection cannot free, reads the parameter and stays
+  idle without it. The Video Clip Recorder is the first such block. Only the host
+  can set it: a workflow definition or a run input cannot. A host that calls
+  `ExecutionEngine.init` directly and wants video clips must pass it and call
+  `close()`. Other workflows are unaffected.
+- **Two-phase close.** `ExecutionEngine.prepare_close(deadline_seconds=None)` calls
+  `prepare_close(deadline_seconds)` on every block that defines it, so a block can
+  stop taking work and start finishing before `close()`. Hosts call it before they
+  shut down their thread pools and still call `close()` after. Each phase runs at
+  most once, also under concurrent calls. A failing block is logged and does not
+  stop the others. Blocks without `prepare_close` and hosts that never call it
+  behave as before.
+- **`video_clip_anchor` kind.** An in-process reference to the video that a Video
+  Clip Recorder step buffers around one frame. It serializes to metadata only
+  (recorder, video identifier, frame timestamp, frame number, availability) and
+  cannot be deserialized.
+- **Compile-time checks for video clip anchors.** Compilation fails with
+  `ExecutionGraphStructureError` when an anchor is exposed as a workflow output or
+  bound into a step that runs outside the process: an inner workflow with remote
+  dispatch, remote Custom Python, or a remote Roboflow model step. Compilation
+  warns when a recorder sits under flow control, where it loses pre-roll. The
+  tracking is conservative: when a step receives an anchor through an input that
+  does not declare the anchor kind (Expression, Frame Delay, Buffer, Dimension
+  Collapse), its wildcard, `list_of_values`, `dictionary` and kind-less outputs
+  count as anchors. Workflows without a recorder are unaffected.
+
 ### Changed
 
 - Dropped Python 3.10 support after interpreter EOL.
@@ -31,6 +65,54 @@ for contributor and maintainer responsibilities.
 
 - The OWLv2 Model block (`roboflow_core/owlv2_model@v1`) detects objects with an uploaded model and text prompts from each request.
   Local execution calls `ModelsProvider.run_owlv2_text`. Remote execution calls `InferenceHTTPClient.infer_from_owlv2`.
+- **Video Clip Recorder** (`roboflow_core/video_clip_recorder@v1`). Keeps a rolling
+  H.264 buffer of the frames a workflow processes, per `video_identifier`, and
+  outputs an `anchor` per frame for the Vision Events sink.
+  - A clip covers `[trigger - pre_roll_seconds, trigger + post_roll_seconds]` of
+    processed frames and starts on a keyframe up to one second earlier. Both rolls
+    default to 5 s and are capped at 60 s; a host can raise the cap to 300 s.
+  - Other settings: `label`, `playback_speed`, `clip_fps`, `max_width` and
+    `max_processing_lag_seconds`.
+  - Frames are encoded with libx264 through PyAV, or with NVENC through
+    PyNvVideoCodec when they are CUDA tensors and the library is installed.
+  - It records only on a host that sets
+    `workflows_core.host_manages_block_lifecycle`, as stream pipelines do. On any
+    other host, HTTP requests included, the anchor is
+    `unavailable:unsupported_host`. With `disable_sinks` it is
+    `unavailable:sinks_disabled`.
+  - An encoder that keeps failing (9 frames in a row, over at least 2 seconds) is
+    given up for that stream: NVENC falls back to x264, and a failing x264 stream
+    reports `unavailable:no_encoder` instead of `ok`.
+  - One recorder step records the first 16 streams it sees. A further stream is not
+    recorded and its anchor is `unavailable:too_many_streams`.
+  - The block requires engine `>=1.20.0`.
+- **Video clips on Vision Events** (`roboflow_core/roboflow_vision_events@v1`, numpy
+  and tensor-native variants).
+  - New inputs: `video_clips` (one anchor or a list of up to 4), `video_label`,
+    `confirm_ingestion` and `clip_upload_timeout_seconds` (default 55 minutes, at
+    most 60).
+  - New `videos` output with each clip's `video_id`, `label`, `video_status`,
+    `requested_window` and `available_from`.
+  - The event is posted at once with the video ids. Each clip is uploaded in the
+    background as soon as its post-roll is recorded.
+  - Each clip's final outcome is logged once as a `vision_event_clip_completed`
+    record. It carries a clip report: requested and actual window, frames, missing
+    frames by cause, and timings. With `confirm_ingestion`, a clip whose
+    confirmation cannot be polled is still reported, as `put_accepted` with
+    `ingestion: pending`.
+  - Requests without `video_clips` are unchanged. Local Event Store mode sends the
+    event without video (`unavailable:unsupported_sink_mode`).
+- **Video clip settings.** The `WORKFLOWS_VIDEO_CLIP_*` environment variables set
+  the roll caps, the memory and upload limits, the temp directory and the NVENC
+  options. `docs/workflows/video_clips.md` lists them with their defaults and
+  describes the clip contract, host support and the measured performance.
+  - `WORKFLOWS_VIDEO_CLIP_BUDGET_BYTES` (1 GiB) bounds the clips of a process:
+    captured, built and being uploaded. A capture counts with its estimated size
+    and claims its real size as soon as its MP4 is built; a clip that no longer
+    fits is released and completes as `upload_failed` with a `budget_exceeded`
+    error. Recording buffers are bounded per stream and are not counted against
+    it; the encoder queue holds at most 30 frames and one merged progress
+    notification between two frames.
 
 ### Fixed
 
@@ -125,37 +207,6 @@ Bundled execution engine: `1.18.0`.
   Workflows do not change. A block that calls the method must declare
   `>=1.18.0` in `get_execution_engine_compatibility()`; Rate Limiter v2 does.
 
-Engine version: `1.18.0` (was `1.17.4`).
-
-- **`host_manages_block_lifecycle` init parameter.** A host sets
-  `workflows_core.host_manages_block_lifecycle=True` to promise that it will call
-  `close()` on the engine. The default is `False`. A block that holds a thread, or
-  another resource garbage collection cannot free, reads the parameter and stays
-  idle without it. The Video Clip Recorder is the first such block. Only the host
-  can set it: a workflow definition or a run input cannot. A host that calls
-  `ExecutionEngine.init` directly and wants video clips must pass it and call
-  `close()`. Other workflows are unaffected.
-- **Two-phase close.** `ExecutionEngine.prepare_close(deadline_seconds=None)` calls
-  `prepare_close(deadline_seconds)` on every block that defines it, so a block can
-  stop taking work and start finishing before `close()`. Hosts call it before they
-  shut down their thread pools and still call `close()` after. Each phase runs at
-  most once, also under concurrent calls. A failing block is logged and does not
-  stop the others. Blocks without `prepare_close` and hosts that never call it
-  behave as before.
-- **`video_clip_anchor` kind.** An in-process reference to the video that a Video
-  Clip Recorder step buffers around one frame. It serializes to metadata only
-  (recorder, video identifier, frame timestamp, frame number, availability) and
-  cannot be deserialized.
-- **Compile-time checks for video clip anchors.** Compilation fails with
-  `ExecutionGraphStructureError` when an anchor is exposed as a workflow output or
-  bound into a step that runs outside the process: an inner workflow with remote
-  dispatch, remote Custom Python, or a remote Roboflow model step. Compilation
-  warns when a recorder sits under flow control, where it loses pre-roll. The
-  tracking is conservative: when a step receives an anchor through an input that
-  does not declare the anchor kind (Expression, Frame Delay, Buffer, Dimension
-  Collapse), its wildcard, `list_of_values`, `dictionary` and kind-less outputs
-  count as anchors. Workflows without a recorder are unaffected.
-
 ### Added
 
 - SAM3 v3: opt-in `use_compact_masks` for RLE predictions avoids allocating a dense mask stack. Defaults to false; polygon output and tensor-native predictions are unchanged. Enable only with compact-compatible downstream consumers. Detections Stitch also requires `use_compact_masks=true` to preserve compact output when all non-empty inputs are compact; dense or mixed inputs retain dense output. Polygon visualization reads compact crops directly. Compact decoding takes the canvas from the RLE `size` (matching the dense decode), Dynamic Crop densifies the selected compact mask before cropping instead of raising `TypeError`; the returned mask retains only the crop buffer.
@@ -186,55 +237,6 @@ Engine version: `1.18.0` (was `1.17.4`).
   returned in root-image coordinates. Empty results keep image dimensions.
 - Time in Zone v4 preserves the original entry time when reset is disabled,
   regardless of whether detections outside the zone are kept in the output.
-
-- **Video Clip Recorder** (`roboflow_core/video_clip_recorder@v1`). Keeps a rolling
-  H.264 buffer of the frames a workflow processes, per `video_identifier`, and
-  outputs an `anchor` per frame for the Vision Events sink.
-  - A clip covers `[trigger - pre_roll_seconds, trigger + post_roll_seconds]` of
-    processed frames and starts on a keyframe up to one second earlier. Both rolls
-    default to 5 s and are capped at 60 s; a host can raise the cap to 300 s.
-  - Other settings: `label`, `playback_speed`, `clip_fps`, `max_width` and
-    `max_processing_lag_seconds`.
-  - Frames are encoded with libx264 through PyAV, or with NVENC through
-    PyNvVideoCodec when they are CUDA tensors and the library is installed.
-  - It records only on a host that sets
-    `workflows_core.host_manages_block_lifecycle`, as stream pipelines do. On any
-    other host, HTTP requests included, the anchor is
-    `unavailable:unsupported_host`. With `disable_sinks` it is
-    `unavailable:sinks_disabled`.
-  - An encoder that keeps failing (9 frames in a row, over at least 2 seconds) is
-    given up for that stream: NVENC falls back to x264, and a failing x264 stream
-    reports `unavailable:no_encoder` instead of `ok`.
-  - One recorder step records the first 16 streams it sees. A further stream is not
-    recorded and its anchor is `unavailable:too_many_streams`.
-  - The block requires engine `>=1.18.0`.
-- **Video clips on Vision Events** (`roboflow_core/roboflow_vision_events@v1`, numpy
-  and tensor-native variants).
-  - New inputs: `video_clips` (one anchor or a list of up to 4), `video_label`,
-    `confirm_ingestion` and `clip_upload_timeout_seconds` (default 55 minutes, at
-    most 60).
-  - New `videos` output with each clip's `video_id`, `label`, `video_status`,
-    `requested_window` and `available_from`.
-  - The event is posted at once with the video ids. Each clip is uploaded in the
-    background as soon as its post-roll is recorded.
-  - Each clip's final outcome is logged once as a `vision_event_clip_completed`
-    record. It carries a clip report: requested and actual window, frames, missing
-    frames by cause, and timings. With `confirm_ingestion`, a clip whose
-    confirmation cannot be polled is still reported, as `put_accepted` with
-    `ingestion: pending`.
-  - Requests without `video_clips` are unchanged. Local Event Store mode sends the
-    event without video (`unavailable:unsupported_sink_mode`).
-- **Video clip settings.** The `WORKFLOWS_VIDEO_CLIP_*` environment variables set
-  the roll caps, the memory and upload limits, the temp directory and the NVENC
-  options. `docs/workflows/video_clips.md` lists them with their defaults and
-  describes the clip contract, host support and the measured performance.
-  - `WORKFLOWS_VIDEO_CLIP_BUDGET_BYTES` (1 GiB) bounds the clips of a process:
-    captured, built and being uploaded. A capture counts with its estimated size
-    and claims its real size as soon as its MP4 is built; a clip that no longer
-    fits is released and completes as `upload_failed` with a `budget_exceeded`
-    error. Recording buffers are bounded per stream and are not counted against
-    it; the encoder queue holds at most 30 frames and one merged progress
-    notification between two frames.
 
 ### Changed
 

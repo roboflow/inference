@@ -389,7 +389,7 @@ class BlockManifest(WorkflowBlockManifest):
 
     @classmethod
     def get_execution_engine_compatibility(cls) -> Optional[str]:
-        return ">=1.18.0,<2.0.0"
+        return ">=1.20.0,<2.0.0"
 
     @classmethod
     def get_restrictions(cls) -> List[RuntimeRestriction]:
