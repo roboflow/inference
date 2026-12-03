@@ -36,6 +36,9 @@ for contributor and maintainer responsibilities.
 - The OWLv2 Model block (`roboflow_core/owlv2_model@v1`) detects objects with an uploaded model and text prompts from each request.
   Local execution calls `ModelsProvider.run_owlv2_text`. Remote execution calls `InferenceHTTPClient.infer_from_owlv2`.
 
+### Fixed
+- Compact segmentation masks stay compact when converting crop predictions to root coordinates. Resizing compact predictions uses the existing nearest-neighbour sampling one instance at a time, preserving mask pixels and serialized outputs without allocating a full dense mask stack. Dense and tensor-native paths are unchanged.
+
 ## `0.5.0`
 
 Bundled execution engine: `1.19.0`.
