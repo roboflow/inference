@@ -5,7 +5,7 @@ on:
     inputs:
       image_variant:
         type: string
-        description: "Image variant to build (e.g., 'cpu', 'cu124', 'jp61') or 'all' for all images. Run 'ls inference_models/dockerfiles/' to see available options."
+        description: "Image variant to build (e.g., 'cpu', 'cu124', 'jp51') or 'all' for all images. Run 'ls inference_models/dockerfiles/' to see available options."
         required: true
         default: "all"
       force_push:
@@ -112,9 +112,6 @@ jobs:
           - dockerfile: "jp51.cu114.core.dockerfile"
             platform: "jp51"
             build_platforms: "linux/arm64"
-          # - dockerfile: "jp61.cu126.base.dockerfile"
-          #   platform: "jp61"
-          #   build_platforms: "linux/arm64"
     steps:
       - name: Check if should build
         id: should-build
