@@ -7,6 +7,17 @@ This is the canonical changelog for the `streamvision` package.
 ### Changed
 
 - Pin the `webrtc` extra to PyAV 15.1.0 to meet upcoming Supervision requirements. Decoded pixels and timestamps match in the tested cases; H.264 encoder identification metadata changes.
+- Require Python 3.11–3.13 and Pillow 13 on all supported interpreters.
+- Security maintenance, no functional change. The lockfile is refreshed for advisories in transitive dependencies: `dnspython` 2.8.0 -> 2.9.2 (GHSA-45c3-73f7-pv4m, excessive CPU use in `dns.name.from_wire_parser()`, and GHSA-vvf4-9x63-8xvv, excessive memory and CPU use when parsing a WKS record), `filelock` 3.32.7 -> 4.3.2 (GHSA-v4x8-3wr5-3wq8, GHSA-69hj-f68j-2879 and 11 further advisories fixed by 4.2.1), `hydra-core` 1.3.7 -> 1.3.8 (GHSA-wf6j-7hvr-gr93, unsafe PyYAML loading in `hydra.utils.instantiate()`) and `msgpack` 1.2.2 -> 1.2.4 (GHSA-j586-36cw-2gc2, unbounded memory leak in the C extension). Declared dependency ranges are unchanged.
+- **Operator warning: `filelock` 4 (pulled by the `workflows` and torch extras) fails in two setups where `filelock` 3 worked.** Both raise `PermissionError` (`EACCES`) instead of waiting for the lock: a lock file in a sticky directory (mode `1777`, such as `/tmp`) owned by a user other than the current user and the directory owner, and a cache on a filesystem without `flock` support where new files get group or other write bits. See the `inference-models` changelog for details.
+
+### Fixed
+
+- The NVDEC file producer (`PyNvVideoCodecFrameProducer`) applies a video's
+  display-matrix rotation, as the cv2 file decoder already does. Portrait phone
+  videos used to reach the Workflow sideways on dGPU hosts. The producer reads the
+  rotation once with OpenCV and turns each frame on the GPU; width and height in
+  the source properties follow the upright frame.
 
 ## `0.2.0`
 
