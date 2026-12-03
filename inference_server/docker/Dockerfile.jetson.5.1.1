@@ -2,13 +2,13 @@
 #
 # Jetson / JetPack 5.1.1 (L4T r35.2.1, Xavier / older Orin). Build: linux/arm64.
 #
-# JP5's native python is 3.8 (< our >=3.10 floor). The custom base image bakes
+# JP5's native python is 3.8 (below our Python 3.11 minimum). The custom base image bakes
 # python3.12 + CUDA 11.8 + cuDNN + TensorRT 10 + the jetson aarch64 pip index,
 # so we reuse it instead of compiling python ourselves. (Base is built in a
 # separate repo and published to Docker Hub; same base the legacy jp5.1.1 and
 # inference-experimental jp51 images use.)
 #
-# Unlike the jp6 file we DON'T use a fresh uv venv or the pyproject [torch-*]/
+# We don't use a fresh uv venv or the pyproject [torch-*]/
 # [onnx-*] extras: pyproject has no jp5 aarch64 index. Instead we pip the proven
 # aarch64 wheels explicitly into the base's system python, then editable-install
 # our three packages WITHOUT torch/onnx extras so the baked torch is not clobbered

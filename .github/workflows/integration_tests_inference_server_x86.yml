@@ -70,6 +70,8 @@ on:
         required: false
       YOLONAS_TEST_API_KEY:
         required: false
+      LOAD_TEST_PRODUCTION_API_KEY:
+        required: false
       DOCKERHUB_USERNAME:
         required: false
       DOCKERHUB_TOKEN:
@@ -181,3 +183,4 @@ jobs:
           COINS_XAZ9I_API_KEY: ${{ secrets.COINS_XAZ9I_API_KEY }}
           MELEE_API_KEY: ${{ secrets.MELEE_API_KEY }}
           YOLONAS_TEST_API_KEY: ${{ secrets.YOLONAS_TEST_API_KEY }}
+          OBB_API_KEY: ${{ secrets.LOAD_TEST_PRODUCTION_API_KEY }}
