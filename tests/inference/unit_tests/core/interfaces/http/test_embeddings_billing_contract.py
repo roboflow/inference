@@ -9,7 +9,7 @@ interface; only the model's computation is replaced, so no weights load.
 import base64
 import io
 import json
-from typing import Any, List
+from typing import Any, List, NamedTuple, Optional
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
@@ -33,6 +33,10 @@ from inference.core.models.inference_models_adapters import (
     InferenceModelsClassificationAdapter,
 )
 from inference.core.roboflow_api import ServerlessUsageCheckResponse
+from inference.models.clip.clip_inference_models import InferenceModelsClipAdapter
+from inference.models.pretrained_image_embeddings.pretrained_image_embeddings_inference_models import (
+    InferenceModelsPretrainedImageEmbeddingAdapter,
+)
 from inference.models.resnet.resnet_classification import ResNetClassification
 from inference.usage_tracking.megapixel_buckets import record_measured_model_hw
 from tests.inference.unit_tests.core.interfaces.http.test_workflow_billing_contract import (
@@ -43,13 +47,23 @@ from tests.inference.unit_tests.core.interfaces.http.test_workflow_billing_contr
 )
 
 MODEL_ID = "project/1"
-MODEL_KEY = model_cache_key(MODEL_ID, [IMAGE_EMBEDDINGS])
+CLIP_MODEL_ID = "clip/ViT-B-32"
+PRETRAINED_MODEL_ID = "dinov2/small"
 LOADER_API_KEY = "key-that-loaded-the-model"
 FEATURE_INFO = {
     "feature_definition": "classifier-linear-input@v1",
     "output_type": "feature_vector",
     "normalization": "none",
 }
+
+
+class EmbeddingCase(NamedTuple):
+    """A model `/infer/embeddings` serves and what its usage row says about it."""
+
+    model: Any
+    model_id: str
+    task_type: str
+    input_side: Optional[int]
 
 
 def _inference_models_adapter() -> InferenceModelsClassificationAdapter:
@@ -97,12 +111,60 @@ def _onnx_classifier() -> ResNetClassification:
     return model
 
 
+def _image_embedding_backend() -> MagicMock:
+    backend = MagicMock(image_size=None, _image_size=None, img_size=None, _model=None)
+    backend.embed_images.side_effect = lambda images, **kwargs: torch.ones(
+        len(images), 2
+    )
+    backend.get_embedding_info.return_value = {**FEATURE_INFO, "preprocessing": {}}
+
+    return backend
+
+
+def _clip_adapter() -> InferenceModelsClipAdapter:
+    """CLIP, with a fake backend and the canvas its constructor reads off it."""
+    model = InferenceModelsClipAdapter.__new__(InferenceModelsClipAdapter)
+    model._model = _image_embedding_backend()
+    model._embedding_model_id = CLIP_MODEL_ID
+    model.api_key = LOADER_API_KEY
+    model.task_type = "embedding"
+    model.image_size = 224
+
+    return model
+
+
+def _pretrained_adapter() -> InferenceModelsPretrainedImageEmbeddingAdapter:
+    """DINOv2 or SigLIP2, with a fake backend."""
+    model = InferenceModelsPretrainedImageEmbeddingAdapter.__new__(
+        InferenceModelsPretrainedImageEmbeddingAdapter
+    )
+    model._model = _image_embedding_backend()
+    model._embedding_model_id = PRETRAINED_MODEL_ID
+    model.api_key = LOADER_API_KEY
+    model.task_type = "embedding"
+
+    return model
+
+
 @pytest.fixture(
-    params=[_inference_models_adapter, _onnx_classifier],
-    ids=["inference_models", "onnx"],
+    params=[
+        (_inference_models_adapter, MODEL_ID, "classification", 224),
+        (_onnx_classifier, MODEL_ID, "classification", 224),
+        (_clip_adapter, CLIP_MODEL_ID, "embedding", 224),
+        (_pretrained_adapter, PRETRAINED_MODEL_ID, "embedding", None),
+    ],
+    ids=["inference_models", "onnx", "clip", "pretrained"],
 )
-def embedding_model(request: pytest.FixtureRequest) -> Any:
-    return request.param()
+def embedding_case(request: pytest.FixtureRequest) -> EmbeddingCase:
+    build_model, model_id, task_type, input_side = request.param
+    case = EmbeddingCase(
+        model=build_model(),
+        model_id=model_id,
+        task_type=task_type,
+        input_side=input_side,
+    )
+
+    return case
 
 
 @pytest.fixture
@@ -112,7 +174,16 @@ def api_key() -> str:
     return f"embeddings-billing-contract-{uuid4().hex}"
 
 
-def _hosted_client(monkeypatch: pytest.MonkeyPatch, model: Any) -> TestClient:
+def _manager(model: Any, *, model_id: str) -> ModelManager:
+    model_key = model_cache_key(model_id, [IMAGE_EMBEDDINGS])
+    manager = ModelManager(MagicMock(), models={model_key: model})
+
+    return manager
+
+
+def _hosted_client(
+    monkeypatch: pytest.MonkeyPatch, model: Any, *, model_id: str = MODEL_ID
+) -> TestClient:
     import inference.core.interfaces.http.http_api as http_api
 
     monkeypatch.setattr(http_api, "LAMBDA", False)
@@ -131,7 +202,7 @@ def _hosted_client(monkeypatch: pytest.MonkeyPatch, model: Any) -> TestClient:
     monkeypatch.setattr(
         http_api, "get_roboflow_workspace_async", AsyncMock(return_value="workspace")
     )
-    manager = ModelManager(MagicMock(), models={MODEL_KEY: model})
+    manager = _manager(model, model_id=model_id)
     client = _build_test_client(monkeypatch, model_manager=manager)
 
     return client
@@ -159,16 +230,18 @@ def _model_rows(api_key: str) -> List[dict]:
     ids=["single_image", "image_list"],
 )
 def test_every_image_lands_on_one_billable_model_row(
-    monkeypatch, embedding_model, api_key, images, frames
+    monkeypatch, embedding_case, api_key, images, frames
 ):
     # given
-    client = _hosted_client(monkeypatch, embedding_model)
+    client = _hosted_client(
+        monkeypatch, embedding_case.model, model_id=embedding_case.model_id
+    )
 
     # when
     response = client.post(
         "/infer/embeddings",
         params={"api_key": api_key},
-        json={"model_id": MODEL_ID, "image": images},
+        json={"model_id": embedding_case.model_id, "image": images},
     )
 
     # then
@@ -177,11 +250,11 @@ def test_every_image_lands_on_one_billable_model_row(
     assert _billable_by_category(api_key) == {"request": True, "model": True}
     (row,) = _model_rows(api_key)
     assert row["processed_frames"] == frames
-    assert row["resource_id"] == MODEL_ID
+    assert row["resource_id"] == embedding_case.model_id
     details = json.loads(row["resource_details"])
-    assert details["task_type"] == "classification"
-    assert details["model_input_height"] == 224
-    assert details["model_input_width"] == 224
+    assert details["task_type"] == embedding_case.task_type
+    assert details.get("model_input_height") == embedding_case.input_side
+    assert details.get("model_input_width") == embedding_case.input_side
     assert (
         sum(bucket["processed_frames"] for bucket in row["megapixel_buckets"].values())
         == frames
@@ -189,10 +262,12 @@ def test_every_image_lands_on_one_billable_model_row(
 
 
 def test_authenticated_opt_out_reaches_the_model_row(
-    monkeypatch, embedding_model, api_key
+    monkeypatch, embedding_case, api_key
 ):
     # given
-    client = _hosted_client(monkeypatch, embedding_model)
+    client = _hosted_client(
+        monkeypatch, embedding_case.model, model_id=embedding_case.model_id
+    )
 
     # when
     response = client.post(
@@ -202,7 +277,7 @@ def test_authenticated_opt_out_reaches_the_model_row(
             "countinference": "false",
             "service_secret": SERVICE_SECRET,
         },
-        json={"model_id": MODEL_ID, "image": _image()},
+        json={"model_id": embedding_case.model_id, "image": _image()},
     )
 
     # then
@@ -211,16 +286,18 @@ def test_authenticated_opt_out_reaches_the_model_row(
 
 
 def test_header_api_key_owns_the_row_not_the_key_that_loaded_the_model(
-    monkeypatch, embedding_model, api_key
+    monkeypatch, embedding_case, api_key
 ):
     # given
-    client = _hosted_client(monkeypatch, embedding_model)
+    client = _hosted_client(
+        monkeypatch, embedding_case.model, model_id=embedding_case.model_id
+    )
 
     # when
     response = client.post(
         "/infer/embeddings",
         headers={"Authorization": f"Bearer {api_key}"},
-        json={"model_id": MODEL_ID, "image": _image()},
+        json={"model_id": embedding_case.model_id, "image": _image()},
     )
 
     # then
@@ -293,17 +370,17 @@ def test_a_list_above_the_serverless_limit_bills_no_model_row(monkeypatch, api_k
 
 
 def test_a_local_workflow_step_records_one_model_row(
-    monkeypatch, embedding_model, api_key
+    monkeypatch, embedding_case, api_key
 ):
     # given
     _build_test_client(monkeypatch)
-    manager = ModelManager(MagicMock(), models={MODEL_KEY: embedding_model})
+    manager = _manager(embedding_case.model, model_id=embedding_case.model_id)
     provider = ModelManagerModelsProvider(manager)
     image = {"type": "numpy_object", "value": np.zeros((4, 4, 3), dtype=np.uint8)}
 
     # when
     response = provider.run_image_embeddings(
-        model_id=MODEL_ID, images=[image, image], api_key=api_key
+        model_id=embedding_case.model_id, images=[image, image], api_key=api_key
     )
 
     # then
@@ -314,17 +391,19 @@ def test_a_local_workflow_step_records_one_model_row(
 
 
 def test_an_earlier_call_input_size_is_not_attributed_to_the_row(
-    monkeypatch, embedding_model, api_key
+    monkeypatch, embedding_case, api_key
 ):
     # given
     _build_test_client(monkeypatch)
-    del embedding_model.img_size_h
-    del embedding_model.img_size_w
-    request = ImageEmbeddingRequest(api_key=api_key, model_id=MODEL_ID, image=_image())
+    for fixed_size in ("img_size_h", "img_size_w", "image_size"):
+        vars(embedding_case.model).pop(fixed_size, None)
+    request = ImageEmbeddingRequest(
+        api_key=api_key, model_id=embedding_case.model_id, image=_image()
+    )
     record_measured_model_hw(height=4000, width=4000)
 
     # when
-    embedding_model.infer_embeddings_from_request(request)
+    embedding_case.model.infer_embeddings_from_request(request)
 
     # then
     (row,) = _model_rows(api_key)

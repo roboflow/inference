@@ -123,7 +123,7 @@ configure reference and query requests consistently.
 Remote Workflow execution requires a server exposing
 `/infer/embeddings`, which self-hosted servers and the hosted Serverless API both
 do. The Serverless API bills every embedded image as a model call on the
-classifier that produced it, and answers HTTP 413 to a request carrying more than
+model that produced it, and answers HTTP 413 to a request carrying more than
 8 images (`SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE`). The SDK and this block
 send one image per request by default. The workspace model-picker UI must ship
 support for this block separately; this repository exposes the block schema and
