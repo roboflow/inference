@@ -6,18 +6,14 @@ import clip
 import pytest
 import torch
 
-pytest.importorskip(
-    "onnxruntime",
-    reason="onnxruntime is not installed (requires the onnx-* extra)",
-)
-
 from inference_models.errors import ModelInputError
-from inference_models.models.clip.clip_onnx import ClipOnnx
 from inference_models.models.clip.clip_pytorch import ClipTorch
 from inference_models.models.clip.preprocessing import MEAN, STD
 
 
-def weightless_clip_onnx(image_size: int) -> ClipOnnx:
+def weightless_clip_onnx(image_size: int) -> "ClipOnnx":
+    from inference_models.models.clip.clip_onnx import ClipOnnx
+
     return ClipOnnx(
         visual_onnx_session=MagicMock(),
         textual_onnx_session=MagicMock(),
