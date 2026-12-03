@@ -295,16 +295,18 @@ def crop_image(
         )
 
         selected_detection = detections[idx]
+        selected_mask = selected_detection.mask
+        if isinstance(selected_mask, sv.CompactMask):
+            # Copy the crop so its view cannot retain a full-frame decode.
+            selected_mask = selected_mask.to_dense()[:, y_min:y_max, x_min:x_max].copy()
+        elif selected_mask is not None:
+            selected_mask = selected_mask[:, y_min:y_max, x_min:x_max]
 
         translated_detection = replace(
             selected_detection,
             data=selected_detection.data.copy(),
             xyxy=sv.move_boxes(xyxy=selected_detection.xyxy, offset=(-x_min, -y_min)),
-            mask=(
-                selected_detection.mask[:, y_min:y_max, x_min:x_max]
-                if selected_detection.mask is not None
-                else None
-            ),
+            mask=selected_mask,
         )
 
         if KEYPOINTS_XY_KEY_IN_SV_DETECTIONS in detections.data:
