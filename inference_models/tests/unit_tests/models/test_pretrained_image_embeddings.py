@@ -13,9 +13,6 @@ from inference_models.models.pretrained_image_embeddings.preprocessing import (
     image_processor_config_from_dict,
     pre_process_images,
 )
-from inference_models.models.pretrained_image_embeddings.pretrained_image_embeddings_onnx import (
-    PretrainedImageEmbeddingOnnx,
-)
 
 DINOV2_SMALL_PREPROCESSOR = {
     "crop_size": {"height": 224, "width": 224},
@@ -145,6 +142,10 @@ def write_package(
 
 
 def load(directory, **kwargs):
+    from inference_models.models.pretrained_image_embeddings.pretrained_image_embeddings_onnx import (
+        PretrainedImageEmbeddingOnnx,
+    )
+
     return PretrainedImageEmbeddingOnnx.from_pretrained(
         str(directory),
         onnx_execution_providers=["CPUExecutionProvider"],
@@ -377,6 +378,10 @@ def test_registry_resolves_pretrained_embedding_architectures(architecture):
         model_architecture=architecture,
         task_type="embedding",
         backend=BackendType.ONNX,
+    )
+
+    from inference_models.models.pretrained_image_embeddings.pretrained_image_embeddings_onnx import (
+        PretrainedImageEmbeddingOnnx,
     )
 
     assert model_class is PretrainedImageEmbeddingOnnx
