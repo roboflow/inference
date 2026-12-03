@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### Changed
+
+- Dropped Python 3.10 support after interpreter EOL.
+- The JetPack 6 extras raise the NumPy requirement on Python 3.12 from
+  `<2.0` to `>=2.1,<2.4`. The previous
+  Python 3.10 wheel index was removed. Bare-metal installs must supply compatible
+  [Orin CUDA wheels](getting-started/installation.md#jetpack-62-on-orin-cuda-126) alongside the extras.
+
+### Fixed
+
+- OWLv2 (`OWLv2HF`) raises `ModelInputError` that names each text query longer than the text
+  encoder limit (16 tokens for the released checkpoints). Such queries previously failed in the
+  tokenizer with an unrelated tensor error.
+- OWLv2 (`OWLv2HF`) text-query inference accepts `input_color_format`. With `"bgr"`, `infer`
+  converts the images to RGB before the processor reads them. Servers that declare the colour
+  order of decoded images previously sent BGR arrays that the model read as RGB. The default
+  (`None`) keeps the previous behaviour, and the reference-example methods are unchanged.
+
 ## `0.41.0`
 
 ### Added
