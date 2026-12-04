@@ -6,7 +6,7 @@ readme = "README.md"
 requires-python = ">=3.11,<3.14"
 dependencies = [
   "inference-model-manager==0.5.4",
-  "inference-sdk>=1.10.0rc1",
+  "inference-sdk>=1.10.0",
   "fastapi>=0.115.0",
   "uvicorn[standard]>=0.30.0",
   "orjson>=3.9.0",
@@ -32,10 +32,10 @@ onnx-cu118 = ["inference-model-manager[onnx-cu118]"]
 onnx-cu12 = ["inference-model-manager[onnx-cu12]"]
 onnx-jp6-cu126 = ["inference-model-manager[onnx-jp6-cu126]"]
 trt10-runtime = ["inference-model-manager[trt10-runtime]"]
-workflows = ["roboflow-workflows>=0.4.0"]
-streams = ["streamvision[webrtc,workflows]>=0.2.0"]
-enterprise = ["roboflow-workflows[enterprise]>=0.4.0"]
-databricks = ["roboflow-workflows[databricks]>=0.4.0"]
+workflows = ["roboflow-workflows>=0.5.0"]
+streams = ["streamvision[webrtc,workflows]>=0.2.1"]
+enterprise = ["roboflow-workflows[enterprise]>=0.5.0"]
+databricks = ["roboflow-workflows[databricks]>=0.5.0"]
 redis = ["redis~=5.0.0"]
 otel = [
   "opentelemetry-api~=1.45.2",

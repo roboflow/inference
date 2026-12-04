@@ -1,5 +1,6 @@
 import contextvars
 import json
+import string
 import threading
 from typing import Optional, Tuple
 
@@ -79,3 +80,40 @@ request_workflow_id: contextvars.ContextVar[Optional[str]] = contextvars.Context
 current_request_path: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
     "current_request_path", default=None
 )
+
+_BODY_ROUTED_MODEL_ID_MAX_LENGTH = 200
+_BODY_ROUTED_MODEL_ID_MAX_SEGMENTS = 4
+_BODY_ROUTED_MODEL_ID_CHARACTERS = frozenset(
+    string.ascii_letters + string.digits + "._-"
+)
+
+
+def body_routed_request_path(endpoint: str, model_id: str) -> Optional[str]:
+    """Build the request path recorded for an endpoint that takes its model ID
+    from the JSON body: ``<endpoint>/<model_id>``, with the model ID exactly as
+    the client sent it.
+
+    Args:
+        endpoint: Route the request arrived on, e.g. ``/infer/embeddings``.
+        model_id: Model ID from the request body.
+
+    Returns:
+        The path, or ``None`` when the model ID is not one to four segments of
+        letters, digits, ``.``, ``_`` and ``-``. The caller then keeps the
+        path of the endpoint.
+    """
+    if len(model_id) > _BODY_ROUTED_MODEL_ID_MAX_LENGTH:
+        return None
+
+    segments = model_id.split("/")
+    if len(segments) > _BODY_ROUTED_MODEL_ID_MAX_SEGMENTS:
+        return None
+
+    for segment in segments:
+        if segment in {"", ".", ".."}:
+            return None
+
+        if not _BODY_ROUTED_MODEL_ID_CHARACTERS.issuperset(segment):
+            return None
+
+    return f"{endpoint}/{model_id}"
