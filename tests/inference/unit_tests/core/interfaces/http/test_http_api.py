@@ -239,6 +239,43 @@ def _build_dedicated_deployment_interface(
     return interface, model_manager, workspace_lookup_mock
 
 
+def test_owlv2_text_request_loads_the_workspace_model(monkeypatch):
+    from inference.models.owlv2.owlv2_inference_models import (
+        InferenceModelsOwlV2Adapter,
+    )
+
+    monkeypatch.setattr(http_api, "CORE_MODELS_ENABLED", True)
+    monkeypatch.setattr(http_api, "CORE_MODEL_OWLV2_ENABLED", True)
+    monkeypatch.setattr(http_api, "USE_INFERENCE_MODELS", True)
+    interface, manager, _, _ = _build_serverless_interface(
+        monkeypatch,
+        ServerlessUsageCheckResponse(
+            status_code=200, workspace_id="workspace", under_cap=True
+        ),
+    )
+    manager.__getitem__.return_value = MagicMock(spec=InferenceModelsOwlV2Adapter)
+    manager.infer_from_request_sync.return_value = {
+        "image": {"width": 3, "height": 2},
+        "predictions": [],
+    }
+    model_id = "workspace/uploaded-detector"
+    with TestClient(interface.app) as client:
+        response = client.post(
+            "/owlv2/infer?api_key=workspace-key",
+            json={
+                "model_id": model_id,
+                "text": ["bus"],
+                "image": {"type": "url", "value": "https://example.com/street.jpg"},
+            },
+        )
+
+    assert response.status_code == 200, response.text
+    assert manager.add_model.call_args.args == (model_id, "workspace-key")
+    loaded_id, request = manager.infer_from_request_sync.call_args.args
+    assert loaded_id == model_id
+    assert request.text == ["bus"]
+
+
 def test_serverless_registers_sam3_routes_when_model_flags_are_enabled(
     monkeypatch,
 ) -> None:
@@ -2467,3 +2504,58 @@ def test_instance_segmentation_routes_forward_mask_resolution_opt_in(
     assert request.allow_reduced_mask_resolution is (opt_in is True)
     assert request.mask_decode_mode == "tradeoff"
     assert request.tradeoff_factor == 0.25
+
+
+@pytest.mark.parametrize("failure_site", ["add_model", "pin_model"])
+@pytest.mark.parametrize(
+    "reason_template",
+    [
+        "API key {key} does not have access to model florence-2-base",
+        'weights request failed: {{"Authorization": "Bearer {key}"}}',
+    ],
+)
+def test_preload_errors_redact_credentials_from_logs_and_state(
+    monkeypatch, failure_site, reason_template
+) -> None:
+    key = "sentinel-private-preload-key"
+    monkeypatch.setattr(http_api, "InferenceInstrumentator", _DummyInstrumentator)
+    monkeypatch.setattr(
+        http_api.usage_collector, "async_push_usage_payloads", AsyncMock()
+    )
+    monkeypatch.setattr(http_api, "DEDICATED_DEPLOYMENT_WORKSPACE_URL", None)
+    monkeypatch.setattr(http_api, "GCP_SERVERLESS", False)
+    monkeypatch.setattr(http_api, "PRELOAD_MODELS", ["florence-2-base"])
+    monkeypatch.setattr(http_api, "PINNED_MODELS", ["florence-2-base"])
+    monkeypatch.setattr(http_api, "PRELOAD_API_KEY", key)
+    log = MagicMock()
+    monkeypatch.setattr(http_api.logger, "error", log)
+    states = []
+
+    class ImmediateThread:
+        def __init__(self, target, args, daemon):
+            self.target = target
+            self.args = args
+            states.append(args[0])
+
+        def start(self):
+            self.target(*self.args)
+
+    monkeypatch.setattr(http_api, "Thread", ImmediateThread)
+    manager = MagicMock()
+    manager.pingback = None
+    manager.num_errors = 0
+    getattr(manager, failure_site).side_effect = RuntimeError(
+        reason_template.format(key=key)
+    )
+    interface = http_api.HttpInterface(model_manager=manager)
+
+    with TestClient(interface.app) as client:
+        assert client.get("/readiness").status_code == 200
+
+    assert log.call_count == 1
+    assert key not in str(log.call_args_list)
+    assert "[REDACTED]" in str(log.call_args_list)
+    assert "florence-2-base" in str(log.call_args_list)
+    assert states[0].initialization_errors == [
+        ("florence-2-base", reason_template.format(key="[REDACTED]"))
+    ]

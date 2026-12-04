@@ -92,6 +92,12 @@ from roboflow_workflows.utils.images import (
 
 CLAUDE_MODELS = [
     {
+        "id": "claude-fable-5-2",
+        "name": "Claude Fable 5.2",
+        "exact_version": "claude-fable-5-2",
+        "max_output_tokens": 128000,
+    },
+    {
         "id": "claude-opus-5-5",
         "name": "Claude Opus 5.5",
         "exact_version": "claude-opus-5-5",
@@ -155,12 +161,6 @@ CLAUDE_MODELS = [
         "id": "claude-sonnet-4-6",
         "name": "Claude Sonnet 4.6",
         "exact_version": "claude-sonnet-4-6",
-        "max_output_tokens": 64000,
-    },
-    {
-        "id": "claude-sonnet-4-5",
-        "name": "Claude Sonnet 4.5",
-        "exact_version": "claude-sonnet-4-5-20250929",
         "max_output_tokens": 64000,
     },
     {
@@ -390,12 +390,12 @@ class BlockManifest(WorkflowBlockManifest):
         Selector(kind=[STRING_KIND]),
         Literal[tuple(MODEL_VERSION_IDS)],
     ] = Field(
-        default="claude-sonnet-4-5",
+        default="claude-sonnet-5-5",
         description="Model to be used",
         examples=[
-            "claude-opus-5-5",
             "claude-sonnet-5-5",
-            "claude-sonnet-4-5",
+            "claude-opus-5-5",
+            "claude-haiku-5-5",
             "$inputs.claude_model",
         ],
         json_schema_extra={

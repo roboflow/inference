@@ -1,9 +1,9 @@
 [project]
 name = "inference-models"
-version = "0.39.8"
+version = "0.42.0"
 description = "The new inference engine for Computer Vision models"
 readme = "README.md"
-requires-python = ">=3.10,<3.14"
+requires-python = ">=3.11,<3.14"
 dependencies = [
   "numpy",
   "torch>=2.0.0,<3.0.0",
@@ -32,7 +32,7 @@ dependencies = [
   "packaging>=24.0.0",
   "rich>=14.1.0,<15.0.0",
   "pydantic>=2.11.7,<3.0.0",
-  "filelock>=3.20.3,<4.0.0",
+  "filelock>=4.2.1,<5.0.0",
   "segmentation-models-pytorch>=0.5.0,<1.0.0",
   "scikit-image>=0.24.0,<0.26.0",
   "easyocr~=1.7.2",
@@ -47,9 +47,9 @@ dependencies = [
   "pyclipper>=1.3.0,<2.0.0",
   "shapely>=2.0.0,<3.0.0",
   # transitive-dependencies pinning
-  "hydra-core>=1.3.7",
+  "hydra-core>=1.3.8",
   "urllib3>=2.8.0,<3.0.0",
-  "pillow>=12.3.0,<13.0.0",
+  "pillow>=13.0.0,<14.0.0",
   "GitPython>=3.2.1,<4.0.0",
   "CairoSVG>=2.9.1,<3.0.0",
   "fonttools>=4.60.2,<5.0.0",
@@ -67,40 +67,39 @@ torch-cu118 = [
   "sam3==0.1.4; sys_platform != 'darwin'",
   "torch>=2.0.0,<3.0.0",
   "torchvision",
-  "pycuda>=2025.0.0,<2026.0.0; platform_system != 'darwin' and python_version >= '3.10'",
+  "pycuda>=2025.0.0,<2026.0.0; platform_system != 'darwin'",
   "Mako>=1.4.2",
 ]
 torch-cu124 = [
   "sam3==0.1.4; sys_platform != 'darwin'",
   "torch>=2.0.0,<3.0.0",
   "torchvision",
-  "pycuda>=2025.0.0,<2026.0.0; platform_system != 'darwin' and python_version >= '3.10'",
+  "pycuda>=2025.0.0,<2026.0.0; platform_system != 'darwin'",
   "Mako>=1.4.2",
 ]
 torch-cu126 = [
   "sam3==0.1.4; sys_platform != 'darwin'",
   "torch>=2.0.0,<3.0.0",
   "torchvision",
-  "pycuda>=2025.0.0,<2026.0.0; platform_system != 'darwin' and python_version >= '3.10'",
+  "pycuda>=2025.0.0,<2026.0.0; platform_system != 'darwin'",
 ]
 torch-cu128 = [
   "sam3==0.1.4; sys_platform != 'darwin'",
   "torch>=2.0.0,<3.0.0",
   "torchvision",
-  "pycuda>=2025.0.0,<2026.0.0; platform_system != 'darwin' and python_version >= '3.10'",
+  "pycuda>=2025.0.0,<2026.0.0; platform_system != 'darwin'",
   "Mako>=1.4.2",
 ]
 torch-cu130 = [
   "sam3==0.1.4; sys_platform != 'darwin'",
   "torch>=2.0.0,<3.0.0",
   "torchvision",
-  "pycuda>=2025.0.0,<=2026.1.0; platform_system != 'darwin' and python_version >= '3.10'",
+  "pycuda>=2025.0.0,<=2026.1.0; platform_system != 'darwin'",
   "Mako>=1.4.2",
 ]
 torch-jp6-cu126 = [
   "sam3==0.1.4; sys_platform != 'darwin'",
-  "numpy<2.0.0; python_version < '3.13'",
-  "numpy>=2.1.0; python_version >= '3.13'",
+  "numpy>=2.1.0,<2.4.0",
   "torch>=2.0.0,<3.0.0",
   "torchvision",
   "pycuda>=2025.0.0,<2026.0.0",
@@ -122,10 +121,9 @@ onnx-cu12 = [
   "Mako>=1.4.2",
 ]
 onnx-jp6-cu126 = [
-  "numpy<2.0.0; platform_system == 'Linux' and platform_machine == 'aarch64' and python_version >= '3.10' and python_version < '3.13'",
-  "numpy>=2.1.0; platform_system == 'Linux' and platform_machine == 'aarch64' and python_version >= '3.13'",
-  "onnxruntime-gpu>=1.17.0,<1.24.0; platform_system == 'Linux' and platform_machine == 'aarch64' and python_version >= '3.10'",
-  "pycuda>=2025.0.0,<2026.0.0; platform_system == 'Linux' and platform_machine == 'aarch64' and python_version >= '3.10'",
+  "numpy>=2.1.0,<2.4.0; platform_system == 'Linux' and platform_machine == 'aarch64'",
+  "onnxruntime-gpu>=1.17.0,<1.24.0; platform_system == 'Linux' and platform_machine == 'aarch64'",
+  "pycuda>=2025.0.0,<2026.0.0; platform_system == 'Linux' and platform_machine == 'aarch64'",
   "onnx>=1.22.0",
   "protobuf>=5.29.6",
   "Mako>=1.4.2",
@@ -136,7 +134,7 @@ coreml = [
 trt10 = [
   "tensorrt-cu12>=10.0.0,<11.0.0; platform_system == 'Linux' or platform_system == 'Windows'",
   "tensorrt-lean-cu12>=10.0.0,<11.0.0; platform_system == 'Linux' or platform_system == 'Windows'",
-  "pycuda>=2025.0.0,<2026.0.0; platform_system != 'darwin' and python_version >= '3.10'",
+  "pycuda>=2025.0.0,<2026.0.0; platform_system != 'darwin'",
   "Mako>=1.4.2",
 ]
 # Runtime-only TRT: lean runtime (executes prebuilt engines) without the ~6GB
@@ -144,7 +142,7 @@ trt10 = [
 # serving images; use `trt10` (full) where engines are BUILT (development/).
 trt10-runtime = [
   "tensorrt-lean-cu12>=10.0.0,<11.0.0; platform_system == 'Linux' or platform_system == 'Windows'",
-  "pycuda>=2025.0.0,<2026.0.0; platform_system != 'darwin' and python_version >= '3.10'",
+  "pycuda>=2025.0.0,<2026.0.0; platform_system != 'darwin'",
   "Mako>=1.4.2",
 ]
 # Serving images: full runtime pinned to the registry engine build (non-version-compatible engines need it).
@@ -152,7 +150,7 @@ trt10-serving = [
   "tensorrt-cu12==10.12.0.36; platform_system == 'Linux' or platform_system == 'Windows'",
   "tensorrt-cu12-bindings==10.12.0.36; platform_system == 'Linux' or platform_system == 'Windows'",
   "tensorrt-cu12-libs==10.12.0.36; platform_system == 'Linux' or platform_system == 'Windows'",
-  "pycuda>=2025.0.0,<2026.0.0; platform_system != 'darwin' and python_version >= '3.10'",
+  "pycuda>=2025.0.0,<2026.0.0; platform_system != 'darwin'",
   "Mako>=1.4.2",
 ]
 test = [
@@ -167,19 +165,23 @@ docs = [
   "mkdocstrings>=0.25.2,<0.31.0",
   "mkdocstrings-python>=1.10.9, <2.0.0",
   "mike>=2.0.0",
-  "mkdocs-jupyter>=0.24.3",
-  "nbconvert>=7.17.2",
+  # soupsieve>=4.0.0 (security floor, reached via nbconvert -> beautifulsoup4)
+  # needs Python>=3.11.5, so the notebook docs tooling carries the same marker.
+  "mkdocs-jupyter>=0.24.3; python_full_version >= '3.11.5'",
+  "nbconvert>=7.17.2; python_full_version >= '3.11.5'",
   "mkdocs-git-committers-plugin-2>=2.4.1; python_version >= '3.9' and python_version < '4'",
   "mkdocs-git-revision-date-localized-plugin>=1.2.4",
   "mkdocs-literate-nav~=0.6.2",
   "mkdocs-gen-files~=0.6.0",
-  "tornado>=6.5.10",
-  "mistune>=3.3.3,<4.0.0",
+  "tornado>=6.6.1",
+  "mistune>=3.3.4,<4.0.0",
   "pymdown-extensions>=11.0.0",
   "bleach>=6.4.0",
-  "soupsieve>=2.8.4,<3.0.0",
+  "soupsieve>=4.0.0,<5.0.0; python_full_version >= '3.11.5'",
 ]
 
+# JetPack 6.2 uses locally built Python 3.12 CUDA wheels. Install those
+# wheels alongside the jp6 extras (see docs/getting-started/installation.md).
 [tool.uv.sources]
 torch = [
   { index = "torch-cpu", extra = "torch-cpu" },
@@ -188,7 +190,6 @@ torch = [
   { index = "torch-cu126", extra = "torch-cu126" },
   { index = "torch-cu128", extra = "torch-cu128" },
   { index = "torch-cu130", extra = "torch-cu130" },
-  { index = "jp6-cu126", extra = "torch-jp6-cu126" },
 ]
 torchvision = [
   { index = "torch-cpu", extra = "torch-cpu" },
@@ -197,12 +198,10 @@ torchvision = [
   { index = "torch-cu126", extra = "torch-cu126" },
   { index = "torch-cu128", extra = "torch-cu128" },
   { index = "torch-cu130", extra = "torch-cu130" },
-  { index = "jp6-cu126", extra = "torch-jp6-cu126" },
 ]
 
 onnxruntime-gpu = [
   { index = "onnx-cu118", extra = "onnx-cu118" },
-  { index = "jp6-cu126", extra = "onnx-jp6-cu126" },
 ]
 
 [[tool.uv.index]]
@@ -233,11 +232,6 @@ explicit = true
 [[tool.uv.index]]
 name = "torch-cu118"
 url = "https://download.pytorch.org/whl/cu118"
-explicit = true
-
-[[tool.uv.index]]
-name = "jp6-cu126"
-url = "https://pypi.jetson-ai-lab.io/jp6/cu126/+simple"
 explicit = true
 
 [[tool.uv.index]]
@@ -288,6 +282,8 @@ requires-dist = [
 
 
 [tool.uv]
+# Older uv can reuse Jetson Torch metadata for the plain PyPI wheel.
+required-version = ">=0.10.10"
 conflicts = [
   [
     { extra = "torch-cpu" },

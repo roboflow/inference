@@ -22,6 +22,7 @@ import torch
 from pydantic import BaseModel, ConfigDict, Field
 from roboflow_workflows.core_steps.models.roboflow.action_recognition.entities import (
     ActionRecognitionPrediction,
+    ActionRecognitionResult,
 )
 from roboflow_workflows.environment import (
     ENABLE_TENSOR_DATA_REPRESENTATION,
@@ -741,6 +742,16 @@ class WorkflowImageData:
             encode_image_to_jpeg_bytes(numpy_image, jpeg_quality=95)
         ).decode("ascii")
         return self._base64_image
+
+    def has_video_metadata(self) -> bool:
+        """Whether the image carries video metadata supplied by its producer.
+
+        ``video_metadata`` never fails: for an image without metadata (a still image,
+        or a step output built without copying the origin's metadata) it synthesises
+        a placeholder with ``frame_number=0`` and ``fps=30``. Blocks that derive time
+        from video metadata use this check to tell the placeholder from a real frame.
+        """
+        return self._video_metadata is not None
 
     @property
     def video_metadata(self) -> VideoMetadata:

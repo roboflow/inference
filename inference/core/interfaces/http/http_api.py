@@ -69,10 +69,14 @@ from inference.core.entities.requests.inference import (
     KeypointsDetectionInferenceRequest,
     LMMInferenceRequest,
     ObjectDetectionInferenceRequest,
+    OrientedObjectDetectionInferenceRequest,
     SemanticSegmentationInferenceRequest,
     ensure_wire_safe_mask_format,
 )
-from inference.core.entities.requests.owlv2 import OwlV2InferenceRequest
+from inference.core.entities.requests.owlv2 import (
+    OwlV2InferenceRequest,
+    OwlV2TextInferenceRequest,
+)
 from inference.core.entities.requests.perception_encoder import (
     PerceptionEncoderCompareRequest,
     PerceptionEncoderImageEmbeddingRequest,
@@ -123,6 +127,7 @@ from inference.core.entities.responses.inference import (
     LMMInferenceResponse,
     MultiLabelClassificationInferenceResponse,
     ObjectDetectionInferenceResponse,
+    OrientedObjectDetectionInferenceResponse,
     SemanticSegmentationInferenceResponse,
     StubResponse,
 )
@@ -164,6 +169,7 @@ from inference.core.env import (
     API_BASE_URL,
     API_LOGGING_ENABLED,
     BUILDER_ORIGIN,
+    CONCURRENT_INFERENCE_REQUESTS_QUEUE_TIMEOUT,
     CONFIDENCE_LOWER_BOUND_OOM_PREVENTION,
     CORE_MODEL_CLIP_ENABLED,
     CORE_MODEL_DOCTR_ENABLED,
@@ -200,6 +206,7 @@ from inference.core.env import (
     LAMBDA,
     LEGACY_ROUTE_ENABLED,
     LMM_ENABLED,
+    MAX_CONCURRENT_INFERENCE_REQUESTS,
     MAX_INFERENCE_MODELS_CACHE_SIZE_MB,
     METRICS_ENABLED,
     MOONDREAM2_ENABLED,
@@ -268,6 +275,9 @@ from inference.core.interfaces.http.handlers.workflows import (
     handle_describe_workflows_blocks_request,
     handle_describe_workflows_interface,
     schedule_execution_engine_close,
+)
+from inference.core.interfaces.http.middlewares.concurrency_limit import (
+    ConcurrencyLimitMiddleware,
 )
 from inference.core.interfaces.http.middlewares.cors import PathAwareCORSMiddleware
 from inference.core.interfaces.http.middlewares.gzip import gzip_response_if_requested
@@ -368,6 +378,7 @@ from inference.core.utils.depth_encoding import (
 )
 from inference.core.utils.notebooks import start_notebook
 from inference.core.utils.requests import (
+    _redact_credentials,
     api_key_safe_raise_for_status,
     deduct_api_key_from_string,
 )
@@ -404,6 +415,7 @@ from inference.models.aliases import resolve_roboflow_model_alias
 from inference.usage_tracking.collector import usage_collector
 from inference.usage_tracking.decorator_helpers import (
     non_billable_intent_is_authenticated,
+    request_billing_context_query,
 )
 
 if LAMBDA and not OFFLINE_MODE:
@@ -727,9 +739,15 @@ class HttpInterface(BaseInterface):
             # metadata (_model_request_paths in ModelManagerBase), so a
             # Host-poisoned path would surface in model-info responses.
             token = current_request_path.set(request.scope["path"])
+            # Usage tracking reads the batch rate from here on handlers that
+            # do not bind `request`; it is trusted only with a valid secret.
+            billing_token = request_billing_context_query.set(
+                request.query_params.get("billing_context")
+            )
             try:
                 return await call_next(request)
             finally:
+                request_billing_context_query.reset(billing_token)
                 current_request_path.reset(token)
 
         @app.on_event("shutdown")
@@ -741,9 +759,6 @@ class HttpInterface(BaseInterface):
             if self.cuda_memory_reclamation_daemon is not None:
                 self.cuda_memory_reclamation_daemon.stop()
 
-        self._instrumentator = InferenceInstrumentator(
-            app, model_manager=model_manager, endpoint="/metrics"
-        )
         if LAMBDA:
             app.add_middleware(LambdaMiddleware)
         if GCP_SERVERLESS:
@@ -1563,7 +1578,6 @@ class HttpInterface(BaseInterface):
                 port=int(os.getenv("STREAM_MANAGER_PORT", "7070")),
                 operations_timeout=operations_timeout,
             )
-            self._instrumentator.set_stream_manager_client(self.stream_manager_client)
 
         def process_inference_request(
             inference_request: InferenceRequest,
@@ -2208,7 +2222,9 @@ class HttpInterface(BaseInterface):
                 "/infer/embeddings",
                 response_model=ImageEmbeddingResponse,
                 summary="Image embeddings",
-                description="Extract raw features from a ResNet, ViT or DINOv3 classification model",
+                description="Extract raw features or logits from a ResNet, ConvNeXt, ViT "
+                "or DINOv3 classification model, or raw features from a pretrained "
+                "embedding model (CLIP, DINOv2, SigLIP2)",
             )
             @with_route_exceptions
             @usage_collector("request")
@@ -2223,6 +2239,27 @@ class HttpInterface(BaseInterface):
                 return process_inference_request(
                     inference_request,
                     api_key=api_key,
+                    countinference=countinference,
+                    service_secret=service_secret,
+                )
+
+            @app.post(
+                "/infer/oriented_object_detection",
+                response_model=Union[
+                    OrientedObjectDetectionInferenceResponse,
+                    List[OrientedObjectDetectionInferenceResponse],
+                ],
+                summary="Native oriented object detection",
+            )
+            @with_route_exceptions
+            @usage_collector("request")
+            def infer_oriented_objects(
+                inference_request: OrientedObjectDetectionInferenceRequest,
+                countinference: Optional[bool] = None,
+                service_secret: Optional[str] = None,
+            ):
+                return process_inference_request(
+                    inference_request,
                     countinference=countinference,
                     service_secret=service_secret,
                 )
@@ -3128,10 +3165,17 @@ class HttpInterface(BaseInterface):
                         )
                     except Exception as e:
                         load_time = time.perf_counter() - t_start
-                        error_msg = f"Preload: error loading model '{model_id}' after {load_time:.1f}s: {e}"
+                        reason = _redact_credentials(
+                            str(e),
+                            credentials=(
+                                PRELOAD_API_KEY,
+                                ROBOFLOW_INTERNAL_SERVICE_SECRET,
+                            ),
+                        )
+                        error_msg = f"Preload: error loading model '{model_id}' after {load_time:.1f}s: {reason}"
                         logger.error(error_msg)
                         with state.lock:
-                            state.initialization_errors.append((model_id, str(e)))
+                            state.initialization_errors.append((model_id, reason))
                         return
 
                 all_models = list(
@@ -3163,11 +3207,18 @@ class HttpInterface(BaseInterface):
                             )
                             future.cancel()
                         except Exception as e:
+                            reason = _redact_credentials(
+                                str(e),
+                                credentials=(
+                                    PRELOAD_API_KEY,
+                                    ROBOFLOW_INTERNAL_SERVICE_SECRET,
+                                ),
+                            )
                             logger.error(
-                                f"Preload: unexpected error for model '{model_id}': {e}"
+                                f"Preload: unexpected error for model '{model_id}': {reason}"
                             )
                             with state.lock:
-                                state.initialization_errors.append((model_id, str(e)))
+                                state.initialization_errors.append((model_id, reason))
 
                 # Update the readiness state in a thread-safe manner
                 with state.lock:
@@ -4348,14 +4399,19 @@ class HttpInterface(BaseInterface):
 
                 @app.post(
                     "/owlv2/infer",
-                    response_model=ObjectDetectionInferenceResponse,
-                    summary="Owlv2 image prompting",
-                    description="Run the google owlv2 model to few-shot object detect",
+                    response_model=Union[
+                        ObjectDetectionInferenceResponse,
+                        List[ObjectDetectionInferenceResponse],
+                    ],
+                    summary="OWLv2 object detection",
+                    description="Detect with text queries and a pretrained or uploaded OWLv2 model, or with visual examples and a core OWLv2 model.",
                 )
                 @with_route_exceptions
                 @usage_collector("request")
                 def owlv2_infer(
-                    inference_request: OwlV2InferenceRequest,
+                    inference_request: Union[
+                        OwlV2InferenceRequest, OwlV2TextInferenceRequest
+                    ],
                     request: Request,
                     api_key: Optional[str] = Query(
                         None,
@@ -4376,12 +4432,41 @@ class HttpInterface(BaseInterface):
                         M.Sam2EmbeddingResponse or Response: The response affirming the image has been embedded
                     """
                     logger.debug(f"Reached /owlv2/infer")
-                    owl2_model_id = load_owlv2_model(
-                        inference_request,
-                        api_key=api_key,
-                        countinference=countinference,
-                        service_secret=service_secret,
-                    )
+                    if isinstance(inference_request, OwlV2TextInferenceRequest):
+                        owl2_model_id = inference_request.model_id
+                        inference_request.api_key = (
+                            api_key_fallback(api_key) or inference_request.api_key
+                        )
+                        if not USE_INFERENCE_MODELS:
+                            raise HTTPException(
+                                status_code=400,
+                                detail="Uploaded OWLv2 weights require USE_INFERENCE_MODELS.",
+                            )
+                        self.model_manager.add_model(
+                            owl2_model_id,
+                            inference_request.api_key,
+                            countinference=countinference,
+                            service_secret=service_secret,
+                        )
+                        from inference.models.owlv2.owlv2_inference_models import (
+                            InferenceModelsOwlV2Adapter,
+                        )
+
+                        if not isinstance(
+                            self.model_manager[owl2_model_id],
+                            InferenceModelsOwlV2Adapter,
+                        ):
+                            raise HTTPException(
+                                status_code=400,
+                                detail="Expected an OWLv2 model.",
+                            )
+                    else:
+                        owl2_model_id = load_owlv2_model(
+                            inference_request,
+                            api_key=api_key,
+                            countinference=countinference,
+                            service_secret=service_secret,
+                        )
                     model_response = self.model_manager.infer_from_request_sync(
                         owl2_model_id, inference_request
                     )
@@ -4786,6 +4871,23 @@ class HttpInterface(BaseInterface):
             # Attach all routes from builder to the /build prefix
             app.include_router(builder_router, prefix="/build", tags=["builder"])
 
+        if MAX_CONCURRENT_INFERENCE_REQUESTS > 0:
+            app.add_middleware(
+                ConcurrencyLimitMiddleware,
+                max_concurrent_requests=MAX_CONCURRENT_INFERENCE_REQUESTS,
+                queue_timeout=CONCURRENT_INFERENCE_REQUESTS_QUEUE_TIMEOUT,
+            )
+
+        # After the auth and limiter middleware, so the responses they send are
+        # counted (Starlette runs the last added middleware first), and before
+        # the legacy catch-all route and the root static mount, which would
+        # shadow /metrics.
+        self._instrumentator = InferenceInstrumentator(
+            app, model_manager=model_manager, endpoint="/metrics"
+        )
+        if ENABLE_STREAM_API:
+            self._instrumentator.set_stream_manager_client(self.stream_manager_client)
+
         if LEGACY_ROUTE_ENABLED:
             # Legacy object detection inference path for backwards compatibility
             @app.get(
@@ -5102,6 +5204,8 @@ class HttpInterface(BaseInterface):
                 elif task_type == "classification":
                     inference_request_type = ClassificationInferenceRequest
                     args = {"include_anomaly_map": include_anomaly_map}
+                elif task_type == "oriented-object-detection":
+                    inference_request_type = OrientedObjectDetectionInferenceRequest
                 elif task_type == "keypoint-detection":
                     inference_request_type = KeypointsDetectionInferenceRequest
                     args = {"keypoint_confidence": keypoint_confidence}
@@ -5140,7 +5244,7 @@ class HttpInterface(BaseInterface):
                 inference_response = self.model_manager.infer_from_request_sync(
                     inference_request.model_id,
                     inference_request,
-                    active_learning_eligible=True,
+                    active_learning_eligible=task_type != "oriented-object-detection",
                     background_tasks=background_tasks,
                 )
                 logger.debug("Response ready.")
