@@ -73,6 +73,9 @@ OBJECT_DETECTION_WORKFLOW = {
 }
 
 
+@pytest.mark.skip(
+    reason="First CI run on main failed: OpenRouter answered 502 for the default Gemma model."
+)
 @pytest.mark.token_expensive
 def test_unconstrained_prompt_through_roboflow_proxy(
     model_manager: ModelManager,
@@ -105,6 +108,9 @@ def test_unconstrained_prompt_through_roboflow_proxy(
     assert len(result[0]["result"]) > 0, "Expected a non-empty answer"
 
 
+@pytest.mark.skip(
+    reason="First CI run on main failed: OpenRouter answered 502 for the default Gemma model."
+)
 @pytest.mark.token_expensive
 def test_object_detection_through_roboflow_proxy(
     model_manager: ModelManager,
