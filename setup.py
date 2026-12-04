@@ -41,6 +41,10 @@ setuptools.setup(
             "roboflow_workflows.*",
             "workflows",
             "workflows.*",
+            "inference_model_manager",
+            "inference_model_manager.*",
+            "inference_server",
+            "inference_server.*",
         ),
     ),
     package_data={
@@ -84,5 +88,5 @@ setuptools.setup(
         "License :: OSI Approved :: Apache Software License",
         "Operating System :: OS Independent",
     ],
-    python_requires=">=3.10,<3.14",
+    python_requires=">=3.11,<3.14",
 )

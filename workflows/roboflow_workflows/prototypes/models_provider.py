@@ -96,6 +96,16 @@ class ModelsProvider(Protocol):
         active_learning_target_dataset: Optional[str] = None,
     ) -> List[dict]: ...
 
+    def run_oriented_object_detection(
+        self,
+        model_id: str,
+        images: List[Any],
+        api_key: Optional[str] = None,
+        confidence: float = 0.5,
+        max_detections: int = 300,
+        class_filter: Optional[List[str]] = None,
+    ) -> List[dict]: ...
+
     def run_classification(
         self,
         model_id: str,
@@ -105,6 +115,7 @@ class ModelsProvider(Protocol):
         disable_active_learning: Optional[bool] = None,
         active_learning_target_dataset: Optional[str] = None,
         inference_kwargs: Optional[Dict[str, Any]] = None,
+        include_anomaly_map: bool = False,
     ) -> List[dict]: ...
 
     def run_image_embeddings(
@@ -274,6 +285,15 @@ class ModelsProvider(Protocol):
         text_recognition: Union[str, None, _Unset] = UNSET,
     ) -> dict: ...
 
+    def run_owlv2_text(
+        self,
+        model_id: str,
+        images: List[Any],
+        text_prompts: List[str],
+        confidence: float,
+        api_key: Optional[str] = None,
+    ) -> List[dict]: ...
+
     def run_yolo_world(
         self,
         model_id: str,
@@ -294,6 +314,7 @@ class ModelsProvider(Protocol):
         request_model_id: Union[str, None, _Unset] = UNSET,
         multimask_output: Union[bool, None, _Unset] = UNSET,
         threshold: Union[float, None, _Unset] = UNSET,
+        format: Union[str, None, _Unset] = UNSET,
     ) -> List[Any]: ...
 
     def run_sam3_segmentation(

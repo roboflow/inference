@@ -16,6 +16,645 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Execution engine
+
+Engine version: `1.20.0` (was `1.19.0`). It is assigned before the package release
+because the Video Clip Recorder declares it as its minimum engine version.
+
+- **`host_manages_block_lifecycle` init parameter.** A host sets
+  `workflows_core.host_manages_block_lifecycle=True` to promise that it will call
+  `close()` on the engine. The default is `False`. A block that holds a thread, or
+  another resource garbage collection cannot free, reads the parameter and stays
+  idle without it. The Video Clip Recorder is the first such block. Only the host
+  can set it: a workflow definition or a run input cannot. A host that calls
+  `ExecutionEngine.init` directly and wants video clips must pass it and call
+  `close()`. Other workflows are unaffected.
+- **Two-phase close.** `ExecutionEngine.prepare_close(deadline_seconds=None)` calls
+  `prepare_close(deadline_seconds)` on every block that defines it, so a block can
+  stop taking work and start finishing before `close()`. Hosts call it before they
+  shut down their thread pools and still call `close()` after. Each phase runs at
+  most once, also under concurrent calls. A failing block is logged and does not
+  stop the others. Blocks without `prepare_close` and hosts that never call it
+  behave as before.
+- **`video_clip_anchor` kind.** An in-process reference to the video that a Video
+  Clip Recorder step buffers around one frame. It serializes to metadata only
+  (recorder, video identifier, frame timestamp, frame number, availability) and
+  cannot be deserialized.
+- **Compile-time checks for video clip anchors.** Compilation fails with
+  `ExecutionGraphStructureError` when an anchor is exposed as a workflow output or
+  bound into a step that runs outside the process: an inner workflow with remote
+  dispatch, remote Custom Python, or a remote Roboflow model step. Compilation
+  warns when a recorder sits under flow control, where it loses pre-roll. The
+  tracking is conservative: when a step receives an anchor through an input that
+  does not declare the anchor kind (Expression, Frame Delay, Buffer, Dimension
+  Collapse), its wildcard, `list_of_values`, `dictionary` and kind-less outputs
+  count as anchors. Workflows without a recorder are unaffected.
+
+### Changed
+
+- Dropped Python 3.10 support after interpreter EOL.
+- Security maintenance, no functional change in the package code. Dependency floors move to the first release that fixes each advisory and the lockfile is refreshed to match:
+  - `filelock>=4.2.1,<5.0.0` (was `>=3.20.3,<5.0.0`): GHSA-v4x8-3wr5-3wq8 (`ReadWriteLock` overwrites or unlinks files through a planted symlink or journal file), GHSA-69hj-f68j-2879 (`UnixFileLock` truncates and chmods a file another user links onto the lock path), GHSA-fq56-3cx3-fjxp and GHSA-rfpc-qcw5-3pc4 (`SoftFileLock` admits two holders), GHSA-6627-m3xw-93mp, GHSA-9c4x-gm8v-wgc4 and GHSA-m462-7rxw-wvpg (`StrictSoftFileLock` protocol directories), GHSA-j8f7-rjxc-mr56, GHSA-cwqr-hh33-gh44, GHSA-8mx5-7m5m-r77g, GHSA-9vhv-jxww-xfm5, GHSA-567q-5qvw-pf92 and GHSA-9j6q-wvj5-jgjg. Lockfile: 3.32.7 -> 4.3.2 (major version).
+  - `msgpack>=1.2.3` (was unbounded): GHSA-j586-36cw-2gc2, unbounded memory leak in the C extension when map key validation fails. Lockfile: 1.2.2 -> 1.2.4.
+  - Lockfile only: `hydra-core` 1.3.7 -> 1.3.8 (GHSA-wf6j-7hvr-gr93, unsafe PyYAML loading in `hydra.utils.instantiate()`), a transitive dependency through `inference-models`.
+- **Operator warning: `filelock` 4 fails in two setups where `filelock` 3 worked.** Both raise `PermissionError` (`EACCES`) instead of waiting for the lock. The package locks its font cache, and `inference-models` locks the model cache.
+  - Lock file in a sticky directory (mode `1777`, such as `/tmp`) that is owned by a user other than the current user and the directory owner. This affects a shared cache directory created with mode `1777` and used by containers that run as different users. Use a directory without the sticky bit, or run every writer as the same user.
+  - Cache on a filesystem without `flock` support (`ENOSYS`, for example Lustre mounted with `noflock` or some FUSE daemons) where new files get group or other write bits and atomic rename-exchange is not supported. `filelock` 3 silently switched to a soft lock there. Mount with `flock` support, or make new files in the cache private to the owner.
+
+### Added
+
+- The OWLv2 Model block (`roboflow_core/owlv2_model@v1`) detects objects with an uploaded model and text prompts from each request.
+  Local execution calls `ModelsProvider.run_owlv2_text`. Remote execution calls `InferenceHTTPClient.infer_from_owlv2`.
+- **Video Clip Recorder** (`roboflow_core/video_clip_recorder@v1`). Keeps a rolling
+  H.264 buffer of the frames a workflow processes, per `video_identifier`, and
+  outputs an `anchor` per frame for the Vision Events sink.
+  - A clip covers `[trigger - pre_roll_seconds, trigger + post_roll_seconds]` of
+    processed frames and starts on a keyframe up to one second earlier. Both rolls
+    default to 5 s and are capped at 60 s; a host can raise the cap to 300 s.
+  - Other settings: `label`, `playback_speed`, `clip_fps`, `max_width` and
+    `max_processing_lag_seconds`.
+  - Frames are encoded with libx264 through PyAV, or with NVENC through
+    PyNvVideoCodec when they are CUDA tensors and the library is installed.
+  - Recording is off by default. The operator enables it per process with
+    `WORKFLOWS_VIDEO_CLIP_RECORDING_ENABLED=True`. Without it the anchor is
+    `unavailable:recording_disabled`, the recorder starts no thread and keeps no
+    footage, and the event is sent without video.
+  - With recording enabled, it records only on a host that sets
+    `workflows_core.host_manages_block_lifecycle`, as stream pipelines do. On any
+    other host, HTTP requests included, the anchor is
+    `unavailable:unsupported_host`. With `disable_sinks` it is
+    `unavailable:sinks_disabled`.
+  - An encoder that keeps failing (9 frames in a row, over at least 2 seconds) is
+    given up for that stream: NVENC falls back to x264, and a failing x264 stream
+    reports `unavailable:no_encoder` instead of `ok`.
+  - One recorder step records the first 16 streams it sees. A further stream is not
+    recorded and its anchor is `unavailable:too_many_streams`.
+  - The block requires engine `>=1.20.0`.
+- **Video clips on Vision Events** (`roboflow_core/roboflow_vision_events@v1`, numpy
+  and tensor-native variants).
+  - New inputs: `video_clips` (one anchor or a list of up to 4), `video_label`,
+    `confirm_ingestion` and `clip_upload_timeout_seconds` (default 55 minutes, at
+    most 60).
+  - New `videos` output with each clip's `video_id`, `label`, `video_status`,
+    `requested_window` and `available_from`.
+  - The event is posted at once with the video ids. Each clip is uploaded in the
+    background as soon as its post-roll is recorded.
+  - Each clip's final outcome is logged once as a `vision_event_clip_completed`
+    record. It carries a clip report: requested and actual window, frames, missing
+    frames by cause, and timings. With `confirm_ingestion`, a clip whose
+    confirmation cannot be polled is still reported, as `put_accepted` with
+    `ingestion: pending`.
+  - Requests without `video_clips` are unchanged. Local Event Store mode sends the
+    event without video (`unavailable:unsupported_sink_mode`).
+- **Video clip settings.** The `WORKFLOWS_VIDEO_CLIP_*` environment variables switch
+  recording on (`WORKFLOWS_VIDEO_CLIP_RECORDING_ENABLED`, default `False`) and set
+  the roll caps, the memory and upload limits, the temp directory and the NVENC
+  options. `docs/workflows/video_clips.md` lists them with their defaults and
+  describes the clip contract, host support and the measured performance.
+  - `WORKFLOWS_VIDEO_CLIP_BUDGET_BYTES` (1 GiB) bounds the clips of a process:
+    captured, built and being uploaded. A capture counts with its estimated size
+    and claims its real size as soon as its MP4 is built; a clip that no longer
+    fits is released and completes as `upload_failed` with a `budget_exceeded`
+    error. Recording buffers are bounded per stream and are not counted against
+    it; the encoder queue holds at most 30 frames and one merged progress
+    notification between two frames.
+
+### Fixed
+
+- A video clip whose uploader worker thread cannot start completes at once as
+  `upload_failed`. Its admission ticket and capture are released, and the next
+  clip still uploads.
+- Compact segmentation masks stay compact when converting crop predictions to root coordinates. Resizing compact predictions uses the existing nearest-neighbour sampling one instance at a time, preserving mask pixels and serialized outputs without allocating a full dense mask stack. Dense and tensor-native paths are unchanged.
+
+## `0.5.0`
+
+Bundled execution engine: `1.19.0`.
+
+### Execution engine
+
+- Add native `oriented_object_detection_prediction` with original-image float geometry and frozen class heading semantics. Native model, visualization, row filters, combination, crop offsets and serialization retain ordered fronts in NumPy and tensor carriers. Projective transforms retain ordered quadrilaterals instead of silently fitting new rectangle annotations.
+
+### Added
+
+- Oriented Object Detection Model (`roboflow_core/roboflow_oriented_object_detection_model@v1`) runs native oriented-box models and outputs `oriented_object_detection_prediction`; Oriented Box Visualization (`roboflow_core/oriented_box_visualization@v1`) draws their footprints and class fronts. As a remote step the model block needs a self-hosted inference server: with `WORKFLOWS_REMOTE_API_TARGET=hosted` it declares a hard restriction and raises, since no hosted API serves native oriented boxes.
+
+### Changed
+
+- Native oriented object detection needs `inference-models>=0.41.0` and the `inference-sdk` release that adds it; Supervision `<0.31.0` support is unchanged.
+
+### Fixed
+
+- Keep native OBB image headers through filtering, combination, crop/scale/root transforms and empty selections; derive Perspective bounds from ordered corners.
+
+- Preserve native class names across colliding model-local IDs, initialize external native input lineage, render empty tensor predictions, admit native perspective connections without rounding corners, and declare native blocks in workload discovery.
+
+- Keep legacy oriented-corner scaling and perspective rounding unchanged; float corner transport is specific to native OBB metadata.
+
+- Reject native oriented detections at ordinary detection conversion and input boundaries; use the dedicated native kind and model block.
+
+- Reject native oriented detections in query-language `DetectionsShift`, `DetectionsOffset`, and `DetectionsRename` before mutation; these operations are excluded from native kind compatibility.
+
+- Clip native Dynamic Crop extraction windows to image boundaries while retaining the complete ordered geometry relative to the visible crop.
+
+## `0.4.2`
+
+Bundled execution engine: `1.18.0`.
+
+### Changed
+
+- **Anthropic Claude v2 and v3 default to `claude-sonnet-4-6`, and v4 defaults
+  to `claude-sonnet-5`.** Release `0.4.1` moved the three defaults to
+  `claude-sonnet-5-5` and added that model to their options. Each version now
+  defaults to the newest Sonnet it offered before `0.4.1`, and
+  `claude-sonnet-5-5` is no longer an option in v2 to v4; use v5 for it. v1
+  keeps `claude-sonnet-4-6` and v5 keeps `claude-sonnet-5-5`. Claude Sonnet 5
+  does not accept `temperature`; a configured value is dropped with a warning,
+  as for the other models released since Claude Opus 4.7.
+
+## `0.4.1`
+
+Bundled execution engine: `1.18.0`.
+
+### Changed
+
+- **Anthropic Claude v1 to v5 no longer offer Claude Sonnet 4.5; v1 defaults to
+  `claude-sonnet-4-6` and v2 to v4 default to `claude-sonnet-5-5`.** Anthropic
+  retired `claude-sonnet-4-5-20250929` on November 30, 2026, so every step that
+  used it, by default or by choice, failed with the provider's `404`. Steps that
+  relied on the default work again with no change to the Workflow definition.
+  Claude Sonnet 5.5 is added to the model options of v2 to v4. It does not
+  accept `temperature`; a configured value is dropped with a warning, as for
+  the other models released since Claude Opus 4.7. v1 stays on Claude Sonnet
+  4.6 because its `max_tokens` default of 450 was sized for a model that does
+  not think by default. v5 already defaults to `claude-sonnet-5-5`. In all five
+  versions a definition that sets `model_version` to `claude-sonnet-4-5` is
+  rejected when the Workflow is validated; pick another model. In v1 the same
+  applies to the aliases `claude-3-5-sonnet` and `claude-3-5-sonnet-v2`, which
+  resolved to the retired model.
+
+### Fixed
+
+- Anthropic Claude v1 returns the first text block of the response. It used to
+  read the first block of any type, which fails when a model that thinks by
+  default puts a thinking block first.
+
+## `0.4.0`
+
+Bundled execution engine: `1.18.0`.
+
+### Execution engine
+
+- **`WorkflowImageData.has_video_metadata()`** (engine `1.18.0`). The new method
+  tells video metadata supplied by the image's producer from the placeholder
+  that `WorkflowImageData.video_metadata` returns for an image without metadata
+  (frame 0 at 30 FPS). Blocks that derive time from video metadata can use it to
+  pick another clock for such images. Compilation and execution of existing
+  Workflows do not change. A block that calls the method must declare
+  `>=1.18.0` in `get_execution_engine_compatibility()`; Rate Limiter v2 does.
+
+### Added
+
+- SAM3 v3: opt-in `use_compact_masks` for RLE predictions avoids allocating a dense mask stack. Defaults to false; polygon output and tensor-native predictions are unchanged. Enable only with compact-compatible downstream consumers. Detections Stitch also requires `use_compact_masks=true` to preserve compact output when all non-empty inputs are compact; dense or mixed inputs retain dense output. Polygon visualization reads compact crops directly. Compact decoding takes the canvas from the RLE `size` (matching the dense decode), Dynamic Crop densifies the selected compact mask before cropping instead of raising `TypeError`; the returned mask retains only the crop buffer.
+
+- **Rate Limiter v2** (`roboflow_core/rate_limiter@v2`, requires engine
+  `>=1.18.0`). v1 is unchanged. v2 picks the clock for the cooldown from
+  `video_reference_image`:
+  - no reference image, or an image without video metadata: wall-clock time.
+    v1 reads the placeholder metadata such an image reports (frame 0 at 30 FPS),
+    so its time never advances and it suppresses `next_steps` on every run after
+    the first. This shows in long-running engines (InferencePipeline, WebRTC)
+    when the reference image comes from a step that builds a new image, such as
+    `stitch_images@v1`, `grid_visualization@v1` or `dynamic_crop@v1`;
+  - a frame from a video file with a known, non-zero FPS: video time
+    (`frame_number / fps`), as in v1;
+  - a stream frame, a frame whose source is unknown, or a video file without
+    FPS: the frame timestamp, as Time in Zone and Velocity do. v1 times stream
+    frames that report FPS by `frame_number / fps`, so on a stream processed
+    below its declared FPS v2 lets `next_steps` run more often than v1, at the
+    configured wall-clock interval.
+
+  Elapsed time is compared with the cooldown at microsecond precision, so a
+  frame landing exactly on the cooldown (for example every frame at 10 FPS with
+  a 0.1 s cooldown) passes, as in v1.
+- Stabilize Detections v2 measures motion from bounding-box centers, so changes
+  in box size alone no longer move the predicted box during detection gaps.
+- Detections Merge v2 preserves the input image frame so merged boxes can be
+  returned in root-image coordinates. Empty results keep image dimensions.
+- Time in Zone v4 preserves the original entry time when reset is disabled,
+  regardless of whether detections outside the zone are kept in the output.
+
+### Changed
+
+- **Credential properties are marked `private` in their manifests.** This covers
+  S3 sink `aws_access_key_id` and `aws_secret_access_key`, ONVIF `camera_password`,
+  the `password` of the MQTT writer (v1, v2), OPC writer, Microsoft SQL Server and
+  PostgreSQL sinks, Kafka producer `headers`, and Webhook `headers` and
+  `query_parameters`. Roboflow's workflow sharing strips private string values, so
+  shared runs stop using the owner's value for the string fields. `headers` and
+  `query_parameters` are objects, which that sharing code leaves alone for now.
+
+### Fixed
+
+- Detections Stitch drops cached crop-canvas `rle_mask` payloads whenever it re-anchors masks, in both dense and compact modes, so serializers encode the stitched geometry.
+
+- Dynamic Crop and Relative Static Crop clip crop regions to image bounds before
+  slicing pixels or recording origin metadata. Negative coordinates no longer
+  wrap to the opposite edge; Dynamic Crop masks use the same clipped region,
+  and Relative Static Crop video identities describe the visible region.
+- Distance Measurement v1 reports zero when bounding-box projections touch on
+  the selected axis, even when the boxes are separated on the other axis.
+- Buffer v1 rejects a zero or negative `length` when validating a Workflow
+  definition. Previously those values silently produced an empty history.
+- Tensor-native Detections Difference v1 uses per-detection labels for class
+  matching when they are present, including labels that share a class ID.
+- Tensor-native Detections Classes Replacement v1 preserves each detection's
+  replacement label when different text labels share a class ID. Detections
+  Filter reads the per-detection label before the image-level class map.
+- Stitch Images v1 sizes the panorama from both source images, so a positive
+  horizontal or vertical warp offset preserves the nonoverlapping edge.
+- Velocity v1 accepts empty detections without tracker IDs and preserves history
+  for tracks that reappear on later frames.
+- Size Measurement v1 accepts fractional coordinates in reference polygons.
+- `roboflow_core/path_deviation_analytics` v1 and v2, and their tensor variants,
+  now convert `triggering_anchor` to `sv.Position`. Every workflow using the
+  block used to fail at runtime with `<anchor> is not supported.`, for example
+  `CENTER is not supported.` for the default anchor.
+- **`private` reaches the schema of Email v2, Twilio v1 and v2, and Qwen VLM v1 to
+  v4.** Email `sender_email_password`, Twilio `twilio_auth_token`, Twilio v2
+  `twilio_account_sid` and Qwen `api_key` declared `private=True` next to
+  `json_schema_extra`, which Pydantic ignores, so the flag never reached the
+  manifest. It now lives in `json_schema_extra`.
+- ByteTrack blocks (`roboflow_core/byte_tracker@v1`, `@v2`, `@v3` and their tensor-native variants) initialize a video's tracker at 30 fps when its `VideoMetadata.fps` is missing, zero, negative or not finite, matching the blocks in `core_steps/trackers`. v2 and v3 used to build the tracker with `frame_rate=0`, which makes supervision remove a lost track almost immediately, so an object missed for three frames came back with a new tracker ID and line counters, time in zone and similar logic could miss or double-count it. v1 used to raise `ValueError` on every such frame. The warning is now logged once per `video_identifier`, when its tracker is created, instead of on every frame. Videos that declare a frame rate are unchanged.
+- `roboflow_core/detections_nearest_neighbor@v1` accepts empty keypoint
+  prediction sets on the NumPy path and returns no matches for them.
+- Detections Combine (`roboflow_core/detections_combine@v1`): when **both**
+  inputs are empty, the combined result now keeps the collection metadata the
+  producers attached (for example `image_dimensions` and parent/root lineage on
+  `sv.Detections.metadata`), so a serialised empty prediction reports the real
+  image width and height instead of `null`. `sv.Detections.merge` discards
+  empty inputs before merging; the block now reconciles collection
+  metadata on those inputs, so agreeing values
+  are preserved and conflicting or asymmetric non-empty metadata dictionaries
+  raise `ValueError` instead of being dropped silently. A bare
+  empty collection contributes no metadata and can be combined with a
+  metadata-bearing empty. Non-empty inputs are unchanged.
+
+## `0.3.0`
+
+Bundled execution engine: `1.17.4`.
+
+### Execution engine
+
+- **Custom Python requests to Modal no longer follow redirects.** The syntax
+  check and the HTTP execution request to the Modal `execute-block` endpoint,
+  and the websocket connection to `wsapp`, used to follow a 3xx response and
+  resend the `Modal-Key` and `Modal-Secret` headers to the host it named. A
+  3xx response now fails the check or the block with `DynamicBlockError`, as
+  any other unexpected status does. An endpoint set with
+  `MODAL_WEB_ENDPOINT_URL` or `MODAL_WS_ENDPOINT_URL` must answer directly
+  rather than redirect.
+  
+### Added
+
+- Dynamic Crop v2 returns the source image and original prediction alongside each crop, so per-object records can retain the surrounding frame and its annotations.
+
+- **Label by example for keypoint detection.** `roboflow_core/google_gemini@v6` and `roboflow_core/open_ai@v7` accept `reference_examples` for the `keypoint-detection` task.
+  - Each annotation lists its `keypoints`: `[{"class": <keypoint name>, "x": ..., "y": ..., "occluded": false}]`, leaving out the keypoints the instance does not show. `occluded` is set by you and defaults to `false`. A keypoint prediction can be passed as it is, but its `confidence` is ignored and it has no `occluded`, so each of its keypoints is drawn as visible: first remove the keypoints the instance does not show and mark the hidden ones `occluded`. `class_id`, counted from 0, picks between keypoints that share a name. The names are checked against `keypoint_schema`.
+  - The block draws each instance's skeleton on the examples: its edges, a filled dot for a visible keypoint and a hollow ring for an occluded one, each numbered by its position in the class skeleton. The text before the examples maps the numbers to the keypoint names. Gemini gets whole images, OpenAI crops of the instances, 256 to 512 pixels on the long edge.
+  - The examples of one request draw at most 20,000 keypoints and skeleton edges together; a larger request is refused before any example image is loaded. An edge listed more than once in `keypoint_schema` is drawn once.
+  - An example takes at most 5,000 annotations, for object detection too. Object-detection examples and requests without examples are otherwise unchanged.
+
+- Action Recognition Model v1 and v2 support REMOTE step execution. Both
+  keep per-video state in the workflow, read the sampling contract from model
+  package metadata, and send each window to `/infer/action_recognition` as a
+  short MPEG-4 clip.
+
+- **Action Recognition Model v2** (`roboflow_core/roboflow_action_recognition_model@v2`)
+  exposes one `predictions` output of kind `action_recognition_result`. It
+  contains the cumulative `timeline`, the current `error_status`, and
+  `analyzed_from_frame` and `analyzed_until_frame`. These inclusive bounds
+  describe only the latest successful window and are null before the first
+  success. `covered_frame_ranges` records the union of successful windows,
+  including quiet windows, across the most recent 900 seconds at `source_fps`.
+  `stream_generation` identifies the current model state even when a consumer
+  skips the reset frame. Earlier failed or skipped windows can leave gaps.
+  Each output owns its editable timeline entries.
+  Cosmos reports the first and last sampled source frames. Models that use the
+  observed window duration report the floored intended first sample position
+  and the source frame that triggered the call.
+  - On a file with a known frame count, the last frame can trigger a call on
+    the buffered samples, even before the first full stride, if the model's
+    minimum sample count is met. This window can overlap a preceding one.
+  - Set `background_inference` to `true` for a live stream to classify windows
+    on a worker. Results arrive on a subsequent frame. A stream keeps its
+    initial mode until it resets. Late calls take the newest window and report
+    uncovered frames in the result's `error_status`. Restarting or evicting a
+    stream discards its queued work. By default calls run synchronously, and
+    files always run synchronously.
+  - **Migration:** Model `@v1` retains the Inference 1.8.6 outputs `timeline`
+    and `error_status` and its synchronous, stride-based scheduling. Workflows
+    using the development-only `background_inference` setting or
+    `analyzed_until_frame` output should select model `@v2`. For a step named
+    `actions`, connect `$steps.actions.predictions` to a typed consumer or
+    return it as a workflow output and read the fields from that object.
+    To use one field inside a workflow, connect **Property Definition** to
+    `$steps.actions.predictions` and set its operations to e.g.
+    `[{"type": "ActionRecognitionPropertyExtract", "property_name": "analyzed_until_frame"}]`.
+    A Property Definition step named `coverage_end` exposes that frame number
+    through `$steps.coverage_end.output`. The same operation accepts a serialized
+    result in a scalar `WorkflowParameter`, such as a **Continue If** condition.
+    To count action ranges, select **Timeline** and then **Count Items** (`SequenceLength`).
+    When a frame bound is still null during warm-up, its operation chain returns
+    null. Subsequent operations such as **Round** run once the bound is available.
+    Query-language operations can opt in to this behavior by setting
+    `stop_chain_on_none_result = True` on their operation definition class.
+
+- Action Recognition Visualization (`roboflow_core/action_recognition_visualization@v1`) draws the results of Action Recognition Model `@v2` on its video from the original `image` and the model's `predictions` (`action_recognition_result`). `live` display shows the current frame with a strip of the last `history_seconds`: one lane per class, a bar per action range and a hatched zone for frames not analyzed yet. Its badge names the most recent action on the strip and how long ago it ended, so a quiet latest window does not hide it. It keeps no frames. `synchronized` display plays the video late so each label sits on its frame; the delay follows `predictions.analyzed_until_frame` instead of a fixed setting, capped by `max_delay_seconds`, and a badge shows the current delay. It tracks the window ranges from `predictions.analyzed_from_frame` and `predictions.analyzed_until_frame`, so frames in failed or skipped windows show `not_analyzed` instead of "No action" and those gaps are hatched in the strip. Delayed frames are stored compressed within `max_buffer_mb`; a budget that is too small shortens the delay and reports the status `behind` instead of raising. Outputs the image, the displayed frame number, the actions and their frame number, and a status. Implements `close()` to release buffered frames. Needs persistent video state; `synchronized` does not show the delayed tail of a video file.
+  - Model v2 supplies recent successful window ranges and a stream identifier. The display can resume after a conditional step, recover quiet windows, and discard frames from an earlier model configuration.
+  - Synchronized playback respects fractional delay limits and shows late-reported actions when a covered frame is still buffered within the configured limits. The buffer keeps downscaled JPEGs and restores each displayed image to its original dimensions for downstream coordinates. The badge reserves space for the age or delay before drawing action names.
+
+### Changed
+
+- Anthropic Claude block (v5) defaults `model_version` to `claude-sonnet-5-5`.
+  The previous default, `claude-sonnet-4-5` (`claude-sonnet-4-5-20250929`), is
+  retired by Anthropic on November 30, 2026. Workflows that set
+  `model_version` explicitly are unchanged.
+
+### Fixed
+
+- OpenAI Decisions Switch (`roboflow_core/open_ai_decisions_switch@v1`): the example `context` now holds the `boxes` value that the example `context_operations` reduces, so the block's generated example definition validates. The description states the 0.9 `min_confidence` default and that a probability that is not a number from 0 to 1 runs `default_next_steps`.
+
+- OpenAI Decisions (`roboflow_core/open_ai_decisions@v1`): the description no longer states how the Decisions API bills.
+
+- QR Code Detection (`roboflow_core/qr_code_detector@v1`, both the numpy and
+  tensor-native variants) no longer fails the run when an image has no QR code.
+  OpenCV returns no corners in that case, and the block now returns empty
+  predictions. Each box now covers all four corners of its code. The box used to
+  be built from two corners on the assumption that the code was upright, so a
+  code turned 45 degrees or more either way got an empty or inverted box, and a
+  smaller tilt left part of the code outside the box.
+
+- QR Code Detection (`roboflow_core/qr_code_detector@v1`): with
+  `ENABLE_TENSOR_DATA_REPRESENTATION` off, the serialized result for an image
+  with no QR code now reports the image `width` and `height`. They used to be
+  `null`, while the tensor-native variant already reported them.
+
+## `0.2.17`
+
+Bundled execution engine: `1.17.3`.
+
+### Execution engine
+
+- **Successful Modal syntax checks of custom Python blocks are reused.**
+  Workflows with custom Python blocks skip the compilation cache, so in Modal
+  mode every compilation sent one request per block to the Modal executor to
+  check its syntax. A successful check is now reused per process, keyed by
+  workspace and block source (up to 1024 entries), for 10 minutes after the
+  Modal call that made it, however often it is read. Failed checks and failures
+  to reach Modal are not cached, so a retry checks again. Anonymous workspaces
+  skip the cache so `MODAL_ALLOW_ANONYMOUS_EXECUTION` still applies. No
+  migration is needed.
+
+### Added
+
+- OpenAI Decisions Switch block (`roboflow_core/open_ai_decisions_switch@v1`): routes each image to a branch by asking OpenAI's Decisions API one `choice` question over `cases`.
+  - The model always has a "none of these" option. That answer, a probability below `min_confidence` (0.9 by default), a non-finite probability or one outside [0, 1], a refusal or an answer the block cannot read runs `default_next_steps`, or terminates the branch for that image when there are none.
+  - `case_descriptions` tells the model what a case means, and `context` sends values from earlier steps with each image as JSON, per image for batch-oriented values. Nested NumPy arrays and scalars are converted to JSON-compatible lists and values.
+  - Like every flow control block it has no outputs; use the OpenAI Decisions block with Switch Case to keep the probabilities.
+- Roboflow Vision Events (`roboflow_core/roboflow_vision_events@v1`, both the numpy and tensor-native variants) gains an optional `extra_images` input: images keyed by label, each stored with the event as its own entry under that label, without annotations. Cloud events upload each one at JPEG quality 95, like the input image; local event store events embed them as base64. Labels must be non-empty. Omitting the field or using an empty mapping sends the event without extra images. If a configured image selector resolves to no image, the workflow skips the event for that frame. The Vision Events Bundle block is unchanged.
+- Google Gemini v6 (`roboflow_core/google_gemini@v6`) gains a `keypoint-detection` task. It takes `classes` and a new `keypoint_schema` input, which maps each class to its skeleton: the keypoint names, the edges between them and, optionally, a template with where each keypoint sits on a reference instance, as (x, y) fractions of its box. A response schema has Gemini return one list of instances per class, each with its `box_2d` and one `{"point": [y, x], "occluded": bool}` per keypoint, normalized to 0-1000, or `null` for a keypoint outside the image. `predictions` holds keypoint detections, in the format of keypoint models in both data representations: a visible keypoint gets confidence 1.0, an occluded one (position estimated) 0.5, and a keypoint the model could not place is left out of its instance. Instances get confidence 1.0. Code execution is refused for this task.
+- OpenAI v7 (`roboflow_core/open_ai@v7`) gains the same `keypoint-detection` task, with the same `classes` and `keypoint_schema` inputs and the same predictions. Strict structured outputs have the model return each instance's `box_2d` and one `{"x": int, "y": int, "occluded": bool}` per keypoint, in absolute pixels of the uploaded image, or `null` for a keypoint outside the image. As for `instance-segmentation`, the image is uploaded at its original resolution as JPEG with the `image_detail` hint, and an unset `model_version` runs `gpt-6-astra`.
+- Add Gemini 4 Neon to the Google Gemini v6 block with low, medium, high, xhigh and max thinking levels and instance segmentation.
+- GPT-6.2 Astra and GPT-6.2 Sol in the OpenAI v7 block (`roboflow_core/open_ai@v7`), with `low`, `medium`, `high`, `xhigh`, and `max` reasoning levels and the existing structured absolute-pixel detection format.
+- Qwen 4 Max via OpenRouter in the Qwen v4 block (`roboflow_core/qwen_vlm@v4`), with the `none`, `low`, `high` and `xhigh` reasoning levels.
+
+### Changed
+
+- The package now requires `inference-models>=0.39.10` and `inference-sdk>=1.8.6`.
+- The Embedding Model block accepts ConvNeXt classifiers: `convnext` is added to its
+  `compatible_model_architectures`.
+- `filelock` 4 is allowed (`filelock>=3.20.3,<5.0.0`), matching `inference-models`.
+
+### Fixed
+
+- The tensor-native Vision Events block (`roboflow_core/roboflow_vision_events@v1` with `ENABLE_TENSOR_DATA_REPRESENTATION=True`) now sends the same request headers as the numpy variant: the platform client's shared Roboflow API headers (inference version and any `ROBOFLOW_API_EXTRA_HEADERS`, such as the batch-processing auth token) plus the bearer token, and a configured `Authorization` header wins over the bearer token built from a placeholder key. It also redacts `api_key` and `service_secret` from the URL in upload and send errors, and its block documentation now describes the `cooldown_seconds` rate limit. Request bodies are unchanged.
+- Keypoint Visualization (`roboflow_core/keypoint_visualization@v1`) no longer
+  fails the run when its `edges` name a keypoint that no instance has, as when
+  a model left out every keypoint, or the last keypoints of a skeleton, in every
+  instance. Edges to such a keypoint are skipped like edges to any missing
+  keypoint. Its `edges` description now says keypoints are numbered from 1, as
+  supervision requires; `keypoint_schema` edges in the Gemini v6 and OpenAI v7
+  `keypoint-detection` task stay 0-based, and their descriptions say so. The
+  block also draws the `edges` each run gets: its cached annotator kept the
+  first run's edges, so edges from a runtime input that changed between runs
+  were ignored.
+- Mistral Large 4 now defaults to low reasoning and supports medium and high; saved workflows using none send low instead of disabling unsupported reasoning. OpenRouter errors retain upstream messages from metadata.raw on direct and managed-key paths.
+
+## `0.2.16`
+
+Bundled execution engine: `1.17.2`.
+
+### Changed
+
+- Pillow 13 is required on Python 3.11 and newer (`pillow>=13.0.0,<14.0.0`), so
+  installs pick up its security fixes. Python 3.10 keeps `pillow>=12.3.0,<13.0.0`,
+  because Pillow 13 does not support it.
+- Requires `inference-models>=0.39.9rc1` and `inference-sdk>=1.8.5rc1`, the first
+  releases that allow Pillow 13.
+- Python 3.10 is deprecated and planned for removal in inference 1.10.0. It stays
+  on Pillow 12.3, which lacks the Pillow 13 security fixes; move to Python 3.11 or
+  newer.
+- Camera Focus v2 reduces CPU zebra-overlay allocations with byte-sized stripe
+  generation, a bounded mask cache, and lookup-table blending. Output pixels,
+  exposure thresholds, and focus scores are unchanged.
+
+### Added
+
+- Google Gemini v6 (`roboflow_core/google_gemini@v6`) and OpenAI v7 (`roboflow_core/open_ai@v7`) gain an optional `reference_examples` input for `object-detection`: up to 10 labeled example images, each `{"image": ..., "annotations": [{"class", "x", "y", "width", "height"}]}` in pixels of that image, the Roboflow prediction format. The examples go before the image to label in every request, so the model sees what each class looks like and how tightly it is boxed. Gemini gets the example images with their boxes and labels drawn on them. Pillow's default font only draws ASCII, so when a label is outside printable ASCII the boxes show numbers and the request text maps them to the labels. OpenAI gets up to 3 crops per label, grouped by label (the output labels, so `output_classes` when set). Example images load one at a time, like a workflow image input with `prevent_local_images_loading` on, whatever the engine sets: the host's URL policy applies and local file paths are refused. Each image is released once rendered, so only the boxed images or crops stay in memory. The rendered examples are kept per process and shared by every instance of both blocks: up to 8 example sets and 32 MB, each for 15 minutes from when it is built. So a host that runs several execution engines, such as one per thread, fetches and renders an example set once instead of once per engine, and a run after those 15 minutes sees what the URLs serve then. Only identical examples and labels share an entry, examples with an in-memory image render on every call, and a request for examples that are being rendered waits for that build. The manifest schema describes the examples and their limit. A selector can provide the whole list, but selectors inside an example are refused. Other tasks reject the input. Without it the requests are unchanged.
+- OpenAI Decisions block (`roboflow_core/open_ai_decisions@v1`): asks OpenAI's Decisions API (`POST /v1/decisions`, GPT-6 Luna) typed questions about each image and returns probabilities instead of generated text.
+  - `classification` asks one `choice` question over `classes` and `multi-label-classification` one `predicate` per class. Both decode into the classification `predictions` of `roboflow_core/open_ai@v7`, with OpenAI's probabilities as the confidences; a multi-label class is in `predicted_classes` from probability 0.5. `questions` sends the given `predicate`, `choice` and `score` questions, and `predictions` is `None`.
+  - `answers` holds OpenAI's answers in question order, next to `error_status` (a refused question or answers that cannot be decoded), `inference_id`, `input_tokens` and `output_tokens`. The optional `prompt` goes with each image as context for every question.
+  - An `rf_key:` key goes through Roboflow's `apiproxy/openai/decisions` route; an OpenAI key calls `client.decisions.create`, with prompt caching off since each request carries a different image.
+- Databricks SQL Image Source block (`roboflow_core/databricks_sql_image_source@v1`): reads selected columns from a Databricks SQL table or view and emits Workflow images (`images`), optional column-based `image_names`, explicitly selected non-binary `metadata`, and bounded per-row `errors`. The block has no image input and produces batch outputs for downstream blocks such as Roboflow Dataset Upload. Operator guide: `docs/workflows/databricks_sql_image_source.md`.
+  - Query interface: `catalog`, `schema_name`, `table`, image/name columns and explicit metadata columns feed a fixed SELECT with native identifier and LIMIT parameters. Arbitrary SQL is not accepted; customers can define filters and joins in Databricks views. Credentials are `server_hostname`, `http_path` and `access_token` (reference a Workflow input or secret); `max_rows`, `timeout_seconds` and `skip_undecodable` control the run.
+  - Metadata validation: rows exceeding string, nesting, collection or row-byte limits are skipped and reported through bounded `errors` diagnostics, including when every row is rejected. Accepted metadata is preserved without truncation or deep-container stringification. Success and error outputs use aligned null positions so image consumers skip rejected rows and a separate branch can report errors.
+  - Optional dependency: `roboflow-workflows[databricks]` (`databricks-sql-connector==4.8.0`). Every Roboflow inference server image (`docker/` and `inference_server/docker/`) installs the extra; the block is registered only when the supported connector is installed.
+  - Rollout switch `DATABRICKS_SQL_IMAGE_SOURCE_ENABLED` (engine configuration `databricks_sql_image_source_enabled`): unset, the host resolves it to false on the hosted platform (`GCP_SERVERLESS` / `LAMBDA`) and true elsewhere; an explicit value wins. Disabled or connector unavailable: the block is not listed, a Workflow referencing it is rejected at compile time with the reason, and no connection is attempted. Read at startup (redeploy to change).
+  - Destination policy: only Databricks workspace hosts (`*.cloud.databricks.com`, `*.gcp.databricks.com`, `*.azuredatabricks.net`, whole-string validation) and SQL warehouse paths (cluster paths self-hosted only); the host must resolve to global addresses unless `ALLOW_DATABRICKS_WORKFLOWS_SOURCE_TO_NON_GLOBAL_ADDRESSES=true` on a self-hosted server. The connector's Thrift transport retains the validated address for its lifetime, with the hostname kept for TLS verification and `Host`. Redirects (including relative redirects), proxies, HTTP, disabled verification, CloudFetch result links and secondary connector clients are refused.
+  - Process isolation: each invocation uses a disposable subprocess so connector hooks cannot affect unrelated clients. A reusable trusted-worker supervisor checks JSON size before serialization, manages deadlines and bounded cleanup, and allows integration-specific validation of temporary outputs before loading. This is not an OS sandbox or a hard process-memory limit.
+  - Bounds, per invocation and configurable: `DATABRICKS_SQL_IMAGE_SOURCE_MAX_RUN_BYTES` (1 GiB covering encoded bytes, decoded pixels, names, metadata and row diagnostics), `DATABRICKS_SQL_IMAGE_SOURCE_MAX_IMAGE_BYTES` (32 MiB) and `DATABRICKS_SQL_IMAGE_SOURCE_MAX_IMAGE_PIXELS` (25 MP). JPEG and PNG are the only accepted formats; other formats, including WebP, are rejected before decoder construction. Image budgets are reserved before decoding, and decoded shapes are checked again. HTTP/Thrift byte and structure limits bound response parsing; compressed HTTP and Arrow/LZ4 results are refused. Inline result chunks are requested at 8 rows / twice the image byte limit, with a server-side row limit.
+  - Deadlines: `timeout_seconds` starts before isolated worker launch, with a server-side `STATEMENT_TIMEOUT`, bounded retries and a 35 s child cleanup allowance. Deadline interrupts wait for pending query cancellation before cursor/session teardown, within that allowance. Cancellation is best effort; parent output loading checks the deadline between bounded operations.
+  - Validation tooling: local transport fixtures and a protected live-warehouse runner exercise connection, result-validation, failure and recovery scenarios. The live runner creates temporary fixture views using a separate setup credential; staging acceptance remains separate.
+
+### Fixed
+
+- Workflows' standalone image codec now reports non-ASCII base64 payloads as
+  `WorkflowImageLoadError` instead of allowing a raw `ValueError` to escape.
+- `roboflow_core/embedding_model@v1` no longer crashes in remote step execution. The block passed `api_key_transport` to the `InferenceHTTPClient` constructor, which does not accept it, so every remote run raised `TypeError` before sending a request. The transport now goes through `InferenceConfiguration`, and the request reaches `POST /infer/embeddings` with `WORKFLOWS_REMOTE_API_KEY_TRANSPORT` applied. Hosted serverless does not expose that route, so remote runs against it still fail, now on the HTTP call.
+- Large inline reference images use chunked content fingerprints for cache keys,
+  avoiding a full JSON copy of their image data on every warm lookup. Image
+  contents, metadata, annotations, label order and provider still determine reuse.
+- Reference-example cache waits expire 60 seconds after a build starts, allowing
+  later calls to retry a stalled download. Expired builds cannot overwrite a
+  newer result. The cache does not cancel the original synchronous download.
+  Its retained-string byte budget now includes Unicode storage and Python
+  string headers.
+
+### Execution engine
+
+- A Workflow that references a block this server knows but does not offer (an optional dependency is missing, or a runtime switch disables it) now fails to compile with `WorkflowDefinitionError` naming the block, the step and the reason, instead of the generic unknown-type validation error. Behaviour for every other definition is unchanged.
+
+## `0.2.15.post2`
+
+Bundled execution engine: `1.17.1`.
+
+### Added
+
+- Gemini 4 Carbon in the Google Gemini v6 block (`roboflow_core/google_gemini@v6`), including instance segmentation and the `xhigh` and `max` thinking levels.
+- Gemini 4 Hydrogen (`gemini-4-hydrogen`) in the Google Gemini v6 block (`roboflow_core/google_gemini@v6`), including instance segmentation and the `low`, `medium`, `high`, `xhigh` and `max` thinking levels.
+
+## `0.2.15.post1`
+
+Bundled execution engine: `1.17.1`.
+
+### Added
+
+- Add Claude Fable 5.2 to the Anthropic Claude v5 model options.
+- Add Muse Ember to the Meta VLM v3 model options.
+
+## `0.2.15`
+
+Bundled execution engine: `1.17.1`.
+
+### Execution engine
+
+- **Inner Workflow literal bindings keep their type.** A literal bound in an
+  Inner Workflow step's `parameter_bindings` (for example `0.3`, `true`, a list
+  or an object) now reaches the child workflow's steps with that type when the
+  child references the input as a whole `$inputs.<name>` value. Inlining used
+  to stringify every binding, so a child boolean input bound to `true` became
+  `"True"` and a number became `"0.3"`, which differed from the same value
+  supplied through the child's `default_value`. A literal embedded in a larger
+  string (`"prefix-$inputs.x"`) is still interpolated as text. Compilation now
+  rejects a non-string literal bound to a child output selector with
+  `InnerWorkflowInvalidStepEntryError` instead of producing an invalid selector
+  later. Workflows that worked around the cast by converting inside the child
+  keep working; no migration is needed.
+
+### Breaking
+
+- Require `openai>=3.32.0,<4.0.0` (it was `>=1.17.0,<2.0.0`). 3.32 is the first release whose `client.decisions.create` accepts `prompt_cache_options`. Environments that cap `openai` below 3, as the current litellm, crewai and llama-index-llms-openai releases do, can no longer install `roboflow-workflows` alongside them.
+  - openai 3 replaced HTTPX with HTTPX2. The blocks that call models through the SDK (OpenAI, OpenAI-Compatible, and the OpenRouter- and xAI-based blocks) now verify TLS certificates against the operating-system trust store instead of `certifi`; `SSL_CERT_FILE` and `SSL_CERT_DIR` still apply.
+  - The OpenAI-Compatible block builds its client with `DefaultHttpx2Client` and parses base URLs with `httpx2.URL`. It still refuses redirects, and its redirect test intercepts the HTTPX2 transport.
+  - Migration: install `roboflow-workflows` in an environment that allows `openai` 3, and on a host that verified TLS through a patched `certifi` bundle, point `SSL_CERT_FILE` at that bundle.
+
+### Added
+
+- OpenAI block (`open_ai@v7`): add GPT-6.1 Terra (`gpt-6.1-terra`) with
+  `none` through `max` reasoning effort and the existing structured absolute-pixel
+  detection prompt.
+- Add Muse Spark Open to `meta_vlm@v3` via OpenRouter, with minimal, low,
+  medium, high, and xhigh reasoning and the existing normalized 0–1000
+  detection format.
+
+- SAM 3 Interactive (`roboflow_core/sam3_interactive@v1`): optional `output_format`, `polygons` (default, output unchanged) or `rle`, with the same values as SAM 3 v3. With `rle` the block asks SAM 3 for RLE masks on every execution path and returns one prediction per prompt that keeps the model's mask in `rle_mask` (decoded into `mask` for downstream blocks), declared as `rle_instance_segmentation_prediction` first, so serialized outputs carry `rle_mask` instead of polygon `points`. A server that answers polygons anyway has them rasterised into the prompt's mask. The tensor-native variant already carried RLE masks; with `rle` it declares and serializes them as RLE, and, like the NumPy block, keeps one mask per prompt for a polygon answer, drops empty masks and reports COCO box extents (a one-pixel mask is a 1x1 box). `ModelsProvider.run_sam2_segmentation` gains `format`, which the block sends only for `rle`.
+- Vision Events (`roboflow_core/roboflow_vision_events@v1`) and Vision Event Bundle (`roboflow_core/vision_event_bundle@v1`) blocks gain an optional `value_base_units` input: what the event is worth, in base units of the use case's currency (e.g. cents for USD). The currency always comes from the use case. The value is sent as `valueBaseUnits` to the Vision Events API and in the bundle `payload.json`, and as `value_base_units` to the local event store. A typed value or workflow input must be a whole number (`true`/`false` are rejected). A value from another step is rounded to whole base units; one that is not a finite number or falls outside ±10,000,000,000 is dropped with a warning and the event is still recorded. Left empty, the use case's default value applies. `operator_feedback` events never carry a value, so the blocks omit it for them.
+
+### Changed
+
+- Remove duplicated model lists and counts from `meta_vlm@v3` descriptions;
+  available models are defined by the registry-backed dropdown.
+
+### Fixed
+
+- `roboflow_core/asset_library_attributes@v1` normalizes metadata keys before sending them: characters outside `[A-Za-z0-9_.]` become `_`, and a leading `.` gets a `_` prefix. If two keys of one image normalize to the same key (for example `traffic light` and `traffic_light`), the block raises an error instead of letting one value overwrite the other. Before, one invalid key (for example a class name with a space) made the API reject every attribute for that image.
+
+- Root-coordinate recovery (`sv_detections_to_root_coordinates`, applied to workflow outputs by default) re-encodes `rle_mask` from the re-anchored dense masks. A block that ran on a crop and returns RLE with dense masks, such as SAM 3 v3 with `output_format: rle`, used to serialize root-coordinate boxes next to an RLE still sized and placed in the crop. RLE-only predictions (`mask=None`) are unchanged, as in `scale_sv_detections`.
+
+- Video-state blocks now accept an image from a step output as well as from a Workflow input, so they keep working inside an embedded `roboflow_core/inner_workflow@v1` whose `image` is bound to a parent step (for example a preprocessing block). Inlining replaces the child's `$inputs.image` with that step selector, and the merged definition used to fail with `Could not parse workflow definition` even though each Workflow compiled on its own. Affected blocks: `time_in_zone@v2`/`@v3`, `velocity@v1`, `line_counter@v2`, `path_deviation_analytics@v2`, `detection_event_log@v1`, `byte_tracker@v2`, `cache_get@v1`, `cache_set@v1`, `delta_filter@v1` and `rate_limiter@v1` (`video_reference_image`). The blocks read `video_metadata` from the image, which step outputs built with `WorkflowImageData.copy_and_replace` keep, so per-video state is unchanged.
+- Absolute and relative static crops (`absolute_static_crop@v1`, `relative_statoic_crop@v1`) now give a crop the same `video_identifier` on every frame (`<video> | crop: <block>:<x_min>,<y_min>,<x_max>,<y_max>`). They used to append the per-frame crop ID, so a stateful block fed by a static crop (Cache Get/Set, trackers, analytics) saw each frame as a new video: the cache missed on every frame and state kept growing with one namespace per frame. Crop `parent_id` values are still unique per frame. `WorkflowImageData.create_crop` and `create_crop_from_tensor` take an optional `video_crop_identifier` for this; other callers are unchanged.
+- Camera Calibration (`camera-calibration@v1`) keeps the input image's video metadata and root-ancestor metadata on its output. It used to drop them, so a rate limiter using the calibrated frame as `video_reference_image` saw every frame at time zero and suppressed its downstream steps after the first frame.
+
+## `0.2.14`
+
+Bundled execution engine: `1.17.0`.
+
+### Changed
+
+- Security maintenance release, no block or engine change. The Workflows lockfile is refreshed for three advisories in transitive dependencies: `certifi` 2026.7.22 -> 2026.10.23 (GHSA-6q48-6c7w-9gw2, bundled emSign root CAs whose intermediate CA keys were compromised), `GitPython` 3.1.62 -> 3.2.1 (GHSA-83vg-56qc-22m7, remote code execution through a submodule `.git` path) and `setuptools` 84.0.0 -> 84.2.1 (GHSA-xmj3-9gf7-h52w, Windows path escape during legacy wheel installation). Declared dependency ranges are unchanged.
+
+## `0.2.13`
+
+Bundled execution engine: `1.17.0`.
+
+### Changed
+
+- Require the stable `inference-models>=0.39.5` and `inference-sdk>=1.8.1`
+  releases, and refresh the Workflows lockfile to match these minimum versions.
+
+### Execution engine
+
+- Update the engine compatibility version to `1.17.0` and align the integration
+  and hosted-platform version assertions with the published `0.2.13rc1` package.
+
+- Workflow syntax errors no longer repeat the raw input of the step that failed
+  validation. The rendered `pydantic` error (the `inner_error_message` of an HTTP
+  `WorkflowSyntaxError` response, and the traceback the server logs) used to
+  include each failing step's literal field values, secrets such as a `password`
+  or credentials in a URL included. The same holds wherever a block manifest is
+  validated directly, such as the input and output discovery behind
+  `/workflows/describe_interface`: `WorkflowBlockManifest` now sets
+  `hide_input_in_errors`, and every block inherits it. Error messages, locations
+  and `blocks_errors` are unchanged.
+- When a block fails to initialise during compilation, the blocks initialised
+  before it are closed (each failure to close is logged) before the error is
+  raised, instead of keeping their threads or connections until garbage
+  collection.
+- `ExecutionEngine.close()` releases what the workflow's blocks hold between runs:
+  it calls `close()` on every initialised block that defines one (for example the
+  background connections of the OPC UA Reader, MQTT Reader and Kafka Consumer). A
+  block that fails to close is logged and does not stop the others; repeated calls
+  are safe. `streamvision` calls it when an `InferencePipeline` is joined, so a
+  stopped pipeline that is still referenced no longer keeps those connections
+  until it is garbage collected.
+
+### Added
+
+- OPC UA Reader enterprise block (`roboflow_enterprise/opc_reader@v1`): subscribes to one variable on an OPC UA server and returns its latest `value` on every run, with `is_new`, `error_status` and `error_message`. The variable is located like in the OPC UA Writer (`hierarchical` browse path or `direct` string NodeId, which also covers the Roboflow edge OPC UA server's `Folder.Tag` string NodeIds; pass its namespace by URI, since the index differs between servers).
+  - The first run connects, reads the value and creates an OPC UA subscription (`publishing_interval_ms`, default 100); later runs return the latest pushed value from memory and never wait for the server, so the block suits 30-60 fps video. Only the first run waits, up to `timeout` (at most 60 s), and it settles only once the subscription has delivered its initial value. `publishing_interval_ms` is bounded to 10–60000.
+  - While the connection is down, runs repeat the last value with `error_status` set and the block reconnects and re-subscribes in the background with exponential backoff; the outage is logged once at its start and once on recovery. A value whose OPC UA quality is not Good is returned with `error_status` set and the status name. A crashed server is reported after up to `timeout` plus about 2 s (about 4 s with the defaults): the OPC UA client's 1 s watchdog, its request timeout, and the block's 1 s subscription check. A server that keeps dropping sessions or subscriptions is re-approached with exponential backoff (0.5 s doubling to 10 s), which only starts over once a connection has stayed up for 10 s.
+  - Credentials go in `user_name` and `password` (a `url` containing `user:password@` is rejected, since the `url` field is not masked in the editor like `password`; use a secret selector for `password` to keep it out of the workflow definition). A `url` that does not validate is never echoed: errors use fixed messages, and logs show only the scheme, host and port. Rejected credentials are reported and not retried, and the block's thread then ends; an unknown namespace or node is retried every 10 s; a server at its session limit is retried after the OPC UA Writer's jittered session-exhaustion backoff. Sessions request the writer's 60 s session timeout (`OPC_SESSION_TIMEOUT_SECONDS`) and are closed when the pipeline running the workflow is joined after it ends, when the block is closed or garbage collected, or when the interpreter exits.
+  - Each block instance holds its own session, separate from the OPC UA Writer's pool. Over the HTTP API every request builds a fresh instance, so each request opens a session, reads the current value and closes it. Not available on the Roboflow hosted platform.
+
+### Fixed
+
+- OPC UA Reader waits for the subscription's final server-revised publishing interval when awaiting its initial notification, including a second revision during `ModifySubscription`, so a server that revises the interval upward does not cause repeated reconnects before the first value arrives. The first workflow run still returns within its configured `timeout` while the subscription continues waiting in the background.
+- Buffer block outputs retain their per-frame list contents when later frames update the buffer, including batched workflows and padded histories.
+- `DetectionsPropertyExtract` reads Supervision tracker IDs from their native field, so `tracker_id` extraction works on tracked detections in NumPy mode. Properties that live alongside each detection (`tracker_id`, `time_in_zone`, Bounding Rectangle `width` and the other non built-in properties) return an empty list on empty detections in both NumPy and tensor modes instead of raising. Requesting such a property on nonempty detections that do not carry it now raises an operation error naming the property and asking for the upstream block that supplies it; NumPy mode previously raised a bare `KeyError`, and tensor mode now uses the same message.
+- Detections Stitch (`roboflow_core/detections_stitch@v1`) with `overlap_filtering_strategy` set to `none` no longer encodes masks as compact masks and decodes them again: every mask survives, so each crop's masks are copied straight into the single dense output array (only each mask's bounding box is written). Outputs are unchanged. Measured with `supervision` 0.30.6, median block latency against the compact-mask stitch: 300 masks from twelve 640x640 crops onto 1920x1012 19 ms -> 12 ms; 48 salt-and-pepper masks from four 256x256 crops onto 640x480 14 ms -> 0.7 ms; 24 masks from four 100x100 crops onto 300x200 0.5 ms -> 0.2 ms. Peak memory stays at the size of the output. Crops whose masks already arrive as `CompactMask` are decoded one crop at a time on every filtering strategy, instead of all up front.
+
+## `0.2.12`
+
+Bundled execution engine: `1.16.1`.
+
+### Changed
+
+- `aiohttp~=3.14.4`: requires the aiohttp release that fixes GHSA-2g87-pp6c-29x5 (unbounded memory/CPU use) and GHSA-5wr8-gcqf-gqf3 (no initial request/header timeout). aiohttp reached the package only through `inference-sdk` and `twilio`, which still allow 3.14.3.
+
+## `0.2.11`
+
+Bundled execution engine: `1.16.1`.
+
+### Added
+
+- Anomaly Detection Model block (`roboflow_core/anomaly_detection_model@v1`): runs a PatchCore or FoundAD model trained on a Roboflow anomaly detection project (served on the classification route). Outputs the classification-style `predictions` (plus `anomaly_score`, `anomaly_threshold`, `anomaly_scale`, `is_anomalous`), the raw `anomaly_score`, the `anomaly_threshold` in effect, the `anomaly_decision_threshold` (the raw score at which the anomalous confidence equals `confidence`), the `is_anomalous` verdict and the `anomaly_map` (a float32 `numpy_array` at the network input resolution; `None` when `include_anomaly_map` is off). `confidence` (default 0.5, the calibrated decision) is the anomalous confidence an image must reach; `anomaly_threshold` overrides the threshold saved with the model and re-decides with the same rule. `ModelsProvider.run_classification` gains `include_anomaly_map`.
+- Anomaly Heatmap Visualization block (`roboflow_core/anomaly_heatmap_visualization@v1`): stretches an anomaly map onto its image (bilinear) and blends it as a heatmap on a ramp anchored at its `anomaly_threshold` input, meant to be wired to the model block's `anomaly_decision_threshold`: `t = max(v, 0) / (max(v, 0) + anchor)`; an anchor at or below zero saturates every positive value. `color_map` is the Roboflow app's ramp (`ROBOFLOW`) or an OpenCV map (`JET`, `TURBO`, `INFERNO`, `VIRIDIS`, `HOT`); `opacity` and `copy_image` as the other visualization blocks.
+- `roboflow_workflows.http_contract` (`describe`, `entities`, `errors`) — the HTTP surface `inference-server` imports to expose workflow routes.
+
+### Changed
+
+- `inference-sdk>=1.8.0`: the hosted (API v0) request carries `include_anomaly_map` from 1.8.0, which the Anomaly Detection Model block needs in REMOTE execution. The anomaly blocks need `inference-models` 0.39.5 (`anomaly_scale`).
+
 ## `0.2.10`
 
 Bundled execution engine: `1.16.1`.
@@ -43,6 +682,10 @@ Bundled execution engine: `1.16.1`.
 - `/workflows/blocks/describe` lists these blocks under their names from before the plugin, `inference.core.workflows.core_steps.{sinks,integrations}.roboflow.…`, and in their original positions within the core list, instead of `inference.roboflow_workflows_plugin.…` at the end.
 - A disable pattern on the canonical module path, such as `roboflow_workflows.core_steps.sinks`, now also disables these blocks, like any other core block. Patterns written against either historic path keep matching the same blocks.
 - OpenAI v7: optional `service_tier` (`auto`, `default`, `flex`, `priority`, `ultrafast`), sent with direct OpenAI requests and forwarded to the Roboflow proxy for `rf_key:` keys. Unset keeps OpenAI's default tier.
+- `PlatformClient.register_image_at_roboflow` takes an optional `annotation_follows`
+  (default `False`). Dataset Upload `@v1` sets it when an annotation upload follows,
+  so a host that retries uploads can fail an upload whose retry reports a duplicate
+  instead of silently dropping the annotation.
 
 
 ## `0.2.8`

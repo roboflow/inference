@@ -112,6 +112,7 @@ class BlockManifest(WorkflowBlockManifest):
         ],
     )
     length: int = Field(
+        gt=0,
         description="Maximum number of elements to keep in the buffer. When the buffer exceeds this length, the oldest elements are automatically removed. Determines the size of the sliding window. Must be greater than 0. Typical values range from 2-10 for frame sequences, or higher for longer histories.",
         examples=[5, 10, 3],
     )
@@ -167,6 +168,7 @@ class BufferBlockV1(WorkflowBlock):
         return BlockManifest
 
     def run(self, data: Any, length: int, pad: bool) -> BlockResult:
+        """Append a value and return a snapshot of the buffer entries."""
         self.buffer.insert(0, data)
         if len(self.buffer) > length:
             self.buffer = self.buffer[:length]
@@ -175,4 +177,4 @@ class BufferBlockV1(WorkflowBlock):
             while len(self.buffer) < length:
                 self.buffer.append(None)
 
-        return {"output": self.buffer}
+        return {"output": self.buffer.copy()}

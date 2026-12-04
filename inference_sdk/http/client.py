@@ -34,6 +34,7 @@ from inference_sdk.http.entities import (
     INSTANCE_SEGMENTATION_TASK,
     KEYPOINTS_DETECTION_TASK,
     OBJECT_DETECTION_TASK,
+    ORIENTED_OBJECT_DETECTION_TASK,
     ApiKeyTransport,
     HTTPClientMode,
     ImagesReference,
@@ -48,6 +49,7 @@ from inference_sdk.http.errors import (
     FeatureDeprecatedError,
     HTTPCallErrorError,
     HTTPClientError,
+    HTTPServerConnectionError,
     InvalidInputFormatError,
     InvalidModelIdentifier,
     InvalidParameterError,
@@ -137,6 +139,7 @@ def _warn_about_default_api_key_transport_once() -> None:
 NEW_INFERENCE_ENDPOINTS = {
     INSTANCE_SEGMENTATION_TASK: "/infer/instance_segmentation",
     OBJECT_DETECTION_TASK: "/infer/object_detection",
+    ORIENTED_OBJECT_DETECTION_TASK: "/infer/oriented_object_detection",
     CLASSIFICATION_TASK: "/infer/classification",
     KEYPOINTS_DETECTION_TASK: "/infer/keypoints_detection",
 }
@@ -166,6 +169,20 @@ def _collect_processing_time_from_response(
 
 
 def wrap_errors(function: callable) -> callable:
+    """Translate synchronous request failures into SDK exceptions.
+
+    Args:
+        function (callable): Client operation to wrap.
+
+    Returns:
+        callable: Operation preserving HTTP status and connection error categories.
+
+    Raises:
+        HTTPServerConnectionError: If a server connection fails, including after retries.
+        HTTPCallErrorError: If the request receives an HTTP error status.
+        HTTPClientError: If retries fail for another reason.
+    """
+
     def decorate(*args, **kwargs) -> Any:
         try:
             return function(*args, **kwargs)
@@ -177,6 +194,15 @@ def wrap_errors(function: callable) -> callable:
                     status_code=error.status_code,
                     api_message=None,
                 ) from error
+            if isinstance(
+                error.inner_error,
+                (ConnectionError, requests.exceptions.ConnectionError),
+            ):
+                raise HTTPServerConnectionError(
+                    "Error with server connection: "
+                    f"{deduct_api_key_from_string(str(error.inner_error))}"
+                ) from error
+
             raise HTTPClientError(
                 f"Original request failed and retry did not succeed. Details: {error}"
             ) from error
@@ -197,7 +223,7 @@ def wrap_errors(function: callable) -> callable:
                 api_message=api_message,
             ) from error
         except (ConnectionError, requests.exceptions.ConnectionError) as error:
-            raise HTTPClientError(
+            raise HTTPServerConnectionError(
                 f"Error with server connection: {deduct_api_key_from_string(str(error))}"
             ) from error
 
@@ -205,6 +231,20 @@ def wrap_errors(function: callable) -> callable:
 
 
 def wrap_errors_async(function: callable) -> callable:
+    """Translate asynchronous request failures into SDK exceptions.
+
+    Args:
+        function (callable): Async client operation to wrap.
+
+    Returns:
+        callable: Operation distinguishing connection failures from server timeouts.
+
+    Raises:
+        HTTPServerConnectionError: If a server connection fails.
+        HTTPCallErrorError: If the request receives an HTTP error status.
+        HTTPClientError: If the request times out while communicating with the server.
+    """
+
     async def decorate(*args, **kwargs) -> Any:
         try:
             return await function(*args, **kwargs)
@@ -214,8 +254,13 @@ def wrap_errors_async(function: callable) -> callable:
                 status_code=error.status,
                 api_message=deduct_api_key_from_string(error.message),
             ) from error
-        except ClientConnectionError as error:
+        except aiohttp.ServerTimeoutError as error:
+            # Includes read timeouts, which do not imply an unreachable server.
             raise HTTPClientError(
+                f"Server request timed out: {deduct_api_key_from_string(str(error))}"
+            ) from error
+        except ClientConnectionError as error:
+            raise HTTPServerConnectionError(
                 f"Error with server connection: {deduct_api_key_from_string(str(error))}"
             ) from error
 
@@ -2876,6 +2921,64 @@ class InferenceHTTPClient:
         return url, payload
 
     @wrap_errors
+    def infer_from_owlv2(
+        self,
+        inference_input: Union[ImagesReference, List[ImagesReference]],
+        model_id: str,
+        text_prompts: List[str],
+        confidence: Optional[float] = None,
+    ) -> List[dict]:
+        """Return bounding boxes for text queries using a pretrained or uploaded OWLv2 detector."""
+        encoded_inputs = load_static_inference_input(inference_input=inference_input)
+        requests_data = self._prepare_owlv2_requests(
+            encoded_inputs, model_id, text_prompts, confidence
+        )
+        responses = self._execute_infer_from_api_request(requests_data)
+        return [response.json() for response in responses]
+
+    @wrap_errors_async
+    async def infer_from_owlv2_async(
+        self,
+        inference_input: Union[ImagesReference, List[ImagesReference]],
+        model_id: str,
+        text_prompts: List[str],
+        confidence: Optional[float] = None,
+    ) -> List[dict]:
+        """Run text-prompted OWLv2 detection asynchronously."""
+        encoded_inputs = await load_static_inference_input_async(
+            inference_input=inference_input,
+        )
+        requests_data = self._prepare_owlv2_requests(
+            encoded_inputs, model_id, text_prompts, confidence
+        )
+        return await execute_requests_packages_async(
+            requests_data=requests_data,
+            request_method=RequestMethod.POST,
+            max_concurrent_requests=self.__inference_configuration.max_concurrent_requests,
+        )
+
+    def _prepare_owlv2_requests(
+        self,
+        encoded_inputs: List[Tuple[str, Optional[float]]],
+        model_id: str,
+        text_prompts: List[str],
+        confidence: Optional[float],
+    ) -> List[RequestData]:
+        payload = self.__initialise_payload()
+        payload.update({"model_id": model_id, "text": text_prompts})
+        if confidence is not None:
+            payload["confidence"] = confidence
+        return prepare_requests_data(
+            url=self.__wrap_url_with_api_key(f"{self.__api_url}/owlv2/infer"),
+            encoded_inference_inputs=encoded_inputs,
+            headers=self.__headers_with_auth(DEFAULT_HEADERS),
+            parameters=None,
+            payload=payload,
+            max_batch_size=1,
+            image_placement=ImagePlacement.JSON,
+        )
+
+    @wrap_errors
     def infer_from_yolo_world(
         self,
         inference_input: Union[ImagesReference, List[ImagesReference]],
@@ -3505,7 +3608,10 @@ def _determine_client_downsizing_parameters(
     model_description: Optional[ModelDescription],
     default_max_input_size: int,
 ) -> Tuple[Optional[int], Optional[int]]:
-    if client_downsizing_disabled:
+    if client_downsizing_disabled or (
+        model_description is not None
+        and model_description.task_type == ORIENTED_OBJECT_DETECTION_TASK
+    ):
         return None, None
     if (
         model_description is None

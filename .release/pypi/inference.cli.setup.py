@@ -68,6 +68,10 @@ setuptools.setup(
             "roboflow_workflows.*",
             "workflows",
             "workflows.*",
+            "inference_model_manager",
+            "inference_model_manager.*",
+            "inference_server",
+            "inference_server.*"
         ),
     ),
     entry_points={
@@ -104,5 +108,5 @@ setuptools.setup(
         "Typing :: Typed",
         "Operating System :: OS Independent",
     ],
-    python_requires=">=3.10,<3.14",
+    python_requires=">=3.11,<3.14",
 )

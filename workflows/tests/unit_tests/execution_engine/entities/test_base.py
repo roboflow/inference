@@ -717,6 +717,97 @@ def test_workflow_image_video_metadata_preservation() -> None:
     assert result is metadata
 
 
+def test_workflow_image_has_video_metadata_only_when_metadata_is_provided() -> None:
+    # given
+    metadata = VideoMetadata(
+        video_identifier="parent",
+        frame_number=7,
+        frame_timestamp=datetime.now(),
+        fps=40,
+    )
+    image_with_metadata = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="parent"),
+        numpy_image=np.zeros((192, 168, 3), dtype=np.uint8),
+        video_metadata=metadata,
+    )
+    image_without_metadata = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="parent"),
+        numpy_image=np.zeros((192, 168, 3), dtype=np.uint8),
+    )
+
+    # when
+    _ = image_without_metadata.video_metadata
+
+    # then
+    assert image_with_metadata.has_video_metadata() is True
+    assert (
+        image_without_metadata.has_video_metadata() is False
+    ), "Expected placeholder video metadata not to count as real metadata"
+
+
+def test_workflow_image_has_video_metadata_when_metadata_is_set() -> None:
+    # given
+    metadata = VideoMetadata(
+        video_identifier="parent",
+        frame_number=0,
+        frame_timestamp=datetime.now(),
+        fps=40,
+        comes_from_video_file=None,
+    )
+    image = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="parent"),
+        numpy_image=np.zeros((192, 168, 3), dtype=np.uint8),
+        video_metadata=metadata,
+    )
+
+    # when
+    result = image.has_video_metadata()
+
+    # then
+    assert result is True
+    assert image.video_metadata is metadata
+
+
+def test_workflow_image_has_video_metadata_when_metadata_is_unset() -> None:
+    # given
+    image = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="parent"),
+        numpy_image=np.zeros((192, 168, 3), dtype=np.uint8),
+    )
+
+    # when
+    result = image.has_video_metadata()
+
+    # then
+    assert result is False
+
+
+def test_workflow_image_has_video_metadata_does_not_synthesise_default() -> None:
+    # given
+    image = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="parent"),
+        numpy_image=np.zeros((192, 168, 3), dtype=np.uint8),
+    )
+
+    # when
+    result = image.has_video_metadata()
+
+    # then
+    assert result is False
+    assert image._video_metadata is None
+    assert image._parent_metadata.origin_coordinates is None
+
+    # when
+    synthesised = image.video_metadata
+    after_synthesis = image.has_video_metadata()
+
+    # then
+    assert synthesised.video_identifier == "parent"
+    assert image._parent_metadata.origin_coordinates is not None
+    assert after_synthesis is False
+    assert image._video_metadata is None
+
+
 def test_workflow_image_replace_image_operation() -> None:
     # given
     metadata = VideoMetadata(
@@ -1043,6 +1134,38 @@ def test_workflow_image_build_create_crop_with_video_metadata_preservation() -> 
         result.video_metadata.video_identifier == "video_id | crop: my_crop"
     ), "Expected preserved metadata with updated id"
     assert result.video_metadata.fps == 40, "Expected preserved metadata"
+
+
+def test_workflow_image_create_crop_uses_video_crop_identifier_for_video_id() -> None:
+    # given
+    metadata = VideoMetadata(
+        video_identifier="video_id",
+        frame_number=0,
+        frame_timestamp=datetime.now(),
+        fps=40,
+        comes_from_video_file=None,
+    )
+    image = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="parent"),
+        numpy_image=np.zeros((192, 168, 3), dtype=np.uint8),
+        video_metadata=metadata,
+    )
+
+    # when
+    result = WorkflowImageData.create_crop(
+        origin_image_data=image,
+        crop_identifier="per-frame-uuid",
+        cropped_image=np.zeros((64, 60, 3)),
+        offset_x=100,
+        offset_y=20,
+        preserve_video_metadata=True,
+        video_crop_identifier="region",
+    )
+
+    # then
+    assert result.parent_metadata.parent_id == "per-frame-uuid"
+    assert result.video_metadata.video_identifier == "video_id | crop: region"
+    assert metadata.video_identifier == "video_id", "Expected origin left intact"
 
 
 def test_parent_origin_from_origin_coordinates_system() -> None:

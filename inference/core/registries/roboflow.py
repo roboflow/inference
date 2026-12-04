@@ -106,6 +106,10 @@ GENERIC_MODELS = {
     "depth-anything-v3": ("depth-estimation", "depth-anything-v3"),
     "moondream2": ("lmm", "moondream2"),
     "perception_encoder": ("embed", "perception_encoder"),
+    # Full IDs only: a bare `dinov2` key would also match the dataset ID of a
+    # user project named `dinov2`.
+    "dinov2/small": ("embed", "dinov2"),
+    "siglip2/base-patch16-224": ("embed", "siglip2"),
     "qwen3_5-0.8b": ("lmm", "qwen3_5-0.8b"),
     "qwen3_5-2b": ("lmm", "qwen3_5-2b"),
     "qwen3_5-4b": ("lmm", "qwen3_5-4b"),
@@ -341,11 +345,14 @@ class RoboflowModelRegistry(ModelRegistry):
         )
         logger.debug(f"Model type: {model_type}")
 
-        if model_type not in self.registry_dict:
+        try:
+            model_class = self.registry_dict[model_type]
+        except KeyError as error:
             raise ModelNotRecognisedError(
                 f"Model type not supported, you may want to try a different inference server configuration or endpoint: {model_type}"
-            )
-        return self.registry_dict[model_type]
+            ) from error
+
+        return model_class
 
 
 def _check_if_api_key_has_access_to_model(
@@ -559,7 +566,7 @@ def _resolve_model_type(
             service_secret=service_secret,
         ):
             raise RoboflowAPINotAuthorizedError(
-                f"API key {api_key} does not have access to model {model_id}"
+                f"API key does not have access to model {model_id}"
             )
 
     cached_metadata = _get_cached_model_metadata(

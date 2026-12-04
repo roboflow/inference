@@ -46,6 +46,7 @@ from inference_sdk.http.entities import (
 from inference_sdk.http.errors import (
     HTTPCallErrorError,
     HTTPClientError,
+    HTTPServerConnectionError,
     InvalidInputFormatError,
     InvalidModelIdentifier,
     InvalidParameterError,
@@ -267,7 +268,7 @@ def test_wrap_errors_when_connection_error_occurs() -> None:
         raise ConnectionError()
 
     # when
-    with pytest.raises(HTTPClientError):
+    with pytest.raises(HTTPServerConnectionError):
         example()
 
 
@@ -279,7 +280,7 @@ async def test_wrap_errors_async_when_connection_error_occurs() -> None:
         raise ClientConnectionError()
 
     # when
-    with pytest.raises(HTTPClientError):
+    with pytest.raises(HTTPServerConnectionError):
         await example()
 
 
@@ -348,7 +349,7 @@ def test_setting_model_statically() -> None:
 
     # then
     assert previous_model is None
-    assert new_model is "some/1"
+    assert new_model == "some/1"
 
 
 def test_setting_model_with_context_manager() -> None:
@@ -362,7 +363,7 @@ def test_setting_model_with_context_manager() -> None:
 
     # then
     assert previous_model is None
-    assert new_model is "some/1"
+    assert new_model == "some/1"
     assert http_client.selected_model is None
 
 
@@ -5816,3 +5817,81 @@ async def test_infer_async_refuses_a_video_model_and_names_the_async_clip_door()
         ModelTaskTypeNotSupportedError, match=r"infer_on_video_async\(\)"
     ):
         await api_client.infer_async("https://example.com/frame.jpg", model_id="some/1")
+
+
+@pytest.mark.asyncio
+async def test_infer_from_owlv2_async_preserves_image_order_and_prompts():
+    http_client = InferenceHTTPClient(api_key="key", api_url="http://localhost:9001")
+    first, second = {"predictions": [1]}, {"predictions": [2]}
+    images = [
+        np.zeros((8, 8, 3), dtype=np.uint8),
+        np.full((8, 8, 3), 255, dtype=np.uint8),
+    ]
+    execute = AsyncMock(return_value=[first, second])
+    with mock.patch.object(client, "execute_requests_packages_async", execute):
+        result = await http_client.infer_from_owlv2_async(
+            images, "workspace/model", ["dog"], 0.2
+        )
+    assert result == [first, second]
+    requests_data = execute.await_args.kwargs["requests_data"]
+    assert len(requests_data) == 2
+    for request in requests_data:
+        assert request.url.split("?")[0] == "http://localhost:9001/owlv2/infer"
+        assert request.payload["text"] == ["dog"]
+        assert request.payload["model_id"] == "workspace/model"
+        assert request.payload["confidence"] == 0.2
+    assert requests_data[0].payload["image"] != requests_data[1].payload["image"]
+
+
+@mock.patch.object(client, "load_static_inference_input")
+def test_infer_from_owlv2_preserves_image_order_and_prompts(
+    load_static_inference_input_mock: MagicMock,
+    requests_mock: Mocker,
+) -> None:
+    api_url = "http://some.com"
+    http_client = InferenceHTTPClient(api_key="my-api-key", api_url=api_url)
+    load_static_inference_input_mock.return_value = [
+        ("first_image", None),
+        ("second_image", None),
+    ]
+    requests_mock.post(
+        f"{api_url}/owlv2/infer",
+        json=lambda request, _: {"predictions": [request.json()["image"]["value"]]},
+    )
+
+    result = http_client.infer_from_owlv2(
+        ["/some/first.jpg", "/some/second.jpg"],
+        model_id="workspace/model",
+        text_prompts=["a city bus", "dog"],
+        confidence=0.2,
+    )
+
+    assert result == [
+        {"predictions": ["first_image"]},
+        {"predictions": ["second_image"]},
+    ], "Each image must get its own response, in input order"
+    assert len(requests_mock.request_history) == 2
+    for request in requests_mock.request_history:
+        payload = request.json()
+        assert payload["model_id"] == "workspace/model"
+        assert payload["text"] == ["a city bus", "dog"]
+        assert payload["confidence"] == 0.2
+        assert payload["image"]["type"] == "base64"
+
+
+@mock.patch.object(client, "load_static_inference_input")
+def test_infer_from_owlv2_leaves_confidence_to_the_server_when_not_given(
+    load_static_inference_input_mock: MagicMock,
+    requests_mock: Mocker,
+) -> None:
+    api_url = "http://some.com"
+    http_client = InferenceHTTPClient(api_key="my-api-key", api_url=api_url)
+    load_static_inference_input_mock.return_value = [("base64_image", None)]
+    requests_mock.post(f"{api_url}/owlv2/infer", json={"predictions": []})
+
+    result = http_client.infer_from_owlv2(
+        "/some/image.jpg", model_id="workspace/model", text_prompts=["dog"]
+    )
+
+    assert result == [{"predictions": []}]
+    assert "confidence" not in requests_mock.request_history[0].json()

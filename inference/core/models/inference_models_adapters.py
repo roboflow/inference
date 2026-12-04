@@ -1834,6 +1834,16 @@ def _reshape_classification_confidences(
 class InferenceModelsAnomalyDetectionAdapter(InferenceModelsClassificationAdapter):
     """Serves PatchCore and FoundAD through the classification route."""
 
+    def infer_from_request(
+        self,
+        request: ClassificationInferenceRequest,
+    ) -> Union[List[InferenceResponse], InferenceResponse]:
+        # The classification request defaults confidence to 0.4; a caller who sends
+        # none gets the model-eval recommendation instead.
+        if "confidence" not in request.model_fields_set:
+            request = request.model_copy(update={"confidence": "best"})
+        return super().infer_from_request(request)
+
     def postprocess(
         self,
         predictions: Any,
@@ -1841,7 +1851,9 @@ class InferenceModelsAnomalyDetectionAdapter(InferenceModelsClassificationAdapte
         **kwargs,
     ) -> List[AnomalyDetectionResponse]:
         post_processed_predictions = self._model.post_process(
-            predictions, include_anomaly_map=kwargs.get("include_anomaly_map", False)
+            predictions,
+            include_anomaly_map=kwargs.get("include_anomaly_map", False),
+            confidence=kwargs["confidence"],
         )
         return prepare_anomaly_detection_response(
             post_processed_predictions,
@@ -1855,8 +1867,8 @@ def prepare_anomaly_detection_response(
     image_sizes: List[Tuple[int, int]],
     class_names: List[str],
 ) -> List[AnomalyDetectionResponse]:
-    # The decision comes from the threshold saved with the model, so both classes
-    # are always reported and the request confidence does not filter them.
+    # The request confidence decides the verdict instead of filtering classes, so
+    # both classes are always reported, the decided one first.
     batch_confidences = _reshape_classification_confidences(
         confidence=post_processed_predictions.confidence.cpu(),
         expected_num_images=len(image_sizes),
@@ -1886,6 +1898,7 @@ def prepare_anomaly_detection_response(
                 confidence=class_predictions[0]["confidence"],
                 anomaly_score=image_metadata["anomaly_score"],
                 anomaly_threshold=image_metadata["anomaly_threshold"],
+                anomaly_scale=image_metadata["anomaly_scale"],
                 is_anomalous=image_metadata["is_anomalous"],
                 anomaly_map=(
                     AnomalyMapPayload(**encode_anomaly_map(anomaly_map))
@@ -2279,6 +2292,7 @@ class InferenceModelsActionRecognitionAdapter(Model):
         *,
         processing_control: Optional[VideoProcessingControl] = None,
     ) -> ActionRecognitionInferenceResponse:
+        started = perf_counter()
         control = processing_control or VideoProcessingControl(
             timeout_seconds=ACTION_RECOGNITION_PROCESSING_TIMEOUT_SECONDS
         )
@@ -2469,8 +2483,10 @@ class InferenceModelsActionRecognitionAdapter(Model):
                 )
             if decode_state.reached_end:
                 frame_count = decode_state.frame_count
-        timeline.sort(key=lambda entry: (entry.start_frame_idx, entry.class_id))
+            timeline.sort(key=lambda entry: (entry.start_frame_idx, entry.class_id))
+            processing_time = perf_counter() - started
         response = ActionRecognitionInferenceResponse(
+            time=processing_time,
             timeline=timeline,
             source_fps=source_fps,
             frame_count=frame_count,
@@ -2590,3 +2606,103 @@ def _as_action_recognition_model(model: Any, model_id: str) -> ActionRecognition
     if isinstance(model, Cosmos3EdgeReasoner):
         return Cosmos3EdgeActionRecognition.from_reasoner(reasoner=model)
     raise ValueError(f"Model {model_id} does not support action recognition.")
+
+
+class InferenceModelsOrientedObjectDetectionAdapter(
+    InferenceModelsObjectDetectionAdapter
+):
+    """Serve native OBB packages through the shared image loading and request lifecycle."""
+
+    def __init__(self, model_id: str, api_key: str = None, **kwargs):
+        super().__init__(model_id=model_id, api_key=api_key, **kwargs)
+        self.task_type = "oriented-object-detection"
+        self.img_size_h = self.img_size_w = self._model.resolution
+
+    def postprocess(self, predictions, preprocess_return_metadata, **kwargs):
+        """Serialize native tuples without converting them into axis-aligned boxes.
+
+        Args:
+            predictions: Raw three-output ONNX predictions.
+            preprocess_return_metadata: Realized letterbox metadata.
+            **kwargs: Confidence, cap and optional class filter.
+
+        Returns:
+            Native response for each input image.
+        """
+        from inference.core.entities.responses.inference import (
+            OrientedObjectDetectionInferenceResponse,
+            OrientedObjectDetectionPrediction,
+        )
+
+        results = self._model.post_process(
+            predictions, preprocess_return_metadata, **kwargs
+        )
+        responses = []
+        for result, meta in zip(results, preprocess_return_metadata):
+            native = []
+            for obb, confidence, class_id, heading in zip(
+                result.obb.tolist(),
+                result.confidence.tolist(),
+                result.class_id.tolist(),
+                result.heading.tolist(),
+            ):
+                name = self.class_names[class_id]
+                if kwargs.get("class_filter") and name not in kwargs["class_filter"]:
+                    continue
+                native.append(
+                    OrientedObjectDetectionPrediction(
+                        obb=obb,
+                        confidence=confidence,
+                        class_id=class_id,
+                        heading=heading,
+                        detection_id=str(uuid4()),
+                        **{"class": name},
+                    )
+                )
+            responses.append(
+                OrientedObjectDetectionInferenceResponse(
+                    predictions=native,
+                    image=InferenceResponseImage(
+                        width=meta.original_size.width, height=meta.original_size.height
+                    ),
+                    class_heading=result.image_metadata["class_heading"],
+                )
+            )
+        return responses
+
+    def draw_predictions(self, inference_request, inference_response):
+        """Render the native footprint and front on the request image.
+
+        Args:
+            inference_request: Image request.
+            inference_response: Native prediction response.
+
+        Returns:
+            JPEG-encoded visualization bytes.
+        """
+        import math
+
+        image = Image.fromarray(load_image_rgb(inference_request.image))
+        draw = ImageDraw.Draw(image)
+        for prediction in inference_response.predictions:
+            cx, cy, width, height, angle = prediction.obb
+            c, s = math.cos(angle), math.sin(angle)
+            corners = [
+                (cx + x * c - y * s, cy + x * s + y * c)
+                for x, y in (
+                    (-width / 2, -height / 2),
+                    (width / 2, -height / 2),
+                    (width / 2, height / 2),
+                    (-width / 2, height / 2),
+                )
+            ]
+            draw.line(corners + [corners[0]], fill="#A351FB", width=2)
+            if prediction.heading:
+                draw.line(
+                    [(cx, cy), (cx + c * width / 2, cy + s * width / 2)],
+                    fill="#FFB633",
+                    width=3,
+                )
+        output = BytesIO()
+        image.save(output, format="JPEG")
+        return output.getvalue()

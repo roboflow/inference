@@ -10,12 +10,8 @@ import ast
 import os
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
-
-try:
-    import tomllib
-except ModuleNotFoundError:
-    import tomli as tomllib
 
 import pytest
 from packaging.requirements import Requirement
@@ -36,14 +32,14 @@ def _load_pyproject() -> dict:
 def test_project_metadata() -> None:
     project = _load_pyproject()["project"]
     assert project["name"] == "streamvision"
-    assert project["requires-python"] == ">=3.10,<3.14"
+    assert project["requires-python"] == ">=3.11,<3.14"
 
 
 def test_base_dependencies_keep_gpu_and_workflow_support_optional() -> None:
-    dependencies = {
-        Requirement(value).name: Requirement(value)
-        for value in _load_pyproject()["project"]["dependencies"]
-    }
+    requirements = [
+        Requirement(value) for value in _load_pyproject()["project"]["dependencies"]
+    ]
+    dependencies = {requirement.name for requirement in requirements}
     assert {
         "numpy",
         "opencv-python",
@@ -51,11 +47,15 @@ def test_base_dependencies_keep_gpu_and_workflow_support_optional() -> None:
         "supervision",
         "pydantic",
         "psutil",
-    } <= dependencies.keys()
-    assert dependencies["pillow"].marker is None
+    } <= dependencies
+    pillow = [
+        requirement for requirement in requirements if requirement.name == "pillow"
+    ]
+    assert pillow == [Requirement("pillow>=13.0.0,<14.0.0")]
+
     assert (
         not {"torch", "roboflow-workflows", "aiortc", "av", "pynvvideocodec"}
-        & dependencies.keys()
+        & dependencies
     )
 
 

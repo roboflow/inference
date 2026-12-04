@@ -1,3 +1,4 @@
+import functools
 import inspect
 import threading
 from collections import OrderedDict
@@ -20,7 +21,10 @@ from inference_models.models.common.roboflow.model_packages import TRTConfig
 from inference_models.utils.environment import get_boolean_from_env
 
 try:
-    import tensorrt as trt
+    try:
+        import tensorrt as trt
+    except ImportError:
+        import tensorrt_lean as trt
 except ImportError as import_error:
     raise MissingDependencyError(
         message=f"Running model with TRT backend on GPU requires trt which is not installed in the environment. "
@@ -89,6 +93,14 @@ class InferenceTRTLogger(trt.ILogger):
 
     def get_memory(self) -> List[Tuple[trt.ILogger.Severity, str]]:
         return self._memory
+
+
+@functools.lru_cache(maxsize=None)
+def _trt_runtime_logger():
+    # A Python ILogger here can deadlock against the GIL.
+    logger = trt.Logger(trt.Logger.WARNING)
+
+    return logger
 
 
 @dataclass
@@ -740,6 +752,10 @@ def _execute_trt_engine(
         else:
             trt_cuda_graph_state = trt_cuda_graph_cache[cache_key]
             stream = trt_cuda_graph_state.cuda_stream
+            # The caller stream may own readiness waits without a tensor event.
+            # Preserve those dependencies before copying or replaying on this stream.
+            stream.wait_stream(torch.cuda.current_stream(device))
+            pre_processed_images.record_stream(stream)
             consumer_done = trt_cuda_graph_state.consumer_done_event
             if consumer_done is not None:
                 stream.wait_event(consumer_done)
@@ -833,6 +849,10 @@ def _capture_cuda_graph(
     graph_context = engine.create_execution_context()
 
     stream = torch.cuda.Stream(device=device)
+    # Capture uses a private stream, so inherit the caller's preprocessing waits
+    # before either copying the input or executing with an external input buffer.
+    stream.wait_stream(torch.cuda.current_stream(device))
+    pre_processed_images.record_stream(stream)
     input_ready = getattr(pre_processed_images, "_trt_ready_event", None)
     if use_pre_processed_images_as_input_buffer:
         input_buffer = pre_processed_images
@@ -1022,23 +1042,18 @@ def load_trt_model(
         - `infer_from_trt_engine()`: Run inference with loaded engine
     """
     try:
-        local_logger = InferenceTRTLogger(with_memory=True)
-        with open(model_path, "rb") as f, trt.Runtime(local_logger) as runtime:
+        with open(model_path, "rb") as f, trt.Runtime(_trt_runtime_logger()) as runtime:
             runtime.engine_host_code_allowed = engine_host_code_allowed
             engine = runtime.deserialize_cuda_engine(f.read())
             if engine is None:
-                logger_traces = local_logger.get_memory()
-                logger_traces_str = "\n".join(
-                    f"[{severity}] {msg}" for severity, msg in logger_traces
-                )
                 raise CorruptedModelPackageError(
                     message="Could not load TRT engine due to runtime error. This error is usually caused "
                     "by model package incompatibility with runtime environment. If you selected model with "
                     "specific model package to be run - verify that your environment is compatible with your "
                     "package. If the package was selected automatically by the library - this error indicate bug. "
                     "You can help us solving this problem describing the issue: "
-                    "https://github.com/roboflow/inference/issues\nBelow you can find debug information provided "
-                    f"by TRT runtime, which may be helpful:\n{logger_traces_str}",
+                    "https://github.com/roboflow/inference/issues\nTensorRT runtime messages are "
+                    "available in the server process output.",
                     help_url="https://inference-models.roboflow.com/errors/model-loading/#corruptedmodelpackageerror",
                 )
             return engine

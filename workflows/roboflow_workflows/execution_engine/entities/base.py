@@ -22,6 +22,7 @@ import torch
 from pydantic import BaseModel, ConfigDict, Field
 from roboflow_workflows.core_steps.models.roboflow.action_recognition.entities import (
     ActionRecognitionPrediction,
+    ActionRecognitionResult,
 )
 from roboflow_workflows.environment import (
     ENABLE_TENSOR_DATA_REPRESENTATION,
@@ -410,10 +411,17 @@ class WorkflowImageData:
         offset_x: int,
         offset_y: int,
         preserve_video_metadata: bool = False,
+        video_crop_identifier: Optional[str] = None,
     ) -> "WorkflowImageData":
         """
         Creates new instance of `WorkflowImageData` being a crop of original image,
         making adjustment to all metadata.
+
+        With `preserve_video_metadata`, the crop keeps the origin's video metadata and
+        appends `video_crop_identifier` (or `crop_identifier` when it is not given) to
+        `video_identifier`. Pass a `video_crop_identifier` that is the same on every
+        frame for crops of a fixed region, so blocks keeping per-video state see one
+        video instead of a new one per frame.
         """
         parent_metadata = ImageParentMetadata(
             parent_id=crop_identifier,
@@ -439,7 +447,8 @@ class WorkflowImageData:
         if preserve_video_metadata and origin_image_data._video_metadata is not None:
             video_metadata = copy(origin_image_data._video_metadata)
             video_metadata.video_identifier = (
-                f"{video_metadata.video_identifier} | crop: {crop_identifier}"
+                f"{video_metadata.video_identifier} | crop: "
+                f"{video_crop_identifier or crop_identifier}"
             )
         return WorkflowImageData(
             parent_metadata=parent_metadata,
@@ -457,6 +466,7 @@ class WorkflowImageData:
         offset_x: int,
         offset_y: int,
         preserve_video_metadata: bool = False,
+        video_crop_identifier: Optional[str] = None,
     ) -> "WorkflowImageData":
         """
         Tensor-native mirror of `create_crop`. Identical metadata math;
@@ -487,7 +497,8 @@ class WorkflowImageData:
         if preserve_video_metadata and origin_image_data._video_metadata is not None:
             video_metadata = copy(origin_image_data._video_metadata)
             video_metadata.video_identifier = (
-                f"{video_metadata.video_identifier} | crop: {crop_identifier}"
+                f"{video_metadata.video_identifier} | crop: "
+                f"{video_crop_identifier or crop_identifier}"
             )
         return WorkflowImageData(
             parent_metadata=parent_metadata,
@@ -731,6 +742,16 @@ class WorkflowImageData:
             encode_image_to_jpeg_bytes(numpy_image, jpeg_quality=95)
         ).decode("ascii")
         return self._base64_image
+
+    def has_video_metadata(self) -> bool:
+        """Whether the image carries video metadata supplied by its producer.
+
+        ``video_metadata`` never fails: for an image without metadata (a still image,
+        or a step output built without copying the origin's metadata) it synthesises
+        a placeholder with ``frame_number=0`` and ``fps=30``. Blocks that derive time
+        from video metadata use this check to tell the placeholder from a real frame.
+        """
+        return self._video_metadata is not None
 
     @property
     def video_metadata(self) -> VideoMetadata:

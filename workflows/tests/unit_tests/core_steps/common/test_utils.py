@@ -1,12 +1,16 @@
 import math
 from copy import deepcopy
+from typing import Tuple
 
 import cv2
 import numpy as np
 import pytest
 import supervision as sv
 from pycocotools import mask as mask_utils
-from roboflow_workflows.core_steps.common.serializers import serialise_rle_sv_detections
+from roboflow_workflows.core_steps.common.serializers import (
+    serialise_rle_sv_detections,
+    serialise_sv_detections,
+)
 from roboflow_workflows.core_steps.common.utils import (
     ANTHROPIC_DETECTION_MAX_EDGE_PIXELS,
     ANTHROPIC_DETECTION_MAX_IMAGE_TOKENS,
@@ -40,6 +44,9 @@ from roboflow_workflows.execution_engine.entities.base import (
     OriginCoordinatesSystem,
     WorkflowImageData,
 )
+from roboflow_workflows.execution_engine.v1.executor.output_constructor import (
+    _prepare_data_piece_for_output,
+)
 from supervision.config import ORIENTED_BOX_COORDINATES
 
 
@@ -53,8 +60,8 @@ def test_empty_detections_with_image_metadata_keeps_empty_field_contract() -> No
 
     # then - image dimensions travel in metadata (zero rows means `data` is
     # invisible to the serialiser), while the fields `sv.Detections.empty()`
-    # populates stay empty arrays rather than becoming `None`; consumers such as
-    # `DetectionsPropertyExtract` call `.tolist()` on them unconditionally.
+    # populates stay empty arrays rather than becoming `None`, so consumers may
+    # iterate or `.tolist()` them without a `None` guard.
     assert len(result) == 0
     assert result.metadata[IMAGE_DIMENSIONS_KEY] == [480, 640]
     assert result.confidence.tolist() == []
@@ -630,6 +637,71 @@ def test_sv_detections_to_root_coordinates_when_shift_is_needed() -> None:
             ]
         ),
     ), "Expected oriented-box corners to be shifted into root coordinates"
+
+
+def _crop_detections_with_rle(
+    crop_masks: np.ndarray, root_coordinates: list, root_dimensions: list
+) -> sv.Detections:
+    rle_masks = []
+    for crop_mask in crop_masks:
+        rle_mask = mask_utils.encode(np.asfortranarray(crop_mask.astype(np.uint8)))
+        rle_mask["counts"] = rle_mask["counts"].decode("utf-8")
+        rle_masks.append(rle_mask)
+    count = len(crop_masks)
+    return sv.Detections(
+        xyxy=np.array([[3, 2, 8, 5]] * count, dtype=np.float64),
+        mask=crop_masks,
+        confidence=np.array([0.9] * count),
+        class_id=np.array([0] * count),
+        data={
+            "class_name": np.array(["obj"] * count),
+            "detection_id": np.array([f"d{i}" for i in range(count)]),
+            "parent_id": np.array(["crop"] * count),
+            "parent_coordinates": np.array([root_coordinates] * count),
+            "parent_dimensions": np.array([list(crop_masks.shape[1:])] * count),
+            "root_parent_id": np.array(["root"] * count),
+            "root_parent_coordinates": np.array([root_coordinates] * count),
+            "root_parent_dimensions": np.array([root_dimensions] * count),
+            "rle_mask": np.array(rle_masks, dtype=object),
+        },
+    )
+
+
+def test_sv_detections_to_root_coordinates_re_anchors_rle_masks() -> None:
+    # given
+    crop_masks = np.zeros((2, 10, 18), dtype=bool)
+    crop_masks[0, 2:5, 3:8] = True
+    expected_masks = np.zeros((2, 30, 50), dtype=bool)
+    expected_masks[:, 8:18, 12:30] = crop_masks
+    detections = _crop_detections_with_rle(
+        crop_masks=crop_masks, root_coordinates=[12, 8], root_dimensions=[30, 50]
+    )
+
+    # when
+    result = sv_detections_to_root_coordinates(detections=detections)
+
+    # then
+    for rle_mask, expected_mask in zip(result.data["rle_mask"], expected_masks):
+        assert rle_mask["size"] == [30, 50]
+        assert isinstance(rle_mask["counts"], str)
+        assert np.array_equal(mask_utils.decode(rle_mask).astype(bool), expected_mask)
+    serialized = serialise_rle_sv_detections(detections=result)
+    assert serialized["predictions"][0]["rle_mask"] == result.data["rle_mask"][0]
+
+
+def test_sv_detections_to_root_coordinates_keeps_rle_masks_that_do_not_move() -> None:
+    # given
+    crop_masks = np.zeros((1, 10, 18), dtype=bool)
+    crop_masks[0, 2:5, 3:8] = True
+    detections = _crop_detections_with_rle(
+        crop_masks=crop_masks, root_coordinates=[0, 0], root_dimensions=[10, 18]
+    )
+
+    # when
+    result = sv_detections_to_root_coordinates(detections=detections)
+
+    # then
+    assert result.data["rle_mask"][0] == detections.data["rle_mask"][0]
 
 
 def test_sv_detections_to_root_coordinates_when_scale_and_shift_is_needed() -> None:
@@ -1716,3 +1788,145 @@ def test_compute_anthropic_upload_dimensions_preserves_invariants(
     assert compute_anthropic_upload_dimensions(
         width=scaled_width, height=scaled_height
     ) == (scaled_width, scaled_height)
+
+
+@pytest.mark.parametrize("scale", [1.0, 0.5, 1.5, 2.3])
+@pytest.mark.parametrize("with_rle", [False, True])
+def test_compact_root_coordinates_preserve_dense_outputs(
+    scale: float, with_rle: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Compact crop results preserve dense pixels, metadata and serialized outputs."""
+    # given
+    root = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="root"),
+        numpy_image=np.zeros((200, 300, 3), dtype=np.uint8),
+    )
+    crop = WorkflowImageData.create_crop(
+        origin_image_data=root,
+        crop_identifier="crop",
+        cropped_image=root.numpy_image[20:51, 30:77],
+        offset_x=30,
+        offset_y=20,
+    )
+    masks = np.zeros((5, 31, 47), dtype=bool)
+    masks[0, :12, :17] = True
+    masks[0, 3:6, 4:7] = False
+    masks[1, -8:, -9:] = True
+    masks[2, 0, -1] = True
+    masks[3, 3:6, 7:9] = True
+    masks[3, 20:24, 30:40] = True
+    detections = sv.Detections(
+        xyxy=sv.mask_to_xyxy(masks).astype(float),
+        mask=masks,
+        confidence=np.linspace(0.5, 0.9, len(masks)),
+        class_id=np.arange(len(masks)),
+        tracker_id=np.arange(len(masks)),
+        data={
+            "class_name": np.array(["object"] * len(masks)),
+            "detection_id": np.array([str(i) for i in range(len(masks))]),
+        },
+    )
+    detections = attach_parents_coordinates_to_sv_detections(
+        detections=detections, image=crop
+    )
+    detections.data[SCALING_RELATIVE_TO_ROOT_PARENT_KEY] = np.full(
+        len(masks), 1 / scale
+    )
+    if with_rle:
+        detections.data["rle_mask"] = np.array(
+            [mask_utils.encode(np.asfortranarray(m.astype(np.uint8))) for m in masks],
+            dtype=object,
+        )
+    compact = deepcopy(detections)
+    compact.mask = sv.CompactMask.from_dense(
+        masks, sv.mask_to_xyxy(masks), masks.shape[1:]
+    )
+    expected = _prepare_data_piece_for_output(detections, True, True)
+
+    def forbidden(*args: object, **kwargs: object) -> None:
+        raise AssertionError("Root conversion must not expand the compact mask stack")
+
+    # when
+    with monkeypatch.context() as patch:
+        patch.setattr(sv.CompactMask, "to_dense", forbidden)
+        patch.setattr(sv.CompactMask, "__array__", forbidden)
+        # Root RLE refresh needs per-instance reads, but never a dense mask stack.
+        if scale == 1 and not with_rle:
+            patch.setattr(sv.CompactMask, "__getitem__", forbidden)
+        actual = _prepare_data_piece_for_output(compact, True, True)
+
+    # then
+    assert isinstance(actual.mask, sv.CompactMask)
+    np.testing.assert_array_equal(np.asarray(actual.mask), expected.mask)
+    for field in ("xyxy", "confidence", "class_id", "tracker_id"):
+        np.testing.assert_array_equal(getattr(actual, field), getattr(expected, field))
+    for key in expected.data:
+        np.testing.assert_array_equal(actual.data[key], expected.data[key])
+    assert actual.metadata == expected.metadata
+    serializer = serialise_rle_sv_detections if with_rle else serialise_sv_detections
+    assert serializer(actual) == serializer(expected)
+    np.testing.assert_array_equal(np.asarray(compact.mask), masks)
+    np.testing.assert_array_equal(compact.xyxy, detections.xyxy)
+
+
+@pytest.mark.parametrize("target_size", [(23, 15), (91, 63), (47, 31)])
+def test_compact_anisotropic_scaling_matches_dense(
+    target_size: Tuple[int, int],
+) -> None:
+    """Compact masks preserve the dense sampling grid when each axis scales differently."""
+    # given
+    rng = np.random.default_rng(12)
+    masks = rng.random((7, 31, 47)) > 0.8
+    dense = sv.Detections(xyxy=sv.mask_to_xyxy(masks), mask=masks)
+    compact = deepcopy(dense)
+    compact.mask = sv.CompactMask.from_dense(masks, dense.xyxy, (31, 47))
+    kwargs = dict(
+        scale=(target_size[0] / 47, target_size[1] / 31),
+        target_size_wh=target_size,
+        update_scaling_metadata=False,
+    )
+    expected = scale_sv_detections(dense, **kwargs)
+
+    # when
+    actual = scale_sv_detections(compact, **kwargs)
+
+    # then
+    assert isinstance(actual.mask, sv.CompactMask)
+    np.testing.assert_array_equal(np.asarray(actual.mask), expected.mask)
+    np.testing.assert_array_equal(actual.xyxy, expected.xyxy)
+
+
+@pytest.mark.parametrize("overflow", [False, True])
+def test_compact_root_boundary_matches_dense_placement(overflow: bool) -> None:
+    """Root-edge crops stay compact; overflowing crops retain the dense error."""
+    # given
+    root = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="root"),
+        numpy_image=np.zeros((40, 60, 3), dtype=np.uint8),
+    )
+    crop = WorkflowImageData.create_crop(
+        origin_image_data=root,
+        crop_identifier="crop",
+        cropped_image=np.zeros((10, 15, 3), dtype=np.uint8),
+        offset_x=45 + int(overflow),
+        offset_y=30 + int(overflow),
+    )
+    masks = np.ones((1, 10, 15), dtype=bool)
+    dense = attach_parents_coordinates_to_sv_detections(
+        detections=sv.Detections(xyxy=sv.mask_to_xyxy(masks), mask=masks), image=crop
+    )
+    compact = deepcopy(dense)
+    compact.mask = sv.CompactMask.from_dense(masks, dense.xyxy, (10, 15))
+
+    # when / then
+    if overflow:
+        with pytest.raises(ValueError) as expected:
+            sv_detections_to_root_coordinates(dense)
+        with pytest.raises(ValueError) as actual:
+            sv_detections_to_root_coordinates(compact)
+        assert str(actual.value) == str(expected.value)
+    else:
+        expected = sv_detections_to_root_coordinates(dense)
+        actual = sv_detections_to_root_coordinates(compact)
+        assert isinstance(actual.mask, sv.CompactMask)
+        np.testing.assert_array_equal(actual.mask.to_dense(), expected.mask)

@@ -1,7 +1,7 @@
 from typing import Any, ClassVar, List, Literal, Optional, Union
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic.json_schema import SkipJsonSchema
 
 from inference.core import logger
@@ -134,13 +134,23 @@ class DepthEstimationRequest(InferenceRequest):
         "lossy for geometric use).",
     )
 
-    @validator("model_id", always=True)
-    def validate_model_id(cls, value, values):
-        if value is not None:
-            return value
-        if values.get("depth_version_id") is None:
-            return None
-        return f"depth-anything-v2/{values['depth_version_id']}"
+    @model_validator(mode="after")
+    def validate_model_id(self) -> "DepthEstimationRequest":
+        """Derive the model ID after the depth version has been validated.
+
+        Returns:
+            The request with its explicit or derived model ID.
+        """
+        if (
+            self.model_id is None
+            and "depth_version_id" in self.model_fields_set
+            and self.depth_version_id is not None
+        ):
+            self.model_id = f"depth-anything-v2/{self.depth_version_id}"
+            # A derived ID is not an explicit body ID for path conflict checks.
+            self.model_fields_set.discard("model_id")
+
+        return self
 
 
 class ObjectDetectionInferenceRequest(CVInferenceRequest):
@@ -421,16 +431,44 @@ class LMMInferenceRequest(CVInferenceRequest):
 
 
 def request_from_type(model_type, request_dict):
-    """Uses original request id"""
+    """Reconstruct a task-specific request, preserving its identifier.
+
+    Args:
+        model_type: Canonical model task type.
+        request_dict: Serialized inference request.
+
+    Returns:
+        The request model for the specified task.
+
+    Raises:
+        ValueError: If the task type is unsupported.
+    """
     if model_type == "classification":
         request = ClassificationInferenceRequest(**request_dict)
     elif model_type == "instance-segmentation":
         request = InstanceSegmentationInferenceRequest(**request_dict)
     elif model_type == "object-detection":
         request = ObjectDetectionInferenceRequest(**request_dict)
+    elif model_type == "oriented-object-detection":
+        request = OrientedObjectDetectionInferenceRequest(**request_dict)
     elif model_type == "semantic-segmentation":
         request = SemanticSegmentationInferenceRequest(**request_dict)
     else:
         raise ValueError(f"Unknown task type {model_type}")
     request.id = request_dict.get("id", request.id)
     return request
+
+
+class OrientedObjectDetectionInferenceRequest(ObjectDetectionInferenceRequest):
+    """Run a native OBB model using numeric confidence and shared image fields."""
+
+    confidence: float = Field(
+        default=0.5,
+        ge=0,
+        le=1,
+        description="Minimum sigmoid class confidence for native OBB.",
+    )
+    disable_active_learning: bool = Field(
+        default=True,
+        description="Native OBB writeback requires a compatible platform adapter.",
+    )

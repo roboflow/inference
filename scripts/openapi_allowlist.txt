@@ -1,0 +1,7 @@
+# webrtc worker
+POST /initialise_webrtc_worker
+POST /webrtc/session/heartbeat
+POST /webrtc/session/heartbeat/end
+
+# native oriented-box detection: served by the legacy server only (inference_server answers 501)
+POST /infer/oriented_object_detection

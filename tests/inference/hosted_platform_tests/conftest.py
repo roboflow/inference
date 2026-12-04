@@ -149,8 +149,12 @@ MODELS_TO_BE_USED = {
         "multi_class_classification": "vehicle-classification-eapcd/2",
         "yolov8n-640": "yolov8n-640",
         "yolov8n-pose-640": "yolov8n-pose-640",
+        "owlv2": "paul-guerrie-tang1/owlv2-google-base-ensemble",
         "rfdetr-od": "rfdetr-nano",
         "rfdetr-is": "rfdetr-seg-nano",
+        "rfdetr-obb": "paul-guerrie-tang1/obb-for-inference-test-7-rfdetr-obb-preview-2xl-t1",
+        "anomaly-foundad": "paul-guerrie-tang1/anomaly-det-algbq-1-foundad-t1",
+        "anomaly-patchcore": "paul-guerrie-tang1/anomaly-det-algbq-1-patchcore-t2",
     },
     PlatformEnvironment.ROBOFLOW_STAGING_LAMBDA: {
         "object-detection": "eye-detection/35",
@@ -159,8 +163,12 @@ MODELS_TO_BE_USED = {
         "multi_class_classification": "car-classification/23",
         "yolov8n-640": "microsoft-coco-obj-det/8",
         "yolov8n-pose-640": "microsoft-coco-pose/1",
+        "owlv2": "paul-guerrie/owlv2-google-base-ensemble",
         "rfdetr-od": "rfdetr-nano",
         "rfdetr-is": "asl-instance-seg/160",
+        "rfdetr-obb": "paul-guerrie/obb-for-inference-test-7-rfdetr-obb-preview-2xl-t1",
+        "anomaly-foundad": "paul-guerrie/anomaly-det-1-foundad-t1",
+        "anomaly-patchcore": "paul-guerrie/anomaly-det-1-patchcore-t2",
     },
 }
 MODELS_TO_BE_USED[PlatformEnvironment.ROBOFLOW_STAGING_SERVERLESS] = MODELS_TO_BE_USED[
@@ -261,6 +269,13 @@ def multi_class_classification_model_id(
     return MODELS_TO_BE_USED[platform_environment]["multi_class_classification"]
 
 
+@pytest.fixture(scope="session", params=["anomaly-foundad", "anomaly-patchcore"])
+def anomaly_detection_model_id(
+    platform_environment: PlatformEnvironment, request: pytest.FixtureRequest
+) -> str:
+    return MODELS_TO_BE_USED[platform_environment][request.param]
+
+
 @pytest.fixture(scope="session")
 def detection_model_id(platform_environment: PlatformEnvironment) -> str:
     return MODELS_TO_BE_USED[platform_environment]["object-detection"]
@@ -282,6 +297,11 @@ def segmentation_model_id(platform_environment: PlatformEnvironment) -> str:
 
 
 @pytest.fixture(scope="session")
+def owlv2_model_id(platform_environment: PlatformEnvironment) -> str:
+    return MODELS_TO_BE_USED[platform_environment]["owlv2"]
+
+
+@pytest.fixture(scope="session")
 def rfdetr_od_model_id(platform_environment: PlatformEnvironment) -> str:
     return MODELS_TO_BE_USED[platform_environment]["rfdetr-od"]
 
@@ -289,6 +309,11 @@ def rfdetr_od_model_id(platform_environment: PlatformEnvironment) -> str:
 @pytest.fixture(scope="session")
 def rfdetr_is_model_id(platform_environment: PlatformEnvironment) -> str:
     return MODELS_TO_BE_USED[platform_environment]["rfdetr-is"]
+
+
+@pytest.fixture(scope="session")
+def rfdetr_obb_model_id(platform_environment: PlatformEnvironment) -> str:
+    return MODELS_TO_BE_USED[platform_environment]["rfdetr-obb"]
 
 
 @pytest.fixture(scope="session")

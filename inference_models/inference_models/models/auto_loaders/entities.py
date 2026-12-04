@@ -17,6 +17,7 @@ from inference_models.models.base.instance_segmentation import InstanceSegmentat
 from inference_models.models.base.keypoints_detection import KeyPointsDetectionModel
 from inference_models.models.base.object_detection import (
     ObjectDetectionModel,
+    ObjectDetectionModelWithOrientedBoxes,
     OpenVocabularyObjectDetectionModel,
 )
 from inference_models.models.base.semantic_segmentation import SemanticSegmentationModel
@@ -34,6 +35,7 @@ class BackendType(str, Enum):
     HF = "hugging-face"
     ULTRALYTICS = "ultralytics"
     CUSTOM = "custom"
+    VLLM = "vllm"
     COREML = "coreml"
 
 
@@ -46,11 +48,21 @@ AnyModel = Union[
     InstanceSegmentationModel,
     KeyPointsDetectionModel,
     ObjectDetectionModel,
+    ObjectDetectionModelWithOrientedBoxes,
     OpenVocabularyObjectDetectionModel,
     SemanticSegmentationModel,
     TextOnlyOCRModel,
     ActionRecognitionModel,
 ]
+
+
+@dataclass(frozen=True)
+class SuppliedDependency:
+    model_id: str
+    # Mirrors the metadata dependency package id (None when metadata leaves it
+    # unresolved); validated by strict equality against the dependency metadata.
+    model_package_id: Optional[str]
+    instance: AnyModel
 
 
 @dataclass(frozen=True)

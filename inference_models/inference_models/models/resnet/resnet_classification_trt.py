@@ -50,7 +50,10 @@ from inference_models.models.common.trt import (
 from inference_models.weights_providers.entities import RecommendedParameters
 
 try:
-    import tensorrt as trt
+    try:
+        import tensorrt as trt
+    except ImportError:
+        import tensorrt_lean as trt
 except ImportError as import_error:
     raise MissingDependencyError(
         message="Running ResNet model with TRT backend on GPU requires pycuda installation, which is brought with "
@@ -280,6 +283,8 @@ class ResNetForClassificationTRT(ClassificationModel[torch.Tensor, torch.Tensor]
 class ResNetForMultiLabelClassificationTRT(
     MultiLabelClassificationModel[torch.Tensor, torch.Tensor]
 ):
+    # Subclasses for other architectures override this with their own setting.
+    _default_confidence = INFERENCE_MODELS_RESNET_DEFAULT_CONFIDENCE
 
     @classmethod
     def from_pretrained(
@@ -458,7 +463,7 @@ class ResNetForMultiLabelClassificationTRT(
         confidence_filter = ConfidenceFilter(
             confidence=confidence,
             recommended_parameters=self.recommended_parameters,
-            default_confidence=INFERENCE_MODELS_RESNET_DEFAULT_CONFIDENCE,
+            default_confidence=self._default_confidence,
         )
         threshold = confidence_filter.get_threshold(self.class_names)
         if isinstance(threshold, torch.Tensor):
