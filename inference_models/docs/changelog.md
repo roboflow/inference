@@ -1,6 +1,22 @@
 # Changelog
 
-## Unreleased
+## `0.42.0`
+
+### Added
+
+- Pretrained image embeddings for DINOv2 (`dinov2/small`) and SigLIP2
+  (`siglip2/base-patch16-224`) ONNX packages, registered as
+  `("dinov2" | "siglip2", "embedding", "onnx")` and served by
+  `PretrainedImageEmbeddingOnnx`. A package holds `model.onnx` (with an optional
+  `model.onnx_data` sidecar), the verbatim Hugging Face `preprocessor_config.json`
+  and an `embedding_config.json` naming the output and token that hold the vector.
+  Embeddings are raw float32 `feature_vector`s, and `get_embedding_info()` reports
+  their feature definition and the effective preprocessing; the
+  `image_embeddings` capability accepts these packages.
+- `ClipOnnx` and `ClipTorch` describe their image embeddings:
+  `get_embedding_info()` reports raw `clip-image-embeds@v1` feature vectors and,
+  under `preprocessing`, the resize, center crop and normalization that
+  `embed_images` applies. Embedding outputs are unchanged.
 
 ### Added
 

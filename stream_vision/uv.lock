@@ -1254,7 +1254,7 @@ wheels = [
 
 [[package]]
 name = "inference-models"
-version = "0.40.0"
+version = "0.42.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "accelerate" },
@@ -1306,9 +1306,9 @@ dependencies = [
     { name = "transformers" },
     { name = "urllib3" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/18/b3/96200cfb2b6d7950ba26b5f4d86b0144e6ee9c1a6e9e80140020329588c8/inference_models-0.40.0.tar.gz", hash = "sha256:4441d9c87db498684813160170c6952c8229afbbe1a1c17b5c6762168e8600d2", size = 2012333, upload-time = "2026-11-27T16:55:44.51Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/b7/29/dd8ca7001012d157422d59470734a6b9b78aacd258c6903d0f6745ef3fb8/inference_models-0.42.0.tar.gz", hash = "sha256:877bc2d93f1594492160e4f7f5170c1d12ec2654d57ff24b99d7f0ea1967fa91", size = 2031031, upload-time = "2026-12-03T20:24:32.263Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/07/86/071cd6859aa5f4bdd62c7f87324f1529a6e479b4ea035ec1a127b4748796/inference_models-0.40.0-py3-none-any.whl", hash = "sha256:2e46c83eebb0838add27b58a97f722cda0ac521d4d0d700e9337b9578c9d549f", size = 2273680, upload-time = "2026-11-27T16:55:42.456Z" },
+    { url = "https://files.pythonhosted.org/packages/02/af/09ffca83dd2451d8d89389a86d0f67609b9d78e11cb8d34cce410219d25e/inference_models-0.42.0-py3-none-any.whl", hash = "sha256:ac3951547a184b880eb4e18b93ebdf5780a65412a9709018025f4528c61aa132", size = 2298152, upload-time = "2026-12-03T20:24:30.173Z" },
 ]
 
 [[package]]
