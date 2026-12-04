@@ -63,6 +63,7 @@ because the Video Clip Recorder declares it as its minimum engine version.
 
 ### Added
 
+- Image Stack v2 retains the newest frames when its stack size decreases.
 - Pixel Color Count v2 adds explicit color and grayscale modes and rejects
   images that do not match the selected mode. The rejection is a `RuntimeInputError`,
   which servers report as a client error (HTTP 400), not as a step failure (HTTP 500).

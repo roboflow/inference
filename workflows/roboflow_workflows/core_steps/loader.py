@@ -465,6 +465,7 @@ else:
     )
 
 from roboflow_workflows.core_steps.fusion.image_stack.v1 import ImageStackBlockV1
+from roboflow_workflows.core_steps.fusion.image_stack.v2 import ImageStackBlockV2
 from roboflow_workflows.core_steps.fusion.video_clip_recorder.v1 import (
     VideoClipRecorderBlockV1,
     serialize_video_clip_anchor,
@@ -1919,6 +1920,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         FrameDelayBlockV1,
         VideoClipRecorderBlockV1,
         ImageStackBlockV1,
+        ImageStackBlockV2,
         DetectionsClassesReplacementBlockV1,
         ExpressionBlockV1,
         PropertyDefinitionBlockV1,
