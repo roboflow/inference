@@ -51,6 +51,8 @@ class ModelTransition:
             setting the retired model accepted. It receives the settings whose
             values are known (selectors are left out) and returns them changed,
             or raises ``ModelDiscontinuationError`` when they cannot be adapted.
+            A block uses only the returned settings it reads back in ``run()``;
+            the comment above its table names them. A task can only be refused.
     """
 
     successor: str

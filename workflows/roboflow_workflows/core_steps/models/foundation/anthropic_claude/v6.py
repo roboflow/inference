@@ -224,10 +224,11 @@ MODEL_PROVIDER_NAME = "Anthropic"
 #   2. Delete the retired model from `CLAUDE_MODELS`.
 #   3. Add `"<retired>": ModelTransition(successor="<successor>")` below. Keys are
 #      the values `model_version` takes.
-#   4. If the successor rejects a setting the retired model accepted (reasoning
-#      level, task), add `adapt_parameters`: change the setting, or raise
-#      ModelDiscontinuationError when it cannot be adapted. The test suite tells
-#      you when this is needed.
+#   4. If the successor does not support a task the retired model supported,
+#      add `adapt_parameters`. The function receives `task_type` only and can
+#      only refuse it: raise ModelDiscontinuationError. The values it returns
+#      are not used. To adapt another setting, first pass it to both
+#      `apply_model_transition` calls and read the result back in `run()`.
 #   5. Every entry must point at a served model. If an older entry points at the
 #      model you are retiring now, repoint it and re-check its `adapt_parameters`.
 #   6. If the retired model is a default (`default=`, default-model constants),
