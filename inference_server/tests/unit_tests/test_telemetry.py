@@ -1009,11 +1009,11 @@ def test_app_adds_telemetry_middlewares_outside_every_other_middleware(fake_otel
         module = importlib.reload(app_mod)
         classes = [entry.cls for entry in module.app.user_middleware]
 
-        assert classes[:3] == [
-            telemetry.TraceIdResponseMiddleware,
-            CorrelationIdMiddleware,
-            ModelLoadHeadersMiddleware,
-        ]
+        assert classes[0] is telemetry.TraceIdResponseMiddleware
+        # Prometheus metrics next, so the responses auth and the limiter send
+        # are counted.
+        assert classes[1].__name__ == "_RouteTemplateMiddleware"
+        assert classes[2:4] == [CorrelationIdMiddleware, ModelLoadHeadersMiddleware]
         mocks["fastapi_instrumentor_cls"].instrument_app.assert_called_once_with(
             module.app
         )

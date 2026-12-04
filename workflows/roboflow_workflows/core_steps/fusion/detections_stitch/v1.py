@@ -11,6 +11,7 @@ from roboflow_workflows.execution_engine.constants import (
     IMAGE_DIMENSIONS_KEY,
     PARENT_COORDINATES_KEY,
     PARENT_DIMENSIONS_KEY,
+    RLE_MASK_KEY_IN_SV_DETECTIONS,
     SCALING_RELATIVE_TO_PARENT_KEY,
 )
 from roboflow_workflows.execution_engine.entities.base import (
@@ -157,6 +158,18 @@ class BlockManifest(WorkflowBlockManifest):
         examples=[0.2, 0.3, 0.4, 0.5, "$inputs.iou_threshold"],
     )
 
+    use_compact_masks: bool = Field(
+        default=False,
+        title="Use Compact Masks",
+        description=(
+            "Preserve CompactMask output when all non-empty inputs have compact "
+            "masks. Enable only with compact-compatible downstream consumers. "
+            "Defaults to dense NumPy output; dense or mixed inputs and "
+            "tensor-native execution are unchanged."
+        ),
+        examples=[False, True],
+    )
+
     @classmethod
     def get_dimensionality_reference_property(cls) -> Optional[str]:
         return "reference_image"
@@ -207,7 +220,21 @@ class DetectionsStitchBlockV1(WorkflowBlock):
         predictions: Batch[sv.Detections],
         overlap_filtering_strategy: Optional[Literal["none", "nms", "nmm"]],
         iou_threshold: Optional[float],
+        use_compact_masks: bool = False,
     ) -> BlockResult:
+        """Stitch crop detections while retaining the default output representation.
+
+        Args:
+            reference_image: Original image defining the destination canvas.
+            predictions: Detections in crop coordinates with parent metadata.
+            overlap_filtering_strategy: No filtering, NMS, or NMM.
+            iou_threshold: Overlap threshold used for filtering.
+            use_compact_masks: Opt in to compact NumPy-path output for compact
+                inputs. Accepted but unused by the tensor-native sibling.
+
+        Returns:
+            Predictions positioned in the reference image.
+        """
         # Use reference image to ensure all masks have the same dimensions
         reference_height, reference_width = reference_image.numpy_image.shape[:2]
         resolution_wh = (reference_width, reference_height)
@@ -217,9 +244,9 @@ class DetectionsStitchBlockV1(WorkflowBlock):
         )
         re_aligned_predictions = []
         crop_masks: List[Tuple[Union[np.ndarray, CompactMask], np.ndarray]] = []
-        compact_crop_masks: List[CompactMask] = []
         masks_seen = False
         masks_missing = False
+        compact_inputs_only = True
         for detections in predictions:
             mask = detections.mask
             detections_copy = _copy_without_mask(detections=detections)
@@ -239,14 +266,8 @@ class DetectionsStitchBlockV1(WorkflowBlock):
                 masks_missing = True
                 continue
             masks_seen = True
-            if overlap_filter is OverlapFilter.NONE:
-                crop_masks.append((mask, offset))
-            else:
-                compact_crop_masks.append(
-                    compact_mask_for_crop(
-                        np.asarray(mask), offset=offset, resolution_wh=resolution_wh
-                    )
-                )
+            compact_inputs_only &= isinstance(mask, CompactMask)
+            crop_masks.append((mask, offset))
         if masks_seen and masks_missing:
             raise ValueError(
                 "Detections Stitch block received a mix of predictions with and "
@@ -255,29 +276,57 @@ class DetectionsStitchBlockV1(WorkflowBlock):
             )
 
         merged = sv.Detections.merge(detections_list=re_aligned_predictions)
-        if overlap_filter is OverlapFilter.NONE:
+        preserve_compact = use_compact_masks and compact_inputs_only
+        if overlap_filter is OverlapFilter.NONE and not preserve_compact:
             if crop_masks:
                 merged.mask = stitch_masks_dense(
                     crop_masks=crop_masks, resolution_wh=resolution_wh
                 )
             return {"predictions": merged}
 
-        if compact_crop_masks:
-            merged.mask = CompactMask.merge(compact_crop_masks)
-        if overlap_filter is OverlapFilter.NON_MAX_SUPPRESSION:
+        if crop_masks:
+            merged.mask = CompactMask.merge(
+                [
+                    compact_mask_for_crop(
+                        masks if preserve_compact else np.asarray(masks),
+                        offset=offset,
+                        resolution_wh=resolution_wh,
+                    )
+                    for masks, offset in crop_masks
+                ]
+            )
+        if overlap_filter is OverlapFilter.NONE:
+            filtered = merged
+        elif overlap_filter is OverlapFilter.NON_MAX_SUPPRESSION:
             filtered = merged.with_nms(threshold=iou_threshold)
         else:
             filtered = merged.with_nmm(threshold=iou_threshold)
-        result = _with_dense_masks(detections=filtered)
+        # Preserve the explicit compact opt-in across stitch. Dense or mixed
+        # inputs retain the established dense output contract.
+        result = (
+            filtered if preserve_compact else _with_dense_masks(detections=filtered)
+        )
         return {"predictions": result}
 
 
 def _copy_without_mask(detections: sv.Detections) -> sv.Detections:
+    """Copy metadata without mask buffers or their stale cached crop RLE."""
     # Deep copy sharing nothing with the input, minus the mask: crop masks are
     # carried separately as CompactMask, so the dense crop stack is not copied.
     shallow = copy(detections)
     shallow.mask = None
+    if detections.mask is not None:
+        # Cached RLE encodes the crop canvas, while the stitched mask is
+        # re-anchored to the reference image. Drop it so serializers encode
+        # the stitched mask instead of misplaced crop geometry. RLE-only
+        # predictions (`mask=None`) pass through untouched.
+        shallow.data = {
+            key: value
+            for key, value in detections.data.items()
+            if key != RLE_MASK_KEY_IN_SV_DETECTIONS
+        }
     detections_copy = deepcopy(shallow)
+
     return detections_copy
 
 
@@ -375,7 +424,7 @@ def stitch_masks_dense(
 
 
 def compact_mask_for_crop(
-    masks: np.ndarray,
+    masks: Union[np.ndarray, CompactMask],
     *,
     offset: Optional[np.ndarray],
     resolution_wh: Tuple[int, int],
@@ -387,7 +436,7 @@ def compact_mask_for_crop(
     reference frame, without allocating anything of reference size.
 
     Args:
-        masks: Dense ``(N, crop_h, crop_w)`` boolean masks in crop coordinates.
+        masks: Dense boolean or compact masks in crop coordinates.
         offset: ``(x, y)`` position of the crop in the reference image.
         resolution_wh: ``(width, height)`` of the reference image.
 
@@ -399,6 +448,14 @@ def compact_mask_for_crop(
     """
     if offset is None:
         raise ValueError("To move non-empty detections offset is needed, but not given")
+
+    if isinstance(masks, CompactMask):
+        positioned = masks.with_offset(
+            int(offset[0]),
+            int(offset[1]),
+            new_image_shape=(resolution_wh[1], resolution_wh[0]),
+        )
+        return positioned
 
     reference_width, reference_height = resolution_wh
     region = visible_crop_region(

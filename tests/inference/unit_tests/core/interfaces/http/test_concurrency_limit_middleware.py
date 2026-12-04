@@ -378,3 +378,32 @@ def test_middleware_wired_only_when_limit_enabled(
     assert (ConcurrencyLimitMiddleware in classes) is expected_present
     if expected_present:
         assert interface.app.user_middleware[0].cls is ConcurrencyLimitMiddleware
+
+
+def test_metrics_middleware_runs_before_auth_and_limiter(monkeypatch) -> None:
+    import inference.core.interfaces.http.http_api as http_api
+
+    class _MetricsMarker:
+        def __init__(self, app) -> None:
+            self.app = app
+
+    def _instrumentator(app, model_manager, endpoint):
+        app.add_middleware(_MetricsMarker)
+        return SimpleNamespace(set_stream_manager_client=lambda client: None)
+
+    monkeypatch.setattr(http_api, "InferenceInstrumentator", _instrumentator)
+    monkeypatch.setattr(
+        http_api.usage_collector, "async_push_usage_payloads", AsyncMock()
+    )
+    monkeypatch.setattr(http_api, "MAX_CONCURRENT_INFERENCE_REQUESTS", 3)
+    model_manager = MagicMock()
+    model_manager.pingback = None
+    model_manager.num_errors = 0
+
+    interface = http_api.HttpInterface(model_manager=model_manager)
+
+    # Starlette runs user_middleware[0] first, so the responses the auth and
+    # limiter middleware send are counted.
+    classes = [m.cls for m in interface.app.user_middleware]
+    assert classes[0] is _MetricsMarker
+    assert classes[1] is ConcurrencyLimitMiddleware
