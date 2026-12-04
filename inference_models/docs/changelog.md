@@ -4,9 +4,9 @@
 
 ### Added
 
-- Python 3.14 support (`requires-python` is now `>=3.11,<3.15`). Every changed pin is gated on `python_version >= '3.14'`, so Python 3.11-3.13 installs resolve as before.
+- Python 3.14 support (`requires-python` is now `>=3.11,<3.15`). The ONNX Runtime, `pycuda` and TensorRT pins below are gated on `python_version >= '3.14'`, so they resolve as before on Python 3.11-3.13. `uv.lock` keeps the previous versions for Python 3.11-3.13.
   - `onnxruntime` (`onnx-cpu`): `>=1.24.1,<1.28.0` on Python 3.14. `onnxruntime-gpu` (`onnx-cu12`): `>=1.24.1,<1.27.0`, because the PyPI wheel is a CUDA 13 build from 1.27.0 on. 1.24.1 is the first release with Python 3.14 wheels. 1.28.0 and newer fail to load YOLACT ONNX packages (`ShapeInferenceError` on node `Add_244`).
-  - `scikit-image>=0.26.0,<0.27.0` and `pybase64>=1.4.2,<2.0.0` on Python 3.14, for the same reason.
+  - `scikit-image` is now `>=0.24.0,<0.27.0` (was `<0.26.0`) and `pybase64` is `>=1.0.0,<2.0.0` (was `~=1.0.0`) on every Python version. Python 3.14 wheels start at `scikit-image` 0.26.0 and `pybase64` 1.4.2, so installs without the lockfile can now pick those releases on Python 3.11-3.13 too.
   - `pycuda>=2026.1,<2027.0.0` on Python 3.14 in every GPU extra. `pycuda` 2025.x builds against `numpy<2.3`, which has no Python 3.14 wheels.
   - PyTorch: use `torch-cpu`, `torch-cu126`, `torch-cu128` or `torch-cu130`. The `torch-cu118` and `torch-cu124` indexes stop before torch 2.9, the first release with Python 3.14 wheels. `uv.lock` still records those two extras for Python 3.14, so `uv sync --locked` is not supported on Python 3.14 yet.
   - TensorRT: NVIDIA publishes Python 3.14 bindings from TensorRT 11.1 on, none for TensorRT 10. Use the new `trt11` extra on Python 3.14.

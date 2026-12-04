@@ -862,8 +862,10 @@ def test_workflow_with_custom_python_block_running_custom_model(
     ), "Expected reproducible predictions for second image"
 
 
+# The undefined name is a default value, not an annotation: Python 3.14 evaluates
+# annotations lazily, so an undefined annotation no longer fails at definition.
 BROKEN_RUN_FUNCTION = """
-def run(some: InvalidType):
+def run(some=InvalidDefault):
     pass
 """
 

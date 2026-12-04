@@ -6,24 +6,19 @@ readme = "README.md"
 license = {file = "LICENSE"}
 requires-python = ">=3.11,<3.15"
 dependencies = [
-  "pydantic>=2.8.0,<2.12.0; python_version < '3.14'",
-  "pydantic>=2.12.0,<2.13.0; python_version >= '3.14'",
+  "pydantic>=2.8.0,<2.13.0",
   "typing-extensions>=4.8.0,<=4.15.0",
   "networkx>=3.0.0,<4.0.0",
   "packaging~=24.0",
   "numpy>=1.26,<2.4",
   "supervision>=0.30.6,<0.31.0",
-  "opencv-python>=4.8.1.78,<4.13.0; python_version < '3.14'",
-  # opencv-python < 4.13 requires numpy < 2.3, which has no Python 3.14 wheels
-  "opencv-python>=4.13.0,<4.14.0; python_version >= '3.14'",
+  # 4.13 is the first opencv-python that accepts numpy>=2.3 (needed on Python 3.14)
+  "opencv-python>=4.8.1.78,<4.14.0",
   "pillow>=13.0.0,<14.0.0",
-  "shapely>=2.0.4,<2.1.0; python_version < '3.14'",
-  "shapely>=2.1.2,<2.2.0; python_version >= '3.14'",
-  "scikit-image>=0.19.0,<=0.25.2; python_version < '3.14'",
-  "scikit-image>=0.26.0,<0.27.0; python_version >= '3.14'",
+  "shapely>=2.0.4,<2.2.0",
+  "scikit-image>=0.19.0,<0.27.0",
   "pycocotools>=2.0.10,<2.1.0",
-  "pybase64~=1.0.0; python_version < '3.14'",
-  "pybase64>=1.4.2,<2.0.0; python_version >= '3.14'",
+  "pybase64>=1.0.0,<2.0.0",
   "filelock>=4.2.1,<5.0.0",
   "requests>=2.33.0,<3.0.0",
   "urllib3>=2.7.0,<3.0.0",
@@ -55,7 +50,8 @@ dependencies = [
 
 [project.optional-dependencies]
 enterprise = [
-  "asyncua~=1.1.5",
+  # asyncua 1.x fails on Python 3.14 (issubclass() TypeError while decoding types)
+  "asyncua>=2.0.1,<3.0.0",
   "paho-mqtt~=1.6.1",
   "pylogix==1.0.5",
   "pymodbus>=3.6.9,<=3.8.3",

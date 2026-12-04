@@ -5,16 +5,13 @@ typer>=0.9.0,<=0.16.0
 rich>=13.0.0,<15.0.0
 PyYAML~=6.0.0
 supervision>=0.26,<0.31.0  # infer_adapter imports sv.ByteTrack, removed in 0.31 - matches the cap in requirements/_requirements.txt
-opencv-python>=4.8.1.78,<=4.13.0; python_version < "3.14"
-# opencv-python < 4.13 requires numpy < 2.3, which has no Python 3.14 wheels
-opencv-python>=4.13.0,<4.14.0; python_version >= "3.14"
+# 4.13 is the first opencv-python that accepts numpy>=2.3 (needed on Python 3.14)
+opencv-python>=4.8.1.78,<4.14.0
 tqdm>=4.0.0,<5.0.0
 nvidia-ml-py<13.0.0
 py-cpuinfo~=9.0.0
 aiohttp~=3.14.4
 backoff~=2.2.0
 pandas>=2.2.3,<3.0.0
-pybase64~=1.0.0; python_version < "3.14"
-pybase64>=1.4.2,<2.0.0; python_version >= "3.14"
-pydantic>=2.8.0,<2.12.0; python_version < "3.14"
-pydantic>=2.12.0,<2.13.0; python_version >= "3.14"
+pybase64>=1.0.0,<2.0.0  # 1.4.2 is the first release with Python 3.14 wheels
+pydantic>=2.8.0,<2.13.0  # 2.12 is the first release supporting Python 3.14
