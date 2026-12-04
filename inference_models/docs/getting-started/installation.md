@@ -30,7 +30,7 @@ This modular approach keeps installations lightweight and avoids dependency conf
 - **Python 3.11 - 3.14**
     - On Python 3.14 use `torch-cpu`, `torch-cu126`, `torch-cu128` or `torch-cu130`. The `torch-cu118` and `torch-cu124` indexes publish no Python 3.14 wheels.
     - On Python 3.14 the ONNX extras install `onnxruntime>=1.24.1,<1.28.0` (`onnx-cpu`) or `onnxruntime-gpu>=1.24.1,<1.27.0` (`onnx-cu12`; PyPI wheels from 1.27.0 on are CUDA 13 builds). Older releases publish no Python 3.14 wheels. `onnx-cu118` is not available on Python 3.14.
-    - TensorRT 10 publishes no Python 3.14 bindings. NVIDIA ships them from TensorRT 11.1 on.
+    - TensorRT 10 publishes no Python 3.14 bindings. NVIDIA ships them from TensorRT 11.1 on. Use the `trt11` extra instead of `trt10` on Python 3.14.
 - **pip** or **uv** package manager
 - For GPU support: **CUDA-compatible GPU** with appropriate drivers
 
@@ -77,6 +77,7 @@ Install additional backends and specialized models using extras:
 | `onnx-cu12`        | ONNX Runtime + CUDA 12.x     | GPU inference with CUDA 12.x                                                    |
 | `onnx-jp6-cu126`   | ONNX Runtime for Jetson      | NVIDIA Jetson devices (see [Hardware Compatibility](hardware-compatibility.md)) |
 | `trt10`            | TensorRT 10                  | Maximum GPU performance, production                                             |
+| `trt11`            | TensorRT 11                  | TensorRT on Python 3.14 (`trt10` covers Python 3.11-3.13)                       |
 | `coreml`           | Core ML (coremltools)        | Apple Silicon Macs running macOS 13+ (RF-DETR)                                  |
 | **Capability Extras** |                           |                                                                                 |
 | `model-blob-cache` | S3 client for the shared model blob cache | Fleets caching model files in an S3-compatible bucket (see [Environment Variables](../how-to/environment-variables.md#shared-s3-compatible-blob-cache)) |

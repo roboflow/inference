@@ -157,9 +157,16 @@ onnx-jp6-cu126 = [
 coreml = [
   "coremltools>=8.3,<10.0; sys_platform == 'darwin' and platform_machine == 'arm64'",
 ]
+# The bindings and libs carry their own bounds: the dependency-metadata
+# overrides below strip the `==` pins that the meta-package declares, so
+# without them an unlocked install pairs a 10.x meta-package with TensorRT 11.
 trt10 = [
-  "tensorrt-cu12>=10.0.0,<11.0.0; platform_system == 'Linux' or platform_system == 'Windows'",
-  "tensorrt-lean-cu12>=10.0.0,<11.0.0; platform_system == 'Linux' or platform_system == 'Windows'",
+  "tensorrt-cu12>=10.0.0,<11.0.0; (platform_system == 'Linux' or platform_system == 'Windows') and python_version < '3.14'",
+  "tensorrt-cu12-bindings>=10.0.0,<11.0.0; (platform_system == 'Linux' or platform_system == 'Windows') and python_version < '3.14'",
+  "tensorrt-cu12-libs>=10.0.0,<11.0.0; (platform_system == 'Linux' or platform_system == 'Windows') and python_version < '3.14'",
+  "tensorrt-lean-cu12>=10.0.0,<11.0.0; (platform_system == 'Linux' or platform_system == 'Windows') and python_version < '3.14'",
+  "tensorrt-lean-cu12-bindings>=10.0.0,<11.0.0; (platform_system == 'Linux' or platform_system == 'Windows') and python_version < '3.14'",
+  "tensorrt-lean-cu12-libs>=10.0.0,<11.0.0; (platform_system == 'Linux' or platform_system == 'Windows') and python_version < '3.14'",
   "pycuda>=2025.0.0,<2026.0.0; platform_system != 'darwin' and python_version < '3.14'",
   "pycuda>=2026.1,<2027.0.0; platform_system != 'darwin' and python_version >= '3.14'",
   "Mako>=1.4.2",
@@ -168,16 +175,45 @@ trt10 = [
 # full builder libs. Code prefers `tensorrt` and falls back to `tensorrt_lean`. Use for
 # serving images; use `trt10` (full) where engines are BUILT (development/).
 trt10-runtime = [
-  "tensorrt-lean-cu12>=10.0.0,<11.0.0; platform_system == 'Linux' or platform_system == 'Windows'",
+  "tensorrt-lean-cu12>=10.0.0,<11.0.0; (platform_system == 'Linux' or platform_system == 'Windows') and python_version < '3.14'",
+  "tensorrt-lean-cu12-bindings>=10.0.0,<11.0.0; (platform_system == 'Linux' or platform_system == 'Windows') and python_version < '3.14'",
+  "tensorrt-lean-cu12-libs>=10.0.0,<11.0.0; (platform_system == 'Linux' or platform_system == 'Windows') and python_version < '3.14'",
   "pycuda>=2025.0.0,<2026.0.0; platform_system != 'darwin' and python_version < '3.14'",
   "pycuda>=2026.1,<2027.0.0; platform_system != 'darwin' and python_version >= '3.14'",
   "Mako>=1.4.2",
 ]
 # Serving images: full runtime pinned to the registry engine build (non-version-compatible engines need it).
 trt10-serving = [
-  "tensorrt-cu12==10.12.0.36; platform_system == 'Linux' or platform_system == 'Windows'",
-  "tensorrt-cu12-bindings==10.12.0.36; platform_system == 'Linux' or platform_system == 'Windows'",
-  "tensorrt-cu12-libs==10.12.0.36; platform_system == 'Linux' or platform_system == 'Windows'",
+  "tensorrt-cu12==10.12.0.36; (platform_system == 'Linux' or platform_system == 'Windows') and python_version < '3.14'",
+  "tensorrt-cu12-bindings==10.12.0.36; (platform_system == 'Linux' or platform_system == 'Windows') and python_version < '3.14'",
+  "tensorrt-cu12-libs==10.12.0.36; (platform_system == 'Linux' or platform_system == 'Windows') and python_version < '3.14'",
+  "pycuda>=2025.0.0,<2026.0.0; platform_system != 'darwin' and python_version < '3.14'",
+  "pycuda>=2026.1,<2027.0.0; platform_system != 'darwin' and python_version >= '3.14'",
+  "Mako>=1.4.2",
+]
+# TensorRT 11, for Python 3.14 only. No TensorRT 10 release has Python 3.14
+# bindings (first: 11.1.0), so the `trt10*` extras are gated to Python < 3.14
+# and this one to Python >= 3.14. The split is by Python version on purpose:
+# it lets one `uv.lock` hold both major versions without a `conflicts` group
+# (such a group made `uv export` / `uv sync` 10-25x slower).
+# On Python < 3.14 this extra installs no TensorRT.
+# Engines built by TensorRT 10 do not load in TensorRT 11.
+trt11 = [
+  "tensorrt-cu12>=11.1.0,<12.0.0; (platform_system == 'Linux' or platform_system == 'Windows') and python_version >= '3.14'",
+  "tensorrt-cu12-bindings>=11.1.0,<12.0.0; (platform_system == 'Linux' or platform_system == 'Windows') and python_version >= '3.14'",
+  "tensorrt-cu12-libs>=11.1.0,<12.0.0; (platform_system == 'Linux' or platform_system == 'Windows') and python_version >= '3.14'",
+  "tensorrt-lean-cu12>=11.1.0,<12.0.0; (platform_system == 'Linux' or platform_system == 'Windows') and python_version >= '3.14'",
+  "tensorrt-lean-cu12-bindings>=11.1.0,<12.0.0; (platform_system == 'Linux' or platform_system == 'Windows') and python_version >= '3.14'",
+  "tensorrt-lean-cu12-libs>=11.1.0,<12.0.0; (platform_system == 'Linux' or platform_system == 'Windows') and python_version >= '3.14'",
+  "pycuda>=2025.0.0,<2026.0.0; platform_system != 'darwin' and python_version < '3.14'",
+  "pycuda>=2026.1,<2027.0.0; platform_system != 'darwin' and python_version >= '3.14'",
+  "Mako>=1.4.2",
+]
+# Runtime-only TensorRT 11 (lean runtime, no builder). See `trt10-runtime`.
+trt11-runtime = [
+  "tensorrt-lean-cu12>=11.1.0,<12.0.0; (platform_system == 'Linux' or platform_system == 'Windows') and python_version >= '3.14'",
+  "tensorrt-lean-cu12-bindings>=11.1.0,<12.0.0; (platform_system == 'Linux' or platform_system == 'Windows') and python_version >= '3.14'",
+  "tensorrt-lean-cu12-libs>=11.1.0,<12.0.0; (platform_system == 'Linux' or platform_system == 'Windows') and python_version >= '3.14'",
   "pycuda>=2025.0.0,<2026.0.0; platform_system != 'darwin' and python_version < '3.14'",
   "pycuda>=2026.1,<2027.0.0; platform_system != 'darwin' and python_version >= '3.14'",
   "Mako>=1.4.2",
@@ -300,13 +336,13 @@ name = "tensorrt-lean-cu12-bindings"
 [[tool.uv.dependency-metadata]]
 name = "tensorrt"
 requires-dist = [
-  "tensorrt-cu12; platform_system == 'Linux' or platform_system == 'Windows'",
+  "tensorrt-cu12; (platform_system == 'Linux' or platform_system == 'Windows') and python_version < '3.14'",
 ]
 
 [[tool.uv.dependency-metadata]]
 name = "tensorrt-lean"
 requires-dist = [
-  "tensorrt-lean-cu12; platform_system == 'Linux' or platform_system == 'Windows'",
+  "tensorrt-lean-cu12; (platform_system == 'Linux' or platform_system == 'Windows') and python_version < '3.14'",
 ]
 
 

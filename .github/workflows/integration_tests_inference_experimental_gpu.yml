@@ -121,9 +121,14 @@ jobs:
           python -m pip install uv
           python -m uv venv
           EXTRAS="${{ matrix.extras.install }}"
-          # The cu124 torch index stops at torch 2.6, which has no Python 3.14
-          # wheels. cu126 is the oldest CUDA 12 index that ships them.
-          if [ "${{ matrix.python-version }}" = "3.14" ]; then EXTRAS="${EXTRAS/torch-cu124/torch-cu126}"; fi
+          # Python 3.14 needs two swaps:
+          # - torch: the cu124 index stops at torch 2.6, which has no Python 3.14
+          #   wheels. cu126 is the oldest CUDA 12 index that ships them.
+          # - TensorRT: no TensorRT 10 release has Python 3.14 bindings.
+          if [ "${{ matrix.python-version }}" = "3.14" ]; then
+            EXTRAS="${EXTRAS/torch-cu124/torch-cu126}"
+            EXTRAS="${EXTRAS/trt10/trt11}"
+          fi
           python -m uv pip install -e ".[test,${EXTRAS}]" --python .venv
       - name: 🪛 Display GPU
         if: ${{ (inputs.extras == '' || inputs.extras == matrix.extras.marker) && (inputs.python_version == '' || inputs.python_version == matrix.python-version) }}

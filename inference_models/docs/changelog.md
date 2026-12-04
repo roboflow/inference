@@ -9,7 +9,13 @@
   - `scikit-image>=0.26.0,<0.27.0` and `pybase64>=1.4.2,<2.0.0` on Python 3.14, for the same reason.
   - `pycuda>=2026.1,<2027.0.0` on Python 3.14 in every GPU extra. `pycuda` 2025.x builds against `numpy<2.3`, which has no Python 3.14 wheels.
   - PyTorch: use `torch-cpu`, `torch-cu126`, `torch-cu128` or `torch-cu130`. The `torch-cu118` and `torch-cu124` indexes stop before torch 2.9, the first release with Python 3.14 wheels. `uv.lock` still records those two extras for Python 3.14, so `uv sync --locked` is not supported on Python 3.14 yet.
-  - TensorRT: NVIDIA publishes Python 3.14 bindings from TensorRT 11.1 on, none for TensorRT 10.
+  - TensorRT: NVIDIA publishes Python 3.14 bindings from TensorRT 11.1 on, none for TensorRT 10. Use the new `trt11` extra on Python 3.14.
+- `trt11` and `trt11-runtime` extras: TensorRT 11 (`>=11.1.0,<12.0.0` for the meta-package, the bindings and the libs), for Python 3.14 only. On Python 3.11-3.13 they install no TensorRT. An engine built by TensorRT 10 does not load in TensorRT 11.
+
+### Fixed
+
+- The `trt10` and `trt10-runtime` extras now bound `tensorrt-cu12-bindings`, `tensorrt-cu12-libs` and their `lean` variants to `>=10.0.0,<11.0.0`. Before, only the meta-package was bound, so an install without the lockfile (`pip install "inference-models[trt10]"`) paired a TensorRT 10 meta-package with TensorRT 11 bindings and libs. Installs from `uv.lock` are not affected: they stay on 10.12.0.36.
+- The `trt10`, `trt10-runtime` and `trt10-serving` extras install TensorRT only on Python < 3.14. On Python 3.14 they used to pull TensorRT 11 (or fail, for `trt10-serving`); use `trt11` there.
 
 ### Changed
 
