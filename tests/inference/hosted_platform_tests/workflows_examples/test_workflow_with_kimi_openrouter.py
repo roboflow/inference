@@ -257,3 +257,127 @@ def test_workflow_with_secondary_classifier(
     assert "dog" not in set(
         [e["class"] for e in result[0]["predictions"]["predictions"]]
     ), "Expected classes to be substituted"
+
+
+UNCONSTRAINED_WORKFLOW_V4 = {
+    "version": "1.0",
+    "inputs": [
+        {"type": "WorkflowImage", "name": "image"},
+        {"type": "WorkflowParameter", "name": "api_key"},
+        {"type": "WorkflowParameter", "name": "prompt"},
+    ],
+    "steps": [
+        {
+            "type": "roboflow_core/kimi_openrouter@v4",
+            "name": "kimi",
+            "images": "$inputs.image",
+            "task_type": "unconstrained",
+            "prompt": "$inputs.prompt",
+            "api_key": "$inputs.api_key",
+        },
+    ],
+    "outputs": [
+        {"type": "JsonField", "name": "result", "selector": "$steps.kimi.output"},
+    ],
+}
+
+
+@pytest.mark.flaky(retries=4, delay=1)
+def test_unconstrained_prompt_workflow_v4(
+    object_detection_service_url: str,
+    dogs_image: np.ndarray,
+    auth_mode: str,
+) -> None:
+    client = InferenceHTTPClient(
+        api_url=object_detection_service_url,
+        api_key=ROBOFLOW_API_KEY,
+    )
+    client = apply_auth_mode(client, auth_mode)
+
+    # when
+    result = client.run_workflow(
+        specification=UNCONSTRAINED_WORKFLOW_V4,
+        images={
+            "image": dogs_image,
+        },
+        parameters={
+            "api_key": ROBOFLOW_MANAGED_API_KEY,
+            "prompt": "What animals are in the image? Answer in one sentence.",
+        },
+    )
+
+    # then
+    assert len(result) == 1, "Single image given, expected single output"
+    assert set(result[0].keys()) == {"result"}, "Expected all outputs to be delivered"
+    assert isinstance(result[0]["result"], str), "Expected a text answer"
+    assert len(result[0]["result"]) > 0, "Expected a non-empty answer"
+
+
+OBJECT_DETECTION_WORKFLOW_V4 = {
+    "version": "1.0",
+    "inputs": [
+        {"type": "WorkflowImage", "name": "image"},
+        {"type": "WorkflowParameter", "name": "api_key"},
+        {"type": "WorkflowParameter", "name": "classes"},
+    ],
+    "steps": [
+        {
+            "type": "roboflow_core/kimi_openrouter@v4",
+            "name": "kimi",
+            "images": "$inputs.image",
+            "task_type": "object-detection",
+            "classes": "$inputs.classes",
+            "api_key": "$inputs.api_key",
+        },
+    ],
+    "outputs": [
+        {"type": "JsonField", "name": "result", "selector": "$steps.kimi.output"},
+        {
+            "type": "JsonField",
+            "name": "predictions",
+            "selector": "$steps.kimi.predictions",
+        },
+        {
+            "type": "JsonField",
+            "name": "error_status",
+            "selector": "$steps.kimi.error_status",
+        },
+    ],
+}
+
+
+@pytest.mark.flaky(retries=4, delay=1)
+def test_object_detection_workflow_v4(
+    object_detection_service_url: str,
+    dogs_image: np.ndarray,
+    auth_mode: str,
+) -> None:
+    client = InferenceHTTPClient(
+        api_url=object_detection_service_url,
+        api_key=ROBOFLOW_API_KEY,
+    )
+    client = apply_auth_mode(client, auth_mode)
+
+    # when
+    result = client.run_workflow(
+        specification=OBJECT_DETECTION_WORKFLOW_V4,
+        images={
+            "image": dogs_image,
+        },
+        parameters={
+            "api_key": ROBOFLOW_MANAGED_API_KEY,
+            "classes": ["dog"],
+        },
+    )
+
+    # then
+    assert len(result) == 1, "Single image given, expected single output"
+    assert set(result[0].keys()) == {
+        "result",
+        "predictions",
+        "error_status",
+    }, "Expected all outputs to be delivered"
+    assert result[0]["error_status"] is False, "Expected the answer to be decoded"
+    detected_classes = [e["class"] for e in result[0]["predictions"]["predictions"]]
+    assert len(detected_classes) > 0, "Expected at least one dog to be detected"
+    assert set(detected_classes) == {"dog"}, "Expected only dogs to be detected"
