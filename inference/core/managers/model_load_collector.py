@@ -1,6 +1,6 @@
 import contextvars
 import json
-import re
+import string
 import threading
 from typing import Optional, Tuple
 
@@ -82,7 +82,10 @@ current_request_path: contextvars.ContextVar[Optional[str]] = contextvars.Contex
 )
 
 _BODY_ROUTED_MODEL_ID_MAX_LENGTH = 200
-_BODY_ROUTED_MODEL_ID_PATTERN = re.compile(r"[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+){0,3}")
+_BODY_ROUTED_MODEL_ID_MAX_SEGMENTS = 4
+_BODY_ROUTED_MODEL_ID_CHARACTERS = frozenset(
+    string.ascii_letters + string.digits + "._-"
+)
 
 
 def body_routed_request_path(endpoint: str, model_id: str) -> Optional[str]:
@@ -107,10 +110,15 @@ def body_routed_request_path(endpoint: str, model_id: str) -> Optional[str]:
     if len(model_id) > _BODY_ROUTED_MODEL_ID_MAX_LENGTH:
         return None
 
-    if _BODY_ROUTED_MODEL_ID_PATTERN.fullmatch(model_id) is None:
+    segments = model_id.split("/")
+    if len(segments) > _BODY_ROUTED_MODEL_ID_MAX_SEGMENTS:
         return None
 
-    if any(segment in {".", ".."} for segment in model_id.split("/")):
-        return None
+    for segment in segments:
+        if segment in {"", ".", ".."}:
+            return None
+
+        if not _BODY_ROUTED_MODEL_ID_CHARACTERS.issuperset(segment):
+            return None
 
     return f"{endpoint}/{model_id}"
