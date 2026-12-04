@@ -115,12 +115,14 @@ torch-jp6-cu126 = [
   "pycuda>=2026.1,<2027.0.0; python_version >= '3.14'",
   "Mako>=1.4.2",
 ]
-# One range for every Python version; pip picks what has wheels for the interpreter.
+# One upper bound for every Python version. The lower bound is raised on Python 3.14
+# to the first release with wheels for it; below 3.14 it is unchanged.
 # onnxruntime 1.24.1 is the first release with Python 3.14 wheels (CPU and GPU).
 # 1.28.0 and newer reject the YOLACT ONNX exports at load time
 # (`Node (Add_244) Op (Add) [ShapeInferenceError] Incompatible dimensions`).
 onnx-cpu = [
-  "onnxruntime>=1.15.1,<1.28.0",
+  "onnxruntime>=1.15.1,<1.28.0; python_version < '3.14'",
+  "onnxruntime>=1.24.1,<1.28.0; python_version >= '3.14'",
   "onnx>=1.22.0",
   "protobuf>=5.29.6",
 ]
@@ -135,7 +137,8 @@ onnx-cu118 = [
 onnx-cu12 = [
   # PyPI onnxruntime-gpu is a CUDA 12.8 build for 1.24.1-1.26.x and a CUDA 13 build
   # from 1.27.0 on (it needs libcudart.so.13), so CUDA 12 stops at 1.26.x.
-  "onnxruntime-gpu>=1.17.0,<1.27.0; platform_system != 'darwin'",
+  "onnxruntime-gpu>=1.17.0,<1.27.0; platform_system != 'darwin' and python_version < '3.14'",
+  "onnxruntime-gpu>=1.24.1,<1.27.0; platform_system != 'darwin' and python_version >= '3.14'",
   "pycuda>=2025.0.0,<2026.0.0; platform_system != 'darwin' and python_version < '3.14'",
   "pycuda>=2026.1,<2027.0.0; platform_system != 'darwin' and python_version >= '3.14'",
   "onnx>=1.22.0",
