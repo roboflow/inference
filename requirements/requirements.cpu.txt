@@ -1,5 +1,4 @@
 # 1.24.1 is the first release with Python 3.14 wheels; 1.28.0 and newer fail to load YOLACT ONNX models
-onnxruntime>=1.15.1,<1.28.0; python_version < "3.14"
-onnxruntime>=1.24.1,<1.28.0; python_version >= "3.14"
+onnxruntime>=1.15.1,<1.28.0
 nvidia-ml-py<13.0.0
 inference-models[torch-cpu,onnx-cpu]==0.42.0  # keep in sync between requirements.gpu.txt, requirements.cpu.txt, requirements.vino.txt
