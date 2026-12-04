@@ -431,6 +431,8 @@ def test_accepted_key_is_cached(monkeypatch) -> None:
         ("GET", "/readiness"),
         ("GET", "/openapi.json"),
         ("GET", "/model/registry"),
+        ("HEAD", "/healthz"),
+        ("GET", "/_next/static/chunks/app.js"),
         ("OPTIONS", INFER_PATH),
     ],
 )
@@ -454,6 +456,14 @@ def test_probe_and_listing_paths_need_no_key(monkeypatch, method, path) -> None:
         ("GET", "/device/stats"),
         ("HEAD", "/device/stats"),
         ("POST", "/workflows/run"),
+        # The probe and asset paths are public for reads only.
+        ("POST", "/healthz"),
+        ("DELETE", "/metrics"),
+        ("POST", "/static/index.html"),
+        # No mount serves this path, so the legacy /{dataset_id}/{version_id}
+        # model route would run.
+        ("GET", "/_next/1"),
+        ("POST", "/_next/1"),
     ],
 )
 def test_other_methods_and_management_paths_need_a_key(

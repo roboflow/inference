@@ -78,6 +78,11 @@ _DYNAMIC_BLOCKS_PATHS = frozenset(
 )
 # HEAD is not exempt: Starlette answers HEAD with the GET handler, which runs.
 _EXEMPT_METHODS = frozenset({"OPTIONS"})
+# The probe, documentation and asset paths are public for reads only. A write
+# to them, or a read of a path under /_next/ that no mount serves (such as the
+# /{dataset_id}/{version_id} model route), needs a key.
+_EXEMPT_READ_METHODS = frozenset({"GET", "HEAD"})
+_EXEMPT_PATH_PREFIXES = ("/static/", "/_next/static/")
 # These routes act on state that every workspace shares. A workspace key does
 # not own it. /model/remove, /model/clear and /clear_cache remove models that
 # other workspaces loaded. /notebook/start gives the server notebook token
@@ -367,18 +372,18 @@ async def request_skips_api_key_check(request: Request) -> bool:
         request: The incoming request.
 
     Returns:
-        True for probes, documentation, metrics, the model registry listing,
-        CORS preflight (OPTIONS), and block descriptions that carry no dynamic
-        blocks.
+        True for reads (GET, HEAD) of probes, documentation, metrics and
+        landing-page assets, the model registry listing, CORS preflight
+        (OPTIONS), and block descriptions that carry no dynamic blocks.
     """
     # CVE-2026-48710: use the raw ASGI path, which a Host header cannot change.
     scope_path = request.scope["path"]
     method = request.method
     if method in _EXEMPT_METHODS:
         return True
-    if scope_path in _EXEMPT_PATHS:
-        return True
-    if scope_path.startswith("/static/") or scope_path.startswith("/_next/"):
+    if method in _EXEMPT_READ_METHODS and (
+        scope_path in _EXEMPT_PATHS or scope_path.startswith(_EXEMPT_PATH_PREFIXES)
+    ):
         return True
     if method == "GET" and scope_path in _EXEMPT_GET_PATHS:
         return True
