@@ -2294,9 +2294,6 @@ class HttpInterface(BaseInterface):
                 countinference: Optional[bool] = None,
                 service_secret: Optional[str] = None,
             ):
-                # Queue-based serverless puts this request on the queue
-                # "/infer/embeddings/<model_id>". Its consumers treat a model as
-                # loaded when the model's request paths contain the queue name.
                 queue_path = (
                     body_routed_request_path(
                         endpoint="/infer/embeddings",
