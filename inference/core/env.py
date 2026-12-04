@@ -618,6 +618,12 @@ LAMBDA = str2bool(os.getenv("LAMBDA", False))
 # Whether is's GCP serverless service
 GCP_SERVERLESS = str2bool(os.getenv("GCP_SERVERLESS", "False"))
 
+# Serve POST /infer/embeddings on GCP_SERVERLESS deployments, where the other
+# /infer/<task> routes stay off
+SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED = str2bool(
+    os.getenv("SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED", "False")
+)
+
 if OFFLINE_MODE and (LAMBDA or GCP_SERVERLESS):
     # Roboflow-hosted serverless runtimes require API connectivity for auth
     # and usage accounting - OFFLINE_MODE would leave that state undefined

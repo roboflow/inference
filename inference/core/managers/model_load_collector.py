@@ -1,5 +1,6 @@
 import contextvars
 import json
+import re
 import threading
 from typing import Optional, Tuple
 
@@ -79,3 +80,37 @@ request_workflow_id: contextvars.ContextVar[Optional[str]] = contextvars.Context
 current_request_path: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
     "current_request_path", default=None
 )
+
+_BODY_ROUTED_MODEL_ID_MAX_LENGTH = 200
+_BODY_ROUTED_MODEL_ID_PATTERN = re.compile(r"[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+){0,3}")
+
+
+def body_routed_request_path(endpoint: str, model_id: str) -> Optional[str]:
+    """Build the request path reported for an endpoint that takes its model ID
+    from the JSON body.
+
+    Queue-based serverless names the queue of such a request
+    ``<endpoint>/<model_id>``, with the model ID exactly as the client sent it,
+    and matches that name against the request paths of loaded models. The
+    producer in ``roboflow/async-serverless`` applies the same rule; keep both
+    in sync.
+
+    Args:
+        endpoint: Route the request arrived on, e.g. ``/infer/embeddings``.
+        model_id: Model ID from the request body.
+
+    Returns:
+        The path, or ``None`` when the model ID is not one to four segments of
+        letters, digits, ``.``, ``_`` and ``-``. The producer leaves such
+        requests on the queue named after the bare endpoint.
+    """
+    if len(model_id) > _BODY_ROUTED_MODEL_ID_MAX_LENGTH:
+        return None
+
+    if _BODY_ROUTED_MODEL_ID_PATTERN.fullmatch(model_id) is None:
+        return None
+
+    if any(segment in {".", ".."} for segment in model_id.split("/")):
+        return None
+
+    return f"{endpoint}/{model_id}"

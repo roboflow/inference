@@ -228,6 +228,7 @@ from inference.core.env import (
     SAM3_FINE_TUNED_MODELS_ENABLED,
     SECURE_GATEWAY_HEALTH_CHECK_TIMEOUT,
     SECURE_GATEWAY_HEALTH_ENDPOINT_ENABLED,
+    SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED,
     STRUCTURED_API_LOGGING,
     USE_INFERENCE_MODELS,
     WEBRTC_WORKER_ENABLED,
@@ -344,6 +345,7 @@ from inference.core.managers.metrics import get_container_stats
 from inference.core.managers.model_load_collector import (
     ModelLoadCollector,
     RequestModelIds,
+    body_routed_request_path,
     current_request_path,
     model_load_info,
     request_model_ids,
@@ -2219,31 +2221,6 @@ class HttpInterface(BaseInterface):
                 )
 
             @app.post(
-                "/infer/embeddings",
-                response_model=ImageEmbeddingResponse,
-                summary="Image embeddings",
-                description="Extract raw features or logits from a ResNet, ConvNeXt, ViT "
-                "or DINOv3 classification model, or raw features from a pretrained "
-                "embedding model (CLIP, DINOv2, SigLIP2)",
-            )
-            @with_route_exceptions
-            @usage_collector("request")
-            def infer_embeddings(
-                inference_request: ImageEmbeddingRequest,
-                api_key: Optional[str] = Query(
-                    default=None, description="Roboflow API key"
-                ),
-                countinference: Optional[bool] = None,
-                service_secret: Optional[str] = None,
-            ):
-                return process_inference_request(
-                    inference_request,
-                    api_key=api_key,
-                    countinference=countinference,
-                    service_secret=service_secret,
-                )
-
-            @app.post(
                 "/infer/oriented_object_detection",
                 response_model=Union[
                     OrientedObjectDetectionInferenceResponse,
@@ -2291,6 +2268,58 @@ class HttpInterface(BaseInterface):
                     countinference=countinference,
                     service_secret=service_secret,
                 )
+
+        # On queue-based serverless the other /infer/<task> routes stay off;
+        # this one is served there on request. The serverless authorization
+        # middleware checks the API key of every request.
+        if not LAMBDA and (
+            not GCP_SERVERLESS or SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED
+        ):
+
+            @app.post(
+                "/infer/embeddings",
+                response_model=ImageEmbeddingResponse,
+                summary="Image embeddings",
+                description="Extract raw features or logits from a ResNet, ConvNeXt, ViT "
+                "or DINOv3 classification model, or raw features from a pretrained "
+                "embedding model (CLIP, DINOv2, SigLIP2)",
+            )
+            @with_route_exceptions
+            @usage_collector("request")
+            def infer_embeddings(
+                inference_request: ImageEmbeddingRequest,
+                api_key: Optional[str] = Query(
+                    default=None, description="Roboflow API key"
+                ),
+                countinference: Optional[bool] = None,
+                service_secret: Optional[str] = None,
+            ):
+                # Queue-based serverless puts this request on the queue
+                # "/infer/embeddings/<model_id>". Its consumers treat a model as
+                # loaded when the model's request paths contain the queue name.
+                queue_path = (
+                    body_routed_request_path(
+                        endpoint="/infer/embeddings",
+                        model_id=inference_request.model_id,
+                    )
+                    if GCP_SERVERLESS
+                    else None
+                )
+                token = (
+                    current_request_path.set(queue_path)
+                    if queue_path is not None
+                    else None
+                )
+                try:
+                    return process_inference_request(
+                        inference_request,
+                        api_key=api_key,
+                        countinference=countinference,
+                        service_secret=service_secret,
+                    )
+                finally:
+                    if token is not None:
+                        current_request_path.reset(token)
 
         if not LAMBDA and (LMM_ENABLED or MOONDREAM2_ENABLED):
 
