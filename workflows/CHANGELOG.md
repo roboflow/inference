@@ -128,6 +128,10 @@ because the Video Clip Recorder declares it as its minimum engine version.
   clip still uploads.
 - Compact segmentation masks stay compact when converting crop predictions to root coordinates. Resizing compact predictions uses the existing nearest-neighbour sampling one instance at a time, preserving mask pixels and serialized outputs without allocating a full dense mask stack. Dense and tensor-native paths are unchanged.
 
+### Changed
+
+- OpenAI (`roboflow_core/open_ai@v3`) now defaults `model_version` to `gpt-5.1`, matching v4–v7, because OpenAI shuts down `gpt-5` on 2026-12-11; `gpt-5.1` is also accepted as an explicit value. Steps that set `model_version` explicitly are unchanged.
+
 ## `0.5.0`
 
 Bundled execution engine: `1.19.0`.
