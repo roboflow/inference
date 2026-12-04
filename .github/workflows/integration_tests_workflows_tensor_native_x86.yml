@@ -65,15 +65,18 @@ jobs:
           key: ${{ runner.os }}-pip-integration-tests-workflows-tensor-native-${{ matrix.python-version }}-${{ hashFiles('requirements/**') }}
       - name: 🚧 Install GDAL
         run: sudo apt-get update && sudo apt-get install -y libgdal-dev
-      - name: 🌉 Python 3.14 bridge - resolve inference-models from this checkout
-        # TEMPORARY (Python 3.14 rollout). The requirements files pin an
-        # inference-models release from PyPI, and no release there supports
-        # Python 3.14 yet. Build the wheel from this checkout and let pip find
-        # it, so the same pin resolves locally. Remove this step once an
-        # inference-models release that supports Python 3.14 is on PyPI.
+      - name: 🌉 Python 3.14 bridge - resolve inference-models and inference-sdk from this checkout
+        # TEMPORARY (Python 3.14 rollout). The requirements files pin
+        # inference-models and inference-sdk releases from PyPI, and no release
+        # there supports Python 3.14 yet. Build both wheels from this checkout
+        # and let pip find them, so the same pins resolve locally. Remove this
+        # step once releases that support Python 3.14 are on PyPI.
         if: ${{ matrix.python-version == '3.14' }}
         run: |
           make create_models_wheel
+          python -m pip install setuptools wheel requests
+          python .release/pypi/inference.sdk.setup.py bdist_wheel
+          rm -rf build/*
           echo "PIP_FIND_LINKS=${{ github.workspace }}/dist" >> "$GITHUB_ENV"
       - name: 📦 Install dependencies
         run: |

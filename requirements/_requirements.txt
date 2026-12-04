@@ -8,8 +8,11 @@ python-dotenv>=1.2.2,<2.0.0
 tzdata>=2024.1
 fastapi>=0.134,<0.142  # be careful with upper pin - fastapi might remove support for on_event
 numpy>=2.0.0,<2.4.0
-opencv-python>=4.8.1.78,<4.13.0
-opencv-contrib-python>=4.8.1.78,<4.13.0  # Note: opencv-python considers this as a bad practice, but since our dependencies rely on both we pin both here
+opencv-python>=4.8.1.78,<4.13.0; python_version < "3.14"
+# opencv-python < 4.13 requires numpy < 2.3, which has no Python 3.14 wheels
+opencv-python>=4.13.0,<4.14.0; python_version >= "3.14"
+opencv-contrib-python>=4.13.0,<4.14.0; python_version >= "3.14"
+opencv-contrib-python>=4.8.1.78,<4.13.0; python_version < "3.14"  # Note: opencv-python considers this as a bad practice, but since our dependencies rely on both we pin both here
 pillow>=13.0.0,<14.0.0
 prometheus-fastapi-instrumentator<=6.0.0
 psutil>=7.0.0

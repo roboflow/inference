@@ -56,6 +56,8 @@ jobs:
       - name: Determine Image Tags
         # workflow_dispatch -> py3.14-experimental-<VERSION>[-<custom_tag>]
         # push to main      -> py3.14-experimental-main (built, never pushed)
+        # The shared action emits no tag for pull requests; see the next step.
+        if: ${{ github.event_name != 'pull_request' }}
         id: tags
         uses: ./.github/actions/determine-tags
         with:
@@ -65,11 +67,24 @@ jobs:
           base_image: ${{ env.BASE_IMAGE }}
           force_push: ${{ inputs.force_push }}
           token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Select image tags
+        # pull request -> py3.14-experimental-pr-<number> (built, never pushed)
+        id: image
+        env:
+          DETERMINED_TAGS: ${{ steps.tags.outputs.image_tags }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            echo "image_tags=${BASE_IMAGE}:${TAG_PREFIX}pr-${PR_NUMBER}" >> "$GITHUB_OUTPUT"
+          else
+            echo "image_tags=${DETERMINED_TAGS}" >> "$GITHUB_OUTPUT"
+          fi
       - name: Refuse tags outside the experimental prefix
         # Guard for the shared repository: this workflow must never write a
         # released tag (<VERSION>, latest) of the regular GPU image.
         env:
-          IMAGE_TAGS: ${{ steps.tags.outputs.image_tags }}
+          IMAGE_TAGS: ${{ steps.image.outputs.image_tags }}
         run: |
           set -euo pipefail
           IFS=',' read -ra TAG_ARRAY <<< "$IMAGE_TAGS"
@@ -112,7 +127,7 @@ jobs:
       - name: Combine Docker Hub and Artifact Registry tags
         id: all_tags
         env:
-          DH_TAGS: ${{ steps.tags.outputs.image_tags }}
+          DH_TAGS: ${{ steps.image.outputs.image_tags }}
         run: |
           set -euo pipefail
           GCP_PREFIX="us-docker.pkg.dev/roboflow-artifacts/"
