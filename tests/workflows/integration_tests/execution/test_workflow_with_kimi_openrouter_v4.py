@@ -106,7 +106,7 @@ def test_unconstrained_prompt_through_roboflow_proxy(
 
 
 @pytest.mark.skip(
-    reason="First CI run on main failed: Kimi returned no message.content."
+    reason="Kimi K2.6 returns no message.content for object-detection with the default max_tokens=500 (also on v3)."
 )
 @pytest.mark.token_expensive
 def test_object_detection_through_roboflow_proxy(

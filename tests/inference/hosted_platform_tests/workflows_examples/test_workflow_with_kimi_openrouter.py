@@ -347,7 +347,7 @@ OBJECT_DETECTION_WORKFLOW_V4 = {
 
 
 @pytest.mark.skip(
-    reason="The same block call failed in CI on main: Kimi returned no message.content."
+    reason="Kimi K2.6 returns no message.content for object-detection with the default max_tokens=500 (also on v3)."
 )
 @pytest.mark.flaky(retries=4, delay=1)
 def test_object_detection_workflow_v4(
