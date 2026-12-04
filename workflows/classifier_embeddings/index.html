@@ -494,6 +494,24 @@
         
       
       
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Classifier Embeddings
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
       <a href="././" class="md-nav__link md-nav__link--active">
         
   
@@ -510,6 +528,37 @@
   
 
       </a>
+      
+        
+
+
+<nav class="md-nav md-nav--secondary" aria-label="On this page">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      On this page
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#pretrained-embedding-models" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Pretrained embedding models
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
       
     </li>
   
@@ -613,6 +662,11 @@
                       
                     
                     
+                      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+                      <div class="md-sidebar-button__wrapper">
+                        <label class="md-sidebar-button" for="__toc"></label>
+                      </div>
+                    
                   
                   <div class="md-sidebar__inner">
                     
@@ -624,6 +678,25 @@
   
     
   
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      On this page
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#pretrained-embedding-models" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Pretrained embedding models
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
   
 </nav>
                   </div>
@@ -776,6 +849,47 @@ capability and its tensor execution port.</p>
 <p>Nearest-centroid scoring, versioned reference storage, tile aggregation, and
 green/yellow/red thresholds remain downstream. The existing Identify Outliers
 block uses a rolling baseline and does not reproduce fixed known-style centroids.</p>
+<h2 id="pretrained-embedding-models">Pretrained embedding models<a class="headerlink" href="#pretrained-embedding-models" title="Permanent link">&para;</a></h2>
+<p><code>POST /infer/embeddings</code> also serves pretrained backbones that have no
+classification head. Set <code>model_id</code> to one of:</p>
+<table>
+<thead>
+<tr>
+<th>Model ID</th>
+<th>Dimension</th>
+<th>Feature definition</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>dinov2/small</code></td>
+<td>384</td>
+<td><code>dinov2-cls-token@v1</code></td>
+</tr>
+<tr>
+<td><code>siglip2/base-patch16-224</code></td>
+<td>768</td>
+<td><code>siglip2-pooler-output@v1</code></td>
+</tr>
+<tr>
+<td><code>clip/&lt;version&gt;</code>, such as <code>clip/ViT-B-32</code></td>
+<td>512 for ViT-B</td>
+<td><code>clip-image-embeds@v1</code></td>
+</tr>
+</tbody>
+</table>
+<p>They need <code>USE_INFERENCE_MODELS=True</code>; set
+<code>CORE_MODEL_PRETRAINED_IMAGE_EMBEDDINGS_ENABLED=False</code> to turn off DINOv2 and
+SigLIP2, and <code>CORE_MODEL_CLIP_ENABLED=False</code> for CLIP. CLIP returns its
+projected image embedding. Vectors are raw model output, not normalised:
+L2-normalise them before cosine similarity. Only <code>feature_vector</code> exists for
+these models; <code>logits</code> returns HTTP 400. Request preprocessing overrides other
+than auto-orientation do not apply, because the model's own preprocessing is
+fixed.</p>
+<p><code>embedding_info.preprocessing</code> reports that preprocessing, and
+<code>embedding_info.space_id</code> identifies the space: it changes whenever the model,
+feature definition, dimension, normalization or preprocessing changes. Compare
+or index together only vectors with the same <code>space_id</code>.</p>
 
 
 

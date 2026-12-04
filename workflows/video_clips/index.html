@@ -1,0 +1,1559 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Open-source computer vision inference server for object detection, segmentation, classification, and foundation models. Deploy on-device or in the cloud.">
+      
+      
+        <meta name="author" content="Roboflow">
+      
+      
+        <link rel="canonical" href="https://inference.roboflow.com/workflows/video_clips/">
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../favicon.png">
+      <meta name="generator" content="zensical-0.0.33">
+    
+    
+      
+        <title>Video clips on Vision Events - Roboflow Inference</title>
+      
+    
+    
+      
+        
+      
+      <link rel="stylesheet" href="../../assets/stylesheets/modern/main.53a7feaf.min.css">
+      
+        
+          
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/modern/palette.dfe2e883.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Inter:300,300i,400,400i,500,500i,700,700i%7Cui-monospace:400,400i,700,700i&amp;display=fallback">
+        <style>:root{--md-text-font:"Inter";--md-code-font:"ui-monospace"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../styles/cookbooks.css">
+    
+      <link rel="stylesheet" href="../../styles.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,t)=>(e<<5)-e+t.charCodeAt(0)),0),__md_get=(e,t=localStorage,a=__md_scope)=>JSON.parse(t.getItem(a.pathname+"."+e)),__md_set=(e,t,a=localStorage,_=__md_scope)=>{try{a.setItem(_.pathname+"."+e,JSON.stringify(t))}catch(e){}},document.documentElement.setAttribute("data-platform",navigator.platform)</script>
+    
+      
+  
+
+
+  
+  
+
+<script id="__analytics">function __md_analytics(){function e(){dataLayer.push(arguments)}window.dataLayer=window.dataLayer||[],e("js",new Date),e("config","G-T0CED2YY8K"),document.addEventListener("DOMContentLoaded",(function(){document.forms.search&&document.forms.search.query.addEventListener("blur",(function(){this.value&&e("event","search",{search_term:this.value})}));document$.subscribe((function(){var t=document.forms.feedback;if(void 0!==t)for(var a of t.querySelectorAll("[type=submit]"))a.addEventListener("click",(function(a){a.preventDefault();var n=document.location.pathname,d=this.getAttribute("data-md-value");e("event","feedback",{page:n,data:d}),t.firstElementChild.disabled=!0;var r=t.querySelector(".md-feedback__note [data-md-value='"+d+"']");r&&(r.hidden=!1)})),t.hidden=!1})),location$.subscribe((function(t){e("config","G-T0CED2YY8K",{page_path:t.pathname})}))}));var t=document.createElement("script");t.async=!0,t.src="https://www.googletagmanager.com/gtag/js?id=G-T0CED2YY8K",document.getElementById("__analytics").insertAdjacentElement("afterEnd",t)}</script>
+  
+    <script>"undefined"!=typeof __md_analytics&&__md_analytics()</script>
+  
+
+    
+    
+
+<link href="https://cdnassets.roboflow.com/_vendor/fontawesome/6.4.0/css/all.min.css" rel="stylesheet">
+<link href="https://cdnassets.roboflow.com/_vendor/fontawesome/kit/custom-icons.css" rel="stylesheet">
+
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="custom" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer" aria-label="Navigation"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#video-clips-on-vision-events" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+      <div data-md-color-scheme="default" data-md-component="outdated" hidden>
+        
+      </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow md-header--lifted" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="Roboflow Inference" class="md-header__button md-logo" aria-label="Roboflow Inference" data-md-component="logo">
+      
+  <img src="../../roboflow-logomark-color.svg" alt="Roboflow Inference">
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer" aria-label="Navigation">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-menu" viewBox="0 0 24 24"><path d="M4 5h16M4 12h16M4 19h16"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Roboflow Inference
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Video clips on Vision Events
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="none" data-md-color-scheme="default" data-md-color-primary="custom" data-md-color-accent="indigo"  aria-hidden="true"  type="radio" name="__palette" id="__palette_0">
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+    
+    <div class="md-header__source">
+      
+        <a href="https://github.com/roboflow/inference" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 7.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2026 Fonticons, Inc.--><path fill="currentColor" d="M173.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6m-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3m44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9M252.8 8C114.1 8 8 113.3 8 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C436.2 457.8 504 362.9 504 252 504 113.3 391.5 8 252.8 8M105.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1m-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7m32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1m-11.4-14.7c-1.6 1-1.6 3.6 0 5.9s4.3 3.3 5.6 2.3c1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2"/></svg>
+  </div>
+  <div class="md-source__repository">
+    roboflow/inference
+  </div>
+</a>
+      
+    </div>
+  </nav>
+  
+    
+      
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../.." class="md-tabs__link">
+        
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="https://docs.roboflow.com/deployment/self-hosted/self-hosted" class="md-tabs__link">
+        
+  
+  Get Started
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="https://docs.roboflow.com/models/supported-models" class="md-tabs__link">
+        
+  
+  Models
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="https://docs.roboflow.com/workflows" class="md-tabs__link">
+        
+  
+  Workflows
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../classifier_embeddings/" class="md-tabs__link">
+        
+  
+  Classifier Embeddings
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../databricks_sql_image_source/" class="md-tabs__link">
+        
+  
+  Databricks SQL Image Source
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="https://docs.roboflow.com/reference/inference/choosing-the-right-tool" class="md-tabs__link">
+        
+  
+  Reference
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="https://github.com/roboflow/inference/releases" class="md-tabs__link">
+        
+  
+  Changelog
+
+      </a>
+    </li>
+  
+
+      
+    </ul>
+  </div>
+</nav>
+    
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="Roboflow Inference" class="md-nav__button md-logo" aria-label="Roboflow Inference" data-md-component="logo">
+      
+  <img src="../../roboflow-logomark-color.svg" alt="Roboflow Inference">
+
+    </a>
+    Roboflow Inference
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/roboflow/inference" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 7.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2026 Fonticons, Inc.--><path fill="currentColor" d="M173.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6m-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3m44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9M252.8 8C114.1 8 8 113.3 8 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C436.2 457.8 504 362.9 504 252 504 113.3 391.5 8 252.8 8M105.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1m-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7m32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1m-11.4-14.7c-1.6 1-1.6 3.6 0 5.9s4.3 3.3 5.6 2.3c1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2"/></svg>
+  </div>
+  <div class="md-source__repository">
+    roboflow/inference
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="https://docs.roboflow.com/deployment/self-hosted/self-hosted" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Get Started
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="https://docs.roboflow.com/models/supported-models" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Models
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="https://docs.roboflow.com/workflows" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Workflows
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../classifier_embeddings/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Classifier Embeddings
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../databricks_sql_image_source/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Databricks SQL Image Source
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="https://docs.roboflow.com/reference/inference/choosing-the-right-tool" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="https://github.com/roboflow/inference/releases" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Changelog
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  
+                    
+                    
+                    
+                      
+                    
+                    
+                      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+                      <div class="md-sidebar-button__wrapper">
+                        <label class="md-sidebar-button" for="__toc"></label>
+                      </div>
+                    
+                  
+                  <div class="md-sidebar__inner">
+                    
+
+
+<nav class="md-nav md-nav--secondary" aria-label="On this page">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      On this page
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#enabling-recording" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Enabling recording
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#wiring" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Wiring
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#what-a-clip-contains" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What a clip contains
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#settings-and-limits" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Settings and limits
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#sink-outputs-and-statuses" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Sink outputs and statuses
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#completion-record" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Completion record
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#encoder-backends" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Encoder backends
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Encoder backends">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#encoder-start-up" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Encoder start-up
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#memory" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Memory
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#host-support" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Host support
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#performance-envelope" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Performance envelope
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#environment-variables" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Environment variables
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+  
+    <a href="https://github.com/roboflow/inference/tree/main/docs/workflows/video_clips.md" title="Edit this page" class="md-content__button md-icon" rel="edit">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-file-pen" viewBox="0 0 24 24"><path d="M12.659 22H18a2 2 0 0 0 2-2V8a2.4 2.4 0 0 0-.706-1.706l-3.588-3.588A2.4 2.4 0 0 0 14 2H6a2 2 0 0 0-2 2v9.34"/><path d="M14 2v5a1 1 0 0 0 1 1h5M10.378 12.622a1 1 0 0 1 3 3.003L8.36 20.637a2 2 0 0 1-.854.506l-2.867.837a.5.5 0 0 1-.62-.62l.836-2.869a2 2 0 0 1 .506-.853z"/></svg>
+    </a>
+  
+  
+
+
+<h1 id="video-clips-on-vision-events">Video clips on Vision Events<a class="headerlink" href="#video-clips-on-vision-events" title="Permanent link">&para;</a></h1>
+<p>A Workflow that runs on a video stream can attach short video clips to the Vision
+Events it sends. Two blocks work together:</p>
+<ul>
+<li><strong>Video Clip Recorder</strong> (<code>roboflow_core/video_clip_recorder@v1</code>) keeps a rolling
+  H.264 buffer of the frames the Workflow processes, per video stream, and outputs an
+  <code>anchor</code> (kind <code>video_clip_anchor</code>) for every frame.</li>
+<li><strong>Roboflow Vision Events</strong> (<code>roboflow_core/roboflow_vision_events@v1</code>, numpy and
+  tensor-native variants) takes 1 to 4 anchors in <code>video_clips</code>. When it sends an
+  event, it captures a clip around the triggering frame from each recorder, posts the
+  event with the clips as pending videos, and uploads each clip as soon as its
+  post-roll has been recorded.</li>
+</ul>
+<p>This page describes what a clip contains, how to wire the blocks, where they run,
+what they cost and how to configure them.</p>
+<h2 id="enabling-recording">Enabling recording<a class="headerlink" href="#enabling-recording" title="Permanent link">&para;</a></h2>
+<p>Recording is off by default. The operator of the process that runs the Workflow (an
+Inference server, a WebRTC worker, or a script that builds an <code>InferencePipeline</code>)
+enables it with an environment variable:</p>
+<div class="highlight"><pre><span></span><code><span class="nb">export</span><span class="w"> </span><span class="nv">WORKFLOWS_VIDEO_CLIP_RECORDING_ENABLED</span><span class="o">=</span>True
+</code></pre></div>
+<p>Without it the Workflow still compiles and runs and the sink still sends its events,
+but every anchor is <code>unavailable:recording_disabled</code> and no clip is attached. The
+recorder starts no thread and keeps no footage. The variable is read once, when the
+process starts. A Workflow definition or a request input cannot set it.</p>
+<h2 id="wiring">Wiring<a class="headerlink" href="#wiring" title="Permanent link">&para;</a></h2>
+<div class="highlight"><pre><span></span><code><span class="p">{</span>
+<span class="w">    </span><span class="nt">"steps"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">        </span><span class="p">{</span>
+<span class="w">            </span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"roboflow_core/video_clip_recorder@v1"</span><span class="p">,</span>
+<span class="w">            </span><span class="nt">"name"</span><span class="p">:</span><span class="w"> </span><span class="s2">"raw_recorder"</span><span class="p">,</span>
+<span class="w">            </span><span class="nt">"image"</span><span class="p">:</span><span class="w"> </span><span class="s2">"$inputs.image"</span><span class="p">,</span>
+<span class="w">            </span><span class="nt">"label"</span><span class="p">:</span><span class="w"> </span><span class="s2">"Raw"</span>
+<span class="w">        </span><span class="p">},</span>
+<span class="w">        </span><span class="p">{</span>
+<span class="w">            </span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"roboflow_core/bounding_box_visualization@v1"</span><span class="p">,</span>
+<span class="w">            </span><span class="nt">"name"</span><span class="p">:</span><span class="w"> </span><span class="s2">"boxes"</span><span class="p">,</span>
+<span class="w">            </span><span class="nt">"image"</span><span class="p">:</span><span class="w"> </span><span class="s2">"$inputs.image"</span><span class="p">,</span>
+<span class="w">            </span><span class="nt">"predictions"</span><span class="p">:</span><span class="w"> </span><span class="s2">"$steps.model.predictions"</span>
+<span class="w">        </span><span class="p">},</span>
+<span class="w">        </span><span class="p">{</span>
+<span class="w">            </span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"roboflow_core/video_clip_recorder@v1"</span><span class="p">,</span>
+<span class="w">            </span><span class="nt">"name"</span><span class="p">:</span><span class="w"> </span><span class="s2">"annotated_recorder"</span><span class="p">,</span>
+<span class="w">            </span><span class="nt">"image"</span><span class="p">:</span><span class="w"> </span><span class="s2">"$steps.boxes.image"</span><span class="p">,</span>
+<span class="w">            </span><span class="nt">"label"</span><span class="p">:</span><span class="w"> </span><span class="s2">"Annotated"</span>
+<span class="w">        </span><span class="p">},</span>
+<span class="w">        </span><span class="p">{</span>
+<span class="w">            </span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"roboflow_core/roboflow_vision_events@v1"</span><span class="p">,</span>
+<span class="w">            </span><span class="nt">"name"</span><span class="p">:</span><span class="w"> </span><span class="s2">"events"</span><span class="p">,</span>
+<span class="w">            </span><span class="nt">"event_type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"safety_alert"</span><span class="p">,</span>
+<span class="w">            </span><span class="nt">"video_clips"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">                </span><span class="s2">"$steps.raw_recorder.anchor"</span><span class="p">,</span>
+<span class="w">                </span><span class="s2">"$steps.annotated_recorder.anchor"</span>
+<span class="w">            </span><span class="p">]</span>
+<span class="w">        </span><span class="p">}</span>
+<span class="w">    </span><span class="p">]</span>
+<span class="p">}</span>
+</code></pre></div>
+<p>The model step and the rest of the sink's settings (use case, event data, images)
+are left out. Guidelines:</p>
+<ul>
+<li>Wire the input image into a recorder for a raw clip, and a visualization output
+  for an annotated clip. Use one recorder per clip.</li>
+<li>Keep recorders on the unconditional path and gate the sink instead. A recorder
+  under flow control only records the frames on which its branch runs, so clips lose
+  their pre-roll; the compiler warns about it.</li>
+<li>On Serverless Streaming (and any host with CUDA tensor frames), keep
+  <code>copy_image: true</code> (the default) on a visualization that feeds a recorder. An
+  in-place tensor visualization hands the recorder a host image, which forces the
+  x264 path for that recorder: in the acceptance run on an L4 the job dropped from
+  30 to 28.3 fps with 15 ms encodes per frame. With <code>copy_image: true</code> both
+  recorders stay on NVENC.</li>
+<li>Keep <code>fire_and_forget</code> enabled on the sink (the default). With
+  <code>fire_and_forget: false</code> the upload slot requests and the event POST run on the
+  pipeline thread: in the Serverless Streaming validation each <code>prepare-upload</code> took
+  0.28-0.38 s and the event POST 0.36-0.55 s, during which no frame is processed.</li>
+<li>The anchor never leaves the process. Binding it into a step that runs elsewhere
+  (an inner workflow with remote dispatch, Custom Python running remotely, a
+  Roboflow model step running remotely) or exposing it as a workflow output is a
+  compile-time error. The check is conservative: an Expression-style block that
+  receives an anchor is treated as passing it on, even if it only reads metadata.</li>
+</ul>
+<h2 id="what-a-clip-contains">What a clip contains<a class="headerlink" href="#what-a-clip-contains" title="Permanent link">&para;</a></h2>
+<p>A clip is approximate evidence with reported bounds.</p>
+<ul>
+<li><strong>Processed frames only.</strong> The recorder sees the frames the Workflow processes, so
+  a clip's frame density follows the processing rate, not the camera rate. A
+  pipeline that processes 4 fps produces a 4 fps clip that plays in real time with
+  long frame holds.</li>
+<li><strong>Window.</strong> <code>[trigger - pre_roll_seconds, trigger + post_roll_seconds]</code> on the
+  <code>frame_timestamp</code> axis. The end is inclusive, so a post-roll of 0 still contains
+  the triggering frame.</li>
+<li><strong>Keyframe lead.</strong> A clip starts on the keyframe before the window, up to one
+  output second early (<code>playback_speed</code> source seconds). The lead is reported as
+  <code>lead_seconds</code>.</li>
+<li><strong>Timing.</strong> Frames keep their source timing, divided by <code>playback_speed</code>. The first
+  frame has PTS 0. Duplicate or backward timestamps are repaired by one tick and
+  counted. A frame is never moved forward into the window: a long gap stays a gap.</li>
+<li><strong>Frame rate cap.</strong> With <code>clip_fps</code>, the recorder keeps the first frame of each
+  <code>playback_speed / clip_fps</code> source-second slot and counts the rest as decimated.
+  Without it, every processed frame is kept.</li>
+<li><strong>Size.</strong> <code>max_width</code> downscales wider frames, keeping the aspect ratio.</li>
+<li><strong>Copies.</strong> The recorder converts or copies the frame inside its step. A
+  visualization that later draws in place (<code>copy_image: false</code>) on the same image
+  never reaches a raw clip.</li>
+<li><strong>Encoder start-up (NVENC).</strong> See <a href="#encoder-start-up">Encoder start-up</a>: frames
+  that arrive before the GPU encoder is ready are not recorded and are counted as
+  <code>startup_dropped</code>.</li>
+<li><strong>Stale frames.</strong> A frame whose processing lag (the time from its capture
+  timestamp to the recorder's step) exceeds <code>max_processing_lag_seconds</code> (default 5)
+  never enters a clip; it is counted as <code>stale_dropped</code>. Frames read from video files
+  are exempt. This is the stale rule, not an encoder limit, and it matters when a
+  host processes its first frames late. On the Serverless Streaming sandbox the
+  first frame was processed 5.1-5.3 s after it was grabbed under gVisor (2.1 s under
+  runc) because of model warm-up. A trigger on one of those first frames anchors the
+  window on the old frame: the frames that follow arrive 2.1 s (runc) or more than
+  5 s (gVisor) later, so the clip is short (about 88 frames of a 10 s window under
+  runc, 1 frame under gVisor), or the video ends as <code>clip_failed</code> ("No frames were
+  buffered in the requested window") when the recorder sees the trigger frame
+  itself later than the limit. Raise <code>max_processing_lag_seconds</code> on such hosts if
+  early triggers need clips.</li>
+<li><strong>Restarts.</strong> A frame number going backwards or a resolution change starts a new
+  recording; a clip in progress ends there as partial (<code>reset</code> or
+  <code>resolution_change</code>). The previous recording's memory is freed as soon as its
+  last pending clip is finished.</li>
+<li><strong>Streams.</strong> State is kept per <code>video_identifier</code>, for at most 16 streams per
+  recorder step: the first 16 it sees, until the pipeline ends. A further stream is
+  not recorded and its anchors are <code>unavailable:too_many_streams</code>; the recorder logs
+  one warning. The 16 streams that hold a slot are not affected.</li>
+<li>No audio.</li>
+</ul>
+<p>Limits of the time axis: frames that arrive in a burst after a stall (for example
+WebRTC catching up) carry compressed capture times, and file sources are stamped
+from their declared fps.</p>
+<h2 id="settings-and-limits">Settings and limits<a class="headerlink" href="#settings-and-limits" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Recorder setting</th>
+<th>Default</th>
+<th>Range</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>label</code></td>
+<td><code>Evidence</code></td>
+<td>1 to 256 characters; the Vision Events UI truncates long captions, so short labels such as <code>Raw</code> read best</td>
+</tr>
+<tr>
+<td><code>pre_roll_seconds</code></td>
+<td>5</td>
+<td>0 to 60 (host-raisable to 300)</td>
+</tr>
+<tr>
+<td><code>post_roll_seconds</code></td>
+<td>5</td>
+<td>0 to 60 (host-raisable to 300)</td>
+</tr>
+<tr>
+<td><code>playback_speed</code></td>
+<td>1</td>
+<td>0.1 to 32</td>
+</tr>
+<tr>
+<td><code>clip_fps</code></td>
+<td><code>null</code> (source timing)</td>
+<td>1 to 120</td>
+</tr>
+<tr>
+<td><code>max_width</code></td>
+<td><code>null</code> (native)</td>
+<td>even, at least 64</td>
+</tr>
+<tr>
+<td><code>max_processing_lag_seconds</code></td>
+<td>5</td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<p>Raise the roll caps with <code>WORKFLOWS_VIDEO_CLIP_MAX_PRE_ROLL_SECONDS</code> and
+<code>WORKFLOWS_VIDEO_CLIP_MAX_POST_ROLL_SECONDS</code> (see <a href="#environment-variables">Environment variables</a>).
+The post-roll, encode and upload must fit the upload URL's 1 hour lifetime.</p>
+<p>The platform keeps the first 4 videos of an event, so the sink attaches up to 4
+clips in the order given and reports extra anchors as <code>rejected:too_many_videos</code>.
+The sink's <code>video_label</code> is used only when a recorder's label is empty.</p>
+<h2 id="sink-outputs-and-statuses">Sink outputs and statuses<a class="headerlink" href="#sink-outputs-and-statuses" title="Permanent link">&para;</a></h2>
+<p>The sink's <code>videos</code> output has one entry per anchor, in request order:</p>
+<div class="highlight"><pre><span></span><code><span class="p">{</span>
+<span class="w">    </span><span class="nt">"video_id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"..."</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"label"</span><span class="p">:</span><span class="w"> </span><span class="s2">"Raw"</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"video_status"</span><span class="p">:</span><span class="w"> </span><span class="s2">"pending"</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"requested_window"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"start"</span><span class="p">:</span><span class="w"> </span><span class="s2">"..."</span><span class="p">,</span><span class="w"> </span><span class="nt">"end"</span><span class="p">:</span><span class="w"> </span><span class="s2">"..."</span><span class="p">},</span>
+<span class="w">    </span><span class="nt">"available_from"</span><span class="p">:</span><span class="w"> </span><span class="s2">"..."</span>
+<span class="p">}</span>
+</code></pre></div>
+<p><code>video_status</code> is the immediate status, never a finished upload:</p>
+<table>
+<thead>
+<tr>
+<th><code>video_status</code></th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>pending</code></td>
+<td>Captured and admitted; the event references the video and the clip uploads when its post-roll is recorded</td>
+</tr>
+<tr>
+<td><code>disabled</code>, <code>throttled</code></td>
+<td>The sink was disabled or in its cooldown; nothing was captured</td>
+</tr>
+<tr>
+<td><code>unavailable:&lt;reason&gt;</code></td>
+<td>No clip: the recorder's anchor was unavailable (<code>no_timestamp</code>, <code>no_encoder</code>, <code>sinks_disabled</code>, <code>recording_disabled</code>, <code>unsupported_host</code>, <code>too_many_streams</code>), the recorder was stopping (<code>closing</code>), the capture failed (<code>capture_failed</code>), the input was not an anchor (<code>no_anchor</code>, <code>invalid_anchor</code>), or the sink writes to the local Event Store (<code>unsupported_sink_mode</code>)</td>
+</tr>
+<tr>
+<td><code>rejected:&lt;reason&gt;</code></td>
+<td>Captured but not attached: more than 4 anchors (<code>too_many_videos</code>), a resource cap (<code>budget_exceeded</code>, <code>too_many_pending_captures</code>, <code>clip_too_large</code>, or <code>admission_error</code> if the check itself failed), the event POST failed (<code>event_failed</code>), or the uploader was stopping (<code>uploader_unavailable</code>)</td>
+</tr>
+<tr>
+<td><code>prepare_failed</code></td>
+<td>The upload slot request failed; the event is sent without that video</td>
+</tr>
+</tbody>
+</table>
+<p>With <code>fire_and_forget</code> enabled, <code>video_id</code> is empty and <code>prepare_failed</code> is not
+visible in the output, because the upload slot is requested in the background.</p>
+<h2 id="completion-record">Completion record<a class="headerlink" href="#completion-record" title="Permanent link">&para;</a></h2>
+<p>Each clip's outcome is logged once, at INFO level, as a structured
+<code>vision_event_clip_completed</code> record:</p>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Content</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>event_id</code>, <code>video_id</code>, <code>label</code></td>
+<td>Which video of which event</td>
+</tr>
+<tr>
+<td><code>terminal_status</code></td>
+<td><code>put_accepted</code>, <code>upload_failed</code>, <code>expired</code>, <code>clip_failed</code>, <code>cancelled</code> or <code>shutdown_deadline</code></td>
+</tr>
+<tr>
+<td><code>report</code></td>
+<td>The clip report below, when a clip exists</td>
+</tr>
+<tr>
+<td><code>timings</code></td>
+<td>ISO timestamps <code>captured_at</code>, <code>ready_at</code>, <code>uploaded_at</code></td>
+</tr>
+<tr>
+<td><code>ingestion</code></td>
+<td><code>null</code>, or with <code>confirm_ingestion: true</code> one of <code>confirmed</code>, <code>pending</code>, <code>failed</code> after polling for up to 5 minutes. At most 4 clips per sink are polled at once; a clip uploaded meanwhile, or one whose polling thread could not start, is reported as <code>pending</code> without being polled</td>
+</tr>
+<tr>
+<td><code>error</code></td>
+<td>Redacted error text for failed statuses</td>
+</tr>
+</tbody>
+</table>
+<p><code>upload_failed</code> covers a PUT the storage refused, a clip larger than
+<code>WORKFLOWS_VIDEO_CLIP_MAX_CLIP_BYTES</code>, and a clip whose real size did not fit
+<code>WORKFLOWS_VIDEO_CLIP_BUDGET_BYTES</code> once it was built. In the last case <code>error</code>
+starts with <code>budget_exceeded</code>, names the clip size and the bytes that were left,
+and the clip was released without being uploaded.</p>
+<p><code>put_accepted</code> means the storage accepted the upload; the platform may still be
+ingesting it. Transient upload errors (connection errors, 5xx, 408, 429) are retried
+with backoff until <code>clip_upload_timeout_seconds</code> (default 55 minutes) after the slot
+was requested. Signed URL query strings never appear in logs or errors.</p>
+<p>The <code>report</code> holds <code>requested_window</code>, <code>actual_start</code>, <code>actual_end</code>, <code>lead_seconds</code>,
+<code>frames</code>, <code>frame_density_fps</code>, <code>source_fps_declared</code>, <code>playback_speed</code>, <code>clip_fps</code>,
+<code>width</code>, <code>height</code>, <code>backend</code> (<code>x264</code> or <code>nvenc</code>), <code>partial</code>, <code>loss</code>,
+<code>wall_clock_jump_flagged</code>, <code>encode_ms_p50</code>/<code>p95</code>, <code>ring_cost_ms_p50</code>/<code>p95</code> (time
+spent on the pipeline thread per frame) and <code>finalize_ms</code>.</p>
+<p><code>partial</code> is <code>null</code> or the reason a clip is shorter than requested: <code>stalled</code> (no
+frames arrived for 10 s, and at least the remaining post-roll plus 10 s passed since
+the capture; a source processed slower than real time is not stalled while frames
+keep arriving), <code>reset</code> (the source restarted: its frame number went backwards),
+<code>resolution_change</code>, <code>shutdown</code> (the pipeline stopped during the post-roll),
+<code>ring_evicted</code> (the window start was no longer buffered) or <code>encoder_failed</code> (the
+stream's encoder failed for good during the post-roll).</p>
+<p><code>loss</code> counts the frames missing from the window by cause: <code>decimated</code> (<code>clip_fps</code>
+grid), <code>ring_drops</code> (buffer byte cap), <code>queue_drops</code> (encoder queue full, or dropped
+at shutdown), <code>startup_dropped</code> (the NVENC encoder was still starting, see <a href="#encoder-start-up">Encoder
+start-up</a>), <code>stale_dropped</code> (processing lag), <code>inference_gaps</code>
+(intervals more than twice the nominal frame interval) and <code>pts_clamped</code> (repaired
+timestamps).</p>
+<h2 id="encoder-backends">Encoder backends<a class="headerlink" href="#encoder-backends" title="Permanent link">&para;</a></h2>
+<p>The recorder picks a backend per stream at its first frame:</p>
+<ul>
+<li><strong>NVENC</strong>, when the frame is a CUDA tensor and PyNvVideoCodec imports (Serverless
+  Streaming GPU runners). Inside the step the recorder makes one GPU-to-GPU copy of
+  the frame into a pooled buffer on the pipeline's own CUDA stream and records one
+  event: two CUDA calls per frame. The wait, the <code>max_width</code> resize, a copy into a
+  packed RGBA buffer and the encode run on the recorder's own thread and CUDA
+  stream, so no frame is copied to the CPU and only encoded packets reach host
+  memory. NVENC converts RGB to YUV itself (decoded colours match a BT.709
+  conversion: mean error 1 grey level on an L4 colour-bar test), so the recorder's
+  thread makes about four CUDA and encoder calls per frame. Keeping both threads to
+  a few calls matters under gVisor, where every CUDA driver call goes through the
+  sandbox and every call that releases the GIL competes with the host's threads:
+  converting to NV12 in torch (about forty calls per frame) raised the Serverless
+  Streaming preview's p95 latency by about 25% with two recorders on 2 CPUs. On an RTX 4080 at 1080p the step costs
+  0.09-0.14 ms per frame (p50; p95 at most 0.32 ms), down from 0.45-0.76 ms (p95 up
+  to 1.2 ms) when the conversion ran in the step. Bitrate: 4 Mbit/s at 1080p30 by
+  default, scaled by pixel rate.</li>
+<li><strong>x264</strong>, otherwise. The frame is converted to I420 with OpenCV inside the step
+  (about 1.2-1.5 ms at 1080p) and encoded with libx264 (<code>ultrafast</code>, <code>zerolatency</code>,
+  one thread) on the recorder's own thread.</li>
+</ul>
+<p><strong>When an encoder fails.</strong> An encoder that fails on 3 frames in a row is closed and
+reopened. After 3 such restarts in a row with no frame encoded in between (9
+frames), and once the failures have lasted at least 2 seconds, the recorder gives
+up on it for that stream. A short burst of failures does not count. The same rule
+applies when frames cannot be handed to the encoder at all, for example when a GPU
+buffer cannot be allocated. A stream on NVENC switches to
+x264 and keeps recording; this costs CPU, because every frame is then copied from
+the GPU. A stream on x264 stops recording and its anchors are
+<code>unavailable:no_encoder</code>. A clip that was in its post-roll ends as
+<code>partial: encoder_failed</code>. The stream is tried again when it restarts (frame number
+going backwards or a resolution change). The recorder logs one warning per stream.</p>
+<p>Both write an IDR frame every output second and mux clips to MP4 with
+<code>+faststart</code>. Encoding, muxing and uploading never use the Workflow's shared thread
+pools. Clips are muxed one at a time per process, with a short pause every 32
+packets, so clips that finish together do not compete with the pipeline at once;
+a clip held in memory is uploaded as one buffer.</p>
+<h3 id="encoder-start-up">Encoder start-up<a class="headerlink" href="#encoder-start-up" title="Permanent link">&para;</a></h3>
+<p>NVENC needs process-wide preparation once (the PyNvVideoCodec import, the CUDA
+context, the conversion kernels and the encoder driver) and then an encoder session
+per stream. Neither runs on the pipeline thread:</p>
+<ul>
+<li><strong>Process warm-up.</strong> A recorder constructed on a CUDA host (torch already imported
+  with CUDA image tensors, or a CUDA context already initialised, and PyNvVideoCodec
+  installed) that manages the block lifecycle (a stream pipeline) starts the warm-up on a background thread when the Workflow is
+  compiled. It takes 0.7-0.8 s on an RTX 4080, so it normally finishes during the
+  host's model load, before the first frame. CPU hosts and hosts without
+  PyNvVideoCodec skip it and never import torch for it. Frames that arrive before it
+  finishes are not recorded and are counted as <code>startup_dropped</code>; the stream does
+  not fall back to x264 while NVENC is starting. If the warm-up finds NVENC
+  unavailable, or has not finished after 60 s, the stream records with x264 from
+  then on.</li>
+<li><strong>Session open.</strong> Each stream's first frame opens its encoder session on the
+  recorder's thread. One session takes 0.43-0.55 s on an RTX 4080 (0.35-0.4 s on an
+  L4); when two streams start together, the second session is ready 0.6-1.0 s after
+  the first frame. Until its session is open, a stream's GPU frame pool may grow
+  from 8 to 32 frames (190 MiB at 1080p, never more than 192 MiB), so those frames
+  are kept. Once the backlog is encoded the extra frames are released and their
+  GPU memory is handed back to the driver (one <code>torch.cuda.empty_cache()</code> per
+  stream start-up), so steady state holds the 8-frame pool. Frames refused in that
+  window are also counted as <code>startup_dropped</code>.</li>
+</ul>
+<p>Measured on an RTX 4080 with 1080p CUDA frames, 300 frames per run, three runs per
+row, the warm-up started 3 s before the first frame (a stand-in for the model load)
+unless noted:</p>
+<table>
+<thead>
+<tr>
+<th>Streams and rate</th>
+<th>Start-up loss per stream</th>
+<th>Frames lost after start-up</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1 at 30 fps or 60 fps</td>
+<td>0</td>
+<td>0</td>
+</tr>
+<tr>
+<td>2 at 30 fps</td>
+<td>0</td>
+<td>0</td>
+</tr>
+<tr>
+<td>2 at 60 fps</td>
+<td>5-19 (the second session opens 0.6-1.0 s after the first frame)</td>
+<td>0-1</td>
+</tr>
+<tr>
+<td>2 at 30 fps, frames from the moment the Workflow is compiled</td>
+<td>16-19 (the warm-up, about 0.6 s)</td>
+<td>0</td>
+</tr>
+</tbody>
+</table>
+<p>Before this start-up handling the same runs lost 8-46 frames per stream in the first
+second (8-21 at 30 fps), and on an L4 the first frame held the pipeline thread for
+1.4 s (4.2 s in a cold process). A host that runs two 60 fps streams per process and
+needs their first second can raise <code>WORKFLOWS_VIDEO_CLIP_NVENC_POOL_FRAMES</code>, which
+also raises the start-up pool (48 frames is about 300 MB of GPU memory per stream at
+1080p, held all the time).</p>
+<h2 id="memory">Memory<a class="headerlink" href="#memory" title="Permanent link">&para;</a></h2>
+<p>Measured in validation with the x264 backend at 1080p (CRF 23):</p>
+<ul>
+<li>The buffer costs 0.82-0.94 MB per second of window per stream. It normally holds
+  the pre-roll plus about one second; while a capture is pending it holds the
+  pre-roll, the post-roll and about 1.5 s. Overlapping captures share packets.</li>
+<li>Peaks per stream: 10 MB at 5 s + 5 s, 32 MB at 30 s + 5 s, 198 MB at 120 s + 120 s.</li>
+<li>Annotated clips are about 1.9 times the bytes of raw clips.</li>
+<li>Each x264 encoder adds about 60 MB of process memory.</li>
+<li>Each NVENC session used 64-142 MB of VRAM, plus its frame pool: 8 RGB frames (50 MB
+  at 1080p) in steady state and up to 190 MiB at 1080p, capped at 192 MiB while the session opens.
+  The start-up extra is returned to the driver once the backlog is encoded. On an L4
+  with the Serverless Streaming processor at 1080p, two recorders raised whole-GPU
+  memory from 516 MiB to 784 MiB in steady state, about 134 MiB per recorder (torch
+  reserved 206 MiB in all); one recorder raised it to 669 MiB (153 MiB, which includes
+  the once-per-process NVENC start-up). Before the start-up pool was returned, two
+  recorders held 1042 MiB (about 263 MiB each, torch reserved 498 MiB).</li>
+</ul>
+<p>Two things use memory, and they are bounded separately:</p>
+<ul>
+<li><strong>Clips</strong> are bounded per process by <code>WORKFLOWS_VIDEO_CLIP_BUDGET_BYTES</code> (1 GiB by
+  default). A clip counts from the moment the sink captures it, with its estimated
+  size, until its upload ends. A capture whose estimate does not fit is rejected
+  with <code>rejected:budget_exceeded</code>; the event is still sent. The estimate comes from
+  the recent bitrate and can be 0 while a recorder has less than a second of video,
+  so each clip claims its real size as soon as its MP4 is built, before the event
+  hands it to the uploader. A clip that does not fit the bytes the other clips
+  leave is released at once and completes as <code>upload_failed</code> with a
+  <code>budget_exceeded</code> error; the event keeps its video id without an upload. The
+  temporary file of the MP4 being built is not counted: clips are built one at a
+  time per process, so it adds at most one clip.
+  <code>WORKFLOWS_VIDEO_CLIP_MAX_PENDING_CAPTURES</code> and
+  <code>WORKFLOWS_VIDEO_CLIP_MAX_CLIP_BYTES</code> bound the number and the size of clips.</li>
+<li><strong>Recording</strong> is bounded per stream, not by the budget: the rolling buffer by its
+  window (the figures above) and the encoder queue by 30 frames. Frames the
+  recorder skips (<code>clip_fps</code>, <code>playback_speed</code>) share that queue as progress
+  notifications; consecutive ones are merged, so at most one waits between two
+  frames. A capture released before it is written frees its frames at once. Size it as
+  streams x recorder steps x (buffer + encoder memory). Large buffers do not take
+  room from clips.</li>
+</ul>
+<h2 id="host-support">Host support<a class="headerlink" href="#host-support" title="Permanent link">&para;</a></h2>
+<p>Every row assumes <code>WORKFLOWS_VIDEO_CLIP_RECORDING_ENABLED=True</code> in the process that
+runs the Workflow. Without it, each host sends the event without video
+(<code>unavailable:recording_disabled</code>).</p>
+<table>
+<thead>
+<tr>
+<th>Host</th>
+<th>Video clips</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>InferencePipeline and the stream manager (self-hosted, RFDM devices)</td>
+<td>Supported; frame density equals the processing rate</td>
+</tr>
+<tr>
+<td>Dedicated Deployments and Serverless WebRTC</td>
+<td>Supported. Serverless WebRTC sessions with a time limit keep about 1 s for shutdown, so a clip still in its post-roll at the limit is lost</td>
+</tr>
+<tr>
+<td>Serverless Streaming</td>
+<td>Needs a cell image with a <code>roboflow-workflows</code> release that contains these blocks; until then the Workflow fails to compile like any unknown block. Cancelling a job currently kills the process, so a clip still in its post-roll or upload at cancel is lost</td>
+</tr>
+<tr>
+<td>Batch video processing (<code>process_video_with_workflow</code>)</td>
+<td>Clips follow <code>max_video_fps</code>. Validated locally; an end-to-end upload from hosted Batch Processing has not been tested</td>
+</tr>
+<tr>
+<td>Vision Events sink in local Event Store mode</td>
+<td>Event without video (<code>unavailable:unsupported_sink_mode</code>)</td>
+</tr>
+<tr>
+<td>HTTP <code>/workflows/run</code>, Serverless Image API</td>
+<td>Event without video (<code>unavailable:unsupported_host</code>), also when the request's image input carries <code>video_metadata</code></td>
+</tr>
+<tr>
+<td>A host that calls <code>ExecutionEngine</code> directly</td>
+<td>Event without video (<code>unavailable:unsupported_host</code>) unless the host declares that it closes the engine (see below)</td>
+</tr>
+<tr>
+<td>Anchor bound into a remote step or a workflow output</td>
+<td>Compile-time error</td>
+</tr>
+<tr>
+<td>Older Inference or <code>roboflow-workflows</code></td>
+<td>The Workflow does not compile</td>
+</tr>
+</tbody>
+</table>
+<p>The recorder owns an encoder thread per stream that only <code>close()</code> stops, so it
+records only for a host that promises to close the Execution Engine. The host
+says so with the init parameter <code>workflows_core.host_manages_block_lifecycle</code>
+(default <code>False</code>). <code>InferencePipeline.init_with_workflow</code> sets it to <code>True</code> and
+closes the engine when the pipeline ends, which covers the stream manager, WebRTC
+and batch video processing. A host that calls <code>ExecutionEngine.init</code> directly
+with its own frame loop passes
+<code>init_parameters={"workflows_core.host_manages_block_lifecycle": True, ...}</code> and
+must call <code>prepare_close()</code> and <code>close()</code> when it is done. The parameter comes
+from the host only: a Workflow definition or a request input cannot set it.</p>
+<p>Hosts that build an <code>InferencePipeline</code> themselves and do not pass their
+environment through to <code>roboflow-workflows</code> (for example a runner that sets
+<code>WORKFLOWS_BLOCK_CLOSE_DEADLINE_SECONDS</code> but never installs it in the Workflows
+configuration) set the block close deadline on the pipeline before <code>join()</code>:
+<code>pipeline.set_block_close_deadline(seconds)</code>, for example the shutdown grace minus
+the time the host needs after the pipeline ends. <code>None</code> restores the environment
+default. It applies to pipelines built by <code>init_with_workflow</code>.</p>
+<p>When a pipeline stops, the recorder stops taking frames, drops frames not yet
+encoded (counted as <code>queue_drops</code>), finishes pending clips as <code>partial: shutdown</code>
+and uploads them within the host's close deadline (<code>WORKFLOWS_BLOCK_CLOSE_DEADLINE_SECONDS</code>,
+default 30 s). An upload still running at the deadline is not cut off: its outcome is
+recorded when it returns. Clips of a fire-and-forget event whose background task
+was cancelled before it ran are released, with a warning in the log.</p>
+<p>Behind a secure gateway (<code>SECURE_GATEWAY</code>), the upload slot request, the clip upload
+to its signed URL and the ingestion check all go through the gateway.</p>
+<h2 id="performance-envelope">Performance envelope<a class="headerlink" href="#performance-envelope" title="Permanent link">&para;</a></h2>
+<p>Bars: at most 5% loss of processed fps and at most 10% increase in p95 latency.
+Measured during validation on a prototype with the same encoder settings, with a CPU
+stand-in model at its natural rate and in-process software decode, unless noted. The
+numbers depend on the device, the model and the content; reruns on this
+implementation are pending.</p>
+<table>
+<thead>
+<tr>
+<th>Device</th>
+<th>Passes the bars</th>
+<th>Measured but not passing</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>x86, 8 vCPU (c3-standard-8)</td>
+<td>2x1080p30 (2 repeats)</td>
+<td>4x1080p30: -15% fps (CPU saturated); -5.3% with a GPU-bound model</td>
+</tr>
+<tr>
+<td>Jetson AGX Thor</td>
+<td>4x1080p30 (-2.1 to -2.6%, 2 repeats) and 8x720p30 (-4.2 to -4.3%)</td>
+<td></td>
+</tr>
+<tr>
+<td>Jetson AGX Orin</td>
+<td>4x1080p30 (-3.8 to -4.0%)</td>
+<td>8x720p30: about -5% (-5.4% over 30 s)</td>
+</tr>
+<tr>
+<td>Jetson Orin NX, Orin Nano</td>
+<td>Not tested</td>
+<td></td>
+</tr>
+<tr>
+<td>GPU server (L4, RTX 4080), numpy frames</td>
+<td>720p targets (RTX 4080)</td>
+<td>8x1080p30 in a CPU-decode harness (the L4 baseline alone used 6.5 cores)</td>
+</tr>
+<tr>
+<td>Serverless Streaming sandbox (L4 standing in for L40S, the cell's processor image, rfdetr-nano, raw and annotated recorders, NVENC, 2 repeats)</td>
+<td>runc, 8 vCPU, two recorders: 30.0 fps, viewer p95 154.1 to 157.3 ms (+2.1%). gVisor (runsc-kvm-nvproxy) with 2 CPUs and one recorder: p95 157.6 to 162.2 ms (+2.9%). gVisor with 4 CPUs and two recorders: 156.8 to 162.1 ms (+3.4%). fps within 0.6% everywhere; about 0.15-0.29 ms per frame on the pipeline thread</td>
+<td>gVisor with 2 CPUs and two recorders: p95 157.6 to 170.0 and 179.6 ms (+7.7% and +14.1%, so the 10% bar is met in one repeat of two), 30.0 fps; the extra latency sits mostly in the second after two clips finish together. The x264 path instead of NVENC: 21 fps</td>
+</tr>
+</tbody>
+</table>
+<p>Recording cost grows with processed fps and resolution. On constrained devices set
+<code>max_width</code> or lower the model fps before adding streams. On a 2-CPU gVisor sandbox,
+keep to one recorder per stream, or give the sandbox 4 CPUs, when the preview's
+latency matters; host CPU was 0.50 cores with recorders off, 0.60 with one and 0.65
+with two.</p>
+<h2 id="environment-variables">Environment variables<a class="headerlink" href="#environment-variables" title="Permanent link">&para;</a></h2>
+<p>All are optional. Invalid or non-positive values fall back to the default with a
+warning.</p>
+<table>
+<thead>
+<tr>
+<th>Variable</th>
+<th>Default</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>WORKFLOWS_VIDEO_CLIP_RECORDING_ENABLED</code></td>
+<td><code>False</code></td>
+<td>Turns clip recording on for the process. Accepts <code>true</code>/<code>false</code>, <code>1</code>/<code>0</code>, <code>yes</code>/<code>no</code>, <code>on</code>/<code>off</code>. While it is off, anchors are <code>unavailable:recording_disabled</code> on every host</td>
+</tr>
+<tr>
+<td><code>WORKFLOWS_VIDEO_CLIP_MAX_PRE_ROLL_SECONDS</code></td>
+<td><code>60</code></td>
+<td>Largest accepted <code>pre_roll_seconds</code>; values above 300 are clamped to 300</td>
+</tr>
+<tr>
+<td><code>WORKFLOWS_VIDEO_CLIP_MAX_POST_ROLL_SECONDS</code></td>
+<td><code>60</code></td>
+<td>Largest accepted <code>post_roll_seconds</code>; values above 300 are clamped to 300</td>
+</tr>
+<tr>
+<td><code>WORKFLOWS_VIDEO_CLIP_BUDGET_BYTES</code></td>
+<td>1 GiB</td>
+<td>Process-wide byte cap over clips: captured, built and being uploaded. Recording buffers are not counted</td>
+</tr>
+<tr>
+<td><code>WORKFLOWS_VIDEO_CLIP_MAX_PENDING_CAPTURES</code></td>
+<td><code>16</code></td>
+<td>Admitted clips that have not reached a terminal status</td>
+</tr>
+<tr>
+<td><code>WORKFLOWS_VIDEO_CLIP_MAX_UPLOAD_CONCURRENCY</code></td>
+<td><code>2</code></td>
+<td>Clip uploads running at once in the process</td>
+</tr>
+<tr>
+<td><code>WORKFLOWS_VIDEO_CLIP_MAX_CLIP_BYTES</code></td>
+<td>512 MiB</td>
+<td>Largest clip, estimated at capture and checked again after muxing</td>
+</tr>
+<tr>
+<td><code>WORKFLOWS_VIDEO_CLIP_INMEMORY_MAX_BYTES</code></td>
+<td>64 MiB</td>
+<td>Clips up to this size are held in memory; larger clips stay on disk until uploaded</td>
+</tr>
+<tr>
+<td><code>WORKFLOWS_VIDEO_CLIP_TEMP_DIR</code></td>
+<td>system temp directory</td>
+<td>Directory clips are muxed into; each clip file is created readable by its owner only (mode <code>0600</code>)</td>
+</tr>
+<tr>
+<td><code>WORKFLOWS_VIDEO_CLIP_NVENC_POOL_FRAMES</code></td>
+<td><code>8</code></td>
+<td>GPU frames queued per NVENC stream (1 to 256) once its encoder session is open; a full pool counts <code>queue_drops</code>. While the session opens the pool may grow to 32 frames (see <a href="#encoder-start-up">Encoder start-up</a>)</td>
+</tr>
+<tr>
+<td><code>WORKFLOWS_VIDEO_CLIP_NVENC_BITRATE_KBPS</code></td>
+<td>scaled (4000 at 1080p30)</td>
+<td>NVENC bitrate in kbit/s (100 to 200000)</td>
+</tr>
+<tr>
+<td><code>WORKFLOWS_BLOCK_CLOSE_DEADLINE_SECONDS</code></td>
+<td><code>30</code></td>
+<td>Seconds a stopping InferencePipeline gives Workflow blocks to finish, for example to upload pending clips</td>
+</tr>
+</tbody>
+</table>
+<p>The byte, capture, concurrency and file settings are read once, when
+<code>roboflow-workflows</code> is imported. The roll caps are read when a Workflow is
+compiled, and the NVENC settings when a stream's encoder starts.</p>
+
+
+
+
+
+
+
+
+
+
+
+  
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+  <script>var tabs=__md_get("__tabs");if(Array.isArray(tabs))e:for(var set of document.querySelectorAll(".tabbed-set")){var labels=set.querySelector(".tabbed-labels");for(var tab of tabs)for(var label of labels.getElementsByTagName("label"))if(label.innerText.trim()===tab){var input=document.getElementById(label.htmlFor);input.checked=!0;continue e}}</script>
+
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-circle-arrow-up" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m16 12-4-4-4 4M12 16V8"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+    
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+    <div class="md-copyright__highlight">
+      Roboflow 2026. All rights reserved.
+    </div>
+  
+  
+</div>
+      
+        
+<div class="md-social">
+  
+    
+    
+    
+    
+      
+      
+    
+    <a href="https://github.com/roboflow" target="_blank" rel="noopener" title="github.com" class="md-social__link">
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 7.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2026 Fonticons, Inc.--><path fill="currentColor" d="M173.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6m-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3m44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9M252.8 8C114.1 8 8 113.3 8 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C436.2 457.8 504 362.9 504 252 504 113.3 391.5 8 252.8 8M105.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1m-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7m32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1m-11.4-14.7c-1.6 1-1.6 3.6 0 5.9s4.3 3.3 5.6 2.3c1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2"/></svg>
+    </a>
+  
+    
+    
+    
+    
+      
+      
+    
+    <a href="https://www.youtube.com/roboflow" target="_blank" rel="noopener" title="www.youtube.com" class="md-social__link">
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 512"><!--! Font Awesome Free 7.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2026 Fonticons, Inc.--><path fill="currentColor" d="M549.7 124.1c-6.2-23.7-24.8-42.3-48.3-48.6C458.9 64 288.1 64 288.1 64S117.3 64 74.7 75.5c-23.5 6.3-42 24.9-48.3 48.6C15 167 15 256.4 15 256.4s0 89.4 11.4 132.3c6.3 23.6 24.8 41.5 48.3 47.8C117.3 448 288.1 448 288.1 448s170.8 0 213.4-11.5c23.5-6.3 42-24.2 48.3-47.8 11.4-42.9 11.4-132.3 11.4-132.3s0-89.4-11.4-132.3zM232.2 337.6V175.2l142.7 81.2z"/></svg>
+    </a>
+  
+    
+    
+    
+    
+      
+      
+    
+    <a href="https://www.linkedin.com/company/roboflow-ai/mycompany/" target="_blank" rel="noopener" title="www.linkedin.com" class="md-social__link">
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2026 Fonticons, Inc.--><path fill="currentColor" d="M416 32H31.9C14.3 32 0 46.5 0 64.3v383.4C0 465.5 14.3 480 31.9 480H416c17.6 0 32-14.5 32-32.3V64.3c0-17.8-14.4-32.3-32-32.3M135.4 416H69V202.2h66.5V416zM102.2 96a38.5 38.5 0 1 1 0 77 38.5 38.5 0 1 1 0-77m282.1 320h-66.4V312c0-24.8-.5-56.7-34.5-56.7-34.6 0-39.9 27-39.9 54.9V416h-66.4V202.2h63.7v29.2h.9c8.9-16.8 30.6-34.5 62.9-34.5 67.2 0 79.7 44.3 79.7 101.9z"/></svg>
+    </a>
+  
+    
+    
+    
+    
+      
+      
+    
+    <a href="https://twitter.com/roboflow" target="_blank" rel="noopener" title="twitter.com" class="md-social__link">
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 7.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2026 Fonticons, Inc.--><path fill="currentColor" d="M459.4 151.7c.3 4.5.3 9.1.3 13.6 0 138.7-105.6 298.6-298.6 298.6-59.5 0-114.7-17.2-161.1-47.1 8.4 1 16.6 1.3 25.3 1.3 49.1 0 94.2-16.6 130.3-44.8-46.1-1-84.8-31.2-98.1-72.8 6.5 1 13 1.6 19.8 1.6 9.4 0 18.8-1.3 27.6-3.6-48.1-9.7-84.1-52-84.1-103v-1.3c14 7.8 30.2 12.7 47.4 13.3-28.3-18.8-46.8-51-46.8-87.4 0-19.5 5.2-37.4 14.3-53C87.4 130.8 165 172.4 252.1 176.9c-1.6-7.8-2.6-15.9-2.6-24C249.5 95.1 296.3 48 354.4 48c30.2 0 57.5 12.7 76.7 33.1 23.7-4.5 46.5-13.3 66.6-25.3-7.8 24.4-24.4 44.8-46.1 57.8 21.1-2.3 41.6-8.1 60.4-16.2-14.3 20.8-32.2 39.3-52.6 54.3"/></svg>
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+      <div class="md-progress" data-md-component="progress" role="progressbar"></div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate":null,"base":"../..","features":["announce.dismiss","content.action.edit","content.code.copy","content.tabs.link","navigation.footer","navigation.indexes","navigation.instant","navigation.instant.prefetch","navigation.instant.preview","navigation.instant.progress","navigation.prune","navigation.tabs","navigation.tabs.sticky","navigation.top","navigation.tracking","optimize","toc.follow"],"search":"../../assets/javascripts/workers/search.e2d2d235.min.js","tags":null,"translations":{"clipboard.copied":"Copied to clipboard","clipboard.copy":"Copy to clipboard","search.result.more.one":"1 more on this page","search.result.more.other":"# more on this page","search.result.none":"No matching documents","search.result.one":"1 matching document","search.result.other":"# matching documents","search.result.placeholder":"Type to start searching","search.result.term.missing":"Missing","select.version":"Select version"},"version":{"default":1.0}}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.63456bd9.min.js"></script>
+      
+        <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.0.8/purify.min.js"></script>
+      
+        <script src="../../javascript/init_kapa_widget.js"></script>
+      
+        <script src="../../javascript/cookbooks.js"></script>
+      
+        <script src="../../javascript/workflows.js"></script>
+      
+        <script src="https://app.roboflow.com/scripts/utm.js"></script>
+      
+        <script src="../../js/segment.js"></script>
+      
+    
+  </body>
+</html>
