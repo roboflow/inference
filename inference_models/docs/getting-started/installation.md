@@ -29,7 +29,7 @@ This modular approach keeps installations lightweight and avoids dependency conf
 
 - **Python 3.11 - 3.14**
     - On Python 3.14 use `torch-cpu`, `torch-cu126`, `torch-cu128` or `torch-cu130`. The `torch-cu118` and `torch-cu124` indexes publish no Python 3.14 wheels.
-    - On Python 3.14 the ONNX extras install `onnxruntime>=1.24.1,<1.28.0` (`onnx-cpu`) or `onnxruntime-gpu>=1.24.1,<1.27.0` (`onnx-cu12`; PyPI wheels from 1.27.0 on are CUDA 13 builds). Older releases publish no Python 3.14 wheels. `onnx-cu118` is not available on Python 3.14.
+    - Python 3.14 wheels start at `onnxruntime` / `onnxruntime-gpu` 1.24.1. `onnx-cu12` stops below 1.27.0, because PyPI `onnxruntime-gpu` wheels from 1.27.0 on are CUDA 13 builds. `onnx-cu118` is not available on Python 3.14.
     - TensorRT 10 publishes no Python 3.14 bindings. NVIDIA ships them from TensorRT 11.1 on. Use the `trt11` extra instead of `trt10` on Python 3.14.
 - **pip** or **uv** package manager
 - For GPU support: **CUDA-compatible GPU** with appropriate drivers
