@@ -226,6 +226,15 @@ else:
         PixelationCountBlockV1,
     )
 
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.classical_cv.pixel_color_count.v2 import (
+        PixelationCountBlockV2,
+    )
+else:
+    from roboflow_workflows.core_steps.classical_cv.pixel_color_count.v2_tensor import (
+        PixelationCountBlockV2,
+    )
+
 from roboflow_workflows.core_steps.classical_cv.sift.v1 import SIFTBlockV1
 from roboflow_workflows.core_steps.classical_cv.sift_comparison.v1 import (
     SIFTComparisonBlockV1,
@@ -2008,6 +2017,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         PathDeviationAnalyticsBlockV2,
         PixelateVisualizationBlockV1,
         PixelationCountBlockV1,
+        PixelationCountBlockV2,
         PolygonVisualizationBlockV1,
         PolygonVisualizationBlockV2,
         PolygonZoneVisualizationBlockV1,
