@@ -23,6 +23,7 @@ def _run(env: dict, args: list, tmp_path: Path) -> subprocess.CompletedProcess:
     bin_dir = _fake_uvicorn_dir(tmp_path)
     full_env = {
         "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
+        "TMPDIR": str(tmp_path),
         **env,
     }
     return subprocess.run(
@@ -144,3 +145,98 @@ def test_tls_arguments_preserve_spaces_and_literal_metacharacters(tmp_path):
         ("--ssl-cert-reqs", "2"),
     ]:
         assert args[args.index(option) + 1] == value
+
+
+def _multiprocess_dir_seen_by_uvicorn(env: dict, tmp_path: Path) -> str:
+    """Run the script with a fake `uvicorn` that prints PROMETHEUS_MULTIPROC_DIR."""
+    bin_dir = tmp_path / "env-bin"
+    bin_dir.mkdir(parents=True)
+    fake = bin_dir / "uvicorn"
+    fake.write_text('#!/bin/sh\necho "${PROMETHEUS_MULTIPROC_DIR-<unset>}"\n')
+    fake.chmod(0o755)
+    result = subprocess.run(
+        ["/bin/sh", str(SCRIPT_PATH), "cpu_http:app"],
+        env={
+            "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
+            "TMPDIR": str(tmp_path),
+            **env,
+        },
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+
+    return result.stdout.strip()
+
+
+def test_script_creates_and_exports_multiprocess_dir(tmp_path: Path) -> None:
+    multiprocess_dir = tmp_path / "metrics" / "nested"
+
+    seen = _multiprocess_dir_seen_by_uvicorn(
+        {"PROMETHEUS_MULTIPROC_DIR": str(multiprocess_dir)}, tmp_path
+    )
+
+    assert seen == str(multiprocess_dir)
+    assert multiprocess_dir.is_dir()
+
+
+def test_script_deletes_every_db_file_in_multiprocess_dir(tmp_path: Path) -> None:
+    multiprocess_dir = tmp_path / "metrics"
+    multiprocess_dir.mkdir()
+    db_files = ["counter_101.db", "gauge_livesum_102.db", "service.db", "empty.db"]
+    for name in db_files:
+        (multiprocess_dir / name).write_text("data" if name != "empty.db" else "")
+    (multiprocess_dir / "notes.txt").write_text("data")
+
+    result = _run(
+        {"PROMETHEUS_MULTIPROC_DIR": str(multiprocess_dir)}, ["cpu_http:app"], tmp_path
+    )
+
+    assert result.returncode == 0, result.stderr
+    remaining = sorted(path.name for path in multiprocess_dir.iterdir())
+    assert remaining == ["notes.txt"]
+
+
+def test_script_leaves_multiprocess_mode_off_with_one_worker(tmp_path: Path) -> None:
+    seen = _multiprocess_dir_seen_by_uvicorn({"NUM_WORKERS": "1"}, tmp_path)
+
+    assert seen == "<unset>"
+
+
+def test_script_creates_a_new_default_folder_per_launch(tmp_path: Path) -> None:
+    first = _multiprocess_dir_seen_by_uvicorn({"NUM_WORKERS": "2"}, tmp_path / "a")
+    second = _multiprocess_dir_seen_by_uvicorn({"NUM_WORKERS": "2"}, tmp_path / "b")
+
+    assert Path(first).parent == tmp_path / "a"
+    assert Path(first).name.startswith("inference-prometheus-multiproc.")
+    assert Path(first).is_dir()
+    assert Path(second).is_dir()
+    assert first != second
+
+
+def test_script_turns_multiprocess_mode_off_when_dir_is_not_writable(
+    tmp_path: Path,
+) -> None:
+    not_a_dir = tmp_path / "file"
+    not_a_dir.write_text("data")
+
+    result = _run(
+        {"PROMETHEUS_MULTIPROC_DIR": str(not_a_dir / "metrics")},
+        ["cpu_http:app"],
+        tmp_path,
+    )
+    seen = _multiprocess_dir_seen_by_uvicorn(
+        {"PROMETHEUS_MULTIPROC_DIR": str(not_a_dir / "metrics")}, tmp_path
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "is not writable" in result.stderr
+    assert seen == "<unset>"
+
+
+def test_script_empty_multiprocess_dir_turns_multiprocess_mode_off(
+    tmp_path: Path,
+) -> None:
+    seen = _multiprocess_dir_seen_by_uvicorn({"PROMETHEUS_MULTIPROC_DIR": ""}, tmp_path)
+
+    assert seen == "<unset>"
