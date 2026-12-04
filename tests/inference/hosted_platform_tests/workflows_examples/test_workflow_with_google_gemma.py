@@ -53,6 +53,9 @@ CLASSIFICATION_WORKFLOW = {
 }
 
 
+@pytest.mark.skip(
+    reason="OpenRouter is flaky for the Gemma models: the provider returns errors."
+)
 @pytest.mark.flaky(retries=4, delay=1)
 def test_classification_workflow(
     object_detection_service_url: str,
@@ -133,6 +136,9 @@ STRUCTURED_PROMPTING_WORKFLOW = {
 }
 
 
+@pytest.mark.skip(
+    reason="OpenRouter is flaky for the Gemma models: the provider returns errors."
+)
 @pytest.mark.flaky(retries=4, delay=1)
 def test_structured_parsing_workflow(
     object_detection_service_url: str,
@@ -217,6 +223,9 @@ VLM_AS_SECONDARY_CLASSIFIER_WORKFLOW = {
 }
 
 
+@pytest.mark.skip(
+    reason="OpenRouter is flaky for the Gemma models: the provider returns errors."
+)
 @pytest.mark.flaky(retries=4, delay=1)
 def test_workflow_with_secondary_classifier(
     object_detection_service_url: str,
