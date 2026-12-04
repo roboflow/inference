@@ -10,6 +10,7 @@ from roboflow_workflows.core_steps.classical_cv.pixel_color_count.v1 import (
     PixelationCountBlockV1,
     convert_color_to_bgr_tuple,
 )
+from roboflow_workflows.errors import RuntimeInputError
 from roboflow_workflows.execution_engine.entities.base import WorkflowImageData
 from roboflow_workflows.execution_engine.entities.workload import (
     Discovery,
@@ -33,9 +34,14 @@ def _validate_channels(color_mode: ColorMode, channels: int) -> None:
     else:
         raise ValueError(f"Unsupported Pixel Color Count color mode: {color_mode!r}")
     if channels != expected_channels:
-        raise ValueError(
-            f"Pixel Color Count in {color_mode} mode expects {expected_channels} "
-            f"image channel(s), received {channels}."
+        # The caller picked a mode that does not fit the image. RuntimeInputError
+        # passes through the executor unwrapped, so servers answer HTTP 400.
+        raise RuntimeInputError(
+            public_message=(
+                f"Pixel Color Count in {color_mode} mode expects {expected_channels} "
+                f"image channel(s), received {channels}."
+            ),
+            context="workflow_execution | step_execution",
         )
 
 

@@ -9,6 +9,7 @@ from roboflow_workflows.core_steps.classical_cv.pixel_color_count.v2 import (
 from roboflow_workflows.core_steps.classical_cv.pixel_color_count.v2_tensor import (
     PixelationCountBlockV2 as TensorPixelationCountBlockV2,
 )
+from roboflow_workflows.errors import RuntimeInputError
 from roboflow_workflows.execution_engine.entities.base import (
     ImageParentMetadata,
     WorkflowImageData,
@@ -82,8 +83,11 @@ def test_pixel_color_count_rejects_mode_mismatch(
     if channels == 3:
         pixels = np.repeat(pixels[:, :, None], 3, axis=2)
     block, image = block_and_image(pixels)
-    with pytest.raises(ValueError, match=f"{color_mode} mode expects {required}"):
+    with pytest.raises(
+        RuntimeInputError, match=f"{color_mode} mode expects {required}"
+    ) as error:
         block.run(image=image, target_color="#fff", tolerance=0, color_mode=color_mode)
+    assert error.value.context == "workflow_execution | step_execution"
 
 
 @pytest.mark.parametrize("target_color", ["#f00", "(100, 100)"])

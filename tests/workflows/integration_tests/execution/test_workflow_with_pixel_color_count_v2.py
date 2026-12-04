@@ -1,5 +1,7 @@
 import numpy as np
+import pytest
 from roboflow_workflows.environment import ENABLE_TENSOR_DATA_REPRESENTATION
+from roboflow_workflows.errors import RuntimeInputError
 from roboflow_workflows.execution_engine.core import ExecutionEngine
 
 from tests.workflows.integration_tests.execution.tensor_input_utils import (
@@ -65,3 +67,50 @@ def test_workflow_counts_white_pixels_after_thresholding_grayscale() -> None:
         execution_engine.close()
 
     assert result == [{"matching_pixels_count": 4}]
+
+
+def test_workflow_reports_mode_mismatch_as_runtime_input_error() -> None:
+    """A mode that does not fit the image must surface as a client input error.
+
+    The executor wraps unknown exceptions into StepExecutionError, which servers
+    answer with HTTP 500. RuntimeInputError must pass through unwrapped so that
+    servers answer HTTP 400.
+    """
+    workflow = {
+        "version": "1.0",
+        "inputs": [{"type": "WorkflowImage", "name": "image"}],
+        "steps": [
+            {
+                "type": "roboflow_core/pixel_color_count@v2",
+                "name": "count",
+                "color_mode": "grayscale",
+                "image": "$inputs.image",
+                "target_color": "#fff",
+                "tolerance": 0,
+            },
+        ],
+        "outputs": [
+            {
+                "type": "JsonField",
+                "name": "matching_pixels_count",
+                "selector": "$steps.count.matching_pixels_count",
+            }
+        ],
+    }
+    bgr = np.zeros((2, 4, 3), dtype=np.uint8)
+    image = numpy_image_as_tensor(bgr) if ENABLE_TENSOR_DATA_REPRESENTATION else bgr
+    execution_engine = ExecutionEngine.init(
+        workflow_definition=workflow,
+        init_parameters={},
+    )
+
+    try:
+        with pytest.raises(RuntimeInputError) as error:
+            execution_engine.run(runtime_parameters={"image": image})
+    finally:
+        execution_engine.close()
+
+    assert error.value.public_message == (
+        "Pixel Color Count in grayscale mode expects 1 image channel(s), received 3."
+    )
+    assert error.value.context == "workflow_execution | step_execution"
