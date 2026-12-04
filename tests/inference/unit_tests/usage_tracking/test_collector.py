@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import json
+import logging
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -2832,6 +2833,31 @@ def test_send_usage_payload_retry_sends_identical_rows(post_mock):
     )
 
 
+class _RecordList(logging.Handler):
+    def __init__(self) -> None:
+        super().__init__(level=logging.WARNING)
+        self.records = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.records.append(record)
+
+
+@contextmanager
+def _payload_helpers_warnings():
+    # Listen on the module logger itself: whether its records reach the root
+    # logger depends on how the "inference" logger was configured.
+    payload_logger = payload_helpers.logger
+    handler = _RecordList()
+    previous_level = payload_logger.level
+    payload_logger.addHandler(handler)
+    payload_logger.setLevel(logging.WARNING)
+    try:
+        yield handler
+    finally:
+        payload_logger.removeHandler(handler)
+        payload_logger.setLevel(previous_level)
+
+
 @mock.patch("inference.usage_tracking.payload_helpers.requests.post")
 def test_send_usage_payload_settles_rows_whose_api_key_is_rejected(post_mock):
     def make_payload():
@@ -2854,17 +2880,26 @@ def test_send_usage_payload_settles_rows_whose_api_key_is_rejected(post_mock):
         headers["Authorization"].removeprefix("Bearer ")
     ]
 
-    failed_hashes = send_usage_payload(
-        payload=make_payload(),
-        api_usage_endpoint_url="https://example.com/usage",
-        hashes_to_api_keys={
-            "revoked_hash": "revoked-api-key",
-            "transient_hash": "transient-api-key",
-        },
-    )
+    with _payload_helpers_warnings() as warnings:
+        failed_hashes = send_usage_payload(
+            payload=make_payload(),
+            api_usage_endpoint_url="https://example.com/usage",
+            hashes_to_api_keys={
+                "revoked_hash": "revoked-api-key",
+                "transient_hash": "transient-api-key",
+            },
+        )
 
     assert failed_hashes == {"transient_hash"}
     assert post_mock.call_count == 2
+    # One warning for the dropped batch: it names the endpoint and the row
+    # count, and never an API key.
+    assert len(warnings.records) == 1
+    message = warnings.records[0].getMessage()
+    assert "https://example.com/usage" in message
+    assert "dropping 1 usage rows" in message
+    assert "revoked-api-key" not in message
+    assert "transient-api-key" not in message
 
 
 @mock.patch("inference.usage_tracking.payload_helpers.requests.post")
@@ -2882,14 +2917,17 @@ def test_send_usage_payload_retries_401_when_a_service_credential_was_sent(
     }
     post_mock.return_value.status_code = 401
 
-    failed_hashes = send_usage_payload(
-        payload=payload,
-        api_usage_endpoint_url="https://example.com/usage",
-        hashes_to_api_keys={"fake_hash": "fake-api-key"},
-        extra_headers={"X-External-Usage-Reporter-Access-Token": "stale-token"},
-    )
+    with _payload_helpers_warnings() as warnings:
+        failed_hashes = send_usage_payload(
+            payload=payload,
+            api_usage_endpoint_url="https://example.com/usage",
+            hashes_to_api_keys={"fake_hash": "fake-api-key"},
+            extra_headers={"X-External-Usage-Reporter-Access-Token": "stale-token"},
+        )
 
     assert failed_hashes == {"fake_hash"}
+    # A retried batch is not dropped, so the drop warning must not appear.
+    assert warnings.records == []
 
 
 def test_flush_drops_usage_rejected_for_its_api_key_and_keeps_transient_failures(
