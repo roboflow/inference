@@ -759,9 +759,6 @@ class HttpInterface(BaseInterface):
             if self.cuda_memory_reclamation_daemon is not None:
                 self.cuda_memory_reclamation_daemon.stop()
 
-        self._instrumentator = InferenceInstrumentator(
-            app, model_manager=model_manager, endpoint="/metrics"
-        )
         if LAMBDA:
             app.add_middleware(LambdaMiddleware)
         if GCP_SERVERLESS:
@@ -1581,7 +1578,6 @@ class HttpInterface(BaseInterface):
                 port=int(os.getenv("STREAM_MANAGER_PORT", "7070")),
                 operations_timeout=operations_timeout,
             )
-            self._instrumentator.set_stream_manager_client(self.stream_manager_client)
 
         def process_inference_request(
             inference_request: InferenceRequest,
@@ -2226,7 +2222,9 @@ class HttpInterface(BaseInterface):
                 "/infer/embeddings",
                 response_model=ImageEmbeddingResponse,
                 summary="Image embeddings",
-                description="Extract raw features from a ResNet, ConvNeXt, ViT or DINOv3 classification model",
+                description="Extract raw features or logits from a ResNet, ConvNeXt, ViT "
+                "or DINOv3 classification model, or raw features from a pretrained "
+                "embedding model (CLIP, DINOv2, SigLIP2)",
             )
             @with_route_exceptions
             @usage_collector("request")
@@ -4879,6 +4877,16 @@ class HttpInterface(BaseInterface):
                 max_concurrent_requests=MAX_CONCURRENT_INFERENCE_REQUESTS,
                 queue_timeout=CONCURRENT_INFERENCE_REQUESTS_QUEUE_TIMEOUT,
             )
+
+        # After the auth and limiter middleware, so the responses they send are
+        # counted (Starlette runs the last added middleware first), and before
+        # the legacy catch-all route and the root static mount, which would
+        # shadow /metrics.
+        self._instrumentator = InferenceInstrumentator(
+            app, model_manager=model_manager, endpoint="/metrics"
+        )
+        if ENABLE_STREAM_API:
+            self._instrumentator.set_stream_manager_client(self.stream_manager_client)
 
         if LEGACY_ROUTE_ENABLED:
             # Legacy object detection inference path for backwards compatibility

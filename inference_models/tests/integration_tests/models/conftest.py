@@ -256,6 +256,8 @@ YOLOV10_TRT_PACKAGE_URL = "https://storage.googleapis.com/roboflow-tests-assets/
 SAM3_PACKAGE_URL = (
     "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/sam3.zip"
 )
+DINOV2_SMALL_EMBEDDING_ONNX_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/dinov2-small-embedding-onnx.zip"
+SIGLIP2_BASE_PATCH16_224_EMBEDDING_ONNX_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/siglip2-base-patch16-224-embedding-onnx.zip"
 
 
 @pytest.fixture(scope="module")
@@ -308,6 +310,22 @@ def _download_if_not_exists(file_path: str, url: str, lock_timeout: int = 180) -
                 for chunk in response.iter_content(chunk_size=8192):
                     if chunk:
                         f.write(chunk)
+
+
+@pytest.fixture(scope="module")
+def dinov2_small_embedding_onnx_package() -> str:
+    return download_model_package(
+        model_package_zip_url=DINOV2_SMALL_EMBEDDING_ONNX_URL,
+        package_name="dinov2-small-embedding-onnx",
+    )
+
+
+@pytest.fixture(scope="module")
+def siglip2_base_patch16_224_embedding_onnx_package() -> str:
+    return download_model_package(
+        model_package_zip_url=SIGLIP2_BASE_PATCH16_224_EMBEDDING_ONNX_URL,
+        package_name="siglip2-base-patch16-224-embedding-onnx",
+    )
 
 
 @pytest.fixture(scope="module")

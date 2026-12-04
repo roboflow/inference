@@ -1,6 +1,6 @@
 [project]
 name = "inference-models"
-version = "0.41.0"
+version = "0.42.0"
 description = "The new inference engine for Computer Vision models"
 readme = "README.md"
 requires-python = ">=3.11,<3.14"
@@ -32,7 +32,7 @@ dependencies = [
   "packaging>=24.0.0",
   "rich>=14.1.0,<15.0.0",
   "pydantic>=2.11.7,<3.0.0",
-  "filelock>=3.20.3,<5.0.0",
+  "filelock>=4.2.1,<5.0.0",
   "segmentation-models-pytorch>=0.5.0,<1.0.0",
   "scikit-image>=0.24.0,<0.26.0",
   "easyocr~=1.7.2",
@@ -47,7 +47,7 @@ dependencies = [
   "pyclipper>=1.3.0,<2.0.0",
   "shapely>=2.0.0,<3.0.0",
   # transitive-dependencies pinning
-  "hydra-core>=1.3.7",
+  "hydra-core>=1.3.8",
   "urllib3>=2.8.0,<3.0.0",
   "pillow>=13.0.0,<14.0.0",
   "GitPython>=3.2.1,<4.0.0",
@@ -165,17 +165,19 @@ docs = [
   "mkdocstrings>=0.25.2,<0.31.0",
   "mkdocstrings-python>=1.10.9, <2.0.0",
   "mike>=2.0.0",
-  "mkdocs-jupyter>=0.24.3",
-  "nbconvert>=7.17.2",
+  # soupsieve>=4.0.0 (security floor, reached via nbconvert -> beautifulsoup4)
+  # needs Python>=3.11.5, so the notebook docs tooling carries the same marker.
+  "mkdocs-jupyter>=0.24.3; python_full_version >= '3.11.5'",
+  "nbconvert>=7.17.2; python_full_version >= '3.11.5'",
   "mkdocs-git-committers-plugin-2>=2.4.1; python_version >= '3.9' and python_version < '4'",
   "mkdocs-git-revision-date-localized-plugin>=1.2.4",
   "mkdocs-literate-nav~=0.6.2",
   "mkdocs-gen-files~=0.6.0",
-  "tornado>=6.5.10",
-  "mistune>=3.3.3,<4.0.0",
+  "tornado>=6.6.1",
+  "mistune>=3.3.4,<4.0.0",
   "pymdown-extensions>=11.0.0",
   "bleach>=6.4.0",
-  "soupsieve>=2.8.4,<3.0.0",
+  "soupsieve>=4.0.0,<5.0.0; python_full_version >= '3.11.5'",
 ]
 
 # JetPack 6.2 uses locally built Python 3.12 CUDA wheels. Install those

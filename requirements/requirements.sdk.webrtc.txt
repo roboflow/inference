@@ -1,3 +1,3 @@
-aiortc>=1.9.0,<1.17 # 1.17 uses VideoFrame.duration, unavailable in av==14.2.0.
-av==14.2.0 # pinning due to: https://github.com/PyAV-Org/PyAV/issues/2082
+aiortc>=1.14.0,<1.17 # floor: aiortc<1.14 requires av<15. cap: see the cryptography pin below.
+av==15.1.0 # exact pin: PyAV removes wheels of older releases from PyPI (https://github.com/PyAV-Org/PyAV/issues/2082); supervision>0.32.3 needs av>=15.1
 cryptography<51 # 51.0.0 ships OpenSSL 4.1.1, which hangs the DTLS handshake in aiortc<1.17.1. Remove once aiortc>=1.17.1 is allowed.
