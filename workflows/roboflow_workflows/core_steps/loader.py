@@ -226,6 +226,15 @@ else:
         PixelationCountBlockV1,
     )
 
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.classical_cv.pixel_color_count.v2 import (
+        PixelationCountBlockV2,
+    )
+else:
+    from roboflow_workflows.core_steps.classical_cv.pixel_color_count.v2_tensor import (
+        PixelationCountBlockV2,
+    )
+
 from roboflow_workflows.core_steps.classical_cv.sift.v1 import SIFTBlockV1
 from roboflow_workflows.core_steps.classical_cv.sift_comparison.v1 import (
     SIFTComparisonBlockV1,
@@ -456,6 +465,7 @@ else:
     )
 
 from roboflow_workflows.core_steps.fusion.image_stack.v1 import ImageStackBlockV1
+from roboflow_workflows.core_steps.fusion.image_stack.v2 import ImageStackBlockV2
 from roboflow_workflows.core_steps.fusion.video_clip_recorder.v1 import (
     VideoClipRecorderBlockV1,
     serialize_video_clip_anchor,
@@ -1338,6 +1348,15 @@ else:
         PerspectiveCorrectionBlockV1,
     )
 
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.transformations.perspective_correction.v2 import (
+        PerspectiveCorrectionBlockV2,
+    )
+else:
+    from roboflow_workflows.core_steps.transformations.perspective_correction.v2_tensor import (
+        PerspectiveCorrectionBlockV2,
+    )
+
 from roboflow_workflows.core_steps.transformations.qr_code_generator.v1 import (
     QRCodeGeneratorBlockV1,
 )
@@ -1912,6 +1931,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         SwitchCaseBlockV1,
         OpenAIDecisionsSwitchBlockV1,
         PerspectiveCorrectionBlockV1,
+        PerspectiveCorrectionBlockV2,
         DeltaFilterBlockV1,
         CameraCalibrationBlockV1,
         DynamicZonesBlockV1,
@@ -1920,6 +1940,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         FrameDelayBlockV1,
         VideoClipRecorderBlockV1,
         ImageStackBlockV1,
+        ImageStackBlockV2,
         DetectionsClassesReplacementBlockV1,
         ExpressionBlockV1,
         PropertyDefinitionBlockV1,
@@ -2022,6 +2043,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         PathDeviationAnalyticsBlockV2,
         PixelateVisualizationBlockV1,
         PixelationCountBlockV1,
+        PixelationCountBlockV2,
         PolygonVisualizationBlockV1,
         PolygonVisualizationBlockV2,
         PolygonZoneVisualizationBlockV1,
