@@ -64,6 +64,8 @@ because the Video Clip Recorder declares it as its minimum engine version.
 ### Added
 
 - Image Stack v2 retains the newest frames when its stack size decreases.
+- Pixel Color Count v2 adds explicit color and grayscale modes and rejects
+  images that do not match the selected mode.
 - Perspective Correction v2 preserves separate regions and holes when transforming
   an instance segmentation mask.
 - The OWLv2 Model block (`roboflow_core/owlv2_model@v1`) detects objects with an uploaded model and text prompts from each request.
