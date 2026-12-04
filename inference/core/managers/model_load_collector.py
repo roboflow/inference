@@ -89,14 +89,9 @@ _BODY_ROUTED_MODEL_ID_CHARACTERS = frozenset(
 
 
 def body_routed_request_path(endpoint: str, model_id: str) -> Optional[str]:
-    """Build the request path reported for an endpoint that takes its model ID
-    from the JSON body.
-
-    Queue-based serverless names the queue of such a request
-    ``<endpoint>/<model_id>``, with the model ID exactly as the client sent it,
-    and matches that name against the request paths of loaded models. The
-    producer in ``roboflow/async-serverless`` applies the same rule; keep both
-    in sync.
+    """Build the request path recorded for an endpoint that takes its model ID
+    from the JSON body: ``<endpoint>/<model_id>``, with the model ID exactly as
+    the client sent it.
 
     Args:
         endpoint: Route the request arrived on, e.g. ``/infer/embeddings``.
@@ -104,8 +99,8 @@ def body_routed_request_path(endpoint: str, model_id: str) -> Optional[str]:
 
     Returns:
         The path, or ``None`` when the model ID is not one to four segments of
-        letters, digits, ``.``, ``_`` and ``-``. The producer leaves such
-        requests on the queue named after the bare endpoint.
+        letters, digits, ``.``, ``_`` and ``-``. The caller then keeps the
+        path of the endpoint.
     """
     if len(model_id) > _BODY_ROUTED_MODEL_ID_MAX_LENGTH:
         return None

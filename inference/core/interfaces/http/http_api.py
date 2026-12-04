@@ -2269,9 +2269,8 @@ class HttpInterface(BaseInterface):
                     service_secret=service_secret,
                 )
 
-        # On queue-based serverless the other /infer/<task> routes stay off;
-        # this one is served there on request. The serverless authorization
-        # middleware checks the API key of every request.
+        # Unlike the /infer/<task> routes above, this one can be enabled on
+        # GCP_SERVERLESS deployments.
         if not LAMBDA and (
             not GCP_SERVERLESS or SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED
         ):
@@ -2294,7 +2293,7 @@ class HttpInterface(BaseInterface):
                 countinference: Optional[bool] = None,
                 service_secret: Optional[str] = None,
             ):
-                queue_path = (
+                request_path = (
                     body_routed_request_path(
                         endpoint="/infer/embeddings",
                         model_id=inference_request.model_id,
@@ -2303,8 +2302,8 @@ class HttpInterface(BaseInterface):
                     else None
                 )
                 token = (
-                    current_request_path.set(queue_path)
-                    if queue_path is not None
+                    current_request_path.set(request_path)
+                    if request_path is not None
                     else None
                 )
                 try:

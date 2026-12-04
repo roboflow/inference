@@ -225,7 +225,7 @@ def test_body_routed_request_path_appends_the_model_id_unchanged(model_id):
         "a" * 201,
     ],
 )
-def test_body_routed_request_path_rejects_ids_the_producer_does_not_route(model_id):
+def test_body_routed_request_path_rejects_malformed_model_ids(model_id):
     assert (
         body_routed_request_path(endpoint="/infer/embeddings", model_id=model_id)
         is None
@@ -275,11 +275,11 @@ def test_embedding_endpoint_is_served_on_serverless_only_when_enabled(
         (False, "dinov2/small", "/infer/embeddings"),
     ],
 )
-def test_embedding_endpoint_reports_the_serverless_queue_as_request_path(
+def test_embedding_endpoint_records_model_specific_request_path_on_serverless(
     monkeypatch, serverless, model_id, expected_path
 ):
-    # The app is built without the serverless authorization middleware; only
-    # the handler runs in serverless mode.
+    # The app is built without GCP_SERVERLESS to skip its authorization
+    # middleware; only the handler sees the flag.
     http_api, interface, manager = _embedding_interface(
         monkeypatch, serverless=False, endpoint_enabled=False
     )
