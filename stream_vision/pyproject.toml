@@ -46,3 +46,11 @@ build-backend = "setuptools.build_meta"
 [tool.setuptools.packages.find]
 include = ["streamvision*"]
 exclude = ["tests*", "build_scripts*", "scripts*"]
+
+[tool.uv]
+# TEMPORARY (Python 3.14 rollout): uv.lock covers Python < 3.14 only.
+# The newest roboflow-workflows on PyPI still requires Python < 3.14, so the
+# Python 3.14 part of the lock cannot be resolved yet. Remove this once a
+# roboflow-workflows release that supports Python 3.14 is on PyPI, bump the
+# `roboflow-workflows>=` floor above to that release, and run `uv lock`.
+environments = ["python_version < '3.14'"]

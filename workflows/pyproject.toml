@@ -84,3 +84,11 @@ roboflow_workflows = [
   "core_steps/visualizations/common/fonts/assets/*/*",
   "core_steps/visualizations/common/fonts/README.md",
 ]
+
+[tool.uv]
+# TEMPORARY (Python 3.14 rollout): uv.lock covers Python < 3.14 only.
+# The newest inference-models on PyPI still requires Python < 3.14, so the
+# Python 3.14 part of the lock cannot be resolved yet. Remove this once an
+# inference-models release that supports Python 3.14 is on PyPI, bump the
+# `inference-models>=` floor above to that release, and run `uv lock`.
+environments = ["python_version < '3.14'"]
