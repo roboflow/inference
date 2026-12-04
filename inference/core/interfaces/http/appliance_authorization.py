@@ -11,6 +11,7 @@ The module is used only when ``ON_PREMISE_APPLIANCE`` is on.
 """
 
 import asyncio
+import math
 import time
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Dict, Optional
@@ -344,7 +345,7 @@ def _credits(value: Any) -> Optional[str]:
         number = float(value)
     except (ValueError, OverflowError):
         return None
-    if number != number or number < 0:
+    if not math.isfinite(number) or number < 0:
         return None
 
     return f"{number:g}"
