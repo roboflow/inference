@@ -342,7 +342,7 @@ def _credits(value: Any) -> Optional[str]:
         return None
     try:
         number = float(value)
-    except ValueError:
+    except (ValueError, OverflowError):
         return None
     if number != number or number < 0:
         return None
