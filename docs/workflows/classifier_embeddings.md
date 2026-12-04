@@ -6,7 +6,7 @@ or a pretrained alias: `resnet18`, `resnet34`, `resnet50`, or `resnet101`.
 Pretrained aliases use the `inference-models` package registry; enable
 `USE_INFERENCE_MODELS=True` on deployments using the legacy model loader.
 
-Supported model families are Roboflow ResNet, ViT, and DINOv3 classifiers, including
+Supported model families are Roboflow ResNet, ConvNeXt, ViT, and DINOv3 classifiers, including
 single-label and multi-label models. The block preserves trained weights, pooling,
 internal layer normalization, and the model's original image preprocessing. It
 does not add L2 normalization. The `output_type` parameter selects:
@@ -18,8 +18,7 @@ does not add L2 normalization. The `output_type` parameter selects:
   These values are not probabilities. Exports that already return logits retain
   that output; exports with a final activation have that activation removed.
 
-Other classifier families, including ConvNeXt and YOLO classifiers, are not
-supported by this initial release.
+Other classifier families, including YOLO classifiers, are not supported.
 
 ```json
 {
@@ -147,3 +146,28 @@ logits = model.embed_images(images, output_type="logits", input_color_format="bg
 Nearest-centroid scoring, versioned reference storage, tile aggregation, and
 green/yellow/red thresholds remain downstream. The existing Identify Outliers
 block uses a rolling baseline and does not reproduce fixed known-style centroids.
+
+## Pretrained embedding models
+
+`POST /infer/embeddings` also serves pretrained backbones that have no
+classification head. Set `model_id` to one of:
+
+| Model ID | Dimension | Feature definition |
+|----------|-----------|--------------------|
+| `dinov2/small` | 384 | `dinov2-cls-token@v1` |
+| `siglip2/base-patch16-224` | 768 | `siglip2-pooler-output@v1` |
+| `clip/<version>`, such as `clip/ViT-B-32` | 512 for ViT-B | `clip-image-embeds@v1` |
+
+They need `USE_INFERENCE_MODELS=True`; set
+`CORE_MODEL_PRETRAINED_IMAGE_EMBEDDINGS_ENABLED=False` to turn off DINOv2 and
+SigLIP2, and `CORE_MODEL_CLIP_ENABLED=False` for CLIP. CLIP returns its
+projected image embedding. Vectors are raw model output, not normalised:
+L2-normalise them before cosine similarity. Only `feature_vector` exists for
+these models; `logits` returns HTTP 400. Request preprocessing overrides other
+than auto-orientation do not apply, because the model's own preprocessing is
+fixed.
+
+`embedding_info.preprocessing` reports that preprocessing, and
+`embedding_info.space_id` identifies the space: it changes whenever the model,
+feature definition, dimension, normalization or preprocessing changes. Compare
+or index together only vectors with the same `space_id`.

@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 import numpy as np
 import pytest
+from pydantic import ValidationError
 from roboflow_workflows.core_steps.models.foundation.anthropic_claude.v5 import (
     AnthropicClaudeBlockV5,
     BlockManifest,
@@ -81,7 +82,7 @@ def _run_block(
             prompt=prompt,
             output_structure=None,
             classes=classes,
-            model_version="claude-sonnet-4-5",
+            model_version="claude-sonnet-4-6",
             max_tokens=None,
             temperature=None,
             extended_thinking=None,
@@ -344,7 +345,7 @@ from roboflow_workflows.core_steps.models.foundation.anthropic_claude.v5 import 
     execute_claude_request,
 )
 
-LEGACY_MODEL = "claude-sonnet-4-5"
+LEGACY_MODEL = "claude-sonnet-4-6"
 NEW_GENERATION_MODEL = "claude-opus-4-7"
 ANTHROPIC_CLIENT_SEAM = (
     "roboflow_workflows.core_steps.models.foundation.anthropic_claude.v5"
@@ -440,3 +441,41 @@ def test_direct_request_translates_controls_for_new_generation_model() -> None:
     assert no_thinking_kwargs["model"] == NEW_GENERATION_MODEL
     assert thinking_kwargs["thinking"] == {"type": "adaptive"}
     assert thinking_kwargs["max_tokens"] == MAX_OUTPUT_TOKENS[NEW_GENERATION_MODEL]
+
+
+def test_v5_default_model_version_is_claude_sonnet_5_5() -> None:
+    # Claude Sonnet 4.5 (claude-sonnet-4-5-20250929) is retired on 2026-11-30;
+    # https://platform.claude.com/docs/en/about-claude/model-deprecations
+    specification = {
+        "type": "roboflow_core/anthropic_claude@v5",
+        "name": "step_1",
+        "images": "$inputs.image",
+        "task_type": "unconstrained",
+        "prompt": "This is my prompt",
+        "api_key": "$inputs.anthropic_api_key",
+    }
+
+    result = BlockManifest.model_validate(specification)
+
+    assert result.model_version == "claude-sonnet-5-5"
+    assert EXACT_MODEL_VERSIONS[result.model_version] == "claude-sonnet-5-5"
+
+
+def test_v5_rejects_retired_claude_sonnet_4_5() -> None:
+    # given
+    specification = {
+        "type": "roboflow_core/anthropic_claude@v5",
+        "name": "step_1",
+        "images": "$inputs.image",
+        "task_type": "unconstrained",
+        "prompt": "This is my prompt",
+        "api_key": "$inputs.anthropic_api_key",
+        "model_version": "claude-sonnet-4-5",
+    }
+
+    # when
+    with pytest.raises(ValidationError):
+        _ = BlockManifest.model_validate(specification)
+
+    # then
+    assert "claude-sonnet-4-5" not in EXACT_MODEL_VERSIONS

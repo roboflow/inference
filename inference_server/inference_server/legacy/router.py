@@ -39,6 +39,7 @@ from inference_server.legacy.active_learning_registration import register_infere
 from inference_server.legacy.bridge import (
     LegacyModelBridge,
     Route,
+    is_pretrained_image_embedding_model,
     request_alias_for,
     requested_model_id_for,
     resolved_model_for,
@@ -88,6 +89,7 @@ from inference_server.legacy.entities import (
     ObjectDetectionInferenceResponse,
     OCRInferenceResponse,
     OwlV2InferenceRequest,
+    OwlV2TextInferenceRequest,
     PerceptionEncoderCompareRequest,
     PerceptionEncoderCompareResponse,
     PerceptionEncoderEmbeddingResponse,
@@ -114,6 +116,7 @@ from inference_server.legacy.entities import (
     YOLOWorldInferenceRequest,
 )
 from inference_server.legacy.errors import (
+    SERVICE_MISCONFIGURATION_MESSAGE,
     LegacyHTTPError,
     MissingServiceSecretError,
     redact_text,
@@ -122,6 +125,7 @@ from inference_server.legacy.errors import (
 from inference_server.legacy.telemetry_recording import record_telemetry
 from inference_server.legacy.translation import (
     IMAGE_EMBEDDING_TASK_TYPES,
+    PRETRAINED_IMAGE_EMBEDDING_TASK_TYPE,
     build_embedding_calls,
     build_few_shot_params,
     build_image_embedding_params,
@@ -146,7 +150,10 @@ from inference_server.legacy.translation import (
     repack_text_ocr_response,
     repack_vlm_response,
     requested_open_vocabulary_classes,
+    require_feature_vector_output,
     resolve_request_action,
+    text_image_embeddings_enabled,
+    text_image_embeddings_for,
 )
 from inference_server.legacy.visualization import (
     encode_image_to_jpeg_bytes,
@@ -230,7 +237,9 @@ SAM3_BINARY_REMOTE_UNSUPPORTED_MESSAGE = (
 )
 _DEPTH_SINGLE_IMAGE_MESSAGE = "Depth estimation accepts a single image."
 _IMAGE_EMBEDDINGS_UNSUPPORTED_MESSAGE = (
-    "Image embeddings require a ResNet, ViT or DINOv3 classifier."
+    "Image embeddings require a ResNet, ConvNeXt, ViT or DINOv3 "
+    "classifier, or a pretrained embedding model (CLIP, "
+    "DINOv2, SigLIP2)."
 )
 FINE_TUNED_SAM3_DEPLOYMENT_ERROR = (
     "Fine-tuned SAM 3 models are not supported on Serverless. "
@@ -735,7 +744,9 @@ async def infer_classification(
     "/infer/embeddings",
     response_model=ImageEmbeddingResponse,
     summary="Image embeddings",
-    description="Extract raw features from a ResNet, ViT or DINOv3 classification model",
+    description="Extract raw features or logits from a ResNet, ConvNeXt, ViT or "
+    "DINOv3 classification model, or raw features from a pretrained embedding "
+    "model (CLIP, DINOv2, SigLIP2)",
     response_model_exclude_none=True,
 )
 @with_legacy_errors
@@ -748,12 +759,34 @@ async def infer_embeddings(
 ) -> Response:
     api_key = resolve_api_key(request, api_key, inference_request.api_key)
     inference_request.api_key = api_key
+
     instance = capability_instance([IMAGE_EMBEDDINGS], inference_request.output_type)
+    action = IMAGE_EMBEDDINGS_ACTION
+    text_image = text_image_embeddings_for(inference_request.model_id)
+    if text_image is not None and text_image.action is not None:
+        # AutoModel refuses CLIP the image-embeddings capability.
+        instance = ""
+        action = text_image.action
+
     task_type = await bridge.stat_task_type(
         inference_request.model_id, api_key, instance
     )
     if task_type is not None and task_type not in IMAGE_EMBEDDING_TASK_TYPES:
         raise LegacyHTTPError(501, _IMAGE_EMBEDDINGS_UNSUPPORTED_MESSAGE)
+
+    if text_image is not None:
+        if not text_image_embeddings_enabled(text_image):
+            raise LegacyHTTPError(500, SERVICE_MISCONFIGURATION_MESSAGE)
+
+        if text_image.action is None:
+            raise LegacyHTTPError(501, _IMAGE_EMBEDDINGS_UNSUPPORTED_MESSAGE)
+
+    # Offline the registry reports no task type; legacy still knows these full ids.
+    pretrained = task_type == PRETRAINED_IMAGE_EMBEDDING_TASK_TYPE or (
+        is_pretrained_image_embedding_model(inference_request.model_id)
+    )
+    if text_image is not None or pretrained:
+        require_feature_vector_output(inference_request.output_type)
 
     alias = request_alias_for(inference_request.model_id)
     row_key = registration_key(inference_request.model_id, instance)
@@ -766,10 +799,12 @@ async def infer_embeddings(
         instance=instance,
     )
     bridge.record_request(route, row_key, request.scope["path"], alias=alias)
-    if route.is_stub:
+    if route.is_stub or (text_image is not None and action not in route.actions):
         raise LegacyHTTPError(501, _IMAGE_EMBEDDINGS_UNSUPPORTED_MESSAGE)
 
-    response = await _embed_images(inference_request, bridge, route, api_key)
+    response = await _embed_images(
+        inference_request, bridge, route, api_key, action=action
+    )
 
     return orjson_response(response)
 
@@ -779,6 +814,8 @@ async def _embed_images(
     bridge: LegacyModelBridge,
     route: Route,
     api_key: Optional[str],
+    *,
+    action: str,
 ) -> ImageEmbeddingResponse:
     images, _ = as_image_list(inference_request.image)
     started = time.perf_counter()
@@ -795,7 +832,7 @@ async def _embed_images(
     results = await bridge.infer(
         route,
         api_key,
-        IMAGE_EMBEDDINGS_ACTION,
+        action,
         payloads,
         params,
         model_monitoring=_model_monitoring_enabled(inference_request),
@@ -902,6 +939,7 @@ async def _classify_and_repack(
         video_type=inference_request.video.type,
         video_value=inference_request.video.value,
         class_filter=inference_request.class_filter or None,
+        confidence=inference_request.confidence,
     )
     response.time = time.perf_counter() - started
     response.inference_id = inference_request.id
@@ -940,16 +978,20 @@ async def infer_sam3_3d(request: Request) -> Response:
     response_model=Union[
         ObjectDetectionInferenceResponse, List[ObjectDetectionInferenceResponse]
     ],
-    summary="Owlv2 image prompting",
-    description="Run the google owlv2 model to few-shot object detect",
+    summary="OWLv2 object detection",
+    description="Detect with text queries and a pretrained or uploaded OWLv2 model, or with visual examples and a core OWLv2 model.",
 )
 @with_legacy_errors
 @report_request_usage
 async def infer_owlv2(
     request: Request,
-    inference_request: OwlV2InferenceRequest,
+    inference_request: Union[OwlV2InferenceRequest, OwlV2TextInferenceRequest],
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Any:
+    if isinstance(inference_request, OwlV2TextInferenceRequest):
+        return await _run_open_vocabulary_detection(
+            request, inference_request, bridge, "owlv2"
+        )
     return await _run_few_shot_detection(request, inference_request, bridge, "owlv2")
 
 
@@ -1108,24 +1150,32 @@ async def legacy_infer_from_request(
         model_id, resolved_key, row_key=model_id, path=request.scope["path"]
     )
     bridge.record_request(route, model_id, request.scope["path"])
+    if isinstance(confidence, (int, float)) and confidence >= 1:
+        confidence /= 100
+
     if route.task_type == ACTION_RECOGNITION_TASK and not route.is_stub:
-        inference_request = ActionRecognitionInferenceRequest(
-            api_key=resolved_key,
-            model_id=model_id,
-            video=InferenceRequestVideo(
-                type=request_image.type, value=request_image.value
-            ),
-            class_filter=_parse_legacy_class_filter(class_filter),
-        )
+        try:
+            inference_request = ActionRecognitionInferenceRequest(
+                api_key=resolved_key,
+                model_id=model_id,
+                video=InferenceRequestVideo(
+                    type=request_image.type, value=request_image.value
+                ),
+                class_filter=_parse_legacy_class_filter(class_filter),
+                confidence=confidence if "confidence" in request.query_params else None,
+            )
+        except ValidationError as error:
+            raise LegacyHTTPError(400, str(error)) from error
+
         http_response = await _classify_and_repack(inference_request, bridge, route)
 
         return http_response
 
-    if isinstance(confidence, (int, float)):
-        if confidence >= 1:
-            confidence /= 100
-        if confidence < configuration.CONFIDENCE_LOWER_BOUND_OOM_PREVENTION:
-            confidence = configuration.CONFIDENCE_LOWER_BOUND_OOM_PREVENTION
+    if (
+        isinstance(confidence, (int, float))
+        and confidence < configuration.CONFIDENCE_LOWER_BOUND_OOM_PREVENTION
+    ):
+        confidence = configuration.CONFIDENCE_LOWER_BOUND_OOM_PREVENTION
     if overlap >= 1:
         overlap /= 100
     request_type = ObjectDetectionInferenceRequest
@@ -1202,10 +1252,19 @@ async def _resolve_core_model(
         request, request.query_params.get("api_key"), inference_request.api_key
     )
     inference_request.api_key = api_key
-    core_model_id = f"{core}/{getattr(inference_request, f'{core}_version_id')}"
+    if isinstance(inference_request, OwlV2TextInferenceRequest):
+        core_model_id = inference_request.model_id
+    else:
+        core_model_id = f"{core}/{getattr(inference_request, f'{core}_version_id')}"
     route = await bridge.resolve(
         core_model_id, api_key, row_key=core_model_id, path=request.scope["path"]
     )
+    if (
+        isinstance(inference_request, OwlV2TextInferenceRequest)
+        and route.model_architecture != "owlv2"
+        and route.model_class_name != "OWLv2HF"
+    ):
+        raise LegacyHTTPError(400, "Expected an OWLv2 model.")
     bridge.record_request(route, core_model_id, request.scope["path"])
     return route, core_model_id, api_key
 

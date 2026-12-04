@@ -31,7 +31,7 @@ Pre-built experimental Docker images are available on Docker Hub under the `robo
 | Image Tag | JetPack Version | Status |
 |-----------|----------------|--------|
 | `roboflow/roboflow-inference-server-jetson-5.1.1:0.62.5-experimental` | JetPack 5.1 (L4T 35.2.1) | ✋ Manual (experimental) |
-| `roboflow/inference-exp:jp61-*` | JetPack 6.1 (L4T 36.x) | 🚧 In development |
+| `roboflow/roboflow-inference-server-jetson-6.2.0:1.9.0-py3.12-test` | JetPack 6.2 (L4T 36.4) | Python 3.12 test image |
 
 !!! note "Image Status"
     - 🤖 **Automated** - Built automatically on releases and main branch pushes
