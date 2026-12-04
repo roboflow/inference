@@ -1216,7 +1216,9 @@ class OPCWriterSinkBlockV1(WorkflowBlock):
         thread_pool_executor: Optional[ThreadPoolExecutor],
         disable_sinks: bool = False,
     ):
-        opc_compatibility.ensure_opc_ua_client_supported(block_name="OPC UA Writer")
+        # A disabled sink never connects, so it stays usable on every interpreter.
+        if not disable_sinks:
+            opc_compatibility.ensure_opc_ua_client_supported(block_name="OPC UA Writer")
         self._background_tasks = background_tasks
         self._thread_pool_executor = thread_pool_executor
         self._disable_sinks = disable_sinks

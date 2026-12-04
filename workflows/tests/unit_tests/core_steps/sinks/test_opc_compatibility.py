@@ -73,3 +73,15 @@ def test_opc_blocks_refuse_to_initialise_when_client_is_not_supported(
         OPCWriterSinkBlockV1(
             background_tasks=None, thread_pool_executor=None, disable_sinks=False
         )
+
+
+def test_disabled_opc_writer_initialises_when_client_is_not_supported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # given
+    monkeypatch.setattr(opc_compatibility, "opc_ua_client_supported", lambda: False)
+
+    # when / then - a disabled sink never connects, so there is nothing to refuse
+    OPCWriterSinkBlockV1(
+        background_tasks=None, thread_pool_executor=None, disable_sinks=True
+    )
