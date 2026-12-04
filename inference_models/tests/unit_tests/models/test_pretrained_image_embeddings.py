@@ -2,6 +2,7 @@ import json
 
 import numpy as np
 import onnx
+import onnxruntime
 import pytest
 import torch
 from onnx import helper, numpy_helper
@@ -54,6 +55,7 @@ def build_graph(
     dtype=np.float32,
     image_size=(16, 16),
     external_data=False,
+    batch_dim="batch",
 ):
     """Token j of image i is the channel means of image i times weight block j;
     the pooled output is the mean over tokens."""
@@ -79,17 +81,17 @@ def build_graph(
         name="embeddings",
         inputs=[
             helper.make_tensor_value_info(
-                "pixel_values", element_type, ["batch", 3, height, width]
+                "pixel_values", element_type, [batch_dim, 3, height, width]
             )
         ],
         outputs=[
             helper.make_tensor_value_info(
                 "last_hidden_state",
                 element_type,
-                ["batch", TOKENS, DIMENSION],
+                [batch_dim, TOKENS, DIMENSION],
             ),
             helper.make_tensor_value_info(
-                "pooler_output", element_type, ["batch", DIMENSION]
+                "pooler_output", element_type, [batch_dim, DIMENSION]
             ),
         ],
         initializer=[
@@ -122,6 +124,7 @@ def write_package(
     token_index=0,
     dimension=DIMENSION,
     preprocessor=SMALL_PREPROCESSOR,
+    feature_definition="test-cls-token@v1",
     **graph_kwargs,
 ):
     directory.mkdir(exist_ok=True)
@@ -133,7 +136,7 @@ def write_package(
                 "output_name": output_name,
                 "token_index": token_index,
                 "dimension": dimension,
-                "feature_definition": "test-cls-token@v1",
+                "feature_definition": feature_definition,
                 "source": None,
             }
         )
@@ -141,14 +144,16 @@ def write_package(
     return weight
 
 
-def load(directory, **kwargs):
+def load(directory, *, providers=None, **kwargs):
     from inference_models.models.pretrained_image_embeddings.pretrained_image_embeddings_onnx import (
         PretrainedImageEmbeddingOnnx,
     )
 
     return PretrainedImageEmbeddingOnnx.from_pretrained(
         str(directory),
-        onnx_execution_providers=["CPUExecutionProvider"],
+        onnx_execution_providers=(
+            ["CPUExecutionProvider"] if providers is None else providers
+        ),
         device=torch.device("cpu"),
         **kwargs,
     )
@@ -205,9 +210,90 @@ def test_fp16_graph_produces_float32_embeddings(tmp_path):
     )
 
 
-def test_batches_beyond_max_batch_size_run_in_chunks(tmp_path):
-    weight = write_package(tmp_path)
-    model = load(tmp_path, max_batch_size=2)
+COREML = "CoreMLExecutionProvider"
+CPU = "CPUExecutionProvider"
+SIGLIP2 = "siglip2-pooler-output@v1"
+
+
+@pytest.mark.parametrize(
+    "feature,providers,coreml_available,batch_dim,expected_batch_sizes",
+    [
+        pytest.param(SIGLIP2, [COREML, CPU], True, "batch", [1] * 5, id="coreml"),
+        pytest.param(SIGLIP2, [CPU], False, "batch", [2, 2, 1], id="cpu"),
+        pytest.param(
+            "dinov2-cls-token@v1", [COREML, CPU], True, "batch", [2, 2, 1], id="dinov2"
+        ),
+        pytest.param(SIGLIP2, [CPU, COREML], True, "batch", [2, 2, 1], id="cpu-first"),
+        pytest.param(
+            SIGLIP2, [COREML, CPU], False, "batch", [2, 2, 1], id="cpu-fallback"
+        ),
+        pytest.param(SIGLIP2, [COREML, CPU], True, 2, [2, 2, 2], id="fixed-batch"),
+        pytest.param(
+            SIGLIP2,
+            [(COREML, {"RequireStaticInputShapes": "1"})],
+            True,
+            "batch",
+            [2, 2, 1],
+            id="static-only",
+        ),
+        pytest.param(
+            SIGLIP2,
+            [(COREML, {"ModelFormat": "MLProgram"})],
+            True,
+            "batch",
+            [2, 2, 1],
+            id="mlprogram",
+        ),
+        pytest.param(
+            SIGLIP2,
+            [(COREML, {"MLComputeUnits": "CPUOnly"})],
+            True,
+            "batch",
+            [2, 2, 1],
+            id="coreml-cpu",
+        ),
+        pytest.param(
+            SIGLIP2,
+            [(COREML, {"MLComputeUnits": "CPUAndNeuralEngine"})],
+            True,
+            "batch",
+            [2, 2, 1],
+            id="coreml-ane",
+        ),
+        pytest.param(
+            SIGLIP2,
+            [(COREML, {"MLComputeUnits": "CPUAndGPU"})],
+            True,
+            "batch",
+            [1] * 5,
+            id="coreml-gpu",
+        ),
+    ],
+)
+def test_batches_beyond_max_batch_size_run_in_chunks(
+    tmp_path,
+    monkeypatch,
+    feature,
+    providers,
+    coreml_available,
+    batch_dim,
+    expected_batch_sizes,
+):
+    weight = write_package(tmp_path, feature_definition=feature, batch_dim=batch_dim)
+    from inference_models.models.pretrained_image_embeddings import (
+        pretrained_image_embeddings_onnx as embeddings_onnx,
+    )
+
+    # Execute the graph on CPU even when simulating CoreML availability on CI.
+    def cpu_session(model_path, providers):
+        session = onnxruntime.InferenceSession(model_path, providers=[CPU])
+        if coreml_available:
+            names = [p[0] if isinstance(p, tuple) else p for p in providers]
+            monkeypatch.setattr(session, "get_providers", lambda: names)
+        return session
+
+    monkeypatch.setattr(embeddings_onnx, "create_onnx_inference_session", cpu_session)
+    model = load(tmp_path, providers=providers, max_batch_size=2)
     batch_sizes = []
     run = model._session.run
 
@@ -220,7 +306,7 @@ def test_batches_beyond_max_batch_size_run_in_chunks(tmp_path):
 
     embeddings = model.embed_images(images)
 
-    assert batch_sizes == [2, 2, 1]
+    assert batch_sizes == expected_batch_sizes
     torch.testing.assert_close(
         embeddings, expected_embeddings(model, weight, images, token_index=0)
     )
