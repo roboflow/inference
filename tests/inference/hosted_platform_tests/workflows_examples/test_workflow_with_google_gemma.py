@@ -281,7 +281,7 @@ UNCONSTRAINED_WORKFLOW_V5 = {
 
 
 @pytest.mark.skip(
-    reason="The same block call failed in CI on main: OpenRouter answered 502 for the default Gemma model."
+    reason="The OpenRouter provider of the default Gemma model is down (502). Re-enable once it serves again."
 )
 @pytest.mark.flaky(retries=4, delay=1)
 def test_unconstrained_prompt_workflow_v5(
@@ -348,7 +348,7 @@ OBJECT_DETECTION_WORKFLOW_V5 = {
 
 
 @pytest.mark.skip(
-    reason="The same block call failed in CI on main: OpenRouter answered 502 for the default Gemma model."
+    reason="The OpenRouter provider of the default Gemma model is down (502). Re-enable once it serves again."
 )
 @pytest.mark.flaky(retries=4, delay=1)
 def test_object_detection_workflow_v5(
