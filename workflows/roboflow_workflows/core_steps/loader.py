@@ -1318,6 +1318,15 @@ else:
         PerspectiveCorrectionBlockV1,
     )
 
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.transformations.perspective_correction.v2 import (
+        PerspectiveCorrectionBlockV2,
+    )
+else:
+    from roboflow_workflows.core_steps.transformations.perspective_correction.v2_tensor import (
+        PerspectiveCorrectionBlockV2,
+    )
+
 from roboflow_workflows.core_steps.transformations.qr_code_generator.v1 import (
     QRCodeGeneratorBlockV1,
 )
@@ -1892,6 +1901,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         SwitchCaseBlockV1,
         OpenAIDecisionsSwitchBlockV1,
         PerspectiveCorrectionBlockV1,
+        PerspectiveCorrectionBlockV2,
         DeltaFilterBlockV1,
         CameraCalibrationBlockV1,
         DynamicZonesBlockV1,

@@ -63,6 +63,8 @@ because the Video Clip Recorder declares it as its minimum engine version.
 
 ### Added
 
+- Perspective Correction v2 preserves separate regions and holes when transforming
+  an instance segmentation mask.
 - The OWLv2 Model block (`roboflow_core/owlv2_model@v1`) detects objects with an uploaded model and text prompts from each request.
   Local execution calls `ModelsProvider.run_owlv2_text`. Remote execution calls `InferenceHTTPClient.infer_from_owlv2`.
 - **Video Clip Recorder** (`roboflow_core/video_clip_recorder@v1`). Keeps a rolling
