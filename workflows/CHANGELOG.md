@@ -130,6 +130,8 @@ because the Video Clip Recorder declares it as its minimum engine version.
 
 ### Fixed
 
+- The Local File Sink and S3 Sink now give successive writes in the same
+  process distinct timestamped names, even when the system clock repeats.
 - A video clip whose uploader worker thread cannot start completes at once as
   `upload_failed`. Its admission ticket and capture are released, and the next
   clip still uploads.
