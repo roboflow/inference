@@ -82,10 +82,13 @@ _EXEMPT_METHODS = frozenset({"OPTIONS"})
 # not own it. /model/remove, /model/clear and /clear_cache remove models that
 # other workspaces loaded. /notebook/start gives the server notebook token
 # (NOTEBOOK_ENABLED). /logs returns the server log lines of every workspace
-# (ENABLE_IN_MEMORY_LOGS).
+# (ENABLE_IN_MEMORY_LOGS). The stream pipeline routes (ENABLE_STREAM_API) list,
+# read, pause, resume and stop the pipelines of every workspace by pipeline id
+# only, and a new pipeline would be one that other keys can then manage.
 _GLOBAL_MANAGEMENT_PATHS = frozenset(
     {"/model/remove", "/model/clear", "/clear_cache", "/notebook/start", "/logs"}
 )
+_GLOBAL_MANAGEMENT_PATH_PREFIXES = ("/inference_pipelines/",)
 
 
 @dataclass(frozen=True)
@@ -346,11 +349,15 @@ def request_is_global_management(request: Request) -> bool:
 
     Returns:
         True for the routes that remove one loaded model by id or all loaded
-        models, start the server notebook, or read the server logs. In
-        appliance mode no workspace key may call them.
+        models, start the server notebook, read the server logs, or start,
+        list, read or control stream pipelines. In appliance mode no workspace
+        key may call them.
     """
     # Raw ASGI path, as in request_skips_api_key_check.
-    return request.scope["path"] in _GLOBAL_MANAGEMENT_PATHS
+    path = request.scope["path"]
+    return path in _GLOBAL_MANAGEMENT_PATHS or path.startswith(
+        _GLOBAL_MANAGEMENT_PATH_PREFIXES
+    )
 
 
 async def request_skips_api_key_check(request: Request) -> bool:

@@ -29,6 +29,7 @@ from inference.core.interfaces.http.appliance_authorization import (
     ApplianceKeyAuthorizer,
     ConflictingApiKeysError,
     read_request_api_key,
+    request_is_global_management,
     request_skips_api_key_check,
 )
 from inference.core.roboflow_api import ServerlessUsageCheckResponse
@@ -527,6 +528,80 @@ def test_workspace_key_cannot_read_server_wide_notebook_or_logs(
     lookup.assert_awaited_once_with(api_key=API_KEY)
     start_notebook.assert_not_called()
     get_recent_logs.assert_not_called()
+
+
+STREAM_PIPELINE_ROUTES = [
+    ("GET", "/inference_pipelines/list"),
+    ("GET", "/inference_pipelines/pipeline-of-b/status"),
+    ("POST", "/inference_pipelines/initialise"),
+    ("POST", "/inference_pipelines/initialise_webrtc"),
+    ("POST", "/inference_pipelines/pipeline-of-b/pause"),
+    ("POST", "/inference_pipelines/pipeline-of-b/resume"),
+    ("POST", "/inference_pipelines/pipeline-of-b/terminate"),
+    ("GET", "/inference_pipelines/pipeline-of-b/consume"),
+]
+STREAM_MANAGER_OPERATIONS = [
+    "list_pipelines",
+    "get_status",
+    "initialise_pipeline",
+    "initialise_webrtc_pipeline",
+    "pause_pipeline",
+    "resume_pipeline",
+    "terminate_pipeline",
+    "consume_pipeline_result",
+]
+
+
+@pytest.mark.parametrize("method, path", STREAM_PIPELINE_ROUTES)
+def test_workspace_keys_cannot_manage_stream_pipelines(
+    monkeypatch, method, path
+) -> None:
+    # Pipelines are kept by id only, with no owning workspace, so a key of
+    # workspace A must not list, read or control a pipeline of workspace B.
+    stream_manager = AsyncMock()
+    monkeypatch.setattr(http_api, "ENABLE_STREAM_API", True)
+    monkeypatch.setattr(
+        http_api.StreamManagerClient, "init", MagicMock(return_value=stream_manager)
+    )
+    workspaces_by_key = {"key-of-a": "workspace-a", "key-of-b": "workspace-b"}
+
+    async def usage_check(api_key: str) -> ServerlessUsageCheckResponse:
+        return _under_cap(workspace_id=workspaces_by_key[api_key])
+
+    lookup = AsyncMock(side_effect=usage_check)
+    interface = _build_appliance_interface(monkeypatch, lookup)
+
+    with TestClient(interface.app) as client:
+        responses = [
+            client.request(method, path, params={"api_key": api_key}, json={})
+            for api_key in workspaces_by_key
+        ]
+
+    for response in responses:
+        assert response.status_code == 403
+        assert response.json() == {
+            "status": 403,
+            "message": GLOBAL_MANAGEMENT_ROUTE_MESSAGE,
+        }
+    assert lookup.await_count == 2
+    for operation in STREAM_MANAGER_OPERATIONS:
+        getattr(stream_manager, operation).assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "path, expected",
+    [
+        ("/inference_pipelines/list", True),
+        ("/inference_pipelines/pipeline-of-b/terminate", True),
+        ("/model/clear", True),
+        ("/inference_pipelines_report", False),
+        ("/infer/object_detection", False),
+    ],
+)
+def test_global_management_routes_include_every_stream_pipeline_route(
+    path, expected
+) -> None:
+    assert request_is_global_management(_request("GET", path)) is expected
 
 
 def test_no_answer_or_log_line_contains_the_key(monkeypatch, caplog) -> None:
