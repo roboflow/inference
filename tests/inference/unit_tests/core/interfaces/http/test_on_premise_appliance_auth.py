@@ -980,6 +980,37 @@ def test_quota_message_leaves_out_amounts_the_api_did_not_send() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    "workspace_id",
+    [f"workspace-a {API_KEY}", "workspace-a\r\nX-Injected: 1"],
+)
+def test_quota_message_leaves_out_a_workspace_id_that_is_not_a_slug(
+    workspace_id,
+) -> None:
+    over_cap = ServerlessUsageCheckResponse(
+        status_code=402,
+        workspace_id=workspace_id,
+        under_cap=False,
+        error={"reason": "credit_cap_exceeded"},
+    )
+    authorizer = ApplianceKeyAuthorizer(
+        AsyncMock(return_value=over_cap),
+        ttl_seconds=300,
+        negative_ttl_seconds=30,
+        max_size=10,
+        lookup_timeout_seconds=5,
+        max_concurrent_lookups=8,
+    )
+
+    decision = asyncio.run(authorizer.authorize(API_KEY))
+
+    assert decision.status_code == 403
+    assert decision.message == (
+        "The workspace has used its inference quota. Ask your organization "
+        "administrator to raise the workspace quota."
+    )
+
+
 def test_authorizer_answers_503_when_the_usage_check_is_slow() -> None:
     async def hung_usage_check(api_key: str) -> ServerlessUsageCheckResponse:
         await asyncio.sleep(10)

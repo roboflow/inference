@@ -312,11 +312,15 @@ def _appliance_api_unavailable(*, error_type: str) -> ApplianceKeyDecision:
 def _quota_refusal_message(*, workspace_id: Optional[str], error: Any) -> str:
     """Build the 403 message for a usage check that answered 402.
 
-    Only numbers and the workspace slug go into the message, never text from
-    the API, so a key or URL in the API's message cannot leak.
+    Only numbers and a valid workspace slug go into the message, never text
+    from the API, so a key or URL in the API's answer cannot leak.
     """
     details = error if isinstance(error, dict) else {}
-    workspace = f"Workspace {workspace_id}" if workspace_id else "The workspace"
+    workspace = (
+        f"Workspace {workspace_id}"
+        if workspace_id_is_valid(workspace_id)
+        else "The workspace"
+    )
     if details.get("reason") == WORKSPACE_RESTRICTED_REASON:
         return (
             f"{workspace} is restricted. Ask your organization administrator to "
