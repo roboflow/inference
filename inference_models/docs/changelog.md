@@ -18,6 +18,14 @@
   under `preprocessing`, the resize, center crop and normalization that
   `embed_images` applies. Embedding outputs are unchanged.
 
+### Added
+
+- `Cosmos3EdgeActionRecognition.infer(..., prompt=...)` replaces the zero-shot
+  instruction ("List all action segments in the video."). The answer format block
+  is always appended, so the output still parses into spans. A fine-tuned model
+  raises `ModelInputError` when given a prompt. `ActionRecognitionModel` gains
+  `supports_prompt` (default `False`).
+
 ### Changed
 
 - Dropped Python 3.10 support after interpreter EOL.
