@@ -50,17 +50,22 @@ from roboflow_workflows.core_steps.common.tensor_native import (
     attach_native_detection_metadata,
     instance_mask_to_numpy,
 )
+from roboflow_workflows.core_steps.transformations.perspective_correction.v1 import (
+    _warp_image,
+)
 from roboflow_workflows.execution_engine.constants import (
     CLASS_NAME_KEY,
     CLASS_NAMES_KEY,
     IMAGE_DIMENSIONS_KEY,
     KEYPOINTS_XY_KEY_IN_SV_DETECTIONS,
+    PERSPECTIVE_TRANSFORM_KEY,
     PREDICTION_TYPE_KEY,
 )
 from roboflow_workflows.execution_engine.entities.base import (
     Batch,
     OutputDefinition,
     WorkflowImageData,
+    compose_perspective_transform,
 )
 from roboflow_workflows.execution_engine.entities.tensor_native_types import (
     TENSOR_NATIVE_INSTANCE_SEGMENTATION_PREDICTION_KIND,
@@ -1113,6 +1118,12 @@ def _correct_native_detections(
             native_obb=True,
             class_heading=dict(detections.image_metadata["class_heading"]),
         )
+        corrected.image_metadata[PERSPECTIVE_TRANSFORM_KEY] = (
+            compose_perspective_transform(
+                perspective_transformer,
+                previous=detections.image_metadata.get(PERSPECTIVE_TRANSFORM_KEY),
+            )
+        )
     # The corrected boxes/masks live in the destination (warped) frame, not the
     # source image. ``attach_native_detection_metadata`` reports the source image
     # dimensions, so override IMAGE_DIMENSIONS_KEY with the destination rect size
@@ -1302,18 +1313,11 @@ class PerspectiveCorrectionBlockV1(WorkflowBlock):
             )
             result_image = image
             if warp_image:
-                # https://docs.opencv.org/4.9.0/da/d54/group__imgproc__transform.html#gaf73673a7e8e18ec6963e3774e6a94b87
-                warped_image = cv.warpPerspective(
-                    src=image.numpy_image,
-                    M=perspective_transformer,
-                    dsize=(
-                        int(round(width)) + int(round(extended_width)),
-                        int(round(height)) + int(round(extended_height)),
-                    ),
-                )
-                result_image = WorkflowImageData.copy_and_replace(
-                    origin_image_data=image,
-                    numpy_image=warped_image,
+                result_image = _warp_image(
+                    image,
+                    transform=perspective_transformer,
+                    width=int(round(width)) + int(round(extended_width)),
+                    height=int(round(height)) + int(round(extended_height)),
                 )
 
             if prediction is None:

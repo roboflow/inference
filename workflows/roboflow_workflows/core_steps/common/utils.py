@@ -42,6 +42,7 @@ from roboflow_workflows.execution_engine.constants import (
     PARENT_COORDINATES_KEY,
     PARENT_DIMENSIONS_KEY,
     PARENT_ID_KEY,
+    PERSPECTIVE_TRANSFORM_KEY,
     POLYGON_KEY_IN_SV_DETECTIONS,
     PREDICTION_TYPE_KEY,
     RLE_MASK_KEY_IN_INFERENCE_RESPONSE,
@@ -312,6 +313,12 @@ def attach_parents_coordinates_to_sv_detections(
     detections: sv.Detections,
     image: WorkflowImageData,
 ) -> sv.Detections:
+    if detections.metadata.get(NATIVE_OBB):
+        if image.perspective_transform is None:
+            detections.metadata.pop(PERSPECTIVE_TRANSFORM_KEY, None)
+        else:
+            detections.metadata[PERSPECTIVE_TRANSFORM_KEY] = image.perspective_transform
+
     detections = attach_parent_coordinates_to_detections(
         detections=detections,
         parent_metadata=image.workflow_root_ancestor_metadata,

@@ -162,11 +162,7 @@ def _parse_image_metadata_fields(parameter: str, image: Any):
 
 def _reject_native_oriented_detections(parameter: str, detections: Any) -> None:
     """Keep native OBB semantics out of ordinary tensor detection kinds."""
-    native_payload = (
-        isinstance(detections, dict)
-        and detections.get("task_type") == "oriented-object-detection"
-    )
-    if native_payload or is_native_obb(detections):
+    if is_native_obb(detections, include_wire_format=True):
         raise RuntimeInputError(
             public_message=f"Runtime parameter `{parameter}` contains native oriented "
             "detections; declare oriented_object_detection_prediction instead of "

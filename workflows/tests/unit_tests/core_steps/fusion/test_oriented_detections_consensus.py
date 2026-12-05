@@ -2,7 +2,15 @@ import math
 
 import numpy as np
 import pytest
-from roboflow_workflows.errors import ReferenceTypeError, StepExecutionError
+from roboflow_workflows.core_steps.common.oriented import native_obb_from_inference
+from roboflow_workflows.core_steps.transformations.perspective_correction.v1 import (
+    correct_detections,
+)
+from roboflow_workflows.errors import (
+    ReferenceTypeError,
+    StepExecutionError,
+    WorkflowDefinitionError,
+)
 from roboflow_workflows.execution_engine.core import ExecutionEngine
 
 
@@ -27,11 +35,11 @@ def native(*rows, heading=True, width=128, parent="frame"):
     }
 
 
-def run_consensus(left, right, output_step=None):
+def run_consensus(left, right, output_step=None, *, prediction_sources=None):
     block = {
         "name": "votes",
         "type": "roboflow_core/oriented_detections_consensus@v1",
-        "predictions_batches": ["$inputs.left", "$inputs.right"],
+        "predictions_batches": prediction_sources or ["$inputs.left", "$inputs.right"],
         "required_votes": 2,
         "iou_threshold": 0.5,
     }
@@ -141,9 +149,87 @@ def test_source_positions_are_distinct_even_if_ids_repeat_across_models():
     assert prediction["confidence"] == pytest.approx(0.8)
 
 
+def test_repeating_a_prediction_source_cannot_count_as_two_votes():
+    with pytest.raises(WorkflowDefinitionError) as error:
+        run_consensus(
+            native((0, 0.8, "first")),
+            native((0, 0.8, "second")),
+            prediction_sources=["$inputs.left", "$inputs.left"],
+        )
+    assert "distinct prediction sources" in str(error.value.inner_error)
+
+
+@pytest.mark.parametrize("include_parent", [False, True])
+def test_serialized_inputs_use_available_frame_metadata(include_parent):
+    left = native((0, 0.8, "first"))
+    right = native((0, 0.9, "second"))
+    for response in (left, right):
+        [row] = response["predictions"]
+        del row["root_parent_id"]
+        if not include_parent:
+            del row["parent_id"]
+
+    result = run_consensus(left, right)
+
+    assert result["present"] is True
+    [prediction] = result["prediction"]["predictions"]
+    assert prediction.get("parent_id") == ("frame" if include_parent else None)
+
+
+def test_near_collinear_edges_use_actual_overlap():
+    angle = math.radians(10)
+    left = native((angle, 0.8, "first"), width=400)
+    right = native((angle, 0.9, "second"), width=400)
+    left["predictions"][0]["obb"] = [200, 64, 100, 40, angle]
+    right["predictions"][0]["obb"] = [
+        200 + 50 * math.cos(angle),
+        64 + 50 * math.sin(angle),
+        100,
+        40,
+        angle,
+    ]
+
+    result = run_consensus(left, right)
+
+    # Shifting by half a box length along its long axis gives IoU 1/3.
+    assert result["present"] is False
+
+
+def test_winners_from_different_sources_can_have_extra_input_columns():
+    left = native((0, 0.95, "left-object"), (0, 0.7, "left-other"))
+    right = native((0, 0.7, "right-other"), (0, 0.95, "right-object"))
+    for response in (left, right):
+        response["predictions"][0]["obb"][0] = 30
+        response["predictions"][1]["obb"][0] = 96
+    left = native_obb_from_inference(left)
+    left.data["source_metadata"] = np.array(["left", "left"])
+
+    result = run_consensus(left, right)
+
+    assert [row["detection_id"] for row in result["prediction"]["predictions"]] == [
+        "left-object",
+        "right-object",
+    ]
+
+
 def test_inputs_in_different_frames_cannot_vote():
     with pytest.raises(StepExecutionError, match="share the same image frame"):
         run_consensus(
             native((0, 0.8, "first")),
             native((0, 0.8, "second"), parent="another-frame"),
+        )
+
+
+def test_different_perspective_frames_of_the_same_size_cannot_vote():
+    left = native((0, 0.8, "first"))
+    right = native((0, 0.8, "second"))
+    right["predictions"][0]["obb"][0] += 40
+    transform = np.eye(3)
+    transform[0, 2] = -40
+
+    # Two different source objects now occupy the same rectified coordinates.
+    with pytest.raises(StepExecutionError, match="share the same image frame"):
+        run_consensus(
+            correct_detections(native_obb_from_inference(left), np.eye(3), 128, 128),
+            correct_detections(native_obb_from_inference(right), transform, 128, 128),
         )

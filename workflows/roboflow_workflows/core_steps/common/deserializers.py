@@ -291,11 +291,7 @@ def deserialize_detections_kind(
     Raises:
         RuntimeInputError: If the input is malformed or carries native OBB semantics.
     """
-    native_payload = (
-        isinstance(detections, dict)
-        and detections.get("task_type") == "oriented-object-detection"
-    )
-    if native_payload or is_native_obb(detections):
+    if is_native_obb(detections, include_wire_format=True):
         raise RuntimeInputError(
             public_message=f"Runtime parameter `{parameter}` contains native oriented "
             "detections; declare oriented_object_detection_prediction instead of "

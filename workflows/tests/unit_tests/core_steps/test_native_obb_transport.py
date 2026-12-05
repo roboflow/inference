@@ -815,6 +815,8 @@ def test_native_empty_visualization_block_returns_unchanged_image(tensor):
         ("oriented", "oriented_box_visualization", False),
         ("oriented", "detections_consensus", True),
         ("wildcard", "bounding_box_visualization", True),
+        ("wildcard_json", "bounding_box_visualization", True),
+        ("serialized", "bounding_box_visualization", True),
     ],
 )
 def test_native_obb_requires_a_compatible_consumer(source, consumer, blocked):
@@ -826,25 +828,37 @@ def test_native_obb_requires_a_compatible_consumer(source, consumer, blocked):
         "ordinary": "object_detection_prediction",
         "oriented": "oriented_object_detection_prediction",
         "wildcard": "*",
+        "wildcard_json": "*",
+        "serialized": "oriented_object_detection_prediction",
     }
     steps = []
+    prediction_selector = "$inputs.predictions"
+    predictions = response()
     if source == "wildcard":
         # A wildcard can forward a real carrier whose type cannot be checked at compile time.
-        prediction_selector = "$inputs.predictions"
-        predictions = native_obb_from_inference(response())
+        predictions = native_obb_from_inference(predictions)
         if ENABLE_TENSOR_DATA_REPRESENTATION:
             predictions = native_obb_to_tensor(predictions)
-    else:
+    elif source == "serialized":
+        steps.append(
+            {
+                "type": "roboflow_core/property_definition@v1",
+                "name": "serialize",
+                "data": prediction_selector,
+                "operations": [{"type": "DetectionsToDictionary"}],
+            }
+        )
+        prediction_selector = "$steps.serialize.output"
+    elif source in {"ordinary", "oriented"}:
         steps.append(
             {
                 "type": "roboflow_core/detections_filter@v1",
                 "name": "filter",
-                "predictions": "$inputs.predictions",
+                "predictions": prediction_selector,
                 "operations": [],
             }
         )
         prediction_selector = "$steps.filter.predictions"
-        predictions = response()
         if source == "ordinary":
             predictions = {
                 "image": predictions["image"],

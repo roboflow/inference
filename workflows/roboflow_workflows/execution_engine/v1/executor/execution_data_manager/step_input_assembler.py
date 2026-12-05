@@ -566,7 +566,7 @@ def validate_native_obb_inputs(step_node: StepNode, parameters: Dict[str, Any]) 
 def _contains_native_obb(value: Any) -> bool:
     if isinstance(value, Batch):
         return any(_contains_native_obb(element) for element in value)
-    return is_native_obb(value)
+    return is_native_obb(value, include_wire_format=True)
 
 
 def get_compound_parameter_value(

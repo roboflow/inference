@@ -1,11 +1,13 @@
 """Consensus over the actual footprints of native oriented detections."""
 
 from collections import Counter
+from dataclasses import replace
 from typing import Dict, List, Literal, Optional, Tuple, Union
 
 import numpy as np
+import shapely
 import supervision as sv
-from pydantic import ConfigDict, Field, PositiveInt
+from pydantic import ConfigDict, Field, PositiveInt, field_validator
 from roboflow_workflows.core_steps.common.oriented import (
     _NATIVE_FRAME_KEYS,
     CORNERS,
@@ -73,7 +75,7 @@ class BlockManifest(WorkflowBlockManifest):
         Selector(kind=[ORIENTED_OBJECT_DETECTION_PREDICTION_KIND])
     ] = Field(
         min_length=1,
-        description="Native oriented predictions from each source, in the same image frame.",
+        description="Distinct native prediction sources in the same image frame.",
         examples=[["$steps.model_a.predictions", "$steps.model_b.predictions"]],
     )
     required_votes: Union[PositiveInt, Selector(kind=[INTEGER_KIND])] = Field(
@@ -116,6 +118,14 @@ class BlockManifest(WorkflowBlockManifest):
             "confidence vote's class."
         ),
     )
+
+    @field_validator("predictions_batches")
+    @classmethod
+    def _require_distinct_sources(cls, sources: List[str]) -> List[str]:
+        if len(sources) != len(set(sources)):
+            raise ValueError("Oriented consensus requires distinct prediction sources")
+
+        return sources
 
     @classmethod
     def describe_outputs(cls) -> List[OutputDefinition]:
@@ -183,8 +193,21 @@ class OrientedDetectionsConsensusBlockV1(WorkflowBlock):
                 detections_merge_confidence_aggregation,
             )
             if predictions:
+                # Producers can carry different extra columns. Merge the shared
+                # columns and write the agreed image frame onto every winner.
+                shared_columns = set(predictions[0].data).intersection(
+                    *(row.data for row in predictions[1:])
+                )
                 consensus = sv.Detections.merge(
-                    [_native_obb_in_frame(row, header) for row in predictions]
+                    [
+                        _native_obb_in_frame(
+                            replace(
+                                row, data={key: row.data[key] for key in shared_columns}
+                            ),
+                            header,
+                        )
+                        for row in predictions
+                    ]
                 )
             else:
                 consensus = _native_obb_in_frame(sources[0][:0], header)
@@ -246,25 +269,48 @@ def _vote(
     aggregation: AggregationMode,
 ) -> List[sv.Detections]:
     used = [np.zeros(len(source), dtype=bool) for source in sources]
+    # The OpenCV backend of Supervision 0.30 can return incorrect intersections
+    # for nearly collinear edges. Use the package's existing GEOS dependency.
+    footprints = [
+        shapely.polygons(source[CORNERS]) if len(source) else np.empty(0, dtype=object)
+        for source in sources
+    ]
+    areas = [shapely.area(polygons) for polygons in footprints]
+    bounds = [shapely.bounds(polygons) for polygons in footprints]
     consensus = []
     for source_index, source in enumerate(sources):
         for row_index in range(len(source)):
             if used[source_index][row_index]:
                 continue
-            reference = source[row_index]
+            reference_bounds = bounds[source_index][row_index]
             matches = {source_index: row_index}
             for other_index, other in enumerate(sources):
                 if other_index == source_index:
                     continue
                 available = ~used[other_index]
                 if class_aware:
-                    available &= other["class_name"] == reference["class_name"][0]
+                    available &= other["class_name"] == source["class_name"][row_index]
+                other_bounds = bounds[other_index]
+                available &= np.all(
+                    (other_bounds[:, :2] < reference_bounds[2:])
+                    & (other_bounds[:, 2:] > reference_bounds[:2]),
+                    axis=1,
+                )
                 candidates = np.flatnonzero(available)
                 if not len(candidates):
                     continue
-                overlap = sv.oriented_box_iou_batch(
-                    reference[CORNERS], other[CORNERS][candidates]
-                )[0]
+
+                intersection = shapely.area(
+                    shapely.intersection(
+                        footprints[source_index][row_index],
+                        footprints[other_index][candidates],
+                    )
+                )
+                overlap = intersection / (
+                    areas[source_index][row_index]
+                    + areas[other_index][candidates]
+                    - intersection
+                )
                 best = int(np.argmax(overlap))
                 if overlap[best] > iou_threshold:
                     matches[other_index] = candidates[best]

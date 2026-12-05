@@ -19,6 +19,9 @@ from roboflow_workflows.core_steps.transformations.perspective_correction.v1 imp
     PerspectiveCorrectionManifest as V1Manifest,
 )
 from roboflow_workflows.core_steps.transformations.perspective_correction.v1 import (
+    _warp_image,
+)
+from roboflow_workflows.core_steps.transformations.perspective_correction.v1 import (
     correct_detections as correct_v1_detections,
 )
 from roboflow_workflows.core_steps.transformations.perspective_correction.v1 import (
@@ -235,18 +238,11 @@ class PerspectiveCorrectionBlockV2(PerspectiveCorrectionBlockV1):
             )
             result_image = image
             if warp_image:
-                # https://docs.opencv.org/4.9.0/da/d54/group__imgproc__transform.html#gaf73673a7e8e18ec6963e3774e6a94b87
-                warped_image = cv.warpPerspective(
-                    src=image.numpy_image,
-                    M=perspective_transformer,
-                    dsize=(
-                        int(round(width)) + int(round(extended_width)),
-                        int(round(height)) + int(round(extended_height)),
-                    ),
-                )
-                result_image = WorkflowImageData.copy_and_replace(
-                    origin_image_data=image,
-                    numpy_image=warped_image,
+                result_image = _warp_image(
+                    image,
+                    transform=perspective_transformer,
+                    width=int(round(width)) + int(round(extended_width)),
+                    height=int(round(height)) + int(round(extended_height)),
                 )
 
             if detections is None:

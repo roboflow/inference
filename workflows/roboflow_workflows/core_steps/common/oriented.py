@@ -12,6 +12,7 @@ from dataclasses import replace
 import cv2
 import numpy as np
 import supervision as sv
+from roboflow_workflows.execution_engine.constants import PERSPECTIVE_TRANSFORM_KEY
 
 NATIVE_OBB = "native_obb"
 CORNERS = "xyxyxyxy"
@@ -28,8 +29,22 @@ _NATIVE_FRAME_KEYS = (
 )
 
 
-def is_native_obb(detections) -> bool:
-    """Identify a native OBB carrier, including batches with no detection rows."""
+def is_native_obb(detections: object, *, include_wire_format: bool = False) -> bool:
+    """Identify native oriented detections, including empty predictions.
+
+    Args:
+        detections: A value that may carry native oriented detections.
+        include_wire_format: Also recognize response dictionaries by their task type.
+
+    Returns:
+        Whether the value carries native oriented detections.
+    """
+    if isinstance(detections, dict):
+        return (
+            include_wire_format
+            and detections.get("task_type") == "oriented-object-detection"
+        )
+
     if isinstance(detections, sv.Detections):
         return bool(
             detections.metadata.get(NATIVE_OBB)
@@ -259,9 +274,10 @@ def deserialize_native_obb(parameter, detections):
         rows = detections["predictions"]
         for prefix in ("parent", "root_parent"):
             key = f"{prefix}_id"
-            result.data.setdefault(
-                key, np.asarray([row.get(key, parameter) for row in rows], dtype=str)
-            )
+            identities = [row.get(key) for row in rows]
+            # A parameter name identifies the input slot, not the image frame.
+            if identities and all(identities):
+                result.data[key] = np.asarray(identities, dtype=str)
             _attach_parent_coordinates_and_dimensions(
                 parameter=parameter,
                 raw_detections=rows,
@@ -392,10 +408,12 @@ def merge_native_semantics(first, second):
         Combined frozen class map for native inputs, otherwise None.
 
     Raises:
-        ValueError: For mixed tasks or conflicting frozen class capabilities.
+        ValueError: For mixed tasks, different perspective frames or conflicting
+            frozen class capabilities.
     """
     maps = []
     native = []
+    projections = []
     for prediction in (first, second):
         metadata = (
             prediction.metadata
@@ -404,12 +422,25 @@ def merge_native_semantics(first, second):
         )
         native.append(bool(metadata.get(NATIVE_OBB)))
         maps.append(metadata.get("class_heading"))
+        projections.append(metadata.get(PERSPECTIVE_TRANSFORM_KEY))
     if not any(native):
         return None
     if not all(native) or any(not isinstance(value, dict) for value in maps):
         raise ValueError(
             "Native OBB combination requires frozen native semantics on both inputs"
         )
+
+    first_projection, second_projection = projections
+    if first_projection is not None or second_projection is not None:
+        identity = tuple(np.eye(3).ravel())
+        if not np.allclose(
+            first_projection or identity,
+            second_projection or identity,
+            rtol=1e-9,
+            atol=1e-12,
+        ):
+            raise ValueError("Native OBB inputs must share the same image frame")
+
     combined = dict(maps[0])
     for name, heading in maps[1].items():
         if name in combined and combined[name] is not heading:

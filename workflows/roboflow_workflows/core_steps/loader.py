@@ -1,7 +1,10 @@
 from typing import Dict, List, Type
 
 from roboflow_workflows._compat_names import to_historic_plugin_module, to_legacy_module
-from roboflow_workflows.configuration import get_configuration
+from roboflow_workflows.configuration import (
+    NATIVE_OBB_MODEL_BLOCK_PATTERN,
+    get_configuration,
+)
 from roboflow_workflows.core_steps.analytics.data_aggregator.v1 import (
     DataAggregatorBlockV1,
 )
@@ -2217,6 +2220,15 @@ def load_unavailable_blocks() -> Dict[str, str]:
     databricks_reason = databricks_unavailability_reason()
     if databricks_reason is not None:
         unavailable[DATABRICKS_SQL_IMAGE_SOURCE_TYPE] = databricks_reason
+
+    if (
+        WORKFLOWS_STEP_EXECUTION_MODE == StepExecutionMode.LOCAL.value
+        and NATIVE_OBB_MODEL_BLOCK_PATTERN in WORKFLOW_DISABLED_BLOCK_PATTERNS
+    ):
+        unavailable["roboflow_core/roboflow_oriented_object_detection_model@v1"] = (
+            "the local model provider does not support native oriented detection. "
+            "Run this workflow with remote steps and a compatible remote inference server"
+        )
     return unavailable
 
 

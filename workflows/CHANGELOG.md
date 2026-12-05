@@ -18,9 +18,10 @@ for contributor and maintainer responsibilities.
 
 ### Execution engine
 
-- Report an incompatible input when native oriented detections reach a block
-  that only accepts other kinds through a mixed-kind output. Use a block that
-  declares oriented detection support when connecting the native prediction.
+- Report an incompatible input when native oriented detections or their
+  serialized responses reach a block that only accepts other kinds through a
+  mixed-kind or wildcard reference. Use a block that declares oriented detection
+  support when connecting the native prediction.
 
 ### Fixed
 
@@ -31,6 +32,7 @@ for contributor and maintainer responsibilities.
 
 - Add Oriented Detections Consensus. Compare native footprints by rotated IoU
   and preserve the ordered corners, front and identity of the selected contributor.
+  Each prediction source votes once in a shared image frame.
 
 ## `0.5.1`
 

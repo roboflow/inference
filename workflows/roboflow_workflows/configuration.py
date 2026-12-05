@@ -37,6 +37,9 @@ from roboflow_workflows.errors import WorkflowEnvironmentConfigurationError
 # `WORKFLOWS_CUSTOM_PYTHON_EXECUTION_MODE`, after its `.strip().lower()`.
 CUSTOM_PYTHON_EXECUTION_MODES = ("local", "modal")
 
+# The inference gateway adds this pattern when using its local model provider.
+NATIVE_OBB_MODEL_BLOCK_PATTERN = "robofloworientedobjectdetectionmodelblock"
+
 
 @dataclass(frozen=True)
 class EngineConfiguration:
