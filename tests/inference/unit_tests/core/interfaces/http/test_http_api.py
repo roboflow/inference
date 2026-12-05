@@ -304,10 +304,21 @@ def _make_embedding_request() -> dict:
     }
 
 
-def test_serverless_opens_the_embeddings_route_but_no_other_gated_infer_route(
+def _build_serverless_embeddings_interface(monkeypatch, usage_check_result):
+    import inference.core.interfaces.http.http_api as http_api
+
+    monkeypatch.setattr(http_api, "SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED", True)
+    built = _build_serverless_interface(
+        monkeypatch=monkeypatch, usage_check_result=usage_check_result
+    )
+
+    return built
+
+
+def test_serverless_embeddings_flag_opens_no_other_gated_infer_route(
     monkeypatch,
 ) -> None:
-    interface, _, _, _ = _build_serverless_interface(
+    interface, _, _, _ = _build_serverless_embeddings_interface(
         monkeypatch=monkeypatch,
         usage_check_result=ServerlessUsageCheckResponse(
             status_code=200,
@@ -336,6 +347,7 @@ def test_lambda_does_not_register_the_embeddings_route(monkeypatch) -> None:
     monkeypatch.setattr(http_api, "InferenceInstrumentator", _DummyInstrumentator)
     monkeypatch.setattr(http_api, "LAMBDA", True)
     monkeypatch.setattr(http_api, "GCP_SERVERLESS", False)
+    monkeypatch.setattr(http_api, "SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED", True)
     model_manager = MagicMock()
     model_manager.pingback = None
     model_manager.num_errors = 0
@@ -346,13 +358,15 @@ def test_lambda_does_not_register_the_embeddings_route(monkeypatch) -> None:
 
 
 def test_serverless_embeddings_route_beats_the_legacy_model_route(monkeypatch) -> None:
-    interface, model_manager, usage_check_mock, _ = _build_serverless_interface(
-        monkeypatch=monkeypatch,
-        usage_check_result=ServerlessUsageCheckResponse(
-            status_code=200,
-            workspace_id="rf-inference-benchmark",
-            under_cap=True,
-        ),
+    interface, model_manager, usage_check_mock, _ = (
+        _build_serverless_embeddings_interface(
+            monkeypatch=monkeypatch,
+            usage_check_result=ServerlessUsageCheckResponse(
+                status_code=200,
+                workspace_id="rf-inference-benchmark",
+                under_cap=True,
+            ),
+        )
     )
     assert "/{dataset_id}/{version_id:str}" in _route_paths(interface)
 
@@ -376,7 +390,7 @@ def test_serverless_embeddings_route_beats_the_legacy_model_route(monkeypatch) -
 
 
 def test_serverless_embeddings_route_rejects_an_empty_image_list(monkeypatch) -> None:
-    interface, model_manager, _, _ = _build_serverless_interface(
+    interface, model_manager, _, _ = _build_serverless_embeddings_interface(
         monkeypatch=monkeypatch,
         usage_check_result=ServerlessUsageCheckResponse(
             status_code=200,
@@ -402,7 +416,7 @@ def test_serverless_embeddings_route_refuses_a_list_above_the_limit(
 ) -> None:
     import inference.core.interfaces.http.http_api as http_api
 
-    interface, model_manager, _, _ = _build_serverless_interface(
+    interface, model_manager, _, _ = _build_serverless_embeddings_interface(
         monkeypatch=monkeypatch,
         usage_check_result=ServerlessUsageCheckResponse(
             status_code=200,
@@ -437,7 +451,7 @@ def test_embeddings_route_runs_a_list_within_the_limit_or_off_serverless(
 ) -> None:
     import inference.core.interfaces.http.http_api as http_api
 
-    interface, model_manager, _, _ = _build_serverless_interface(
+    interface, model_manager, _, _ = _build_serverless_embeddings_interface(
         monkeypatch=monkeypatch,
         usage_check_result=ServerlessUsageCheckResponse(
             status_code=200,
@@ -472,7 +486,7 @@ def test_embeddings_route_runs_a_list_within_the_limit_or_off_serverless(
 def test_serverless_embeddings_route_refuses_a_key_without_serverless_access(
     monkeypatch, request_kwargs
 ) -> None:
-    interface, model_manager, _, _ = _build_serverless_interface(
+    interface, model_manager, _, _ = _build_serverless_embeddings_interface(
         monkeypatch=monkeypatch,
         usage_check_result=ServerlessUsageCheckResponse(status_code=401),
     )
