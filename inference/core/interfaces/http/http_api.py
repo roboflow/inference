@@ -229,6 +229,7 @@ from inference.core.env import (
     SECURE_GATEWAY_HEALTH_CHECK_TIMEOUT,
     SECURE_GATEWAY_HEALTH_ENDPOINT_ENABLED,
     SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED,
+    SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE,
     STRUCTURED_API_LOGGING,
     USE_INFERENCE_MODELS,
     WEBRTC_WORKER_ENABLED,
@@ -247,6 +248,7 @@ from inference.core.exceptions import (
     MissingApiKeyError,
     MissingServiceSecretError,
     ModelDeploymentNotSupportedError,
+    PayloadTooLargeError,
     RequestDataContradiction,
     RoboflowAPINotAuthorizedError,
     RoboflowAPINotNotFoundError,
@@ -2293,6 +2295,18 @@ class HttpInterface(BaseInterface):
                 countinference: Optional[bool] = None,
                 service_secret: Optional[str] = None,
             ):
+                if (
+                    GCP_SERVERLESS
+                    and isinstance(inference_request.image, list)
+                    and len(inference_request.image)
+                    > SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE
+                ):
+                    message = (
+                        "The maximum number of images that can be embedded at once "
+                        f"is {SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE}"
+                    )
+                    raise PayloadTooLargeError(message=message, public_message=message)
+
                 request_path = (
                     body_routed_request_path(
                         endpoint="/infer/embeddings",
@@ -2307,7 +2321,7 @@ class HttpInterface(BaseInterface):
                     else None
                 )
                 try:
-                    return process_inference_request(
+                    response = process_inference_request(
                         inference_request,
                         api_key=api_key,
                         countinference=countinference,
@@ -2316,6 +2330,8 @@ class HttpInterface(BaseInterface):
                 finally:
                     if token is not None:
                         current_request_path.reset(token)
+
+                return response
 
         if not LAMBDA and (LMM_ENABLED or MOONDREAM2_ENABLED):
 

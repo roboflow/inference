@@ -42,6 +42,12 @@ from inference_server.usage.rows import (
     execution_duration,
 )
 from tests.unit_tests.legacy.conftest import FakeGateway
+from tests.unit_tests.legacy.test_router_embeddings import (
+    _clip_gateway,
+    _envelope,
+    _gateway,
+    _pretrained_gateway,
+)
 
 SECRET = "service-secret-1"
 OBJECT_DETECTION = ("object-detection", "infer", "yolov8", "yolov8-n")
@@ -131,6 +137,65 @@ def _assert_success_row(row, *, resource_id, api_key="k"):
     assert "error" not in details
     assert "dedicated_deployment_id" not in details
     assert "device_id" not in details
+
+
+def _classifier_embeddings_gateway():
+    gateway = _gateway(
+        "ds/1",
+        "feature_vector",
+        lambda image, params: _envelope("feature_vector", [1.0, 2.0]),
+    )
+
+    return gateway
+
+
+@pytest.mark.parametrize(
+    "model_id, registry, build_gateway, architecture, task_type",
+    [
+        (
+            "ds/1",
+            {"ds/1": ("classification", "infer", "resnet", "resnet18")},
+            _classifier_embeddings_gateway,
+            "resnet",
+            "classification",
+        ),
+        (
+            "dinov2/small",
+            {"dinov2/small": ("embedding", "embed_images", "dinov2", "small")},
+            _pretrained_gateway,
+            "dinov2",
+            "embedding",
+        ),
+        ("clip/ViT-B-16", {}, _clip_gateway, "clip", "embedding"),
+    ],
+    ids=["classifier", "pretrained", "clip"],
+)
+def test_embedding_request_records_billable_model_frames_for_every_image(
+    usage_client,
+    usage_collector,
+    fake_stat,
+    model_id,
+    registry,
+    build_gateway,
+    architecture,
+    task_type,
+):
+    fake_stat.update(registry)
+    client = usage_client(build_gateway())
+
+    response = client.post(
+        "/infer/embeddings",
+        json={"model_id": model_id, "api_key": "k", "image": [_image(), _image()]},
+    )
+
+    assert response.status_code == 200, response.text
+    models = _rows_of(usage_collector, "model")
+    assert sum(row["frames"] for row in models) == 2
+    assert {row["resource_id"] for row in models} == {model_id}
+    assert all(row["billable"] for row in models)
+    details = [row["resource_details"] for row in models]
+    assert {detail["model_architecture"] for detail in details} == {architecture}
+    assert {detail["task_type"] for detail in details} == {task_type}
 
 
 def test_object_detection_request_records_one_billable_row(

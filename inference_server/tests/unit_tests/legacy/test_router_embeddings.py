@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from tests.unit_tests.legacy.conftest import FakeGateway
+from tests.unit_tests.legacy.conftest import FakeGateway, route_paths
 from tests.unit_tests.legacy.test_router_stub_models import fake_platform  # noqa: F401
 
 EMBEDDINGS_UNSUPPORTED = (
@@ -114,6 +114,84 @@ def _space_id(model_id, info, overrides=NO_OVERRIDES):
     return hashlib.sha256(
         json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
+
+
+@pytest.mark.parametrize(
+    "hosted_flag, endpoint_enabled, embeddings_registered",
+    [
+        ("GCP_SERVERLESS", True, True),
+        ("GCP_SERVERLESS", False, False),
+        ("LAMBDA", True, False),
+    ],
+)
+def test_hosted_servers_open_the_embedding_route_only_on_serverless_when_enabled(
+    monkeypatch, hosted_flag, endpoint_enabled, embeddings_registered
+):
+    from fastapi import FastAPI
+
+    from inference_server.legacy.router import include_legacy_routers
+
+    monkeypatch.setattr(f"inference_server.configuration.{hosted_flag}", True)
+    monkeypatch.setattr(
+        "inference_server.configuration.SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED",
+        endpoint_enabled,
+    )
+    app = FastAPI()
+
+    include_legacy_routers(app)
+
+    paths = route_paths(app)
+    assert ("/infer/embeddings" in paths) is embeddings_registered
+    assert "/infer/classification" not in paths
+
+
+def test_serverless_refuses_an_embedding_list_above_the_limit_without_loading(
+    legacy_client, fake_stat, monkeypatch
+):
+    monkeypatch.setattr("inference_server.configuration.GCP_SERVERLESS", True)
+    monkeypatch.setattr(
+        "inference_server.configuration.SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE", 2
+    )
+    gw = FakeGateway()
+
+    r = legacy_client(gw).post(
+        "/infer/embeddings",
+        json={"model_id": "ds/1", "api_key": "k", "image": [_image()] * 3},
+    )
+
+    assert r.status_code == 413
+    assert r.json() == {
+        "message": "The maximum number of images that can be embedded at once is 2"
+    }
+    assert gw.calls == []
+
+
+@pytest.mark.parametrize(
+    "gcp_serverless, image_count",
+    [(True, 2), (False, 3)],
+    ids=["at_the_limit", "above_the_limit_off_serverless"],
+)
+def test_embedding_list_is_embedded_within_the_limit_or_off_serverless(
+    legacy_client, fake_stat, monkeypatch, gcp_serverless, image_count
+):
+    fake_stat["ds/1"] = ("classification", "infer")
+    monkeypatch.setattr("inference_server.configuration.GCP_SERVERLESS", gcp_serverless)
+    monkeypatch.setattr(
+        "inference_server.configuration.SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE", 2
+    )
+    gw = _gateway(
+        "ds/1",
+        "feature_vector",
+        lambda image, params: _envelope("feature_vector", [1.0, 2.0]),
+    )
+
+    r = legacy_client(gw).post(
+        "/infer/embeddings",
+        json={"model_id": "ds/1", "api_key": "k", "image": [_image()] * image_count},
+    )
+
+    assert r.status_code == 200, r.text
+    assert len(r.json()["embeddings"]) == image_count
 
 
 @pytest.mark.parametrize("query_auth", [False, True])
@@ -550,6 +628,93 @@ def test_embedding_registrations_are_listed_and_removed_by_their_legacy_key(
     removed = client.post("/model/remove", json={"model_id": legacy_key}).json()
     assert removed["models"] == []
     assert [c for c in gw.calls if c[0] == "unload"] == [("unload", routing_key)]
+
+
+@pytest.mark.parametrize(
+    "gcp_serverless, model_id, resolved_model_id, expected_path",
+    [
+        (True, "ds/1", "ds/1", "/infer/embeddings/ds/1"),
+        (True, "resnet101", "classifiers/4", "/infer/embeddings/resnet101"),
+        (False, "ds/1", "ds/1", "/infer/embeddings"),
+    ],
+)
+def test_serverless_records_the_model_specific_embedding_request_path(
+    legacy_client,
+    fake_stat,
+    monkeypatch,
+    gcp_serverless,
+    model_id,
+    resolved_model_id,
+    expected_path,
+):
+    fake_stat[resolved_model_id] = ("classification", "infer")
+    monkeypatch.setattr("inference_server.configuration.GCP_SERVERLESS", gcp_serverless)
+    gw = _gateway(
+        resolved_model_id, "feature_vector", _envelope("feature_vector", [0.5])
+    )
+    client = legacy_client(gw)
+
+    r = client.post(
+        "/infer/embeddings",
+        json={"model_id": model_id, "api_key": "k", "image": _image()},
+    )
+
+    assert r.status_code == 200, r.text
+    rows = _registry_rows(client)
+    legacy_key = f"{model_id}:capabilities=image_embeddings"
+    assert rows[legacy_key]["request_paths"] == [expected_path]
+
+
+@pytest.mark.parametrize(
+    "model_id",
+    [
+        "dinov2/small",
+        "siglip2/base-patch16-224",
+        "clip/ViT-B-16",
+        "ws/project/3",
+        "a/b/c/d",
+        "a",
+        "a" * 200,
+    ],
+)
+def test_serverless_appends_well_formed_model_ids_to_the_route_path(
+    monkeypatch, model_id
+):
+    from inference_server.legacy.router import _embeddings_request_path
+
+    monkeypatch.setattr("inference_server.configuration.GCP_SERVERLESS", True)
+    request = SimpleNamespace(scope={"path": "/infer/embeddings"})
+
+    path = _embeddings_request_path(request, model_id=model_id)
+
+    assert path == f"/infer/embeddings/{model_id}"
+
+
+@pytest.mark.parametrize(
+    "model_id",
+    [
+        "",
+        "/dinov2/small",
+        "dinov2/small/",
+        "dinov2//small",
+        "../secrets",
+        "dinov2/./small",
+        "a/b/c/d/e",
+        "sam3:session:abc",
+        "dino v2/small",
+        "dinov2/small?x=1",
+        "a" * 201,
+    ],
+)
+def test_serverless_keeps_the_route_path_for_malformed_model_ids(monkeypatch, model_id):
+    from inference_server.legacy.router import _embeddings_request_path
+
+    monkeypatch.setattr("inference_server.configuration.GCP_SERVERLESS", True)
+    request = SimpleNamespace(scope={"path": "/infer/embeddings"})
+
+    path = _embeddings_request_path(request, model_id=model_id)
+
+    assert path == "/infer/embeddings"
 
 
 def test_embedding_requests_for_unknown_models_never_reach_the_gateway(
