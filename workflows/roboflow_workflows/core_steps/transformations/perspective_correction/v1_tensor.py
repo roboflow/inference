@@ -45,7 +45,10 @@ import numpy as np
 import supervision as sv
 import torch
 from pydantic import AliasChoices, ConfigDict, Field
-from roboflow_workflows.core_steps.common.oriented import NATIVE_OBB
+from roboflow_workflows.core_steps.common.oriented import (
+    NATIVE_OBB,
+    compose_native_source_projection,
+)
 from roboflow_workflows.core_steps.common.tensor_native import (
     attach_native_detection_metadata,
     instance_mask_to_numpy,
@@ -65,7 +68,6 @@ from roboflow_workflows.execution_engine.entities.base import (
     Batch,
     OutputDefinition,
     WorkflowImageData,
-    compose_perspective_transform,
 )
 from roboflow_workflows.execution_engine.entities.tensor_native_types import (
     TENSOR_NATIVE_INSTANCE_SEGMENTATION_PREDICTION_KIND,
@@ -1119,9 +1121,8 @@ def _correct_native_detections(
             class_heading=dict(detections.image_metadata["class_heading"]),
         )
         corrected.image_metadata[PERSPECTIVE_TRANSFORM_KEY] = (
-            compose_perspective_transform(
-                perspective_transformer,
-                previous=detections.image_metadata.get(PERSPECTIVE_TRANSFORM_KEY),
+            compose_native_source_projection(
+                detections.image_metadata, perspective_transformer
             )
         )
     # The corrected boxes/masks live in the destination (warped) frame, not the

@@ -28,6 +28,7 @@ from roboflow_workflows.core_steps.common.oriented import (
     NATIVE_OBB,
     _move_native_obb_perspective_transform_to_root,
     _native_obb_to_sv,
+    copy_native_source_projection,
 )
 from roboflow_workflows.errors import RuntimeInputError
 from roboflow_workflows.execution_engine.constants import (
@@ -46,7 +47,6 @@ from roboflow_workflows.execution_engine.constants import (
     PARENT_COORDINATES_KEY,
     PARENT_DIMENSIONS_KEY,
     PARENT_ID_KEY,
-    PERSPECTIVE_TRANSFORM_KEY,
     POLYGON_KEY_IN_SV_DETECTIONS,
     PREDICTION_TYPE_KEY,
     RLE_MASK_KEY_IN_INFERENCE_RESPONSE,
@@ -318,10 +318,7 @@ def attach_parents_coordinates_to_sv_detections(
     image: WorkflowImageData,
 ) -> sv.Detections:
     if detections.metadata.get(NATIVE_OBB):
-        if image.perspective_transform is None:
-            detections.metadata.pop(PERSPECTIVE_TRANSFORM_KEY, None)
-        else:
-            detections.metadata[PERSPECTIVE_TRANSFORM_KEY] = image.perspective_transform
+        copy_native_source_projection(detections.metadata, image)
 
     detections = attach_parent_coordinates_to_detections(
         detections=detections,

@@ -992,6 +992,108 @@ def test_compiled_native_perspective_roundtrip_preserves_ordered_subpixel_quad(e
     assert row["detection_id"] == "plane0"
 
 
+@pytest.mark.parametrize("fisheye", [False, True])
+def test_native_camera_calibration_preserves_local_boxes_without_a_source_mapping(
+    fisheye,
+):
+    from roboflow_workflows.core_steps.common.entities import StepExecutionMode
+    from roboflow_workflows.execution_engine.core import ExecutionEngine
+
+    class FixtureModel:
+        def add_model(self, **_):
+            pass
+
+        def run_oriented_object_detection(self, **_):
+            return [response()]
+
+    workflow = {
+        "version": "1.0",
+        "inputs": [{"type": "WorkflowImage", "name": "image"}],
+        "steps": [
+            {
+                "type": "roboflow_core/image_preprocessing@v1",
+                "name": "flip",
+                "image": "$inputs.image",
+                "task_type": "flip",
+                "flip_type": "horizontal",
+            },
+            {
+                "type": "roboflow_core/camera-calibration@v1",
+                "name": "calibrate",
+                "image": "$steps.flip.image",
+                "fx": 90,
+                "fy": 90,
+                "cx": 50,
+                "cy": 39,
+                "k1": 0.12,
+                "k2": 0,
+                "k3": 0,
+                "p1": 0,
+                "p2": 0,
+                "use_fisheye_model": fisheye,
+            },
+            {
+                "type": "roboflow_core/absolute_static_crop@v1",
+                "name": "crop",
+                "images": "$steps.calibrate.calibrated_image",
+                "x_center": 51,
+                "y_center": 40,
+                "width": 90,
+                "height": 70,
+            },
+            {
+                "type": "roboflow_core/image_preprocessing@v1",
+                "name": "resize",
+                "image": "$steps.crop.crops",
+                "task_type": "resize",
+                "width": 101,
+                "height": 79,
+            },
+            {
+                "type": "roboflow_core/roboflow_oriented_object_detection_model@v1",
+                "name": "detect",
+                "images": "$steps.resize.image",
+                "model_id": "planes/1",
+            },
+            {
+                "type": "roboflow_core/oriented_box_visualization@v1",
+                "name": "draw",
+                "image": "$steps.resize.image",
+                "predictions": "$steps.detect.predictions",
+            },
+        ],
+        "outputs": [
+            {
+                "type": "JsonField",
+                "name": "predictions",
+                "selector": "$steps.detect.predictions",
+            },
+            {"type": "JsonField", "name": "preview", "selector": "$steps.draw.image"},
+        ],
+    }
+    engine = ExecutionEngine.init(
+        workflow_definition=workflow,
+        init_parameters={
+            "workflows_core.model_manager": FixtureModel(),
+            "workflows_core.api_key": None,
+            "workflows_core.step_execution_mode": StepExecutionMode.LOCAL,
+        },
+    )
+    inputs = {"image": np.zeros((79, 101, 3), dtype=np.uint8)}
+    try:
+        [result] = engine.run(runtime_parameters=inputs)
+        [serialized] = engine.run(runtime_parameters=inputs, serialize_results=True)
+    finally:
+        engine.close()
+
+    prediction = serialized["predictions"]
+    assert prediction["predictions"][0]["parent_id"] == "image"
+    assert prediction["perspective_transform"] is None
+    roundtrip = serialise_native_obb(native_obb_from_inference(prediction))
+    assert roundtrip["perspective_transform"] is None
+    assert np.any(np.all(result["preview"].numpy_image == [51, 182, 255], axis=-1))
+
+
 @pytest.mark.parametrize("initially_empty", [False, True])
 def test_empty_tensor_bridge_retains_root_frame_for_serialization(initially_empty):
     from roboflow_workflows.core_steps.common.oriented import _native_obb_to_sv

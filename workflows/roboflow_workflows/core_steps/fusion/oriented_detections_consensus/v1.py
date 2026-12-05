@@ -249,14 +249,15 @@ def _prepare_sources(
         next((source for source in sources if len(source)), sources[0]).metadata
     )
     carrier = sources[0][:0]
-    for source in sources:
+    for index, source in enumerate(sources):
         if not source.metadata.get(NATIVE_OBB):
             raise ValueError("Oriented Detections Consensus requires native OBB inputs")
         serialise_native_obb(source)
-        carrier.metadata = {
-            **carrier.metadata,
-            "class_heading": merge_native_semantics(carrier, source),
-        }
+        if index:
+            carrier.metadata = {
+                **carrier.metadata,
+                "class_heading": merge_native_semantics(carrier, source),
+            }
         for key in _NATIVE_FRAME_KEYS:
             if key not in source.metadata:
                 continue

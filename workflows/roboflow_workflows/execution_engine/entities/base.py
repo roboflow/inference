@@ -341,6 +341,7 @@ class WorkflowImageData:
         video_metadata: Optional[VideoMetadata] = None,
         tensor_image: Optional[torch.Tensor] = None,
         perspective_transform: Optional[Tuple[float, ...]] = None,
+        source_projection_unavailable: bool = False,
     ):
         if (
             not base64_image
@@ -364,7 +365,10 @@ class WorkflowImageData:
             else None
         )
         self._video_metadata = video_metadata
-        self._perspective_transform = perspective_transform
+        self._source_projection_unavailable = source_projection_unavailable
+        self._perspective_transform = (
+            None if source_projection_unavailable else perspective_transform
+        )
         # Flipped by declare_*_image_mutated(): once an in-place mutation is
         # declared, the original base64/reference sources no longer describe
         # the pixels and must never be decoded again (see the guard in the
@@ -387,6 +391,7 @@ class WorkflowImageData:
         * tensor_image
         * video_metadata
         * perspective_transform
+        * source_projection_unavailable
 
         When more than one from ["numpy_image", "base64_image", "image_reference", "tensor_image"]
         args are given, they MUST be compliant.
@@ -428,6 +433,10 @@ class WorkflowImageData:
             video_metadata=video_metadata,
             perspective_transform=kwargs.get(
                 "perspective_transform", origin_image_data.perspective_transform
+            ),
+            source_projection_unavailable=kwargs.get(
+                "source_projection_unavailable",
+                origin_image_data.source_projection_unavailable,
             ),
         )
 
@@ -487,6 +496,7 @@ class WorkflowImageData:
             perspective_transform=origin_image_data._perspective_transform_after_crop(
                 offset_x=offset_x, offset_y=offset_y
             ),
+            source_projection_unavailable=origin_image_data.source_projection_unavailable,
         )
 
     @classmethod
@@ -540,6 +550,7 @@ class WorkflowImageData:
             perspective_transform=origin_image_data._perspective_transform_after_crop(
                 offset_x=offset_x, offset_y=offset_y
             ),
+            source_projection_unavailable=origin_image_data.source_projection_unavailable,
         )
 
     @property
@@ -547,8 +558,25 @@ class WorkflowImageData:
         """Return the immutable transform for this image's perspective frame."""
         return self._perspective_transform
 
-    def compose_source_transform(self, transform: np.ndarray) -> Tuple[float, ...]:
-        """Map root input pixels into a new frame transformed from this image."""
+    @property
+    def source_projection_unavailable(self) -> bool:
+        """Report whether root input pixels can no longer be mapped projectively."""
+        return self._source_projection_unavailable
+
+    def compose_source_transform(
+        self, transform: np.ndarray
+    ) -> Optional[Tuple[float, ...]]:
+        """Compose a known root-to-image mapping with a new image transform.
+
+        Args:
+            transform: Projective matrix mapping this image to the new frame.
+
+        Returns:
+            Root-to-new-frame coefficients, or None if the mapping is unavailable.
+        """
+        if self.source_projection_unavailable:
+            return None
+
         previous = self.perspective_transform
         if previous is None:
             root = self.workflow_root_ancestor_metadata.origin_coordinates

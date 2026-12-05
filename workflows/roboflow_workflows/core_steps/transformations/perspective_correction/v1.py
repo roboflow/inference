@@ -5,7 +5,10 @@ import cv2 as cv
 import numpy as np
 import supervision as sv
 from pydantic import AliasChoices, ConfigDict, Field
-from roboflow_workflows.core_steps.common.oriented import NATIVE_OBB
+from roboflow_workflows.core_steps.common.oriented import (
+    NATIVE_OBB,
+    compose_native_source_projection,
+)
 from roboflow_workflows.execution_engine.constants import (
     KEYPOINTS_XY_KEY_IN_SV_DETECTIONS,
     PERSPECTIVE_TRANSFORM_KEY,
@@ -14,7 +17,6 @@ from roboflow_workflows.execution_engine.entities.base import (
     Batch,
     OutputDefinition,
     WorkflowImageData,
-    compose_perspective_transform,
 )
 from roboflow_workflows.execution_engine.entities.types import (
     BOOLEAN_KIND,
@@ -731,9 +733,10 @@ def correct_detections(
             int(round(transformed_rect_width)),
         ]
         detections.metadata["image_dimensions"] = dimensions
-        detections.metadata[PERSPECTIVE_TRANSFORM_KEY] = compose_perspective_transform(
-            perspective_transformer,
-            previous=detections.metadata.get(PERSPECTIVE_TRANSFORM_KEY),
+        detections.metadata[PERSPECTIVE_TRANSFORM_KEY] = (
+            compose_native_source_projection(
+                detections.metadata, perspective_transformer
+            )
         )
         detections.data["image_dimensions"] = np.tile(dimensions, (len(detections), 1))
         if not len(detections):

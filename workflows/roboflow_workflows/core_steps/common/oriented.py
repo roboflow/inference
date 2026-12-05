@@ -14,6 +14,7 @@ import numpy as np
 import supervision as sv
 from roboflow_workflows.execution_engine.constants import PERSPECTIVE_TRANSFORM_KEY
 from roboflow_workflows.execution_engine.entities.base import (
+    WorkflowImageData,
     compose_perspective_transform,
 )
 
@@ -191,7 +192,9 @@ def native_obb_from_inference(response):
         result.data["parent_id"] = np.asarray(parent_ids, dtype=str)
 
     perspective = response.get(PERSPECTIVE_TRANSFORM_KEY)
-    if perspective is not None:
+    if PERSPECTIVE_TRANSFORM_KEY in response and perspective is None:
+        result.metadata[PERSPECTIVE_TRANSFORM_KEY] = None
+    elif perspective is not None:
         coefficients = np.asarray(perspective, dtype=np.float64)
         if coefficients.shape != (9,) or not np.isfinite(coefficients).all():
             raise ValueError(
@@ -264,9 +267,11 @@ def serialise_native_obb(detections):
         "task_type": "oriented-object-detection",
         "class_heading": class_heading,
     }
-    perspective = detections.metadata.get(PERSPECTIVE_TRANSFORM_KEY)
-    if perspective is not None:
-        result[PERSPECTIVE_TRANSFORM_KEY] = list(perspective)
+    if PERSPECTIVE_TRANSFORM_KEY in detections.metadata:
+        perspective = detections.metadata[PERSPECTIVE_TRANSFORM_KEY]
+        result[PERSPECTIVE_TRANSFORM_KEY] = (
+            None if perspective is None else list(perspective)
+        )
 
     return result
 
@@ -438,6 +443,40 @@ def _move_native_obb_perspective_transform_to_root(
     )
 
 
+def copy_native_source_projection(metadata: dict, image: WorkflowImageData) -> None:
+    """Carry the image's source mapping into native prediction metadata.
+
+    Args:
+        metadata: Native prediction header to update.
+        image: Image in which the native predictions were computed.
+    """
+    projection = image.perspective_transform
+    if projection is not None or image.source_projection_unavailable:
+        metadata[PERSPECTIVE_TRANSFORM_KEY] = projection
+    else:
+        metadata.pop(PERSPECTIVE_TRANSFORM_KEY, None)
+
+
+def compose_native_source_projection(
+    metadata: dict, transform: np.ndarray
+) -> tuple[float, ...] | None:
+    """Compose a transform while preserving an unavailable source mapping.
+
+    Args:
+        metadata: Native prediction header before changing frames.
+        transform: Projective matrix from the current frame to the new one.
+
+    Returns:
+        Composed coefficients, or None for an explicitly unavailable mapping.
+    """
+    previous = metadata.get(PERSPECTIVE_TRANSFORM_KEY)
+    if previous is None and PERSPECTIVE_TRANSFORM_KEY in metadata:
+        return None
+
+    projection = compose_perspective_transform(transform, previous=previous)
+    return projection
+
+
 def merge_native_semantics(first, second):
     """Reconcile frozen capabilities before combining native prediction rows.
 
@@ -449,12 +488,13 @@ def merge_native_semantics(first, second):
         Combined frozen class map for native inputs, otherwise None.
 
     Raises:
-        ValueError: For mixed tasks, different perspective frames or conflicting
-            frozen class capabilities.
+        ValueError: For mixed tasks, unavailable or different source mappings,
+            or conflicting frozen class capabilities.
     """
     maps = []
     native = []
     projections = []
+    unavailable = False
     for prediction in (first, second):
         metadata = (
             prediction.metadata
@@ -464,11 +504,17 @@ def merge_native_semantics(first, second):
         native.append(bool(metadata.get(NATIVE_OBB)))
         maps.append(metadata.get("class_heading"))
         projections.append(metadata.get(PERSPECTIVE_TRANSFORM_KEY))
+        unavailable |= PERSPECTIVE_TRANSFORM_KEY in metadata and projections[-1] is None
     if not any(native):
         return None
     if not all(native) or any(not isinstance(value, dict) for value in maps):
         raise ValueError(
             "Native OBB combination requires frozen native semantics on both inputs"
+        )
+
+    if unavailable:
+        raise ValueError(
+            "Native OBB inputs must share the same image frame. Their source mapping is unavailable."
         )
 
     first_projection, second_projection = projections

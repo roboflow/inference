@@ -22,6 +22,9 @@ for contributor and maintainer responsibilities.
   serialized responses reach a block that only accepts other kinds through a
   mixed-kind or wildcard reference. Use a block that declares oriented detection
   support when connecting the native prediction.
+- Report when native oriented detections cannot be mapped to the original image
+  after Camera Calibration. Those detections can still be drawn on the calibrated
+  image. Combining multiple native predictions requires a known shared frame.
 
 ### Fixed
 

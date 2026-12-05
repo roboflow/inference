@@ -91,5 +91,8 @@ class OrientedWorkflowInferenceResponse(CvInferenceResponse):
         default=None,
         min_length=9,
         max_length=9,
-        description="Row-major perspective transform, when present, distinguishing rectified image frames.",
+        description=(
+            "Row-major transform from the source image to these coordinates. "
+            "An explicit null means no projective mapping is available."
+        ),
     )
