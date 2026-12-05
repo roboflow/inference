@@ -39,9 +39,12 @@ from typing import Callable, Optional, Tuple, Type
 import torch
 from roboflow_workflows.core_steps.classical_cv.image_preprocessing.v1 import (
     ImagePreprocessingManifest,
-    apply_flip_image,
-    apply_resize_image,
-    apply_rotate_image,
+    _apply_flip_image,
+    _apply_resize_image,
+    _apply_rotate_image,
+    _flip_transform,
+    _preprocessing_result,
+    _rotation_transform,
 )
 from roboflow_workflows.execution_engine.entities.base import WorkflowImageData
 from roboflow_workflows.prototypes.block import BlockResult, WorkflowBlock
@@ -72,23 +75,31 @@ class ImagePreprocessingBlockV1(WorkflowBlock):
                 raise ValueError("Height must be greater than 0")
             if image.is_tensor_materialised() and width is None and height is None:
                 # v1's early-return copy - replicated as a device-side clone.
-                return _emit_tensor_output(image=image, chw=image.tensor_image.clone())
-            return _delegate_to_numpy(image, apply_resize_image, width, height)
+                return _preprocessing_result(
+                    image, tensor_image=image.tensor_image.clone()
+                )
+            return _delegate_to_numpy(image, _apply_resize_image, width, height)
         elif task_type == "rotate":
             if rotation_degrees is not None and not (-360 <= rotation_degrees <= 360):
                 raise ValueError("Rotation degrees must be between -360 and 360")
             if image.is_tensor_materialised():
                 if rotation_degrees is None or rotation_degrees == 0:
                     # v1's early-return copy - replicated as a device-side clone.
-                    return _emit_tensor_output(
-                        image=image, chw=image.tensor_image.clone()
+                    return _preprocessing_result(
+                        image, tensor_image=image.tensor_image.clone()
                     )
                 if rotation_degrees % 90 == 0:
-                    rotated = _rotate_right_angle_tensor(
-                        chw=image.tensor_image, rotation_degrees=rotation_degrees
+                    chw = image.tensor_image
+                    transform, _ = _rotation_transform(
+                        int(chw.shape[-1]), int(chw.shape[-2]), rotation_degrees
                     )
-                    return _emit_tensor_output(image=image, chw=rotated)
-            return _delegate_to_numpy(image, apply_rotate_image, rotation_degrees)
+                    rotated = _rotate_right_angle_tensor(
+                        chw=chw, rotation_degrees=rotation_degrees
+                    )
+                    return _preprocessing_result(
+                        image, transform=transform, tensor_image=rotated
+                    )
+            return _delegate_to_numpy(image, _apply_rotate_image, rotation_degrees)
         elif task_type == "flip":
             if flip_type is not None and flip_type not in [
                 "vertical",
@@ -99,11 +110,17 @@ class ImagePreprocessingBlockV1(WorkflowBlock):
                     "Flip type must be 'vertical', 'horizontal', or 'both'"
                 )
             if image.is_tensor_materialised():
-                return _emit_tensor_output(
-                    image=image,
-                    chw=_flip_tensor(chw=image.tensor_image, flip_type=flip_type),
+                chw = image.tensor_image
+                transform = (
+                    _flip_transform(int(chw.shape[-1]), int(chw.shape[-2]), flip_type)
+                    if flip_type is not None
+                    else None
                 )
-            return _delegate_to_numpy(image, apply_flip_image, flip_type)
+                flipped = _flip_tensor(chw=chw, flip_type=flip_type)
+                return _preprocessing_result(
+                    image, transform=transform, tensor_image=flipped
+                )
+            return _delegate_to_numpy(image, _apply_flip_image, flip_type)
         else:
             raise ValueError(f"Invalid task type: {task_type}")
 
@@ -113,18 +130,8 @@ def _delegate_to_numpy(
     transformation: Callable,
     *transformation_args,
 ) -> BlockResult:
-    response_image = transformation(image.numpy_image, *transformation_args)
-    output_image = WorkflowImageData.copy_and_replace(
-        origin_image_data=image, numpy_image=response_image
-    )
-    return {"image": output_image}
-
-
-def _emit_tensor_output(image: WorkflowImageData, chw: torch.Tensor) -> BlockResult:
-    output_image = WorkflowImageData.copy_and_replace(
-        origin_image_data=image, tensor_image=chw
-    )
-    return {"image": output_image}
+    response_image, transform = transformation(image.numpy_image, *transformation_args)
+    return _preprocessing_result(image, transform=transform, numpy_image=response_image)
 
 
 def _flip_tensor(chw: torch.Tensor, flip_type: Optional[str]) -> torch.Tensor:
@@ -134,7 +141,7 @@ def _flip_tensor(chw: torch.Tensor, flip_type: Optional[str]) -> torch.Tensor:
         return torch.flip(chw, dims=(-1,))
     if flip_type == "both":
         return torch.flip(chw, dims=(-2, -1))
-    # v1's apply_flip_image else-branch: pass-through (only flip_type=None
+    # v1's _apply_flip_image else-branch: pass-through (only flip_type=None
     # reaches it via run()).
     return chw
 
@@ -152,7 +159,7 @@ _AXIS_HALF = "half"
 def _rotate_right_angle_tensor(
     chw: torch.Tensor, rotation_degrees: int
 ) -> torch.Tensor:
-    """Bit-exact replica of v1's ``apply_rotate_image`` for multiples of 90deg.
+    """Bit-exact replica of v1's ``_apply_rotate_image`` for multiples of 90deg.
 
     Derived dest->source maps (X = dest column, Y = dest row; ``cx = w // 2``,
     ``cy = h // 2``; half offsets appear exactly when the axis length is odd):

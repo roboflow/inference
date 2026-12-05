@@ -16,6 +16,35 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Execution engine
+
+- Report an incompatible input when native oriented detections or their
+  serialized responses reach a block that only accepts other kinds through a
+  mixed-kind or wildcard reference. Use a block that declares oriented detection
+  support when connecting the native prediction.
+- Report when native oriented detections cannot be mapped to the original image
+  after Camera Calibration. Those detections can still be drawn on the calibrated
+  image. Combining multiple native predictions requires a known shared frame.
+
+### Fixed
+
+- Include the OBB model and visualization blocks in their Workflow Builder
+  categories using the block catalog metadata.
+- Preserve the perspective transform of native oriented detections across
+  Workflow JSON, aligned with the exported coordinates, so consensus can reject
+  inputs in different image frames.
+- Preserve the source coordinate mapping for native oriented detections after
+  resize, rotation, flip, and deskew, including when they follow a crop.
+- In legacy local tensor execution, direct an oriented model to the Oriented
+  Object Detection Model block when an ordinary Object Detection Model block
+  would drop its angles.
+
+### Added
+
+- Add Oriented Detections Consensus. Compare native footprints by rotated IoU
+  and preserve the ordered corners, front and identity of the selected contributor.
+  Each prediction source votes once in a shared image frame.
+
 ## `0.5.1`
 
 Bundled execution engine: `1.20.0`.

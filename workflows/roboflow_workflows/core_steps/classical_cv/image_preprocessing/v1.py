@@ -227,18 +227,20 @@ class ImagePreprocessingBlockV1(WorkflowBlock):
         **kwargs,
     ) -> BlockResult:
 
-        response_image = None
-
         if task_type == "resize":
             if width is not None and width <= 0:
                 raise ValueError("Width must be greater than 0")
             if height is not None and height <= 0:
                 raise ValueError("Height must be greater than 0")
-            response_image = apply_resize_image(image.numpy_image, width, height)
+            response_image, transform = _apply_resize_image(
+                image.numpy_image, width, height
+            )
         elif task_type == "rotate":
             if rotation_degrees is not None and not (-360 <= rotation_degrees <= 360):
                 raise ValueError("Rotation degrees must be between -360 and 360")
-            response_image = apply_rotate_image(image.numpy_image, rotation_degrees)
+            response_image, transform = _apply_rotate_image(
+                image.numpy_image, rotation_degrees
+            )
         elif task_type == "flip":
             if flip_type is not None and flip_type not in [
                 "vertical",
@@ -248,21 +250,34 @@ class ImagePreprocessingBlockV1(WorkflowBlock):
                 raise ValueError(
                     "Flip type must be 'vertical', 'horizontal', or 'both'"
                 )
-            response_image = apply_flip_image(image.numpy_image, flip_type)
+            response_image, transform = _apply_flip_image(image.numpy_image, flip_type)
         else:
             raise ValueError(f"Invalid task type: {task_type}")
 
-        output_image = WorkflowImageData.copy_and_replace(
-            origin_image_data=image, numpy_image=response_image
+        return _preprocessing_result(
+            image, transform=transform, numpy_image=response_image
         )
-        return {"image": output_image}
 
 
-def apply_resize_image(
+def _preprocessing_result(
+    image: WorkflowImageData, *, transform: Optional[np.ndarray] = None, **pixels
+) -> BlockResult:
+    projection = (
+        image.perspective_transform
+        if transform is None
+        else image.compose_source_transform(transform)
+    )
+    output_image = WorkflowImageData.copy_and_replace(
+        origin_image_data=image, perspective_transform=projection, **pixels
+    )
+    return {"image": output_image}
+
+
+def _apply_resize_image(
     np_image: np.ndarray, width: Optional[int], height: Optional[int]
-) -> np.ndarray:
+) -> tuple[np.ndarray, Optional[np.ndarray]]:
     if width is None and height is None:
-        return np_image.copy()
+        return np_image.copy(), None
 
     current_height, current_width = np_image.shape[:2]
 
@@ -274,34 +289,87 @@ def apply_resize_image(
         height = int(current_height * aspect_ratio)
 
     resized_image = cv2.resize(np_image, (width, height), interpolation=cv2.INTER_AREA)
-    return resized_image
+    if width == current_width and height == current_height:
+        return resized_image, None
+
+    scale_x = width / current_width
+    scale_y = height / current_height
+    # OpenCV resizes around pixel centres: (x + 0.5) * scale - 0.5.
+    transform = np.array(
+        [[scale_x, 0, (scale_x - 1) / 2], [0, scale_y, (scale_y - 1) / 2], [0, 0, 1]]
+    )
+    return resized_image, transform
 
 
-def apply_rotate_image(np_image: np.ndarray, rotation_degrees: Optional[int]):
+def _apply_rotate_image(
+    np_image: np.ndarray, rotation_degrees: Optional[int]
+) -> tuple[np.ndarray, Optional[np.ndarray]]:
     if rotation_degrees is None or rotation_degrees == 0:
-        return np_image.copy()
+        return np_image.copy(), None
+
     existing_height, existing_width = np_image.shape[:2]
-    center = (existing_width // 2, existing_height // 2)  # Corrected order
+    transform, size = _rotation_transform(
+        existing_width, existing_height, rotation_degrees
+    )
+    rotated_image = cv2.warpAffine(np_image, transform[:2], size)
+    return rotated_image, transform
+
+
+def _rotation_transform(
+    width: int, height: int, rotation_degrees: int
+) -> tuple[np.ndarray, tuple[int, int]]:
+    center = (width // 2, height // 2)
     rotation_matrix = cv2.getRotationMatrix2D(center, rotation_degrees, 1.0)
 
     cos = np.abs(rotation_matrix[0, 0])
     sin = np.abs(rotation_matrix[0, 1])
-    new_width = int((existing_height * sin) + (existing_width * cos))
-    new_height = int((existing_height * cos) + (existing_width * sin))
+    new_width = int((height * sin) + (width * cos))
+    new_height = int((height * cos) + (width * sin))
 
     rotation_matrix[0, 2] += (new_width / 2) - center[0]
     rotation_matrix[1, 2] += (new_height / 2) - center[1]
 
-    rotated_image = cv2.warpAffine(np_image, rotation_matrix, (new_width, new_height))
-    return rotated_image
+    transform = np.vstack((rotation_matrix, [0, 0, 1]))
+    return transform, (new_width, new_height)
 
 
-def apply_flip_image(np_image: np.ndarray, flip_type: Optional[str]):
-    if flip_type == "vertical":
-        return cv2.flip(np_image, 0)
-    elif flip_type == "horizontal":
-        return cv2.flip(np_image, 1)
-    elif flip_type == "both":
-        return cv2.flip(np_image, -1)
-    else:
-        return np_image
+def _apply_flip_image(
+    np_image: np.ndarray, flip_type: Optional[str]
+) -> tuple[np.ndarray, Optional[np.ndarray]]:
+    flip_code = {"vertical": 0, "horizontal": 1, "both": -1}.get(flip_type)
+    if flip_code is None:
+        return np_image, None
+
+    height, width = np_image.shape[:2]
+    flipped_image = cv2.flip(np_image, flip_code)
+    transform = _flip_transform(width, height, flip_type)
+    return flipped_image, transform
+
+
+def _flip_transform(width: int, height: int, flip_type: str) -> np.ndarray:
+    flip_x = flip_type in ("horizontal", "both")
+    flip_y = flip_type in ("vertical", "both")
+    transform = np.array(
+        [
+            [-1 if flip_x else 1, 0, width - 1 if flip_x else 0],
+            [0, -1 if flip_y else 1, height - 1 if flip_y else 0],
+            [0, 0, 1],
+        ]
+    )
+    return transform
+
+
+def apply_resize_image(
+    np_image: np.ndarray, width: Optional[int], height: Optional[int]
+) -> np.ndarray:
+    return _apply_resize_image(np_image, width, height)[0]
+
+
+def apply_rotate_image(
+    np_image: np.ndarray, rotation_degrees: Optional[int]
+) -> np.ndarray:
+    return _apply_rotate_image(np_image, rotation_degrees)[0]
+
+
+def apply_flip_image(np_image: np.ndarray, flip_type: Optional[str]) -> np.ndarray:
+    return _apply_flip_image(np_image, flip_type)[0]

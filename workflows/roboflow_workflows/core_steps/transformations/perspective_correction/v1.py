@@ -5,9 +5,13 @@ import cv2 as cv
 import numpy as np
 import supervision as sv
 from pydantic import AliasChoices, ConfigDict, Field
-from roboflow_workflows.core_steps.common.oriented import NATIVE_OBB
+from roboflow_workflows.core_steps.common.oriented import (
+    NATIVE_OBB,
+    compose_native_source_projection,
+)
 from roboflow_workflows.execution_engine.constants import (
     KEYPOINTS_XY_KEY_IN_SV_DETECTIONS,
+    PERSPECTIVE_TRANSFORM_KEY,
 )
 from roboflow_workflows.execution_engine.entities.base import (
     Batch,
@@ -689,6 +693,22 @@ def generate_transformation_matrix(
     )
 
 
+def _warp_image(
+    image: WorkflowImageData, *, transform: np.ndarray, width: int, height: int
+) -> WorkflowImageData:
+    warped_image = cv.warpPerspective(
+        src=image.numpy_image, M=transform, dsize=(width, height)
+    )
+    result = WorkflowImageData.copy_and_replace(
+        origin_image_data=image,
+        numpy_image=warped_image,
+        parent_metadata=image.parent_metadata,
+        workflow_root_ancestor_metadata=image.workflow_root_ancestor_metadata,
+        perspective_transform=image.compose_source_transform(transform),
+    )
+    return result
+
+
 def correct_detections(
     detections: sv.Detections,
     perspective_transformer: np.array,
@@ -713,6 +733,11 @@ def correct_detections(
             int(round(transformed_rect_width)),
         ]
         detections.metadata["image_dimensions"] = dimensions
+        detections.metadata[PERSPECTIVE_TRANSFORM_KEY] = (
+            compose_native_source_projection(
+                detections.metadata, perspective_transformer
+            )
+        )
         detections.data["image_dimensions"] = np.tile(dimensions, (len(detections), 1))
         if not len(detections):
             return detections
@@ -887,18 +912,11 @@ class PerspectiveCorrectionBlockV1(WorkflowBlock):
             )
             result_image = image
             if warp_image:
-                # https://docs.opencv.org/4.9.0/da/d54/group__imgproc__transform.html#gaf73673a7e8e18ec6963e3774e6a94b87
-                warped_image = cv.warpPerspective(
-                    src=image.numpy_image,
-                    M=perspective_transformer,
-                    dsize=(
-                        int(round(width)) + int(round(extended_width)),
-                        int(round(height)) + int(round(extended_height)),
-                    ),
-                )
-                result_image = WorkflowImageData.copy_and_replace(
-                    origin_image_data=image,
-                    numpy_image=warped_image,
+                result_image = _warp_image(
+                    image,
+                    transform=perspective_transformer,
+                    width=int(round(width)) + int(round(extended_width)),
+                    height=int(round(height)) + int(round(extended_height)),
                 )
 
             if detections is None:

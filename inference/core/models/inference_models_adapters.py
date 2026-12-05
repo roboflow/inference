@@ -7,7 +7,7 @@ from inspect import Parameter, signature
 from io import BytesIO
 from threading import local
 from time import perf_counter
-from typing import Any, Deque, List, Optional, Tuple, Union
+from typing import Any, Deque, List, NoReturn, Optional, Tuple, Union
 from uuid import uuid4
 from weakref import finalize
 
@@ -97,6 +97,7 @@ from inference.core.utils.video_utils import (
     video_source_path,
 )
 from inference.core.utils.visualisation import draw_detection_predictions
+from inference.core.workflows.errors import RuntimeInputError
 from inference.core.workflows.execution_engine.entities.base import (
     ImageParentMetadata,
     WorkflowImageData,
@@ -2617,6 +2618,25 @@ class InferenceModelsOrientedObjectDetectionAdapter(
         super().__init__(model_id=model_id, api_key=api_key, **kwargs)
         self.task_type = "oriented-object-detection"
         self.img_size_h = self.img_size_w = self._model.resolution
+
+    def run_tensor_native_inference(
+        self,
+        images: Union[torch.Tensor, List[torch.Tensor], np.ndarray, List[np.ndarray]],
+        **kwargs,
+    ) -> NoReturn:
+        """Reject oriented models on the generic tensor-native Workflow path.
+
+        Args:
+            images: Input images passed by the Workflow model block.
+            **kwargs: Inference options.
+
+        Raises:
+            RuntimeInputError: The model needs a block that preserves oriented boxes.
+        """
+        raise RuntimeInputError(
+            public_message="Use the Oriented Object Detection Model block to run this model.",
+            context="workflow_execution | step_execution",
+        )
 
     def postprocess(self, predictions, preprocess_return_metadata, **kwargs):
         """Serialize native tuples without converting them into axis-aligned boxes.

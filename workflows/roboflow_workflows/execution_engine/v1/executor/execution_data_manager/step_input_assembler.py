@@ -1,7 +1,12 @@
 from dataclasses import dataclass
 from typing import Any, Dict, Generator, List, Optional, Set, Tuple, TypeVar, Union
 
-from roboflow_workflows.errors import AssumptionError, ExecutionEngineRuntimeError
+from roboflow_workflows.core_steps.common.oriented import is_native_obb
+from roboflow_workflows.errors import (
+    AssumptionError,
+    ExecutionEngineRuntimeError,
+    RuntimeInputError,
+)
 from roboflow_workflows.execution_engine.entities.base import Batch
 from roboflow_workflows.execution_engine.v1.compiler.entities import (
     AutoBatchCastingConfig,
@@ -129,6 +134,7 @@ def construct_non_simd_step_input(
         and not step_node.step_manifest.accepts_empty_values()
     ):
         return None
+    validate_native_obb_inputs(step_node, result)
     return result
 
 
@@ -534,10 +540,33 @@ def prepare_parameters(
         if empty_indices:
             indices = [e for e in indices if e not in empty_indices]
             result = remove_indices(value=result, indices=empty_indices)
+    if indices:
+        validate_native_obb_inputs(step_node, result)
     return BatchModeSIMDStepInput(
         indices=indices,
         parameters=result,
     )
+
+
+def validate_native_obb_inputs(step_node: StepNode, parameters: Dict[str, Any]) -> None:
+    for name in step_node.inputs_requiring_native_obb_check:
+        value = parameters[name]
+        if step_node.input_data[name].is_compound_input():
+            values = value.values() if isinstance(value, dict) else value
+        else:
+            values = (value,)
+        if any(_contains_native_obb(element) for element in values):
+            raise RuntimeInputError(
+                public_message=f"Step {step_node.name} input {name} does not support "
+                "native oriented detections. Use a block that accepts oriented detections.",
+                context="workflow_execution | step_input_assembling",
+            )
+
+
+def _contains_native_obb(value: Any) -> bool:
+    if isinstance(value, Batch):
+        return any(_contains_native_obb(element) for element in value)
+    return is_native_obb(value, include_wire_format=True)
 
 
 def get_compound_parameter_value(

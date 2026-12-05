@@ -2,6 +2,14 @@ import cv2 as cv
 import numpy as np
 import pytest
 import supervision as sv
+from roboflow_workflows.core_steps.common.oriented import (
+    _native_obb_to_sv,
+    native_obb_from_inference,
+    native_obb_to_tensor,
+)
+from roboflow_workflows.core_steps.common.utils import (
+    attach_parents_coordinates_to_sv_detections,
+)
 from roboflow_workflows.core_steps.transformations.perspective_correction.v1 import (
     PerspectiveCorrectionBlockV1,
     correct_detections,
@@ -13,6 +21,8 @@ from roboflow_workflows.core_steps.transformations.perspective_correction.v1 imp
 )
 from roboflow_workflows.execution_engine.constants import (
     KEYPOINTS_XY_KEY_IN_SV_DETECTIONS,
+    PERSPECTIVE_TRANSFORM_KEY,
+    ROOT_PARENT_DIMENSIONS_KEY,
 )
 from roboflow_workflows.execution_engine.entities.base import (
     Batch,
@@ -511,3 +521,93 @@ def test_batch_input():
     assert isinstance(
         result[0]["warped_image"], WorkflowImageData
     ), f"warped_image must be of type WorkflowImageData"
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+@pytest.mark.parametrize("empty", [False, True])
+def test_native_detection_on_warped_image_matches_projected_frame(tensor, empty):
+    if tensor:
+        from roboflow_workflows.core_steps.transformations.dynamic_crop.v1_tensor import (
+            crop_image,
+        )
+        from roboflow_workflows.core_steps.transformations.perspective_correction.v2_tensor import (
+            PerspectiveCorrectionBlockV2,
+        )
+    else:
+        from roboflow_workflows.core_steps.transformations.dynamic_crop.v1 import (
+            crop_image,
+        )
+        from roboflow_workflows.core_steps.transformations.perspective_correction.v2 import (
+            PerspectiveCorrectionBlockV2,
+        )
+
+    def predict(image):
+        height, width = image.numpy_image.shape[:2]
+        detections = native_obb_from_inference(
+            {
+                "task_type": "oriented-object-detection",
+                "image": {"height": height, "width": width},
+                "class_heading": {"object": True},
+                "predictions": (
+                    []
+                    if empty
+                    else [
+                        {
+                            "obb": [25, 35, 10, 6, 0.1],
+                            "class": "object",
+                            "class_id": 1,
+                            "heading": True,
+                            "confidence": 0.9,
+                            "detection_id": "first",
+                        }
+                    ]
+                ),
+            }
+        )
+        detections = attach_parents_coordinates_to_sv_detections(detections, image)
+        return native_obb_to_tensor(detections) if tensor else detections
+
+    image = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="test"),
+        numpy_image=np.zeros((100, 120, 3), dtype=np.uint8),
+    )
+    settings = {
+        "images": [image],
+        "perspective_polygons": [[[10, 10], [110, 10], [110, 90], [10, 90]]],
+        "transformed_rect_width": 80,
+        "transformed_rect_height": 90,
+        "extend_perspective_polygon_by_detections_anchor": None,
+    }
+    [warped] = PerspectiveCorrectionBlockV2().run(
+        **settings, predictions=None, warp_image=True
+    )
+    [projected] = PerspectiveCorrectionBlockV2().run(
+        **settings, predictions=[predict(image)], warp_image=False
+    )
+
+    warped_image = warped["warped_image"]
+    warped_prediction = predict(warped_image)
+    detected = _native_obb_to_sv(warped_prediction)
+    transformed = _native_obb_to_sv(projected["corrected_coordinates"])
+    assert (
+        detected.metadata[PERSPECTIVE_TRANSFORM_KEY]
+        == transformed.metadata[PERSPECTIVE_TRANSFORM_KEY]
+    )
+    assert detected.metadata[ROOT_PARENT_DIMENSIONS_KEY] == [100, 120]
+    assert transformed.metadata[ROOT_PARENT_DIMENSIONS_KEY] == [100, 120]
+
+    if empty:
+        return
+
+    if tensor:
+        _ = warped_image.tensor_image
+
+    [cropped] = crop_image(warped_image, warped_prediction, 0, "black")
+    cropped_prediction = _native_obb_to_sv(cropped["predictions"])
+    detected_in_crop = _native_obb_to_sv(predict(cropped["crops"]))
+    assert cropped_prediction.metadata[PERSPECTIVE_TRANSFORM_KEY] == (
+        detected_in_crop.metadata[PERSPECTIVE_TRANSFORM_KEY]
+    )
+    assert cropped_prediction.metadata[PERSPECTIVE_TRANSFORM_KEY] != (
+        detected.metadata[PERSPECTIVE_TRANSFORM_KEY]
+    )

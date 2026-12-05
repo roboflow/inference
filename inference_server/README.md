@@ -209,8 +209,11 @@ A few legacy behaviours are not (yet) available here:
 - Native oriented object detection is not served here: `POST
   /infer/oriented_object_detection` is not ported (it is listed in
   `scripts/openapi_allowlist.txt`), `oriented-object-detection` models are not
-  supported on `/{dataset_id}/{version_id}`, and the Oriented Object Detection
-  workflow block (`run_oriented_object_detection`) answers 501.
+  supported on `/{dataset_id}/{version_id}`. The Oriented Object Detection
+  model block is excluded from the local Workflow catalog and compilation
+  because the local model provider answers 501. Remote steps can still call a
+  compatible inference server. The Oriented Box Visualization block can
+  display native predictions supplied to Workflows.
 - Prediction visualization (`format=image`, `visualize_predictions`) uses the
   class colours the model manager reports, else the legacy default palette; the
   per-model colour mapping is not fetched from the Roboflow API.

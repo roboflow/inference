@@ -431,6 +431,58 @@ def test_auto_loader_and_request_consumer(tmp_path, monkeypatch):
     assert "x" not in row.model_dump()
 
 
+def test_tensor_object_detection_workflow_rejects_oriented_model(tmp_path, monkeypatch):
+    from roboflow_workflows.core_steps.common.entities import StepExecutionMode
+    from roboflow_workflows.core_steps.models.roboflow.object_detection.v1_tensor import (
+        RoboflowObjectDetectionModelBlockV1,
+    )
+    from roboflow_workflows.errors import RuntimeInputError
+    from roboflow_workflows.execution_engine.entities.base import (
+        Batch,
+        ImageParentMetadata,
+        WorkflowImageData,
+    )
+
+    from inference.core.interfaces.workflows_models_provider import (
+        ModelManagerModelsProvider,
+    )
+    from inference.core.managers import base as model_managers
+    from inference.core.models import inference_models_adapters as adapters
+
+    model = package(tmp_path)
+    monkeypatch.setattr(adapters.AutoModel, "from_pretrained", lambda **kwargs: model)
+    monkeypatch.setattr(model_managers, "MODELS_CACHE_AUTH_ENABLED", False)
+    adapter = adapters.InferenceModelsOrientedObjectDetectionAdapter("native/1")
+    manager = model_managers.ModelManager(
+        model_registry=None, models={"native/1": adapter}
+    )
+    block = RoboflowObjectDetectionModelBlockV1(
+        model_manager=ModelManagerModelsProvider(manager),
+        api_key=None,
+        step_execution_mode=StepExecutionMode.LOCAL,
+    )
+    image = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="image"),
+        numpy_image=np.zeros((64, 64, 3), dtype=np.uint8),
+    )
+
+    with pytest.raises(
+        RuntimeInputError, match="Oriented Object Detection Model block"
+    ):
+        block.run(
+            images=Batch([image], indices=[(0,)]),
+            model_id="native/1",
+            class_agnostic_nms=None,
+            class_filter=None,
+            confidence=0.5,
+            iou_threshold=None,
+            max_detections=None,
+            max_candidates=None,
+            disable_active_learning=True,
+            active_learning_target_dataset=None,
+        )
+
+
 def test_static_crop_preprocessing_is_inverted_before_response(tmp_path):
     package(tmp_path)
     (tmp_path / "inference_config.json").write_text(
