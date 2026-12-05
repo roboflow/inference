@@ -30,6 +30,9 @@ for contributor and maintainer responsibilities.
 - Preserve the perspective transform of native oriented detections across
   Workflow JSON, aligned with the exported coordinates, so consensus can reject
   inputs in different image frames.
+- In legacy local tensor execution, direct an oriented model to the Oriented
+  Object Detection Model block when an ordinary Object Detection Model block
+  would drop its angles.
 
 ### Added
 

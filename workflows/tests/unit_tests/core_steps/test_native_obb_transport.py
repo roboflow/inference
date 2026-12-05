@@ -812,6 +812,7 @@ def test_native_empty_visualization_block_returns_unchanged_image(tensor):
     [
         ("ordinary", "bounding_box_visualization", False),
         ("oriented", "bounding_box_visualization", True),
+        ("oriented", "detection_offset", True),
         ("oriented", "oriented_box_visualization", False),
         ("oriented", "detections_consensus", True),
         ("wildcard", "bounding_box_visualization", True),
@@ -879,6 +880,9 @@ def test_native_obb_requires_a_compatible_consumer(source, consumer, blocked):
     if consumer == "detections_consensus":
         input_name, output_name = "predictions_batches", "predictions"
         step.update({input_name: [prediction_selector], "required_votes": 1})
+    elif consumer == "detection_offset":
+        input_name, output_name = "predictions", "predictions"
+        step.update(predictions=prediction_selector, offset_width=10, offset_height=10)
     else:
         input_name, output_name = "predictions", "image"
         step.update({input_name: prediction_selector, "image": "$inputs.image"})
