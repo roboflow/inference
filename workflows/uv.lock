@@ -1358,7 +1358,7 @@ wheels = [
 
 [[package]]
 name = "inference-sdk"
-version = "1.10.0rc1"
+version = "1.10.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp" },
@@ -1374,7 +1374,7 @@ dependencies = [
     { name = "urllib3" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/49/45/4e46a8356f34842d619b24339a28d4af7c446ebafbd106ea3f7121c6ff9b/inference_sdk-1.10.0rc1-py3-none-any.whl", hash = "sha256:3b802d8952b3c54070f8ddb1dbf596559f849d50237df1c818c7f57ccfd7a119", size = 109798, upload-time = "2026-12-02T20:07:26.037Z" },
+    { url = "https://files.pythonhosted.org/packages/87/56/4ad395e590c74c725dbf8a84ac376c241a3ad61bad399749bdc4a8d46dbd/inference_sdk-1.10.0-py3-none-any.whl", hash = "sha256:4abd1a220d967b99681a92ce1455d9e69db9c52c355ac254acfa0991c82ebff9", size = 109927, upload-time = "2026-12-04T15:30:08.033Z" },
 ]
 
 [[package]]
@@ -3405,7 +3405,7 @@ wheels = [
 
 [[package]]
 name = "roboflow-workflows"
-version = "0.5.0"
+version = "0.5.1"
 source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },
@@ -3483,7 +3483,7 @@ requires-dist = [
     { name = "filelock", specifier = ">=4.2.1,<5.0.0" },
     { name = "httpx", specifier = "~=0.28.1" },
     { name = "inference-models", specifier = ">=0.42.0" },
-    { name = "inference-sdk", specifier = ">=1.10.0rc1" },
+    { name = "inference-sdk", specifier = ">=1.10.0" },
     { name = "matplotlib" },
     { name = "msgpack", specifier = ">=1.2.3" },
     { name = "networkx", specifier = ">=3.0.0,<4.0.0" },
