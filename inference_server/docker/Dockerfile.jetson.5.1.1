@@ -47,7 +47,9 @@ RUN python -m pip install --no-cache-dir \
 
 # Editable install WITHOUT torch/onnx extras → keeps the aarch64 torch above.
 # [cuda] only adds pycuda (already present) + nvidia-ml-py.
-RUN python -m pip install --no-cache-dir \
+# The constraints stop newer accelerate/python-doctr/torchvision from pulling a CUDA 13 torch.
+RUN printf '%s\n' "torch==2.4.1" "torchvision==0.19.1" "accelerate<1.16" "python-doctr<1.2" > /tmp/jp5-constraints.txt \
+    && python -m pip install --no-cache-dir -c /tmp/jp5-constraints.txt \
         -e ./inference_models \
         -e "./inference_model_manager" \
         -e ./workflows \
