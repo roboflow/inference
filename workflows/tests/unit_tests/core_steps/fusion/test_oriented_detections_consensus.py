@@ -309,3 +309,14 @@ def test_parent_coordinate_exports_of_warped_and_cropped_predictions_can_vote():
     result = run_consensus(wire["warped"], cropped)
 
     assert result["present"] is True
+
+
+def test_empty_one_pixel_perspective_output_can_round_trip():
+    corrected = correct_detections(
+        native_obb_from_inference(native()), np.diag([0.0, 1.0, 1.0]), 1, 128
+    )
+    wire = json.loads(json.dumps(serialise_native_obb(corrected)))
+    result = run_consensus(wire, wire)
+
+    assert result["prediction"] == wire
+    assert result["present"] is False

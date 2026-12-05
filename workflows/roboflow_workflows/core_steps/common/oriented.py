@@ -199,7 +199,8 @@ def native_obb_from_inference(response):
             )
 
         transform = coefficients.reshape(3, 3)
-        if np.linalg.slogdet(transform)[0] == 0:
+        # A one-pixel perspective output can be singular and still carry zero boxes.
+        if rows and np.linalg.slogdet(transform)[0] == 0:
             raise ValueError("Native OBB perspective transform must be invertible")
 
         result.metadata[PERSPECTIVE_TRANSFORM_KEY] = compose_perspective_transform(
