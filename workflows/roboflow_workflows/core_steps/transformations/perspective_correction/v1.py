@@ -702,9 +702,7 @@ def _warp_image(
         numpy_image=warped_image,
         parent_metadata=image.parent_metadata,
         workflow_root_ancestor_metadata=image.workflow_root_ancestor_metadata,
-        perspective_transform=compose_perspective_transform(
-            transform, previous=image.perspective_transform
-        ),
+        perspective_transform=image.compose_source_transform(transform),
     )
     return result
 

@@ -547,6 +547,24 @@ class WorkflowImageData:
         """Return the immutable transform for this image's perspective frame."""
         return self._perspective_transform
 
+    def compose_source_transform(self, transform: np.ndarray) -> Tuple[float, ...]:
+        """Map root input pixels into a new frame transformed from this image."""
+        previous = self.perspective_transform
+        if previous is None:
+            root = self.workflow_root_ancestor_metadata.origin_coordinates
+            previous = (
+                1.0,
+                0.0,
+                -root.left_top_x,
+                0.0,
+                1.0,
+                -root.left_top_y,
+                0.0,
+                0.0,
+                1.0,
+            )
+        return compose_perspective_transform(transform, previous=previous)
+
     def _perspective_transform_after_crop(
         self, *, offset_x: int, offset_y: int
     ) -> Optional[Tuple[float, ...]]:
