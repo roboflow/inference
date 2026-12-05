@@ -420,6 +420,23 @@ def _native_obb_in_frame(detections, metadata):
     return result
 
 
+def _move_native_obb_perspective_transform_to_root(
+    metadata: dict, *, shift_x: float, shift_y: float, root_scale: float = 1.0
+) -> None:
+    """Apply the geometry's inverse scale and root offset to its perspective transform."""
+    previous = metadata.get(PERSPECTIVE_TRANSFORM_KEY)
+    if not metadata.get(NATIVE_OBB) or previous is None:
+        return
+
+    scale = 1.0 / root_scale
+    transform = np.array(
+        [[scale, 0.0, shift_x], [0.0, scale, shift_y], [0.0, 0.0, 1.0]]
+    )
+    metadata[PERSPECTIVE_TRANSFORM_KEY] = compose_perspective_transform(
+        transform, previous=previous
+    )
+
+
 def merge_native_semantics(first, second):
     """Reconcile frozen capabilities before combining native prediction rows.
 

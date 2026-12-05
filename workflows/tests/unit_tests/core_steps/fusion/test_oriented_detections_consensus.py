@@ -241,3 +241,71 @@ def test_different_perspective_frames_of_the_same_size_cannot_vote(wire_format):
     # Two different source objects now occupy the same rectified coordinates.
     with pytest.raises(RuntimeInputError, match="share the same image frame"):
         run_consensus(first, second)
+
+
+def test_parent_coordinate_exports_of_warped_and_cropped_predictions_can_vote():
+    specification = {
+        "version": "1.0",
+        "inputs": [
+            {"type": "WorkflowImage", "name": "image"},
+            {
+                "type": "WorkflowBatchInput",
+                "name": "source",
+                "kind": ["oriented_object_detection_prediction"],
+            },
+        ],
+        "steps": [
+            {
+                "type": "roboflow_core/perspective_correction@v2",
+                "name": "warp",
+                "images": "$inputs.image",
+                "predictions": "$inputs.source",
+                "perspective_polygons": [[[10, 10], [117, 10], [117, 117], [10, 117]]],
+                "transformed_rect_width": 128,
+                "transformed_rect_height": 128,
+                "warp_image": True,
+            },
+            {
+                "type": "roboflow_core/dynamic_crop@v1",
+                "name": "crop",
+                "images": "$steps.warp.warped_image",
+                "predictions": "$steps.warp.corrected_coordinates",
+            },
+        ],
+        "outputs": [
+            {
+                "type": "JsonField",
+                "name": "warped",
+                "selector": "$steps.warp.corrected_coordinates",
+            },
+            {
+                "type": "JsonField",
+                "name": "cropped",
+                "selector": "$steps.crop.predictions",
+            },
+        ],
+    }
+    source = native((0, 0.9, "object"))
+    [row] = source["predictions"]
+    origin = {"offset_x": 0, "offset_y": 0, "width": 128, "height": 128}
+    row.update(parent_origin=origin, root_parent_origin=origin)
+    engine = ExecutionEngine.init(workflow_definition=specification)
+    try:
+        [exported] = engine.run(
+            runtime_parameters={
+                "image": {
+                    "value": np.zeros((128, 128, 3), dtype=np.uint8),
+                    "parent_id": "frame",
+                },
+                "source": [source],
+            },
+            serialize_results=True,
+        )
+    finally:
+        engine.close()
+
+    wire = json.loads(json.dumps(exported))
+    [cropped] = wire["cropped"]
+    result = run_consensus(wire["warped"], cropped)
+
+    assert result["present"] is True

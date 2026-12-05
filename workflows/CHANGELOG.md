@@ -28,7 +28,8 @@ for contributor and maintainer responsibilities.
 - Include the OBB model and visualization blocks in their Workflow Builder
   categories using the block catalog metadata.
 - Preserve the perspective transform of native oriented detections across
-  Workflow JSON so consensus can reject inputs in different image frames.
+  Workflow JSON, aligned with the exported coordinates, so consensus can reject
+  inputs in different image frames.
 
 ### Added
 
