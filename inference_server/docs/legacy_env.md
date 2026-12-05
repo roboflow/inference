@@ -205,6 +205,7 @@ definition; the last column is the new reader.
 | `OWLV2_VERSION_ID` | `env.py:259` | `configuration.py:184` | `owlv2-large-patch14-ensemble` |
 | `CLIP_MAX_BATCH_SIZE` | `env.py:292` | `configuration.py:173` | `8` |
 | `SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE` | `env.py:296` | `configuration.py:381` | `8` |
+| `SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED` | `env.py:628-630` | `configuration.py:650-652`; `legacy/router.py`: under `GCP_SERVERLESS`, registers `POST /infer/embeddings` while the other `/infer/<task>` routes stay off, and its requests record `/infer/embeddings/<model_id>` as their request path for valid model IDs | `False` |
 | `CLASS_AGNOSTIC_NMS` | `env.py:300-304` | `configuration.py:185`; `streamvision/stream/configuration.py:29,34` | `False` |
 | `CORE_MODELS_ENABLED` | `env.py:312` | `configuration.py:195` | `True` |
 | `CORE_MODEL_CLIP_ENABLED` | `env.py:315` | `configuration.py:196` | `True` |

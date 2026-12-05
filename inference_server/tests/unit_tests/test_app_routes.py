@@ -13,6 +13,7 @@ HIDDEN_ON_ANY_HOSTED_FLAG = (
     "/infer/instance_segmentation",
     "/infer/semantic_segmentation",
     "/infer/classification",
+    "/infer/embeddings",
     "/infer/keypoints_detection",
     "/clear_cache",
     "/start/{dataset_id}/{version_id}",
@@ -21,7 +22,6 @@ HIDDEN_ON_ANY_HOSTED_FLAG = (
 )
 HIDDEN_ON_LAMBDA_ONLY = (
     "/model/registry",
-    "/infer/embeddings",
     "/infer/lmm",
     "/infer/lmm/{model_id:path}",
 )
@@ -92,6 +92,18 @@ def test_hosted_route_matrix(reloaded_app, lambda_flag, gcp_flag, path):
     visible = _expected(path, lambda_flag, gcp_flag)
     assert (path in route_paths(module.app)) is visible
     assert (_openapi_path(path) in _openapi_paths(module.app)) is visible
+
+
+def test_serverless_embeddings_flag_opens_only_the_embedding_route(reloaded_app):
+    module = reloaded_app(
+        GCP_SERVERLESS=True, SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED=True
+    )
+
+    paths = route_paths(module.app)
+    other_gated_paths = set(HIDDEN_ON_ANY_HOSTED_FLAG) - {"/infer/embeddings"}
+    assert "/infer/embeddings" in paths
+    assert "/infer/embeddings" in _openapi_paths(module.app)
+    assert not other_gated_paths & paths
 
 
 def test_default_configuration_has_no_hosted_middleware(reloaded_app):

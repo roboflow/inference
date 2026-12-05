@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import logging
+import string
 import time
 from typing import Any, List, Literal, Optional, Tuple, Union
 
@@ -242,6 +243,12 @@ _IMAGE_EMBEDDINGS_UNSUPPORTED_MESSAGE = (
     "classifier, or a pretrained embedding model (CLIP, "
     "DINOv2, SigLIP2)."
 )
+# Model IDs that legacy's body_routed_request_path accepts in a request path.
+_BODY_ROUTED_MODEL_ID_MAX_LENGTH = 200
+_BODY_ROUTED_MODEL_ID_MAX_SEGMENTS = 4
+_BODY_ROUTED_MODEL_ID_CHARACTERS = frozenset(
+    string.ascii_letters + string.digits + "._-"
+)
 FINE_TUNED_SAM3_DEPLOYMENT_ERROR = (
     "Fine-tuned SAM 3 models are not supported on Serverless. "
     "Use the base SAM 3 model (sam3/sam3_final), a Dedicated Deployment, "
@@ -272,7 +279,11 @@ def include_legacy_routers(app: FastAPI) -> None:
     app.include_router(router)
     if not hosted:
         app.include_router(infer_router)
-    if not configuration.LAMBDA:
+    # Unlike infer_router, this one can be enabled on GCP_SERVERLESS deployments.
+    if not configuration.LAMBDA and (
+        not configuration.GCP_SERVERLESS
+        or configuration.SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED
+    ):
         app.include_router(embeddings_router)
     if not configuration.LAMBDA and (
         configuration.LMM_ENABLED or configuration.MOONDREAM2_ENABLED
@@ -805,15 +816,18 @@ async def infer_embeddings(
 
     alias = request_alias_for(inference_request.model_id)
     row_key = registration_key(inference_request.model_id, instance)
+    request_path = _embeddings_request_path(
+        request, model_id=inference_request.model_id
+    )
     route = await bridge.resolve(
         inference_request.model_id,
         api_key,
         row_key=row_key,
-        path=request.scope["path"],
+        path=request_path,
         alias=alias,
         instance=instance,
     )
-    bridge.record_request(route, row_key, request.scope["path"], alias=alias)
+    bridge.record_request(route, row_key, request_path, alias=alias)
     if route.is_stub or (text_image is not None and action not in route.actions):
         raise LegacyHTTPError(501, _IMAGE_EMBEDDINGS_UNSUPPORTED_MESSAGE)
 
@@ -822,6 +836,37 @@ async def infer_embeddings(
     )
 
     return orjson_response(response)
+
+
+def _embeddings_request_path(request: Request, *, model_id: str) -> str:
+    """Path recorded for an embeddings request, as legacy records it.
+
+    On GCP Serverless it is ``/infer/embeddings/<model_id>``, so async-serverless
+    can queue each model's requests apart. Elsewhere, and for a model ID that is
+    not one to four segments of letters, digits, ``.``, ``_`` and ``-``, it is
+    the route's own path.
+    """
+    path = request.scope["path"]
+    if not configuration.GCP_SERVERLESS:
+        return path
+
+    if len(model_id) > _BODY_ROUTED_MODEL_ID_MAX_LENGTH:
+        return path
+
+    segments = model_id.split("/")
+    if len(segments) > _BODY_ROUTED_MODEL_ID_MAX_SEGMENTS:
+        return path
+
+    for segment in segments:
+        if segment in {"", ".", ".."}:
+            return path
+
+        if not _BODY_ROUTED_MODEL_ID_CHARACTERS.issuperset(segment):
+            return path
+
+    model_path = f"{path}/{model_id}"
+
+    return model_path
 
 
 async def _embed_images(
