@@ -74,6 +74,9 @@ def test_native_obb_model_is_only_advertised_for_remote_steps(monkeypatch, mode)
 
     disabled = host.build_workflows_configuration().engine.disabled_block_patterns
     assert "example_disabled" in disabled
+    assert ("robofloworientedobjectdetectionmodelblockv1" in disabled) == (
+        mode == "local"
+    )
     monkeypatch.setattr(loader, "WORKFLOW_DISABLED_BLOCK_PATTERNS", disabled)
     available = loader.load_blocks()
     assert (RoboflowOrientedObjectDetectionModelBlockV1 in available) == (
@@ -84,7 +87,7 @@ def test_native_obb_model_is_only_advertised_for_remote_steps(monkeypatch, mode)
 
 @pytest.mark.parametrize(
     ("mode", "disabled_pattern"),
-    [("local", ""), ("remote", "robofloworientedobjectdetectionmodelblock")],
+    [("local", ""), ("remote", "robofloworientedobjectdetectionmodelblockv1")],
 )
 def test_native_obb_unavailability_explains_the_local_provider_limit_only_in_local_mode(
     mode, disabled_pattern

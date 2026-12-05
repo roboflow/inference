@@ -23,7 +23,6 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 import requests
 from roboflow_workflows.configuration import (
-    NATIVE_OBB_MODEL_BLOCK_PATTERN,
     DebugConfiguration,
     EngineConfiguration,
     FontsConfiguration,
@@ -111,7 +110,7 @@ def build_workflows_configuration() -> WorkflowsConfiguration:
     )
     if step_execution_mode == "local":
         # The gateway's local model provider does not serve native OBB.
-        disabled_block_patterns += (NATIVE_OBB_MODEL_BLOCK_PATTERN,)
+        disabled_block_patterns += ("robofloworientedobjectdetectionmodelblockv1",)
     custom_python_execution_mode = (
         os.environ.get("WORKFLOWS_CUSTOM_PYTHON_EXECUTION_MODE", "local")
         .strip()

@@ -13,6 +13,9 @@ import cv2
 import numpy as np
 import supervision as sv
 from roboflow_workflows.execution_engine.constants import PERSPECTIVE_TRANSFORM_KEY
+from roboflow_workflows.execution_engine.entities.base import (
+    compose_perspective_transform,
+)
 
 NATIVE_OBB = "native_obb"
 CORNERS = "xyxyxyxy"
@@ -187,6 +190,22 @@ def native_obb_from_inference(response):
     if parent_ids and all(parent_ids):
         result.data["parent_id"] = np.asarray(parent_ids, dtype=str)
 
+    perspective = response.get(PERSPECTIVE_TRANSFORM_KEY)
+    if perspective is not None:
+        coefficients = np.asarray(perspective, dtype=np.float64)
+        if coefficients.shape != (9,) or not np.isfinite(coefficients).all():
+            raise ValueError(
+                "Native OBB perspective transform requires nine finite values"
+            )
+
+        transform = coefficients.reshape(3, 3)
+        if np.linalg.slogdet(transform)[0] == 0:
+            raise ValueError("Native OBB perspective transform must be invertible")
+
+        result.metadata[PERSPECTIVE_TRANSFORM_KEY] = compose_perspective_transform(
+            transform, previous=None
+        )
+
     result = _native_obb_to_sv(result)
     return result
 
@@ -244,6 +263,10 @@ def serialise_native_obb(detections):
         "task_type": "oriented-object-detection",
         "class_heading": class_heading,
     }
+    perspective = detections.metadata.get(PERSPECTIVE_TRANSFORM_KEY)
+    if perspective is not None:
+        result[PERSPECTIVE_TRANSFORM_KEY] = list(perspective)
+
     return result
 
 

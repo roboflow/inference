@@ -2,7 +2,7 @@
 
 from typing import Dict, List, Literal, Optional, Tuple, Union
 
-from pydantic import BaseModel, Field, StrictBool, field_validator
+from pydantic import BaseModel, Field, FiniteFloat, StrictBool, field_validator
 from roboflow_workflows.core_steps.common.inference_response_entities import (
     CvInferenceResponse,
     WithVisualizationResponse,
@@ -86,4 +86,10 @@ class OrientedWorkflowInferenceResponse(CvInferenceResponse):
     )
     class_heading: Dict[str, bool] = Field(
         description="Frozen class heading capabilities."
+    )
+    perspective_transform: Optional[List[FiniteFloat]] = Field(
+        default=None,
+        min_length=9,
+        max_length=9,
+        description="Row-major perspective transform, when present, distinguishing rectified image frames.",
     )

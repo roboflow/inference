@@ -1,14 +1,18 @@
+import json
 import math
 
 import numpy as np
 import pytest
-from roboflow_workflows.core_steps.common.oriented import native_obb_from_inference
+from roboflow_workflows.core_steps.common.oriented import (
+    native_obb_from_inference,
+    serialise_native_obb,
+)
 from roboflow_workflows.core_steps.transformations.perspective_correction.v1 import (
     correct_detections,
 )
 from roboflow_workflows.errors import (
     ReferenceTypeError,
-    StepExecutionError,
+    RuntimeInputError,
     WorkflowDefinitionError,
 )
 from roboflow_workflows.execution_engine.core import ExecutionEngine
@@ -118,7 +122,7 @@ def test_opposing_fronts_vote_without_refitting_or_relabeling_the_winner():
 
 def test_conflicting_frozen_heading_raises_even_when_a_source_is_empty():
     with pytest.raises(
-        StepExecutionError, match="Conflicting native class heading semantics"
+        RuntimeInputError, match="Conflicting native class heading semantics"
     ):
         run_consensus(native((0, 0.8, "first")), native(heading=False))
 
@@ -213,23 +217,27 @@ def test_winners_from_different_sources_can_have_extra_input_columns():
 
 
 def test_inputs_in_different_frames_cannot_vote():
-    with pytest.raises(StepExecutionError, match="share the same image frame"):
+    with pytest.raises(RuntimeInputError, match="share the same image frame"):
         run_consensus(
             native((0, 0.8, "first")),
             native((0, 0.8, "second"), parent="another-frame"),
         )
 
 
-def test_different_perspective_frames_of_the_same_size_cannot_vote():
+@pytest.mark.parametrize("wire_format", [False, True])
+def test_different_perspective_frames_of_the_same_size_cannot_vote(wire_format):
     left = native((0, 0.8, "first"))
     right = native((0, 0.8, "second"))
     right["predictions"][0]["obb"][0] += 40
     transform = np.eye(3)
     transform[0, 2] = -40
 
+    first = correct_detections(native_obb_from_inference(left), np.eye(3), 128, 128)
+    second = correct_detections(native_obb_from_inference(right), transform, 128, 128)
+    if wire_format:
+        first = json.loads(json.dumps(serialise_native_obb(first)))
+        second = json.loads(json.dumps(serialise_native_obb(second)))
+
     # Two different source objects now occupy the same rectified coordinates.
-    with pytest.raises(StepExecutionError, match="share the same image frame"):
-        run_consensus(
-            correct_detections(native_obb_from_inference(left), np.eye(3), 128, 128),
-            correct_detections(native_obb_from_inference(right), transform, 128, 128),
-        )
+    with pytest.raises(RuntimeInputError, match="share the same image frame"):
+        run_consensus(first, second)

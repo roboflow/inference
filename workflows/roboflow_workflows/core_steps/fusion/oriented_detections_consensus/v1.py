@@ -23,6 +23,7 @@ from roboflow_workflows.core_steps.fusion.detections_consensus.v1 import (
     AggregationMode,
     check_objects_presence_in_consensus_detections,
 )
+from roboflow_workflows.errors import RuntimeInputError
 from roboflow_workflows.execution_engine.entities.base import Batch, OutputDefinition
 from roboflow_workflows.execution_engine.entities.types import (
     BOOLEAN_KIND,
@@ -178,7 +179,15 @@ class OrientedDetectionsConsensusBlockV1(WorkflowBlock):
     ) -> BlockResult:
         results = []
         for batch in zip(*predictions_batches, strict=True):
-            sources, header = _prepare_sources(batch)
+            try:
+                sources, header = _prepare_sources(batch)
+            except ValueError as error:
+                raise RuntimeInputError(
+                    public_message=str(error),
+                    context="workflow_execution | oriented_detections_consensus",
+                    inner_error=error,
+                ) from error
+
             if classes_to_consider:
                 sources = [
                     source[np.isin(source["class_name"], classes_to_consider)]
