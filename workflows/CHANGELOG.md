@@ -27,6 +27,11 @@ for contributor and maintainer responsibilities.
 - Include the OBB model and visualization blocks in their Workflow Builder
   categories using the block catalog metadata.
 
+### Added
+
+- Add Oriented Detections Consensus. Compare native footprints by rotated IoU
+  and preserve the ordered corners, front and identity of the selected contributor.
+
 ## `0.5.1`
 
 Bundled execution engine: `1.20.0`.
