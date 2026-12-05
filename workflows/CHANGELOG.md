@@ -16,6 +16,17 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Execution engine
+
+- Report an incompatible input when native oriented detections reach a block
+  that only accepts other kinds through a mixed-kind output. Use a block that
+  declares oriented detection support when connecting the native prediction.
+
+### Fixed
+
+- Include the OBB model and visualization blocks in their Workflow Builder
+  categories using the block catalog metadata.
+
 ## `0.5.1`
 
 Bundled execution engine: `1.20.0`.

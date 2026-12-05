@@ -32,7 +32,7 @@ def response():
                 class_id=7,
                 heading=True,
                 detection_id="plane0",
-                **{"class": "plane"}
+                **{"class": "plane"},
             ),
             dict(
                 obb=[70.0, 50.0, 10.0, 10.0, math.pi / 2],
@@ -40,7 +40,7 @@ def response():
                 class_id=9,
                 heading=False,
                 detection_id="stone1",
-                **{"class": "stone"}
+                **{"class": "stone"},
             ),
         ],
     )
@@ -547,7 +547,7 @@ def test_ordinary_detection_boundaries_preserve_aabb_predictions():
                 confidence=0.9,
                 class_id=7,
                 detection_id="ordinary",
-                **{"class": "plane"}
+                **{"class": "plane"},
             )
         ],
     )
@@ -805,6 +805,106 @@ def test_native_empty_visualization_block_returns_unchanged_image(tensor):
     )
     result = NativeOBBVisualizationBlockV1().run(image, predictions, 2)
     np.testing.assert_array_equal(result["image"].numpy_image, pixels)
+
+
+@pytest.mark.parametrize(
+    ("source", "consumer", "blocked"),
+    [
+        ("ordinary", "bounding_box_visualization", False),
+        ("oriented", "bounding_box_visualization", True),
+        ("oriented", "oriented_box_visualization", False),
+        ("oriented", "detections_consensus", True),
+        ("wildcard", "bounding_box_visualization", True),
+    ],
+)
+def test_native_obb_requires_a_compatible_consumer(source, consumer, blocked):
+    from roboflow_workflows.environment import ENABLE_TENSOR_DATA_REPRESENTATION
+    from roboflow_workflows.errors import RuntimeInputError
+    from roboflow_workflows.execution_engine.core import ExecutionEngine
+
+    kinds = {
+        "ordinary": "object_detection_prediction",
+        "oriented": "oriented_object_detection_prediction",
+        "wildcard": "*",
+    }
+    steps = []
+    if source == "wildcard":
+        # A wildcard can forward a real carrier whose type cannot be checked at compile time.
+        prediction_selector = "$inputs.predictions"
+        predictions = native_obb_from_inference(response())
+        if ENABLE_TENSOR_DATA_REPRESENTATION:
+            predictions = native_obb_to_tensor(predictions)
+    else:
+        steps.append(
+            {
+                "type": "roboflow_core/detections_filter@v1",
+                "name": "filter",
+                "predictions": "$inputs.predictions",
+                "operations": [],
+            }
+        )
+        prediction_selector = "$steps.filter.predictions"
+        predictions = response()
+        if source == "ordinary":
+            predictions = {
+                "image": predictions["image"],
+                "predictions": [
+                    {
+                        "x": 40.25,
+                        "y": 30.75,
+                        "width": 12.5,
+                        "height": 25.75,
+                        "class": "plane",
+                        "class_id": 7,
+                        "confidence": 0.9,
+                        "detection_id": "plane0",
+                    }
+                ],
+            }
+    step = {"type": f"roboflow_core/{consumer}@v1", "name": "consumer"}
+    if consumer == "detections_consensus":
+        input_name, output_name = "predictions_batches", "predictions"
+        step.update({input_name: [prediction_selector], "required_votes": 1})
+    else:
+        input_name, output_name = "predictions", "image"
+        step.update({input_name: prediction_selector, "image": "$inputs.image"})
+    steps.append(step)
+    workflow = {
+        "version": "1.0",
+        "inputs": [
+            {"type": "InferenceImage", "name": "image"},
+            {
+                "type": "WorkflowBatchInput",
+                "name": "predictions",
+                "kind": [kinds[source]],
+            },
+        ],
+        "steps": steps,
+        "outputs": [
+            {
+                "type": "JsonField",
+                "name": "result",
+                "selector": f"$steps.consumer.{output_name}",
+            }
+        ],
+    }
+    inputs = {
+        "image": np.zeros((79, 101, 3), dtype=np.uint8),
+        "predictions": [predictions],
+    }
+    engine = ExecutionEngine.init(workflow_definition=workflow)
+    try:
+        if blocked:
+            with pytest.raises(
+                RuntimeInputError,
+                match=f"consumer.*{input_name}.*does not support native oriented detections",
+            ):
+                engine.run(runtime_parameters=inputs)
+        else:
+            result = engine.run(runtime_parameters=inputs)[0]["result"]
+            assert np.any(result.numpy_image)
+    finally:
+        engine.close()
 
 
 @pytest.mark.parametrize("empty", [False, True])

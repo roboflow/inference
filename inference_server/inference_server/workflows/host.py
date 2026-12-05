@@ -47,6 +47,7 @@ from inference_server import configuration
 logger = logging.getLogger(__name__)
 
 _ALLOWED_API_KEY_TRANSPORTS = ("legacy", "both", "header")
+_NATIVE_OBB_MODEL_BLOCK_PATTERN = "robofloworientedobjectdetectionmodelblock"
 _API_PROXY_ENDPOINT_PREFIXES = ("apiproxy", "api-proxy")
 _API_KEY_PATTERN = re.compile(r"api_key=(.[^&]*)")
 _MIN_KEY_LENGTH_TO_REVEAL_PREFIX = 8
@@ -105,6 +106,12 @@ def build_workflows_configuration() -> WorkflowsConfiguration:
             stacklevel=1,
         )
         step_execution_mode = "local"
+    disabled_block_patterns = _csv(
+        os.environ.get("WORKFLOW_DISABLED_BLOCK_PATTERNS", "")
+    )
+    if step_execution_mode == "local":
+        # The gateway's local model provider does not serve native OBB.
+        disabled_block_patterns += (_NATIVE_OBB_MODEL_BLOCK_PATTERN,)
     custom_python_execution_mode = (
         os.environ.get("WORKFLOWS_CUSTOM_PYTHON_EXECUTION_MODE", "local")
         .strip()
@@ -177,9 +184,7 @@ def build_workflows_configuration() -> WorkflowsConfiguration:
             disabled_block_types=_csv(
                 os.environ.get("WORKFLOW_DISABLED_BLOCK_TYPES", "")
             ),
-            disabled_block_patterns=_csv(
-                os.environ.get("WORKFLOW_DISABLED_BLOCK_PATTERNS", "")
-            ),
+            disabled_block_patterns=disabled_block_patterns,
             allow_webhook_sink_to_non_global_addresses=get_boolean_from_env(
                 "ALLOW_WEBHOOK_WORKFLOWS_SINK_TO_NON_GLOBAL_ADDRESSES", default=True
             ),

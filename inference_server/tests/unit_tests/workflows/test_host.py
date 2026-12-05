@@ -59,6 +59,29 @@ def test_secure_gateway_with_hosted_remote_target_forces_local(monkeypatch):
         )
 
 
+@pytest.mark.parametrize("mode", ["local", "remote"])
+def test_native_obb_model_is_only_advertised_for_remote_steps(monkeypatch, mode):
+    monkeypatch.setattr("inference_server.configuration.LEGACY_OFFLINE_MODE", False)
+    monkeypatch.setattr("inference_server.configuration.SECURE_GATEWAY", None)
+    monkeypatch.setenv("WORKFLOWS_STEP_EXECUTION_MODE", mode)
+    monkeypatch.setenv("WORKFLOW_DISABLED_BLOCK_PATTERNS", "example_disabled")
+    import inference_server.workflows.host as host
+    from roboflow_workflows.core_steps import loader
+    from roboflow_workflows.core_steps.models.roboflow.oriented_object_detection.v1 import (
+        NativeOBBVisualizationBlockV1,
+        RoboflowOrientedObjectDetectionModelBlockV1,
+    )
+
+    disabled = host.build_workflows_configuration().engine.disabled_block_patterns
+    assert "example_disabled" in disabled
+    monkeypatch.setattr(loader, "WORKFLOW_DISABLED_BLOCK_PATTERNS", disabled)
+    available = loader.load_blocks()
+    assert (RoboflowOrientedObjectDetectionModelBlockV1 in available) == (
+        mode == "remote"
+    )
+    assert NativeOBBVisualizationBlockV1 in available
+
+
 def test_offline_modal_execution_is_refused(monkeypatch):
     monkeypatch.setattr("inference_server.configuration.LEGACY_OFFLINE_MODE", True)
     monkeypatch.setenv("WORKFLOWS_CUSTOM_PYTHON_EXECUTION_MODE", "modal")

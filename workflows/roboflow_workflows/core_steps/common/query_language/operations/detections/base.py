@@ -4,7 +4,7 @@ from typing import Any, Callable, Dict, List, Optional, Union
 import numpy as np
 import supervision as sv
 import torch
-from roboflow_workflows.core_steps.common.oriented import NATIVE_OBB
+from roboflow_workflows.core_steps.common.oriented import NATIVE_OBB, is_native_obb
 from roboflow_workflows.core_steps.common.query_language.entities.enums import (
     DetectionsProperty,
     DetectionsSelectionMode,
@@ -1603,18 +1603,7 @@ def _reject_native_obb_operation(value: Any, *, operation_name: str) -> None:
     if _is_key_point_prediction(value):
         value = value[1]
 
-    if isinstance(value, sv.Detections):
-        is_native = bool(value.metadata.get(NATIVE_OBB)) or np.any(
-            value.data.get(NATIVE_OBB, False)
-        )
-    elif isinstance(value, TENSOR_NATIVE_DETECTIONS_TYPES):
-        is_native = bool((value.image_metadata or {}).get(NATIVE_OBB)) or any(
-            (row or {}).get(NATIVE_OBB, False) for row in (value.bboxes_metadata or [])
-        )
-    else:
-        return
-
-    if is_native:
+    if is_native_obb(value):
         raise InvalidInputTypeError(
             public_message=f"Executing {operation_name}(...) does not support native "
             "oriented detections with frozen geometry and class semantics.",

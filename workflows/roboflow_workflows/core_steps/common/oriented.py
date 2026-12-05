@@ -28,6 +28,26 @@ _NATIVE_FRAME_KEYS = (
 )
 
 
+def is_native_obb(detections) -> bool:
+    """Identify a native OBB carrier, including batches with no detection rows."""
+    if isinstance(detections, sv.Detections):
+        return bool(
+            detections.metadata.get(NATIVE_OBB)
+            or np.any(detections.data.get(NATIVE_OBB, False))
+        )
+
+    from inference_models.models.base.instance_segmentation import InstanceDetections
+    from inference_models.models.base.object_detection import Detections
+
+    return isinstance(detections, (Detections, InstanceDetections)) and (
+        bool((detections.image_metadata or {}).get(NATIVE_OBB))
+        or any(
+            (row or {}).get(NATIVE_OBB, False)
+            for row in (detections.bboxes_metadata or [])
+        )
+    )
+
+
 def _corners(obb):
     cx, cy, w, h, angle = obb
     c, s = math.cos(angle), math.sin(angle)
