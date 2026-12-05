@@ -44,11 +44,27 @@ BLOCKS = {
         "seam": "roboflow_workflows.core_steps.models.foundation.google_gemini.v6"
         ".execute_gemini_requests",
     },
+    "openai-v8": {
+        "step": {
+            "type": "roboflow_core/open_ai@v8",
+            "model_version": "gpt-6-astra",
+        },
+        "seam": "roboflow_workflows.core_steps.models.foundation.openai.v8"
+        ".execute_openai_requests",
+    },
+    "gemini-v7": {
+        "step": {
+            "type": "roboflow_core/google_gemini@v7",
+            "model_version": "gemini-2.5-pro",
+        },
+        "seam": "roboflow_workflows.core_steps.models.foundation.google_gemini.v7"
+        ".execute_gemini_requests",
+    },
 }
 
 
 def _first_text_of_the_request(block: str, mock_execute: MagicMock) -> str:
-    if block == "openai":
+    if block.startswith("openai"):
         content = mock_execute.call_args[1]["openai_prompts"][0]["input"][0]["content"]
         return content[0]["text"]
 

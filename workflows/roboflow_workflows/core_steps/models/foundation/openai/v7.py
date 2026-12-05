@@ -540,14 +540,22 @@ The two lists are paired by position. Structured-output models constrain the
 returned label to `output_classes`, and decoded predictions use those stable
 labels. Omitting `output_classes` preserves the original `classes` contract.
 
-For `object-detection` and `oriented-object-detection`, `reference_examples` takes
-up to {MAX_REFERENCE_EXAMPLES} labeled example images. The block cuts up to
+For `object-detection`, `keypoint-detection` and `oriented-object-detection`,
+`reference_examples` takes up to {MAX_REFERENCE_EXAMPLES} labeled example images.
+The block cuts up to
 {MAX_CROPS_PER_LABEL} crops per label from the examples' boxes (largest first) and
 sends them, grouped by label, before the image to label, so the model sees what
 each label looks like. Box labels are the output labels: `output_classes` when set,
 `classes` otherwise. The crops go with every image, so they add input tokens to
 each request; they come first, so the provider can cache them across a batch.
 Without examples the request is unchanged.
+
+For `keypoint-detection`, each annotation also lists its `keypoints` by name, and
+each crop shows its instance's box and skeleton: the edges, a filled dot for a
+visible keypoint and a hollow ring for an occluded one, each numbered by its
+position in the class skeleton. The text before the crops maps the numbers to the
+keypoint names, so the model sees where each keypoint goes. Leave out the
+keypoints an instance does not show.
 
 For `oriented-object-detection`, each annotation gives its box as `obb` instead of
 `x`, `y`, `width` and `height`: the native `[center x, center y, width, height,
@@ -971,10 +979,11 @@ class BlockManifest(WorkflowBlockManifest):
             raise ValueError(
                 f"`keypoint_schema` parameter required to be set for task `{self.task_type}`"
             )
+        keypoint_skeletons = None
         if self.task_type in TASKS_REQUIRING_KEYPOINT_SCHEMA and isinstance(
             self.keypoint_schema, dict
         ):
-            resolve_keypoint_skeletons(
+            keypoint_skeletons = resolve_keypoint_skeletons(
                 self.keypoint_schema,
                 classes=self.classes if isinstance(self.classes, list) else None,
             )
@@ -986,7 +995,10 @@ class BlockManifest(WorkflowBlockManifest):
             else:
                 labels = None
             validate_reference_examples(
-                self.reference_examples, task_type=self.task_type, labels=labels
+                self.reference_examples,
+                task_type=self.task_type,
+                labels=labels,
+                keypoint_skeletons=keypoint_skeletons,
             )
         validate_reasoning_level(
             model=self.model_version,
@@ -1262,8 +1274,8 @@ def run_openai_prompting(
         temperature: Sampling temperature.
         max_concurrent_requests: Cap on concurrent OpenAI requests.
         service_tier: OpenAI service tier, omitted from the request when ``None``.
-        reference_examples: Optional labeled example images for object or
-            oriented object detection, in the format
+        reference_examples: Optional labeled example images for object, keypoint
+            or oriented object detection, in the format
             ``validate_reference_examples`` accepts.
         reference_parts_cache: Keeps the parts built for the examples, the
             process-wide cache for the block; without one they load on every call.
@@ -1291,7 +1303,10 @@ def run_openai_prompting(
     if reference_examples:
         labels = validate_output_classes(classes, output_classes)
         validate_reference_examples(
-            reference_examples, task_type=task_type, labels=labels
+            reference_examples,
+            task_type=task_type,
+            labels=labels,
+            keypoint_skeletons=keypoint_skeletons,
         )
         reference_parts = openai_reference_parts_for(
             reference_examples,
@@ -1299,6 +1314,7 @@ def run_openai_prompting(
             task_type=task_type,
             class_heading=class_heading,
             cache=reference_parts_cache,
+            keypoint_skeletons=keypoint_skeletons,
         )
 
     openai_prompts = []

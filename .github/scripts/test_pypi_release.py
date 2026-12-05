@@ -39,7 +39,7 @@ def _sdk_wheel(
         "inference_sdk/__init__.py": b"class InferenceHTTPClient: pass\n",
         f"{DIST_INFO}/METADATA": (
             f"Metadata-Version: 2.4\nName: inference-sdk\nVersion: {VERSION}\n"
-            "Requires-Dist: requests>=2\nRequires-Python: >=3.10,<3.14\n\nREADME\n"
+            "Requires-Dist: requests>=2\nRequires-Python: >=3.11,<3.14\n\nREADME\n"
         ).encode(),
         f"{DIST_INFO}/WHEEL": b"Wheel-Version: 1.0\nGenerator: setuptools (83.0.0)\nTag: py3-none-any\n",
         f"{DIST_INFO}/RECORD": b"fixture record\n",
@@ -232,7 +232,7 @@ def test_transport_timeout_is_a_clean_cli_failure(candidate, monkeypatch, error)
         [f"inference-sdk=={VERSION}", f"inference-sdk=={VERSION}"],
         [f"inference-sdk>={VERSION}"],
         ["inference-sdk==9.8.6"],
-        [f'inference-sdk=={VERSION}; python_version >= "3.10"'],
+        [f'inference-sdk=={VERSION}; python_version >= "3.11"'],
         ["inference-sdk @ https://example.com/inference_sdk.whl"],
     ],
     ids=["missing", "duplicate", "loose", "wrong-version", "marker", "direct-url"],
@@ -631,7 +631,7 @@ def test_workflow_ownership_and_credential_boundaries():
         Loader=yaml.BaseLoader,
     )
     assert not (ROOT / ".github/workflows/publish.pypi.inference_sdk.yml").exists()
-    assert workflow["on"]["release"]["types"] == ["published"]
+    assert workflow["on"]["release"]["types"] == ["created"]
     inputs = workflow["on"]["workflow_dispatch"]["inputs"]
     assert inputs["publish"]["default"] == "false"
     assert inputs["packages"]["default"] == "all"
@@ -651,12 +651,7 @@ def test_workflow_ownership_and_credential_boundaries():
         uploads = [
             step for step in job["steps"] if step.get("uses", "").startswith("pypa/")
         ]
-        if name in {
-            "build_sdk",
-            "build_runtime",
-            "prepare_dependencies",
-            "prepare_image_inputs",
-        }:
+        if name in {"build_sdk", "build_runtime", "prepare_dependencies"}:
             assert "id-token" not in job.get("permissions", {})
             assert not uploads
             continue

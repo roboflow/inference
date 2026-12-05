@@ -262,9 +262,10 @@ def test_validate_reference_examples_rejects_labels_the_block_does_not_have() ->
         validate_reference_examples([_example()], task_type=ORIENTED, labels=["pier"])
 
 
-def test_validate_reference_examples_names_both_supported_tasks() -> None:
+def test_validate_reference_examples_names_every_supported_task() -> None:
     with pytest.raises(
-        ValueError, match="object-detection and oriented-object-detection tasks"
+        ValueError,
+        match="object-detection, keypoint-detection and oriented-object-detection tasks",
     ):
         validate_reference_examples(
             [_example()], task_type="instance-segmentation", labels=["boat"]

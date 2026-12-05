@@ -384,6 +384,14 @@ REGISTERED_MODELS: Dict[
         module_name="inference_models.models.perception_encoder.perception_encoder_pytorch",
         class_name="PerceptionEncoderTorch",
     ),
+    ("dinov2", EMBEDDING_TASK, BackendType.ONNX): LazyClass(
+        module_name="inference_models.models.pretrained_image_embeddings.pretrained_image_embeddings_onnx",
+        class_name="PretrainedImageEmbeddingOnnx",
+    ),
+    ("siglip2", EMBEDDING_TASK, BackendType.ONNX): LazyClass(
+        module_name="inference_models.models.pretrained_image_embeddings.pretrained_image_embeddings_onnx",
+        class_name="PretrainedImageEmbeddingOnnx",
+    ),
     ("rfdetr", ORIENTED_OBJECT_DETECTION_TASK, BackendType.ONNX): LazyClass(
         module_name="inference_models.models.rfdetr.rfdetr_oriented_object_detection_onnx",
         class_name="RFDetrForOrientedObjectDetectionONNX",
@@ -391,6 +399,14 @@ REGISTERED_MODELS: Dict[
     ("rfdetr", "obb-detection", BackendType.ONNX): LazyClass(
         module_name="inference_models.models.rfdetr.rfdetr_oriented_object_detection_onnx",
         class_name="RFDetrForOrientedObjectDetectionONNX",
+    ),
+    ("rfdetr", ORIENTED_OBJECT_DETECTION_TASK, BackendType.TRT): LazyClass(
+        module_name="inference_models.models.rfdetr.rfdetr_oriented_object_detection_trt",
+        class_name="RFDetrForOrientedObjectDetectionTRT",
+    ),
+    ("rfdetr", "obb-detection", BackendType.TRT): LazyClass(
+        module_name="inference_models.models.rfdetr.rfdetr_oriented_object_detection_trt",
+        class_name="RFDetrForOrientedObjectDetectionTRT",
     ),
     ("rfdetr", OBJECT_DETECTION_TASK, BackendType.TRT): RegistryEntry(
         model_class=LazyClass(

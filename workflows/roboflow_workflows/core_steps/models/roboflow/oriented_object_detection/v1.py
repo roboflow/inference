@@ -2,7 +2,7 @@
 
 from typing import List, Literal, Optional, Union
 
-from pydantic import ConfigDict, Field
+from pydantic import ConfigDict, Field, PositiveInt
 from roboflow_workflows.core_steps.common.entities import StepExecutionMode
 from roboflow_workflows.core_steps.common.oriented import (
     native_obb_from_inference,
@@ -13,7 +13,10 @@ from roboflow_workflows.core_steps.common.utils import (
 )
 from roboflow_workflows.environment import (
     ENABLE_TENSOR_DATA_REPRESENTATION,
+    HOSTED_DETECT_URL,
     LOCAL_INFERENCE_API_URL,
+    WORKFLOWS_REMOTE_API_KEY_TRANSPORT,
+    WORKFLOWS_REMOTE_API_TARGET,
 )
 from roboflow_workflows.execution_engine.entities.base import (
     Batch,
@@ -21,9 +24,13 @@ from roboflow_workflows.execution_engine.entities.base import (
     WorkflowImageData,
 )
 from roboflow_workflows.execution_engine.entities.types import (
+    FLOAT_ZERO_TO_ONE_KIND,
     IMAGE_KIND,
+    INTEGER_KIND,
+    LIST_OF_VALUES_KIND,
     ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
     ROBOFLOW_MODEL_ID_KIND,
+    FloatZeroToOne,
     ImageInputField,
     RoboflowModelField,
     Selector,
@@ -59,14 +66,22 @@ class BlockManifest(WorkflowBlockManifest):
     type: Literal["roboflow_core/roboflow_oriented_object_detection_model@v1"]
     images: Selector(kind=[IMAGE_KIND]) = ImageInputField
     model_id: Union[Selector(kind=[ROBOFLOW_MODEL_ID_KIND]), str] = RoboflowModelField
-    confidence: float = Field(
-        default=0.5, ge=0, le=1, description="Minimum sigmoid class confidence."
+    confidence: Union[FloatZeroToOne, Selector(kind=[FLOAT_ZERO_TO_ONE_KIND])] = Field(
+        default=0.5,
+        description="Minimum sigmoid class confidence.",
+        examples=[0.5, "$inputs.confidence"],
     )
-    max_detections: int = Field(
-        default=300, gt=0, description="Maximum native detections per image."
+    max_detections: Union[PositiveInt, Selector(kind=[INTEGER_KIND])] = Field(
+        default=300,
+        description="Maximum native detections per image.",
+        examples=[300, "$inputs.max_detections"],
     )
-    class_filter: Optional[List[str]] = Field(
-        default=None, description="Optional frozen class names to retain."
+    class_filter: Union[Optional[List[str]], Selector(kind=[LIST_OF_VALUES_KIND])] = (
+        Field(
+            default=None,
+            description="Optional frozen class names to retain.",
+            examples=[["forklift"], "$inputs.class_filter"],
+        )
     )
 
     @classmethod
@@ -100,14 +115,6 @@ class BlockManifest(WorkflowBlockManifest):
     def get_actual_restrictions(
         self, *, ignore_environment_restrictions: bool = False
     ) -> Discovery[RuntimeRestriction]:
-        """Declare unrestricted execution.
-
-        Args:
-            ignore_environment_restrictions: Whether to omit host restrictions.
-
-        Returns:
-            A complete empty restriction declaration.
-        """
         return Discovery[RuntimeRestriction](
             items=[], complete=True, unknown_reasons=[]
         )
@@ -168,12 +175,20 @@ class RoboflowOrientedObjectDetectionModelBlockV1(WorkflowBlock):
                 class_filter=class_filter,
             )
         elif self._mode is StepExecutionMode.REMOTE:
+            # The hosted API serves this task on the API v0 route /{model_id}; a
+            # self-hosted server also has /infer/oriented_object_detection (API v1).
+            hosted = WORKFLOWS_REMOTE_API_TARGET == "hosted"
             client = InferenceHTTPClient(
-                api_url=LOCAL_INFERENCE_API_URL, api_key=self._api_key
+                api_url=HOSTED_DETECT_URL if hosted else LOCAL_INFERENCE_API_URL,
+                api_key=self._api_key,
             )
-            client.select_api_v1()
+            if hosted:
+                client.select_api_v0()
+            else:
+                client.select_api_v1()
             client.configure(
                 InferenceConfiguration(
+                    api_key_transport=WORKFLOWS_REMOTE_API_KEY_TRANSPORT,
                     confidence_threshold=confidence,
                     max_detections=max_detections,
                     class_filter=class_filter,

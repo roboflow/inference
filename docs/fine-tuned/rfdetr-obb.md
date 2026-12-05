@@ -12,11 +12,11 @@ architecture `rfdetr`, task `oriented-object-detection`, backend `onnx`, with mo
 variant `rfdetr-obb-preview-2xl`. The registry also accepts the producer's
 `obb-detection` task alias; responses use `oriented-object-detection`.
 
-The model metadata response supplies `orientedBoxMetadata` with a `classHeading`
-map and nonnegative `classHeadingRevision`, taken from the model's frozen dataset
-version. This field is optional for other tasks and required by the native OBB
-loader. It follows the model through cached and offline loads. The runtime does
-not infer class heading capability from the graph's heading head.
+The package's `inference_config.json` carries the class heading policy, frozen from
+the model's dataset version at training: `"oriented_boxes": {"class_heading":
+{"<class>": true | false}}`. It travels with every copy of the package: cached and
+offline loads and compiled TRT packages included. A package without it is refused:
+the runtime does not infer class heading capability from the graph's heading head.
 
 The graph emits raw `dets[B,Q,5]`, `labels[B,Q,C]`, and `heading[B,Q,4]` before
 selection. `dets` contains normalized center and ordered side lengths, followed by
@@ -33,11 +33,23 @@ width/height iff `k` is odd. This preserves the exact footprint and designates t
 predicted front. Undirected classes retain the raw ordered rectangle axis.
 No independent front vector is persisted.
 
-The package declares letterbox resizing, RGB padding 114, division by 255 and
-ImageNet normalization. For an image of width `w`, height `h` and square model
-input size `S`, the runtime resizes to `round(w*S/max(w,h))` by
-`round(h*S/max(w,h))`, with each dimension at least one pixel. Pillow bilinear
-resizing and integer centered padding match the producer's training transform.
+The package declares the dataset version's resize, division by 255 and ImageNet
+normalization. Oriented-box versions are resized to a square with Fit (black or
+white edges) in or Fill (with center crop) in, so the declared resize is what the
+training images went through:
+
+- `letterbox` with `padding_value` 0 or 255 (Fit (black/white edges) in), or 114
+  (no resize; the trainer's own letterbox). For an image of width `w`, height `h`
+  and square model input size `S`, the runtime resizes to `round(w*S/max(w,h))` by
+  `round(h*S/max(w,h))`, with each dimension at least one pixel, and pads to a
+  centered square in the declared value. Pillow bilinear resizing and integer
+  centered padding match the producer's training transform.
+- `center-crop` (Fill (with center crop) in): no scaling; the image is centered on
+  the `S` x `S` input, cut where larger and padded black where smaller, with the
+  odd pixel on the right/bottom, as the version's crop.
+
+Other resize modes change the aspect ratio, which a rotated rectangle cannot
+follow, and are refused.
 
 Rounding can make the realized width and height ratios differ. The inverse maps
 centers using their respective ratios and ordered sides using the mean of those
@@ -83,15 +95,7 @@ The existing Detections Merge block fits a union AABB and is not compatible with
 this native kind. Row combination concatenates detections without refitting them.
 Query-language `DetectionsShift` and `DetectionsOffset` are also excluded and reject
 native inputs at execution, because their geometry operations only update AABBs.
-Opt-in `roboflow_core/detections_consensus@v2` compares native footprints using
-rotated IoU and retains the highest-confidence contributor of the selected class,
-including its ordered geometry, front and identity. It reuses v1 voting and class
-selection, with configured confidence aggregation. Its geometry overlap code ports
-Agis Kounelis's [PR #2420](https://github.com/roboflow/inference/pull/2420) at
-`ee7fe5288255df1c8401877feda3ddaca0118eef`. Frozen class policies survive consensus
-and combination, including empty outputs; incompatible policies or mixed tasks
-raise errors. Ordinary tensor inputs remain unsupported by v2; v1 retains its
-existing behavior.
+Detections Consensus does not accept this native kind.
 Dataset writeback and annotation acceptance need the platform's native adapters and
 workspace admission checks; ordinary AABB upload paths are not advertised for OBB.
 
@@ -105,7 +109,9 @@ workspace admission checks; ordinary AABB upload paths are not advertised for OB
 | Local Workflow model, transport and visualization | Implemented; NumPy/tensor semantic and coordinate tests |
 | Query-language `DetectionsShift` / `DetectionsOffset` | Excluded; native NumPy/tensor inputs reject before geometry mutation |
 | Hosted production serving | Requires compatible package releases, trained artifact registration and serving deployment; no hosted/cloud run claimed |
-| CUDA, TensorRT, CoreML, browser inferencejs | Excluded from this initial backend registration |
+| ONNX Runtime CUDA and TensorRT execution providers | Implemented; the ONNX package runs on TensorRT, CUDA or CPU providers (environment selection, TensorRT FP16 engine cached in the package directory). On a trained 2XL export (1024 px, L4) CUDA and TensorRT match CPU within 0.24 px and 0.0005 rad |
+| Compiled TRT packages (TRT compilation job) | Implemented; `RFDetrForOrientedObjectDetectionTRT` runs `engine.plan` with the shared native preprocessing and decoding. The compiled package keeps the class heading policy in its `inference_config.json`. A trained 2XL export compiled to FP32/FP16 engines (L4) gives the ONNX detections within 0.21 px and 0.0012 rad |
+| CoreML, OpenVINO, browser inferencejs | Excluded from this backend registration |
 | Legacy `roboflow-python` `version.model` | Excluded; current Inference SDK support does not add legacy task dispatch |
 
 Synthetic fixtures establish package and transport compatibility; they do not
@@ -116,24 +122,24 @@ of the platform's default-off gate for new OBB authoring/jobs.
 
 ## Package and worker release gate
 
-This feature is pending release. The registry versions below are forward
-requirements, not evidence of a published or deployed native provider. These
-candidate IDs were vacant when checked and are not reserved; recheck registry
-metadata and wheel contents before separately approving a normal release:
+This feature is pending release. Its version numbers are set by the release PR
+that publishes it, as for other changes; this branch keeps main's versions and
+pins, and CI tests the checkout's packages. The first releases containing it are
+required by these consumers:
 
-| Distribution | Required version | Consumer |
+| Distribution | Release | Consumer |
 | --- | --- | --- |
-| `inference-sdk` | `1.8.5` | Remote native task dispatch in Workflows and model evaluation |
-| `inference-models` | `0.39.9` | Native RF-DETR ONNX registry/runtime |
-| `roboflow-workflows` | `0.2.16` | Canonical native response entities, blocks and consensus v2 |
-| `inference`, `inference-cpu`, `inference-gpu`, `inference-core` | `1.8.5` | HTTP server and model adapters |
+| `inference-sdk` | first after `1.8.6` | Remote native task dispatch in Workflows and model evaluation |
+| `inference-models` | first after `0.39.10` | Native RF-DETR ONNX/TRT registry/runtime |
+| `roboflow-workflows` | first after `0.2.17` | Canonical native response entities and blocks |
+| `inference`, `inference-cpu`, `inference-gpu`, `inference-core` | first after `1.8.6` | HTTP server and model adapters |
 
 ### Build validation before release
 
 Build candidate packages from the same reviewed checkout:
 
 ```bash
-make create_sdk_wheel
+make create_pypi_sdk_wheel
 (cd inference_models && uv build)
 make download_fonts
 (cd workflows && uv build --wheel --out-dir ../dist)
@@ -155,7 +161,7 @@ cannot satisfy that order by publishing from an unmerged branch. This dependency
 order is required for release; no package publication or deployment is established
 by the local build checks above.
 
-1. Merge the SDK and Models changes, then release SDK `1.8.5` and Models `0.39.9`
+1. Merge the SDK and Models changes, then release the SDK and Models
    through their existing release workflows after separate release approval.
    Verify the registry wheels' metadata and contents against the merged source.
 2. Once those registry releases are verified, update the consumer pins and run
@@ -168,16 +174,16 @@ by the local build checks above.
    The Models project lock must also pass
    `cd inference_models && uv lock --check`. Local wheel overrides, fabricated
    hashes, and vendored wheels do not satisfy the registry-lock gate.
-3. After the consumer changes merge, release Workflows `0.2.16` through its
+3. After the consumer changes merge, release Workflows through its
    existing workflow. Verify the registry wheel contains
    `core_steps/common/oriented_entities.py`, and verify clean ordinary server
    imports with the released dependency set. Workflows must be available before
    root distributions requiring its exact version become consumable.
-4. Release the root `1.8.5` packages after their consumer changes merge and build
+4. Release the root packages after their consumer changes merge and build
    server images. `make create_wheels` builds the root release set, including the
-   SDK; the root workflow handles the SDK upload separately. Full CPU/GPU builds
-   explicitly install their checkout Models wheel; slim builds resolve the new
-   registry pin. Verify installed model registration and a CPU ONNX fixture in
+   SDK; the root workflow handles the SDK upload separately. Every image gets the
+   native OBB Models code from the released `inference-models` through its
+   requirements pin. Verify installed model registration and a CPU ONNX fixture in
    actual deployed images and US/EU targets.
 5. Deploy compatible serving and queue workers before enabling platform native
    producers. Native custom Auto Label jobs use direct HTTP and require no queue

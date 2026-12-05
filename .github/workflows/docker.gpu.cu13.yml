@@ -1,18 +1,13 @@
 name: Build and Push GPU CUDA 13 Container
 permissions:
   contents: read
-  actions: read
 on:
   release:
-    types: [published]
+    types: [created]
   push:
     branches: [main]
   workflow_dispatch:
     inputs:
-      release_run_id:
-        type: string
-        description: Original coordinator run supplying prepared locks (optional for non-release builds)
-        default: ""
       force_push:
         type: boolean
         description: "Do you want to push image after build?"
@@ -36,33 +31,16 @@ env:
   DOCKERFILE: "./docker/dockerfiles/Dockerfile.onnx.cu13.gpu"
 
 jobs:
-  release_inputs:
-    permissions:
-      contents: read
-      actions: read
-    uses: ./.github/workflows/prepare.release-image-inputs.yml
-    with:
-      coordinator_run_id: ${{ inputs.release_run_id || '' }}
-
   docker:
-    needs: release_inputs
     runs-on:
       labels: ubuntu-latest
     timeout-minutes: 120
     permissions:
       id-token: write
       contents: read
-      actions: read
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
-      - name: Restore prepared release image inputs
-        id: prepared_inputs
-        if: ${{ needs.release_inputs.outputs.run_id != '' }}
-        uses: ./.github/actions/restore-release-inputs
-        with:
-          run_id: ${{ needs.release_inputs.outputs.run_id }}
-          artifact_id: ${{ needs.release_inputs.outputs.artifact_id }}
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - name: Read version from file
         run: echo "VERSION=$(DISABLE_VERSION_CHECK=true python ./inference/core/version.py)" >> $GITHUB_ENV
       - name: Determine Image Tags
@@ -75,21 +53,21 @@ jobs:
           force_push: ${{ github.event.inputs.force_push }}
           token: ${{ secrets.GITHUB_TOKEN }}
       - name: Set up Depot CLI
-        uses: depot/setup-action@v1
+        uses: depot/setup-action@91bc8495a33ebfc504ffc89e5674379ccf23c29c # v1.7.2
       - name: Login to Docker Hub
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
       - name: Authenticate gcloud
-        uses: google-github-actions/auth@v2
+        uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2.1.13
         id: auth
         with:
           workload_identity_provider: "projects/878913763597/locations/global/workloadIdentityPools/github-actions/providers/github"
           service_account: "gha-inference@roboflow-staging.iam.gserviceaccount.com"
           token_format: access_token
       - name: Login to Google Artifact Registry
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: us-docker.pkg.dev
           username: oauth2accesstoken
@@ -113,12 +91,8 @@ jobs:
           echo "Single build will push to Docker Hub and Artifact Registry:"
           echo "${DH_TAGS},${GCP_TAGS}"
       - name: Build and push (Docker Hub and GCP from one build)
-        uses: depot/build-push-action@v1
+        uses: depot/build-push-action@0f27be7c41d76663a98518dfe68f1c46582242c4 # v1.19.0
         with:
-          labels: |
-            org.opencontainers.image.revision=${{ github.sha }}
-            com.roboflow.release-inputs.sha256=${{ steps.prepared_inputs.outputs.digest }}
-          context: .
           push: ${{ github.event_name == 'release' || (github.event.inputs.force_push == 'true') }}
           project: grl7ffzxd7
           tags: ${{ steps.all_tags.outputs.all_tags }}

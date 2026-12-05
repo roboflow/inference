@@ -473,6 +473,7 @@ import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 from roboflow_workflows.errors import (  # noqa: E402
     ClientCausedStepExecutionError,
+    ModelDiscontinuationError,
     RuntimeLimitsCausedStepExecutionError,
     WorkflowDefinitionError,
     WorkflowImageLoadError,
@@ -539,6 +540,7 @@ from inference_server.workflows.errors import (  # noqa: E402
     MalformedRoboflowAPIResponseError,
     ModelDeploymentNotSupportedError,
     PaymentRequiredError,
+    RoboflowAPIRateLimitedError,
     RoboflowAPIUsagePausedError,
     WorkspaceLoadError,
 )
@@ -661,6 +663,11 @@ _PLATFORM_API_ERRORS: Dict[int, Tuple[type, str]] = {
         RoboflowAPIUsagePausedError,
         "Roboflow API usage is paused. Please contact your workspace administrator "
         "to re-enable api keys.",
+    ),
+    429: (
+        RoboflowAPIRateLimitedError,
+        "Roboflow API rate limit or usage limit reached for this workspace. "
+        "Retry later or verify your workspace billing page.",
     ),
 }
 
@@ -1692,6 +1699,16 @@ def _runtime_limited(step_name: str, message: str, error: Exception) -> None:
 
 
 def step_error_handler(step_name: str, error: Exception) -> None:
+    if isinstance(error, ModelDiscontinuationError):
+        # The step may not run a model its provider discontinued; the workflow
+        # author has to change it, as when the same check fails at compilation.
+        _client_caused(
+            step_name,
+            400,
+            f"Problem with Workflow Block configuration - {error}",
+            error,
+            "workflow_execution | step_execution | model_discontinued",
+        )
     if isinstance(error, FeatureDeprecatedError):
         _client_caused(
             step_name,
@@ -1765,6 +1782,15 @@ def step_error_handler(step_name: str, error: Exception) -> None:
             error,
             _STEP_EXECUTION_CONTEXT,
         )
+    if isinstance(error, RoboflowAPIRateLimitedError):
+        _client_caused(
+            step_name,
+            429,
+            f"Rate limit reached while executing step {step_name}. "
+            f"Retry later or verify your workspace billing page. Details: {error}",
+            error,
+            _STEP_EXECUTION_CONTEXT,
+        )
     if isinstance(error, ModelRetrievalError):
         status_code = getattr(error, "status_code", None)
         if status_code in _MODEL_ACCESS_ERROR_MESSAGES:
@@ -1826,6 +1852,8 @@ _REMOTE_CALL_ERROR_MESSAGES = {
     "{step_name} - details of error: {error}.",
     423: "Roboflow API usage is paused while remote executing step {step_name}. "
     "Contact your workspace administrator to re-enable API keys. Details: {error}",
+    429: "Rate limit reached while remote executing step {step_name}. Retry later "
+    "or verify your workspace billing page. Details: {error}",
 }
 
 

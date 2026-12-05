@@ -363,14 +363,22 @@ Separate `roboflow_core/vlm_as_detector@v2` and
 
 ### Reference examples
 
-For `object-detection` and `oriented-object-detection`, `reference_examples` takes
-up to {MAX_REFERENCE_EXAMPLES} labeled example images. The block draws each example's
+For `object-detection`, `keypoint-detection` and `oriented-object-detection`,
+`reference_examples` takes up to {MAX_REFERENCE_EXAMPLES} labeled example images.
+The block draws each example's
 boxes and labels on the image (longest edge 1024 pixels) and sends the examples
 before the image to label, so Gemini sees what each class looks like and how
 tightly it is boxed. Box every object of the listed classes in each example. The
 examples go with every image, so they add input tokens to each request; they come
 first, so the provider can cache them across a batch. Without examples the request
 is unchanged.
+
+For `keypoint-detection`, each annotation also lists its `keypoints` by name, and
+the block draws each instance's skeleton over its box: the edges, a filled dot for
+a visible keypoint and a hollow ring for an occluded one, each numbered by its
+position in the class skeleton. The text before the images maps the numbers to the
+keypoint names, so Gemini sees where each keypoint goes. Leave out the keypoints an
+instance does not show.
 
 For `oriented-object-detection`, each annotation gives its box as `obb` instead of
 `x`, `y`, `width` and `height`: the native `[center x, center y, width, height,
@@ -666,10 +674,11 @@ class BlockManifest(WorkflowBlockManifest):
             raise ValueError(
                 f"`keypoint_schema` parameter required to be set for task `{self.task_type}`"
             )
+        keypoint_skeletons = None
         if self.task_type in TASKS_REQUIRING_KEYPOINT_SCHEMA and isinstance(
             self.keypoint_schema, dict
         ):
-            resolve_keypoint_skeletons(
+            keypoint_skeletons = resolve_keypoint_skeletons(
                 self.keypoint_schema,
                 classes=self.classes if isinstance(self.classes, list) else None,
             )
@@ -686,6 +695,7 @@ class BlockManifest(WorkflowBlockManifest):
                 self.reference_examples,
                 task_type=self.task_type,
                 labels=self.classes if isinstance(self.classes, list) else None,
+                keypoint_skeletons=keypoint_skeletons,
             )
         if self.task_type == ORIENTED_OBJECT_DETECTION_TASK:
             if self.google_code_execution is True:
@@ -929,7 +939,10 @@ def run_gemini_prompting(
     reference_parts = []
     if reference_examples:
         validate_reference_examples(
-            reference_examples, task_type=task_type, labels=classes
+            reference_examples,
+            task_type=task_type,
+            labels=classes,
+            keypoint_skeletons=keypoint_skeletons,
         )
         reference_parts = gemini_reference_parts_for(
             reference_examples,
@@ -937,6 +950,7 @@ def run_gemini_prompting(
             task_type=task_type,
             class_heading=class_heading,
             cache=reference_parts_cache,
+            keypoint_skeletons=keypoint_skeletons,
         )
 
     gemini_prompts = []

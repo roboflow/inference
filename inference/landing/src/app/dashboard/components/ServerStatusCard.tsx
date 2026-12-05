@@ -83,21 +83,29 @@ export function ServerStatusCard({
           )}
         </div>
         
-        <div className="space-y-3">
-          <h3 className="font-medium text-gray-900">System Metrics</h3>
-          <div>
-            <span className="font-medium text-gray-700">Memory: </span>
-            <span className={roboto_mono.className}>
-              {formatBytes(metrics.residentMemoryBytes)}
-            </span>
+        {/* Servers that don't expose process_* metrics have neither value. */}
+        {(metrics.residentMemoryBytes !== undefined ||
+          uptimeSeconds !== undefined) && (
+          <div className="space-y-3">
+            <h3 className="font-medium text-gray-900">System Metrics</h3>
+            {metrics.residentMemoryBytes !== undefined && (
+              <div>
+                <span className="font-medium text-gray-700">Memory: </span>
+                <span className={roboto_mono.className}>
+                  {formatBytes(metrics.residentMemoryBytes)}
+                </span>
+              </div>
+            )}
+            {uptimeSeconds !== undefined && (
+              <div>
+                <span className="font-medium text-gray-700">Uptime: </span>
+                <span className={roboto_mono.className}>
+                  {formatDuration(uptimeSeconds)}
+                </span>
+              </div>
+            )}
           </div>
-          <div>
-            <span className="font-medium text-gray-700">Uptime: </span>
-            <span className={roboto_mono.className}>
-              {formatDuration(uptimeSeconds)}
-            </span>
-          </div>
-        </div>
+        )}
       </div>
     </BaseDashboardCard>
   );

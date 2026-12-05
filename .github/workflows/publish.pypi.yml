@@ -1,7 +1,7 @@
 name: Publish Wheels to PyPi
 on:
   release:
-    types: [published]
+    types: [created]
   workflow_dispatch:
     inputs:
       packages:
@@ -41,7 +41,7 @@ jobs:
       version: ${{ steps.build.outputs.version }}
       artifact: ${{ steps.build.outputs.artifact }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
       - name: Select retained candidate sdk
@@ -53,7 +53,7 @@ jobs:
           jq -r 'to_entries[] | "\(.key)=\(.value)"' release-evidence/selection-sdk.json >> "$GITHUB_OUTPUT"
       - name: Download retained candidate sdk
         if: ${{ steps.candidate.outputs.reused == 'true' }}
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           artifact-ids: ${{ steps.candidate.outputs.id }}
           merge-multiple: true
@@ -74,7 +74,7 @@ jobs:
         run: bash .release/pypi/candidate.sh seal --profile sdk
       - name: Retain candidate sdk
         if: ${{ steps.candidate.outputs.reused != 'true' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: candidate-sdk
           retention-days: 90
@@ -98,10 +98,10 @@ jobs:
       group: pypi-sdk-${{ needs.build_sdk.outputs.version }}
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: ${{ needs.build_sdk.outputs.artifact }}
           path: release-candidate/sdk
@@ -125,7 +125,7 @@ jobs:
           packages-dir: dist/sdk-upload/
       - name: Verify the published bytes and package contents
         run: bash .release/pypi/release.sh verify-sdk --wait-seconds 600
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: sdk-publication-receipt-${{ github.run_attempt }}
           retention-days: 90
@@ -147,7 +147,7 @@ jobs:
       version: ${{ steps.build.outputs.version }}
       artifact: ${{ steps.build.outputs.artifact }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
       - name: Select retained candidate runtime
@@ -159,7 +159,7 @@ jobs:
           jq -r 'to_entries[] | "\(.key)=\(.value)"' release-evidence/selection-runtime.json >> "$GITHUB_OUTPUT"
       - name: Download retained candidate runtime
         if: ${{ steps.candidate.outputs.reused == 'true' }}
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           artifact-ids: ${{ steps.candidate.outputs.id }}
           merge-multiple: true
@@ -180,7 +180,7 @@ jobs:
         run: bash .release/pypi/candidate.sh seal --profile runtime
       - name: Retain candidate runtime
         if: ${{ steps.candidate.outputs.reused != 'true' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: candidate-runtime
           retention-days: 90
@@ -202,7 +202,7 @@ jobs:
             (inputs.packages == 'runtime' || inputs.publish != true) &&
             needs.publish_sdk.result == 'skipped')) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 270
+    timeout-minutes: 240
     permissions:
       contents: read
       actions: write
@@ -212,10 +212,10 @@ jobs:
     outputs:
       artifact: ${{ steps.plan.outputs.artifact }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: ${{ needs.build_runtime.outputs.artifact }}
           path: release-candidate/runtime
@@ -233,7 +233,7 @@ jobs:
           jq -r 'to_entries[] | "\(.key)=\(.value)"' release-evidence/selection-dependencies.json >> "$GITHUB_OUTPUT"
       - name: Download retained candidate dependencies
         if: ${{ steps.candidate.outputs.reused == 'true' }}
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           artifact-ids: ${{ steps.candidate.outputs.id }}
           merge-multiple: true
@@ -243,7 +243,7 @@ jobs:
         run: bash .release/pypi/candidate.sh restore --profile dependencies
       - name: Download prior coordinator checkpoint
         if: ${{ steps.candidate.outputs.checkpoint_id != '' }}
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           artifact-ids: ${{ steps.candidate.outputs.checkpoint_id }}
           merge-multiple: true
@@ -267,7 +267,7 @@ jobs:
         run: bash .release/pypi/candidate.sh seal --profile dependencies
       - name: Retain candidate dependencies
         if: ${{ steps.candidate.outputs.reused != 'true' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: candidate-dependencies
           retention-days: 90
@@ -275,14 +275,12 @@ jobs:
           path: release-candidate/dependencies/
       - name: Verify retained candidate dependencies
         run: bash .release/pypi/candidate.sh verify --profile dependencies
-      - name: Validate image source against dependency selection
-        run: bash .release/pypi/image_inputs.sh validate
       - name: Publish missing upstream versions in dependency order
         if: ${{ github.event_name == 'release' || inputs.publish == true }}
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash .release/pypi/dependencies.sh coordinate --wait-seconds 12600
-      - uses: actions/upload-artifact@v4
+        run: bash .release/pypi/dependencies.sh coordinate --wait-seconds 10800
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ always() }}
         with:
           name: dependency-plan-${{ github.run_attempt }}
@@ -314,10 +312,10 @@ jobs:
       group: pypi-runtime-${{ needs.build_runtime.outputs.version }}
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: ${{ needs.build_runtime.outputs.artifact }}
           path: release-candidate/runtime
@@ -325,13 +323,13 @@ jobs:
         run: bash .release/pypi/candidate.sh restore --profile runtime
       - name: Verify the published SDK before uploading any consumer
         run: bash .release/pypi/release.sh gate-sdk --wait-seconds 600
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: ${{ needs.prepare_dependencies.outputs.artifact }}
           path: dist
       - name: Verify the selected dependencies against the retained consumer wheels
         run: bash .release/pypi/dependencies.sh verify --wait-seconds 600
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: runtime-sdk-verification-${{ github.run_attempt }}
           retention-days: 90
@@ -353,7 +351,7 @@ jobs:
           packages-dir: dist/runtime-upload/
       - name: Verify the complete published runtime inventory
         run: bash .release/pypi/publish.sh verify --profile runtime --directory dist/pypi --upload-directory dist/runtime-upload --receipt dist/runtime-receipt.json --wait-seconds 600
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ always() }}
         with:
           name: runtime-publication-receipt-${{ github.run_attempt }}
@@ -362,100 +360,3 @@ jobs:
           path: |
             dist/runtime-prepare.json
             dist/runtime-receipt.json
-
-  prepare_image_inputs:
-    needs: [build_runtime, prepare_dependencies, publish_runtime]
-    if: >-
-      ${{ !cancelled() && needs.build_runtime.result == 'success' &&
-          needs.prepare_dependencies.result == 'success' &&
-          needs.publish_runtime.result == 'success' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    permissions:
-      contents: read
-      actions: read
-    env:
-      RELEASE_TAG: ${{ github.event.release.tag_name }}
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - name: Select retained candidate image-inputs
-        id: candidate
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          bash .release/pypi/candidate.sh select --profile image-inputs
-          jq -r 'to_entries[] | "\(.key)=\(.value)"' release-evidence/selection-image-inputs.json >> "$GITHUB_OUTPUT"
-      - name: Download retained candidate image-inputs
-        if: ${{ steps.candidate.outputs.reused == 'true' }}
-        uses: actions/download-artifact@v4
-        with:
-          artifact-ids: ${{ steps.candidate.outputs.id }}
-          merge-multiple: true
-          path: release-candidate/image-inputs
-      - name: Restore retained candidate image-inputs
-        if: ${{ steps.candidate.outputs.reused == 'true' }}
-        run: bash .release/pypi/candidate.sh restore --profile image-inputs
-      - name: Download retained runtime identity
-        if: ${{ steps.candidate.outputs.reused != 'true' }}
-        uses: actions/download-artifact@v4
-        with:
-          name: ${{ needs.build_runtime.outputs.artifact }}
-          path: release-candidate/runtime
-      - name: Restore retained runtime identity
-        if: ${{ steps.candidate.outputs.reused != 'true' }}
-        run: bash .release/pypi/candidate.sh restore --profile runtime
-      - name: Download verified dependency checkpoint
-        if: ${{ steps.candidate.outputs.reused != 'true' }}
-        uses: actions/download-artifact@v4
-        with:
-          name: ${{ needs.prepare_dependencies.outputs.artifact }}
-          path: dist
-      - name: Read original companion publishers
-        if: ${{ steps.candidate.outputs.reused != 'true' }}
-        id: publishers
-        run: |
-          echo "models=$(jq -r '.packages["inference-models"].publisher_run_id // empty' dist/dependency-plan.json)" >> "$GITHUB_OUTPUT"
-          echo "workflows=$(jq -r '.packages["roboflow-workflows"].publisher_run_id // empty' dist/dependency-plan.json)" >> "$GITHUB_OUTPUT"
-          echo "streamvision=$(jq -r '.packages["streamvision"].publisher_run_id // empty' dist/dependency-plan.json)" >> "$GITHUB_OUTPUT"
-      - name: Download prepared inference-models candidate
-        if: ${{ steps.candidate.outputs.reused != 'true' && steps.publishers.outputs.models != '' }}
-        uses: actions/download-artifact@v4
-        with:
-          name: candidate-inference-models
-          run-id: ${{ steps.publishers.outputs.models }}
-          github-token: ${{ github.token }}
-          path: release-candidate/inference-models
-      - name: Download prepared roboflow-workflows candidate
-        if: ${{ steps.candidate.outputs.reused != 'true' && steps.publishers.outputs.workflows != '' }}
-        uses: actions/download-artifact@v4
-        with:
-          name: candidate-roboflow-workflows
-          run-id: ${{ steps.publishers.outputs.workflows }}
-          github-token: ${{ github.token }}
-          path: release-candidate/roboflow-workflows
-      - name: Download prepared streamvision candidate
-        if: ${{ steps.candidate.outputs.reused != 'true' && steps.publishers.outputs.streamvision != '' }}
-        uses: actions/download-artifact@v4
-        with:
-          name: candidate-streamvision
-          run-id: ${{ steps.publishers.outputs.streamvision }}
-          github-token: ${{ github.token }}
-          path: release-candidate/streamvision
-      - name: Assemble prepared image inputs
-        if: ${{ steps.candidate.outputs.reused != 'true' }}
-        run: bash .release/pypi/image_inputs.sh assemble
-      - name: Seal candidate image-inputs
-        if: ${{ steps.candidate.outputs.reused != 'true' }}
-        run: bash .release/pypi/candidate.sh seal --profile image-inputs
-      - name: Retain candidate image-inputs
-        if: ${{ steps.candidate.outputs.reused != 'true' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: candidate-image-inputs
-          retention-days: 90
-          if-no-files-found: error
-          path: release-candidate/image-inputs/
-      - name: Verify retained candidate image-inputs
-        run: bash .release/pypi/candidate.sh verify --profile image-inputs

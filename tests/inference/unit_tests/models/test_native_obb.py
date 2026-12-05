@@ -12,18 +12,33 @@ import pytest
 import torch
 from onnx import TensorProto, helper, numpy_helper
 
+from inference_models import (
+    ObjectDetectionModel,
+    ObjectDetectionModelWithOrientedBoxes,
+    OrientedDetections,
+)
 from inference_models.models.rfdetr.rfdetr_oriented_object_detection_onnx import (
     RFDetrForOrientedObjectDetectionONNX,
-    _corners,
 )
 
 
-def metadata():
-    return {"classHeading": {"plane": True, "stone": False}, "classHeadingRevision": 3}
+def _corners(obb):
+    """Ordered corners of [cx, cy, width, height, theta] rows, through the public entity."""
+    count = len(obb)
+    return OrientedDetections(
+        obb=obb,
+        class_id=torch.zeros(count, dtype=torch.int32),
+        confidence=torch.ones(count),
+        heading=torch.zeros(count, dtype=torch.bool),
+    ).xyxyxyxy
 
 
-def inference_config(size=64):
-    return {
+def class_heading():
+    return {"plane": True, "stone": False}
+
+
+def inference_config(size=64, **network_input):
+    config = {
         "image_pre_processing": {},
         "network_input": {
             "training_input_size": {"height": size, "width": size},
@@ -38,11 +53,21 @@ def inference_config(size=64):
         "class_names_operations": [
             {"type": "class_name_removal", "class_name": "background_class83422"}
         ],
+        "oriented_boxes": {"class_heading": class_heading()},
     }
+    config["network_input"].update(network_input)
+    return config
 
 
 def package(
-    tmp_path, *, side=0, box=(0.5, 0.5, 0.4, 0.2, 0.3), malformed=None, class_index=1
+    tmp_path,
+    *,
+    side=0,
+    box=(0.5, 0.5, 0.4, 0.2, 0.3),
+    malformed=None,
+    class_index=1,
+    network_input=None,
+    **loader_options,
 ):
     dets = np.array([[box]], np.float32)
     labels = np.array([[[100.0, -12.0, -12.0]]], np.float32)
@@ -70,10 +95,47 @@ def package(
     )
     onnx.save(model, tmp_path / "weights.onnx")
     (tmp_path / "class_names.txt").write_text("background_class83422\nplane\nstone\n")
-    (tmp_path / "inference_config.json").write_text(json.dumps(inference_config()))
-    return RFDetrForOrientedObjectDetectionONNX.from_pretrained(
-        str(tmp_path), oriented_box_metadata=metadata()
+    (tmp_path / "inference_config.json").write_text(
+        json.dumps(inference_config(**(network_input or {})))
     )
+    return RFDetrForOrientedObjectDetectionONNX.from_pretrained(
+        str(tmp_path), **loader_options
+    )
+
+
+def producer_letterbox(image, size):
+    """rf-detr-internal's training Letterbox: max-side resize (rounded), centered on grey 114.
+
+    >>> producer_letterbox(np.zeros((2, 4, 3), np.uint8), 4)[:, 0, 0].tolist()
+    [114, 0, 0, 114]
+    """
+    from PIL import Image
+
+    height, width = image.shape[:2]
+    scale = size / max(height, width)
+    resized_width = max(1, round(width * scale))
+    resized_height = max(1, round(height * scale))
+    canvas = Image.new("RGB", (size, size), (114, 114, 114))
+    canvas.paste(
+        Image.fromarray(image).resize(
+            (resized_width, resized_height), resample=Image.Resampling.BILINEAR
+        ),
+        ((size - resized_width) // 2, (size - resized_height) // 2),
+    )
+    return np.asarray(canvas)
+
+
+def model_input_pixels(model, image):
+    """The RGB uint8 image the model receives, undoing the ImageNet normalization."""
+    inputs, metas = model.pre_process([image])
+    rgb = np.rint(
+        (
+            inputs[0].transpose(1, 2, 0) * np.array([0.229, 0.224, 0.225])
+            + np.array([0.485, 0.456, 0.406])
+        )
+        * 255
+    ).astype(np.uint8)
+    return rgb, metas[0]
 
 
 @pytest.mark.parametrize("side", range(4))
@@ -84,7 +146,7 @@ def test_all_front_sides_preserve_footprint_and_directed_squares(tmp_path, side,
     assert result.class_id.tolist() == [
         0
     ]  # remapped class identity, never background output0
-    assert result.class_names == ["plane"]
+    assert [model.class_names[i] for i in result.class_id.tolist()] == ["plane"]
     assert result.heading.tolist() == [True]
     scale = (64 / 73 + 31 / 35) / 2
     center = [36.5, (32 - 16) / (31 / 35)]
@@ -103,22 +165,52 @@ def test_all_front_sides_preserve_footprint_and_directed_squares(tmp_path, side,
     assert result.xyxy.dtype.is_floating_point
 
 
-def test_detection_ids_are_unique_across_images_calls_and_models(tmp_path):
+def test_model_is_not_an_axis_aligned_object_detection_model(tmp_path):
+    """Code that dispatches on ObjectDetectionModel must not pick this model up and drop the angle."""
     model = package(tmp_path)
-    image = np.zeros((35, 73, 3), np.uint8)
-    results = [
-        *model([image, image], confidence=0),
-        *model(image, confidence=0),
-        *package(tmp_path)(image, confidence=0),
-    ]
-    ids = [identity for result in results for identity in result.detection_id]
-    assert len(ids) == 8
-    assert all(ids)
-    assert len(set(ids)) == len(ids)
-    for result in results:
-        assert (
-            result.to_supervision().data["detection_id"].tolist() == result.detection_id
-        )
+
+    assert isinstance(model, ObjectDetectionModelWithOrientedBoxes)
+    assert not isinstance(model, ObjectDetectionModel)
+
+
+def test_class_heading_travels_in_result_metadata(tmp_path):
+    """The base class knows nothing about fronts; the per-class table is result metadata."""
+    model = package(tmp_path)
+    result = model(np.zeros((35, 73, 3), np.uint8), confidence=0)[0]
+
+    assert not hasattr(ObjectDetectionModelWithOrientedBoxes, "class_heading")
+    assert result.image_metadata["class_heading"] == class_heading()
+    assert result.to_supervision().metadata["class_heading"] == class_heading()
+
+
+def test_oriented_detections_without_heading_convert_to_supervision():
+    detections = OrientedDetections(
+        obb=torch.tensor([[10.0, 20.0, 8.0, 4.0, 0.0]]),
+        class_id=torch.tensor([0], dtype=torch.int32),
+        confidence=torch.tensor([0.9]),
+    )
+
+    converted = detections.to_supervision()
+
+    assert detections.heading is None
+    assert "heading" not in converted.data
+    assert converted.xyxy.tolist() == [[6.0, 18.0, 14.0, 22.0]]
+
+
+def test_result_carries_geometry_only_and_derives_bounds_and_corners(tmp_path):
+    result = package(tmp_path)(np.zeros((35, 73, 3), np.uint8), confidence=0)[0]
+
+    assert isinstance(result, OrientedDetections)
+    assert not hasattr(result, "detection_id") and not hasattr(result, "class_names")
+    corners = result.xyxyxyxy
+    assert corners.shape == (len(result), 4, 2)
+    torch.testing.assert_close(
+        result.xyxy, torch.cat((corners.amin(1), corners.amax(1)), dim=-1)
+    )
+    converted = result.to_supervision()
+    np.testing.assert_allclose(converted.data["xyxyxyxy"], corners.numpy())
+    np.testing.assert_allclose(converted.data["obb"], result.obb.numpy())
+    assert converted.data["heading"].tolist() == result.heading.tolist()
 
 
 def test_realized_preprocessing_matches_model_similarity_on_odd_image(tmp_path):
@@ -139,50 +231,48 @@ def test_realized_preprocessing_matches_model_similarity_on_odd_image(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "height,width,pixel_hash,transformed",
+    "height,width,transformed",
     [
         (
             35,
             73,
-            "d25653931528abaaccae0c1623b7be03ef70baeac69d6b554a4e1a2f6aaac2f6",
             [27.51999855, 27.47000122, 14.79557228, 5.2432189],
         ),
         (
             73,
             35,
-            "e4b2fbf4e9dc0f229cdfd0d208c65357b0dc225bf39e921bfabda636ceecc1c7",
             [29.32999992, 23.68000031, 7.09376717, 10.93585682],
         ),
         (
             79,
             101,
-            "f112d0893712cccaa52a14568df33bc73268a0b0badaf72e4013ab3fbfe812f3",
             [27.52000046, 25.5, 14.71126556, 8.50504971],
         ),
         (
             1,
             99,
-            "472d724451529a66f3bef12c7ce213b617e6cb1529dfa4559368a230011cdc1b",
             [27.52000046, 31.37000084, 18.74500084, 0.1399495],
         ),
         (
             64,
             64,
-            "2ffe74f47a7bb7350e913f6b9259080cbe3cee97b2d313d5e2fe2942108d98e9",
             [27.52000046, 23.68000031, 14.72000027, 10.88000011],
         ),
     ],
 )
-def test_matches_pinned_producer_pixels_and_inverts_target_geometry(
-    tmp_path, height, width, pixel_hash, transformed
+def test_matches_producer_letterbox_pixels_and_inverts_target_geometry(
+    tmp_path, height, width, transformed
 ):
-    # Fixtures from RFDT c54293a Letterbox(64), applied to this gradient and
-    # obb=[width*.43,height*.37,width*.23,height*.17,.3].
+    # Target geometry from RFDT c54293a Letterbox(64), applied to this gradient and
+    # obb=[width*.43,height*.37,width*.23,height*.17,.3]. Pixels are compared with the
+    # producer's letterbox in this environment: Pillow's resampling differs between
+    # versions, so a pinned pixel hash cannot hold across the CI matrix.
     image = (
         np.arange(height * width * 3, dtype=np.uint32).reshape(height, width, 3) % 251
     ).astype(np.uint8)
     model = package(tmp_path, box=(*[value / 64 for value in transformed], 0.3))
-    inputs, _ = model.pre_process([image])
+    # The producer letterboxes RGB images.
+    inputs, _ = model.pre_process([image], input_color_format="rgb")
     rgb = np.rint(
         (
             inputs[0].transpose(1, 2, 0) * np.array([0.229, 0.224, 0.225])
@@ -190,11 +280,52 @@ def test_matches_pinned_producer_pixels_and_inverts_target_geometry(
         )
         * 255
     ).astype(np.uint8)
-    assert hashlib.sha256(rgb.tobytes()).hexdigest() == pixel_hash
+    expected = producer_letterbox(image, 64)
+    assert np.abs(rgb.astype(int) - expected.astype(int)).max() <= 1
     result = model(image)[0]
     assert result.obb[0].tolist() == pytest.approx(
         [width * 0.43, height * 0.37, width * 0.23, height * 0.17, 0.3], abs=1e-5
     )
+
+
+class TestInputColorFormat:
+    """NumPy images are BGR (as cv2 reads them) and tensors RGB, like the other models; input_color_format overrides."""
+
+    @staticmethod
+    def rgb_image():
+        return (
+            np.arange(35 * 73 * 3, dtype=np.uint32).reshape(35, 73, 3) % 251
+        ).astype(np.uint8)
+
+    def test_numpy_defaults_to_bgr(self, tmp_path):
+        model = package(tmp_path)
+        rgb = self.rgb_image()
+
+        from_bgr, _ = model.pre_process([np.ascontiguousarray(rgb[:, :, ::-1])])
+        from_rgb, _ = model.pre_process([rgb], input_color_format="rgb")
+
+        np.testing.assert_array_equal(from_bgr, from_rgb)
+
+    def test_tensor_defaults_to_rgb(self, tmp_path):
+        model = package(tmp_path)
+        rgb = self.rgb_image()
+
+        from_tensor, _ = model.pre_process([torch.from_numpy(rgb).permute(2, 0, 1)])
+        from_rgb, _ = model.pre_process([rgb], input_color_format="rgb")
+
+        np.testing.assert_array_equal(from_tensor, from_rgb)
+
+    def test_explicit_bgr_tensor_is_converted(self, tmp_path):
+        model = package(tmp_path)
+        rgb = self.rgb_image()
+        bgr_tensor = torch.from_numpy(np.ascontiguousarray(rgb[:, :, ::-1])).permute(
+            2, 0, 1
+        )
+
+        from_tensor, _ = model.pre_process([bgr_tensor], input_color_format="bgr")
+        from_rgb, _ = model.pre_process([rgb], input_color_format="rgb")
+
+        np.testing.assert_array_equal(from_tensor, from_rgb)
 
 
 @pytest.mark.parametrize("name", ["dets", "labels", "heading"])
@@ -204,20 +335,24 @@ def test_nonfinite_predictions_are_rejected(tmp_path, name):
         model(np.zeros((64, 64, 3), np.uint8))
 
 
-@pytest.mark.parametrize("field", ["classHeading", "classHeadingRevision"])
-def test_missing_frozen_core_metadata_rejects(tmp_path, field):
+def test_package_without_class_heading_policy_is_refused(tmp_path):
+    # No heading capability is inferred from the graph's four-way heading head.
     package(tmp_path)
-    value = metadata()
-    del value[field]
-    with pytest.raises(ValueError):
-        RFDetrForOrientedObjectDetectionONNX.from_pretrained(
-            str(tmp_path), oriented_box_metadata=value
-        )
+    config = inference_config()
+    del config["oriented_boxes"]
+    (tmp_path / "inference_config.json").write_text(json.dumps(config))
+
+    with pytest.raises(ValueError, match="oriented_boxes"):
+        RFDetrForOrientedObjectDetectionONNX.from_pretrained(str(tmp_path))
 
 
-def test_no_heading_policy_is_inferred_from_four_way_head(tmp_path):
+def test_package_heading_policy_must_name_every_class(tmp_path):
     package(tmp_path)
-    with pytest.raises(ValueError, match="orientedBoxMetadata"):
+    config = inference_config()
+    config["oriented_boxes"] = {"class_heading": {"plane": True}}
+    (tmp_path / "inference_config.json").write_text(json.dumps(config))
+
+    with pytest.raises(ValueError, match="disagree"):
         RFDetrForOrientedObjectDetectionONNX.from_pretrained(str(tmp_path))
 
 
@@ -225,7 +360,7 @@ def test_axial_class_ignores_heading_head_and_keeps_ordered_geometry(tmp_path):
     model = package(tmp_path, side=1, class_index=2)
     result = model(np.zeros((64, 64, 3), np.uint8))[0]
     assert result.class_id.tolist() == [1]
-    assert result.class_names == ["stone"]
+    assert [model.class_names[i] for i in result.class_id.tolist()] == ["stone"]
     assert result.heading.tolist() == [False]
     assert result.obb[0].tolist() == pytest.approx([32, 32, 25.6, 12.8, 0.3])
 
@@ -243,14 +378,11 @@ def test_optional_actual_exported_model(tmp_path):
     (tmp_path / "weights.onnx").symlink_to(Path(fixture))
     (tmp_path / "class_names.txt").write_text("background_class83422\nplane\nstone\n")
     (tmp_path / "inference_config.json").write_text(json.dumps(inference_config()))
-    model = RFDetrForOrientedObjectDetectionONNX.from_pretrained(
-        str(tmp_path), oriented_box_metadata=metadata()
-    )
+    model = RFDetrForOrientedObjectDetectionONNX.from_pretrained(str(tmp_path))
     result = model(np.zeros((35, 73, 3), np.uint8), confidence=0, max_detections=4)[0]
     assert result.obb.shape == (4, 5)
     assert torch.isfinite(result.obb).all()
     assert set(result.class_id.tolist()) <= {0, 1}
-    assert len(set(result.detection_id)) == 4
 
 
 def test_auto_loader_and_request_consumer(tmp_path, monkeypatch):
@@ -261,7 +393,6 @@ def test_auto_loader_and_request_consumer(tmp_path, monkeypatch):
                 "model_architecture": "rfdetr",
                 "task_type": "oriented-object-detection",
                 "backend_type": "onnx",
-                "oriented_box_metadata": metadata(),
             }
         )
     )
@@ -318,9 +449,7 @@ def test_static_crop_preprocessing_is_inverted_before_response(tmp_path):
             }
         )
     )
-    model = RFDetrForOrientedObjectDetectionONNX.from_pretrained(
-        str(tmp_path), oriented_box_metadata=metadata()
-    )
+    model = RFDetrForOrientedObjectDetectionONNX.from_pretrained(str(tmp_path))
     result = model(np.zeros((35, 73, 3), np.uint8), confidence=0.5)[0]
     assert result.obb[0, :2].tolist() == pytest.approx([25, 6.5])
 
@@ -336,7 +465,6 @@ def test_workflow_block_executes_installed_onnx_request_and_native_transport(
                 "model_architecture": "rfdetr",
                 "task_type": "oriented-object-detection",
                 "backend_type": "onnx",
-                "oriented_box_metadata": metadata(),
             }
         )
     )
@@ -436,17 +564,16 @@ def test_workflow_block_executes_installed_onnx_request_and_native_transport(
 
 def test_unused_frozen_classes_are_retained_without_output_mapping(tmp_path):
     package(tmp_path)
-    frozen = metadata()
-    frozen["classHeading"]["unused"] = True
-    loaded = RFDetrForOrientedObjectDetectionONNX.from_pretrained(
-        str(tmp_path), oriented_box_metadata=frozen
-    )
+    config = inference_config()
+    config["oriented_boxes"]["class_heading"]["unused"] = True
+    (tmp_path / "inference_config.json").write_text(json.dumps(config))
+    loaded = RFDetrForOrientedObjectDetectionONNX.from_pretrained(str(tmp_path))
     result = loaded(np.zeros((64, 64, 3), np.uint8), confidence=0.5)[0]
     assert result.image_metadata["class_heading"]["unused"] is True
 
 
 @pytest.mark.parametrize("task", ["oriented-object-detection", "obb-detection"])
-def test_core_metadata_and_standard_train_package_survive_cache_and_offline(
+def test_standard_train_package_survives_cache_and_offline(
     tmp_path, monkeypatch, requests_mock, task
 ):
     from inference_models.configuration import ROBOFLOW_API_HOST
@@ -487,7 +614,6 @@ def test_core_metadata_and_standard_train_package_survive_cache_and_offline(
                 "modelId": "native/1",
                 "modelArchitecture": "rfdetr",
                 "taskType": task,
-                "orientedBoxMetadata": metadata(),
                 "modelPackages": [
                     {
                         "type": "external-model-package-v1",
@@ -534,7 +660,7 @@ def test_core_metadata_and_standard_train_package_survive_cache_and_offline(
     image = np.zeros((35, 73, 3), np.uint8)
     expected = fresh(image)[0]
     for loaded in (cached, offline):
-        assert loaded.metadata == fresh.metadata
+        assert loaded.class_heading == fresh.class_heading
         result = loaded(image)[0]
         torch.testing.assert_close(result.obb, expected.obb)
         assert result.class_id.tolist() == [0]
@@ -589,7 +715,7 @@ def test_core_metadata_and_standard_train_package_survive_cache_and_offline(
     response = client.infer(image, model_id="native/1")
     assert response["task_type"] == "oriented-object-detection"
     assert response["image"] == {"width": 73, "height": 35}
-    assert response["class_heading"] == metadata()["classHeading"]
+    assert response["class_heading"] == class_heading()
     assert response["predictions"][0]["obb"] == pytest.approx(expected.obb[0].tolist())
     batch = client.infer([image, image], model_id="native/1")
     assert len(batch) == 2
@@ -600,26 +726,6 @@ def test_core_metadata_and_standard_train_package_survive_cache_and_offline(
     )
     if os.environ.get("OBB_SMOKE_RESPONSE"):
         Path(os.environ["OBB_SMOKE_RESPONSE"]).write_text(json.dumps(response))
-
-    manifest = (
-        Path(
-            model_cache_paths.generate_model_package_cache_path(
-                model_id="native/1", package_id="nativeonnx"
-            )
-        )
-        / "model_config.json"
-    )
-    contents = json.loads(manifest.read_text())
-    contents["oriented_box_metadata"]["classHeading"]["plane"] = False
-    manifest.write_text(json.dumps(contents))
-    from inference_models.errors import ModelPackageAlternativesExhaustedError
-
-    with pytest.raises(
-        ModelPackageAlternativesExhaustedError, match="Offline oriented-box semantics"
-    ):
-        core.AutoModel.from_pretrained(
-            "native/1", use_auto_resolution_cache=False, **options
-        )
 
 
 @pytest.mark.parametrize("task", ["oriented-object-detection", "object-detection"])
@@ -645,3 +751,82 @@ def test_request_factory_preserves_native_or_ordinary_request(task):
     restored = request_from_type(task, original.model_dump())
     assert type(restored) is request_class
     assert restored.model_dump() == original.model_dump()
+
+
+@pytest.mark.parametrize("padding", [0, 255])
+def test_letterbox_pads_with_the_declared_value(tmp_path, padding):
+    """A Fit (black/white edges) in version trains on black/white bars, so inference pads the same."""
+    model = package(tmp_path, network_input={"padding_value": padding})
+
+    rgb, meta = model_input_pixels(model, np.full((32, 64, 3), 77, np.uint8))
+
+    assert meta.pad_top == 16
+    assert rgb[0, 0].tolist() == [padding] * 3 and rgb[32, 32].tolist() == [77] * 3
+
+
+def test_center_crop_crops_and_pads_without_scaling(tmp_path):
+    """Fill (with center crop) in: the 80 x 48 image keeps its scale, 8 px are cut left and right, 8 px padded black."""
+    model = package(
+        tmp_path, network_input={"resize_mode": "center-crop", "padding_value": None}
+    )
+    image = np.zeros((48, 80, 3), np.uint8)
+    image[:, 8] = 200
+
+    rgb, meta = model_input_pixels(model, image)
+
+    assert (meta.scale_width, meta.scale_height, meta.pad_left, meta.pad_top) == (
+        1.0,
+        1.0,
+        -8,
+        8,
+    )
+    assert rgb[8:56, 0].tolist() == [[200, 200, 200]] * 48 and rgb[0, 0].tolist() == [
+        0,
+        0,
+        0,
+    ]
+
+
+def test_center_crop_maps_boxes_back_to_the_image(tmp_path):
+    model = package(
+        tmp_path,
+        box=(0.5, 0.5, 0.25, 0.125, 0.3),
+        network_input={"resize_mode": "center-crop", "padding_value": None},
+    )
+
+    result = model(np.zeros((48, 80, 3), np.uint8))[0]
+
+    assert result.obb[0].tolist() == pytest.approx(
+        [40.0, 24.0, 16.0, 8.0, 0.3], abs=1e-5
+    )
+
+
+def test_resize_modes_that_change_the_aspect_ratio_are_refused(tmp_path):
+    with pytest.raises(Exception, match="(?i)resize"):
+        package(
+            tmp_path, network_input={"resize_mode": "stretch", "padding_value": None}
+        )
+
+
+def test_unvalidated_execution_providers_are_refused(tmp_path):
+    with pytest.raises(ValueError, match="TensorrtExecutionProvider"):
+        package(tmp_path, onnx_execution_providers=["CoreMLExecutionProvider"])
+
+
+@pytest.mark.skipif(
+    "CUDAExecutionProvider" not in __import__("onnxruntime").get_available_providers(),
+    reason="needs onnxruntime-gpu with CUDA",
+)
+def test_cuda_execution_provider_gives_the_cpu_result(tmp_path):
+    image = (np.arange(48 * 80 * 3) % 251).astype(np.uint8).reshape(48, 80, 3)
+    (tmp_path / "cpu").mkdir()
+    (tmp_path / "cuda").mkdir()
+    cpu = package(tmp_path / "cpu", onnx_execution_providers=["CPUExecutionProvider"])
+    cuda = package(
+        tmp_path / "cuda", onnx_execution_providers=["CUDAExecutionProvider"]
+    )
+
+    assert cuda._session.get_providers()[0] == "CUDAExecutionProvider"
+    assert cuda(image)[0].obb[0].tolist() == pytest.approx(
+        cpu(image)[0].obb[0].tolist()
+    )

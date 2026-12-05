@@ -164,12 +164,6 @@ CLAUDE_MODELS = [
         "max_output_tokens": 64000,
     },
     {
-        "id": "claude-sonnet-4-5",
-        "name": "Claude Sonnet 4.5",
-        "exact_version": "claude-sonnet-4-5-20250929",
-        "max_output_tokens": 64000,
-    },
-    {
         "id": "claude-haiku-4-5",
         "name": "Claude Haiku 4.5",
         "exact_version": "claude-haiku-4-5-20251001",
@@ -396,12 +390,12 @@ class BlockManifest(WorkflowBlockManifest):
         Selector(kind=[STRING_KIND]),
         Literal[tuple(MODEL_VERSION_IDS)],
     ] = Field(
-        default="claude-sonnet-4-5",
+        default="claude-sonnet-5-5",
         description="Model to be used",
         examples=[
-            "claude-opus-5-5",
             "claude-sonnet-5-5",
-            "claude-sonnet-4-5",
+            "claude-opus-5-5",
+            "claude-haiku-5-5",
             "$inputs.claude_model",
         ],
         json_schema_extra={

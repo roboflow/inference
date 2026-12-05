@@ -52,7 +52,7 @@ This block crops rectangular regions from input images using bounding boxes from
 
 1. Receives input images and detection predictions (object detection, instance segmentation, or keypoint detection) containing bounding boxes
 2. Validates that predictions contain detection IDs required for crop tracking
-3. Extracts each bounding box from the predictions and crops the corresponding rectangular region from the input image
+3. Clips each bounding box's crop region to the image boundaries, returning empty outputs when there is no intersection, and extracts the corresponding pixels
 4. For instance segmentation predictions with `mask_opacity > 0`: Applies background removal by overlaying the segmentation mask, replacing background pixels outside the detected instance with the specified `background_color` and blending with the original crop based on mask opacity
 5. Creates cropped image objects with metadata tracking the crop's origin (original image, offset coordinates, detection ID)
 6. Translates prediction coordinates from the original image space to the cropped region space (adjusts bounding boxes, masks, keypoints, and polygons to be relative to the crop origin)
@@ -197,6 +197,7 @@ class BlockManifest(WorkflowBlockManifest):
 
 
 class DynamicCropBlockV1(WorkflowBlock):
+    include_source = False
 
     @classmethod
     def get_manifest(cls) -> Type[WorkflowBlockManifest]:
@@ -215,6 +216,7 @@ class DynamicCropBlockV1(WorkflowBlock):
                 detections=detections,
                 mask_opacity=mask_opacity,
                 background_color=background_color,
+                include_source=self.include_source,
             )
             for image, detections in zip(images, predictions)
         ]
@@ -226,21 +228,25 @@ def crop_image(
     mask_opacity: float,
     background_color: Union[str, Tuple[int, int, int]],
     detection_id_key: str = DETECTION_ID_KEY,
+    include_source: bool = False,
 ) -> List[Dict[str, any]]:
-    """Crop each detection and translate its geometry to the extraction origin.
+    """Extract each box's intersection with the image and translate its prediction.
 
     Args:
-        image: Source image and lineage.
-        detections: Predictions defining the crop windows and identities.
-        mask_opacity: Background-removal strength for segmentation predictions.
-        background_color: Background color used by mask overlays.
-        detection_id_key: Metadata key identifying each crop's parent detection.
+        image: Source image and its coordinate lineage.
+        detections: Predictions defining the requested crop regions.
+        mask_opacity: Background-removal strength when masks are available.
+        background_color: RGB color used for background removal.
+        detection_id_key: Per-detection identifier used to identify each crop.
 
     Returns:
-        Crop images and translated predictions, or null entries for empty windows.
+        One result per detection, in input order. Non-intersecting or empty
+        regions contain ``None`` for both outputs. Image pixels and masks use
+        the clipped region; prediction geometry is translated by that region's
+        origin, without clipping the original boxes, keypoints or polygons.
 
     Raises:
-        ValueError: If detections lack crop identities.
+        ValueError: If nonempty detections have no detection identifiers.
     """
     if len(detections) == 0:
         return []
@@ -249,21 +255,25 @@ def crop_image(
             f"sv.Detections object passed to crop step do not fulfill contract - lack of {detection_id_key} key "
             f"in data dictionary."
         )
-    native = bool(detections.metadata.get(NATIVE_OBB)) or np.any(
-        detections.data.get(NATIVE_OBB, False)
-    )
+
+    source_image = image.numpy_image
+    image_height, image_width = source_image.shape[:2]
     crops = []
     for idx, ((x_min, y_min, x_max, y_max), detection_id) in enumerate(
         zip(detections.xyxy.round().astype(dtype=int), detections[detection_id_key])
     ):
-        if native:
-            # Clip the extraction window, retaining the complete ordered geometry.
-            height, width = image.numpy_image.shape[:2]
-            x_min, x_max = np.clip([x_min, x_max], 0, width)
-            y_min, y_max = np.clip([y_min, y_max], 0, height)
-        cropped_image = image.numpy_image[y_min:y_max, x_min:x_max]
+        # Negative numpy indices wrap from the opposite edge. Match the native
+        # path's intersection and use the actual crop origin for every field.
+        x_min = max(0, min(x_min, image_width))
+        y_min = max(0, min(y_min, image_height))
+        x_max = max(0, min(x_max, image_width))
+        y_max = max(0, min(y_max, image_height))
+        cropped_image = source_image[y_min:y_max, x_min:x_max]
         if not cropped_image.size:
-            crops.append({"crops": None, "predictions": None})
+            empty = {"crops": None, "predictions": None}
+            if include_source:
+                empty.update(source_image=None, source_prediction=None)
+            crops.append(empty)
             continue
         if mask_opacity > 0 and detections.mask is not None:
             detection_mask = detections.mask[idx]
@@ -285,15 +295,18 @@ def crop_image(
         )
 
         selected_detection = detections[idx]
+        selected_mask = selected_detection.mask
+        if isinstance(selected_mask, sv.CompactMask):
+            # Copy the crop so its view cannot retain a full-frame decode.
+            selected_mask = selected_mask.to_dense()[:, y_min:y_max, x_min:x_max].copy()
+        elif selected_mask is not None:
+            selected_mask = selected_mask[:, y_min:y_max, x_min:x_max]
 
         translated_detection = replace(
             selected_detection,
+            data=selected_detection.data.copy(),
             xyxy=sv.move_boxes(xyxy=selected_detection.xyxy, offset=(-x_min, -y_min)),
-            mask=(
-                selected_detection.mask[:, y_min:y_max, x_min:x_max]
-                if selected_detection.mask is not None
-                else None
-            ),
+            mask=selected_mask,
         )
 
         if KEYPOINTS_XY_KEY_IN_SV_DETECTIONS in detections.data:
@@ -328,6 +341,8 @@ def crop_image(
                 "predictions": translated_detection,
             }
         )
+        if include_source:
+            crops[-1].update(source_image=image, source_prediction=selected_detection)
     return crops
 
 

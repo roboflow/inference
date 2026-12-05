@@ -17,12 +17,10 @@ from inference_models.models.base.instance_segmentation import InstanceSegmentat
 from inference_models.models.base.keypoints_detection import KeyPointsDetectionModel
 from inference_models.models.base.object_detection import (
     ObjectDetectionModel,
+    ObjectDetectionModelWithOrientedBoxes,
     OpenVocabularyObjectDetectionModel,
 )
 from inference_models.models.base.semantic_segmentation import SemanticSegmentationModel
-from inference_models.models.common.roboflow.oriented_box_metadata import (
-    OrientedBoxMetadata,
-)
 
 ModelArchitecture = str
 TaskType = Optional[str]
@@ -50,6 +48,7 @@ AnyModel = Union[
     InstanceSegmentationModel,
     KeyPointsDetectionModel,
     ObjectDetectionModel,
+    ObjectDetectionModelWithOrientedBoxes,
     OpenVocabularyObjectDetectionModel,
     SemanticSegmentationModel,
     TextOnlyOCRModel,
@@ -98,7 +97,6 @@ class InferenceModelConfig:
     # computed while reading the manifest so auto-resolution metadata can bind
     # every load-driving field, including custom model_module/model_class keys.
     manifest_content_hash: Optional[str] = None
-    oriented_box_metadata: Optional[OrientedBoxMetadata] = None
 
     def is_library_model(self) -> bool:
         return self.model_architecture is not None and self.backend_type is not None

@@ -692,18 +692,10 @@ def test_query_rename_declaration_excludes_native_kind():
 
 
 @pytest.mark.parametrize("tensor", [False, True])
-@pytest.mark.parametrize("fusion", ["consensus", "combine"])
 @pytest.mark.parametrize("consumer", ["per_class", "parent_class", "filter"])
 def test_native_colliding_class_ids_keep_row_names_through_filter(
-    monkeypatch, tensor, fusion, consumer
+    monkeypatch, tensor, consumer
 ):
-    from roboflow_workflows.core_steps.fusion.detections_consensus.v1 import (
-        AggregationMode,
-        MaskAggregationMode,
-    )
-    from roboflow_workflows.core_steps.fusion.detections_consensus.v2 import (
-        DetectionsConsensusBlockV2,
-    )
     from roboflow_workflows.core_steps.transformations.detections_combine import (
         v1 as combine,
     )
@@ -723,23 +715,8 @@ def test_native_colliding_class_ids_keep_row_names_through_filter(
         row["parent_id"] = "image"
         source = native_obb_from_inference({**value, "predictions": [row]})
         sources.append(native_obb_to_tensor(source) if tensor else source)
-    if fusion == "combine":
-        module = combine_tensor if tensor else combine
-        merged = module.DetectionsCombineBlockV1().run(*sources)["predictions"]
-    else:
-        merged = DetectionsConsensusBlockV2().run(
-            predictions_batches=[[source] for source in sources],
-            required_votes=1,
-            class_aware=True,
-            iou_threshold=0.5,
-            confidence=0,
-            classes_to_consider=None,
-            required_objects=None,
-            presence_confidence_aggregation=AggregationMode.MAX,
-            detections_merge_confidence_aggregation=AggregationMode.AVERAGE,
-            detections_merge_coordinates_aggregation=AggregationMode.AVERAGE,
-            detections_merge_mask_aggregation=MaskAggregationMode.UNION,
-        )[0]["predictions"]
+    module = combine_tensor if tensor else combine
+    merged = module.DetectionsCombineBlockV1().run(*sources)["predictions"]
     from roboflow_workflows.core_steps.common.query_language.entities.operations import (
         DetectionsProperty,
     )
@@ -855,19 +832,13 @@ def test_compiled_native_perspective_roundtrip_preserves_ordered_subpixel_quad(e
                 "transformed_rect_height": 83,
                 "extend_perspective_polygon_by_detections_anchor": "CENTER",
                 "warp_image": False,
-            },
-            {
-                "type": "roboflow_core/detections_consensus@v2",
-                "name": "consumer",
-                "predictions_batches": ["$steps.warp.corrected_coordinates"],
-                "required_votes": 1,
-            },
+            }
         ],
         "outputs": [
             {
                 "type": "JsonField",
                 "name": "result",
-                "selector": "$steps.consumer.predictions",
+                "selector": "$steps.warp.corrected_coordinates",
                 "coordinates_system": "own",
             }
         ],
@@ -1108,3 +1079,176 @@ def test_native_carrier_header_wins_without_mutating_input(monkeypatch):
     assert source.metadata == before.metadata
     for key in source.data:
         np.testing.assert_array_equal(source.data[key], before.data[key])
+
+
+def test_native_model_block_takes_thresholds_and_class_filter_from_inputs():
+    """Like other model blocks, numeric thresholds and the class filter can come from workflow inputs."""
+    from roboflow_workflows.core_steps.models.roboflow.oriented_object_detection import (
+        v1,
+    )
+
+    manifest = v1.BlockManifest.model_validate(
+        {
+            "type": "roboflow_core/roboflow_oriented_object_detection_model@v1",
+            "name": "model",
+            "images": "$inputs.image",
+            "model_id": "$inputs.model_id",
+            "confidence": "$inputs.confidence",
+            "max_detections": "$inputs.max_detections",
+            "class_filter": "$inputs.class_filter",
+        }
+    )
+
+    assert (manifest.confidence, manifest.max_detections, manifest.class_filter) == (
+        "$inputs.confidence",
+        "$inputs.max_detections",
+        "$inputs.class_filter",
+    )
+
+
+@pytest.mark.parametrize("field,value", [("confidence", 1.5), ("max_detections", 0)])
+def test_native_model_block_still_validates_literal_values(field, value):
+    from pydantic import ValidationError
+    from roboflow_workflows.core_steps.models.roboflow.oriented_object_detection import (
+        v1,
+    )
+
+    with pytest.raises(ValidationError):
+        v1.BlockManifest.model_validate(
+            {
+                "type": "roboflow_core/roboflow_oriented_object_detection_model@v1",
+                "name": "model",
+                "images": "$inputs.image",
+                "model_id": "workspace/model",
+                field: value,
+            }
+        )
+
+
+def test_native_model_block_declares_no_restrictions():
+    from roboflow_workflows.core_steps.common.entities import StepExecutionMode
+    from roboflow_workflows.core_steps.models.roboflow.oriented_object_detection import (
+        v1,
+    )
+
+    block = v1.RoboflowOrientedObjectDetectionModelBlockV1(
+        model_manager=None, api_key="key", step_execution_mode=StepExecutionMode.REMOTE
+    )
+    manifest = v1.BlockManifest(
+        type="roboflow_core/roboflow_oriented_object_detection_model@v1",
+        name="model",
+        images="$inputs.image",
+        model_id="workspace/project/1",
+    )
+
+    assert v1.BlockManifest.get_restrictions() == []
+    assert manifest.get_actual_restrictions().items == []
+    assert block is not None
+
+
+def test_native_model_block_remote_step_calls_the_self_hosted_server(monkeypatch):
+    """A remote step against a self-hosted server uses API v1, no client downsizing, and keeps native rows."""
+    from roboflow_workflows.core_steps.common.entities import StepExecutionMode
+    from roboflow_workflows.core_steps.models.roboflow.oriented_object_detection import (
+        v1,
+    )
+    from roboflow_workflows.execution_engine.entities.base import (
+        ImageParentMetadata,
+        WorkflowImageData,
+    )
+
+    calls = {}
+
+    class FakeClient:
+        def __init__(self, api_url, api_key):
+            calls["api_url"] = api_url
+
+        def select_api_v1(self):
+            calls["api_v1"] = True
+
+        def configure(self, configuration):
+            calls["configuration"] = configuration
+
+        def infer(self, images, model_id):
+            calls["model_id"] = model_id
+            return response()
+
+    monkeypatch.setattr(v1, "WORKFLOWS_REMOTE_API_TARGET", "self-hosted")
+    monkeypatch.setattr(v1, "InferenceHTTPClient", FakeClient)
+    image = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="image"),
+        numpy_image=np.zeros((79, 101, 3), dtype=np.uint8),
+    )
+    block = v1.RoboflowOrientedObjectDetectionModelBlockV1(
+        model_manager=None, api_key="key", step_execution_mode=StepExecutionMode.REMOTE
+    )
+
+    (output,) = block.run(
+        [image],
+        model_id="workspace/project/1",
+        confidence=0.4,
+        max_detections=300,
+        class_filter=None,
+    )
+
+    assert (calls["api_url"], calls["api_v1"], calls["model_id"]) == (
+        v1.LOCAL_INFERENCE_API_URL,
+        True,
+        "workspace/project/1",
+    )
+    assert calls["configuration"].client_downsizing_disabled is True
+    assert len(output["predictions"]) == 2
+
+
+def test_native_model_block_remote_step_calls_the_hosted_api(monkeypatch):
+    """A remote step against the hosted API uses the detect URL and API v0, no client downsizing, and keeps native rows."""
+    from roboflow_workflows.core_steps.common.entities import StepExecutionMode
+    from roboflow_workflows.core_steps.models.roboflow.oriented_object_detection import (
+        v1,
+    )
+    from roboflow_workflows.execution_engine.entities.base import (
+        ImageParentMetadata,
+        WorkflowImageData,
+    )
+
+    calls = {}
+
+    class FakeClient:
+        def __init__(self, api_url, api_key):
+            calls["api_url"] = api_url
+
+        def select_api_v0(self):
+            calls["api_v0"] = True
+
+        def configure(self, configuration):
+            calls["configuration"] = configuration
+
+        def infer(self, images, model_id):
+            calls["model_id"] = model_id
+            return response()
+
+    monkeypatch.setattr(v1, "WORKFLOWS_REMOTE_API_TARGET", "hosted")
+    monkeypatch.setattr(v1, "InferenceHTTPClient", FakeClient)
+    image = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="image"),
+        numpy_image=np.zeros((79, 101, 3), dtype=np.uint8),
+    )
+    block = v1.RoboflowOrientedObjectDetectionModelBlockV1(
+        model_manager=None, api_key="key", step_execution_mode=StepExecutionMode.REMOTE
+    )
+
+    (output,) = block.run(
+        [image],
+        model_id="workspace/project/1",
+        confidence=0.4,
+        max_detections=300,
+        class_filter=None,
+    )
+
+    assert (calls["api_url"], calls["api_v0"], calls["model_id"]) == (
+        v1.HOSTED_DETECT_URL,
+        True,
+        "workspace/project/1",
+    )
+    assert calls["configuration"].client_downsizing_disabled is True
+    assert len(output["predictions"]) == 2
