@@ -12,7 +12,10 @@ from dataclasses import replace
 import cv2
 import numpy as np
 import supervision as sv
-from roboflow_workflows.execution_engine.constants import PERSPECTIVE_TRANSFORM_KEY
+from roboflow_workflows.execution_engine.constants import (
+    PERSPECTIVE_TRANSFORM_KEY,
+    ROOT_PARENT_COORDINATES_KEY,
+)
 from roboflow_workflows.execution_engine.entities.base import (
     WorkflowImageData,
     compose_perspective_transform,
@@ -472,6 +475,11 @@ def compose_native_source_projection(
     previous = metadata.get(PERSPECTIVE_TRANSFORM_KEY)
     if previous is None and PERSPECTIVE_TRANSFORM_KEY in metadata:
         return None
+
+    if previous is None and ROOT_PARENT_COORDINATES_KEY in metadata:
+        # Crops encode their source offset in the lineage when no homography is needed.
+        x, y = metadata[ROOT_PARENT_COORDINATES_KEY]
+        previous = (1.0, 0.0, -x, 0.0, 1.0, -y, 0.0, 0.0, 1.0)
 
     projection = compose_perspective_transform(transform, previous=previous)
     return projection

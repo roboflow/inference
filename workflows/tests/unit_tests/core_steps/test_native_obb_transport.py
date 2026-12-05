@@ -992,6 +992,64 @@ def test_compiled_native_perspective_roundtrip_preserves_ordered_subpixel_quad(e
     assert row["detection_id"] == "plane0"
 
 
+@pytest.mark.parametrize("tensor", [False, True])
+def test_perspective_correction_maps_cropped_predictions_to_the_source_image(tensor):
+    from roboflow_workflows.core_steps.common.utils import (
+        attach_parents_coordinates_to_sv_detections,
+    )
+    from roboflow_workflows.core_steps.transformations.perspective_correction import (
+        v1,
+        v1_tensor,
+    )
+    from roboflow_workflows.execution_engine.entities.base import (
+        ImageParentMetadata,
+        WorkflowImageData,
+    )
+
+    pixels = np.zeros((110, 150, 3), dtype=np.uint8)
+    image = WorkflowImageData(
+        parent_metadata=ImageParentMetadata("image"), numpy_image=pixels
+    )
+    crop = WorkflowImageData.create_crop(
+        origin_image_data=image,
+        crop_identifier="crop",
+        cropped_image=pixels[13:92, 20:121],
+        offset_x=20,
+        offset_y=13,
+    )
+    predictions = attach_parents_coordinates_to_sv_detections(
+        native_obb_from_inference(response()), crop
+    )
+    module = v1_tensor if tensor else v1
+    if tensor:
+        predictions = native_obb_to_tensor(predictions)
+
+    [warped] = module.PerspectiveCorrectionBlockV1().run(
+        images=[crop],
+        predictions=[predictions],
+        perspective_polygons=[[0, 0], [100, 0], [100, 78], [0, 78]],
+        transformed_rect_width=201,
+        transformed_rect_height=157,
+        extend_perspective_polygon_by_detections_anchor="",
+        warp_image=True,
+    )
+    local = warped["corrected_coordinates"]
+    root = (
+        native_detections_to_root_coordinates(local)
+        if tensor
+        else sv_detections_to_root_coordinates(local)
+    )
+    local_envelope = serialise_native_obb(local)
+    assert local_envelope["perspective_transform"] == pytest.approx(
+        warped["warped_image"].perspective_transform
+    )
+    for predictions in (local_envelope, serialise_native_obb(root)):
+        x, y = predictions["predictions"][0]["obb"][:2]
+        transform = np.asarray(predictions["perspective_transform"]).reshape(3, 3)
+        source_x, source_y, w = np.linalg.solve(transform, [x, y, 1])
+        assert (source_x / w, source_y / w) == pytest.approx((60.25, 43.75))
+
+
 @pytest.mark.parametrize("fisheye", [False, True])
 def test_native_camera_calibration_preserves_local_boxes_without_a_source_mapping(
     fisheye,
