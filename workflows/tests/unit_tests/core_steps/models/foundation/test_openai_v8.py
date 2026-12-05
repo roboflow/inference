@@ -11,6 +11,7 @@ Decoding of model answers is shared code tested in
 import base64
 import json
 import logging
+import math
 from typing import Any, Dict, List, Optional
 from unittest.mock import MagicMock, Mock, patch
 
@@ -21,6 +22,7 @@ import requests
 from pydantic import ValidationError
 from roboflow_workflows.core_steps.common import model_discontinuation
 from roboflow_workflows.core_steps.common.model_discontinuation import ModelTransition
+from roboflow_workflows.core_steps.common.oriented import serialise_native_obb
 from roboflow_workflows.core_steps.common.vlm_decoding import (
     build_instance_segmentation_prompt,
     build_object_detection_prompt,
@@ -30,6 +32,9 @@ from roboflow_workflows.core_steps.common.vlm_decoding.keypoint_detection import
     build_absolute_keypoint_json_schema,
     build_keypoint_detection_prompt,
     resolve_keypoint_skeletons,
+)
+from roboflow_workflows.core_steps.common.vlm_reference_examples import (
+    REFERENCE_ORIENTED_CROPS_INTRO,
 )
 from roboflow_workflows.core_steps.loader import KINDS_SERIALIZERS
 from roboflow_workflows.core_steps.models.foundation.openai import v8
@@ -56,6 +61,7 @@ from roboflow_workflows.execution_engine.entities.base import (
 from roboflow_workflows.execution_engine.entities.types import (
     INSTANCE_SEGMENTATION_PREDICTION_KIND,
     KEYPOINT_DETECTION_PREDICTION_KIND,
+    ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
     RLE_INSTANCE_SEGMENTATION_PREDICTION_KIND,
 )
 from roboflow_workflows.execution_engine.v1.compiler.entities import InputSubstitution
@@ -260,6 +266,7 @@ def _run_block(
     classes: Optional[List[str]] = None,
     output_classes: Optional[List[str]] = None,
     keypoint_schema: Optional[dict] = None,
+    class_heading: Optional[dict] = None,
     reference_examples: Optional[List[dict]] = None,
     image: Optional[WorkflowImageData] = None,
     model_version: str = LEGACY_STYLE_MODEL,
@@ -286,6 +293,7 @@ def _run_block(
         service_tier=service_tier,
         reference_examples=reference_examples,
         keypoint_schema=keypoint_schema,
+        class_heading=class_heading,
         on_selected_model_discontinuation=on_selected_model_discontinuation,
     )
 
@@ -2020,3 +2028,116 @@ def test_manifest_rejects_a_reasoning_effort_the_transition_does_not_adapt(
     ) in str(error.value)
     assert "was discontinued" not in str(error.value)
     assert ("unconstrained", "minimal") in rejected_settings
+
+
+# --------------------------------------------------------------------------
+# Oriented object detection: one rotated rectangle per instance
+# --------------------------------------------------------------------------
+
+ORIENTED_ANSWER = json.dumps(
+    {
+        "oriented_detections": [
+            {
+                "label": "cat",
+                "cx": 1024.0,
+                "cy": 512.0,
+                "length": 600.0,
+                "width": 200.0,
+                "angle_deg": 30.0,
+            }
+        ]
+    }
+)
+
+
+@pytest.mark.parametrize(
+    "overrides", [{"class_heading": {"cat": "front"}}, {"classes": None}]
+)
+def test_manifest_rejects_an_invalid_oriented_step(overrides: dict) -> None:
+    # given
+    arguments = {
+        "task_type": "oriented-object-detection",
+        "prompt": None,
+        "classes": ["cat"],
+        **overrides,
+    }
+
+    # when / then
+    with pytest.raises(ValidationError):
+        BlockManifest.model_validate(_specification(**arguments))
+
+
+def test_manifest_narrows_predictions_to_oriented_detections() -> None:
+    # given
+    manifest = BlockManifest.model_validate(
+        _specification(
+            task_type="oriented-object-detection",
+            prompt=None,
+            classes=["cat"],
+            class_heading={"cat": True},
+        )
+    )
+
+    # when
+    kinds = {o.name: o.kind for o in manifest.get_actual_outputs()}
+
+    # then
+    assert kinds["predictions"] == [ORIENTED_OBJECT_DETECTION_PREDICTION_KIND]
+
+
+def test_run_decodes_oriented_detections_into_original_image_pixels() -> None:
+    # given: a 3200x1600 image uploads at 2048x1024, so every length grows by 1.5625
+    client = RecordingPlatformClient(post_response=_answer(ORIENTED_ANSWER))
+
+    # when
+    (result,) = _run_block(
+        client,
+        task_type="oriented-object-detection",
+        classes=["cat", "dog"],
+        class_heading={"cat": True},
+        image=_workflow_image(width=3200, height=1600),
+        model_version=STRUCTURED_STYLE_MODEL,
+    )
+
+    # then
+    assert result["error_status"] is False
+    native = serialise_native_obb(result["predictions"])
+    assert native["class_heading"] == {"cat": True, "dog": False}
+    (row,) = native["predictions"]
+    assert row["obb"] == pytest.approx([1600.0, 800.0, 937.5, 312.5, math.radians(30)])
+    (post,) = client.posts
+    image_part, text_part = post["payload"]["input"][0]["content"]
+    assert image_part["image_url"].startswith("data:image/png;base64,")
+    assert "the image is 2048x1024 pixels" in text_part["text"]
+    assert "Classes with a front: cat." in text_part["text"]
+    assert post["payload"]["text"]["format"]["name"] == "oriented_detections"
+
+
+def test_run_sends_upright_reference_crops_before_the_oriented_target() -> None:
+    # given
+    example = {
+        **_reference_example("cat"),
+        "annotations": [{"class": "cat", "obb": [100, 50, 60, 20, 0.5]}],
+    }
+    client = RecordingPlatformClient(
+        post_response=_answer('{"oriented_detections": []}')
+    )
+
+    # when
+    (result,) = _run_block(
+        client,
+        task_type="oriented-object-detection",
+        classes=["cat"],
+        reference_examples=[example],
+        model_version=STRUCTURED_STYLE_MODEL,
+    )
+
+    # then
+    assert result["error_status"] is False
+    content = client.posts[0]["payload"]["input"][0]["content"]
+    assert content[0] == _text_part(REFERENCE_ORIENTED_CROPS_INTRO)
+    assert content[1] == _text_part('Examples of "cat":')
+    assert content[2]["image_url"].startswith("data:image/jpeg;base64,")
+    assert content[3] == _text_part("Target image:")
+    assert content[4]["image_url"].startswith("data:image/png;base64,")
+    assert len(content) == 6

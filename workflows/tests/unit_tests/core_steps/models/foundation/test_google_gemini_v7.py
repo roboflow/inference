@@ -11,6 +11,7 @@ Decoding of model answers is shared code tested in
 import base64
 import json
 import logging
+import math
 from typing import Any, Dict, List, Optional
 from unittest.mock import MagicMock, Mock, patch
 
@@ -21,6 +22,7 @@ import requests
 from pydantic import ValidationError
 from roboflow_workflows.core_steps.common import model_discontinuation
 from roboflow_workflows.core_steps.common.model_discontinuation import ModelTransition
+from roboflow_workflows.core_steps.common.oriented import serialise_native_obb
 from roboflow_workflows.core_steps.common.vlm_decoding import (
     build_object_detection_prompt,
 )
@@ -32,6 +34,10 @@ from roboflow_workflows.core_steps.common.vlm_decoding.keypoint_detection import
     build_keypoint_detection_prompt,
     build_keypoint_response_schema,
     resolve_keypoint_skeletons,
+)
+from roboflow_workflows.core_steps.common.vlm_reference_examples import (
+    REFERENCE_FRONT_MARKER_RULE,
+    REFERENCE_ORIENTED_BOXED_INTRO,
 )
 from roboflow_workflows.core_steps.loader import KINDS_SERIALIZERS
 from roboflow_workflows.core_steps.models.foundation.google_gemini import v7
@@ -54,6 +60,7 @@ from roboflow_workflows.execution_engine.entities.base import (
 from roboflow_workflows.execution_engine.entities.types import (
     INSTANCE_SEGMENTATION_PREDICTION_KIND,
     KEYPOINT_DETECTION_PREDICTION_KIND,
+    ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
     RLE_INSTANCE_SEGMENTATION_PREDICTION_KIND,
 )
 from roboflow_workflows.execution_engine.v1.compiler.entities import InputSubstitution
@@ -247,6 +254,8 @@ def _run_block(
     task_type: str = "caption",
     classes: Optional[List[str]] = None,
     keypoint_schema: Optional[dict] = None,
+    class_heading: Optional[dict] = None,
+    reference_examples: Optional[List[dict]] = None,
     image: Optional[WorkflowImageData] = None,
     model_version: str = THINKING_MODEL,
     thinking_level: Optional[str] = None,
@@ -267,8 +276,9 @@ def _run_block(
         google_code_execution=None,
         max_concurrent_requests=1,
         api_key="rf_key:account",
-        reference_examples=None,
+        reference_examples=reference_examples,
         keypoint_schema=keypoint_schema,
+        class_heading=class_heading,
         on_selected_model_discontinuation=on_selected_model_discontinuation,
     )
 
@@ -1609,3 +1619,116 @@ def test_fixed_thinking_level_is_adapted_for_the_successor(
     assert post["payload"]["generationConfig"]["thinking_config"] == {
         "thinking_level": "low"
     }
+
+
+# --------------------------------------------------------------------------
+# Oriented object detection: one rotated rectangle per instance
+# --------------------------------------------------------------------------
+
+ORIENTED_ANSWER = json.dumps(
+    {
+        "oriented_detections": [
+            {
+                "label": "cat",
+                "cx": 400.0,
+                "cy": 200.0,
+                "length": 300.0,
+                "width": 100.0,
+                "angle_deg": -60.0,
+            }
+        ]
+    }
+)
+
+
+@pytest.mark.parametrize(
+    "overrides", [{"class_heading": {"cat": "front"}}, {"classes": None}]
+)
+def test_manifest_rejects_an_invalid_oriented_step(overrides: dict) -> None:
+    # given
+    arguments = {
+        "task_type": "oriented-object-detection",
+        "prompt": None,
+        "classes": ["cat"],
+        **overrides,
+    }
+
+    # when / then
+    with pytest.raises(ValidationError):
+        BlockManifest.model_validate(_specification(**arguments))
+
+
+def test_manifest_narrows_predictions_to_oriented_detections() -> None:
+    # given
+    manifest = BlockManifest.model_validate(
+        _specification(
+            task_type="oriented-object-detection",
+            prompt=None,
+            classes=["cat"],
+            class_heading={"cat": True},
+        )
+    )
+
+    # when
+    kinds = {o.name: o.kind for o in manifest.get_actual_outputs()}
+
+    # then
+    assert kinds["predictions"] == [ORIENTED_OBJECT_DETECTION_PREDICTION_KIND]
+
+
+def test_run_decodes_oriented_detections_of_the_original_image() -> None:
+    # given
+    client = RecordingPlatformClient(post_response=_answer(ORIENTED_ANSWER))
+
+    # when
+    (result,) = _run_block(
+        client,
+        task_type="oriented-object-detection",
+        classes=["cat", "dog"],
+        class_heading={"cat": True},
+        image=_workflow_image(width=800, height=400),
+    )
+
+    # then: the upload is the original image, so the geometry is kept as answered
+    assert result["error_status"] is False
+    native = serialise_native_obb(result["predictions"])
+    assert native["class_heading"] == {"cat": True, "dog": False}
+    assert native["image"] == {"width": 800, "height": 400}
+    (row,) = native["predictions"]
+    assert row["obb"] == pytest.approx([400.0, 200.0, 300.0, 100.0, math.radians(-60)])
+    (post,) = client.posts
+    image_part, text_part = post["payload"]["contents"]["parts"]
+    assert image_part["inline_data"]["mime_type"] == "image/jpeg"
+    assert "Classes with a front: cat." in text_part["text"]
+    assert "response_schema" in post["payload"]["generationConfig"]
+
+
+def test_run_sends_rotated_reference_images_before_the_oriented_target() -> None:
+    # given
+    example = {
+        **_reference_example(),
+        "annotations": [{"class": "cat", "obb": [100, 50, 60, 20, 0.5]}],
+    }
+    client = RecordingPlatformClient(
+        post_response=_answer('{"oriented_detections": []}')
+    )
+
+    # when
+    (result,) = _run_block(
+        client,
+        task_type="oriented-object-detection",
+        classes=["cat"],
+        class_heading={"cat": True},
+        reference_examples=[example],
+    )
+
+    # then
+    assert result["error_status"] is False
+    parts = client.posts[0]["payload"]["contents"]["parts"]
+    assert parts[0] == {
+        "text": REFERENCE_ORIENTED_BOXED_INTRO + REFERENCE_FRONT_MARKER_RULE
+    }
+    assert parts[1] == {"text": "Reference image 1:"}
+    assert parts[2]["inline_data"]["mime_type"] == "image/jpeg"
+    assert parts[3] == {"text": "Target image:"}
+    assert len(parts) == 6
