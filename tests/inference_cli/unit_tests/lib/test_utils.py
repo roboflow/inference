@@ -1,5 +1,7 @@
 import json
 import os.path
+import subprocess
+import sys
 from pathlib import Path
 from typing import Callable, List
 from unittest import mock
@@ -243,3 +245,69 @@ def _create_empty_file(directory: str, file_name: str) -> None:
     file_path = os.path.join(directory, file_name)
     path = Path(file_path)
     path.touch(exist_ok=True)
+
+
+NON_UTF8_LOCALE_ENV = {"LC_ALL": "C", "PYTHONCOERCECLOCALE": "0"}
+
+
+def _call_with_locale_encoding(function: str, path: str) -> object:
+    # runs the reader in a child with UTF-8 mode off, so that `open()` without an
+    # encoding falls back to the locale one - ASCII here, cp1252 on a default
+    # Windows install
+    module, name = function.rsplit(".", 1)
+    script = (
+        "import json, sys\n"
+        f"from {module} import {name}\n"
+        f"print(json.dumps({name}(path=sys.argv[1])))\n"
+    )
+    env = {
+        k: v for k, v in os.environ.items() if k not in ("PYTHONUTF8", "LANG", "LC_ALL")
+    }
+    env.update(NON_UTF8_LOCALE_ENV)
+    result = subprocess.run(
+        [sys.executable, "-X", "utf8=0", "-c", script, path],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)
+
+
+@pytest.mark.parametrize(
+    "function, content, expected",
+    [
+        pytest.param(
+            "inference_cli.lib.utils.read_json",
+            '{"prompt": "¿Qué ves?", "classes": ["猫", "loďka"]}',
+            {"prompt": "¿Qué ves?", "classes": ["猫", "loďka"]},
+            id="read_json",
+        ),
+        pytest.param(
+            "inference_cli.lib.utils.read_file_lines",
+            "PROMPT=¿Qué ves?\nCLASS=猫\n",
+            ["PROMPT=¿Qué ves?", "CLASS=猫"],
+            id="read_file_lines",
+        ),
+        pytest.param(
+            "inference_cli.lib.roboflow_cloud.common.read_jsonl_file",
+            '{"name": "café.jpg"}\n{"name": "猫.jpg"}\n',
+            [{"name": "café.jpg"}, {"name": "猫.jpg"}],
+            id="read_jsonl_file",
+        ),
+    ],
+)
+def test_file_readers_decode_utf8_whatever_the_locale_encoding(
+    empty_directory: str, function: str, content: str, expected: object
+) -> None:
+    # given
+    path = os.path.join(empty_directory, "input.txt")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(content)
+
+    # when
+    result = _call_with_locale_encoding(function=function, path=path)
+
+    # then
+    assert result == expected
