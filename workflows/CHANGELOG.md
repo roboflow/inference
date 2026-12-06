@@ -16,6 +16,10 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Fixed
+
+- Email Notification (`roboflow_core/email_notification@v1` and `@v2`) sends to the `cc_receiver_email` and `bcc_receiver_email` addresses when it goes through a custom SMTP server. They were only written into the `Cc` and `Bcc` headers, which SMTP does not deliver to, so they never got the e-mail. The `Bcc` header is no longer added, so the other recipients do not see those addresses.
+
 ## `0.5.1`
 
 Bundled execution engine: `1.20.0`.
