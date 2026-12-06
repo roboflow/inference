@@ -4,6 +4,8 @@ This is the canonical changelog for the `streamvision` package.
 
 ## Unreleased
 
+## `0.2.1`
+
 ### Added
 
 - A workflow `InferencePipeline` now closes its workflow in two phases. When the
@@ -26,8 +28,6 @@ This is the canonical changelog for the `streamvision` package.
   with a time limit: `max(1, WEBRTC_MODAL_SHUTDOWN_RESERVE - 1)` seconds, capped at
   `WORKFLOWS_BLOCK_CLOSE_DEADLINE_SECONDS`. Sessions without a time limit use the
   default.
-
-## `0.2.1`
 
 ### Changed
 
