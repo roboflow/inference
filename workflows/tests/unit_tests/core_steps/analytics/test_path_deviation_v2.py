@@ -1,4 +1,5 @@
 import datetime
+import sys
 
 import numpy as np
 import pytest
@@ -390,4 +391,40 @@ def test_path_deviation_runs_in_workflow_with_default_anchor():
             triggering_anchor=sv.Position.CENTER,
             reference_path=[(0, 0), (100, 100)],
         )["path_deviation_detections"]["path_deviation"][0]
+    )
+
+
+def test_path_deviation_of_a_track_longer_than_the_recursion_limit():
+    # Given
+    block = PathDeviationAnalyticsBlockV2()
+    image = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="some"),
+        numpy_image=np.zeros((192, 168, 3), dtype=np.uint8),
+        video_metadata=VideoMetadata(
+            video_identifier="vid_1",
+            frame_number=0,
+            fps=30,
+            frame_timestamp=datetime.datetime.fromtimestamp(1726570875).astimezone(
+                tz=datetime.timezone.utc
+            ),
+            comes_from_video_file=True,
+        ),
+    )
+    detections = sv.Detections(
+        xyxy=np.array([[0.0, 0.0, 10.0, 10.0]]),
+        tracker_id=np.array([1]),
+    )
+
+    # When
+    for _ in range(sys.getrecursionlimit() + 100):
+        result = block.run(
+            detections=detections,
+            image=image,
+            triggering_anchor="CENTER",
+            reference_path=[(5, 5), (5, 15)],
+        )
+
+    # Then
+    assert result["path_deviation_detections"]["path_deviation"][0] == pytest.approx(
+        10.0
     )
