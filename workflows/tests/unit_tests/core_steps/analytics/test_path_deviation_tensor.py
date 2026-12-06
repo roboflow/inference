@@ -1,4 +1,5 @@
 import datetime
+import sys
 
 import numpy as np
 import pytest
@@ -166,3 +167,36 @@ def test_path_deviation_tensor_runs_in_workflow_with_default_anchor(
         result[0]["result"].bboxes_metadata[0]["path_deviation"]
         == expected.bboxes_metadata[0]["path_deviation"]
     )
+
+
+@pytest.mark.parametrize("version", ["v1", "v2"])
+def test_path_deviation_tensor_of_a_track_longer_than_the_recursion_limit(
+    version: str,
+) -> None:
+    # Given
+    if version == "v1":
+        block = v1_tensor.PathDeviationAnalyticsBlockV1()
+        frame_input = {"metadata": _metadata()}
+    else:
+        block = v2_tensor.PathDeviationAnalyticsBlockV2()
+        frame_input = {
+            "image": WorkflowImageData(
+                parent_metadata=ImageParentMetadata(parent_id="some"),
+                numpy_image=np.zeros((192, 168, 3), dtype=np.uint8),
+                video_metadata=_metadata(),
+            )
+        }
+    detections = _native_detections(np.array([[0.0, 0.0, 10.0, 10.0]]))
+
+    # When
+    for _ in range(sys.getrecursionlimit() + 100):
+        result = block.run(
+            detections=detections,
+            triggering_anchor="CENTER",
+            reference_path=[(5, 5), (5, 15)],
+            **frame_input,
+        )
+
+    # Then
+    metadata = result["path_deviation_detections"].bboxes_metadata[0]
+    assert metadata["path_deviation"] == pytest.approx(10.0)
