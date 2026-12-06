@@ -286,9 +286,10 @@ def stitch_ocr_detections(
         boxes_by_line.keys(), reverse=reading_direction in ["vertical_bottom_to_top"]
     )
 
-    # Build final text
-    ordered_class_names = []
-    for i, key in enumerate(lines):
+    # Build final text: the delimiter goes between the elements of a line and the
+    # line separator between lines, so the delimiter never wraps a separator
+    line_texts = []
+    for key in lines:
         line_data = boxes_by_line[key]
         line_xyxy = np.array(line_data["xyxy"])
         line_idx = np.array(line_data["idx"])
@@ -296,14 +297,10 @@ def stitch_ocr_detections(
         # Sort detections within line
         sort_idx = sort_line_detections(line_xyxy, reading_direction)
 
-        # Add sorted class names for this line
-        ordered_class_names.extend(class_names[line_idx[sort_idx]])
+        # Join sorted class names for this line
+        line_texts.append(delimiter.join(class_names[line_idx[sort_idx]]))
 
-        # Add line separator if not last line
-        if i < len(lines) - 1:
-            ordered_class_names.append(get_line_separator(reading_direction))
-
-    return {"ocr_text": delimiter.join(ordered_class_names)}
+    return {"ocr_text": get_line_separator(reading_direction).join(line_texts)}
 
 
 def prepare_coordinates(

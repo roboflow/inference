@@ -16,6 +16,10 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Fixed
+
+- Stitch OCR Detections (`roboflow_core/stitch_ocr_detections@v1`, and `@v2` with the `tolerance` algorithm) no longer puts the `delimiter` around line breaks. With `delimiter=" "` two lines came out as `"H I \n B Y E"`; they now come out as `"H I\nB Y E"`, as the `otsu` and `collimate` algorithms already did.
+
 ## `0.5.1`
 
 Bundled execution engine: `1.20.0`.
