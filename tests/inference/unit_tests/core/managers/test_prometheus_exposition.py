@@ -155,3 +155,132 @@ def test_multiprocess_mode_adds_up_every_worker(tmp_path: Path) -> None:
     # process_* is only collected on Linux; python_* everywhere.
     assert "python_info" in family_names
     assert "python_gc_objects_collected" in family_names
+
+
+WORKER_SCRIPT = """
+import json
+import sys
+import threading
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from inference.core.interfaces.http.middlewares.concurrency_limit import (
+    ConcurrencyLimitMiddleware,
+)
+from inference.core.managers.prometheus import InferenceInstrumentator
+
+
+class _NoModels:
+    def models(self):
+        return {}
+
+
+limit = json.loads(sys.argv[1])
+
+app = FastAPI()
+release = threading.Event()
+
+
+@app.get("/hold")
+def hold():
+    sys.stdout.write("holding\\n")
+    sys.stdout.flush()
+    release.wait()
+    return {}
+
+
+if limit:
+    app.add_middleware(
+        ConcurrencyLimitMiddleware, max_concurrent_requests=limit, queue_timeout=5
+    )
+InferenceInstrumentator(app, model_manager=_NoModels(), endpoint="/metrics")
+
+with TestClient(app) as client:
+    if limit:
+        threading.Thread(target=client.get, args=("/hold",), daemon=True).start()
+        # Runs until the test kills it.
+        sys.stdin.read()
+    else:
+        sys.stdout.write(client.get("/metrics").text)
+"""
+
+
+def _worker_env(multiprocess_dir: Path) -> Dict[str, str]:
+    env = dict(os.environ)
+    env["PROMETHEUS_MULTIPROC_DIR"] = str(multiprocess_dir)
+    env["DISABLE_VERSION_CHECK"] = "True"
+    env["PYTHONPATH"] = os.pathsep.join(
+        [str(REPO_ROOT), env.get("PYTHONPATH", "")]
+    ).rstrip(os.pathsep)
+
+    return env
+
+
+def _start_holding_worker(limit: int, multiprocess_dir: Path) -> subprocess.Popen:
+    worker = subprocess.Popen(
+        [sys.executable, "-c", WORKER_SCRIPT, json.dumps(limit)],
+        cwd=REPO_ROOT,
+        env=_worker_env(multiprocess_dir),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    assert worker.stdout.readline() == "holding\n"
+
+    return worker
+
+
+def _scrape_gauges(multiprocess_dir: Path) -> Dict[str, float]:
+    completed = subprocess.run(
+        [sys.executable, "-c", WORKER_SCRIPT, json.dumps(0)],
+        cwd=REPO_ROOT,
+        env=_worker_env(multiprocess_dir),
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+    assert completed.returncode == 0, completed.stderr
+    gauges = {
+        sample.name: sample.value
+        for family in text_string_to_metric_families(completed.stdout)
+        for sample in family.samples
+        if sample.name
+        in (
+            "inference_concurrency_limit",
+            "inference_requests_in_flight",
+            "inference_requests_queued",
+        )
+    }
+
+    return gauges
+
+
+def test_concurrency_gauges_add_up_live_workers_only(tmp_path: Path) -> None:
+    multiprocess_dir = tmp_path / "prometheus"
+    multiprocess_dir.mkdir()
+    workers = [
+        _start_holding_worker(limit, multiprocess_dir=multiprocess_dir)
+        for limit in (2, 3)
+    ]
+    try:
+        both_alive = _scrape_gauges(multiprocess_dir)
+        # A crashed worker never cleans up after itself.
+        workers[0].kill()
+        workers[0].wait()
+        one_alive = _scrape_gauges(multiprocess_dir)
+    finally:
+        for worker in workers:
+            worker.kill()
+            worker.wait()
+
+    assert both_alive == {
+        "inference_concurrency_limit": 5.0,
+        "inference_requests_in_flight": 2.0,
+        "inference_requests_queued": 0.0,
+    }
+    assert one_alive == {
+        "inference_concurrency_limit": 3.0,
+        "inference_requests_in_flight": 1.0,
+        "inference_requests_queued": 0.0,
+    }

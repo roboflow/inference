@@ -55,6 +55,7 @@ from inference_server.legacy.bridge import (  # noqa: E402
     registry_id_for,
 )
 from inference_server.middlewares.concurrency_limit import (  # noqa: E402
+    ConcurrencyLimitMetrics,
     ConcurrencyLimitMiddleware,
 )
 from inference_server.middlewares.correlation_id import (  # noqa: E402
@@ -605,11 +606,22 @@ if (
 
 app.add_middleware(ModelLoadHeadersMiddleware)
 app.add_middleware(CorrelationIdMiddleware)
+_prometheus_registries = None
+if _cfg.ENABLE_PROMETHEUS:
+    from inference_server.prometheus import build_registries
+
+    _prometheus_registries = build_registries()
 if _cfg.MAX_CONCURRENT_INFERENCE_REQUESTS > 0:
+    _concurrency_limit_metrics = None
+    if _prometheus_registries is not None:
+        _concurrency_limit_metrics = ConcurrencyLimitMetrics(
+            registry=_prometheus_registries[1]
+        )
     app.add_middleware(
         ConcurrencyLimitMiddleware,
         max_concurrent_requests=_cfg.MAX_CONCURRENT_INFERENCE_REQUESTS,
         queue_timeout=_cfg.CONCURRENT_INFERENCE_REQUESTS_QUEUE_TIMEOUT,
+        metrics=_concurrency_limit_metrics,
     )
 # After the auth and limiter middleware, so the responses they send are counted
 # (Starlette runs the last added middleware first), and before the legacy
@@ -617,7 +629,11 @@ if _cfg.MAX_CONCURRENT_INFERENCE_REQUESTS > 0:
 if _cfg.ENABLE_PROMETHEUS:
     from inference_server.prometheus import install_prometheus_metrics
 
-    install_prometheus_metrics(app, resolve_model_id=_metrics_model_id)
+    install_prometheus_metrics(
+        app,
+        resolve_model_id=_metrics_model_id,
+        registries=_prometheus_registries,
+    )
 setup_telemetry(app)
 install_structured_access_log(app)
 

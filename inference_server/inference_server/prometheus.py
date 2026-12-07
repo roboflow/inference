@@ -15,6 +15,11 @@ existing scrape configs keep working:
   ``*_total`` roll-ups, computed over a short time window.
 - Stream pipeline gauges with the legacy names (``inference_pipeline_*``),
   read from ``app.state.stream_manager_client`` when the app sets one.
+- Concurrency limit metrics (``inference_concurrency_limit``,
+  ``inference_requests_in_flight``, ``inference_requests_queued``,
+  ``inference_request_queue_wait_seconds``, ``inference_requests_rejected_total``)
+  when ``MAX_CONCURRENT_INFERENCE_REQUESTS`` is set. ``app.py`` creates them in
+  the metrics registry and passes the registries in.
 
 Each app gets its own ``CollectorRegistry`` — nothing is registered in the
 process-global ``prometheus_client.REGISTRY``, so building the app twice
@@ -65,7 +70,7 @@ from prometheus_client import (
     generate_latest,
 )
 from prometheus_client.core import GaugeMetricFamily
-from prometheus_client.multiprocess import MultiProcessCollector
+from prometheus_client.multiprocess import MultiProcessCollector, mark_process_dead
 from prometheus_client.registry import Collector, CollectorRegistry
 from prometheus_fastapi_instrumentator import metrics
 from prometheus_fastapi_instrumentator.middleware import (
@@ -97,6 +102,8 @@ EXCLUDED_HANDLERS = [
 # Same window and per-scrape model cap as the legacy server.
 MODEL_METRICS_TIME_WINDOW_S = 10
 MODEL_METRICS_MAX_MODELS = 25
+# Live gauge files are named gauge_<mode>_<pid>.db.
+_LIVE_GAUGE_FILE_PID = re.compile(r"_(\d+)\.db$")
 
 _NON_METRIC_NAME_CHARS = re.compile(r"[^a-zA-Z0-9_]")
 
@@ -573,6 +580,54 @@ def get_multiprocess_dir() -> Optional[Path]:
     return multiprocess_dir
 
 
+def prune_dead_worker_gauges(multiprocess_dir: Path) -> None:
+    """Delete the live gauge files of workers that are no longer running.
+
+    A ``livesum`` gauge must leave the sum when its worker exits.
+    ``prometheus_client`` does that in ``mark_process_dead``, which uvicorn
+    never calls, so a worker that crashed and was restarted would keep adding
+    its last values (for example a stuck queued request count).
+
+    Args:
+        multiprocess_dir: The Prometheus multiprocess folder.
+    """
+    for gauge_file in multiprocess_dir.glob("gauge_live*_*.db"):
+        match = _LIVE_GAUGE_FILE_PID.search(gauge_file.name)
+        if match is None:
+            continue
+
+        pid = int(match.group(1))
+        if _is_process_running(pid):
+            continue
+
+        try:
+            mark_process_dead(pid, path=str(multiprocess_dir))
+        except FileNotFoundError:
+            # Another worker's scrape deleted it first.
+            pass
+
+
+def _is_process_running(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+    return True
+
+
+def _render_metrics(
+    registry: CollectorRegistry, multiprocess_dir: Optional[Path]
+) -> bytes:
+    if multiprocess_dir is not None:
+        prune_dead_worker_gauges(multiprocess_dir)
+    content = generate_latest(registry)
+
+    return content
+
+
 def build_registries() -> Tuple[CollectorRegistry, CollectorRegistry]:
     """Build the registry ``/metrics`` serves and the one metrics are created in.
 
@@ -629,6 +684,7 @@ def install_prometheus_metrics(
     app: FastAPI,
     endpoint: str = METRICS_ENDPOINT,
     resolve_model_id: Callable[[str], str] = _identity,
+    registries: Optional[Tuple[CollectorRegistry, CollectorRegistry]] = None,
 ) -> ModelMetricsCollector:
     """Instrument ``app`` and serve the Prometheus text format at ``endpoint``.
 
@@ -639,11 +695,17 @@ def install_prometheus_metrics(
         endpoint: Path of the metrics route.
         resolve_model_id: Maps a loaded model's registry id from ``stats()``
             to the id its inferences are recorded under.
+        registries: The served and metrics registries from
+            ``build_registries``, when other parts of the app create metrics
+            too. Built here when ``None``.
 
     Returns:
         The per-model metrics collector.
     """
-    registry, metrics_registry = build_registries()
+    if registries is None:
+        registries = build_registries()
+    registry, metrics_registry = registries
+    multiprocess_dir = get_multiprocess_dir()
     # What Instrumentator(...).instrument(app) does, with the redirect-aware
     # middleware.
     app.add_middleware(
@@ -698,7 +760,7 @@ def install_prometheus_metrics(
             stream_collector.observe(stream_metrics)
         # In multiprocess mode this reads every worker's files; keep it off
         # the event loop.
-        content = await run_in_threadpool(generate_latest, registry)
+        content = await run_in_threadpool(_render_metrics, registry, multiprocess_dir)
         return Response(
             content=content,
             headers={"Content-Type": CONTENT_TYPE_LATEST},

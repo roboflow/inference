@@ -15,7 +15,7 @@ from prometheus_client import (
     generate_latest,
 )
 from prometheus_client.core import REGISTRY, CounterMetricFamily, GaugeMetricFamily
-from prometheus_client.multiprocess import MultiProcessCollector
+from prometheus_client.multiprocess import MultiProcessCollector, mark_process_dead
 from prometheus_client.registry import Collector, CollectorRegistry
 from prometheus_fastapi_instrumentator import Instrumentator, metrics
 
@@ -34,6 +34,8 @@ METRICS_NAMESPACE = "inference"
 EXCLUDED_HANDLERS = [
     f"^{re.escape(path)}$" for path in ("/metrics", "/healthz", "/readiness", "/info")
 ]
+# Live gauge files are named gauge_<mode>_<pid>.db.
+_LIVE_GAUGE_FILE_PID = re.compile(r"_(\d+)\.db$")
 
 
 def get_multiprocess_dir() -> Optional[Path]:
@@ -61,6 +63,44 @@ def get_multiprocess_dir() -> Optional[Path]:
     multiprocess_dir.mkdir(parents=True, exist_ok=True)
 
     return multiprocess_dir
+
+
+def prune_dead_worker_gauges(multiprocess_dir: Path) -> None:
+    """Delete the live gauge files of workers that are no longer running.
+
+    A ``livesum`` gauge must leave the sum when its worker exits.
+    ``prometheus_client`` does that in ``mark_process_dead``, which uvicorn
+    never calls, so a worker that crashed and was restarted would keep adding
+    its last values (for example a stuck queued request count).
+
+    Args:
+        multiprocess_dir: The Prometheus multiprocess folder.
+    """
+    for gauge_file in multiprocess_dir.glob("gauge_live*_*.db"):
+        match = _LIVE_GAUGE_FILE_PID.search(gauge_file.name)
+        if match is None:
+            continue
+
+        pid = int(match.group(1))
+        if _is_process_running(pid):
+            continue
+
+        try:
+            mark_process_dead(pid, path=str(multiprocess_dir))
+        except FileNotFoundError:
+            # Another worker's scrape deleted it first.
+            pass
+
+
+def _is_process_running(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+    return True
 
 
 def build_metrics_registry(collector: Collector) -> CollectorRegistry:
@@ -111,7 +151,7 @@ class InferenceInstrumentator:
     def __init__(self, app, model_manager, endpoint: str = "/metrics"):
         # Must run before any metric is created: the instrumentator rejects a
         # multiprocess folder that does not exist yet.
-        get_multiprocess_dir()
+        self._multiprocess_dir = get_multiprocess_dir()
 
         self.instrumentator = Instrumentator(
             should_group_untemplated=True,
@@ -132,6 +172,8 @@ class InferenceInstrumentator:
         )
 
     def _serve_metrics(self) -> Response:
+        if self._multiprocess_dir is not None:
+            prune_dead_worker_gauges(self._multiprocess_dir)
         content = generate_latest(self.registry)
 
         return Response(content=content, media_type=CONTENT_TYPE_LATEST)

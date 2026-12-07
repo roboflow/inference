@@ -1,9 +1,32 @@
 import asyncio
+import threading
+import time
+from typing import Optional
 
+from prometheus_client import REGISTRY, Counter, Gauge, Histogram
+from prometheus_client.registry import CollectorRegistry
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from inference.core.logger import logger
+
+# The queue timeout defaults to 30 seconds.
+QUEUE_WAIT_BUCKETS = (
+    0.005,
+    0.01,
+    0.025,
+    0.05,
+    0.1,
+    0.25,
+    0.5,
+    1.0,
+    2.5,
+    5.0,
+    10.0,
+    20.0,
+    30.0,
+    60.0,
+)
 
 EXEMPT_PATHS = frozenset(
     {
@@ -20,6 +43,72 @@ EXEMPT_PATHS = frozenset(
 )
 
 
+class ConcurrencyLimitMetrics:
+    """Prometheus metrics of the concurrent request limit.
+
+    The limit applies to each uvicorn worker. The gauges use the ``livesum``
+    multiprocess mode, so with ``PROMETHEUS_MULTIPROC_DIR`` set ``/metrics``
+    reports the sum over the live workers.
+
+    Args:
+        registry: Registry to create the metrics in.
+    """
+
+    def __init__(self, registry: CollectorRegistry) -> None:
+        self.limit = Gauge(
+            "inference_concurrency_limit",
+            "Number of requests allowed to execute at once.",
+            multiprocess_mode="livesum",
+            registry=registry,
+        )
+        self.in_flight = Gauge(
+            "inference_requests_in_flight",
+            "Number of requests holding a concurrency limit slot.",
+            multiprocess_mode="livesum",
+            registry=registry,
+        )
+        self.queued = Gauge(
+            "inference_requests_queued",
+            "Number of requests waiting for a concurrency limit slot.",
+            multiprocess_mode="livesum",
+            registry=registry,
+        )
+        self.queue_wait = Histogram(
+            "inference_request_queue_wait_seconds",
+            "Time a request waited for a concurrency limit slot.",
+            labelnames=["outcome"],
+            buckets=QUEUE_WAIT_BUCKETS,
+            registry=registry,
+        )
+        self.rejected = Counter(
+            "inference_requests_rejected",
+            "Requests rejected with 503 by the concurrency limit.",
+            labelnames=["reason"],
+            registry=registry,
+        )
+
+
+_default_metrics: Optional[ConcurrencyLimitMetrics] = None
+_default_metrics_lock = threading.Lock()
+
+
+def get_default_metrics() -> ConcurrencyLimitMetrics:
+    """Return the concurrency limit metrics in the global Prometheus registry.
+
+    They are created on first use, so that in multiprocess mode the
+    multiprocess folder already exists (the instrumentator creates it).
+
+    Returns:
+        The metrics shared by every middleware in the process.
+    """
+    global _default_metrics
+    with _default_metrics_lock:
+        if _default_metrics is None:
+            _default_metrics = ConcurrencyLimitMetrics(registry=REGISTRY)
+
+    return _default_metrics
+
+
 class ConcurrencyLimitMiddleware:
     """Caps concurrently executing HTTP requests, queueing the excess.
 
@@ -31,6 +120,8 @@ class ConcurrencyLimitMiddleware:
         app: Wrapped ASGI application.
         max_concurrent_requests: Number of requests allowed to execute at once.
         queue_timeout: Seconds a request waits for a slot; 0 rejects immediately.
+        metrics: Prometheus metrics to record to. Defaults to the metrics in the
+            global registry, which ``/metrics`` serves.
     """
 
     def __init__(
@@ -38,11 +129,14 @@ class ConcurrencyLimitMiddleware:
         app: ASGIApp,
         max_concurrent_requests: int,
         queue_timeout: float,
+        metrics: Optional[ConcurrencyLimitMetrics] = None,
     ) -> None:
         self.app = app
         self._max_concurrent_requests = max_concurrent_requests
         self._queue_timeout = queue_timeout
         self._semaphore = asyncio.Semaphore(max_concurrent_requests)
+        self._metrics = metrics if metrics is not None else get_default_metrics()
+        self._metrics.limit.set(max_concurrent_requests)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if (
@@ -53,7 +147,7 @@ class ConcurrencyLimitMiddleware:
             await self.app(scope, receive, send)
             return None
 
-        if not await self._acquire_slot():
+        if not await self._wait_for_slot():
             logger.warning(
                 "Rejecting request to %s: concurrent request limit %s reached",
                 scope["path"],
@@ -69,10 +163,32 @@ class ConcurrencyLimitMiddleware:
             await response(scope, receive, send)
             return None
 
+        self._metrics.in_flight.inc()
         try:
             await self.app(scope, receive, send)
         finally:
             self._semaphore.release()
+            self._metrics.in_flight.dec()
+
+    async def _wait_for_slot(self) -> bool:
+        """Acquire a slot like ``_acquire_slot`` and record the wait."""
+        started = time.monotonic()
+        outcome = "cancelled"
+        self._metrics.queued.inc()
+        try:
+            acquired = await self._acquire_slot()
+            outcome = "acquired" if acquired else "rejected"
+        finally:
+            self._metrics.queued.dec()
+            self._metrics.queue_wait.labels(outcome=outcome).observe(
+                time.monotonic() - started
+            )
+
+        if not acquired:
+            reason = "queue_timeout" if self._queue_timeout > 0 else "queue_disabled"
+            self._metrics.rejected.labels(reason=reason).inc()
+
+        return acquired
 
     @staticmethod
     def _is_exempt(scope: Scope) -> bool:
