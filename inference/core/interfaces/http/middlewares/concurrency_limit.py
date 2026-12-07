@@ -10,23 +10,8 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from inference.core.logger import logger
 
-# The queue timeout defaults to 30 seconds.
-QUEUE_WAIT_BUCKETS = (
-    0.005,
-    0.01,
-    0.025,
-    0.05,
-    0.1,
-    0.25,
-    0.5,
-    1.0,
-    2.5,
-    5.0,
-    10.0,
-    20.0,
-    30.0,
-    60.0,
-)
+# Up to the default queue timeout of 30 seconds; longer waits land in +Inf.
+QUEUE_WAIT_BUCKETS = (0.01, 0.05, 0.1, 0.5, 1.0, 5.0, 10.0, 30.0)
 
 EXEMPT_PATHS = frozenset(
     {
