@@ -137,10 +137,12 @@ def _fake_engine(
     return engine
 
 
-def _write_package(package_dir: Path, trt_config=None) -> Path:
+def _write_package(
+    package_dir: Path, trt_config=None, plate_config=PLATE_CONFIG
+) -> Path:
     package_dir.mkdir(parents=True, exist_ok=True)
     (package_dir / "engine.plan").write_bytes(b"fake-engine")
-    (package_dir / "plate_config.yaml").write_text(PLATE_CONFIG)
+    (package_dir / "plate_config.yaml").write_text(plate_config)
     if trt_config is not None:
         (package_dir / "trt_config.json").write_text(json.dumps(trt_config))
     return package_dir
@@ -217,7 +219,7 @@ def test_from_pretrained_reads_batch_profile_and_outputs_by_name(
 
     model = _load(fast_plate_ocr_trt_module, _write_package(tmp_path))
 
-    assert model._output_names == ["plate", "region"]
+    assert model._output_names == ["region", "plate"]
     assert model._input_dtype == torch.uint8
     assert model._trt_config.static_batch_size is None
     assert (
@@ -270,16 +272,28 @@ def test_from_pretrained_rejects_unsupported_input_dtype(
         _load(fast_plate_ocr_trt_module, _write_package(tmp_path))
 
 
-def test_plate_only_engine_disables_regions(
-    fast_plate_ocr_trt_module, tmp_path, monkeypatch
+@pytest.mark.parametrize(
+    "outputs, plate_config",
+    [
+        (("plate",), PLATE_CONFIG),
+        (
+            ("region", "plate"),
+            PLATE_CONFIG.replace(f"plate_regions: {REGIONS}\n", ""),
+        ),
+    ],
+    ids=["plate-only-engine", "region-head-without-labels"],
+)
+def test_unusable_region_head_disables_regions_but_binds_every_output(
+    fast_plate_ocr_trt_module, tmp_path, monkeypatch, outputs, plate_config
 ) -> None:
     _patch_runtime(
-        fast_plate_ocr_trt_module, monkeypatch, _fake_engine(), outputs=("plate",)
+        fast_plate_ocr_trt_module, monkeypatch, _fake_engine(), outputs=outputs
     )
-
-    model = _load(fast_plate_ocr_trt_module, _write_package(tmp_path))
-
-    assert model._output_names == ["plate"]
+    model = _load(
+        fast_plate_ocr_trt_module,
+        _write_package(tmp_path, plate_config=plate_config),
+    )
+    assert model._output_names == list(outputs)
     assert not model.has_region_head
     with pytest.raises(ModelInputError):
         model.recognize_plates(np.zeros((4, 8, 3), np.uint8), return_region=True)
@@ -319,7 +333,7 @@ def test_infer_and_recognize_plates_share_pre_and_post_processing(
     assert recognitions[0]["char_probs"] == pytest.approx([0.9] * 4)
     assert recognitions[0]["region_prob"] == pytest.approx(0.75)
     assert calls[0]["input_name"] == "input"
-    assert calls[0]["outputs"] == ["plate", "region"]
+    assert calls[0]["outputs"] == ["region", "plate"]
     assert calls[0]["stream"] is model._inference_stream
     assert calls[0]["pre_processed_images"].shape == (2, 8, 16, 3)
     assert calls[0]["pre_processed_images"].dtype == torch.uint8

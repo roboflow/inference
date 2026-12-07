@@ -9,7 +9,6 @@ floats and lists, so the NumPy and tensor modes share one output contract.
 
 from typing import Any, Dict, List, Literal, Optional, Type
 
-import numpy as np
 from pydantic import ConfigDict, Field
 from roboflow_workflows.core_steps.common.entities import StepExecutionMode
 from roboflow_workflows.execution_engine.entities.base import (
@@ -407,11 +406,10 @@ def _build_result(
 
 
 def _to_float_list(values: Any) -> Optional[List[float]]:
-    """Flatten a NumPy array, tensor or sequence of probabilities to floats."""
+    """Cast the per-slot probability list from ``recognize_plates`` to floats."""
     if values is None:
         return None
-    if hasattr(values, "detach"):
-        values = values.detach().cpu().numpy()
-    floats = [float(value) for value in np.asarray(values, dtype=float).reshape(-1)]
+
+    floats = [float(value) for value in values]
 
     return floats

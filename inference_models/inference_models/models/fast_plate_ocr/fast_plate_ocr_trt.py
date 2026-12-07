@@ -156,6 +156,7 @@ class FastPlateOCRTRT(FastPlateOCRModel):
             engine=engine,
             input_name=input_name,
             input_dtype=trt_input_dtype_to_torch(engine.get_tensor_dtype(input_name)),
+            output_names=outputs,
             plate_output_name=plate_output_name,
             region_output_name=region_output_name,
             config=config,
@@ -172,6 +173,7 @@ class FastPlateOCRTRT(FastPlateOCRModel):
         engine: trt.ICudaEngine,
         input_name: str,
         input_dtype: torch.dtype,
+        output_names: List[str],
         plate_output_name: str,
         region_output_name: Optional[str],
         config: FastPlateOCRConfig,
@@ -184,11 +186,11 @@ class FastPlateOCRTRT(FastPlateOCRModel):
         self._engine = engine
         self._input_name = input_name
         self._input_dtype = input_dtype
+        # TensorRT needs an address for every engine output, including a region
+        # head that is not decoded because the plate config has no labels.
+        self._output_names = list(output_names)
         self._plate_output_name = plate_output_name
         self._region_output_name = region_output_name
-        self._output_names: List[str] = [plate_output_name]
-        if region_output_name:
-            self._output_names.append(region_output_name)
         self._config = config
         self._trt_config = trt_config
         self._device = device

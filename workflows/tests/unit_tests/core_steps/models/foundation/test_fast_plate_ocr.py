@@ -280,13 +280,13 @@ def test_run_normalizes_all_extras() -> None:
     model_manager.run_fast_plate_ocr.return_value = [
         _read(
             "AB12",
-            char_probs=np.array([0.9, 0.8, 0.7, 0.6, 0.99], dtype=np.float32),
+            char_probs=[0.9, 0.8, 0.7, 0.6, 0.99],
             region="Argentina",
-            region_prob=np.float32(0.75),
+            region_prob=0.75,
         ),
         _read(
             "CD34",
-            char_probs=torch.tensor([0.5, 0.25]),
+            char_probs=[0.5, 0.25],
             region="Brazil",
             region_prob=0.5,
         ),
