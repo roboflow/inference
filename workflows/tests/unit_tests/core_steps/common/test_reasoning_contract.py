@@ -9,17 +9,28 @@ from roboflow_workflows.core_steps.common.reasoning import (
 from roboflow_workflows.core_steps.models.foundation.google_gemini import (
     v5 as gemini_v5,
 )
+from roboflow_workflows.core_steps.models.foundation.google_gemini import (
+    v7 as gemini_v7,
+)
 from roboflow_workflows.core_steps.models.foundation.meta_vlm import v2 as meta_vlm_v2
 from roboflow_workflows.core_steps.models.foundation.meta_vlm import v3 as meta_vlm_v3
+from roboflow_workflows.core_steps.models.foundation.meta_vlm import v4 as meta_vlm_v4
 from roboflow_workflows.core_steps.models.foundation.mistral_vlm import (
     v1 as mistral_vlm_v1,
 )
+from roboflow_workflows.core_steps.models.foundation.mistral_vlm import (
+    v2 as mistral_vlm_v2,
+)
 from roboflow_workflows.core_steps.models.foundation.openai import v6 as openai_v6
+from roboflow_workflows.core_steps.models.foundation.openai import v8 as openai_v8
 from roboflow_workflows.core_steps.models.foundation.qwen_vlm import v3 as qwen_vlm_v3
 from roboflow_workflows.core_steps.models.foundation.qwen_vlm import v4 as qwen_vlm_v4
+from roboflow_workflows.core_steps.models.foundation.qwen_vlm import v5 as qwen_vlm_v5
 from roboflow_workflows.core_steps.models.foundation.spacexai import v2 as spacexai_v2
 from roboflow_workflows.core_steps.models.foundation.spacexai import v3 as spacexai_v3
+from roboflow_workflows.core_steps.models.foundation.spacexai import v4 as spacexai_v4
 from roboflow_workflows.core_steps.models.foundation.zai_vlm import v1 as zai_vlm_v1
+from roboflow_workflows.core_steps.models.foundation.zai_vlm import v3 as zai_vlm_v3
 
 _LEVELS = {"model-a": ["low", "high"], "model-b": []}
 
@@ -119,6 +130,48 @@ BLOCK_CONTRACTS = {
         mistral_vlm_v1.MODEL_VERSION_METADATA,
         mistral_vlm_v1.DEFAULT_REASONING_EFFORT,
     ),
+    "open_ai@v8": (
+        openai_v8.MODEL_REASONING_EFFORT_VALUES,
+        openai_v8.REASONING_EFFORT_VALUES,
+        openai_v8.MODEL_VERSION_METADATA,
+        None,
+    ),
+    "google_gemini@v7": (
+        gemini_v7.MODEL_THINKING_LEVELS,
+        gemini_v7.THINKING_LEVEL_VALUES,
+        gemini_v7.MODEL_VERSION_METADATA,
+        None,
+    ),
+    "spacexai@v4": (
+        spacexai_v4.MODEL_REASONING_LEVELS,
+        spacexai_v4.REASONING_EFFORT_VALUES,
+        spacexai_v4.MODEL_VERSION_METADATA,
+        None,
+    ),
+    "meta_vlm@v4": (
+        meta_vlm_v4.MODEL_REASONING_LEVELS,
+        meta_vlm_v4.REASONING_EFFORT_OPTIONS,
+        meta_vlm_v4.MODEL_VERSION_METADATA,
+        meta_vlm_v4.DEFAULT_REASONING_EFFORT,
+    ),
+    "qwen_vlm@v5": (
+        qwen_vlm_v5.MODEL_REASONING_LEVELS,
+        qwen_vlm_v5.REASONING_EFFORT_OPTIONS,
+        qwen_vlm_v5.OPENROUTER_MODEL_VERSION_METADATA,
+        "none",
+    ),
+    "zai_vlm@v3": (
+        zai_vlm_v3.MODEL_REASONING_LEVELS,
+        zai_vlm_v3.REASONING_EFFORT_OPTIONS,
+        zai_vlm_v3.MODEL_VERSION_METADATA,
+        zai_vlm_v3.DEFAULT_REASONING_EFFORT,
+    ),
+    "mistral_vlm@v2": (
+        mistral_vlm_v2.MODEL_REASONING_LEVELS,
+        mistral_vlm_v2.REASONING_EFFORT_OPTIONS,
+        mistral_vlm_v2.MODEL_VERSION_METADATA,
+        mistral_vlm_v2.DEFAULT_REASONING_EFFORT,
+    ),
 }
 
 
@@ -144,6 +197,13 @@ def test_block_manifest_literal_covers_union_of_table_levels(block):
 def test_block_dropdown_metadata_matches_table(block):
     levels_by_model, _, values_metadata, _ = BLOCK_CONTRACTS[block]
     for model, metadata in values_metadata.items():
+        if metadata.get("discontinued"):
+            # A discontinued model has no row in the table of served models;
+            # its drop-down entry repeats the levels of its successor.
+            assert (
+                metadata["reasoning_levels"] == levels_by_model[metadata["successor"]]
+            )
+            continue
         assert (
             metadata["reasoning_levels"] == levels_by_model[model]
         ), f"{block}: dropdown metadata for {model} diverged from the table"

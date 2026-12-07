@@ -256,6 +256,7 @@ GAZE_VERSION_ID = os.getenv("GAZE_VERSION_ID", "L2CS")
 GAZE_MODEL_ID = f"gaze/{GAZE_VERSION_ID}"
 
 # OWLv2 version ID, default is "owlv2-large-patch14-ensemble"
+OWLV2_MAX_TEXT_PROMPTS = int(os.getenv("OWLV2_MAX_TEXT_PROMPTS", 200))
 OWLV2_VERSION_ID = os.getenv("OWLV2_VERSION_ID", "owlv2-large-patch14-ensemble")
 
 # OWLv2 image cache size, default is 10000 since each image has max <MAX_DETECTIONS> boxes at ~4kb each
@@ -311,6 +312,12 @@ CORE_MODEL_CLIP_ENABLED = str2bool(os.getenv("CORE_MODEL_CLIP_ENABLED", True))
 
 # Flag to enable PE core model, default is True
 CORE_MODEL_PE_ENABLED = str2bool(os.getenv("CORE_MODEL_PE_ENABLED", True))
+
+# Flag to enable pretrained image embedding models (DINOv2, SigLIP2) on
+# /infer/embeddings. They require USE_INFERENCE_MODELS. Default is True
+CORE_MODEL_PRETRAINED_IMAGE_EMBEDDINGS_ENABLED = str2bool(
+    os.getenv("CORE_MODEL_PRETRAINED_IMAGE_EMBEDDINGS_ENABLED", True)
+)
 
 # Flag to enable SAM core model, default is True
 CORE_MODEL_SAM_ENABLED = str2bool(os.getenv("CORE_MODEL_SAM_ENABLED", True))
@@ -610,6 +617,12 @@ LAMBDA = str2bool(os.getenv("LAMBDA", False))
 
 # Whether is's GCP serverless service
 GCP_SERVERLESS = str2bool(os.getenv("GCP_SERVERLESS", "False"))
+
+# Serve POST /infer/embeddings on GCP_SERVERLESS deployments, where the other
+# /infer/<task> routes stay off
+SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED = str2bool(
+    os.getenv("SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED", "False")
+)
 
 if OFFLINE_MODE and (LAMBDA or GCP_SERVERLESS):
     # Roboflow-hosted serverless runtimes require API connectivity for auth
@@ -1305,6 +1318,11 @@ DOCKER_SOCKET_PATH: Optional[str] = os.getenv("DOCKER_SOCKET_PATH")
 
 ENABLE_WORKFLOWS_PROFILING = str2bool(os.getenv("ENABLE_WORKFLOWS_PROFILING", "False"))
 WORKFLOWS_PROFILER_BUFFER_SIZE = int(os.getenv("WORKFLOWS_PROFILER_BUFFER_SIZE", "64"))
+# Seconds a stopping InferencePipeline gives workflow blocks to finish (for example a
+# video clip recorder muxing pending clips) between `prepare_close()` and `close()`.
+WORKFLOWS_BLOCK_CLOSE_DEADLINE_SECONDS = float(
+    os.getenv("WORKFLOWS_BLOCK_CLOSE_DEADLINE_SECONDS", "30.0")
+)
 WORKFLOWS_PROFILING_DIRECTORY = os.getenv(
     "WORKFLOWS_PROFILING_DIRECTORY", "./inference_profiling"
 )
