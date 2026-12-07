@@ -163,7 +163,12 @@ def negotiate_model_packages(
     default_quantization = False
     if requested_quantization is None:
         default_quantization = True
-        requested_quantization = determine_default_allowed_quantization(device=device)
+        # FP16 rounding can change the decoded plate string.
+        requested_quantization = (
+            [Quantization.FP32]
+            if model_architecture == "fast-plate-ocr"
+            else determine_default_allowed_quantization(device=device)
+        )
     if requested_quantization:
         model_packages, discarded_by_quantization = (
             filter_model_packages_by_requested_quantization(

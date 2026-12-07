@@ -2606,6 +2606,39 @@ def test_negotiate_allows_explicit_untrusted_package_with_opt_in() -> None:
     assert [p.package_id for p in result] == ["localtrtabc"]
 
 
+@pytest.mark.parametrize(
+    "requested, expected",
+    [(None, Quantization.FP32), ("fp16", Quantization.FP16)],
+)
+def test_fast_plate_ocr_gpu_precision(requested, expected, monkeypatch) -> None:
+    packages = [
+        ModelPackageMetadata(
+            package_id=precision.value,
+            backend=BackendType.TRT,
+            quantization=precision,
+            static_batch_size=1,
+            package_artefacts=[],
+            trusted_source=True,
+        )
+        for precision in (Quantization.FP16, Quantization.FP32)
+    ]
+    monkeypatch.setattr(
+        auto_negotiation,
+        "filter_model_packages_matching_runtime_environment",
+        lambda model_packages, **kwargs: (model_packages, []),
+    )
+
+    result = negotiate_model_packages(
+        model_architecture="fast-plate-ocr",
+        task_type="text-only-ocr",
+        model_packages=packages,
+        requested_quantization=requested,
+        device=torch.device("cuda"),
+    )
+
+    assert [package.quantization for package in result] == [expected]
+
+
 def test_remove_untrusted_packages() -> None:
     # given
     model_packages = [
