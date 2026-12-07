@@ -111,6 +111,36 @@ def test_native_embeddings_forward_tensor_images_without_response_conversion(
     manager.add_model.assert_not_called()
 
 
+def test_fast_plate_ocr_forwards_crops_and_options_to_the_native_model_call():
+    images = [torch.zeros((3, 16, 48), dtype=torch.uint8)]
+    reads = [{"result": "AB12", "char_probs": None, "region": None}]
+    manager = MagicMock()
+    manager.run_tensor_native_inference.return_value = reads
+    provider = ModelManagerModelsProvider(manager)
+
+    actual = provider.run_fast_plate_ocr(
+        "fast-plate-ocr/xs-v2-global",
+        images,
+        input_color_format="rgb",
+        api_key="key",
+        return_region=True,
+        return_confidence=True,
+        remove_pad_char=False,
+    )
+
+    assert actual is reads
+    manager.run_tensor_native_inference.assert_called_once_with(
+        model_id="fast-plate-ocr/xs-v2-global",
+        images=images,
+        input_color_format="rgb",
+        return_region=True,
+        return_confidence=True,
+        remove_pad_char=False,
+    )
+    manager.infer_from_request_sync.assert_not_called()
+    manager.add_model.assert_not_called()
+
+
 def test_adapter_implements_every_port_member() -> None:
     for name, member in vars(ModelsProvider).items():
         if not callable(member):

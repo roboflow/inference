@@ -699,6 +699,14 @@ REGISTERED_MODELS: Dict[
         module_name="inference_models.models.pp_ocrv6.pp_ocrv6_recognition_onnx",
         class_name="PPOCRv6RecognitionOnnx",
     ),
+    ("fast-plate-ocr", TEXT_ONLY_OCR_TASK, BackendType.ONNX): LazyClass(
+        module_name="inference_models.models.fast_plate_ocr.fast_plate_ocr_onnx",
+        class_name="FastPlateOCROnnx",
+    ),
+    ("fast-plate-ocr", TEXT_ONLY_OCR_TASK, BackendType.TRT): LazyClass(
+        module_name="inference_models.models.fast_plate_ocr.fast_plate_ocr_trt",
+        class_name="FastPlateOCRTRT",
+    ),
     ("pp-ocrv6-det", OBJECT_DETECTION_TASK, BackendType.ONNX): LazyClass(
         module_name="inference_models.models.pp_ocrv6.pp_ocrv6_detection_onnx",
         class_name="PPOCRv6DetectionOnnx",

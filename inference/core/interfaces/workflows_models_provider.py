@@ -556,6 +556,42 @@ class ModelManagerModelsProvider:
         )
         return self._dump(self._infer(model_id=core_model_id, request=request))[0]
 
+    def run_fast_plate_ocr(
+        self,
+        model_id: str,
+        images: List[Any],
+        *,
+        input_color_format: str,
+        api_key: Optional[str] = None,
+        return_region: bool = False,
+        return_confidence: bool = False,
+        remove_pad_char: bool = True,
+    ) -> List[dict]:
+        """Read plate crops through the registered FastPlateOCR adapter.
+
+        Args:
+            model_id: Previously registered FastPlateOCR model id.
+            images: Tensor or NumPy crops retained in their existing format.
+            input_color_format: RGB for tensor crops or BGR for NumPy crops.
+            api_key: Registration credential; registration precedes this call.
+            return_region: Ask the model for the predicted plate region.
+            return_confidence: Ask for per-slot and region probabilities.
+            remove_pad_char: Strip trailing padding characters from the text.
+
+        Returns:
+            One structured read per crop, in input order.
+        """
+        reads = self._model_manager.run_tensor_native_inference(
+            model_id=model_id,
+            images=images,
+            input_color_format=input_color_format,
+            return_region=return_region,
+            return_confidence=return_confidence,
+            remove_pad_char=remove_pad_char,
+        )
+
+        return reads
+
     def run_owlv2_text(
         self,
         model_id: str,

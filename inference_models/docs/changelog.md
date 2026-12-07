@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- FastPlateOCR v2 global license plate readers (`fast-plate-ocr/xs-v2-global`,
+  `fast-plate-ocr/s-v2-global`), registered as
+  `("fast-plate-ocr", "text-only-ocr", "onnx" | "trt")` and served by
+  `FastPlateOCROnnx` and `FastPlateOCRTRT`. Packages hold the unmodified
+  upstream graph as `weights.onnx` (or a compiled `engine.plan` with an optional
+  `trt_config.json`), the upstream `plate_config.yaml` and the MIT `LICENSE.txt`.
+  `infer` returns one plate string per crop. `recognize_plates` adds optional
+  per-slot `char_probs`, `region` and `region_prob`. Both backends share the
+  upstream pre-processing and decoding. See
+  [FastPlateOCR](models/fast-plate-ocr.md).
+
 ## `0.42.0`
 
 ### Added

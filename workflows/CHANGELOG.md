@@ -16,6 +16,14 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Added
+
+- FastPlateOCR (`roboflow_core/fast_plate_ocr@v1`) reads plate crops with the XS
+  or S global v2 model. It returns plate text by default and can also return
+  the predicted country or territory, region confidence, and per-character
+  confidences. Trailing padding can be retained. The block runs locally in the
+  Workflow worker.
+
 ## `0.5.1`
 
 Bundled execution engine: `1.20.0`.
