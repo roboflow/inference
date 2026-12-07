@@ -54,6 +54,9 @@ from inference_server.legacy.bridge import (  # noqa: E402
     LoopBridge,
     registry_id_for,
 )
+from inference_server.middlewares.concurrency_limit import (  # noqa: E402
+    ConcurrencyLimitMiddleware,
+)
 from inference_server.middlewares.correlation_id import (  # noqa: E402
     CorrelationIdMiddleware,
     correlation_id,
@@ -548,12 +551,6 @@ def _metrics_model_id(registry_id: str) -> str:
     return route.model_id
 
 
-# Before the legacy catch-all and the root static mount, which would shadow it.
-if _cfg.ENABLE_PROMETHEUS:
-    from inference_server.prometheus import install_prometheus_metrics
-
-    install_prometheus_metrics(app, resolve_model_id=_metrics_model_id)
-
 if _LEGACY_ERROR_HANDLING_ENABLED:
     from inference_server.legacy.errors import (
         _BodyLimitMiddleware,
@@ -608,6 +605,19 @@ if (
 
 app.add_middleware(ModelLoadHeadersMiddleware)
 app.add_middleware(CorrelationIdMiddleware)
+if _cfg.MAX_CONCURRENT_INFERENCE_REQUESTS > 0:
+    app.add_middleware(
+        ConcurrencyLimitMiddleware,
+        max_concurrent_requests=_cfg.MAX_CONCURRENT_INFERENCE_REQUESTS,
+        queue_timeout=_cfg.CONCURRENT_INFERENCE_REQUESTS_QUEUE_TIMEOUT,
+    )
+# After the auth and limiter middleware, so the responses they send are counted
+# (Starlette runs the last added middleware first), and before the legacy
+# catch-all and the root static mount, which would shadow /metrics.
+if _cfg.ENABLE_PROMETHEUS:
+    from inference_server.prometheus import install_prometheus_metrics
+
+    install_prometheus_metrics(app, resolve_model_id=_metrics_model_id)
 setup_telemetry(app)
 install_structured_access_log(app)
 

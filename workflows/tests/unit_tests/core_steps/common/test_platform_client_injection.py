@@ -27,16 +27,20 @@ PROXY_BLOCKS = [
     (".models.foundation.openai.v5", "OpenAIBlockV5"),
     (".models.foundation.openai.v6", "OpenAIBlockV6"),
     (".models.foundation.openai.v7", "OpenAIBlockV7"),
+    (".models.foundation.openai.v8", "OpenAIBlockV8"),
     (".models.foundation.google_gemini.v3", "GoogleGeminiBlockV3"),
     (".models.foundation.google_gemini.v4", "GoogleGeminiBlockV4"),
     (".models.foundation.google_gemini.v5", "GoogleGeminiBlockV5"),
     (".models.foundation.google_gemini.v6", "GoogleGeminiBlockV6"),
+    (".models.foundation.google_gemini.v7", "GoogleGeminiBlockV7"),
     (".models.foundation.anthropic_claude.v3", "AnthropicClaudeBlockV3"),
     (".models.foundation.anthropic_claude.v4", "AnthropicClaudeBlockV4"),
     (".models.foundation.anthropic_claude.v5", "AnthropicClaudeBlockV5"),
+    (".models.foundation.anthropic_claude.v6", "AnthropicClaudeBlockV6"),
     (".models.foundation.spacexai.v1", "SpaceXAIBlockV1"),
     (".models.foundation.spacexai.v2", "SpaceXAIBlockV2"),
     (".models.foundation.spacexai.v3", "SpaceXAIBlockV3"),
+    (".models.foundation.spacexai.v4", "SpaceXAIBlockV4"),
     (".models.foundation.google_vision_ocr.v1", "GoogleVisionOCRBlockV1"),
     (".models.foundation.google_vision_ocr.v1_tensor", "GoogleVisionOCRBlockV1"),
     (".sinks.email_notification.v2", "EmailNotificationBlockV2"),
@@ -46,6 +50,7 @@ PROXY_BLOCKS = [
     (".models.foundation.qwen_vlm.v2", "QwenVlmBlockV2"),
     (".models.foundation.qwen_vlm.v3", "QwenVlmBlockV3"),
     (".models.foundation.qwen_vlm.v4", "QwenVlmBlockV4"),
+    (".models.foundation.qwen_vlm.v5", "QwenVlmBlockV5"),
 ]
 
 
@@ -100,7 +105,7 @@ def test_openai_managed_key_path_uses_the_injected_client() -> None:
         (
             ".models.foundation.anthropic_claude.v5",
             "AnthropicClaudeBlockV5",
-            "claude-sonnet-4-5",
+            "claude-sonnet-4-6",
         ),
         (
             ".models.foundation.google_gemini.v6",
@@ -108,6 +113,18 @@ def test_openai_managed_key_path_uses_the_injected_client() -> None:
             "gemini-2.5-flash",
         ),
         (".models.foundation.spacexai.v3", "SpaceXAIBlockV3", "grok-4"),
+        (".models.foundation.openai.v8", "OpenAIBlockV8", "gpt-5.1"),
+        (
+            ".models.foundation.anthropic_claude.v6",
+            "AnthropicClaudeBlockV6",
+            "claude-sonnet-4-6",
+        ),
+        (
+            ".models.foundation.google_gemini.v7",
+            "GoogleGeminiBlockV7",
+            "gemini-2.5-flash",
+        ),
+        (".models.foundation.spacexai.v4", "SpaceXAIBlockV4", "grok-4"),
     ],
 )
 def test_new_vlm_blocks_forward_managed_keys_through_the_injected_client(

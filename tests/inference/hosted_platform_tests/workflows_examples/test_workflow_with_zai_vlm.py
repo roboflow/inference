@@ -323,3 +323,130 @@ def test_workflow_with_secondary_classifier(
     assert "dog" not in set(
         [e["class"] for e in result[0]["predictions"]["predictions"]]
     ), "Expected classes to be substituted"
+
+
+UNCONSTRAINED_WORKFLOW_V3 = {
+    "version": "1.0",
+    "inputs": [
+        {"type": "WorkflowImage", "name": "image"},
+        {"type": "WorkflowParameter", "name": "api_key"},
+        {"type": "WorkflowParameter", "name": "prompt"},
+    ],
+    "steps": [
+        {
+            "type": "roboflow_core/zai_vlm@v3",
+            "name": "glm",
+            "images": "$inputs.image",
+            "task_type": "unconstrained",
+            "prompt": "$inputs.prompt",
+            "api_key": "$inputs.api_key",
+        },
+    ],
+    "outputs": [
+        {"type": "JsonField", "name": "result", "selector": "$steps.glm.output"},
+    ],
+}
+
+
+@pytest.mark.flaky(retries=4, delay=1)
+def test_unconstrained_prompt_workflow_v3(
+    object_detection_service_url: str,
+    dogs_image: np.ndarray,
+    auth_mode: str,
+) -> None:
+    client = InferenceHTTPClient(
+        api_url=object_detection_service_url,
+        api_key=ROBOFLOW_API_KEY,
+    )
+    client = apply_auth_mode(client, auth_mode)
+
+    # when
+    result = client.run_workflow(
+        specification=UNCONSTRAINED_WORKFLOW_V3,
+        images={
+            "image": dogs_image,
+        },
+        parameters={
+            "api_key": ROBOFLOW_MANAGED_API_KEY,
+            "prompt": "What animals are in the image? Answer in one sentence.",
+        },
+    )
+
+    # then
+    assert len(result) == 1, "Single image given, expected single output"
+    assert set(result[0].keys()) == {"result"}, "Expected all outputs to be delivered"
+    assert isinstance(result[0]["result"], str), "Expected a text answer"
+    assert len(result[0]["result"]) > 0, "Expected a non-empty answer"
+
+
+OBJECT_DETECTION_WORKFLOW_V3 = {
+    "version": "1.0",
+    "inputs": [
+        {"type": "WorkflowImage", "name": "image"},
+        {"type": "WorkflowParameter", "name": "api_key"},
+        {"type": "WorkflowParameter", "name": "classes"},
+    ],
+    "steps": [
+        {
+            "type": "roboflow_core/zai_vlm@v3",
+            "name": "glm",
+            "images": "$inputs.image",
+            "task_type": "object-detection",
+            "classes": "$inputs.classes",
+            "api_key": "$inputs.api_key",
+        },
+    ],
+    "outputs": [
+        {"type": "JsonField", "name": "result", "selector": "$steps.glm.output"},
+        {
+            "type": "JsonField",
+            "name": "predictions",
+            "selector": "$steps.glm.predictions",
+        },
+        {
+            "type": "JsonField",
+            "name": "error_status",
+            "selector": "$steps.glm.error_status",
+        },
+    ],
+}
+
+
+@pytest.mark.flaky(retries=4, delay=1)
+def test_object_detection_workflow_v3(
+    object_detection_service_url: str,
+    dogs_image: np.ndarray,
+    auth_mode: str,
+) -> None:
+    client = InferenceHTTPClient(
+        api_url=object_detection_service_url,
+        api_key=ROBOFLOW_API_KEY,
+    )
+    client = apply_auth_mode(client, auth_mode)
+
+    # when
+    result = client.run_workflow(
+        specification=OBJECT_DETECTION_WORKFLOW_V3,
+        images={
+            "image": dogs_image,
+        },
+        parameters={
+            "api_key": ROBOFLOW_MANAGED_API_KEY,
+            "classes": ["dog"],
+        },
+    )
+
+    # then
+    assert len(result) == 1, "Single image given, expected single output"
+    assert set(result[0].keys()) == {
+        "result",
+        "predictions",
+        "error_status",
+    }, "Expected all outputs to be delivered"
+    assert result[0]["error_status"] is False, "Expected the answer to be decoded"
+    raw_answer = result[0]["result"]
+    detections = result[0]["predictions"]["predictions"]
+    assert len(detections) > 0, f"Expected a detection, model answered: {raw_answer}"
+    # The label text is the live model's choice: an entry without a label decodes
+    # to "unknown". The block's contract is a class name for every decoded box.
+    assert all("class" in e for e in detections), "Expected class names to be decoded"

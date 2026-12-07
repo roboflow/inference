@@ -2,13 +2,13 @@
 #
 # Jetson / JetPack 5.1.1 (L4T r35.2.1, Xavier / older Orin). Build: linux/arm64.
 #
-# JP5's native python is 3.8 (< our >=3.10 floor). The custom base image bakes
+# JP5's native python is 3.8 (below our Python 3.11 minimum). The custom base image bakes
 # python3.12 + CUDA 11.8 + cuDNN + TensorRT 10 + the jetson aarch64 pip index,
 # so we reuse it instead of compiling python ourselves. (Base is built in a
 # separate repo and published to Docker Hub; same base the legacy jp5.1.1 and
 # inference-experimental jp51 images use.)
 #
-# Unlike the jp6 file we DON'T use a fresh uv venv or the pyproject [torch-*]/
+# We don't use a fresh uv venv or the pyproject [torch-*]/
 # [onnx-*] extras: pyproject has no jp5 aarch64 index. Instead we pip the proven
 # aarch64 wheels explicitly into the base's system python, then editable-install
 # our three packages WITHOUT torch/onnx extras so the baked torch is not clobbered
@@ -47,12 +47,14 @@ RUN python -m pip install --no-cache-dir \
 
 # Editable install WITHOUT torch/onnx extras → keeps the aarch64 torch above.
 # [cuda] only adds pycuda (already present) + nvidia-ml-py.
-RUN python -m pip install --no-cache-dir \
+# The constraints stop newer accelerate/python-doctr/torchvision from pulling a CUDA 13 torch.
+RUN printf '%s\n' "torch==2.4.1" "torchvision==0.19.1" "accelerate<1.16" "python-doctr<1.2" > /tmp/jp5-constraints.txt \
+    && python -m pip install --no-cache-dir -c /tmp/jp5-constraints.txt \
         -e ./inference_models \
         -e "./inference_model_manager" \
         -e ./workflows \
         -e ./stream_vision \
-        -e "./inference_server[workflows,otel,redis,enterprise,streams]"
+        -e "./inference_server[workflows,otel,redis,enterprise,streams,databricks]"
 
 COPY docker/entrypoint/run_uvicorn.sh /usr/local/bin/run_uvicorn.sh
 RUN chmod +x /usr/local/bin/run_uvicorn.sh
@@ -75,6 +77,7 @@ ENV ALLOW_WORKFLOWS_FONTS_DOWNLOAD=False \
     ENABLE_PROMETHEUS=True \
     CORE_MODEL_SAM3_ENABLED=False \
     RUNNING_ON_JETSON=True \
+    L4T_VERSION=35.2.1 \
     INFERENCE_MODELS_RFDETR_PREPROCESSOR=base \
     INFERENCE_MODELS_RFDETR_POSTPROCESSOR=base
 

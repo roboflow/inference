@@ -61,6 +61,7 @@ from inference_server.legacy.entities import (
     LMMInferenceRequest,
     Moondream2InferenceRequest,
     ObjectDetectionInferenceRequest,
+    OwlV2TextInferenceRequest,
     PerceptionEncoderImageEmbeddingRequest,
     PerceptionEncoderTextEmbeddingRequest,
     PPOCRInferenceRequest,
@@ -124,6 +125,9 @@ logger = logging.getLogger(__name__)
 _WORKFLOW_SOURCE = "workflow-execution"
 _SAM3_3D_UNAVAILABLE = (
     "SAM3 3D object reconstruction is not available on inference_server"
+)
+_ORIENTED_OBJECT_DETECTION_UNAVAILABLE = (
+    "Native oriented object detection is not available on inference_server"
 )
 
 
@@ -313,6 +317,17 @@ class GatewayModelsProvider:
             confidence=confidence,
         )
         return self._dump(self._run_cv(model_id, request, api_key))
+
+    def run_oriented_object_detection(
+        self,
+        model_id: str,
+        images: List[Any],
+        api_key: Optional[str] = None,
+        confidence: float = 0.5,
+        max_detections: int = 300,
+        class_filter: Optional[List[str]] = None,
+    ) -> List[dict]:
+        raise LegacyHTTPError(501, f"{_ORIENTED_OBJECT_DETECTION_UNAVAILABLE}.")
 
     def run_classification(
         self,
@@ -840,6 +855,24 @@ class GatewayModelsProvider:
         core_model_id = request.model_id
         self.add_model(core_model_id, api_key)
         return self._dump(self._run_ocr(core_model_id, request, api_key))[0]
+
+    def run_owlv2_text(
+        self,
+        model_id: str,
+        images: List[Any],
+        text_prompts: List[str],
+        confidence: float,
+        api_key: Optional[str] = None,
+    ) -> List[dict]:
+        request = OwlV2TextInferenceRequest(
+            model_id=model_id,
+            image=images,
+            text=text_prompts,
+            confidence=confidence,
+            api_key=api_key,
+            source=_WORKFLOW_SOURCE,
+        )
+        return self._dump(self._run_open_vocabulary(model_id, request, api_key))
 
     def run_yolo_world(
         self,

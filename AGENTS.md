@@ -7,7 +7,7 @@ This guide governs the entire repository. If a subfolder provides its own
 Roboflow Inference is a set of Python packages that run computer vision models
 locally and expose them via an HTTP API and command line interface. The repo
 contains the core library, CLI, SDK, and Dockerfiles for building CPU or GPU
-images. Supported Python versions are 3.10–3.13.
+images. Supported Python versions are 3.11–3.13.
 
 ## Project Structure
 - `inference/` – core library with model loading and streaming utilities.
@@ -23,7 +23,7 @@ images. Supported Python versions are 3.10–3.13.
 Create a Python environment and install the repo in editable mode:
 
 ```bash
-conda create -n inference-development python=3.10
+conda create -n inference-development python=3.11
 conda activate inference-development
 pip install -e ./inference_models -e ./workflows -e ./stream_vision -e .
 # optional models
@@ -93,7 +93,7 @@ The repository follows PEP 8 and uses Black (88 characters), isort and flake8.
 - Ensure all relevant tests pass before marking a pull request ready for review.
 - Keep commit messages concise and in the present tense, e.g. "Add model loader".
 - PR descriptions should explain what changed and why, list test commands run,
-  and follow the templates in `.github`.
+  and follow the [PR description rule](.cursor/rules/pr-description.mdc).
 - Update documentation when applicable.
 
 ### Internal contributions (Roboflow team only)
@@ -169,8 +169,9 @@ Read `.cursor/rules/execution-engine-version-changelog.mdc` for engine compatibi
 versioning and release metadata. Maintainers: at release, bump `version` in
 `workflows/pyproject.toml`, the pin in `requirements/requirements.workflows.txt`,
 the hardcoded `roboflow_workflows-<version>-py3-none-any.whl` in
-`.github/workflows/*.yml`, and run `cd workflows && uv lock`. Publishing uses
-`skip-existing`, so an unbumped version is silently not re-published.
+`.github/workflows/*.yml`, and run `cd workflows && uv lock`. Publishing verifies
+existing files against the candidate before uploading missing files; changed
+contents require a new version.
 
 ### Font provisioning
 
@@ -258,8 +259,8 @@ stream_vision/
 `streamvision` is published to PyPI separately from `inference` and pinned by
 `requirements/requirements.streamvision.txt`. Maintainers: at release, bump
 `version` in `stream_vision/pyproject.toml` and the pin, then run
-`cd stream_vision && uv lock`. Publishing uses `skip-existing`, so an unbumped
-version is silently not re-published.
+`cd stream_vision && uv lock`. Publishing verifies existing files against the
+candidate before uploading missing files; changed contents require a new version.
 
 ### Building the wheel
 
@@ -324,10 +325,13 @@ Before editing or reviewing Python code, read:
 
 Also read the following rule when its condition applies:
 
+- `.cursor/rules/trusted-integration-subprocesses.mdc` when adding or changing integration subprocess workers.
+
 - `.cursor/rules/cli-options.mdc` for Python command-line interfaces.
 - `.cursor/rules/pydantic-field-descriptions.mdc` for Pydantic models.
-- `.cursor/rules/pr-description.mdc` when the user requests a Roboflow-format PR
-  body or explicitly names that rule.
+- `.cursor/rules/pr-description.mdc` whenever creating or updating a pull
+  request or drafting its description. This applies by default; an explicit rule
+  mention or request for Roboflow format is not required.
 - `.cursor/rules/execution-engine-version-changelog.mdc` for behavior changes
   under `workflows/roboflow_workflows/execution_engine/`; the subtree
   `AGENTS.md` repeats this routing requirement at the point of use.
