@@ -549,6 +549,15 @@ def prepare_parameters(
 
 
 def validate_native_obb_inputs(step_node: StepNode, parameters: Dict[str, Any]) -> None:
+    """Reject oriented detections on inputs flagged during graph compilation.
+
+    Args:
+        step_node: The receiving step and its marked input names.
+        parameters: Values assembled for this execution.
+
+    Raises:
+        RuntimeInputError: If a marked input contains a native oriented detection.
+    """
     for name in step_node.inputs_requiring_native_obb_check:
         value = parameters[name]
         if step_node.input_data[name].is_compound_input():

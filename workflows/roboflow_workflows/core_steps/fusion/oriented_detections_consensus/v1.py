@@ -60,7 +60,8 @@ class BlockManifest(WorkflowBlockManifest):
                 "Compare native oriented detections on the same image using their "
                 "rotated overlap. Each source contributes at most one vote per object. "
                 "The output keeps the exact ordered corners, front direction and "
-                "identity of the highest-confidence contributor of the selected class."
+                "identity of the highest-confidence contributor of the selected class. "
+                "With multiple sources, class IDs follow the sorted combined class names."
             ),
             "license": "Apache-2.0",
             "block_type": "fusion",
@@ -177,6 +178,25 @@ class OrientedDetectionsConsensusBlockV1(WorkflowBlock):
         presence_confidence_aggregation: AggregationMode,
         detections_merge_confidence_aggregation: AggregationMode,
     ) -> BlockResult:
+        """Combine native detections using overlap in their common image frame.
+
+        Args:
+            predictions_batches: One batch of detections per source.
+            required_votes: Minimum number of sources that must agree.
+            class_aware: Whether matching detections need the same class name.
+            iou_threshold: Minimum rotated overlap for a vote.
+            confidence: Minimum merged confidence for a detection to survive.
+            classes_to_consider: Optional class names to keep before matching.
+            required_objects: Count or per-class counts used to report presence.
+            presence_confidence_aggregation: How to aggregate presence confidence.
+            detections_merge_confidence_aggregation: How to aggregate each object's votes.
+
+        Returns:
+            Consensus detections and object presence for each frame.
+
+        Raises:
+            RuntimeInputError: If source frames or class heading policies conflict.
+        """
         results = []
         for batch in zip(*predictions_batches, strict=True):
             try:
@@ -218,6 +238,15 @@ class OrientedDetectionsConsensusBlockV1(WorkflowBlock):
                         for row in predictions
                     ]
                 )
+                if len(sources) > 1:
+                    class_ids = {
+                        name: index
+                        for index, name in enumerate(sorted(header["class_heading"]))
+                    }
+                    consensus.class_id = np.asarray(
+                        [class_ids[name] for name in consensus["class_name"]],
+                        dtype=int,
+                    )
             else:
                 consensus = _native_obb_in_frame(sources[0][:0], header)
             present, score = check_objects_presence_in_consensus_detections(

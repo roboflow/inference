@@ -22,6 +22,7 @@ from roboflow_workflows.execution_engine.entities.base import (
 )
 
 NATIVE_OBB = "native_obb"
+UNPROJECTABLE_FRAME_ID_KEY = "_native_obb_unprojectable_frame_id"
 CORNERS = "xyxyxyxy"
 _NATIVE_FRAME_KEYS = (
     "image_dimensions",
@@ -433,6 +434,8 @@ def _move_native_obb_perspective_transform_to_root(
     metadata: dict, *, shift_x: float, shift_y: float, root_scale: float = 1.0
 ) -> None:
     """Apply the geometry's inverse scale and root offset to its perspective transform."""
+    if shift_x or shift_y or root_scale != 1.0:
+        metadata.pop(UNPROJECTABLE_FRAME_ID_KEY, None)
     previous = metadata.get(PERSPECTIVE_TRANSFORM_KEY)
     if not metadata.get(NATIVE_OBB) or previous is None:
         return
@@ -454,6 +457,9 @@ def copy_native_source_projection(metadata: dict, image: WorkflowImageData) -> N
         image: Image in which the native predictions were computed.
     """
     projection = image.perspective_transform
+    metadata.pop(UNPROJECTABLE_FRAME_ID_KEY, None)
+    if image.unprojectable_frame_id is not None:
+        metadata[UNPROJECTABLE_FRAME_ID_KEY] = image.unprojectable_frame_id
     if projection is not None or image.source_projection_unavailable:
         metadata[PERSPECTIVE_TRANSFORM_KEY] = projection
     else:
@@ -496,13 +502,14 @@ def merge_native_semantics(first, second):
         Combined frozen class map for native inputs, otherwise None.
 
     Raises:
-        ValueError: For mixed tasks, unavailable or different source mappings,
+        ValueError: For mixed tasks, incompatible image frames,
             or conflicting frozen class capabilities.
     """
     maps = []
     native = []
     projections = []
     unavailable = False
+    local_frames = []
     for prediction in (first, second):
         metadata = (
             prediction.metadata
@@ -512,6 +519,7 @@ def merge_native_semantics(first, second):
         native.append(bool(metadata.get(NATIVE_OBB)))
         maps.append(metadata.get("class_heading"))
         projections.append(metadata.get(PERSPECTIVE_TRANSFORM_KEY))
+        local_frames.append(metadata.get(UNPROJECTABLE_FRAME_ID_KEY))
         unavailable |= PERSPECTIVE_TRANSFORM_KEY in metadata and projections[-1] is None
     if not any(native):
         return None
@@ -520,7 +528,11 @@ def merge_native_semantics(first, second):
             "Native OBB combination requires frozen native semantics on both inputs"
         )
 
-    if unavailable:
+    if unavailable and not (
+        all(projection is None for projection in projections)
+        and local_frames[0] is not None
+        and local_frames[0] == local_frames[1]
+    ):
         raise ValueError(
             "Native OBB inputs must share the same image frame. Their source mapping is unavailable."
         )

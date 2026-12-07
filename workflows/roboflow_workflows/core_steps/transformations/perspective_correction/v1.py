@@ -7,6 +7,7 @@ import supervision as sv
 from pydantic import AliasChoices, ConfigDict, Field
 from roboflow_workflows.core_steps.common.oriented import (
     NATIVE_OBB,
+    UNPROJECTABLE_FRAME_ID_KEY,
     compose_native_source_projection,
 )
 from roboflow_workflows.execution_engine.constants import (
@@ -728,6 +729,8 @@ def correct_detections(
     """
     if detections.metadata.get(NATIVE_OBB):
         detections = detections[:]
+        detections.metadata = dict(detections.metadata)
+        detections.metadata.pop(UNPROJECTABLE_FRAME_ID_KEY, None)
         dimensions = [
             int(round(transformed_rect_height)),
             int(round(transformed_rect_width)),

@@ -1054,8 +1054,18 @@ def test_perspective_correction_maps_cropped_predictions_to_the_source_image(ten
 def test_native_camera_calibration_preserves_local_boxes_without_a_source_mapping(
     fisheye,
 ):
+    from copy import deepcopy
+
     from roboflow_workflows.core_steps.common.entities import StepExecutionMode
+    from roboflow_workflows.core_steps.common.oriented import merge_native_semantics
+    from roboflow_workflows.core_steps.common.utils import (
+        attach_parents_coordinates_to_sv_detections,
+    )
+    from roboflow_workflows.core_steps.transformations.detections_filter.v1 import (
+        OPERATIONS_EXAMPLE,
+    )
     from roboflow_workflows.execution_engine.core import ExecutionEngine
+    from roboflow_workflows.execution_engine.entities.base import WorkflowImageData
 
     class FixtureModel:
         def add_model(self, **_):
@@ -1127,8 +1137,48 @@ def test_native_camera_calibration_preserves_local_boxes_without_a_source_mappin
                 "selector": "$steps.detect.predictions",
             },
             {"type": "JsonField", "name": "preview", "selector": "$steps.draw.image"},
+            {
+                "type": "JsonField",
+                "name": "local",
+                "selector": "$steps.detect.predictions",
+                "coordinates_system": "own",
+            },
+            {
+                "type": "JsonField",
+                "name": "model_image",
+                "selector": "$steps.resize.image",
+            },
         ],
     }
+    for label in ("plane", "stone"):
+        operations = deepcopy(OPERATIONS_EXAMPLE)
+        operations[0]["filter_operation"]["statements"][0]["right_operand"] = {
+            "type": "StaticOperand",
+            "value": [label],
+        }
+        workflow["steps"].append(
+            {
+                "type": "roboflow_core/detections_filter@v1",
+                "name": label,
+                "predictions": "$steps.detect.predictions",
+                "operations": operations,
+            }
+        )
+    workflow["steps"].append(
+        {
+            "type": "roboflow_core/detections_combine@v1",
+            "name": "combine",
+            "prediction_one": "$steps.plane.predictions",
+            "prediction_two": "$steps.stone.predictions",
+        }
+    )
+    workflow["outputs"].append(
+        {
+            "type": "JsonField",
+            "name": "combined",
+            "selector": "$steps.combine.predictions",
+        }
+    )
     engine = ExecutionEngine.init(
         workflow_definition=workflow,
         init_parameters={
@@ -1149,7 +1199,22 @@ def test_native_camera_calibration_preserves_local_boxes_without_a_source_mappin
     assert prediction["perspective_transform"] is None
     roundtrip = serialise_native_obb(native_obb_from_inference(prediction))
     assert roundtrip["perspective_transform"] is None
+    assert serialized["combined"] == prediction
     assert np.any(np.all(result["preview"].numpy_image == [51, 182, 255], axis=-1))
+
+    local = result["local"]
+    image = result["model_image"]
+    other_carrier = WorkflowImageData.copy_and_replace(
+        origin_image_data=image, numpy_image=image.numpy_image.copy()
+    )
+    other = attach_parents_coordinates_to_sv_detections(
+        native_obb_from_inference(response()), other_carrier
+    )
+    if not isinstance(local, sv.Detections):
+        other = native_obb_to_tensor(other)
+    # Equal parent IDs and dimensions do not make two unprojectable carriers the same frame.
+    with pytest.raises(ValueError, match="share the same image frame"):
+        merge_native_semantics(local, other)
 
 
 @pytest.mark.parametrize("initially_empty", [False, True])

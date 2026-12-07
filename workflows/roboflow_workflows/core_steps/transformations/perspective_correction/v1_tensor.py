@@ -47,6 +47,7 @@ import torch
 from pydantic import AliasChoices, ConfigDict, Field
 from roboflow_workflows.core_steps.common.oriented import (
     NATIVE_OBB,
+    UNPROJECTABLE_FRAME_ID_KEY,
     compose_native_source_projection,
 )
 from roboflow_workflows.core_steps.common.tensor_native import (
@@ -1116,6 +1117,7 @@ def _correct_native_detections(
         prediction_type=prediction_type,
     )
     if (detections.image_metadata or {}).get(NATIVE_OBB):
+        corrected.image_metadata.pop(UNPROJECTABLE_FRAME_ID_KEY, None)
         corrected.image_metadata.update(
             native_obb=True,
             class_heading=dict(detections.image_metadata["class_heading"]),

@@ -31,6 +31,13 @@ def requires_native_obb_input_check(
 
     A mixed-kind output can satisfy an ordinary detection input on paper even
     when the value at runtime is native OBB.
+
+    Args:
+        expected: The kinds the receiving input supports.
+        actual: The kinds the producing reference can emit.
+
+    Returns:
+        Whether to reject native detections at the receiving step's runtime boundary.
     """
     expected_names = {_get_kind_name(kind) for kind in expected}
     actual_names = {_get_kind_name(kind) for kind in actual}

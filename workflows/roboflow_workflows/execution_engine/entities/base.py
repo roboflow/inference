@@ -15,6 +15,7 @@ from typing import (
     TypeVar,
     Union,
 )
+from uuid import uuid4
 
 import cv2
 import numpy as np
@@ -365,7 +366,9 @@ class WorkflowImageData:
             else None
         )
         self._video_metadata = video_metadata
-        self._source_projection_unavailable = source_projection_unavailable
+        self._unprojectable_frame_id = (
+            str(uuid4()) if source_projection_unavailable else None
+        )
         self._perspective_transform = (
             None if source_projection_unavailable else perspective_transform
         )
@@ -561,7 +564,16 @@ class WorkflowImageData:
     @property
     def source_projection_unavailable(self) -> bool:
         """Report whether root input pixels can no longer be mapped projectively."""
-        return self._source_projection_unavailable
+        return self._unprojectable_frame_id is not None
+
+    @property
+    def unprojectable_frame_id(self) -> Optional[str]:
+        """Identify this carrier's local frame when source projection is unavailable.
+
+        Returns:
+            An ephemeral identity shared by predictions from this carrier, or None.
+        """
+        return self._unprojectable_frame_id
 
     def compose_source_transform(
         self, transform: np.ndarray

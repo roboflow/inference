@@ -115,7 +115,7 @@ try:
 except WorkflowDefinitionError as error:
     if os.environ["WORKFLOWS_STEP_EXECUTION_MODE"] == "local":
         assert (
-            "the local model provider does not support native oriented detection"
+            "native oriented detection is disabled for local Workflow steps on this server"
             in error.public_message
         )
         assert "compatible remote inference server" in error.public_message

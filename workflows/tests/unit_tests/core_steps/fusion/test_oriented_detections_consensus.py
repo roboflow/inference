@@ -111,7 +111,7 @@ def test_opposing_fronts_vote_without_refitting_or_relabeling_the_winner():
     [prediction] = result["prediction"]["predictions"]
     assert prediction == {
         "class": "object",
-        "class_id": 1,
+        "class_id": 0,
         "confidence": pytest.approx(0.8),
         "detection_id": "second",
         "heading": True,
@@ -200,19 +200,27 @@ def test_near_collinear_edges_use_actual_overlap():
 
 
 def test_winners_from_different_sources_can_have_extra_input_columns():
-    left = native((0, 0.95, "left-object"), (0, 0.7, "left-other"))
-    right = native((0, 0.7, "right-other"), (0, 0.95, "right-object"))
-    for response in (left, right):
-        response["predictions"][0]["obb"][0] = 30
-        response["predictions"][1]["obb"][0] = 96
+    left = native((0, 0.95, "left-forklift"), (0, 0.7, "left-pallet"))
+    right = native((0, 0.7, "right-forklift"), (0, 0.95, "right-pallet"))
+    for response, class_ids in ((left, (0, 1)), (right, (1, 0))):
+        response["class_heading"] = {"forklift": True, "pallet": True}
+        for row, class_name, class_id, x in zip(
+            response["predictions"], ("forklift", "pallet"), class_ids, (30, 96)
+        ):
+            row["class"] = class_name
+            row["class_id"] = class_id
+            row["obb"][0] = x
     left = native_obb_from_inference(left)
     left.data["source_metadata"] = np.array(["left", "left"])
 
     result = run_consensus(left, right)
 
-    assert [row["detection_id"] for row in result["prediction"]["predictions"]] == [
-        "left-object",
-        "right-object",
+    assert [
+        (row["class"], row["class_id"], row["detection_id"])
+        for row in result["prediction"]["predictions"]
+    ] == [
+        ("forklift", 0, "left-forklift"),
+        ("pallet", 1, "right-pallet"),
     ]
 
 

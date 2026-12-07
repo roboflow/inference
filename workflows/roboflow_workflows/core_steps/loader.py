@@ -2224,7 +2224,7 @@ def load_unavailable_blocks() -> Dict[str, str]:
         in WORKFLOW_DISABLED_BLOCK_PATTERNS
     ):
         unavailable["roboflow_core/roboflow_oriented_object_detection_model@v1"] = (
-            "the local model provider does not support native oriented detection. "
+            "native oriented detection is disabled for local Workflow steps on this server. "
             "Run this workflow with remote steps and a compatible remote inference server"
         )
     return unavailable
