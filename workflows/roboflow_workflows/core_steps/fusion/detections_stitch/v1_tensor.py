@@ -14,6 +14,9 @@ from roboflow_workflows.core_steps.common.tensor_native import (
     strip_host_mirror_metadata,
     take_prediction_by_indices,
 )
+from roboflow_workflows.core_steps.fusion.detections_stitch.overlap import (
+    with_nmm as with_legacy_nmm,
+)
 from roboflow_workflows.execution_engine.constants import (
     CLASS_NAMES_KEY,
     DETECTION_ID_KEY,
@@ -783,12 +786,15 @@ def _with_nmm_sv(
             masks = coco_rle_masks_to_numpy_mask(detections.mask)
         else:
             masks = detections.mask.detach().to("cpu").numpy().astype(bool)
-    nmm_output = sv.Detections(
-        xyxy=detections.xyxy.detach().to("cpu").numpy().astype(float),
-        confidence=detections.confidence.detach().to("cpu").numpy().astype(float),
-        class_id=detections.class_id.detach().to("cpu").numpy().astype(int),
-        mask=masks,
-    ).with_nmm(threshold=threshold)
+    nmm_output = with_legacy_nmm(
+        detections=sv.Detections(
+            xyxy=detections.xyxy.detach().to("cpu").numpy().astype(float),
+            confidence=detections.confidence.detach().to("cpu").numpy().astype(float),
+            class_id=detections.class_id.detach().to("cpu").numpy().astype(int),
+            mask=masks,
+        ),
+        threshold=threshold,
+    )
     number_of_detections = len(nmm_output)
     bboxes_metadata = [
         {DETECTION_ID_KEY: str(uuid4())} for _ in range(number_of_detections)

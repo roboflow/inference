@@ -1,0 +1,11 @@
+{
+  "{\"frame_rate\": 15, \"lost_track_buffer\": 3, \"minimum_consecutive_frames\": 1}": "7caedcfb69d45c33c5f2f2f432a160a08c5bec31c64c38d06795d111589cc611",
+  "{\"frame_rate\": 29.97, \"lost_track_buffer\": 3, \"minimum_consecutive_frames\": 1}": "e24753a5ba583b519c390af4a8ffa1b01ea73397d5ee785636a7a08ee0600997",
+  "{\"frame_rate\": 60, \"lost_track_buffer\": 3, \"minimum_consecutive_frames\": 1}": "e24753a5ba583b519c390af4a8ffa1b01ea73397d5ee785636a7a08ee0600997",
+  "{\"frame_rate\": 15, \"lost_track_buffer\": 3, \"minimum_consecutive_frames\": 2}": "80a408777972298560872b2950bbf26b28aec1bd12613ed7e3f5c738a0295b82",
+  "{\"frame_rate\": 29.97, \"lost_track_buffer\": 3, \"minimum_consecutive_frames\": 2}": "e5c4c8e2c0b71e542a1f1adf88a5404cfffe1e085c83f65c25fe0ff7adf3bb40",
+  "{\"frame_rate\": 60, \"lost_track_buffer\": 3, \"minimum_consecutive_frames\": 2}": "e5c4c8e2c0b71e542a1f1adf88a5404cfffe1e085c83f65c25fe0ff7adf3bb40",
+  "{\"frame_rate\": 15, \"lost_track_buffer\": 3, \"minimum_consecutive_frames\": 4}": "04f301c0aa5388011601a6d3c915f9891fdd2055314343a4bcbe2c32df1b7192",
+  "{\"frame_rate\": 29.97, \"lost_track_buffer\": 3, \"minimum_consecutive_frames\": 4}": "aabc16c20521e3c1ac34de89370b9501f4f4c8fe6684b434d8acba7f07c1829e",
+  "{\"frame_rate\": 60, \"lost_track_buffer\": 3, \"minimum_consecutive_frames\": 4}": "aabc16c20521e3c1ac34de89370b9501f4f4c8fe6684b434d8acba7f07c1829e"
+}

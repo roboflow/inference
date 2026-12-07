@@ -2,6 +2,7 @@ from copy import deepcopy
 from typing import Dict, List, Literal, Optional, Type
 
 import supervision as sv
+from inference_sdk._compat.bytetrack import ByteTrack
 from pydantic import Field
 
 from inference.core.workflows.execution_engine.entities.base import (
@@ -75,7 +76,7 @@ class TrackerManifest(WorkflowBlockManifest):
 class TrackerBlock(WorkflowBlock):
 
     def __init__(self):
-        self._trackers: Dict[str, sv.ByteTrack] = {}
+        self._trackers: Dict[str, ByteTrack] = {}
 
     @classmethod
     def get_manifest(cls) -> Type[WorkflowBlockManifest]:
@@ -87,12 +88,12 @@ class TrackerBlock(WorkflowBlock):
         predictions: sv.Detections,
     ) -> BlockResult:
         if metadata.video_identifier not in self._trackers:
-            self._trackers[metadata.video_identifier] = sv.ByteTrack()
+            self._trackers[metadata.video_identifier] = ByteTrack()
         if isinstance(predictions, sv.Detections):
             tracker_input = deepcopy(predictions)
         else:
             # Under ENABLE_TENSOR_DATA_REPRESENTATION predictions is a native
-            # inference_models.Detections; materialise it for sv.ByteTrack.
+            # inference_models.Detections; materialise it for ByteTrack.
             tracker_input = sv.Detections(
                 xyxy=predictions.xyxy.detach().cpu().numpy(),
                 class_id=predictions.class_id.detach().cpu().numpy(),

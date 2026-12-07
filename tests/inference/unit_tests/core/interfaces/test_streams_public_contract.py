@@ -137,7 +137,9 @@ _FROZEN_CONTRACTS = [
     ("InferencePipeline.init_with_custom_logic", "4eef88c0efdabce0"),
     ("Stream.__init__", "ad88b06bfd0ef5aa"),
     ("sinks.display_image", "96a5ac796c31b98a"),
-    ("sinks.render_boxes", "f1d9f447976564cd"),
+    # Supervision 0.33 moves FPSMonitor from utils.video to video.fps; only
+    # the annotation's qualified module path changes, not parameters/defaults.
+    ("sinks.render_boxes", "6afc1bcda5930ad6"),
     ("sinks.render_statistics", "12aa6eb0579b10d5"),
     ("sinks.multi_sink", "bddf797257b579b3"),
     ("sinks.active_learning_sink", "4c5b2c7e4b2c1f03"),

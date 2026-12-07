@@ -49,6 +49,7 @@ from roboflow_workflows.execution_engine.entities.base import (
 from inference_models.models.base.instance_segmentation import InstanceDetections
 from inference_models.models.base.keypoints_detection import KeyPoints
 from inference_models.models.base.object_detection import Detections
+from inference_sdk._compat.bytetrack import ByteTrack
 
 _ORACLE_INDEX_KEY = "__oracle_input_index__"
 
@@ -57,7 +58,7 @@ _ORACLE_INDEX_KEY = "__oracle_input_index__"
 # Oracle (the original round-tripping implementation)
 # --------------------------------------------------------------------------- #
 def _oracle_track(
-    tracker: sv.ByteTrack,
+    tracker: ByteTrack,
     detections: Union[Detections, InstanceDetections],
 ) -> Tuple[Detections, List[int], np.ndarray]:
     """The pre-change implementation: D2H, run ByteTrack, re-upload numpy boxes.
@@ -250,7 +251,7 @@ def _assert_box_parity(
 # --------------------------------------------------------------------------- #
 def _run_v1(builder) -> None:
     block = ByteTrackerBlockV1()
-    oracle_tracker = sv.ByteTrack(frame_rate=1)
+    oracle_tracker = ByteTrack(frame_rate=1)
     for frame_number, boxes in enumerate(_FRAME_BOXES):
         detections = builder(boxes, prefix=f"f{frame_number}")
         produced = block.run(
@@ -289,7 +290,7 @@ def test_v1_all_surviving_frame_reuses_input_tensor_no_reupload() -> None:
 # --------------------------------------------------------------------------- #
 def _run_v2(builder) -> None:
     block = ByteTrackerBlockV2()
-    oracle_tracker = sv.ByteTrack(frame_rate=1)
+    oracle_tracker = ByteTrack(frame_rate=1)
     for frame_number, boxes in enumerate(_FRAME_BOXES):
         detections = builder(boxes, prefix=f"f{frame_number}")
         produced = block.run(
@@ -313,7 +314,7 @@ def test_v2_instance_segmentation_mask_selection() -> None:
 # --------------------------------------------------------------------------- #
 def _run_v3(builder, keypoint_input: bool = False) -> None:
     block = ByteTrackerBlockV3()
-    oracle_tracker = sv.ByteTrack(frame_rate=1)
+    oracle_tracker = ByteTrack(frame_rate=1)
     oracle_cache = _OracleCache(size=16384)
     for frame_number, boxes in enumerate(_FRAME_BOXES):
         raw = builder(boxes, prefix=f"f{frame_number}")

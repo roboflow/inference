@@ -4,6 +4,8 @@ This is the canonical changelog for the `streamvision` package.
 
 ## Unreleased
 
+- Upgrade Supervision to >=0.33.0,<0.34.0 for compact-mask processing.
+
 ## `0.2.1`
 
 ### Added

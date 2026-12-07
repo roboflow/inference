@@ -1,7 +1,7 @@
 """Parity tests for the torch NMM port of the tensor-native detections_stitch
 block.
 
-`_oracle_with_nmm` below is a verbatim copy of the block's NMM branch BEFORE the
+`_oracle_with_nmm` below is a copy of the block's NMM branch BEFORE the
 torch port (dense masks D2H -> sv.Detections.with_nmm on CPU -> re-upload). The
 fuzz suite asserts the new `with_nmm` is value-identical to that oracle: same
 surviving/merged boxes, class ids, confidences and exact bool-equal masks.
@@ -16,6 +16,9 @@ import pytest
 import roboflow_workflows.core_steps.fusion.detections_stitch.v1_tensor as stitch_module
 import supervision as sv
 import torch
+from roboflow_workflows.core_steps.fusion.detections_stitch.overlap import (
+    with_nmm as with_legacy_nmm,
+)
 from roboflow_workflows.core_steps.fusion.detections_stitch.v1_tensor import (
     with_nmm,
     with_nms,
@@ -42,9 +45,10 @@ def _oracle_with_nmm(
     detections: TensorNativeDetections,
     threshold: float,
 ) -> TensorNativeDetections:
-    """Verbatim copy of the pre-port NMM branch of detections_stitch v1_tensor
+    """Copy of the pre-port NMM branch of detections_stitch v1_tensor
     (sv.Detections used as the NMM algorithm, full masks round-tripped through
-    host memory). Serves as the behavioral oracle for the torch port."""
+    host memory). Uses the frozen 0.30 mask-filtering contract; independently checked by the
+    pre-upgrade fixtures in test_overlap_compatibility."""
     if len(detections) == 0:
         return detections
     is_instance_segmentation = isinstance(detections, InstanceDetections)
@@ -54,12 +58,15 @@ def _oracle_with_nmm(
             masks = coco_rle_masks_to_numpy_mask(detections.mask)
         else:
             masks = detections.mask.detach().to("cpu").numpy().astype(bool)
-    nmm_output = sv.Detections(
-        xyxy=detections.xyxy.detach().to("cpu").numpy().astype(float),
-        confidence=detections.confidence.detach().to("cpu").numpy().astype(float),
-        class_id=detections.class_id.detach().to("cpu").numpy().astype(int),
-        mask=masks,
-    ).with_nmm(threshold=threshold)
+    nmm_output = with_legacy_nmm(
+        detections=sv.Detections(
+            xyxy=detections.xyxy.detach().to("cpu").numpy().astype(float),
+            confidence=detections.confidence.detach().to("cpu").numpy().astype(float),
+            class_id=detections.class_id.detach().to("cpu").numpy().astype(int),
+            mask=masks,
+        ),
+        threshold=threshold,
+    )
     number_of_detections = len(nmm_output)
     device = detections.xyxy.device
     xyxy = torch.as_tensor(

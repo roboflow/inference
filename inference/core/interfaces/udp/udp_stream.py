@@ -38,6 +38,7 @@ from inference.core.logger import logger
 from inference.core.registries.roboflow import get_model_type
 from inference.core.version import __version__
 from inference.models.utils import get_model
+from inference_sdk._compat.bytetrack import ByteTrack
 
 
 class UdpStream(BaseInterface):
@@ -86,7 +87,7 @@ class UdpStream(BaseInterface):
         logger.info("Initializing server")
 
         self.frame_count = 0
-        self.byte_tracker = sv.ByteTrack() if use_bytetrack else None
+        self.byte_tracker = ByteTrack() if use_bytetrack else None
         self.use_bytetrack = use_bytetrack
 
         self.stream_id = stream_id

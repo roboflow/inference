@@ -7,6 +7,10 @@ from pydantic import ConfigDict, Field
 from roboflow_workflows.core_steps.common.utils import (
     attach_parents_coordinates_to_sv_detections,
 )
+from roboflow_workflows.core_steps.fusion.detections_stitch.overlap import (
+    with_nmm,
+    with_nms,
+)
 from roboflow_workflows.execution_engine.constants import (
     IMAGE_DIMENSIONS_KEY,
     PARENT_COORDINATES_KEY,
@@ -298,9 +302,9 @@ class DetectionsStitchBlockV1(WorkflowBlock):
         if overlap_filter is OverlapFilter.NONE:
             filtered = merged
         elif overlap_filter is OverlapFilter.NON_MAX_SUPPRESSION:
-            filtered = merged.with_nms(threshold=iou_threshold)
+            filtered = with_nms(detections=merged, threshold=iou_threshold)
         else:
-            filtered = merged.with_nmm(threshold=iou_threshold)
+            filtered = with_nmm(detections=merged, threshold=iou_threshold)
         # Preserve the explicit compact opt-in across stitch. Dense or mixed
         # inputs retain the established dense output contract.
         result = (

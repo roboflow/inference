@@ -44,13 +44,14 @@ from roboflow_workflows.prototypes.block import (
 
 from inference_models.models.base.instance_segmentation import InstanceDetections
 from inference_models.models.base.object_detection import Detections
+from inference_sdk._compat.bytetrack import ByteTrack
 
 OUTPUT_KEY: str = "tracked_detections"
 _INPUT_INDEX_KEY: str = "__byte_tracker_input_index__"
 
 
 def _track_and_recover_indices(
-    tracker: sv.ByteTrack,
+    tracker: ByteTrack,
     detections: Union[Detections, InstanceDetections],
 ) -> "tuple[List[int], np.ndarray]":
     """Run one frame through the (numpy) ByteTrack tracker and recover, in sv
@@ -179,7 +180,7 @@ This block receives an image with video metadata and detection predictions, and 
 
 This block requires detection predictions (object detection or instance segmentation) and an image with embedded video metadata containing frame rate (fps) and video identifier information. The image's video_metadata should include a valid fps value for optimal tracking performance, though the block will assume 30 fps if it is missing. The block maintains tracking state across frames for each video, so it should be used in video workflows where frames are processed sequentially. For optimal tracking performance, detections should be provided consistently across frames. The algorithm works best with stable detection performance and handles temporary detection gaps through the lost_track_buffer mechanism.
 
-Tensor-native note: the underlying `sv.ByteTrack` is numpy-based, so this block materialises only the bounding boxes / class ids / confidences to numpy at the boundary (tagged with a positional index) and runs the tracker. ByteTrack only filters and reorders detections — it never mutates coordinates — so the surviving rows are recovered by index and the ORIGINAL device tensors are sliced with `take_prediction_by_indices` (no GPU re-upload). Instance-segmentation masks follow the same index selection and are preserved (matching the numpy block, which keeps masks via `sv.Detections`). The assigned `tracker_id` is written into `bboxes_metadata` per surviving detection.
+Tensor-native note: the underlying `ByteTrack` is numpy-based, so this block materialises only the bounding boxes / class ids / confidences to numpy at the boundary (tagged with a positional index) and runs the tracker. ByteTrack only filters and reorders detections — it never mutates coordinates — so the surviving rows are recovered by index and the ORIGINAL device tensors are sliced with `take_prediction_by_indices` (no GPU re-upload). Instance-segmentation masks follow the same index selection and are preserved (matching the numpy block, which keeps masks via `sv.Detections`). The assigned `tracker_id` is written into `bboxes_metadata` per surviving detection.
 """
 
 
@@ -275,7 +276,7 @@ class ByteTrackerBlockV2(WorkflowBlock):
     def __init__(
         self,
     ):
-        self._trackers: Dict[str, sv.ByteTrack] = {}
+        self._trackers: Dict[str, ByteTrack] = {}
 
     @classmethod
     def get_manifest(cls) -> Type[WorkflowBlockManifest]:
@@ -293,7 +294,7 @@ class ByteTrackerBlockV2(WorkflowBlock):
         metadata = image.video_metadata
         if metadata.video_identifier not in self._trackers:
             fps = resolve_byte_track_fps(metadata, self.__class__.__name__)
-            self._trackers[metadata.video_identifier] = sv.ByteTrack(
+            self._trackers[metadata.video_identifier] = ByteTrack(
                 track_activation_threshold=track_activation_threshold,
                 lost_track_buffer=lost_track_buffer,
                 minimum_matching_threshold=minimum_matching_threshold,
