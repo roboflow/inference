@@ -635,7 +635,7 @@ class InferencePipelineManager(Process):
             try:
                 self._execute_termination()
             except StreamOperationNotAllowedError as error:
-                # A just-started source can't terminate until it leaves INITIALISING.
+                # Retry if a source rejects termination in its current state.
                 if time.monotonic() > deadline:
                     logger.warning(
                         f"Could not drain pipeline, leaving its host open. Error: {error}"

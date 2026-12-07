@@ -614,13 +614,6 @@ class InferencePipeline:
         stream - so the wait is unbounded: it may last as long as all the
         sources' startups together. Call `join()` afterwards to wait for the
         pipeline workers.
-
-        Raises:
-            StreamOperationNotAllowedError: If a source that just started is
-                still INITIALISING (its capture worker has not yet moved it to
-                RUNNING). Sources not yet terminated remain pending, so the call
-                may be retried. Callers must not assume an immediate return or
-                exception-free cleanup.
         """
         self._stop = True
         if (

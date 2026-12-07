@@ -4,6 +4,12 @@ This is the canonical changelog for the `streamvision` package.
 
 ## Unreleased
 
+### Fixed
+
+- Allow termination of a video source while its capture worker is still
+  initialising, so an inference pipeline can release sources already started
+  when another source fails to open.
+
 ## `0.2.1`
 
 ### Added
