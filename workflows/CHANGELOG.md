@@ -16,6 +16,10 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Fixed
+
+- Preserve tracker IDs when tensor-native Workflows read serialized object detections or RLE instance segmentation predictions.
+
 ## `0.5.1`
 
 Bundled execution engine: `1.20.0`.

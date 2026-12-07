@@ -36,6 +36,7 @@ from roboflow_workflows.execution_engine.constants import (
     RLE_MASK_KEY_IN_INFERENCE_RESPONSE,
     ROOT_PARENT_ID_KEY,
     ROOT_PARENT_ORIGIN_KEY,
+    TRACKER_ID_KEY,
 )
 from roboflow_workflows.execution_engine.entities.base import (
     ImageParentMetadata,
@@ -311,21 +312,25 @@ def _native_detections_from_serialized(
         prediction_type=prediction_type,
         device=WORKFLOWS_IMAGE_TENSOR_DEVICE,
     )
-    _attach_optional_nearest_target_distance(
+    _restore_optional_box_metadata(
         raw_predictions=raw_predictions,
         bboxes_metadata=native_detections.bboxes_metadata,
     )
     return native_detections
 
 
-def _attach_optional_nearest_target_distance(
+def _restore_optional_box_metadata(
     raw_predictions: List[dict],
     bboxes_metadata: Optional[List[dict]],
 ) -> None:
-    if not bboxes_metadata or NEAREST_TARGET_DISTANCE_KEY not in raw_predictions[0]:
+    if not bboxes_metadata:
         return
-    for prediction, entry in zip(raw_predictions, bboxes_metadata):
-        entry[NEAREST_TARGET_DISTANCE_KEY] = prediction[NEAREST_TARGET_DISTANCE_KEY]
+    has_distances = NEAREST_TARGET_DISTANCE_KEY in raw_predictions[0]
+    for prediction, entry in zip(raw_predictions, bboxes_metadata, strict=True):
+        if (tracker_id := prediction.get(TRACKER_ID_KEY)) is not None:
+            entry[TRACKER_ID_KEY] = int(tracker_id)
+        if has_distances:
+            entry[NEAREST_TARGET_DISTANCE_KEY] = prediction[NEAREST_TARGET_DISTANCE_KEY]
 
 
 def _rebuild_instances_rle_masks(
