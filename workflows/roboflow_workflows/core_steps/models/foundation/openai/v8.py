@@ -102,12 +102,12 @@ from roboflow_workflows.core_steps.common.vlm_decoding.oriented_detection import
 from roboflow_workflows.core_steps.common.vlm_reference_examples import (
     MAX_CROPS_PER_LABEL,
     MAX_REFERENCE_EXAMPLES,
-    REFERENCE_EXAMPLES_DESCRIPTION,
+    REFERENCE_EXAMPLES_DESCRIPTION_WITH_ORIENTED,
     REFERENCE_EXAMPLES_EXAMPLE,
-    REFERENCE_EXAMPLES_TASKS,
+    REFERENCE_EXAMPLES_TASKS_WITH_ORIENTED,
     SHARED_REFERENCE_PARTS_CACHE,
     TARGET_IMAGE_INTRO,
-    ReferenceExamples,
+    OrientedReferenceExamples,
     ReferencePartsCache,
     openai_reference_parts_for,
     validate_reference_examples,
@@ -916,15 +916,15 @@ class BlockManifest(WorkflowBlockManifest):
         },
     )
     reference_examples: Optional[
-        Union[Selector(kind=[LIST_OF_VALUES_KIND]), ReferenceExamples]
+        Union[Selector(kind=[LIST_OF_VALUES_KIND]), OrientedReferenceExamples]
     ] = Field(
         default=None,
-        description=REFERENCE_EXAMPLES_DESCRIPTION,
+        description=REFERENCE_EXAMPLES_DESCRIPTION_WITH_ORIENTED,
         examples=[REFERENCE_EXAMPLES_EXAMPLE, "$inputs.reference_examples"],
         json_schema_extra={
             "relevant_for": {
                 "task_type": {
-                    "values": set(REFERENCE_EXAMPLES_TASKS),
+                    "values": set(REFERENCE_EXAMPLES_TASKS_WITH_ORIENTED),
                     "required": False,
                 },
             },
@@ -1096,6 +1096,7 @@ class BlockManifest(WorkflowBlockManifest):
                 task_type=self.task_type,
                 labels=labels,
                 keypoint_skeletons=keypoint_skeletons,
+                with_oriented=True,
             )
         validate_reasoning_level(
             model=effective_model,
@@ -1455,6 +1456,7 @@ def run_openai_prompting(
             task_type=task_type,
             labels=labels,
             keypoint_skeletons=keypoint_skeletons,
+            with_oriented=True,
         )
         reference_parts = openai_reference_parts_for(
             reference_examples,
@@ -1463,6 +1465,7 @@ def run_openai_prompting(
             class_heading=class_heading,
             cache=reference_parts_cache,
             keypoint_skeletons=keypoint_skeletons,
+            with_oriented=True,
         )
 
     openai_prompts = []

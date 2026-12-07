@@ -63,10 +63,11 @@ from roboflow_workflows.core_steps.common.vlm_decoding.keypoint_detection import
 from roboflow_workflows.utils.images import encode_image_to_jpeg_bytes, load_image
 
 REFERENCE_EXAMPLES_TASK = "object-detection"
+REFERENCE_EXAMPLES_TASKS = (REFERENCE_EXAMPLES_TASK, KEYPOINT_DETECTION_TASK)
 ORIENTED_REFERENCE_EXAMPLES_TASK = "oriented-object-detection"
-REFERENCE_EXAMPLES_TASKS = (
-    REFERENCE_EXAMPLES_TASK,
-    KEYPOINT_DETECTION_TASK,
+# For the block versions that also run oriented object detection.
+REFERENCE_EXAMPLES_TASKS_WITH_ORIENTED = (
+    *REFERENCE_EXAMPLES_TASKS,
     ORIENTED_REFERENCE_EXAMPLES_TASK,
 )
 MAX_REFERENCE_EXAMPLES = 10
@@ -155,16 +156,11 @@ REFERENCE_KEYPOINTS_LEGEND = (
 
 REFERENCE_EXAMPLES_DESCRIPTION = (
     "Labeled example images that show the model what each class looks like and how "
-    "tightly it is boxed (object-detection, keypoint-detection and "
-    "oriented-object-detection). Each example is "
+    "tightly it is boxed (object-detection and keypoint-detection). Each example is "
     '`{"image": <URL, base64 or {"type": ..., "value": ...}>, "annotations": '
     '[{"class": ..., "x": ..., "y": ..., "width": ..., "height": ...}]}`, in the '
     "Roboflow prediction format: box centers and sizes in pixels of that example "
-    "image, `class` one of the block's labels. For oriented-object-detection an "
-    "annotation gives its box as `obb` instead: `[center x, center y, width, height, "
-    "angle]` in pixels of the example image, the angle in radians clockwise from +x "
-    "and the width along the heading, as in a prediction of the oriented model block. "
-    "For keypoint-detection, each "
+    "image, `class` one of the block's labels. For keypoint-detection, each "
     'annotation also lists its `keypoints`: `[{"class": <keypoint name>, "x": ..., '
     '"y": ..., "occluded": false}]`, in pixels of the example image, leaving out the '
     "keypoints the instance does not show. Set `occluded` to true for a hidden "
@@ -179,6 +175,13 @@ REFERENCE_EXAMPLES_DESCRIPTION = (
     "annotations, and the keypoints and skeleton edges of all the examples at most "
     f"{MAX_REFERENCE_DRAW_ITEMS} together. A selector can provide the whole list, "
     "but selectors inside an example are not resolved."
+)
+REFERENCE_EXAMPLES_DESCRIPTION_WITH_ORIENTED = (
+    f"{REFERENCE_EXAMPLES_DESCRIPTION} Oriented-object-detection takes examples too. "
+    "There an annotation gives its box as `obb` instead of `x`, `y`, `width` and "
+    "`height`: `[center x, center y, width, height, angle]` in pixels of the example "
+    "image, the angle in radians clockwise from +x and the width along the heading, "
+    "as in a prediction of the oriented model block."
 )
 REFERENCE_EXAMPLES_EXAMPLE = [
     {
@@ -248,18 +251,12 @@ class ReferenceKeypoint(BaseModel):
     )
 
 
-OrientedBoxValues = Annotated[List[float], Field(min_length=5, max_length=5)]
-
-
 class ReferenceAnnotation(BaseModel):
     """One annotation of a reference example, in the Roboflow prediction format.
 
-    Object detection reads the class and the box, keypoint detection also the
-    keypoints, and oriented object detection the class and `obb`, the native
-    `[center x, center y, width, height, angle]` of a prediction; a box given as `obb`
-    alone gets the axis-aligned `x`, `y`, `width` and `height` that contain it. The
-    same list can serve the other tasks, which read other fields of a prediction:
-    `points` or `rle_mask` for instance segmentation, only `class` for
+    Object detection reads the class and the box, and keypoint detection also the
+    keypoints. The same list can serve the other tasks, which read other fields of a
+    prediction: `points` or `rle_mask` for instance segmentation, only `class` for
     classification. Fields a task does not read are ignored, so a whole prediction
     parses as an annotation. For keypoint detection that does not make it a good
     example: see ``ReferenceKeypoint`` on ``confidence`` and ``occluded``.
@@ -282,6 +279,50 @@ class ReferenceAnnotation(BaseModel):
         description="Keypoints of the instance, which keypoint-detection examples "
         "need. A keypoint the instance does not show is left out.",
     )
+
+
+class ReferenceExample(BaseModel):
+    """An example image with every object of the block's labels annotated."""
+
+    image: Union[str, Dict[str, Any]] = Field(
+        description='Image as a URL, a base64 string or `{"type": ..., "value": ...}`.',
+        examples=[{"type": "url", "value": "https://example.com/labeled.jpg"}],
+    )
+    annotations: List[ReferenceAnnotation] = Field(
+        max_length=MAX_REFERENCE_ANNOTATIONS,
+        description="Every object of the block's labels in the image.",
+    )
+
+    @field_validator("image", "annotations", mode="before")
+    @classmethod
+    def _refuse_selectors(cls, value: Any) -> Any:
+        source = value.get("value") if isinstance(value, dict) else value
+        if isinstance(source, str) and source.startswith(SELECTOR_PREFIXES):
+            raise ValueError(
+                "selectors are not resolved inside an example; pass the whole list "
+                "through one, such as `$inputs.reference_examples`"
+            )
+
+        return value
+
+
+ReferenceExamples = Annotated[
+    List[ReferenceExample], Field(max_length=MAX_REFERENCE_EXAMPLES)
+]
+
+
+OrientedBoxValues = Annotated[List[float], Field(min_length=5, max_length=5)]
+
+
+class OrientedReferenceAnnotation(ReferenceAnnotation):
+    """An annotation that oriented object detection can read as well.
+
+    It adds ``obb``, the native ``[center x, center y, width, height, angle]`` of a
+    prediction, which the oriented task reads with the class. A box given as ``obb``
+    alone gets the axis-aligned ``x``, ``y``, ``width`` and ``height`` that contain
+    it, so the other tasks read the same annotation.
+    """
+
     obb: Optional[OrientedBoxValues] = Field(
         default=None,
         description=(
@@ -325,33 +366,17 @@ class ReferenceAnnotation(BaseModel):
         return value
 
 
-class ReferenceExample(BaseModel):
-    """An example image with every object of the block's labels annotated."""
+class OrientedReferenceExample(ReferenceExample):
+    """An example image of a block version that also does oriented object detection."""
 
-    image: Union[str, Dict[str, Any]] = Field(
-        description='Image as a URL, a base64 string or `{"type": ..., "value": ...}`.',
-        examples=[{"type": "url", "value": "https://example.com/labeled.jpg"}],
-    )
-    annotations: List[ReferenceAnnotation] = Field(
+    annotations: List[OrientedReferenceAnnotation] = Field(
         max_length=MAX_REFERENCE_ANNOTATIONS,
         description="Every object of the block's labels in the image.",
     )
 
-    @field_validator("image", "annotations", mode="before")
-    @classmethod
-    def _refuse_selectors(cls, value: Any) -> Any:
-        source = value.get("value") if isinstance(value, dict) else value
-        if isinstance(source, str) and source.startswith(SELECTOR_PREFIXES):
-            raise ValueError(
-                "selectors are not resolved inside an example; pass the whole list "
-                "through one, such as `$inputs.reference_examples`"
-            )
 
-        return value
-
-
-ReferenceExamples = Annotated[
-    List[ReferenceExample], Field(max_length=MAX_REFERENCE_EXAMPLES)
+OrientedReferenceExamples = Annotated[
+    List[OrientedReferenceExample], Field(max_length=MAX_REFERENCE_EXAMPLES)
 ]
 
 
@@ -609,6 +634,7 @@ def validate_reference_examples(
     task_type: str,
     labels: Optional[Sequence[str]],
     keypoint_skeletons: Optional[Dict[str, KeypointSkeleton]] = None,
+    with_oriented: bool = False,
 ) -> List[ReferenceExample]:
     """Validate reference examples against the task and the labels of the block.
 
@@ -616,12 +642,15 @@ def validate_reference_examples(
         value: Manifest literal or resolved selector value; ``None`` and an empty
             list mean no examples.
         task_type: Task the block runs; examples are only supported for
-            object-detection, keypoint-detection and oriented-object-detection.
+            object-detection and keypoint-detection, and with ``with_oriented``
+            for oriented-object-detection too.
         labels: Labels the block returns, or ``None`` when they are only known at
             runtime (a selector).
         keypoint_skeletons: The skeleton of each class, for keypoint-detection, to
             check each instance's keypoints against; ``None`` when the skeletons
             are only known at runtime (a selector).
+        with_oriented: Set by the block versions that run oriented object
+            detection. Their annotations may carry ``obb``, whatever the task.
 
     Returns:
         Parsed examples, empty when there are none.
@@ -636,14 +665,18 @@ def validate_reference_examples(
     if not value:
         return []
 
-    if task_type not in REFERENCE_EXAMPLES_TASKS:
+    supported_tasks = (
+        REFERENCE_EXAMPLES_TASKS_WITH_ORIENTED
+        if with_oriented
+        else REFERENCE_EXAMPLES_TASKS
+    )
+    if task_type not in supported_tasks:
         raise ValueError(
             "`reference_examples` are only supported for the "
-            f"{', '.join(REFERENCE_EXAMPLES_TASKS[:-1])} and "
-            f"{REFERENCE_EXAMPLES_TASKS[-1]} tasks"
+            f"{', '.join(supported_tasks[:-1])} and {supported_tasks[-1]} tasks"
         )
 
-    examples = _parse_reference_examples(value)
+    examples = _parse_reference_examples(value, with_oriented=with_oriented)
     if task_type == ORIENTED_REFERENCE_EXAMPLES_TASK:
         for index, example in enumerate(examples):
             _require_oriented_boxes(example, index=index)
@@ -916,6 +949,7 @@ def gemini_reference_parts_for(
     keypoint_skeletons: Optional[Dict[str, KeypointSkeleton]] = None,
     task_type: str = REFERENCE_EXAMPLES_TASK,
     class_heading: Optional[Mapping[str, bool]] = None,
+    with_oriented: bool = False,
 ) -> List[dict]:
     """Build Gemini content parts for validated examples: boxed images.
 
@@ -931,6 +965,8 @@ def gemini_reference_parts_for(
         keypoint_skeletons: The skeleton of each class, for keypoint detection.
         task_type: Task the examples are for; the oriented task draws rotated boxes.
         class_heading: Which labels have a front, for the oriented task.
+        with_oriented: Set by the block versions that run oriented object
+            detection, whose annotations may carry ``obb`` whatever the task.
 
     Returns:
         Content parts to place before the target image. A cache shares them with
@@ -981,6 +1017,7 @@ def gemini_reference_parts_for(
         skeletons=keypoint_skeletons,
         task_type=task_type,
         class_heading=class_heading,
+        with_oriented=with_oriented,
     )
     return parts
 
@@ -993,6 +1030,7 @@ def openai_reference_parts_for(
     keypoint_skeletons: Optional[Dict[str, KeypointSkeleton]] = None,
     task_type: str = REFERENCE_EXAMPLES_TASK,
     class_heading: Optional[Mapping[str, bool]] = None,
+    with_oriented: bool = False,
 ) -> List[dict]:
     """Build OpenAI Responses API content parts for validated examples: crops.
 
@@ -1008,6 +1046,8 @@ def openai_reference_parts_for(
         task_type: Task the examples are for; the oriented task turns each crop
             upright along its box.
         class_heading: Which labels have a front, for the oriented task.
+        with_oriented: Set by the block versions that run oriented object
+            detection, whose annotations may carry ``obb`` whatever the task.
 
     Returns:
         Content parts to place before the target image. A cache shares them with
@@ -1047,6 +1087,7 @@ def openai_reference_parts_for(
         skeletons=keypoint_skeletons,
         task_type=task_type,
         class_heading=class_heading,
+        with_oriented=with_oriented,
     )
     return parts
 
@@ -1086,9 +1127,14 @@ def with_reference_parts(
     return combined
 
 
-def _parse_reference_examples(value: Optional[Sequence[Any]]) -> List[ReferenceExample]:
+def _parse_reference_examples(
+    value: Optional[Sequence[Any]], *, with_oriented: bool = False
+) -> List[ReferenceExample]:
     if not value:
         return []
+
+    # Without oriented support `obb` is ignored, like any other extra field.
+    example_model = OrientedReferenceExample if with_oriented else ReferenceExample
 
     if not isinstance(value, (list, tuple)):
         raise ValueError("`reference_examples` must be a list of examples")
@@ -1100,11 +1146,11 @@ def _parse_reference_examples(value: Optional[Sequence[Any]]) -> List[ReferenceE
 
     examples = []
     for index, item in enumerate(value):
-        if isinstance(item, ReferenceExample):
+        if isinstance(item, example_model):
             examples.append(item)
             continue
         try:
-            examples.append(ReferenceExample.model_validate(item))
+            examples.append(example_model.model_validate(item))
         except ValidationError as error:
             problems = "; ".join(
                 f"{'.'.join(str(part) for part in detail['loc'])}: {detail['msg']}"
@@ -1339,9 +1385,12 @@ def _reference_parts(
     skeletons: Optional[Dict[str, KeypointSkeleton]] = None,
     task_type: str = REFERENCE_EXAMPLES_TASK,
     class_heading: Optional[Mapping[str, bool]] = None,
+    with_oriented: bool = False,
 ) -> List[dict]:
+    reads_obb = with_oriented or task_type == ORIENTED_REFERENCE_EXAMPLES_TASK
+
     def build() -> List[dict]:
-        built = render(_parse_reference_examples(value))
+        built = render(_parse_reference_examples(value, with_oriented=reads_obb))
         return built
 
     if cache is None:

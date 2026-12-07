@@ -98,6 +98,7 @@ def _crops_of(
         [_example(pixels, [{"class": label, "obb": list(box)}])],
         task_type=ORIENTED,
         labels=[label],
+        with_oriented=True,
     )
     groups = render_example_crops(
         examples,
@@ -135,7 +136,10 @@ def test_validate_reference_examples_fills_the_axis_aligned_box_of_an_obb() -> N
 
     # when
     result = validate_reference_examples(
-        [_example(annotations=[annotation])], task_type=ORIENTED, labels=["boat"]
+        [_example(annotations=[annotation])],
+        task_type=ORIENTED,
+        labels=["boat"],
+        with_oriented=True,
     )
 
     # then
@@ -159,7 +163,10 @@ def test_validate_reference_examples_keeps_the_axis_aligned_box_it_is_given() ->
 
     # when
     result = validate_reference_examples(
-        [_example(annotations=[annotation])], task_type=ORIENTED, labels=["boat"]
+        [_example(annotations=[annotation])],
+        task_type=ORIENTED,
+        labels=["boat"],
+        with_oriented=True,
     )
 
     # then
@@ -183,7 +190,10 @@ def test_validate_reference_examples_reads_an_oriented_prediction() -> None:
 
     # when
     result = validate_reference_examples(
-        [_example(annotations=[prediction])], task_type=ORIENTED, labels=["boat"]
+        [_example(annotations=[prediction])],
+        task_type=ORIENTED,
+        labels=["boat"],
+        with_oriented=True,
     )
 
     # then
@@ -200,7 +210,10 @@ def test_validate_reference_examples_requires_an_obb_for_the_oriented_task() -> 
     # when
     with pytest.raises(ValueError) as error:
         validate_reference_examples(
-            [_example(annotations=annotations)], task_type=ORIENTED, labels=["boat"]
+            [_example(annotations=annotations)],
+            task_type=ORIENTED,
+            labels=["boat"],
+            with_oriented=True,
         )
 
     # then
@@ -217,6 +230,7 @@ def test_validate_reference_examples_does_not_need_an_obb_for_detection() -> Non
         [_example(annotations=[annotation])],
         task_type="object-detection",
         labels=["boat"],
+        with_oriented=True,
     )
 
     # then
@@ -247,7 +261,10 @@ def test_validate_reference_examples_names_a_malformed_obb(
     # when
     with pytest.raises(ValueError) as error:
         validate_reference_examples(
-            [_example(annotations=[annotation])], task_type=task_type, labels=["boat"]
+            [_example(annotations=[annotation])],
+            task_type=task_type,
+            labels=["boat"],
+            with_oriented=True,
         )
 
     # then
@@ -259,7 +276,9 @@ def test_validate_reference_examples_names_a_malformed_obb(
 
 def test_validate_reference_examples_rejects_labels_the_block_does_not_have() -> None:
     with pytest.raises(ValueError, match=r"does not have: \['boat'\]"):
-        validate_reference_examples([_example()], task_type=ORIENTED, labels=["pier"])
+        validate_reference_examples(
+            [_example()], task_type=ORIENTED, labels=["pier"], with_oriented=True
+        )
 
 
 def test_validate_reference_examples_names_every_supported_task() -> None:
@@ -268,7 +287,10 @@ def test_validate_reference_examples_names_every_supported_task() -> None:
         match="object-detection, keypoint-detection and oriented-object-detection tasks",
     ):
         validate_reference_examples(
-            [_example()], task_type="instance-segmentation", labels=["boat"]
+            [_example()],
+            task_type="instance-segmentation",
+            labels=["boat"],
+            with_oriented=True,
         )
 
 
@@ -278,6 +300,7 @@ def test_load_reference_example_keeps_an_oriented_box_whole() -> None:
         [_example(annotations=[{"class": "boat", "obb": [190, 10, 60, 20, 0.5]}])],
         task_type=ORIENTED,
         labels=["boat"],
+        with_oriented=True,
     )
 
     # when
@@ -303,6 +326,7 @@ def test_load_reference_example_reads_the_axis_aligned_box_for_detection() -> No
         [_example(annotations=[annotation])],
         task_type="object-detection",
         labels=["boat"],
+        with_oriented=True,
     )
 
     # when
@@ -331,6 +355,7 @@ def test_load_reference_example_rejects_an_oriented_box_outside_its_image(
         [_example(annotations=[{"class": "boat", "obb": obb}])],
         task_type=ORIENTED,
         labels=["boat"],
+        with_oriented=True,
     )
 
     # when / then
@@ -344,6 +369,7 @@ def test_load_reference_example_accepts_a_box_that_only_crosses_the_image() -> N
         [_example(annotations=[{"class": "boat", "obb": [-20, 50, 100, 8, 0.0]}])],
         task_type=ORIENTED,
         labels=["boat"],
+        with_oriented=True,
     )
 
     # when
@@ -457,7 +483,10 @@ def test_render_example_crops_ranks_oriented_boxes_by_their_own_area() -> None:
         {"class": "boat", "obb": [200, 100, 200, 4, math.radians(45)]},
     ]
     examples = validate_reference_examples(
-        [_example(_white(400, 300), annotations)], task_type=ORIENTED, labels=["boat"]
+        [_example(_white(400, 300), annotations)],
+        task_type=ORIENTED,
+        labels=["boat"],
+        with_oriented=True,
     )
 
     # when
@@ -479,7 +508,10 @@ def test_render_example_crops_puts_the_oriented_boxes_of_the_largest_area_first(
         {"class": "boat", "obb": [100, 250, 100, 40, 0.0]},
     ]
     examples = validate_reference_examples(
-        [_example(_white(400, 300), annotations)], task_type=ORIENTED, labels=["boat"]
+        [_example(_white(400, 300), annotations)],
+        task_type=ORIENTED,
+        labels=["boat"],
+        with_oriented=True,
     )
 
     # when
@@ -501,6 +533,7 @@ def test_oriented_rendering_releases_each_example_image_before_the_next_one_load
         [_example(image=_base64(_white())) for _ in range(3)],
         task_type=ORIENTED,
         labels=["boat"],
+        with_oriented=True,
     )
     loaded = []
     alive_at_each_load = []
@@ -547,6 +580,7 @@ def test_render_boxed_examples_draws_the_oriented_outline_in_the_label_color() -
         [_example(_white(400, 300), annotations)],
         task_type=ORIENTED,
         labels=["boat", "pier"],
+        with_oriented=True,
     )
 
     # when
@@ -581,6 +615,7 @@ def test_render_boxed_examples_marks_the_front_of_a_class_with_a_front() -> None
         [_example(_white(400, 300), [{"class": "boat", "obb": list(boat)}])],
         task_type=ORIENTED,
         labels=["boat"],
+        with_oriented=True,
     )
     heading = (math.cos(boat[4]), math.sin(boat[4]))
     beyond_the_front = (
