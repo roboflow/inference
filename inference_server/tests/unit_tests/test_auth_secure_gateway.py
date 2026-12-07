@@ -112,6 +112,14 @@ def test_direct_lookup_redirect_is_backend_unavailable_and_not_cached(
     assert "k1" not in caplog.text
 
 
+def test_redirect_without_secret_is_a_rejection(no_gateway, monkeypatch):
+    monkeypatch.setattr(configuration, "ROBOFLOW_INTERNAL_SERVICE_SECRET", None)
+    session = RecordingSession(response=_FakeResp(301))
+    monkeypatch.setattr(auth_mod, "_get_session", lambda: session)
+
+    assert asyncio.run(auth_mod.validate_api_key("k1")) == (False, None)
+
+
 def test_wrapped_lookup_never_sends_internal_service_secret(
     session, gateway, monkeypatch
 ):

@@ -412,15 +412,17 @@ async def get_roboflow_workspace_async(api_key: str) -> WorkspaceID:
         )
         full_url = wrap_url(url)
         headers = build_api_key_check_headers(direct_to_api=full_url == url)
+        # A redirect would carry the secret to whatever host it names.
+        follow_redirects = INTERNAL_SERVICE_SECRET_HEADER not in headers
         async with aiohttp.ClientSession() as session:
             async with session.get(
                 URL(full_url, encoded=True),
                 headers=headers,
                 timeout=ROBOFLOW_API_REQUEST_TIMEOUT,
-                # A redirect would carry the secret to whatever host it names.
-                allow_redirects=INTERNAL_SERVICE_SECRET_HEADER not in headers,
+                allow_redirects=follow_redirects,
             ) as response:
-                _raise_for_redirect(response)
+                if not follow_redirects:
+                    _raise_for_redirect(response)
                 try:
                     api_key_safe_raise_for_status_aiohttp(response=response)
                 except Exception as error:
@@ -465,15 +467,17 @@ async def get_serverless_usage_check_async(
         )
         full_url = wrap_url(url)
         headers = build_api_key_check_headers(direct_to_api=full_url == url)
+        # A redirect would carry the secret to whatever host it names.
+        follow_redirects = INTERNAL_SERVICE_SECRET_HEADER not in headers
         async with aiohttp.ClientSession() as session:
             async with session.get(
                 URL(full_url, encoded=True),
                 headers=headers,
                 timeout=ROBOFLOW_API_REQUEST_TIMEOUT,
-                # A redirect would carry the secret to whatever host it names.
-                allow_redirects=INTERNAL_SERVICE_SECRET_HEADER not in headers,
+                allow_redirects=follow_redirects,
             ) as response:
-                _raise_for_redirect(response)
+                if not follow_redirects:
+                    _raise_for_redirect(response)
                 if response.status == 401:
                     return ServerlessUsageCheckResponse(status_code=401)
                 if response.status == 402:
