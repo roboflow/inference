@@ -420,6 +420,7 @@ async def get_roboflow_workspace_async(api_key: str) -> WorkspaceID:
                 # A redirect would carry the secret to whatever host it names.
                 allow_redirects=INTERNAL_SERVICE_SECRET_HEADER not in headers,
             ) as response:
+                _raise_for_redirect(response)
                 try:
                     api_key_safe_raise_for_status_aiohttp(response=response)
                 except Exception as error:
@@ -472,6 +473,7 @@ async def get_serverless_usage_check_async(
                 # A redirect would carry the secret to whatever host it names.
                 allow_redirects=INTERNAL_SERVICE_SECRET_HEADER not in headers,
             ) as response:
+                _raise_for_redirect(response)
                 if response.status == 401:
                     return ServerlessUsageCheckResponse(status_code=401)
                 if response.status == 402:
@@ -2248,6 +2250,17 @@ def build_api_key_check_headers(
             INTERNAL_SERVICE_SECRET_HEADER: ROBOFLOW_INTERNAL_SERVICE_SECRET
         }
     )
+
+
+def _raise_for_redirect(response: aiohttp.ClientResponse) -> None:
+    """Reject a 3xx answer to a request that does not follow redirects.
+
+    The error text names only the status, never the URL, which holds the key.
+    """
+    if 300 <= response.status < 400:
+        raise RoboflowAPIUnsuccessfulRequestError(
+            f"Unexpected redirect from Roboflow API (status {response.status})."
+        )
 
 
 def build_roboflow_api_headers(

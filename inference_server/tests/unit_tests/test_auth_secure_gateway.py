@@ -96,6 +96,22 @@ def test_direct_lookup_sends_internal_service_secret(session, no_gateway, monkey
     ]
 
 
+def test_direct_lookup_redirect_is_backend_unavailable_and_not_cached(
+    no_gateway, monkeypatch, caplog
+):
+    monkeypatch.setattr(configuration, "ROBOFLOW_INTERNAL_SERVICE_SECRET", "s3cret")
+    session = RecordingSession(response=_FakeResp(301))
+    monkeypatch.setattr(auth_mod, "_get_session", lambda: session)
+
+    with caplog.at_level(logging.WARNING):
+        with pytest.raises(AuthBackendUnavailable):
+            asyncio.run(auth_mod.validate_api_key("k1"))
+
+    assert auth_mod._cache == {}
+    assert "301" in caplog.text
+    assert "k1" not in caplog.text
+
+
 def test_wrapped_lookup_never_sends_internal_service_secret(
     session, gateway, monkeypatch
 ):

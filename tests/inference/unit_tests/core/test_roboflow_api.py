@@ -5981,6 +5981,32 @@ async def test_get_serverless_usage_check_async_without_secret_sends_no_secret()
     assert allow_redirects is True
 
 
+@mock.patch.object(roboflow_api, "ROBOFLOW_INTERNAL_SERVICE_SECRET", "s3cret")
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "path,call",
+    [
+        ("/", get_roboflow_workspace_async),
+        ("/serverless/usage-check", get_serverless_usage_check_async),
+    ],
+)
+async def test_key_check_redirect_raises_without_the_url(path, call) -> None:
+    url = f"{API_BASE_URL}{path}?api_key=my_api_key&nocache=true"
+    with aioresponses() as request_mock:
+        request_mock.get(
+            url,
+            status=301,
+            headers={"Location": "https://elsewhere.example/"},
+            body="<html>moved</html>",
+            content_type="text/html",
+        )
+        with pytest.raises(RoboflowAPIUnsuccessfulRequestError) as error:
+            await call(api_key="my_api_key")
+
+    assert "301" in str(error.value)
+    assert "my_api_key" not in str(error.value)
+
+
 @mock.patch.object(url_utils, "SECURE_GATEWAY", SECURE_GATEWAY_HOST)
 @mock.patch.object(roboflow_api, "ROBOFLOW_INTERNAL_SERVICE_SECRET", "s3cret")
 @pytest.mark.asyncio

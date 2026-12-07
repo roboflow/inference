@@ -176,6 +176,13 @@ async def _validate_uncached(
                 raise AuthBackendUnavailable(
                     f"auth backend returned status {resp.status}"
                 )
+            if 300 <= resp.status < 400:
+                # Redirects are not followed; a 3xx is a backend problem,
+                # not a rejected key.
+                logger.warning("Auth validation got redirect status %s", resp.status)
+                raise AuthBackendUnavailable(
+                    f"auth backend returned status {resp.status}"
+                )
             if resp.status != 200:
                 return _store(key_hash, valid=False)
 

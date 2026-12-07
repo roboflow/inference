@@ -230,6 +230,17 @@ def test_usage_check_without_secret_sends_no_secret_header(
     assert kwargs["allow_redirects"] is True
 
 
+def test_usage_check_redirect_is_an_uncached_error(client, platform, monkeypatch):
+    monkeypatch.setattr(configuration, "ROBOFLOW_INTERNAL_SERVICE_SECRET", "s3cret")
+    platform.answer = (301, {})
+
+    first = client.get("/some/route?api_key=k")
+    second = client.get("/some/route?api_key=k")
+
+    assert first.status_code == second.status_code == 500
+    assert len(platform.calls) == 2
+
+
 def test_usage_check_through_secure_gateway_never_sends_secret(
     client, platform, monkeypatch
 ):
