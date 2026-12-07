@@ -79,6 +79,35 @@ def test_wrapped_lookup_goes_through_the_gateway(session, gateway):
     assert proxied == f"{API_BASE}/?api_key=k1&nocache=true"
 
 
+def test_direct_lookup_sends_internal_service_secret(session, no_gateway, monkeypatch):
+    monkeypatch.setattr(configuration, "ROBOFLOW_INTERNAL_SERVICE_SECRET", "s3cret")
+
+    asyncio.run(auth_mod.validate_api_key("k1"))
+
+    assert session.requests == [
+        (
+            f"{API_BASE}/",
+            {
+                "params": {"api_key": "k1", "nocache": "true"},
+                "headers": {"X-Roboflow-Internal-Service-Secret": "s3cret"},
+                "allow_redirects": False,
+            },
+        )
+    ]
+
+
+def test_wrapped_lookup_never_sends_internal_service_secret(
+    session, gateway, monkeypatch
+):
+    monkeypatch.setattr(configuration, "ROBOFLOW_INTERNAL_SERVICE_SECRET", "s3cret")
+
+    asyncio.run(auth_mod.validate_api_key("k1", through_secure_gateway=True))
+
+    ((url, kwargs),) = session.requests
+    assert str(url).startswith(f"{GATEWAY}/proxy?url=")
+    assert "headers" not in kwargs
+
+
 def test_wrapped_lookup_is_identical_to_direct_without_a_gateway(session, no_gateway):
     asyncio.run(auth_mod.validate_api_key("k1", through_secure_gateway=True))
 

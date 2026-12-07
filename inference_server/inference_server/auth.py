@@ -109,7 +109,13 @@ def _lookup_request(
 ) -> tuple[Any, dict[str, Any], bool]:
     base_url = f"{API_BASE_URL}/"
     params = {"api_key": api_key, "nocache": "true"}
-    direct_request = (base_url, {"params": params}, False)
+    direct_kwargs: dict[str, Any] = {"params": params}
+    secret_headers = platform_http.internal_service_secret_headers(direct_to_api=True)
+    if secret_headers:
+        direct_kwargs["headers"] = secret_headers
+        # A redirect would carry the secret to whatever host it names.
+        direct_kwargs["allow_redirects"] = False
+    direct_request = (base_url, direct_kwargs, False)
     if not through_secure_gateway:
         return direct_request
 

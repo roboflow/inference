@@ -185,6 +185,7 @@ NOT_FOUND_ERROR_MESSAGE = (
 
 ROBOFLOW_INFERENCE_VERSION_HEADER = "X-Roboflow-Inference-Version"
 ALLOW_CHUNKED_RESPONSE_HEADER = "X-Allow-Chunked"
+INTERNAL_SERVICE_SECRET_HEADER = "X-Roboflow-Internal-Service-Secret"
 # Seconds this client waits for an API proxy call. The proxy keeps waiting on the
 # model provider for up to a little less than that, so a deployment that waits
 # longer (ROBOFLOW_API_PROXY_REQUEST_TIMEOUT) gets answers that take longer.
@@ -405,18 +406,19 @@ async def get_roboflow_workspace_async(api_key: str) -> WorkspaceID:
             "Cannot fetch workspace - OFFLINE_MODE is enabled."
         )
     try:
-        headers = build_roboflow_api_headers()
-        full_url = wrap_url(
-            _add_params_to_url(
-                url=f"{API_BASE_URL}/",
-                params=[("api_key", api_key), ("nocache", "true")],
-            )
+        url = _add_params_to_url(
+            url=f"{API_BASE_URL}/",
+            params=[("api_key", api_key), ("nocache", "true")],
         )
+        full_url = wrap_url(url)
+        headers = build_api_key_check_headers(direct_to_api=full_url == url)
         async with aiohttp.ClientSession() as session:
             async with session.get(
                 URL(full_url, encoded=True),
                 headers=headers,
                 timeout=ROBOFLOW_API_REQUEST_TIMEOUT,
+                # A redirect would carry the secret to whatever host it names.
+                allow_redirects=INTERNAL_SERVICE_SECRET_HEADER not in headers,
             ) as response:
                 try:
                     api_key_safe_raise_for_status_aiohttp(response=response)
@@ -456,18 +458,19 @@ async def get_serverless_usage_check_async(
             "Cannot run serverless usage check - OFFLINE_MODE is enabled."
         )
     try:
-        headers = build_roboflow_api_headers()
-        full_url = wrap_url(
-            _add_params_to_url(
-                url=f"{API_BASE_URL}/serverless/usage-check",
-                params=[("api_key", api_key), ("nocache", "true")],
-            )
+        url = _add_params_to_url(
+            url=f"{API_BASE_URL}/serverless/usage-check",
+            params=[("api_key", api_key), ("nocache", "true")],
         )
+        full_url = wrap_url(url)
+        headers = build_api_key_check_headers(direct_to_api=full_url == url)
         async with aiohttp.ClientSession() as session:
             async with session.get(
                 URL(full_url, encoded=True),
                 headers=headers,
                 timeout=ROBOFLOW_API_REQUEST_TIMEOUT,
+                # A redirect would carry the secret to whatever host it names.
+                allow_redirects=INTERNAL_SERVICE_SECRET_HEADER not in headers,
             ) as response:
                 if response.status == 401:
                     return ServerlessUsageCheckResponse(status_code=401)
@@ -2221,6 +2224,30 @@ def get_extra_weights_provider_headers(
     if ROBOFLOW_INTERNAL_SERVICE_SECRET:
         headers["X-Roboflow-Internal-Service-Secret"] = ROBOFLOW_INTERNAL_SERVICE_SECRET
     return build_roboflow_api_headers(explicit_headers=headers)
+
+
+def build_api_key_check_headers(
+    direct_to_api: bool,
+) -> Dict[str, Union[str, List[str]]]:
+    """Build the Roboflow API headers for a caller's API key lookup.
+
+    Adds the internal service secret when one is configured and the request
+    goes straight to ``API_BASE_URL``. The secret is never sent through
+    ``SECURE_GATEWAY``.
+
+    Args:
+        direct_to_api: Whether the request goes straight to ``API_BASE_URL``.
+
+    Returns:
+        The Roboflow API headers, with the internal service secret when set.
+    """
+    if not (ROBOFLOW_INTERNAL_SERVICE_SECRET and direct_to_api):
+        return build_roboflow_api_headers()
+    return build_roboflow_api_headers(
+        explicit_headers={
+            INTERNAL_SERVICE_SECRET_HEADER: ROBOFLOW_INTERNAL_SERVICE_SECRET
+        }
+    )
 
 
 def build_roboflow_api_headers(
