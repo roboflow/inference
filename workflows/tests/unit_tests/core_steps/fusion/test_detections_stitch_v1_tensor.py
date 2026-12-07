@@ -1,7 +1,7 @@
 """Parity tests for the torch NMM port of the tensor-native detections_stitch
 block.
 
-`_oracle_with_nmm` below is a copy of the block's NMM branch BEFORE the
+`_oracle_with_nmm` below is a verbatim copy of the block's NMM branch BEFORE the
 torch port (dense masks D2H -> sv.Detections.with_nmm on CPU -> re-upload). The
 fuzz suite asserts the new `with_nmm` is value-identical to that oracle: same
 surviving/merged boxes, class ids, confidences and exact bool-equal masks.
@@ -16,9 +16,6 @@ import pytest
 import roboflow_workflows.core_steps.fusion.detections_stitch.v1_tensor as stitch_module
 import supervision as sv
 import torch
-from roboflow_workflows.core_steps.fusion.detections_stitch.overlap import (
-    with_nmm as with_legacy_nmm,
-)
 from roboflow_workflows.core_steps.fusion.detections_stitch.v1_tensor import (
     with_nmm,
     with_nms,
@@ -45,10 +42,9 @@ def _oracle_with_nmm(
     detections: TensorNativeDetections,
     threshold: float,
 ) -> TensorNativeDetections:
-    """Copy of the pre-port NMM branch of detections_stitch v1_tensor
+    """Verbatim copy of the pre-port NMM branch of detections_stitch v1_tensor
     (sv.Detections used as the NMM algorithm, full masks round-tripped through
-    host memory). Uses the frozen 0.30 mask-filtering contract; independently checked by the
-    pre-upgrade fixtures in test_overlap_compatibility."""
+    host memory). Serves as the behavioral oracle for the torch port."""
     if len(detections) == 0:
         return detections
     is_instance_segmentation = isinstance(detections, InstanceDetections)
@@ -58,15 +54,12 @@ def _oracle_with_nmm(
             masks = coco_rle_masks_to_numpy_mask(detections.mask)
         else:
             masks = detections.mask.detach().to("cpu").numpy().astype(bool)
-    nmm_output = with_legacy_nmm(
-        detections=sv.Detections(
-            xyxy=detections.xyxy.detach().to("cpu").numpy().astype(float),
-            confidence=detections.confidence.detach().to("cpu").numpy().astype(float),
-            class_id=detections.class_id.detach().to("cpu").numpy().astype(int),
-            mask=masks,
-        ),
-        threshold=threshold,
-    )
+    nmm_output = sv.Detections(
+        xyxy=detections.xyxy.detach().to("cpu").numpy().astype(float),
+        confidence=detections.confidence.detach().to("cpu").numpy().astype(float),
+        class_id=detections.class_id.detach().to("cpu").numpy().astype(int),
+        mask=masks,
+    ).with_nmm(threshold=threshold)
     number_of_detections = len(nmm_output)
     device = detections.xyxy.device
     xyxy = torch.as_tensor(
@@ -620,6 +613,7 @@ def test_nmm_torch_port_overlapping_mask_boxes_without_shared_pixels(
 
     # then
     _assert_same_result(result=result, expected=expected)
+    assert len(result) == 2  # Even threshold zero requires shared foreground pixels.
 
 
 @pytest.mark.parametrize("device", DEVICES)
@@ -714,13 +708,13 @@ def test_nmm_torch_port_all_masks_full_frame(
 
 
 @pytest.mark.parametrize("device", DEVICES)
-def test_nmm_torch_port_counts_rounded_like_sv_at_2_pow_24_pixels(
+def test_nmm_torch_port_avoids_area_sum_rounding_at_2_pow_24_pixels(
     device: str, monkeypatch
 ) -> None:
     # given: exactly 2**24 pixels, the largest frame supervision counts in
-    # float32. The areas add up to 2**25 - 3, which float32 rounds to
-    # 2**25 - 4, so supervision's IoU is (2**24 - 3) / (2**24 - 1) while the
-    # exact one is (2**24 - 3) / 2**24; the threshold lies between the two.
+    # float32. Summing both areas before subtraction would round 2**25 - 3
+    # to 2**25 - 4 and wrongly merge this pair. Supervision 0.33 subtracts
+    # first, keeping the union exact; this threshold must leave two masks.
     masks = np.ones((2, 4096, 4096), dtype=bool)
     masks[0, 0, 0] = False
     masks[1, 1, 1:3] = False
@@ -740,7 +734,7 @@ def test_nmm_torch_port_counts_rounded_like_sv_at_2_pow_24_pixels(
 
     # then
     _assert_same_result(result=result, expected=expected)
-    assert len(result) == 1
+    assert len(result) == 2
 
 
 @pytest.mark.parametrize("device", DEVICES)

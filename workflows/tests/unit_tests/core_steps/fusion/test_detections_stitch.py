@@ -995,16 +995,17 @@ def _two_mask_crop(mask_a: np.ndarray, mask_b: np.ndarray) -> sv.Detections:
 
 @pytest.mark.parametrize(
     "iou_threshold, expected_kept",
-    [(0.29, 1), (0.3, 2), (0.31, 2)],
+    [(0.29, 1), (0.3, 1), (0.31, 2)],
 )
-def test_detections_stitch_nms_keeps_both_masks_when_iou_equals_threshold(
+def test_detections_stitch_nms_uses_supervision_033_mask_precision(
     iou_threshold: float,
     expected_kept: int,
 ) -> None:
-    """Intersection 30, union 100: the mask IoU is exactly 0.3. NMS suppresses
-    on IoU > threshold, so at 0.3 both detections stay. Dense float32 IoU gave
-    0.30000001 and suppressed one; that rounding artifact must not come back,
-    whichever mask representation supervision uses internally."""
+    """0.33 aligns compact and dense precision: 30/100 becomes 0.30000001.
+
+    At threshold 0.3 this now suppresses one detection, matching upstream NMS.
+    The pre-upgrade compact path kept both using an exact float64 ratio.
+    """
     # given
     block = DetectionsStitchBlockV1()
     reference_image = make_test_image(width=10, height=10)
@@ -1041,16 +1042,17 @@ def test_detections_stitch_nms_keeps_both_masks_when_iou_equals_threshold(
 
 @pytest.mark.parametrize(
     "iou_threshold, expected_kept",
-    [(0.69, 1), (0.7, 1), (0.71, 2)],
+    [(0.69, 1), (0.7, 2), (0.71, 2)],
 )
-def test_detections_stitch_nmm_merges_masks_when_iou_equals_threshold(
+def test_detections_stitch_nmm_uses_supervision_033_mask_precision(
     iou_threshold: float,
     expected_kept: int,
 ) -> None:
-    """A 70-pixel mask inside a 100-pixel mask: the mask IoU is exactly 0.7.
-    NMM merges on IoU >= threshold, so at 0.7 the two become one. Dense float32
-    IoU gave 0.69999999 and kept them apart; that rounding artifact must not
-    come back, whichever mask representation supervision uses internally."""
+    """0.33 aligns compact and dense precision: 70/100 becomes 0.69999999.
+
+    At threshold 0.7 this now keeps both detections, matching upstream NMM.
+    The pre-upgrade compact path merged them using an exact float64 ratio.
+    """
     # given
     block = DetectionsStitchBlockV1()
     reference_image = make_test_image(width=10, height=10)

@@ -16,7 +16,7 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
-- Upgrade Supervision to 0.33 for compact NMM unions; retain legacy ByteTrack v1–v3 and Stitch overlap results, and use the supported Florence-2 parser.
+- Upgrade Supervision to 0.33 for compact NMM unions; retain legacy ByteTrack v1–v3, adopt upstream NMS/NMM overlap rules (including tensor execution), and use the supported Florence-2 parser.
 
 ## `0.5.1`
 

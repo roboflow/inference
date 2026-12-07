@@ -14,9 +14,6 @@ from roboflow_workflows.core_steps.common.tensor_native import (
     strip_host_mirror_metadata,
     take_prediction_by_indices,
 )
-from roboflow_workflows.core_steps.fusion.detections_stitch.overlap import (
-    with_nmm as with_legacy_nmm,
-)
 from roboflow_workflows.execution_engine.constants import (
     CLASS_NAMES_KEY,
     DETECTION_ID_KEY,
@@ -786,15 +783,12 @@ def _with_nmm_sv(
             masks = coco_rle_masks_to_numpy_mask(detections.mask)
         else:
             masks = detections.mask.detach().to("cpu").numpy().astype(bool)
-    nmm_output = with_legacy_nmm(
-        detections=sv.Detections(
-            xyxy=detections.xyxy.detach().to("cpu").numpy().astype(float),
-            confidence=detections.confidence.detach().to("cpu").numpy().astype(float),
-            class_id=detections.class_id.detach().to("cpu").numpy().astype(int),
-            mask=masks,
-        ),
-        threshold=threshold,
-    )
+    nmm_output = sv.Detections(
+        xyxy=detections.xyxy.detach().to("cpu").numpy().astype(float),
+        confidence=detections.confidence.detach().to("cpu").numpy().astype(float),
+        class_id=detections.class_id.detach().to("cpu").numpy().astype(int),
+        mask=masks,
+    ).with_nmm(threshold=threshold)
     number_of_detections = len(nmm_output)
     bboxes_metadata = [
         {DETECTION_ID_KEY: str(uuid4())} for _ in range(number_of_detections)
@@ -850,10 +844,10 @@ def _with_nmm_dense_masks_torch(
     """Mask-based NMM equivalent to `sv.Detections.with_nmm` (class-aware, IoU
     metric) that never ships the dense (N, H, W) masks through host memory.
 
-    supervision semantics replicated exactly (from supervision 0.30.6 sources):
+    Supervision 0.33 semantics replicated on-device:
 
-    * grouping decisions run on the masks at their native resolution (0.30
-      ignores `mask_dimension`; nothing is resized);
+    * grouping decisions run on the masks at their native resolution, without
+      resizing; absorption requires positive IoU at or above the threshold;
     * per class id (ascending `np.unique` order), detections are seeded by
       descending confidence (`scores.argsort()` pop-from-the-back) and the
       merge candidate is the *union* of already-absorbed masks; absorption is
@@ -861,7 +855,7 @@ def _with_nmm_dense_masks_torch(
       (`sv..._group_overlapping_masks`);
     * IoU arithmetic mirrors `sv..._mask_iou_batch_split`: intersection counts
       and areas in float32 (float64 when a mask has more than 2**24 pixels, as
-      in supervision), `union = area_a + area_b - inter` in that dtype,
+      in supervision), `union = area_a + (area_b - inter)` in that dtype,
       division into a float64 zeros buffer where union != 0. The counts are
       taken on device as integers and converted on host: supervision's counts
       are integers that its counting dtype holds exactly, so the conversion
@@ -1128,7 +1122,7 @@ def _group_overlapping_masks_greedy(
                     member_global_ids=global_indices[candidate_group],
                     remaining_global_ids=remaining_global,
                 )
-            above_threshold = ious >= iou_threshold
+            above_threshold = (ious > 0) & (ious >= iou_threshold)
             if not above_threshold.any():
                 break
             above_idx = order[above_threshold]
@@ -1148,7 +1142,9 @@ def _mask_ious_like_supervision(
     supervision's counting dtype."""
     # Same arithmetic as sv._mask_iou_batch_split: union in the counting
     # dtype, division into a float64 zeros buffer where union != 0.
-    union_area = areas + candidate_area - intersection_vector
+    # Subtract first, as in Supervision 0.33: the sum of the two areas can
+    # exceed float32's exact integer range even when the union fits.
+    union_area = areas + (candidate_area - intersection_vector)
     ious = np.divide(
         intersection_vector,
         union_area,

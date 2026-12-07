@@ -31,19 +31,10 @@ def _benchmark() -> None:
         class_id=np.zeros(128, dtype=int),
         data={"source": np.arange(128)},
     )
-    if sv.__version__ == "0.30.9":
-        operation = lambda: detections.with_nmm(threshold=0.5)
-    else:
-        from roboflow_workflows.core_steps.fusion.detections_stitch.overlap import (
-            with_nmm,
-        )
-
-        operation = lambda: with_nmm(detections, threshold=0.5)
-
     gc.collect()
     tracemalloc.start()
     start = time.perf_counter()
-    output = operation()
+    output = detections.with_nmm(threshold=0.5)
     elapsed = time.perf_counter() - start
     _, peak = tracemalloc.get_traced_memory()
     tracemalloc.stop()
