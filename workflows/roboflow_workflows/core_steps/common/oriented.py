@@ -12,8 +12,17 @@ from dataclasses import replace
 import cv2
 import numpy as np
 import supervision as sv
+from roboflow_workflows.execution_engine.constants import (
+    PERSPECTIVE_TRANSFORM_KEY,
+    ROOT_PARENT_COORDINATES_KEY,
+)
+from roboflow_workflows.execution_engine.entities.base import (
+    WorkflowImageData,
+    compose_perspective_transform,
+)
 
 NATIVE_OBB = "native_obb"
+UNPROJECTABLE_FRAME_ID_KEY = "_native_obb_unprojectable_frame_id"
 CORNERS = "xyxyxyxy"
 _NATIVE_FRAME_KEYS = (
     "image_dimensions",
@@ -26,6 +35,40 @@ _NATIVE_FRAME_KEYS = (
     "scaling_relative_to_parent",
     "scaling_relative_to_root_parent",
 )
+
+
+def is_native_obb(detections: object, *, include_wire_format: bool = False) -> bool:
+    """Identify native oriented detections, including empty predictions.
+
+    Args:
+        detections: A value that may carry native oriented detections.
+        include_wire_format: Also recognize response dictionaries by their task type.
+
+    Returns:
+        Whether the value carries native oriented detections.
+    """
+    if isinstance(detections, dict):
+        return (
+            include_wire_format
+            and detections.get("task_type") == "oriented-object-detection"
+        )
+
+    if isinstance(detections, sv.Detections):
+        return bool(
+            detections.metadata.get(NATIVE_OBB)
+            or np.any(detections.data.get(NATIVE_OBB, False))
+        )
+
+    from inference_models.models.base.instance_segmentation import InstanceDetections
+    from inference_models.models.base.object_detection import Detections
+
+    return isinstance(detections, (Detections, InstanceDetections)) and (
+        bool((detections.image_metadata or {}).get(NATIVE_OBB))
+        or any(
+            (row or {}).get(NATIVE_OBB, False)
+            for row in (detections.bboxes_metadata or [])
+        )
+    )
 
 
 def _corners(obb):
@@ -152,6 +195,25 @@ def native_obb_from_inference(response):
     if parent_ids and all(parent_ids):
         result.data["parent_id"] = np.asarray(parent_ids, dtype=str)
 
+    perspective = response.get(PERSPECTIVE_TRANSFORM_KEY)
+    if PERSPECTIVE_TRANSFORM_KEY in response and perspective is None:
+        result.metadata[PERSPECTIVE_TRANSFORM_KEY] = None
+    elif perspective is not None:
+        coefficients = np.asarray(perspective, dtype=np.float64)
+        if coefficients.shape != (9,) or not np.isfinite(coefficients).all():
+            raise ValueError(
+                "Native OBB perspective transform requires nine finite values"
+            )
+
+        transform = coefficients.reshape(3, 3)
+        # A one-pixel perspective output can be singular and still carry zero boxes.
+        if rows and np.linalg.slogdet(transform)[0] == 0:
+            raise ValueError("Native OBB perspective transform must be invertible")
+
+        result.metadata[PERSPECTIVE_TRANSFORM_KEY] = compose_perspective_transform(
+            transform, previous=None
+        )
+
     result = _native_obb_to_sv(result)
     return result
 
@@ -209,6 +271,12 @@ def serialise_native_obb(detections):
         "task_type": "oriented-object-detection",
         "class_heading": class_heading,
     }
+    if PERSPECTIVE_TRANSFORM_KEY in detections.metadata:
+        perspective = detections.metadata[PERSPECTIVE_TRANSFORM_KEY]
+        result[PERSPECTIVE_TRANSFORM_KEY] = (
+            None if perspective is None else list(perspective)
+        )
+
     return result
 
 
@@ -239,9 +307,10 @@ def deserialize_native_obb(parameter, detections):
         rows = detections["predictions"]
         for prefix in ("parent", "root_parent"):
             key = f"{prefix}_id"
-            result.data.setdefault(
-                key, np.asarray([row.get(key, parameter) for row in rows], dtype=str)
-            )
+            identities = [row.get(key) for row in rows]
+            # A parameter name identifies the input slot, not the image frame.
+            if identities and all(identities):
+                result.data[key] = np.asarray(identities, dtype=str)
             _attach_parent_coordinates_and_dimensions(
                 parameter=parameter,
                 raw_detections=rows,
@@ -361,6 +430,67 @@ def _native_obb_in_frame(detections, metadata):
     return result
 
 
+def _move_native_obb_perspective_transform_to_root(
+    metadata: dict, *, shift_x: float, shift_y: float, root_scale: float = 1.0
+) -> None:
+    """Apply the geometry's inverse scale and root offset to its perspective transform."""
+    if shift_x or shift_y or root_scale != 1.0:
+        metadata.pop(UNPROJECTABLE_FRAME_ID_KEY, None)
+    previous = metadata.get(PERSPECTIVE_TRANSFORM_KEY)
+    if not metadata.get(NATIVE_OBB) or previous is None:
+        return
+
+    scale = 1.0 / root_scale
+    transform = np.array(
+        [[scale, 0.0, shift_x], [0.0, scale, shift_y], [0.0, 0.0, 1.0]]
+    )
+    metadata[PERSPECTIVE_TRANSFORM_KEY] = compose_perspective_transform(
+        transform, previous=previous
+    )
+
+
+def copy_native_source_projection(metadata: dict, image: WorkflowImageData) -> None:
+    """Carry the image's source mapping into native prediction metadata.
+
+    Args:
+        metadata: Native prediction header to update.
+        image: Image in which the native predictions were computed.
+    """
+    projection = image.perspective_transform
+    metadata.pop(UNPROJECTABLE_FRAME_ID_KEY, None)
+    if image.unprojectable_frame_id is not None:
+        metadata[UNPROJECTABLE_FRAME_ID_KEY] = image.unprojectable_frame_id
+    if projection is not None or image.source_projection_unavailable:
+        metadata[PERSPECTIVE_TRANSFORM_KEY] = projection
+    else:
+        metadata.pop(PERSPECTIVE_TRANSFORM_KEY, None)
+
+
+def compose_native_source_projection(
+    metadata: dict, transform: np.ndarray
+) -> tuple[float, ...] | None:
+    """Compose a transform while preserving an unavailable source mapping.
+
+    Args:
+        metadata: Native prediction header before changing frames.
+        transform: Projective matrix from the current frame to the new one.
+
+    Returns:
+        Composed coefficients, or None for an explicitly unavailable mapping.
+    """
+    previous = metadata.get(PERSPECTIVE_TRANSFORM_KEY)
+    if previous is None and PERSPECTIVE_TRANSFORM_KEY in metadata:
+        return None
+
+    if previous is None and ROOT_PARENT_COORDINATES_KEY in metadata:
+        # Crops encode their source offset in the lineage when no homography is needed.
+        x, y = metadata[ROOT_PARENT_COORDINATES_KEY]
+        previous = (1.0, 0.0, -x, 0.0, 1.0, -y, 0.0, 0.0, 1.0)
+
+    projection = compose_perspective_transform(transform, previous=previous)
+    return projection
+
+
 def merge_native_semantics(first, second):
     """Reconcile frozen capabilities before combining native prediction rows.
 
@@ -372,10 +502,14 @@ def merge_native_semantics(first, second):
         Combined frozen class map for native inputs, otherwise None.
 
     Raises:
-        ValueError: For mixed tasks or conflicting frozen class capabilities.
+        ValueError: For mixed tasks, incompatible image frames,
+            or conflicting frozen class capabilities.
     """
     maps = []
     native = []
+    projections = []
+    unavailable = False
+    local_frames = []
     for prediction in (first, second):
         metadata = (
             prediction.metadata
@@ -384,12 +518,36 @@ def merge_native_semantics(first, second):
         )
         native.append(bool(metadata.get(NATIVE_OBB)))
         maps.append(metadata.get("class_heading"))
+        projections.append(metadata.get(PERSPECTIVE_TRANSFORM_KEY))
+        local_frames.append(metadata.get(UNPROJECTABLE_FRAME_ID_KEY))
+        unavailable |= PERSPECTIVE_TRANSFORM_KEY in metadata and projections[-1] is None
     if not any(native):
         return None
     if not all(native) or any(not isinstance(value, dict) for value in maps):
         raise ValueError(
             "Native OBB combination requires frozen native semantics on both inputs"
         )
+
+    if unavailable and not (
+        all(projection is None for projection in projections)
+        and local_frames[0] is not None
+        and local_frames[0] == local_frames[1]
+    ):
+        raise ValueError(
+            "Native OBB inputs must share the same image frame. Their source mapping is unavailable."
+        )
+
+    first_projection, second_projection = projections
+    if first_projection is not None or second_projection is not None:
+        identity = tuple(np.eye(3).ravel())
+        if not np.allclose(
+            first_projection or identity,
+            second_projection or identity,
+            rtol=1e-9,
+            atol=1e-12,
+        ):
+            raise ValueError("Native OBB inputs must share the same image frame")
+
     combined = dict(maps[0])
     for name, heading in maps[1].items():
         if name in combined and combined[name] is not heading:

@@ -26,6 +26,9 @@ from roboflow_workflows.core_steps.common.keypoints import (
     is_coco_skeleton,
     validate_keypoints_padding,
 )
+from roboflow_workflows.core_steps.common.oriented import (
+    _move_native_obb_perspective_transform_to_root,
+)
 from roboflow_workflows.environment import WORKFLOWS_IMAGE_TENSOR_DEVICE
 from roboflow_workflows.execution_engine.constants import (
     CLASS_ID_KEY,
@@ -592,6 +595,10 @@ def _shift_native_detections_to_root_coordinates(
         if detections.image_metadata is not None
         else None
     )
+    if image_metadata is not None:
+        _move_native_obb_perspective_transform_to_root(
+            image_metadata, shift_x=shift_x, shift_y=shift_y
+        )
     bboxes_metadata = _shift_bboxes_metadata_to_root_coordinates(
         bboxes_metadata=detections.bboxes_metadata,
         shift_x=shift_x,

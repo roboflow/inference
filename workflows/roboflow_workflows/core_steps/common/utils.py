@@ -24,7 +24,12 @@ from roboflow_workflows.core_steps.common.keypoints import (
     KEYPOINT_PADDING_CLASS_NAME,
     validate_keypoints_padding,
 )
-from roboflow_workflows.core_steps.common.oriented import NATIVE_OBB, _native_obb_to_sv
+from roboflow_workflows.core_steps.common.oriented import (
+    NATIVE_OBB,
+    _move_native_obb_perspective_transform_to_root,
+    _native_obb_to_sv,
+    copy_native_source_projection,
+)
 from roboflow_workflows.errors import RuntimeInputError
 from roboflow_workflows.execution_engine.constants import (
     DETECTION_ID_KEY,
@@ -312,6 +317,9 @@ def attach_parents_coordinates_to_sv_detections(
     detections: sv.Detections,
     image: WorkflowImageData,
 ) -> sv.Detections:
+    if detections.metadata.get(NATIVE_OBB):
+        copy_native_source_projection(detections.metadata, image)
+
     detections = attach_parent_coordinates_to_detections(
         detections=detections,
         parent_metadata=image.workflow_root_ancestor_metadata,
@@ -411,6 +419,18 @@ def sv_detections_to_root_coordinates(
     if len(detections_copy) == 0:
         root_dimensions = detections_copy.metadata.get(ROOT_PARENT_DIMENSIONS_KEY)
         if root_dimensions is not None:
+            if detections_copy.metadata.get(NATIVE_OBB):
+                shift_x, shift_y = detections_copy.metadata.get(
+                    ROOT_PARENT_COORDINATES_KEY, (0, 0)
+                )
+                _move_native_obb_perspective_transform_to_root(
+                    detections_copy.metadata,
+                    shift_x=shift_x,
+                    shift_y=shift_y,
+                    root_scale=detections_copy.metadata.get(
+                        SCALING_RELATIVE_TO_ROOT_PARENT_KEY, 1.0
+                    ),
+                )
             detections_copy.metadata.update(
                 {
                     IMAGE_DIMENSIONS_KEY: list(root_dimensions),
@@ -436,11 +456,12 @@ def sv_detections_to_root_coordinates(
             f"the following metadata registered: {list(detections_copy.data.keys())}"
         )
         return detections_copy
+    root_scale = 1.0
     if SCALING_RELATIVE_TO_ROOT_PARENT_KEY in detections_copy.data:
-        scale = detections_copy[SCALING_RELATIVE_TO_ROOT_PARENT_KEY][0]
+        root_scale = detections_copy[SCALING_RELATIVE_TO_ROOT_PARENT_KEY][0]
         detections_copy = scale_sv_detections(
             detections=detections,
-            scale=1 / scale,
+            scale=1 / root_scale,
         )
     detections_copy[SCALING_RELATIVE_TO_PARENT_KEY] = np.array(
         [1.0] * len(detections_copy)
@@ -461,6 +482,12 @@ def sv_detections_to_root_coordinates(
         )
     root_parent_id = detections_copy[ROOT_PARENT_ID_KEY][0]
     shift_x, shift_y = detections_copy[ROOT_PARENT_COORDINATES_KEY][0]
+    _move_native_obb_perspective_transform_to_root(
+        detections_copy.metadata,
+        shift_x=shift_x,
+        shift_y=shift_y,
+        root_scale=root_scale,
+    )
     detections_copy.xyxy += [shift_x, shift_y, shift_x, shift_y]
     if keypoints_key in detections_copy.data:
         for keypoints in detections_copy[keypoints_key]:

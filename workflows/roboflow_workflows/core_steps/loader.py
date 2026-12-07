@@ -427,6 +427,10 @@ else:
         DetectionsConsensusBlockV1,
     )
 
+from roboflow_workflows.core_steps.fusion.oriented_detections_consensus.v1 import (
+    OrientedDetectionsConsensusBlockV1,
+)
+
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.fusion.detections_list_rollup.v1 import (
         DetectionsListRollUpBlockV1,
@@ -1985,6 +1989,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         CornerVisualizationBlockV1,
         CropVisualizationBlockV1,
         DetectionsConsensusBlockV1,
+        OrientedDetectionsConsensusBlockV1,
         DetectionsDifferenceBlockV1,
         DetectionsStitchBlockV1,
         OverlapAnalysisBlockV1,
@@ -2212,6 +2217,16 @@ def load_unavailable_blocks() -> Dict[str, str]:
     databricks_reason = databricks_unavailability_reason()
     if databricks_reason is not None:
         unavailable[DATABRICKS_SQL_IMAGE_SOURCE_TYPE] = databricks_reason
+
+    if (
+        WORKFLOWS_STEP_EXECUTION_MODE == StepExecutionMode.LOCAL.value
+        and RoboflowOrientedObjectDetectionModelBlockV1.__name__.lower()
+        in WORKFLOW_DISABLED_BLOCK_PATTERNS
+    ):
+        unavailable["roboflow_core/roboflow_oriented_object_detection_model@v1"] = (
+            "native oriented detection is disabled for local Workflow steps on this server. "
+            "Run this workflow with remote steps and a compatible remote inference server"
+        )
     return unavailable
 
 

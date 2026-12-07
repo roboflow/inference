@@ -443,7 +443,10 @@ class TestDownscaleMaxDimension:
         # given - a known pre-rotation, searched on a smaller working copy
         base = _make_vertical_stripes()
         rotated = _pre_rotate(base, 5.0)
-        wfi = _to_workflow_image(rotated)
+        root = _to_workflow_image(np.pad(rotated, ((17, 0), (13, 0), (0, 0))))
+        wfi = WorkflowImageData.create_crop(
+            root, "crop", rotated, offset_x=13, offset_y=17
+        )
         block = AutoRotateOnEdgesBlockV1()
 
         # when
@@ -456,3 +459,15 @@ class TestDownscaleMaxDimension:
 
         # then - the recovered angle still cancels the applied rotation
         assert abs(output["angle"] + 5.0) <= 0.5
+        height, width = rotated.shape[:2]
+        expected = build_auto_rotate_matrix(width, height, output["angle"]) @ [
+            90,
+            78,
+            1,
+        ]
+        mapped = np.asarray(output["image"].perspective_transform).reshape(3, 3) @ [
+            103,
+            95,
+            1,
+        ]
+        np.testing.assert_allclose(mapped[:2] / mapped[2], expected)
