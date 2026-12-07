@@ -278,7 +278,7 @@ class MetadataSaver:
         abs_path = os.path.abspath(file_path)
         parent_dir = os.path.dirname(abs_path)
         os.makedirs(parent_dir, exist_ok=True)
-        file_handler = open(abs_path, "w")
+        file_handler = open(abs_path, "w", encoding="utf-8")
         return cls(file_handler=file_handler)
 
     def __init__(self, file_handler: TextIO):
@@ -397,9 +397,12 @@ class DataImportLog:
     def init(cls, sources_dir: str, batch_id: str) -> "DataImportLog":
         file_path = os.path.join(sources_dir, f".import_log-{batch_id}")
         if not os.path.exists(file_path):
-            file_descriptor = open(file_path, "w+")
+            mode = "w+"
         else:
-            file_descriptor = open(file_path, "r+")
+            mode = "r+"
+        file_descriptor = open(
+            file_path, mode, encoding="utf-8", errors="surrogateescape"
+        )
         log_content = {
             line.strip()
             for line in file_descriptor.readlines()
