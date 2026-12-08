@@ -9,7 +9,7 @@ interface; only the model's computation is replaced, so no weights load.
 import base64
 import io
 import json
-from typing import Any, List, NamedTuple, Optional
+from typing import Any, List, NamedTuple
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
@@ -55,6 +55,8 @@ FEATURE_INFO = {
     "output_type": "feature_vector",
     "normalization": "none",
 }
+# Every model here takes 224 x 224 images, 0.05 megapixels.
+CANVAS_BUCKET = "0-0.25"
 
 
 class EmbeddingCase(NamedTuple):
@@ -63,7 +65,7 @@ class EmbeddingCase(NamedTuple):
     model: Any
     model_id: str
     task_type: str
-    input_side: Optional[int]
+    input_side: int
 
 
 def _inference_models_adapter() -> InferenceModelsClassificationAdapter:
@@ -134,7 +136,8 @@ def _clip_adapter() -> InferenceModelsClipAdapter:
 
 
 def _pretrained_adapter() -> InferenceModelsPretrainedImageEmbeddingAdapter:
-    """DINOv2 or SigLIP2, with a fake backend."""
+    """DINOv2 or SigLIP2, with a fake backend and the size its constructor reads
+    off the package's preprocessing."""
     model = InferenceModelsPretrainedImageEmbeddingAdapter.__new__(
         InferenceModelsPretrainedImageEmbeddingAdapter
     )
@@ -142,6 +145,7 @@ def _pretrained_adapter() -> InferenceModelsPretrainedImageEmbeddingAdapter:
     model._embedding_model_id = PRETRAINED_MODEL_ID
     model.api_key = LOADER_API_KEY
     model.task_type = "embedding"
+    model.image_size = (224, 224)
 
     return model
 
@@ -151,7 +155,7 @@ def _pretrained_adapter() -> InferenceModelsPretrainedImageEmbeddingAdapter:
         (_inference_models_adapter, MODEL_ID, "classification", 224),
         (_onnx_classifier, MODEL_ID, "classification", 224),
         (_clip_adapter, CLIP_MODEL_ID, "embedding", 224),
-        (_pretrained_adapter, PRETRAINED_MODEL_ID, "embedding", None),
+        (_pretrained_adapter, PRETRAINED_MODEL_ID, "embedding", 224),
     ],
     ids=["inference_models", "onnx", "clip", "pretrained"],
 )
@@ -210,8 +214,9 @@ def _hosted_client(
 
 
 def _image() -> dict:
+    # Larger than the models' input, so its own size would land in another bucket.
     buffer = io.BytesIO()
-    Image.new("RGB", (4, 4)).save(buffer, format="JPEG")
+    Image.new("RGB", (640, 480)).save(buffer, format="JPEG")
     value = base64.b64encode(buffer.getvalue()).decode()
 
     return {"type": "base64", "value": value}
@@ -256,10 +261,8 @@ def test_every_image_lands_on_one_billable_model_row(
     assert details["task_type"] == embedding_case.task_type
     assert details.get("model_input_height") == embedding_case.input_side
     assert details.get("model_input_width") == embedding_case.input_side
-    assert (
-        sum(bucket["processed_frames"] for bucket in row["megapixel_buckets"].values())
-        == frames
-    )
+    assert list(row["megapixel_buckets"]) == [CANVAS_BUCKET]
+    assert row["megapixel_buckets"][CANVAS_BUCKET]["processed_frames"] == frames
 
 
 def test_authenticated_opt_out_reaches_the_model_row(

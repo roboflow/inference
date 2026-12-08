@@ -634,7 +634,9 @@ def test_embedding_registrations_are_listed_and_removed_by_their_legacy_key(
     "gcp_serverless, model_id, resolved_model_id, expected_path",
     [
         (True, "ds/1", "ds/1", "/infer/embeddings/ds/1"),
+        (True, "dinov2/small", "dinov2/small", "/infer/embeddings/dinov2/small"),
         (True, "resnet101", "classifiers/4", "/infer/embeddings/resnet101"),
+        (True, "workflows/1", "workflows/1", "/infer/embeddings"),
         (False, "ds/1", "ds/1", "/infer/embeddings"),
     ],
 )
@@ -675,6 +677,8 @@ def test_serverless_records_the_model_specific_embedding_request_path(
         "a/b/c/d",
         "a",
         "a" * 200,
+        "my-workflows/1",
+        "ws/workflows",
     ],
 )
 def test_serverless_appends_well_formed_model_ids_to_the_route_path(
@@ -707,6 +711,20 @@ def test_serverless_appends_well_formed_model_ids_to_the_route_path(
     ],
 )
 def test_serverless_keeps_the_route_path_for_malformed_model_ids(monkeypatch, model_id):
+    from inference_server.legacy.router import _embeddings_request_path
+
+    monkeypatch.setattr("inference_server.configuration.GCP_SERVERLESS", True)
+    request = SimpleNamespace(scope={"path": "/infer/embeddings"})
+
+    path = _embeddings_request_path(request, model_id=model_id)
+
+    assert path == "/infer/embeddings"
+
+
+@pytest.mark.parametrize("model_id", ["workflows/1", "acme/workflows/3"])
+def test_serverless_keeps_the_route_path_the_producer_queues_on(monkeypatch, model_id):
+    # async-serverless's producer leaves "*/workflows/*" queue names on the
+    # endpoint's queue, and the consumer looks loaded models up by queue name.
     from inference_server.legacy.router import _embeddings_request_path
 
     monkeypatch.setattr("inference_server.configuration.GCP_SERVERLESS", True)

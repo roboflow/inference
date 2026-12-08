@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import fnmatch
 import logging
 import string
 import time
@@ -249,6 +250,9 @@ _BODY_ROUTED_MODEL_ID_MAX_SEGMENTS = 4
 _BODY_ROUTED_MODEL_ID_CHARACTERS = frozenset(
     string.ascii_letters + string.digits + "._-"
 )
+# Paths that legacy's body_routed_request_path leaves on the route's own path:
+# async-serverless's producer keeps them on the endpoint's queue.
+_BODY_ROUTED_EXCLUDED_PATH_PATTERNS = ("*/workflows/*",)
 FINE_TUNED_SAM3_DEPLOYMENT_ERROR = (
     "Fine-tuned SAM 3 models are not supported on Serverless. "
     "Use the base SAM 3 model (sam3/sam3_final), a Dedicated Deployment, "
@@ -841,10 +845,11 @@ async def infer_embeddings(
 def _embeddings_request_path(request: Request, *, model_id: str) -> str:
     """Path recorded for an embeddings request, as legacy records it.
 
-    On GCP Serverless it is ``/infer/embeddings/<model_id>``, so async-serverless
-    can queue each model's requests apart. Elsewhere, and for a model ID that is
-    not one to four segments of letters, digits, ``.``, ``_`` and ``-``, it is
-    the route's own path.
+    On GCP Serverless it is ``/infer/embeddings/<model_id>``, the queue
+    async-serverless puts each model's requests on. Elsewhere, for a model ID
+    that is not one to four segments of letters, digits, ``.``, ``_`` and ``-``,
+    and for a path the producer keeps on the route's queue (``*/workflows/*``),
+    it is the route's own path.
     """
     path = request.scope["path"]
     if not configuration.GCP_SERVERLESS:
@@ -865,6 +870,9 @@ def _embeddings_request_path(request: Request, *, model_id: str) -> str:
             return path
 
     model_path = f"{path}/{model_id}"
+    for pattern in _BODY_ROUTED_EXCLUDED_PATH_PATTERNS:
+        if fnmatch.fnmatchcase(model_path, pattern):
+            return path
 
     return model_path
 

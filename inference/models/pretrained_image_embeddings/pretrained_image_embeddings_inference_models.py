@@ -73,6 +73,11 @@ class InferenceModelsPretrainedImageEmbeddingAdapter(Model):
             backend=backend,
             **kwargs,
         )
+        # Usage telemetry reads the fixed canvas from `image_size`: the size the
+        # package's preprocessing produces, None when it varies. Never let a
+        # telemetry lookup fail model construction.
+        preprocessing = getattr(self._model, "_preprocessing", None)
+        self.image_size = getattr(preprocessing, "output_size", None)
 
     @usage_collector("model")
     def infer_embeddings_from_request(
