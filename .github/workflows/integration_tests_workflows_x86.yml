@@ -58,6 +58,9 @@ jobs:
       matrix:
         python-version: ${{ fromJSON((github.event.inputs.python-version || 'all') == 'all' && '["3.11","3.12","3.13"]' || format('["{0}"]', github.event.inputs.python-version)) }}
         use-inference-models: ${{ fromJSON((github.event.inputs.use-inference-models || 'all') == 'all'&& '["true","false"]'|| format('["{0}"]', github.event.inputs.use-inference-models)) }}
+        # The main pytest step is split into 2 shards by test file (see "Select test
+        # files" below) so the slowest leg finishes sooner. Same total test work.
+        shard: [1, 2]
     services:
       postgres:
         image: postgres:16
@@ -112,14 +115,31 @@ jobs:
         run: |
           make create_workflows_wheel create_streamvision_wheel
           pip install --find-links "${{ github.workspace }}/dist" "$(ls "${{ github.workspace }}"/dist/roboflow_workflows-*.whl)[enterprise,databricks]" "$(ls "${{ github.workspace }}"/dist/streamvision-*.whl)[webrtc]"
-      - name: 🧪 Integration Tests of Workflows
+      - name: 🗂️ Select test files for shard ${{ matrix.shard }}/2
+        # Deterministic split with no extra dependency: list the test files pytest
+        # would collect under tests/workflows/integration_tests (minus the two Modal
+        # files run in the Modal step below), sort them, and take every 2nd file.
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARD_COUNT: "2"
+        run: |
+          find tests/workflows/integration_tests -type f \( -name 'test_*.py' -o -name '*_test.py' \) \
+            ! -path tests/workflows/integration_tests/execution/test_existing_blocks_modal_compatibility.py \
+            ! -path tests/workflows/integration_tests/execution/test_workflow_with_custom_python_block_modal.py \
+            | LC_ALL=C sort \
+            | awk -v n="$SHARD_COUNT" -v s="$SHARD" '(NR - 1) % n == s - 1' > "$RUNNER_TEMP/shard_test_files.txt"
+          echo "Shard $SHARD/$SHARD_COUNT runs $(wc -l < "$RUNNER_TEMP/shard_test_files.txt") test files:"
+          cat "$RUNNER_TEMP/shard_test_files.txt"
+          test -s "$RUNNER_TEMP/shard_test_files.txt"
+      - name: 🧪 Integration Tests of Workflows (shard ${{ matrix.shard }}/2)
         env:
           POSTGRESQL_TEST_DSN: "host=localhost port=5432 dbname=postgres user=postgres password=postgres-test-only sslmode=disable"
           KAFKA_TEST_BOOTSTRAP_SERVERS: "localhost:9092"
-        run: USE_INFERENCE_MODELS=${{ matrix.use-inference-models }} ROBOFLOW_API_KEY=${{ secrets.API_KEY }} DEEP_LAB_V3_API_KEY=${{ secrets.DEEP_LAB_V3_API_KEY }} OBB_API_KEY=${{ secrets.LOAD_TEST_PRODUCTION_API_KEY }} MODAL_TOKEN_ID=${{ secrets.MODAL_TOKEN_ID }} MODAL_TOKEN_SECRET=${{ secrets.MODAL_TOKEN_SECRET }} MODAL_ALLOW_ANONYMOUS_EXECUTION=True MODAL_ANONYMOUS_WORKSPACE_NAME=github-test MODAL_SKIP_FLORENCE2_TEST=FALSE LOAD_ENTERPRISE_BLOCKS=TRUE python -m pytest tests/workflows/integration_tests --ignore=tests/workflows/integration_tests/execution/test_existing_blocks_modal_compatibility.py --ignore=tests/workflows/integration_tests/execution/test_workflow_with_custom_python_block_modal.py
+        run: USE_INFERENCE_MODELS=${{ matrix.use-inference-models }} ROBOFLOW_API_KEY=${{ secrets.API_KEY }} DEEP_LAB_V3_API_KEY=${{ secrets.DEEP_LAB_V3_API_KEY }} OBB_API_KEY=${{ secrets.LOAD_TEST_PRODUCTION_API_KEY }} MODAL_TOKEN_ID=${{ secrets.MODAL_TOKEN_ID }} MODAL_TOKEN_SECRET=${{ secrets.MODAL_TOKEN_SECRET }} MODAL_ALLOW_ANONYMOUS_EXECUTION=True MODAL_ANONYMOUS_WORKSPACE_NAME=github-test MODAL_SKIP_FLORENCE2_TEST=FALSE LOAD_ENTERPRISE_BLOCKS=TRUE python -m pytest $(cat "$RUNNER_TEMP/shard_test_files.txt") --ignore=tests/workflows/integration_tests/execution/test_existing_blocks_modal_compatibility.py --ignore=tests/workflows/integration_tests/execution/test_workflow_with_custom_python_block_modal.py
       - name: 🧪 Integration Tests of Workflows (Modal, staging)
         # This step does not read matrix.use-inference-models, so both legs ran the
         # same tests. Run it once per Python version, on the "true" leg unless a
-        # manual dispatch selected only "false".
-        if: ${{ matrix.use-inference-models == 'true' || inputs.use-inference-models == 'false' }}
+        # manual dispatch selected only "false". Only shard 1 runs it, so it still
+        # runs exactly once per Python version.
+        if: ${{ matrix.shard == 1 && (matrix.use-inference-models == 'true' || inputs.use-inference-models == 'false') }}
         run: PROJECT=roboflow-staging MODAL_TOKEN_ID=${{ secrets.MODAL_TOKEN_ID }} MODAL_TOKEN_SECRET=${{ secrets.MODAL_TOKEN_SECRET }} MODAL_ALLOW_ANONYMOUS_EXECUTION=True MODAL_ANONYMOUS_WORKSPACE_NAME=github-test python -m pytest tests/workflows/integration_tests/execution/test_existing_blocks_modal_compatibility.py tests/workflows/integration_tests/execution/test_workflow_with_custom_python_block_modal.py
