@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import math
-from typing import Any
+from typing import Any, Optional
 
 from inference_server.framework.entities import ServerHooks
 from inference_server.framework.fanout import gather_bounded
@@ -24,15 +24,32 @@ def _flatten(embedding) -> list[float]:
     return embedding
 
 
-async def _embed_image(proxy, common, hooks, image: bytes):
-    return await proxy.infer(
+def _image_vectors(result: Any) -> Any:
+    """Return the vectors of an `embed_images` result.
+
+    Models that describe their embedding space, such as the pretrained image
+    embedding models, return the vectors with their `embedding_info`.
+    """
+    if isinstance(result, dict) and "embeddings" in result:
+        vectors = result["embeddings"]
+
+        return vectors
+
+    return result
+
+
+async def _embed_image(
+    proxy, common, hooks, image: bytes, *, params: Optional[dict] = None
+):
+    result = await proxy.infer(
         model_id=common.model_id,
         image=image,
         action="embed_images",
-        instance=common.instance,
-        params={},
+        params=params or {},
         request=hooks.request,
     )
+
+    return result
 
 
 async def _embed_texts(proxy, common, hooks, texts: list[str]):
@@ -40,7 +57,6 @@ async def _embed_texts(proxy, common, hooks, texts: list[str]):
         model_id=common.model_id,
         image=None,
         action="embed_text",
-        instance=common.instance,
         params={"texts": texts},
         request=hooks.request,
     )
@@ -52,23 +68,35 @@ async def handle_embeddings(
     proxy: Any,
     hooks: ServerHooks,
 ):
+    """Embed images or texts, or compare them, for the native embedding routes.
+
+    Args:
+        action: `embed_images`, `embed_text` or `compare`.
+        input_data: Parsed request images and params.
+        proxy: Model manager gateway.
+        hooks: The request and its common parameters.
+
+    Returns:
+        One `embed_images` result per image (a single one for one image), the
+        text embeddings, or a `roboflow-comparison-v1` result.
+    """
     images: list[bytes] = input_data["images"]
     params: dict = input_data["params"]
     common = hooks.common
 
     if action == "embed_images":
         if len(images) == 1:
-            return await proxy.infer(
-                model_id=common.model_id,
-                image=images[0],
-                action="embed_images",
-                instance=common.instance,
-                params=params,
-                request=hooks.request,
+            prediction = await _embed_image(
+                proxy, common, hooks, images[0], params=params
             )
-        return await gather_bounded(
-            *(_embed_image(proxy, common, hooks, img) for img in images)
+
+            return prediction
+
+        predictions = await gather_bounded(
+            *(_embed_image(proxy, common, hooks, img, params=params) for img in images)
         )
+
+        return predictions
 
     if action == "embed_text":
         return await _embed_texts(proxy, common, hooks, params["texts"])
@@ -82,13 +110,14 @@ async def handle_embeddings(
         subject_emb = _flatten(await _embed_texts(proxy, common, hooks, [subject_text]))
         prompt_images = images
     else:
-        subject_emb = _flatten(await _embed_image(proxy, common, hooks, images[0]))
+        subject_result = await _embed_image(proxy, common, hooks, images[0])
+        subject_emb = _flatten(_image_vectors(subject_result))
         prompt_images = images[1:]
 
     prompt_embs = []
     if prompt_images:
         prompt_embs.extend(
-            _flatten(e)
+            _flatten(_image_vectors(e))
             for e in await gather_bounded(
                 *(_embed_image(proxy, common, hooks, img) for img in prompt_images)
             )

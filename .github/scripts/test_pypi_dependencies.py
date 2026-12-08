@@ -155,7 +155,7 @@ def _package(name, version, requirements=(), extras=()):
         "version": version,
         "requires_dist": list(requirements),
         "provides_extra": list(extras),
-        "requires_python": ">=3.10,<3.14",
+        "requires_python": ">=3.11,<3.14",
     }
     return result
 
@@ -882,10 +882,10 @@ def test_retained_dependency_gates_reject_mutation(monkeypatch, fault):
         dependencies._verify_plan(plan, registry=_registry(), consumers=consumers)
 
 
-@pytest.mark.parametrize("minor", range(10, 14))
+@pytest.mark.parametrize("minor", range(11, 14))
 def test_every_supported_python_version_is_required(monkeypatch, minor):
     package = _package("inference-models", "2")
-    package["requires_python"] = f">=3.10,<3.14,!=3.{minor}.0"
+    package["requires_python"] = f">=3.11,<3.14,!=3.{minor}.0"
     _PyPI(monkeypatch, [package])
     with pytest.raises(ValueError, match="No compatible"):
         dependencies._plan(
@@ -1171,7 +1171,7 @@ def test_coordination_uses_one_deadline_and_fresh_final_registry(
     plan["source_revision"] = "candidate"
     deadlines = []
 
-    def dispatch(name, *, version, deadline):
+    def dispatch(name, *, version, deadline, **retry_state):
         deadlines.append(deadline)
         _fake_clock[0] += 4
         api.add({models["name"]: models, workflows["name"]: workflows}[name])
@@ -1308,7 +1308,7 @@ def test_same_version_partial_inventory_dispatches_original_child(
     assert plan["packages"]["inference-models"]["action"] == "publish"
     calls = []
 
-    def dispatch(name, *, version, deadline):
+    def dispatch(name, *, version, deadline, **retry_state):
         calls.append((name, version))
         api.add(package)
         return 42

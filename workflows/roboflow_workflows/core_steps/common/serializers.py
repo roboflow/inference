@@ -66,6 +66,7 @@ from roboflow_workflows.execution_engine.constants import (
 )
 from roboflow_workflows.execution_engine.entities.base import (
     ActionRecognitionPrediction,
+    ActionRecognitionResult,
     ParentOrigin,
     VideoMetadata,
     WorkflowImageData,
@@ -78,6 +79,10 @@ MIN_POLYGON_POINT_COUNT = 3
 
 
 def serialise_sv_detections(detections: sv.Detections) -> dict:
+    if detections.metadata.get("native_obb") or "native_obb" in detections.data:
+        from roboflow_workflows.core_steps.common.oriented import serialise_native_obb
+
+        return serialise_native_obb(detections)
     serialized_detections = []
     image_dimensions = None
     for xyxy, mask, confidence, class_id, tracker_id, data in detections:
@@ -364,6 +369,12 @@ def serialize_action_recognition_prediction_kind(
     return [entry.model_dump(by_alias=True) for entry in value]
 
 
+def serialize_action_recognition_result_kind(
+    value: ActionRecognitionResult,
+) -> dict:
+    return value.model_dump(mode="json", by_alias=True)
+
+
 def serialize_wildcard_kind(value: Any) -> Any:
     if isinstance(value, WorkflowImageData):
         value = serialise_image(image=value)
@@ -377,6 +388,8 @@ def serialize_wildcard_kind(value: Any) -> Any:
         # Without this the model reaches clients by field name, so the
         # timeline arrives as "class_name" where the kind declares "class".
         value = serialize_action_recognition_prediction_kind(value=[value])[0]
+    elif isinstance(value, ActionRecognitionResult):
+        value = serialize_action_recognition_result_kind(value=value)
     elif isinstance(value, datetime):
         value = serialize_timestamp(timestamp=value)
     return value

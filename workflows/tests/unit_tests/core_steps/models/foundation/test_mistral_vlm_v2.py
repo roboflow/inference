@@ -1,0 +1,748 @@
+"""Tests for the Mistral VLM v2 block.
+
+The block is a full copy of v1 plus ``on_selected_model_discontinuation``, so
+this file covers the whole module on its own: manifest, prompt builders, image
+preparation, the request handed to the Roboflow proxy, ``run()`` wiring and
+model discontinuation.
+
+Sending the request is shared code (``common/openrouter.py``) and decoding of
+model answers is shared code (``common/test_vlm_decoding.py``); here only what
+the block hands to them, and their wiring into ``run()``, is checked.
+"""
+
+import base64
+import logging
+from typing import Any, Dict, List, Optional
+
+import cv2
+import numpy as np
+import pytest
+from pydantic import ValidationError
+from roboflow_workflows.core_steps.common import model_discontinuation
+from roboflow_workflows.core_steps.common.model_discontinuation import ModelTransition
+from roboflow_workflows.core_steps.common.openrouter import PROXY_MAX_TOKENS_CEILING
+from roboflow_workflows.core_steps.common.vlm_decoding import (
+    build_object_detection_prompt,
+)
+from roboflow_workflows.core_steps.models.foundation.mistral_vlm import v2
+from roboflow_workflows.core_steps.models.foundation.mistral_vlm.v2 import (
+    PROMPT_BUILDERS,
+    BlockManifest,
+    MistralVlmBlockV2,
+    encode_image_for_mistral_openrouter,
+)
+from roboflow_workflows.execution_engine.entities.base import (
+    Batch,
+    ImageParentMetadata,
+    WorkflowImageData,
+)
+
+from tests.unit_tests.core_steps._vlm_prediction_readers import (
+    detection_boxes,
+    detection_class_names,
+)
+from tests.unit_tests.prototypes.platform_client_double import RecordingPlatformClient
+
+BLOCK_TYPE = "roboflow_core/mistral_vlm@v2"
+
+# The only model the block offers, and its OpenRouter slug.
+SERVED_MODEL = "Mistral Large 4"
+SERVED_MODEL_SLUG = "mistralai/mistral-large-4-0"
+
+# The block offers one model, so there is no offered model to retire. The
+# discontinuation tests use a made-up label and pretend OpenRouter retired it
+# and replaced it with SERVED_MODEL.
+RETIRED_MODEL = "Mistral Large 3"
+
+PROXY_RESPONSE = {
+    "choices": [{"message": {"content": "ok", "reasoning": "thought"}}],
+    "usage": {"prompt_tokens": 11, "completion_tokens": 7},
+}
+
+
+def _specification(**overrides: Any) -> Dict[str, Any]:
+    specification = {
+        "type": BLOCK_TYPE,
+        "name": "step_1",
+        "images": "$inputs.image",
+        "task_type": "unconstrained",
+        "prompt": "describe the image",
+    }
+    specification.update(overrides)
+
+    return specification
+
+
+def _workflow_image(width: int, height: int) -> WorkflowImageData:
+    return WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="parent"),
+        numpy_image=np.zeros((height, width, 3), dtype=np.uint8),
+    )
+
+
+def _build_prompt(task_type: str, **overrides: Any) -> List[dict]:
+    arguments = {
+        "base64_image": "BASE64",
+        "prompt": "what is it?",
+        "classes": ["cat", "dog"],
+        "output_structure": {"color": "color of the object"},
+    }
+    arguments.update(overrides)
+
+    return PROMPT_BUILDERS[task_type](**arguments)
+
+
+def _single_user_message(text: str) -> List[dict]:
+    """The only message shape the block sends: image first, then the text."""
+    return [
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "image_url",
+                    "image_url": {"url": "data:image/jpeg;base64,BASE64"},
+                },
+                {"type": "text", "text": text},
+            ],
+        }
+    ]
+
+
+def _proxy_response(content: str) -> dict:
+    return {
+        "choices": [{"message": {"content": content, "reasoning": "thought"}}],
+        "usage": {"prompt_tokens": 11, "completion_tokens": 7},
+    }
+
+
+def _run_block(
+    client: RecordingPlatformClient,
+    *,
+    model_version: str = SERVED_MODEL,
+    task_type: str = "caption",
+    classes: Optional[List[str]] = None,
+    image: Optional[WorkflowImageData] = None,
+    reasoning_effort: str = "low",
+    privacy_level: str = "deny",
+    max_tokens: Optional[int] = None,
+    temperature: Optional[float] = None,
+    on_selected_model_discontinuation: str = "substitute_with_successor",
+) -> List[dict]:
+    block = MistralVlmBlockV2(
+        model_manager=None, api_key="workspace-key", platform_client=client
+    )
+    image = image if image is not None else _workflow_image(width=64, height=64)
+    results = block.run(
+        images=Batch.init(content=[image], indices=[(0,)]),
+        model_version=model_version,
+        task_type=task_type,
+        prompt=None,
+        output_structure=None,
+        classes=classes,
+        reasoning_effort=reasoning_effort,
+        api_key="rf_key:account",
+        privacy_level=privacy_level,
+        max_tokens=max_tokens,
+        temperature=temperature,
+        max_concurrent_requests=1,
+        on_selected_model_discontinuation=on_selected_model_discontinuation,
+    )
+
+    return results
+
+
+@pytest.fixture
+def retired_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pretend OpenRouter retired RETIRED_MODEL in favour of SERVED_MODEL."""
+    monkeypatch.setitem(
+        v2.DISCONTINUED_MODEL_TRANSITIONS,
+        RETIRED_MODEL,
+        ModelTransition(successor=SERVED_MODEL),
+    )
+    # The substitution warning is logged once per process; start clean.
+    monkeypatch.setattr(model_discontinuation, "_WARNINGS_EMITTED", set())
+
+
+# --------------------------------------------------------------------------
+# Manifest
+# --------------------------------------------------------------------------
+
+
+def test_manifest_parses_minimal_specification_with_defaults() -> None:
+    # when
+    manifest = BlockManifest.model_validate(_specification())
+
+    # then
+    assert manifest.type == BLOCK_TYPE
+    assert manifest.model_version == SERVED_MODEL
+    assert manifest.reasoning_effort == "low"
+    assert manifest.max_tokens is None
+    assert manifest.temperature is None
+    assert manifest.api_key == "rf_key:account"
+    assert manifest.privacy_level == "deny"
+    assert manifest.on_selected_model_discontinuation == "substitute_with_successor"
+
+
+@pytest.mark.parametrize(
+    "task_type, missing_field",
+    [
+        ("unconstrained", "prompt"),
+        ("visual-question-answering", "prompt"),
+        ("classification", "classes"),
+        ("multi-label-classification", "classes"),
+        ("object-detection", "classes"),
+        ("structured-answering", "output_structure"),
+    ],
+)
+def test_manifest_requires_the_field_each_task_depends_on(
+    task_type: str, missing_field: str
+) -> None:
+    # given
+    specification = _specification(task_type=task_type, prompt=None)
+
+    # when
+    with pytest.raises(ValidationError) as error:
+        BlockManifest.model_validate(specification)
+
+    # then
+    assert f"`{missing_field}` parameter required" in str(error.value)
+
+
+def test_manifest_accepts_tasks_that_need_no_extra_field() -> None:
+    # when
+    manifests = [
+        BlockManifest.model_validate(_specification(task_type=task_type, prompt=None))
+        for task_type in ("ocr", "caption", "detailed-caption")
+    ]
+
+    # then
+    assert [m.task_type for m in manifests] == ["ocr", "caption", "detailed-caption"]
+
+
+@pytest.mark.parametrize("reasoning_effort", ["low", "medium", "high", "none"])
+def test_manifest_accepts_every_reasoning_level_including_legacy_none(
+    reasoning_effort: str,
+) -> None:
+    # when
+    manifest = BlockManifest.model_validate(
+        _specification(reasoning_effort=reasoning_effort)
+    )
+
+    # then
+    assert manifest.reasoning_effort == reasoning_effort
+
+
+def test_manifest_rejects_a_reasoning_level_mistral_does_not_offer() -> None:
+    # when / then
+    with pytest.raises(ValidationError):
+        BlockManifest.model_validate(_specification(reasoning_effort="xhigh"))
+
+
+@pytest.mark.parametrize("temperature", [-0.1, 2.1])
+def test_manifest_rejects_temperature_outside_zero_to_two(temperature: float) -> None:
+    # when
+    with pytest.raises(ValidationError) as error:
+        BlockManifest.model_validate(_specification(temperature=temperature))
+
+    # then
+    assert "'temperature' parameter required to be in range" in str(error.value)
+
+
+def test_manifest_rejects_a_model_the_block_never_offered() -> None:
+    # when / then
+    with pytest.raises(ValidationError):
+        BlockManifest.model_validate(_specification(model_version="Pixtral Large"))
+
+
+# --------------------------------------------------------------------------
+# Prompt builders
+# --------------------------------------------------------------------------
+
+
+def test_unconstrained_prompt_sends_the_user_prompt_after_the_image() -> None:
+    # when
+    messages = _build_prompt("unconstrained", prompt="what is it?")
+
+    # then: one user message, no system role
+    assert messages == _single_user_message("what is it?")
+
+
+def test_ocr_prompt_asks_for_the_recognised_text_only() -> None:
+    # when
+    messages = _build_prompt("ocr")
+
+    # then
+    assert messages == _single_user_message(
+        "You act as OCR model. Your task is to read text from the image and "
+        "return it in paragraphs representing the structure of texts in the "
+        "image. You should only return recognised text, nothing else."
+    )
+
+
+def test_vqa_prompt_appends_the_question_to_the_task_description() -> None:
+    # when
+    (message,) = _build_prompt("visual-question-answering", prompt="how many cats?")
+
+    # then
+    image_part, text_part = message["content"]
+    assert message["role"] == "user"
+    assert image_part["type"] == "image_url"
+    assert text_part["text"].startswith("You act as Visual Question Answering model.")
+    assert text_part["text"].endswith("\n\nQuestion: how many cats?")
+
+
+def test_caption_prompt_asks_for_a_short_caption() -> None:
+    # when
+    messages = _build_prompt("caption")
+
+    # then
+    assert messages == _single_user_message(
+        "You act as image caption model. Your task is to provide description "
+        "of the image. Caption should be short."
+    )
+
+
+def test_detailed_caption_prompt_asks_for_an_extensive_caption() -> None:
+    # when
+    messages = _build_prompt("detailed-caption")
+
+    # then
+    assert messages == _single_user_message(
+        "You act as image caption model. Your task is to provide description "
+        "of the image. Caption should be extensive."
+    )
+
+
+def test_classification_prompt_lists_the_classes_and_the_answer_structure() -> None:
+    # when
+    (message,) = _build_prompt("classification", classes=["cat", "dog"])
+
+    # then
+    image_part, text_part = message["content"]
+    assert message["role"] == "user"
+    assert image_part["type"] == "image_url"
+    assert '{"class_name": "class-name", "confidence": 0.4}' in text_part["text"]
+    assert text_part["text"].endswith(
+        "\n\nList of all classes to be recognised by model: cat, dog"
+    )
+
+
+def test_multi_label_classification_prompt_asks_for_a_list_of_classes() -> None:
+    # when
+    (message,) = _build_prompt("multi-label-classification", classes=["cat", "dog"])
+
+    # then
+    image_part, text_part = message["content"]
+    assert message["role"] == "user"
+    assert image_part["type"] == "image_url"
+    assert '{"predicted_classes": [{"class": "class-name-1"' in text_part["text"]
+    assert text_part["text"].endswith(
+        "\n\nList of all classes to be recognised by model: cat, dog"
+    )
+
+
+def test_structured_answering_prompt_serialises_the_output_structure() -> None:
+    # when
+    (message,) = _build_prompt(
+        "structured-answering", output_structure={"color": "color of the object"}
+    )
+
+    # then
+    image_part, text_part = message["content"]
+    assert message["role"] == "user"
+    assert image_part["type"] == "image_url"
+    assert text_part["text"].startswith("You are supposed to produce responses in JSON")
+    assert text_part["text"].endswith(
+        "\n\nSpecification of requirements regarding output fields: \n"
+        '{\n    "color": "color of the object"\n}'
+    )
+
+
+def test_object_detection_prompt_uses_the_xyxy_0_999_template() -> None:
+    # given
+    expected_text = build_object_detection_prompt(
+        box_format="xyxy_0_999", classes=["cat", "dog"]
+    )
+
+    # when
+    messages = _build_prompt("object-detection", classes=["cat", "dog"])
+
+    # then
+    assert messages == _single_user_message(expected_text)
+
+
+# --------------------------------------------------------------------------
+# Image preparation
+# --------------------------------------------------------------------------
+
+
+def test_image_above_the_payload_limit_is_downscaled_to_a_jpeg_that_fits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # given: a noisy 400x200 image whose JPEG does not fit a 20 kB limit
+    payload_limit = 20_000
+    noise = np.random.default_rng(seed=0).integers(0, 256, size=(200, 400, 3))
+    image = noise.astype(np.uint8)
+    assert len(encode_image_for_mistral_openrouter(image)) > payload_limit
+    monkeypatch.setattr(v2, "OPENROUTER_MAX_BASE64_BYTES", payload_limit)
+
+    # when
+    encoded_image = encode_image_for_mistral_openrouter(image)
+
+    # then
+    jpeg_bytes = base64.b64decode(encoded_image)
+    decoded_image = cv2.imdecode(
+        np.frombuffer(jpeg_bytes, dtype=np.uint8), cv2.IMREAD_COLOR
+    )
+    height, width = decoded_image.shape[:2]
+    assert jpeg_bytes[:2] == b"\xff\xd8"  # JPEG start-of-image marker
+    assert len(encoded_image) <= payload_limit
+    assert width < 400 and height < 200
+    assert abs(width - 2 * height) <= 1  # aspect ratio is kept
+
+
+# --------------------------------------------------------------------------
+# run(): request handed to the Roboflow proxy (Roboflow-managed key)
+# --------------------------------------------------------------------------
+
+
+def test_run_posts_the_openrouter_slug_of_the_selected_model_to_the_proxy() -> None:
+    # given
+    client = RecordingPlatformClient(post_response=PROXY_RESPONSE)
+
+    # when
+    _run_block(client, model_version=SERVED_MODEL, task_type="caption")
+
+    # then: with `max_tokens` unset the block hands over no limit, and the
+    # shared proxy request fills in the proxy maximum
+    assert len(client.posts) == 1
+    assert client.posts[0]["endpoint"] == "apiproxy/openrouter"
+    assert client.posts[0]["api_key"] == "workspace-key"
+    payload = dict(client.posts[0]["payload"])
+    (message,) = payload.pop("messages")
+    assert payload == {
+        "openrouter_api_key": "rf_key:account",
+        "model": SERVED_MODEL_SLUG,
+        "max_tokens": PROXY_MAX_TOKENS_CEILING,
+        "privacy_level": "deny",
+        "reasoning": {"effort": "low"},
+    }
+    assert message["role"] == "user"
+    assert [part["type"] for part in message["content"]] == ["image_url", "text"]
+
+
+def test_run_forwards_max_tokens_temperature_and_privacy_level() -> None:
+    # given
+    client = RecordingPlatformClient(post_response=PROXY_RESPONSE)
+
+    # when
+    _run_block(client, max_tokens=8192, temperature=0.4, privacy_level="zdr")
+
+    # then
+    payload = client.posts[0]["payload"]
+    assert payload["max_tokens"] == 8192
+    assert payload["temperature"] == 0.4
+    assert payload["privacy_level"] == "zdr"
+
+
+@pytest.mark.parametrize("reasoning_effort", ["low", "medium", "high"])
+def test_run_sends_the_selected_reasoning_effort(reasoning_effort: str) -> None:
+    # given
+    client = RecordingPlatformClient(post_response=PROXY_RESPONSE)
+
+    # when
+    _run_block(client, reasoning_effort=reasoning_effort)
+
+    # then
+    assert client.posts[0]["payload"]["reasoning"] == {"effort": reasoning_effort}
+
+
+def test_run_sends_the_legacy_none_reasoning_effort_as_low() -> None:
+    # given: Mistral no longer accepts disabled reasoning
+    client = RecordingPlatformClient(post_response=PROXY_RESPONSE)
+
+    # when
+    _run_block(client, reasoning_effort="none")
+
+    # then
+    assert client.posts[0]["payload"]["reasoning"] == {"effort": "low"}
+
+
+def test_run_raises_for_a_reasoning_level_mistral_does_not_offer() -> None:
+    # given
+    client = RecordingPlatformClient(post_response=PROXY_RESPONSE)
+
+    # when
+    with pytest.raises(ValueError, match="supports reasoning_effort values"):
+        _run_block(client, reasoning_effort="xhigh")
+
+    # then: the step failed before any request was sent
+    assert client.posts == []
+
+
+def test_run_raises_for_an_input_model_the_block_never_offered() -> None:
+    # given
+    client = RecordingPlatformClient(post_response=PROXY_RESPONSE)
+
+    # when
+    with pytest.raises(ValueError, match="Unknown Mistral AI model 'Pixtral Large'"):
+        _run_block(client, model_version="Pixtral Large")
+
+    # then
+    assert client.posts == []
+
+
+# --------------------------------------------------------------------------
+# run(): wiring of the request and the shared decoder
+# --------------------------------------------------------------------------
+
+
+def test_run_decodes_detections_into_pixels_of_the_original_image() -> None:
+    # given: Mistral answers on a 0-999 grid, so on a 1998x999 image one grid
+    # unit is 2 px horizontally and 1 px vertically
+    answer = '[{"box_2d": [100, 200, 500, 600], "label": "cat"}]'
+    client = RecordingPlatformClient(post_response=_proxy_response(content=answer))
+
+    # when
+    (result,) = _run_block(
+        client,
+        task_type="object-detection",
+        classes=["cat", "dog"],
+        image=_workflow_image(width=1998, height=999),
+    )
+
+    # then
+    assert set(result) == {
+        "output",
+        "classes",
+        "thinking",
+        "input_tokens",
+        "output_tokens",
+        "predictions",
+        "error_status",
+        "inference_id",
+    }
+    assert result["output"] == answer
+    assert result["classes"] == ["cat", "dog"]
+    assert result["thinking"] == "thought"
+    assert (result["input_tokens"], result["output_tokens"]) == (11, 7)
+    assert result["error_status"] is False
+    assert detection_boxes(result["predictions"]) == [[200.0, 200.0, 1000.0, 600.0]]
+    assert detection_class_names(result["predictions"]) == ["cat"]
+
+
+# --------------------------------------------------------------------------
+# Dependent resources
+# --------------------------------------------------------------------------
+
+
+def test_fixed_model_is_reported_under_its_openrouter_slug() -> None:
+    # given
+    manifest = BlockManifest.model_validate(_specification(model_version=SERVED_MODEL))
+
+    # when
+    (resource,) = manifest.discover_dependent_resources()
+
+    # then
+    assert resource.metadata.provider == "openrouter"
+    assert resource.metadata.model_id == SERVED_MODEL_SLUG
+
+
+# --------------------------------------------------------------------------
+# Model discontinuation
+#
+# The mechanism is shared code tested in `common/test_model_discontinuation.py`.
+# These tests cover this block's table, defaults and wiring. The table ships
+# empty, so the `retired_model` fixture pretends OpenRouter retired a model.
+#
+# The block offers one model and the values `model_version` accepts are fixed
+# when the module is imported, so a test cannot put a retired model into a
+# manifest as a fixed value. Tests that need that are left out here:
+#   * the manifest keeps a fixed discontinued model and reports its successor,
+#   * the manifest rejects a fixed discontinued model under `raise_error`,
+#   * the manifest rejects a task the transition refuses,
+#   * a discontinued workflow input passes / fails input validation,
+#   * a reasoning level the successor lacks is adapted / rejected.
+# A discontinued model reaches `run()` as a plain string, so the `run()` tests
+# below use a made-up retired label.
+# --------------------------------------------------------------------------
+
+
+def test_every_default_model_is_served() -> None:
+    # when
+    default_model = BlockManifest.model_fields["model_version"].default
+
+    # then: a default must never be a discontinued model
+    assert default_model in v2.MODEL_VARIANTS
+
+
+def test_every_transition_points_at_a_served_model() -> None:
+    # then: a successor is never a retired model, so there is no chain to follow
+    for retired_model, transition in v2.DISCONTINUED_MODEL_TRANSITIONS.items():
+        assert retired_model not in v2.MODEL_VARIANTS
+        assert transition.successor in v2.MODEL_VARIANTS
+
+
+def test_every_transition_yields_settings_the_successor_accepts() -> None:
+    # given: every task the block supports, with the fields each one requires,
+    # combined with the default reasoning level (field left out) and every
+    # level the field accepts
+    reasoning_settings = [{}] + [
+        {"reasoning_effort": level} for level in v2.REASONING_EFFORT_OPTIONS
+    ]
+    specifications = [
+        _specification(
+            task_type=task_type,
+            prompt="describe the image",
+            classes=["cat", "dog"],
+            output_structure={"color": "color of the object"},
+            **reasoning_setting,
+        )
+        for task_type in v2.SUPPORTED_TASK_TYPES_LIST
+        for reasoning_setting in reasoning_settings
+    ]
+
+    # then: a retired model either compiles or is refused as discontinued;
+    # any other error means the transition needs `adapt_parameters`
+    for retired_model in v2.DISCONTINUED_MODEL_TRANSITIONS:
+        for specification in specifications:
+            try:
+                BlockManifest.model_validate(
+                    {**specification, "model_version": retired_model}
+                )
+            except ValidationError as error:
+                assert "was discontinued" in str(error), (retired_model, specification)
+
+
+def test_policy_field_offers_two_named_options() -> None:
+    # when
+    schema = BlockManifest.model_json_schema()
+
+    # then
+    policy_schema = schema["properties"]["on_selected_model_discontinuation"]
+    assert policy_schema["default"] == "substitute_with_successor"
+    assert policy_schema["enum"] == ["substitute_with_successor", "raise_error"]
+    assert policy_schema["values_metadata"] == {
+        "substitute_with_successor": {
+            "name": "Substitute with successor",
+            "description": "Run the model that replaced it, adjusting settings it does not accept",
+        },
+        "raise_error": {
+            "name": "Raise error",
+            "description": "Fail the step, so the model never changes without your decision",
+        },
+    }
+
+
+def test_manifest_rejects_an_unknown_policy() -> None:
+    # when / then
+    with pytest.raises(ValidationError):
+        BlockManifest.model_validate(
+            _specification(on_selected_model_discontinuation="ignore")
+        )
+
+
+def test_manifest_rejects_a_made_up_discontinued_model_as_a_fixed_value(
+    retired_model: None,
+) -> None:
+    # given: the values `model_version` accepts are fixed when the module is
+    # imported (offered models + the discontinuation table as shipped). The
+    # block offers one model, so a test cannot retire an offered model, and a
+    # label added to the table afterwards is not an accepted value.
+    specification = _specification(model_version=RETIRED_MODEL)
+
+    # when
+    with pytest.raises(ValidationError) as error:
+        BlockManifest.model_validate(specification)
+
+    # then: refused as an unknown value, not as a discontinued model
+    assert "was discontinued" not in str(error.value)
+
+
+def test_manifest_leaves_a_model_selector_untouched(retired_model: None) -> None:
+    # given
+    specification = _specification(
+        model_version="$inputs.model", on_selected_model_discontinuation="raise_error"
+    )
+
+    # when
+    manifest = BlockManifest.model_validate(specification)
+    (resource,) = manifest.discover_dependent_resources()
+
+    # then: the selector is reported as it is. Under `raise_error` its
+    # resolver names a served model and declares a discontinued one
+    # unresolvable, because the step will fail before any request.
+    assert manifest.model_version == "$inputs.model"
+    assert resource.metadata.model_id == "$inputs.model"
+    assert resource.metadata.model_id_resolver(SERVED_MODEL) == SERVED_MODEL_SLUG
+    assert resource.metadata.model_id_resolver(RETIRED_MODEL) is None
+
+
+def test_selector_resolver_names_the_successor_of_a_discontinued_model(
+    retired_model: None,
+) -> None:
+    # given
+    manifest = BlockManifest.model_validate(
+        _specification(model_version="$inputs.model")
+    )
+
+    # when
+    (resource,) = manifest.discover_dependent_resources()
+
+    # then
+    assert resource.metadata.model_id_resolver(SERVED_MODEL) == SERVED_MODEL_SLUG
+    assert resource.metadata.model_id_resolver(RETIRED_MODEL) == SERVED_MODEL_SLUG
+
+
+def test_run_requests_the_successor_of_a_discontinued_model(
+    retired_model: None,
+) -> None:
+    # given
+    client = RecordingPlatformClient(post_response=PROXY_RESPONSE)
+
+    # when: `run()` receives the retired label, delivered by a selector
+    (result,) = _run_block(
+        client,
+        model_version=RETIRED_MODEL,
+        on_selected_model_discontinuation="substitute_with_successor",
+    )
+
+    # then: the request carries the successor's OpenRouter slug
+    assert result["output"] == "ok"
+    assert [post["payload"]["model"] for post in client.posts] == [SERVED_MODEL_SLUG]
+
+
+def test_run_raises_under_raise_error_for_a_model_produced_by_another_step(
+    retired_model: None,
+) -> None:
+    # given: a `$steps` selector value is not covered by input validation
+    client = RecordingPlatformClient(post_response=PROXY_RESPONSE)
+
+    # when
+    with pytest.raises(ValueError, match="was discontinued by OpenRouter"):
+        _run_block(
+            client,
+            model_version=RETIRED_MODEL,
+            on_selected_model_discontinuation="raise_error",
+        )
+
+    # then: the step failed before any request was sent
+    assert client.posts == []
+
+
+def test_run_logs_the_substitution_once_across_calls(
+    retired_model: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    # given
+    client = RecordingPlatformClient(post_response=PROXY_RESPONSE)
+
+    # when
+    with caplog.at_level(logging.WARNING):
+        for _ in range(3):
+            _run_block(client, model_version=RETIRED_MODEL)
+
+    # then
+    assert [record.getMessage() for record in caplog.records] == [
+        f"Model {RETIRED_MODEL} was discontinued by OpenRouter; "
+        f"running its successor {SERVED_MODEL}."
+    ]

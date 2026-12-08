@@ -387,6 +387,7 @@ SAM3_MAX_PROMPT_BATCH_SIZE = get_integer_from_env(
     "SAM3_MAX_PROMPT_BATCH_SIZE", default=16
 )
 EASYOCR_VERSION_ID = os.environ.get("EASYOCR_VERSION_ID", "english_g2")
+OWLV2_MAX_TEXT_PROMPTS = get_integer_from_env("OWLV2_MAX_TEXT_PROMPTS", default=200)
 OWLV2_VERSION_ID = os.environ.get("OWLV2_VERSION_ID", "owlv2-large-patch14-ensemble")
 CLASS_AGNOSTIC_NMS = get_boolean_from_env("CLASS_AGNOSTIC_NMS", default=False)
 DEFAULT_CONFIDENCE = 0.4
@@ -404,6 +405,9 @@ GET_MODEL_REGISTRY_ENABLED = get_boolean_from_env(
 CORE_MODELS_ENABLED = get_boolean_from_env("CORE_MODELS_ENABLED", default=True)
 CORE_MODEL_CLIP_ENABLED = get_boolean_from_env("CORE_MODEL_CLIP_ENABLED", default=True)
 CORE_MODEL_PE_ENABLED = get_boolean_from_env("CORE_MODEL_PE_ENABLED", default=True)
+CORE_MODEL_PRETRAINED_IMAGE_EMBEDDINGS_ENABLED = get_boolean_from_env(
+    "CORE_MODEL_PRETRAINED_IMAGE_EMBEDDINGS_ENABLED", default=True
+)
 CORE_MODEL_SAM_ENABLED = get_boolean_from_env("CORE_MODEL_SAM_ENABLED", default=True)
 CORE_MODEL_SAM2_ENABLED = get_boolean_from_env("CORE_MODEL_SAM2_ENABLED", default=True)
 CORE_MODEL_SAM3_ENABLED = get_boolean_from_env("CORE_MODEL_SAM3_ENABLED", default=True)
@@ -490,6 +494,15 @@ ENABLE_WORKFLOWS_PROFILING = get_boolean_from_env(
 )
 WORKFLOWS_PROFILER_BUFFER_SIZE = get_integer_from_env(
     "WORKFLOWS_PROFILER_BUFFER_SIZE", default=64
+)
+# Seconds a pipeline gives Workflow blocks to finish in-flight work (for example
+# the video clip recorder muxing pending clips) between `prepare_close()` and
+# `close()`.
+WORKFLOWS_BLOCK_CLOSE_DEADLINE_SECONDS = get_float_from_env(
+    "WORKFLOWS_BLOCK_CLOSE_DEADLINE_SECONDS", default=30.0
+)
+WORKFLOWS_PROFILING_DIRECTORY = os.environ.get(
+    "WORKFLOWS_PROFILING_DIRECTORY", "./inference_profiling"
 )
 WORKFLOWS_DEFINITION_CACHE_TTL_S = get_integer_from_env(
     "WORKFLOWS_DEFINITION_CACHE_EXPIRY", default=15 * 60
