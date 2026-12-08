@@ -89,6 +89,7 @@ PAUSE_ELIGIBLE_STATES = {StreamState.RUNNING}
 MUTE_ELIGIBLE_STATES = {StreamState.RUNNING}
 RESUME_ELIGIBLE_STATES = {StreamState.PAUSED, StreamState.MUTED}
 TERMINATE_ELIGIBLE_STATES = {
+    StreamState.INITIALISING,
     StreamState.MUTED,
     StreamState.RUNNING,
     StreamState.PAUSED,
@@ -500,6 +501,7 @@ class VideoSource:
         self._video_consumer = video_consumer
         self._state = StreamState.NOT_STARTED
         self._playback_allowed = Event()
+        self._stop_capture = Event()
         self._frames_buffering_allowed = True
         self._stream_consumption_thread: Optional[Thread] = None
         self._state_change_lock = Lock()
@@ -572,23 +574,18 @@ class VideoSource:
         self, wait_on_frames_consumption: bool = True, purge_frames_buffer: bool = False
     ) -> None:
         """
-        Method to be used to terminate source consumption. Eligible to be used in states:
-        [MUTED, RUNNING, PAUSED, ENDED, ERROR, (RESTARTING - which is internal state only)]
-        End state:
-        * ENDED - indicating success of the process
-        * ERROR - if error with processing occurred
+        Stop source consumption and release its resources.
 
-        Must be used to properly dispose resources at the end.
-
-        Thread safe - only one transition of states possible at the time.
+        Eligible states are INITIALISING, MUTED, RUNNING, PAUSED, RESTARTING,
+        ENDED, and ERROR. If startup is still opening the capture, termination
+        waits for the startup operation to release the state transition lock.
 
         Args:
-            wait_on_frames_consumption (bool): Flag telling if all frames from buffer must be consumed before
-                completion of this operation.
+            wait_on_frames_consumption (bool): Wait for buffered frames to be consumed.
+            purge_frames_buffer (bool): Discard frames already in the buffer.
 
-        Returns: None
-        Throws:
-            * StreamOperationNotAllowedError: if executed in context of incorrect state of the source
+        Raises:
+            StreamOperationNotAllowedError: If the source is in an ineligible state.
         """
         if self._state not in TERMINATE_ELIGIBLE_STATES:
             raise StreamOperationNotAllowedError(
@@ -743,6 +740,7 @@ class VideoSource:
         self._start()
 
     def _start(self) -> None:
+        self._stop_capture.clear()
         self._change_state(target_state=StreamState.INITIALISING)
         uses_default_producer = False
         try:
@@ -850,6 +848,9 @@ class VideoSource:
         if self._state in RESUME_ELIGIBLE_STATES:
             self._resume()
         previous_state = self._state
+        # Keep the stop request visible even if the capture worker is concurrently
+        # publishing its first RUNNING state.
+        self._stop_capture.set()
         self._change_state(target_state=StreamState.TERMINATING)
         if purge_frames_buffer:
             _ = get_from_queue(queue=self._frames_buffer, timeout=0.0, purge=True)
@@ -895,16 +896,16 @@ class VideoSource:
         )
         logger.info(f"Video consumption started")
         try:
-            if self._state is not StreamState.TERMINATING:
+            if not self._stop_capture.is_set():
                 self._change_state(target_state=StreamState.RUNNING)
             declared_source_fps, is_video_file = None, None
             if self._source_properties is not None:
                 declared_source_fps = self._source_properties.fps
                 is_video_file = self._source_properties.is_file
-            while self._video.isOpened():
-                if self._state is StreamState.TERMINATING:
-                    break
+            while not self._stop_capture.is_set() and self._video.isOpened():
                 self._playback_allowed.wait()
+                if self._stop_capture.is_set():
+                    break
                 success = self._video_consumer.consume_frame(
                     video=self._video,
                     declared_source_fps=declared_source_fps,

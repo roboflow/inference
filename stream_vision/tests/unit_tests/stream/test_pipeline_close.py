@@ -1,14 +1,22 @@
-"""How a workflow pipeline's end reaches the Execution Engine's two close phases."""
+"""Inference pipeline shutdown and workflow close behavior."""
 
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
+from pathlib import Path
 from queue import Queue
 from typing import Callable, Optional
 from unittest import mock
 from unittest.mock import MagicMock
 
 import pytest
+from streamvision.camera.entities import StatusUpdate
+from streamvision.camera import test_pattern_producer
+from streamvision.camera.video_source import (
+    VIDEO_CONSUMPTION_STARTED_EVENT,
+    StreamState,
+    VideoSource,
+)
 from streamvision.stream import utils
 from streamvision.stream.pipeline import InferencePipeline
 from streamvision.stream.utils import on_pipeline_end
@@ -171,3 +179,62 @@ def test_two_concurrent_joins_close_the_workflow_blocks_once() -> None:
 
     # then: each phase ran once and neither join returned before the close finished
     assert calls == ["prepare_close:5.0", "close", "joined", "joined"]
+
+
+def test_terminate_stops_initialising_source_after_later_source_fails(
+    tmp_path: Path,
+) -> None:
+    capture_started = threading.Event()
+    release_capture = threading.Event()
+    capture_running = threading.Event()
+
+    def hold_capture_start(update: StatusUpdate) -> None:
+        if update.event_type == VIDEO_CONSUMPTION_STARTED_EVENT:
+            capture_started.set()
+            release_capture.wait(timeout=5)
+        if update.payload.get("new_state") is StreamState.RUNNING:
+            capture_running.set()
+
+    producer = test_pattern_producer.TestPatternStreamProducer()
+    with mock.patch.object(
+        producer, "interrupt", side_effect=release_capture.set, create=True
+    ) as interrupt, mock.patch.object(
+        producer, "release", wraps=producer.release
+    ) as release, mock.patch.object(
+        producer, "grab", wraps=producer.grab
+    ) as grab:
+        starting_source = VideoSource.init(
+            video_reference=lambda: producer,
+            status_update_handlers=[hold_capture_start],
+        )
+        unavailable_source = VideoSource.init(
+            video_reference=str(tmp_path / "unavailable.mp4")
+        )
+        pipeline = InferencePipeline(
+            on_video_frame=MagicMock(),
+            video_sources=[starting_source, unavailable_source],
+            predictions_queue=Queue(),
+            watchdog=MagicMock(),
+            status_update_handlers=[],
+        )
+        pipeline.start(use_main_thread=False)
+        try:
+            assert capture_started.wait(timeout=2)
+            assert pipeline._sources_startup_finished.wait(timeout=2)
+            assert starting_source.describe_source().state is StreamState.INITIALISING
+            assert unavailable_source.describe_source().state is StreamState.ERROR
+
+            pipeline.terminate()
+            pipeline.join()
+
+            interrupt.assert_called_once_with()
+            release.assert_called_once_with()
+            grab.assert_not_called()
+            assert starting_source.describe_source().state is StreamState.ENDED
+            assert not starting_source._stream_consumption_thread.is_alive()
+        finally:
+            release_capture.set()
+            if starting_source._stream_consumption_thread.is_alive():
+                if capture_running.wait(timeout=2):
+                    pipeline.terminate()
+            pipeline.join()
