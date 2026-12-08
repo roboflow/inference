@@ -139,10 +139,12 @@ def test_action_recognition_request_carries_legacy_fields():
     assert set(request_fields) == _LEGACY_BASE_REQUEST_FIELDS | {
         "model_id",
         "video",
+        "confidence",
         "class_filter",
     }
     assert request_fields["model_id"].is_required()
     assert request_fields["video"].is_required()
+    assert request_fields["confidence"].default is None
     assert request_fields["class_filter"].default is None
     assert set(entities.InferenceRequestVideo.model_fields) == {"type", "value"}
     assert entities.InferenceRequestVideo.model_fields["type"].is_required()

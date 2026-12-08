@@ -72,6 +72,8 @@ nav:
           - TrOCR: models/trocr.md
           - GLM-OCR: models/glm-ocr.md
           - PP-OCRv6: models/pp-ocrv6.md
+      - Oriented Object Detection:
+          - RF-DETR: models/rfdetr-oriented-object-detection.md
       - Keypoint Detection:
           - YOLOv8: models/yolov8-keypoint-detection.md
           - YOLOv11: models/yolov11-keypoint-detection.md
@@ -98,6 +100,7 @@ nav:
       - Embeddings:
           - CLIP: models/clip.md
           - Perception Encoder: models/perception-encoder.md
+          - DINOv2, SigLIP2: models/pretrained-image-embeddings.md
       - Semantic Segmentation:
           - YOLO26: models/yolo26-semantic-segmentation.md
           - DeepLabV3+: models/deeplabv3plus.md
@@ -135,6 +138,7 @@ nav:
       - Core Classes:
           - AutoModel: api-reference/auto-model.md
           - AutoModelPipeline: api-reference/auto-model-pipeline.md
+          - Action Recognition Contract: api-reference/action-recognition-contract.md
       - Prediction Types:
           - Detections: api-reference/detections.md
           - InstanceDetections: api-reference/instance-detections.md

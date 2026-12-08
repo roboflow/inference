@@ -1,12 +1,23 @@
 import asyncio
 import concurrent.futures
+import os
 import re
 import time
-from typing import Callable, Dict, List
+from pathlib import Path
+from typing import Callable, Dict, List, Optional
 
+from fastapi import Response
+from prometheus_client import (
+    CONTENT_TYPE_LATEST,
+    GC_COLLECTOR,
+    PLATFORM_COLLECTOR,
+    PROCESS_COLLECTOR,
+    generate_latest,
+)
 from prometheus_client.core import REGISTRY, CounterMetricFamily, GaugeMetricFamily
-from prometheus_client.registry import Collector
-from prometheus_fastapi_instrumentator import Instrumentator
+from prometheus_client.multiprocess import MultiProcessCollector
+from prometheus_client.registry import Collector, CollectorRegistry
+from prometheus_fastapi_instrumentator import Instrumentator, metrics
 
 from inference.core.devices.utils import GLOBAL_INFERENCE_SERVER_ID
 from inference.core.env import METRICS_INCLUDE_SOURCE_LABELS
@@ -16,20 +27,114 @@ from inference.core.interfaces.camera.source_reference_sanitizer import (
 from inference.core.logger import logger
 from inference.core.managers.metrics import get_model_metrics
 
+MULTIPROCESS_DIR_ENV = "PROMETHEUS_MULTIPROC_DIR"
+METRICS_NAMESPACE = "inference"
+# Scrapes and probes are not traffic. The instrumentator matches these as
+# regular expressions with ``search``, so they are anchored to the whole path.
+EXCLUDED_HANDLERS = [
+    f"^{re.escape(path)}$" for path in ("/metrics", "/healthz", "/readiness", "/info")
+]
+
+
+def get_multiprocess_dir() -> Optional[Path]:
+    """Return the Prometheus multiprocess folder, creating it when it is missing.
+
+    With several uvicorn workers, each worker is a separate process with its
+    own metric values. When ``PROMETHEUS_MULTIPROC_DIR`` is set, every worker
+    writes its values to that folder and ``/metrics`` adds them up, so the
+    numbers cover the whole server instead of the worker that answered the
+    scrape. The folder must be emptied before the workers start (see
+    ``docker/entrypoint/run_uvicorn.sh``).
+
+    Returns:
+        The folder, or ``None`` when multiprocess mode is off.
+    """
+    # An empty value is "off" only through run_uvicorn.sh, which unsets it.
+    # In a direct launch, unset it instead: prometheus_client treats an empty
+    # value as multiprocess mode on (the legacy server then fails at startup,
+    # the new server writes metric files to the working folder).
+    raw_dir = os.environ.get(MULTIPROCESS_DIR_ENV)
+    if not raw_dir:
+        return None
+
+    multiprocess_dir = Path(raw_dir)
+    multiprocess_dir.mkdir(parents=True, exist_ok=True)
+
+    return multiprocess_dir
+
+
+def build_metrics_registry(collector: Collector) -> CollectorRegistry:
+    """Build the registry that ``/metrics`` serves.
+
+    Without multiprocess mode the process-global registry is served, with
+    ``collector`` added to it.
+
+    In multiprocess mode the registry reads every worker's values from the
+    multiprocess folder. ``collector`` and the ``process_*`` and ``python_*``
+    collectors are added on top; they report the worker that answers the
+    scrape, because their values can't be added up across workers. The metric
+    names are the same in both modes.
+
+    Args:
+        collector: Collector computed at scrape time by the answering worker.
+
+    Returns:
+        The registry to serve.
+    """
+    multiprocess_dir = get_multiprocess_dir()
+    if multiprocess_dir is not None:
+        registry = CollectorRegistry()
+        MultiProcessCollector(registry, path=str(multiprocess_dir))
+        for served_collector in (
+            PROCESS_COLLECTOR,
+            PLATFORM_COLLECTOR,
+            GC_COLLECTOR,
+            collector,
+        ):
+            registry.register(served_collector)
+
+        return registry
+
+    REGISTRY.register(collector)
+
+    return REGISTRY
+
 
 class InferenceInstrumentator:
-    """
-    Class responsible for managing the Prometheus metrics for the inference server.
+    """Prometheus metrics for the inference server.
 
-    This class inititalizes the Prometheus Instrumentator and exposes the metrics endpoint.
-
+    Instruments the app's HTTP requests and serves the metrics at
+    ``endpoint``, for every uvicorn worker in multiprocess mode (see
+    ``get_multiprocess_dir``).
     """
 
     def __init__(self, app, model_manager, endpoint: str = "/metrics"):
-        self.instrumentator = Instrumentator()
-        self.instrumentator.instrument(app).expose(app, endpoint)
+        # Must run before any metric is created: the instrumentator rejects a
+        # multiprocess folder that does not exist yet.
+        get_multiprocess_dir()
+
+        self.instrumentator = Instrumentator(
+            should_group_untemplated=True,
+            excluded_handlers=EXCLUDED_HANDLERS,
+        )
+        # Previous metric names, kept for a deprecation window.
+        self.instrumentator.add(metrics.default())
+        self.instrumentator.add(metrics.requests(metric_namespace=METRICS_NAMESPACE))
+        self.instrumentator.instrument(app)
+
         self.collector = CustomCollector(model_manager)
-        REGISTRY.register(self.collector)
+        self.registry = build_metrics_registry(self.collector)
+        app.add_api_route(
+            endpoint,
+            self._serve_metrics,
+            methods=["GET"],
+            include_in_schema=False,
+        )
+
+    def _serve_metrics(self) -> Response:
+        content = generate_latest(self.registry)
+
+        return Response(content=content, media_type=CONTENT_TYPE_LATEST)
 
     def set_stream_manager_client(self, stream_manager_client) -> None:
         self.collector.stream_manager_client = stream_manager_client
