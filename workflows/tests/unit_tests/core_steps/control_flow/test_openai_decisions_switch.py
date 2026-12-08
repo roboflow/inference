@@ -1,10 +1,12 @@
 """Tests for the OpenAI Decisions Switch block (``roboflow_core/open_ai_decisions_switch@v1``)."""
 
+import base64
 import json
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 from unittest.mock import patch
 
+import cv2
 import numpy as np
 import pytest
 import requests
@@ -44,6 +46,16 @@ def _build_image(height: int = 48, width: int = 64) -> WorkflowImageData:
         parent_metadata=ImageParentMetadata(parent_id="parent"),
         numpy_image=np.zeros((height, width, 3), dtype=np.uint8),
     )
+
+
+def _sent_width(decision_input: List[Dict[str, Any]]) -> int:
+    # The requests of a batch run in parallel, so only the image a request carries
+    # tells which element it is for. The order of the calls does not.
+    image_url = decision_input[0]["content"][0]["image_url"]
+    jpeg = base64.b64decode(image_url.split(",", 1)[1])
+    image = cv2.imdecode(np.frombuffer(jpeg, dtype=np.uint8), cv2.IMREAD_COLOR)
+
+    return image.shape[1]
 
 
 def _batch(*elements: Any) -> Batch:
@@ -284,14 +296,22 @@ def test_run_routes_unreadable_probabilities_to_the_default_steps(
 
 
 def test_run_routes_every_image_of_a_batch_on_its_own() -> None:
+    # given
+    answers_by_width = {64: _decision("damaged", 0.99), 32: _decision("intact", 0.2)}
+
+    def answer(**kwargs: Any) -> Dict[str, Any]:
+        width = _sent_width(kwargs["decision_input"])
+        return answers_by_width[width]
+
     # when
     result, execute_request = _run_block(
-        side_effect=[_decision("damaged", 0.99), _decision("intact", 0.2)],
-        images=_batch(_build_image(), _build_image()),
+        side_effect=answer,
+        images=_batch(_build_image(width=64), _build_image(width=32)),
     )
 
     # then
-    assert execute_request.call_count == 2
+    # `call_count` can drop one of two concurrent calls; the recorded calls cannot.
+    assert len(execute_request.call_args_list) == 2
     assert result == [ON_DAMAGED, ON_DEFAULT]
 
 
@@ -346,8 +366,8 @@ def test_run_sends_each_image_its_own_context_as_json() -> None:
 
     # when
     _, execute_request = _run_block(
-        side_effect=[_decision("damaged", 0.99), _decision("intact", 0.99)],
-        images=_batch(_build_image(), _build_image()),
+        _decision("damaged", 0.99),
+        images=_batch(_build_image(width=64), _build_image(width=32)),
         context={
             "label_text": _batch("FRAGILE", "OK"),
             "boxes": _batch([1, 2, 3], []),
@@ -358,18 +378,16 @@ def test_run_sends_each_image_its_own_context_as_json() -> None:
     )
 
     # then
-    sent = [
-        call.kwargs["decision_input"][0]["content"]
-        for call in execute_request.call_args_list
-    ]
-    assert [part["type"] for part in sent[0]] == ["input_image", "input_json"]
-    assert sent[0][1]["data"] == {
+    inputs = [call.kwargs["decision_input"] for call in execute_request.call_args_list]
+    sent = {_sent_width(entry): entry[0]["content"] for entry in inputs}
+    assert [part["type"] for part in sent[64]] == ["input_image", "input_json"]
+    assert sent[64][1]["data"] == {
         "label_text": "FRAGILE",
         "boxes": 3,
         "line": "A",
         "seen_at": "2026-11-03T00:00:00+00:00",
     }
-    assert sent[1][1]["data"] == {
+    assert sent[32][1]["data"] == {
         "label_text": "OK",
         "boxes": 0,
         "line": "A",
