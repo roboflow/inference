@@ -110,6 +110,18 @@ async def classify_video(
     timeline: List[ActionRecognitionPrediction] = []
     windows_classified = 0
     async with video_source_path(video_type, video_value) as path:
+        if sampling.offline_preprocessing is not None:
+            from inference_server.legacy.offline_actions import classify_offline_video
+
+            return await classify_offline_video(
+                path,
+                route=route,
+                api_key=api_key,
+                bridge=bridge,
+                options=sampling.offline_preprocessing,
+                class_filter=class_filter,
+                confidence=confidence,
+            )
         source_fps, frame_count = await asyncio.to_thread(probe_video, path)
         ensure_clip_fits_the_duration_cap(frame_count=frame_count, fps=source_fps)
         windows = plan_windows(

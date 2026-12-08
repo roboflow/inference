@@ -97,6 +97,8 @@ class VideoSampling:
     fixed_sample_fps: bool = False
     requires_regular_sampling: bool = False
     max_sample_lateness_seconds: float = 0.0
+    # A finite-file detector owns the native frame grid and per-frame resize.
+    offline_preprocessing: Optional[dict[str, str]] = None
 
 
 FrameStorageTransform = Callable[
@@ -297,6 +299,9 @@ def plan_windows(
     spanning it, which is what training does. Under ``whole_video`` the clip is
     one sample.
     """
+    if sampling.offline_preprocessing is not None:
+        raise ValueError("This model needs the complete native-frame video reader.")
+
     if frame_count <= 0 or source_fps <= 0 or sampling.sample_fps <= 0:
         return []
     duration_us = int(round(frame_count / source_fps * _MICROSECONDS))

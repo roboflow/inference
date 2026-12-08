@@ -498,3 +498,47 @@ class TestBase64Preparation:
 
         assert set(threads) == {"decode", "write"}
         assert all(thread is not loop_thread for thread in threads.values())
+
+
+@pytest.mark.asyncio
+async def test_offline_detector_sees_all_windows_before_producing_instances(tmp_path):
+    path = write_clip(tmp_path / "offline.mp4")
+    sampling = {
+        **SAMPLING,
+        "mode": "whole_video",
+        "offline_preprocessing": {"resize": "pil_bilinear", "clock": "presentation"},
+    }
+
+    def predict(action, params):
+        if action == "encode_clips":
+            count = len(params["clips"])
+            assert 1 <= count <= 2
+            return np.zeros((count, 768), dtype=np.float16)
+        assert action == "localize"
+        assert params["features"].shape == (3, 768)
+        assert len(params["edges"]) == 26
+        return [
+            ModelPrediction(3, 12, "wave", 0.9),
+            ModelPrediction(9, 18, "wave", 0.8),
+        ]
+
+    bridge = FakeBridge(predict)
+    response = await classify_video(
+        action_route(sampling),
+        None,
+        bridge,
+        video_type="base64",
+        video_value=clip_base64(path),
+        class_filter=None,
+    )
+    assert [action for action, _ in bridge.calls] == [
+        "encode_clips",
+        "encode_clips",
+        "localize",
+    ]
+    assert response.frame_count == 25
+    assert response.windows_classified == 1
+    assert [(s.start_frame_idx, s.end_frame_idx) for s in response.timeline] == [
+        (3, 12),
+        (9, 18),
+    ]

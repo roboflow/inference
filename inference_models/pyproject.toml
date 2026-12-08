@@ -61,6 +61,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+tridet-video = ["av==15.1.0"]
 model-blob-cache = ["boto3>=1.40.0,<=1.41.5", "botocore>=1.40.0,<=1.41.5"]
 torch-cpu = ["torch>=2.0.0,<3.0.0", "torchvision"]
 torch-cu118 = [
@@ -304,6 +305,8 @@ conflicts = [
 
 [tool.setuptools.package-data]
 inference_models = [
+  "models/tridetplus/LICENSE*",
+  "models/tridetplus/UPSTREAM.md",
   "models/rfdetr/dinov2_configs/*.json",
   "models/perception_encoder/vision_encoder/bpe_simple_vocab_16e6.txt.gz",
 ]

@@ -688,13 +688,17 @@ if QWEN_3_ENABLED:
         }
     ROBOFLOW_MODEL_TYPES.update(qwen3vl_models)
 
-if USE_INFERENCE_MODELS and (VJEPA2_1_ENABLED or COSMOS3_ENABLED):
+if USE_INFERENCE_MODELS:
     InferenceModelsActionRecognitionAdapter = _LazyModelClass(
         "inference.core.models.inference_models_adapters:"
         "InferenceModelsActionRecognitionAdapter",
         optional=True,
         warning_message=_COSMOS3_DEPENDENCY_WARNING,
         warning_category=ModelDependencyMissing,
+    )
+
+    ROBOFLOW_MODEL_TYPES[("action-recognition", "tridetplus-videomaev2-vitb")] = (
+        InferenceModelsActionRecognitionAdapter
     )
 
 if VJEPA2_1_ENABLED and USE_INFERENCE_MODELS:

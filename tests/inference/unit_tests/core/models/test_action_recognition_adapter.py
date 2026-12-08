@@ -610,3 +610,37 @@ def test_shared_loader_honors_vjepa_enablement(
                 countinference=None,
                 service_secret=None,
             )
+
+
+def test_offline_instances_keep_overlapping_bounds_and_candidate_confidence():
+    sampling = VideoSampling(
+        mode="whole_video",
+        offline_preprocessing={"resize": "pil_bilinear", "clock": "presentation"},
+    )
+    model = _FakeModel([], class_names=["lift"], sampling=sampling)
+    model.supports_confidence = True
+    model.confidence_threshold = 0.5
+    model.infer_video = MagicMock(
+        return_value=(
+            [
+                ActionRecognitionPrediction(2, 12, "lift", 0.8),
+                ActionRecognitionPrediction(5, 18, "lift", 0.7),
+                ActionRecognitionPrediction(20, 22, "lift", 0.3),
+            ],
+            30.0,
+            40,
+        )
+    )
+    request = _request()
+    request.include_candidates = True
+    with _clip(frame_count=40, source_fps=30.0):
+        response = _adapter(model).infer_from_request(request)
+
+    assert response.windows_classified == 1
+    assert response.span_semantics == "instances"
+    assert [(s.start_frame_idx, s.end_frame_idx) for s in response.timeline] == [
+        (2, 12),
+        (5, 18),
+    ]
+    assert len(response.candidates) == 3
+    assert model.infer_video.call_args.kwargs["confidence"] == 0.0

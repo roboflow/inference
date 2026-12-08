@@ -2329,6 +2329,78 @@ class InferenceModelsActionRecognitionAdapter(Model):
             video_type=request.video.type, value=request.video.value
         ) as path, ExitStack() as cleanup:
             control.check()
+            if getattr(sampling, "offline_preprocessing", None):
+                from inference_models.models.tridetplus.video import VideoLimitError
+
+                try:
+                    segments, source_fps, frame_count = self._model.infer_video(
+                        path,
+                        confidence=(
+                            0.0
+                            if request.include_candidates
+                            else (
+                                request.confidence
+                                if request.confidence is not None
+                                else "default"
+                            )
+                        ),
+                        class_names=class_filter,
+                        duration_limit=(
+                            MAX_VIDEO_DURATION_SECONDS
+                            if MAX_VIDEO_DURATION_SECONDS >= 0
+                            else None
+                        ),
+                        check_cancelled=control.check,
+                    )
+                except VideoLimitError as error:
+                    raise PayloadTooLargeError(
+                        message=str(error), public_message=str(error)
+                    ) from error
+
+                ids = {name: i for i, name in enumerate(id_vocabulary)}
+                predictions = [
+                    ActionRecognitionPrediction(
+                        class_id=ids[s.class_name],
+                        class_name=s.class_name,
+                        confidence=s.confidence,
+                        start_frame_idx=s.start_frame_idx,
+                        end_frame_idx=s.end_frame_idx,
+                    )
+                    for s in segments
+                ]
+                if request.include_candidates:
+                    result_budget.add_candidates(predictions)
+                timeline = [
+                    p
+                    for p in predictions
+                    if p.confidence
+                    >= (
+                        per_class_thresholds[p.class_name]
+                        if per_class_thresholds is not None
+                        else threshold
+                    )
+                ]
+                response = ActionRecognitionInferenceResponse(
+                    time=perf_counter() - started,
+                    timeline=timeline,
+                    source_fps=source_fps,
+                    frame_count=frame_count,
+                    windows_classified=int(frame_count >= 16),
+                    span_semantics="instances",
+                    confidence_threshold=threshold,
+                    per_class_confidence_thresholds=per_class_thresholds,
+                    candidates=predictions if request.include_candidates else None,
+                )
+                self._attach_resolved_model_metadata(response)
+                control.check()
+                result_budget.check_response(
+                    timeline,
+                    response.model_dump(
+                        mode="json", exclude={"timeline", "candidates"}
+                    ),
+                )
+                return response
+
             source_fps, frame_count = probe_video(path=path)
             _ensure_clip_fits_the_duration_cap(
                 frame_count=frame_count, source_fps=source_fps

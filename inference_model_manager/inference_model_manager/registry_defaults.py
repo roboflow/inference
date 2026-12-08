@@ -1053,6 +1053,33 @@ _ACTION_CONFIGS: dict[str, list[tuple[str, str, bool, dict, str, str, str]]] = {
         ),
     ],
     # --- Action recognition (base — fallback for all action recognition models) ---
+    "TriDetPlus": [
+        (
+            "encode_clips",
+            "encode_clips",
+            False,
+            {"clips": {"type": "tensor", "required": True}},
+            "validate_passthrough",
+            "serialize_passthrough",
+            "roboflow-generic-v1",
+        ),
+        (
+            "localize",
+            "localize",
+            False,
+            _p(
+                {
+                    "features": {"type": "tensor", "required": True},
+                    "edges": {"type": "list", "required": True},
+                    "class_names": {"type": "list[str]", "required": False},
+                },
+                _P_CONFIDENCE,
+            ),
+            "validate_passthrough",
+            "serialize_passthrough",
+            "roboflow-action-recognition-v1",
+        ),
+    ],
     "ActionRecognitionModel": [
         (
             "infer",

@@ -133,6 +133,7 @@ The `inference-models` library supports a wide range of computer vision models a
 | Model | Backends | License | Self-hosted commercial license | Pre-trained Weights | Trainable at RF |
 |-------|----------|---------|-------------------------------|---------------------|-----------------|
 | [V-JEPA 2.1](vjepa2-1-action-recognition.md) | `torch` | MIT | N/A | ❌ | ✅ |
+| [TriDet+ with VideoMAEv2 ViT-B](tridetplus-action-recognition.md) | `torch` | MIT | N/A | ❌ | ❌ |
 
 V-JEPA loads your trained Roboflow package, not a public pretrained model ID.
 
