@@ -19,7 +19,7 @@ jobs:
     permissions: {}
     env:
       RELEASE_TAG: ${{ github.ref_name }}
-      HAS_APP: ${{ secrets.SVIS_DISPATCH_APP_PRIVATE_KEY != '' && vars.SVIS_DISPATCH_APP_CLIENT_ID != '' }}
+      HAS_APP: ${{ secrets.SVIS_DISPATCH_APP_PRIVATE_KEY != '' && secrets.SVIS_DISPATCH_APP_CLIENT_ID != '' }}
     steps:
       - name: Only announce X.Y.Z-postN tags
         id: filter
@@ -35,7 +35,7 @@ jobs:
         if: ${{ steps.filter.outputs.version != '' && env.HAS_APP == 'true' }}
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
         with:
-          client-id: ${{ vars.SVIS_DISPATCH_APP_CLIENT_ID }}
+          client-id: ${{ secrets.SVIS_DISPATCH_APP_CLIENT_ID }}
           private-key: ${{ secrets.SVIS_DISPATCH_APP_PRIVATE_KEY }}
           owner: roboflow
           repositories: streaming-video-inference-services

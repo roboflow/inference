@@ -17,6 +17,7 @@ from inference.core.exceptions import (
 )
 from inference.core.workflows.errors import (
     ClientCausedStepExecutionError,
+    ModelDiscontinuationError,
     RuntimeLimitsCausedStepExecutionError,
 )
 from inference_models.errors import (
@@ -37,7 +38,24 @@ MODEL_ACCESS_ERROR_MESSAGES = {
 }
 
 
+def _raise_for_discontinued_model(step_name: str, error: Exception) -> None:
+    # A step may not run a model its provider discontinued (the block's
+    # `on_selected_model_discontinuation` is `raise_error`, or the successor
+    # cannot do the task). The workflow author has to change the step, so
+    # this is a client error, as it is when the same check fails at
+    # compilation or at input validation.
+    if isinstance(error, ModelDiscontinuationError):
+        raise ClientCausedStepExecutionError(
+            block_id=step_name,
+            status_code=400,
+            public_message=f"Problem with Workflow Block configuration - {error}",
+            context="workflow_execution | step_execution | model_discontinued",
+            inner_error=error,
+        ) from error
+
+
 def legacy_step_error_handler(step_name: str, error: Exception) -> None:
+    _raise_for_discontinued_model(step_name, error)
     if isinstance(error, FeatureDeprecatedError):
         raise ClientCausedStepExecutionError(
             block_id=step_name,
@@ -52,6 +70,7 @@ def legacy_step_error_handler(step_name: str, error: Exception) -> None:
 
 
 def extended_roboflow_errors_handler(step_name: str, error: Exception) -> None:
+    _raise_for_discontinued_model(step_name, error)
     if isinstance(error, FeatureDeprecatedError):
         raise ClientCausedStepExecutionError(
             block_id=step_name,
