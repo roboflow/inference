@@ -16,6 +16,10 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Fixed
+
+- Path Deviation (`roboflow_core/path_deviation_analytics@v1` and `@v2`) no longer fails with `RecursionError` once an object has been tracked for about 1000 frames. The Fréchet distance is now filled in iteratively instead of recursively, so it gives the same values without a stack frame per point of the path.
+
 ## `0.5.1`
 
 Bundled execution engine: `1.20.0`.
