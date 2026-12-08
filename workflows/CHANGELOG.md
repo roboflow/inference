@@ -16,6 +16,10 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Fixed
+
+- Reading `tracker_id` from a single detection (`ExtractDetectionProperty`, for example inside a `DetectionsFilter` condition) returns the tracker ID of tracked NumPy detections. It used to return `None`, so a filter on `tracker_id` dropped every detection.
+
 ## `0.5.1`
 
 Bundled execution engine: `1.20.0`.

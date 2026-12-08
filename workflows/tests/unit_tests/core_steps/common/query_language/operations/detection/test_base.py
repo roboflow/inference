@@ -4,6 +4,9 @@ import supervision as sv
 from roboflow_workflows.core_steps.common.query_language.entities.enums import (
     DetectionsProperty,
 )
+from roboflow_workflows.core_steps.common.query_language.operations.core import (
+    execute_operations,
+)
 from roboflow_workflows.core_steps.common.query_language.operations.detection.base import (
     extract_detection_property,
 )
@@ -161,6 +164,95 @@ def test_extract_detection_property_with_polygon() -> None:
 
     # then
     assert np.array_equal(result, _POLYGON)
+
+
+@_NUMPY_ONLY
+def test_extract_detection_property_with_tracker_id() -> None:
+    # given - sv.Detections keeps tracker ids in the native field, so a single
+    # detection carries its id at index 4 of the sv 6-tuple, not in `data`.
+    detections = sv.Detections(
+        xyxy=np.array([[0.0, 0.0, 50.0, 50.0], [10.0, 10.0, 20.0, 20.0]]),
+        confidence=np.array([0.9, 0.8]),
+        class_id=np.array([1, 2]),
+        tracker_id=np.array([0, 7]),
+    )
+
+    # when
+    result = [
+        extract_detection_property(
+            value=detection,
+            property_name=DetectionsProperty.TRACKER_ID,
+            execution_context="<test>",
+        )
+        for detection in detections
+    ]
+
+    # then
+    assert result == [0, 7]
+    assert all(type(tracker_id) is int for tracker_id in result)
+
+
+@_NUMPY_ONLY
+def test_extract_detection_property_with_tracker_id_when_not_tracked() -> None:
+    # given
+    detections = sv.Detections(
+        xyxy=np.array([[0.0, 0.0, 50.0, 50.0]]),
+        confidence=np.array([0.9]),
+        class_id=np.array([1]),
+    )
+
+    # when
+    result = extract_detection_property(
+        value=next(iter(detections)),
+        property_name=DetectionsProperty.TRACKER_ID,
+        execution_context="<test>",
+    )
+
+    # then
+    assert result is None
+
+
+@_NUMPY_ONLY
+def test_filter_detections_by_tracker_id() -> None:
+    # given
+    detections = sv.Detections(
+        xyxy=np.array(
+            [[0.0, 0.0, 10.0, 10.0], [20.0, 20.0, 30.0, 30.0], [40.0, 40.0, 50.0, 50.0]]
+        ),
+        confidence=np.array([0.9, 0.8, 0.7]),
+        class_id=np.array([0, 0, 1]),
+        tracker_id=np.array([7, 8, 9]),
+    )
+    operations = [
+        {
+            "type": "DetectionsFilter",
+            "filter_operation": {
+                "type": "StatementGroup",
+                "statements": [
+                    {
+                        "type": "BinaryStatement",
+                        "left_operand": {
+                            "type": "DynamicOperand",
+                            "operations": [
+                                {
+                                    "type": "ExtractDetectionProperty",
+                                    "property_name": "tracker_id",
+                                }
+                            ],
+                        },
+                        "comparator": {"type": "in (Sequence)"},
+                        "right_operand": {"type": "StaticOperand", "value": [7, 9]},
+                    }
+                ],
+            },
+        }
+    ]
+
+    # when
+    result = execute_operations(value=detections, operations=operations)
+
+    # then
+    assert result.tracker_id.tolist() == [7, 9]
 
 
 def _single_tensor_native_detection() -> tuple:

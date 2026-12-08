@@ -47,6 +47,16 @@ def _extract_class_name(detection: tuple) -> str:
     return class_name.item()
 
 
+def _extract_tracker_id(detection: tuple) -> Optional[int]:
+    # sv.Detections yields tracker_id at index 4 of the 6-tuple, not in `data`.
+    if detection[4] is not None:
+        return int(detection[4])
+
+    tracker_id = detection[5].get("tracker_id")
+
+    return tracker_id
+
+
 DETECTION_PROPERTY_EXTRACTION = {
     DetectionsProperty.X_MIN: lambda x: x[0][0].item(),
     DetectionsProperty.Y_MIN: lambda x: x[0][1].item(),
@@ -74,7 +84,7 @@ DETECTION_PROPERTY_EXTRACTION = {
     DetectionsProperty.TIME_IN_ZONE: lambda x: x[5].get(
         TIME_IN_ZONE_KEY_IN_SV_DETECTIONS
     ),
-    DetectionsProperty.TRACKER_ID: lambda x: x[5].get("tracker_id"),
+    DetectionsProperty.TRACKER_ID: _extract_tracker_id,
     DetectionsProperty.VELOCITY: lambda x: x[5].get(VELOCITY_KEY_IN_SV_DETECTIONS),
     DetectionsProperty.SPEED: lambda x: x[5].get(SPEED_KEY_IN_SV_DETECTIONS),
     DetectionsProperty.SMOOTHED_VELOCITY: lambda x: x[5].get(
