@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- With `INFERENCE_MODELS_RFDETR_TRITON_PREPROC_ENABLED=True`, RF-DETR TensorRT
+  instance segmentation (`RFDetrForInstanceSegmentationTRT`) runs its Triton
+  preprocessing fast path for CUDA `uint8` image tensors (CHW or HWC, including
+  non-contiguous views) as well as numpy images, through
+  `UniversalFastPreprocessRuntime`. Images larger than
+  `INFERENCE_MODELS_RFDETR_TRITON_PREPROC_MAX_SOURCE_PIXELS` or
+  `INFERENCE_MODELS_RFDETR_TRITON_PREPROC_MAX_SOURCE_DIMENSION` take the
+  reference path. Each preprocessed tensor carries its own readiness event
+  instead of one event shared by the model.
+
+### Fixed
+
+- With the flag on, a BGR network called with `input_color_format=None` takes
+  the reference path. The previous fast path skipped the channel swap the
+  reference path applies, so the two paths returned different results.
+- With the flag on, concurrent callers of one `RFDetrForInstanceSegmentationTRT`
+  no longer share a three-slot output ring and a single readiness event, which
+  could hand a request another request's buffer or make it wait on another
+  request's event.
+
 ## `0.42.0`
 
 ### Added
