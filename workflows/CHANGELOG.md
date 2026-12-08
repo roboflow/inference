@@ -16,6 +16,8 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+- Upgrade Supervision to 0.33 for compact NMM unions; retain legacy ByteTrack v1–v3, adopt upstream NMS/NMM overlap rules (including tensor execution), and use the supported Florence-2 parser.
+
 ## `0.5.1`
 
 Bundled execution engine: `1.20.0`.

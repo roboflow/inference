@@ -35,6 +35,7 @@ from inference.core.env import (
 from inference.core.interfaces.base import BaseInterface
 from inference.core.registries.roboflow import get_model_type
 from inference.models.utils import get_model
+from inference_sdk._compat.bytetrack import ByteTrack
 
 # The historical logger name, so log configuration keyed on it keeps matching.
 logger = logging.getLogger("inference.core.interfaces.stream.stream")
@@ -88,7 +89,7 @@ class Stream(BaseInterface):
         logger.info("Initializing server")
 
         self.frame_count = 0
-        self.byte_tracker = sv.ByteTrack() if use_bytetrack else None
+        self.byte_tracker = ByteTrack() if use_bytetrack else None
         self.use_bytetrack = use_bytetrack
 
         if source == "webcam":

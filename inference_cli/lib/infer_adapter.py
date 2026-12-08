@@ -10,7 +10,6 @@ from supervision import (
     BlurAnnotator,
     BoxAnnotator,
     BoxCornerAnnotator,
-    ByteTrack,
     CircleAnnotator,
     ColorAnnotator,
     Detections,
@@ -34,6 +33,7 @@ from tqdm import tqdm
 from inference_cli.lib.env import ROBOFLOW_API_KEY
 from inference_cli.lib.logger import CLI_LOGGER
 from inference_cli.lib.utils import dump_json, initialise_client
+from inference_sdk._compat.bytetrack import ByteTrack
 from inference_sdk.http.utils.encoding import bytes_to_opencv_image
 from inference_sdk.http.utils.loaders import load_image_from_string
 

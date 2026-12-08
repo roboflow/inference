@@ -2,10 +2,11 @@ import cv2
 import supervision as sv
 
 import inference
+from inference_sdk._compat.bytetrack import ByteTrack
 
 box_annotator = sv.BoxAnnotator(color=sv.Color(103, 6, 206))
 trace_annotator = sv.TraceAnnotator(color=sv.Color(163, 81, 251), thickness=6)
-byte_tracker = sv.ByteTrack()
+byte_tracker = ByteTrack()
 
 
 def render(detections, image):

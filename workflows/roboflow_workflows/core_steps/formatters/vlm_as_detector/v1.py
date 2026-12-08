@@ -322,7 +322,7 @@ def parse_florence2_object_detection_response(
     florence_task_type: str,
 ):
     image_height, image_width = image.numpy_image.shape[:2]
-    detections = sv.Detections.from_lmm(
+    detections = sv.Detections.from_vlm(
         "florence_2",
         result={florence_task_type: parsed_data},
         resolution_wh=(image_width, image_height),

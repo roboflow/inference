@@ -613,6 +613,7 @@ def test_nmm_torch_port_overlapping_mask_boxes_without_shared_pixels(
 
     # then
     _assert_same_result(result=result, expected=expected)
+    assert len(result) == 2  # Even threshold zero requires shared foreground pixels.
 
 
 @pytest.mark.parametrize("device", DEVICES)
@@ -707,13 +708,13 @@ def test_nmm_torch_port_all_masks_full_frame(
 
 
 @pytest.mark.parametrize("device", DEVICES)
-def test_nmm_torch_port_counts_rounded_like_sv_at_2_pow_24_pixels(
+def test_nmm_torch_port_avoids_area_sum_rounding_at_2_pow_24_pixels(
     device: str, monkeypatch
 ) -> None:
     # given: exactly 2**24 pixels, the largest frame supervision counts in
-    # float32. The areas add up to 2**25 - 3, which float32 rounds to
-    # 2**25 - 4, so supervision's IoU is (2**24 - 3) / (2**24 - 1) while the
-    # exact one is (2**24 - 3) / 2**24; the threshold lies between the two.
+    # float32. Summing both areas before subtraction would round 2**25 - 3
+    # to 2**25 - 4 and wrongly merge this pair. Supervision 0.33 subtracts
+    # first, keeping the union exact; this threshold must leave two masks.
     masks = np.ones((2, 4096, 4096), dtype=bool)
     masks[0, 0, 0] = False
     masks[1, 1, 1:3] = False
@@ -733,7 +734,7 @@ def test_nmm_torch_port_counts_rounded_like_sv_at_2_pow_24_pixels(
 
     # then
     _assert_same_result(result=result, expected=expected)
-    assert len(result) == 1
+    assert len(result) == 2
 
 
 @pytest.mark.parametrize("device", DEVICES)
