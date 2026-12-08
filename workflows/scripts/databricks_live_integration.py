@@ -463,13 +463,18 @@ class ServerTarget:
         self.api_key = env("ROBOFLOW_API_KEY")
 
     def run(
-        self, specification: Dict[str, Any], *, inputs: Dict[str, Any]
+        self,
+        specification: Dict[str, Any],
+        *,
+        inputs: Dict[str, Any],
+        request_timeout: float = 900,
     ) -> Dict[str, Any]:
         """Run a workflow on the approved server and normalize image outputs.
 
         Args:
             specification (Dict[str, Any]): Inline workflow definition.
             inputs (Dict[str, Any]): Runtime inputs, including the warehouse credential.
+            request_timeout (float): Timeout in seconds for the HTTP request.
 
         Returns:
             Names, metadata, image shapes and elapsed seconds.
@@ -486,7 +491,7 @@ class ServerTarget:
                 "specification": specification,
                 "inputs": inputs,
             },
-            timeout=900,
+            timeout=request_timeout,
             allow_redirects=False,
         )
         elapsed = time.monotonic() - started
@@ -768,7 +773,13 @@ def _slow_reader_statement(probe: Dict[str, Any], *, token: str) -> Optional[dic
 
 
 def case_slow(
-    target, *, table: str, token: str, deadline: int, extra_sql: str
+    target,
+    *,
+    table: str,
+    token: str,
+    deadline: int,
+    extra_sql: str,
+    latency_probe: Optional[Callable[[], None]] = None,
 ) -> Dict[str, Any]:
     """Observe an active reader statement and verify how it terminates.
 
@@ -778,6 +789,8 @@ def case_slow(
         token (str): Read-only warehouse credential with query-history access.
         deadline (int): Invocation timeout in seconds.
         extra_sql (str): Optional expensive SQL predicate for the fixture query.
+        latency_probe (Optional[Callable[[], None]]): Issue one unrelated request
+            while the reader is observed running and the invocation is active.
 
     Returns:
         The terminal query-history entry for the observed reader statement.
@@ -808,28 +821,37 @@ def case_slow(
     thread = threading.Thread(target=_run_query, daemon=True)
     thread.start()
     query_id = None
+    observed_running = False
+    invocation_deadline = started + deadline
     try:
-        while (
-            query_id is None
-            and not finished.is_set()
-            and time.monotonic() < started + deadline
-        ):
+        while True:
             entry = _slow_reader_statement(probe, token=token)
-            # The history request itself can outlast the invocation.
-            if (
-                entry
-                and entry["status"] == "RUNNING"
-                and not finished.is_set()
-                and time.monotonic() < started + deadline
-            ):
+            if entry:
+                assert (
+                    query_id is None or entry["query_id"] == query_id
+                ), "reader statement ID changed"
                 query_id = entry["query_id"]
+                _SLOW_STATEMENTS[query_id] = f"history_{entry['status'].lower()}"
+
+            # The history request itself can outlast the invocation.
+            if finished.is_set() or time.monotonic() >= invocation_deadline:
+                break
+
+            if entry and entry["status"] == "RUNNING":
+                observed_running = True
                 _SLOW_STATEMENTS[query_id] = "observed_running"
+                break
 
             finished.wait(timeout=0.5)
+
+        if observed_running and latency_probe is not None:
+            while not finished.is_set() and time.monotonic() < invocation_deadline:
+                latency_probe()
+                finished.wait(timeout=1)
     finally:
         thread.join(
             timeout=max(
-                0, started + deadline + CLEANUP_GRACE_SECONDS - time.monotonic()
+                0, invocation_deadline + CLEANUP_GRACE_SECONDS - time.monotonic()
             )
         )
 
@@ -842,7 +864,7 @@ def case_slow(
     assert isinstance(error, RunError), "slow query did not return a workflow error"
     assert re.search(r"timeout|timed out|cancel", str(error), re.I), _safe_error(error)
     assert (
-        query_id is not None
+        observed_running
     ), "reader SELECT was not observed RUNNING before the invocation deadline"
 
     history_deadline = time.monotonic() + CLEANUP_GRACE_SECONDS
@@ -863,15 +885,19 @@ def case_slow(
 
     if status == "CANCELED":
         warehouse_outcome = "canceled"
-    elif status == "FAILED" and re.fullmatch(
-        r"Statement has timed out after [1-9][0-9]* seconds?\.",
-        terminal.get("error_message") or "",
-    ):
-        warehouse_outcome = "warehouse_timeout"
     else:
-        raise AssertionError(
-            f"statement {query_id} ended with unexpected warehouse result {status}"
+        timeout = re.fullmatch(
+            r"Statement has timed out after ([1-9][0-9]*) seconds?\.",
+            terminal.get("error_message") or "",
         )
+        assert (
+            status == "FAILED" and timeout
+        ), f"statement {query_id} ended with unexpected warehouse result {status}"
+        timeout_seconds = int(timeout.group(1))
+        assert (
+            timeout_seconds <= deadline
+        ), f"warehouse timeout of {timeout_seconds}s exceeds invocation budget of {deadline}s"
+        warehouse_outcome = "warehouse_timeout"
 
     _SLOW_STATEMENTS[query_id] = warehouse_outcome
     print(
@@ -933,29 +959,29 @@ def case_concurrent(
         return
 
     latencies: List[float] = []
-    stop = threading.Event()
 
     def _probe() -> None:
-        while not stop.is_set():
-            started = time.monotonic()
-            try:
-                target.run(TRIVIAL_WORKFLOW, inputs={"value": "ping"})
-            except RunError:
-                latencies.append(float("inf"))
-            else:
-                latencies.append(time.monotonic() - started)
-            time.sleep(1)
+        started = time.monotonic()
+        try:
+            target.run(
+                TRIVIAL_WORKFLOW,
+                inputs={"value": "ping"},
+                request_timeout=min(900, max(1, bound)),
+            )
+        except (RunError, requests.RequestException):
+            latencies.append(float("inf"))
+        else:
+            latencies.append(time.monotonic() - started)
 
-    thread = threading.Thread(target=_probe, daemon=True)
-    thread.start()
-    try:
-        case_slow(
-            target, table=table, token=token, deadline=deadline, extra_sql=extra_sql
-        )
-    finally:
-        stop.set()
-        thread.join(timeout=30)
-    assert latencies, "no probe completed"
+    case_slow(
+        target,
+        table=table,
+        token=token,
+        deadline=deadline,
+        extra_sql=extra_sql,
+        latency_probe=_probe,
+    )
+    assert latencies, "no probe was issued while the slow invocation was active"
     p95 = sorted(latencies)[int(0.95 * (len(latencies) - 1))]
     assert p95 < bound, f"p95 latency of unrelated jobs {p95:.2f}s exceeds {bound}s"
     print(

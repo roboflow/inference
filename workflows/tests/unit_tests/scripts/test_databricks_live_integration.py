@@ -243,7 +243,7 @@ class LiveRunnerTest(unittest.TestCase):
         def _run(specification, *, inputs):
             queried.set()
             self.assertTrue(observed.wait(timeout=3))
-            raise runner.RunError("Statement has timed out after 7 seconds.", 0.01)
+            raise runner.RunError("workflow timeout", 0.01)
 
         def _probe(token):
             self.assertEqual(self.create_view.call_count, 1)
@@ -269,24 +269,15 @@ class LiveRunnerTest(unittest.TestCase):
                         "error_message": message,
                     }
                 )
+            else:
+                observed.set()
 
             return rows
-
-        original_wait = threading.Event.wait
-
-        def _wait(event, timeout=None):
-            if timeout == 0.5:
-                observed.set()
-            result = original_wait(event, timeout)
-
-            return result
 
         with patch.object(runner, "env", return_value="configured"), patch.object(
             runner, "query_history", side_effect=_history
         ), patch.object(
             runner, "_reader_history_probe", side_effect=_probe
-        ), patch.object(
-            threading.Event, "wait", _wait
         ), patch.dict(
             runner._SLOW_STATEMENTS, clear=True
         ):
@@ -296,6 +287,7 @@ class LiveRunnerTest(unittest.TestCase):
                 token="token",
                 deadline=5,
                 extra_sql="",
+                latency_probe=observed.set,
             )
             outcome = runner._SLOW_STATEMENTS[result["query_id"]]
 
@@ -304,12 +296,24 @@ class LiveRunnerTest(unittest.TestCase):
     def test_slow_case_distinguishes_cancellation_from_warehouse_timeout(self):
         """Verify the recorded outcomes for the same parameterized reader statement."""
         self.assertEqual(self._slow_case(), "canceled")
-        self.assertEqual(
+        for duration in ("1 second", "5 seconds"):
+            with self.subTest(duration=duration):
+                self.assertEqual(
+                    self._slow_case(
+                        status="FAILED",
+                        message=f"Statement has timed out after {duration}.",
+                    ),
+                    "warehouse_timeout",
+                )
+
+    def test_slow_case_rejects_timeout_above_invocation_budget(self):
+        """A longer warehouse timeout cannot verify the five-second invocation budget."""
+        with self.assertRaisesRegex(
+            AssertionError, "30s exceeds invocation budget of 5s"
+        ):
             self._slow_case(
-                status="FAILED", message="Statement has timed out after 7 seconds."
-            ),
-            "warehouse_timeout",
-        )
+                status="FAILED", message="Statement has timed out after 30 seconds."
+            )
 
     def test_slow_case_rejects_unrelated_terminal_results(self):
         """Require warehouse evidence of cancellation or a specific statement timeout."""
@@ -328,6 +332,125 @@ class LiveRunnerTest(unittest.TestCase):
         """Require the terminal state to belong to the observed reader statement."""
         with self.assertRaisesRegex(AssertionError, "statement ID changed"):
             self._slow_case(terminal_id="other-reader-select")
+
+    def test_queued_statement_remains_in_cleanup_report_after_timeout(self):
+        """Keep the queued ID even though the required live observation fails."""
+        queued = threading.Event()
+        statement = {
+            "query_id": "queued-select",
+            "query_text": runner._SLOW_READER_QUERY,
+            "status": "QUEUED",
+        }
+
+        def _run(specification, *, inputs):
+            self.assertTrue(queued.wait(timeout=3))
+            raise runner.RunError("workflow timeout", 0.01)
+
+        def _history(statuses, **kwargs):
+            queued.set()
+            return [statement]
+
+        with tempfile.TemporaryDirectory() as directory:
+            report_path = Path(directory) / "report.json"
+            args = [
+                "runner",
+                "--target",
+                "server",
+                "--cases",
+                "slow",
+                "--report",
+                str(report_path),
+            ]
+            with patch.object(sys, "argv", args), patch.object(
+                runner, "env", return_value="catalog.schema.images"
+            ), patch.object(
+                runner, "ServerTarget", return_value=Mock(run=_run)
+            ), patch.object(
+                runner,
+                "_reader_history_probe",
+                return_value={"query_end_time_ms": 1000},
+            ), patch.object(
+                runner, "query_history", side_effect=_history
+            ), patch.dict(
+                runner._SLOW_STATEMENTS, clear=True
+            ):
+                self.assertEqual(runner.main(), 1)
+            report = json.loads(report_path.read_text())
+
+        self.assertIn("not observed RUNNING", report["cases"]["slow"])
+        self.assertEqual(report["slow_statements"], {"queued-select": "history_queued"})
+        self.assertEqual(report["running_after_suite"], 1)
+
+    def test_concurrent_measures_a_blocked_probe_issued_during_the_slow_read(self):
+        """A ping issued under load counts even if it times out after the reader exits."""
+        started = threading.Event()
+        issued = threading.Event()
+        finished = threading.Event()
+        calls = []
+        statuses = iter(["QUEUED", "RUNNING", "CANCELED"])
+
+        def _run(specification, *, inputs, request_timeout=None):
+            if specification is runner.TRIVIAL_WORKFLOW:
+                calls.append("ping")
+                self.assertEqual(request_timeout, 5)
+                issued.set()
+                self.assertTrue(finished.wait(timeout=3))
+                raise runner.requests.Timeout()
+
+            calls.append("workflow")
+            started.set()
+            self.assertTrue(issued.wait(timeout=3))
+            finished.set()
+            raise runner.RunError("workflow timeout", 0.01)
+
+        def _probe_reader(token):
+            calls.append("reader probe")
+            return {"query_end_time_ms": 1000}
+
+        def _history(probe, *, token):
+            self.assertTrue(started.wait(timeout=3))
+            status = next(statuses)
+            calls.append(status)
+            return {"query_id": "reader-select", "status": status}
+
+        target = Mock(spec=runner.ServerTarget)
+        target.run.side_effect = _run
+        with patch.object(runner, "env", return_value="configured"), patch.object(
+            runner, "_reader_history_probe", side_effect=_probe_reader
+        ), patch.object(
+            runner, "_slow_reader_statement", side_effect=_history
+        ), patch.dict(
+            runner._SLOW_STATEMENTS, clear=True
+        ):
+            with self.assertRaisesRegex(AssertionError, "p95 latency"):
+                runner.case_concurrent(
+                    target,
+                    table="catalog.schema.images",
+                    token="token",
+                    deadline=5,
+                    extra_sql="",
+                    bound=5,
+                )
+
+        self.assertEqual(
+            calls, ["reader probe", "workflow", "QUEUED", "RUNNING", "ping", "CANCELED"]
+        )
+
+    def test_concurrent_requires_a_probe_during_the_slow_invocation(self):
+        """Reject an empty latency sample when the reader finishes before the first ping."""
+        target = Mock(spec=runner.ServerTarget)
+        with patch.object(runner, "case_slow"), self.assertRaisesRegex(
+            AssertionError, "no probe was issued"
+        ):
+            runner.case_concurrent(
+                target,
+                table="catalog.schema.images",
+                token="token",
+                deadline=5,
+                extra_sql="",
+                bound=5,
+            )
+        target.run.assert_not_called()
 
     def test_slow_history_rejects_ambiguous_statements(self):
         """Refuse to attribute two concurrent identical reads to the test."""
