@@ -42,7 +42,6 @@ from inference_server.legacy.entities import (
     OCRInferenceResponse,
     PerceptionEncoderCompareResponse,
     PerceptionEncoderEmbeddingResponse,
-    Point,
     Sam2EmbeddingResponse,
     Sam2SegmentationPrediction,
     Sam2SegmentationResponse,
@@ -355,8 +354,8 @@ def repack_instance_segmentation_response(
             predictions.append(
                 InstanceSegmentationPrediction(
                     points=[
-                        Point(x=float(point[0]), y=float(point[1]))
-                        for point in mask_as_poly_or_rle
+                        {"x": x, "y": y}
+                        for x, y in np.asarray(mask_as_poly_or_rle).tolist()
                     ],
                     **{"class": class_name},
                     **common,
@@ -616,10 +615,12 @@ def masks2poly(masks: np.ndarray) -> List[np.ndarray]:
     segments = []
     for mask in masks:
         binary_mask = _as_binary_uint8(mask)
-        if not np.any(binary_mask):
+        support = _support_bbox(binary_mask)
+        if support is None:
             segments.append(np.zeros((0, 2), dtype=np.float32))
             continue
-        segments.append(mask2poly(binary_mask))
+        x0, y0, x1, y1 = support
+        segments.append(mask2poly(binary_mask[y0:y1, x0:x1], offset=(x0, y0)))
     return segments
 
 
@@ -627,15 +628,19 @@ def masks2multipoly(masks: np.ndarray) -> List[List[np.ndarray]]:
     segments = []
     for mask in masks:
         binary_mask = _as_binary_uint8(mask)
-        if not np.any(binary_mask):
+        support = _support_bbox(binary_mask)
+        if support is None:
             segments.append([np.zeros((0, 2), dtype=np.float32)])
             continue
-        segments.append(_mask2multipoly(binary_mask))
+        x0, y0, x1, y1 = support
+        segments.append(_mask2multipoly(binary_mask[y0:y1, x0:x1], offset=(x0, y0)))
     return segments
 
 
-def mask2poly(mask: np.ndarray) -> np.ndarray:
-    contours = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]
+def mask2poly(mask: np.ndarray, offset: Tuple[int, int] = (0, 0)) -> np.ndarray:
+    contours = cv2.findContours(
+        mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE, offset=offset
+    )[0]
     if contours:
         contours = np.array(
             contours[np.array([len(x) for x in contours]).argmax()]
@@ -645,11 +650,24 @@ def mask2poly(mask: np.ndarray) -> np.ndarray:
     return contours.astype("float32")
 
 
-def _mask2multipoly(mask: np.ndarray) -> List[np.ndarray]:
-    contours = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]
+def _mask2multipoly(
+    mask: np.ndarray, offset: Tuple[int, int] = (0, 0)
+) -> List[np.ndarray]:
+    contours = cv2.findContours(
+        mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE, offset=offset
+    )[0]
     if contours:
         return [contour.reshape(-1, 2).astype("float32") for contour in contours]
     return [np.zeros((0, 2)).astype("float32")]
+
+
+def _support_bbox(mask: np.ndarray) -> Optional[Tuple[int, int, int, int]]:
+    rows = mask.max(axis=1, initial=0) > 0
+    if not rows.any():
+        return None
+    y0, y1 = int(rows.argmax()), len(rows) - int(rows[::-1].argmax())
+    cols = mask[y0:y1].max(axis=0) > 0
+    return int(cols.argmax()), y0, len(cols) - int(cols[::-1].argmax()), y1
 
 
 def _as_binary_uint8(mask: np.ndarray) -> np.ndarray:
@@ -705,20 +723,84 @@ def _dense_mask_to_coco_rle(mask: np.ndarray) -> dict:
     return mask_utils.encode(np.asfortranarray(np.asarray(mask).astype(np.uint8)))
 
 
-def _rle_masks_to_polygons(masks: Any) -> List[np.ndarray]:
-    from pycocotools import mask as mask_utils
+_RLE_ROI_DECODE_MIN_PIXELS_PER_CHAR = 64
+_RLE_ROI_DECODE_MAX_WIDTH_SHARE = 0.5
 
+
+def _rle_masks_to_polygons(masks: Any) -> List[np.ndarray]:
     height, width = masks.image_size
     segments = []
     for counts in masks.masks:
-        decoded = np.ascontiguousarray(
-            mask_utils.decode({"size": [height, width], "counts": counts})
-        )
-        if not np.any(decoded):
+        rle = {"size": [height, width], "counts": counts}
+        bbox = _rle_support_bbox(rle, int(height), int(width))
+        runs = None if bbox is None else _coco_rle_runs(counts, height * width)
+        if runs is None:
+            segments.append(_rle_full_frame_polygon(rle))
+            continue
+        x, y, w, h = bbox
+        if w == 0:
             segments.append(np.zeros((0, 2), dtype=np.float32))
-        else:
-            segments.append(mask2poly(decoded))
+            continue
+        roi = _decode_coco_rle_roi(runs, height, x, y, w, h)
+        segments.append(mask2poly(roi, offset=(x, y)))
     return segments
+
+
+def _rle_support_bbox(
+    rle: dict, height: int, width: int
+) -> Optional[Tuple[int, int, int, int]]:
+    from pycocotools import mask as mask_utils
+
+    if height * width >= 2**32:
+        return None
+    if len(rle["counts"]) * _RLE_ROI_DECODE_MIN_PIXELS_PER_CHAR >= height * width:
+        return None
+    x, y, w, h = (int(v) for v in mask_utils.toBbox(rle))
+    if x + w > width or y + h > height:
+        return None
+    if w > width * _RLE_ROI_DECODE_MAX_WIDTH_SHARE:
+        return None
+    return x, y, w, h
+
+
+def _rle_full_frame_polygon(rle: dict) -> np.ndarray:
+    from pycocotools import mask as mask_utils
+
+    decoded = np.ascontiguousarray(mask_utils.decode(rle))
+    if not np.any(decoded):
+        return np.zeros((0, 2), dtype=np.float32)
+    return mask2poly(decoded)
+
+
+def _coco_rle_runs(counts: Union[str, bytes], total: int) -> Optional[np.ndarray]:
+    if isinstance(counts, str):
+        counts = counts.encode()
+    chars = np.frombuffer(counts, dtype=np.uint8).astype(np.int64) - 48
+    if not len(chars) or chars[-1] & 0x20:
+        return None
+    ends = np.flatnonzero((chars & 0x20) == 0)
+    starts = np.concatenate(([0], ends[:-1] + 1))
+    shifts = 5 * (np.arange(len(chars)) - np.repeat(starts, ends - starts + 1))
+    runs = np.add.reduceat((chars & 0x1F) << shifts, starts)
+    negative = (chars[ends] & 0x10) != 0
+    runs[negative] -= np.int64(1) << (shifts[ends[negative]] + 5)
+    # Runs after the third are stored as deltas from the run two positions back.
+    runs[2::2] = np.cumsum(runs[2::2])
+    runs[1::2] = np.cumsum(runs[1::2])
+    if runs.sum() != total or np.any(runs < 0):
+        return None
+    return runs
+
+
+def _decode_coco_rle_roi(
+    runs: np.ndarray, height: int, x: int, y: int, w: int, h: int
+) -> np.ndarray:
+    run_ends = np.cumsum(runs)
+    first, last = x * height, (x + w) * height
+    lengths = np.clip(run_ends, first, last) - np.clip(run_ends - runs, first, last)
+    del run_ends
+    band = np.repeat((np.arange(len(runs)) & 1).astype(np.uint8), lengths)
+    return np.ascontiguousarray(band.reshape(w, height)[:, y : y + h].T)
 
 
 def _png_b64(image: np.ndarray) -> str:
