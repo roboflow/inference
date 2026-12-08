@@ -2,17 +2,31 @@
   "source": "inference/models/utils.py",
   "cases": {
     "adapters=False,proxy=False": {
-      "inference.models:DinoV3Classification": [
+      "inference.models:ResNetClassification": [
         [
           "classification",
-          "dinov3"
+          "convnext"
         ],
         [
           "classification",
-          "dinov3_probe"
-        ]
-      ],
-      "inference.models:ResNetClassification": [
+          "convnext_base"
+        ],
+        [
+          "classification",
+          "convnext_large"
+        ],
+        [
+          "classification",
+          "convnext_nano"
+        ],
+        [
+          "classification",
+          "convnext_small"
+        ],
+        [
+          "classification",
+          "convnext_tiny"
+        ],
         [
           "classification",
           "resnet"
@@ -32,6 +46,16 @@
         [
           "classification",
           "resnet50"
+        ]
+      ],
+      "inference.models:DinoV3Classification": [
+        [
+          "classification",
+          "dinov3"
+        ],
+        [
+          "classification",
+          "dinov3_probe"
         ]
       ],
       "inference.core.models.stubs:ClassificationModelStub": [
@@ -980,17 +1004,31 @@
       ]
     },
     "adapters=False,proxy=True": {
-      "inference.models:DinoV3Classification": [
+      "inference.models:ResNetClassification": [
         [
           "classification",
-          "dinov3"
+          "convnext"
         ],
         [
           "classification",
-          "dinov3_probe"
-        ]
-      ],
-      "inference.models:ResNetClassification": [
+          "convnext_base"
+        ],
+        [
+          "classification",
+          "convnext_large"
+        ],
+        [
+          "classification",
+          "convnext_nano"
+        ],
+        [
+          "classification",
+          "convnext_small"
+        ],
+        [
+          "classification",
+          "convnext_tiny"
+        ],
         [
           "classification",
           "resnet"
@@ -1010,6 +1048,16 @@
         [
           "classification",
           "resnet50"
+        ]
+      ],
+      "inference.models:DinoV3Classification": [
+        [
+          "classification",
+          "dinov3"
+        ],
+        [
+          "classification",
+          "dinov3_probe"
         ]
       ],
       "inference.core.models.stubs:ClassificationModelStub": [
@@ -1977,6 +2025,30 @@
       "inference.core.models.inference_models_adapters:InferenceModelsClassificationAdapter": [
         [
           "classification",
+          "convnext"
+        ],
+        [
+          "classification",
+          "convnext_base"
+        ],
+        [
+          "classification",
+          "convnext_large"
+        ],
+        [
+          "classification",
+          "convnext_nano"
+        ],
+        [
+          "classification",
+          "convnext_small"
+        ],
+        [
+          "classification",
+          "convnext_tiny"
+        ],
+        [
+          "classification",
           "dinov3"
         ],
         [
@@ -2038,6 +2110,10 @@
         [
           "classification",
           "yolov8x"
+        ],
+        [
+          "multi-label-classification",
+          "convnext"
         ],
         [
           "multi-label-classification",
@@ -2114,6 +2190,24 @@
         [
           "embedding",
           "clip"
+        ]
+      ],
+      "inference.models.pretrained_image_embeddings.pretrained_image_embeddings_inference_models:InferenceModelsPretrainedImageEmbeddingAdapter": [
+        [
+          "embed",
+          "dinov2"
+        ],
+        [
+          "embed",
+          "siglip2"
+        ],
+        [
+          "embedding",
+          "dinov2"
+        ],
+        [
+          "embedding",
+          "siglip2"
         ]
       ],
       "inference.models.perception_encoder.perception_encoder_inference_models:InferenceModelsPerceptionEncoderAdapter": [
@@ -3140,6 +3234,16 @@
           "tr-ocr"
         ]
       ],
+      "inference.core.models.inference_models_adapters:InferenceModelsOrientedObjectDetectionAdapter": [
+        [
+          "oriented-object-detection",
+          "rfdetr"
+        ],
+        [
+          "oriented-object-detection",
+          "rfdetr-obb-preview-2xl"
+        ]
+      ],
       "inference.core.models.inference_models_adapters:InferenceModelsSemanticSegmentationAdapter": [
         [
           "semantic-segmentation",
@@ -3285,6 +3389,30 @@
       "inference.core.models.inference_models_adapters:InferenceModelsClassificationAdapter": [
         [
           "classification",
+          "convnext"
+        ],
+        [
+          "classification",
+          "convnext_base"
+        ],
+        [
+          "classification",
+          "convnext_large"
+        ],
+        [
+          "classification",
+          "convnext_nano"
+        ],
+        [
+          "classification",
+          "convnext_small"
+        ],
+        [
+          "classification",
+          "convnext_tiny"
+        ],
+        [
+          "classification",
           "dinov3"
         ],
         [
@@ -3346,6 +3474,10 @@
         [
           "classification",
           "yolov8x"
+        ],
+        [
+          "multi-label-classification",
+          "convnext"
         ],
         [
           "multi-label-classification",
@@ -3422,6 +3554,24 @@
         [
           "embedding",
           "clip"
+        ]
+      ],
+      "inference.models.pretrained_image_embeddings.pretrained_image_embeddings_inference_models:InferenceModelsPretrainedImageEmbeddingAdapter": [
+        [
+          "embed",
+          "dinov2"
+        ],
+        [
+          "embed",
+          "siglip2"
+        ],
+        [
+          "embedding",
+          "dinov2"
+        ],
+        [
+          "embedding",
+          "siglip2"
         ]
       ],
       "inference.models.perception_encoder.perception_encoder_inference_models:InferenceModelsPerceptionEncoderAdapter": [
@@ -4448,6 +4598,16 @@
           "tr-ocr"
         ]
       ],
+      "inference.core.models.inference_models_adapters:InferenceModelsOrientedObjectDetectionAdapter": [
+        [
+          "oriented-object-detection",
+          "rfdetr"
+        ],
+        [
+          "oriented-object-detection",
+          "rfdetr-obb-preview-2xl"
+        ]
+      ],
       "inference.core.models.inference_models_adapters:InferenceModelsSemanticSegmentationAdapter": [
         [
           "semantic-segmentation",
@@ -4581,6 +4741,7 @@
     "CORE_MODEL_OWLV2_ENABLED": false,
     "CORE_MODEL_PE_ENABLED": true,
     "CORE_MODEL_PPOCR_ENABLED": true,
+    "CORE_MODEL_PRETRAINED_IMAGE_EMBEDDINGS_ENABLED": true,
     "CORE_MODEL_SAM2_ENABLED": true,
     "CORE_MODEL_SAM3_ENABLED": true,
     "CORE_MODEL_SAM_ENABLED": true,

@@ -9,6 +9,7 @@ from roboflow_workflows.core_steps.analytics.velocity.v1 import (
     SPEED_KEY_IN_SV_DETECTIONS,
     VELOCITY_KEY_IN_SV_DETECTIONS,
 )
+from roboflow_workflows.core_steps.common.oriented import NATIVE_OBB
 from roboflow_workflows.core_steps.common.query_language.entities.enums import (
     DetectionsProperty,
 )
@@ -27,6 +28,7 @@ from roboflow_workflows.execution_engine.constants import (
     BOUNDING_RECT_HEIGHT_KEY_IN_SV_DETECTIONS,
     BOUNDING_RECT_RECT_KEY_IN_SV_DETECTIONS,
     BOUNDING_RECT_WIDTH_KEY_IN_SV_DETECTIONS,
+    CLASS_NAME_KEY,
     CLASS_NAMES_KEY,
     IMAGE_DIMENSIONS_KEY,
     KEYPOINTS_XY_KEY_IN_SV_DETECTIONS,
@@ -123,7 +125,12 @@ def _extract_detection_property(
 
 
 def _extract_class_name_tensor_native(detection: tuple) -> str:
+    if detection[6].get(NATIVE_OBB):
+        return str(detection[5]["class_name"])
+
     class_names = detection[6].get(CLASS_NAMES_KEY)
+    if CLASS_NAME_KEY in detection[5]:
+        return str(detection[5][CLASS_NAME_KEY])
     if class_names is None:
         raise OperationError(
             public_message=(

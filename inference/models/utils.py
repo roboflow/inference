@@ -8,6 +8,7 @@ from inference.core.env import (
     CORE_MODEL_OWLV2_ENABLED,
     CORE_MODEL_PE_ENABLED,
     CORE_MODEL_PPOCR_ENABLED,
+    CORE_MODEL_PRETRAINED_IMAGE_EMBEDDINGS_ENABLED,
     CORE_MODEL_SAM2_ENABLED,
     CORE_MODEL_SAM3_ENABLED,
     CORE_MODEL_SAM_ENABLED,
@@ -155,6 +156,14 @@ _CORE_MODEL_PE_DEPENDENCY_WARNING = (
     "To suppress this warning, set CORE_MODEL_PE_ENABLED to False."
 )
 
+_CORE_MODEL_PRETRAINED_IMAGE_EMBEDDINGS_DEPENDENCY_WARNING = (
+    "Your `inference` configuration does not support pretrained image embedding "
+    "models (DINOv2, SigLIP2). "
+    "Use pip install 'inference[inference-models]' to install missing requirements."
+    "To suppress this warning, set CORE_MODEL_PRETRAINED_IMAGE_EMBEDDINGS_ENABLED "
+    "to False."
+)
+
 _QWEN_3_DEPENDENCY_WARNING = (
     "Your `inference` configuration does not support Qwen3-VL model. "
     "Use pip install 'inference[transformers]' to install missing requirements."
@@ -238,6 +247,12 @@ ROBOFLOW_MODEL_TYPES = _LazyModelRegistry(
         ("classification", "resnet34"): ResNetClassification,
         ("classification", "resnet50"): ResNetClassification,
         ("classification", "resnet101"): ResNetClassification,
+        ("classification", "convnext"): ResNetClassification,
+        ("classification", "convnext_nano"): ResNetClassification,
+        ("classification", "convnext_tiny"): ResNetClassification,
+        ("classification", "convnext_small"): ResNetClassification,
+        ("classification", "convnext_base"): ResNetClassification,
+        ("classification", "convnext_large"): ResNetClassification,
         ("classification", "yolov8"): YOLOv8Classification,
         ("classification", "yolov8n"): YOLOv8Classification,
         ("classification", "yolov8s"): YOLOv8Classification,
@@ -1008,6 +1023,7 @@ if USE_INFERENCE_MODELS:
             variant.startswith("yolov")
             or variant.startswith("dinov3")
             or variant.startswith("resnet")
+            or variant.startswith("convnext")
             or variant.startswith("vit")
         ):
             ROBOFLOW_MODEL_TYPES[(task, variant)] = InferenceModelsClassificationAdapter
@@ -1363,6 +1379,7 @@ if USE_INFERENCE_MODELS:
             ),
             ("classification", "dinov3_probe"): InferenceModelsClassificationAdapter,
             ("classification", "resnet"): InferenceModelsClassificationAdapter,
+            ("classification", "convnext"): InferenceModelsClassificationAdapter,
             ("classification", "vit"): InferenceModelsClassificationAdapter,
             ("classification", "yolov11"): InferenceModelsClassificationAdapter,
             ("classification", "yolov8"): InferenceModelsClassificationAdapter,
@@ -1370,6 +1387,9 @@ if USE_INFERENCE_MODELS:
                 InferenceModelsClassificationAdapter
             ),
             ("multi-label-classification", "resnet"): (
+                InferenceModelsClassificationAdapter
+            ),
+            ("multi-label-classification", "convnext"): (
                 InferenceModelsClassificationAdapter
             ),
             ("multi-label-classification", "vit"): (
@@ -1427,6 +1447,18 @@ if USE_INFERENCE_MODELS:
             ROBOFLOW_MODEL_TYPES[("depth-estimation", variant)] = (
                 InferenceModelsDepthEstimationAdapter
             )
+
+    InferenceModelsOrientedObjectDetectionAdapter = _LazyModelClass(
+        "inference.core.models.inference_models_adapters:"
+        "InferenceModelsOrientedObjectDetectionAdapter"
+    )
+
+    ROBOFLOW_MODEL_TYPES[("oriented-object-detection", "rfdetr-obb-preview-2xl")] = (
+        InferenceModelsOrientedObjectDetectionAdapter
+    )
+    ROBOFLOW_MODEL_TYPES[("oriented-object-detection", "rfdetr")] = (
+        InferenceModelsOrientedObjectDetectionAdapter
+    )
 
     # RFDETR keypoint detection is inference_models-only (no legacy implementation),
     # so we add entries directly rather than swapping existing ones.
@@ -1529,6 +1561,26 @@ if USE_INFERENCE_MODELS:
         )
 
         ROBOFLOW_MODEL_TYPES[("vlm", "glm-ocr")] = InferenceModelsGLMOCRAdapter
+
+    # Pretrained image embedding backbones are inference_models-only (no legacy
+    # implementation), so we add entries directly.
+    if CORE_MODEL_PRETRAINED_IMAGE_EMBEDDINGS_ENABLED:
+        _PretrainedImageEmbeddingModelClass = _LazyModelClass(
+            "inference.models.pretrained_image_embeddings."
+            "pretrained_image_embeddings_inference_models:"
+            "InferenceModelsPretrainedImageEmbeddingAdapter",
+            optional=True,
+            warning_message=_CORE_MODEL_PRETRAINED_IMAGE_EMBEDDINGS_DEPENDENCY_WARNING,
+            warning_category=ModelDependencyMissing,
+        )
+
+        # ("embed", ...) comes from GENERIC_MODELS; ("embedding", ...) is the task
+        # type of their packages, read for a directly loaded local package.
+        for variant in ["dinov2", "siglip2"]:
+            for task in ["embed", "embedding"]:
+                ROBOFLOW_MODEL_TYPES[(task, variant)] = (
+                    _PretrainedImageEmbeddingModelClass
+                )
 
     # Models loaded directly from a local directory
     # (ALLOW_INFERENCE_MODELS_DIRECTLY_ACCESS_LOCAL_PACKAGES).

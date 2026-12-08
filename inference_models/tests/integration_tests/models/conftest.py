@@ -155,6 +155,7 @@ SNAKES_RFDETR_SEG_TORCH_STRETCH_URL = "https://storage.googleapis.com/roboflow-t
 SNAKES_RFDETR_SEG_ONNX_STATIC_BS_STRETCH_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/rfdetr-seg-onnx-static-bs-stretch.zip"
 SNAKES_RFDETR_SEG_TORCH_LETTERBOX_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/rfdetr-seg-torch-letterbox.zip"
 SNAKES_RFDETR_SEG_ONNX_STATIC_BS_LETTERBOX_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/rfdetr-seg-onnx-static-bs-letterbox.zip"
+FORKLIFTS_RFDETR_OBB_2XL_ONNX_STATIC_BS_LETTERBOX_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/forklifts-rfdetr-obb-2xl-onnx-static-bs-letterbox-1024.zip"
 SNAKES_RFDETR_SEG_TORCH_CENTER_CROP_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/rfdetr-seg-torch-center-crop.zip"
 SNAKES_RFDETR_SEG_ONNX_STATIC_BS_CENTER_CROP_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/rfdetr-seg-onnx-static-bs-center-crop.zip"
 SNAKES_RFDETR_SEG_TORCH_STATIC_CROP_STRETCH_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/rfdetr-seg-torch-static-crop-stretch.zip"
@@ -174,6 +175,13 @@ DINOV3_CLASSIFICATION_ONNX_STATIC_URL = "https://storage.googleapis.com/roboflow
 DINOV3_MULTI_LABEL_ONNX_STATIC_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/dinov3-multi-label-onnx.zip"
 DINOV3_CLASSIFICATION_TORCH_STATIC_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/dinov3-classification-torch.zip"
 DINOV3_MULTI_LABEL_TORCH_STATIC_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/dinov3-multi-label-torch.zip"
+
+CONVNEXT_SINGLE_LABEL_ONNX_STATIC_BS_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/convnext-single-label-onnx-static-bs.zip"
+CONVNEXT_SINGLE_LABEL_ONNX_DYNAMIC_BS_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/convnext-single-label-onnx-dynamic-bs.zip"
+CONVNEXT_SINGLE_LABEL_TORCH_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/convnext-single-label-torch.zip"
+CONVNEXT_MULTI_LABEL_ONNX_STATIC_BS_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/convnext-multi-label-onnx-static-bs.zip"
+CONVNEXT_MULTI_LABEL_ONNX_DYNAMIC_BS_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/convnext-multi-label-onnx-dynamic-bs.zip"
+CONVNEXT_MULTI_LABEL_TORCH_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/convnext-multi-label-torch.zip"
 
 YOLO26N_SEG_SNAKES_STRETCH_ONNX_STATIC_URL = "https://storage.googleapis.com/roboflow-tests-assets/yolo26n-packages/yolo26n-seg-snakes-stretch-onnx-static.zip"
 YOLO26N_SEG_SNAKES_STRETCH_ONNX_DYNAMIC_URL = "https://storage.googleapis.com/roboflow-tests-assets/yolo26n-packages/yolo26n-seg-snakes-stretch-onnx-dynamic.zip"
@@ -227,6 +235,7 @@ RFDETR_SEG_NANO_T4_TRT_PACKAGE_URL = "https://storage.googleapis.com/roboflow-te
 YOLOV8N_640_T4_TRT_PACKAGE_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/yolov8n-640-t4-trt.zip"
 COIN_COUNTING_TRT_PACKAGE_YOLO_V8_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/yolov8-coin-counting-trt-t4-package.zip"
 COIN_COUNTING_TRT_PACKAGE_RF_DETR_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/rfdetr-coin-counting-trt-t4-package.zip"
+FORKLIFTS_RFDETR_OBB_2XL_T4_TRT_PACKAGE_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/forklifts-rfdetr-obb-2xl-t4-trt.zip"
 COIN_COUNTING_TRT_PACKAGE_YOLO_NAS_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/yolo-nas-coin-counting-trt-t4-package.zip"
 COIN_COUNTING_TRT_PACKAGE_YOLO_26_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/yolo26-coin-counting-trt-t4-package.zip"
 
@@ -247,6 +256,8 @@ YOLOV10_TRT_PACKAGE_URL = "https://storage.googleapis.com/roboflow-tests-assets/
 SAM3_PACKAGE_URL = (
     "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/sam3.zip"
 )
+DINOV2_SMALL_EMBEDDING_ONNX_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/dinov2-small-embedding-onnx.zip"
+SIGLIP2_BASE_PATCH16_224_EMBEDDING_ONNX_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/siglip2-base-patch16-224-embedding-onnx.zip"
 
 
 @pytest.fixture(scope="module")
@@ -299,6 +310,22 @@ def _download_if_not_exists(file_path: str, url: str, lock_timeout: int = 180) -
                 for chunk in response.iter_content(chunk_size=8192):
                     if chunk:
                         f.write(chunk)
+
+
+@pytest.fixture(scope="module")
+def dinov2_small_embedding_onnx_package() -> str:
+    return download_model_package(
+        model_package_zip_url=DINOV2_SMALL_EMBEDDING_ONNX_URL,
+        package_name="dinov2-small-embedding-onnx",
+    )
+
+
+@pytest.fixture(scope="module")
+def siglip2_base_patch16_224_embedding_onnx_package() -> str:
+    return download_model_package(
+        model_package_zip_url=SIGLIP2_BASE_PATCH16_224_EMBEDDING_ONNX_URL,
+        package_name="siglip2-base-patch16-224-embedding-onnx",
+    )
 
 
 @pytest.fixture(scope="module")
@@ -1372,6 +1399,14 @@ def snakes_rfdetr_seg_onnx_static_bs_letterbox_package() -> str:
 
 
 @pytest.fixture(scope="module")
+def forklifts_rfdetr_obb_onnx_static_bs_letterbox_package() -> str:
+    return download_model_package(
+        model_package_zip_url=FORKLIFTS_RFDETR_OBB_2XL_ONNX_STATIC_BS_LETTERBOX_URL,
+        package_name="forklifts-rfdetr-obb-2xl-onnx-static-bs-letterbox",
+    )
+
+
+@pytest.fixture(scope="module")
 def snakes_rfdetr_seg_torch_center_crop_package() -> str:
     return download_model_package(
         model_package_zip_url=SNAKES_RFDETR_SEG_TORCH_CENTER_CROP_URL,
@@ -1557,6 +1592,54 @@ def dinov3_multi_label_torch_static_package() -> str:
     return download_model_package(
         model_package_zip_url=DINOV3_MULTI_LABEL_TORCH_STATIC_URL,
         package_name="dinov3-multi-label-torch-static",
+    )
+
+
+@pytest.fixture(scope="module")
+def convnext_single_label_onnx_static_bs_package() -> str:
+    return download_model_package(
+        model_package_zip_url=CONVNEXT_SINGLE_LABEL_ONNX_STATIC_BS_URL,
+        package_name="convnext-single-label-onnx-static-bs",
+    )
+
+
+@pytest.fixture(scope="module")
+def convnext_single_label_onnx_dynamic_bs_package() -> str:
+    return download_model_package(
+        model_package_zip_url=CONVNEXT_SINGLE_LABEL_ONNX_DYNAMIC_BS_URL,
+        package_name="convnext-single-label-onnx-dynamic-bs",
+    )
+
+
+@pytest.fixture(scope="module")
+def convnext_single_label_torch_package() -> str:
+    return download_model_package(
+        model_package_zip_url=CONVNEXT_SINGLE_LABEL_TORCH_URL,
+        package_name="convnext-single-label-torch",
+    )
+
+
+@pytest.fixture(scope="module")
+def convnext_multi_label_onnx_static_bs_package() -> str:
+    return download_model_package(
+        model_package_zip_url=CONVNEXT_MULTI_LABEL_ONNX_STATIC_BS_URL,
+        package_name="convnext-multi-label-onnx-static-bs",
+    )
+
+
+@pytest.fixture(scope="module")
+def convnext_multi_label_onnx_dynamic_bs_package() -> str:
+    return download_model_package(
+        model_package_zip_url=CONVNEXT_MULTI_LABEL_ONNX_DYNAMIC_BS_URL,
+        package_name="convnext-multi-label-onnx-dynamic-bs",
+    )
+
+
+@pytest.fixture(scope="module")
+def convnext_multi_label_torch_package() -> str:
+    return download_model_package(
+        model_package_zip_url=CONVNEXT_MULTI_LABEL_TORCH_URL,
+        package_name="convnext-multi-label-torch",
     )
 
 
@@ -1815,6 +1898,14 @@ def rfdetr_coin_counting_trt_package() -> str:
     return download_model_package(
         model_package_zip_url=COIN_COUNTING_TRT_PACKAGE_RF_DETR_URL,
         package_name="coin-counting-rfdetr-trt",
+    )
+
+
+@pytest.fixture(scope="module")
+def forklifts_rfdetr_obb_t4_trt_package() -> str:
+    return download_model_package(
+        model_package_zip_url=FORKLIFTS_RFDETR_OBB_2XL_T4_TRT_PACKAGE_URL,
+        package_name="forklifts-rfdetr-obb-2xl-t4-trt",
     )
 
 

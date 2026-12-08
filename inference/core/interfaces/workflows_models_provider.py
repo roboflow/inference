@@ -46,9 +46,11 @@ from inference.core.entities.requests.inference import (
     KeypointsDetectionInferenceRequest,
     LMMInferenceRequest,
     ObjectDetectionInferenceRequest,
+    OrientedObjectDetectionInferenceRequest,
     SemanticSegmentationInferenceRequest,
 )
 from inference.core.entities.requests.moondream2 import Moondream2InferenceRequest
+from inference.core.entities.requests.owlv2 import OwlV2TextInferenceRequest
 from inference.core.entities.requests.perception_encoder import (
     PerceptionEncoderImageEmbeddingRequest,
     PerceptionEncoderTextEmbeddingRequest,
@@ -149,6 +151,41 @@ class ModelManagerModelsProvider:
             source=_WORKFLOW_SOURCE,
         )
         return self._dump(self._infer(model_id=model_id, request=request))
+
+    def run_oriented_object_detection(
+        self,
+        model_id,
+        images,
+        api_key=None,
+        confidence=0.5,
+        max_detections=300,
+        class_filter=None,
+    ):
+        """Run native OBB inference for a Workflow model block.
+
+        Args:
+            model_id: Registered native model.
+            images: Input images or crop references.
+            api_key: Model access credential.
+            confidence: Numeric class threshold.
+            max_detections: Per-image detection cap.
+            class_filter: Optional accepted names.
+
+        Returns:
+            Native response dictionaries.
+        """
+        request = OrientedObjectDetectionInferenceRequest(
+            api_key=api_key,
+            model_id=model_id,
+            image=images,
+            confidence=confidence,
+            max_detections=max_detections,
+            class_filter=class_filter,
+            source=_WORKFLOW_SOURCE,
+            disable_active_learning=True,
+        )
+        responses = self._dump(self._infer(model_id=model_id, request=request))
+        return responses
 
     def run_classification(
         self,
@@ -518,6 +555,24 @@ class ModelManagerModelsProvider:
             core_model_id, api_key, endpoint_type=ModelEndpointType.CORE_MODEL
         )
         return self._dump(self._infer(model_id=core_model_id, request=request))[0]
+
+    def run_owlv2_text(
+        self,
+        model_id: str,
+        images: List[Any],
+        text_prompts: List[str],
+        confidence: float,
+        api_key: Optional[str] = None,
+    ) -> List[dict]:
+        request = OwlV2TextInferenceRequest(
+            model_id=model_id,
+            image=images,
+            text=text_prompts,
+            confidence=confidence,
+            api_key=api_key,
+            source=_WORKFLOW_SOURCE,
+        )
+        return self._dump(self._infer(model_id=model_id, request=request))
 
     def run_yolo_world(
         self,
