@@ -16,6 +16,10 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Added
+
+- Add Muse Ember 1.1 to the Meta VLM block (`roboflow_core/meta_vlm@v4`).
+
 ## `0.5.1`
 
 Bundled execution engine: `1.20.0`.
