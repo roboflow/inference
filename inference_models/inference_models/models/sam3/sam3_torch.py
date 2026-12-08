@@ -2,10 +2,12 @@ import hashlib
 import json
 import math
 import os.path
+from collections import OrderedDict
+from contextlib import contextmanager
 from copy import copy, deepcopy
 from dataclasses import replace
-from threading import Lock, RLock
-from typing import Dict, Generator, List, Optional, Tuple, TypeVar, Union
+from threading import Lock, RLock, local
+from typing import Callable, Dict, Generator, List, Optional, Tuple, TypeVar, Union
 
 import numpy as np
 import torch
@@ -51,6 +53,7 @@ T = TypeVar("T")
 
 MAX_SAM3_BATCH_SIZE = 8
 DEFAULT_SAM3_IMAGE_SIZE = SAM3_IMAGE_SIZE
+TEXT_FEATURES_CACHE_SIZE = 32
 _PIL_PRECISION_BITS = 22
 
 SUPPORTED_VERSIONS = {
@@ -70,6 +73,99 @@ def _eject_sam3_leaked_bf16_autocast(sam3_model) -> None:
         ctx.__exit__(None, None, None)
     finally:
         tracker.bf16_context = None
+
+
+_text_features_cache_scope = local()
+
+
+@contextmanager
+def _text_features_cache_enabled(enabled: bool) -> Generator[None, None, None]:
+    previous = getattr(_text_features_cache_scope, "enabled", False)
+    _text_features_cache_scope.enabled = enabled
+    try:
+        yield
+    finally:
+        _text_features_cache_scope.enabled = previous
+
+
+def _autocast_state_queryable() -> bool:
+    try:
+        torch.is_autocast_enabled("cpu")
+        torch.get_autocast_dtype("cpu")
+    except (AttributeError, TypeError):
+        return False
+    return True
+
+
+class _CachedTextFeatures:
+    def __init__(
+        self, forward_text: Callable, max_entries: int = TEXT_FEATURES_CACHE_SIZE
+    ):
+        self._forward_text = forward_text
+        self._max_entries = max_entries
+        self._entries: OrderedDict = OrderedDict()
+        self._lock = Lock()
+        self._usable = _autocast_state_queryable()
+
+    def __call__(
+        self, captions, input_boxes=None, additional_text=None, device="cuda"
+    ) -> Dict[str, torch.Tensor]:
+        if (
+            not self._usable
+            or not getattr(_text_features_cache_scope, "enabled", False)
+            or input_boxes is not None
+            or additional_text is not None
+        ):
+            return self._forward_text(
+                captions,
+                input_boxes=input_boxes,
+                additional_text=additional_text,
+                device=device,
+            )
+        key = (
+            tuple(captions),
+            str(device),
+            torch.is_inference_mode_enabled(),
+            torch.is_autocast_enabled("cuda"),
+            torch.get_autocast_dtype("cuda"),
+            torch.is_autocast_enabled("cpu"),
+            torch.get_autocast_dtype("cpu"),
+        )
+        with self._lock:
+            entry = self._entries.get(key)
+            if entry is not None:
+                self._entries.move_to_end(key)
+        if entry is not None:
+            _wait_until_ready(*entry)
+            return dict(entry[0])
+        features = self._forward_text(captions, device=device)
+        entry = (features, _ready_event(features))
+        with self._lock:
+            self._entries[key] = entry
+            self._entries.move_to_end(key)
+            while len(self._entries) > self._max_entries:
+                self._entries.popitem(last=False)
+        return dict(features)
+
+
+def _ready_event(features: Dict[str, torch.Tensor]) -> Optional[torch.cuda.Event]:
+    device = next(iter(features.values())).device
+    if device.type != "cuda":
+        return None
+    ready = torch.cuda.Event()
+    ready.record(torch.cuda.current_stream(device))
+    return ready
+
+
+def _wait_until_ready(
+    features: Dict[str, torch.Tensor], ready: Optional[torch.cuda.Event]
+) -> None:
+    if ready is None:
+        return
+    stream = torch.cuda.current_stream(next(iter(features.values())).device)
+    stream.wait_event(ready)
+    for tensor in features.values():
+        tensor.record_stream(stream)
 
 
 class SAM3Torch:
@@ -144,6 +240,9 @@ class SAM3Torch:
         # same pytest session. Eject it; SAM3 inference paths in this file
         # re-enter autocast in scoped `with` blocks where actually needed.
         _eject_sam3_leaked_bf16_autocast(sam3_model)
+        sam3_model.backbone.forward_text = _CachedTextFeatures(
+            sam3_model.backbone.forward_text
+        )
 
         transform = ComposeAPI(
             transforms=[
@@ -671,7 +770,8 @@ class SAM3Torch:
                         non_blocking=True,
                     )
 
-                    output = self._model(batch)
+                    with _text_features_cache_enabled(not has_box_prompts):
+                        output = self._model(batch)
 
                     post = ChunkedPostProcessImage(
                         max_dets_per_img=int(max_detections),
