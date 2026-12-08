@@ -1,4 +1,4 @@
-from typing import Tuple, Union
+from typing import Dict, List, Tuple, Union
 
 import cv2
 import numpy as np
@@ -132,6 +132,33 @@ def test_qr_code_detection_when_code_is_too_small_to_read_without_zoom(
     assert np.allclose(boxes, numpy_result[0]["predictions"].xyxy, atol=0.01)
 
 
+def test_qr_code_detection_when_zoom_is_on_keeps_codes_only_read_at_original_size(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # given
+    # Enlarging can lose a code that is already large, as in close-up photos.
+    image = np.full((480, 640, 3), 255, dtype=np.uint8)
+    _fake_qr_code_reads(
+        monkeypatch,
+        reads={
+            (480, 640): [("large-code", [100, 100, 300, 300])],
+            (960, 1280): [],
+        },
+    )
+
+    # when
+    result = QRCodeDetectorBlockV2().run(
+        images=_single_image_batch(numpy_image=image), scale_factor=2.0
+    )
+
+    # then
+    predictions = result[0]["predictions"]
+    assert [entry[DETECTED_CODE_KEY] for entry in predictions.bboxes_metadata] == [
+        "large-code"
+    ]
+    assert np.allclose(predictions.xyxy.cpu().numpy(), [[100, 100, 300, 300]])
+
+
 def test_qr_code_detection_when_image_has_no_qr_code_and_zoom_is_on() -> None:
     # given
     step = QRCodeDetectorBlockV2()
@@ -181,6 +208,36 @@ def _small_code_image(quarter_turns: int) -> Tuple[np.ndarray, np.ndarray]:
     image = cv2.cvtColor(canvas, cv2.COLOR_GRAY2BGR)
 
     return image, expected_box
+
+
+def _fake_qr_code_reads(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    reads: Dict[Tuple[int, int], List[Tuple[str, List[float]]]],
+) -> None:
+    """Make OpenCV's QR code detector answer with set codes, by image size.
+
+    Each code is its decoded text and the box its four corners span.
+    """
+
+    class FakeQRCodeDetector:
+        def detectAndDecodeMulti(self, image: np.ndarray) -> tuple:
+            codes = reads[image.shape[:2]]
+            if not codes:
+                return False, (), None, None
+
+            texts = tuple(text for text, _ in codes)
+            corners = np.array(
+                [
+                    [[x_min, y_min], [x_max, y_min], [x_max, y_max], [x_min, y_max]]
+                    for _, (x_min, y_min, x_max, y_max) in codes
+                ],
+                dtype=np.float32,
+            )
+
+            return True, texts, corners, None
+
+    monkeypatch.setattr(cv2, "QRCodeDetector", FakeQRCodeDetector)
 
 
 def _single_image_batch(numpy_image: np.ndarray) -> Batch[WorkflowImageData]:

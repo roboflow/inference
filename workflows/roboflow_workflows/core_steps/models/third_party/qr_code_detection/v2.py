@@ -41,6 +41,9 @@ from supervision.config import CLASS_NAME_DATA_FIELD
 
 MIN_SCALE_FACTOR = 1.0
 MAX_SCALE_FACTOR = 4.0
+# A code from the enlarged read whose box overlaps a box from the read at the
+# image's own size by at least this much is the same code, found twice.
+SAME_CODE_MIN_IOU = 0.5
 
 LONG_DESCRIPTION = """
 Detect and read the QR codes in an image.
@@ -49,9 +52,15 @@ This block is useful for manufacturing, logistics and consumer packaged goods pr
 where you need to find QR codes in an image and read them. Each detection's box covers
 all four corners of its code, and the decoded text is stored with the detection.
 
-A code that is small in the image, roughly under 3 pixels per module (one black or
-white square of the code), often can't be read at the image's own resolution. Set
-`scale_factor` to 2.0 or 3.0 to enlarge the image before reading it. Boxes are always
+A code that is small or blurry in the image, roughly under 3 pixels per module (one
+black or white square of the code), often can't be read at the image's own resolution.
+Set `scale_factor` to also read an enlarged copy of the image: 2.0 to 3.0 for small or
+blurry codes, and 3.0 to 4.0 for codes near 2 pixels per module. Under about 1.5 pixels
+per module no factor helps, since enlarging can't add detail the camera didn't capture.
+When the codes are already large, 1.0 is enough and costs the least.
+
+Above 1.0 the block reads the image at its own size as well and keeps every code found
+in either read, once, so it never reads fewer codes than at 1.0. Boxes are always
 returned in the original image's coordinates.
 """
 
@@ -82,11 +91,12 @@ class BlockManifest(WorkflowBlockManifest):
         default=1.0,
         title="Scale Factor",
         description=(
-            "Enlarge the image by this factor before looking for QR codes, from 1.0 "
-            "to 4.0. 1.0 reads the image as it is. Codes under about 3 pixels per "
-            "module often only decode at 2.0 or 3.0. Boxes are always returned in "
-            "the original image's coordinates. Time and memory grow with the square "
-            "of the factor."
+            "Also read the image enlarged by this factor, from 1.0 to 4.0. 1.0 reads "
+            "the image once, as it is. Above 1.0 the block reads it both as it is and "
+            "enlarged, and keeps every code found in either read. Use 2.0 to 3.0 for "
+            "codes under about 3 pixels per module, and 3.0 to 4.0 near 2 pixels per "
+            "module. Boxes are always returned in the original image's coordinates. "
+            "The enlarged read's time and memory grow with the square of the factor."
         ),
         examples=[2.0, "$inputs.qr_scale_factor"],
     )
@@ -150,9 +160,9 @@ def detect_qr_codes(
 
     Args:
         image (WorkflowImageData): Image to search for QR codes.
-        scale_factor (float): How much to enlarge the image before looking for
-            codes, from 1.0 to 4.0. Boxes are returned in the original image's
-            coordinates either way.
+        scale_factor (float): How much to enlarge the image for a second read,
+            from 1.0 to 4.0. At 1.0 the image is read once, as it is. Boxes are
+            returned in the original image's coordinates either way.
 
     Returns:
         sv.Detections: One detection per QR code, with the decoded text under
@@ -162,26 +172,15 @@ def detect_qr_codes(
         ValueError: If ``scale_factor`` is outside 1.0 to 4.0.
     """
     original = image.numpy_image
-    source = _enlarge(image=original, scale_factor=scale_factor)
-    detector = cv2.QRCodeDetector()
-    retval, detections, points_list, _ = detector.detectAndDecodeMulti(source)
-    if points_list is None:
-        # OpenCV returns no corner array at all when it finds no QR code.
-        points_list = []
+    boxes, codes = read_qr_codes(original, scale_factor=scale_factor)
 
     xyxy = []
     confidence = []
     class_id = []
     class_name = []
     extracted_data = []
-    for data, points in zip(detections, points_list):
-        if scale_factor != 1.0:
-            points = _to_original_pixels(
-                points, original_shape=original.shape, enlarged_shape=source.shape
-            )
-        x_min, y_min = points.min(axis=0)
-        x_max, y_max = points.max(axis=0)
-        xyxy.append([x_min, y_min, x_max, y_max])
+    for box, data in zip(boxes, codes):
+        xyxy.append(box)
         class_id.append(0)
         class_name.append("qr_code")
         confidence.append(1.0)
@@ -203,10 +202,105 @@ def detect_qr_codes(
     detections[IMAGE_DIMENSIONS_KEY] = np.array(
         [[img_height, img_width]] * len(detections)
     )
+    if len(detections) == 0:
+        # Per-row data cannot carry image dimensions when there are no rows, so
+        # the serializer reads them from ``metadata`` for empty results.
+        detections.metadata[IMAGE_DIMENSIONS_KEY] = [img_height, img_width]
     return attach_parents_coordinates_to_sv_detections(
         detections=detections,
         image=image,
     )
+
+
+def read_qr_codes(
+    image: np.ndarray,
+    *,
+    scale_factor: float,
+) -> Tuple[List[np.ndarray], List[str]]:
+    """Find and decode the QR codes in an image.
+
+    At 1.0 OpenCV reads the image once, as it is. Above 1.0 it also reads the
+    image enlarged by ``scale_factor``, which recovers codes too small to read
+    at the image's own size, and every code found in either read is kept.
+    Enlarging can lose codes that are already large, so keeping both reads
+    means the result never has fewer codes than at 1.0. A code found by both
+    reads is kept once, from the read at the image's own size unless only the
+    enlarged read decoded it.
+
+    Args:
+        image (np.ndarray): Image to search for QR codes.
+        scale_factor (float): How much to enlarge the image for the second
+            read, from 1.0 to 4.0. At 1.0 there is no second read.
+
+    Returns:
+        Tuple[List[np.ndarray], List[str]]: Each code's
+            ``[x_min, y_min, x_max, y_max]`` box in the image's own coordinates,
+            and its decoded text, which is empty when OpenCV found a code but
+            couldn't decode it.
+
+    Raises:
+        ValueError: If ``scale_factor`` is outside 1.0 to 4.0.
+    """
+    enlarged = _enlarge(image=image, scale_factor=scale_factor)
+
+    boxes = []
+    codes = []
+    for corners, code in _find_codes(image):
+        boxes.append(_box_around(corners))
+        codes.append(code)
+
+    if scale_factor == 1.0:
+        return boxes, codes
+
+    for corners, code in _find_codes(enlarged):
+        corners = _to_original_pixels(
+            corners, original_shape=image.shape, enlarged_shape=enlarged.shape
+        )
+        box = _box_around(corners)
+        match = _same_code_index(box, boxes=boxes)
+        if match is None:
+            boxes.append(box)
+            codes.append(code)
+        elif code and not codes[match]:
+            # The read at the image's own size found this code but couldn't
+            # decode it, so the enlarged read's box and text replace it.
+            boxes[match] = box
+            codes[match] = code
+
+    return boxes, codes
+
+
+def _find_codes(image: np.ndarray) -> List[Tuple[np.ndarray, str]]:
+    """Return the corners and decoded text of each QR code OpenCV finds."""
+    detector = cv2.QRCodeDetector()
+    _, decoded, points_list, _ = detector.detectAndDecodeMulti(image)
+    if points_list is None:
+        # OpenCV returns no corner array at all when it finds no QR code.
+        return []
+
+    found = list(zip(points_list, decoded))
+
+    return found
+
+
+def _box_around(corners: np.ndarray) -> np.ndarray:
+    """Return the axis-aligned [x_min, y_min, x_max, y_max] box around corners."""
+    box = np.concatenate([corners.min(axis=0), corners.max(axis=0)])
+
+    return box
+
+
+def _same_code_index(box: np.ndarray, *, boxes: List[np.ndarray]) -> Optional[int]:
+    """Return the index of the box in ``boxes`` around the same code, if any."""
+    if not boxes:
+        return None
+
+    overlaps = sv.box_iou_batch(np.array([box]), np.array(boxes))[0]
+    best = int(np.argmax(overlaps))
+    if overlaps[best] < SAME_CODE_MIN_IOU:
+        return None
+
+    return best
 
 
 def _enlarge(image: np.ndarray, scale_factor: float) -> np.ndarray:

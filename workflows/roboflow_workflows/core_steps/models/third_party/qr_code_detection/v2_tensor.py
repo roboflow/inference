@@ -7,18 +7,20 @@ builds `inference_models.Detections` (xyxy / class_id / confidence) with
 build_native_image_metadata) and per-detection `bboxes_metadata` carrying the
 required detection_id plus the decoded value under DETECTED_CODE_KEY. The output kind
 becomes the tensor-native QR kind. numpy_image is materialised transparently from the
-CHW tensor_image; cv2 needs numpy, so the image path is unchanged.
+CHW tensor_image; cv2 needs numpy, so the image path is unchanged. The codes are read
+by the numpy block's `read_qr_codes`, so both variants find the same codes.
 """
 
-from typing import Annotated, List, Literal, Optional, Tuple, Type, Union
+from typing import Annotated, List, Literal, Optional, Type, Union
 from uuid import uuid4
 
-import cv2
-import numpy as np
 import torch
 from pydantic import ConfigDict, Field
 from roboflow_workflows.core_steps.common.tensor_native import (
     build_native_image_metadata,
+)
+from roboflow_workflows.core_steps.models.third_party.qr_code_detection.v2 import (
+    read_qr_codes,
 )
 from roboflow_workflows.environment import WORKFLOWS_IMAGE_TENSOR_DEVICE
 from roboflow_workflows.execution_engine.constants import (
@@ -65,9 +67,15 @@ This block is useful for manufacturing, logistics and consumer packaged goods pr
 where you need to find QR codes in an image and read them. Each detection's box covers
 all four corners of its code, and the decoded text is stored with the detection.
 
-A code that is small in the image, roughly under 3 pixels per module (one black or
-white square of the code), often can't be read at the image's own resolution. Set
-`scale_factor` to 2.0 or 3.0 to enlarge the image before reading it. Boxes are always
+A code that is small or blurry in the image, roughly under 3 pixels per module (one
+black or white square of the code), often can't be read at the image's own resolution.
+Set `scale_factor` to also read an enlarged copy of the image: 2.0 to 3.0 for small or
+blurry codes, and 3.0 to 4.0 for codes near 2 pixels per module. Under about 1.5 pixels
+per module no factor helps, since enlarging can't add detail the camera didn't capture.
+When the codes are already large, 1.0 is enough and costs the least.
+
+Above 1.0 the block reads the image at its own size as well and keeps every code found
+in either read, once, so it never reads fewer codes than at 1.0. Boxes are always
 returned in the original image's coordinates.
 """
 
@@ -98,11 +106,12 @@ class BlockManifest(WorkflowBlockManifest):
         default=1.0,
         title="Scale Factor",
         description=(
-            "Enlarge the image by this factor before looking for QR codes, from 1.0 "
-            "to 4.0. 1.0 reads the image as it is. Codes under about 3 pixels per "
-            "module often only decode at 2.0 or 3.0. Boxes are always returned in "
-            "the original image's coordinates. Time and memory grow with the square "
-            "of the factor."
+            "Also read the image enlarged by this factor, from 1.0 to 4.0. 1.0 reads "
+            "the image once, as it is. Above 1.0 the block reads it both as it is and "
+            "enlarged, and keeps every code found in either read. Use 2.0 to 3.0 for "
+            "codes under about 3 pixels per module, and 3.0 to 4.0 near 2 pixels per "
+            "module. Boxes are always returned in the original image's coordinates. "
+            "The enlarged read's time and memory grow with the square of the factor."
         ),
         examples=[2.0, "$inputs.qr_scale_factor"],
     )
@@ -161,9 +170,9 @@ def detect_qr_codes(image: WorkflowImageData, scale_factor: float = 1.0) -> Dete
 
     Args:
         image (WorkflowImageData): Image to search for QR codes.
-        scale_factor (float): How much to enlarge the image before looking for
-            codes, from 1.0 to 4.0. Boxes are returned in the original image's
-            coordinates either way.
+        scale_factor (float): How much to enlarge the image for a second read,
+            from 1.0 to 4.0. At 1.0 the image is read once, as it is. Boxes are
+            returned in the original image's coordinates either way.
 
     Returns:
         Detections: One detection per QR code, with the decoded text under
@@ -173,67 +182,14 @@ def detect_qr_codes(image: WorkflowImageData, scale_factor: float = 1.0) -> Dete
     Raises:
         ValueError: If ``scale_factor`` is outside 1.0 to 4.0.
     """
-    original = image.numpy_image
-    source = _enlarge(image=original, scale_factor=scale_factor)
-    detector = cv2.QRCodeDetector()
-    _retval, decoded, points_list, _ = detector.detectAndDecodeMulti(source)
-    if points_list is None:
-        # OpenCV returns no corner array at all when it finds no QR code.
-        points_list = []
+    boxes, codes = read_qr_codes(image.numpy_image, scale_factor=scale_factor)
+    xyxy = [[float(value) for value in box] for box in boxes]
 
-    xyxy: List[List[float]] = []
-    codes: List[str] = []
-    for data, points in zip(decoded, points_list):
-        if scale_factor != 1.0:
-            points = _to_original_pixels(
-                points, original_shape=original.shape, enlarged_shape=source.shape
-            )
-        x_min, y_min = points.min(axis=0)
-        x_max, y_max = points.max(axis=0)
-        xyxy.append([float(x_min), float(y_min), float(x_max), float(y_max)])
-        codes.append(data)
-    return _build_code_detections(
+    detections = _build_code_detections(
         image=image, xyxy=xyxy, codes=codes, class_name=CLASS_NAME
     )
 
-
-def _enlarge(image: np.ndarray, scale_factor: float) -> np.ndarray:
-    """Return the image enlarged by scale_factor, or the image itself at 1.0."""
-    if not MIN_SCALE_FACTOR <= scale_factor <= MAX_SCALE_FACTOR:
-        raise ValueError(
-            f"scale_factor must be between {MIN_SCALE_FACTOR} and "
-            f"{MAX_SCALE_FACTOR}, got {scale_factor}."
-        )
-
-    if scale_factor == 1.0:
-        return image
-
-    height, width = image.shape[:2]
-    size = (round(width * scale_factor), round(height * scale_factor))
-    enlarged = cv2.resize(image, size, interpolation=cv2.INTER_CUBIC)
-
-    return enlarged
-
-
-def _to_original_pixels(
-    points: np.ndarray,
-    *,
-    original_shape: Tuple[int, ...],
-    enlarged_shape: Tuple[int, ...],
-) -> np.ndarray:
-    """Map corners found in the enlarged image back onto the original image.
-
-    cv2.resize lines up pixel centres, so the mapping goes through them.
-    """
-    scale = np.array(
-        [
-            enlarged_shape[1] / original_shape[1],
-            enlarged_shape[0] / original_shape[0],
-        ]
-    )
-    original_points = (points + 0.5) / scale - 0.5
-
-    return original_points
+    return detections
 
 
 def _build_code_detections(
