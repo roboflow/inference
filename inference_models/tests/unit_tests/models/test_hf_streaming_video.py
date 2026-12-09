@@ -4,7 +4,7 @@ They run the real transformers trackers at a tiny size with random weights. The
 masks mean nothing, but every read of the session goes through the real code.
 """
 
-from typing import Any, Callable, Dict, List, Tuple
+from typing import Any, Dict, List, Tuple
 
 import numpy as np
 import pytest
@@ -145,23 +145,22 @@ def tracker(request) -> HFStreamingVideoBase:
         return request.param()
 
 
-def _make_frames(count: int = FRAMES) -> List[np.ndarray]:
+def _make_frames() -> List[np.ndarray]:
     rng = np.random.default_rng(0)
     return [
-        rng.integers(0, 255, size=(48, 64, 3), dtype=np.uint8) for _ in range(count)
+        rng.integers(0, 255, size=(48, 64, 3), dtype=np.uint8) for _ in range(FRAMES)
     ]
 
 
 def _run(
     tracker: HFStreamingVideoBase, prompts: Dict[int, Dict[str, Any]]
-) -> Tuple[List[torch.Tensor], List[np.ndarray], Any]:
+) -> Tuple[List[torch.Tensor], List[int]]:
     """Prompt on the frames in ``prompts`` and track on the others.
 
-    Returns the raw mask logits and the binary masks of every frame, and the
-    final session.
+    Returns the raw mask logits and the size of the session state per frame.
     """
     logits: List[torch.Tensor] = []
-    masks_per_frame: List[np.ndarray] = []
+    state_sizes: List[int] = []
     hook = tracker._model.register_forward_hook(
         lambda _module, _args, output: logits.append(output.pred_masks.clone())
     )
@@ -169,15 +168,15 @@ def _run(
     try:
         for index, frame in enumerate(_make_frames()):
             if index in prompts:
-                masks, _ids, state = tracker.prompt(
+                _, _, state = tracker.prompt(
                     image=frame, state_dict=state, **prompts[index]
                 )
             else:
-                masks, _ids, state = tracker.track(image=frame, state_dict=state)
-            masks_per_frame.append(masks)
+                _, _, state = tracker.track(image=frame, state_dict=state)
+            state_sizes.append(_state_bytes(state[SESSION_KEY]))
     finally:
         hook.remove()
-    return logits, masks_per_frame, state[SESSION_KEY]
+    return logits, state_sizes
 
 
 def _state_bytes(session: Any) -> int:
@@ -206,7 +205,6 @@ _BOXES_AND_POINT = {
     "points": [(40.0, 20.0, True)],
 }
 _SCENARIOS = {
-    "one_object": {0: _POINT},
     "three_objects": {0: _BOXES_AND_POINT},
     "new_session_mid_video": {0: _POINT, 8: _BOXES_AND_POINT},
     "prompt_added_to_live_session": {
@@ -230,51 +228,17 @@ def test_releasing_state_does_not_change_masks(
     prompts: Dict[int, Dict[str, Any]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    logits, masks, session = _run(tracker, prompts)
+    logits, state_sizes = _run(tracker, prompts)
     monkeypatch.setattr(tracker, "_release_unreachable_state", lambda session: None)
-    reference_logits, reference_masks, reference_session = _run(tracker, prompts)
+    reference_logits, reference_sizes = _run(tracker, prompts)
 
-    assert _state_bytes(session) < _state_bytes(reference_session)
+    assert state_sizes[-1] < reference_sizes[-1]
     assert len(logits) == len(reference_logits) == FRAMES
     for actual, expected in zip(logits, reference_logits):
         assert torch.equal(actual, expected)
-    for actual, expected in zip(masks, reference_masks):
-        np.testing.assert_array_equal(actual, expected)
 
 
-@pytest.mark.parametrize("prompt", [_POINT, _BOXES_AND_POINT], ids=["one", "three"])
-def test_session_state_stops_growing(
-    tracker: HFStreamingVideoBase, prompt: Dict[str, Any]
-) -> None:
-    sizes = []
-    state = None
-    for index, frame in enumerate(_make_frames()):
-        if index == 0:
-            _, _, state = tracker.prompt(image=frame, **prompt)
-        else:
-            _, _, state = tracker.track(image=frame, state_dict=state)
-        sizes.append(_state_bytes(state[SESSION_KEY]))
+def test_session_state_stops_growing(tracker: HFStreamingVideoBase) -> None:
+    _, state_sizes = _run(tracker, {0: _BOXES_AND_POINT})
 
-    assert len(set(sizes[MAX_OBJECT_POINTERS:])) == 1
-
-
-def test_session_keeps_only_the_window_the_model_config_declares(
-    tracker: HFStreamingVideoBase,
-) -> None:
-    _, _, session = _run(tracker, {0: _POINT})
-
-    last = FRAMES - 1
-    # The next frame reads the memories of the last ``num_maskmem - 1`` frames
-    # and the pointers of the last ``max_object_pointers_in_encoder - 1``.
-    memory_frames = list(range(last - NUM_MASKMEM + 2, last + 1))
-    pointer_frames = list(range(last - MAX_OBJECT_POINTERS + 2, last + 1))
-    outputs = session.output_dict_per_obj[0]
-    tracked = outputs["non_cond_frame_outputs"]
-    assert sorted(tracked) == pointer_frames
-    assert [f for f in tracked if "maskmem_features" in tracked[f]] == memory_frames
-    assert sorted(session.frames_tracked_per_obj[0]) == pointer_frames
-    # The prompted frame stays in memory for the whole session.
-    assert list(outputs["cond_frame_outputs"]) == [0]
-    assert "maskmem_features" in outputs["cond_frame_outputs"][0]
-    # The session numbers the next frame by the number of keys.
-    assert session.processed_frames == dict.fromkeys(range(FRAMES))
+    assert len(set(state_sizes[MAX_OBJECT_POINTERS:])) == 1

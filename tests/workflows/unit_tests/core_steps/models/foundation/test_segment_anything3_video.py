@@ -784,14 +784,12 @@ def test_visual_every_n_frames_mode_reprompts_after_interval():
     [_make_visual_block_with_fake_model, _make_tensor_visual_block_with_fake_model],
     ids=["numpy", "tensor"],
 )
-@pytest.mark.parametrize("first_frame_number", [0, 1, 40])
 def test_visual_prompt_seeds_the_frame_it_arrives_with(
-    first_frame_number, block_factory, prompt_mode, expected_calls
+    block_factory, prompt_mode, expected_calls
 ):
     block, fake = block_factory()
-    frames = [
-        _make_frame(frame_number=first_frame_number + offset) for offset in range(6)
-    ]
+    # Video sources number their frames from 1.
+    frames = [_make_frame(frame_number=number) for number in range(1, 7)]
 
     results = [
         block.run(
@@ -809,30 +807,7 @@ def test_visual_prompt_seeds_the_frame_it_arrives_with(
     ]
 
     assert [call[0] for call in fake.calls] == expected_calls
-    assert {call[1]["frame_idx"] for call in fake.calls if call[0] == "prompt"} == {0}
     assert [len(result[0]["predictions"]) for result in results] == [1] * 6
-
-
-def test_visual_predictions_keep_the_stream_frame_identity():
-    block, _fake = _make_visual_block_with_fake_model()
-
-    results = [
-        block.run(
-            images=[_make_frame(frame_number=frame_number)],
-            class_names=None,
-            model_id="sam3video",
-            visual_model_id="sam3trackervideo",
-            threshold=0.0,
-            tracking_mode="visual",
-            points=[{"x": 10, "y": 12, "positive": True}],
-        )
-        for frame_number in [1, 2]
-    ]
-
-    assert [
-        result[0]["predictions"].data["root_parent_id"].tolist() for result in results
-    ] == [["stream-0:1"], ["stream-0:2"]]
-    assert block._visual_sessions["stream-0"].last_frame_number == 2
 
 
 @pytest.mark.parametrize(

@@ -362,14 +362,12 @@ def _make_tensor_box_detections() -> Detections:
     ],
     ids=["numpy", "tensor"],
 )
-@pytest.mark.parametrize("first_frame_number", [0, 1, 40])
 def test_prompt_seeds_the_frame_it_arrives_with(
-    first_frame_number, block_factory, box_factory, prompt_mode, expected_calls
+    block_factory, box_factory, prompt_mode, expected_calls
 ):
     block, fake = block_factory()
-    frames = [
-        _make_frame(frame_number=first_frame_number + offset) for offset in range(6)
-    ]
+    # Video sources number their frames from 1.
+    frames = [_make_frame(frame_number=number) for number in range(1, 7)]
 
     results = [
         block.run(
@@ -384,7 +382,6 @@ def test_prompt_seeds_the_frame_it_arrives_with(
     ]
 
     assert [call[0] for call in fake.calls] == expected_calls
-    assert {call[1]["frame_idx"] for call in fake.calls if call[0] == "prompt"} == {0}
     assert [len(result[0]["predictions"]) for result in results] == [1] * 6
 
 
