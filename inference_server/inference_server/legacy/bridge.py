@@ -1334,6 +1334,7 @@ class LegacyModelBridge:
             stat = await stat_model_details_while_checking_auth(
                 CommonRequestParams(model_id=registry_id, api_key=api_key or ""),
                 allow_passthrough_ids=False,
+                via_stat_route=True,
             )
         except LookupError:
             if static is None or _cache_auth_applies():

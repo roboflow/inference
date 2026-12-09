@@ -32,6 +32,7 @@ def platform_lookups(fake_stat, monkeypatch):
         raise ModelNotFoundError(message=model_id, help_url="")
 
     monkeypatch.setattr(model_stat, "get_one_page_of_model_metadata", _metadata)
+    monkeypatch.setattr(model_stat, "_get_model_stat", _metadata)
 
     return lookups
 

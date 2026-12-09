@@ -172,6 +172,7 @@ def fake_stat(monkeypatch):
         return meta
 
     monkeypatch.setattr(model_stat, "get_one_page_of_model_metadata", _metadata)
+    monkeypatch.setattr(model_stat, "_get_model_stat", _metadata)
     return table
 
 
@@ -196,6 +197,7 @@ def key_gated_stat(monkeypatch):
         return SimpleNamespace(task_type=gate.task_type)
 
     monkeypatch.setattr(model_stat, "get_one_page_of_model_metadata", _metadata)
+    monkeypatch.setattr(model_stat, "_get_model_stat", _metadata)
     return gate
 
 

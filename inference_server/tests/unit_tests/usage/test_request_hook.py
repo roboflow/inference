@@ -415,6 +415,7 @@ def test_rfdetr_nas_model_row_posts_the_registry_latency_the_platform_prices(
         }
     )
     monkeypatch.setattr(model_stat, "get_one_page_of_model_metadata", lambda **_: meta)
+    monkeypatch.setattr(model_stat, "_get_model_stat", lambda **_: meta)
     gateway = FakeGateway(
         predictions={("ds/1", "infer"): _det()},
         model_info={

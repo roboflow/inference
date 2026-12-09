@@ -1,16 +1,16 @@
 import base64
 import io
-import json
 from types import SimpleNamespace
 from typing import Optional
 
 import numpy as np
 import pytest
-import requests
+import requests_mock
 from fastapi import APIRouter, FastAPI
 from fastapi.routing import APIRoute
 from PIL import Image
 
+from inference_models.weights_providers import roboflow as roboflow_provider
 from inference_server import configuration
 from inference_server.framework import model_stat
 from inference_server.legacy import router as legacy_router
@@ -21,7 +21,6 @@ from tests.unit_tests.legacy.conftest import FakeGateway
 SECRET = "S"
 CREDITS_HEADER = "x-enforce-credits-verification"
 CREDITS_ENFORCED = {CREDITS_HEADER: "true"}
-OBJECT_DETECTION = ("object-detection", "infer", "yolov8", "yolov8-n")
 FALSY_SPELLINGS = ["f", "n", "false", "0", "off", "no"]
 TRUTHY_SPELLINGS = ["t", "y", "true", "1"]
 MODEL_CALLS = ("infer", "load", "ensure_loaded")
@@ -129,19 +128,47 @@ def billing_settings(monkeypatch):
     monkeypatch.setattr(configuration, "ENFORCE_CREDITS_VERIFICATION", True)
 
 
+_REGISTRY_ANSWER = {
+    "modelMetadata": {
+        "type": "external-model-metadata-v1",
+        "modelId": "ds/1",
+        "modelArchitecture": "yolov8",
+        "modelVariant": "yolov8-n",
+        "taskType": "object-detection",
+        "modelPackages": [],
+    }
+}
+_REGISTRY_LOOKUPS = {
+    "get_one_page_of_model_metadata": roboflow_provider.get_one_page_of_model_metadata,
+    "_get_model_stat": model_stat._get_model_stat,
+}
+
+
+def _use_the_registry_over_http(monkeypatch, on_lookup):
+    for name, lookup in _REGISTRY_LOOKUPS.items():
+        monkeypatch.setattr(model_stat, name, lookup)
+
+    def _answer(request, context):
+        on_lookup(request.headers)
+
+        return _REGISTRY_ANSWER
+
+    mocker = requests_mock.Mocker()
+    mocker.get(requests_mock.ANY, json=_answer)
+
+    return mocker
+
+
 @pytest.fixture
 def stat_headers(fake_stat, monkeypatch):
-    fake_stat["ds/1"] = OBJECT_DETECTION
-    describe = model_stat.get_one_page_of_model_metadata
     headers = []
 
-    def _metadata(model_id, api_key=None, extra_headers=None, **kwargs):
-        headers.append(extra_headers)
-        return describe(model_id, api_key=api_key, **kwargs)
+    def _record(sent):
+        credits = sent.get(CREDITS_HEADER)
+        headers.append(None if credits is None else {CREDITS_HEADER: credits})
 
-    monkeypatch.setattr(model_stat, "get_one_page_of_model_metadata", _metadata)
-
-    return headers
+    with _use_the_registry_over_http(monkeypatch, _record):
+        yield headers
 
 
 @pytest.fixture
@@ -448,41 +475,16 @@ WORKFLOW_RUN_PATHS = ["/workflows/run", "/ws/workflows/wf"]
 
 @pytest.fixture
 def registry_requests(fake_stat, monkeypatch):
-    from inference_models.weights_providers import roboflow as roboflow_provider
-
     requests_seen = []
-
-    def _get(url, headers=None, timeout=None):
-        requests_seen.append(dict(headers or {}))
-        response = requests.Response()
-        response.status_code = 200
-        response._content = json.dumps(
-            {
-                "modelMetadata": {
-                    "type": "external-model-metadata-v1",
-                    "modelId": "ds/1",
-                    "modelArchitecture": "yolov8",
-                    "modelVariant": "yolov8-n",
-                    "taskType": "object-detection",
-                    "modelPackages": [],
-                }
-            }
-        ).encode()
-
-        return response
-
-    monkeypatch.setattr(
-        model_stat,
-        "get_one_page_of_model_metadata",
-        roboflow_provider.get_one_page_of_model_metadata,
-    )
-    monkeypatch.setattr(roboflow_provider.requests, "get", _get)
     monkeypatch.setattr(
         "inference_server.workflows.host.get_workflow_specification",
         lambda **kwargs: DETECTION_WF,
     )
 
-    return requests_seen
+    with _use_the_registry_over_http(
+        monkeypatch, lambda sent: requests_seen.append(dict(sent))
+    ):
+        yield requests_seen
 
 
 @pytest.mark.parametrize("path", WORKFLOW_RUN_PATHS)

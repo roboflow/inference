@@ -3,8 +3,10 @@
 import json
 import logging
 import os
+import random
+import time
 import urllib.parse
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 import requests
 
@@ -13,7 +15,11 @@ from inference_models.weights_providers.roboflow import (
     roboflow_secure_gateway_proxy_url_builder,
 )
 from inference_server import configuration
-from inference_server.hosted.assume_identity import add_assume_identity_headers
+from inference_server.hosted.assume_identity import (
+    ASSUME_IDENTITY_ACCESS_TOKEN_HEADER,
+    ASSUME_IDENTITY_AUTHORISED_WORKSPACE_HEADER,
+    add_assume_identity_headers,
+)
 from inference_server.legacy.errors import (
     INTERNAL_ERROR_MESSAGE,
     REGISTRY_UNREACHABLE_MESSAGE,
@@ -38,12 +44,20 @@ API_PROXY_REQUEST_TIMEOUT_S = (
 # model provider for up to a little less than that, so a deployment that waits
 # longer (ROBOFLOW_API_PROXY_REQUEST_TIMEOUT) gets answers that take longer.
 CLIENT_TIMEOUT_HEADER = "X-Roboflow-Client-Timeout"
+ENFORCE_INTERNAL_ARTEFACTS_URLS_HEADER = "x-enforce-internal-artefacts-urls"
+INTERNAL_SERVICE_SECRET_HEADER = "X-Roboflow-Internal-Service-Secret"
 _UNREACHABLE_FAILURES = (
     requests.exceptions.ConnectionError,
     requests.exceptions.MissingSchema,
     requests.exceptions.InvalidSchema,
     requests.exceptions.InvalidURL,
 )
+PLATFORM_UNREACHABLE_CAUSES = (
+    requests.exceptions.ConnectionError,
+    ConnectionError,
+    requests.exceptions.Timeout,
+)
+_sleep = time.sleep
 
 
 def _add_params_to_url(url: str, params: List[Tuple[str, str]]) -> str:
@@ -84,6 +98,33 @@ def build_api_headers(
     return headers
 
 
+def build_platform_service_headers(
+    explicit_headers: Optional[Dict[str, Union[str, List[str]]]] = None,
+) -> Dict[str, Union[str, List[str]]]:
+    """Build the headers of weight downloads and model registry lookups.
+
+    Adds ``x-enforce-internal-artefacts-urls: true`` under ``GCP_SERVERLESS``
+    and the internal service secret when ``ROBOFLOW_INTERNAL_SERVICE_SECRET``
+    is set, then the headers of ``build_api_headers``.
+
+    Args:
+        explicit_headers: Request-specific headers to send along.
+
+    Returns:
+        Header mapping for the weights provider or the registry lookup.
+    """
+    headers = dict(explicit_headers or {})
+    if configuration.GCP_SERVERLESS:
+        headers[ENFORCE_INTERNAL_ARTEFACTS_URLS_HEADER] = "true"
+    if configuration.ROBOFLOW_INTERNAL_SERVICE_SECRET:
+        headers[INTERNAL_SERVICE_SECRET_HEADER] = (
+            configuration.ROBOFLOW_INTERNAL_SERVICE_SECRET
+        )
+    service_headers = build_api_headers(explicit_headers=headers)
+
+    return service_headers
+
+
 def _set_header(
     headers: Dict[str, Union[str, List[str]]],
     *,
@@ -109,6 +150,105 @@ def wrap_url(url: str) -> str:
     wrapped_url = roboflow_secure_gateway_proxy_url_builder(url, None)
 
     return wrapped_url
+
+
+class _ServiceSecretStrippingSession(requests.Session):
+    def rebuild_auth(
+        self, prepared_request: requests.PreparedRequest, response: requests.Response
+    ) -> None:
+        super().rebuild_auth(prepared_request, response)
+        if self.should_strip_auth(response.request.url, prepared_request.url):
+            for name in (
+                INTERNAL_SERVICE_SECRET_HEADER,
+                ASSUME_IDENTITY_ACCESS_TOKEN_HEADER,
+                ASSUME_IDENTITY_AUTHORISED_WORKSPACE_HEADER,
+            ):
+                prepared_request.headers.pop(name, None)
+
+
+def get_keeping_secrets_on_origin(
+    url: str, *, headers: Dict[str, Union[str, List[str]]], timeout: float
+) -> requests.Response:
+    """Send a platform GET whose redirects to another host drop the secrets.
+
+    ``requests`` drops ``Authorization`` on such a redirect; this also drops the
+    internal service secret and the assume-identity headers. TLS verification
+    follows ``ROBOFLOW_API_VERIFY_SSL``.
+
+    Args:
+        url: Fully built and gateway-wrapped URL.
+        headers: Request headers.
+        timeout: Seconds to wait for the platform.
+
+    Returns:
+        The platform response.
+    """
+    with _ServiceSecretStrippingSession() as session:
+        response = session.get(
+            url, headers=headers, timeout=timeout, **tls_verification_options()
+        )
+
+    return response
+
+
+def _is_retried_transport_failure(failure: BaseException) -> bool:
+    cause = failure.__cause__ if isinstance(failure, LegacyHTTPError) else failure
+    if isinstance(cause, requests.exceptions.ChunkedEncodingError):
+        return True
+
+    return configuration.RETRY_CONNECTION_ERRORS_TO_ROBOFLOW_API and isinstance(
+        cause, PLATFORM_UNREACHABLE_CAUSES
+    )
+
+
+def retry_transient_platform_failures(
+    send: Callable[[], requests.Response],
+    *,
+    sleep: Optional[Callable[[float], Any]] = None,
+) -> requests.Response:
+    """Repeat a platform GET on the failures the legacy server retries.
+
+    A try is repeated, up to ``TRANSIENT_ROBOFLOW_API_ERRORS_RETRIES`` tries,
+    when it answers a status listed in ``TRANSIENT_ROBOFLOW_API_ERRORS``, when
+    its body is cut short, and on connection failures and timeouts when
+    ``RETRY_CONNECTION_ERRORS_TO_ROBOFLOW_API`` is set. Tries are separated by
+    a random pause of up to ``TRANSIENT_ROBOFLOW_API_ERRORS_RETRY_INTERVAL``
+    seconds.
+
+    Args:
+        send: Makes one try; it raises a ``requests`` failure, or a
+            ``LegacyHTTPError`` caused by one.
+        sleep: Pause function; the module's own when None.
+
+    Returns:
+        The answer of the last try.
+
+    Raises:
+        Exception: The failure of the last try, or a failure that is not retried.
+    """
+    pause = sleep if sleep is not None else _sleep
+    attempts = max(configuration.TRANSIENT_ROBOFLOW_API_ERRORS_RETRIES, 1)
+    for attempt in range(1, attempts + 1):
+        try:
+            response = send()
+        except Exception as error:
+            if attempt == attempts or not _is_retried_transport_failure(error):
+                raise
+        else:
+            if (
+                attempt == attempts
+                or not 400 <= response.status_code < 600
+                or response.status_code
+                not in configuration.TRANSIENT_ROBOFLOW_API_ERRORS
+            ):
+                return response
+        pause(
+            random.uniform(
+                0, configuration.TRANSIENT_ROBOFLOW_API_ERRORS_RETRY_INTERVAL
+            )
+        )
+
+    return response
 
 
 def tls_verification_options() -> Dict[str, bool]:

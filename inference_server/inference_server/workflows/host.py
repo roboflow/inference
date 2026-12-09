@@ -9,7 +9,6 @@ import json
 import logging
 import os
 import platform
-import random
 import re
 import socket
 import stat
@@ -551,7 +550,6 @@ from inference_server.workflows.errors import (  # noqa: E402
 )
 from inference_server.workflows.redis_cache import build_workflows_cache  # noqa: E402
 
-ENFORCE_INTERNAL_ARTEFACTS_URLS_HEADER = "x-enforce-internal-artefacts-urls"
 _URL_FETCH_BRIDGE_TIMEOUT_S = URL_FETCH_TIMEOUT_S + 5
 _IMAGE_LOADING_CONTEXT = "workflow_execution | image_loading"
 _NUMPY_INPUT_REFUSAL = (
@@ -910,17 +908,13 @@ class ServerRoboflowPlatformClient:
         service_secret: Optional[str] = None,
     ) -> Optional[Dict[str, str]]:
         headers = {}
-        if configuration.GCP_SERVERLESS:
-            headers[ENFORCE_INTERNAL_ARTEFACTS_URLS_HEADER] = "true"
         if configuration.ENFORCE_CREDITS_VERIFICATION and not (
             countinference is False and service_secret_is_valid(service_secret)
         ):
             headers[ENFORCE_CREDITS_VERIFICATION_HEADER] = "true"
-        if configuration.ROBOFLOW_INTERNAL_SERVICE_SECRET:
-            headers["X-Roboflow-Internal-Service-Secret"] = (
-                configuration.ROBOFLOW_INTERNAL_SERVICE_SECRET
-            )
-        weights_provider_headers = self.build_api_headers(explicit_headers=headers)
+        weights_provider_headers = platform_http.build_platform_service_headers(
+            explicit_headers=headers
+        )
 
         return weights_provider_headers
 
@@ -1517,11 +1511,6 @@ def _workflow_fetch_failure(status_code: int) -> LegacyHTTPError:
     return LegacyHTTPError(status_code, message)
 
 
-_PLATFORM_UNREACHABLE_CAUSES = (
-    requests.exceptions.ConnectionError,
-    ConnectionError,
-    requests.exceptions.Timeout,
-)
 _sleep = time.sleep
 
 
@@ -1529,46 +1518,19 @@ def _is_platform_unavailable(cause: Optional[BaseException]) -> bool:
     if isinstance(cause, requests.exceptions.HTTPError):
         return cause.response is not None and 500 <= cause.response.status_code < 600
 
-    return isinstance(cause, _PLATFORM_UNREACHABLE_CAUSES)
-
-
-def _is_retried_transport_failure(cause: Optional[BaseException]) -> bool:
-    if isinstance(cause, requests.exceptions.ChunkedEncodingError):
-        return True
-
-    return configuration.RETRY_CONNECTION_ERRORS_TO_ROBOFLOW_API and isinstance(
-        cause, _PLATFORM_UNREACHABLE_CAUSES
-    )
+    return isinstance(cause, platform_http.PLATFORM_UNREACHABLE_CAUSES)
 
 
 def _request_workflow_definition(url: str) -> requests.Response:
-    attempts = max(configuration.TRANSIENT_ROBOFLOW_API_ERRORS_RETRIES, 1)
-    for attempt in range(1, attempts + 1):
-        try:
-            response = _platform_request(
-                "get",
-                PLATFORM_CLIENT.wrap_url(url),
-                headers=PLATFORM_CLIENT.build_api_headers(),
-                timeout=API_REQUEST_TIMEOUT_S,
-            )
-        except LegacyHTTPError as error:
-            if attempt == attempts or not _is_retried_transport_failure(
-                error.__cause__
-            ):
-                raise
-        else:
-            if (
-                attempt == attempts
-                or not 400 <= response.status_code < 600
-                or response.status_code
-                not in configuration.TRANSIENT_ROBOFLOW_API_ERRORS
-            ):
-                return response
-        _sleep(
-            random.uniform(
-                0, configuration.TRANSIENT_ROBOFLOW_API_ERRORS_RETRY_INTERVAL
-            )
-        )
+    response = platform_http.retry_transient_platform_failures(
+        lambda: _platform_request(
+            "get",
+            PLATFORM_CLIENT.wrap_url(url),
+            headers=PLATFORM_CLIENT.build_api_headers(),
+            timeout=API_REQUEST_TIMEOUT_S,
+        ),
+        sleep=_sleep,
+    )
 
     return response
 

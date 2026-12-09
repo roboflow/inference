@@ -4,7 +4,7 @@ import asyncio
 import math
 import time
 from collections import OrderedDict
-from typing import NamedTuple, Optional
+from typing import Any, NamedTuple, Optional
 
 from inference_model_manager.pipelines import (
     InvalidPipelineIdError,
@@ -12,6 +12,7 @@ from inference_model_manager.pipelines import (
     is_pipeline_model_id,
     resolve_pipeline_request,
 )
+from inference_models.configuration import ROBOFLOW_API_HOST
 from inference_models.errors import (
     ModelNotFoundError,
     ModelRetrievalError,
@@ -19,10 +20,12 @@ from inference_models.errors import (
     UnauthorizedModelAccessError,
 )
 from inference_models.weights_providers.roboflow import (
+    LOCAL_API_KEY,
     get_one_page_of_model_metadata,
+    handle_response_errors,
     roboflow_secure_gateway_proxy_url_builder,
 )
-from inference_server import configuration
+from inference_server import configuration, platform_http
 from inference_server.framework.entities import CommonRequestParams
 from inference_server.framework.fanout import gather_bounded
 from inference_server.hosted.assume_identity import (
@@ -105,6 +108,7 @@ async def stat_model_details_while_checking_auth(
     common_params: CommonRequestParams,
     *,
     allow_passthrough_ids: bool = True,
+    via_stat_route: bool = False,
 ) -> ModelStat:
     """Describe a model through the registry while checking the caller's access.
 
@@ -113,6 +117,8 @@ async def stat_model_details_while_checking_auth(
         allow_passthrough_ids: If False, ``passthrough`` and ``passthrough/<v>``
             are looked up in the registry like any project instead of being
             reported as the built-in passthrough model.
+        via_stat_route: If True, ask the registry's access-check route
+            (``/models/v1/external/stat``) instead of its weights route.
 
     Returns:
         Task type, default action and, when the registry reports them, the
@@ -134,6 +140,7 @@ async def stat_model_details_while_checking_auth(
         common_params.model_id,
         common_params.api_key,
         tuple(sorted(extra_headers.items())),
+        via_stat_route,
     )
 
     cached = _cache.get(key)
@@ -143,7 +150,7 @@ async def stat_model_details_while_checking_auth(
     task = _inflight.get(key)
     if task is None:
         task = asyncio.create_task(
-            _fetch_cache_and_map(common_params, key, extra_headers)
+            _fetch_cache_and_map(common_params, key, extra_headers, via_stat_route)
         )
         _inflight[key] = task
         task.add_done_callback(lambda _t: _inflight.pop(key, None))
@@ -153,10 +160,11 @@ async def stat_model_details_while_checking_auth(
 
 async def _fetch_cache_and_map(
     common_params: CommonRequestParams,
-    key: tuple[str, str, tuple[tuple[str, str], ...]],
+    key: tuple[str, str, tuple[tuple[str, str], ...], bool],
     extra_headers: dict[str, str],
+    via_stat_route: bool,
 ) -> ModelStat:
-    result = await _fetch_and_map(common_params, extra_headers)
+    result = await _fetch_and_map(common_params, extra_headers, via_stat_route)
     if not is_pipeline_model_id(common_params.model_id):
         _cache.set(key, result)
     return result
@@ -169,11 +177,14 @@ def _pipeline_request(model_id: str) -> Optional[PipelineRequest]:
         raise LookupError(str(exc)) from exc
 
 
-async def _authorize_pipeline_stages(request: PipelineRequest, api_key: str) -> None:
+async def _authorize_pipeline_stages(
+    request: PipelineRequest, api_key: str, via_stat_route: bool
+) -> None:
     await gather_bounded(
         *(
-            stat_model_while_checking_auth(
-                CommonRequestParams(model_id=stage_model_id, api_key=api_key)
+            stat_model_details_while_checking_auth(
+                CommonRequestParams(model_id=stage_model_id, api_key=api_key),
+                via_stat_route=via_stat_route,
             )
             for stage_model_id in request.stage_model_ids
             if stage_model_id is not None
@@ -190,6 +201,55 @@ def _platform_stat_headers() -> dict[str, str]:
         headers[ENFORCE_CREDITS_VERIFICATION_HEADER] = "true"
     add_assume_identity_headers(headers)
     return headers
+
+
+class _RegistryStat(NamedTuple):
+    task_type: Any
+    model_architecture: Any
+    model_variant: Any
+    model_latency_ms: Any
+
+
+def _get_model_stat(
+    model_id: str,
+    api_key: Optional[str] = None,
+    extra_headers: Optional[dict[str, str]] = None,
+    proxy_url_builder: Any = None,
+) -> _RegistryStat:
+    headers = dict(extra_headers or {})
+    if api_key and api_key != LOCAL_API_KEY:
+        headers["Authorization"] = f"Bearer {api_key}"
+    url = proxy_url_builder(
+        f"{ROBOFLOW_API_HOST}/models/v1/external/stat", {"modelId": model_id}
+    )
+    try:
+        response = platform_http.retry_transient_platform_failures(
+            lambda: platform_http.get_keeping_secrets_on_origin(
+                url, headers=headers, timeout=platform_http.API_REQUEST_TIMEOUT_S
+            )
+        )
+    except OSError as error:
+        raise RetryError(
+            message="Connectivity error",
+            help_url="https://inference-models.roboflow.com/errors/file-download/#retryerror",
+        ) from error
+    handle_response_errors(response=response, operation_name="get model metadata")
+    try:
+        model_metadata = response.json()["modelMetadata"]
+        registry_stat = _RegistryStat(
+            task_type=model_metadata["taskType"],
+            model_architecture=model_metadata["modelArchitecture"],
+            model_variant=model_metadata.get("modelVariant"),
+            model_latency_ms=model_metadata.get("modelLatencyMs"),
+        )
+    except (ValueError, KeyError, TypeError, AttributeError) as error:
+        raise ModelRetrievalError(
+            message=f"Could not decode Roboflow API response when trying to "
+            f"retrieve model {model_id}.",
+            help_url="https://inference-models.roboflow.com/errors/model-retrieval/#modelretrievalerror",
+        ) from error
+
+    return registry_stat
 
 
 def _reported_label(meta: object, name: str) -> Optional[str]:
@@ -211,11 +271,15 @@ def _reported_latency_ms(meta: object) -> Optional[float]:
 
 
 async def _fetch_and_map(
-    common_params: CommonRequestParams, extra_headers: dict[str, str]
+    common_params: CommonRequestParams,
+    extra_headers: dict[str, str],
+    via_stat_route: bool,
 ) -> ModelStat:
     pipeline_request = _pipeline_request(common_params.model_id)
     if pipeline_request is not None:
-        await _authorize_pipeline_stages(pipeline_request, common_params.api_key)
+        await _authorize_pipeline_stages(
+            pipeline_request, common_params.api_key, via_stat_route
+        )
         family, _, stages = common_params.model_id.partition("/")
         return ModelStat(
             pipeline_request.family.task_type,
@@ -228,11 +292,13 @@ async def _fetch_and_map(
         "model_id": common_params.model_id,
         "api_key": common_params.api_key or None,
         "proxy_url_builder": roboflow_secure_gateway_proxy_url_builder,
+        "extra_headers": platform_http.build_platform_service_headers(
+            explicit_headers=extra_headers
+        ),
     }
-    if extra_headers:
-        fetch_kwargs["extra_headers"] = extra_headers
+    fetch = _get_model_stat if via_stat_route else get_one_page_of_model_metadata
     try:
-        meta = await asyncio.to_thread(get_one_page_of_model_metadata, **fetch_kwargs)
+        meta = await asyncio.to_thread(fetch, **fetch_kwargs)
     except UnauthorizedModelAccessError as exc:
         raise PermissionError(str(exc)) from exc
     except ModelNotFoundError as exc:

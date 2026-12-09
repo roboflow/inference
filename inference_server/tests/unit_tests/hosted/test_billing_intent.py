@@ -13,6 +13,10 @@ from inference_server.hosted.common import BillingIntentMiddleware
 from tests.unit_tests.legacy.conftest import FakeGateway
 
 CREDITS_HEADER = "x-enforce-credits-verification"
+PLATFORM_HEADERS = {
+    "x-roboflow-inference-version": configuration.SERVER_VERSION,
+    "X-Allow-Chunked": "true",
+}
 
 
 @pytest.fixture
@@ -114,6 +118,7 @@ def stat_recorder(monkeypatch):
         return MagicMock(task_type="object-detection")
 
     monkeypatch.setattr(model_stat, "get_one_page_of_model_metadata", _metadata)
+    monkeypatch.setattr(model_stat, "_get_model_stat", _metadata)
     model_stat._reset_cache_for_tests()
     yield calls
     model_stat._reset_cache_for_tests()
@@ -144,7 +149,10 @@ def test_legacy_route_omits_credits_header_for_valid_non_billable_request(
     )
 
     assert refused.status_code == 500
-    assert stat_recorder == [None, {CREDITS_HEADER: "true"}]
+    assert stat_recorder == [
+        PLATFORM_HEADERS,
+        {CREDITS_HEADER: "true", **PLATFORM_HEADERS},
+    ]
 
 
 def test_v2_route_omits_credits_header_for_valid_non_billable_request(
@@ -169,7 +177,10 @@ def test_v2_route_omits_credits_header_for_valid_non_billable_request(
         json={"model_id": "ds/1", "images": []},
     )
 
-    assert stat_recorder == [None, {CREDITS_HEADER: "true"}]
+    assert stat_recorder == [
+        PLATFORM_HEADERS,
+        {CREDITS_HEADER: "true", **PLATFORM_HEADERS},
+    ]
 
 
 def _async_return(value):

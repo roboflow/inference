@@ -912,6 +912,7 @@ def _recording_stat(monkeypatch, table, calls):
         return SimpleNamespace(task_type=outcome[0])
 
     monkeypatch.setattr(model_stat, "get_one_page_of_model_metadata", _metadata)
+    monkeypatch.setattr(model_stat, "_get_model_stat", _metadata)
 
 
 @pytest.mark.asyncio
