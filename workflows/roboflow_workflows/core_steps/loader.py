@@ -226,6 +226,15 @@ else:
         PixelationCountBlockV1,
     )
 
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.classical_cv.pixel_color_count.v2 import (
+        PixelationCountBlockV2,
+    )
+else:
+    from roboflow_workflows.core_steps.classical_cv.pixel_color_count.v2_tensor import (
+        PixelationCountBlockV2,
+    )
+
 from roboflow_workflows.core_steps.classical_cv.sift.v1 import SIFTBlockV1
 from roboflow_workflows.core_steps.classical_cv.sift_comparison.v1 import (
     SIFTComparisonBlockV1,
@@ -456,6 +465,11 @@ else:
     )
 
 from roboflow_workflows.core_steps.fusion.image_stack.v1 import ImageStackBlockV1
+from roboflow_workflows.core_steps.fusion.image_stack.v2 import ImageStackBlockV2
+from roboflow_workflows.core_steps.fusion.video_clip_recorder.v1 import (
+    VideoClipRecorderBlockV1,
+    serialize_video_clip_anchor,
+)
 
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.fusion.overlap_analysis.v1 import (
@@ -502,6 +516,9 @@ from roboflow_workflows.core_steps.models.foundation.anthropic_claude.v4 import 
 )
 from roboflow_workflows.core_steps.models.foundation.anthropic_claude.v5 import (
     AnthropicClaudeBlockV5,
+)
+from roboflow_workflows.core_steps.models.foundation.anthropic_claude.v6 import (
+    AnthropicClaudeBlockV6,
 )
 
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
@@ -583,6 +600,9 @@ from roboflow_workflows.core_steps.models.foundation.google_gemini.v5 import (
 from roboflow_workflows.core_steps.models.foundation.google_gemini.v6 import (
     GoogleGeminiBlockV6,
 )
+from roboflow_workflows.core_steps.models.foundation.google_gemini.v7 import (
+    GoogleGeminiBlockV7,
+)
 from roboflow_workflows.core_steps.models.foundation.google_gemma.v1 import (
     GoogleGemmaBlockV1,
 )
@@ -594,6 +614,9 @@ from roboflow_workflows.core_steps.models.foundation.google_gemma.v3 import (
 )
 from roboflow_workflows.core_steps.models.foundation.google_gemma.v4 import (
     GoogleGemmaBlockV4,
+)
+from roboflow_workflows.core_steps.models.foundation.google_gemma.v5 import (
+    GoogleGemmaBlockV5,
 )
 
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
@@ -614,6 +637,9 @@ from roboflow_workflows.core_steps.models.foundation.kimi_openrouter.v2 import (
 from roboflow_workflows.core_steps.models.foundation.kimi_openrouter.v3 import (
     KimiOpenrouterBlockV3,
 )
+from roboflow_workflows.core_steps.models.foundation.kimi_openrouter.v4 import (
+    KimiOpenrouterBlockV4,
+)
 from roboflow_workflows.core_steps.models.foundation.llama_vision.v1 import (
     LlamaVisionBlockV1,
 )
@@ -627,8 +653,12 @@ from roboflow_workflows.core_steps.models.foundation.lmm_classifier.v1 import (
 from roboflow_workflows.core_steps.models.foundation.meta_vlm.v1 import MetaVlmBlockV1
 from roboflow_workflows.core_steps.models.foundation.meta_vlm.v2 import MetaVlmBlockV2
 from roboflow_workflows.core_steps.models.foundation.meta_vlm.v3 import MetaVlmBlockV3
+from roboflow_workflows.core_steps.models.foundation.meta_vlm.v4 import MetaVlmBlockV4
 from roboflow_workflows.core_steps.models.foundation.mistral_vlm.v1 import (
     MistralVlmBlockV1,
+)
+from roboflow_workflows.core_steps.models.foundation.mistral_vlm.v2 import (
+    MistralVlmBlockV2,
 )
 
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
@@ -653,6 +683,7 @@ from roboflow_workflows.core_steps.models.foundation.openai.v4 import OpenAIBloc
 from roboflow_workflows.core_steps.models.foundation.openai.v5 import OpenAIBlockV5
 from roboflow_workflows.core_steps.models.foundation.openai.v6 import OpenAIBlockV6
 from roboflow_workflows.core_steps.models.foundation.openai.v7 import OpenAIBlockV7
+from roboflow_workflows.core_steps.models.foundation.openai.v8 import OpenAIBlockV8
 from roboflow_workflows.core_steps.models.foundation.openai_compatible.v1 import (
     OpenAICompatibleBlockV1,
 )
@@ -671,6 +702,7 @@ from roboflow_workflows.core_steps.models.foundation.openrouter.v3 import (
 from roboflow_workflows.core_steps.models.foundation.spacexai.v1 import SpaceXAIBlockV1
 from roboflow_workflows.core_steps.models.foundation.spacexai.v2 import SpaceXAIBlockV2
 from roboflow_workflows.core_steps.models.foundation.spacexai.v3 import SpaceXAIBlockV3
+from roboflow_workflows.core_steps.models.foundation.spacexai.v4 import SpaceXAIBlockV4
 
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.models.foundation.perception_encoder.v1 import (
@@ -726,8 +758,10 @@ from roboflow_workflows.core_steps.models.foundation.qwen_vlm.v1 import QwenVlmB
 from roboflow_workflows.core_steps.models.foundation.qwen_vlm.v2 import QwenVlmBlockV2
 from roboflow_workflows.core_steps.models.foundation.qwen_vlm.v3 import QwenVlmBlockV3
 from roboflow_workflows.core_steps.models.foundation.qwen_vlm.v4 import QwenVlmBlockV4
+from roboflow_workflows.core_steps.models.foundation.qwen_vlm.v5 import QwenVlmBlockV5
 from roboflow_workflows.core_steps.models.foundation.zai_vlm.v1 import ZaiVlmBlockV1
 from roboflow_workflows.core_steps.models.foundation.zai_vlm.v2 import ZaiVlmBlockV2
+from roboflow_workflows.core_steps.models.foundation.zai_vlm.v3 import ZaiVlmBlockV3
 
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.models.foundation.seg_preview.v1 import (
@@ -1314,6 +1348,15 @@ else:
         PerspectiveCorrectionBlockV1,
     )
 
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.transformations.perspective_correction.v2 import (
+        PerspectiveCorrectionBlockV2,
+    )
+else:
+    from roboflow_workflows.core_steps.transformations.perspective_correction.v2_tensor import (
+        PerspectiveCorrectionBlockV2,
+    )
+
 from roboflow_workflows.core_steps.transformations.qr_code_generator.v1 import (
     QRCodeGeneratorBlockV1,
 )
@@ -1648,6 +1691,7 @@ from roboflow_workflows.execution_engine.entities.types import (
     STRING_KIND,
     TIMESTAMP_KIND,
     TOP_CLASS_KIND,
+    VIDEO_CLIP_ANCHOR_KIND,
     VIDEO_METADATA_KIND,
     WILDCARD_KIND,
     ZONE_KIND,
@@ -1674,6 +1718,13 @@ REGISTERED_INITIALIZERS = {
     "inner_workflow_remote_target": WORKFLOWS_INNER_WORKFLOW_REMOTE_TARGET,
     "inner_workflow_dispatch_depth": 0,
     "disable_sinks": False,
+    # False unless the host promises to call `ExecutionEngine.close()` when it is
+    # done with the engine (a stream pipeline sets
+    # `workflows_core.host_manages_block_lifecycle`). Blocks that own threads or
+    # other resources garbage collection cannot release (the Video Clip Recorder)
+    # stay idle without it, so a host that forgets the binding loses the feature
+    # instead of leaking.
+    "host_manages_block_lifecycle": False,
     # Standalone default. The server overrides it with
     # `workflows_core.platform_client` at every composition root. An object,
     # not a function: call_if_callable() would invoke a function registered
@@ -1709,6 +1760,8 @@ KINDS_SERIALIZERS = {
     WILDCARD_KIND.name: serialize_wildcard_kind,
     DETECTIONS_OVERLAPS_KIND.name: serialize_wildcard_kind,
     TIMESTAMP_KIND.name: serialize_timestamp,
+    # Metadata only; anchors are never deserialised (see video_clip_checks).
+    VIDEO_CLIP_ANCHOR_KIND.name: serialize_video_clip_anchor,
 }
 if ENABLE_TENSOR_DATA_REPRESENTATION:
     # Tensor-native producers emit native dataclasses for these kinds, which the
@@ -1878,13 +1931,16 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         SwitchCaseBlockV1,
         OpenAIDecisionsSwitchBlockV1,
         PerspectiveCorrectionBlockV1,
+        PerspectiveCorrectionBlockV2,
         DeltaFilterBlockV1,
         CameraCalibrationBlockV1,
         DynamicZonesBlockV1,
         SizeMeasurementBlockV1,
         BufferBlockV1,
         FrameDelayBlockV1,
+        VideoClipRecorderBlockV1,
         ImageStackBlockV1,
+        ImageStackBlockV2,
         DetectionsClassesReplacementBlockV1,
         ExpressionBlockV1,
         PropertyDefinitionBlockV1,
@@ -1898,9 +1954,11 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         AnthropicClaudeBlockV3,
         AnthropicClaudeBlockV4,
         AnthropicClaudeBlockV5,
+        AnthropicClaudeBlockV6,
         SpaceXAIBlockV1,
         SpaceXAIBlockV2,
         SpaceXAIBlockV3,
+        SpaceXAIBlockV4,
         CosineSimilarityBlockV1,
         AnomalyHeatmapVisualizationBlockV1,
         BackgroundColorVisualizationBlockV1,
@@ -1943,6 +2001,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         GoogleGeminiBlockV4,
         GoogleGeminiBlockV5,
         GoogleGeminiBlockV6,
+        GoogleGeminiBlockV7,
         GoogleVisionOCRBlockV1,
         GridVisualizationBlockV1,
         HaloVisualizationBlockV1,
@@ -1978,11 +2037,13 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         OpenAIBlockV5,
         OpenAIBlockV6,
         OpenAIBlockV7,
+        OpenAIBlockV8,
         OpenAIDecisionsBlockV1,
         PathDeviationAnalyticsBlockV1,
         PathDeviationAnalyticsBlockV2,
         PixelateVisualizationBlockV1,
         PixelationCountBlockV1,
+        PixelationCountBlockV2,
         PolygonVisualizationBlockV1,
         PolygonVisualizationBlockV2,
         PolygonZoneVisualizationBlockV1,
@@ -2076,11 +2137,14 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         MetaVlmBlockV1,
         MetaVlmBlockV2,
         MetaVlmBlockV3,
+        MetaVlmBlockV4,
         MistralVlmBlockV1,
+        MistralVlmBlockV2,
         GoogleGemmaBlockV1,
         GoogleGemmaBlockV2,
         GoogleGemmaBlockV3,
         GoogleGemmaBlockV4,
+        GoogleGemmaBlockV5,
         ImageSlicerBlockV2,
         Cosmos3EdgeBlockV1,
         Qwen25VLBlockV1,
@@ -2093,12 +2157,15 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         QwenVlmBlockV2,
         QwenVlmBlockV3,
         QwenVlmBlockV4,
+        QwenVlmBlockV5,
         ZaiVlmBlockV1,
         ZaiVlmBlockV2,
+        ZaiVlmBlockV3,
         OpenAICompatibleBlockV1,
         KimiOpenRouterBlockV1,
         KimiOpenrouterBlockV2,
         KimiOpenrouterBlockV3,
+        KimiOpenrouterBlockV4,
         OpenRouterBlockV1,
         OpenRouterBlockV2,
         OpenRouterBlockV3,
@@ -2158,6 +2225,7 @@ def load_kinds() -> List[Kind]:
         WILDCARD_KIND,
         IMAGE_KIND,
         VIDEO_METADATA_KIND,
+        VIDEO_CLIP_ANCHOR_KIND,
         ACTION_RECOGNITION_PREDICTION_KIND,
         ACTION_RECOGNITION_RESULT_KIND,
         ROBOFLOW_MODEL_ID_KIND,

@@ -9,7 +9,7 @@ JetPack 6.0 users need to upgrade to JetPack 6.2 for new builds.
 
 ## Install
 
-Requires Python 3.11–3.13. From this directory:
+Requires Python 3.11–3.14. From this directory:
 
 ```bash
 python -m venv .venv
@@ -89,6 +89,8 @@ without a code change here:
 | `HOST` | `0.0.0.0` | HTTP bind address (`__main__` dev runner) |
 | `PORT` | `9001` | HTTP port (`__main__` dev runner) |
 | `NUM_WORKERS` | `1` | uvicorn worker processes (`__main__` dev runner) |
+| `ENABLE_PROMETHEUS` | `true` | Serves Prometheus metrics at `/metrics` |
+| `PROMETHEUS_MULTIPROC_DIR` | | Folder where every uvicorn worker writes its Prometheus metrics, so `/metrics` adds them up. Use it only for this server, and empty it before the workers start. `docker/entrypoint/run_uvicorn.sh` does both, and creates a new folder per launch when `NUM_WORKERS` > 1 |
 | `INFERENCE_GATEWAY` | `direct` | Gateway resolved by `gateway_resolver.resolve_gateway()` |
 | `INFERENCE_PRELOAD_MODELS` | | Comma-separated model IDs loaded unpinned at server startup, two at a time; an entry may carry its own key as `model_id:api_key`. `/readiness` and `/v2/server/ready` report not-ready until the startup loads have finished, whether or not these unpinned loads succeeded |
 | `PINNED_MODELS` | | Comma-separated model IDs loaded at startup like `INFERENCE_PRELOAD_MODELS` but pinned against eviction; same `model_id:api_key` form; a failed pinned load is retried every 15 s within `PINNED_PRELOAD_MAX_WAIT_S` while both readiness routes stay not-ready |
@@ -160,8 +162,8 @@ are dropped at startup instead of registered.
 
 `/` serves the legacy landing page from `LANDING_DIR`; its dashboard tab calls
 `/metrics`, `/logs`, and `/inference_pipelines`. `/logs` answers with the recent
-log records when `ENABLE_IN_MEMORY_LOGS=true` and 404 otherwise; `/metrics` is
-not ported here and answers 404; `/inference_pipelines/*` is served when
+log records when `ENABLE_IN_MEMORY_LOGS=true` and 404 otherwise; `/metrics`
+answers when `ENABLE_PROMETHEUS=true`; `/inference_pipelines/*` is served when
 `ENABLE_STREAM_API=true` (see below) and answers 404 otherwise.
 
 `/build` serves the Workflow Builder; local workflows are stored under
@@ -191,6 +193,19 @@ A few legacy behaviours are not (yet) available here:
   of the real behaviour: `/sam3_3d/infer`; `/sam3/embed_image` with
   `SAM3_EXEC_MODE=remote` (concept and visual segmentation are proxied to the
   Roboflow API); `format=binary` on the SAM/SAM2/SAM3 segmentation routes is not implemented (embedding routes still return binary).
+- `/infer/embeddings` serves CLIP from the registration the `/clip/*` routes
+  use, so `X-Model-Id` and the `/model/registry` row read `clip/<version>`;
+  legacy loads a separate `clip/<version>:capabilities=image_embeddings`
+  instance. The `roboflow_core/embedding_model@v1` Workflow block embeds
+  classifiers and the pretrained embedding models (DINOv2, SigLIP2), but
+  not CLIP. Pretrained embedding models sent to another inference route are
+  refused like any model of another task, not with legacy's 501 pointing to
+  `/infer/embeddings`. On `/v2/models/infer` their `embed_images` answers
+  `roboflow-image-embeddings-v1`, the vectors with the manager's
+  `embedding_info`. Until one is loaded, `/v2/models/interface` describes the
+  generic `embedding` task, including `embed_text`, which they lack. A loaded
+  CLIP model also lists `embed_images_with_info`, the model-manager action
+  `/infer/embeddings` uses; `/v2/models/infer` does not serve it.
 - Native oriented object detection is not served here: `POST
   /infer/oriented_object_detection` is not ported (it is listed in
   `scripts/openapi_allowlist.txt`), `oriented-object-detection` models are not

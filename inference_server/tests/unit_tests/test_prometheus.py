@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, patch
 import numpy as np
 import pytest
 from fastapi import FastAPI, Request, Response
+from fastapi.staticfiles import StaticFiles
 from fastapi.testclient import TestClient
 from PIL import Image
 
@@ -92,6 +93,7 @@ def test_metrics_route_is_served_by_default(monkeypatch):
     try:
         with TestClient(module.app) as client:
             client.get("/v2/server/health")
+            client.get("/not-a-route")
             record_inference("coco/3", [0.02], False)
             response = client.get("/metrics")
     finally:
@@ -106,6 +108,7 @@ def test_metrics_route_is_served_by_default(monkeypatch):
     for name in (
         "python_gc_objects_collected_total",
         "python_info",
+        "inference_http_requests_total",
         "http_requests_total",
         "http_request_size_bytes",
         "http_response_size_bytes",
@@ -119,10 +122,13 @@ def test_metrics_route_is_served_by_default(monkeypatch):
         "num_errors_total",
     ):
         assert f"# TYPE {name}" in body or f"# HELP {name}" in body, name
+    # Probes are not traffic; unknown paths are grouped under "none".
+    assert "/v2/server/health" not in body
     assert (
-        'http_requests_total{handler="/v2/server/health",method="GET",status="2xx"} 1.0'
+        'inference_http_requests_total{handler="none",method="GET",status="4xx"} 1.0'
         in body
     )
+    assert '\nhttp_requests_total{handler="none",method="GET",status="4xx"} 1.0' in body
 
 
 def test_metrics_route_needs_no_auth_and_is_not_control_plane_gated(monkeypatch):
@@ -136,6 +142,8 @@ def test_metrics_route_needs_no_auth_and_is_not_control_plane_gated(monkeypatch)
         with TestClient(module.app) as client:
             metrics = client.get("/metrics")
             v2_metrics = client.get("/v2/server/metrics")
+            unauthorized = client.post("/v2/models/infer")
+            body = client.get("/metrics").text
     finally:
         monkeypatch.undo()
         importlib.reload(module)
@@ -143,6 +151,115 @@ def test_metrics_route_needs_no_auth_and_is_not_control_plane_gated(monkeypatch)
     assert metrics.status_code == 200
     # /v2/server/metrics keeps its own gate.
     assert v2_metrics.status_code == 403
+    assert unauthorized.status_code == 401
+    # Responses sent by the auth middleware are counted too.
+    assert (
+        'inference_http_requests_total{handler="/v2/server/metrics",method="GET",'
+        'status="4xx"} 1.0' in body
+    )
+    assert (
+        'inference_http_requests_total{handler="/v2/models/infer",method="POST",'
+        'status="4xx"} 1.0' in body
+    )
+
+
+def test_counter_includes_concurrency_limit_rejections(monkeypatch):
+    module = _reloaded_app(
+        monkeypatch,
+        _StatsGateway({}),
+        ENABLE_PROMETHEUS=True,
+        MAX_CONCURRENT_INFERENCE_REQUESTS=1,
+    )
+    monkeypatch.setattr(
+        module.ConcurrencyLimitMiddleware,
+        "_acquire_slot",
+        AsyncMock(return_value=False),
+    )
+    try:
+        with TestClient(module.app) as client:
+            rejected = client.post("/v2/models/infer")
+            body = client.get("/metrics").text
+    finally:
+        monkeypatch.undo()
+        importlib.reload(module)
+
+    assert rejected.status_code == 503
+    assert (
+        'inference_http_requests_total{handler="/v2/models/infer",method="POST",'
+        'status="5xx"} 1.0' in body
+    )
+
+
+def test_slash_redirects_use_the_route_template():
+    app = FastAPI()
+
+    @app.get("/items/{item_id}")
+    def item(item_id: str):
+        return item_id
+
+    install_prometheus_metrics(app)
+    with TestClient(app, follow_redirects=False) as client:
+        assert client.get("/items/alpha/").status_code == 307
+        assert client.get("/items/beta/").status_code == 307
+        body = client.get("/metrics").text
+
+    assert "/items/alpha/" not in body
+    assert "/items/beta/" not in body
+    assert (
+        'inference_http_requests_total{handler="/items/{item_id}",method="GET",'
+        'status="3xx"} 2.0' in body
+    )
+
+
+def test_requests_served_by_a_root_mount_are_grouped_under_none(tmp_path):
+    (tmp_path / "index.html").write_text("landing")
+    app = FastAPI()
+
+    @app.get("/items/{item_id}")
+    def item(item_id: str):
+        return item_id
+
+    install_prometheus_metrics(app)
+    # As in the server: the mount at "/" comes after every route.
+    app.mount("/", StaticFiles(directory=tmp_path, html=True), name="root")
+    with TestClient(app) as client:
+        assert client.get("/").status_code == 200
+        assert client.get("/not-a-route").status_code == 404
+        assert client.get("/items/alpha").status_code == 200
+        body = client.get("/metrics").text
+
+    assert 'handler="/"' not in body
+    assert "/not-a-route" not in body
+    assert (
+        'inference_http_requests_total{handler="none",method="GET",status="2xx"} 1.0'
+        in body
+    )
+    assert (
+        'inference_http_requests_total{handler="none",method="GET",status="4xx"} 1.0'
+        in body
+    )
+    assert (
+        'inference_http_requests_total{handler="/items/{item_id}",method="GET",'
+        'status="2xx"} 1.0' in body
+    )
+
+
+def test_root_route_keeps_its_template():
+    app = FastAPI()
+
+    @app.get("/")
+    def root():
+        return "ok"
+
+    install_prometheus_metrics(app)
+    with TestClient(app) as client:
+        assert client.get("/").status_code == 200
+        body = client.get("/metrics").text
+
+    assert (
+        'inference_http_requests_total{handler="/",method="GET",status="2xx"} 1.0'
+        in body
+    )
 
 
 def test_metrics_route_absent_when_disabled(monkeypatch):

@@ -10,6 +10,7 @@ from inference_sdk.http.errors import HTTPCallErrorError
 from PIL import Image
 from roboflow_workflows.errors import (
     ClientCausedStepExecutionError,
+    ModelDiscontinuationError,
     RuntimeLimitsCausedStepExecutionError,
 )
 from roboflow_workflows.prototypes.platform_errors import (
@@ -883,3 +884,24 @@ def test_loaded_model_in_a_step_is_refused_to_a_key_without_access(
     assert body["inner_error_type"] == "UnauthorizedModelAccessError"
     assert len([c for c in gateway.calls if c[0] == "infer"]) == 1
     assert _run_with_key(client, "key-a").status_code == 200
+
+
+def test_step_error_handler_converts_model_discontinuation_to_client_error():
+    # given: a block refused to run a model its provider discontinued
+    error = ModelDiscontinuationError("Model `gpt-5` was discontinued by OpenAI.")
+
+    # when
+    with pytest.raises(ClientCausedStepExecutionError) as exc:
+        host.step_error_handler("det", error)
+
+    # then: a client error, as when the same check fails at compilation
+    assert exc.value.status_code == 400
+    assert exc.value.block_id == "det"
+    assert exc.value.inner_error is error
+    assert exc.value.public_message == (
+        "Problem with Workflow Block configuration - "
+        "Model `gpt-5` was discontinued by OpenAI."
+    )
+    assert exc.value.context == (
+        "workflow_execution | step_execution | model_discontinued"
+    )

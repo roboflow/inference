@@ -1,5 +1,5 @@
-aiortc>=1.9.0,<1.17 # 1.17 uses VideoFrame.duration, unavailable in av==14.2.0.
-av==14.2.0 # pinning due to: https://github.com/PyAV-Org/PyAV/issues/2082
+aiortc>=1.14.0,<1.17 # floor: aiortc<1.14 requires av<15. cap: see the cryptography pin below.
+av==15.1.0 # exact pin: PyAV removes wheels of older releases from PyPI (https://github.com/PyAV-Org/PyAV/issues/2082); supervision>0.32.3 needs av>=15.1
 cryptography<51 # 51.0.0 ships OpenSSL 4.1.1, which hangs the DTLS handshake in aiortc<1.17.1. Remove once aiortc>=1.17.1 is allowed.
 APScheduler>=3.10.1,<4.0.0
 cachetools<6.0.0
@@ -8,8 +8,9 @@ python-dotenv>=1.2.2,<2.0.0
 tzdata>=2024.1
 fastapi>=0.134,<0.142  # be careful with upper pin - fastapi might remove support for on_event
 numpy>=2.0.0,<2.4.0
-opencv-python>=4.8.1.78,<4.13.0
-opencv-contrib-python>=4.8.1.78,<4.13.0  # Note: opencv-python considers this as a bad practice, but since our dependencies rely on both we pin both here
+# 4.13 is the first opencv-python that accepts numpy>=2.3 (needed on Python 3.14)
+opencv-python>=4.8.1.78,<4.14.0
+opencv-contrib-python>=4.8.1.78,<4.14.0  # Note: opencv-python considers this as a bad practice, but since our dependencies rely on both we pin both here
 pillow>=13.0.0,<14.0.0
 prometheus-fastapi-instrumentator<=6.0.0
 psutil>=7.0.0
@@ -17,23 +18,24 @@ redis~=5.0.0
 requests>=2.33.0,<3.0.0
 rich>=13.0.0,<15.0.0
 supervision>=0.30.6,<0.31.0  # roboflow-workflows ports mirror 0.30 PolygonZone, CompactMask and NMM semantics - re-run their parity tests before raising the cap
-pybase64~=1.0.0
-scikit-image>=0.19.0,<=0.25.2
+pybase64>=1.0.0,<2.0.0  # 1.4.2 is the first release with Python 3.14 wheels
+scikit-image>=0.19.0,<0.27.0  # 0.26.0 is the first release with Python 3.14 wheels
 requests-toolbelt~=1.0.0
 wheel>=0.38.1,<=0.45.1
 setuptools>=84.1.0  # lack of upper-bound to ensure compatibility with Google Colab (builds to define one if needed)
 networkx>=3.0.0,<4.0.0
-pydantic>=2.8.0,<2.12.0
+pydantic>=2.8.0,<2.13.0  # 2.12 is the first release supporting Python 3.14
 pydantic-settings<2.8
 openai>=3.32.0,<4.0.0
 structlog>=24.1.0,<25.0.0
 zxing-cpp~=2.2.0; python_version < "3.13"
-zxing-cpp==2.3.0; python_version >= "3.13"
+zxing-cpp==2.3.0; python_version == "3.13"
+zxing-cpp>=3.0.0,<4.0.0; python_version >= "3.14"  # first release with Python 3.14 wheels
 boto3>=1.40.0,<=1.41.5
 botocore>=1.40.0,<=1.41.5
 typing_extensions>=4.8.0,<=4.15.0
 pydot~=2.0.0
-shapely>=2.0.4,<2.1.0
+shapely>=2.0.4,<2.2.0  # 2.1.2 is the first release with Python 3.14 wheels
 tldextract~=5.1.2
 packaging~=24.0
 anthropic~=0.49.0
@@ -44,7 +46,7 @@ tokenizers>=0.19.0,<0.23.0
 slack-sdk~=3.33.4
 twilio~=9.3.7
 httpx~=0.28.1
-msgpack
+msgpack>=1.2.3
 # Both are hard requirements of WEBEXEC_TRANSPORT=websocket (the custom Python
 # block transport in
 # inference/core/workflows/execution_engine/v1/dynamic_blocks/modal_executor.py).
@@ -52,7 +54,7 @@ msgpack
 # which made an opt-in transport depend on an unrelated package's dependency.
 websocket-client~=1.9.0
 backoff~=2.2.0
-filelock>=3.20.3,<5.0.0
+filelock>=4.2.1,<5.0.0
 onvif-zeep-async==2.0.0 # versions > 2.0.0 will not work with Python 3.9 despite docs
 simple-pid~=2.0.1
 qrcode~=8.0.0

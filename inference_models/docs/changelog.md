@@ -9,6 +9,36 @@
   is always appended, so the output still parses into spans. A fine-tuned model
   raises `ModelInputError` when given a prompt. `ActionRecognitionModel` gains
   `supports_prompt` (default `False`).
+- Python 3.14 support (`requires-python` is now `>=3.11,<3.15`). The `pycuda` and TensorRT pins below are gated on `python_version >= '3.14'`, so they resolve as before on Python 3.11-3.13. `uv.lock` keeps the previous versions for Python 3.11-3.13, with one exception that was never installable: `onnx-cu12` on Linux aarch64 (`onnxruntime-gpu` has no aarch64 wheels).
+  - `onnxruntime` (`onnx-cpu`) is now `>=1.15.1,<1.28.0` (was `<1.23.0`) and `onnxruntime-gpu` (`onnx-cu12`) is `>=1.17.0,<1.27.0` (was `<1.23.0`) on every Python version. 1.24.1 is the first release with Python 3.14 wheels. The PyPI `onnxruntime-gpu` wheel is a CUDA 12.8 build for 1.24.1-1.26.x and a CUDA 13 build from 1.27.0 on. `onnxruntime` 1.28.0 and newer fail to load YOLACT ONNX packages (`ShapeInferenceError` on node `Add_244`). Installs without the lockfile can now pick these releases on Python 3.11-3.13 too.
+  - `scikit-image` is now `>=0.24.0,<0.27.0` (was `<0.26.0`) and `pybase64` is `>=1.0.0,<2.0.0` (was `~=1.0.0`) on every Python version. Python 3.14 wheels start at `scikit-image` 0.26.0 and `pybase64` 1.4.2, so installs without the lockfile can now pick those releases on Python 3.11-3.13 too.
+  - `pycuda>=2026.1,<2027.0.0` on Python 3.14 in every GPU extra. `pycuda` 2025.x builds against `numpy<2.3`, which has no Python 3.14 wheels.
+  - PyTorch: use `torch-cpu`, `torch-cu126`, `torch-cu128` or `torch-cu130`. The `torch-cu118` and `torch-cu124` indexes stop before torch 2.9, the first release with Python 3.14 wheels. `uv.lock` still records those two extras for Python 3.14, so `uv sync --locked` is not supported on Python 3.14 yet.
+  - TensorRT: NVIDIA publishes Python 3.14 bindings from TensorRT 11.1 on, none for TensorRT 10. Use the new `trt11` extra on Python 3.14.
+- `trt11` and `trt11-runtime` extras: TensorRT 11 (`>=11.1.0,<12.0.0` for the meta-package, the bindings and the libs), for Python 3.14 only. On Python 3.11-3.13 they install no TensorRT. Of the engines built by TensorRT 10, only forward-compatible ones are eligible under TensorRT 11; running them there is not validated yet.
+
+### Fixed
+
+- The `trt10` and `trt10-runtime` extras now bound `tensorrt-cu12-bindings`, `tensorrt-cu12-libs` and their `lean` variants to `>=10.0.0,<11.0.0`. Before, only the meta-package was bound, so a `uv` install of this project without the lockfile (as GPU CI does) paired a TensorRT 10 meta-package with TensorRT 11 bindings and libs. Installs from `uv.lock` are not affected: they stay on 10.12.0.36.
+- The `trt10`, `trt10-runtime` and `trt10-serving` extras install TensorRT only on Python < 3.14. Use `trt11` on Python 3.14.
+
+## `0.42.0`
+
+### Added
+
+- Pretrained image embeddings for DINOv2 (`dinov2/small`) and SigLIP2
+  (`siglip2/base-patch16-224`) ONNX packages, registered as
+  `("dinov2" | "siglip2", "embedding", "onnx")` and served by
+  `PretrainedImageEmbeddingOnnx`. A package holds `model.onnx` (with an optional
+  `model.onnx_data` sidecar), the verbatim Hugging Face `preprocessor_config.json`
+  and an `embedding_config.json` naming the output and token that hold the vector.
+  Embeddings are raw float32 `feature_vector`s, and `get_embedding_info()` reports
+  their feature definition and the effective preprocessing; the
+  `image_embeddings` capability accepts these packages.
+- `ClipOnnx` and `ClipTorch` describe their image embeddings:
+  `get_embedding_info()` reports raw `clip-image-embeds@v1` feature vectors and,
+  under `preprocessing`, the resize, center crop and normalization that
+  `embed_images` applies. Embedding outputs are unchanged.
 
 ### Changed
 
@@ -17,6 +47,16 @@
   `<2.0` to `>=2.1,<2.4`. The previous
   Python 3.10 wheel index was removed. Bare-metal installs must supply compatible
   [Orin CUDA wheels](getting-started/installation.md#jetpack-62-on-orin-cuda-126) alongside the extras.
+- Security maintenance, no functional change in the package code. Dependency floors move to the first release that fixes each advisory and the lockfile is refreshed to match:
+  - `filelock>=4.2.1,<5.0.0` (was `>=3.20.3,<5.0.0`): GHSA-v4x8-3wr5-3wq8 (`ReadWriteLock` overwrites or unlinks files through a planted symlink or journal file), GHSA-69hj-f68j-2879 (`UnixFileLock` truncates and chmods a file another user links onto the lock path), GHSA-fq56-3cx3-fjxp and GHSA-rfpc-qcw5-3pc4 (`SoftFileLock` admits two holders), GHSA-j8f7-rjxc-mr56, GHSA-cwqr-hh33-gh44, GHSA-8mx5-7m5m-r77g, GHSA-9vhv-jxww-xfm5 and GHSA-567q-5qvw-pf92. Lockfile: 3.29.0 -> 4.3.2 (major version).
+  - `hydra-core>=1.3.8` (was `>=1.3.7`): GHSA-wf6j-7hvr-gr93, the legacy target blacklist allowed unsafe PyYAML loading in `hydra.utils.instantiate()` (code execution). Lockfile: 1.3.7 -> 1.3.8.
+  - `mistune>=3.3.4,<4.0.0` (was `>=3.3.3,<4.0.0`) in the `docs` group: GHSA-phmp-hrw4-r36r and GHSA-ww7q-mxrj-5ffg, quadratic-time parsing of links and inline images. Lockfile: 3.3.3 -> 3.3.4.
+  - `soupsieve>=4.0.0,<5.0.0` (was `>=2.8.4,<3.0.0`) in the `docs` group: GHSA-mmhr-3c5m-f64f (polynomial-time descendant combinator), GHSA-6655-6qjp-jx7x (exponential ReDoS in selector compilation), GHSA-7g44-g9rc-x53w (uncontrolled recursion in the CSS parser) and GHSA-4j63-6c4x-wfg4 (quadratic-time sibling combinator inside `:has()`). Lockfile: 2.9 -> 4.1.4.
+  - `tornado>=6.6.1` (was `>=6.5.10`) in the `docs` group: GHSA-pcg2-g6cj-q92c (quadratic CPU use on folded HTTP headers), GHSA-r4j5-9xpp-3985 (event loop blocking on chunked bodies), GHSA-pw9p-v7r6-gx4p and GHSA-5cjw-f85j-cv6r (open redirects). Lockfile: 6.5.10 -> 6.6.2.
+- The `docs` extra installs `nbconvert`, `mkdocs-jupyter` and `soupsieve` only on Python 3.11.5 and newer, because `soupsieve` 4 does not support Python 3.11.0-3.11.4. On those interpreters the extra installs without the notebook tooling.
+- **Operator warning: `filelock` 4 fails in two setups where `filelock` 3 worked.** Both raise `PermissionError` (`EACCES`), and model loading and downloads do not catch it, so the operation fails instead of waiting for the lock.
+  - Lock file in a sticky directory (mode `1777`, such as `/tmp`) that is owned by a user other than the current user and the directory owner. The default lock paths are not affected: they sit in subdirectories of `MODEL_CACHE_DIR`. Affected: a download whose target directory is itself sticky (the downloader puts `.<file>.lock` beside the target), and a shared cache directory created with mode `1777` and used by containers that run as different users. Use a directory without the sticky bit, or run every writer as the same user.
+  - Model cache on a filesystem without `flock` support (`ENOSYS`, for example Lustre mounted with `noflock` or some FUSE daemons) where new files get group or other write bits (forced mount file mode, default ACLs) and atomic rename-exchange is not supported. `filelock` 3 silently switched to a soft lock there. Mount with `flock` support, or make new files in the cache private to the owner.
 
 ### Fixed
 

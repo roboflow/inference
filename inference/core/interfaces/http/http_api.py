@@ -228,6 +228,7 @@ from inference.core.env import (
     SAM3_FINE_TUNED_MODELS_ENABLED,
     SECURE_GATEWAY_HEALTH_CHECK_TIMEOUT,
     SECURE_GATEWAY_HEALTH_ENDPOINT_ENABLED,
+    SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED,
     STRUCTURED_API_LOGGING,
     USE_INFERENCE_MODELS,
     WEBRTC_WORKER_ENABLED,
@@ -344,6 +345,7 @@ from inference.core.managers.metrics import get_container_stats
 from inference.core.managers.model_load_collector import (
     ModelLoadCollector,
     RequestModelIds,
+    body_routed_request_path,
     current_request_path,
     model_load_info,
     request_model_ids,
@@ -759,9 +761,6 @@ class HttpInterface(BaseInterface):
             if self.cuda_memory_reclamation_daemon is not None:
                 self.cuda_memory_reclamation_daemon.stop()
 
-        self._instrumentator = InferenceInstrumentator(
-            app, model_manager=model_manager, endpoint="/metrics"
-        )
         if LAMBDA:
             app.add_middleware(LambdaMiddleware)
         if GCP_SERVERLESS:
@@ -1581,7 +1580,6 @@ class HttpInterface(BaseInterface):
                 port=int(os.getenv("STREAM_MANAGER_PORT", "7070")),
                 operations_timeout=operations_timeout,
             )
-            self._instrumentator.set_stream_manager_client(self.stream_manager_client)
 
         def process_inference_request(
             inference_request: InferenceRequest,
@@ -2223,29 +2221,6 @@ class HttpInterface(BaseInterface):
                 )
 
             @app.post(
-                "/infer/embeddings",
-                response_model=ImageEmbeddingResponse,
-                summary="Image embeddings",
-                description="Extract raw features from a ResNet, ConvNeXt, ViT or DINOv3 classification model",
-            )
-            @with_route_exceptions
-            @usage_collector("request")
-            def infer_embeddings(
-                inference_request: ImageEmbeddingRequest,
-                api_key: Optional[str] = Query(
-                    default=None, description="Roboflow API key"
-                ),
-                countinference: Optional[bool] = None,
-                service_secret: Optional[str] = None,
-            ):
-                return process_inference_request(
-                    inference_request,
-                    api_key=api_key,
-                    countinference=countinference,
-                    service_secret=service_secret,
-                )
-
-            @app.post(
                 "/infer/oriented_object_detection",
                 response_model=Union[
                     OrientedObjectDetectionInferenceResponse,
@@ -2293,6 +2268,54 @@ class HttpInterface(BaseInterface):
                     countinference=countinference,
                     service_secret=service_secret,
                 )
+
+        # Unlike the /infer/<task> routes above, this one can be enabled on
+        # GCP_SERVERLESS deployments.
+        if not LAMBDA and (
+            not GCP_SERVERLESS or SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED
+        ):
+
+            @app.post(
+                "/infer/embeddings",
+                response_model=ImageEmbeddingResponse,
+                summary="Image embeddings",
+                description="Extract raw features or logits from a ResNet, ConvNeXt, ViT "
+                "or DINOv3 classification model, or raw features from a pretrained "
+                "embedding model (CLIP, DINOv2, SigLIP2)",
+            )
+            @with_route_exceptions
+            @usage_collector("request")
+            def infer_embeddings(
+                inference_request: ImageEmbeddingRequest,
+                api_key: Optional[str] = Query(
+                    default=None, description="Roboflow API key"
+                ),
+                countinference: Optional[bool] = None,
+                service_secret: Optional[str] = None,
+            ):
+                request_path = (
+                    body_routed_request_path(
+                        endpoint="/infer/embeddings",
+                        model_id=inference_request.model_id,
+                    )
+                    if GCP_SERVERLESS
+                    else None
+                )
+                token = (
+                    current_request_path.set(request_path)
+                    if request_path is not None
+                    else None
+                )
+                try:
+                    return process_inference_request(
+                        inference_request,
+                        api_key=api_key,
+                        countinference=countinference,
+                        service_secret=service_secret,
+                    )
+                finally:
+                    if token is not None:
+                        current_request_path.reset(token)
 
         if not LAMBDA and (LMM_ENABLED or MOONDREAM2_ENABLED):
 
@@ -4879,6 +4902,16 @@ class HttpInterface(BaseInterface):
                 max_concurrent_requests=MAX_CONCURRENT_INFERENCE_REQUESTS,
                 queue_timeout=CONCURRENT_INFERENCE_REQUESTS_QUEUE_TIMEOUT,
             )
+
+        # After the auth and limiter middleware, so the responses they send are
+        # counted (Starlette runs the last added middleware first), and before
+        # the legacy catch-all route and the root static mount, which would
+        # shadow /metrics.
+        self._instrumentator = InferenceInstrumentator(
+            app, model_manager=model_manager, endpoint="/metrics"
+        )
+        if ENABLE_STREAM_API:
+            self._instrumentator.set_stream_manager_client(self.stream_manager_client)
 
         if LEGACY_ROUTE_ENABLED:
             # Legacy object detection inference path for backwards compatibility
