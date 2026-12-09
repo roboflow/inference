@@ -46,6 +46,7 @@ from inference_server.legacy.bridge import (
     resolved_model_for,
 )
 from inference_server.legacy.common import (
+    _NUMPY_UNSUPPORTED_ERROR,
     as_image_list,
     image_load_error,
     keep_image_orientation,
@@ -118,6 +119,7 @@ from inference_server.legacy.entities import (
 )
 from inference_server.legacy.errors import (
     SERVICE_MISCONFIGURATION_MESSAGE,
+    InvalidImageTypeDeclared,
     LegacyHTTPError,
     MissingServiceSecretError,
     redact_text,
@@ -1423,6 +1425,9 @@ async def _run_open_vocabulary_detection(
     route, core_model_id, api_key = await _resolve_core_model(
         request, inference_request, bridge, core
     )
+    if core == "grounding_dino" and isinstance(inference_request.image, list):
+        with bridge.image_load_usage(route, api_key, len(inference_request.image)):
+            raise image_load_error(_NUMPY_UNSUPPORTED_ERROR, InvalidImageTypeDeclared)
     ensure_request_supported(core_model_id, inference_request, route)
     class_names = requested_open_vocabulary_classes(inference_request)
     payloads, is_batch = await _load_images(inference_request, bridge, route, api_key)
