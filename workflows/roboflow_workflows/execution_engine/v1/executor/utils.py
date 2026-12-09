@@ -45,6 +45,30 @@ def run_steps_in_parallel(
                     future.exception()
                 except CancelledError:
                     pass
+    if len(steps) == 1:
+        # A wave of one step on a host-provided pool has nothing to run in
+        # parallel with: the calling thread would only submit the step and
+        # block on its future, paying one thread hand-off out and one back
+        # for every step of a linear workflow (per frame, on a video
+        # stream). Run it here instead. The step still executes inside its
+        # own context snapshot, so it sees the caller's `contextvars` and
+        # nothing it sets reaches the caller - exactly as on a worker - and
+        # a step error propagates as the same exception object
+        # `Future.result()` would re-raise.
+        #
+        # What differs is the thread the step runs on: the caller's, not a
+        # pool worker. Raw `threading.local` state a step sets therefore
+        # lands on the calling thread, and the host pool no longer bounds
+        # how many one-step waves run at once across concurrent runs (the
+        # host's own request or frame concurrency does).
+        #
+        # The two branches above are deliberately left alone: their pools
+        # are built for one run (or one wave) and destroyed with it, which
+        # is what guarantees that raw thread-local state a step sets cannot
+        # outlive the run.
+        result = steps[0]()
+
+        return [result]
     results = []
     for batch in create_batches(sequence=steps, batch_size=max_workers):
         batch_results = list(executor.map(_run, batch))

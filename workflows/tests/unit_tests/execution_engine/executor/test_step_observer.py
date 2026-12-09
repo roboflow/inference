@@ -74,6 +74,32 @@ def test_step_context_is_captured_once_in_the_caller_and_entered_per_step(
 
 
 @mock.patch.object(core, "run_step")
+def test_step_context_of_a_one_step_wave_is_entered_in_the_caller(
+    run_step_mock,
+) -> None:
+    # given - a wave of one step on a host pool runs in the calling thread
+    observer = RecordingObserver()
+
+    # when
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        core.execute_steps(
+            next_steps=["$steps.only"],
+            workflow=mock.MagicMock(),
+            execution_data_manager=mock.MagicMock(),
+            max_concurrent_steps=2,
+            workflow_execution_id="exec-1",
+            executor=executor,
+            observer=observer,
+        )
+
+    # then - same capture, same scope, same token as on a worker thread
+    assert observer.capture_count == 1
+    assert observer.captured_in == get_ident()
+    assert observer.scopes == [(get_ident(), {"token": 1}, "only")]
+    run_step_mock.assert_called_once()
+
+
+@mock.patch.object(core, "run_step")
 def test_step_scope_wraps_the_step_and_sees_its_failure(run_step_mock) -> None:
     # given
     observer = RecordingObserver()
