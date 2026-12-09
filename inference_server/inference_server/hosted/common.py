@@ -56,10 +56,11 @@ class HostedRequest:
         self._json_params: Optional[Dict[str, Any]] = None
         self.method: str = scope.get("method", "")
         self.path: str = scope.get("path", "")
-        self.headers: Dict[str, str] = {
-            key.decode("latin-1").lower(): value.decode("latin-1")
-            for key, value in scope.get("headers", [])
-        }
+        self.headers: Dict[str, str] = {}
+        for key, value in scope.get("headers", []):
+            self.headers.setdefault(
+                key.decode("latin-1").lower(), value.decode("latin-1")
+            )
         self.query_params: Dict[str, str] = dict(
             parse_qsl(
                 scope.get("query_string", b"").decode("latin-1"),

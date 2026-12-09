@@ -519,10 +519,9 @@ class _AuthMiddleware:
             return
 
         # Extract Bearer token from headers
-        headers = dict(
-            (k.decode("latin-1").lower(), v.decode("latin-1"))
-            for k, v in scope.get("headers", [])
-        )
+        headers: dict[str, str] = {}
+        for k, v in scope.get("headers", []):
+            headers.setdefault(k.decode("latin-1").lower(), v.decode("latin-1"))
         token = extract_bearer(headers.get("authorization", ""))
 
         if not token:
