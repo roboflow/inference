@@ -98,6 +98,7 @@ from inference_server.legacy.translation import (
     build_vlm_params,
     ensure_ocr_request_supported,
     ensure_request_supported,
+    is_metric_depth_model_class,
     make_embedding_info,
     repack_depth_estimation,
     repack_embedding_response,
@@ -707,7 +708,9 @@ class GatewayModelsProvider:
         route = self._resolve(model_id, key)
         payloads = self._request_payloads(request, route, key)
         predictions = self._bridge.infer(route, key, route.action, payloads, {})
-        depth = repack_depth_estimation(predictions[0])
+        depth = repack_depth_estimation(
+            predictions[0], invert=is_metric_depth_model_class(route.model_class_name)
+        )
         pingback.record_inference(route.registry_id, request, depth)
 
         normalized_depth = depth["normalized_depth"]

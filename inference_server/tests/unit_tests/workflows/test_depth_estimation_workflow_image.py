@@ -250,3 +250,87 @@ def test_depth_estimation_returns_one_legacy_image_per_input_image(
         expected,
     ]
     assert [c[0] for c in gateway.calls].count("infer") == 2
+
+
+_METRIC_MODEL_ALIAS = "yolo26n-depth-768"
+_METRIC_MODEL_ID = "yolo26-pretrains/yolo26n-depth"
+_METRIC_CLASS_NAME = "YOLO26ForDepthEstimationOnnx"
+
+
+def _legacy_metric_normalized_depth(depth_map):
+    depth_min = depth_map.min()
+    depth_max = depth_map.max()
+
+    return (depth_max - depth_map) / (depth_max - depth_min)
+
+
+def _legacy_metric_image(depth_map):
+    depth_for_viz = (_legacy_metric_normalized_depth(depth_map) * 255.0).astype(
+        np.uint8
+    )
+    colored_depth = colormaps["viridis"](depth_for_viz)
+
+    return (colored_depth[:, :, :3] * 255).astype(np.uint8)
+
+
+def _metric_depth_workflow(model_id):
+    return {
+        "version": "1.0",
+        "inputs": [{"type": "WorkflowImage", "name": "image"}],
+        "steps": [_depth_step(model_id)],
+        "outputs": [
+            {
+                "type": "JsonField",
+                "name": "normalized_depth",
+                "selector": "$steps.d.normalized_depth",
+            },
+            {"type": "JsonField", "name": "depth_image", "selector": "$steps.d.image"},
+        ],
+    }
+
+
+@pytest.mark.parametrize("path,inline", _ROUTES)
+def test_metric_depth_workflow_output_is_the_legacy_inverted_map(
+    legacy_client, fake_stat, monkeypatch, path, inline
+):
+    fake_stat[_METRIC_MODEL_ID] = ("depth-estimation", "infer")
+    workflow = _metric_depth_workflow(_METRIC_MODEL_ALIAS)
+    monkeypatch.setattr(
+        "inference_server.workflows.host.get_workflow_specification",
+        lambda **kwargs: workflow,
+    )
+    gateway = FakeGateway(
+        predictions={(_METRIC_MODEL_ID, "infer"): _DEPTH_MAP},
+        model_info={
+            _METRIC_MODEL_ID: {
+                "actions": {"infer": {}},
+                "model_class_name": _METRIC_CLASS_NAME,
+            }
+        },
+    )
+    image = {"type": "base64", "value": _jpeg_b64()}
+    payload = {"inputs": {"image": image}, "api_key": "k"}
+    if inline:
+        payload["specification"] = workflow
+
+    response = legacy_client(gateway).post(path, json=payload)
+
+    assert response.status_code == 200, response.text
+    outputs = response.json()["outputs"][0]
+    normalized_depth = np.asarray(outputs["normalized_depth"], dtype=np.float32)
+    assert normalized_depth[0, 0] == 1.0
+    assert normalized_depth[-1, -1] == 0.0
+    assert np.array_equal(normalized_depth, _legacy_metric_normalized_depth(_DEPTH_MAP))
+    assert outputs["depth_image"]["value"] == _encoded(_legacy_metric_image(_DEPTH_MAP))
+
+
+def test_metric_depth_provider_returns_the_legacy_inverted_map_and_image():
+    provider = _provider(_METRIC_MODEL_ID, _METRIC_CLASS_NAME)
+    image = {"type": "numpy_object", "value": np.zeros((16, 16, 3), np.uint8)}
+
+    result = provider.run_depth_estimation(_METRIC_MODEL_ID, image)
+
+    legacy_normalized_depth = _legacy_metric_normalized_depth(_DEPTH_MAP)
+    assert result["normalized_depth"].dtype == legacy_normalized_depth.dtype
+    assert np.array_equal(result["normalized_depth"], legacy_normalized_depth)
+    assert np.array_equal(result["image"].numpy_image, _legacy_metric_image(_DEPTH_MAP))
