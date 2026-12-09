@@ -449,6 +449,25 @@ class ModelManagerGateway:
         while len(self._load_failures) > _MAX_REMEMBERED_LOAD_FAILURES:
             del self._load_failures[next(iter(self._load_failures))]
 
+    def load_api_key(self, model_id: str, instance: str = "") -> Optional[str]:
+        """Report the key a resident model was loaded with.
+
+        Args:
+            model_id: Model the key is asked for.
+            instance: Instance part of the routing key.
+
+        Returns:
+            The key of the latest load of the model while the model is
+            loaded, otherwise None.
+        """
+        key = routing_key(model_id, instance)
+        if key not in self.manager:
+            return None
+
+        api_key, _ = self._load_context.get(key, ("", ""))
+
+        return api_key or None
+
     def last_load_failure(self, model_id: str, instance: str = "") -> Optional[tuple]:
         """Report the failure of the latest load of a model.
 

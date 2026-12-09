@@ -26,11 +26,12 @@ from inference_server.hosted.common import (
     _coerce_optional_bool,
     service_secret_is_valid,
 )
-from inference_server.legacy.common import resolve_api_key
+from inference_server.legacy.common import resolve_api_key, usage_api_key_for
 from inference_server.legacy.errors import add_redaction_values
 from inference_server.middlewares.model_load import REQUESTED_MODEL_ID
 from inference_server.usage.rows import (
     UNKNOWN_RESOURCE_ID,
+    USAGE_SCOPE,
     UsageScope,
     bound_scope,
     error_status_code,
@@ -144,6 +145,24 @@ def report_request_usage(fn: Any) -> Any:
     return wrapper
 
 
+def attribute_request_usage(request: Request, api_key: Optional[str]) -> None:
+    """Attribute the usage of the running request to the key its route resolved.
+
+    A route that resolves its key differently from the request's usage scope
+    calls it, so the ``request`` row and the nested rows without a key of
+    their own are attributed like the legacy server attributes them: to the
+    key the request runs with, or to the ``Authorization`` header key when
+    that key is empty.
+
+    Args:
+        request: Request the usage belongs to.
+        api_key: Key the request runs with.
+    """
+    scope = USAGE_SCOPE.get()
+    if scope is not None:
+        scope.api_key = usage_api_key_for(request, api_key)
+
+
 def _request_of(args: tuple, kwargs: Dict[str, Any]) -> Optional[Request]:
     for value in (kwargs.get("request"), *args, *kwargs.values()):
         if isinstance(value, Request):
@@ -199,7 +218,10 @@ def _scope_of(
     query_api_key = (
         None if WORKFLOW_REQUEST_ARGUMENT in kwargs else query.get("api_key")
     )
-    api_key = resolve_api_key(request, query_api_key, getattr(subject, "api_key", None))
+    api_key = usage_api_key_for(
+        request,
+        resolve_api_key(request, query_api_key, getattr(subject, "api_key", None)),
+    )
     service_secret = query.get("service_secret")
     countinference = kwargs.get("countinference")
     scope = UsageScope(

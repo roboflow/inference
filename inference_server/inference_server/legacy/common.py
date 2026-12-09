@@ -112,15 +112,73 @@ class ImagePayload:
 def resolve_api_key(
     request: Request, query_value: Optional[str], body_value: Optional[str]
 ) -> Optional[str]:
-    if query_value:
+    if query_value is not None:
         return query_value
     if configuration.ALLOW_API_KEY_FROM_HEADERS:
         header_value = extract_bearer(request.headers.get("authorization", ""))
         if header_value:
             return header_value
-    if body_value:
+    if body_value is not None:
         return body_value
     return DEFAULT_API_KEY
+
+
+def resolve_core_model_api_key(
+    request: Request, body_value: Optional[str]
+) -> Optional[str]:
+    """Resolve the API key of a core model route like the legacy server.
+
+    An empty ``api_key`` query parameter leaves the body value as it is, None
+    included, without consulting the ``Authorization`` header or the server's
+    key; any other query value resolves like ``resolve_api_key``.
+
+    Args:
+        request: Request of the core model route.
+        body_value: ``api_key`` of the request body.
+
+    Returns:
+        The key the request looks the model up and runs with.
+    """
+    query_value = request.query_params.get("api_key")
+    if query_value == "":
+        return body_value
+
+    api_key = resolve_api_key(request, query_value, body_value)
+
+    return api_key
+
+
+def load_api_key_for(api_key: Optional[str]) -> Optional[str]:
+    """Name the key a model is loaded with like the legacy model adapters.
+
+    Args:
+        api_key: Key the request looks the model up with.
+
+    Returns:
+        ``api_key``, or the server's key when ``api_key`` is empty or None.
+    """
+    load_api_key = api_key or DEFAULT_API_KEY
+
+    return load_api_key
+
+
+def usage_api_key_for(request: Request, api_key: Optional[str]) -> Optional[str]:
+    """Name the key a request's usage is attributed to like the legacy server.
+
+    Args:
+        request: Request the usage belongs to.
+        api_key: Key the request runs with.
+
+    Returns:
+        ``api_key`` when it is not empty, otherwise the ``Authorization``
+        header key when headers may carry keys, otherwise ``api_key``.
+    """
+    if api_key or not configuration.ALLOW_API_KEY_FROM_HEADERS:
+        return api_key
+
+    header_value = extract_bearer(request.headers.get("authorization", ""))
+
+    return header_value or api_key
 
 
 def image_load_error(

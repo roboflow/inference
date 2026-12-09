@@ -57,6 +57,7 @@ from inference_server.legacy.common import (
     load_request_images,
     orjson_response,
     resolve_api_key,
+    resolve_core_model_api_key,
 )
 from inference_server.legacy.cuda_health import check_cuda_health
 from inference_server.legacy.entities import (
@@ -176,7 +177,10 @@ from inference_server.routing import (
     routed_instance,
     routed_model_id,
 )
-from inference_server.usage.request_hook import report_request_usage
+from inference_server.usage.request_hook import (
+    attribute_request_usage,
+    report_request_usage,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -464,7 +468,7 @@ async def model_add(
     bridge: LegacyModelBridge = Depends(get_bridge),
 ):
     api_key = resolve_api_key(
-        request, request.query_params.get("api_key"), add_model_request.api_key
+        request, request.query_params.get("api_key") or None, add_model_request.api_key
     )
     row_key = resolve_roboflow_model_alias(add_model_request.model_id)
     route = await bridge.load(
@@ -554,8 +558,9 @@ async def _run_cv_inference(
     active_learning_eligible: bool = False,
 ) -> Response:
     api_key = resolve_api_key(
-        request, request.query_params.get("api_key"), inference_request.api_key
+        request, request.query_params.get("api_key") or None, inference_request.api_key
     )
+    attribute_request_usage(request, api_key)
     inference_request.api_key = api_key
     alias = request_alias_for(inference_request.model_id)
     route = await bridge.resolve(
@@ -1375,15 +1380,20 @@ async def legacy_infer_from_request(
     )
 
 
+def _core_model_api_key(request: Request, body_api_key: Optional[str]) -> Optional[str]:
+    api_key = resolve_core_model_api_key(request, body_api_key)
+    attribute_request_usage(request, api_key)
+
+    return api_key
+
+
 async def _resolve_core_model(
     request: Request,
     inference_request,
     bridge: LegacyModelBridge,
     core: str,
 ) -> Tuple[Route, str, Optional[str]]:
-    api_key = resolve_api_key(
-        request, request.query_params.get("api_key"), inference_request.api_key
-    )
+    api_key = _core_model_api_key(request, inference_request.api_key)
     inference_request.api_key = api_key
     if isinstance(inference_request, OwlV2TextInferenceRequest):
         core_model_id = inference_request.model_id
@@ -1589,6 +1599,7 @@ async def _run_open_vocabulary_detection(
     bridge: LegacyModelBridge,
     core: str,
 ) -> Any:
+    _core_model_api_key(request, inference_request.api_key)
     params = build_open_vocabulary_params(inference_request)
     route, core_model_id, api_key = await _resolve_core_model(
         request, inference_request, bridge, core
@@ -1895,6 +1906,7 @@ async def yolo_world_infer(
     service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Any:
+    _core_model_api_key(request, inference_request.api_key)
     raise LegacyHTTPError(404, _YOLO_WORLD_UNSUPPORTED_MESSAGE)
 
 
@@ -2312,12 +2324,12 @@ def _sam3_model_api_keys(
 ) -> tuple[Optional[str], str]:
     query_key = request.query_params.get("api_key")
     load_api_key = resolve_api_key(request, query_key, None) or ""
-    access_api_key = query_key or None
+    access_api_key = query_key
     if access_api_key is None and configuration.ALLOW_API_KEY_FROM_HEADERS:
         access_api_key = extract_bearer(request.headers.get("authorization", ""))
     if not _cache_auth_applies():
         if model_id in bridge:
-            access_api_key = resolve_api_key(request, query_key, body_api_key)
+            access_api_key = resolve_core_model_api_key(request, body_api_key)
         elif model_id.partition("/")[0] == "sam3":
             access_api_key = load_api_key
 
@@ -2387,9 +2399,7 @@ async def _run_interactive_segmentation(
     *,
     model_api_keys: Optional[tuple[Optional[str], str]] = None,
 ) -> Any:
-    api_key = resolve_api_key(
-        request, request.query_params.get("api_key"), inference_request.api_key
-    )
+    api_key = _core_model_api_key(request, inference_request.api_key)
     inference_request.api_key = api_key
     access_api_key, load_api_key = model_api_keys or (api_key, None)
     route = await bridge.resolve(
@@ -2582,6 +2592,7 @@ async def sam3_embed_image(
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Any:
     if configuration.SAM3_EXEC_MODE == "remote":
+        _core_model_api_key(request, inference_request.api_key)
         raise HTTPException(
             status_code=501, detail=SAM3_EMBEDDING_REMOTE_UNSUPPORTED_MESSAGE
         )
@@ -2631,11 +2642,10 @@ async def sam3_concept_segment(
         inference_request.source_info = request_source_info
     if not configuration.SAM3_FINE_TUNED_MODELS_ENABLED:
         if not inference_request.model_id.startswith("sam3/"):
+            _core_model_api_key(request, inference_request.api_key)
             raise LegacyHTTPError(501, FINE_TUNED_SAM3_DEPLOYMENT_ERROR)
     if configuration.SAM3_EXEC_MODE == "remote":
-        api_key = resolve_api_key(
-            request, request.query_params.get("api_key"), inference_request.api_key
-        )
+        api_key = _core_model_api_key(request, inference_request.api_key)
         inference_request.api_key = api_key
         return await _sam3_remote(
             "seg-preview",
@@ -2689,9 +2699,7 @@ async def sam3_visual_segment(
     if request_source_info is not None:
         inference_request.source_info = request_source_info
     if configuration.SAM3_EXEC_MODE == "remote":
-        api_key = resolve_api_key(
-            request, request.query_params.get("api_key"), inference_request.api_key
-        )
+        api_key = _core_model_api_key(request, inference_request.api_key)
         inference_request.api_key = api_key
         return await _sam3_remote(
             "sam3-pvs",

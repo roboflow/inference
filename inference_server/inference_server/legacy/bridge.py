@@ -49,6 +49,7 @@ from inference_server.legacy.common import (
     _url_fetch_error,
     _url_input_refused_error,
     fetch_url_images,
+    load_api_key_for,
 )
 from inference_server.legacy.entities import ResolvedModel
 from inference_server.legacy.errors import (
@@ -882,7 +883,7 @@ class LegacyModelBridge:
         deadline = time.monotonic() + LEGACY_LOAD_TIMEOUT_S
         while True:
             result = await self.gateway.ensure_loaded(
-                route.registry_id, "", api_key or "", ""
+                route.registry_id, "", load_api_key_for(api_key) or "", ""
             )
             state = result[0] if result else "error"
             if state == "model_ready":
@@ -934,7 +935,7 @@ class LegacyModelBridge:
             try:
                 result = await self.gateway.load(
                     route.registry_id,
-                    api_key or "",
+                    load_api_key_for(api_key) or "",
                     timeout_s=LEGACY_LOAD_TIMEOUT_S,
                     pinned=False,
                 )
@@ -1036,7 +1037,7 @@ class LegacyModelBridge:
                     _record_model_invocation,
                     route,
                     images,
-                    api_key,
+                    self._model_row_api_key(route, api_key),
                     time.perf_counter() - started,
                     None,
                     error,
@@ -1050,7 +1051,7 @@ class LegacyModelBridge:
                 _record_model_invocation,
                 route,
                 images,
-                api_key,
+                self._model_row_api_key(route, api_key),
                 duration,
                 model_durations,
                 None,
@@ -1088,6 +1089,19 @@ class LegacyModelBridge:
 
         return outcome
 
+    def _model_row_api_key(self, route: Route, api_key: Optional[str]) -> Optional[str]:
+        if api_key:
+            return api_key
+        resident_load_api_key = getattr(self.gateway, "load_api_key", None)
+        if resident_load_api_key is not None:
+            loaded_with = resident_load_api_key(route.registry_id)
+            if loaded_with:
+                return loaded_with
+
+        row_api_key = load_api_key_for(api_key)
+
+        return row_api_key
+
     def usage_call(
         self,
         route: Route,
@@ -1105,7 +1119,7 @@ class LegacyModelBridge:
         Returns:
             The context manager recording the combined call on exit.
         """
-        return usage_call(route, api_key, images=images)
+        return usage_call(route, self._model_row_api_key(route, api_key), images=images)
 
     def image_load_usage(
         self, route: Route, api_key: Optional[str], images: int
@@ -1120,7 +1134,7 @@ class LegacyModelBridge:
         Returns:
             The context manager recording the failed load on exit.
         """
-        return image_load_usage(route, api_key, images)
+        return image_load_usage(route, self._model_row_api_key(route, api_key), images)
 
     async def infer_params_only(
         self,
@@ -1549,7 +1563,7 @@ def _record_model_invocation(
     record_model_usage(
         scope,
         model_id=model_id,
-        api_key=api_key,
+        api_key=load_api_key_for(api_key),
         frames=frames,
         duration=model_duration,
         details=_usage_details(route, resolve_roboflow_model_alias(model_id)),
@@ -1584,7 +1598,7 @@ def _record_image_load_failure(
     record_model_usage(
         scope,
         model_id=model_id,
-        api_key=api_key,
+        api_key=load_api_key_for(api_key),
         frames=frames,
         duration=floored,
         details=_usage_details(route, resolve_roboflow_model_alias(model_id)),
@@ -1821,13 +1835,17 @@ class SyncLegacyBridge:
     @contextmanager
     def usage_call(self, route, api_key, *, images=None) -> Iterator[None]:
         with self._bound_usage():
-            with usage_call(route, api_key, images=images):
+            with usage_call(
+                route, self._bridge._model_row_api_key(route, api_key), images=images
+            ):
                 yield
 
     @contextmanager
     def image_load_usage(self, route, api_key, images) -> Iterator[None]:
         with self._bound_usage():
-            with image_load_usage(route, api_key, images):
+            with image_load_usage(
+                route, self._bridge._model_row_api_key(route, api_key), images
+            ):
                 yield
 
     @contextmanager
