@@ -43,6 +43,7 @@ RESPONSE_ERROR_TYPE = "HTTPResponseError"
 BODY_FIELDS = ("api_key", "model_id", "source", "source_info")
 WORKFLOW_REQUEST_ARGUMENT = "workflow_request"
 SOURCE_INFO_ARGUMENT = "source_info"
+REQUEST_SOURCE_INFO_ARGUMENT = "request_source_info"
 INHERITED_SOURCE_INFO_ORIGIN = "context"
 BATCH_BILLING_CONTEXT_VERSION = "batch-v1"
 BATCH_BILLING_MEDIA = ("image", "video")
@@ -68,7 +69,10 @@ def report_request_usage(fn: Any) -> Any:
     except the catch-all route, which reads its image from the body. A
     workflow run handler (``workflow_request`` argument) is attributed to the
     workflow: the path's or the body's ``workflow_id``, ``None`` when the body
-    has none; its row also carries the workflow steps. Only a handler with a
+    has none; its row also carries the workflow steps. The ``source_info``
+    tag comes from the body before the query, except on a handler with a
+    ``request_source_info`` argument, which copies the query into its body.
+    Only a handler with a
     ``source_info`` argument, the catch-all route, reports the request's
     ``source_info`` as the row's service name, unless the query marks it
     inherited (``source_info_origin=context``). While
@@ -178,7 +182,7 @@ def _scope_of(
         api_key=api_key,
         billable=not _non_billable_intent(countinference, service_secret),
         source=_source_tag(query, subject, "source"),
-        source_info=_source_tag(query, subject, "source_info"),
+        source_info=_source_info_tag(query, subject, kwargs),
         service_secret=service_secret,
         exec_session_id=execution_id.get(),
         billing_context=batch_billing_context(
@@ -395,6 +399,17 @@ def _source_tag(query: Any, subject: Any, key: str) -> Optional[str]:
     tag = _meaningful_source(query.get(key))
     if tag is None:
         tag = _meaningful_source(getattr(subject, key, None))
+
+    return tag
+
+
+def _source_info_tag(query: Any, subject: Any, kwargs: Dict[str, Any]) -> Optional[str]:
+    if REQUEST_SOURCE_INFO_ARGUMENT in kwargs:
+        return _source_tag(query, subject, "source_info")
+
+    tag = _meaningful_source(getattr(subject, "source_info", None))
+    if tag is None:
+        tag = _meaningful_source(query.get("source_info"))
 
     return tag
 
