@@ -1773,7 +1773,7 @@ def _choose_most_confident_sam_masks(
     selected_masks = []
     selected_scores = []
     for prompt_masks, prompt_scores in zip(masks, scores):
-        best = int(np.argmax(prompt_scores))
+        best = int(np.argsort(prompt_scores)[-1])
         selected_masks.append(prompt_masks[best])
         selected_scores.append(float(prompt_scores[best]))
     return np.asarray(selected_masks), selected_scores

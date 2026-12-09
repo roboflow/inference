@@ -711,6 +711,37 @@ def test_sam2_segmentation_returns_rle_masks_when_asked():
     assert np.array_equal(mask_utils.decode(prediction.masks).astype(bool), mask[0])
 
 
+def test_sam2_segmentation_takes_last_of_tied_top_scores():
+    from pycocotools import mask as mask_utils
+
+    b = FakeSyncBridge()
+    b.routes["sam2/hiera_large"] = Route(
+        model_id="sam2/hiera_large",
+        registry_id="sam2/hiera_large",
+        task_type="interactive-instance-segmentation",
+        action="embed",
+        actions={"embed", "segment_with_visual_prompts"},
+    )
+    masks = np.zeros((1, 3, 4, 6), dtype=bool)
+    masks[0, 0, 0:2, 0:2] = True
+    masks[0, 1, 1:3, 2:5] = True
+    b.predictions[("sam2/hiera_large", "segment_with_visual_prompts")] = (
+        SimpleNamespace(masks=masks, scores=np.array([[0.8, 0.8, 0.1]]))
+    )
+
+    out = GatewayModelsProvider(b, api_key=None).run_sam2_segmentation(
+        "sam2/hiera_large",
+        {"type": "numpy_object", "value": np.zeros((4, 6, 3), np.uint8)},
+        [{"points": [{"x": 2, "y": 2, "positive": True}]}],
+        version_id="hiera_large",
+        multimask_output=True,
+        format="rle",
+    )
+
+    (prediction,) = out[0].predictions
+    assert np.array_equal(mask_utils.decode(prediction.masks).astype(bool), masks[0, 1])
+
+
 def test_sam3_3d_objects_is_501():
     from inference_server.legacy.errors import LegacyHTTPError
 
