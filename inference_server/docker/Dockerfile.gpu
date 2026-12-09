@@ -50,13 +50,17 @@ RUN mkdir -p /app/inference_models/inference_models \
 
 # CWD = inference_models so its [tool.uv] index/sources/dependency-metadata apply.
 WORKDIR /app/inference_models
+# The `onnx-cu12` / `onnx-cpu` extras allow newer onnxruntime for Python 3.14.
+# This image is not locked, so the cap below keeps the version it shipped with
+# (1.22.x). Raise it only together with a test.nvidia_t4.yml run on the new image.
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv python install ${PYTHON_VERSION} \
     && uv venv --python ${PYTHON_VERSION} /opt/venv \
     && uv pip install \
         -e ".[torch-cu124,onnx-cu12,trt10-serving]" \
         -e "../inference_model_manager" \
-        -e "../inference_server[workflows,otel,redis,enterprise,streams,databricks]"
+        -e "../inference_server[workflows,otel,redis,enterprise,streams,databricks]" \
+        "onnxruntime-gpu<1.23.0"
 
 RUN python -c "import importlib.metadata as m, tensorrt; v = {n: m.version(n) for n in ('tensorrt-cu12', 'tensorrt-cu12-bindings', 'tensorrt-cu12-libs')}; assert set(v.values()) == {'10.12.0.36'} and tensorrt.__version__ == '10.12.0.36', (v, tensorrt.__version__)"
 RUN rm -f /opt/venv/lib/python*/site-packages/tensorrt_libs/libnvinfer_builder_resource*.so.*

@@ -125,6 +125,27 @@ def build_platform_service_headers(
     return service_headers
 
 
+def internal_service_secret_headers(direct_to_api: bool) -> Dict[str, str]:
+    """Return the internal service secret header, when it may be sent.
+
+    The header is returned only when a secret is configured and the request
+    goes straight to ``API_BASE_URL``. The secret is never sent through
+    ``SECURE_GATEWAY``.
+
+    Args:
+        direct_to_api: Whether the request goes straight to ``API_BASE_URL``.
+
+    Returns:
+        The secret header, or no header when the secret is unset or the
+        request is proxied.
+    """
+    secret = configuration.ROBOFLOW_INTERNAL_SERVICE_SECRET
+    if not (secret and direct_to_api):
+        return {}
+
+    return {INTERNAL_SERVICE_SECRET_HEADER: secret}
+
+
 def _set_header(
     headers: Dict[str, Union[str, List[str]]],
     *,
