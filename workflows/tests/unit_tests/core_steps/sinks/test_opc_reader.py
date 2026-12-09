@@ -12,6 +12,7 @@ from asyncua import Client, ua
 from asyncua.ua.uaerrors import BadTooManySessions, BadUserAccessDenied
 from pydantic import ValidationError
 from roboflow_workflows.enterprise_blocks import loader as enterprise_loader
+from roboflow_workflows.enterprise_blocks.sinks import opc_compatibility
 from roboflow_workflows.enterprise_blocks.sinks.opc_reader import v1
 from roboflow_workflows.enterprise_blocks.sinks.opc_reader.v1 import (
     NOT_CONNECTED_WITHIN_TIMEOUT,
@@ -41,6 +42,16 @@ from roboflow_workflows.execution_engine.introspection import blocks_loader
 from roboflow_workflows.execution_engine.introspection.workload import (
     describe_workflow_workload,
 )
+
+
+@pytest.fixture(autouse=True)
+def _treat_opc_ua_client_as_supported(monkeypatch: pytest.MonkeyPatch) -> None:
+    # These tests replace the OPC UA client, so they also run on Python 3.14, where
+    # the blocks otherwise refuse to initialise (see test_opc_compatibility.py).
+    monkeypatch.setattr(
+        opc_compatibility, "opc_ua_client_supported", lambda *args, **kwargs: True
+    )
+
 
 ENTERPRISE_PLUGIN = "roboflow_workflows.enterprise_blocks.loader"
 HOSTED_RESTRICTION_CODE = "unavailable_on_hosted_platform"
