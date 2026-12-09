@@ -264,11 +264,11 @@ def test_single_mask_conditions_one_object():
     mask = np.zeros((32, 48), dtype=bool)
     mask[2:10, 5:11] = True
 
-    _, ids, _ = tracker.prompt(image=frame, mask=mask, frame_idx=4)
+    _, ids, _ = tracker.prompt(image=frame, mask=mask)
 
     inputs = processor.last_add_inputs_kwargs
     assert ids.tolist() == [0]
-    assert inputs["frame_idx"] == 4
+    assert inputs["frame_idx"] == 0
     np.testing.assert_array_equal(inputs["input_masks"], mask)
     assert inputs["input_points"] is inputs["input_boxes"] is None
 

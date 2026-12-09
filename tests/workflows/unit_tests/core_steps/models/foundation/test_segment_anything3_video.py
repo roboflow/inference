@@ -1094,7 +1094,9 @@ def test_visual_seed_mask_checks_frame_size(block_factory):
 @pytest.mark.parametrize("counts", [[4, 3, 5], "435"])
 def test_seed_mask_decodes_in_column_order(counts):
     block, fake = _make_visual_block_with_fake_model()
-    fake.prompt = MagicMock(return_value=fake._result(np.zeros((3, 4, 3)), 1))
+    fake.prompt = MagicMock(
+        return_value=(np.ones((1, 3, 4), dtype=bool), np.array([0]), {})
+    )
 
     block.run(
         images=[_make_frame(shape=(3, 4, 3))],
