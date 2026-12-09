@@ -42,6 +42,8 @@ EXTERNAL_SOURCE = "external"
 RESPONSE_ERROR_TYPE = "HTTPResponseError"
 BODY_FIELDS = ("api_key", "model_id", "source", "source_info")
 WORKFLOW_REQUEST_ARGUMENT = "workflow_request"
+SOURCE_INFO_ARGUMENT = "source_info"
+INHERITED_SOURCE_INFO_ORIGIN = "context"
 BATCH_BILLING_CONTEXT_VERSION = "batch-v1"
 BATCH_BILLING_MEDIA = ("image", "video")
 # Same shape the batch service validates; the id is copied into usage rows.
@@ -66,7 +68,10 @@ def report_request_usage(fn: Any) -> Any:
     except the catch-all route, which reads its image from the body. A
     workflow run handler (``workflow_request`` argument) is attributed to the
     workflow: the path's or the body's ``workflow_id``, ``None`` when the body
-    has none; its row also carries the workflow steps. While
+    has none; its row also carries the workflow steps. Only a handler with a
+    ``source_info`` argument, the catch-all route, reports the request's
+    ``source_info`` as the row's service name, unless the query marks it
+    inherited (``source_info_origin=context``). While
     the handler runs, the request's usage scope is bound so nested rows inherit
     its key, billing intent and source tags; a request that opted out of
     billing with a valid service secret forwards the opt-out to the remote
@@ -341,11 +346,22 @@ def _row(
         "billable": scope.billable,
         "error_type": error_details.get("error_type"),
         "error_status_code": error_details.get("error_status_code"),
-        "roboflow_service_name": scope.source_info,
+        "roboflow_service_name": _service_name(request, kwargs, scope),
         "roboflow_internal_secret": scope.service_secret,
     }
 
     return row
+
+
+def _service_name(
+    request: Request, kwargs: Dict[str, Any], scope: UsageScope
+) -> Optional[str]:
+    if SOURCE_INFO_ARGUMENT not in kwargs:
+        return None
+    if request.query_params.get("source_info_origin") == INHERITED_SOURCE_INFO_ORIGIN:
+        return None
+
+    return scope.source_info
 
 
 def _workflow_specification(request: Request, subject: Any) -> Optional[dict]:

@@ -202,7 +202,8 @@ def test_source_tags_and_deployment_ids_are_recorded(
         assert details["device_id"] == "device-1"
         assert details["source"] == "sdk"
         assert details["source_info"] == "sdk-1.0"
-        assert row["roboflow_service_name"] == "sdk-1.0"
+    assert _request_row(usage_collector)["roboflow_service_name"] is None
+    assert _model_row(usage_collector)["roboflow_service_name"] == "sdk-1.0"
 
 
 def test_source_tags_of_the_body_are_used_and_external_is_dropped(
@@ -1293,7 +1294,7 @@ def test_501_stubs_attribute_the_row_to_the_body_key_and_model(
     assert row["resource_id"] == "ws/model/7"
     assert row["resource_details"]["source"] == "body-source"
     assert row["resource_details"]["source_info"] == "body-info"
-    assert row["roboflow_service_name"] == "body-info"
+    assert row["roboflow_service_name"] is None
     assert (row["error_type"], row["error_status_code"]) == ("LegacyHTTPError", 501)
 
 
