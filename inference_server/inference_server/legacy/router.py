@@ -728,6 +728,8 @@ async def infer_semantic_segmentation(
 async def infer_classification(
     request: Request,
     inference_request: ClassificationInferenceRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Response:
     return await _run_cv_inference(
@@ -754,6 +756,8 @@ async def infer_embeddings(
     request: Request,
     inference_request: ImageEmbeddingRequest,
     api_key: Optional[str] = Query(default=None, description="Roboflow API key"),
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Response:
     api_key = resolve_api_key(request, api_key, inference_request.api_key)
@@ -896,6 +900,8 @@ async def infer_keypoints(
 async def infer_action_recognition(
     request: Request,
     inference_request: ActionRecognitionInferenceRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Response:
     api_key = resolve_api_key(
@@ -1830,6 +1836,8 @@ async def _run_lmm(
 async def infer_lmm(
     request: Request,
     inference_request: LMMInferenceRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Any:
     return await _run_lmm(request, inference_request, bridge)
@@ -1856,6 +1864,8 @@ async def infer_lmm_with_model_id(
     request: Request,
     inference_request: LMMInferenceRequest,
     model_id: str = Path(description="Identifier of the model to run"),
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Any:
     return await _run_lmm(request, inference_request, bridge, model_id=model_id)
@@ -1945,6 +1955,8 @@ async def _run_depth_estimation(
 async def depth_estimation(
     request: Request,
     inference_request: DepthEstimationRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Any:
     return await _run_depth_estimation(request, inference_request, bridge)
@@ -1965,6 +1977,8 @@ async def depth_estimation_with_model_id(
     request: Request,
     inference_request: DepthEstimationRequest,
     model_id: str = Path(description="Identifier of the model to run"),
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Any:
     return await _run_depth_estimation(
