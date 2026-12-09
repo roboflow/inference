@@ -7,10 +7,12 @@ import re
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Iterator, Optional
 
 from inference_sdk.http.utils.aliases import resolve_roboflow_model_alias
 
+from inference_model_manager import configuration as manager_configuration
 from inference_models.errors import ModelInputError
 from inference_server import configuration, platform_http, telemetry
 from inference_server.configuration import (
@@ -48,6 +50,7 @@ from inference_server.legacy.common import (
 from inference_server.legacy.entities import ResolvedModel
 from inference_server.legacy.errors import (
     FINE_TUNED_SAM3_DEPLOYMENT_ERROR,
+    INVALID_MODEL_ID_MESSAGE,
     MODEL_ACCESS_ERROR_MESSAGES,
     MODEL_PACKAGE_BROKEN_MESSAGE,
     NOT_FOUND_MESSAGE,
@@ -491,6 +494,38 @@ def _plain_registry_id(model_id: str) -> str:
     return registry_id
 
 
+def _ensure_model_id_has_at_most_two_parts(registry_id: str) -> None:
+    if len(registry_id.split("/")) <= 2:
+        return
+
+    if (
+        manager_configuration.ALLOW_INFERENCE_MODELS_DIRECTLY_ACCESS_LOCAL_PACKAGES
+        and _is_local_directory(registry_id)
+    ):
+        return
+
+    if not _cache_auth_applies() and _fails_legacy_cache_path_check(registry_id):
+        return
+
+    raise LegacyHTTPError(400, INVALID_MODEL_ID_MESSAGE)
+
+
+def _is_local_directory(model_id: str) -> bool:
+    try:
+        is_directory = Path(model_id).is_dir()
+    except OSError:
+        return False
+
+    return is_directory
+
+
+def _fails_legacy_cache_path_check(model_id: str) -> bool:
+    path_parts = re.split(r"[\\/]", model_id)
+    fails = any(part in {"", ".", ".."} for part in path_parts)
+
+    return fails
+
+
 def request_alias_for(model_id: str) -> Optional[str]:
     legacy_model_id = resolve_roboflow_model_alias(model_id)
     if legacy_model_id == model_id:
@@ -560,6 +595,8 @@ class LegacyModelBridge:
             set_requested_model_id(model_registry_id, requested_model_id=model_id)
         if not _cache_auth_applies():
             _record_reported_model(reported_model_id)
+        if _cache_auth_applies() or registry_id not in self:
+            _ensure_model_id_has_at_most_two_parts(model_registry_id)
         if model_registry_id.partition("/")[2] == STUB_VERSION_ID:
             stub_stat = await _stat_stub(model_registry_id, api_key)
             if _cache_auth_applies():
@@ -635,6 +672,8 @@ class LegacyModelBridge:
         reported_model_id = registration_key(model_id, instance)
         if not _cache_auth_applies():
             _record_reported_model(reported_model_id)
+        if _cache_auth_applies() or routing_key(registry_id, instance) not in self:
+            _ensure_model_id_has_at_most_two_parts(registry_id)
         if registry_id.partition("/")[2] == STUB_VERSION_ID:
             stat = await _stat_stub(registry_id, api_key)
         elif LEGACY_OFFLINE_MODE:
