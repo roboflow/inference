@@ -28,6 +28,7 @@ for contributor and maintainer responsibilities.
 ### Fixed
 
 - Reading an image's `size`, `height`, `width` or `aspect_ratio` with the `ExtractImageProperty` operation (for example in a Property Definition block) no longer copies the image to host memory when the image is held as a tensor. With `ENABLE_TENSOR_DATA_REPRESENTATION` on, every read used to download the whole frame from the device and copy it a second time to reverse the channels, only to return two integers. The returned values are unchanged.
+- The same copy is gone from the other places that only read an image's size, which now call `WorkflowImageData.get_height_and_width()`: the VLM response parsers (VLM as Classifier, VLM as Detector and the detection decoding built into the OpenAI, Anthropic Claude and OpenAI Decisions blocks), Google Vision OCR, Visual Search Classifier, the response converters of the Segment Anything 2, Segment Anything 3 and Seg Preview blocks, the SAM video blocks' detection assembly, Detections Stitch, GeoTag Detection and `WorkflowImageData.create_crop`. Outputs are unchanged.
 
 ### Known limitations on Python 3.14
 

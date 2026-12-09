@@ -302,7 +302,7 @@ def empty_detections_with_image_metadata(image: WorkflowImageData) -> sv.Detecti
     """Keep image/parent metadata for zero-row results and retain the empty
     confidence/class_id arrays expected by downstream blocks.
     """
-    image_height, image_width = image.numpy_image.shape[:2]
+    image_height, image_width = image.get_height_and_width()
     detections = sv.Detections.empty()
     detections.metadata[IMAGE_DIMENSIONS_KEY] = [image_height, image_width]
     return attach_parents_coordinates_to_sv_detections(detections, image)

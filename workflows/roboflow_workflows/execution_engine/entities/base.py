@@ -423,13 +423,14 @@ class WorkflowImageData:
         frame for crops of a fixed region, so blocks keeping per-video state see one
         video instead of a new one per frame.
         """
+        origin_height, origin_width = origin_image_data.get_height_and_width()
         parent_metadata = ImageParentMetadata(
             parent_id=crop_identifier,
             origin_coordinates=OriginCoordinatesSystem(
                 left_top_x=offset_x,
                 left_top_y=offset_y,
-                origin_width=origin_image_data.numpy_image.shape[1],
-                origin_height=origin_image_data.numpy_image.shape[0],
+                origin_width=origin_width,
+                origin_height=origin_height,
             ),
         )
         workflow_root_ancestor_coordinates = replace(
