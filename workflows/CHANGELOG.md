@@ -28,6 +28,7 @@ for contributor and maintainer responsibilities.
 ### Changed
 
 - Dependency ranges are wider, on every Python version: `pydantic>=2.8.0,<2.13.0`, `opencv-python>=4.8.1.78,<4.14.0`, `shapely>=2.0.4,<2.2.0`, `scikit-image>=0.19.0,<0.27.0`, `pybase64>=1.0.0,<2.0.0`. On Python 3.14 `zxing-cpp` is `>=3.0.0,<4.0.0`; older Python versions keep the previous range.
+- Visualization blocks with a colour palette (Bounding Box, Label, Mask, Dot and the other blocks built on `ColorableVisualizationBlock`) resolve the palette once per `(color_palette, palette_size, custom_colors)` and keep it; the 64 most recently used combinations are kept. supervision builds `sv.ColorPalette.DEFAULT`, `ROBOFLOW` and `LEGACY` from hex strings on every access, the blocks read the attribute twice, and the tensor-native Bounding Box and Label blocks asked for the palette on every frame. The colours are unchanged. `getPalette` still returns a new palette object on every call, with its own list of colours; the `sv.Color` objects in that list are now shared between calls, so a caller must not modify one in place.
 
 ### Known limitations on Python 3.14
 
