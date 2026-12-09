@@ -16,6 +16,11 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Fixed
+
+- The Local File Sink and S3 Sink now give successive writes in the same
+  process distinct timestamped names, even when the system clock repeats.
+
 ## `0.5.1`
 
 Bundled execution engine: `1.20.0`.
