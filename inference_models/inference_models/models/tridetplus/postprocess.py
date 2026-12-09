@@ -1,21 +1,46 @@
 """Convert feature-grid boundaries to seconds before class-wise Gaussian Soft-NMS."""
 
+from typing import Callable, Tuple
+
 import numpy as np
-import torch
 
 
-def feature_times(positions, edges):
-    """Map fractional grid positions through measured centers, extrapolating at each end."""
-    starts = np.arange(0, len(edges) - 16, 4)
-    centers = (edges[starts] + edges[starts + 16]) * 0.5
+def feature_times(
+    positions: np.ndarray,
+    edges: np.ndarray,
+    *,
+    clip_frames: int,
+    stride_frames: int,
+) -> np.ndarray:
+    """Map fractional grid positions through measured centers, extrapolating at each end.
+
+    Args:
+        positions: Positions on the feature grid, one step per encoded clip.
+        edges: Frame boundary times in seconds, one more than the frame count.
+        clip_frames: Source frames one clip holds.
+        stride_frames: Source frames between clip starts.
+
+    Returns:
+        The positions in seconds.
+    """
+    starts = np.arange(0, len(edges) - clip_frames, stride_frames)
+    centers = (edges[starts] + edges[starts + clip_frames]) * 0.5
     if len(centers) == 1:
-        return (centers[0] + positions * (edges[16] - edges[0]) / 4).astype(np.float32)
+        step = (edges[clip_frames] - edges[0]) / stride_frames
+        return (centers[0] + positions * step).astype(np.float32)
     left = np.clip(np.floor(positions).astype(np.int64), 0, len(centers) - 2)
     seconds = centers[left] + (positions - left) * (centers[left + 1] - centers[left])
     return seconds.astype(np.float32)
 
 
-def soft_nms(bounds, scores, labels, config, *, check_cancelled):
+def soft_nms(
+    bounds: np.ndarray,
+    scores: np.ndarray,
+    labels: np.ndarray,
+    config: dict,
+    *,
+    check_cancelled: Callable[[], None],
+) -> Tuple[np.ndarray, np.ndarray]:
     """Return surviving candidate indices and their decayed scores, ordered by score."""
     keep = []
     values = scores.copy()
@@ -41,6 +66,6 @@ def soft_nms(bounds, scores, labels, config, *, check_cancelled):
             values[active] *= np.exp(-np.square(iou) / config["sigma"])
             active = active[values[active] >= config["min_score"]]
     keep = np.asarray(keep, dtype=np.int64)
-    order = torch.from_numpy(values[keep]).argsort(descending=True).numpy()
+    order = np.argsort(-values[keep], kind="stable")
     keep = keep[order[: config["max_segments"]]]
     return keep, values[keep]

@@ -61,8 +61,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-tridet-video = ["av==15.1.0"]
 model-blob-cache = ["boto3>=1.40.0,<=1.41.5", "botocore>=1.40.0,<=1.41.5"]
+# exact pin: PyAV removes wheels of older releases from PyPI (https://github.com/PyAV-Org/PyAV/issues/2082).
+video-decoding = ["av==15.1.0"]
 torch-cpu = ["torch>=2.0.0,<3.0.0", "torchvision"]
 torch-cu118 = [
   "sam3==0.1.4; sys_platform != 'darwin'",

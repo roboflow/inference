@@ -29,6 +29,27 @@ def test_vjepa_registry_respects_enablement(enabled) -> None:
 
 
 @pytest.mark.skipif(
+    not USE_INFERENCE_MODELS, reason="Requires the inference-models bridge."
+)
+@pytest.mark.parametrize("enabled", [True, False])
+def test_tridetplus_registry_respects_enablement(enabled) -> None:
+    from inference.core import env
+
+    utils = importlib.import_module("inference.models.utils")
+    original = env.TRIDETPLUS_ENABLED
+    try:
+        with patch.object(env, "TRIDETPLUS_ENABLED", enabled):
+            importlib.reload(utils)
+            assert (
+                ("action-recognition", "tridetplus-videomaev2-vitb")
+                in utils.ROBOFLOW_MODEL_TYPES
+            ) == enabled
+    finally:
+        with patch.object(env, "TRIDETPLUS_ENABLED", original):
+            importlib.reload(utils)
+
+
+@pytest.mark.skipif(
     not USE_INFERENCE_MODELS,
     reason="Registry bridge only applies when USE_INFERENCE_MODELS is enabled.",
 )

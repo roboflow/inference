@@ -39,6 +39,15 @@ SAMPLING = {
     "mode": "sliding_window",
     "max_frames": None,
 }
+DENSE_CLIPS = {
+    "clip_frames": 16,
+    "stride_frames": 4,
+    "frame_side": 224,
+    "resize": "pil_bilinear",
+    "clock": "presentation",
+    "max_clips": 4096,
+    "clips_per_batch": 2,
+}
 PLANNED_WINDOWS = [(0, 5), (10, 15), (20, 24)]
 IMAGE_ERROR_PREFIX = "Could not load input image. Cause: "
 
@@ -501,13 +510,9 @@ class TestBase64Preparation:
 
 
 @pytest.mark.asyncio
-async def test_offline_detector_sees_all_windows_before_producing_instances(tmp_path):
-    path = write_clip(tmp_path / "offline.mp4")
-    sampling = {
-        **SAMPLING,
-        "mode": "whole_video",
-        "offline_preprocessing": {"resize": "pil_bilinear", "clock": "presentation"},
-    }
+async def test_dense_clip_detector_sees_all_clips_before_producing_instances(tmp_path):
+    path = write_clip(tmp_path / "dense.mp4")
+    sampling = {**SAMPLING, "mode": "whole_video", "dense_clips": DENSE_CLIPS}
 
     def predict(action, params):
         if action == "encode_clips":
@@ -542,3 +547,27 @@ async def test_offline_detector_sees_all_windows_before_producing_instances(tmp_
         (3, 12),
         (9, 18),
     ]
+
+
+@pytest.mark.asyncio
+async def test_dense_clip_video_over_the_clip_limit_is_refused(tmp_path):
+    path = write_clip(tmp_path / "dense.mp4")
+    sampling = {
+        **SAMPLING,
+        "mode": "whole_video",
+        "dense_clips": {**DENSE_CLIPS, "max_clips": 2},
+    }
+    bridge = FakeBridge(lambda action, params: np.zeros((2, 768), dtype=np.float16))
+
+    with pytest.raises(LegacyHTTPError) as raised:
+        await classify_video(
+            action_route(sampling),
+            None,
+            bridge,
+            video_type="base64",
+            video_value=clip_base64(path),
+            class_filter=None,
+        )
+
+    assert raised.value.status_code == 413
+    assert "localize" not in [action for action, _ in bridge.calls]

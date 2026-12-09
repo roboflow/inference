@@ -33,6 +33,10 @@ class ModelInputError(BaseInferenceModelsError):
     pass
 
 
+class VideoLimitError(ModelInputError):
+    pass
+
+
 class RetryError(BaseInferenceModelsError):
     pass
 

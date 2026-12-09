@@ -1052,7 +1052,7 @@ _ACTION_CONFIGS: dict[str, list[tuple[str, str, bool, dict, str, str, str]]] = {
             "roboflow-text-v1",
         ),
     ],
-    # --- Action recognition (base — fallback for all action recognition models) ---
+    # --- TriDet+ (clips are encoded in batches, then localized in one call) ---
     "TriDetPlus": [
         (
             "encode_clips",
@@ -1080,6 +1080,7 @@ _ACTION_CONFIGS: dict[str, list[tuple[str, str, bool, dict, str, str, str]]] = {
             "roboflow-action-recognition-v1",
         ),
     ],
+    # --- Action recognition (base — fallback for all action recognition models) ---
     "ActionRecognitionModel": [
         (
             "infer",

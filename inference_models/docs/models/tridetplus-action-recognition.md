@@ -11,13 +11,23 @@ the end of the video.
 from inference_models.models.tridetplus.model import TriDetPlus
 
 model = TriDetPlus.from_pretrained("/path/to/package", device="cpu")
-instances, source_fps, frame_count = model.infer_video("clip.mp4", confidence=0.5)
+result = model.infer_video("clip.mp4", confidence=0.5)
+for instance in result.predictions:
+    print(instance.class_name, instance.start_frame_idx, instance.end_frame_idx)
+print(result.source_fps, result.frame_count)
 ```
 
-For local file decoding, install the `tridet-video` extra alongside the Torch
+For local file decoding, install the `video-decoding` extra alongside the Torch
 backend. Direct calls to `infer(frames, fps=...)` take a complete sequence of
 RGB source frames at a constant frame rate. Use the file API for variable-rate
 videos and for inputs too large to keep in memory.
+
+The model declares its clip geometry and limits as
+`model.video_sampling.dense_clips`. A server that decodes on the model's behalf
+reads the same contract, so both paths cut identical clips.
+
+In the `inference` server, set `TRIDETPLUS_ENABLED=False` to stop serving this
+architecture.
 
 ## Model package, version 1
 

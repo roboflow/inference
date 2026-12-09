@@ -5,7 +5,7 @@ description = "FastAPI inference server — direct client for inference-model-ma
 readme = "README.md"
 requires-python = ">=3.11,<3.14"
 dependencies = [
-  "av==15.1.0",
+  "av==15.1.0", # exact pin: PyAV removes wheels of older releases from PyPI (https://github.com/PyAV-Org/PyAV/issues/2082).
   "inference-model-manager==0.5.4",
   "inference-sdk>=1.10.0",
   "fastapi>=0.115.0",

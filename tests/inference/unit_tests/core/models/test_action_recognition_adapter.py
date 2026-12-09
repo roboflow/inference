@@ -11,8 +11,11 @@ from inference.core.entities.requests.action_recognition import (
     ActionRecognitionInferenceRequest,
     InferenceRequestVideo,
 )
+from inference.core.exceptions import PayloadTooLargeError
 from inference_models.models.base.action_recognition import (
     ActionRecognitionPrediction,
+    DenseClipSampling,
+    VideoFilePredictions,
     VideoSampling,
 )
 
@@ -612,24 +615,75 @@ def test_shared_loader_honors_vjepa_enablement(
             )
 
 
-def test_offline_instances_keep_overlapping_bounds_and_candidate_confidence():
+@pytest.mark.parametrize(
+    "enabled, model_type, blocked",
+    [
+        (True, "tridetplus-videomaev2-vitb", False),
+        (False, "tridetplus-videomaev2-vitb", True),
+        (False, "vjepa2_1", False),
+    ],
+)
+def test_shared_loader_honors_tridetplus_enablement(
+    monkeypatch, enabled, model_type, blocked
+) -> None:
+    from inference.core.exceptions import ModelDeploymentNotSupportedError
+    from inference.core.models import inference_models_adapters as adapters
+    from inference.core.registries import roboflow
+
+    monkeypatch.setattr(adapters, "VJEPA2_1_ENABLED", True)
+    monkeypatch.setattr(adapters, "TRIDETPLUS_ENABLED", enabled)
+    with patch.object(
+        roboflow, "get_model_type", return_value=("action-recognition", model_type)
+    ), patch.object(adapters, "AutoModel") as auto_model, patch.object(
+        adapters,
+        "_as_action_recognition_model",
+        side_effect=lambda model, model_id: model,
+    ):
+        if blocked:
+            with pytest.raises(
+                ModelDeploymentNotSupportedError, match="TRIDETPLUS_ENABLED=True"
+            ):
+                adapters.load_action_recognition_model("project/2", api_key="key")
+            auto_model.from_pretrained.assert_not_called()
+        else:
+            adapters.load_action_recognition_model("project/2", api_key="key")
+            auto_model.from_pretrained.assert_called_once()
+
+
+def _dense_clip_model(predictions, *, frame_count=40):
     sampling = VideoSampling(
         mode="whole_video",
-        offline_preprocessing={"resize": "pil_bilinear", "clock": "presentation"},
+        dense_clips=DenseClipSampling(
+            clip_frames=16,
+            stride_frames=4,
+            frame_side=224,
+            resize="pil_bilinear",
+            clock="presentation",
+            max_clips=4096,
+            clips_per_batch=2,
+        ),
     )
     model = _FakeModel([], class_names=["lift"], sampling=sampling)
     model.supports_confidence = True
     model.confidence_threshold = 0.5
     model.infer_video = MagicMock(
-        return_value=(
-            [
-                ActionRecognitionPrediction(2, 12, "lift", 0.8),
-                ActionRecognitionPrediction(5, 18, "lift", 0.7),
-                ActionRecognitionPrediction(20, 22, "lift", 0.3),
-            ],
-            30.0,
-            40,
+        return_value=VideoFilePredictions(
+            predictions=predictions,
+            source_fps=30.0,
+            frame_count=frame_count,
+            windows_classified=1,
         )
+    )
+    return model
+
+
+def test_dense_clip_instances_keep_overlapping_bounds_and_candidate_confidence():
+    model = _dense_clip_model(
+        [
+            ActionRecognitionPrediction(2, 12, "lift", 0.8),
+            ActionRecognitionPrediction(5, 18, "lift", 0.7),
+            ActionRecognitionPrediction(20, 22, "lift", 0.3),
+        ]
     )
     request = _request()
     request.include_candidates = True
@@ -637,6 +691,7 @@ def test_offline_instances_keep_overlapping_bounds_and_candidate_confidence():
         response = _adapter(model).infer_from_request(request)
 
     assert response.windows_classified == 1
+    assert response.frame_count == 40
     assert response.span_semantics == "instances"
     assert [(s.start_frame_idx, s.end_frame_idx) for s in response.timeline] == [
         (2, 12),
@@ -644,3 +699,30 @@ def test_offline_instances_keep_overlapping_bounds_and_candidate_confidence():
     ]
     assert len(response.candidates) == 3
     assert model.infer_video.call_args.kwargs["confidence"] == 0.0
+    assert model.calls == []
+
+
+def test_dense_clip_model_filters_at_the_requested_confidence():
+    model = _dense_clip_model([ActionRecognitionPrediction(2, 12, "lift", 0.8)])
+    request = _request()
+    request.confidence = 0.6
+    with _clip(frame_count=40, source_fps=30.0):
+        response = _adapter(model).infer_from_request(request)
+
+    assert response.candidates is None
+    assert [(s.start_frame_idx, s.end_frame_idx) for s in response.timeline] == [
+        (2, 12)
+    ]
+    assert model.infer_video.call_args.kwargs["confidence"] == 0.6
+
+
+def test_dense_clip_video_over_a_limit_is_refused_as_too_large():
+    from inference_models.errors import VideoLimitError
+
+    model = _dense_clip_model([])
+    model.infer_video.side_effect = VideoLimitError(
+        "Video exceeds the server duration limit."
+    )
+    with _clip(frame_count=40, source_fps=30.0):
+        with pytest.raises(PayloadTooLargeError, match="duration limit"):
+            _adapter(model).infer_from_request(_request())

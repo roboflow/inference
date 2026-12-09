@@ -7,7 +7,7 @@ from inspect import Parameter, signature
 from io import BytesIO
 from threading import local
 from time import perf_counter
-from typing import Any, Deque, List, Optional, Tuple, Union
+from typing import Any, Deque, Dict, List, Optional, Tuple, Union
 from uuid import uuid4
 from weakref import finalize
 
@@ -64,6 +64,7 @@ from inference.core.env import (
     MAX_ACTION_RECOGNITION_RESPONSE_BYTES,
     MAX_VIDEO_DURATION_SECONDS,
     RFDETR_ONNX_MAX_RESOLUTION,
+    TRIDETPLUS_ENABLED,
     VALID_INFERENCE_MODELS_BACKENDS,
     VJEPA2_1_ENABLED,
     WORKFLOWS_ASYNC_FUTURE_RESULT_TIMEOUT,
@@ -2329,77 +2330,19 @@ class InferenceModelsActionRecognitionAdapter(Model):
             video_type=request.video.type, value=request.video.value
         ) as path, ExitStack() as cleanup:
             control.check()
-            if getattr(sampling, "offline_preprocessing", None):
-                from inference_models.models.tridetplus.video import VideoLimitError
-
-                try:
-                    segments, source_fps, frame_count = self._model.infer_video(
-                        path,
-                        confidence=(
-                            0.0
-                            if request.include_candidates
-                            else (
-                                request.confidence
-                                if request.confidence is not None
-                                else "default"
-                            )
-                        ),
-                        class_names=class_filter,
-                        duration_limit=(
-                            MAX_VIDEO_DURATION_SECONDS
-                            if MAX_VIDEO_DURATION_SECONDS >= 0
-                            else None
-                        ),
-                        check_cancelled=control.check,
-                    )
-                except VideoLimitError as error:
-                    raise PayloadTooLargeError(
-                        message=str(error), public_message=str(error)
-                    ) from error
-
-                ids = {name: i for i, name in enumerate(id_vocabulary)}
-                predictions = [
-                    ActionRecognitionPrediction(
-                        class_id=ids[s.class_name],
-                        class_name=s.class_name,
-                        confidence=s.confidence,
-                        start_frame_idx=s.start_frame_idx,
-                        end_frame_idx=s.end_frame_idx,
-                    )
-                    for s in segments
-                ]
-                if request.include_candidates:
-                    result_budget.add_candidates(predictions)
-                timeline = [
-                    p
-                    for p in predictions
-                    if p.confidence
-                    >= (
-                        per_class_thresholds[p.class_name]
-                        if per_class_thresholds is not None
-                        else threshold
-                    )
-                ]
-                response = ActionRecognitionInferenceResponse(
-                    time=perf_counter() - started,
-                    timeline=timeline,
-                    source_fps=source_fps,
-                    frame_count=frame_count,
-                    windows_classified=int(frame_count >= 16),
-                    span_semantics="instances",
-                    confidence_threshold=threshold,
-                    per_class_confidence_thresholds=per_class_thresholds,
-                    candidates=predictions if request.include_candidates else None,
+            # An inference-models release older than the field has no such model.
+            if getattr(sampling, "dense_clips", None) is not None:
+                return self._infer_from_video_file(
+                    path=path,
+                    request=request,
+                    control=control,
+                    result_budget=result_budget,
+                    started=started,
+                    class_filter=class_filter,
+                    id_vocabulary=id_vocabulary,
+                    threshold=threshold,
+                    per_class_thresholds=per_class_thresholds,
                 )
-                self._attach_resolved_model_metadata(response)
-                control.check()
-                result_budget.check_response(
-                    timeline,
-                    response.model_dump(
-                        mode="json", exclude={"timeline", "candidates"}
-                    ),
-                )
-                return response
 
             source_fps, frame_count = probe_video(path=path)
             _ensure_clip_fits_the_duration_cap(
@@ -2557,6 +2500,122 @@ class InferenceModelsActionRecognitionAdapter(Model):
                 frame_count = decode_state.frame_count
             timeline.sort(key=lambda entry: (entry.start_frame_idx, entry.class_id))
             processing_time = perf_counter() - started
+        return self._build_response(
+            processing_time=processing_time,
+            timeline=timeline,
+            candidates=candidates,
+            source_fps=source_fps,
+            frame_count=frame_count,
+            windows_classified=windows_classified,
+            threshold=threshold,
+            per_class_thresholds=per_class_thresholds,
+            control=control,
+            result_budget=result_budget,
+        )
+
+    def _infer_from_video_file(
+        self,
+        *,
+        path: str,
+        request: ActionRecognitionInferenceRequest,
+        control: VideoProcessingControl,
+        result_budget: ActionRecognitionResultBudget,
+        started: float,
+        class_filter: Optional[List[str]],
+        id_vocabulary: Optional[List[str]],
+        threshold: Optional[float],
+        per_class_thresholds: Optional[Dict[str, float]],
+    ) -> ActionRecognitionInferenceResponse:
+        """Serve a model that reads the whole file rather than sampled windows.
+
+        The model decodes the clip itself, so nothing is probed or windowed
+        here and the model's spans already count the clip's frames. The
+        duration cap is passed down and enforced as the frames are decoded.
+        """
+        from inference_models.errors import VideoLimitError
+
+        try:
+            result = self._model.infer_video(
+                path=path,
+                class_names=class_filter,
+                confidence=(
+                    0.0
+                    if request.include_candidates
+                    else (
+                        "default" if request.confidence is None else request.confidence
+                    )
+                ),
+                duration_limit_seconds=(
+                    MAX_VIDEO_DURATION_SECONDS
+                    if MAX_VIDEO_DURATION_SECONDS >= 0
+                    else None
+                ),
+                check_cancelled=control.check,
+            )
+        except VideoLimitError as error:
+            raise PayloadTooLargeError(
+                message=str(error), public_message=str(error)
+            ) from error
+        control.check()
+        class_ids = (
+            {class_name: index for index, class_name in enumerate(id_vocabulary)}
+            if id_vocabulary is not None
+            else {}
+        )
+        predictions = [
+            ActionRecognitionPrediction(
+                class_id=class_ids.get(segment.class_name, -1),
+                class_name=segment.class_name,
+                confidence=segment.confidence,
+                start_frame_idx=segment.start_frame_idx,
+                end_frame_idx=segment.end_frame_idx,
+            )
+            for segment in result.predictions
+        ]
+        timeline = predictions
+        candidates = None
+        if request.include_candidates:
+            # Candidates were fetched unfiltered; the timeline keeps those at
+            # or above the threshold the request resolved to.
+            candidates = predictions
+            result_budget.add_candidates(candidates)
+            timeline = [
+                prediction
+                for prediction in candidates
+                if prediction.confidence
+                >= (
+                    per_class_thresholds[prediction.class_name]
+                    if per_class_thresholds is not None
+                    else threshold
+                )
+            ]
+        return self._build_response(
+            processing_time=perf_counter() - started,
+            timeline=timeline,
+            candidates=candidates,
+            source_fps=result.source_fps,
+            frame_count=result.frame_count,
+            windows_classified=result.windows_classified,
+            threshold=threshold,
+            per_class_thresholds=per_class_thresholds,
+            control=control,
+            result_budget=result_budget,
+        )
+
+    def _build_response(
+        self,
+        *,
+        processing_time: float,
+        timeline: List[ActionRecognitionPrediction],
+        candidates: Optional[List[ActionRecognitionPrediction]],
+        source_fps: float,
+        frame_count: int,
+        windows_classified: int,
+        threshold: Optional[float],
+        per_class_thresholds: Optional[Dict[str, float]],
+        control: VideoProcessingControl,
+        result_budget: ActionRecognitionResultBudget,
+    ) -> ActionRecognitionInferenceResponse:
         response = ActionRecognitionInferenceResponse(
             time=processing_time,
             timeline=timeline,
@@ -2634,10 +2693,30 @@ def load_action_recognition_model(
         A loaded action-recognition model.
 
     Raises:
-        ModelDeploymentNotSupportedError: V-JEPA is disabled on this server.
+        ModelDeploymentNotSupportedError: The model's architecture is disabled
+            on this server.
     """
     model_id = resolve_roboflow_model_alias(model_id=model_id)
-    if not VJEPA2_1_ENABLED:
+    disabled_model_types = {
+        model_type: (name, flag)
+        for model_types, name, flag, enabled in (
+            (
+                ("vjepa2-1-vitb-384", "vjepa2_1"),
+                "V-JEPA 2.1",
+                "VJEPA2_1_ENABLED",
+                VJEPA2_1_ENABLED,
+            ),
+            (
+                ("tridetplus-videomaev2-vitb",),
+                "TriDet+",
+                "TRIDETPLUS_ENABLED",
+                TRIDETPLUS_ENABLED,
+            ),
+        )
+        if not enabled
+        for model_type in model_types
+    }
+    if disabled_model_types:
         from inference.core.registries.roboflow import get_model_type
 
         _, model_type = get_model_type(
@@ -2646,10 +2725,11 @@ def load_action_recognition_model(
             countinference=kwargs.get("countinference"),
             service_secret=kwargs.get("service_secret"),
         )
-        if model_type in {"vjepa2-1-vitb-384", "vjepa2_1"}:
+        if model_type in disabled_model_types:
+            name, flag = disabled_model_types[model_type]
             raise ModelDeploymentNotSupportedError(
-                "V-JEPA 2.1 is disabled on this server. Set VJEPA2_1_ENABLED=True "
-                "and restart the server to enable it."
+                f"{name} is disabled on this server. Set {flag}=True "
+                f"and restart the server to enable it."
             )
     loaded_model = AutoModel.from_pretrained(
         model_id_or_path=model_id,

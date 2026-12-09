@@ -714,7 +714,7 @@ class TestActionRecognitionDispatch:
             "fixed_sample_fps": False,
             "overlap_frames": 0,
             "end_aligned": False,
-            "offline_preprocessing": None,
+            "dense_clips": None,
         }
 
         mm = ModelManager()
