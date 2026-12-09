@@ -47,7 +47,11 @@ from inference_server.auth import (  # noqa: E402
 )
 from inference_server.cors import PathAwareCORSMiddleware  # noqa: E402
 from inference_server.errors import AuthBackendUnavailable  # noqa: E402
-from inference_server.hosted.common import BillingIntentMiddleware  # noqa: E402
+from inference_server.hosted.common import (  # noqa: E402
+    BillingIntentMiddleware,
+    HostedRequest,
+    _is_v2_request,
+)
 from inference_server.legacy import active_learning_registration  # noqa: E402
 from inference_server.legacy.bridge import (  # noqa: E402
     LegacyModelBridge,
@@ -451,8 +455,6 @@ _CONTROL_PLANE_ROUTES = frozenset(
     }
 )
 
-_V2_PREFIX = "/v2/"
-
 
 def _route_path(scope) -> str:
     path = scope.get("path", "")
@@ -493,7 +495,7 @@ class _AuthMiddleware:
             await self.app(scope, receive, send)
             return
 
-        if not path.startswith(_V2_PREFIX):
+        if not _is_v2_request(HostedRequest(scope, receive)):
             await self.app(scope, receive, send)
             return
 

@@ -172,8 +172,10 @@ workspace `local`; the model picker lists models loaded in the model manager,
 models present in the `inference_models` cache (`INFERENCE_HOME/models-cache`),
 and cached foundation models.
 
-Authentication differs by surface: `/v2/*` keeps Bearer-token auth plus
-`ENABLE_CONTROL_PLANE_ROUTES` gating. Legacy routes instead take an API key
+Authentication differs by surface: the `/v2/models` and `/v2/server` routes keep
+Bearer-token auth plus `ENABLE_CONTROL_PLANE_ROUTES` gating; other paths under
+`/v2/`, such as those of a project or workspace named `v2`, are legacy routes.
+Legacy routes instead take an API key
 from, in order, the `api_key` query parameter, the `Authorization: Bearer`
 header, the request body, then the `API_KEY` / `ROBOFLOW_API_KEY` env vars,
 and are authorised per model by the Roboflow registry rather than by a single
