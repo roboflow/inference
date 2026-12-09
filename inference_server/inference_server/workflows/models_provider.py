@@ -22,6 +22,7 @@ from roboflow_workflows.prototypes.models_provider import (
     InferenceResultsDC,
     _Unset,
 )
+from roboflow_workflows.prototypes.platform_errors import FeatureDeprecatedError
 
 from inference_model_manager.registry_defaults import IMAGE_EMBEDDINGS_ACTION
 from inference_model_manager.stream_pipeline import STREAM_PIPELINE_PRODUCER_ID_KWARG
@@ -275,6 +276,16 @@ class GatewayModelsProvider:
             kwargs["instance"] = instance
         try:
             route = self._bridge.resolve(model_id, api_key, **kwargs)
+        except LegacyHTTPError as error:
+            if error.extra.get("error_type") != FeatureDeprecatedError.__name__:
+                raise
+
+            raise FeatureDeprecatedError(
+                error.extra["feature"],
+                removal_release=error.extra["removal_release"],
+                replacement=error.extra["replacement"],
+                reason=error.extra["reason"],
+            ) from None
         except (PermissionError, LookupError, RuntimeError) as error:
             cause = error.__cause__
             if not isinstance(cause, BaseInferenceModelsError):

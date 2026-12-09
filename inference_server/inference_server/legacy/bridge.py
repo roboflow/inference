@@ -18,7 +18,9 @@ from inference_server import configuration, platform_http, telemetry
 from inference_server.configuration import (
     ALLOW_URL_INPUT,
     API_BASE_URL,
+    CORE_MODEL_GAZE_ENABLED,
     CORE_MODEL_PRETRAINED_IMAGE_EMBEDDINGS_ENABLED,
+    CORE_MODELS_ENABLED,
     INFER_TIMEOUT_S,
     LEGACY_LOAD_POLL_INTERVAL_S,
     LEGACY_LOAD_TIMEOUT_S,
@@ -336,6 +338,16 @@ _PRETRAINED_IMAGE_EMBEDDING_MODEL_IDS = frozenset(
     ["dinov2/small", "siglip2/base-patch16-224"]
 )
 
+_GAZE_DATASET_ID = "gaze"
+_GAZE_TASK_TYPE = "gaze-detection"
+_GAZE_REMOVED_FEATURE = "Gaze (L2CS-Net) model via inference_models adapter"
+_GAZE_REMOVED_REASON = "MediaPipe dependency removed from inference."
+_GAZE_REMOVED_MESSAGE = (
+    f"Feature '{_GAZE_REMOVED_FEATURE}' has been removed from inference. Reason: "
+    f"{_GAZE_REMOVED_REASON}. No drop-in replacement is provided; contact "
+    "Roboflow if you require this capability."
+)
+
 _LEGACY_CORE_MODEL_DESCRIPTORS: dict[str, tuple[str, str]] = {
     "clip": ("clip", "embedding"),
     "depth-anything-v2": ("depth-anything-v2", "depth-estimation"),
@@ -526,6 +538,31 @@ def _fails_legacy_cache_path_check(model_id: str) -> bool:
     return fails
 
 
+def _is_gaze_model_id(registry_id: str) -> bool:
+    if registry_id.partition("/")[0] != _GAZE_DATASET_ID:
+        return False
+
+    is_gaze = not _fails_legacy_cache_path_check(registry_id)
+
+    return is_gaze
+
+
+def _gaze_removed_error() -> LegacyHTTPError:
+    error = LegacyHTTPError(
+        410,
+        _GAZE_REMOVED_MESSAGE,
+        extra={
+            "error_type": "FeatureDeprecatedError",
+            "feature": _GAZE_REMOVED_FEATURE,
+            "removal_release": None,
+            "replacement": None,
+            "reason": _GAZE_REMOVED_REASON,
+        },
+    )
+
+    return error
+
+
 def request_alias_for(model_id: str) -> Optional[str]:
     legacy_model_id = resolve_roboflow_model_alias(model_id)
     if legacy_model_id == model_id:
@@ -586,6 +623,7 @@ class LegacyModelBridge:
         instance: str = "",
         report_canonical_model_id: bool = False,
         load_api_key: Optional[str] = None,
+        refuse_gaze: bool = True,
     ) -> Route:
         if load_api_key is None:
             load_api_key = api_key
@@ -600,6 +638,12 @@ class LegacyModelBridge:
             _record_reported_model(reported_model_id)
         if _cache_auth_applies() or registry_id not in self:
             _ensure_model_id_has_at_most_two_parts(model_registry_id)
+        if refuse_gaze and _is_gaze_model_id(model_registry_id):
+            await self._check_gaze_model(
+                model_id, model_registry_id, api_key, reported_model_id
+            )
+            raise _gaze_removed_error()
+
         if model_registry_id.partition("/")[2] == STUB_VERSION_ID:
             stub_stat = await _stat_stub(model_registry_id, api_key)
             if _cache_auth_applies():
@@ -677,6 +721,12 @@ class LegacyModelBridge:
             _record_reported_model(reported_model_id)
         if _cache_auth_applies() or routing_key(registry_id, instance) not in self:
             _ensure_model_id_has_at_most_two_parts(registry_id)
+        if _is_gaze_model_id(registry_id):
+            await self._check_gaze_model(
+                model_id, registry_id, api_key, reported_model_id
+            )
+            return _GAZE_TASK_TYPE
+
         if registry_id.partition("/")[2] == STUB_VERSION_ID:
             stat = await _stat_stub(registry_id, api_key)
         elif LEGACY_OFFLINE_MODE:
@@ -687,6 +737,19 @@ class LegacyModelBridge:
             _record_reported_model(reported_model_id)
 
         return stat.task_type
+
+    async def _check_gaze_model(
+        self,
+        model_id: str,
+        registry_id: str,
+        api_key: Optional[str],
+        reported_model_id: str,
+    ) -> None:
+        if _cache_auth_applies():
+            await self._stat(model_id, registry_id, api_key)
+            _record_reported_model(reported_model_id)
+        if not (CORE_MODELS_ENABLED and CORE_MODEL_GAZE_ENABLED):
+            raise LegacyHTTPError(500, SERVICE_MISCONFIGURATION_MESSAGE)
 
     async def record_model_access(self, model_id: str, api_key: Optional[str]) -> None:
         """Record a model the request names without loading it.
@@ -772,6 +835,7 @@ class LegacyModelBridge:
         path: str = "",
         alias: Optional[str] = None,
         report_canonical_model_id: bool = False,
+        refuse_gaze: bool = True,
     ) -> Route:
         route = await self.resolve(
             model_id,
@@ -780,6 +844,7 @@ class LegacyModelBridge:
             path=path,
             alias=alias,
             report_canonical_model_id=report_canonical_model_id,
+            refuse_gaze=refuse_gaze,
         )
         try:
             try:

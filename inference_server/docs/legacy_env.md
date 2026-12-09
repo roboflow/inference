@@ -216,7 +216,7 @@ definition; the last column is the new reader.
 | `SAM3_MAX_PROMPT_BATCH_SIZE` | `env.py:323` | `configuration.py:180` | `16` |
 | `SAM3_EXEC_MODE` | `env.py:324-329` | `configuration.py:232`; `host.py:114` | `local` |
 | `SAM3_FINE_TUNED_MODELS_ENABLED` | `env.py:333-336` | `configuration.py:233-235` | `True` unless `SAM3_EXEC_MODE=remote` |
-| `CORE_MODEL_GAZE_ENABLED` | `env.py:343` | `configuration.py:204`; `host.py:305` | `True` |
+| `CORE_MODEL_GAZE_ENABLED` | `env.py:343` | `configuration.py:204`; `host.py:305`; with `CORE_MODELS_ENABLED`, a `gaze/...` model id answers 410 `FeatureDeprecatedError` on the legacy-compatible routes, after the id checks and, under cache auth, the access check; `/infer/embeddings` answers 501, a Workflow model step fails with `FeatureDeprecatedError` (410), `/start` keeps its registry answer; with either flag off it answers 500 `Service misconfiguration.` (`legacy/bridge.py`) | `True` |
 | `CORE_MODEL_DOCTR_ENABLED` | `env.py:355` | `configuration.py:205` | `True` |
 | `CORE_MODEL_EASYOCR_ENABLED` | `env.py:358` | `configuration.py:208` | `True` |
 | `CORE_MODEL_TROCR_ENABLED` | `env.py:361` | `configuration.py:211` | `True` |

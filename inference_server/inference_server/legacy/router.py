@@ -529,7 +529,11 @@ async def model_add_legacy(
     model_id = f"{dataset_id}/{version_id}"
     resolved_key = resolve_api_key(request, api_key, None)
     route = await bridge.load(
-        model_id, resolved_key, row_key=model_id, path=request.scope["path"]
+        model_id,
+        resolved_key,
+        row_key=model_id,
+        path=request.scope["path"],
+        refuse_gaze=False,
     )
     bridge.record_request(route, model_id, request.scope["path"])
     return JSONResponse(
