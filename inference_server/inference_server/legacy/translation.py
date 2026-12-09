@@ -1352,14 +1352,13 @@ def _build_sam_embeddings_input(request: Any, api_key: Optional[str]) -> dict:
                 "orig_im_size is required when image not provided and embeddings "
                 "are injected by client.",
             )
-
-    if orig_im_size is not None and not (
-        len(orig_im_size) == 2
-        and all(isinstance(side, int) and side > 0 for side in orig_im_size)
-    ):
-        raise LegacyHTTPError(
-            400, "orig_im_size must be two positive integers [height, width]"
-        )
+        if not (
+            len(orig_im_size) == 2
+            and all(isinstance(side, int) and side > 0 for side in orig_im_size)
+        ):
+            raise LegacyHTTPError(
+                400, "orig_im_size must be two positive integers [height, width]"
+            )
 
     embeddings = request.embeddings
     if getattr(request, "embeddings_format", "json") == "binary":
@@ -1375,9 +1374,7 @@ def _build_sam_embeddings_input(request: Any, api_key: Optional[str]) -> dict:
     wire = {
         "embeddings": embeddings,
         "image_hash": namespace_client_hash_id(image_id, api_key) if image_id else None,
-        "image_size_hw": (
-            [orig_im_size[0], orig_im_size[1]] if orig_im_size is not None else None
-        ),
+        "image_size_hw": [orig_im_size[0], orig_im_size[1]] if not image else None,
     }
     return wire
 
