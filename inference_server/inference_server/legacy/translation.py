@@ -780,6 +780,9 @@ def resolve_request_action(route: Route, request: Any) -> str:
 
 FLORENCE2_MODEL_CLASS = "Florence2HF"
 _VLM_CLASSES_REQUIRING_PROMPT = frozenset({FLORENCE2_MODEL_CLASS, "PaliGemmaHF"})
+_VLM_CLASSES_KEEPING_SPECIAL_TOKENS = frozenset(
+    {"PaliGemmaHF", "Qwen25VLHF", "Qwen3VLHF"}
+)
 _IGNORED_OCR_OPTIONS = (("language_codes", ["en"]), ("quantize", False))
 
 
@@ -795,6 +798,8 @@ def build_vlm_params(request: Any, *, model_class_name: Optional[str] = None) ->
         params["max_new_tokens"] = int(max_new_tokens)
     if getattr(request, "enable_thinking", False):
         params["enable_thinking"] = True
+    if model_class_name in _VLM_CLASSES_KEEPING_SPECIAL_TOKENS:
+        params["skip_special_tokens"] = False
     return params
 
 

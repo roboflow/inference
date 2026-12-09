@@ -1055,7 +1055,7 @@ def test_lmm_missing_prompt_is_sent_as_none_for_families_with_a_default(
         "/infer/lmm", json={"model_id": "qwen25vl/x", "image": _image()}
     )
     assert r.status_code == 200, r.text
-    assert _infer_params(gw) == {"prompt": None}
+    assert _infer_params(gw) == {"prompt": None, "skip_special_tokens": False}
 
 
 def test_lmm_missing_prompt_is_400_for_florence2(legacy_client, fake_stat):
