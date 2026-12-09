@@ -73,9 +73,9 @@ def report_request_usage(fn: Any) -> Any:
     except the catch-all route, which reads its image from the body. A
     workflow run handler (``workflow_request`` argument) is attributed to the
     workflow: the path's or the body's ``workflow_id``, ``None`` when the body
-    has none; its row also carries the workflow steps and, like the run, ignores
-    the ``api_key`` query parameter. The ``source_info``
-    tag comes from the body before the query, except on a handler with a
+    has none; its row also carries the steps of a specification given in the
+    body and, like the run, ignores the ``api_key`` query parameter. The
+    ``source_info`` tag comes from the body before the query, except on a handler with a
     ``request_source_info`` argument, which copies the query into its body.
     Only a handler with a
     ``source_info`` argument, the catch-all route, reports the request's
@@ -345,15 +345,16 @@ def _row(
     duration: float,
     error_details: Dict[str, Any],
 ) -> Dict[str, Any]:
-    workflow = WORKFLOW_REQUEST_ARGUMENT in kwargs
-    specification = _workflow_specification(request, subject) if workflow else None
+    specification = None
+    if WORKFLOW_REQUEST_ARGUMENT in kwargs:
+        specification = getattr(subject, "specification", None)
 
     details: Dict[str, Any] = {}
     if configuration.DEDICATED_DEPLOYMENT_ID:
         details["dedicated_deployment_id"] = configuration.DEDICATED_DEPLOYMENT_ID
     if configuration.DEVICE_ID:
         details["device_id"] = configuration.DEVICE_ID
-    if specification is not None:
+    if isinstance(specification, dict):
         details["steps"] = workflow_steps(specification)
     if scope.source is not None:
         details["source"] = scope.source
@@ -392,17 +393,6 @@ def _service_name(
         return None
 
     return scope.source_info
-
-
-def _workflow_specification(request: Request, subject: Any) -> Optional[dict]:
-    specification = getattr(subject, "specification", None)
-    if isinstance(specification, dict):
-        return specification
-    specification = getattr(request.state, "workflow_specification", None)
-    if isinstance(specification, dict):
-        return specification
-
-    return None
 
 
 def _non_billable_intent(countinference: Any, service_secret: Any) -> bool:

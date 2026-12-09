@@ -225,8 +225,9 @@ A few legacy behaviours are not (yet) available here:
   model routes and `/{dataset_id}/{version_id}`) and the workflow run routes
   (`/workflows/run`, `/infer/workflows`, `/{workspace_name}/workflows/{workflow_id}`,
   `/infer/workflows/{workspace_name}/{workflow_id}`): one `request` row per
-  request, carrying the models it invoked and, for workflows, the steps and the
-  custom Python blocks it ran, is posted to `TELEMETRY_API_USAGE_ENDPOINT_URL`;
+  request, carrying the models it invoked and, for runs whose request body
+  carries a workflow specification, the steps of that specification, is posted
+  to `TELEMETRY_API_USAGE_ENDPOINT_URL`;
   the per-model, `workflows` and `workflow_block` rows of the legacy server are
   not sent, and stream routes report nothing yet. Other
   telemetry side effects of the legacy server are not ported. Active learning is ported for

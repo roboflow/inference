@@ -89,7 +89,6 @@ async def _run_workflow(
 ) -> Response:
     if workflow_request.workflow_id:
         REQUEST_WORKFLOW_ID.set(workflow_request.workflow_id)
-    request.state.workflow_specification = specification
     sink_background_tasks = (
         None
         if configuration.LAMBDA or configuration.GCP_SERVERLESS
