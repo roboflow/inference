@@ -1511,6 +1511,13 @@ _PLATFORM_UNREACHABLE_CAUSES = (
 )
 
 
+def _is_platform_unavailable(cause: Optional[BaseException]) -> bool:
+    if isinstance(cause, requests.exceptions.HTTPError):
+        return cause.response is not None and 500 <= cause.response.status_code < 600
+
+    return isinstance(cause, _PLATFORM_UNREACHABLE_CAUSES)
+
+
 def _fetch_workflow_response(
     api_key: Optional[str],
     workspace_id: str,
@@ -1537,7 +1544,9 @@ def _fetch_workflow_response(
         timeout=API_REQUEST_TIMEOUT_S,
     )
     if not _is_successful(response):
-        raise _workflow_fetch_failure(response.status_code)
+        raise _workflow_fetch_failure(response.status_code) from (
+            requests.exceptions.HTTPError(response=response)
+        )
     try:
         payload = response.json()
     except ValueError as error:
@@ -1562,7 +1571,7 @@ def _fetch_workflow_response_with_file_cache(
     except LegacyHTTPError as error:
         if (
             not configuration.USE_FILE_CACHE_FOR_WORKFLOWS_DEFINITIONS
-            or not isinstance(error.__cause__, _PLATFORM_UNREACHABLE_CAUSES)
+            or not _is_platform_unavailable(error.__cause__)
         ):
             raise
         cached_response = definition_cache.load_definition(
