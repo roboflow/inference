@@ -180,7 +180,7 @@ def _run(
 
 
 def _state_bytes(session: Any) -> int:
-    """Bytes of every distinct tensor buffer the session keeps alive."""
+    """Bytes of the distinct tensor buffers in the frames and the model outputs."""
     buffers: Dict[int, int] = {}
 
     def visit(value: Any) -> None:
@@ -209,15 +209,12 @@ _SCENARIOS = {
     "new_session_mid_video": {0: _POINT, 8: _BOXES_AND_POINT},
     "prompt_added_to_live_session": {
         0: _BOXES_AND_POINT,
-        8: {**_POINT, "clear_old_prompts": False, "frame_idx": 8},
+        8: {**_POINT, "clear_old_prompts": False},
     },
     # More prompted frames than SAM3's max_cond_frame_num (4).
     "many_prompted_frames": {
         0: _POINT,
-        **{
-            index: {**_POINT, "clear_old_prompts": False, "frame_idx": index}
-            for index in range(1, 7)
-        },
+        **{index: {**_POINT, "clear_old_prompts": False} for index in range(1, 7)},
     },
 }
 
@@ -242,3 +239,18 @@ def test_session_state_stops_growing(tracker: HFStreamingVideoBase) -> None:
     _, state_sizes = _run(tracker, {0: _BOXES_AND_POINT})
 
     assert len(set(state_sizes[MAX_OBJECT_POINTERS:])) == 1
+
+
+def test_prompt_added_to_live_session_seeds_the_frame_it_arrives_with(
+    tracker: HFStreamingVideoBase,
+) -> None:
+    prompt = {**_POINT, "clear_old_prompts": False}
+
+    logits, state_sizes = _run(tracker, {0: _POINT, 8: prompt})
+    expected_logits, expected_sizes = _run(
+        tracker, {0: _POINT, 8: {**prompt, "frame_idx": 8}}
+    )
+
+    assert state_sizes == expected_sizes
+    for actual, expected in zip(logits, expected_logits):
+        assert torch.equal(actual, expected)
