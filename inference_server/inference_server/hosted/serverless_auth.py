@@ -136,14 +136,23 @@ def _json_payload(response: Any) -> Dict[str, Any]:
 
 
 def _usage_check_response(url: str) -> Any:
+    request_url = platform_http.wrap_url(url)
+    headers = platform_http.build_api_headers(
+        explicit_headers=platform_http.internal_service_secret_headers(
+            direct_to_api=request_url == url
+        )
+    )
     attempts = max(configuration.TRANSIENT_ROBOFLOW_API_ERRORS_RETRIES, 1)
     for attempt in range(1, attempts + 1):
         try:
             response = platform_http._platform_request(
                 "get",
-                platform_http.wrap_url(url),
-                headers=platform_http.build_api_headers(),
+                request_url,
+                headers=headers,
                 timeout=platform_http.API_REQUEST_TIMEOUT_S,
+                # A redirect would carry the secret to whatever host it names.
+                allow_redirects=platform_http.INTERNAL_SERVICE_SECRET_HEADER
+                not in headers,
             )
         except LegacyHTTPError as error:
             if (

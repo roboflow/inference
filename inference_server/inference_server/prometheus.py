@@ -72,6 +72,7 @@ from prometheus_fastapi_instrumentator.middleware import (
     PrometheusInstrumentatorMiddleware,
 )
 from prometheus_fastapi_instrumentator.routing import _get_route_name
+from starlette.routing import Match, Mount
 
 from inference_server import configuration
 from inference_server.gateway import is_loaded_model_entry, loaded_model_entries
@@ -600,8 +601,32 @@ def build_registries() -> Tuple[CollectorRegistry, CollectorRegistry]:
     return served_registry, metrics_registry
 
 
+def _is_served_by_root_mount(request: Request) -> bool:
+    """Tell whether the request falls through to an app mounted at ``/``.
+
+    A mount at ``/`` (the landing page) matches every path no route claims.
+    prometheus-fastapi-instrumentator up to 8.1.0 reports such requests as
+    having no route template; 8.1.1 reports the template ``/``.
+
+    Args:
+        request: Request being labelled.
+
+    Returns:
+        ``True`` when the first route that fully matches is a mount at ``/``.
+    """
+    for route in request.app.routes:
+        match, _ = route.matches(request.scope)
+        if match == Match.FULL:
+            return isinstance(route, Mount) and route.path == ""
+
+    return False
+
+
 class _RouteTemplateMiddleware(PrometheusInstrumentatorMiddleware):
-    """Label slash-redirected requests with their route template.
+    """Keep the ``handler`` label stable across instrumentator releases.
+
+    Requests that only a mount at ``/`` serves have no route template, so they
+    are grouped under ``none`` (see ``_is_served_by_root_mount``).
 
     When ``/items/1/`` only matches a route as ``/items/1``, Starlette answers
     with a redirect. prometheus-fastapi-instrumentator 8.x labels that request
@@ -611,6 +636,9 @@ class _RouteTemplateMiddleware(PrometheusInstrumentatorMiddleware):
 
     def _get_handler(self, request: Request) -> Tuple[str, bool]:
         handler, is_templated = super()._get_handler(request)
+        if is_templated and _is_served_by_root_mount(request):
+            return request.url.path, False
+
         scope = request.scope
         routes = request.app.routes
         if not is_templated or _get_route_name(scope, routes) is not None:
