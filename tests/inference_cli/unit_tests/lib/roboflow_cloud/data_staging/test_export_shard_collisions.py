@@ -544,3 +544,45 @@ def test_reserve_local_path_rejects_names_outside_target_directory(
             ),
             target_directory=str(tmp_path),
         )
+
+
+def test_export_part_keeps_legacy_files_whose_paths_differ_only_in_case(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # On case-sensitive file systems these are two distinct, intact files, so
+    # the legacy recovery must not treat them as overwritten.
+    upper_case_file = _file_metadata(
+        file_name="IMG_1.JPG", shard_id="shard-a", download_url="https://x/upper"
+    )
+    lower_case_file = _file_metadata(
+        file_name="img_1.jpg", shard_id="shard-b", download_url="https://x/lower"
+    )
+    part_directory = tmp_path / PART_NAME
+    part_directory.mkdir()
+    log_lines = []
+    for file_metadata in (upper_case_file, lower_case_file):
+        local_path = part_directory / file_metadata.file_name
+        local_path.write_bytes(b"exported")
+        log_lines.append(
+            json.dumps(
+                {
+                    "file_metadata": file_metadata.model_dump(by_alias=True),
+                    "local_path": str(local_path),
+                }
+            )
+        )
+    log_path = tmp_path / ".export_log.jsonl"
+    log_path.write_text("\n".join(log_lines) + "\n")
+    downloads = _install_fakes(
+        monkeypatch=monkeypatch,
+        pages=[[upper_case_file], [lower_case_file]],
+        url2content={
+            upper_case_file.download_url: b"upper",
+            lower_case_file.download_url: b"lower",
+        },
+    )
+
+    _export_part(target_directory=tmp_path)
+
+    assert downloads.requested_urls == []
+    assert log_path.read_text() == "\n".join(log_lines) + "\n"

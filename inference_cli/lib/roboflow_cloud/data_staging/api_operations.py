@@ -1628,7 +1628,8 @@ class DataExportLog:
 
 def _find_overwritten_metadata_hashes(log_content: List[DownloadLogEntry]) -> Set[str]:
     # Several loose files whose latest entries share a local path: only the
-    # last one written survives on disk.
+    # last one written survives on disk. Paths differing only in case are
+    # distinct files on case-sensitive file systems, so they are not grouped.
     metadata_hash2log_entry = {
         _generate_file_metadata_hash(entry.file_metadata): entry
         for entry in log_content
@@ -1637,7 +1638,7 @@ def _find_overwritten_metadata_hashes(log_content: List[DownloadLogEntry]) -> Se
     for metadata_hash, entry in metadata_hash2log_entry.items():
         if _is_archive(file_name=entry.file_metadata.file_name):
             continue
-        path_key = _local_path_key(path=entry.local_path)
+        path_key = os.path.normcase(os.path.abspath(entry.local_path))
         path2metadata_hashes.setdefault(path_key, []).append(metadata_hash)
 
     overwritten_metadata_hashes = {
