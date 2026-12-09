@@ -16,9 +16,19 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Added
+
+- Python 3.14 support: `requires-python` is now `>=3.11,<3.15`.
+
 ### Changed
 
+- Dependency ranges are wider, on every Python version: `pydantic>=2.8.0,<2.13.0`, `opencv-python>=4.8.1.78,<4.14.0`, `shapely>=2.0.4,<2.2.0`, `scikit-image>=0.19.0,<0.27.0`, `pybase64>=1.0.0,<2.0.0`. On Python 3.14 `zxing-cpp` is `>=3.0.0,<4.0.0`; older Python versions keep the previous range.
 - `roboflow_core/embedding_model@v1` in remote step execution against the hosted Serverless API, where deployments serve `POST /infer/embeddings` with `SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED`: Inference servers now bill each embedded image as a `model` usage row, and one request carries at most 8 images (`SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE`). No block code changes; the block sends one image per request by default.
+
+### Known limitations on Python 3.14
+
+- The OPC UA Reader (`roboflow_enterprise/opc_reader@v1`) and OPC UA Writer (`roboflow_enterprise/opc_writer_sink@v1`) blocks are not supported. Their client library, `asyncua` 1.x, cannot connect to a server on Python 3.14. A workflow that uses one of them fails at compilation with `WorkflowEnvironmentConfigurationError`. A writer created with sinks disabled still initialises. Python 3.11–3.13 are not affected.
+- A custom Python block whose `run` function uses an undefined name in an annotation is accepted at initialisation. Python 3.14 evaluates annotations lazily, so the error appears only if the annotation is read.
 
 ## `0.5.1`
 
