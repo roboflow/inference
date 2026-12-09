@@ -57,6 +57,7 @@ from types import SimpleNamespace
 
 import aiohttp
 import numpy as np
+import requests
 from fastapi.testclient import TestClient
 
 import inference_model_manager.watchdogs as watchdogs
@@ -83,6 +84,12 @@ app_mod._start_usage_collector = lambda: None
 model_stat.get_one_page_of_model_metadata = lambda model_id, api_key=None, **_: (
     SimpleNamespace(task_type="object-detection")
 )
+model_stat._get_model_stat = lambda model_id, api_key=None, **_: SimpleNamespace(
+    task_type="object-detection",
+    model_architecture=None,
+    model_variant=None,
+    model_latency_ms=None,
+)
 detection = SimpleNamespace(
     xyxy=np.array([[1, 1, 3, 5]], dtype=float),
     confidence=np.array([0.9]),
@@ -95,6 +102,13 @@ gateway = FakeGateway(
 resolver.resolve_gateway = lambda: gateway
 url_fetch.resolve_host = _resolve_host
 aiohttp.ClientSession.get = _get
+
+
+def _send(session, request, **kwargs):
+    raise requests.exceptions.ConnectionError("network disabled in this probe")
+
+
+requests.Session.send = _send
 
 answers = {}
 with TestClient(entry.app, raise_server_exceptions=False) as client:
