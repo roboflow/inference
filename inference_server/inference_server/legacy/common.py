@@ -22,6 +22,7 @@ from inference_model_manager.backends.decode import (
     guard_decoder,
     jpeg_is_truncated,
     max_decoded_pixels,
+    opencv_image_dims,
     reset_exif_orientation,
 )
 from inference_models.errors import ModelInputError
@@ -142,6 +143,15 @@ def image_dims(
         if len(shape) < 2:
             raise image_load_error(not_image_message)
         return int(shape[1]), int(shape[0])
+    try:
+        opencv_dims = opencv_image_dims(data)
+    except ValueError as error:
+        raise image_load_error(not_image_message) from error
+    if opencv_dims is not None:
+        width, height = opencv_dims
+        if Image.MAX_IMAGE_PIXELS and width * height > 2 * Image.MAX_IMAGE_PIXELS:
+            raise image_load_error(not_image_message)
+        return width, height
     try:
         with Image.open(io.BytesIO(data)) as image:
             width, height = image.size
@@ -388,6 +398,11 @@ def _imdecode_as_stored(data: bytes) -> np.ndarray:
     )
     if image is None:
         raise image_load_error(_MALFORMED_BASE64_ERROR)
+    opencv_dims = opencv_image_dims(data)
+    if opencv_dims is not None and image.shape[1::-1] != opencv_dims:
+        raise image_load_error(_MALFORMED_BASE64_ERROR)
+    if image.ndim == 2:
+        image = cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
     return image
 
 
@@ -458,6 +473,14 @@ def _decoded_image_payload(data: bytes) -> ImagePayload:
     ceilings = [
         ceiling for ceiling in (max_decoded_pixels(), Image.MAX_IMAGE_PIXELS) if ceiling
     ]
+    opencv_dims = opencv_image_dims(data)
+    if opencv_dims is not None:
+        width, height = opencv_dims
+        if ceilings and width * height > min(ceilings):
+            raise ValueError("image exceeds the decoded pixel ceiling")
+        _decode_as_stored(data)
+
+        return ImagePayload(data, width, height)
     with Image.open(io.BytesIO(data)) as image:
         if ceilings and image.width * image.height > min(ceilings):
             raise ValueError("image exceeds the decoded pixel ceiling")
