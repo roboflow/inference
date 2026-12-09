@@ -415,6 +415,8 @@ def test_few_shot_params_map_training_data_to_reference_examples():
             }
         ],
         "confidence": 0.9,
+        "iou_threshold": 0.3,
+        "max_detections": 300,
     }
 
 

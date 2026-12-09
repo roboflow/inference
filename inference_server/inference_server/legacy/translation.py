@@ -40,6 +40,7 @@ from inference_server.legacy.entities import (
     ObjectDetectionInferenceResponse,
     ObjectDetectionPrediction,
     OCRInferenceResponse,
+    OwlV2TextInferenceRequest,
     PerceptionEncoderCompareResponse,
     PerceptionEncoderEmbeddingResponse,
     Point,
@@ -843,6 +844,10 @@ def ensure_ocr_request_supported(request: Any) -> None:
         logger.debug("Ignoring OCR request options %s", ignored)
 
 
+def _owlv2_limit_params() -> dict:
+    return {"iou_threshold": 0.3, "max_detections": configuration.MAX_DETECTIONS}
+
+
 def build_open_vocabulary_params(request: Any) -> dict:
     classes = getattr(request, "text", None) or getattr(request, "classes", None)
     if not classes:
@@ -862,6 +867,8 @@ def build_open_vocabulary_params(request: Any) -> dict:
     class_agnostic_nms = getattr(request, "class_agnostic_nms", None)
     if class_agnostic_nms is not None:
         params["class_agnostic_nms"] = bool(class_agnostic_nms)
+    if isinstance(request, OwlV2TextInferenceRequest):
+        params.update(_owlv2_limit_params())
     return params
 
 
@@ -877,6 +884,7 @@ def build_few_shot_params(request: Any, reference_images: List[bytes]) -> dict:
     confidence = _numeric_confidence(getattr(request, "confidence", None))
     if confidence is not None:
         params["confidence"] = confidence
+    params.update(_owlv2_limit_params())
     return params
 
 

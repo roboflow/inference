@@ -430,6 +430,8 @@ def test_owlv2_few_shot_calls_infer_with_reference_examples(
             }
         ],
         "confidence": 0.95,
+        "iou_threshold": 0.3,
+        "max_detections": 300,
     }
     assert isinstance(call[4], bytes)
 

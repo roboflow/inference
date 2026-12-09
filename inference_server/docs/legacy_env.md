@@ -249,6 +249,7 @@ definition; the last column is the new reader.
 | `DISABLE_SAM3_LOGITS_CACHE` | `env.py:896` | `configuration.py:243` | `False` |
 | `DISABLE_SAM2_LOGITS_CACHE` | `env.py:879` | `configuration.py:389`; `legacy/translation.py`: gates the SAM2 logits cache | `False` |
 | `SAM3_MAX_DETECTIONS` | `env.py:891` | `configuration.py:392`; `legacy/translation.py`: sent as `max_detections` with every SAM3 text-prompt segmentation | `-1` |
+| `MAX_DETECTIONS` | `env.py:745-747` | `configuration.py:397`; `legacy/translation.py`: sent as `max_detections` (with `iou_threshold` `0.3`) with every `/owlv2/infer` request; also the stream default above | `300` |
 | `EASYOCR_VERSION_ID` | `env.py:899` | `configuration.py:183` | `english_g2` |
 | `INFERENCE_SERVER_ID` | `env.py:902` | `configuration.py:316`; `server_identity.py`: `/info` `uuid`; when unset it is generated once per process as in legacy (six random characters plus `-JETSON-<serial>` or `-GPU-<index>`, `UNKNOWN` on failure; GPU is detected through torch, not pynvml) | unset |
 | `DISABLE_WORKFLOW_ENDPOINTS` | `env.py:1034` | `configuration.py:153` | `False` |

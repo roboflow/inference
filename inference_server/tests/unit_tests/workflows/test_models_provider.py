@@ -120,6 +120,31 @@ def test_run_owlv2_text_uses_the_requested_prompts_to_label_detections():
     assert result[0]["predictions"][0]["class"] == "bus"
 
 
+def test_run_owlv2_text_sends_legacy_iou_and_default_max_detections():
+    bridge = _od_bridge()
+    bridge.routes["ds/1"].task_type = "open-vocabulary-object-detection"
+    provider = GatewayModelsProvider(bridge, api_key="key")
+    image = {"type": "numpy_object", "value": np.zeros((4, 6, 3), dtype=np.uint8)}
+
+    provider.run_owlv2_text("ds/1", [image], ["bus"], 0.4, "key")
+
+    params = bridge.calls[0][2]
+    assert params["iou_threshold"] == 0.3
+    assert params["max_detections"] == 300
+
+
+def test_run_owlv2_text_max_detections_follows_configured_cap(monkeypatch):
+    monkeypatch.setattr("inference_server.configuration.MAX_DETECTIONS", 50)
+    bridge = _od_bridge()
+    bridge.routes["ds/1"].task_type = "open-vocabulary-object-detection"
+    provider = GatewayModelsProvider(bridge, api_key="key")
+    image = {"type": "numpy_object", "value": np.zeros((4, 6, 3), dtype=np.uint8)}
+
+    provider.run_owlv2_text("ds/1", [image], ["bus"], 0.4, "key")
+
+    assert bridge.calls[0][2]["max_detections"] == 50
+
+
 def test_a_step_batch_above_the_http_image_cap_is_not_refused(monkeypatch):
     monkeypatch.setattr("inference_server.configuration.MAX_IMAGES_PER_REQUEST", 2)
     bridge = _od_bridge()
