@@ -32,7 +32,7 @@ def _load_pyproject() -> dict:
 def test_project_metadata() -> None:
     project = _load_pyproject()["project"]
     assert project["name"] == "streamvision"
-    assert project["requires-python"] == ">=3.11,<3.14"
+    assert project["requires-python"] == ">=3.11,<3.15"
 
 
 def test_base_dependencies_keep_gpu_and_workflow_support_optional() -> None:
