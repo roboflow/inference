@@ -16,7 +16,11 @@ from typing import Any, Dict, Iterator, Optional
 
 from fastapi import Request
 
-from inference_sdk.config import execution_id, outbound_service_secret
+from inference_sdk.config import (
+    execution_id,
+    outbound_service_secret,
+    usage_source_tags,
+)
 from inference_server import configuration
 from inference_server.hosted.common import (
     _coerce_optional_bool,
@@ -79,8 +83,8 @@ def report_request_usage(fn: Any) -> Any:
     inherited (``source_info_origin=context``). While
     the handler runs, the request's usage scope is bound so nested rows inherit
     its key, billing intent and source tags; a request that opted out of
-    billing with a valid service secret forwards the opt-out to the remote
-    steps it runs.
+    billing with a valid service secret forwards the opt-out, and a request
+    with source tags forwards those tags, to the remote steps it runs.
 
     Args:
         fn: Route handler called with the request as ``request``.
@@ -109,7 +113,9 @@ def report_request_usage(fn: Any) -> Any:
             return await fn(*args, **kwargs)
 
         started = time.perf_counter()
-        with bound_scope(scope), _forwarded_opt_out(scope):
+        with bound_scope(scope), _forwarded_opt_out(scope), _forwarded_source_tags(
+            scope
+        ):
             try:
                 response = await fn(*args, **kwargs)
             except Exception as error:
@@ -164,6 +170,24 @@ def _forwarded_opt_out(scope: UsageScope) -> Iterator[None]:
         yield
     finally:
         outbound_service_secret.reset(token)
+
+
+@contextmanager
+def _forwarded_source_tags(scope: UsageScope) -> Iterator[None]:
+    tags = {
+        key: value
+        for key, value in (("source", scope.source), ("source_info", scope.source_info))
+        if value is not None
+    }
+    if not tags:
+        yield
+        return
+
+    token = usage_source_tags.set(tags)
+    try:
+        yield
+    finally:
+        usage_source_tags.reset(token)
 
 
 def _scope_of(
