@@ -32,6 +32,12 @@ from roboflow_workflows.core_steps.common.utils import (
 from roboflow_workflows.core_steps.common.workload_presets import (
     STATEFUL_VIDEO_ACTUAL_RESTRICTION,
 )
+from roboflow_workflows.core_steps.models.foundation.segment_anything3_video.visual_seed import (
+    BoxInput,
+    MaskInput,
+    single_object_prompt,
+    validate_single_object_seed,
+)
 from roboflow_workflows.core_steps.models.foundation.segment_anything_common.streaming_video import (
     SAM3_CONCEPT_VIDEO_MODEL_ID,
     SAM3_VISUAL_VIDEO_MODEL_ID,
@@ -124,7 +130,9 @@ frames.
 Use `concept` mode to track text concepts. SAM3 detects matching objects
 on every frame and assigns tracker IDs to objects that enter the scene.
 
-Use `visual` mode to track objects from points or boxes. The block reads
+Use `visual` mode to track objects from points, boxes or a COCO RLE mask.
+A single `box` and any `points` seed the same object. A `mask` seeds one
+object on its own. Each detection in `boxes` seeds a separate object. The block reads
 the visual prompts according to `prompt_mode`, then keeps temporal state
 between prompts. Each re-prompt starts a new session and restarts tracker IDs.
 
@@ -190,7 +198,7 @@ class BlockManifest(WorkflowBlockManifest):
     tracking_mode: TrackingMode = Field(
         default="concept",
         title="Tracking Mode",
-        description="Use `concept` for text prompts. Use `visual` for point or box prompts.",
+        description="Use `concept` for text prompts. Use `visual` for point, box or mask prompts.",
         json_schema_extra={"always_visible": True},
     )
     class_names: Optional[
@@ -226,6 +234,8 @@ class BlockManifest(WorkflowBlockManifest):
             "relevant_for": {"tracking_mode": {"values": ["visual"], "required": True}},
         },
     )
+    box: BoxInput = None
+    mask: MaskInput = None
     boxes: Optional[
         Selector(
             kind=[
@@ -293,14 +303,25 @@ class BlockManifest(WorkflowBlockManifest):
 
     @model_validator(mode="after")
     def validate_tracking_mode(self) -> "BlockManifest":
+        validate_single_object_seed(
+            tracking_mode=self.tracking_mode,
+            box=self.box,
+            mask=self.mask,
+            boxes=self.boxes,
+            points=self.points,
+        )
         if self.tracking_mode == "concept" and self.class_names is None:
             raise ValueError("Concept mode requires `class_names`.")
         if (
             self.tracking_mode == "visual"
             and self.points is None
             and self.boxes is None
+            and self.box is None
+            and self.mask is None
         ):
-            raise ValueError("Visual mode requires `points`, `boxes`, or both.")
+            raise ValueError(
+                "Visual mode requires `points`, `boxes`, `box`, or `mask`."
+            )
         if isinstance(self.points, list):
             normalise_labeled_points(self.points)
         return self
@@ -488,6 +509,8 @@ class SegmentAnything3VideoBlockV1(WorkflowBlock):
         boxes: Optional[Batch[sv.Detections]] = None,
         prompt_mode: PromptMode = "first_frame",
         prompt_interval: int = 30,
+        box: Optional[List[float]] = None,
+        mask: Optional[dict] = None,
     ) -> BlockResult:
         if self._step_execution_mode is not StepExecutionMode.LOCAL:
             raise NotImplementedError(self._REMOTE_EXECUTION_NOT_SUPPORTED_MESSAGE)
@@ -502,6 +525,8 @@ class SegmentAnything3VideoBlockV1(WorkflowBlock):
             tracking_mode=tracking_mode,
             points=points,
             boxes=boxes,
+            box=box,
+            mask=mask,
             prompt_mode=prompt_mode,
             prompt_interval=prompt_interval,
         )
@@ -515,6 +540,8 @@ class SegmentAnything3VideoBlockV1(WorkflowBlock):
         tracking_mode: TrackingMode,
         points: Optional[List[Any]],
         boxes: Optional[Batch[sv.Detections]],
+        box: Optional[List[float]],
+        mask: Optional[dict],
         prompt_mode: PromptMode,
         prompt_interval: int,
     ) -> BlockResult:
@@ -531,6 +558,8 @@ class SegmentAnything3VideoBlockV1(WorkflowBlock):
                 tracking_mode=tracking_mode,
                 points=points,
                 boxes=boxes,
+                box=box,
+                mask=mask,
                 prompt_mode=prompt_mode,
                 prompt_interval=prompt_interval,
             ),
@@ -545,6 +574,8 @@ class SegmentAnything3VideoBlockV1(WorkflowBlock):
         tracking_mode: TrackingMode,
         points: Optional[List[Any]],
         boxes: Optional[Batch[sv.Detections]],
+        box: Optional[List[float]],
+        mask: Optional[dict],
         prompt_mode: PromptMode,
         prompt_interval: int,
     ) -> BlockResult:
@@ -555,6 +586,8 @@ class SegmentAnything3VideoBlockV1(WorkflowBlock):
                 images=images,
                 points=points,
                 boxes=boxes,
+                box=box,
+                mask=mask,
                 prompt_mode=prompt_mode,
                 prompt_interval=prompt_interval,
                 threshold=threshold,
@@ -645,6 +678,8 @@ class SegmentAnything3VideoBlockV1(WorkflowBlock):
         images: Batch[WorkflowImageData],
         points: Optional[List[Any]],
         boxes: Optional[Batch[sv.Detections]],
+        box: Optional[List[float]],
+        mask: Optional[dict],
         prompt_mode: PromptMode,
         prompt_interval: int,
         threshold: float,
@@ -661,7 +696,12 @@ class SegmentAnything3VideoBlockV1(WorkflowBlock):
                 video_id, VideoSessionBookkeeping()
             )
             has_box_prompts = boxes_for_image is not None and len(boxes_for_image) > 0
-            has_prompts = has_box_prompts or bool(point_prompts)
+            has_prompts = (
+                has_box_prompts
+                or bool(point_prompts)
+                or box is not None
+                or mask is not None
+            )
             should_reset, should_prompt = decide_prompt_vs_track(
                 session=session,
                 frame_number=frame_number,
@@ -683,11 +723,14 @@ class SegmentAnything3VideoBlockV1(WorkflowBlock):
                     points=point_prompts,
                     clear_old_prompts=True,
                     frame_idx=frame_number,
+                    **single_object_prompt(box=box, mask=mask, image=single_image),
                 )
                 session.obj_id_metadata = build_obj_id_metadata_from_visual_prompts(
                     obj_ids=obj_ids,
                     box_metas=per_box_meta,
-                    has_point_prompt=bool(point_prompts),
+                    has_point_prompt=bool(point_prompts)
+                    or box is not None
+                    or mask is not None,
                 )
                 session.state_dict = new_state
                 session.frames_since_prompt = 0
