@@ -43,6 +43,7 @@ from inference_server.legacy.bridge import (
     _cache_auth_applies,
     is_pretrained_image_embedding_model,
     legacy_task_type,
+    registry_id_for,
     request_alias_for,
     requested_model_id_for,
     resolved_model_for,
@@ -263,10 +264,39 @@ _GAZE_DEPRECATION_BODY = {
     "replacement": None,
     "reason": "MediaPipe dependency removed from inference; endpoint is a 410 stub.",
 }
+_OCR_ROUTE_OPTIONS: dict[str, dict[str, Any]] = {
+    "easy_ocr": {
+        "structured": True,
+        "generate_bounding_boxes": True,
+        "class_from_text": True,
+        "params": {"confidence": 0.0},
+    },
+    "trocr": {"structured": False},
+    "pp_ocr": {
+        "structured": True,
+        "generate_bounding_boxes": True,
+        "class_from_text": True,
+    },
+}
+_OCR_FAMILY_ROUTERS = {
+    "easy_ocr": easy_ocr_router,
+    "trocr": trocr_router,
+    "pp_ocr": pp_ocr_router,
+}
 
 
 def get_bridge(request: Request) -> LegacyModelBridge:
     return request.app.state.legacy_bridge
+
+
+def _router_group_enabled(group_router: APIRouter) -> bool:
+    enabled = any(
+        any(getattr(configuration, name) for name in flag_names)
+        for flag_names, candidate in _CORE_MODEL_ROUTER_GROUPS
+        if candidate is group_router
+    )
+
+    return enabled
 
 
 def include_legacy_routers(app: FastAPI) -> None:
@@ -284,8 +314,8 @@ def include_legacy_routers(app: FastAPI) -> None:
     ):
         app.include_router(lmm_router)
     if configuration.CORE_MODELS_ENABLED:
-        for flag_names, group_router in _CORE_MODEL_ROUTER_GROUPS:
-            if any(getattr(configuration, name) for name in flag_names):
+        for _, group_router in _CORE_MODEL_ROUTER_GROUPS:
+            if _router_group_enabled(group_router):
                 app.include_router(group_router)
     if configuration.LEGACY_CONTROL_PLANE_ROUTES_ENABLED:
         if not hosted:
@@ -1185,6 +1215,12 @@ async def legacy_infer_from_request(
     request_image = await _catch_all_image(request, image, image_type)
     if not countinference and not service_secret_is_valid(service_secret):
         raise MissingServiceSecretError()
+    ocr_family = registry_id_for(model_id).partition("/")[0]
+    if ocr_family in _OCR_FAMILY_ROUTERS and not _router_group_enabled(
+        _OCR_FAMILY_ROUTERS[ocr_family]
+    ):
+        raise LegacyHTTPError(500, SERVICE_MISCONFIGURATION_MESSAGE)
+
     route = await bridge.resolve(
         model_id, resolved_key, row_key=model_id, path=request.scope["path"]
     )
@@ -1270,6 +1306,21 @@ async def legacy_infer_from_request(
                 content=stub_response.visualization, media_type="image/jpeg"
             )
         return orjson_response(stub_response)
+
+    ocr_options = _OCR_ROUTE_OPTIONS.get(ocr_family)
+    if ocr_options is not None and format != "image":
+        http_response = await _infer_ocr(
+            inference_request,
+            bridge,
+            route,
+            resolved_key,
+            ocr_family,
+            keep_parent_id=False,
+            active_learning_eligible=True,
+            **ocr_options,
+        )
+
+        return http_response
 
     return await _infer_and_repack(
         inference_request,
@@ -1409,7 +1460,41 @@ async def _run_ocr(
     route, _, api_key = await _resolve_core_model(
         request, inference_request, bridge, core
     )
-    payloads, is_batch = await _load_images(inference_request, bridge, route, api_key)
+    http_response = await _infer_ocr(
+        inference_request,
+        bridge,
+        route,
+        api_key,
+        core,
+        keep_parent_id=True,
+        structured=structured,
+        generate_bounding_boxes=generate_bounding_boxes,
+        class_from_text=class_from_text,
+        constant_confidence=constant_confidence,
+        params=params,
+    )
+
+    return http_response
+
+
+async def _infer_ocr(
+    inference_request,
+    bridge: LegacyModelBridge,
+    route: Route,
+    api_key: Optional[str],
+    core: str,
+    *,
+    keep_parent_id: bool,
+    structured: bool,
+    generate_bounding_boxes: Optional[bool] = None,
+    class_from_text: bool = False,
+    constant_confidence: Optional[float] = None,
+    params: Optional[dict] = None,
+    active_learning_eligible: bool = False,
+) -> Response:
+    images, is_batch = as_image_list(inference_request.image)
+    with bridge.image_load_usage(route, api_key, len(images)):
+        payloads = await load_request_images(images, ndarray_ok=bridge.accepts_ndarray)
     started = time.perf_counter()
     predictions = await bridge.infer(
         route,
@@ -1441,7 +1526,18 @@ async def _run_ocr(
             response.resolved_model = resolved_model_for(route)
         responses.append(response)
     pingback.record_inference(route.registry_id, inference_request, responses)
-    return orjson_response(responses if is_batch else responses[0], keep_parent_id=True)
+    http_response = orjson_response(
+        responses if is_batch else responses[0], keep_parent_id=keep_parent_id
+    )
+    await register_inference(
+        inference_request,
+        task_type=legacy_task_type(route, route.registry_id),
+        payloads=payloads,
+        responses=responses,
+        eligible=active_learning_eligible,
+    )
+
+    return http_response
 
 
 async def _run_open_vocabulary_detection(
@@ -1674,10 +1770,7 @@ async def easy_ocr_retrieve_text(
         inference_request,
         bridge,
         "easy_ocr",
-        structured=True,
-        generate_bounding_boxes=True,
-        class_from_text=True,
-        params={"confidence": 0.0},
+        **_OCR_ROUTE_OPTIONS["easy_ocr"],
     )
 
 
@@ -1694,7 +1787,9 @@ async def trocr_retrieve_text(
     inference_request: TrOCRInferenceRequest,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Response:
-    return await _run_ocr(request, inference_request, bridge, "trocr", structured=False)
+    return await _run_ocr(
+        request, inference_request, bridge, "trocr", **_OCR_ROUTE_OPTIONS["trocr"]
+    )
 
 
 @pp_ocr_router.post(
@@ -1715,9 +1810,7 @@ async def pp_ocr_retrieve_text(
         inference_request,
         bridge,
         "pp_ocr",
-        structured=True,
-        generate_bounding_boxes=True,
-        class_from_text=True,
+        **_OCR_ROUTE_OPTIONS["pp_ocr"],
     )
 
 
