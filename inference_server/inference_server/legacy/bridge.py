@@ -43,6 +43,7 @@ from inference_server.gateway import (
     ReloadAfterEvictionError,
     loaded_model_entries,
 )
+from inference_server.hosted.assume_identity import enforce_credits_verification
 from inference_server.legacy.common import (
     ImagePayload,
     _url_fetch_error,
@@ -1840,10 +1841,12 @@ class SyncLegacyBridge:
 
     async def _with_scope(self, coro, call) -> Any:
         token = _USAGE_CALL.set(call)
+        enforce_token = enforce_credits_verification.set(True)
         try:
             with self._bound_usage():
                 return await coro
         finally:
+            enforce_credits_verification.reset(enforce_token)
             _USAGE_CALL.reset(token)
 
 

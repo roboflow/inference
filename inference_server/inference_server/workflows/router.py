@@ -244,6 +244,8 @@ async def infer_from_predefined_workflow(
     workflow_id: str,
     workflow_request: PredefinedWorkflowInferenceRequest,
     background_tasks: BackgroundTasks,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
 ) -> Response:
     api_key = resolve_api_key(request, None, workflow_request.api_key)
     profiler = execution.make_profiler(workflow_request.enable_profiling)
@@ -290,6 +292,8 @@ async def infer_from_workflow(
     request: Request,
     workflow_request: WorkflowSpecificationInferenceRequest,
     background_tasks: BackgroundTasks,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
 ) -> Response:
     api_key = resolve_api_key(request, None, workflow_request.api_key)
     return await _run_workflow(

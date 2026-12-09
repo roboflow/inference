@@ -459,6 +459,8 @@ async def registry(bridge: LegacyModelBridge = Depends(get_bridge)):
 async def model_add(
     request: Request,
     add_model_request: AddModelRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ):
     api_key = resolve_api_key(
@@ -717,6 +719,8 @@ async def _infer_and_repack(
 async def infer_object_detection(
     request: Request,
     inference_request: ObjectDetectionInferenceRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Response:
     return await _run_cv_inference(
@@ -744,6 +748,8 @@ async def infer_object_detection(
 async def infer_instance_segmentation(
     request: Request,
     inference_request: InstanceSegmentationInferenceRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Response:
     return await _run_cv_inference(
@@ -771,6 +777,8 @@ async def infer_instance_segmentation(
 async def infer_semantic_segmentation(
     request: Request,
     inference_request: SemanticSegmentationInferenceRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Response:
     inference_request.response_mask_format = "base64_png"
@@ -942,6 +950,8 @@ async def _embed_images(
 async def infer_keypoints(
     request: Request,
     inference_request: KeypointsDetectionInferenceRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Response:
     return await _run_cv_inference(
@@ -1041,7 +1051,11 @@ def _parse_legacy_class_filter(class_filter: Optional[str]) -> Optional[List[str
 @sam3_3d_router.post("/sam3_3d/infer")
 @with_legacy_errors
 @report_request_usage
-async def infer_sam3_3d(request: Request) -> Response:
+async def infer_sam3_3d(
+    request: Request,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
+) -> Response:
     try:
         sam3_3d_request = Sam3_3D_Objects_InferenceRequest.model_validate(
             await request.json()
@@ -1067,6 +1081,8 @@ async def infer_sam3_3d(request: Request) -> Response:
 async def infer_owlv2(
     request: Request,
     inference_request: Union[OwlV2InferenceRequest, OwlV2TextInferenceRequest],
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Any:
     if isinstance(inference_request, OwlV2TextInferenceRequest):
@@ -1665,6 +1681,8 @@ async def _run_few_shot_detection(
 async def clip_embed_image(
     request: Request,
     inference_request: ClipImageEmbeddingRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Any:
     return await _run_embedding(request, inference_request, bridge, "clip")
@@ -1681,6 +1699,8 @@ async def clip_embed_image(
 async def clip_embed_text(
     request: Request,
     inference_request: ClipTextEmbeddingRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Any:
     return await _run_embedding(request, inference_request, bridge, "clip")
@@ -1697,6 +1717,8 @@ async def clip_embed_text(
 async def clip_compare(
     request: Request,
     inference_request: ClipCompareRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Any:
     return await _run_embedding(request, inference_request, bridge, "clip")
@@ -1713,6 +1735,8 @@ async def clip_compare(
 async def perception_encoder_embed_image(
     request: Request,
     inference_request: PerceptionEncoderImageEmbeddingRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Any:
     return await _run_embedding(
@@ -1731,6 +1755,8 @@ async def perception_encoder_embed_image(
 async def perception_encoder_embed_text(
     request: Request,
     inference_request: PerceptionEncoderTextEmbeddingRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Any:
     return await _run_embedding(
@@ -1749,6 +1775,8 @@ async def perception_encoder_embed_text(
 async def perception_encoder_compare(
     request: Request,
     inference_request: PerceptionEncoderCompareRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Any:
     return await _run_embedding(
@@ -1767,6 +1795,8 @@ async def perception_encoder_compare(
 async def doctr_retrieve_text(
     request: Request,
     inference_request: DoctrOCRInferenceRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Response:
     return await _run_ocr(
@@ -1790,6 +1820,8 @@ async def doctr_retrieve_text(
 async def easy_ocr_retrieve_text(
     request: Request,
     inference_request: EasyOCRInferenceRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Response:
     return await _run_ocr(
@@ -1812,6 +1844,8 @@ async def easy_ocr_retrieve_text(
 async def trocr_retrieve_text(
     request: Request,
     inference_request: TrOCRInferenceRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Response:
     return await _run_ocr(
@@ -1830,6 +1864,8 @@ async def trocr_retrieve_text(
 async def pp_ocr_retrieve_text(
     request: Request,
     inference_request: PPOCRInferenceRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Response:
     return await _run_ocr(
@@ -1855,6 +1891,8 @@ async def pp_ocr_retrieve_text(
 async def yolo_world_infer(
     request: Request,
     inference_request: YOLOWorldInferenceRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Any:
     raise LegacyHTTPError(404, _YOLO_WORLD_UNSUPPORTED_MESSAGE)
@@ -1873,6 +1911,8 @@ async def yolo_world_infer(
 async def grounding_dino_infer(
     request: Request,
     inference_request: GroundingDINOInferenceRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Any:
     return await _run_open_vocabulary_detection(
@@ -2433,6 +2473,8 @@ async def _run_interactive_segmentation(
 async def sam_embed_image(
     request: Request,
     inference_request: SamEmbeddingRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Any:
     response = await _run_interactive_segmentation(
@@ -2463,6 +2505,8 @@ async def sam_embed_image(
 async def sam_segment_image(
     request: Request,
     inference_request: SamSegmentationRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Any:
     return await _run_interactive_segmentation(
@@ -2484,6 +2528,8 @@ async def sam_segment_image(
 async def sam2_embed_image(
     request: Request,
     inference_request: Sam2EmbeddingRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Any:
     return await _run_interactive_segmentation(
@@ -2508,6 +2554,8 @@ async def sam2_embed_image(
 async def sam2_segment_image(
     request: Request,
     inference_request: Sam2SegmentationRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Any:
     return await _run_interactive_segmentation(
@@ -2529,6 +2577,8 @@ async def sam2_segment_image(
 async def sam3_embed_image(
     request: Request,
     inference_request: Sam2EmbeddingRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Any:
     if configuration.SAM3_EXEC_MODE == "remote":
@@ -2563,6 +2613,8 @@ async def sam3_embed_image(
 async def sam3_concept_segment(
     request: Request,
     inference_request: Sam3SegmentationRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     request_source: Optional[str] = Query(
         None, alias="source", description="The source of the inference request"
     ),
@@ -2620,6 +2672,8 @@ async def sam3_concept_segment(
 async def sam3_visual_segment(
     request: Request,
     inference_request: Sam2SegmentationRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     request_source: Optional[str] = Query(
         None, alias="source", description="The source of the inference request"
     ),

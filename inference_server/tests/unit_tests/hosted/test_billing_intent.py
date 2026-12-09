@@ -57,7 +57,7 @@ def test_valid_non_billable_intent_from_query(client, secret):
 def test_valid_non_billable_intent_from_body_and_body_replayed(client, secret):
     payload = {"countinference": False, "service_secret": "s3cret", "v": 1}
 
-    response = client.post("/x", json=payload)
+    response = client.post("/v2/models/infer", json=payload)
 
     assert response.json()["enforce"] is False
     assert json.loads(response.json()["body"]) == payload
@@ -65,7 +65,7 @@ def test_valid_non_billable_intent_from_body_and_body_replayed(client, secret):
 
 def test_body_wins_over_query(client, secret):
     response = client.post(
-        "/x?countinference=false&service_secret=s3cret",
+        "/v2/models/infer?countinference=false&service_secret=s3cret",
         json={"countinference": True},
     )
 

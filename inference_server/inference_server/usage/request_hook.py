@@ -80,7 +80,9 @@ def report_request_usage(fn: Any) -> Any:
     Only a handler with a
     ``source_info`` argument, the catch-all route, reports the request's
     ``source_info`` as the row's service name, unless the query marks it
-    inherited (``source_info_origin=context``). While
+    inherited (``source_info_origin=context``). The billing intent is the
+    handler's typed ``countinference`` argument, never the raw query, so a
+    handler without that argument bills the request. While
     the handler runs, the request's usage scope is bound so nested rows inherit
     its key, billing intent and source tags; a request that opted out of
     billing with a valid service secret forwards the opt-out, and a request
@@ -199,10 +201,7 @@ def _scope_of(
     )
     api_key = resolve_api_key(request, query_api_key, getattr(subject, "api_key", None))
     service_secret = query.get("service_secret")
-    if "countinference" in kwargs:
-        countinference = kwargs["countinference"]
-    else:
-        countinference = query.get("countinference")
+    countinference = kwargs.get("countinference")
     scope = UsageScope(
         collector=collector,
         api_key=api_key,
