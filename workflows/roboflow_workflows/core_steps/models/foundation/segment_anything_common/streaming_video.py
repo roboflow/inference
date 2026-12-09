@@ -52,14 +52,19 @@ SAM3_VISUAL_VIDEO_MODEL_ID = "sam3trackervideo"
 VideoMaskFormat = Literal["polygons", "rle"]
 
 
-class VideoMaskManifest(WorkflowBlockManifest):
-    """Declare the serialized mask format shared by the video trackers."""
+VideoMaskFormatField = Field(
+    default="polygons",
+    description=(
+        "Return the largest contour as points or the full binary mask as COCO RLE. "
+        "Polygon-only downstream inputs require polygons. RLE requires an input "
+        "that accepts rle_instance_segmentation_prediction."
+    ),
+    examples=["polygons", "rle"],
+)
 
-    output_format: VideoMaskFormat = Field(
-        default="polygons",
-        description="Return the largest contour as points or the full binary mask as COCO RLE.",
-        examples=["polygons", "rle"],
-    )
+
+class VideoMaskManifest(WorkflowBlockManifest):
+    """Declare the serialized mask kinds shared by the video trackers."""
 
     polygon_kind: ClassVar[Kind] = INSTANCE_SEGMENTATION_PREDICTION_KIND
     rle_kind: ClassVar[Kind] = RLE_INSTANCE_SEGMENTATION_PREDICTION_KIND

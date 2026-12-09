@@ -36,6 +36,7 @@ from roboflow_workflows.core_steps.common.workload_presets import (
 )
 from roboflow_workflows.core_steps.models.foundation.segment_anything_common.streaming_video import (
     VideoMaskFormat,
+    VideoMaskFormatField,
     VideoSessionBookkeeping,
     build_obj_id_metadata_from_boxes,
     decide_prompt_vs_track,
@@ -195,6 +196,7 @@ class BlockManifest(TensorVideoMaskManifest):
         description="Minimum confidence for emitted masks.",
         examples=[0.0],
     )
+    output_format: VideoMaskFormat = VideoMaskFormatField
 
     @classmethod
     def get_parameters_accepting_batches(cls) -> List[str]:

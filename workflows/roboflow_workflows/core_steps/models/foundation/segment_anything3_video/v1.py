@@ -36,6 +36,7 @@ from roboflow_workflows.core_steps.models.foundation.segment_anything_common.str
     SAM3_CONCEPT_VIDEO_MODEL_ID,
     SAM3_VISUAL_VIDEO_MODEL_ID,
     VideoMaskFormat,
+    VideoMaskFormatField,
     VideoMaskManifest,
     VideoSessionBookkeeping,
     build_obj_id_metadata_from_visual_prompts,
@@ -286,10 +287,13 @@ class BlockManifest(VideoMaskManifest):
         description=(
             "Minimum confidence for emitted masks. Concept mode uses the "
             "SAM3 detection score. Visual mode filters on prompt confidence and "
-            "reports the tracker's object-presence probability when available."
+            "reports the tracker's object-presence probability when available. "
+            "For an emitted mask this score is between 0.5 and 1. A lost object "
+            "is absent from predictions."
         ),
         examples=[0.5],
     )
+    output_format: VideoMaskFormat = VideoMaskFormatField
 
     @model_validator(mode="after")
     def validate_tracking_mode(self) -> "BlockManifest":

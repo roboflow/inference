@@ -384,9 +384,9 @@ def serialize_wildcard_kind(value: Any) -> Any:
     elif isinstance(value, list):
         value = serialize_list(elements=value)
     elif isinstance(value, sv.Detections):
-        if (
-            value.metadata.get(SERIALISE_RLE_KEY) is True
-            and value.data.get(RLE_MASK_KEY_IN_SV_DETECTIONS) is not None
+        if value.metadata.get(SERIALISE_RLE_KEY) is True and (
+            value.mask is not None
+            or value.data.get(RLE_MASK_KEY_IN_SV_DETECTIONS) is not None
         ):
             return serialise_rle_sv_detections(detections=value)
         value = serialise_sv_detections(detections=value)
@@ -456,7 +456,16 @@ def serialise_sv_detections_for_transport(detections: sv.Detections) -> dict:
 
 
 def serialise_rle_sv_detections(detections: sv.Detections) -> dict:
-    rle_masks = detections.data.get(RLE_MASK_KEY_IN_SV_DETECTIONS)
+    if (
+        detections.metadata.get(SERIALISE_RLE_KEY) is True
+        and detections.mask is not None
+    ):
+        # Downstream steps can edit the dense mask after the tracker encoded it.
+        from roboflow_workflows.core_steps.common.utils import dense_masks_to_coco_rle
+
+        rle_masks = dense_masks_to_coco_rle(detections.mask)
+    else:
+        rle_masks = detections.data.get(RLE_MASK_KEY_IN_SV_DETECTIONS)
     if rle_masks is None:
         raise ValueError(
             "No RLE masks found in detections.data['rle_mask']. "

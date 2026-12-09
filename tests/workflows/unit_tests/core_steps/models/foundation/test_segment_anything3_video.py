@@ -13,6 +13,9 @@ import supervision as sv
 import torch
 
 from inference.core.workflows.core_steps.common.entities import StepExecutionMode
+from inference.core.workflows.core_steps.common.serializers_tensor import (
+    serialize_wildcard_kind,
+)
 from inference.core.workflows.core_steps.models.foundation.segment_anything3_video import (
     v1 as sam3_video_module,
 )
@@ -1024,31 +1027,44 @@ def test_sam3_visual_mode_row_is_attributed_to_the_visual_model():
 
 
 @pytest.mark.parametrize(
-    "block_factory",
-    [_make_visual_block_with_fake_model, _make_tensor_visual_block_with_fake_model],
+    ("block_factory", "box_factory"),
+    [
+        (_make_visual_block_with_fake_model, _make_box_detections),
+        (_make_tensor_visual_block_with_fake_model, _make_tensor_box_detections),
+    ],
     ids=["numpy", "tensor"],
 )
-def test_visual_confidence_follows_frame_presence_with_prompt_threshold(block_factory):
+def test_visual_confidence_follows_frame_presence_with_prompt_threshold(
+    block_factory, box_factory
+):
     block, model = block_factory()
-    masks = np.ones((1, 3, 4), dtype=bool)
-    ids = np.array([7])
-    model.prompt = MagicMock(return_value=(masks, ids, {"object_scores": {7: 0.95}}))
+    masks = np.ones((2, 120, 160), dtype=bool)
+    one_missing = masks.copy()
+    one_missing[1] = False
+    ids = np.array([7, 3])
+    model.prompt = MagicMock(
+        return_value=(masks, ids, {"object_scores": {3: 0.93, 7: 0.95}})
+    )
     model.track = MagicMock(
         side_effect=[
-            (masks, ids, {"object_scores": {7: 0.2}}),
-            (masks, ids, {"object_scores": {7: 0.7}}),
+            (one_missing, ids, {"object_scores": {3: 0.2, 7: 0.61}}),
+            (masks, ids[::-1], {"object_scores": {7: 0.78, 3: 0.67}}),
         ]
     )
-
+    boxes = box_factory()
     predictions = block.run(
-        images=[_make_frame(frame_number=i, shape=(3, 4, 3)) for i in range(3)],
+        images=[_make_frame(frame_number=i) for i in range(3)],
         class_names=None,
         model_id="sam3video",
         tracking_mode="visual",
+        boxes=[boxes] * 3,
         points=[{"x": 1, "y": 1, "positive": True}],
         threshold=0.9,
     )
 
-    assert [
-        p["predictions"].confidence.tolist()[0] for p in predictions
-    ] == pytest.approx([0.95, 0.2, 0.7])
+    expected_by_frame = [{7: 0.95, 3: 0.93}, {7: 0.61}, {3: 0.67, 7: 0.78}]
+    for row, expected in zip(predictions, expected_by_frame, strict=True):
+        objects = serialize_wildcard_kind(row["predictions"])["predictions"]
+        assert {
+            obj["tracker_id"]: obj["confidence"] for obj in objects
+        } == pytest.approx(expected)

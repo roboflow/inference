@@ -21,6 +21,7 @@ from roboflow_workflows.core_steps.models.foundation.segment_anything3_video imp
 from roboflow_workflows.core_steps.models.foundation.segment_anything3_video import (
     v1_tensor as sam3_tensor,
 )
+from roboflow_workflows.execution_engine.core import ExecutionEngine
 
 from tests.workflows.unit_tests.core_steps.models.foundation.test_segment_anything3_video import (
     _make_box_detections,
@@ -95,3 +96,85 @@ def test_video_mask_wire_format(tensor, tracker, output_format, monkeypatch):
             (5, 5),
             (5, 1),
         }
+
+
+def test_numpy_wildcard_rle_reflects_downstream_mask_edit():
+    from roboflow_workflows.core_steps.models.foundation.segment_anything_common.streaming_video import (
+        prepare_rle_output,
+    )
+
+    detections = _make_box_detections()
+    masks = np.zeros((1, 8, 12), dtype=bool)
+    masks[:, 1:4, 1:4] = True
+    detections.mask = masks
+    prepare_rle_output(detections)
+    detections.mask[:, 5:7, 8:10] = True
+
+    (prediction,) = serializers.serialize_wildcard_kind(detections)["predictions"]
+    np.testing.assert_array_equal(mask_utils.decode(prediction["rle_mask"]), masks[0])
+
+
+@pytest.mark.parametrize("module", [sam2, sam2_tensor, sam3, sam3_tensor])
+def test_tracker_manifest_appends_output_format(module):
+    properties = list(module.BlockManifest.model_json_schema()["properties"])
+    assert properties.index("output_format") > properties.index("threshold")
+
+
+@pytest.mark.parametrize("module", [sam2, sam2_tensor, sam3, sam3_tensor])
+def test_tracker_manifest_advertises_both_mask_kinds(module):
+    (output,) = module.BlockManifest.describe_outputs()
+    assert output.name == "predictions"
+    assert output.kind == [
+        module.BlockManifest.polygon_kind,
+        module.BlockManifest.rle_kind,
+    ]
+
+
+def test_compiled_workflow_serializes_video_masks_as_rle(monkeypatch):
+    mask = np.ones((5, 7), dtype=bool)
+    mask[2, 3] = False
+    model = MagicMock()
+    model.prompt.return_value = mask[None], np.array([3]), {}
+    for module in (sam3, sam3_tensor):
+        monkeypatch.setattr(
+            module.SegmentAnything3VideoBlockV1,
+            "_get_model",
+            lambda self, model_id: model,
+        )
+    step = {
+        "type": "roboflow_core/sam3_video@v1",
+        "name": "track",
+        "images": "$inputs.image",
+        "tracking_mode": "visual",
+        "points": [{"x": 1, "y": 1, "positive": True}],
+        "output_format": "rle",
+    }
+    engine = ExecutionEngine.init(
+        workflow_definition={
+            "version": "1.0",
+            "inputs": [{"type": "WorkflowImage", "name": "image"}],
+            "steps": [step],
+            "outputs": [
+                {
+                    "type": "JsonField",
+                    "name": "result",
+                    "selector": "$steps.track.predictions",
+                }
+            ],
+        },
+        init_parameters={
+            "workflows_core.model_manager": MagicMock(),
+            "workflows_core.api_key": None,
+            "workflows_core.step_execution_mode": StepExecutionMode.LOCAL,
+        },
+    )
+    try:
+        frame = _make_frame(shape=(*mask.shape, 3))
+        (row,) = engine.run(
+            runtime_parameters={"image": [frame]}, serialize_results=True
+        )
+    finally:
+        engine.close()
+    (prediction,) = row["result"]["predictions"]
+    assert "points" not in prediction
+    np.testing.assert_array_equal(mask_utils.decode(prediction["rle_mask"]), mask)
