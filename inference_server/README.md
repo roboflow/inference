@@ -179,7 +179,12 @@ Legacy routes instead take an API key
 from, in order, the `api_key` query parameter, the `Authorization: Bearer`
 header, the request body, then the `API_KEY` / `ROBOFLOW_API_KEY` env vars,
 and are authorised per model by the Roboflow registry rather than by a single
-workspace check.
+workspace check. On the local `/sam3/embed_image`, `/sam3/concept_segment` and
+`/sam3/visual_segment` routes the body key is not used for model access or for
+loading weights: access is checked with the query or header key, and weights
+load with it or the env key. With `MODELS_CACHE_AUTH_ENABLED` off, a model that
+is already loaded keeps the order above for its check, and core `sam3/` ids are
+checked with the load key.
 
 A few legacy behaviours are not (yet) available here:
 

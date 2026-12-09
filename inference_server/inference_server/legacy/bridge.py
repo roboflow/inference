@@ -585,7 +585,10 @@ class LegacyModelBridge:
         alias: Optional[str] = None,
         instance: str = "",
         report_canonical_model_id: bool = False,
+        load_api_key: Optional[str] = None,
     ) -> Route:
+        if load_api_key is None:
+            load_api_key = api_key
         model_registry_id = _plain_registry_id(model_id)
         registry_id = routing_key(model_registry_id, instance)
         reported_model_id = registration_key(
@@ -627,13 +630,13 @@ class LegacyModelBridge:
             _ensure_model_supported_on_this_deployment(model_registry_id, stat)
             if LEGACY_OFFLINE_MODE:
                 try:
-                    await self.ensure_loaded(route, api_key)
+                    await self.ensure_loaded(route, load_api_key)
                 except LegacyHTTPError as error:
                     raise LegacyHTTPError(
                         404, f"Model {model_id} not available offline"
                     ) from error
             else:
-                await self.ensure_loaded(route, api_key)
+                await self.ensure_loaded(route, load_api_key)
         except (Exception, asyncio.CancelledError):
             self._hold_pending_request(row_key, path, alias)
             raise
@@ -811,6 +814,7 @@ class LegacyModelBridge:
         model_monitoring: bool = True,
         record: bool = True,
         runs_per_image: bool = False,
+        load_api_key: Optional[str] = None,
     ) -> list[Any]:
         try:
             results, _model_durations = await self._infer(
@@ -822,6 +826,7 @@ class LegacyModelBridge:
                 model_monitoring=model_monitoring,
                 record=record,
                 runs_per_image=runs_per_image,
+                load_api_key=load_api_key,
             )
         finally:
             self._record_cold_starts(route.registry_id)
@@ -839,8 +844,11 @@ class LegacyModelBridge:
         model_monitoring: bool,
         record: bool,
         runs_per_image: bool = False,
+        load_api_key: Optional[str] = None,
     ) -> tuple[list[Any], list[Optional[float]]]:
-        await self.ensure_loaded(route, api_key)
+        if load_api_key is None:
+            load_api_key = api_key
+        await self.ensure_loaded(route, load_api_key)
         started = time.perf_counter()
         try:
             with measure_inference(
@@ -974,6 +982,7 @@ class LegacyModelBridge:
         *,
         model_monitoring: bool = True,
         record: bool = True,
+        load_api_key: Optional[str] = None,
     ) -> Any:
         results = await self.infer(
             route,
@@ -983,6 +992,7 @@ class LegacyModelBridge:
             params,
             model_monitoring=model_monitoring,
             record=record,
+            load_api_key=load_api_key,
         )
         return results[0]
 

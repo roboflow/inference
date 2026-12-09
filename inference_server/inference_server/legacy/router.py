@@ -28,6 +28,7 @@ from inference_server import (
     server_identity,
     telemetry,
 )
+from inference_server.auth import extract_bearer
 from inference_server.dependencies import get_model_manager
 from inference_server.hosted.common import service_secret_is_valid
 from inference_server.legacy.action_recognition import (
@@ -39,6 +40,7 @@ from inference_server.legacy.active_learning_registration import register_infere
 from inference_server.legacy.bridge import (
     LegacyModelBridge,
     Route,
+    _cache_auth_applies,
     is_pretrained_image_embedding_model,
     legacy_task_type,
     request_alias_for,
@@ -2119,18 +2121,46 @@ def _sam3_visual_remote_payload(inference_request: Sam2SegmentationRequest) -> d
     return payload
 
 
+def _sam3_model_api_keys(
+    request: Request,
+    model_id: str,
+    *,
+    body_api_key: Optional[str],
+    bridge: LegacyModelBridge,
+) -> tuple[Optional[str], str]:
+    query_key = request.query_params.get("api_key")
+    load_api_key = resolve_api_key(request, query_key, None) or ""
+    access_api_key = query_key or None
+    if access_api_key is None and configuration.ALLOW_API_KEY_FROM_HEADERS:
+        access_api_key = extract_bearer(request.headers.get("authorization", ""))
+    if not _cache_auth_applies():
+        if model_id in bridge:
+            access_api_key = resolve_api_key(request, query_key, body_api_key)
+        elif model_id.partition("/")[0] == "sam3":
+            access_api_key = load_api_key
+
+    return access_api_key or None, load_api_key
+
+
 async def _run_interactive_segmentation(
     request: Request,
     inference_request,
     bridge: LegacyModelBridge,
     model_id: str,
+    *,
+    model_api_keys: Optional[tuple[Optional[str], str]] = None,
 ) -> Any:
     api_key = resolve_api_key(
         request, request.query_params.get("api_key"), inference_request.api_key
     )
     inference_request.api_key = api_key
+    access_api_key, load_api_key = model_api_keys or (api_key, None)
     route = await bridge.resolve(
-        model_id, api_key, row_key=model_id, path=request.scope["path"]
+        model_id,
+        access_api_key,
+        row_key=model_id,
+        path=request.scope["path"],
+        load_api_key=load_api_key,
     )
     bridge.record_request(route, model_id, request.scope["path"])
     action = resolve_request_action(route, inference_request)
@@ -2142,7 +2172,12 @@ async def _run_interactive_segmentation(
     started = time.perf_counter()
     if image is None:
         prediction = await bridge.infer_params_only(
-            route, api_key, action, params, model_monitoring=model_monitoring
+            route,
+            api_key,
+            action,
+            params,
+            model_monitoring=model_monitoring,
+            load_api_key=load_api_key,
         )
     else:
         images, _ = as_image_list(image)
@@ -2158,6 +2193,7 @@ async def _run_interactive_segmentation(
                 payloads,
                 params,
                 model_monitoring=model_monitoring,
+                load_api_key=load_api_key,
             )
         )[0]
     elapsed = time.perf_counter() - started
@@ -2289,7 +2325,16 @@ async def sam3_embed_image(
             status_code=501, detail=SAM3_EMBEDDING_REMOTE_UNSUPPORTED_MESSAGE
         )
     return await _run_interactive_segmentation(
-        request, inference_request, bridge, SAM3_INTERACTIVE_MODEL_ID
+        request,
+        inference_request,
+        bridge,
+        SAM3_INTERACTIVE_MODEL_ID,
+        model_api_keys=_sam3_model_api_keys(
+            request,
+            SAM3_INTERACTIVE_MODEL_ID,
+            body_api_key=inference_request.api_key,
+            bridge=bridge,
+        ),
     )
 
 
@@ -2337,7 +2382,16 @@ async def sam3_concept_segment(
             SAM3_CONCEPT_REMOTE_FAILURE_MESSAGE,
         )
     return await _run_interactive_segmentation(
-        request, inference_request, bridge, inference_request.model_id
+        request,
+        inference_request,
+        bridge,
+        inference_request.model_id,
+        model_api_keys=_sam3_model_api_keys(
+            request,
+            inference_request.model_id,
+            body_api_key=inference_request.api_key,
+            bridge=bridge,
+        ),
     )
 
 
@@ -2382,5 +2436,14 @@ async def sam3_visual_segment(
             SAM3_VISUAL_REMOTE_FAILURE_MESSAGE,
         )
     return await _run_interactive_segmentation(
-        request, inference_request, bridge, SAM3_INTERACTIVE_MODEL_ID
+        request,
+        inference_request,
+        bridge,
+        SAM3_INTERACTIVE_MODEL_ID,
+        model_api_keys=_sam3_model_api_keys(
+            request,
+            SAM3_INTERACTIVE_MODEL_ID,
+            body_api_key=inference_request.api_key,
+            bridge=bridge,
+        ),
     )
