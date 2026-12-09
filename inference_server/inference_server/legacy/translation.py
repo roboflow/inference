@@ -625,9 +625,7 @@ def repack_semantic_segmentation_response(
 ) -> SemanticSegmentationInferenceResponse:
     segmentation = unwrap_single_prediction(prediction)
     segmentation_map = np.asarray(segmentation.segmentation_map).astype(np.uint8)
-    confidence_map = (np.asarray(segmentation.confidence, dtype=float) * 255).astype(
-        np.uint8
-    )
+    confidence_map = (np.asarray(segmentation.confidence) * 255).astype(np.uint8)
     class_map = {str(i): name for i, name in enumerate(class_names or [])}
     width, height = dims
     response_image = InferenceResponseImage(width=width, height=height)
