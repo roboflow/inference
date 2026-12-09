@@ -395,7 +395,7 @@ DEFAULT_IOU_THRESHOLD = 0.3
 DEFAULT_MAX_CANDIDATES = 3000
 DEFAULT_MAX_DETECTIONS = 300
 MAX_DETECTIONS = get_integer_from_env("MAX_DETECTIONS", default=300)
-ALLOW_ORIGINS = [o for o in os.environ.get("ALLOW_ORIGINS", "*").split(",") if o]
+ALLOW_ORIGINS = os.environ.get("ALLOW_ORIGINS", "*").split(",")
 DEFAULT_API_KEY = (
     os.environ.get("ROBOFLOW_API_KEY") or os.environ.get("API_KEY") or None
 )
