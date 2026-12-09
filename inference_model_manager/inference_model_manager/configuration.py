@@ -12,6 +12,7 @@ moment.
 
 import math
 import os
+import warnings
 from typing import Optional
 
 from inference_models.models.auto_loaders.entities import BackendType
@@ -72,6 +73,14 @@ DISABLED_INFERENCE_MODELS_BACKENDS = set(
         values=os.getenv("DISABLED_INFERENCE_MODELS_BACKENDS", "")
     )
 )
+if "mediapipe" in DISABLED_INFERENCE_MODELS_BACKENDS:
+    warnings.warn(
+        "`mediapipe` backend got deprecated and is ignored in "
+        "`DISABLED_INFERENCE_MODELS_BACKENDS` - please remove it from your configuration.",
+        category=FutureWarning,
+        stacklevel=1,
+    )
+    DISABLED_INFERENCE_MODELS_BACKENDS.discard("mediapipe")
 if not DISABLED_INFERENCE_MODELS_BACKENDS.issubset(VALID_INFERENCE_MODELS_BACKENDS):
     raise ValueError(
         "Invalid value of `DISABLED_INFERENCE_MODELS_BACKENDS` variable - each enlisted "

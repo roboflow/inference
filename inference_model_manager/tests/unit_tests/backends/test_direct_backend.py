@@ -183,7 +183,7 @@ class TestDisabledBackendsConfiguration:
 
     def test_unknown_backend_is_rejected(self, monkeypatch):
         with pytest.raises(ValueError, match="DISABLED_INFERENCE_MODELS_BACKENDS"):
-            self._reload(monkeypatch, "mediapipe")
+            self._reload(monkeypatch, "not-a-backend")
 
 
 class TestResolvedModelInStats:
