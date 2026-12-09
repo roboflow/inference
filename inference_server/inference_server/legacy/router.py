@@ -1918,6 +1918,8 @@ async def _run_depth_estimation(
     response.inference_id = inference_request.id
     response.resolved_model = resolved_model_for(route)
     pingback.record_inference(route.registry_id, inference_request, response)
+    response.time = None
+    response.inference_id = None
     return response
 
 
