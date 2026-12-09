@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import copy
 import hashlib
 import io
 import json
@@ -36,10 +37,12 @@ from inference_server.legacy.entities import (
     KeypointsDetectionInferenceResponse,
     KeypointsPrediction,
     LMMInferenceResponse,
+    MaskCoordinateMetadata,
     MultiLabelClassificationInferenceResponse,
     ObjectDetectionInferenceResponse,
     ObjectDetectionPrediction,
     OCRInferenceResponse,
+    OwlV2TextInferenceRequest,
     PerceptionEncoderCompareResponse,
     PerceptionEncoderEmbeddingResponse,
     Sam2EmbeddingResponse,
@@ -69,6 +72,12 @@ _IGNORED_DETECTION_OPTIONS = (
     ("tradeoff_factor", 0.0),
     ("max_candidates", 3000),
     ("fix_batch_size", False),
+)
+_MASK_DECODE_MODES = ("accurate", "fast", "tradeoff")
+_MASK_DECODE_MODE_TO_RESOLUTION_FACTOR = {"accurate": 1.0, "fast": 0.0}
+INVALID_MASK_DECODE_ARGUMENT_MESSAGE = (
+    "Invalid mask decode argument sent. tradeoff_factor must be in [0.0, 1.0], "
+    "mask_decode_mode: must be one of ['accurate', 'fast', 'tradeoff']"
 )
 _CONFIDENCE_ONLY_TASK_TYPES = frozenset(
     [
@@ -170,6 +179,45 @@ def require_feature_vector_output(output_type: str) -> None:
         )
 
 
+def ensure_mask_decode_arguments_valid(request: Any) -> None:
+    """Reject a mask decode mode or tradeoff factor the legacy server refuses.
+
+    Args:
+        request: Inference request carrying the optional mask decode fields.
+
+    Raises:
+        LegacyHTTPError: If the mode is unknown, or the factor is outside
+            [0, 1] while the mode is ``tradeoff``.
+    """
+    mode = getattr(request, "mask_decode_mode", None)
+    if mode is None:
+        return
+
+    if mode not in _MASK_DECODE_MODES:
+        raise LegacyHTTPError(400, INVALID_MASK_DECODE_ARGUMENT_MESSAGE)
+
+    if mode != "tradeoff":
+        return
+
+    factor = getattr(request, "tradeoff_factor", None)
+    if factor is not None and not 0.0 <= float(factor) <= 1.0:
+        raise LegacyHTTPError(400, INVALID_MASK_DECODE_ARGUMENT_MESSAGE)
+
+
+def _masks_resolution_factor(request: Any) -> float:
+    mode = getattr(request, "mask_decode_mode", None)
+    if mode is None:
+        return 1.0
+
+    if mode in _MASK_DECODE_MODE_TO_RESOLUTION_FACTOR:
+        return _MASK_DECODE_MODE_TO_RESOLUTION_FACTOR[mode]
+
+    factor = getattr(request, "tradeoff_factor", None)
+    resolution_factor = 0.0 if factor is None else float(factor)
+
+    return resolution_factor
+
+
 def ensure_request_supported(model_id: str, request: Any, route: Route) -> None:
     ignored = {
         name: getattr(request, name, default)
@@ -223,6 +271,10 @@ def build_task_params(task_type: str, action: str, request: Any, route: Route) -
     class_agnostic_nms = getattr(request, "class_agnostic_nms", None)
     if class_agnostic_nms is not None:
         params["class_agnostic_nms"] = bool(class_agnostic_nms)
+    if task_type == "instance-segmentation" and getattr(
+        request, "allow_reduced_mask_resolution", False
+    ):
+        params["masks_resolution_factor"] = _masks_resolution_factor(request)
     if task_type == "keypoint-detection":
         keypoint_confidence = getattr(request, "keypoint_confidence", None)
         if keypoint_confidence is not None:
@@ -362,10 +414,76 @@ def repack_instance_segmentation_response(
                 )
             )
     width, height = dims
+    image = InferenceResponseImage(width=width, height=height)
+    original_image = None
+    mask_metadata = None
+    mask_size = getattr(detections, "mask_size", None)
+    native_grid = getattr(request, "allow_reduced_mask_resolution", False)
+    if native_grid and mask_size is not None:
+        mask_height, mask_width = int(mask_size[0]), int(mask_size[1])
+        image = InferenceResponseImage(width=mask_width, height=mask_height)
+        original_image = InferenceResponseImage(width=width, height=height)
+        mask_metadata = MaskCoordinateMetadata(
+            height=mask_height,
+            width=mask_width,
+            scale_x=width / mask_size[1],
+            scale_y=height / mask_size[0],
+        )
+
     return InstanceSegmentationInferenceResponse(
         predictions=predictions,
-        image=InferenceResponseImage(width=width, height=height),
+        image=image,
+        original_image=original_image,
+        mask_metadata=mask_metadata,
     )
+
+
+def project_mask_grid_to_original(prediction: dict, *, rle_to_polygons: bool) -> dict:
+    """Project a mask-grid instance segmentation response onto the input image.
+
+    Args:
+        prediction: Serialized response carrying ``mask_metadata`` and
+            ``original_image``.
+        rle_to_polygons: Replace each RLE mask with its largest-contour polygon.
+
+    Returns:
+        An independent copy with boxes and polygon points in input-image
+        coordinates and ``image`` set to the input dimensions.
+    """
+    metadata = prediction["mask_metadata"]
+    projected = copy.deepcopy(prediction)
+    projected["image"] = projected.pop("original_image")
+    projected.pop("mask_metadata")
+    for detection in projected.get("predictions", []):
+        for key in ("x", "width"):
+            detection[key] *= metadata["scale_x"]
+        for key in ("y", "height"):
+            detection[key] *= metadata["scale_y"]
+        if rle_to_polygons and "rle" in detection:
+            polygon = _rle_to_polygon(detection.pop("rle"))
+            detection["points"] = [{"x": float(x), "y": float(y)} for x, y in polygon]
+        for point in detection.get("points", []):
+            point["x"] *= metadata["scale_x"]
+            point["y"] *= metadata["scale_y"]
+
+    return projected
+
+
+def _rle_to_polygon(rle: dict) -> np.ndarray:
+    from pycocotools import mask as mask_utils
+
+    counts = rle["counts"]
+    if isinstance(counts, str):
+        counts = counts.encode("ascii")
+    decoded = np.ascontiguousarray(
+        mask_utils.decode({"size": list(rle["size"]), "counts": counts})
+    )
+    if not np.any(decoded):
+        return np.zeros((0, 2), dtype=np.float32)
+
+    polygon = mask2poly(decoded)
+
+    return polygon
 
 
 def repack_keypoints_response(
@@ -593,9 +711,7 @@ def repack_semantic_segmentation_response(
 ) -> SemanticSegmentationInferenceResponse:
     segmentation = unwrap_single_prediction(prediction)
     segmentation_map = np.asarray(segmentation.segmentation_map).astype(np.uint8)
-    confidence_map = (np.asarray(segmentation.confidence, dtype=float) * 255).astype(
-        np.uint8
-    )
+    confidence_map = (np.asarray(segmentation.confidence) * 255).astype(np.uint8)
     class_map = {str(i): name for i, name in enumerate(class_names or [])}
     width, height = dims
     response_image = InferenceResponseImage(width=width, height=height)
@@ -728,7 +844,7 @@ _RLE_ROI_DECODE_MAX_WIDTH_SHARE = 0.5
 
 
 def _rle_masks_to_polygons(masks: Any) -> List[np.ndarray]:
-    height, width = masks.image_size
+    height, width = getattr(masks, "mask_size", None) or masks.image_size
     segments = []
     for counts in masks.masks:
         rle = {"size": [height, width], "counts": counts}
@@ -862,6 +978,9 @@ def resolve_request_action(route: Route, request: Any) -> str:
 
 FLORENCE2_MODEL_CLASS = "Florence2HF"
 _VLM_CLASSES_REQUIRING_PROMPT = frozenset({FLORENCE2_MODEL_CLASS, "PaliGemmaHF"})
+_VLM_CLASSES_KEEPING_SPECIAL_TOKENS = frozenset(
+    {"PaliGemmaHF", "Qwen25VLHF", "Qwen3VLHF"}
+)
 _IGNORED_OCR_OPTIONS = (("language_codes", ["en"]), ("quantize", False))
 
 
@@ -877,6 +996,8 @@ def build_vlm_params(request: Any, *, model_class_name: Optional[str] = None) ->
         params["max_new_tokens"] = int(max_new_tokens)
     if getattr(request, "enable_thinking", False):
         params["enable_thinking"] = True
+    if model_class_name in _VLM_CLASSES_KEEPING_SPECIAL_TOKENS:
+        params["skip_special_tokens"] = False
     return params
 
 
@@ -888,6 +1009,10 @@ def ensure_ocr_request_supported(request: Any) -> None:
     }
     if ignored:
         logger.debug("Ignoring OCR request options %s", ignored)
+
+
+def _owlv2_limit_params() -> dict:
+    return {"iou_threshold": 0.3, "max_detections": configuration.MAX_DETECTIONS}
 
 
 def build_open_vocabulary_params(request: Any) -> dict:
@@ -909,6 +1034,8 @@ def build_open_vocabulary_params(request: Any) -> dict:
     class_agnostic_nms = getattr(request, "class_agnostic_nms", None)
     if class_agnostic_nms is not None:
         params["class_agnostic_nms"] = bool(class_agnostic_nms)
+    if isinstance(request, OwlV2TextInferenceRequest):
+        params.update(_owlv2_limit_params())
     return params
 
 
@@ -924,6 +1051,7 @@ def build_few_shot_params(request: Any, reference_images: List[bytes]) -> dict:
     confidence = _numeric_confidence(getattr(request, "confidence", None))
     if confidence is not None:
         params["confidence"] = confidence
+    params.update(_owlv2_limit_params())
     return params
 
 
@@ -1267,6 +1395,7 @@ def repack_structured_ocr_response(
     request: Any,
     generate_bounding_boxes: Optional[bool] = None,
     class_from_text: bool = False,
+    constant_confidence: Optional[float] = None,
 ) -> OCRInferenceResponse:
     if not (isinstance(prediction, tuple) and len(prediction) == 2):
         raise LegacyHTTPError(
@@ -1293,6 +1422,9 @@ def repack_structured_ocr_response(
             for box, box_text in zip(boxes.predictions, box_texts):
                 if box_text is not None:
                     box.class_name = box_text
+        if constant_confidence is not None:
+            for box in boxes.predictions:
+                box.confidence = constant_confidence
         response.predictions = boxes.predictions
         response.image = InferenceResponseImage(width=width, height=height)
     return response
@@ -1323,7 +1455,9 @@ def build_interactive_segmentation_params(
 ) -> dict:
     if action in ("embed", "embed_images"):
         params: dict = {}
-        image_id = getattr(request, "image_id", None) or uuid.uuid4().hex
+        image_id = getattr(request, "image_id", None)
+        if image_id is None:
+            image_id = uuid.uuid4().hex
         params["image_hashes"] = [namespace_client_hash_id(image_id, api_key)]
         if action == "embed_images":
             params["return_embeddings"] = False
@@ -1349,7 +1483,7 @@ def _build_sam_segment_params(request: Any, api_key: Optional[str]) -> dict:
     image = getattr(request, "image", None)
     image_id = getattr(request, "image_id", None)
     embeddings = getattr(request, "embeddings", None)
-    if not image and not image_id and embeddings is None:
+    if not image and image_id is None and embeddings is None:
         raise LegacyHTTPError(
             400, "Must provide either image, cached image_id, or embeddings"
         )
@@ -1367,8 +1501,9 @@ def _build_sam_segment_params(request: Any, api_key: Optional[str]) -> dict:
             mask_input = _decode_sam_mask_input(
                 mask_input, getattr(request, "mask_input_format", "json")
             )
-    if mask_input is not None:
-        params["mask_input"] = [mask_input]
+            params["mask_input"] = [mask_input]
+    elif mask_input is not None:
+        params["mask_input"] = mask_input
     if not getattr(request, "use_mask_input_cache", True):
         params["use_mask_input_cache"] = False
     point_coords = getattr(request, "point_coords", None)
@@ -1377,7 +1512,7 @@ def _build_sam_segment_params(request: Any, api_key: Optional[str]) -> dict:
     point_labels = getattr(request, "point_labels", None)
     if point_labels is not None:
         params["point_labels"] = [list(point_labels)]
-    if image_id and embeddings is None:
+    if image_id is not None and embeddings is None:
         params["image_hashes"] = [namespace_client_hash_id(image_id, api_key)]
     return params
 
@@ -1387,7 +1522,7 @@ def _build_sam_embeddings_input(request: Any, api_key: Optional[str]) -> dict:
     image_id = getattr(request, "image_id", None)
     orig_im_size = getattr(request, "orig_im_size", None)
     if not image:
-        if not image_id:
+        if image_id is None:
             raise LegacyHTTPError(400, "image_id is required when image not provided")
         if orig_im_size is None:
             raise LegacyHTTPError(
@@ -1395,14 +1530,13 @@ def _build_sam_embeddings_input(request: Any, api_key: Optional[str]) -> dict:
                 "orig_im_size is required when image not provided and embeddings "
                 "are injected by client.",
             )
-
-    if orig_im_size is not None and not (
-        len(orig_im_size) == 2
-        and all(isinstance(side, int) and side > 0 for side in orig_im_size)
-    ):
-        raise LegacyHTTPError(
-            400, "orig_im_size must be two positive integers [height, width]"
-        )
+        if not (
+            len(orig_im_size) == 2
+            and all(isinstance(side, int) and side > 0 for side in orig_im_size)
+        ):
+            raise LegacyHTTPError(
+                400, "orig_im_size must be two positive integers [height, width]"
+            )
 
     embeddings = request.embeddings
     if getattr(request, "embeddings_format", "json") == "binary":
@@ -1417,10 +1551,12 @@ def _build_sam_embeddings_input(request: Any, api_key: Optional[str]) -> dict:
 
     wire = {
         "embeddings": embeddings,
-        "image_hash": namespace_client_hash_id(image_id, api_key) if image_id else None,
-        "image_size_hw": (
-            [orig_im_size[0], orig_im_size[1]] if orig_im_size is not None else None
+        "image_hash": (
+            namespace_client_hash_id(image_id, api_key)
+            if image_id is not None
+            else None
         ),
+        "image_size_hw": [orig_im_size[0], orig_im_size[1]] if not image else None,
     }
     return wire
 
@@ -1484,7 +1620,7 @@ def _build_visual_prompt_params(
     if boxes:
         params["boxes"] = [boxes]
     image_id = getattr(request, "image_id", None)
-    if image_id:
+    if image_id is not None:
         params["image_hashes"] = [namespace_client_hash_id(image_id, api_key)]
     cache_enabled = not _logits_cache_disabled(model_id)
     if getattr(request, "load_logits_from_cache", False):
@@ -1588,7 +1724,7 @@ def _repack_sam_embeddings(
             return SamEmbeddingResponse(embeddings=buffer.getvalue(), time=0.0)
         return SamEmbeddingResponse(embeddings=embeddings.tolist(), time=0.0)
     image_id = getattr(request, "image_id", None)
-    if not image_id:
+    if image_id is None:
         image_id = getattr(embeddings_obj, "image_hash", None)
         if image_id:
             image_id = strip_tenant_namespace(image_id, api_key)
@@ -1989,7 +2125,7 @@ def _choose_most_confident_sam_masks(
     selected_masks = []
     selected_scores = []
     for prompt_masks, prompt_scores in zip(masks, scores):
-        best = int(np.argmax(prompt_scores))
+        best = int(np.argsort(prompt_scores)[-1])
         selected_masks.append(prompt_masks[best])
         selected_scores.append(float(prompt_scores[best]))
     return np.asarray(selected_masks), selected_scores
