@@ -276,7 +276,8 @@ class BlockManifest(WorkflowBlockManifest):
             "When visual mode reads its prompts. `first_frame` reads prompts "
             "once. `every_n_frames` reads them at the selected interval. "
             "`every_frame` reads them on each frame. Each re-prompt starts a "
-            "new session and restarts tracker IDs."
+            "new session and restarts tracker IDs. Literal points reuse the same "
+            "pixel coordinates."
         ),
         json_schema_extra={"relevant_for": {"tracking_mode": {"values": ["visual"]}}},
     )
@@ -305,6 +306,7 @@ class BlockManifest(WorkflowBlockManifest):
     def validate_tracking_mode(self) -> "BlockManifest":
         validate_single_object_seed(
             tracking_mode=self.tracking_mode,
+            prompt_mode=self.prompt_mode,
             box=self.box,
             mask=self.mask,
             boxes=self.boxes,

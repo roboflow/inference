@@ -1061,6 +1061,10 @@ def test_visual_manifest_accepts_single_seed(manifest_type, field, value):
         ({"mask": "$inputs.mask", "boxes": "$steps.det.predictions"}, "mask.*cannot"),
         ({"box": "$inputs.box", "boxes": "$steps.det.predictions"}, "box.*cannot"),
         ({"box": [1, 2, 3]}, "box"),
+        ({"box": [0, 1, float("inf"), 4]}, "finite"),
+        ({"box": [float("nan"), 1, 3, 4]}, "finite"),
+        ({"box": [False, 1, 3, 4]}, "box"),
+        ({"box": [1, 2, 3, 2]}, "box"),
         ({"box": [3, 2, 1, 4]}, "box"),
         ({"mask": {"size": [3, 4], "counts": [1, 3]}}, "counts"),
         ({"mask": {"size": [3, 4], "counts": "o"}}, "counts"),
@@ -1113,7 +1117,7 @@ def test_seed_mask_decodes_in_column_order(counts):
 
 @pytest.fixture(scope="module")
 def reduced_sam3_tracker():
-    hf = pytest.importorskip("transformers", minversion="5.15.0")
+    hf = pytest.importorskip("transformers", minversion="5.10.0")
     from inference_models.models.sam3_tracker_video.sam3_tracker_video_hf import (
         SAM3TrackerVideo,
     )
@@ -1136,8 +1140,16 @@ def reduced_sam3_tracker():
         },
     )
     with torch.random.fork_rng(devices=[]):
-        torch.manual_seed(0)
         model = hf.Sam3TrackerVideoModel(config).eval()
+        with torch.no_grad():
+            # Keep foreground and presence logits positive on untrained predictions.
+            for parameter in model.parameters():
+                parameter.zero_()
+            decoder = model.mask_decoder
+            decoder.pred_obj_score_head.proj_out.bias.fill_(1)
+            decoder.upscale_conv2.bias.fill_(1)
+            for head in decoder.output_hypernetworks_mlps:
+                head.proj_out.bias.fill_(1)
     processor = hf.Sam3TrackerVideoProcessor(
         image_processor=hf.Sam2ImageProcessor(size=size),
         video_processor=hf.Sam2VideoVideoProcessor(size=size),
@@ -1185,9 +1197,13 @@ def test_single_seed_tracks_one_object_on_next_frame(
         if isinstance(result, sv.Detections):
             assert result.tracker_id.tolist() == [0]
         else:
-            assert [metadata["tracker_id"] for metadata in result.bboxes_metadata] == [
-                0
-            ]
+            assert [item["tracker_id"] for item in result.bboxes_metadata] == [0]
+            result = result.to_supervision()
+        if index == 0 and "mask" in seed:
+            expected = np.zeros((60, 80), dtype=bool)
+            expected[8:30, 12:35] = True
+            iou = (result.mask[0] & expected).sum() / (result.mask[0] | expected).sum()
+            assert iou > 0.9
 
 
 @pytest.mark.parametrize(
@@ -1209,3 +1225,96 @@ def test_resolved_visual_seed_rejects_mask_with_box(block_factory):
         )
 
     assert fake.calls == []
+
+
+@pytest.mark.parametrize("manifest_type", [BlockManifest, TensorBlockManifest])
+@pytest.mark.parametrize("mode", ["every_frame", "every_n_frames"])
+@pytest.mark.parametrize(
+    "seed", [{"box": [0, 1, 3, 4]}, {"mask": {"size": [2, 2], "counts": [0, 4]}}]
+)
+def test_literal_single_seed_requires_first_frame(manifest_type, mode, seed):
+    with pytest.raises(ValueError, match="literal.*first_frame"):
+        _visual_manifest(manifest_type, prompt_mode=mode, **seed)
+
+
+@pytest.mark.parametrize("manifest_type", [BlockManifest, TensorBlockManifest])
+@pytest.mark.parametrize(
+    "seed",
+    [
+        {"box": "$inputs.box"},
+        {"mask": "$inputs.mask"},
+        {"points": [{"x": 1, "y": 2, "positive": True}]},
+    ],
+)
+def test_dynamic_seeds_and_points_allow_reprompt(manifest_type, seed):
+    _visual_manifest(manifest_type, prompt_mode="every_frame", **seed)
+
+
+@pytest.mark.parametrize("manifest_type", [BlockManifest, TensorBlockManifest])
+@pytest.mark.parametrize(
+    "seed", [{"box": [0, 1, 3, 4]}, {"mask": {"size": [2, 2], "counts": [0, 4]}}]
+)
+def test_single_object_seeds_require_visual_mode(manifest_type, seed):
+    with pytest.raises(ValueError, match="visual"):
+        _visual_manifest(
+            manifest_type, tracking_mode="concept", class_names=["person"], **seed
+        )
+
+
+@pytest.mark.parametrize(
+    "block_factory",
+    [_make_visual_block_with_fake_model, _make_tensor_visual_block_with_fake_model],
+)
+@pytest.mark.parametrize(
+    "seed,error",
+    [
+        ({"box": [5, 1, 7, 3]}, "box.*pixel"),
+        ({"box": [-3, 1, -1, 3]}, "box.*pixel"),
+        ({"box": [0, -2, 3, 0.5]}, "box.*pixel"),
+        ({"box": [0.1, 0.1, 0.5, 0.5]}, "box.*pixel"),
+        ({"box": [0, 0, 1, 1]}, "box.*pixel"),
+        ({"mask": {"size": [3, 4], "counts": [12]}}, "mask.*foreground"),
+        ({"mask": {"size": [3, 4], "counts": "<"}}, "mask.*foreground"),
+    ],
+)
+def test_seed_requires_visible_pixels(block_factory, seed, error):
+    block, fake = block_factory()
+    fake.prompt = MagicMock(
+        return_value=(np.ones((1, 3, 4), dtype=bool), np.array([0]), {})
+    )
+    with pytest.raises(ValueError, match=error):
+        block.run(
+            images=[_make_frame(shape=(3, 4, 3))],
+            class_names=None,
+            model_id="sam3video",
+            threshold=0,
+            tracking_mode="visual",
+            **seed,
+        )
+    fake.prompt.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "block_factory",
+    [_make_visual_block_with_fake_model, _make_tensor_visual_block_with_fake_model],
+)
+def test_partial_box_and_points_reach_tracker_together(block_factory):
+    block, fake = block_factory()
+    fake.prompt = MagicMock(
+        return_value=(np.ones((1, 3, 4), dtype=bool), np.array([0]), {})
+    )
+    result = block.run(
+        images=[_make_frame(shape=(3, 4, 3))],
+        class_names=None,
+        model_id="sam3video",
+        threshold=0,
+        tracking_mode="visual",
+        box=[-2, 1, 1, 2],
+        points=[{"x": 0, "y": 1, "positive": False}],
+    )
+    fake.prompt.assert_called_once()
+    inputs = fake.prompt.call_args.kwargs
+    assert inputs["box"] == [-2, 1, 1, 2]
+    assert inputs["points"] == [(0, 1, False)]
+    assert len(inputs["bboxes"]) == 0
+    assert len(result[0]["predictions"]) == 1

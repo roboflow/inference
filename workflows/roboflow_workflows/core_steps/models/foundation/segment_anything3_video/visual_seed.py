@@ -58,8 +58,10 @@ BoxInput = Annotated[
     Optional[Union[_XYXY, Selector(kind=[LIST_OF_VALUES_KIND])]],
     Field(
         description=(
-            "One XYXY box in frame pixels. Any labeled points refine the same "
-            "object. Use boxes for a batch of detector predictions."
+            "One XYXY box in frame pixels, overlapping at least one pixel on each "
+            "axis. Normalized coordinates are unsupported. Labeled points refine "
+            "the same object. A literal box requires first_frame. Use boxes for "
+            "detector predictions."
         ),
         examples=[[12, 8, 35, 30], "$inputs.seed_box"],
         json_schema_extra={"relevant_for": {"tracking_mode": {"values": ["visual"]}}},
@@ -70,7 +72,9 @@ MaskInput = Annotated[
     Field(
         description=(
             "One COCO RLE mask with size [height, width] matching the frame and "
-            "compressed string or uncompressed integer counts. Use it on its own."
+            "compressed string or uncompressed integer counts. Include at least "
+            "one foreground pixel. A literal mask requires first_frame. Use it "
+            "on its own."
         ),
         examples=[{"size": [3, 4], "counts": [4, 3, 5]}, "$inputs.seed_mask"],
         json_schema_extra={"relevant_for": {"tracking_mode": {"values": ["visual"]}}},
@@ -78,7 +82,9 @@ MaskInput = Annotated[
 ]
 
 
-def validate_single_object_seed(*, tracking_mode, box, mask, boxes, points) -> None:
+def validate_single_object_seed(
+    *, tracking_mode, box, mask, boxes, points, prompt_mode=None
+) -> None:
     """Check single-object prompts before workflow execution.
 
     Args:
@@ -87,6 +93,7 @@ def validate_single_object_seed(*, tracking_mode, box, mask, boxes, points) -> N
         mask: Single COCO RLE mask or selector.
         boxes: Existing detection selector.
         points: Labeled points or selector.
+        prompt_mode: Manifest prompt mode, before selectors are resolved.
 
     Raises:
         ValueError: If prompts select incompatible modes or object groupings.
@@ -95,7 +102,15 @@ def validate_single_object_seed(*, tracking_mode, box, mask, boxes, points) -> N
         return
 
     if tracking_mode != "visual":
-        raise ValueError("box and mask require visual tracking mode.")
+        raise ValueError(
+            "Remove box and mask from concept mode or select visual tracking mode."
+        )
+    if prompt_mode in ("every_frame", "every_n_frames") and (
+        isinstance(box, list) or isinstance(mask, dict)
+    ):
+        raise ValueError(
+            "A literal box or mask seeds one frame and requires prompt_mode=first_frame."
+        )
     if mask is not None and any(v is not None for v in (box, boxes, points)):
         raise ValueError("mask cannot be combined with box, boxes or points.")
     if box is not None and boxes is not None:
@@ -117,7 +132,19 @@ def single_object_prompt(*, box, mask, image: WorkflowImageData) -> dict:
         ValueError: If coordinates, mask encoding or frame dimensions are invalid.
     """
     if box is not None:
-        return {"box": _BOX_ADAPTER.validate_python(box)}
+        box = _BOX_ADAPTER.validate_python(box)
+        x1, y1, x2, y2 = box
+        height, width = image._read_shape_without_materialization()
+        if (height, width) != (1, 1) and 0 <= min(x1, y1) and max(x2, y2) <= 1:
+            raise ValueError(
+                "box requires pixel coordinates; normalized coordinates are unsupported."
+            )
+        if min(x2, width) - max(x1, 0) < 1 or min(y2, height) - max(y1, 0) < 1:
+            raise ValueError(
+                "box must overlap the frame by at least one pixel on each axis."
+            )
+
+        return {"box": box}
     if mask is None:
         return {}
 
@@ -132,5 +159,8 @@ def single_object_prompt(*, box, mask, image: WorkflowImageData) -> dict:
         decoded = sv.rle_to_mask(mask["counts"], resolution_wh=(width, height))
     except (ValueError, OverflowError) as error:
         raise ValueError(f"Invalid mask counts for frame {[height, width]}.") from error
+
+    if not decoded.any():
+        raise ValueError("mask must contain at least one foreground pixel.")
 
     return {"mask": decoded}

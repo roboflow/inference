@@ -283,3 +283,20 @@ def test_single_mask_rejects_other_prompts(extra):
 
     with pytest.raises(ValueError, match="mask.*cannot"):
         tracker.prompt(image=frame, mask=np.zeros((32, 48), dtype=bool), **extra)
+
+
+@pytest.mark.parametrize(
+    "seed,error",
+    [
+        ({"mask": np.ones((48, 32), dtype=bool)}, "mask size"),
+        ({"box": [1, 2, 3]}, "four XYXY"),
+        ({"box": [1, 2, 10, 12], "bboxes": [(3, 4, 9, 10)]}, "box cannot"),
+    ],
+)
+def test_invalid_single_seed_fails_before_session_creation(seed, error):
+    tracker, processor, _ = _build_model()
+
+    with pytest.raises(ValueError, match=error):
+        tracker.prompt(image=np.zeros((32, 48, 3), dtype=np.uint8), **seed)
+
+    assert processor.sessions_created == 0
