@@ -5,27 +5,57 @@ from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 import torch
+from roboflow_workflows.core_steps.common.serializers import SERIALISE_RLE_KEY
 from roboflow_workflows.core_steps.common.tensor_native import (
     build_native_image_metadata,
     split_key_point_prediction,
 )
 from roboflow_workflows.core_steps.models.foundation.segment_anything_common.streaming_video import (
     BoxPromptMetadata,
+    VideoMaskManifest,
 )
 from roboflow_workflows.environment import WORKFLOWS_IMAGE_TENSOR_DEVICE
 from roboflow_workflows.execution_engine.constants import (
     CLASS_NAME_KEY,
     CLASS_NAMES_KEY,
     DETECTION_ID_KEY,
+    PREDICTION_TYPE_KEY,
     TRACKER_ID_KEY,
 )
 from roboflow_workflows.execution_engine.entities.base import WorkflowImageData
+from roboflow_workflows.execution_engine.entities.tensor_native_types import (
+    TENSOR_NATIVE_INSTANCE_SEGMENTATION_PREDICTION_KIND,
+    TENSOR_NATIVE_RLE_INSTANCE_SEGMENTATION_PREDICTION_KIND,
+)
 
 from inference_models.models.base.instance_segmentation import InstanceDetections
 from inference_models.models.base.types import InstancesRLEMasks
 from inference_models.models.common.rle_utils import torch_mask_to_coco_rle
 
 PREDICTION_TYPE = "instance-segmentation"
+
+
+class TensorVideoMaskManifest(VideoMaskManifest):
+    """Declare tensor-native carriers for the selected video mask format."""
+
+    polygon_kind = TENSOR_NATIVE_INSTANCE_SEGMENTATION_PREDICTION_KIND
+    rle_kind = TENSOR_NATIVE_RLE_INSTANCE_SEGMENTATION_PREDICTION_KIND
+
+
+def prepare_rle_output(detections: InstanceDetections) -> None:
+    """Prepare the mask carrier for typed and wildcard RLE serialization.
+
+    Args:
+        detections: Tensor-native predictions in input-image coordinates.
+    """
+    if not isinstance(detections.mask, InstancesRLEMasks):
+        masks = detections.mask
+        detections.mask = InstancesRLEMasks.from_coco_rle_masks(
+            image_size=tuple(masks.shape[1:]),
+            masks=[torch_mask_to_coco_rle(mask) for mask in masks],
+        )
+    detections.image_metadata[PREDICTION_TYPE_KEY] = "rle-instance-segmentation"
+    detections.image_metadata[SERIALISE_RLE_KEY] = True
 
 
 def _resolve_prompt_class_name(detections, index: int, bbox_metadata: dict) -> str:

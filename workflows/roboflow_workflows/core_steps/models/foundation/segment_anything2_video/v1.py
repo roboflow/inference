@@ -35,11 +35,14 @@ from roboflow_workflows.core_steps.common.workload_presets import (
     STATEFUL_VIDEO_ACTUAL_RESTRICTION,
 )
 from roboflow_workflows.core_steps.models.foundation.segment_anything_common.streaming_video import (
+    VideoMaskFormat,
+    VideoMaskManifest,
     VideoSessionBookkeeping,
     build_obj_id_metadata_from_boxes,
     decide_prompt_vs_track,
     extract_box_prompts,
     masks_to_sv_detections,
+    prepare_rle_output,
 )
 from roboflow_workflows.core_steps.models.workload_presets import (
     REMOTE_STEP_EXECUTION_NOT_SUPPORTED,
@@ -47,11 +50,7 @@ from roboflow_workflows.core_steps.models.workload_presets import (
     STATEFUL_VIDEO_HTTP_SOFT_RESTRICTION,
     STILL_IMAGE_INPUT_SOFT_RESTRICTION,
 )
-from roboflow_workflows.execution_engine.entities.base import (
-    Batch,
-    OutputDefinition,
-    WorkflowImageData,
-)
+from roboflow_workflows.execution_engine.entities.base import Batch, WorkflowImageData
 from roboflow_workflows.execution_engine.entities.types import (
     FLOAT_KIND,
     IMAGE_KIND,
@@ -114,7 +113,7 @@ a time and tags each frame with video metadata.
 """
 
 
-class BlockManifest(WorkflowBlockManifest):
+class BlockManifest(VideoMaskManifest):
     model_config = ConfigDict(
         json_schema_extra={
             "name": "SAM2 Video Tracker",
@@ -207,15 +206,6 @@ class BlockManifest(WorkflowBlockManifest):
     @classmethod
     def get_parameters_accepting_batches(cls) -> List[str]:
         return ["images", "boxes"]
-
-    @classmethod
-    def describe_outputs(cls) -> List[OutputDefinition]:
-        return [
-            OutputDefinition(
-                name="predictions",
-                kind=[INSTANCE_SEGMENTATION_PREDICTION_KIND],
-            ),
-        ]
 
     @classmethod
     def get_execution_engine_compatibility(cls) -> Optional[str]:
@@ -382,11 +372,12 @@ class SegmentAnything2VideoBlockV1(WorkflowBlock):
         prompt_mode: PromptMode,
         prompt_interval: int,
         threshold: float,
+        output_format: VideoMaskFormat = "polygons",
     ) -> BlockResult:
         # The remote-mode rejection stays *inside* the observed call: today it
         # is raised under the usage decorator, so it is reported as an errored
         # model row, and hoisting it here would silently stop reporting it.
-        return self._execution_observer.observe_model_run(
+        results = self._execution_observer.observe_model_run(
             block=self,
             model_id=model_id,
             images=images,
@@ -400,6 +391,11 @@ class SegmentAnything2VideoBlockV1(WorkflowBlock):
                 threshold=threshold,
             ),
         )
+
+        if output_format == "rle":
+            for result in results:
+                prepare_rle_output(result["predictions"])
+        return results
 
     def _tracked_run(
         self,

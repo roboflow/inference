@@ -12,9 +12,13 @@ from roboflow_workflows.core_steps.common.anomaly_detection import (
 )
 from roboflow_workflows.core_steps.common.keypoints import real_keypoints_count
 from roboflow_workflows.core_steps.common.serializers import (
+    SERIALISE_RLE_KEY,
     _attach_parent_metadata_to_detection_dict,
     mask_to_polygon,
     serialise_image,
+)
+from roboflow_workflows.core_steps.common.serializers import (
+    serialise_rle_sv_detections as _serialise_legacy_rle_detections,
 )
 from roboflow_workflows.core_steps.common.serializers import (
     serialise_sv_detections as _serialise_legacy_sv_detections,
@@ -822,6 +826,8 @@ def serialize_wildcard_kind(value: Any) -> Any:
     if isinstance(value, WorkflowImageData):
         return serialise_image(image=value)
     if isinstance(value, (Detections, InstanceDetections)):
+        if (value.image_metadata or {}).get(SERIALISE_RLE_KEY):
+            return serialise_native_rle_detections(value)
         return serialise_sv_detections(value)
     if _is_native_key_point_prediction(value):
         # A (KeyPoints, None) tuple raises inside the kind serialiser — same
@@ -848,6 +854,8 @@ def serialize_wildcard_kind(value: Any) -> Any:
             return type(value)(*converted)
         return type(value)(converted)
     if isinstance(value, sv.Detections):
+        if value.metadata.get(SERIALISE_RLE_KEY):
+            return _serialise_legacy_rle_detections(detections=value)
         return _serialise_legacy_sv_detections(detections=value)
     if isinstance(value, ActionRecognitionPrediction):
         # Without this the model reaches clients by field name, so the

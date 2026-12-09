@@ -46,14 +46,17 @@ from roboflow_workflows.core_steps.common.workload_presets import (
 from roboflow_workflows.core_steps.models.foundation.segment_anything_common.streaming_video import (
     SAM3_CONCEPT_VIDEO_MODEL_ID,
     SAM3_VISUAL_VIDEO_MODEL_ID,
+    VideoMaskFormat,
     VideoSessionBookkeeping,
     build_obj_id_metadata_from_visual_prompts,
     decide_prompt_vs_track,
     normalise_class_names,
 )
 from roboflow_workflows.core_steps.models.foundation.segment_anything_common.streaming_video_tensor import (
+    TensorVideoMaskManifest,
     extract_box_prompts_tensor,
     masks_to_instance_detections,
+    prepare_rle_output,
 )
 from roboflow_workflows.core_steps.models.foundation.segment_anything_common.visual_prompt import (
     SYNTHETIC_POINT_PROMPT_CLASS_ID,
@@ -76,11 +79,7 @@ from roboflow_workflows.execution_engine.constants import (
     DETECTION_ID_KEY,
     TRACKER_ID_KEY,
 )
-from roboflow_workflows.execution_engine.entities.base import (
-    Batch,
-    OutputDefinition,
-    WorkflowImageData,
-)
+from roboflow_workflows.execution_engine.entities.base import Batch, WorkflowImageData
 from roboflow_workflows.execution_engine.entities.tensor_native_types import (
     TENSOR_NATIVE_INSTANCE_SEGMENTATION_PREDICTION_KIND,
     TENSOR_NATIVE_KEYPOINT_DETECTION_PREDICTION_KIND,
@@ -193,7 +192,7 @@ class _ConceptSessionBookkeeping:
     prompt_signature: Tuple[str, ...] = field(default_factory=tuple)
 
 
-class BlockManifest(WorkflowBlockManifest):
+class BlockManifest(TensorVideoMaskManifest):
     model_config = ConfigDict(
         json_schema_extra={
             "name": "SAM3 Video Tracker",
@@ -350,15 +349,6 @@ class BlockManifest(WorkflowBlockManifest):
     @classmethod
     def get_parameters_accepting_batches(cls) -> List[str]:
         return ["images", "boxes"]
-
-    @classmethod
-    def describe_outputs(cls) -> List[OutputDefinition]:
-        return [
-            OutputDefinition(
-                name="predictions",
-                kind=[TENSOR_NATIVE_INSTANCE_SEGMENTATION_PREDICTION_KIND],
-            ),
-        ]
 
     @classmethod
     def get_execution_engine_compatibility(cls) -> Optional[str]:
@@ -521,13 +511,14 @@ class SegmentAnything3VideoBlockV1(WorkflowBlock):
         boxes: Optional[Batch] = None,
         prompt_mode: PromptMode = "first_frame",
         prompt_interval: int = 30,
+        output_format: VideoMaskFormat = "polygons",
     ) -> BlockResult:
         if self._step_execution_mode is not StepExecutionMode.LOCAL:
             raise NotImplementedError(self._REMOTE_EXECUTION_NOT_SUPPORTED_MESSAGE)
         selected_model_id = model_id if tracking_mode == "concept" else visual_model_id
         model = self._get_model(model_id=selected_model_id)
         if tracking_mode == "visual":
-            return self._run_visual(
+            results = self._run_visual(
                 model=model,
                 images=images,
                 points=points,
@@ -536,12 +527,18 @@ class SegmentAnything3VideoBlockV1(WorkflowBlock):
                 prompt_interval=prompt_interval,
                 threshold=threshold,
             )
-        return self._run_concept(
-            model=model,
-            images=images,
-            class_names=class_names,
-            threshold=threshold,
-        )
+        else:
+            results = self._run_concept(
+                model=model,
+                images=images,
+                class_names=class_names,
+                threshold=threshold,
+            )
+
+        if output_format == "rle":
+            for result in results:
+                prepare_rle_output(result["predictions"])
+        return results
 
     def _run_concept(
         self,

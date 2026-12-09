@@ -11,11 +11,14 @@ in ``segment_anything_common.streaming_video_tensor``.
 """
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Literal, Optional, Tuple
+from typing import Any, ClassVar, Dict, List, Literal, Optional, Tuple
 from uuid import uuid4
 
 import numpy as np
 import supervision as sv
+from pydantic import Field
+from roboflow_workflows.core_steps.common.serializers import SERIALISE_RLE_KEY
+from roboflow_workflows.core_steps.common.utils import dense_masks_to_coco_rle
 from roboflow_workflows.core_steps.models.foundation.segment_anything_common.visual_prompt import (
     SYNTHETIC_POINT_PROMPT_CLASS_ID,
     SYNTHETIC_POINT_PROMPT_CLASS_NAME,
@@ -24,8 +27,19 @@ from roboflow_workflows.execution_engine.constants import (
     DETECTION_ID_KEY,
     IMAGE_DIMENSIONS_KEY,
     PARENT_ID_KEY,
+    PREDICTION_TYPE_KEY,
+    RLE_MASK_KEY_IN_SV_DETECTIONS,
 )
-from roboflow_workflows.execution_engine.entities.base import WorkflowImageData
+from roboflow_workflows.execution_engine.entities.base import (
+    OutputDefinition,
+    WorkflowImageData,
+)
+from roboflow_workflows.execution_engine.entities.types import (
+    INSTANCE_SEGMENTATION_PREDICTION_KIND,
+    RLE_INSTANCE_SEGMENTATION_PREDICTION_KIND,
+    Kind,
+)
+from roboflow_workflows.prototypes.block import WorkflowBlockManifest
 
 DETECTIONS_CLASS_NAME_FIELD = "class_name"
 
@@ -33,6 +47,56 @@ PromptMode = Literal["first_frame", "every_n_frames", "every_frame"]
 
 SAM3_CONCEPT_VIDEO_MODEL_ID = "sam3video"
 SAM3_VISUAL_VIDEO_MODEL_ID = "sam3trackervideo"
+
+
+VideoMaskFormat = Literal["polygons", "rle"]
+
+
+class VideoMaskManifest(WorkflowBlockManifest):
+    """Declare the serialized mask format shared by the video trackers."""
+
+    output_format: VideoMaskFormat = Field(
+        default="polygons",
+        description="Return the largest contour as points or the full binary mask as COCO RLE.",
+        examples=["polygons", "rle"],
+    )
+
+    polygon_kind: ClassVar[Kind] = INSTANCE_SEGMENTATION_PREDICTION_KIND
+    rle_kind: ClassVar[Kind] = RLE_INSTANCE_SEGMENTATION_PREDICTION_KIND
+
+    @classmethod
+    def describe_outputs(cls) -> List[OutputDefinition]:
+        """Describe the available prediction kinds.
+
+        Returns:
+            The predictions output and its supported kinds.
+        """
+        return [
+            OutputDefinition(name="predictions", kind=[cls.polygon_kind, cls.rle_kind])
+        ]
+
+    def get_actual_outputs(self) -> List[OutputDefinition]:
+        """Select the serializer for this workflow's configured output format.
+
+        Returns:
+            The predictions output with its concrete kind.
+        """
+        kind = self.rle_kind if self.output_format == "rle" else self.polygon_kind
+        return [OutputDefinition(name="predictions", kind=[kind])]
+
+
+def prepare_rle_output(detections: sv.Detections) -> None:
+    """Attach the complete masks for typed and wildcard RLE serialization.
+
+    Args:
+        detections: Video predictions in input-image coordinates.
+    """
+    masks = detections.mask if detections.mask is not None else []
+    detections[RLE_MASK_KEY_IN_SV_DETECTIONS] = dense_masks_to_coco_rle(masks)
+    detections[PREDICTION_TYPE_KEY] = np.array(
+        ["rle-instance-segmentation"] * len(detections)
+    )
+    detections.metadata[SERIALISE_RLE_KEY] = True
 
 
 @dataclass

@@ -35,13 +35,16 @@ from roboflow_workflows.core_steps.common.workload_presets import (
     STATEFUL_VIDEO_ACTUAL_RESTRICTION,
 )
 from roboflow_workflows.core_steps.models.foundation.segment_anything_common.streaming_video import (
+    VideoMaskFormat,
     VideoSessionBookkeeping,
     build_obj_id_metadata_from_boxes,
     decide_prompt_vs_track,
 )
 from roboflow_workflows.core_steps.models.foundation.segment_anything_common.streaming_video_tensor import (
+    TensorVideoMaskManifest,
     extract_box_prompts_tensor,
     masks_to_instance_detections,
+    prepare_rle_output,
 )
 from roboflow_workflows.core_steps.models.workload_presets import (
     REMOTE_STEP_EXECUTION_NOT_SUPPORTED,
@@ -53,11 +56,7 @@ from roboflow_workflows.environment import (
     GCP_SERVERLESS,
     WORKFLOWS_SAM_VIDEO_MASK_REPRESENTATION,
 )
-from roboflow_workflows.execution_engine.entities.base import (
-    Batch,
-    OutputDefinition,
-    WorkflowImageData,
-)
+from roboflow_workflows.execution_engine.entities.base import Batch, WorkflowImageData
 from roboflow_workflows.execution_engine.entities.tensor_native_types import (
     TENSOR_NATIVE_INSTANCE_SEGMENTATION_PREDICTION_KIND,
     TENSOR_NATIVE_KEYPOINT_DETECTION_PREDICTION_KIND,
@@ -121,7 +120,7 @@ frames.
 """
 
 
-class BlockManifest(WorkflowBlockManifest):
+class BlockManifest(TensorVideoMaskManifest):
     model_config = ConfigDict(
         json_schema_extra={
             "name": "SAM2 Video Tracker",
@@ -200,15 +199,6 @@ class BlockManifest(WorkflowBlockManifest):
     @classmethod
     def get_parameters_accepting_batches(cls) -> List[str]:
         return ["images", "boxes"]
-
-    @classmethod
-    def describe_outputs(cls) -> List[OutputDefinition]:
-        return [
-            OutputDefinition(
-                name="predictions",
-                kind=[TENSOR_NATIVE_INSTANCE_SEGMENTATION_PREDICTION_KIND],
-            ),
-        ]
 
     @classmethod
     def get_execution_engine_compatibility(cls) -> Optional[str]:
@@ -363,6 +353,7 @@ class SegmentAnything2VideoBlockV1(WorkflowBlock):
         prompt_mode: PromptMode,
         prompt_interval: int,
         threshold: float,
+        output_format: VideoMaskFormat = "polygons",
     ) -> BlockResult:
         if self._step_execution_mode is not StepExecutionMode.LOCAL:
             raise NotImplementedError(self._REMOTE_EXECUTION_NOT_SUPPORTED_MESSAGE)
@@ -458,4 +449,8 @@ class SegmentAnything2VideoBlockV1(WorkflowBlock):
                     )
                 }
             )
+
+        if output_format == "rle":
+            for result in results:
+                prepare_rle_output(result["predictions"])
         return results

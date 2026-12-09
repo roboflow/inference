@@ -76,6 +76,7 @@ logger = get_logger(__name__)
 
 MIN_SECRET_LENGTH_TO_REVEAL_PREFIX = 8
 MIN_POLYGON_POINT_COUNT = 3
+SERIALISE_RLE_KEY = "serialise_rle"
 
 
 def serialise_sv_detections(detections: sv.Detections) -> dict:
@@ -383,6 +384,8 @@ def serialize_wildcard_kind(value: Any) -> Any:
     elif isinstance(value, list):
         value = serialize_list(elements=value)
     elif isinstance(value, sv.Detections):
+        if value.metadata.get(SERIALISE_RLE_KEY):
+            return serialise_rle_sv_detections(detections=value)
         value = serialise_sv_detections(detections=value)
     elif isinstance(value, ActionRecognitionPrediction):
         # Without this the model reaches clients by field name, so the
