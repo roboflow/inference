@@ -315,6 +315,10 @@ definition; the last column is the new reader.
 | `REDIS_TIMEOUT` | `env.py:863` | `configuration.py`; `usage/queues.py`, `workflows/redis_cache.py`: socket and connect timeout in seconds | `2.0` |
 | `ACTIVE_LEARNING_ENABLED` | `env.py:946-948` | `configuration.py:263-265`; forced off in offline mode; `legacy/active_learning_registration.py` (`start`): when on and `roboflow-workflows` is installed, inferences on `/infer/object_detection`, `/infer/instance_segmentation`, `/infer/classification` and `/{dataset_id}/{version_id}` are registered on a bounded worker pool, in the background, or before the response when `LAMBDA` or `GCP_SERVERLESS` is set | `True` |
 | `ACTIVE_LEARNING_TAGS` | `env.py:949` | `configuration.py:266-269`; `active_learning/core.py` (`collect_tags`): comma-separated tags put on every registered image, split without trimming | unset |
+| `TRANSIENT_ROBOFLOW_API_ERRORS` | `env.py:1401` | `configuration.py:673-675`; `workflows/host.py`: a saved Workflow definition fetch (the saved Workflow routes, inner workflows fetched by id, pipeline initialisation) answered with one of these comma-separated statuses is tried again before the file cache and the error mapping apply, for statuses 400 to 599 only, as legacy; `hosted/serverless_auth.py`: a serverless usage check answered with a listed status is tried again, except 401 and 402, which are never retried | empty |
+| `TRANSIENT_ROBOFLOW_API_ERRORS_RETRIES` | `env.py:1409` | `configuration.py:676-678`; `workflows/host.py`, `hosted/serverless_auth.py`: tries per request, the first one included; a truncated definition answer is tried again up to this many times regardless of the other two names; a value of 0 or below means one try, where legacy retried without end | `3` |
+| `TRANSIENT_ROBOFLOW_API_ERRORS_RETRY_INTERVAL` | `env.py:1412` | `configuration.py:679-681`; `workflows/host.py`: the definition fetch waits a random time of up to this many seconds between tries, as legacy; `hosted/serverless_auth.py` waits the full interval | `1` |
+| `RETRY_CONNECTION_ERRORS_TO_ROBOFLOW_API` | `env.py:1406` | `configuration.py:682-684`; `workflows/host.py`: connection failures and timeouts of the definition fetch are tried again; `hosted/serverless_auth.py`: a usage-check transport failure it answers with 503 (any failure but a timeout) is tried again, a timeout answers 504 at once; `inference_models` uses `API_CALLS_MAX_TRIES` / `IDEMPOTENT_API_REQUEST_CODES_TO_RETRY` with different semantics | `False` |
 
 ### Read by `build_workflows_configuration` (`inference_server/workflows/host.py`)
 
@@ -617,7 +621,6 @@ No new package reads these. They never get an alias or a default row.
 | `PROFILE` | `env.py:855` | legacy profiler flag |
 | `QWEN_3_8_ENABLED` | `env.py:381` | legacy model-route gate; no `ModelsConfiguration` field |
 | `REQUIRED_ONNX_PROVIDERS` | `env.py:866` | legacy ORT provider assertion |
-| `RETRY_CONNECTION_ERRORS_TO_ROBOFLOW_API` | `env.py:1406` | legacy API client; `inference_models` uses `API_CALLS_MAX_TRIES` / `IDEMPOTENT_API_REQUEST_CODES_TO_RETRY` with different semantics |
 | `ROBOFLOW_ASSUME_IDENTITY_SERVICE_ACCESS_TOKEN` | `env.py:1333` | legacy assume-identity headers; unread (hosting summary) |
 | `ROBOFLOW_SERVER_UUID` | `env.py:869` | the new server generates `SERVER_ID` per process (`configuration.py:275`) |
 | `SSL_CA_CERTS` | `env.py:606` | legacy uvicorn TLS |
@@ -627,9 +630,6 @@ No new package reads these. They never get an alias or a default row.
 | `STREAM_ID` | `env.py:905` | legacy device-mode setting |
 | `STUB_CACHE_SIZE` | `env.py:953` | legacy stub model cache |
 | `TENSORRT_CACHE_PATH` | `env.py:915` | legacy ORT TensorRT cache |
-| `TRANSIENT_ROBOFLOW_API_ERRORS` | `env.py:1401` | legacy API client |
-| `TRANSIENT_ROBOFLOW_API_ERRORS_RETRIES` | `env.py:1409` | legacy API client |
-| `TRANSIENT_ROBOFLOW_API_ERRORS_RETRY_INTERVAL` | `env.py:1412` | legacy API client |
 | `USE_INFERENCE_MODELS` | `env.py:407` | legacy adapter switch; the new stack is `inference_models`-only |
 | `USE_PYTORCH_FOR_PREPROCESSING` | `env.py:475` | legacy ORT preprocessing |
 | `VERSION_CHECK_MODE` | `env.py:921` | legacy version check |

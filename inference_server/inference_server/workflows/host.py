@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import platform
+import random
 import re
 import socket
 import stat
@@ -1521,6 +1522,7 @@ _PLATFORM_UNREACHABLE_CAUSES = (
     ConnectionError,
     requests.exceptions.Timeout,
 )
+_sleep = time.sleep
 
 
 def _is_platform_unavailable(cause: Optional[BaseException]) -> bool:
@@ -1528,6 +1530,47 @@ def _is_platform_unavailable(cause: Optional[BaseException]) -> bool:
         return cause.response is not None and 500 <= cause.response.status_code < 600
 
     return isinstance(cause, _PLATFORM_UNREACHABLE_CAUSES)
+
+
+def _is_retried_transport_failure(cause: Optional[BaseException]) -> bool:
+    if isinstance(cause, requests.exceptions.ChunkedEncodingError):
+        return True
+
+    return configuration.RETRY_CONNECTION_ERRORS_TO_ROBOFLOW_API and isinstance(
+        cause, _PLATFORM_UNREACHABLE_CAUSES
+    )
+
+
+def _request_workflow_definition(url: str) -> requests.Response:
+    attempts = max(configuration.TRANSIENT_ROBOFLOW_API_ERRORS_RETRIES, 1)
+    for attempt in range(1, attempts + 1):
+        try:
+            response = _platform_request(
+                "get",
+                PLATFORM_CLIENT.wrap_url(url),
+                headers=PLATFORM_CLIENT.build_api_headers(),
+                timeout=API_REQUEST_TIMEOUT_S,
+            )
+        except LegacyHTTPError as error:
+            if attempt == attempts or not _is_retried_transport_failure(
+                error.__cause__
+            ):
+                raise
+        else:
+            if (
+                attempt == attempts
+                or not 400 <= response.status_code < 600
+                or response.status_code
+                not in configuration.TRANSIENT_ROBOFLOW_API_ERRORS
+            ):
+                return response
+        _sleep(
+            random.uniform(
+                0, configuration.TRANSIENT_ROBOFLOW_API_ERRORS_RETRY_INTERVAL
+            )
+        )
+
+    return response
 
 
 def _fetch_workflow_response(
@@ -1549,12 +1592,7 @@ def _fetch_workflow_response(
         url=f"{configuration.API_BASE_URL.rstrip('/')}/{workspace_id}/workflows/{workflow_id}",
         params=params,
     )
-    response = _platform_request(
-        "get",
-        PLATFORM_CLIENT.wrap_url(url),
-        headers=PLATFORM_CLIENT.build_api_headers(),
-        timeout=API_REQUEST_TIMEOUT_S,
-    )
+    response = _request_workflow_definition(url)
     if not _is_successful(response):
         raise _workflow_fetch_failure(response.status_code) from (
             requests.exceptions.HTTPError(response=response)
