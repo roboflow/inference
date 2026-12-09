@@ -237,6 +237,17 @@ def test_dockerfile_copies_the_script_and_both_entry_modules(dockerfile_name):
         assert matching, f"{dockerfile_name}: {module_name}.py is not copied"
 
 
+@pytest.mark.parametrize(
+    "dockerfile_name", ["Dockerfile.cpu", "Dockerfile.gpu", "Dockerfile.jetson.6.2.0"]
+)
+def test_dockerfile_reads_the_dotenv_file_of_the_legacy_working_directory(
+    dockerfile_name,
+):
+    instructions = _instructions(dockerfile_name)
+
+    assert "RUN ln -sf /app/.env /app/inference_server/.env" in instructions
+
+
 @pytest.mark.parametrize("dockerfile_name", sorted(_DOCKERFILE_ENTRY_MODULES))
 def test_dockerfile_sets_the_script_environment_defaults(dockerfile_name):
     environment = " ".join(

@@ -7,10 +7,15 @@ step for the region-dependent legacy defaults (`ROBOFLOW_SERVICE_URLS`,
 `DERIVED_URL_DEFAULTS`), `LEGACY_ENV_ALIASES` (legacy name -> new name),
 `LEGACY_FLAG_ALIASES` (legacy boolean name -> new name, propagated only when
 true) and `LEGACY_DEFAULTS` (new-stack name -> legacy default), applied in that
-order. `apply_legacy_env()` writes `os.environ` only and runs before any
-configuration module of `inference_server`, `inference_model_manager`,
-`inference_models`, `roboflow_workflows` or `streamvision` is imported. Explicit
-values always win.
+order after the `.env` file of the working directory is loaded without replacing
+set variables, as the legacy server loads it. `apply_legacy_env()` writes
+`os.environ` only and runs before any configuration module of
+`inference_server`, `inference_model_manager`, `inference_models`,
+`roboflow_workflows` or `streamvision` is imported. The aliases are applied to
+the process environment once before the load and again after it, so a setting
+in the process environment under either name beats the same setting in `.env`,
+which beats every default above; `API_KEY` is copied only after the load, so
+`ROBOFLOW_API_KEY` wins from either source as on the legacy server.
 
 Categories:
 

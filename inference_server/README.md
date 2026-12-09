@@ -84,6 +84,8 @@ without a code change here:
 
 ## Environment variables
 
+Settings are also read from a `.env` file in the working directory (in the CPU, GPU and Jetson 6.2.0 images `/app/.env`, as in the legacy images); a variable set in the process environment, under its legacy or its new name, beats the same setting in `.env`, which beats the legacy defaults of `legacy_env.py`; `ROBOFLOW_API_KEY` beats `API_KEY` wherever each is set, as on the legacy server. Limits: relative paths in `.env` (for example `MODEL_CACHE_DIR=./cache`) resolve against `/app/inference_server`, not `/app`, and the Jetson 5.1.1 image does not read `/app/.env`.
+
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `HOST` | `0.0.0.0` | HTTP bind address (`__main__` dev runner) |
