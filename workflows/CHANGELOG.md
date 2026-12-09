@@ -19,6 +19,7 @@ for contributor and maintainer responsibilities.
 ### Execution engine
 
 - A wave of one step on a host-provided executor runs in the calling thread. The engine used to submit every step to the executor passed to `ExecutionEngine.init(executor=...)` and wait for it, also when the wave held a single step, so a linear workflow paid two thread hand-offs per step. Results, step errors, profiler events and `contextvars` propagation are unchanged: the step still runs inside its own copy of the caller's context. What changes is the thread: a block in a one-step wave now runs on the thread that called `run()`, so raw `threading.local` state it sets lands there, `ExecutionObserver.step_scope()` is entered there, and the host's executor no longer bounds how many one-step waves run at once across concurrent runs. Waves of two or more steps, and runs without a host executor (the engine's own per-run pool), are dispatched as before.
+- The order in which a compiled workflow's steps run is established once and reused by every run. Each run used to copy the execution graph and derive the order again. The order depends only on the compiled graph, which does not change between runs; what each run owns (its position in the order, step outputs, branch masks) is still created per run. Results are unchanged. A host that modifies a compiled workflow's `execution_graph` in place between runs is not supported: the order established on the first run is kept.
 
 ### Added
 
