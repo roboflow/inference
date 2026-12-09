@@ -164,8 +164,11 @@ def with_load_defaults(model_id: str, load_kwargs: dict) -> dict:
 
     Adds the RF-DETR input resolution cap and the disabled backends from the
     model manager configuration, and extends ``forwarded_kwargs`` so dependent
-    models receive them. Opts into the vLLM proxy when ``VLLM_PROXY_ENABLED``
-    is set. Values already present in ``load_kwargs`` take precedence.
+    models receive them. Local package directories and untrusted packages are
+    refused unless ``ALLOW_INFERENCE_MODELS_DIRECTLY_ACCESS_LOCAL_PACKAGES``
+    and ``ALLOW_INFERENCE_MODELS_UNTRUSTED_PACKAGES`` allow them. Opts into
+    the vLLM proxy when ``VLLM_PROXY_ENABLED`` is set. Values already present
+    in ``load_kwargs`` take precedence.
 
     Args:
         model_id: Identifier of the model about to be loaded.
@@ -183,6 +186,14 @@ def with_load_defaults(model_id: str, load_kwargs: dict) -> dict:
     load_kwargs = dict(load_kwargs)
     load_kwargs.setdefault(
         "rf_detr_max_input_resolution", configuration.RFDETR_ONNX_MAX_RESOLUTION
+    )
+    load_kwargs.setdefault(
+        "allow_direct_local_storage_loading",
+        configuration.ALLOW_INFERENCE_MODELS_DIRECTLY_ACCESS_LOCAL_PACKAGES,
+    )
+    load_kwargs.setdefault(
+        "allow_untrusted_packages",
+        configuration.ALLOW_INFERENCE_MODELS_UNTRUSTED_PACKAGES,
     )
     if configuration.DISABLED_INFERENCE_MODELS_BACKENDS:
         load_kwargs.setdefault(

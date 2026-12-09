@@ -406,6 +406,8 @@ definition; the last column is the new reader.
 | `SAM3_MAX_EMBEDDING_CACHE_SIZE` | `env.py:888` | `configuration.py:59` | `100` |
 | `SAM3_MAX_LOGITS_CACHE_SIZE` | `env.py:892` | `configuration.py:62` | `1000` |
 | `SAM3_INTERACTIVE_CACHE_SEND_TO_CPU` | `env.py:893` | `configuration.py:65` | `True` |
+| `ALLOW_INFERENCE_MODELS_UNTRUSTED_PACKAGES` | `env.py:410` | `configuration.py:70`; `pipelines.with_load_defaults` passes it as `from_pretrained(allow_untrusted_packages=...)` unless the caller sets it | `False` |
+| `ALLOW_INFERENCE_MODELS_DIRECTLY_ACCESS_LOCAL_PACKAGES` | `env.py:413` | `configuration.py:73`; `pipelines.with_load_defaults` passes it as `from_pretrained(allow_direct_local_storage_loading=...)` unless the caller sets it, so a `model_id` naming a local directory is refused by default | `False` |
 
 ### Read by `inference_models/configuration.py`
 
@@ -547,8 +549,6 @@ No new package reads these. They never get an alias or a default row.
 
 | name | legacy | reason |
 |---|---|---|
-| `ALLOW_INFERENCE_MODELS_DIRECTLY_ACCESS_LOCAL_PACKAGES` | `env.py:413` | legacy adapter flag forwarded as a `from_pretrained` argument; no new package reads the env |
-| `ALLOW_INFERENCE_MODELS_UNTRUSTED_PACKAGES` | `env.py:410` | legacy adapter flag forwarded as a `from_pretrained` argument; no new package reads the env |
 | `ALLOW_NUMPY_INPUT` | `env.py:48` | legacy pickled-numpy input type; the new server has no numpy input |
 | `ALLOW_OFFLINE_MODEL_CACHE_AUTH_BYPASS` | `env.py:732` | legacy models-cache auth; unread by any new package (hosting summary) |
 | `API_DEBUG` | `env.py:219` | legacy debug flag with no consumer in the new stack |
