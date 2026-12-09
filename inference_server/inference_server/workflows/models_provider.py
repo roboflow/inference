@@ -187,17 +187,26 @@ class _ActionRecognitionModelProxy:
             return VideoSampling()
         return VideoSampling(**self._route.video_sampling)
 
+    @property
+    def supports_confidence(self) -> bool:
+        return self._route.supports_confidence
+
+    @property
+    def supports_observed_duration(self) -> bool:
+        return self._route.supports_observed_duration
+
     def infer(
         self,
         frames: List[Any],
         class_names: Optional[List[str]] = None,
         fps: Optional[float] = None,
+        **kwargs: Any,
     ) -> List[Any]:
         segments = self._bridge.infer_params_only(
             self._route,
             self._api_key,
             ACTION_RECOGNITION_ACTION,
-            {"frames": frames, "class_names": class_names, "fps": fps},
+            {"frames": frames, "class_names": class_names, "fps": fps, **kwargs},
         )
 
         return segments

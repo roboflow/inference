@@ -1207,6 +1207,10 @@ class ModelManager:
                 s["video_sampling"] = getattr(backend, "video_sampling", None)
             except Exception:
                 s["video_sampling"] = None
+            s["supports_confidence"] = getattr(backend, "supports_confidence", False)
+            s["supports_observed_duration"] = getattr(
+                backend, "supports_observed_duration", False
+            )
             try:
                 s["actions"] = self.get_supported_actions(model_id)
             except Exception:

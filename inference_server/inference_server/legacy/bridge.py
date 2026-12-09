@@ -287,6 +287,8 @@ class Route:
     class_names: Optional[list[str]] = None
     key_points_classes: Optional[list[list[str]]] = None
     video_sampling: Optional[dict] = None
+    supports_confidence: bool = False
+    supports_observed_duration: bool = False
     model_class_name: Optional[str] = None
     model_mro_names: list[str] = field(default_factory=list)
     class_colors: Optional[dict] = None
@@ -1718,6 +1720,8 @@ def _apply_metadata(route: Route, entry: dict) -> None:
     route.class_names = entry.get("class_names")
     route.key_points_classes = entry.get("key_points_classes")
     route.video_sampling = entry.get("video_sampling")
+    route.supports_confidence = bool(entry.get("supports_confidence"))
+    route.supports_observed_duration = bool(entry.get("supports_observed_duration"))
     route.model_class_name = entry.get("model_class_name")
     route.model_mro_names = list(entry.get("model_mro_names") or [])
     route.class_colors = entry.get("class_colors")
