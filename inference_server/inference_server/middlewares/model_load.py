@@ -29,6 +29,7 @@ is left out of ``X-Model-Id``.
 
 import contextvars
 import json
+import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from inference_server.middlewares.headers import (
@@ -42,6 +43,10 @@ from inference_server.middlewares.headers import (
     WORKFLOW_ID_HEADER,
 )
 from inference_server.routing import is_capability_instance, registration_key
+
+HEADER_SAFE_VALUE = re.compile(
+    r"[\x21-\x7e\xa0-\xff]([\x20-\x7e\xa0-\xff]*[\x21-\x7e\xa0-\xff])?"
+)
 
 MODEL_LOAD_EVENTS: contextvars.ContextVar[Optional[List[Tuple[str, bool, float]]]] = (
     contextvars.ContextVar("model_load_events", default=None)
@@ -196,7 +201,7 @@ def _request_headers(
         remote_cold_start_total_load_time=remote_cold_start_total_load_time,
     )
     workflow_id = REQUEST_WORKFLOW_ID.get()
-    if workflow_id:
+    if workflow_id and HEADER_SAFE_VALUE.fullmatch(workflow_id):
         headers[WORKFLOW_ID_HEADER] = workflow_id
     headers[INFERENCE_ENGINE_HEADER] = INFERENCE_ENGINE
 
