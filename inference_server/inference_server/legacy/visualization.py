@@ -43,7 +43,7 @@ def render_visualization(
     route: Route, request: Any, response: BaseModel, payload: ImagePayload
 ) -> bytes:
     colors = class_colors(route)
-    stroke_width = getattr(request, "visualization_stroke_width", None) or 1
+    stroke_width = getattr(request, "visualization_stroke_width", 1)
     if route.task_type in _DETECTION_TASK_TYPES:
         return draw_detection_predictions(
             image=payload_to_rgb(payload),
@@ -57,7 +57,7 @@ def render_visualization(
             image=payload_to_rgb(payload),
             predictions=response.predictions,
             colors=colors,
-            thickness=stroke_width,
+            thickness=1 if stroke_width is None else stroke_width,
         )
     raise LegacyHTTPError(
         501,
