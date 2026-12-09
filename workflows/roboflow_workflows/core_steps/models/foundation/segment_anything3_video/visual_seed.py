@@ -91,7 +91,10 @@ def validate_single_object_seed(*, tracking_mode, box, mask, boxes, points) -> N
     Raises:
         ValueError: If prompts select incompatible modes or object groupings.
     """
-    if tracking_mode != "visual" and (box is not None or mask is not None):
+    if box is None and mask is None:
+        return
+
+    if tracking_mode != "visual":
         raise ValueError("box and mask require visual tracking mode.")
     if mask is not None and any(v is not None for v in (box, boxes, points)):
         raise ValueError("mask cannot be combined with box, boxes or points.")

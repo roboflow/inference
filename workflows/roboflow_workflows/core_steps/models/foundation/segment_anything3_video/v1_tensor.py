@@ -1,7 +1,7 @@
 """Tensor-native sibling of ``roboflow_core/sam3_video@v1``.
 
-The block supports SAM3 concept tracking and point- or box-prompted visual
-tracking. It keeps the same manifest and session behavior as the NumPy
+The block supports SAM3 concept tracking and visual tracking from points,
+boxes or a mask. It keeps the same manifest and session behavior as the NumPy
 sibling. Only image and prediction representations differ:
 
 - INPUT frame: when the workflow image is tensor-materialised the block
@@ -546,6 +546,10 @@ class SegmentAnything3VideoBlockV1(WorkflowBlock):
     ) -> BlockResult:
         if self._step_execution_mode is not StepExecutionMode.LOCAL:
             raise NotImplementedError(self._REMOTE_EXECUTION_NOT_SUPPORTED_MESSAGE)
+
+        validate_single_object_seed(
+            tracking_mode=tracking_mode, box=box, mask=mask, boxes=boxes, points=points
+        )
         selected_model_id = model_id if tracking_mode == "concept" else visual_model_id
         model = self._get_model(model_id=selected_model_id)
         if tracking_mode == "visual":
@@ -683,9 +687,7 @@ class SegmentAnything3VideoBlockV1(WorkflowBlock):
                 session.obj_id_metadata = build_obj_id_metadata_from_visual_prompts(
                     obj_ids=obj_ids,
                     box_metas=per_box_meta,
-                    has_point_prompt=bool(point_prompts)
-                    or box is not None
-                    or mask is not None,
+                    has_point_prompt=bool(point_prompts),
                 )
                 session.state_dict = new_state
                 session.frames_since_prompt = 0

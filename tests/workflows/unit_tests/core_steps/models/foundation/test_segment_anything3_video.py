@@ -1186,3 +1186,24 @@ def test_single_seed_tracks_one_object_on_next_frame(
             assert [metadata["tracker_id"] for metadata in result.bboxes_metadata] == [
                 0
             ]
+
+
+@pytest.mark.parametrize(
+    "block_factory",
+    [_make_visual_block_with_fake_model, _make_tensor_visual_block_with_fake_model],
+)
+def test_resolved_visual_seed_rejects_mask_with_box(block_factory):
+    block, fake = block_factory()
+
+    with pytest.raises(ValueError, match="mask.*cannot"):
+        block.run(
+            images=[_make_frame(shape=(3, 4, 3))],
+            class_names=None,
+            model_id="sam3video",
+            threshold=0,
+            tracking_mode="visual",
+            box=[0, 0, 4, 3],
+            mask={"size": [3, 4], "counts": [4, 3, 5]},
+        )
+
+    assert fake.calls == []

@@ -227,6 +227,8 @@ class HFStreamingVideoBase(HFVideoModelBase):
                     raise ValueError("box cannot be combined with bboxes.")
                 if len(box) != 4:
                     raise ValueError("box requires four XYXY pixel coordinates.")
+                if not point_list:
+                    box_list = [tuple(box)]
 
             session = self._resolve_session(
                 state_dict=state_dict, reset=clear_old_prompts
@@ -267,9 +269,7 @@ class HFStreamingVideoBase(HFVideoModelBase):
                     input_labels=[[*[[2, 3] for _box in box_list], point_labels]],
                     original_size=original_sizes[0],
                 )
-            elif box_list or (box is not None and not point_list):
-                if box is not None:
-                    box_list = [tuple(box)]
+            elif box_list:
                 self._processor.add_inputs_to_inference_session(
                     inference_session=session,
                     frame_idx=frame_idx,

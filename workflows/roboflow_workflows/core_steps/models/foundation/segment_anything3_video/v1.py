@@ -11,8 +11,8 @@ detection and tracking on every frame. Objects that enter the scene and match
 a concept receive new tracker IDs automatically. The block re-seeds the
 session only when the stream restarts or ``class_names`` changes.
 
-In visual mode, labeled points define one object and each box defines a
-separate object. The ``prompt_mode`` policy controls when the block re-seeds
+In visual mode, a mask or a single box (optionally refined with points)
+defines one object. Each detector box defines a separate object. The ``prompt_mode`` policy controls when the block re-seeds
 the visual tracker. Between re-prompts, the tracker keeps temporal memory.
 Each re-prompt starts a new session and restarts tracker IDs.
 """
@@ -514,6 +514,10 @@ class SegmentAnything3VideoBlockV1(WorkflowBlock):
     ) -> BlockResult:
         if self._step_execution_mode is not StepExecutionMode.LOCAL:
             raise NotImplementedError(self._REMOTE_EXECUTION_NOT_SUPPORTED_MESSAGE)
+
+        validate_single_object_seed(
+            tracking_mode=tracking_mode, box=box, mask=mask, boxes=boxes, points=points
+        )
         # The observer reads `model_id` off the tracked call, so the
         # dispatch happens out here where the mode-dependent model is picked.
         selected_model_id = model_id if tracking_mode == "concept" else visual_model_id
@@ -728,9 +732,7 @@ class SegmentAnything3VideoBlockV1(WorkflowBlock):
                 session.obj_id_metadata = build_obj_id_metadata_from_visual_prompts(
                     obj_ids=obj_ids,
                     box_metas=per_box_meta,
-                    has_point_prompt=bool(point_prompts)
-                    or box is not None
-                    or mask is not None,
+                    has_point_prompt=bool(point_prompts),
                 )
                 session.state_dict = new_state
                 session.frames_since_prompt = 0
