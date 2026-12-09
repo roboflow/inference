@@ -19,12 +19,12 @@ their own ids. A route that runs a workflow sets ``REQUEST_WORKFLOW_ID``. When
 the response starts, the middleware turns all of it into the legacy
 ``X-Model-*`` and ``X-Workflow-Id`` headers and adds ``x-inference-engine``.
 
-Extension point for model loads reported by remote servers:
-``REMOTE_MODEL_LOADS`` holds a fresh empty list for each request. A remote
-processing-time collector appends itself to it; merging its model ids and
-cold-start snapshots into the remote arguments of
-``build_model_response_headers`` is left to that collector's change. The
-middleware does not read the list yet.
+Model loads reported by remote servers: ``REMOTE_MODEL_LOADS`` holds a fresh
+empty list for each request. A remote processing-time collector appends itself
+to it, and when the response starts the middleware merges the collectors' model
+ids and cold-start snapshots into the remote arguments of
+``build_model_response_headers``. A remote model id that is not printable ASCII
+is left out of ``X-Model-Id``.
 """
 
 import contextvars
@@ -164,7 +164,25 @@ def build_model_response_headers(
     return response_headers
 
 
-def _request_headers(events: List[Tuple[str, bool, float]]) -> Dict[str, str]:
+def _request_headers(
+    events: List[Tuple[str, bool, float]], remote_loads: List[Any]
+) -> Dict[str, str]:
+    remote_model_ids = set()
+    remote_cold_start_entries = []
+    remote_cold_start_count = 0
+    remote_cold_start_total_load_time = 0.0
+    for collector in remote_loads:
+        remote_model_ids.update(
+            model_id
+            for model_id in collector.snapshot_model_ids()
+            if model_id.isascii() and model_id.isprintable()
+        )
+        remote_cold_start_entries.extend(collector.snapshot_cold_start_entries())
+        remote_cold_start_count += collector.snapshot_cold_start_count()
+        remote_cold_start_total_load_time += (
+            collector.snapshot_cold_start_total_load_time()
+        )
+
     headers = build_model_response_headers(
         local_model_ids={model_id for model_id, _, _ in events},
         local_cold_start_entries=[
@@ -172,10 +190,10 @@ def _request_headers(events: List[Tuple[str, bool, float]]) -> Dict[str, str]:
             for model_id, cold_start, load_time_s in events
             if cold_start
         ],
-        remote_model_ids=set(),
-        remote_cold_start_entries=[],
-        remote_cold_start_count=0,
-        remote_cold_start_total_load_time=0.0,
+        remote_model_ids=remote_model_ids,
+        remote_cold_start_entries=remote_cold_start_entries,
+        remote_cold_start_count=remote_cold_start_count,
+        remote_cold_start_total_load_time=remote_cold_start_total_load_time,
     )
     workflow_id = REQUEST_WORKFLOW_ID.get()
     if workflow_id:
@@ -197,12 +215,13 @@ class ModelLoadHeadersMiddleware:
             return
 
         events: List[Tuple[str, bool, float]] = []
+        remote_loads: List[Any] = []
 
         async def _send(message) -> None:
             if message["type"] == "http.response.start":
                 added = {
                     name.lower().encode("latin-1"): value.encode("latin-1")
-                    for name, value in _request_headers(events).items()
+                    for name, value in _request_headers(events, remote_loads).items()
                 }
                 headers = [
                     (name, value)
@@ -216,7 +235,7 @@ class ModelLoadHeadersMiddleware:
         events_token = MODEL_LOAD_EVENTS.set(events)
         requested_token = REQUESTED_MODEL_ID.set(None)
         workflow_token = REQUEST_WORKFLOW_ID.set(None)
-        remote_token = REMOTE_MODEL_LOADS.set([])
+        remote_token = REMOTE_MODEL_LOADS.set(remote_loads)
         try:
             await self.app(scope, receive, _send)
         finally:
