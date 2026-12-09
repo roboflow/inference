@@ -1,7 +1,7 @@
 """Tensor-native adapters shared by SAM2/SAM3 streaming video blocks."""
 
 import uuid
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 import torch
@@ -88,10 +88,28 @@ def masks_to_instance_detections(
     mask_representation: str,
     fallback_class_id: int = 0,
     fallback_class_name: str = "foreground",
+    *,
+    object_scores: Optional[Dict[int, float]] = None,
 ) -> InstanceDetections:
-    """Convert tracked masks into tensor-native instance detections."""
+    """Build detections for non-empty masks that pass the prompt threshold.
+
+    Args:
+        masks: Binary masks at the input image resolution.
+        obj_ids: Tracker IDs in mask order.
+        image: Source frame and parent metadata.
+        obj_id_metadata: Labels and confidence inherited from each prompt.
+        threshold: Minimum prompt confidence for emitting an object.
+        mask_representation: Internal mask carrier, dense or RLE.
+        fallback_class_id: Class ID for objects without prompt metadata.
+        fallback_class_name: Class label for objects without prompt metadata.
+        object_scores: Current presence probabilities keyed by tracker ID.
+
+    Returns:
+        Detections with the current score when available, otherwise prompt confidence.
+    """
     height, width = image._read_shape_without_materialization()
     xyxy: List[List[float]] = []
+    scores = object_scores or {}
     confidences: List[float] = []
     class_ids: List[int] = []
     class_names_map: Dict[int, str] = {}
@@ -113,7 +131,7 @@ def masks_to_instance_detections(
         xyxy.append(
             [float(xs.min()), float(ys.min()), float(xs.max()), float(ys.max())]
         )
-        confidences.append(float(confidence))
+        confidences.append(scores.get(obj_id, confidence))
         class_ids.append(class_id)
         class_names_map[class_id] = class_name
         bboxes_metadata.append(

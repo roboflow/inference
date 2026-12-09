@@ -16,6 +16,10 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Changed
+
+- SAM3 Video Tracker visual predictions report per-frame object-presence confidence when the tracker supplies it. The threshold continues to filter by prompt confidence.
+
 ## `0.5.1`
 
 Bundled execution engine: `1.20.0`.

@@ -327,7 +327,8 @@ class BlockManifest(WorkflowBlockManifest):
         default=0.5,
         description=(
             "Minimum confidence for emitted masks. Concept mode uses the "
-            "SAM3 detection score. Visual mode uses prompt confidence."
+            "SAM3 detection score. Visual mode filters on prompt confidence and "
+            "reports the tracker's object-presence probability when available."
         ),
         examples=[0.5],
     )
@@ -676,6 +677,7 @@ class SegmentAnything3VideoBlockV1(WorkflowBlock):
                         obj_id_metadata=session.obj_id_metadata,
                         threshold=threshold,
                         mask_representation=mask_representation,
+                        object_scores=(session.state_dict or {}).get("object_scores"),
                         fallback_class_id=SYNTHETIC_POINT_PROMPT_CLASS_ID,
                         fallback_class_name=SYNTHETIC_POINT_PROMPT_CLASS_NAME,
                     )

@@ -1021,3 +1021,34 @@ def test_sam3_visual_mode_row_is_attributed_to_the_visual_model():
     # then
     assert len(rows) == 1, rows
     assert rows[0]["resource_id"] == "sam3trackervideo"
+
+
+@pytest.mark.parametrize(
+    "block_factory",
+    [_make_visual_block_with_fake_model, _make_tensor_visual_block_with_fake_model],
+    ids=["numpy", "tensor"],
+)
+def test_visual_confidence_follows_frame_presence_with_prompt_threshold(block_factory):
+    block, model = block_factory()
+    masks = np.ones((1, 3, 4), dtype=bool)
+    ids = np.array([7])
+    model.prompt = MagicMock(return_value=(masks, ids, {"object_scores": {7: 0.95}}))
+    model.track = MagicMock(
+        side_effect=[
+            (masks, ids, {"object_scores": {7: 0.2}}),
+            (masks, ids, {"object_scores": {7: 0.7}}),
+        ]
+    )
+
+    predictions = block.run(
+        images=[_make_frame(frame_number=i, shape=(3, 4, 3)) for i in range(3)],
+        class_names=None,
+        model_id="sam3video",
+        tracking_mode="visual",
+        points=[{"x": 1, "y": 1, "positive": True}],
+        threshold=0.9,
+    )
+
+    assert [
+        p["predictions"].confidence.tolist()[0] for p in predictions
+    ] == pytest.approx([0.95, 0.2, 0.7])
