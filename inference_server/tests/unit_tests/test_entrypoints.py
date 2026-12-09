@@ -41,20 +41,49 @@ _STREAM_API_ENVIRONMENTS = {
         "STREAM_API_PRELOADED_PROCESSES": "2",
     },
 }
+_JETSON_ENVIRONMENTS = {
+    "Dockerfile.jetson.5.1.1": {
+        "L4T_VERSION": "35.2.1",
+        "LD_PRELOAD": (
+            "/usr/lib/aarch64-linux-gnu/libgomp.so.1:"
+            "/usr/lib/aarch64-linux-gnu/libGLdispatch.so.0"
+        ),
+    },
+}
+_JETSON_BASE_IMAGES = {
+    "Dockerfile.jetson.5.1.1": (
+        "roboflow/l4t-ml:r35.2.1-py3.12-cu118-trt-10-v0.0.4-experimental"
+    ),
+}
+_JETSON_TENSOR_BRIDGE_BUILDER = "jetson-tensor-bridge-builder"
+_JETSON_TENSOR_BRIDGE_COPY = (
+    f"COPY --from={_JETSON_TENSOR_BRIDGE_BUILDER} /opt/roboflow/lib /opt/roboflow/lib"
+)
+_TRANSFORMERS_PINS = {
+    "Dockerfile.jetson.5.1.1": 'RUN python -m pip install "transformers==5.7.0"',
+}
+_INFERENCE_MODELS_INSTALL_MARKERS = ("./inference_models", "roboflow_workflows-")
 
 
-def _final_stage_environment(dockerfile_path: Path) -> dict:
+def _stage_instructions(dockerfile_path: Path) -> list:
     lines = [
         line
         for line in dockerfile_path.read_text().splitlines()
         if not line.strip().startswith("#")
     ]
     instructions = "\n".join(lines).replace("\\\n", " ").splitlines()
-    final_stage = []
+    stages = []
     for instruction in instructions:
         if instruction.strip().startswith("FROM"):
-            final_stage = []
-        final_stage.append(instruction.strip())
+            stages.append([])
+        if stages and instruction.strip():
+            stages[-1].append(instruction.strip())
+
+    return stages
+
+
+def _final_stage_environment(dockerfile_path: Path) -> dict:
+    final_stage = _stage_instructions(dockerfile_path)[-1]
 
     environment = {}
     for instruction in final_stage:
@@ -231,6 +260,64 @@ def test_dockerfile_sets_the_stream_api_defaults_of_the_legacy_image(dockerfile_
     for name, expected in _STREAM_API_ENVIRONMENTS[dockerfile_name].items():
         assert environment.get(name) == expected, name
         assert legacy_environment.get(name) == expected, name
+
+
+@pytest.mark.parametrize("dockerfile_name", sorted(_JETSON_ENVIRONMENTS))
+def test_jetson_dockerfile_sets_the_runtime_environment_of_the_legacy_image(
+    dockerfile_name,
+):
+    legacy_environment = _final_stage_environment(
+        _LEGACY_DOCKERFILES_ROOT / _LEGACY_DOCKERFILES[dockerfile_name]
+    )
+    environment = _final_stage_environment(_SERVER_ROOT / "docker" / dockerfile_name)
+
+    for name, expected in _JETSON_ENVIRONMENTS[dockerfile_name].items():
+        assert environment.get(name) == expected, name
+        assert legacy_environment.get(name) == expected, name
+
+
+@pytest.mark.parametrize("dockerfile_name", sorted(_JETSON_BASE_IMAGES))
+def test_jetson_dockerfile_builds_the_tensor_bridge_of_the_legacy_image(
+    dockerfile_name,
+):
+    legacy_stages = _stage_instructions(
+        _LEGACY_DOCKERFILES_ROOT / _LEGACY_DOCKERFILES[dockerfile_name]
+    )
+    stages = _stage_instructions(_SERVER_ROOT / "docker" / dockerfile_name)
+    builder_header = f" AS {_JETSON_TENSOR_BRIDGE_BUILDER}"
+    legacy_builders = [s for s in legacy_stages if s[0].endswith(builder_header)]
+    builders = [s for s in stages if s[0].endswith(builder_header)]
+
+    for stages_of_image in (stages, legacy_stages):
+        base_images = {stage[0].split()[1] for stage in stages_of_image}
+        assert base_images == {_JETSON_BASE_IMAGES[dockerfile_name]}
+        assert _JETSON_TENSOR_BRIDGE_COPY in stages_of_image[-1]
+    assert len(builders) == 1
+    assert builders == legacy_builders
+
+
+@pytest.mark.parametrize("dockerfile_name", sorted(_TRANSFORMERS_PINS))
+def test_jetson_dockerfile_pins_transformers_after_the_packages_like_the_legacy_image(
+    dockerfile_name,
+):
+    pin = _TRANSFORMERS_PINS[dockerfile_name]
+
+    for dockerfile_path in (
+        _SERVER_ROOT / "docker" / dockerfile_name,
+        _LEGACY_DOCKERFILES_ROOT / _LEGACY_DOCKERFILES[dockerfile_name],
+    ):
+        instructions = _stage_instructions(dockerfile_path)[-1]
+        package_installs = [
+            index
+            for index, instruction in enumerate(instructions)
+            if "pip install" in instruction
+            and any(
+                marker in instruction for marker in _INFERENCE_MODELS_INSTALL_MARKERS
+            )
+        ]
+        assert package_installs, dockerfile_path.name
+        assert instructions.count(pin) == 1, dockerfile_path.name
+        assert instructions.index(pin) > max(package_installs), dockerfile_path.name
 
 
 def test_workflow_cannot_publish_under_legacy_image_names():
