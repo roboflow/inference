@@ -14,7 +14,11 @@ from inference_models.weights_providers.roboflow import (
 )
 from inference_server import configuration
 from inference_server.hosted.assume_identity import add_assume_identity_headers
-from inference_server.legacy.errors import LegacyHTTPError
+from inference_server.legacy.errors import (
+    INTERNAL_ERROR_MESSAGE,
+    REGISTRY_UNREACHABLE_MESSAGE,
+    LegacyHTTPError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +38,12 @@ API_PROXY_REQUEST_TIMEOUT_S = (
 # model provider for up to a little less than that, so a deployment that waits
 # longer (ROBOFLOW_API_PROXY_REQUEST_TIMEOUT) gets answers that take longer.
 CLIENT_TIMEOUT_HEADER = "X-Roboflow-Client-Timeout"
+_UNREACHABLE_FAILURES = (
+    requests.exceptions.ConnectionError,
+    requests.exceptions.MissingSchema,
+    requests.exceptions.InvalidSchema,
+    requests.exceptions.InvalidURL,
+)
 
 
 def _add_params_to_url(url: str, params: List[Tuple[str, str]]) -> str:
@@ -109,7 +119,12 @@ def tls_verification_options() -> Dict[str, bool]:
 
 
 def _platform_request(
-    method: str, url: str, *, assume_identity: bool = False, **kwargs: Any
+    method: str,
+    url: str,
+    *,
+    assume_identity: bool = False,
+    unreachable_on_any_failure: bool = False,
+    **kwargs: Any,
 ) -> requests.Response:
     """Send one request to the Roboflow platform, mapping transport failures.
 
@@ -122,6 +137,8 @@ def _platform_request(
         method: ``requests`` function name, e.g. ``"get"``.
         url: Fully built and gateway-wrapped URL.
         assume_identity: Whether to add the assume-identity headers.
+        unreachable_on_any_failure: Whether every non-timeout transport failure
+            answers 503, not only connection and URL failures.
         **kwargs: Passed through to ``requests``; a caller-supplied ``verify``
             wins over ``ROBOFLOW_API_VERIFY_SSL``.
 
@@ -129,7 +146,8 @@ def _platform_request(
         The platform response.
 
     Raises:
-        LegacyHTTPError: 504 on timeout, 503 on any other transport failure.
+        LegacyHTTPError: 504 on timeout, 503 on a connection or URL failure,
+            500 on any other transport failure.
     """
     headers = dict(kwargs.pop("headers", None) or {})
     kwargs = {**tls_verification_options(), **kwargs}
@@ -142,6 +160,6 @@ def _platform_request(
             504, "Timeout when attempting to connect to Roboflow API."
         ) from error
     except requests.exceptions.RequestException as error:
-        raise LegacyHTTPError(
-            503, "Internal error. Could not connect to Roboflow API."
-        ) from error
+        if unreachable_on_any_failure or isinstance(error, _UNREACHABLE_FAILURES):
+            raise LegacyHTTPError(503, REGISTRY_UNREACHABLE_MESSAGE) from error
+        raise LegacyHTTPError(500, INTERNAL_ERROR_MESSAGE) from error

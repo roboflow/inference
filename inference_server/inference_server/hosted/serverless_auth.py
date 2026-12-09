@@ -144,6 +144,7 @@ def _usage_check_response(url: str) -> Any:
                 platform_http.wrap_url(url),
                 headers=platform_http.build_api_headers(),
                 timeout=platform_http.API_REQUEST_TIMEOUT_S,
+                unreachable_on_any_failure=True,
             )
         except LegacyHTTPError as error:
             if (
