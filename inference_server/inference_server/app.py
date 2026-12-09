@@ -579,17 +579,6 @@ if _cfg.ALLOW_ORIGINS:
         expose_headers=CORS_EXPOSE_HEADERS,
     )
 
-if _cfg.ENABLE_BUILDER:
-    app.add_middleware(
-        PathAwareCORSMiddleware,
-        match_paths=r"^/(build/api|workflows/).*",
-        allow_origins=[_cfg.BUILDER_ORIGIN],
-        allow_methods=["*"],
-        allow_headers=["*"],
-        allow_credentials=True,
-        allow_private_network=True,
-    )
-
 if _cfg.GCP_SERVERLESS:
     from inference_server.hosted.serverless_auth import ServerlessAuthMiddleware
 
@@ -602,6 +591,17 @@ if (
     from inference_server.hosted.dedicated_auth import DedicatedAuthMiddleware
 
     app.add_middleware(DedicatedAuthMiddleware)
+
+if _cfg.ENABLE_BUILDER:
+    app.add_middleware(
+        PathAwareCORSMiddleware,
+        match_paths=r"^/(build/api|workflows/).*",
+        allow_origins=[_cfg.BUILDER_ORIGIN],
+        allow_methods=["*"],
+        allow_headers=["*"],
+        allow_credentials=True,
+        allow_private_network=True,
+    )
 
 app.add_middleware(ModelLoadHeadersMiddleware)
 app.add_middleware(CorrelationIdMiddleware)
