@@ -32,9 +32,12 @@ architecture.
 ## Model package, version 1
 
 - `model.safetensors` contains the complete encoder and detector state under
-  `encoder.` and `detector.`. Both use the parameter names and shapes of the
-  shipped PyTorch modules. The loader checks all keys and shapes. Frozen and
-  fine-tuned encoders use the same format.
+  `encoder.` and `detector.`. Encoder keys are the state of a `transformers`
+  `VideoMAEForVideoClassification` built without a classifier: the network under
+  `encoder.videomae.` and the pooled norm under `encoder.fc_norm.`. Query, key
+  and value weights are separate matrices, and the key bias is zero. Detector
+  keys use the names and shapes of the shipped PyTorch module. The loader checks
+  all keys and shapes. Frozen and fine-tuned encoders use the same format.
 - `class_names.txt` contains one unique nonempty class name per line in output
   channel order. The first line has class ID zero.
 - `inference_config.json` describes the trained architecture and readout.

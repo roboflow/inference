@@ -9,6 +9,7 @@ from typing import Callable, Iterable, Iterator, List, Optional, Tuple, Union
 import numpy as np
 import torch
 from torch import nn
+from transformers import VideoMAEConfig, VideoMAEForVideoClassification
 
 from inference_models.configuration import DEFAULT_DEVICE
 from inference_models.entities import Confidence
@@ -32,7 +33,6 @@ from inference_models.models.common.video_clips import (
 from inference_models.weights_providers.entities import RecommendedParameters
 
 from .detector import TemporalDetector
-from .encoder import VideoMAEBase
 from .postprocess import feature_times, soft_nms
 
 ARCHITECTURE = "tridetplus-videomaev2-vitb"
@@ -46,6 +46,29 @@ FEATURE_DIM = 768
 MAX_STEPS = 4096
 # Clips one encoder call takes, which bounds the pixels held on the device.
 CLIPS_PER_BATCH = 2
+
+
+def _encoder() -> VideoMAEForVideoClassification:
+    """Build VideoMAEv2 ViT-B, which is the VideoMAE network pooled by mean then norm."""
+    encoder = VideoMAEForVideoClassification(
+        VideoMAEConfig(
+            image_size=SIDE,
+            patch_size=16,
+            num_frames=FRAMES,
+            tubelet_size=2,
+            hidden_size=FEATURE_DIM,
+            num_hidden_layers=12,
+            num_attention_heads=12,
+            intermediate_size=3072,
+            layer_norm_eps=1e-6,
+            use_mean_pooling=True,
+            num_labels=0,
+        )
+    )
+    # transformers builds the pooled norm with PyTorch's default epsilon, while
+    # VideoMAEv2 trains every norm at 1e-6.
+    encoder.fc_norm.eps = 1e-6
+    return encoder
 
 
 def _contract(directory: str) -> Tuple[dict, ActionRecognitionContract]:
@@ -193,7 +216,7 @@ class TriDetPlus(ActionRecognitionModel):
             model_package_dir=model_name_or_path, elements=["model.safetensors"]
         )
         network = nn.Module()
-        network.encoder = VideoMAEBase()
+        network.encoder = _encoder()
         network.detector = TemporalDetector(
             len(contract.class_names), config["detector"]
         )
@@ -269,18 +292,20 @@ class TriDetPlus(ActionRecognitionModel):
             x = (
                 torch.from_numpy(clips)
                 .to(self.device)
-                .permute(0, 4, 1, 2, 3)
+                .permute(0, 1, 4, 2, 3)
                 .float()
                 .div_(255)
             )
-            x.sub_(x.new_tensor([0.485, 0.456, 0.406])[None, :, None, None, None])
-            x.div_(x.new_tensor([0.229, 0.224, 0.225])[None, :, None, None, None])
+            x.sub_(x.new_tensor([0.485, 0.456, 0.406])[None, None, :, None, None])
+            x.div_(x.new_tensor([0.229, 0.224, 0.225])[None, None, :, None, None])
             with torch.autocast(
                 self.device.type,
                 dtype=torch.bfloat16,
                 enabled=self.device.type == "cuda" and torch.cuda.is_bf16_supported(),
             ):
-                features = self.network.encoder(x)
+                encoder = self.network.encoder
+                tokens = encoder.videomae(pixel_values=x).last_hidden_state
+                features = encoder.fc_norm(tokens.float().mean(dim=1))
             return features.half().cpu().numpy()
 
     @torch.inference_mode()

@@ -7,7 +7,8 @@
 - TriDet+ temporal action detection on a VideoMAEv2 ViT-B encoder, registered as
   `("tridetplus-videomaev2-vitb", "action-recognition", "torch")` and served by
   `TriDetPlus`. The model reads a complete video and returns scored instances in
-  source-frame indices; instances of one class may overlap. See
+  source-frame indices; instances of one class may overlap. The encoder is
+  `transformers`' VideoMAE implementation. See
   [TriDet+ action recognition](models/tridetplus-action-recognition.md).
 - `ActionRecognitionModel.infer_video()` for models that read a whole file rather
   than sampled windows. Such a model declares `VideoSampling.dense_clips`, a
