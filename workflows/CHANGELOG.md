@@ -19,6 +19,7 @@ for contributor and maintainer responsibilities.
 ### Added
 
 - Python 3.14 support: `requires-python` is now `>=3.11,<3.15`.
+- `WorkflowImageData.get_height_and_width()` returns `(height, width)`, the same values as `numpy_image.shape[:2]`, without converting between representations. Blocks that only need the size of an image should call it instead of `numpy_image.shape`, which copies a tensor image to host memory. An image that holds only its source (base64 string, file or URL) is still decoded through `numpy_image`.
 
 ### Changed
 

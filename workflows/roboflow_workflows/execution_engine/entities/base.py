@@ -538,6 +538,38 @@ class WorkflowImageData:
             )
         return self._workflow_root_ancestor_metadata
 
+    def get_height_and_width(self) -> Tuple[int, int]:
+        """Read the image size without converting between representations.
+
+        Use this instead of ``numpy_image.shape`` when only the size is needed.
+        On an image held as a tensor, ``numpy_image`` copies every pixel to host
+        memory, and once more to reverse the channels, before it can answer.
+
+        The size is read from the numpy array when one is cached, otherwise from
+        the tensor when one is cached. An image that holds only its source (a
+        base64 string, a file or a URL) is decoded through ``numpy_image``, as a
+        ``numpy_image.shape`` read would do, so switching such a read to this
+        method never changes which representation the image ends up holding.
+        Tensor-native blocks that read ``tensor_image`` next use
+        ``_read_shape_without_materialization()`` instead, which decodes a
+        source-only image into the tensor under
+        ``ENABLE_TENSOR_DATA_REPRESENTATION``.
+
+        Returns:
+            Tuple of ``(height, width)`` in pixels, equal to
+            ``numpy_image.shape[:2]``.
+        """
+        if self._numpy_image is None and self._tensor_image is not None:
+            # tensor_image is CHW -> H=shape[1], W=shape[2]
+            height = int(self._tensor_image.shape[1])
+            width = int(self._tensor_image.shape[2])
+            return height, width
+
+        numpy_image = self.numpy_image
+        height, width = numpy_image.shape[0], numpy_image.shape[1]
+
+        return height, width
+
     def _read_shape_without_materialization(self) -> Tuple[int, int]:
         """Returns (height, width). Prefers whichever representation is already
         set, so no numpy<->tensor conversion is ever triggered. When neither is
