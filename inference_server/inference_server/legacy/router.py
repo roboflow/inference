@@ -1372,6 +1372,7 @@ async def _run_ocr(
     structured: bool,
     generate_bounding_boxes: Optional[bool] = None,
     class_from_text: bool = False,
+    constant_confidence: Optional[float] = None,
     params: Optional[dict] = None,
 ) -> Response:
     ensure_ocr_request_supported(inference_request)
@@ -1400,6 +1401,7 @@ async def _run_ocr(
                 inference_request,
                 generate_bounding_boxes=generate_bounding_boxes,
                 class_from_text=class_from_text,
+                constant_confidence=constant_confidence,
             )
         else:
             response = repack_text_ocr_response(prediction, dims)
@@ -1613,7 +1615,14 @@ async def doctr_retrieve_text(
     inference_request: DoctrOCRInferenceRequest,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Response:
-    return await _run_ocr(request, inference_request, bridge, "doctr", structured=True)
+    return await _run_ocr(
+        request,
+        inference_request,
+        bridge,
+        "doctr",
+        structured=True,
+        constant_confidence=1.0,
+    )
 
 
 @easy_ocr_router.post(

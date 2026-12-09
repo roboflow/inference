@@ -1190,6 +1190,7 @@ def repack_structured_ocr_response(
     request: Any,
     generate_bounding_boxes: Optional[bool] = None,
     class_from_text: bool = False,
+    constant_confidence: Optional[float] = None,
 ) -> OCRInferenceResponse:
     if not (isinstance(prediction, tuple) and len(prediction) == 2):
         raise LegacyHTTPError(
@@ -1216,6 +1217,9 @@ def repack_structured_ocr_response(
             for box, box_text in zip(boxes.predictions, box_texts):
                 if box_text is not None:
                     box.class_name = box_text
+        if constant_confidence is not None:
+            for box in boxes.predictions:
+                box.confidence = constant_confidence
         response.predictions = boxes.predictions
         response.image = InferenceResponseImage(width=width, height=height)
     return response
