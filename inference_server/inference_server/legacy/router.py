@@ -940,6 +940,7 @@ async def _classify_and_repack(
         video_value=inference_request.video.value,
         class_filter=inference_request.class_filter or None,
         confidence=inference_request.confidence,
+        model_monitoring=_model_monitoring_enabled(inference_request),
     )
     response.time = time.perf_counter() - started
     response.inference_id = inference_request.id
