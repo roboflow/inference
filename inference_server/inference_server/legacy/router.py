@@ -20,6 +20,7 @@ from pydantic import ValidationError
 from starlette.datastructures import UploadFile
 
 from inference_model_manager.registry_defaults import IMAGE_EMBEDDINGS_ACTION
+from inference_models.errors import ModelInputError
 from inference_sdk.http.utils.aliases import resolve_roboflow_model_alias
 from inference_server import (
     configuration,
@@ -245,6 +246,7 @@ SAM3_BINARY_REMOTE_UNSUPPORTED_MESSAGE = (
     "Binary SAM3 masks are not supported in remote execution mode."
 )
 _DEPTH_SINGLE_IMAGE_MESSAGE = "Depth estimation accepts a single image."
+_EMBEDDINGS_CACHE_MISS_MESSAGE = "no embeddings were found in the cache"
 _LMM_NATIVE_BODY_TASK_TYPES = frozenset(
     [
         "object-detection",
@@ -2276,6 +2278,61 @@ def _sam3_model_api_keys(
     return access_api_key or None, load_api_key
 
 
+async def _segment_with_cached_embeddings(
+    bridge: LegacyModelBridge,
+    route: Route,
+    api_key: Optional[str],
+    action: str,
+    params: dict,
+    image: Any,
+    *,
+    model_monitoring: bool,
+    load_api_key: Optional[str],
+) -> Any:
+    started = time.perf_counter()
+    with measure_inference(
+        route.registry_id,
+        responses=1,
+        monitoring=model_monitoring,
+    ), bridge.usage_call(route, api_key):
+        try:
+            prediction = await bridge.infer_params_only(
+                route,
+                api_key,
+                action,
+                params,
+                model_monitoring=model_monitoring,
+                record=False,
+                load_api_key=load_api_key,
+            )
+        except ModelInputError as error:
+            if _EMBEDDINGS_CACHE_MISS_MESSAGE not in str(error):
+                raise
+
+            payloads = await load_request_images(
+                [image], ndarray_ok=bridge.accepts_ndarray
+            )
+            prediction = (
+                await bridge.infer(
+                    route,
+                    api_key,
+                    action,
+                    payloads,
+                    params,
+                    model_monitoring=model_monitoring,
+                    record=False,
+                    load_api_key=load_api_key,
+                )
+            )[0]
+    record_telemetry(
+        telemetry.record_inference,
+        requested_model_id_for(route.registry_id),
+        time.perf_counter() - started,
+    )
+
+    return prediction
+
+
 async def _run_interactive_segmentation(
     request: Request,
     inference_request,
@@ -2310,6 +2367,20 @@ async def _run_interactive_segmentation(
             api_key,
             action,
             params,
+            model_monitoring=model_monitoring,
+            load_api_key=load_api_key,
+        )
+    elif (
+        isinstance(inference_request, Sam2SegmentationRequest)
+        and inference_request.image_id is not None
+    ):
+        prediction = await _segment_with_cached_embeddings(
+            bridge,
+            route,
+            api_key,
+            action,
+            params,
+            image,
             model_monitoring=model_monitoring,
             load_api_key=load_api_key,
         )
