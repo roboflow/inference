@@ -9,7 +9,7 @@ JetPack 6.0 users need to upgrade to JetPack 6.2 for new builds.
 
 ## Install
 
-Requires Python 3.11–3.13. From this directory:
+Requires Python 3.11–3.14. From this directory:
 
 ```bash
 python -m venv .venv
