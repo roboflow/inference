@@ -73,6 +73,7 @@ class _FakeSam3TrackerVideoProcessor:
             "input_points": input_points,
             "input_labels": input_labels,
             "input_boxes": input_boxes,
+            "input_masks": input_masks,
             "original_size": original_size,
         }
         inference_session.obj_ids = list(
@@ -242,3 +243,43 @@ def test_sam3_tracker_video_resolves_transformers_tracker_family():
     assert processor_cls is transformers.Sam3TrackerVideoProcessor
     # The concept-tracker surface must NOT leak into this family.
     assert not hasattr(processor_cls, "add_text_prompt")
+
+
+def test_single_box_and_points_condition_one_object():
+    tracker, processor, _ = _build_model()
+    frame = np.zeros((32, 48, 3), dtype=np.uint8)
+
+    _, ids, _ = tracker.prompt(image=frame, box=[1, 2, 10, 12], points=[(8, 9, False)])
+
+    assert ids.tolist() == [0]
+    inputs = processor.last_add_inputs_kwargs
+    assert inputs["input_boxes"] == [[[1, 2, 10, 12]]]
+    assert inputs["input_points"] == [[[[8, 9]]]]
+    assert inputs["input_labels"] == [[[0]]]
+
+
+def test_single_mask_conditions_one_object():
+    tracker, processor, _ = _build_model()
+    frame = np.zeros((32, 48, 3), dtype=np.uint8)
+    mask = np.zeros((32, 48), dtype=bool)
+    mask[2:10, 5:11] = True
+
+    _, ids, _ = tracker.prompt(image=frame, mask=mask, frame_idx=4)
+
+    inputs = processor.last_add_inputs_kwargs
+    assert ids.tolist() == [0]
+    assert inputs["frame_idx"] == 4
+    np.testing.assert_array_equal(inputs["input_masks"], mask)
+    assert inputs["input_points"] is inputs["input_boxes"] is None
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [{"points": [(1, 2, True)]}, {"bboxes": [(1, 2, 3, 4)]}, {"box": [1, 2, 3, 4]}],
+)
+def test_single_mask_rejects_other_prompts(extra):
+    tracker, _, _ = _build_model()
+    frame = np.zeros((32, 48, 3), dtype=np.uint8)
+
+    with pytest.raises(ValueError, match="mask.*cannot"):
+        tracker.prompt(image=frame, mask=np.zeros((32, 48), dtype=bool), **extra)
