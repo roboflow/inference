@@ -1,5 +1,5 @@
 import base64
-from typing import Any
+from typing import Any, Tuple, Union
 
 import cv2
 import numpy as np
@@ -15,16 +15,54 @@ from roboflow_workflows.core_steps.common.query_language.operations.utils import
 )
 from roboflow_workflows.execution_engine.entities.base import WorkflowImageData
 
+
+def _read_height_and_width(image: WorkflowImageData) -> Tuple[int, int]:
+    # `numpy_image` on an image held as a tensor copies every pixel to host
+    # memory, and once more to reverse the channels. That is wasted when only the
+    # size is needed, so an image that already holds a tensor (CHW) answers from
+    # it. Any other image is read through `numpy_image`, exactly as before.
+    if image.is_tensor_materialised():
+        tensor_image = image.tensor_image
+        height, width = int(tensor_image.shape[1]), int(tensor_image.shape[2])
+        return height, width
+
+    numpy_image = image.numpy_image
+    height, width = numpy_image.shape[0], numpy_image.shape[1]
+
+    return height, width
+
+
+def _extract_size(image: WorkflowImageData) -> int:
+    height, width = _read_height_and_width(image)
+
+    return height * width
+
+
+def _extract_height(image: WorkflowImageData) -> int:
+    height, _ = _read_height_and_width(image)
+
+    return height
+
+
+def _extract_width(image: WorkflowImageData) -> int:
+    _, width = _read_height_and_width(image)
+
+    return width
+
+
+def _extract_aspect_ratio(image: WorkflowImageData) -> Union[int, float]:
+    height, width = _read_height_and_width(image)
+    if height == 0:
+        return 0
+
+    return width / height
+
+
 PROPERTY_EXTRACTORS = {
-    ImageProperty.SIZE: lambda image: image.numpy_image.shape[0]
-    * image.numpy_image.shape[1],
-    ImageProperty.HEIGHT: lambda image: image.numpy_image.shape[0],
-    ImageProperty.WIDTH: lambda image: image.numpy_image.shape[1],
-    ImageProperty.ASPECT_RATIO: lambda image: (
-        image.numpy_image.shape[1] / image.numpy_image.shape[0]
-        if image.numpy_image.shape[0] != 0
-        else 0
-    ),
+    ImageProperty.SIZE: _extract_size,
+    ImageProperty.HEIGHT: _extract_height,
+    ImageProperty.WIDTH: _extract_width,
+    ImageProperty.ASPECT_RATIO: _extract_aspect_ratio,
 }
 
 
