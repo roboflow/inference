@@ -175,7 +175,7 @@ pool summary lists only `VLLM_PROXY_ENABLED`, `VLLM_BASE_URL` and
 `PINNED_MODELS` and `PRELOAD_HF_IDS` are read under the same spelling, see (a).
 Hosted names from the summary that are legacy-only today and therefore need an
 infra decision rather than a mapping:
-`ENFORCE_CREDITS_VERIFICATION`, `MODELS_CACHE_AUTH_ENABLED`,
+`MODELS_CACHE_AUTH_ENABLED`,
 `ENABLE_PROMETHEUS`, `WEBRTC_*`,
 `VLLM_PROXY_ENABLED`. Each is in the (d) table.
 
@@ -265,6 +265,7 @@ definition; the last column is the new reader.
 | `ROBOFLOW_INTERNAL_SERVICE_SECRET` | `env.py:1331` | `configuration.py:270` | unset |
 | `ROBOFLOW_INTERNAL_SERVICE_NAME` | `env.py:1332` | `configuration.py:269` | unset |
 | `ROBOFLOW_SERVICE_SECRET` | `env.py:872` | `configuration.py`; `hosted/common.py`, `legacy/router.py`, `usage/request_hook.py`: a request with `countinference=false` and a `service_secret` equal to it is served and its usage row is `billable: false`; `/{dataset_id}/{version_id}` answers 500 `Service misconfiguration.` to `countinference=false` without a matching secret, every other route ignores the flag and bills the request | unset |
+| `ENFORCE_CREDITS_VERIFICATION` | `env.py:664` | `configuration.py`; `framework/model_stat.py`: model metadata lookups send `x-enforce-credits-verification: true` unless the request is `countinference=false` with a matching `ROBOFLOW_SERVICE_SECRET`; `workflows/host.py` (`build_weights_provider_headers`): the weights downloads of the SAM2 and SAM3 video blocks send it too | `False` |
 | `EXECUTION_ID_HEADER` | `inference_sdk/config.py:181` | `configuration.py:152`; `middlewares/correlation_id.py`, `hosted/serverless_context.py`: under `GCP_SERVERLESS` names the request header that carries the execution id (a generated `<time_ns>_<4 hex>` when absent or empty) and the response header that echoes it | `execution_id` |
 | `WORKFLOWS_REMOTE_EXECUTION_TIME_FORWARDING` | `env.py:646` | `configuration.py:436`; `hosted/serverless_context.py`: under `GCP_SERVERLESS`, `False` stops the `X-Remote-Processing-Time` and `X-Remote-Processing-Times` response headers | `True` |
 | `MODELS_CACHE_AUTH_CACHE_TTL` | `env.py:760` | `configuration.py:404-406` (`WORKSPACE_CACHE_TTL_S`); sizes the api_key to workspace lookup cache, not the model-access cache, which is sized by `INFERENCE_MODEL_STAT_CACHE_TTL_S` | `900` |
@@ -385,7 +386,7 @@ definition; the last column is the new reader.
 | `WORKFLOWS_TENSOR_VISUALISATION_VALIDATE_OWNERS` | `env.py:1762` | `host.py:200` | `False` |
 | `WORKFLOWS_IMAGE_TENSOR_DEVICE` | `env.py:1766-1789` | `host.py:196-199` | unset (auto) |
 | `WORKFLOWS_SAM_VIDEO_MASK_REPRESENTATION` | `env.py:1809-1818` | `host.py:132-142` | `rle` |
-| `GCP_SERVERLESS` | `env.py:626` | `configuration.py:453`; `host.py:293` passes it to the engine platform configuration, which makes the blocks that refuse hosted serverless runs refuse them | `False` |
+| `GCP_SERVERLESS` | `env.py:626` | `configuration.py:453`; `host.py:293` passes it to the engine platform configuration, which makes the blocks that refuse hosted serverless runs refuse them; `host.py` (`build_weights_provider_headers`) adds `x-enforce-internal-artefacts-urls: true` to the weights downloads of the SAM2 and SAM3 video blocks | `False` |
 | `SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED` | `env.py:623-625` | `configuration.py:649-651`; `legacy/router.py` (`include_legacy_routers`): under `GCP_SERVERLESS`, `True` keeps `POST /infer/embeddings` registered (`/infer/object_detection`, `/infer/instance_segmentation`, `/infer/semantic_segmentation`, `/infer/classification` and `/infer/keypoints_detection` stay off); outside `LAMBDA` it has no effect otherwise | `False` |
 | `LOAD_ENTERPRISE_BLOCKS` | `env.py:1355` | `configuration.py:415`; `host.py:382` prepends `roboflow_workflows.enterprise_blocks.loader` to `WORKFLOWS_PLUGINS` as legacy does with its own loader path (idempotent, empty entries dropped); `host.py:402` fails the import of the host module, naming the `enterprise` extra of `roboflow-workflows`, when the loader cannot be imported (legacy fails at the first blocks load) | `False` |
 | `MQTT_WORKFLOWS_BLOCKS_ALLOW_USER_PROVIDED_HOST` | `env.py:167` | `configuration.py:416`; `host.py:201` | `True` |
@@ -577,7 +578,6 @@ No new package reads these. They never get an alias or a default row.
 | `ENABLE_BYTE_TRACK` | `env.py:561` | legacy stream-mode setting |
 | `ENABLE_HTTPS` | `env.py:587` | legacy uvicorn TLS; the new entrypoints (Task 5.7) own TLS |
 | `ENABLE_PROMETHEUS` | `env.py:563` | legacy metrics; unread (hosting summary) |
-| `ENFORCE_CREDITS_VERIFICATION` | `env.py:642` | unread (hosting summary) |
 | `ENFORCE_FPS` | `env.py:574` | legacy stream-mode setting |
 | `FIX_BATCH_SIZE` | `env.py:580` | legacy ORT batch padding |
 | `GAZE_MAX_BATCH_SIZE` | `env.py:286` | gaze was removed; legacy keeps a 410 stub |

@@ -516,6 +516,10 @@ from inference_server.framework.input_parsers.url_fetch import (  # noqa: E402
     URL_FETCH_TIMEOUT_S,
 )
 from inference_server.framework.model_stat import _TtlLruCache  # noqa: E402
+from inference_server.hosted.assume_identity import (  # noqa: E402
+    ENFORCE_CREDITS_VERIFICATION_HEADER,
+)
+from inference_server.hosted.common import service_secret_is_valid  # noqa: E402
 from inference_server.legacy import bridge as legacy_bridge  # noqa: E402
 from inference_server.legacy.bridge import LoopBridge  # noqa: E402
 from inference_server.legacy.errors import (  # noqa: E402
@@ -546,6 +550,7 @@ from inference_server.workflows.errors import (  # noqa: E402
 )
 from inference_server.workflows.redis_cache import build_workflows_cache  # noqa: E402
 
+ENFORCE_INTERNAL_ARTEFACTS_URLS_HEADER = "x-enforce-internal-artefacts-urls"
 _URL_FETCH_BRIDGE_TIMEOUT_S = URL_FETCH_TIMEOUT_S + 5
 _IMAGE_LOADING_CONTEXT = "workflow_execution | image_loading"
 _NUMPY_INPUT_REFUSAL = (
@@ -903,13 +908,20 @@ class ServerRoboflowPlatformClient:
         countinference: Optional[bool] = None,
         service_secret: Optional[str] = None,
     ) -> Optional[Dict[str, str]]:
+        headers = {}
+        if configuration.GCP_SERVERLESS:
+            headers[ENFORCE_INTERNAL_ARTEFACTS_URLS_HEADER] = "true"
+        if configuration.ENFORCE_CREDITS_VERIFICATION and not (
+            countinference is False and service_secret_is_valid(service_secret)
+        ):
+            headers[ENFORCE_CREDITS_VERIFICATION_HEADER] = "true"
         if configuration.ROBOFLOW_INTERNAL_SERVICE_SECRET:
-            return self.build_api_headers(
-                explicit_headers={
-                    "X-Roboflow-Internal-Service-Secret": configuration.ROBOFLOW_INTERNAL_SERVICE_SECRET
-                }
+            headers["X-Roboflow-Internal-Service-Secret"] = (
+                configuration.ROBOFLOW_INTERNAL_SERVICE_SECRET
             )
-        return self.build_api_headers()
+        weights_provider_headers = self.build_api_headers(explicit_headers=headers)
+
+        return weights_provider_headers
 
     def wrap_url(self, url: str) -> str:
         return platform_http.wrap_url(url)
