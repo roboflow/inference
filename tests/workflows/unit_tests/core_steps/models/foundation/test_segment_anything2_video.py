@@ -46,6 +46,7 @@ def _make_frame(
     video_id: str = "stream-0",
     frame_number: int = 0,
     shape=(120, 160, 3),
+    as_tensor: bool = False,
 ) -> WorkflowImageData:
     image = np.zeros(shape, dtype=np.uint8)
     metadata = VideoMetadata(
@@ -56,7 +57,8 @@ def _make_frame(
     )
     return WorkflowImageData(
         parent_metadata=ImageParentMetadata(parent_id=f"{video_id}:{frame_number}"),
-        numpy_image=image,
+        numpy_image=None if as_tensor else image,
+        tensor_image=torch.from_numpy(image).permute(2, 0, 1) if as_tensor else None,
         video_metadata=metadata,
     )
 
@@ -93,6 +95,7 @@ class _FakeStreamingModel:
 
     def __init__(self):
         self.calls = []
+        self.frame_shapes = []
         self._state_counter = 0
         self._local_frame = 0
         self._seed_frame = 0
@@ -131,7 +134,8 @@ class _FakeStreamingModel:
         return self._masks(image, last_prompt_n), obj_ids, self._next_state()
 
     def _masks(self, image, object_count: int) -> np.ndarray:
-        h, w = image.shape[:2]
+        self.frame_shapes.append(image.shape)
+        h, w = image.shape[-2:] if torch.is_tensor(image) else image.shape[:2]
         masks = np.zeros((object_count, h, w), dtype=bool)
         if self._local_frame >= self._seed_frame:
             for i in range(object_count):
@@ -355,19 +359,32 @@ def _make_tensor_box_detections() -> Detections:
     ],
 )
 @pytest.mark.parametrize(
-    ("block_factory", "box_factory"),
+    ("block_factory", "box_factory", "as_tensor", "frame_shape"),
     [
-        (_make_block_with_fake_model, _make_box_detections),
-        (_make_tensor_block_with_fake_model, _make_tensor_box_detections),
+        (_make_block_with_fake_model, _make_box_detections, False, (120, 160, 3)),
+        (
+            _make_tensor_block_with_fake_model,
+            _make_tensor_box_detections,
+            False,
+            (120, 160, 3),
+        ),
+        (
+            _make_tensor_block_with_fake_model,
+            _make_tensor_box_detections,
+            True,
+            (3, 120, 160),
+        ),
     ],
-    ids=["numpy", "tensor"],
+    ids=["numpy", "tensor", "tensor-image"],
 )
 def test_prompt_seeds_the_frame_it_arrives_with(
-    block_factory, box_factory, prompt_mode, expected_calls
+    block_factory, box_factory, as_tensor, frame_shape, prompt_mode, expected_calls
 ):
     block, fake = block_factory()
     # Video sources number their frames from 1.
-    frames = [_make_frame(frame_number=number) for number in range(1, 7)]
+    frames = [
+        _make_frame(frame_number=number, as_tensor=as_tensor) for number in range(1, 7)
+    ]
 
     results = [
         block.run(
@@ -383,6 +400,7 @@ def test_prompt_seeds_the_frame_it_arrives_with(
 
     assert [call[0] for call in fake.calls] == expected_calls
     assert [len(result[0]["predictions"]) for result in results] == [1] * 6
+    assert {tuple(shape) for shape in fake.frame_shapes} == {frame_shape}
 
 
 def test_every_frame_mode_reprompts_every_frame():

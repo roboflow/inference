@@ -49,6 +49,7 @@ def _make_frame(
     video_id: str = "stream-0",
     frame_number: int = 0,
     shape=(120, 160, 3),
+    as_tensor: bool = False,
 ) -> WorkflowImageData:
     image = np.zeros(shape, dtype=np.uint8)
     metadata = VideoMetadata(
@@ -59,7 +60,8 @@ def _make_frame(
     )
     return WorkflowImageData(
         parent_metadata=ImageParentMetadata(parent_id=f"{video_id}:{frame_number}"),
-        numpy_image=image,
+        numpy_image=None if as_tensor else image,
+        tensor_image=torch.from_numpy(image).permute(2, 0, 1) if as_tensor else None,
         video_metadata=metadata,
     )
 
@@ -141,10 +143,11 @@ class _FakeVisualModel:
 
     def __init__(self):
         self.calls = []
+        self.frame_shapes = []
 
-    @staticmethod
-    def _result(image, object_count, local_frame, seed_frame):
-        height, width = image.shape[:2]
+    def _result(self, image, object_count, local_frame, seed_frame):
+        self.frame_shapes.append(image.shape)
+        height, width = image.shape[-2:] if torch.is_tensor(image) else image.shape[:2]
         masks = np.zeros((object_count, height, width), dtype=bool)
         if local_frame >= seed_frame:
             for index in range(object_count):
@@ -780,16 +783,22 @@ def test_visual_every_n_frames_mode_reprompts_after_interval():
     ],
 )
 @pytest.mark.parametrize(
-    "block_factory",
-    [_make_visual_block_with_fake_model, _make_tensor_visual_block_with_fake_model],
-    ids=["numpy", "tensor"],
+    ("block_factory", "as_tensor", "frame_shape"),
+    [
+        (_make_visual_block_with_fake_model, False, (120, 160, 3)),
+        (_make_tensor_visual_block_with_fake_model, False, (120, 160, 3)),
+        (_make_tensor_visual_block_with_fake_model, True, (3, 120, 160)),
+    ],
+    ids=["numpy", "tensor", "tensor-image"],
 )
 def test_visual_prompt_seeds_the_frame_it_arrives_with(
-    block_factory, prompt_mode, expected_calls
+    block_factory, as_tensor, frame_shape, prompt_mode, expected_calls
 ):
     block, fake = block_factory()
     # Video sources number their frames from 1.
-    frames = [_make_frame(frame_number=number) for number in range(1, 7)]
+    frames = [
+        _make_frame(frame_number=number, as_tensor=as_tensor) for number in range(1, 7)
+    ]
 
     results = [
         block.run(
@@ -808,6 +817,7 @@ def test_visual_prompt_seeds_the_frame_it_arrives_with(
 
     assert [call[0] for call in fake.calls] == expected_calls
     assert [len(result[0]["predictions"]) for result in results] == [1] * 6
+    assert {tuple(shape) for shape in fake.frame_shapes} == {frame_shape}
 
 
 @pytest.mark.parametrize(
