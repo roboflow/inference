@@ -16,6 +16,11 @@
 
 - The `trt10` and `trt10-runtime` extras now bound `tensorrt-cu12-bindings`, `tensorrt-cu12-libs` and their `lean` variants to `>=10.0.0,<11.0.0`. Before, only the meta-package was bound, so a `uv` install of this project without the lockfile (as GPU CI does) paired a TensorRT 10 meta-package with TensorRT 11 bindings and libs. Installs from `uv.lock` are not affected: they stay on 10.12.0.36.
 - The `trt10`, `trt10-runtime` and `trt10-serving` extras install TensorRT only on Python < 3.14. Use `trt11` on Python 3.14.
+- `SAM2Video` and `SAM3TrackerVideo` keep a constant amount of memory per video. The tracking
+  session kept every frame and every output, about 3.4 MiB of GPU memory per object and 5.8 MiB
+  of host memory per frame with SAM3, so long videos ran out of memory. After each `prompt` and
+  `track` the tracker drops what the model cannot read again, using the memory window in the
+  model config. Masks are unchanged.
 
 ## `0.42.0`
 
