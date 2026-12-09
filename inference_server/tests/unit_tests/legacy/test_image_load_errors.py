@@ -1262,7 +1262,7 @@ def _stdlib_decode_base64(value):
         encoded = value.encode("utf-8")
     else:
         return ("error", MALFORMED_BASE64)
-    encoded = re.sub(rb"^data:image/[a-zA-Z]+;base64,", b"", encoded)
+    encoded = re.sub(rb"^data:image/[a-z]+;base64,", b"", encoded)
     try:
         data = base64.b64decode(encoded, validate=False)
     except Exception:

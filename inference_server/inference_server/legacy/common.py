@@ -52,7 +52,7 @@ from inference_server.legacy.errors import (
 
 _NPY_MAGIC = b"\x93NUMPY"
 _FILE_CHUNK_BYTES = 64 * 1024
-_BASE64_DATA_TYPE_PATTERN = re.compile(rb"^data:image/[a-zA-Z]+;base64,")
+_BASE64_DATA_TYPE_PATTERN = re.compile(rb"^data:image/[a-z]+;base64,")
 _IMAGE_ERROR = "Could not load valid image from request."
 _IMAGE_LOAD_ERROR_PREFIX = "Could not load input image. Cause: "
 _UNKNOWN_IMAGE_TYPE_ERROR = "Image declaration contains not recognised image type."
