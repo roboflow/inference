@@ -550,7 +550,12 @@ class SegmentAnything3VideoBlockV1(WorkflowBlock):
             raise NotImplementedError(self._REMOTE_EXECUTION_NOT_SUPPORTED_MESSAGE)
 
         validate_single_object_seed(
-            tracking_mode=tracking_mode, box=box, mask=mask, boxes=boxes, points=points
+            tracking_mode=tracking_mode,
+            prompt_mode=prompt_mode,
+            box=box,
+            mask=mask,
+            boxes=boxes,
+            points=points,
         )
         selected_model_id = model_id if tracking_mode == "concept" else visual_model_id
         model = self._get_model(model_id=selected_model_id)

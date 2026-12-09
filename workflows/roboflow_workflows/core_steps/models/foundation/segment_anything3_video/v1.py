@@ -518,7 +518,12 @@ class SegmentAnything3VideoBlockV1(WorkflowBlock):
             raise NotImplementedError(self._REMOTE_EXECUTION_NOT_SUPPORTED_MESSAGE)
 
         validate_single_object_seed(
-            tracking_mode=tracking_mode, box=box, mask=mask, boxes=boxes, points=points
+            tracking_mode=tracking_mode,
+            prompt_mode=prompt_mode,
+            box=box,
+            mask=mask,
+            boxes=boxes,
+            points=points,
         )
         # The observer reads `model_id` off the tracked call, so the
         # dispatch happens out here where the mode-dependent model is picked.

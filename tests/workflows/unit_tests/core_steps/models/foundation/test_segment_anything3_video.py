@@ -1230,24 +1230,27 @@ def test_resolved_visual_seed_rejects_mask_with_box(block_factory):
 @pytest.mark.parametrize("manifest_type", [BlockManifest, TensorBlockManifest])
 @pytest.mark.parametrize("mode", ["every_frame", "every_n_frames"])
 @pytest.mark.parametrize(
-    "seed", [{"box": [0, 1, 3, 4]}, {"mask": {"size": [2, 2], "counts": [0, 4]}}]
+    "seed",
+    [
+        {"box": [0, 1, 3, 4]},
+        {"mask": {"size": [2, 2], "counts": [0, 4]}},
+        {"box": "$inputs.box"},
+        {"mask": "$inputs.mask"},
+    ],
+    ids=["literal-box", "literal-mask", "box-selector", "mask-selector"],
 )
-def test_literal_single_seed_requires_first_frame(manifest_type, mode, seed):
-    with pytest.raises(ValueError, match="literal.*first_frame"):
+def test_single_seed_requires_first_frame(manifest_type, mode, seed):
+    with pytest.raises(ValueError, match="box or mask.*first_frame"):
         _visual_manifest(manifest_type, prompt_mode=mode, **seed)
 
 
 @pytest.mark.parametrize("manifest_type", [BlockManifest, TensorBlockManifest])
+@pytest.mark.parametrize("mode", ["every_frame", "every_n_frames"])
 @pytest.mark.parametrize(
-    "seed",
-    [
-        {"box": "$inputs.box"},
-        {"mask": "$inputs.mask"},
-        {"points": [{"x": 1, "y": 2, "positive": True}]},
-    ],
+    "points", [[{"x": 1, "y": 2, "positive": True}], "$inputs.points"]
 )
-def test_dynamic_seeds_and_points_allow_reprompt(manifest_type, seed):
-    _visual_manifest(manifest_type, prompt_mode="every_frame", **seed)
+def test_points_allow_reprompt(manifest_type, mode, points):
+    _visual_manifest(manifest_type, prompt_mode=mode, points=points)
 
 
 @pytest.mark.parametrize("manifest_type", [BlockManifest, TensorBlockManifest])

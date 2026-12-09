@@ -60,7 +60,7 @@ BoxInput = Annotated[
         description=(
             "One XYXY box in frame pixels, overlapping at least one pixel on each "
             "axis. Normalized coordinates are unsupported. Labeled points refine "
-            "the same object. A literal box requires first_frame. Use boxes for "
+            "the same object. Use first_frame for this box. Use boxes for "
             "detector predictions."
         ),
         examples=[[12, 8, 35, 30], "$inputs.seed_box"],
@@ -73,8 +73,7 @@ MaskInput = Annotated[
         description=(
             "One COCO RLE mask with size [height, width] matching the frame and "
             "compressed string or uncompressed integer counts. Include at least "
-            "one foreground pixel. A literal mask requires first_frame. Use it "
-            "on its own."
+            "one foreground pixel. Use the mask on its own with first_frame."
         ),
         examples=[{"size": [3, 4], "counts": [4, 3, 5]}, "$inputs.seed_mask"],
         json_schema_extra={"relevant_for": {"tracking_mode": {"values": ["visual"]}}},
@@ -83,7 +82,7 @@ MaskInput = Annotated[
 
 
 def validate_single_object_seed(
-    *, tracking_mode, box, mask, boxes, points, prompt_mode=None
+    *, tracking_mode, box, mask, boxes, points, prompt_mode
 ) -> None:
     """Check single-object prompts before workflow execution.
 
@@ -93,7 +92,7 @@ def validate_single_object_seed(
         mask: Single COCO RLE mask or selector.
         boxes: Existing detection selector.
         points: Labeled points or selector.
-        prompt_mode: Manifest prompt mode, before selectors are resolved.
+        prompt_mode: When the visual tracker reads its prompts.
 
     Raises:
         ValueError: If prompts select incompatible modes or object groupings.
@@ -105,12 +104,8 @@ def validate_single_object_seed(
         raise ValueError(
             "Remove box and mask from concept mode or select visual tracking mode."
         )
-    if prompt_mode in ("every_frame", "every_n_frames") and (
-        isinstance(box, list) or isinstance(mask, dict)
-    ):
-        raise ValueError(
-            "A literal box or mask seeds one frame and requires prompt_mode=first_frame."
-        )
+    if prompt_mode != "first_frame":
+        raise ValueError("A box or mask seed requires prompt_mode=first_frame.")
     if mask is not None and any(v is not None for v in (box, boxes, points)):
         raise ValueError("mask cannot be combined with box, boxes or points.")
     if box is not None and boxes is not None:
