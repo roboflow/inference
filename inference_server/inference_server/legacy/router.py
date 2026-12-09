@@ -995,16 +995,21 @@ async def infer_owlv2(
     return await _run_few_shot_detection(request, inference_request, bridge, "owlv2")
 
 
+async def _require_multipart_file_part(request: Request) -> None:
+    content_type = request.headers.get("Content-Type")
+    if content_type is not None and "multipart/form-data" in content_type:
+        form = await request.form()
+        if "file" not in form:
+            raise image_load_error(_MULTIPART_PART_MISSING_MESSAGE)
+
+
 async def _catch_all_image(
     request: Request, image: Optional[str], image_type: Optional[str]
 ) -> InferenceRequestImage:
     content_type = request.headers.get("Content-Type")
     part = None
     if content_type is not None and "multipart/form-data" in content_type:
-        form = await request.form()
-        if "file" not in form:
-            raise image_load_error(_MULTIPART_PART_MISSING_MESSAGE)
-        part = form["file"]
+        part = (await request.form())["file"]
     if image is not None:
         return InferenceRequestImage(type="url", value=image)
     if content_type is None:
@@ -1021,8 +1026,12 @@ async def _catch_all_image(
     return InferenceRequestImage(type=image_type, value=body)
 
 
-@catch_all_router.get("/{dataset_id}/{version_id}")
-@catch_all_router.post("/{dataset_id}/{version_id}")
+@catch_all_router.get(
+    "/{dataset_id}/{version_id}", dependencies=[Depends(_require_multipart_file_part)]
+)
+@catch_all_router.post(
+    "/{dataset_id}/{version_id}", dependencies=[Depends(_require_multipart_file_part)]
+)
 @with_legacy_errors
 @report_request_usage
 async def legacy_infer_from_request(
