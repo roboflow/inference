@@ -574,9 +574,10 @@ class WorkflowImageData:
                     self._tensor_image.detach().squeeze(0).to("cpu").numpy().copy()
                 )
             else:
-                # CHW RGB -> HWC (permute on-device before host transfer) -> BGR
-                hwc_rgb = self._tensor_image.detach().permute(1, 2, 0).to("cpu").numpy()
-                self._numpy_image = hwc_rgb[:, :, ::-1].copy()
+                # CHW RGB -> HWC BGR
+                self._numpy_image = _chw_tensor_to_hwc_numpy_with_reversed_channels(
+                    self._tensor_image
+                )
             return self._numpy_image
         if self._base64_image:
             # Post-mutation this can only be a RE-DERIVED base64 (the declare
@@ -777,3 +778,51 @@ class WorkflowImageData:
         if self._base64_image:
             return {"type": "base64", "value": self.base64_image}
         return {"type": "numpy_object", "value": self.numpy_image}
+
+
+def _chw_tensor_to_hwc_numpy_with_reversed_channels(
+    chw_tensor: torch.Tensor,
+) -> np.ndarray:
+    """Copy a CHW tensor to host memory as an HWC array with the channels reversed.
+
+    This is the CHW RGB -> HWC BGR step behind ``WorkflowImageData.numpy_image``.
+    The tensor is copied to host memory as it is, plane after plane, and OpenCV
+    then interleaves the planes in reversed order. Letting numpy do that last
+    step (``hwc[:, :, ::-1].copy()`` on the permuted array) gives the same bytes
+    but walks the image three bytes at a time, which is many times slower.
+
+    Args:
+        chw_tensor: Image tensor in ``(C, H, W)`` layout with more than one
+            channel, on any device.
+
+    Returns:
+        A new C-contiguous, writeable ``(H, W, C)`` array that owns its memory
+        and holds the channels of ``chw_tensor`` in reversed order. It never
+        shares memory with the tensor, also when the tensor lives on the CPU.
+    """
+    is_ordinary_image = (
+        chw_tensor.dim() == 3
+        and chw_tensor.dtype == torch.uint8
+        and 2 <= int(chw_tensor.shape[0]) <= 4
+        and chw_tensor.numel() > 0
+    )
+    if not is_ordinary_image:
+        # Shapes and types OpenCV may not interleave keep the generic numpy
+        # route, so they behave exactly as they always did.
+        hwc = chw_tensor.detach().permute(1, 2, 0).to("cpu").numpy()
+        reversed_hwc = hwc[:, :, ::-1].copy()
+
+        return reversed_hwc
+
+    # For a CPU tensor this array is a view of the tensor's own memory - it is
+    # only read below; `cv2.merge` writes into a new array.
+    chw = chw_tensor.detach().to("cpu").numpy()
+    # A plane of a strided tensor (a crop or a permuted view) is not contiguous;
+    # for an ordinary tensor `np.ascontiguousarray` returns the plane untouched.
+    reversed_planes = [
+        np.ascontiguousarray(chw[channel_index])
+        for channel_index in range(chw.shape[0] - 1, -1, -1)
+    ]
+    reversed_hwc = cv2.merge(reversed_planes)
+
+    return reversed_hwc
