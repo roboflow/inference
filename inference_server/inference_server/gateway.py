@@ -20,7 +20,7 @@ from typing import Any, Optional
 from fastapi import Request
 
 from inference_model_manager.backends.direct import DirectBackend
-from inference_model_manager.errors import INPUT_ERROR_PREFIX
+from inference_model_manager.errors import INPUT_ERROR_PREFIX, ModelNotLoadedError
 from inference_model_manager.model_manager import (
     ModelCapacityExhaustedError,
     ModelManager,
@@ -144,7 +144,7 @@ def _model_route_lost(exc: Exception) -> bool:
     backend whose model was dropped underneath the request.
     """
     if isinstance(exc, KeyError):
-        return True
+        return isinstance(exc, ModelNotLoadedError)
     if isinstance(exc, AttributeError):
         return exc.name == "_model" and isinstance(exc.obj, DirectBackend)
     return isinstance(exc, RuntimeError) and _NOT_ACCEPTING_MARKER in str(exc)

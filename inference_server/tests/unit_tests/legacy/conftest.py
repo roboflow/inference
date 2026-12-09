@@ -5,6 +5,8 @@ from typing import Optional
 
 import pytest
 
+from inference_model_manager.errors import ModelNotLoadedError
+
 
 class FakeGateway:
     """Minimal duck-surface gateway; records calls, returns canned predictions."""
@@ -119,7 +121,7 @@ class EvictedModelManager:
     async def process_async(self, key, **kwargs):
         self.process_calls += 1
         self.loaded.discard(key)
-        raise KeyError(key)
+        raise ModelNotLoadedError(f"Model '{key}' is not loaded")
 
 
 def route_paths(app) -> set[str]:
