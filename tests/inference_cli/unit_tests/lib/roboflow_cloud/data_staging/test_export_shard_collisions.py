@@ -9,8 +9,9 @@ survives the first export and later re-runs.
 
 import gc
 import json
+import os
 from pathlib import Path
-from threading import Lock
+from threading import Barrier, Lock, Thread
 from typing import Dict, List, Optional
 
 import pytest
@@ -20,6 +21,7 @@ from inference_cli.lib.roboflow_cloud.data_staging.entities import (
     FileMetadata,
     ListBatchResponse,
 )
+from inference_cli.lib.roboflow_cloud.errors import RoboflowCloudCommandError
 
 BATCH_ID = "job-123-processing"
 PART_NAME = "aggregated_results"
@@ -178,8 +180,35 @@ def test_export_part_keeps_same_named_tables_from_shards_on_one_page(
 
     _export_part(target_directory=tmp_path)
 
-    files = _assert_both_tables_intact(target_directory=tmp_path)
-    assert "aggregated_results.csv" in files
+    assert _part_files(target_directory=tmp_path) == {
+        "aggregated_results.csv": FIRST_SHARD_TABLE,
+        "shard-b_aggregated_results.csv": SECOND_SHARD_TABLE,
+    }
+
+
+def test_export_part_gives_listed_names_priority_over_generated_names(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # A file really named like the generated name of a colliding file of the
+    # same page keeps its name; the colliding file takes the next free one.
+    really_prefixed_file = _file_metadata(
+        file_name="shard-b_aggregated_results.csv",
+        shard_id="shard-c",
+        download_url="https://storage.example.com/shard-c/table.csv",
+    )
+    _install_fakes(
+        monkeypatch=monkeypatch,
+        pages=[[FIRST_SHARD_FILE, SECOND_SHARD_FILE, really_prefixed_file]],
+        url2content={**URL2CONTENT, really_prefixed_file.download_url: b"c"},
+    )
+
+    _export_part(target_directory=tmp_path)
+
+    assert _part_files(target_directory=tmp_path) == {
+        "aggregated_results.csv": FIRST_SHARD_TABLE,
+        "shard-b_aggregated_results.csv": b"c",
+        "1_shard-b_aggregated_results.csv": SECOND_SHARD_TABLE,
+    }
 
 
 def test_export_part_rerun_skips_downloaded_tables_and_keeps_both(
@@ -220,12 +249,12 @@ def test_export_part_rerun_with_override_rewrites_the_same_paths(
     assert _part_files(target_directory=tmp_path) == files_after_first_export
 
 
-def test_export_part_rerun_restores_tables_lost_by_legacy_log(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+def _write_legacy_export_log(
+    target_directory: Path, logged_files: List[FileMetadata]
 ) -> None:
-    # A log written before the fix records both shards at one path, holding
+    # A log written before the fix records every shard at one path, holding
     # only the table of the shard that was written last.
-    part_directory = tmp_path / PART_NAME
+    part_directory = target_directory / PART_NAME
     part_directory.mkdir()
     shared_path = part_directory / "aggregated_results.csv"
     shared_path.write_bytes(SECOND_SHARD_TABLE)
@@ -236,26 +265,80 @@ def test_export_part_rerun_restores_tables_lost_by_legacy_log(
                 "local_path": str(shared_path),
             }
         )
-        for file_metadata in (FIRST_SHARD_FILE, SECOND_SHARD_FILE)
+        for file_metadata in logged_files
     ]
-    (tmp_path / ".export_log.jsonl").write_text("\n".join(log_lines) + "\n")
+    (target_directory / ".export_log.jsonl").write_text("\n".join(log_lines) + "\n")
+
+
+@pytest.mark.parametrize("override_existing", [False, True])
+@pytest.mark.parametrize(
+    "logged_files",
+    [[FIRST_SHARD_FILE, SECOND_SHARD_FILE], [SECOND_SHARD_FILE, FIRST_SHARD_FILE]],
+    ids=["log-order-a-b", "log-order-b-a"],
+)
+def test_export_part_rerun_restores_tables_lost_by_legacy_log(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    logged_files: List[FileMetadata],
+    override_existing: bool,
+) -> None:
+    _write_legacy_export_log(target_directory=tmp_path, logged_files=logged_files)
     downloads = _install_fakes(
         monkeypatch=monkeypatch,
         pages=[[FIRST_SHARD_FILE], [SECOND_SHARD_FILE]],
         url2content=URL2CONTENT,
     )
 
-    _export_part(target_directory=tmp_path)
+    _export_part(target_directory=tmp_path, override_existing=override_existing)
 
-    files = _assert_both_tables_intact(target_directory=tmp_path)
-    assert files["aggregated_results.csv"] == FIRST_SHARD_TABLE
-    assert files["shard-b_aggregated_results.csv"] == SECOND_SHARD_TABLE
+    expected_files = {
+        "aggregated_results.csv": FIRST_SHARD_TABLE,
+        "shard-b_aggregated_results.csv": SECOND_SHARD_TABLE,
+    }
+    assert sorted(downloads.requested_urls) == sorted(URL2CONTENT)
+    assert _part_files(target_directory=tmp_path) == expected_files
     downloads.requested_urls.clear()
 
     _export_part(target_directory=tmp_path)
 
     assert downloads.requested_urls == []
-    assert _part_files(target_directory=tmp_path) == files
+    assert _part_files(target_directory=tmp_path) == expected_files
+
+
+def test_export_part_finishes_interrupted_legacy_log_recovery(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # The recovery run stops after the second shard is downloaded again, while
+    # the shared path still holds the second shard's table under both names.
+    _write_legacy_export_log(
+        target_directory=tmp_path,
+        logged_files=[FIRST_SHARD_FILE, SECOND_SHARD_FILE],
+    )
+    pages = [[SECOND_SHARD_FILE], [FIRST_SHARD_FILE]]
+    _install_fakes(monkeypatch=monkeypatch, pages=pages, url2content=URL2CONTENT)
+
+    def interrupted_listing(next_page_token: Optional[str] = None, **kwargs):
+        if next_page_token is not None:
+            raise KeyboardInterrupt()
+        return ListBatchResponse(filesMetadata=pages[0], nextPageToken="1")
+
+    monkeypatch.setattr(
+        api_operations, "get_one_page_of_batch_content", interrupted_listing
+    )
+    with pytest.raises(KeyboardInterrupt):
+        _export_part(target_directory=tmp_path)
+    gc.collect()
+    downloads = _install_fakes(
+        monkeypatch=monkeypatch, pages=pages, url2content=URL2CONTENT
+    )
+
+    _export_part(target_directory=tmp_path)
+
+    assert downloads.requested_urls == [FIRST_SHARD_FILE.download_url]
+    assert _part_files(target_directory=tmp_path) == {
+        "aggregated_results.csv": SECOND_SHARD_TABLE,
+        "shard-a_aggregated_results.csv": FIRST_SHARD_TABLE,
+    }
 
 
 def test_export_part_keeps_bare_names_for_unique_files(
@@ -357,3 +440,107 @@ def test_archives_unpacked_into_one_directory_stay_exported(tmp_path: Path) -> N
         export_log.is_already_exported(file_metadata=archive, override_existing=False)
         for archive in archives
     )
+
+
+def test_reserve_local_path_gives_concurrent_callers_distinct_paths(
+    tmp_path: Path,
+) -> None:
+    export_log = api_operations.DataExportLog.init(export_dir=str(tmp_path))
+    files = [
+        _file_metadata(
+            file_name="aggregated_results.csv",
+            shard_id=f"shard-{index}",
+            download_url=f"https://storage.example.com/{index}.csv",
+        )
+        for index in range(50)
+    ]
+    barrier = Barrier(len(files))
+    reserved_paths: List[str] = []
+    reserved_paths_lock = Lock()
+
+    def reserve(file_metadata: FileMetadata) -> None:
+        barrier.wait()
+        local_path = export_log.reserve_local_path(
+            file_metadata=file_metadata, target_directory=str(tmp_path)
+        )
+        with reserved_paths_lock:
+            reserved_paths.append(local_path)
+
+    threads = [Thread(target=reserve, args=(element,)) for element in files]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert len(reserved_paths) == len(files)
+    assert len(set(reserved_paths)) == len(files)
+    assert all(os.path.dirname(path) == str(tmp_path) for path in reserved_paths)
+
+
+def test_reserve_local_path_treats_names_differing_in_case_as_colliding(
+    tmp_path: Path,
+) -> None:
+    export_log = api_operations.DataExportLog.init(export_dir=str(tmp_path))
+    upper_case_file = _file_metadata(
+        file_name="Results.csv", shard_id="shard-a", download_url="https://x/1"
+    )
+    lower_case_file = _file_metadata(
+        file_name="results.csv", shard_id="shard-b", download_url="https://x/2"
+    )
+
+    upper_case_path = export_log.reserve_local_path(
+        file_metadata=upper_case_file, target_directory=str(tmp_path)
+    )
+    lower_case_path = export_log.reserve_local_path(
+        file_metadata=lower_case_file, target_directory=str(tmp_path)
+    )
+
+    assert upper_case_path == str(tmp_path / "Results.csv")
+    assert lower_case_path == str(tmp_path / "shard-b_results.csv")
+
+
+@pytest.mark.parametrize(
+    "file_name, shard_id, expected_name",
+    [
+        ("../../outside.csv", "shard-a", ".._.._outside.csv"),
+        ("nested/results.csv", "shard-a", "nested_results.csv"),
+        ("aggregated_results.csv", "../../evil", ".._.._evil_aggregated_results.csv"),
+        ("aggregated_results.csv", "/tmp/evil", "_tmp_evil_aggregated_results.csv"),
+    ],
+)
+def test_reserve_local_path_keeps_files_inside_target_directory(
+    tmp_path: Path, file_name: str, shard_id: str, expected_name: str
+) -> None:
+    export_log = api_operations.DataExportLog.init(export_dir=str(tmp_path))
+    export_log.reserve_local_path(
+        file_metadata=_file_metadata(
+            file_name="aggregated_results.csv",
+            shard_id="shard-z",
+            download_url="https://x/0",
+        ),
+        target_directory=str(tmp_path),
+    )
+
+    local_path = export_log.reserve_local_path(
+        file_metadata=_file_metadata(
+            file_name=file_name, shard_id=shard_id, download_url="https://x/1"
+        ),
+        target_directory=str(tmp_path),
+    )
+
+    assert local_path == str(tmp_path / expected_name)
+
+
+@pytest.mark.parametrize("file_name", ["..", ".", ""])
+def test_reserve_local_path_rejects_names_outside_target_directory(
+    tmp_path: Path, file_name: str
+) -> None:
+    export_log = api_operations.DataExportLog.init(export_dir=str(tmp_path))
+
+    with pytest.raises(RoboflowCloudCommandError):
+        export_log.reserve_local_path(
+            file_metadata=_file_metadata(
+                file_name=file_name, shard_id=None, download_url="https://x/1"
+            ),
+            target_directory=str(tmp_path),
+        )
