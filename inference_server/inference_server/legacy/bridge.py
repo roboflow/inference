@@ -432,6 +432,15 @@ _TASK_TYPE_BY_MRO = {
 
 _NO_HTTP_ROUTE = frozenset(["SAM2ForStream"])
 
+_LEGACY_TASK_TYPE_BY_MODEL_CLASS = {
+    "MoonDream2HF": "llm",
+    "SAMTorch": "unsupervised-segmentation",
+    "SAM2Torch": "unsupervised-segmentation",
+    "SAM3Torch": "unsupervised-segmentation",
+    "RFDetrForOrientedObjectDetectionONNX": "oriented-object-detection",
+    "RFDetrForOrientedObjectDetectionTRT": "oriented-object-detection",
+}
+
 _DEFAULT_ACTION_BY_TASK_TYPE = {
     "vlm": "prompt",
     "embedding": "embed_images",
@@ -1370,14 +1379,35 @@ def _record_image_load_failure(
     )
 
 
+def legacy_task_type(route: Route, model_id: str) -> str:
+    """Name the task type as the legacy server reports it.
+
+    Args:
+        route: Route of the loaded model.
+        model_id: Model id as requested.
+
+    Returns:
+        Legacy task type name.
+    """
+    family = resolve_roboflow_model_alias(model_id).partition("/")[0]
+    core = _LEGACY_CORE_MODEL_DESCRIPTORS.get(family)
+    if core is not None:
+        return core[1]
+    for class_name in [route.model_class_name, *route.model_mro_names]:
+        by_class = _LEGACY_TASK_TYPE_BY_MODEL_CLASS.get(class_name)
+        if by_class is not None:
+            return by_class
+    return _LEGACY_USAGE_TASK_TYPES.get(route.task_type, route.task_type)
+
+
 def _usage_details(route: Route, model_id: str) -> dict[str, Any]:
     architecture = route.model_architecture
     variant = route.model_variant
-    task_type = _LEGACY_USAGE_TASK_TYPES.get(route.task_type, route.task_type)
+    task_type = legacy_task_type(route, model_id)
     family, _, suffix = model_id.partition("/")
     core = _LEGACY_CORE_MODEL_DESCRIPTORS.get(family)
     if core is not None:
-        architecture, task_type = core
+        architecture = core[0]
         variant = suffix or None
 
     details: dict[str, Any] = {}

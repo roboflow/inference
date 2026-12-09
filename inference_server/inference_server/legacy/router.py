@@ -40,6 +40,7 @@ from inference_server.legacy.bridge import (
     LegacyModelBridge,
     Route,
     is_pretrained_image_embedding_model,
+    legacy_task_type,
     request_alias_for,
     requested_model_id_for,
     resolved_model_for,
@@ -378,7 +379,7 @@ def _model_description(
 ) -> ModelDescriptionEntity:
     return ModelDescriptionEntity(
         model_id=model_id,
-        task_type=route.task_type,
+        task_type=legacy_task_type(route, model_id),
         input_height=route.input_height,
         input_width=route.input_width,
         vram_bytes=route.vram_bytes,
