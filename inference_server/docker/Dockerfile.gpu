@@ -78,7 +78,8 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \
     VIRTUAL_ENV=/opt/venv \
     PATH=/opt/venv/bin:$PATH \
-    LANDING_DIR=/app/landing
+    LANDING_DIR=/app/landing \
+    NVIDIA_DRIVER_CAPABILITIES=compute,utility,video
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         git curl ca-certificates openssl \
@@ -103,6 +104,10 @@ RUN python /usr/local/bin/verify_triton_jit_toolchain.py
 
 COPY docker/entrypoint/run_uvicorn.sh /usr/local/bin/run_uvicorn.sh
 RUN chmod +x /usr/local/bin/run_uvicorn.sh
+RUN ln -s /opt/venv/bin/uvicorn /usr/local/bin/uvicorn && \
+    printf '#!/bin/sh\nexec /opt/venv/bin/python "$@"\n' > /usr/local/bin/python && \
+    chmod +x /usr/local/bin/python && \
+    ln -s python /usr/local/bin/python3
 COPY inference_server/inference_server/entrypoints/cpu_http.py inference_server/inference_server/entrypoints/gpu_http.py /app/inference_server/
 
 WORKDIR /app/inference_server
@@ -123,6 +128,7 @@ ENV ALLOW_WORKFLOWS_FONTS_DOWNLOAD=False \
     CORE_MODEL_OWLV2_ENABLED=True \
     ENABLE_STREAM_API=True \
     ENABLE_PROMETHEUS=True \
+    TRITON_CACHE_DIR=/tmp/triton-cache \
     STREAM_API_PRELOADED_PROCESSES=2
 
 EXPOSE 9001

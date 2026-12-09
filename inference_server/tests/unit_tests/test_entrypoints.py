@@ -48,8 +48,17 @@ _JETSON_ENVIRONMENTS = {
             "/usr/lib/aarch64-linux-gnu/libgomp.so.1:"
             "/usr/lib/aarch64-linux-gnu/libGLdispatch.so.0"
         ),
+        "ORT_TENSORRT_FP16_ENABLE": "1",
+        "ORT_TENSORRT_ENGINE_CACHE_ENABLE": "1",
     },
 }
+_GPU_ENVIRONMENTS = {
+    "Dockerfile.gpu": {
+        "NVIDIA_DRIVER_CAPABILITIES": "compute,utility,video",
+        "TRITON_CACHE_DIR": "/tmp/triton-cache",
+    },
+}
+_REPLACED_PATH_ENTRY_POINTS = ("Dockerfile.gpu",)
 _JETSON_BASE_IMAGES = {
     "Dockerfile.jetson.5.1.1": (
         "roboflow/l4t-ml:r35.2.1-py3.12-cu118-trt-10-v0.0.4-experimental"
@@ -107,6 +116,17 @@ def _instructions(dockerfile_name: str) -> list:
     ]
 
     return instructions
+
+
+def _shell_commands(instructions: list) -> list:
+    commands = []
+    for instruction in instructions:
+        if instruction.startswith("RUN "):
+            commands.extend(
+                command.strip() for command in instruction[len("RUN ") :].split("&&")
+            )
+
+    return commands
 
 
 def _is_apply_legacy_env_call(node: ast.stmt) -> bool:
@@ -285,6 +305,47 @@ def test_jetson_dockerfile_sets_the_runtime_environment_of_the_legacy_image(
     for name, expected in _JETSON_ENVIRONMENTS[dockerfile_name].items():
         assert environment.get(name) == expected, name
         assert legacy_environment.get(name) == expected, name
+
+
+@pytest.mark.parametrize("dockerfile_name", sorted(_GPU_ENVIRONMENTS))
+def test_gpu_dockerfile_sets_the_runtime_environment_of_the_legacy_image(
+    dockerfile_name,
+):
+    legacy_environment = _final_stage_environment(
+        _LEGACY_DOCKERFILES_ROOT / _LEGACY_DOCKERFILES[dockerfile_name]
+    )
+    environment = _final_stage_environment(_SERVER_ROOT / "docker" / dockerfile_name)
+
+    for name, expected in _GPU_ENVIRONMENTS[dockerfile_name].items():
+        assert environment.get(name) == expected, name
+        assert legacy_environment.get(name) == expected, name
+
+
+@pytest.mark.parametrize("dockerfile_name", _REPLACED_PATH_ENTRY_POINTS)
+def test_dockerfile_keeps_the_venv_entry_points_on_a_replaced_path(dockerfile_name):
+    dockerfile_path = _SERVER_ROOT / "docker" / dockerfile_name
+    final_stage = _stage_instructions(dockerfile_path)[-1]
+    legacy_final_stage = _stage_instructions(
+        _LEGACY_DOCKERFILES_ROOT / _LEGACY_DOCKERFILES[dockerfile_name]
+    )[-1]
+    environment = _final_stage_environment(dockerfile_path)
+    venv = environment["VIRTUAL_ENV"]
+    wrapper_commands = [
+        f"ln -s {venv}/bin/uvicorn /usr/local/bin/uvicorn",
+        (
+            f"printf '#!/bin/sh\\nexec {venv}/bin/python \"$@\"\\n'"
+            " > /usr/local/bin/python"
+        ),
+        "chmod +x /usr/local/bin/python",
+        "ln -s python /usr/local/bin/python3",
+    ]
+
+    assert environment["PATH"].split(":")[0] == f"{venv}/bin"
+    assert f"COPY --from=builder {venv} {venv}" in final_stage
+    for stage in (final_stage, legacy_final_stage):
+        commands = _shell_commands(stage)
+        for command in wrapper_commands:
+            assert command in commands, command
 
 
 @pytest.mark.parametrize("dockerfile_name", sorted(_JETSON_BASE_IMAGES))

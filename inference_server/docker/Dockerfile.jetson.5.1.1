@@ -93,6 +93,8 @@ WORKDIR /app/inference_server
 # Same defaults as the legacy server image.
 ENV ALLOW_WORKFLOWS_FONTS_DOWNLOAD=False \
     PROJECT=roboflow-platform \
+    ORT_TENSORRT_FP16_ENABLE=1 \
+    ORT_TENSORRT_ENGINE_CACHE_ENABLE=1 \
     CORE_MODEL_SAM_ENABLED=False \
     NUM_WORKERS=1 \
     HOST=0.0.0.0 \
