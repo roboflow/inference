@@ -239,7 +239,7 @@ definition; the last column is the new reader.
 | `BUILDER_ORIGIN` | `env.py:823-826` | `configuration.py:117-124` | `https://app.roboflow.com` for the us/prod case; the module derives the other cases, see note 1 |
 | `ENABLE_DASHBOARD` | `env.py:841` | `configuration.py:111` | `False` |
 | `NUM_WORKERS` | `env.py:844` | `configuration.py:99` | `1` |
-| `API_LOGGING_ENABLED` | `env.py:653` | `configuration.py:113`; `middlewares/correlation_id.py`: selects `CORRELATION_ID_HEADER` and accepts any non-empty id when true, `X-Request-ID` and UUID-only ids when false, like the legacy correlation library defaults; `logging_config.py`: JSON application logs when true | `False` |
+| `API_LOGGING_ENABLED` | `env.py:653` | `configuration.py:113`; `middlewares/correlation_id.py`: selects `CORRELATION_ID_HEADER` and accepts any non-empty id when true, `X-Request-ID` and version 4 UUID-only ids when false, like the legacy correlation library defaults; `logging_config.py`: JSON application logs when true | `False` |
 | `STRUCTURED_API_LOGGING` | `env.py:657` | `configuration.py:118`; `logging_config.py`: with `API_LOGGING_ENABLED`, the structured access log middleware replaces uvicorn's access line, health paths at `DEBUG`, like the legacy `structured_access_log` middleware | `False` |
 | `CORRELATION_ID_LOG_KEY` | `env.py:663` | `configuration.py:119`; `logging_config.py`: JSON field of the correlation id | `request_id` |
 | `CORRELATION_ID_HEADER` | `env.py:660` | `configuration.py:102`; `middlewares/correlation_id.py`, honoured only with `API_LOGGING_ENABLED=true` | `X-Request-ID` |
