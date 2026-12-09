@@ -34,6 +34,7 @@ API_PROXY_REQUEST_TIMEOUT_S = (
 # model provider for up to a little less than that, so a deployment that waits
 # longer (ROBOFLOW_API_PROXY_REQUEST_TIMEOUT) gets answers that take longer.
 CLIENT_TIMEOUT_HEADER = "X-Roboflow-Client-Timeout"
+INTERNAL_SERVICE_SECRET_HEADER = "X-Roboflow-Internal-Service-Secret"
 
 
 def _add_params_to_url(url: str, params: List[Tuple[str, str]]) -> str:
@@ -72,6 +73,27 @@ def build_api_headers(
     _set_header(headers, name="X-Allow-Chunked", value="true")
 
     return headers
+
+
+def internal_service_secret_headers(direct_to_api: bool) -> Dict[str, str]:
+    """Return the internal service secret header, when it may be sent.
+
+    The header is returned only when a secret is configured and the request
+    goes straight to ``API_BASE_URL``. The secret is never sent through
+    ``SECURE_GATEWAY``.
+
+    Args:
+        direct_to_api: Whether the request goes straight to ``API_BASE_URL``.
+
+    Returns:
+        The secret header, or no header when the secret is unset or the
+        request is proxied.
+    """
+    secret = configuration.ROBOFLOW_INTERNAL_SERVICE_SECRET
+    if not (secret and direct_to_api):
+        return {}
+
+    return {INTERNAL_SERVICE_SECRET_HEADER: secret}
 
 
 def _set_header(
