@@ -44,10 +44,7 @@ RUN uv pip install --python /opt/venv/bin/python \
     --extra-index-url https://pypi.org/simple \
     --index-strategy unsafe-best-match \
     torch==2.6.0+cu124 torchvision==0.21.0+cu124
-# requirements.gpu.txt allows onnxruntime-gpu up to 1.26 for Python 3.14. This image
-# was validated with onnxruntime-gpu below 1.22 on this CUDA base, so keep it there.
 RUN uv pip install --python /opt/venv/bin/python \
-    "onnxruntime-gpu>=1.15.1,<1.22.0" \
     -r _requirements.txt \
     -r requirements.doctr.txt \
     -r requirements.sam.txt \

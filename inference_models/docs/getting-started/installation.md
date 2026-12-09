@@ -76,7 +76,7 @@ Install additional backends and specialized models using extras:
 | `onnx-cu118`       | ONNX Runtime + CUDA 11.8     | GPU inference with CUDA 11.8                                                    |
 | `onnx-cu12`        | ONNX Runtime + CUDA 12.x     | GPU inference with CUDA 12.x                                                    |
 | `onnx-jp6-cu126`   | ONNX Runtime for Jetson      | NVIDIA Jetson devices (see [Hardware Compatibility](hardware-compatibility.md)) |
-| `trt10`            | TensorRT 10                  | Maximum GPU performance, production                                             |
+| `trt10`            | TensorRT 10                  | Maximum GPU performance, production (Python 3.11-3.13; installs no TensorRT on 3.14) |
 | `trt11`            | TensorRT 11                  | TensorRT on Python 3.14 (`trt10` covers Python 3.11-3.13)                       |
 | `coreml`           | Core ML (coremltools)        | Apple Silicon Macs running macOS 13+ (RF-DETR)                                  |
 | **Capability Extras** |                           |                                                                                 |

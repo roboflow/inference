@@ -11,7 +11,8 @@
 #   - torch from the cu126 index (the cu124 index stops at torch 2.6, which has no
 #     Python 3.14 wheels).
 #   - TensorRT 11 through the `trt11` extra. No TensorRT 10 release has Python 3.14
-#     bindings. TensorRT engines built by TensorRT 10 do not load in this image.
+#     bindings. Registry engines are built by TensorRT 10: only the forward-compatible
+#     ones are eligible here, and running them under TensorRT 11 is not validated.
 #   - inference-models is installed from this checkout and resolved WITHOUT uv.lock
 #     (see the comment at that step).
 #   - flash-attn is not installed (see the comment at that step).
@@ -294,8 +295,8 @@ RUN uv python install "${PYTHON_VERSION}" && \
 #     wheels (scipy 1.15, matplotlib 3.10, pydantic-core 2.33, ...), so
 #     `uv sync --locked` would compile them from source. The GPU CI for Python 3.14
 #     resolves the same way as this step (unlocked `uv pip install`).
-# The extras and the root requirement files are resolved in ONE pass, so no later
-# step upgrades or downgrades what this one picked.
+# The extras and the root requirement files are resolved in ONE pass, so torch,
+# onnxruntime-gpu and TensorRT are picked together (the build asserts them below).
 # The command runs inside the package directory so uv reads its [tool.uv] settings
 # (the cu126 torch index and the TensorRT dependency-metadata overrides).
 COPY inference_models build/inference_models
@@ -362,9 +363,11 @@ COPY . .
 # requirements.gpu.txt, which pip cannot satisfy on Python 3.14 (see above). Everything
 # else they require is already installed by the resolver step above or comes in with
 # the workflows, streamvision, CLI and SDK wheels, which are installed with dependencies.
+# The workflows wheel is installed with the `enterprise` extra here, because the
+# `roboflow-workflows[enterprise]` requirement of inference-core is skipped by --no-deps.
 RUN /bin/make create_wheels_for_gpu_notebook && \
     python3 -m pip install --no-cache-dir --find-links dist/ \
-        "$(ls dist/roboflow_workflows*.whl)[databricks]" \
+        "$(ls dist/roboflow_workflows*.whl)[enterprise,databricks]" \
         dist/streamvision*.whl \
         dist/inference_cli*.whl \
         dist/inference_sdk*.whl \

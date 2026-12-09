@@ -194,7 +194,7 @@ trt10-serving = [
 # it lets one `uv.lock` hold both major versions without a `conflicts` group
 # (such a group made `uv export` / `uv sync` 10-25x slower).
 # On Python < 3.14 this extra installs no TensorRT.
-# Engines built by TensorRT 10 do not load in TensorRT 11.
+# Of engines built by TensorRT 10, only forward-compatible ones are eligible under TensorRT 11.
 trt11 = [
   "tensorrt-cu12>=11.1.0,<12.0.0; (platform_system == 'Linux' or platform_system == 'Windows') and python_version >= '3.14'",
   "tensorrt-cu12-bindings>=11.1.0,<12.0.0; (platform_system == 'Linux' or platform_system == 'Windows') and python_version >= '3.14'",

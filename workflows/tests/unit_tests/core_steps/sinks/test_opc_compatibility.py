@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import pytest
 from roboflow_workflows.enterprise_blocks.sinks import opc_compatibility
 from roboflow_workflows.enterprise_blocks.sinks.opc_compatibility import (
@@ -85,3 +87,34 @@ def test_disabled_opc_writer_initialises_when_client_is_not_supported(
     OPCWriterSinkBlockV1(
         background_tasks=None, thread_pool_executor=None, disable_sinks=True
     )
+
+
+def test_opc_reader_refuses_to_initialise_on_python_314_with_asyncua_1(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # given - the real predicate, fed by the interpreter and package lookups it uses
+    monkeypatch.setattr(
+        opc_compatibility,
+        "sys",
+        SimpleNamespace(version_info=SimpleNamespace(major=3, minor=14)),
+    )
+    monkeypatch.setattr(opc_compatibility, "version", lambda name: "1.1.8")
+
+    # when / then
+    with pytest.raises(WorkflowEnvironmentConfigurationError, match="Python 3.14"):
+        OPCReaderBlockV1()
+
+
+def test_opc_ua_client_supported_by_default_on_python_313(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # given
+    monkeypatch.setattr(
+        opc_compatibility,
+        "sys",
+        SimpleNamespace(version_info=SimpleNamespace(major=3, minor=13)),
+    )
+    monkeypatch.setattr(opc_compatibility, "version", lambda name: "1.1.8")
+
+    # when / then
+    assert opc_ua_client_supported() is True

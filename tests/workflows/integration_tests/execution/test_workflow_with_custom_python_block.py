@@ -1,3 +1,5 @@
+import sys
+from copy import deepcopy
 from unittest import mock
 from uuid import UUID
 
@@ -862,10 +864,16 @@ def test_workflow_with_custom_python_block_running_custom_model(
     ), "Expected reproducible predictions for second image"
 
 
-# The undefined name is a default value, not an annotation: Python 3.14 evaluates
-# annotations lazily, so an undefined annotation no longer fails at definition.
+# An undefined default value fails at definition on every Python version.
 BROKEN_RUN_FUNCTION = """
 def run(some=InvalidDefault):
+    pass
+"""
+
+# Python 3.14 evaluates annotations lazily, so an undefined annotation fails at
+# definition only up to Python 3.13.
+RUN_FUNCTION_WITH_UNDEFINED_ANNOTATION = """
+def run(some: InvalidType):
     pass
 """
 
@@ -917,10 +925,29 @@ WORKFLOW_WITH_CODE_THAT_DOES_NOT_COMPILE = {
 }
 
 
+@pytest.mark.parametrize(
+    "run_function_code",
+    [
+        pytest.param(BROKEN_RUN_FUNCTION, id="undefined-default-value"),
+        pytest.param(
+            RUN_FUNCTION_WITH_UNDEFINED_ANNOTATION,
+            id="undefined-annotation",
+            marks=pytest.mark.skipif(
+                sys.version_info >= (3, 14),
+                reason="Python 3.14 evaluates annotations lazily",
+            ),
+        ),
+    ],
+)
 def test_workflow_with_custom_python_block_when_code_cannot_be_compiled(
     model_manager: ModelManager,
+    run_function_code: str,
 ) -> None:
     # given
+    workflow_definition = deepcopy(WORKFLOW_WITH_CODE_THAT_DOES_NOT_COMPILE)
+    workflow_definition["dynamic_blocks_definitions"][0]["code"][
+        "run_function_code"
+    ] = run_function_code
     workflow_init_parameters = {
         "workflows_core.model_manager": model_manager,
         "workflows_core.api_key": None,
@@ -930,7 +957,7 @@ def test_workflow_with_custom_python_block_when_code_cannot_be_compiled(
     # when
     with pytest.raises(DynamicBlockCodeError):
         _ = ExecutionEngine.init(
-            workflow_definition=WORKFLOW_WITH_CODE_THAT_DOES_NOT_COMPILE,
+            workflow_definition=workflow_definition,
             init_parameters=workflow_init_parameters,
             max_concurrent_steps=WORKFLOWS_MAX_CONCURRENT_STEPS,
         )
