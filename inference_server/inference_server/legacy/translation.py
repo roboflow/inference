@@ -1332,8 +1332,9 @@ def _build_sam_segment_params(request: Any, api_key: Optional[str]) -> dict:
             mask_input = _decode_sam_mask_input(
                 mask_input, getattr(request, "mask_input_format", "json")
             )
-    if mask_input is not None:
-        params["mask_input"] = [mask_input]
+            params["mask_input"] = [mask_input]
+    elif mask_input is not None:
+        params["mask_input"] = mask_input
     if not getattr(request, "use_mask_input_cache", True):
         params["use_mask_input_cache"] = False
     point_coords = getattr(request, "point_coords", None)
