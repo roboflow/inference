@@ -24,6 +24,7 @@ logger = logging.getLogger(__name__)
 URL_FETCH_TIMEOUT_S = 10
 URL_FETCH_MAX_BYTES = 50 * 1024 * 1024  # 50 MB
 _CHUNK_BYTES = 64 * 1024
+_MAX_HEADER_LINE_BYTES = 64 * 1024
 _REDIRECT_STATUSES = frozenset((301, 302, 303, 307, 308))
 _extract_domain = tldextract.TLDExtract(suffix_list_urls=())
 
@@ -272,7 +273,10 @@ async def fetch_image_from_url(
             resolver=_PinnedResolver(pinned), use_dns_cache=False
         )
         async with aiohttp.ClientSession(
-            timeout=timeout, connector=connector
+            timeout=timeout,
+            connector=connector,
+            max_line_size=_MAX_HEADER_LINE_BYTES,
+            max_field_size=_MAX_HEADER_LINE_BYTES,
         ) as session:
             for _ in range(_fetch_attempts(destination_policy)):
                 validated, destination_error = await _ensure_destination_allowed(
@@ -405,7 +409,10 @@ async def fetch_to_sink(
             resolver=_PinnedResolver(pinned), use_dns_cache=False
         )
         async with aiohttp.ClientSession(
-            timeout=timeout, connector=connector
+            timeout=timeout,
+            connector=connector,
+            max_line_size=_MAX_HEADER_LINE_BYTES,
+            max_field_size=_MAX_HEADER_LINE_BYTES,
         ) as session:
             for _ in range(_fetch_attempts(destination_policy)):
                 validated, destination_error = await _ensure_destination_allowed(
