@@ -1,5 +1,18 @@
 # Changelog
 
+## `0.42.1`
+
+### Changed
+
+- RF-DETR `triton-universal-v1` preprocessing accepts a batch whose images have
+  different source dimensions, for example frames from cameras of different
+  resolutions. Such a batch previously used the base CPU preprocessor for every
+  image. The preprocessor keeps one set of staging buffers per source shape, bounded
+  by the new `INFERENCE_MODELS_RFDETR_TRITON_PREPROC_MAX_SOURCE_SHAPES` (default `4`)
+  and by `INFERENCE_MODELS_RFDETR_TRITON_PREPROC_MAX_SOURCE_PIXELS` across the
+  distinct shapes of a batch. Batches beyond either limit use the fallback as before,
+  and each image yields the same tensor as when it is preprocessed alone.
+
 ## `0.42.0`
 
 ### Added

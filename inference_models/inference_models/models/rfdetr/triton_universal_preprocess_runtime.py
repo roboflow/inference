@@ -5,6 +5,11 @@ inputs are staged through a two-slot pinned HWC ring; CUDA tensors are
 consumed directly. Floating-point tensors retain RF-DETR's tensor-input
 semantics and use torchvision's antialiased CUDA resize.
 
+Images in one batch may have different source dimensions. Each image is
+resized on its own, so the runtime keeps one set of staging buffers per source
+shape and reuses it across calls. The number of shapes and their total pixel
+count are bounded, so the buffers never grow past the single-shape budget.
+
 This runtime remains strict when called directly. The RF-DETR implementation
 selector checks its declared compatibility before execution and may choose the
 base preprocessor for unsupported contracts.
@@ -13,8 +18,9 @@ base preprocessor for unsupported contracts.
 from __future__ import annotations
 
 import threading
+from collections import OrderedDict
 from dataclasses import dataclass
-from typing import Any, List, Literal, Optional, Tuple, Union
+from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import torch
@@ -24,6 +30,7 @@ from inference_models import PreProcessingOverrides
 from inference_models.configuration import (
     INFERENCE_MODELS_RFDETR_TRITON_PREPROC_MAX_SOURCE_DIMENSION,
     INFERENCE_MODELS_RFDETR_TRITON_PREPROC_MAX_SOURCE_PIXELS,
+    INFERENCE_MODELS_RFDETR_TRITON_PREPROC_MAX_SOURCE_SHAPES,
 )
 from inference_models.entities import ColorFormat, ImageDimensions
 from inference_models.errors import ModelRuntimeError
@@ -47,6 +54,8 @@ from inference_models.models.rfdetr.triton_preprocess import (
 )
 
 ImageInput = Union[np.ndarray, torch.Tensor]
+SourceShape = Tuple[int, int]
+_Uint8StateKey = Tuple[int, int, int, int]
 _STAGING_RING_SIZE = 2
 
 
@@ -56,6 +65,55 @@ def _source_shape_exceeds_triton_budget(height: int, width: int) -> bool:
         or width > INFERENCE_MODELS_RFDETR_TRITON_PREPROC_MAX_SOURCE_DIMENSION
         or height * width > INFERENCE_MODELS_RFDETR_TRITON_PREPROC_MAX_SOURCE_PIXELS
     )
+
+
+def _distinct_shapes(shapes: Sequence[SourceShape]) -> Tuple[SourceShape, ...]:
+    """Return the distinct shapes in first-seen order."""
+    distinct = tuple(dict.fromkeys(shapes))
+
+    return distinct
+
+
+def _max_source_shapes() -> int:
+    """Return the distinct-shape limit; a batch always may hold one shape."""
+    limit = max(1, INFERENCE_MODELS_RFDETR_TRITON_PREPROC_MAX_SOURCE_SHAPES)
+
+    return limit
+
+
+def _mixed_shape_budget_violation(shapes: Sequence[SourceShape]) -> Optional[str]:
+    """Describe why the uint8 staging buffers cannot hold a mixed-size batch.
+
+    One set of buffers is kept per distinct source shape, so a batch is bounded
+    by how many distinct shapes it has and by their combined pixel count. A batch
+    of one shape is only subject to the per-image budget.
+
+    Args:
+        shapes: Source ``(height, width)`` of every uint8 image in the batch.
+
+    Returns:
+        The exceeded limit, or ``None`` when the batch fits.
+    """
+    distinct = _distinct_shapes(shapes)
+    if len(distinct) > _max_source_shapes():
+        return (
+            f"heterogeneous source dimensions: {len(distinct)} distinct uint8 "
+            f"shapes {list(distinct)} exceed the limit of {_max_source_shapes()} "
+            "per batch"
+        )
+    total_pixels = sum(height * width for height, width in distinct)
+    if (
+        len(distinct) > 1
+        and total_pixels > INFERENCE_MODELS_RFDETR_TRITON_PREPROC_MAX_SOURCE_PIXELS
+    ):
+        return (
+            f"heterogeneous source dimensions: distinct uint8 shapes "
+            f"{list(distinct)} hold {total_pixels} pixels together; maximum "
+            "combined pixel count is "
+            f"{INFERENCE_MODELS_RFDETR_TRITON_PREPROC_MAX_SOURCE_PIXELS}"
+        )
+
+    return None
 
 
 @dataclass(frozen=True)
@@ -70,8 +128,8 @@ class UniversalFastPreprocessResult:
 class _CanonicalBatch:
     items: Tuple[ImageInput, ...]
     kind: Literal["uint8", "float"]
-    height: int
-    width: int
+    # Source (height, width) of every item, in batch order.
+    shapes: Tuple[SourceShape, ...]
 
 
 class _Uint8State:
@@ -150,19 +208,20 @@ class _Uint8State:
             launch_config=resolve_two_pass_launch_config(),
         )
 
-    def matches(self, src_h: int, src_w: int, target_h: int, target_w: int) -> bool:
-        return (
-            self.src_h == src_h
-            and self.src_w == src_w
-            and self.target_h == target_h
-            and self.target_w == target_w
-        )
+    @property
+    def key(self) -> _Uint8StateKey:
+        return (self.src_h, self.src_w, self.target_h, self.target_w)
+
+    @property
+    def source_pixels(self) -> int:
+        return self.src_h * self.src_w
 
 
 class UniversalFastPreprocessRuntime:
     """Run one explicit CUDA preprocessing plan for supported RF-DETR inputs.
 
-    The runtime serializes access to its reusable staging/scratch buffers.
+    The runtime serializes access to its reusable staging/scratch buffers,
+    which it keeps per source shape in a small least-recently-used cache.
     Output tensors are allocated per call from PyTorch's CUDA allocator, so
     concurrent callers never alias outputs. CUDA inputs are read on the
     supplied preprocessing stream and have their allocator lifetime recorded.
@@ -178,7 +237,7 @@ class UniversalFastPreprocessRuntime:
                 ),
             )
         self._device = device
-        self._uint8_state: Optional[_Uint8State] = None
+        self._uint8_states: "OrderedDict[_Uint8StateKey, _Uint8State]" = OrderedDict()
         self._state_lock = threading.Lock()
         self._uint8_jit_failure_reason: Optional[str] = None
         self._uint8_jit_failure_lock = threading.Lock()
@@ -298,24 +357,13 @@ class UniversalFastPreprocessRuntime:
             )
 
         with self._state_lock:
-            state = self._uint8_state
-            if state is not None and state.reuse_event is not None:
-                state.reuse_event.synchronize()
-            if state is None or not state.matches(
-                src_h=batch.height,
-                src_w=batch.width,
+            states = self._acquire_uint8_states(
+                source_shapes=_distinct_shapes(batch.shapes),
                 target_h=target_h,
                 target_w=target_w,
-            ):
-                with torch.cuda.stream(stream):
-                    state = _Uint8State.build(
-                        src_h=batch.height,
-                        src_w=batch.width,
-                        target_h=target_h,
-                        target_w=target_w,
-                        device=self._device,
-                    )
-                self._uint8_state = state
+                stream=stream,
+            )
+            staged_items = {key: 0 for key in states}
 
             output = torch.empty(
                 (len(batch.items), 3, target_h, target_w),
@@ -323,8 +371,10 @@ class UniversalFastPreprocessRuntime:
                 device=self._device,
             )
             try:
-                for index, item in enumerate(batch.items):
-                    staging_slot = index % _STAGING_RING_SIZE
+                for index, (item, shape) in enumerate(zip(batch.items, batch.shapes)):
+                    state = states[shape]
+                    staging_slot = staged_items[shape] % _STAGING_RING_SIZE
+                    staged_items[shape] += 1
                     source = self._prepare_uint8_source(
                         item=item,
                         state=state,
@@ -371,20 +421,77 @@ class UniversalFastPreprocessRuntime:
                 ready_event = torch.cuda.Event()
                 ready_event.record(stream)
                 output.record_stream(stream)
-            state.reuse_event = ready_event
+            for state in states.values():
+                state.reuse_event = ready_event
 
         return UniversalFastPreprocessResult(
             tensor=output,
             metadata=_build_metadata_batch(
-                batch_size=len(batch.items),
-                source_h=batch.height,
-                source_w=batch.width,
+                source_shapes=batch.shapes,
                 target_h=target_h,
                 target_w=target_w,
             ),
             ready_event=ready_event,
             input_kind="uint8-triton",
         )
+
+    def _acquire_uint8_states(
+        self,
+        *,
+        source_shapes: Tuple[SourceShape, ...],
+        target_h: int,
+        target_w: int,
+        stream: torch.cuda.Stream,
+    ) -> Dict[SourceShape, _Uint8State]:
+        """Return the staging state of every source shape, ready for reuse.
+
+        Must be called with ``_state_lock`` held. States left over from earlier
+        calls are evicted, least recently used first, until the cache again fits
+        the shape-count and combined-pixel budgets. Every state is synchronized
+        with the call that last used it before it is reused or dropped, because
+        that call may still be reading its buffers on another stream.
+        """
+        keys = {
+            shape: (shape[0], shape[1], target_h, target_w) for shape in source_shapes
+        }
+        missing = [
+            shape for shape, key in keys.items() if key not in self._uint8_states
+        ]
+        missing_pixels = sum(height * width for height, width in missing)
+        unused_keys = [key for key in self._uint8_states if key not in keys.values()]
+        for key in unused_keys:
+            cached_pixels = sum(
+                state.source_pixels for state in self._uint8_states.values()
+            )
+            if (
+                len(self._uint8_states) + len(missing) <= _max_source_shapes()
+                and cached_pixels + missing_pixels
+                <= INFERENCE_MODELS_RFDETR_TRITON_PREPROC_MAX_SOURCE_PIXELS
+            ):
+                break
+            evicted = self._uint8_states.pop(key)
+            if evicted.reuse_event is not None:
+                evicted.reuse_event.synchronize()
+
+        states = {}
+        for shape, key in keys.items():
+            state = self._uint8_states.get(key)
+            if state is None:
+                with torch.cuda.stream(stream):
+                    state = _Uint8State.build(
+                        src_h=shape[0],
+                        src_w=shape[1],
+                        target_h=target_h,
+                        target_w=target_w,
+                        device=self._device,
+                    )
+                self._uint8_states[key] = state
+            elif state.reuse_event is not None:
+                state.reuse_event.synchronize()
+            self._uint8_states.move_to_end(key)
+            states[shape] = state
+
+        return states
 
     def _prepare_uint8_source(
         self,
@@ -437,14 +544,31 @@ class UniversalFastPreprocessRuntime:
                 if item.is_cuda:
                     item.record_stream(stream)
                 cuda_items.append(tensor)
-            tensor_batch = torch.stack(cuda_items, dim=0)
-            if swap_rb:
-                tensor_batch = tensor_batch[:, [2, 1, 0], :, :]
-            resized = TF.resize(
-                tensor_batch,
-                (target_h, target_w),
-                antialias=True,
-            )
+            if len(set(batch.shapes)) == 1:
+                tensor_batch = torch.stack(cuda_items, dim=0)
+                if swap_rb:
+                    tensor_batch = tensor_batch[:, [2, 1, 0], :, :]
+                resized = TF.resize(
+                    tensor_batch,
+                    (target_h, target_w),
+                    antialias=True,
+                )
+            else:
+                # Images of different sizes cannot be stacked before the resize,
+                # so each one is resized on its own and stacked afterwards.
+                resized = torch.cat(
+                    [
+                        TF.resize(
+                            (tensor[[2, 1, 0], :, :] if swap_rb else tensor).unsqueeze(
+                                0
+                            ),
+                            (target_h, target_w),
+                            antialias=True,
+                        )
+                        for tensor in cuda_items
+                    ],
+                    dim=0,
+                )
             output = TF.normalize(
                 resized,
                 mean=list(means),
@@ -457,9 +581,7 @@ class UniversalFastPreprocessRuntime:
         return UniversalFastPreprocessResult(
             tensor=output,
             metadata=_build_metadata_batch(
-                batch_size=len(batch.items),
-                source_h=batch.height,
-                source_w=batch.width,
+                source_shapes=batch.shapes,
                 target_h=target_h,
                 target_w=target_w,
             ),
@@ -554,12 +676,11 @@ class UniversalFastPreprocessRuntime:
             shapes.append(shape)
         if len(set(kinds)) > 1:
             unsupported.append("mixed uint8 and floating tensor semantics")
-        if len(set(shapes)) > 1:
-            unsupported.append(f"heterogeneous source dimensions: {shapes}")
+        uint8_shapes = [shape for kind, shape in zip(kinds, shapes) if kind == "uint8"]
         oversized_shapes = [
             shape
-            for kind, shape in zip(kinds, shapes)
-            if kind == "uint8" and _source_shape_exceeds_triton_budget(*shape)
+            for shape in uint8_shapes
+            if _source_shape_exceeds_triton_budget(*shape)
         ]
         if oversized_shapes:
             unsupported.append(
@@ -569,6 +690,11 @@ class UniversalFastPreprocessRuntime:
                 "and maximum pixel count is "
                 f"{INFERENCE_MODELS_RFDETR_TRITON_PREPROC_MAX_SOURCE_PIXELS}"
             )
+        # Images are resized one by one, so mixed source dimensions are supported
+        # as long as the per-shape uint8 staging buffers stay within their budget.
+        mixed_shape_violation = _mixed_shape_budget_violation(uint8_shapes)
+        if mixed_shape_violation is not None:
+            unsupported.append(mixed_shape_violation)
         if not TRITON_AVAILABLE:
             unsupported.append("Triton is not installed")
         if unsupported:
@@ -688,35 +814,35 @@ def _canonicalize_batch(images) -> _CanonicalBatch:
                 "#modelinputerror"
             ),
         )
-    if len(set(shapes)) != 1:
-        raise ModelRuntimeError(
-            message=(
-                "triton-universal-v1 currently requires equal source dimensions "
-                f"within one batch; received {shapes}."
-            ),
-            help_url=(
-                "https://inference-models.roboflow.com/errors/input-validation/"
-                "#modelinputerror"
-            ),
-        )
-
-    height, width = shapes[0]
-    if height < 1 or width < 1:
-        raise ModelRuntimeError(
-            message=(
-                "triton-universal-v1 requires non-empty image dimensions; "
-                f"received height={height}, width={width}."
-            ),
-            help_url=(
-                "https://inference-models.roboflow.com/errors/input-validation/"
-                "#modelinputerror"
-            ),
-        )
+    for height, width in shapes:
+        if height < 1 or width < 1:
+            raise ModelRuntimeError(
+                message=(
+                    "triton-universal-v1 requires non-empty image dimensions; "
+                    f"received height={height}, width={width}."
+                ),
+                help_url=(
+                    "https://inference-models.roboflow.com/errors/input-validation/"
+                    "#modelinputerror"
+                ),
+            )
+    if kinds[0] == "uint8":
+        mixed_shape_violation = _mixed_shape_budget_violation(shapes)
+        if mixed_shape_violation is not None:
+            raise ModelRuntimeError(
+                message=(
+                    "triton-universal-v1 cannot stage this batch: "
+                    f"{mixed_shape_violation}."
+                ),
+                help_url=(
+                    "https://inference-models.roboflow.com/errors/input-validation/"
+                    "#modelinputerror"
+                ),
+            )
     return _CanonicalBatch(
         items=tuple(items),
         kind=kinds[0],
-        height=height,
-        width=width,
+        shapes=tuple(shapes),
     )
 
 
@@ -831,32 +957,32 @@ def _canonicalize_tensor(
 
 
 def _build_metadata_batch(
-    batch_size: int,
-    source_h: int,
-    source_w: int,
+    source_shapes: Sequence[SourceShape],
     target_h: int,
     target_w: int,
 ) -> List[PreProcessingMetadata]:
-    original_size = ImageDimensions(width=source_w, height=source_h)
     target_size = ImageDimensions(width=target_w, height=target_h)
-    static_crop_offset = StaticCropOffset(
-        offset_x=0,
-        offset_y=0,
-        crop_width=source_w,
-        crop_height=source_h,
-    )
-    return [
-        PreProcessingMetadata(
-            pad_left=0,
-            pad_top=0,
-            pad_right=0,
-            pad_bottom=0,
-            original_size=original_size,
-            size_after_pre_processing=original_size,
-            inference_size=target_size,
-            scale_width=target_w / source_w,
-            scale_height=target_h / source_h,
-            static_crop_offset=static_crop_offset,
+    metadata = []
+    for source_h, source_w in source_shapes:
+        original_size = ImageDimensions(width=source_w, height=source_h)
+        metadata.append(
+            PreProcessingMetadata(
+                pad_left=0,
+                pad_top=0,
+                pad_right=0,
+                pad_bottom=0,
+                original_size=original_size,
+                size_after_pre_processing=original_size,
+                inference_size=target_size,
+                scale_width=target_w / source_w,
+                scale_height=target_h / source_h,
+                static_crop_offset=StaticCropOffset(
+                    offset_x=0,
+                    offset_y=0,
+                    crop_width=source_w,
+                    crop_height=source_h,
+                ),
+            )
         )
-        for _ in range(batch_size)
-    ]
+
+    return metadata
