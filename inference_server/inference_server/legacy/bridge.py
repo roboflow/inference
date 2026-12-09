@@ -12,7 +12,7 @@ from typing import Any, Iterator, Optional
 from inference_sdk.http.utils.aliases import resolve_roboflow_model_alias
 
 from inference_models.errors import ModelInputError
-from inference_server import platform_http, telemetry
+from inference_server import configuration, platform_http, telemetry
 from inference_server.configuration import (
     ALLOW_URL_INPUT,
     API_BASE_URL,
@@ -47,6 +47,7 @@ from inference_server.legacy.common import (
 )
 from inference_server.legacy.entities import ResolvedModel
 from inference_server.legacy.errors import (
+    FINE_TUNED_SAM3_DEPLOYMENT_ERROR,
     MODEL_ACCESS_ERROR_MESSAGES,
     MODEL_PACKAGE_BROKEN_MESSAGE,
     NOT_FOUND_MESSAGE,
@@ -586,6 +587,7 @@ class LegacyModelBridge:
             )
         _apply_stat(route, stat)
         try:
+            _ensure_model_supported_on_this_deployment(model_registry_id, stat)
             if LEGACY_OFFLINE_MODE:
                 try:
                     await self.ensure_loaded(route, api_key)
@@ -1302,6 +1304,18 @@ def _load_error(result: tuple) -> Exception:
         return LegacyHTTPError(500, MODEL_PACKAGE_BROKEN_MESSAGE)
 
     return error
+
+
+def _ensure_model_supported_on_this_deployment(
+    model_id: str, stat: Optional[ModelStat]
+) -> None:
+    if stat is None or configuration.SAM3_FINE_TUNED_MODELS_ENABLED:
+        return
+    if stat.model_architecture not in {"sam3", "sam3-large"}:
+        return
+    if stat.task_type != "instance-segmentation" or model_id.startswith("sam3/"):
+        return
+    raise LegacyHTTPError(501, FINE_TUNED_SAM3_DEPLOYMENT_ERROR)
 
 
 def _apply_stat(route: Route, stat: Optional[ModelStat]) -> None:

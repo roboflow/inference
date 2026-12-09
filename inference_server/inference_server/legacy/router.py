@@ -118,6 +118,7 @@ from inference_server.legacy.entities import (
     YOLOWorldInferenceRequest,
 )
 from inference_server.legacy.errors import (
+    FINE_TUNED_SAM3_DEPLOYMENT_ERROR,
     SERVICE_MISCONFIGURATION_MESSAGE,
     InvalidImageTypeDeclared,
     LegacyHTTPError,
@@ -243,11 +244,6 @@ _IMAGE_EMBEDDINGS_UNSUPPORTED_MESSAGE = (
     "Image embeddings require a ResNet, ConvNeXt, ViT or DINOv3 "
     "classifier, or a pretrained embedding model (CLIP, "
     "DINOv2, SigLIP2)."
-)
-FINE_TUNED_SAM3_DEPLOYMENT_ERROR = (
-    "Fine-tuned SAM 3 models are not supported on Serverless. "
-    "Use the base SAM 3 model (sam3/sam3_final), a Dedicated Deployment, "
-    "or self-hosted Inference."
 )
 SAM3_INTERACTIVE_MODEL_ID = "sam3/sam3_interactive"
 _GAZE_DEPRECATION_BODY = {
