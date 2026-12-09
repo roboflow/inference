@@ -1416,6 +1416,7 @@ async def _run_ocr(
         payloads,
         params or {},
         model_monitoring=_model_monitoring_enabled(inference_request),
+        runs_per_image=core != "trocr",
     )
     elapsed = time.perf_counter() - started
     responses = []

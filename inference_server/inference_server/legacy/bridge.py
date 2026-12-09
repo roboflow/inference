@@ -771,6 +771,7 @@ class LegacyModelBridge:
         *,
         model_monitoring: bool = True,
         record: bool = True,
+        runs_per_image: bool = False,
     ) -> list[Any]:
         try:
             results, _model_durations = await self._infer(
@@ -781,6 +782,7 @@ class LegacyModelBridge:
                 params,
                 model_monitoring=model_monitoring,
                 record=record,
+                runs_per_image=runs_per_image,
             )
         finally:
             self._record_cold_starts(route.registry_id)
@@ -797,6 +799,7 @@ class LegacyModelBridge:
         *,
         model_monitoring: bool,
         record: bool,
+        runs_per_image: bool = False,
     ) -> tuple[list[Any], list[Optional[float]]]:
         await self.ensure_loaded(route, api_key)
         started = time.perf_counter()
@@ -846,7 +849,7 @@ class LegacyModelBridge:
                 _add_to_usage_call(images, None)
             raise
         duration = time.perf_counter() - started
-        if record:
+        if record and (images or not runs_per_image):
             record_telemetry(
                 _record_model_invocation,
                 route,
@@ -856,7 +859,7 @@ class LegacyModelBridge:
                 model_durations,
                 None,
             )
-        else:
+        elif not record:
             _add_to_usage_call(images, model_durations)
         if record:
             record_telemetry(
