@@ -20,6 +20,7 @@ from inference_cli.lib.roboflow_cloud.data_staging import api_operations
 from inference_cli.lib.roboflow_cloud.data_staging.entities import (
     FileMetadata,
     ListBatchResponse,
+    MultipartBatchPartMetadata,
 )
 from inference_cli.lib.roboflow_cloud.errors import RoboflowCloudCommandError
 
@@ -369,16 +370,17 @@ def test_export_part_keeps_bare_names_for_unique_files(
 def test_export_part_numbers_colliding_files_without_shard_ids(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    # Without a shard, files sharing name and part are one file, so the only
+    # shard-less collision is between names differing in case.
     first_file = _file_metadata(
-        file_name="results.tar.csv",
+        file_name="Results.csv",
         shard_id=None,
-        download_url="https://storage.example.com/1/results.tar.csv",
+        download_url="https://storage.example.com/1/Results.csv",
     )
-    second_file = first_file.model_copy(
-        update={
-            "part_name": "other-part",
-            "download_url": "https://storage.example.com/2/results.tar.csv",
-        }
+    second_file = _file_metadata(
+        file_name="results.csv",
+        shard_id=None,
+        download_url="https://storage.example.com/2/results.csv",
     )
     _install_fakes(
         monkeypatch=monkeypatch,
@@ -389,8 +391,8 @@ def test_export_part_numbers_colliding_files_without_shard_ids(
     _export_part(target_directory=tmp_path)
 
     assert _part_files(target_directory=tmp_path) == {
-        "results.tar.csv": b"1",
-        "1_results.tar.csv": b"2",
+        "Results.csv": b"1",
+        "1_results.csv": b"2",
     }
 
 
@@ -502,10 +504,18 @@ def test_reserve_local_path_treats_names_differing_in_case_as_colliding(
 @pytest.mark.parametrize(
     "file_name, shard_id, expected_name",
     [
-        ("../../outside.csv", "shard-a", ".._.._outside.csv"),
-        ("nested/results.csv", "shard-a", "nested_results.csv"),
-        ("aggregated_results.csv", "../../evil", ".._.._evil_aggregated_results.csv"),
-        ("aggregated_results.csv", "/tmp/evil", "_tmp_evil_aggregated_results.csv"),
+        (f"..{os.sep}..{os.sep}outside.csv", "shard-a", ".._.._outside.csv"),
+        (f"nested{os.sep}results.csv", "shard-a", "nested_results.csv"),
+        (
+            "aggregated_results.csv",
+            f"..{os.sep}..{os.sep}evil",
+            ".._.._evil_aggregated_results.csv",
+        ),
+        (
+            "aggregated_results.csv",
+            f"{os.sep}tmp{os.sep}evil",
+            "_tmp_evil_aggregated_results.csv",
+        ),
     ],
 )
 def test_reserve_local_path_keeps_files_inside_target_directory(
@@ -586,3 +596,342 @@ def test_export_part_keeps_legacy_files_whose_paths_differ_only_in_case(
 
     assert downloads.requested_urls == []
     assert log_path.read_text() == "\n".join(log_lines) + "\n"
+
+
+@pytest.mark.skipif(os.sep == "\\", reason="a backslash separates paths here")
+def test_reserve_local_path_keeps_characters_that_do_not_separate_paths(
+    tmp_path: Path,
+) -> None:
+    export_log = api_operations.DataExportLog.init(export_dir=str(tmp_path))
+
+    local_path = export_log.reserve_local_path(
+        file_metadata=_file_metadata(
+            file_name="a\\b.csv", shard_id="shard-a", download_url="https://x/1"
+        ),
+        target_directory=str(tmp_path),
+    )
+
+    assert local_path == str(tmp_path / "a\\b.csv")
+
+
+@pytest.mark.skipif(os.sep == "\\", reason="a backslash separates paths here")
+def test_reserve_local_path_replaces_the_alternative_path_separator(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(api_operations.os, "altsep", "\\")
+    export_log = api_operations.DataExportLog.init(export_dir=str(tmp_path))
+
+    local_path = export_log.reserve_local_path(
+        file_metadata=_file_metadata(
+            file_name="a\\b.csv", shard_id="shard-a", download_url="https://x/1"
+        ),
+        target_directory=str(tmp_path),
+    )
+
+    assert local_path == str(tmp_path / "a_b.csv")
+
+
+def _is_case_sensitive(directory: Path) -> bool:
+    probe_path = directory / "CaseProbe"
+    probe_path.touch()
+    is_case_sensitive = not (directory / "caseprobe").exists()
+    probe_path.unlink()
+
+    return is_case_sensitive
+
+
+def test_export_part_override_rewrites_legacy_files_differing_only_in_case(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    upper_case_file = _file_metadata(
+        file_name="IMG_1.JPG", shard_id="shard-a", download_url="https://x/upper"
+    )
+    lower_case_file = _file_metadata(
+        file_name="img_1.jpg", shard_id="shard-b", download_url="https://x/lower"
+    )
+    _write_export_log_of_intact_files(
+        target_directory=tmp_path, logged_files=[upper_case_file, lower_case_file]
+    )
+    _install_fakes(
+        monkeypatch=monkeypatch,
+        pages=[[upper_case_file], [lower_case_file]],
+        url2content={
+            upper_case_file.download_url: b"upper",
+            lower_case_file.download_url: b"lower",
+        },
+    )
+
+    _export_part(target_directory=tmp_path, override_existing=True)
+
+    # Where case tells files apart, both are intact and rewritten in place.
+    # Elsewhere they were one file, so the second one moves to its own name.
+    expected_files = {"IMG_1.JPG": b"upper", "shard-b_img_1.jpg": b"lower"}
+    if _is_case_sensitive(directory=tmp_path):
+        expected_files = {"IMG_1.JPG": b"upper", "img_1.jpg": b"lower"}
+    assert _part_files(target_directory=tmp_path) == expected_files
+
+
+def _write_export_log_of_intact_files(
+    target_directory: Path, logged_files: List[FileMetadata]
+) -> List[str]:
+    part_directory = target_directory / PART_NAME
+    part_directory.mkdir(exist_ok=True)
+    log_lines = []
+    for file_metadata in logged_files:
+        local_path = part_directory / file_metadata.file_name
+        local_path.write_bytes(b"exported")
+        log_lines.append(
+            json.dumps(
+                {
+                    "file_metadata": file_metadata.model_dump(by_alias=True),
+                    "local_path": str(local_path),
+                }
+            )
+        )
+    with (target_directory / ".export_log.jsonl").open("a") as log_file:
+        log_file.write("\n".join(log_lines) + "\n")
+
+    return log_lines
+
+
+UNRELATED_FILE = _file_metadata(
+    file_name="predictions.jsonl",
+    shard_id="shard-a",
+    download_url="https://storage.example.com/shard-a/predictions.jsonl?sig=3",
+)
+
+
+def test_export_part_legacy_log_recovery_keeps_unrelated_entries(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _write_legacy_export_log(
+        target_directory=tmp_path,
+        logged_files=[FIRST_SHARD_FILE, SECOND_SHARD_FILE],
+    )
+    _write_export_log_of_intact_files(
+        target_directory=tmp_path, logged_files=[UNRELATED_FILE]
+    )
+    pages = [[FIRST_SHARD_FILE, UNRELATED_FILE], [SECOND_SHARD_FILE]]
+    downloads = _install_fakes(
+        monkeypatch=monkeypatch,
+        pages=pages,
+        url2content={**URL2CONTENT, UNRELATED_FILE.download_url: b"new"},
+    )
+
+    _export_part(target_directory=tmp_path)
+
+    assert sorted(downloads.requested_urls) == sorted(URL2CONTENT)
+    downloads.requested_urls.clear()
+
+    _export_part(target_directory=tmp_path)
+
+    assert downloads.requested_urls == []
+    assert _part_files(target_directory=tmp_path) == {
+        "aggregated_results.csv": FIRST_SHARD_TABLE,
+        "shard-b_aggregated_results.csv": SECOND_SHARD_TABLE,
+        "predictions.jsonl": b"exported",
+    }
+
+
+def test_export_part_override_does_not_write_outside_the_part_directory(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # The log records the file in another directory, as after a part directory
+    # was renamed; an override writes the part directory, not the logged path.
+    other_directory = tmp_path / "elsewhere"
+    other_directory.mkdir()
+    logged_path = other_directory / "aggregated_results.csv"
+    logged_path.write_bytes(b"stale")
+    log_line = json.dumps(
+        {
+            "file_metadata": FIRST_SHARD_FILE.model_dump(by_alias=True),
+            "local_path": str(logged_path),
+        }
+    )
+    (tmp_path / ".export_log.jsonl").write_text(f"{log_line}\n")
+    _install_fakes(
+        monkeypatch=monkeypatch, pages=[[FIRST_SHARD_FILE]], url2content=URL2CONTENT
+    )
+
+    _export_part(target_directory=tmp_path, override_existing=True)
+
+    assert logged_path.read_bytes() == b"stale"
+    assert _part_files(target_directory=tmp_path) == {
+        "aggregated_results.csv": FIRST_SHARD_TABLE
+    }
+
+
+def test_reserve_local_paths_holds_the_lock_while_claiming_paths(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    export_log = api_operations.DataExportLog.init(export_dir=str(tmp_path))
+    lock_states: List[bool] = []
+    claim_local_path = export_log._claim_local_path
+
+    def recording_claim_local_path(**kwargs) -> None:
+        lock_states.append(export_log._lock.locked())
+        claim_local_path(**kwargs)
+
+    monkeypatch.setattr(export_log, "_claim_local_path", recording_claim_local_path)
+
+    export_log.reserve_local_paths(
+        files_metadata=[FIRST_SHARD_FILE, SECOND_SHARD_FILE],
+        target_directory=str(tmp_path),
+    )
+
+    assert lock_states == [True, True]
+
+
+def test_legacy_log_rewrite_leaves_no_temporary_file_when_it_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _write_legacy_export_log(
+        target_directory=tmp_path,
+        logged_files=[FIRST_SHARD_FILE, SECOND_SHARD_FILE],
+    )
+    log_path = tmp_path / ".export_log.jsonl"
+    log_before = log_path.read_text()
+    # A leftover of the old fixed temporary name must not be followed or used.
+    planted_path = tmp_path / ".export_log.jsonl.tmp"
+    planted_path.write_text("planted")
+
+    def failing_replace(*args, **kwargs) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(api_operations.os, "replace", failing_replace)
+
+    with pytest.raises(OSError):
+        api_operations.DataExportLog.init(export_dir=str(tmp_path))
+
+    assert log_path.read_text() == log_before
+    assert planted_path.read_text() == "planted"
+    assert sorted(path.name for path in tmp_path.iterdir() if path.is_file()) == [
+        ".export_log.jsonl",
+        ".export_log.jsonl.tmp",
+    ]
+
+
+LONG_FILE_NAME = "é" * 125 + ".csv"
+
+
+def test_reserve_local_path_truncates_generated_names_to_the_file_name_limit(
+    tmp_path: Path,
+) -> None:
+    # The bare name takes 254 of the 255 bytes a file name may have, so the
+    # shard prefix and the number only fit once the stem is cut.
+    first_file, second_file = [
+        _file_metadata(
+            file_name=LONG_FILE_NAME,
+            shard_id=shard_id,
+            download_url=f"https://x/{shard_id}",
+        )
+        for shard_id in ("shard-a", "shard-b")
+    ]
+    numbered_file = _file_metadata(
+        file_name=LONG_FILE_NAME.upper(), shard_id=None, download_url="https://x/3"
+    )
+    export_log = api_operations.DataExportLog.init(export_dir=str(tmp_path))
+
+    local_paths = export_log.reserve_local_paths(
+        files_metadata=[first_file, second_file, numbered_file],
+        target_directory=str(tmp_path),
+    )
+
+    names = [os.path.basename(local_path) for local_path in local_paths]
+    assert names == [
+        LONG_FILE_NAME,
+        "shard-b_" + "é" * 121 + ".csv",
+        "1_" + "É" * 124 + ".CSV",
+    ]
+    for local_path in local_paths:
+        Path(local_path).write_bytes(b"content")
+
+
+@pytest.mark.parametrize(
+    "file_name, shard_id, expected_name",
+    [
+        ("table.csv", "s" * 300, "s" * 251 + ".csv"),
+        ("a." + "x" * 300, "shard-b", "shard-b_a." + "x" * 245),
+    ],
+    ids=["long-shard-id", "long-extension"],
+)
+def test_reserve_local_path_truncates_names_without_room_for_the_stem(
+    tmp_path: Path, file_name: str, shard_id: str, expected_name: str
+) -> None:
+    export_log = api_operations.DataExportLog.init(export_dir=str(tmp_path))
+    export_log.reserve_local_path(
+        file_metadata=_file_metadata(
+            file_name=file_name, shard_id="shard-a", download_url="https://x/0"
+        ),
+        target_directory=str(tmp_path),
+    )
+
+    local_path = export_log.reserve_local_path(
+        file_metadata=_file_metadata(
+            file_name=file_name, shard_id=shard_id, download_url="https://x/1"
+        ),
+        target_directory=str(tmp_path),
+    )
+
+    assert os.path.basename(local_path) == expected_name
+
+
+def _export_multipart_batch(
+    monkeypatch: pytest.MonkeyPatch, target_directory: Path
+) -> None:
+    monkeypatch.setattr(
+        api_operations,
+        "list_multipart_batch_parts",
+        lambda **kwargs: [
+            MultipartBatchPartMetadata(
+                partName=PART_NAME,
+                partType="data",
+                contentType="text/csv",
+            )
+        ],
+    )
+    api_operations.export_multipart_batch(
+        workspace="my-workspace",
+        batch_id=BATCH_ID,
+        api_key="my-api-key",
+        target_directory=str(target_directory),
+    )
+    gc.collect()
+
+
+def test_export_reports_repaired_log_entries_and_generated_names(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture,
+) -> None:
+    _write_legacy_export_log(
+        target_directory=tmp_path,
+        logged_files=[FIRST_SHARD_FILE, SECOND_SHARD_FILE],
+    )
+    _install_fakes(
+        monkeypatch=monkeypatch,
+        pages=[[FIRST_SHARD_FILE], [SECOND_SHARD_FILE]],
+        url2content=URL2CONTENT,
+    )
+
+    _export_multipart_batch(monkeypatch=monkeypatch, target_directory=tmp_path)
+
+    output = " ".join(capsys.readouterr().out.split())
+    assert "2 files recorded at a local path shared with another file" in output
+    assert "1 file shares its name with another file" in output
+
+
+def test_export_reports_nothing_when_no_file_names_collide(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture,
+) -> None:
+    _install_fakes(
+        monkeypatch=monkeypatch, pages=[[FIRST_SHARD_FILE]], url2content=URL2CONTENT
+    )
+
+    _export_multipart_batch(monkeypatch=monkeypatch, target_directory=tmp_path)
+
+    output = capsys.readouterr().out
+    assert "shared with another file" not in output
+    assert "another file" not in output

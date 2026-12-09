@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import tarfile
 import tempfile
 from datetime import datetime, timedelta, timezone
@@ -62,6 +63,9 @@ from inference_cli.lib.utils import (
     get_all_images_in_directory,
     get_all_videos_in_directory,
 )
+
+# Longest file name, in bytes, that common file systems accept.
+MAX_FILE_NAME_BYTES = 255
 
 
 def display_batches(api_key: str, pages: int, page_size: Optional[int]) -> None:
@@ -1441,12 +1445,17 @@ class DataExportLog:
             ]
             _rewrite_export_log(file_path=file_path, log_content=log_content)
             file_descriptor = open(file_path, "a")
-        return cls(log_file=file_descriptor, log_content=log_content)
+        return cls(
+            log_file=file_descriptor,
+            log_content=log_content,
+            repaired_files_count=len(overwritten_metadata_hashes),
+        )
 
     def __init__(
         self,
         log_file: TextIO,
         log_content: List[DownloadLogEntry],
+        repaired_files_count: int = 0,
     ):
         self._log_file = log_file
         self._metadata_hash2log_entry: Dict[str, DownloadLogEntry] = {
@@ -1456,14 +1465,39 @@ class DataExportLog:
         # Archive entries log the directory they were unpacked into, which many
         # archives share by design, so only loose files claim their local path.
         self._path2metadata_hash: Dict[str, str] = {}
+        # Logged files that keep their logged path. Several of them share one
+        # claim when their paths differ only in case and still are distinct
+        # files, as on case-sensitive file systems.
+        self._logged_path2metadata_hash: Dict[str, str] = {}
         for metadata_hash, entry in self._metadata_hash2log_entry.items():
             if _is_archive(file_name=entry.file_metadata.file_name):
                 continue
-            path_key = _local_path_key(path=entry.local_path)
-            self._path2metadata_hash.setdefault(path_key, metadata_hash)
+            claim_key = _claim_path_key(path=entry.local_path)
+            claiming_hash = self._path2metadata_hash.setdefault(
+                claim_key, metadata_hash
+            )
+            claiming_entry = self._metadata_hash2log_entry[claiming_hash]
+            if claiming_hash == metadata_hash or _are_distinct_files(
+                first_path=claiming_entry.local_path, second_path=entry.local_path
+            ):
+                logged_path_key = _exact_path_key(path=entry.local_path)
+                self._logged_path2metadata_hash[logged_path_key] = metadata_hash
 
         self._metadata_hash2reserved_path: Dict[str, str] = {}
+        self._repaired_files_count = repaired_files_count
+        self._generated_names_count = 0
         self._lock = Lock()
+
+    @property
+    def repaired_files_count(self) -> int:
+        """Number of files dropped from the log because others overwrote them."""
+        return self._repaired_files_count
+
+    @property
+    def generated_names_count(self) -> int:
+        """Number of files that got a generated name since the log was opened."""
+        with self._lock:
+            return self._generated_names_count
 
     def is_already_exported(
         self, file_metadata: FileMetadata, override_existing: bool
@@ -1511,10 +1545,13 @@ class DataExportLog:
         claims it, as when several shards publish ``aggregated_results.csv`` in
         one part. The later file is then stored as ``<shard_id>_<file_name>``,
         prefixed by a number when that is taken too or the file has no shard.
-        Files take their own names first, in listing order, before any generated
-        name, so a file listed with a name never loses it to a generated one.
-        A file exported before keeps the path it was logged at, so re-runs find
-        and override the same files. Path separators in names become ``_``.
+        Within one call, files take their own names first, in listing order,
+        before any generated name, so a file never loses its name to a generated
+        one of the same call. Names reserved by earlier calls, as for earlier
+        listing pages, stay taken. A file exported before keeps the path it was
+        logged at, so re-runs find and override the same files. Path separators
+        in names become ``_``, and generated names are cut to fit the file name
+        length limit.
 
         Args:
             files_metadata (List[FileMetadata]): Metadata of the batch files to
@@ -1558,6 +1595,7 @@ class DataExportLog:
                 self._claim_local_path(
                     local_path=local_path, metadata_hash=metadata_hash
                 )
+                self._generated_names_count += 1
 
             local_paths = [
                 self._metadata_hash2reserved_path[metadata_hash]
@@ -1598,19 +1636,20 @@ class DataExportLog:
     def _is_logged_path_reusable(
         self, logged_path: str, metadata_hash: str, target_directory: str
     ) -> bool:
-        logged_directory = os.path.dirname(_local_path_key(path=logged_path))
-        if logged_directory != _local_path_key(path=target_directory):
+        logged_directory = os.path.dirname(_claim_path_key(path=logged_path))
+        if logged_directory != _claim_path_key(path=target_directory):
             return False
 
-        return self._is_path_free_for(path=logged_path, metadata_hash=metadata_hash)
+        logged_path_key = _exact_path_key(path=logged_path)
+        return self._logged_path2metadata_hash.get(logged_path_key) == metadata_hash
 
     def _is_path_free_for(self, path: str, metadata_hash: str) -> bool:
-        claimed_by = self._path2metadata_hash.get(_local_path_key(path=path))
+        claimed_by = self._path2metadata_hash.get(_claim_path_key(path=path))
         return claimed_by is None or claimed_by == metadata_hash
 
     def _claim_local_path(self, local_path: str, metadata_hash: str) -> None:
         self._metadata_hash2reserved_path[metadata_hash] = local_path
-        self._path2metadata_hash[_local_path_key(path=local_path)] = metadata_hash
+        self._path2metadata_hash[_claim_path_key(path=local_path)] = metadata_hash
 
     def denote_export(self, file_metadata: FileMetadata, local_path: str) -> None:
         with self._lock:
@@ -1638,7 +1677,7 @@ def _find_overwritten_metadata_hashes(log_content: List[DownloadLogEntry]) -> Se
     for metadata_hash, entry in metadata_hash2log_entry.items():
         if _is_archive(file_name=entry.file_metadata.file_name):
             continue
-        path_key = os.path.normcase(os.path.abspath(entry.local_path))
+        path_key = _exact_path_key(path=entry.local_path)
         path2metadata_hashes.setdefault(path_key, []).append(metadata_hash)
 
     overwritten_metadata_hashes = {
@@ -1653,13 +1692,23 @@ def _find_overwritten_metadata_hashes(log_content: List[DownloadLogEntry]) -> Se
 
 def _rewrite_export_log(file_path: str, log_content: List[DownloadLogEntry]) -> None:
     # Replace the log atomically so a crash leaves either the old or the new log.
-    temporary_path = f"{file_path}.tmp"
-    with open(temporary_path, "w") as temporary_file:
-        for entry in log_content:
-            temporary_file.write(f"{json.dumps(entry.model_dump(by_alias=True))}\n")
-        temporary_file.flush()
-        os.fsync(temporary_file.fileno())
-    os.replace(temporary_path, file_path)
+    # The temporary file gets a fresh, unpredictable name, so concurrent repairs
+    # do not share it and a file planted under a known name is never written.
+    file_descriptor, temporary_path = tempfile.mkstemp(
+        dir=os.path.dirname(file_path), prefix=".export_log.", suffix=".tmp"
+    )
+    try:
+        with os.fdopen(file_descriptor, "w") as temporary_file:
+            for entry in log_content:
+                temporary_file.write(f"{json.dumps(entry.model_dump(by_alias=True))}\n")
+            temporary_file.flush()
+            os.fsync(temporary_file.fileno())
+        shutil.copymode(file_path, temporary_path)
+        os.replace(temporary_path, file_path)
+    except BaseException:
+        if os.path.exists(temporary_path):
+            os.remove(temporary_path)
+        raise
 
 
 def _generate_file_metadata_hash(file_metadata: FileMetadata) -> str:
@@ -1671,25 +1720,61 @@ def _generate_file_metadata_hash(file_metadata: FileMetadata) -> str:
 def _generate_local_file_names(
     file_metadata: FileMetadata,
 ) -> Generator[str, None, None]:
-    # Prefixes, not suffixes, keep multi-part extensions such as `.tar.gz` intact.
+    # Prefixes, not suffixes, keep the extension of the file intact.
     yield file_metadata.file_name
 
     base_name = file_metadata.file_name
     if file_metadata.shard_id is not None:
         base_name = f"{file_metadata.shard_id}_{file_metadata.file_name}"
-        yield base_name
+        yield _fit_file_name(prefix="", file_name=base_name)
 
     counter = 1
     while True:
-        yield f"{counter}_{base_name}"
+        yield _fit_file_name(prefix=f"{counter}_", file_name=base_name)
         counter += 1
 
 
+def _fit_file_name(prefix: str, file_name: str) -> str:
+    # File systems commonly limit a file name to 255 bytes. A longer generated
+    # name loses the end of its stem, keeping the prefix that makes it unique
+    # and the extension; when even those do not fit, the name is cut at the limit.
+    fitted_name = f"{prefix}{file_name}"
+    if len(fitted_name.encode("utf-8")) <= MAX_FILE_NAME_BYTES:
+        return fitted_name
+
+    stem, extension = os.path.splitext(file_name)
+    stem_bytes_limit = (
+        MAX_FILE_NAME_BYTES
+        - len(prefix.encode("utf-8"))
+        - len(extension.encode("utf-8"))
+    )
+    if stem_bytes_limit < 1:
+        fitted_name = _truncate_to_bytes(fitted_name, bytes_limit=MAX_FILE_NAME_BYTES)
+        return fitted_name
+
+    truncated_stem = _truncate_to_bytes(stem, bytes_limit=stem_bytes_limit)
+    fitted_name = f"{prefix}{truncated_stem}{extension}"
+
+    return fitted_name
+
+
+def _truncate_to_bytes(text: str, *, bytes_limit: int) -> str:
+    # Dropping an incomplete trailing sequence keeps the result valid UTF-8.
+    truncated_text = text.encode("utf-8")[:bytes_limit].decode("utf-8", errors="ignore")
+
+    return truncated_text
+
+
 def _build_local_path(target_directory: str, file_name: str) -> str:
-    safe_file_name = file_name.replace("/", "_").replace("\\", "_")
+    # Only what separates paths on this system is replaced, so a name such as
+    # `a\b.csv` stays as it is where a backslash is an ordinary character.
+    safe_file_name = file_name
+    for separator in (os.sep, os.altsep):
+        if separator is not None:
+            safe_file_name = safe_file_name.replace(separator, "_")
     local_path = os.path.join(target_directory, safe_file_name)
-    local_directory = os.path.dirname(_local_path_key(path=local_path))
-    if local_directory != _local_path_key(path=target_directory):
+    local_directory = os.path.dirname(_claim_path_key(path=local_path))
+    if local_directory != _claim_path_key(path=target_directory):
         raise RoboflowCloudCommandError(
             f"Batch file name {file_name!r} does not name a file inside the export "
             f"directory {target_directory}."
@@ -1698,10 +1783,43 @@ def _build_local_path(target_directory: str, file_name: str) -> str:
     return local_path
 
 
-def _local_path_key(path: str) -> str:
-    # Lower-cased so names differing only in case collide, as they do on the
+# Two keys identify a local path, and they differ in case handling on purpose.
+# Do not merge them.
+
+
+def _exact_path_key(path: str) -> str:
+    # Keeps case wherever the file system does. It tells which logged files
+    # were written to one path: files whose paths differ only in case are
+    # distinct, intact files on case-sensitive file systems, so they must not
+    # be taken for overwritten ones.
+    exact_path_key = os.path.normcase(os.path.abspath(path))
+
+    return exact_path_key
+
+
+def _claim_path_key(path: str) -> str:
+    # Always lower-cased. It decides which path a file may take: names differing
+    # only in case must not be handed out together, as they are one file on the
     # case-insensitive file systems that macOS and Windows use by default.
-    return os.path.normcase(os.path.abspath(path)).lower()
+    claim_path_key = _exact_path_key(path=path).lower()
+
+    return claim_path_key
+
+
+def _are_distinct_files(first_path: str, second_path: str) -> bool:
+    # Paths differing only in case name two files only where the file system
+    # tells them apart: there, both can exist without being the same file.
+    first_exists = os.path.exists(first_path)
+    second_exists = os.path.exists(second_path)
+    if not first_exists and not second_exists:
+        return False
+
+    if first_exists != second_exists:
+        return True
+
+    are_distinct_files = not os.path.samefile(first_path, second_path)
+
+    return are_distinct_files
 
 
 def _is_archive(file_name: str) -> bool:
@@ -1754,6 +1872,7 @@ def export_multipart_batch(
     )
     os.makedirs(target_directory, exist_ok=True)
     export_log = DataExportLog.init(export_dir=target_directory)
+    _report_repaired_export_log(export_log=export_log)
     for part in parts:
         if (
             selected_part_names is not None
@@ -1769,6 +1888,7 @@ def export_multipart_batch(
             export_log=export_log,
             override_existing=override_existing,
         )
+    _report_generated_file_names(export_log=export_log)
 
 
 def export_simple_batch(
@@ -1783,6 +1903,7 @@ def export_simple_batch(
         workspace=workspace, batch_id=batch_id, api_key=api_key
     )
     export_log = DataExportLog.init(export_dir=target_directory)
+    _report_repaired_export_log(export_log=export_log)
     with Progress() as progress_bar:
         task = progress_bar.add_task(
             f"Downloading {total_files} files...", total=total_files
@@ -1806,6 +1927,34 @@ def export_simple_batch(
             )
             if next_page_token is None:
                 break
+    _report_generated_file_names(export_log=export_log)
+    return None
+
+
+def _report_repaired_export_log(export_log: DataExportLog) -> None:
+    files_count = export_log.repaired_files_count
+    if files_count == 0:
+        return None
+
+    print(
+        f"Found {files_count} files recorded at a local path shared with another "
+        f"file in the log of a previous export. Each of them overwrote the "
+        f"previous one, so they will be downloaded again."
+    )
+    return None
+
+
+def _report_generated_file_names(export_log: DataExportLog) -> None:
+    files_count = export_log.generated_names_count
+    if files_count == 0:
+        return None
+
+    subject = "file shares its name" if files_count == 1 else "files share their name"
+    print(
+        f"{files_count} {subject} with another file of the same directory and "
+        f"got a distinct local name (`<shard_id>_<file_name>` or "
+        f"`<number>_<file_name>`) to keep every file."
+    )
     return None
 
 
