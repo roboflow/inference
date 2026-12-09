@@ -1617,9 +1617,11 @@ def get_workflow_specification(
     use_cache: bool = True,
     workflow_version_id: Optional[str] = None,
 ) -> dict:
-    cache_key = (
-        f"workflow_definition:{workspace_id}:{workflow_id}:{workflow_version_id}:"
-        f"{sha256((api_key or '').encode()).hexdigest()}"
+    cache_key = definition_cache.ephemeral_cache_key(
+        workspace_id,
+        workflow_id,
+        api_key=api_key,
+        workflow_version_id=workflow_version_id,
     )
     if use_cache:
         cached = _try_read_definition_cache(cache_key)
