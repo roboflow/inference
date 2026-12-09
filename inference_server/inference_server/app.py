@@ -397,6 +397,8 @@ async def _lifespan(app: FastAPI):
 
 
 def _ensure_offline_mode_is_supported() -> None:
+    from inference_models import configuration as models_cfg
+
     if _cfg.OFFLINE_MODE and (_cfg.LAMBDA or _cfg.GCP_SERVERLESS):
         raise RuntimeError(
             "OFFLINE_MODE is not supported together with LAMBDA / "
@@ -411,6 +413,11 @@ def _ensure_offline_mode_is_supported() -> None:
             "OFFLINE_MODE is not supported together with dedicated or "
             "workspace-whitelist authentication because API keys cannot be "
             "mapped to workspaces without API connectivity."
+        )
+    if _cfg.LEGACY_OFFLINE_MODE and models_cfg.VLLM_PROXY_ENABLED is True:
+        raise RuntimeError(
+            "VLLM_PROXY_ENABLED is not supported while OFFLINE_MODE is enabled. "
+            "Disable the vLLM HTTP proxy or restart without OFFLINE_MODE."
         )
 
 

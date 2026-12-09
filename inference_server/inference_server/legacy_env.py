@@ -56,6 +56,7 @@ DERIVED_URL_DEFAULTS = {
 _DEFAULT_REGION = "us"
 _US_PROD_PROJECT_NAME = "roboflow-platform"
 _TRUE_FLAG_VALUES = frozenset({"true", "1", "yes", "y", "t"})
+_VLLM_PROXY_TRUE_VALUES = frozenset({"true", "1", "yes", "y", "on"})
 
 
 def _resolve_region() -> str:
@@ -107,6 +108,12 @@ def _apply_flag_aliases() -> None:
             logger.warning("Legacy env %s mapped to %s", legacy_name, new_name)
 
 
+def _normalize_vllm_proxy_flag() -> None:
+    if "VLLM_PROXY_ENABLED" in os.environ:
+        enabled = os.environ["VLLM_PROXY_ENABLED"].strip().lower()
+        os.environ["VLLM_PROXY_ENABLED"] = str(enabled in _VLLM_PROXY_TRUE_VALUES)
+
+
 def apply_legacy_env() -> None:
     """Write legacy environment aliases and defaults into ``os.environ``.
 
@@ -116,7 +123,9 @@ def apply_legacy_env() -> None:
     ``PROJECT`` when only the latter is set, and ``ROBOFLOW_API_HOST`` from
     the resulting ``API_BASE_URL`` when unset. Then every legacy name that is
     set while its new name is unset is copied to the new name with a warning;
-    a flag alias propagates only a value that parses as true. Finally every
+    a flag alias propagates only a value that parses as true. A set
+    ``VLLM_PROXY_ENABLED`` is rewritten to ``True`` or ``False`` with the
+    legacy spellings. Finally every
     legacy default is applied to a new name that is still unset. Explicit
     values always win. Runs before any configuration module is imported and
     is safe to call more than once.
@@ -124,6 +133,7 @@ def apply_legacy_env() -> None:
     _apply_derived_defaults()
     _apply_aliases()
     _apply_flag_aliases()
+    _normalize_vllm_proxy_flag()
 
     for name, value in LEGACY_DEFAULTS.items():
         os.environ.setdefault(name, value)
