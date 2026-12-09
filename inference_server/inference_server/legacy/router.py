@@ -2024,7 +2024,12 @@ def _post_sam3_remote(
         f"{configuration.API_BASE_URL}/inferenceproxy/{proxy_path}?api_key={api_key}"
     )
     response = platform_http._platform_request(
-        "post", url, headers=_sam3_remote_headers(), json=payload, timeout=60
+        "post",
+        url,
+        headers=_sam3_remote_headers(),
+        json=payload,
+        timeout=60,
+        verify=True,
     )
     if response.status_code >= 400:
         raise RuntimeError(f"platform answered {response.status_code}")
