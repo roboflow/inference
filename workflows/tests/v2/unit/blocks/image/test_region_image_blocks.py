@@ -288,6 +288,21 @@ def test_dynamic_crop_keeps_a_none_slot_for_every_empty_box():
     assert rows[2].bboxes_metadata[0]["row"] == 2
 
 
+def test_dynamic_crop_skips_unused_rows_but_keeps_crop_slots(monkeypatch):
+    from roboflow_workflows.v2.blocks.image.dynamic_crop import v1 as crop
+
+    source = image()
+    predictions = detections_on(source, [[1, 1, 5, 5], [200, 0, 210, 10]])
+    monkeypatch.setattr(crop, "get_execution_context", lambda: object())
+    monkeypatch.setattr(DynamicCropBlock, "wants", lambda self, key: False)
+    monkeypatch.setattr(crop, "select_predictions", lambda *a, **kw: pytest.fail("unused row"))
+    result = crop_rows(source, predictions)
+
+    assert set(result) == {"crops"}
+    assert result["crops"][0].size_hw == (4, 4)
+    assert result["crops"][1] is None
+
+
 def test_dynamic_crop_without_rows_returns_empty_batches():
     source = image()
 

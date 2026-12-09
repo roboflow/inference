@@ -743,6 +743,14 @@ def test_replacement_refuses_keypoints_without_boxes(children):
         replace_classes(skeletons(4, with_boxes=False), children, name="unknown")
 
 
+@pytest.mark.parametrize("second_scores", [[0.75, 0.25], [0.25, 0.25, 0.5]])
+def test_single_label_batch_matches_individual_predictions(second_scores):
+    items = [single_label([0.25, 0.75]), single_label(second_scores)]
+    # The predicted id is authoritative even when another score is higher.
+    items[0].class_id[0] = 0
+    assert leading_classes(items) == [leading_class(item) for item in items]
+
+
 def test_leading_classes_equal_leading_class_one_by_one():
     values = [
         single_label([0.2, 0.8]),

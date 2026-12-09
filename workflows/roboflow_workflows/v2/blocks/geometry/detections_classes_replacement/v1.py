@@ -268,6 +268,27 @@ def leading_classes(predictions: Sequence[Any]) -> List[Optional[ClassResult]]:
     Raises:
         TypeError: On an unsupported value.
     """
+    if len(predictions) > 1 and isinstance(predictions[0], ClassificationPrediction):
+        scores = predictions[0].confidence
+        # The gather packs one score row per crop. Bound that temporary for
+        # unusually wide classifiers or large groups.
+        if (
+            scores.ndim == 2
+            and scores.shape[0] > 0
+            and 0 < scores.shape[1] * len(predictions) <= 1_048_576
+            and all(
+                isinstance(item, ClassificationPrediction)
+                and item.confidence.shape == scores.shape
+                and item.confidence.dtype == scores.dtype
+                and item.confidence.device == scores.device
+                and item.class_id.shape == (1,)
+                and item.class_id.device == scores.device
+                and item.class_id.dtype == torch.int64
+                for item in predictions
+            )
+        ):
+            return _batched_single_labels(predictions)
+
     results: List[Optional[ClassResult]] = [None] * len(predictions)
     pending: Dict[torch.device, List[Tuple[int, torch.Tensor, Any, bool]]] = {}
     for position, prediction in enumerate(predictions):
@@ -297,6 +318,23 @@ def leading_classes(predictions: Sequence[Any]) -> List[Optional[ClassResult]]:
             class_id = int(class_id)
             name = _names(metadata).get(class_id, f"class_{class_id}")
             results[position] = (name, class_id, confidence)
+
+    return results
+
+def _batched_single_labels(
+    predictions: Sequence[ClassificationPrediction],
+) -> List[ClassResult]:
+    """Gather the winning score for every crop in one device operation."""
+    ids = torch.cat([item.class_id for item in predictions])
+    scores = torch.stack([item.confidence[0] for item in predictions])
+    winners = scores.gather(1, ids[:, None]).flatten()
+    pairs = torch.stack((ids.to(torch.float64), winners.to(torch.float64)), dim=1)
+    results = []
+    for item, (class_id, confidence) in zip(predictions, pairs.cpu().tolist()):
+        class_id = int(class_id)
+        metadata = item.images_metadata[0] if item.images_metadata else None
+        name = _names(metadata).get(class_id, f"class_{class_id}")
+        results.append((name, class_id, confidence))
 
     return results
 

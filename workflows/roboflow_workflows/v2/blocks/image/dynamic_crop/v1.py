@@ -92,6 +92,7 @@ from roboflow_workflows.v2.data.predictions import (
 )
 from roboflow_workflows.v2.data.rle import decode_rle_masks
 from roboflow_workflows.v2.data.row_identity import RowRef, row_record
+from roboflow_workflows.v2.engine import NoExecutionContextError, get_execution_context
 from roboflow_workflows.v2.engine.declaration import Block, BlockParams, Output, Ref
 from inference_models.models.base.instance_segmentation import InstanceDetections
 from inference_models.models.base.types import InstancesRLEMasks
@@ -266,12 +267,20 @@ class DynamicCropBlock(Block):
         )
         crops: List[Optional[ImageData]] = []
         rows: List[Any] = []
+        try:
+            get_execution_context()
+        except NoExecutionContextError:
+            want_predictions = True  # A direct run returns both declared outputs.
+        else:
+            want_predictions = self.wants("predictions")
+
         for row, box in enumerate(boxes):
             x0, y0, x1, y1 = _clamped(box, size_hw=image.size_hw)
             crop = image.crop((x0, y0, x1, y1))
             if crop is None:
                 crops.append(None)
-                rows.append(None)
+                if want_predictions:
+                    rows.append(None)
                 continue
 
             crop = crop.with_parent_row(parent_rows[row])
@@ -282,11 +291,14 @@ class DynamicCropBlock(Block):
                 crop = _faded(
                     crop, inside=inside, opacity=mask_opacity, color=fade_color
                 )
-            single = select_predictions(predictions, indices=[row])
             crops.append(crop)
-            rows.append(translate_prediction(single, offset=(-x0, -y0), target=crop))
+            if want_predictions:
+                single = select_predictions(predictions, indices=[row])
+                rows.append(translate_prediction(single, offset=(-x0, -y0), target=crop))
 
-        result = {"crops": Batch.of(crops), "predictions": Batch.of(rows)}
+        result = {"crops": Batch.of(crops)}
+        if want_predictions:
+            result["predictions"] = Batch.of(rows)
 
         return result
 
