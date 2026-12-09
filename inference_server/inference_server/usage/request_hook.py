@@ -69,7 +69,8 @@ def report_request_usage(fn: Any) -> Any:
     except the catch-all route, which reads its image from the body. A
     workflow run handler (``workflow_request`` argument) is attributed to the
     workflow: the path's or the body's ``workflow_id``, ``None`` when the body
-    has none; its row also carries the workflow steps. The ``source_info``
+    has none; its row also carries the workflow steps and, like the run, ignores
+    the ``api_key`` query parameter. The ``source_info``
     tag comes from the body before the query, except on a handler with a
     ``request_source_info`` argument, which copies the query into its body.
     Only a handler with a
@@ -169,9 +170,10 @@ def _scope_of(
     collector: Any, request: Request, kwargs: Dict[str, Any], subject: Any
 ) -> UsageScope:
     query = request.query_params
-    api_key = resolve_api_key(
-        request, query.get("api_key"), getattr(subject, "api_key", None)
+    query_api_key = (
+        None if WORKFLOW_REQUEST_ARGUMENT in kwargs else query.get("api_key")
     )
+    api_key = resolve_api_key(request, query_api_key, getattr(subject, "api_key", None))
     service_secret = query.get("service_secret")
     if "countinference" in kwargs:
         countinference = kwargs["countinference"]
