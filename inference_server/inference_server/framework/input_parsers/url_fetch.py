@@ -59,6 +59,14 @@ def _is_redirect(resp, destination_policy: Optional[DestinationPolicy]) -> bool:
     )
 
 
+def _fetch_attempts(destination_policy: Optional[DestinationPolicy]) -> int:
+    redirects = configuration.MAX_IMAGE_URL_REDIRECTS
+    if destination_policy is not None and destination_policy.validate_redirect is None:
+        redirects = max(redirects, 0)
+
+    return redirects + 1
+
+
 async def fetch_images_from_urls(
     urls: list[str],
     *,
@@ -266,7 +274,7 @@ async def fetch_image_from_url(
         async with aiohttp.ClientSession(
             timeout=timeout, connector=connector
         ) as session:
-            for _ in range(configuration.MAX_IMAGE_URL_REDIRECTS + 1):
+            for _ in range(_fetch_attempts(destination_policy)):
                 validated, destination_error = await _ensure_destination_allowed(
                     current, destination_policy=destination_policy
                 )
@@ -399,7 +407,7 @@ async def fetch_to_sink(
         async with aiohttp.ClientSession(
             timeout=timeout, connector=connector
         ) as session:
-            for _ in range(configuration.MAX_IMAGE_URL_REDIRECTS + 1):
+            for _ in range(_fetch_attempts(destination_policy)):
                 validated, destination_error = await _ensure_destination_allowed(
                     current, destination_policy=destination_policy
                 )
