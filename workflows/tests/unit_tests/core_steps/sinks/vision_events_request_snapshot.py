@@ -85,7 +85,7 @@ def record_no_video_requests(module: Any) -> List[Dict[str, Any]]:
                 "method": request.method,
                 "url": request.url,
                 "headers": sorted(
-                    [key, value]
+                    [key, _stable_header_value(key, value)]
                     for key, value in request.headers.items()
                     if key.lower() not in IGNORED_HEADERS
                 ),
@@ -95,6 +95,21 @@ def record_no_video_requests(module: Any) -> List[Dict[str, Any]]:
         ]
 
     return recorded
+
+
+def _stable_header_value(key: str, value: str) -> str:
+    """Drop the part of a header value that depends on the interpreter.
+
+    Python 3.14 ships zstd in the standard library, so urllib3 adds `zstd` to
+    `Accept-Encoding` there. The snapshot was recorded without it.
+    """
+    if key.lower() == "accept-encoding":
+        return ", ".join(
+            encoding
+            for encoding in (part.strip() for part in value.split(","))
+            if encoding != "zstd"
+        )
+    return value
 
 
 def _body_bytes(body: Any) -> bytes:
