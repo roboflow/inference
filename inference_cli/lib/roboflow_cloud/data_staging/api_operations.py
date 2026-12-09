@@ -1485,6 +1485,9 @@ class DataExportLog:
 
         self._metadata_hash2reserved_path: Dict[str, str] = {}
         self._repaired_files_count = repaired_files_count
+        # Counted when the file is exported, not when its name is reserved: a
+        # file skipped as already exported is not written to the reserved path.
+        self._metadata_hashes_with_generated_name: Set[str] = set()
         self._generated_names_count = 0
         self._lock = Lock()
 
@@ -1495,7 +1498,7 @@ class DataExportLog:
 
     @property
     def generated_names_count(self) -> int:
-        """Number of files that got a generated name since the log was opened."""
+        """Number of files exported under a generated name since the log was opened."""
         with self._lock:
             return self._generated_names_count
 
@@ -1595,7 +1598,7 @@ class DataExportLog:
                 self._claim_local_path(
                     local_path=local_path, metadata_hash=metadata_hash
                 )
-                self._generated_names_count += 1
+                self._metadata_hashes_with_generated_name.add(metadata_hash)
 
             local_paths = [
                 self._metadata_hash2reserved_path[metadata_hash]
@@ -1659,6 +1662,9 @@ class DataExportLog:
             )
             metadata_hash = _generate_file_metadata_hash(entry.file_metadata)
             self._metadata_hash2log_entry[metadata_hash] = entry
+            if metadata_hash in self._metadata_hashes_with_generated_name:
+                self._metadata_hashes_with_generated_name.discard(metadata_hash)
+                self._generated_names_count += 1
             self._log_file.write(f"{json.dumps(entry.model_dump(by_alias=True))}\n")
 
     def __del__(self) -> None:

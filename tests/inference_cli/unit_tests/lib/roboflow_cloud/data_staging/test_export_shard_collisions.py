@@ -935,3 +935,49 @@ def test_export_reports_nothing_when_no_file_names_collide(
     output = capsys.readouterr().out
     assert "shared with another file" not in output
     assert "another file" not in output
+
+
+def test_export_rerun_skipping_every_file_reports_no_generated_names(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture,
+) -> None:
+    # Where case does not tell files apart, the second logged file reserves a
+    # generated name on every run, yet nothing is written to it when skipped.
+    upper_case_file = _file_metadata(
+        file_name="IMG_1.JPG", shard_id="shard-a", download_url="https://x/upper"
+    )
+    lower_case_file = _file_metadata(
+        file_name="img_1.jpg", shard_id="shard-b", download_url="https://x/lower"
+    )
+    _write_export_log_of_intact_files(
+        target_directory=tmp_path, logged_files=[upper_case_file, lower_case_file]
+    )
+    downloads = _install_fakes(
+        monkeypatch=monkeypatch,
+        pages=[[upper_case_file, lower_case_file]],
+        url2content={},
+    )
+
+    _export_multipart_batch(monkeypatch=monkeypatch, target_directory=tmp_path)
+
+    assert downloads.requested_urls == []
+    assert "another file" not in capsys.readouterr().out
+
+
+def test_generated_names_count_only_counts_exported_files(tmp_path: Path) -> None:
+    export_log = api_operations.DataExportLog.init(export_dir=str(tmp_path))
+    local_paths = export_log.reserve_local_paths(
+        files_metadata=[FIRST_SHARD_FILE, SECOND_SHARD_FILE],
+        target_directory=str(tmp_path),
+    )
+    count_after_reservation = export_log.generated_names_count
+
+    export_log.denote_export(file_metadata=FIRST_SHARD_FILE, local_path=local_paths[0])
+    count_after_bare_name_export = export_log.generated_names_count
+    export_log.denote_export(file_metadata=SECOND_SHARD_FILE, local_path=local_paths[1])
+    export_log.denote_export(file_metadata=SECOND_SHARD_FILE, local_path=local_paths[1])
+
+    assert count_after_reservation == 0
+    assert count_after_bare_name_export == 0
+    assert export_log.generated_names_count == 1
