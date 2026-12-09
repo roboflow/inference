@@ -1763,3 +1763,19 @@ def test_submit_unload_reload_cycles_leave_a_bounded_frame_map(monkeypatch):
         assert list(_recorded_frames(provider)) == [f"c{10 + cycle}"]
 
     assert len(provider._stream_frames) == 1
+
+
+def test_instance_segmentation_step_ignores_an_unknown_mask_decode_mode(monkeypatch):
+    provider, _, _, _ = _pipelined_provider(monkeypatch)
+
+    result = provider.run_instance_segmentation(
+        "seg/1",
+        [_numpy_image(0)],
+        api_key="k",
+        confidence=0.4,
+        mask_decode_mode="bogus",
+        tradeoff_factor=2.0,
+        stream_pipeline_context_id="c0",
+    )
+
+    assert result is not None

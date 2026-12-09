@@ -71,6 +71,11 @@ _IGNORED_DETECTION_OPTIONS = (
     ("max_candidates", 3000),
     ("fix_batch_size", False),
 )
+_MASK_DECODE_MODES = ("accurate", "fast", "tradeoff")
+INVALID_MASK_DECODE_ARGUMENT_MESSAGE = (
+    "Invalid mask decode argument sent. tradeoff_factor must be in [0.0, 1.0], "
+    "mask_decode_mode: must be one of ['accurate', 'fast', 'tradeoff']"
+)
 _CONFIDENCE_ONLY_TASK_TYPES = frozenset(
     [
         "classification",
@@ -169,6 +174,31 @@ def require_feature_vector_output(output_type: str) -> None:
             f"Logits are available for ResNet, ConvNeXt, ViT and DINOv3 classifiers.",
             help_url="https://inference-models.roboflow.com/errors/input-validation/#modelinputerror",
         )
+
+
+def ensure_mask_decode_arguments_valid(request: Any) -> None:
+    """Reject a mask decode mode or tradeoff factor the legacy server refuses.
+
+    Args:
+        request: Inference request carrying the optional mask decode fields.
+
+    Raises:
+        LegacyHTTPError: If the mode is unknown, or the factor is outside
+            [0, 1] while the mode is ``tradeoff``.
+    """
+    mode = getattr(request, "mask_decode_mode", None)
+    if mode is None:
+        return
+
+    if mode not in _MASK_DECODE_MODES:
+        raise LegacyHTTPError(400, INVALID_MASK_DECODE_ARGUMENT_MESSAGE)
+
+    if mode != "tradeoff":
+        return
+
+    factor = getattr(request, "tradeoff_factor", None)
+    if factor is not None and not 0.0 <= float(factor) <= 1.0:
+        raise LegacyHTTPError(400, INVALID_MASK_DECODE_ARGUMENT_MESSAGE)
 
 
 def ensure_request_supported(model_id: str, request: Any, route: Route) -> None:

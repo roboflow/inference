@@ -139,6 +139,7 @@ from inference_server.legacy.translation import (
     build_vlm_params,
     encode_normalized_depth_to_png8,
     encode_normalized_depth_to_png16,
+    ensure_mask_decode_arguments_valid,
     ensure_ocr_request_supported,
     ensure_request_supported,
     few_shot_class_names,
@@ -552,6 +553,20 @@ def _stub_response(inference_request, route: Route) -> StubResponse:
     return response
 
 
+def _ensure_mask_decode_arguments(
+    bridge: LegacyModelBridge,
+    route: Route,
+    api_key: Optional[str],
+    inference_request,
+    payloads: list,
+) -> None:
+    try:
+        ensure_mask_decode_arguments_valid(inference_request)
+    except LegacyHTTPError:
+        with bridge.usage_call(route, api_key, images=payloads):
+            raise
+
+
 async def _infer_and_repack(
     inference_request,
     bridge: LegacyModelBridge,
@@ -573,6 +588,7 @@ async def _infer_and_repack(
                 getattr(inference_request, "disable_preproc_auto_orient", False)
             ),
         )
+    _ensure_mask_decode_arguments(bridge, route, api_key, inference_request, payloads)
     params = build_task_params(route.task_type, route.action, inference_request, route)
     started = time.perf_counter()
     predictions = await bridge.infer(
