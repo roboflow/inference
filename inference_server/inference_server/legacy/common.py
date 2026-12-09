@@ -536,6 +536,9 @@ def _decode_base64(value: Any) -> bytes:
         encoded = value.encode("utf-8")
     else:
         raise image_load_error(_MALFORMED_BASE64_ERROR)
+    if not encoded.isascii():
+        raise image_load_error(_MALFORMED_BASE64_ERROR)
+
     prefix = _BASE64_DATA_TYPE_PATTERN.match(encoded)
     if prefix is not None:
         encoded = memoryview(encoded)[prefix.end() :]
