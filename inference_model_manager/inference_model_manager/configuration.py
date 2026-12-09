@@ -74,6 +74,15 @@ ALLOW_INFERENCE_MODELS_DIRECTLY_ACCESS_LOCAL_PACKAGES = get_boolean_from_env(
     "ALLOW_INFERENCE_MODELS_DIRECTLY_ACCESS_LOCAL_PACKAGES", default=False
 )
 VALID_INFERENCE_MODELS_BACKENDS = {backend.value for backend in BackendType}
+DEFAULT_INFERENCE_MODELS_BACKENDS = {
+    BackendType.TORCH.value,
+    BackendType.TORCH_SCRIPT.value,
+    BackendType.ONNX.value,
+    BackendType.TRT.value,
+    BackendType.HF.value,
+    BackendType.ULTRALYTICS.value,
+    BackendType.CUSTOM.value,
+}
 DISABLED_INFERENCE_MODELS_BACKENDS = set(
     parse_comma_separated_values(
         values=os.getenv("DISABLED_INFERENCE_MODELS_BACKENDS", "")

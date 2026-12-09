@@ -140,13 +140,27 @@ class TestDisabledBackendsPassThrough:
         kwargs = self._load(monkeypatch, disabled=set())
 
         assert "disabled_backends" not in kwargs
-        assert "backend" not in kwargs
+        assert kwargs["backend"] == [
+            "custom",
+            "hugging-face",
+            "onnx",
+            "torch",
+            "torch-script",
+            "trt",
+            "ultralytics",
+        ]
 
     def test_disabled_backends_are_passed_explicitly(self, monkeypatch):
         kwargs = self._load(monkeypatch, disabled={"trt", "onnx"})
 
         assert kwargs["disabled_backends"] == ["onnx", "trt"]
-        assert "backend" not in kwargs
+        assert kwargs["backend"] == [
+            "custom",
+            "hugging-face",
+            "torch",
+            "torch-script",
+            "ultralytics",
+        ]
 
     def test_explicit_disabled_backends_win(self, monkeypatch):
         kwargs = self._load(
