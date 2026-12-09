@@ -9,7 +9,9 @@ from typing import Callable, Iterable, Iterator, List, Optional, Tuple, Union
 import numpy as np
 import torch
 from torch import nn
+from torch.nn import functional as F
 from transformers import VideoMAEConfig, VideoMAEForVideoClassification
+from transformers.models.videomae.modeling_videomae import get_sinusoid_encoding_table
 
 from inference_models.configuration import DEFAULT_DEVICE
 from inference_models.entities import Confidence
@@ -37,25 +39,25 @@ from .postprocess import feature_times, soft_nms
 
 ARCHITECTURE = "tridetplus-videomaev2-vitb"
 CONTRACT_FILES = ("class_names.txt", "inference_config.json")
-# The encoder's fixed input: 16 frames at 224 pixels, one clip every 4 frames.
-FRAMES = 16
-STRIDE = 4
-SIDE = 224
+NATIVE_FRAMES = 16
+NATIVE_SIDE = 224
+TUBELET = 2
+PATCH = 16
 FEATURE_DIM = 768
-# The longest feature sequence the detector reads, which is 16,399 frames.
 MAX_STEPS = 4096
-# Clips one encoder call takes, which bounds the pixels held on the device.
-CLIPS_PER_BATCH = 2
+MAX_SOURCE_FRAMES = 16_399
+NATIVE_TOKENS = (NATIVE_FRAMES // TUBELET) * (NATIVE_SIDE // PATCH) ** 2
+MAX_CLIP_TOKENS = 4 * NATIVE_TOKENS
 
 
-def _encoder() -> VideoMAEForVideoClassification:
+def _encoder(sampling: DenseClipSampling) -> VideoMAEForVideoClassification:
     """Build VideoMAEv2 ViT-B, which is the VideoMAE network pooled by mean then norm."""
     encoder = VideoMAEForVideoClassification(
         VideoMAEConfig(
-            image_size=SIDE,
-            patch_size=16,
-            num_frames=FRAMES,
-            tubelet_size=2,
+            image_size=sampling.frame_side,
+            patch_size=PATCH,
+            num_frames=sampling.clip_frames,
+            tubelet_size=TUBELET,
             hidden_size=FEATURE_DIM,
             num_hidden_layers=12,
             num_attention_heads=12,
@@ -68,6 +70,23 @@ def _encoder() -> VideoMAEForVideoClassification:
     # transformers builds the pooled norm with PyTorch's default epsilon, while
     # VideoMAEv2 trains every norm at 1e-6.
     encoder.fc_norm.eps = 1e-6
+    if (sampling.clip_frames, sampling.frame_side) != (NATIVE_FRAMES, NATIVE_SIDE):
+        # Training interpolates the native space-time grid. Generating a longer
+        # one-dimensional sinusoid assigns different positions to the same patches.
+        native_side = NATIVE_SIDE // PATCH
+        grid = get_sinusoid_encoding_table(NATIVE_TOKENS, FEATURE_DIM).reshape(
+            1, NATIVE_FRAMES // TUBELET, native_side, native_side, FEATURE_DIM
+        )
+        side = sampling.frame_side // PATCH
+        resized = F.interpolate(
+            grid.permute(0, 4, 1, 2, 3),
+            size=(sampling.clip_frames // TUBELET, side, side),
+            mode="trilinear",
+            align_corners=False,
+        )
+        encoder.videomae.embeddings.position_embeddings = resized.permute(
+            0, 2, 3, 4, 1
+        ).reshape(1, -1, FEATURE_DIM)
     return encoder
 
 
@@ -90,7 +109,7 @@ def _contract(directory: str) -> Tuple[dict, ActionRecognitionContract]:
         "confidence",
         "detector",
     }
-    if not isinstance(config, dict) or set(config) != required:
+    if not isinstance(config, dict) or set(config) - {"frame_side"} != required:
         raise ValueError(
             "Unexpected or missing fields in the TriDet+ package configuration."
         )
@@ -108,12 +127,22 @@ def _contract(directory: str) -> Tuple[dict, ActionRecognitionContract]:
         config["resize"] not in ("tensor_bilinear_noaa", "pil_bilinear")
         or config["clock"] not in ("presentation", "frame_index")
         or config["normalization"] != "imagenet"
-        or config["clip_frames"] != FRAMES
-        or config["stride_frames"] != STRIDE
         or config["pooling"] != "mean_then_norm"
         or not 0 <= config["confidence"] <= 1
     ):
         raise ValueError("Unsupported TriDet+ input or confidence configuration.")
+    frames = config["clip_frames"]
+    stride = config["stride_frames"]
+    side = config.get("frame_side", NATIVE_SIDE)
+    if type(frames) is not int or not 2 <= frames <= 256 or frames % TUBELET:
+        raise ValueError("clip_frames must be an even integer between 2 and 256.")
+    if type(stride) is not int or not 1 <= stride <= frames:
+        raise ValueError("stride_frames must be an integer between 1 and clip_frames.")
+    if type(side) is not int or side < PATCH or side % PATCH:
+        raise ValueError("frame_side must be a positive integer divisible by 16.")
+    tokens = (frames // TUBELET) * (side // PATCH) ** 2
+    if tokens > MAX_CLIP_TOKENS:
+        raise ValueError(f"TriDet+ clips must not exceed {MAX_CLIP_TOKENS} tokens.")
     detector = config["detector"]
     limits = {
         "levels": (1, 8),
@@ -144,15 +173,15 @@ def _contract(directory: str) -> Tuple[dict, ActionRecognitionContract]:
         raise ValueError("Invalid TriDet+ padding or postprocessing configuration.")
     sampling = VideoSampling(
         mode=WHOLE_VIDEO_MODE,
-        min_frames=FRAMES,
+        min_frames=frames,
         dense_clips=DenseClipSampling(
-            clip_frames=FRAMES,
-            stride_frames=STRIDE,
-            frame_side=SIDE,
+            clip_frames=frames,
+            stride_frames=stride,
+            frame_side=side,
             resize=config["resize"],
             clock=config["clock"],
-            max_clips=MAX_STEPS,
-            clips_per_batch=CLIPS_PER_BATCH,
+            max_clips=min(MAX_STEPS, (MAX_SOURCE_FRAMES + 1 - frames) // stride),
+            clips_per_batch=2 if tokens <= NATIVE_TOKENS else 1,
         ),
     )
     contract = ActionRecognitionContract(
@@ -216,7 +245,7 @@ class TriDetPlus(ActionRecognitionModel):
             model_package_dir=model_name_or_path, elements=["model.safetensors"]
         )
         network = nn.Module()
-        network.encoder = _encoder()
+        network.encoder = _encoder(contract.video_sampling.dense_clips)
         network.detector = TemporalDetector(
             len(contract.class_names), config["detector"]
         )
@@ -268,8 +297,7 @@ class TriDetPlus(ActionRecognitionModel):
         """Encode prepared RGB clips into one feature row each.
 
         Args:
-            clips: A uint8 array of at most ``CLIPS_PER_BATCH`` clips, shaped
-                ``(clips, 16, 224, 224, 3)``.
+            clips: RGB uint8 clips with the shape and batch limit from the contract.
             check_cancelled: Request control invoked while waiting for admission.
 
         Returns:
@@ -278,15 +306,16 @@ class TriDetPlus(ActionRecognitionModel):
         Raises:
             ModelInputError: The clips do not match the encoder input.
         """
+        sampling = self.video_sampling.dense_clips
+        shape = (sampling.clip_frames, sampling.frame_side, sampling.frame_side, 3)
         if (
             not isinstance(clips, np.ndarray)
             or clips.dtype != np.uint8
-            or clips.shape[1:] != (FRAMES, SIDE, SIDE, 3)
-            or not 1 <= len(clips) <= CLIPS_PER_BATCH
+            or clips.shape[1:] != shape
+            or not 1 <= len(clips) <= sampling.clips_per_batch
         ):
             raise ModelInputError(
-                f"Expected between one and {CLIPS_PER_BATCH} RGB uint8 clips of "
-                f"{FRAMES} frames at {SIDE} pixels."
+                f"Expected 1 to {sampling.clips_per_batch} uint8 clips of shape {shape}."
             )
         with self._admit(check_cancelled):
             x = (
@@ -347,12 +376,14 @@ class TriDetPlus(ActionRecognitionModel):
             raise ModelInputError(
                 f"Expected a matrix of {FEATURE_DIM}-dimensional video features."
             )
-        if len(features) > MAX_STEPS or len(edges) > MAX_STEPS * STRIDE + FRAMES:
+        sampling = self.video_sampling.dense_clips
+        frames, stride = sampling.clip_frames, sampling.stride_frames
+        if len(features) > sampling.max_clips or len(edges) > sampling.max_frames + 1:
             raise VideoLimitError("Video exceeds the feature-step limit.")
         edges = np.asarray(edges, dtype=np.float64)
         if (
             edges.ndim != 1
-            or len(features) != max(0, 1 + (len(edges) - 1 - FRAMES) // STRIDE)
+            or len(features) != max(0, 1 + (len(edges) - 1 - frames) // stride)
             or not np.isfinite(features).all()
             or not np.isfinite(edges).all()
             or (len(edges) and edges[0] != 0)
@@ -367,7 +398,7 @@ class TriDetPlus(ActionRecognitionModel):
             bounds, scores, labels = self.network.detector(
                 torch.from_numpy(features).to(self.device, dtype=torch.float32)
             )
-        seconds = feature_times(bounds, edges, clip_frames=FRAMES, stride_frames=STRIDE)
+        seconds = feature_times(bounds, edges, clip_frames=frames, stride_frames=stride)
         keep, scores = soft_nms(
             seconds,
             scores,

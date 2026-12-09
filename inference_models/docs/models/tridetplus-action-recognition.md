@@ -52,6 +52,7 @@ architecture.
   "normalization": "imagenet",
   "clip_frames": 16,
   "stride_frames": 4,
+  "frame_side": 224,
   "pooling": "mean_then_norm",
   "confidence": 0.5,
   "detector": {
@@ -62,9 +63,19 @@ architecture.
 }
 ```
 
-The decoder stretches each frame to 224 × 224 using the recorded bilinear
-resize (`tensor_bilinear_noaa` or `pil_bilinear`). VideoMAEv2 encodes 16
-consecutive frames at a stride of four native frames. The readout averages all
+Record the geometry used during training. Each clip contains `clip_frames`
+consecutive source frames. A new clip starts every `stride_frames` frames.
+The decoder stretches each frame to a square with side `frame_side` using the
+recorded resize method. Version 1 packages that omit `frame_side` use 224 pixels.
+
+Clip length must be an even integer from 2 through 256. Stride must be an
+integer from 1 through the clip length. The side must be a positive multiple of
+16 pixels. Each clip can contain up to 6,272 encoder tokens:
+`(clip_frames / 2) × (frame_side / 16)²`. For other geometries, the encoder
+uses trilinear interpolation of the native 16-frame, 224-pixel positional grid
+with `align_corners=False`. Use this convention when training or exporting.
+
+The readout averages all
 final tokens and applies the trained layer normalization. Features round to
 FP16 for storage. The detector runs in FP32. The encoder uses BF16 autocast on
 CUDA devices that support it and FP32 otherwise.
@@ -80,15 +91,18 @@ times. The reported average FPS alone does not determine those times.
 
 ## Input limits
 
-The reader keeps 16 resized frames and encodes at most two windows at once.
+The reader buffers one window of resized frames. The encoder handles up to two
+clips per call through 1,568 tokens per clip, and one clip per call above that.
 The detector runs once after the last frame. Shorter sequences are padded to
 the recorded `pad_to` length for the detector; longer sequences round up to the
 coarsest pyramid stride. This padding matters because the detector uses global
-temporal statistics. Videos shorter than 16 frames yield an empty timeline.
+temporal statistics. Videos shorter than one clip yield an empty timeline.
 A final incomplete encoder window is discarded. Detections are mapped back
 to the full decoded timeline, including the trailing frames.
 
-The runtime limits a video to 4,096 feature steps (16,399 source frames), a
-source frame to 8,847,360 pixels, and a vocabulary to 256 classes. The HTTP
+The detector accepts at most 4,096 feature steps. For each geometry, the runtime
+also limits the clip count so the reader accepts at most 16,399 source frames,
+including an incomplete trailing stride. A source frame can contain up to
+8,847,360 pixels, and a vocabulary can contain up to 256 classes. The HTTP
 server also enforces its configured video size and duration limits. A video
 over the limit receives an error; the runtime does not return partial spans.

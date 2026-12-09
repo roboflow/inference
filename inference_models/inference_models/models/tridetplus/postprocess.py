@@ -26,7 +26,7 @@ def feature_times(
     starts = np.arange(0, len(edges) - clip_frames, stride_frames)
     centers = (edges[starts] + edges[starts + clip_frames]) * 0.5
     if len(centers) == 1:
-        step = (edges[clip_frames] - edges[0]) / stride_frames
+        step = (edges[clip_frames] - edges[0]) * stride_frames / clip_frames
         return (centers[0] + positions * step).astype(np.float32)
     left = np.clip(np.floor(positions).astype(np.int64), 0, len(centers) - 2)
     seconds = centers[left] + (positions - left) * (centers[left + 1] - centers[left])

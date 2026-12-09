@@ -2,6 +2,7 @@ import json
 
 import numpy as np
 import pytest
+import torch
 
 from inference_models import DenseClipSampling, VideoSampling
 from inference_models.errors import ModelInputError, VideoLimitError
@@ -10,7 +11,7 @@ from inference_models.models.base.action_recognition import (
     plan_windows,
 )
 from inference_models.models.common.video_clips import DenseClipWindows
-from inference_models.models.tridetplus.model import TriDetPlus
+from inference_models.models.tridetplus.model import TriDetPlus, _encoder
 from inference_models.models.tridetplus.postprocess import feature_times, soft_nms
 
 
@@ -101,8 +102,9 @@ def test_soft_nms_preserves_overlapping_classes_and_separate_instances():
     np.testing.assert_allclose(scores, [0.9, 0.7, 0.6])
 
 
-def test_metadata_contract_is_whole_video_and_limits_architecture(tmp_path):
-    config = {
+@pytest.fixture
+def package_config():
+    return {
         "schema_version": 1,
         "architecture": "tridetplus-videomaev2-vitb",
         "clock": "presentation",
@@ -126,6 +128,12 @@ def test_metadata_contract_is_whole_video_and_limits_architecture(tmp_path):
             "min_score": 0.001,
         },
     }
+
+
+def test_metadata_contract_is_whole_video_and_limits_architecture(
+    tmp_path, package_config
+):
+    config = package_config
     path = tmp_path / "inference_config.json"
     path.write_text(json.dumps(config))
     (tmp_path / "class_names.txt").write_text("hold\npour\n")
@@ -140,3 +148,82 @@ def test_metadata_contract_is_whole_video_and_limits_architecture(tmp_path):
     path.write_text(json.dumps(config))
     with pytest.raises(ValueError, match="dimensions"):
         TriDetPlus.contract_from_package(str(tmp_path))
+
+
+@pytest.mark.parametrize(
+    "geometry",
+    [
+        {"clip_frames": 7},
+        {"clip_frames": 2.0},
+        {"clip_frames": 258},
+        {"stride_frames": 0},
+        {"stride_frames": True},
+        {"stride_frames": 17},
+        {"frame_side": 0},
+        {"frame_side": 225},
+        {"frame_side": 224.0},
+        {"clip_frames": 64, "frame_side": 448},
+    ],
+)
+def test_package_rejects_invalid_geometry(tmp_path, package_config, geometry):
+    (tmp_path / "class_names.txt").write_text("action\n")
+    (tmp_path / "inference_config.json").write_text(
+        json.dumps(package_config | geometry)
+    )
+    with pytest.raises(ValueError, match="clip_frames|stride_frames|frame_side|tokens"):
+        TriDetPlus.contract_from_package(str(tmp_path))
+
+
+def test_longer_clips_bound_batch_size_and_decoded_frames(tmp_path, package_config):
+    package_config.update(clip_frames=64, stride_frames=64)
+    (tmp_path / "class_names.txt").write_text("action\n")
+    (tmp_path / "inference_config.json").write_text(json.dumps(package_config))
+    sampling = TriDetPlus.contract_from_package(str(tmp_path)).video_sampling
+    assert sampling.min_frames == 64
+    dense = sampling.dense_clips
+    assert dense.clips_per_batch == 1
+    assert dense.max_frames <= 16399 < dense.max_frames + dense.stride_frames
+
+
+def test_non_native_geometry_encodes_and_localizes(
+    tmp_path, package_config, monkeypatch
+):
+    from safetensors.torch import save_file
+    from transformers import VideoMAEConfig
+    from transformers.models.videomae.modeling_videomae import (
+        get_sinusoid_encoding_table,
+    )
+
+    from inference_models.models.tridetplus import model as tridet
+
+    def small_encoder_config(**kwargs):
+        return VideoMAEConfig(**(kwargs | {"num_hidden_layers": 1}))
+
+    class KnownBounds(torch.nn.Module):
+        def __init__(self, classes, config):
+            super().__init__()
+
+        def forward(self, features):
+            end = len(features)
+            return np.array([[end - 2.0, float(end)]]), np.array([0.9]), np.array([0])
+
+    monkeypatch.setattr(tridet, "VideoMAEConfig", small_encoder_config)
+    monkeypatch.setattr(tridet, "TemporalDetector", KnownBounds)
+    package_config.update(clip_frames=8, stride_frames=3, frame_side=112)
+    (tmp_path / "class_names.txt").write_text("action\n")
+    (tmp_path / "inference_config.json").write_text(json.dumps(package_config))
+    contract = TriDetPlus.contract_from_package(str(tmp_path))
+    network = torch.nn.Module()
+    network.encoder = _encoder(contract.video_sampling.dense_clips)
+    save_file(network.state_dict(), str(tmp_path / "model.safetensors"))
+    model = TriDetPlus.from_pretrained(str(tmp_path), device=torch.device("cpu"))
+    native = get_sinusoid_encoding_table(8 * 14 * 14, 768).reshape(8, 14, 14, 768)
+    positions = model.network.encoder.videomae.embeddings.position_embeddings
+    assert positions.shape == (1, 4 * 7 * 7, 768)
+    torch.testing.assert_close(positions[0, 0], native[:2, :2, :2].mean((0, 1, 2)))
+    frames = [np.zeros((128, 128, 3), np.uint8)] * 13
+    assert model.infer(frames[:7], fps=1) == []
+    (prediction,) = model.infer(frames[:10], fps=1)
+    assert (prediction.start_frame_idx, prediction.end_frame_idx) == (1, 6)
+    (prediction,) = model.infer(frames, fps=1)
+    assert (prediction.start_frame_idx, prediction.end_frame_idx) == (4, 9)
