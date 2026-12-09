@@ -882,7 +882,7 @@ def test_retained_dependency_gates_reject_mutation(monkeypatch, fault):
         dependencies._verify_plan(plan, registry=_registry(), consumers=consumers)
 
 
-@pytest.mark.parametrize("minor", range(11, 14))
+@pytest.mark.parametrize("minor", range(11, 15))
 def test_every_supported_python_version_is_required(monkeypatch, minor):
     package = _package("inference-models", "2")
     package["requires_python"] = f">=3.11,<3.15,!=3.{minor}.0"

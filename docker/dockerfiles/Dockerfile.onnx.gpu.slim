@@ -37,6 +37,8 @@ RUN pip3 install --upgrade pip && pip3 install \
 # constraint pip's resolver may backtrack and swap it for the PyPI default wheels.
 RUN printf 'torch==2.6.0+cu124\ntorchvision==0.21.0+cu124\n' > /opt/torch-constraints.txt
 ENV PIP_CONSTRAINT=/opt/torch-constraints.txt
+# requirements.gpu.txt allows onnxruntime-gpu up to 1.26 for Python 3.14. This image
+# was validated with onnxruntime-gpu below 1.22 on this CUDA base, so keep it there.
 RUN pip3 install \
     -r _requirements.txt \
     -r requirements.http.txt \
@@ -44,6 +46,7 @@ RUN pip3 install \
     -r requirements.cli.txt \
     -r requirements.sdk.http.txt \
     -r requirements.modal.txt \
+    "onnxruntime-gpu>=1.15.1,<1.22.0" \
     "setuptools~=84.2.1" \
     && rm -rf ~/.cache/pip
 
