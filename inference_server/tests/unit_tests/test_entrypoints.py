@@ -21,6 +21,51 @@ _DOCKERFILE_ENTRY_MODULES = {
     "Dockerfile.jetson.6.2.0": "gpu_http",
 }
 _SCRIPT_PATH = "/usr/local/bin/run_uvicorn.sh"
+_LEGACY_DOCKERFILES_ROOT = _REPO_ROOT / "docker" / "dockerfiles"
+_LEGACY_DOCKERFILES = {
+    "Dockerfile.cpu": "Dockerfile.onnx.cpu",
+    "Dockerfile.gpu": "Dockerfile.onnx.gpu",
+    "Dockerfile.jetson.5.1.1": "Dockerfile.onnx.jetson.5.1.1",
+}
+_STREAM_API_ENVIRONMENTS = {
+    "Dockerfile.cpu": {
+        "ENABLE_STREAM_API": "True",
+        "STREAM_API_PRELOADED_PROCESSES": None,
+    },
+    "Dockerfile.gpu": {
+        "ENABLE_STREAM_API": "True",
+        "STREAM_API_PRELOADED_PROCESSES": "2",
+    },
+    "Dockerfile.jetson.5.1.1": {
+        "ENABLE_STREAM_API": "True",
+        "STREAM_API_PRELOADED_PROCESSES": "2",
+    },
+}
+
+
+def _final_stage_environment(dockerfile_path: Path) -> dict:
+    lines = [
+        line
+        for line in dockerfile_path.read_text().splitlines()
+        if not line.strip().startswith("#")
+    ]
+    instructions = "\n".join(lines).replace("\\\n", " ").splitlines()
+    final_stage = []
+    for instruction in instructions:
+        if instruction.strip().startswith("FROM"):
+            final_stage = []
+        final_stage.append(instruction.strip())
+
+    environment = {}
+    for instruction in final_stage:
+        if not instruction.startswith("ENV"):
+            continue
+        for token in instruction.split()[1:]:
+            name, separator, value = token.partition("=")
+            if separator:
+                environment[name] = value
+
+    return environment
 
 
 def _instructions(dockerfile_name: str) -> list:
@@ -174,6 +219,18 @@ def test_dockerfile_sets_the_script_environment_defaults(dockerfile_name):
     assert "NUM_WORKERS=1" in environment
     if dockerfile_name == "Dockerfile.jetson.6.2.0":
         assert "ENABLE_STREAM_API=False" in environment
+
+
+@pytest.mark.parametrize("dockerfile_name", sorted(_LEGACY_DOCKERFILES))
+def test_dockerfile_sets_the_stream_api_defaults_of_the_legacy_image(dockerfile_name):
+    legacy_environment = _final_stage_environment(
+        _LEGACY_DOCKERFILES_ROOT / _LEGACY_DOCKERFILES[dockerfile_name]
+    )
+    environment = _final_stage_environment(_SERVER_ROOT / "docker" / dockerfile_name)
+
+    for name, expected in _STREAM_API_ENVIRONMENTS[dockerfile_name].items():
+        assert environment.get(name) == expected, name
+        assert legacy_environment.get(name) == expected, name
 
 
 def test_workflow_cannot_publish_under_legacy_image_names():
