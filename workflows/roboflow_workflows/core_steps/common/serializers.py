@@ -384,7 +384,10 @@ def serialize_wildcard_kind(value: Any) -> Any:
     elif isinstance(value, list):
         value = serialize_list(elements=value)
     elif isinstance(value, sv.Detections):
-        if value.metadata.get(SERIALISE_RLE_KEY):
+        if (
+            value.metadata.get(SERIALISE_RLE_KEY) is True
+            and value.data.get(RLE_MASK_KEY_IN_SV_DETECTIONS) is not None
+        ):
             return serialise_rle_sv_detections(detections=value)
         value = serialise_sv_detections(detections=value)
     elif isinstance(value, ActionRecognitionPrediction):

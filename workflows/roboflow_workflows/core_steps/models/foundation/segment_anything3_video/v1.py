@@ -481,6 +481,27 @@ class SegmentAnything3VideoBlockV1(WorkflowBlock):
         prompt_interval: int = 30,
         output_format: VideoMaskFormat = "polygons",
     ) -> BlockResult:
+        """Track objects across input frames and format the output masks.
+
+        Args:
+            images: Video frames with identifiers and frame numbers.
+            boxes: Bounding box prompts aligned with the frames.
+            model_id: Model identifier for concept tracking.
+            prompt_mode: When to seed or refresh the visual tracks.
+            prompt_interval: Number of frames between periodic prompts.
+            threshold: Minimum prompt confidence in visual mode or detection score in concept mode.
+            class_names: Text prompts for concept tracking.
+            tracking_mode: Choose concept or visual tracking.
+            visual_model_id: Visual tracker model identifier.
+            points: Labeled points for one visual track.
+            output_format: Polygon points or full COCO RLE masks in serialized results.
+
+        Returns:
+            Instance predictions aligned with the input frames.
+
+        Raises:
+            NotImplementedError: If remote step execution is requested.
+        """
         if self._step_execution_mode is not StepExecutionMode.LOCAL:
             raise NotImplementedError(self._REMOTE_EXECUTION_NOT_SUPPORTED_MESSAGE)
         # The observer reads `model_id` off the tracked call, so the

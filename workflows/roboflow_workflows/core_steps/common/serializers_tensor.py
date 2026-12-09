@@ -16,17 +16,12 @@ from roboflow_workflows.core_steps.common.serializers import (
     _attach_parent_metadata_to_detection_dict,
     mask_to_polygon,
     serialise_image,
-)
-from roboflow_workflows.core_steps.common.serializers import (
-    serialise_rle_sv_detections as _serialise_legacy_rle_detections,
-)
-from roboflow_workflows.core_steps.common.serializers import (
-    serialise_sv_detections as _serialise_legacy_sv_detections,
-)
-from roboflow_workflows.core_steps.common.serializers import (
     serialize_action_recognition_prediction_kind,
     serialize_action_recognition_result_kind,
     serialize_timestamp,
+)
+from roboflow_workflows.core_steps.common.serializers import (
+    serialize_wildcard_kind as _serialize_legacy_wildcard,
 )
 from roboflow_workflows.execution_engine.constants import (
     AREA_CONVERTED_KEY_IN_INFERENCE_RESPONSE,
@@ -826,7 +821,11 @@ def serialize_wildcard_kind(value: Any) -> Any:
     if isinstance(value, WorkflowImageData):
         return serialise_image(image=value)
     if isinstance(value, (Detections, InstanceDetections)):
-        if (value.image_metadata or {}).get(SERIALISE_RLE_KEY):
+        if (
+            isinstance(value, InstanceDetections)
+            and (value.image_metadata or {}).get(SERIALISE_RLE_KEY) is True
+            and isinstance(value.mask, InstancesRLEMasks)
+        ):
             return serialise_native_rle_detections(value)
         return serialise_sv_detections(value)
     if _is_native_key_point_prediction(value):
@@ -854,9 +853,7 @@ def serialize_wildcard_kind(value: Any) -> Any:
             return type(value)(*converted)
         return type(value)(converted)
     if isinstance(value, sv.Detections):
-        if value.metadata.get(SERIALISE_RLE_KEY):
-            return _serialise_legacy_rle_detections(detections=value)
-        return _serialise_legacy_sv_detections(detections=value)
+        return _serialize_legacy_wildcard(value)
     if isinstance(value, ActionRecognitionPrediction):
         # Without this the model reaches clients by field name, so the
         # timeline arrives as "class_name" where the kind declares "class".

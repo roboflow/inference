@@ -374,6 +374,23 @@ class SegmentAnything2VideoBlockV1(WorkflowBlock):
         threshold: float,
         output_format: VideoMaskFormat = "polygons",
     ) -> BlockResult:
+        """Track objects across input frames and format the output masks.
+
+        Args:
+            images: Video frames with identifiers and frame numbers.
+            boxes: Bounding box prompts aligned with the frames.
+            model_id: Model identifier for the SAM2 tracker.
+            prompt_mode: When to seed or refresh the visual tracks.
+            prompt_interval: Number of frames between periodic prompts.
+            threshold: Minimum prompt confidence.
+            output_format: Polygon points or full COCO RLE masks in serialized results.
+
+        Returns:
+            Instance predictions aligned with the input frames.
+
+        Raises:
+            NotImplementedError: If remote step execution is requested.
+        """
         # The remote-mode rejection stays *inside* the observed call: today it
         # is raised under the usage decorator, so it is reported as an errored
         # model row, and hoisting it here would silently stop reporting it.
