@@ -311,6 +311,7 @@ _CORE_MODEL_TASK_TYPES: dict[str, tuple[str, str]] = {
     "sam": ("interactive-instance-segmentation", "embed"),
     "sam2": ("interactive-instance-segmentation", "embed"),
     "sam3": ("interactive-instance-segmentation", "embed"),
+    "sam3/sam3_interactive": ("interactive-instance-segmentation", "embed"),
     "doctr": ("structured-ocr", "infer"),
     "easy_ocr": ("structured-ocr", "infer"),
     "trocr": ("text-only-ocr", "infer"),
@@ -321,13 +322,47 @@ _CORE_MODEL_TASK_TYPES: dict[str, tuple[str, str]] = {
     "depth-anything-v3": ("depth-estimation", "infer"),
     "moondream2": ("vlm", "prompt"),
     "smolvlm2": ("vlm", "prompt"),
+    "dinov2/small": ("embedding", "embed_images"),
+    "siglip2/base-patch16-224": ("embedding", "embed_images"),
+    "qwen3_5-0.8b": ("vlm", "prompt"),
+    "qwen3_5-2b": ("vlm", "prompt"),
+    "qwen3_5-4b": ("vlm", "prompt"),
+    "qwen3_8-27b": ("vlm", "prompt"),
 }
 
 _CORE_MODEL_ARCHITECTURES = {
     "grounding_dino": "grounding-dino",
     "yolo_world": "yolo-world",
     "smolvlm2": "smolvlm-2.2b-instruct",
+    "sam3/sam3_interactive": "sam3",
+    "dinov2/small": "dinov2",
+    "siglip2/base-patch16-224": "siglip2",
 }
+
+_LEGACY_CORE_DATASET_IDS = frozenset(
+    [
+        "clip",
+        "easy_ocr",
+        "doctr",
+        "doctr_rec",
+        "doctr_det",
+        "gaze",
+        "grounding_dino",
+        "sam",
+        "sam2",
+        "sam3",
+        "owlv2",
+        "trocr",
+        "pp_ocr",
+        "yolo_world",
+        "smolvlm2",
+        "moondream2",
+        "depth-anything-v2",
+        "depth-anything-v3",
+        "perception_encoder",
+        "sam3-3d-objects",
+    ]
+)
 
 _REGISTRY_ID_ALIASES = {"perception_encoder": "perception-encoder"}
 
@@ -506,6 +541,52 @@ def _plain_registry_id(model_id: str) -> str:
     return registry_id
 
 
+def _legacy_dataset_id(model_id: str) -> Optional[str]:
+    parts = model_id.split("/")
+    if len(parts) == 1:
+        return model_id
+    if len(parts) != 2:
+        return None
+
+    dataset, version = parts
+    if dataset.lower() in _LEGACY_CORE_DATASET_IDS:
+        return dataset
+    try:
+        int(version)
+    except ValueError:
+        return model_id
+
+    return dataset
+
+
+def _is_stub_model_id(model_id: str, registry_id: str) -> bool:
+    if registry_id.partition("/")[2] != STUB_VERSION_ID:
+        return False
+
+    is_stub = _static_core_model_stat(model_id) is None
+
+    return is_stub
+
+
+def _static_core_model_stat(model_id: str) -> Optional[ModelStat]:
+    legacy_model_id = resolve_roboflow_model_alias(model_id)
+    dataset = _legacy_dataset_id(legacy_model_id)
+    if dataset is None:
+        return None
+
+    variant = legacy_model_id.partition("/")[2]
+    for key in (legacy_model_id, dataset):
+        static = _CORE_MODEL_TASK_TYPES.get(key)
+        if static is not None:
+            return ModelStat(
+                *static,
+                model_architecture=_CORE_MODEL_ARCHITECTURES.get(key, key),
+                model_variant=variant or None,
+            )
+
+    return None
+
+
 def _ensure_model_id_has_at_most_two_parts(registry_id: str) -> None:
     if len(registry_id.split("/")) <= 2:
         return
@@ -644,7 +725,7 @@ class LegacyModelBridge:
             )
             raise _gaze_removed_error()
 
-        if model_registry_id.partition("/")[2] == STUB_VERSION_ID:
+        if _is_stub_model_id(model_id, model_registry_id):
             stub_stat = await _stat_stub(model_registry_id, api_key)
             if _cache_auth_applies():
                 _record_reported_model(reported_model_id)
@@ -727,7 +808,7 @@ class LegacyModelBridge:
             )
             return _GAZE_TASK_TYPE
 
-        if registry_id.partition("/")[2] == STUB_VERSION_ID:
+        if _is_stub_model_id(model_id, registry_id):
             stat = await _stat_stub(registry_id, api_key)
         elif LEGACY_OFFLINE_MODE:
             return None
@@ -1247,23 +1328,20 @@ class LegacyModelBridge:
     async def _stat(
         self, model_id: str, registry_id: str, api_key: Optional[str]
     ) -> ModelStat:
+        static = _static_core_model_stat(model_id)
         try:
-            return await stat_model_details_while_checking_auth(
+            stat = await stat_model_details_while_checking_auth(
                 CommonRequestParams(model_id=registry_id, api_key=api_key or ""),
                 allow_passthrough_ids=False,
             )
         except LookupError:
-            for family in (model_id.split("/")[0], registry_id.split("/")[0]):
-                static = _CORE_MODEL_TASK_TYPES.get(family)
-                if static is not None:
-                    return ModelStat(
-                        *static,
-                        model_architecture=_CORE_MODEL_ARCHITECTURES.get(
-                            family, family
-                        ),
-                        model_variant=registry_id.partition("/")[2] or None,
-                    )
-            raise
+            if static is None or _cache_auth_applies():
+                raise
+            return static
+        if static is not None:
+            return static
+
+        return stat
 
     async def _stats_models(self) -> dict:
         stats = await self.gateway.stats()

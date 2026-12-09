@@ -45,6 +45,16 @@ def _gateway(model_id):
     )
 
 
+_UNREGISTERED_ACTION_MESSAGE = (
+    "Action 'embed' not registered for SAM3Torch. Available actions: "
+    "['embed_images', 'segment_with_visual_prompts', 'segment_with_text_prompts']"
+)
+
+
+def _dispatch_refusing_the_action(image, params):
+    raise ValueError(_UNREGISTERED_ACTION_MESSAGE)
+
+
 def _post_catch_all(client, model_id):
     response = client.post(
         f"/{model_id}?api_key=k", files={"file": ("a.jpg", _jpeg(), "image/jpeg")}
@@ -122,16 +132,49 @@ def test_catch_all_serves_fine_tuned_sam3_when_enabled(
     assert response.status_code == 200, response.text
 
 
-def test_catch_all_serves_base_sam3_model_id_when_disabled(
+def test_catch_all_types_base_sam3_model_id_as_the_core_family_when_disabled(
     legacy_client, fake_stat, fine_tuned_disabled
 ):
     fake_stat["sam3/sam3_final"] = ("instance-segmentation", "infer", "sam3", None)
+    gateway = _gateway("sam3/sam3_final")
+    gateway.predictions[("sam3/sam3_final", "embed")] = _dispatch_refusing_the_action
 
-    response = _post_catch_all(
-        legacy_client(_gateway("sam3/sam3_final")), "sam3/sam3_final"
+    response = _post_catch_all(legacy_client(gateway), "sam3/sam3_final")
+
+    assert response.status_code == 400, response.text
+    assert response.json() == {
+        "message": (f"Error with model input. Cause: {_UNREGISTERED_ACTION_MESSAGE}"),
+        "help_url": None,
+    }
+    assert [call[2] for call in gateway.calls if call[0] == "infer"] == ["embed"]
+
+
+def test_concept_segment_serves_base_sam3_model_id_when_disabled(
+    legacy_client, fake_stat, fine_tuned_disabled
+):
+    fake_stat["sam3/sam3_final"] = ("instance-segmentation", "infer", "sam3", None)
+    masks = np.zeros((1, 6, 8), dtype=bool)
+    masks[0, 1:4, 1:5] = True
+    gateway = FakeGateway(
+        predictions={
+            ("sam3/sam3_final", "segment_with_text_prompts"): [
+                {"prompt_index": 0, "masks": masks, "scores": [0.8]}
+            ]
+        },
+        model_info={"sam3/sam3_final": {"actions": {"segment_with_text_prompts": {}}}},
+    )
+
+    response = legacy_client(gateway).post(
+        "/sam3/concept_segment",
+        json={
+            "image": {"type": "base64", "value": base64.b64encode(_jpeg()).decode()},
+            "model_id": "sam3/sam3_final",
+            "prompts": [{"text": "cat"}],
+        },
     )
 
     assert response.status_code == 200, response.text
+    assert response.json()["prompt_results"][0]["predictions"][0]["confidence"] == 0.8
 
 
 def test_catch_all_serves_other_architectures_when_disabled(
