@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- TriDet+ temporal action detection on a VideoMAEv2 ViT-B encoder, registered as
+  `("tridetplus-videomaev2-vitb", "action-recognition", "torch")` and served by
+  `TriDetPlus`. The model reads a complete video and returns scored instances in
+  source-frame indices; instances of one class may overlap. The encoder is
+  `transformers`' VideoMAE implementation. See
+  [TriDet+ action recognition](models/tridetplus-action-recognition.md).
+- `ActionRecognitionModel.infer_video()` for models that read a whole file rather
+  than sampled windows. Such a model declares `VideoSampling.dense_clips`, a
+  `DenseClipSampling` naming the clip length, stride, frame size and limits, and
+  returns `VideoFilePredictions`. Models that classify sampled windows are
+  unchanged.
+- `inference_models.models.common.video_clips`, a PyAV reader that decodes a video
+  on its native frame grid and cuts it into dense clips, and the `video-decoding`
+  extra that installs PyAV.
+- `VideoLimitError`, a `ModelInputError` raised when a video exceeds a duration,
+  pixel or clip limit.
+
 ## `0.42.0`
 
 ### Added

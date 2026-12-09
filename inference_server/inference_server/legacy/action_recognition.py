@@ -4,18 +4,28 @@ The model declares how a clip is cut and sampled, so a caller sends the clip
 and nothing else. The clip is probed and decoded off the event loop; each
 window then crosses the model bridge as a params-only call, in clip order,
 and its segments are unioned into one timeline that counts the clip's frames.
+
+A model that declares dense clips reads every frame instead. Its clips cross
+the bridge in small batches to be encoded, and one last call localizes actions
+over the whole feature sequence, so the worker never needs the file.
 """
 
 import asyncio
 import contextlib
 from typing import Any, List, Optional, Sequence
 
+import numpy as np
+
+from inference_models.errors import ModelInputError, VideoLimitError
 from inference_models.models.base.action_recognition import (
+    DenseClipSampling,
     VideoSampling,
     effective_max_frame_side,
     merge_segment,
     plan_windows,
 )
+from inference_models.models.common.video_clips import open_dense_clip_video
+from inference_server import configuration
 from inference_server.legacy.bridge import Route
 from inference_server.legacy.entities import (
     ActionRecognitionInferenceResponse,
@@ -32,6 +42,8 @@ from inference_server.legacy.video import (
 
 ACTION_RECOGNITION_TASK = "action-recognition"
 ACTION_RECOGNITION_ACTION = "infer"
+ENCODE_CLIPS_ACTION = "encode_clips"
+LOCALIZE_ACTION = "localize"
 _COSMOS_REASONER_CLASS = "Cosmos3EdgeReasoner"
 
 
@@ -110,6 +122,16 @@ async def classify_video(
     timeline: List[ActionRecognitionPrediction] = []
     windows_classified = 0
     async with video_source_path(video_type, video_value) as path:
+        if sampling.dense_clips is not None:
+            return await _classify_dense_clips(
+                path,
+                route=route,
+                api_key=api_key,
+                bridge=bridge,
+                dense_clips=sampling.dense_clips,
+                class_filter=class_filter,
+                confidence=confidence,
+            )
         source_fps, frame_count = await asyncio.to_thread(probe_video, path)
         ensure_clip_fits_the_duration_cap(frame_count=frame_count, fps=source_fps)
         windows = plan_windows(
@@ -166,7 +188,113 @@ async def classify_video(
     return response
 
 
-async def _settle_read(read: "asyncio.Future[List[Any]]") -> None:
+async def _classify_dense_clips(
+    path: str,
+    *,
+    route: Route,
+    api_key: Optional[str],
+    bridge: Any,
+    dense_clips: DenseClipSampling,
+    class_filter: Optional[List[str]],
+    confidence: Optional[Confidence],
+) -> ActionRecognitionInferenceResponse:
+    """Encode every clip of a video on the worker, then localize its actions.
+
+    The decoder is one sequential pass advanced a batch at a time from a
+    worker thread, and each batch is encoded before the next is read, so at
+    most one batch of pixels is held. The detector then reads every feature
+    row in a single call. Cancellation is handled as in ``classify_video``.
+
+    Args:
+        path: Local file holding the clip.
+        route: Resolved route of the model.
+        api_key: Key the model was resolved with.
+        bridge: Model bridge offering ``infer_params_only``.
+        dense_clips: The model's clip geometry and limits.
+        class_filter: Classes to report; ``None`` for all of them.
+        confidence: Optional prediction threshold.
+
+    Returns:
+        The instances found, in source-frame indices, sorted by start frame
+        and class name.
+
+    Raises:
+        LegacyHTTPError: 400 for a clip that cannot be decoded, 413 for one
+            over the duration, pixel or clip limit.
+    """
+    duration_limit = configuration.MAX_VIDEO_DURATION_SECONDS
+    video = contextlib.ExitStack()
+    features: List[np.ndarray] = []
+    read: Optional["asyncio.Future[Any]"] = None
+    try:
+        read = asyncio.ensure_future(
+            asyncio.to_thread(
+                video.enter_context,
+                open_dense_clip_video(
+                    path,
+                    sampling=dense_clips,
+                    duration_limit_seconds=(
+                        duration_limit if duration_limit >= 0 else None
+                    ),
+                ),
+            )
+        )
+        windows, frames = await asyncio.shield(read)
+        batches = windows.batches(frames)
+        while True:
+            read = asyncio.ensure_future(asyncio.to_thread(next, batches, None))
+            clips = await asyncio.shield(read)
+            read = None
+            if clips is None:
+                break
+            features.append(
+                await bridge.infer_params_only(
+                    route, api_key, ENCODE_CLIPS_ACTION, {"clips": clips}
+                )
+            )
+    except VideoLimitError as error:
+        raise LegacyHTTPError(413, str(error)) from error
+    except ModelInputError as error:
+        raise LegacyHTTPError(400, str(error)) from error
+    finally:
+        if read is not None:
+            await _settle_read(read)
+        await asyncio.to_thread(video.close)
+
+    segments = []
+    if features:
+        params = {
+            "features": np.concatenate(features),
+            "edges": windows.edges,
+            "class_names": class_filter,
+        }
+        if confidence is not None:
+            params["confidence"] = confidence
+        segments = await bridge.infer_params_only(
+            route, api_key, LOCALIZE_ACTION, params
+        )
+    class_ids = {name: index for index, name in enumerate(route.class_names or [])}
+    timeline = [
+        ActionRecognitionPrediction(
+            start_frame_idx=segment.start_frame_idx,
+            end_frame_idx=segment.end_frame_idx,
+            class_name=segment.class_name,
+            class_id=class_ids.get(segment.class_name, -1),
+            confidence=segment.confidence,
+        )
+        for segment in segments
+    ]
+    response = ActionRecognitionInferenceResponse(
+        timeline=timeline,
+        frame_count=windows.frame_count,
+        source_fps=windows.fps,
+        windows_classified=int(bool(features)),
+    )
+
+    return response
+
+
+async def _settle_read(read: "asyncio.Future[Any]") -> None:
     while not read.done():
         with contextlib.suppress(asyncio.CancelledError):
             await asyncio.wait({read})

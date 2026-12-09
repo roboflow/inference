@@ -313,6 +313,14 @@ REGISTERED_MODELS: Dict[
         module_name="inference_models.models.vllm_proxy.qwen3vl_vllm",
         class_name="Qwen3VLVLLMProxy",
     ),
+    (
+        "tridetplus-videomaev2-vitb",
+        ACTION_RECOGNITION_TASK,
+        BackendType.TORCH,
+    ): LazyClass(
+        module_name="inference_models.models.tridetplus.model",
+        class_name="TriDetPlus",
+    ),
     ("vjepa2_1", ACTION_RECOGNITION_TASK, BackendType.TORCH): LazyClass(
         module_name="inference_models.models.vjepa2_1.model",
         class_name="VJepaActionRecognition",

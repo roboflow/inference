@@ -2015,6 +2015,10 @@
         ],
         [
           "action-recognition",
+          "tridetplus-videomaev2-vitb"
+        ],
+        [
+          "action-recognition",
           "vjepa2-1-vitb-384"
         ],
         [
@@ -3376,6 +3380,10 @@
         [
           "action-recognition",
           "cosmos3-edge"
+        ],
+        [
+          "action-recognition",
+          "tridetplus-videomaev2-vitb"
         ],
         [
           "action-recognition",
@@ -4760,6 +4768,7 @@
     "QWEN_3_ENABLED": true,
     "SAM3_3D_OBJECTS_ENABLED": false,
     "SMOLVLM2_ENABLED": true,
+    "TRIDETPLUS_ENABLED": true,
     "VJEPA2_1_ENABLED": true
   }
 }
