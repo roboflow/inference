@@ -245,6 +245,17 @@ SAM3_BINARY_REMOTE_UNSUPPORTED_MESSAGE = (
     "Binary SAM3 masks are not supported in remote execution mode."
 )
 _DEPTH_SINGLE_IMAGE_MESSAGE = "Depth estimation accepts a single image."
+_LMM_NATIVE_BODY_TASK_TYPES = frozenset(
+    [
+        "object-detection",
+        "instance-segmentation",
+        "keypoint-detection",
+        "classification",
+        "multi-label-classification",
+        "semantic-segmentation",
+    ]
+)
+_ROBOFLOW_INSTANT_MODEL_CLASS = "RoboflowInstantHF"
 _IMAGE_EMBEDDINGS_UNSUPPORTED_MESSAGE = (
     "Image embeddings require a ResNet, ConvNeXt, ViT or DINOv3 "
     "classifier, or a pretrained embedding model (CLIP, "
@@ -612,6 +623,7 @@ async def _infer_and_repack(
     api_key: Optional[str],
     image_format: Optional[str] = None,
     active_learning_eligible: bool = False,
+    default_params: Optional[dict] = None,
 ) -> Response:
     ensure_request_supported(inference_request.model_id, inference_request, route)
     visualize = image_format in _VISUALIZATION_FORMATS or bool(
@@ -627,7 +639,10 @@ async def _infer_and_repack(
             ),
         )
     _ensure_mask_decode_arguments(bridge, route, api_key, inference_request, payloads)
-    params = build_task_params(route.task_type, route.action, inference_request, route)
+    params = {
+        **(default_params or {}),
+        **build_task_params(route.task_type, route.action, inference_request, route),
+    }
     started = time.perf_counter()
     predictions = await bridge.infer(
         route,
@@ -1866,6 +1881,19 @@ async def gaze_detection_deprecated() -> Response:
     return JSONResponse(status_code=410, content=_GAZE_DEPRECATION_BODY)
 
 
+def _lmm_model_defaults(route: Route) -> dict:
+    if route.model_class_name != _ROBOFLOW_INSTANT_MODEL_CLASS:
+        return {}
+
+    defaults = {
+        "confidence": 0.95,
+        "iou_threshold": 0.3,
+        "max_detections": configuration.MAX_DETECTIONS,
+    }
+
+    return defaults
+
+
 async def _run_lmm(
     request: Request,
     inference_request: LMMInferenceRequest,
@@ -1903,6 +1931,15 @@ async def _run_lmm(
         request.scope["path"],
         alias=alias,
     )
+    if route.task_type in _LMM_NATIVE_BODY_TASK_TYPES and not route.is_stub:
+        return await _infer_and_repack(
+            inference_request,
+            bridge,
+            route,
+            api_key,
+            default_params=_lmm_model_defaults(route),
+        )
+
     ensure_request_supported(inference_request.model_id, inference_request, route)
     action = resolve_request_action(route, inference_request)
     if action == "detect":
