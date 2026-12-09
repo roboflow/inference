@@ -1274,7 +1274,7 @@ async def _resolve_core_model(
         and route.model_architecture != "owlv2"
         and route.model_class_name != "OWLv2HF"
     ):
-        raise LegacyHTTPError(400, "Expected an OWLv2 model.")
+        raise HTTPException(status_code=400, detail="Expected an OWLv2 model.")
     bridge.record_request(route, core_model_id, request.scope["path"])
     return route, core_model_id, api_key
 
@@ -2013,7 +2013,9 @@ async def _sam3_remote(
 def _sam3_concept_remote_payload(inference_request: Sam3SegmentationRequest) -> dict:
     # The proxy answers JSON, which cannot carry binary masks.
     if inference_request.format == "binary":
-        raise LegacyHTTPError(501, SAM3_BINARY_REMOTE_UNSUPPORTED_MESSAGE)
+        raise HTTPException(
+            status_code=501, detail=SAM3_BINARY_REMOTE_UNSUPPORTED_MESSAGE
+        )
 
     prompts = []
     for prompt in inference_request.prompts:
@@ -2040,7 +2042,9 @@ def _sam3_concept_remote_payload(inference_request: Sam3SegmentationRequest) -> 
 def _sam3_visual_remote_payload(inference_request: Sam2SegmentationRequest) -> dict:
     # The proxy answers JSON, which cannot carry binary masks.
     if inference_request.format == "binary":
-        raise LegacyHTTPError(501, SAM3_BINARY_REMOTE_UNSUPPORTED_MESSAGE)
+        raise HTTPException(
+            status_code=501, detail=SAM3_BINARY_REMOTE_UNSUPPORTED_MESSAGE
+        )
 
     prompts = (
         inference_request.prompts.model_dump(exclude_none=True)
