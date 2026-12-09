@@ -1288,7 +1288,9 @@ def build_interactive_segmentation_params(
 ) -> dict:
     if action in ("embed", "embed_images"):
         params: dict = {}
-        image_id = getattr(request, "image_id", None) or uuid.uuid4().hex
+        image_id = getattr(request, "image_id", None)
+        if image_id is None:
+            image_id = uuid.uuid4().hex
         params["image_hashes"] = [namespace_client_hash_id(image_id, api_key)]
         if action == "embed_images":
             params["return_embeddings"] = False
@@ -1314,7 +1316,7 @@ def _build_sam_segment_params(request: Any, api_key: Optional[str]) -> dict:
     image = getattr(request, "image", None)
     image_id = getattr(request, "image_id", None)
     embeddings = getattr(request, "embeddings", None)
-    if not image and not image_id and embeddings is None:
+    if not image and image_id is None and embeddings is None:
         raise LegacyHTTPError(
             400, "Must provide either image, cached image_id, or embeddings"
         )
@@ -1342,7 +1344,7 @@ def _build_sam_segment_params(request: Any, api_key: Optional[str]) -> dict:
     point_labels = getattr(request, "point_labels", None)
     if point_labels is not None:
         params["point_labels"] = [list(point_labels)]
-    if image_id and embeddings is None:
+    if image_id is not None and embeddings is None:
         params["image_hashes"] = [namespace_client_hash_id(image_id, api_key)]
     return params
 
@@ -1352,7 +1354,7 @@ def _build_sam_embeddings_input(request: Any, api_key: Optional[str]) -> dict:
     image_id = getattr(request, "image_id", None)
     orig_im_size = getattr(request, "orig_im_size", None)
     if not image:
-        if not image_id:
+        if image_id is None:
             raise LegacyHTTPError(400, "image_id is required when image not provided")
         if orig_im_size is None:
             raise LegacyHTTPError(
@@ -1381,7 +1383,11 @@ def _build_sam_embeddings_input(request: Any, api_key: Optional[str]) -> dict:
 
     wire = {
         "embeddings": embeddings,
-        "image_hash": namespace_client_hash_id(image_id, api_key) if image_id else None,
+        "image_hash": (
+            namespace_client_hash_id(image_id, api_key)
+            if image_id is not None
+            else None
+        ),
         "image_size_hw": [orig_im_size[0], orig_im_size[1]] if not image else None,
     }
     return wire
@@ -1446,7 +1452,7 @@ def _build_visual_prompt_params(
     if boxes:
         params["boxes"] = [boxes]
     image_id = getattr(request, "image_id", None)
-    if image_id:
+    if image_id is not None:
         params["image_hashes"] = [namespace_client_hash_id(image_id, api_key)]
     cache_enabled = not _logits_cache_disabled(model_id)
     if getattr(request, "load_logits_from_cache", False):
@@ -1550,7 +1556,7 @@ def _repack_sam_embeddings(
             return SamEmbeddingResponse(embeddings=buffer.getvalue(), time=0.0)
         return SamEmbeddingResponse(embeddings=embeddings.tolist(), time=0.0)
     image_id = getattr(request, "image_id", None)
-    if not image_id:
+    if image_id is None:
         image_id = getattr(embeddings_obj, "image_hash", None)
         if image_id:
             image_id = strip_tenant_namespace(image_id, api_key)
