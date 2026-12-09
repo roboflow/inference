@@ -1132,7 +1132,8 @@ class LegacyModelBridge:
     ) -> ModelStat:
         try:
             return await stat_model_details_while_checking_auth(
-                CommonRequestParams(model_id=registry_id, api_key=api_key or "")
+                CommonRequestParams(model_id=registry_id, api_key=api_key or ""),
+                allow_passthrough_ids=False,
             )
         except LookupError:
             for family in (model_id.split("/")[0], registry_id.split("/")[0]):

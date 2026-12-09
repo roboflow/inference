@@ -983,7 +983,7 @@ async def test_loaded_pipeline_is_reauthorized_on_every_resolve(monkeypatch):
     calls = []
     outcome = [ModelStat("structured-ocr", "infer")]
 
-    async def _stat(common):
+    async def _stat(common, **_):
         calls.append((common.model_id, common.api_key))
         if isinstance(outcome[0], Exception):
             raise outcome[0]

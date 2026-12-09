@@ -103,11 +103,16 @@ async def stat_model_while_checking_auth(
 
 async def stat_model_details_while_checking_auth(
     common_params: CommonRequestParams,
+    *,
+    allow_passthrough_ids: bool = True,
 ) -> ModelStat:
     """Describe a model through the registry while checking the caller's access.
 
     Args:
         common_params: Model id and API key of the request.
+        allow_passthrough_ids: If False, ``passthrough`` and ``passthrough/<v>``
+            are looked up in the registry like any project instead of being
+            reported as the built-in passthrough model.
 
     Returns:
         Task type, default action and, when the registry reports them, the
@@ -118,8 +123,9 @@ async def stat_model_details_while_checking_auth(
         LookupError: When the model is unknown.
         RuntimeError: When the registry cannot be reached or answers nothing.
     """
-    if common_params.model_id == "passthrough" or common_params.model_id.startswith(
-        "passthrough/"
+    if allow_passthrough_ids and (
+        common_params.model_id == "passthrough"
+        or common_params.model_id.startswith("passthrough/")
     ):
         return ModelStat("passthrough", "infer")
 
