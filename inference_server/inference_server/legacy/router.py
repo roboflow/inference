@@ -1166,6 +1166,11 @@ async def legacy_infer_from_request(
         "accurate",
         description="One of 'accurate' or 'fast'. If 'accurate' the mask will be decoded using the original image size.",
     ),
+    allow_reduced_mask_resolution: bool = Query(
+        False,
+        description="Opt into mask_decode_mode and tradeoff_factor. Otherwise masks "
+        "stay at image resolution.",
+    ),
     tradeoff_factor: Optional[float] = Query(
         0.0, description="The amount to tradeoff between 0='fast' and 1='accurate'"
     ),
@@ -1281,6 +1286,7 @@ async def legacy_infer_from_request(
         extra_args = {
             "mask_decode_mode": mask_decode_mode,
             "tradeoff_factor": tradeoff_factor,
+            "allow_reduced_mask_resolution": allow_reduced_mask_resolution,
         }
         if response_mask_format:
             extra_args["response_mask_format"] = response_mask_format

@@ -11,6 +11,7 @@ from pydantic import BaseModel
 from inference_server.legacy.bridge import Route
 from inference_server.legacy.common import ImagePayload, image_load_error
 from inference_server.legacy.errors import LegacyHTTPError
+from inference_server.legacy.translation import project_mask_grid_to_original
 
 DEFAULT_COLOR_PALETTE = [
     "#4892EA",
@@ -47,7 +48,7 @@ def render_visualization(
     if route.task_type in _DETECTION_TASK_TYPES:
         return draw_detection_predictions(
             image=payload_to_rgb(payload),
-            predictions=response.predictions,
+            predictions=_predictions_on_original_image(response),
             colors=colors,
             thickness=stroke_width,
             labels=bool(getattr(request, "visualization_labels", False)),
@@ -63,6 +64,18 @@ def render_visualization(
         501,
         f"Visualization is not supported for task type '{route.task_type}'.",
     )
+
+
+def _predictions_on_original_image(response: BaseModel) -> List[Any]:
+    if getattr(response, "mask_metadata", None) is None:
+        return response.predictions
+
+    projected = project_mask_grid_to_original(
+        response.model_dump(by_alias=True), rle_to_polygons=False
+    )
+    predictions = type(response).model_validate(projected).predictions
+
+    return predictions
 
 
 def class_colors(route: Route) -> Dict[str, str]:
