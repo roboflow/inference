@@ -46,6 +46,19 @@ class DestinationPolicy:
     ] = None
 
 
+def _is_redirect(resp, destination_policy: Optional[DestinationPolicy]) -> bool:
+    if resp.status not in _REDIRECT_STATUSES:
+        return False
+    if destination_policy is None:
+        return True
+    if "location" not in resp.headers:
+        return False
+
+    return bool(resp.headers["location"]) or (
+        destination_policy.validate_redirect is not None
+    )
+
+
 async def fetch_images_from_urls(
     urls: list[str],
     *,
@@ -263,8 +276,8 @@ async def fetch_image_from_url(
                 host, addresses = validated
                 pinned[host] = addresses
                 async with session.get(current, allow_redirects=False) as resp:
-                    if resp.status in _REDIRECT_STATUSES:
-                        location = resp.headers.get("location")
+                    location = resp.headers.get("location")
+                    if _is_redirect(resp, destination_policy):
                         if not location:
                             return None, error_response(
                                 502,
@@ -282,7 +295,9 @@ async def fetch_image_from_url(
                             if redirect_error is not None:
                                 return None, redirect_error
                         continue
-                    if resp.status != 200:
+                    if resp.status != 200 and (
+                        destination_policy is None or resp.status >= 400
+                    ):
                         status_error = error_response(
                             502,
                             "URL_FETCH_FAILED",
@@ -394,8 +409,8 @@ async def fetch_to_sink(
                 host, addresses = validated
                 pinned[host] = addresses
                 async with session.get(current, allow_redirects=False) as resp:
-                    if resp.status in _REDIRECT_STATUSES:
-                        location = resp.headers.get("location")
+                    location = resp.headers.get("location")
+                    if _is_redirect(resp, destination_policy):
                         if not location:
                             return error_response(
                                 502, "URL_FETCH_FAILED", "fetching URL failed"
@@ -411,7 +426,9 @@ async def fetch_to_sink(
                             if redirect_error is not None:
                                 return redirect_error
                         continue
-                    if resp.status != 200:
+                    if resp.status != 200 and (
+                        destination_policy is None or resp.status >= 400
+                    ):
                         return error_response(
                             502,
                             "URL_FETCH_FAILED",
