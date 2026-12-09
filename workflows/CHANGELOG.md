@@ -24,6 +24,10 @@ for contributor and maintainer responsibilities.
 
 - Dependency ranges are wider, on every Python version: `pydantic>=2.8.0,<2.13.0`, `opencv-python>=4.8.1.78,<4.14.0`, `shapely>=2.0.4,<2.2.0`, `scikit-image>=0.19.0,<0.27.0`, `pybase64>=1.0.0,<2.0.0`. On Python 3.14 `zxing-cpp` is `>=3.0.0,<4.0.0`; older Python versions keep the previous range.
 
+### Fixed
+
+- SAM2 Video Tracker (`roboflow_core/segment_anything_2_video@v1`) and the `visual` mode of SAM3 Video Tracker (`roboflow_core/sam3_video@v1`) apply each prompt to the frame it arrives with. The blocks used the stream frame number as the index inside the tracking session, but every prompt starts a session that counts from 0. With `first_frame`, the first frame had no mask and the prompt landed on the second frame. With `every_n_frames` and `every_frame`, prompts after the first one could never take effect.
+
 ### Known limitations on Python 3.14
 
 - The OPC UA Reader (`roboflow_enterprise/opc_reader@v1`) and OPC UA Writer (`roboflow_enterprise/opc_writer_sink@v1`) blocks are not supported. Their client library, `asyncua` 1.x, cannot connect to a server on Python 3.14. A workflow that uses one of them fails at compilation with `WorkflowEnvironmentConfigurationError`. A writer created with sinks disabled still initialises. Python 3.11–3.13 are not affected.

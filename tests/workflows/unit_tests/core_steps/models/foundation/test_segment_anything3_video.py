@@ -133,21 +133,30 @@ class _FakeConceptModel:
 
 
 class _FakeVisualModel:
-    """Stand-in for the point- and box-prompted SAM3 tracker."""
+    """Stand-in for the point- and box-prompted SAM3 tracker.
+
+    Like the real session, it numbers its own frames from 0 and emits no mask
+    until it reaches the frame the prompt is attached to.
+    """
 
     def __init__(self):
         self.calls = []
 
     @staticmethod
-    def _result(image, object_count):
+    def _result(image, object_count, local_frame, seed_frame):
         height, width = image.shape[:2]
         masks = np.zeros((object_count, height, width), dtype=bool)
-        for index in range(object_count):
-            masks[index, index, index] = True
+        if local_frame >= seed_frame:
+            for index in range(object_count):
+                masks[index, index, index] = True
         return (
             masks,
             np.arange(object_count, dtype=np.int64),
-            {"object_count": object_count},
+            {
+                "object_count": object_count,
+                "local_frame": local_frame,
+                "seed_frame": seed_frame,
+            },
         )
 
     def prompt(
@@ -172,7 +181,12 @@ class _FakeVisualModel:
             )
         )
         object_count = len(bboxes) + (1 if points else 0)
-        return self._result(image=image, object_count=object_count)
+        return self._result(
+            image=image,
+            object_count=object_count,
+            local_frame=0,
+            seed_frame=frame_idx,
+        )
 
     def track(self, image, state_dict=None):
         assert state_dict is not None, "block must thread state into track"
@@ -180,6 +194,8 @@ class _FakeVisualModel:
         return self._result(
             image=image,
             object_count=state_dict["object_count"],
+            local_frame=state_dict["local_frame"] + 1,
+            seed_frame=state_dict["seed_frame"],
         )
 
 
@@ -756,6 +772,70 @@ def test_visual_every_n_frames_mode_reprompts_after_interval():
 
 
 @pytest.mark.parametrize(
+    ("prompt_mode", "expected_calls"),
+    [
+        ("first_frame", ["prompt", "track", "track", "track", "track", "track"]),
+        ("every_n_frames", ["prompt", "track", "track", "prompt", "track", "track"]),
+        ("every_frame", ["prompt"] * 6),
+    ],
+)
+@pytest.mark.parametrize(
+    "block_factory",
+    [_make_visual_block_with_fake_model, _make_tensor_visual_block_with_fake_model],
+    ids=["numpy", "tensor"],
+)
+@pytest.mark.parametrize("first_frame_number", [0, 1, 40])
+def test_visual_prompt_seeds_the_frame_it_arrives_with(
+    first_frame_number, block_factory, prompt_mode, expected_calls
+):
+    block, fake = block_factory()
+    frames = [
+        _make_frame(frame_number=first_frame_number + offset) for offset in range(6)
+    ]
+
+    results = [
+        block.run(
+            images=[frame],
+            class_names=None,
+            model_id="sam3video",
+            visual_model_id="sam3trackervideo",
+            threshold=0.0,
+            tracking_mode="visual",
+            points=[{"x": 10, "y": 12, "positive": True}],
+            prompt_mode=prompt_mode,
+            prompt_interval=2,
+        )
+        for frame in frames
+    ]
+
+    assert [call[0] for call in fake.calls] == expected_calls
+    assert {call[1]["frame_idx"] for call in fake.calls if call[0] == "prompt"} == {0}
+    assert [len(result[0]["predictions"]) for result in results] == [1] * 6
+
+
+def test_visual_predictions_keep_the_stream_frame_identity():
+    block, _fake = _make_visual_block_with_fake_model()
+
+    results = [
+        block.run(
+            images=[_make_frame(frame_number=frame_number)],
+            class_names=None,
+            model_id="sam3video",
+            visual_model_id="sam3trackervideo",
+            threshold=0.0,
+            tracking_mode="visual",
+            points=[{"x": 10, "y": 12, "positive": True}],
+        )
+        for frame_number in [1, 2]
+    ]
+
+    assert [
+        result[0]["predictions"].data["root_parent_id"].tolist() for result in results
+    ] == [["stream-0:1"], ["stream-0:2"]]
+    assert block._visual_sessions["stream-0"].last_frame_number == 2
+
+
+@pytest.mark.parametrize(
     "block_factory",
     [_make_visual_block_with_fake_model, _make_tensor_visual_block_with_fake_model],
     ids=["numpy", "tensor"],
@@ -776,7 +856,7 @@ def test_visual_stream_restart_reprompts(block_factory):
 
     assert [call[0] for call in fake.calls] == ["prompt", "track", "prompt"]
     assert [call[1]["frame_idx"] for call in fake.calls if call[0] == "prompt"] == [
-        5,
+        0,
         0,
     ]
     assert [
@@ -805,7 +885,7 @@ def test_visual_every_frame_mode_prompts_each_frame(block_factory):
         )
 
     assert [call[0] for call in fake.calls] == ["prompt", "prompt", "prompt"]
-    assert [call[1]["frame_idx"] for call in fake.calls] == [0, 1, 2]
+    assert [call[1]["frame_idx"] for call in fake.calls] == [0, 0, 0]
     assert [call[1]["had_prior_state"] for call in fake.calls] == [False] * 3
 
 
