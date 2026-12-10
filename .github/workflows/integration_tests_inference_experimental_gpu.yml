@@ -25,6 +25,14 @@ on:
         options:
           - '3.12'
           - '3.14'
+      cuda_version:
+        description: 'CUDA stack to test. cu13 needs python_version 3.14: it installs torch-cu130, onnx-cu13 and trt11-cu13 (TensorRT 11). Tests and model packages are the same as for cu12.'
+        required: false
+        default: 'cu12'
+        type: choice
+        options:
+          - 'cu12'
+          - 'cu13'
   workflow_call:
     # Called by fast_track_integration_tests.yml when inference_models/ changed
     # on the fast-track branch.
@@ -48,9 +56,16 @@ concurrency:
 
 jobs:
   integration-tests-inference-models-gpu:
-    name: ${{ matrix.extras.marker }}:${{ matrix.python-version }}:cuda-graphs:${{ matrix.extras.enable_auto_cuda_graphs_for_trt }}
+    # The cu12 name is unchanged. A cu13 run (manual dispatch only) gets a suffix.
+    name: ${{ matrix.extras.marker }}:${{ matrix.python-version }}:cuda-graphs:${{ matrix.extras.enable_auto_cuda_graphs_for_trt }}${{ inputs.cuda_version == 'cu13' && ':cu13' || '' }}
     runs-on: Roboflow-GPU-VM-Runner
     timeout-minutes: 30
+    env:
+      # Push, fast-track and default dispatch runs stay on CUDA 12. CUDA 13 is
+      # opt-in through workflow_dispatch.
+      CUDA_VARIANT: ${{ inputs.cuda_version || 'cu12' }}
+      CUDA_APT_SUFFIX: ${{ inputs.cuda_version == 'cu13' && '13-0' || '12-5' }}
+      CUDA_TOOLKIT_DIR: ${{ inputs.cuda_version == 'cu13' && '/usr/local/cuda-13.0' || '/usr/local/cuda-12.5' }}
     strategy:
       matrix:
         # Push and fast-track runs stay on 3.12. Python 3.14 is opt-in through
@@ -79,7 +94,7 @@ jobs:
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: ~/apt-cache
-          key: ${{ runner.os }}-apt-cuda-12-4
+          key: ${{ runner.os }}-apt-cuda-${{ inputs.cuda_version == 'cu13' && '13-0' || '12-4' }}
           restore-keys: |
             ${{ runner.os }}-apt-cuda-
       - name: 🐍 Set up Python ${{ matrix.python-version }}
@@ -98,10 +113,10 @@ jobs:
 
           sudo apt-get update
           sudo apt-get install -y \
-              cuda-cudart-dev-12-5 \
-              cuda-nvcc-12-5 \
-              cuda-profiler-api-12-5 \
-              libcurand-dev-12-5 \
+              "cuda-cudart-dev-${CUDA_APT_SUFFIX}" \
+              "cuda-nvcc-${CUDA_APT_SUFFIX}" \
+              "cuda-profiler-api-${CUDA_APT_SUFFIX}" \
+              "libcurand-dev-${CUDA_APT_SUFFIX}" \
               libvips-dev \
               libgles2 \
               libegl1
@@ -112,11 +127,11 @@ jobs:
         if: ${{ (inputs.extras == '' || inputs.extras == matrix.extras.marker) && (inputs.python_version == '' || inputs.python_version == matrix.python-version) }}
         working-directory: inference_models
         run: |
-          export CUDA_HOME=/usr/local/cuda-12.5
-          export PATH=/usr/local/cuda-12.5/bin:$PATH
-          export LD_LIBRARY_PATH=/usr/local/cuda-12.5/targets/x86_64-linux/lib64:$LD_LIBRARY_PATH
-          export CPATH=/usr/local/cuda-12.5/targets/x86_64-linux/include:$CPATH
-          export LIBRARY_PATH=/usr/local/cuda-12.5/targets/x86_64-linux/lib64:$LIBRARY_PATH
+          export CUDA_HOME="${CUDA_TOOLKIT_DIR}"
+          export PATH="${CUDA_TOOLKIT_DIR}/bin:$PATH"
+          export LD_LIBRARY_PATH="${CUDA_TOOLKIT_DIR}/targets/x86_64-linux/lib64:$LD_LIBRARY_PATH"
+          export CPATH="${CUDA_TOOLKIT_DIR}/targets/x86_64-linux/include:$CPATH"
+          export LIBRARY_PATH="${CUDA_TOOLKIT_DIR}/targets/x86_64-linux/lib64:$LIBRARY_PATH"
           python -m pip install --upgrade pip
           python -m pip install uv
           python -m uv venv
@@ -129,13 +144,34 @@ jobs:
             EXTRAS="${EXTRAS/torch-cu124/torch-cu126}"
             EXTRAS="${EXTRAS/trt10/trt11}"
           fi
+          # CUDA 13: the cu13 extras exist for Python 3.14 only. On other Python
+          # versions they install no onnxruntime and no TensorRT, so stop early.
+          if [ "${CUDA_VARIANT}" = "cu13" ]; then
+            if [ "${{ matrix.python-version }}" != "3.14" ]; then
+              echo "::error::cuda_version=cu13 needs python_version=3.14"
+              exit 1
+            fi
+            EXTRAS="${EXTRAS/torch-cu126/torch-cu130}"
+            EXTRAS="${EXTRAS/onnx-cu12/onnx-cu13}"
+            EXTRAS="${EXTRAS/trt11/trt11-cu13}"
+          fi
+          echo "Installing extras: ${EXTRAS}"
           python -m uv pip install -e ".[test,${EXTRAS}]" --python .venv
       - name: 🪛 Display GPU
         if: ${{ (inputs.extras == '' || inputs.extras == matrix.extras.marker) && (inputs.python_version == '' || inputs.python_version == matrix.python-version) }}
         working-directory: inference_models
         run: |
           source .venv/bin/activate
-          python -c "import torch; print(torch.cuda.get_device_name(0))"
+          python -c "import torch; print(torch.cuda.get_device_name(0)); print('torch', torch.__version__, '| CUDA', torch.version.cuda)"
+          python - <<'PY'
+          from importlib.metadata import PackageNotFoundError, version
+
+          for name in ("onnxruntime-gpu", "tensorrt-cu12", "tensorrt-cu13", "pycuda"):
+              try:
+                  print(name, version(name))
+              except PackageNotFoundError:
+                  print(name, "not installed")
+          PY
       - name: 🧪 Run tests marked `${{ matrix.extras.marker }}`
         if: ${{ (inputs.extras == '' || inputs.extras == matrix.extras.marker) && (inputs.python_version == '' || inputs.python_version == matrix.python-version) }}
         working-directory: inference_models

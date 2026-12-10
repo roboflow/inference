@@ -4478,3 +4478,77 @@ def test_coreml_package_matches_runtime_environment(
     # then
     assert result is expected_result
     assert (reason is None) is expected_result
+
+
+def _trt_10_cuda_12_package(trt_forward_compatible: bool) -> ModelPackageMetadata:
+    return ModelPackageMetadata(
+        package_id="my-package-id-1",
+        backend=BackendType.TRT,
+        quantization=Quantization.FP32,
+        dynamic_batch_size_supported=True,
+        package_artefacts=[],
+        trt_package_details=TRTPackageDetails(
+            trt_forward_compatible=trt_forward_compatible
+        ),
+        environment_requirements=ServerEnvironmentRequirements(
+            cuda_device_cc=Version("7.5"),
+            cuda_device_name="tesla-t4",
+            cuda_version=Version("12.6"),
+            driver_version=Version("550.0.4"),
+            os_version="ubuntu-22.04",
+            trt_version=Version("10.12.0.36"),
+        ),
+    )
+
+
+def _trt_11_cuda_13_runtime() -> RuntimeXRayResult:
+    return RuntimeXRayResult(
+        gpu_available=True,
+        gpu_devices=["tesla-t4"],
+        gpu_devices_cc=[Version("7.5")],
+        driver_version=Version("590.48.01"),
+        cuda_version=Version("13.0"),
+        trt_version=Version("11.5.0.63"),
+        jetson_type=None,
+        l4t_version=None,
+        os_version="ubuntu-24.04",
+        torch_available=True,
+        torch_version=Version("2.14.1"),
+        torchvision_version=Version("0.29.1"),
+        onnxruntime_version=Version("1.27.0"),
+        available_onnx_execution_providers={
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider",
+        },
+        hf_transformers_available=True,
+        trt_python_package_available=True,
+    )
+
+
+def test_trt_package_matches_runtime_environment_for_server_when_forward_compatible_trt_10_cuda_12_engine_meets_trt_11_cuda_13() -> (
+    None
+):
+    # The CUDA version of the package is not compared: the engine is eligible.
+    # when
+    result, reason = trt_package_matches_runtime_environment(
+        model_package=_trt_10_cuda_12_package(trt_forward_compatible=True),
+        runtime_x_ray=_trt_11_cuda_13_runtime(),
+    )
+
+    # then
+    assert result is True
+    assert reason is None
+
+
+def test_trt_package_matches_runtime_environment_for_server_when_not_forward_compatible_trt_10_cuda_12_engine_meets_trt_11_cuda_13() -> (
+    None
+):
+    # when
+    result, reason = trt_package_matches_runtime_environment(
+        model_package=_trt_10_cuda_12_package(trt_forward_compatible=False),
+        runtime_x_ray=_trt_11_cuda_13_runtime(),
+    )
+
+    # then
+    assert result is False
+    assert reason == "TRT model package is incompatible with installed TRT version"

@@ -743,7 +743,7 @@ def onnx_package_matches_runtime_environment(
         )
         return False, (
             "ONNX backend not installed - consider installing relevant ONNX extras: "
-            "`onnx-cpu`, `onnx-cu118`, `onnx-cu12`, `onnx-jp6-cu126` depending on hardware you run `inference-models`"
+            "`onnx-cpu`, `onnx-cu118`, `onnx-cu12`, `onnx-cu13`, `onnx-jp6-cu126` depending on hardware you run `inference-models`"
         )
     if model_package.onnx_package_details is None:
         verbose_info(
