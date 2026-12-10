@@ -106,7 +106,7 @@ def ensure_inference_models_is_installed() -> None:
 
 
 def read_json(path: str) -> dict:
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         return json.load(f)
 
 
@@ -126,7 +126,7 @@ def read_env_file(path: str) -> Dict[str, str]:
 
 
 def read_file_lines(path: str) -> List[str]:
-    with open(path, "r") as f:
+    with open(path, "r", encoding="utf-8") as f:
         return [line.strip() for line in f.readlines() if len(line.strip()) > 0]
 
 
