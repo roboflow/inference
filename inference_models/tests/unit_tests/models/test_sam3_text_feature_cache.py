@@ -567,7 +567,7 @@ class SlowCudaTextEncoder(FakeTextEncoder):
 
 
 @pytest.mark.gpu_only
-@pytest.mark.trt_extras
+@pytest.mark.torch_models
 @requires_cuda
 def test_cached_features_are_complete_before_another_stream_reads_them(
     module: ModuleType,
@@ -593,7 +593,7 @@ def test_cached_features_are_complete_before_another_stream_reads_them(
 
 
 @pytest.mark.gpu_only
-@pytest.mark.trt_extras
+@pytest.mark.torch_models
 @requires_cuda
 def test_evicted_features_stay_allocated_until_another_stream_has_read_them(
     module: ModuleType,
