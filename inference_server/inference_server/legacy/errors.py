@@ -37,7 +37,11 @@ from inference_models.models.vllm_proxy.errors import (
     VLLMConnectionError,
 )
 from inference_server import configuration
-from inference_server.errors import PayloadTooLargeError, ServerBusyError
+from inference_server.errors import (
+    PayloadTooLargeError,
+    ServerBusyError,
+    refusal_headers,
+)
 from inference_server.gateway import _redact_secrets
 from inference_server.legacy.telemetry_recording import (
     record_route_error,
@@ -120,8 +124,12 @@ class LegacyHTTPError(Exception):
 
 
 class ModelNotReadyError(LegacyHTTPError):
-    def __init__(self) -> None:
-        super().__init__(503, MODEL_NOT_READY_MESSAGE, headers={"Retry-After": "1"})
+    def __init__(self, refusal: Optional[str] = None) -> None:
+        super().__init__(
+            503,
+            MODEL_NOT_READY_MESSAGE,
+            headers=refusal_headers(1, refusal=refusal),
+        )
 
 
 class ImageFetchError(LegacyHTTPError):
@@ -242,7 +250,7 @@ def legacy_error_response(error: BaseException) -> JSONResponse:
         return JSONResponse(
             status_code=503,
             content={"message": str(error)},
-            headers={"Retry-After": "1"},
+            headers=refusal_headers(1, refusal=error.refusal),
         )
     if isinstance(error, asyncio.TimeoutError):
         return JSONResponse(

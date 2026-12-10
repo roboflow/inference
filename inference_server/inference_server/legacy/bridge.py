@@ -30,7 +30,11 @@ from inference_server.configuration import (
     MODEL_STAT_CACHE_TTL_S,
     MODELS_CACHE_AUTH_ENABLED,
 )
-from inference_server.errors import PayloadTooLargeError
+from inference_server.errors import (
+    REFUSAL_LOAD_TIMEOUT,
+    REFUSAL_NO_ROOM,
+    PayloadTooLargeError,
+)
 from inference_server.framework.entities import CommonRequestParams
 from inference_server.framework.fanout import gather_bounded
 from inference_server.framework.model_stat import (
@@ -889,14 +893,14 @@ class LegacyModelBridge:
             if state == "model_ready":
                 return
             if state == "server_full":
-                raise _not_ready_error()
+                raise _not_ready_error(REFUSAL_NO_ROOM)
             if state == "error":
                 code = result[1] if len(result) > 1 else None
                 if code == _ERR_NOT_LOADED:
                     raise _not_ready_error()
                 raise _load_error(result)
             if time.monotonic() >= deadline:
-                raise _not_ready_error()
+                raise _not_ready_error(REFUSAL_LOAD_TIMEOUT)
             await asyncio.sleep(LEGACY_LOAD_POLL_INTERVAL_S)
             failure = self._last_load_failure(route.registry_id)
             if failure is not None:
@@ -940,10 +944,12 @@ class LegacyModelBridge:
                     pinned=False,
                 )
             except asyncio.TimeoutError as error:
-                raise _not_ready_error() from error
+                raise _not_ready_error(REFUSAL_LOAD_TIMEOUT) from error
             state = result[0] if result else "error"
-            if state in ("load_timeout", "server_full"):
-                raise _not_ready_error()
+            if state == "load_timeout":
+                raise _not_ready_error(REFUSAL_LOAD_TIMEOUT)
+            if state == "server_full":
+                raise _not_ready_error(REFUSAL_NO_ROOM)
             if state != "ok":
                 raise _load_error(result)
         except (Exception, asyncio.CancelledError):
@@ -1508,8 +1514,8 @@ def _reset_stub_cache_for_tests() -> None:
     _stub_stats.clear()
 
 
-def _not_ready_error() -> ModelNotReadyError:
-    return ModelNotReadyError()
+def _not_ready_error(refusal: Optional[str] = None) -> ModelNotReadyError:
+    return ModelNotReadyError(refusal)
 
 
 def _load_error(result: tuple) -> Exception:

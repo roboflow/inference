@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, Request, Response
 
 from inference_server.auth import extract_bearer
 from inference_server.dependencies import get_model_manager
-from inference_server.errors import error_response
+from inference_server.errors import REFUSAL_NO_ROOM, error_response, refusal_headers
 from inference_server.framework.dispatch import handle_model_inference_request
 from inference_server.framework.entities import CommonRequestParams
 from inference_server.framework.model_stat import stat_model_while_checking_auth
@@ -220,7 +220,7 @@ async def v2_load_model(
             "SERVER_BUSY",
             "no capacity, try again",
             follow_up="retry after Retry-After seconds",
-            headers={"Retry-After": str(result[1])},
+            headers=refusal_headers(result[1], refusal=REFUSAL_NO_ROOM),
         )
     if result[0] != "ok":
         return error_response(500, "LOAD_FAILED", "model load failed")

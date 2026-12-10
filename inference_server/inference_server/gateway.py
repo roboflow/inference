@@ -31,7 +31,12 @@ from inference_models.errors import (
     ModelPackageRestrictedError,
 )
 from inference_server import configuration
-from inference_server.errors import PayloadTooLargeError, ServerBusyError
+from inference_server.errors import (
+    REFUSAL_LOAD_TIMEOUT,
+    REFUSAL_NO_ROOM,
+    PayloadTooLargeError,
+    ServerBusyError,
+)
 from inference_server.middlewares.model_load import record_model_load
 from inference_server.routing import (
     capability_load_kwargs,
@@ -723,9 +728,14 @@ class ModelManagerGateway:
                         model_id, instance, api_key, device
                     )
                     if status[0] == "load_timeout":
-                        raise ServerBusyError(f"reload timed out for '{key}'")
+                        raise ServerBusyError(
+                            f"reload timed out for '{key}'",
+                            refusal=REFUSAL_LOAD_TIMEOUT,
+                        )
                     if status[0] == "server_full":
-                        raise ServerBusyError(f"reload refused for '{key}'")
+                        raise ServerBusyError(
+                            f"reload refused for '{key}'", refusal=REFUSAL_NO_ROOM
+                        )
                     if status[0] == "error":
                         raise ReloadAfterEvictionError("reload after eviction failed")
                     try:

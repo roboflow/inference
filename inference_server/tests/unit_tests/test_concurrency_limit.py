@@ -77,6 +77,7 @@ async def test_over_limit_rejected_immediately_and_slot_reusable() -> None:
         assert rejected.status_code == 503
         assert rejected.headers["Retry-After"] == "1"
         assert rejected.json() == {"message": MESSAGE}
+        assert "x-inference-refusal" not in rejected.headers
         gate.release.set()
         await asyncio.gather(*tasks)
         accepted = await client.get("/quick")

@@ -12,10 +12,13 @@ from inference_models.errors import ModelInputError
 from inference_server import configuration
 from inference_server.auth import extract_bearer
 from inference_server.errors import (
+    REFUSAL_LOAD_TIMEOUT,
+    REFUSAL_NO_ROOM,
     ClientDisconnected,
     PayloadTooLargeError,
     ServerBusyError,
     error_response,
+    refusal_headers,
 )
 from inference_server.framework.entities import (
     CommonRequestParams,
@@ -299,7 +302,7 @@ async def handle_model_inference_request(
             "MODEL_LOADING",
             "model loading, try again shortly",
             follow_up="retry after Retry-After seconds",
-            headers={"Retry-After": str(status[1])},
+            headers=refusal_headers(status[1], refusal=REFUSAL_LOAD_TIMEOUT),
         )
     if status[0] == "server_full":
         return error_response(
@@ -307,7 +310,7 @@ async def handle_model_inference_request(
             "SERVER_BUSY",
             "no capacity, try again",
             follow_up="retry after Retry-After seconds",
-            headers={"Retry-After": str(status[1])},
+            headers=refusal_headers(status[1], refusal=REFUSAL_NO_ROOM),
         )
     if status[0] == "error":
         return error_response(500, "LOAD_FAILED", "model load failed")
@@ -323,13 +326,13 @@ async def handle_model_inference_request(
     except PayloadTooLargeError as exc:
         logger.warning("Payload too large: %s", exc)
         return error_response(413, "PAYLOAD_TOO_LARGE", "payload too large")
-    except ServerBusyError:
+    except ServerBusyError as exc:
         return error_response(
             503,
             "SERVER_BUSY",
             "no capacity, try again",
             follow_up="retry in 1s",
-            headers={"Retry-After": "1"},
+            headers=refusal_headers(1, refusal=exc.refusal),
         )
     except ValueError as exc:
         logger.warning("Invalid param: %s", exc)

@@ -27,7 +27,7 @@ from inference_models.models.base.image_embeddings import (
 
 from inference_models.models.vllm_proxy.errors import VLLMConnectionError
 from inference_server.framework.model_stat import ModelStat
-from inference_server.gateway import ModelManagerGateway
+from inference_server.gateway import ModelManagerGateway, ReloadAfterEvictionError
 from inference_server.legacy import bridge as bridge_mod
 from inference_server.legacy.bridge import (
     LegacyModelBridge,
@@ -1566,11 +1566,14 @@ def _route(registry_id="ds/1"):
     return SimpleNamespace(registry_id=registry_id)
 
 
-def _assert_not_ready(error):
+def _assert_not_ready(error, refusal):
+    expected_headers = {"Retry-After": "1"}
+    if refusal is not None:
+        expected_headers["X-Inference-Refusal"] = refusal
     assert error.status_code == 503
     assert error.message == "Model is temporarily not ready - retry request."
     assert error.extra == {}
-    assert error.headers == {"Retry-After": "1"}
+    assert error.headers == expected_headers
 
 
 @pytest.mark.asyncio
@@ -1614,7 +1617,7 @@ async def test_ensure_loaded_not_loaded_code_is_not_ready_with_retry_after(resul
     with pytest.raises(LegacyHTTPError) as exc:
         await LegacyModelBridge(gateway).ensure_loaded(_route(), None)
 
-    _assert_not_ready(exc.value)
+    _assert_not_ready(exc.value, None)
 
 
 @pytest.mark.asyncio
@@ -1626,7 +1629,7 @@ async def test_ensure_loaded_server_full_is_not_ready_without_polling(monkeypatc
     with pytest.raises(LegacyHTTPError) as exc:
         await LegacyModelBridge(gateway).ensure_loaded(_route(), None)
 
-    _assert_not_ready(exc.value)
+    _assert_not_ready(exc.value, "no_room")
     assert sum(1 for c in gateway.calls if c[0] == "ensure_loaded") == 1
 
 
@@ -1640,7 +1643,7 @@ async def test_ensure_loaded_deadline_is_not_ready_with_retry_after(monkeypatch)
     with pytest.raises(LegacyHTTPError) as exc:
         await LegacyModelBridge(gateway).ensure_loaded(_route(), None)
 
-    _assert_not_ready(exc.value)
+    _assert_not_ready(exc.value, "load_timeout")
 
 
 @pytest.mark.asyncio
@@ -1656,7 +1659,7 @@ async def test_explicit_load_timeout_is_not_ready_with_retry_after(fake_stat):
     with pytest.raises(LegacyHTTPError) as exc:
         await bridge.load("ds/1", "k", row_key="ds/1", path="/model/add")
 
-    _assert_not_ready(exc.value)
+    _assert_not_ready(exc.value, "load_timeout")
     assert bridge._pending_requests == {"ds/1": ({"/model/add"}, set())}
 
 
@@ -1673,7 +1676,7 @@ async def test_explicit_load_answered_busy_is_not_ready_with_retry_after(fake_st
     with pytest.raises(LegacyHTTPError) as exc:
         await bridge.load("ds/1", "k", row_key="ds/1", path="/model/add")
 
-    _assert_not_ready(exc.value)
+    _assert_not_ready(exc.value, "load_timeout")
     assert bridge._pending_requests == {"ds/1": ({"/model/add"}, set())}
 
 
@@ -1690,8 +1693,28 @@ async def test_explicit_load_server_full_is_not_ready_with_retry_after(fake_stat
     with pytest.raises(LegacyHTTPError) as exc:
         await bridge.load("ds/1", "k", row_key="ds/1", path="/model/add")
 
-    _assert_not_ready(exc.value)
+    _assert_not_ready(exc.value, "no_room")
     assert bridge._pending_requests == {"ds/1": ({"/model/add"}, set())}
+
+
+@pytest.mark.asyncio
+async def test_reload_after_eviction_without_a_recorded_failure_has_no_reason(
+    fake_stat,
+):
+    fake_stat["ds/1"] = ("object-detection", "infer")
+
+    def _fail_to_reload(image, params):
+        raise ReloadAfterEvictionError("reload after eviction failed")
+
+    bridge = LegacyModelBridge(
+        FakeGateway(predictions={("ds/1", "infer"): _fail_to_reload})
+    )
+    route = await bridge.resolve("ds/1", None)
+
+    with pytest.raises(LegacyHTTPError) as exc:
+        await bridge.infer(route, None, "infer", [ImagePayload(b"a", 1, 1)], {})
+
+    _assert_not_ready(exc.value, None)
 
 
 @pytest.mark.asyncio

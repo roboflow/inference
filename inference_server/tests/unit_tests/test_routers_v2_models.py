@@ -52,6 +52,7 @@ async def test_load_answers_503_server_busy_when_server_is_full():
     assert response.status_code == 503
     assert b"SERVER_BUSY" in response.body
     assert response.headers["Retry-After"] == "1"
+    assert response.headers["X-Inference-Refusal"] == "no_room"
 
 
 @pytest.mark.asyncio

@@ -973,8 +973,9 @@ async def test_infer_translates_pool_exhaustion_to_server_busy():
     wrapper = ModelManagerGateway(
         _RaisingManager(TimeoutError("No free SHM slots (pool size=8)"))
     )
-    with pytest.raises(ServerBusyError):
+    with pytest.raises(ServerBusyError) as raised:
         await wrapper.infer(model_id="m", image=b"x")
+    assert raised.value.refusal is None
 
 
 @pytest.mark.asyncio
@@ -1788,6 +1789,7 @@ class TestInferRetriesLostModel:
         with pytest.raises(ServerBusyError) as raised:
             await wrapper.infer(model_id="m", image=b"x")
         assert raised.value.__cause__ is second_error
+        assert raised.value.refusal is None
         assert mgr.process_calls == 2
 
     @pytest.mark.asyncio
@@ -1803,8 +1805,9 @@ class TestInferRetriesLostModel:
         mgr = _RefusingReloadManager([ModelNotLoadedError("Model 'm' is not loaded")])
         wrapper = ModelManagerGateway(mgr)
 
-        with pytest.raises(ServerBusyError):
+        with pytest.raises(ServerBusyError) as raised:
             await wrapper.infer(model_id="m", image=b"x")
+        assert raised.value.refusal == "no_room"
         assert mgr.process_calls == 1
         assert mgr.load_calls == 1
         assert wrapper.last_load_failure("m") is None
@@ -1881,8 +1884,9 @@ class TestInferRetriesLostModel:
         wrapper = ModelManagerGateway(mgr)
         wrapper.ensure_loaded = AsyncMock(return_value=("load_timeout", 5))
 
-        with pytest.raises(ServerBusyError):
+        with pytest.raises(ServerBusyError) as raised:
             await wrapper.infer(model_id="m", image=b"x")
+        assert raised.value.refusal == "load_timeout"
         assert mgr.process_calls == 1
 
     @pytest.mark.asyncio
@@ -1893,8 +1897,9 @@ class TestInferRetriesLostModel:
         wrapper = ModelManagerGateway(mgr)
         wrapper.ensure_loaded = AsyncMock(return_value=("server_full", 1))
 
-        with pytest.raises(ServerBusyError, match="reload refused"):
+        with pytest.raises(ServerBusyError, match="reload refused") as raised:
             await wrapper.infer(model_id="m", image=b"x")
+        assert raised.value.refusal == "no_room"
         assert mgr.process_calls == 1
 
     @pytest.mark.asyncio
