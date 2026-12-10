@@ -17,7 +17,6 @@ from uuid import uuid4
 import numpy as np
 import supervision as sv
 from pydantic import Field
-from roboflow_workflows.core_steps.common.serializers import SERIALISE_RLE_KEY
 from roboflow_workflows.core_steps.common.utils import dense_masks_to_coco_rle
 from roboflow_workflows.core_steps.models.foundation.segment_anything_common.visual_prompt import (
     SYNTHETIC_POINT_PROMPT_CLASS_ID,
@@ -56,8 +55,7 @@ VideoMaskFormatField = Field(
     default="polygons",
     description=(
         "Return the largest contour as points or the full binary mask as COCO RLE. "
-        "Polygon-only downstream inputs require polygons. RLE requires an input "
-        "that accepts rle_instance_segmentation_prediction."
+        "Both formats connect to blocks that accept instance segmentation predictions."
     ),
     examples=["polygons", "rle"],
 )
@@ -86,12 +84,14 @@ class VideoMaskManifest(WorkflowBlockManifest):
         Returns:
             The predictions output with its concrete kind.
         """
-        kind = self.rle_kind if self.output_format == "rle" else self.polygon_kind
-        return [OutputDefinition(name="predictions", kind=[kind])]
+        kinds = [self.polygon_kind]
+        if self.output_format == "rle":
+            kinds = [self.rle_kind, self.polygon_kind]
+        return [OutputDefinition(name="predictions", kind=kinds)]
 
 
 def prepare_rle_output(detections: sv.Detections) -> None:
-    """Attach the complete masks for typed and wildcard RLE serialization.
+    """Attach the complete masks for RLE serialization.
 
     Args:
         detections: Video predictions in input-image coordinates.
@@ -101,7 +101,6 @@ def prepare_rle_output(detections: sv.Detections) -> None:
     detections[PREDICTION_TYPE_KEY] = np.array(
         ["rle-instance-segmentation"] * len(detections)
     )
-    detections.metadata[SERIALISE_RLE_KEY] = True
 
 
 @dataclass

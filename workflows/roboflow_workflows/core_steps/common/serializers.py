@@ -43,6 +43,7 @@ from roboflow_workflows.execution_engine.constants import (
     POLYGON_KEY,
     POLYGON_KEY_IN_INFERENCE_RESPONSE,
     POLYGON_KEY_IN_SV_DETECTIONS,
+    PREDICTION_TYPE_KEY,
     RLE_MASK_KEY_IN_INFERENCE_RESPONSE,
     RLE_MASK_KEY_IN_SV_DETECTIONS,
     ROOT_PARENT_COORDINATES_KEY,
@@ -76,7 +77,6 @@ logger = get_logger(__name__)
 
 MIN_SECRET_LENGTH_TO_REVEAL_PREFIX = 8
 MIN_POLYGON_POINT_COUNT = 3
-SERIALISE_RLE_KEY = "serialise_rle"
 
 
 def serialise_sv_detections(detections: sv.Detections) -> dict:
@@ -403,11 +403,6 @@ def serialize_wildcard_kind(value: Any) -> Any:
     elif isinstance(value, list):
         value = serialize_list(elements=value)
     elif isinstance(value, sv.Detections):
-        if value.metadata.get(SERIALISE_RLE_KEY) is True and (
-            value.mask is not None
-            or value.data.get(RLE_MASK_KEY_IN_SV_DETECTIONS) is not None
-        ):
-            return serialise_rle_sv_detections(detections=value)
         value = serialise_sv_detections(detections=value)
     elif isinstance(value, ActionRecognitionPrediction):
         # Without this the model reaches clients by field name, so the
@@ -475,21 +470,24 @@ def serialise_sv_detections_for_transport(detections: sv.Detections) -> dict:
 
 
 def serialise_rle_sv_detections(detections: sv.Detections) -> dict:
-    if (
-        detections.metadata.get(SERIALISE_RLE_KEY) is True
-        and detections.mask is not None
-    ):
-        # Downstream steps can edit the dense mask after the tracker encoded it.
-        from roboflow_workflows.core_steps.common.utils import dense_masks_to_coco_rle
-
-        rle_masks = dense_masks_to_coco_rle(detections.mask)
-    else:
-        rle_masks = detections.data.get(RLE_MASK_KEY_IN_SV_DETECTIONS)
+    rle_masks = detections.data.get(RLE_MASK_KEY_IN_SV_DETECTIONS)
     if rle_masks is None:
         raise ValueError(
             "No RLE masks found in detections.data['rle_mask']. "
             "This serializer requires RLE masks to be present."
         )
+
+    # A downstream block can edit the pixels of an RLE instance prediction in place.
+    # RLE-only detections (e.g. semantic segmentation) already carry their source mask.
+    prediction_types = detections.data.get(PREDICTION_TYPE_KEY)
+    if (
+        detections.mask is not None
+        and prediction_types is not None
+        and np.all(prediction_types == "rle-instance-segmentation")
+    ):
+        from roboflow_workflows.core_steps.common.utils import dense_masks_to_coco_rle
+
+        rle_masks = dense_masks_to_coco_rle(detections.mask)
 
     # The shared serializer converts dense masks to polygons and drops an
     # instance when no contour exists. RLE can represent an empty mask, and the

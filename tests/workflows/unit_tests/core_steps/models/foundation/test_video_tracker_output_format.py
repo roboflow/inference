@@ -84,7 +84,12 @@ def test_video_mask_wire_format(tensor, tracker, output_format, monkeypatch):
         args["output_format"] = output_format
     result = block.run(**args)[0]["predictions"]
     serializer = serializers_tensor if tensor else serializers
-    event = json.loads(json.dumps(serializer.serialize_wildcard_kind(value=result)))
+    serialize = (
+        serializer.serialise_rle_sv_detections
+        if output_format == "rle"
+        else serializer.serialise_sv_detections
+    )
+    event = json.loads(json.dumps(serialize(result)))
     (prediction,) = event["predictions"]
     expected_confidence = 0.8 if tracker == "sam3-concept" else 0.91
     assert prediction["confidence"] == pytest.approx(expected_confidence)
@@ -104,7 +109,7 @@ def test_video_mask_wire_format(tensor, tracker, output_format, monkeypatch):
         }
 
 
-def test_numpy_wildcard_rle_reflects_downstream_mask_edit():
+def test_numpy_typed_rle_reflects_downstream_mask_edit():
     from roboflow_workflows.core_steps.models.foundation.segment_anything_common.streaming_video import (
         prepare_rle_output,
     )
@@ -116,7 +121,7 @@ def test_numpy_wildcard_rle_reflects_downstream_mask_edit():
     prepare_rle_output(detections)
     detections.mask[:, 5:7, 8:10] = True
 
-    (prediction,) = serializers.serialize_wildcard_kind(detections)["predictions"]
+    (prediction,) = serializers.serialise_rle_sv_detections(detections)["predictions"]
     np.testing.assert_array_equal(mask_utils.decode(prediction["rle_mask"]), masks[0])
 
 
@@ -124,6 +129,11 @@ def test_numpy_wildcard_rle_reflects_downstream_mask_edit():
 def test_tracker_manifest_appends_output_format(module):
     properties = list(module.BlockManifest.model_json_schema()["properties"])
     assert properties.index("output_format") > properties.index("threshold")
+    manifest = module.BlockManifest.model_construct(output_format="rle")
+    assert manifest.get_actual_outputs()[0].kind == [
+        manifest.rle_kind,
+        manifest.polygon_kind,
+    ]
 
 
 @pytest.mark.parametrize("module", [sam2, sam2_tensor, sam3, sam3_tensor])
@@ -159,13 +169,25 @@ def test_compiled_workflow_serializes_video_masks_as_rle(monkeypatch):
         workflow_definition={
             "version": "1.0",
             "inputs": [{"type": "WorkflowImage", "name": "image"}],
-            "steps": [step],
+            "steps": [
+                step,
+                {
+                    "type": "roboflow_core/mask_area_measurement@v1",
+                    "name": "area",
+                    "predictions": "$steps.track.predictions",
+                },
+            ],
             "outputs": [
                 {
                     "type": "JsonField",
                     "name": "result",
                     "selector": "$steps.track.predictions",
-                }
+                },
+                {
+                    "type": "JsonField",
+                    "name": "measured",
+                    "selector": "$steps.area.predictions",
+                },
             ],
         },
         init_parameters={
@@ -181,6 +203,7 @@ def test_compiled_workflow_serializes_video_masks_as_rle(monkeypatch):
         )
     finally:
         engine.close()
+    assert row["measured"]["predictions"][0]["area_px"] == mask.sum()
     (prediction,) = row["result"]["predictions"]
     assert "points" not in prediction
     np.testing.assert_array_equal(mask_utils.decode(prediction["rle_mask"]), mask)

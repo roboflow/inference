@@ -5,7 +5,6 @@ from typing import Dict, List, Tuple
 
 import numpy as np
 import torch
-from roboflow_workflows.core_steps.common.serializers import SERIALISE_RLE_KEY
 from roboflow_workflows.core_steps.common.tensor_native import (
     build_native_image_metadata,
     split_key_point_prediction,
@@ -43,7 +42,7 @@ class TensorVideoMaskManifest(VideoMaskManifest):
 
 
 def prepare_rle_output(detections: InstanceDetections) -> None:
-    """Prepare the mask carrier for typed and wildcard RLE serialization.
+    """Prepare the mask carrier for RLE serialization.
 
     Args:
         detections: Tensor-native predictions in input-image coordinates.
@@ -55,7 +54,6 @@ def prepare_rle_output(detections: InstanceDetections) -> None:
             masks=[torch_mask_to_coco_rle(mask) for mask in masks],
         )
     detections.image_metadata[PREDICTION_TYPE_KEY] = "rle-instance-segmentation"
-    detections.image_metadata[SERIALISE_RLE_KEY] = True
 
 
 def _resolve_prompt_class_name(detections, index: int, bbox_metadata: dict) -> str:
