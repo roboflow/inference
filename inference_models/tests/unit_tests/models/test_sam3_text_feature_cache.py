@@ -1,6 +1,8 @@
+import gc
 import importlib
 import sys
 import threading
+import weakref
 from collections import OrderedDict
 from types import ModuleType
 from typing import Generator, List
@@ -512,6 +514,42 @@ def test_from_pretrained_installs_the_cache_on_the_text_encoder(
     original_forward_text.assert_called_once_with(["person"], device="cpu")
 
 
+class FakeBackbone:
+    def __init__(self):
+        self.encoder = FakeTextEncoder()
+
+    def forward_text(
+        self, captions, input_boxes=None, additional_text=None, device="cuda"
+    ):
+        features = self.encoder(captions, input_boxes, additional_text, device)
+
+        return features
+
+
+def test_a_cached_backbone_is_freed_without_a_garbage_collection_pass(
+    module: ModuleType,
+) -> None:
+    backbone = FakeBackbone()
+    encoder = backbone.encoder
+    module._cache_text_features(backbone)
+    with module._text_features_cache_enabled(True):
+        backbone.forward_text(["person"], device="cpu")
+        backbone.forward_text(["person"], device="cpu")
+    backbone_reference = weakref.ref(backbone)
+
+    gc_was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        del backbone
+        freed = backbone_reference() is None
+    finally:
+        if gc_was_enabled:
+            gc.enable()
+
+    assert freed
+    assert encoder.encoded_captions == [["person"]]
+
+
 class SlowCudaTextEncoder(FakeTextEncoder):
     def __init__(self, value: float):
         super().__init__(device="cuda")
@@ -528,6 +566,8 @@ class SlowCudaTextEncoder(FakeTextEncoder):
         }
 
 
+@pytest.mark.gpu_only
+@pytest.mark.trt_extras
 @requires_cuda
 def test_cached_features_are_complete_before_another_stream_reads_them(
     module: ModuleType,
@@ -552,6 +592,8 @@ def test_cached_features_are_complete_before_another_stream_reads_them(
     assert torch.equal(read, torch.full((64,), 7.0, device="cuda"))
 
 
+@pytest.mark.gpu_only
+@pytest.mark.trt_extras
 @requires_cuda
 def test_evicted_features_stay_allocated_until_another_stream_has_read_them(
     module: ModuleType,
