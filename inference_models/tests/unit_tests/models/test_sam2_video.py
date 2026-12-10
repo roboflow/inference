@@ -18,11 +18,8 @@ from inference_models.models.sam2_video.sam2_video_hf import SAM2Video
 
 
 def _build_model_with_mocks():
-    fake_session = SimpleNamespace(
-        processed_frames={}, output_dict_per_obj={}, frames_tracked_per_obj={}
-    )
+    fake_session = SimpleNamespace(num_frames=None)
     model = MagicMock(name="Sam2VideoModel")
-    model.config = SimpleNamespace(num_maskmem=7, max_object_pointers_in_encoder=16)
     processor = MagicMock(name="Sam2VideoProcessor")
     processor.init_video_session.return_value = fake_session
 

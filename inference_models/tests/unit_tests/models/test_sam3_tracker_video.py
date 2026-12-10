@@ -8,7 +8,6 @@ concept-tracker family).  Hand-rolled fakes (rather than permissive
 ``MagicMock``s) make any call outside that surface fail loudly.
 """
 
-from types import SimpleNamespace
 from typing import List, Optional, Tuple
 
 import numpy as np
@@ -26,9 +25,7 @@ class _FakeSession:
     """Mimics ``Sam3TrackerVideoInferenceSession``'s prompt bookkeeping."""
 
     def __init__(self):
-        self.processed_frames = {}
-        self.output_dict_per_obj = {}
-        self.frames_tracked_per_obj = {}
+        self.num_frames: Optional[int] = None
         self.obj_ids: List[int] = []
         self.boxes_added: List[List[float]] = []
 
@@ -105,11 +102,11 @@ class _FakeModelOutputs:
 
 class _FakeSam3TrackerVideoModel:
     def __init__(self):
-        self.config = SimpleNamespace(num_maskmem=7, max_object_pointers_in_encoder=16)
         self.frames_seen = 0
 
     def __call__(self, inference_session, frame=None, reverse=False):
         self.frames_seen += 1
+        inference_session.num_frames = (inference_session.num_frames or 0) + 1
         height, width = frame.shape[-2:]
         return _FakeModelOutputs(
             object_ids=list(inference_session.obj_ids),
@@ -238,6 +235,30 @@ def test_sam3_tracker_video_prompt_resets_session_by_default():
 
     assert processor.sessions_created == 2
     assert new_state[SESSION_KEY] is not state[SESSION_KEY]
+
+
+@pytest.mark.parametrize(
+    ("prompt_kwargs", "expected_frame_idx"),
+    [
+        ({}, 0),
+        ({"clear_old_prompts": False}, 2),
+        ({"clear_old_prompts": False, "frame_idx": 1}, 1),
+    ],
+    ids=["new-session", "live-session", "explicit-index"],
+)
+def test_sam3_tracker_video_prompt_targets_the_frame_it_arrives_with(
+    prompt_kwargs, expected_frame_idx
+):
+    tracker, processor, _ = _build_model()
+    frame = np.zeros((32, 48, 3), dtype=np.uint8)
+    _, _, state = tracker.prompt(image=frame, points=[(10, 12, True)])
+    _, _, state = tracker.track(image=frame, state_dict=state)
+
+    tracker.prompt(
+        image=frame, points=[(20, 22, True)], state_dict=state, **prompt_kwargs
+    )
+
+    assert processor.last_add_inputs_kwargs["frame_idx"] == expected_frame_idx
 
 
 def test_sam3_tracker_video_resolves_transformers_tracker_family():

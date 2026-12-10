@@ -204,7 +204,7 @@ class HFStreamingVideoBase(HFVideoModelBase):
                 state_dict=state_dict, reset=clear_old_prompts
             )
             if frame_idx is None:
-                frame_idx = len(session.processed_frames or ())
+                frame_idx = session.num_frames or 0
 
             inputs = self._processor(
                 images=image_np, device=self._device, return_tensors="pt"
@@ -266,7 +266,6 @@ class HFStreamingVideoBase(HFVideoModelBase):
                 model_outputs=model_outputs,
                 original_sizes=original_sizes,
             )
-            self._release_unreachable_state(session=session)
             return masks, object_ids, {SESSION_KEY: session}
 
     @torch.inference_mode()
@@ -309,48 +308,11 @@ class HFStreamingVideoBase(HFVideoModelBase):
                 model_outputs=model_outputs,
                 original_sizes=inputs.original_sizes,
             )
-            self._release_unreachable_state(session=session)
             return masks, object_ids, {SESSION_KEY: session}
 
     # ------------------------------------------------------------------
     # Internals
     # ------------------------------------------------------------------
-
-    def _release_unreachable_state(self, session: Any) -> None:
-        """Drop the state that no later frame of ``session`` reads.
-
-        The transformers session keeps every frame and every output, so a long
-        video exhausts the memory. The model only looks back at the prompted
-        frames, the last ``num_maskmem - 1`` memories and the last
-        ``max_object_pointers_in_encoder - 1`` object pointers.
-        """
-        next_frame = len(session.processed_frames)
-        # The session numbers the next frame by the number of keys: keep the key.
-        session.processed_frames[next_frame - 1] = None
-
-        config = self._model.config
-        first_memory = next_frame - config.num_maskmem + 1
-        first_pointer = next_frame - config.max_object_pointers_in_encoder + 1
-        first_kept = min(first_memory, first_pointer)
-
-        for obj_idx, outputs in session.output_dict_per_obj.items():
-            for output in outputs["cond_frame_outputs"].values():
-                output.pop("high_res_masks", None)
-
-            tracked_outputs = outputs["non_cond_frame_outputs"]
-            for frame_idx, output in list(tracked_outputs.items()):
-                if frame_idx < first_kept:
-                    del tracked_outputs[frame_idx]
-                    continue
-                output.pop("high_res_masks", None)
-                output.pop("pred_masks", None)
-                if frame_idx < first_memory:
-                    output.pop("maskmem_features", None)
-                    output.pop("maskmem_pos_enc", None)
-
-            tracked_frames = session.frames_tracked_per_obj[obj_idx]
-            for frame_idx in [idx for idx in tracked_frames if idx < first_kept]:
-                del tracked_frames[frame_idx]
 
     def _extract_masks_and_ids(
         self,
