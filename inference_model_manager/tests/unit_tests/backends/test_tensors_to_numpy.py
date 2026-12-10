@@ -228,6 +228,7 @@ def test_cpu_structures_match_reference(seed):
     _check_seed(seed, [torch.device("cpu")])
 
 
+@pytest.mark.cuda
 @_requires_cuda
 @pytest.mark.parametrize("seed", range(40))
 def test_mixed_device_structures_match_reference(seed):
@@ -235,6 +236,7 @@ def test_mixed_device_structures_match_reference(seed):
     _check_seed(seed, [torch.device("cpu"), torch.device("cuda:0")], side_stream)
 
 
+@pytest.mark.cuda
 @_requires_cuda
 def test_cuda_detections_list_matches_reference():
     def build():
@@ -257,6 +259,7 @@ def test_cuda_detections_list_matches_reference():
     _assert_equivalent(actual, expected, actual_ids, expected_ids)
 
 
+@pytest.mark.cuda
 @_requires_cuda
 def test_cuda_transfer_waits_for_pending_producer_on_current_stream():
     def build(base):
@@ -275,6 +278,7 @@ def test_cuda_transfer_waits_for_pending_producer_on_current_stream():
     assert (result[8] == 4096).all()
 
 
+@pytest.mark.cuda
 @_requires_cuda
 def test_cuda_transfer_waits_on_caller_side_stream():
     def build(box, score):
@@ -296,6 +300,7 @@ def test_cuda_transfer_waits_on_caller_side_stream():
     assert (result["scores"] == 2.5).all()
 
 
+@pytest.mark.cuda
 @_requires_cuda
 def test_cuda_arrays_stay_valid_after_later_transfers():
     first = _tensors_to_numpy([torch.full((256,), 3.0, device="cuda:0")])
@@ -306,6 +311,7 @@ def test_cuda_arrays_stay_valid_after_later_transfers():
     assert (first[0] == 3.0).all()
 
 
+@pytest.mark.cuda
 @_requires_cuda
 def test_cuda_tensors_transfer_with_one_host_wait():
     values = [
@@ -333,6 +339,7 @@ def test_cuda_tensors_transfer_with_one_host_wait():
     assert len(waits) == 1, waits[:3]
 
 
+@pytest.mark.cuda
 @_requires_cuda
 def test_large_cuda_tensors_use_pageable_copies_between_pinned_ones():
     _tensors_to_numpy(
@@ -356,6 +363,7 @@ def test_large_cuda_tensors_use_pageable_copies_between_pinned_ones():
     assert (result[2] == 17).all()
 
 
+@pytest.mark.cuda
 @_requires_cuda
 def test_dropped_sources_stay_alive_until_pending_copies_finish():
     producer = torch.cuda.Stream()

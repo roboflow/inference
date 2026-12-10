@@ -300,6 +300,8 @@ def _sahi_like_batch(device: torch.device):
     return bboxes, logits, metadata, logits_classes - 1
 
 
+@pytest.mark.gpu_only
+@pytest.mark.trt_extras
 @pytest.mark.skipif(
     not torch.cuda.is_available() or not TRITON_AVAILABLE,
     reason="CUDA and Triton are required",
@@ -342,6 +344,8 @@ def test_fused_postprocessor_batch_cast_matches_reference_per_image() -> None:
         assert torch.equal(actual_image.confidence, expected_image.confidence)
 
 
+@pytest.mark.gpu_only
+@pytest.mark.trt_extras
 @pytest.mark.skipif(
     not torch.cuda.is_available() or not TRITON_AVAILABLE,
     reason="CUDA and Triton are required",
