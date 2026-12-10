@@ -394,7 +394,8 @@ DEFAULT_CONFIDENCE = 0.4
 DEFAULT_IOU_THRESHOLD = 0.3
 DEFAULT_MAX_CANDIDATES = 3000
 DEFAULT_MAX_DETECTIONS = 300
-ALLOW_ORIGINS = [o for o in os.environ.get("ALLOW_ORIGINS", "*").split(",") if o]
+MAX_DETECTIONS = get_integer_from_env("MAX_DETECTIONS", default=300)
+ALLOW_ORIGINS = os.environ.get("ALLOW_ORIGINS", "*").split(",")
 DEFAULT_API_KEY = (
     os.environ.get("ROBOFLOW_API_KEY") or os.environ.get("API_KEY") or None
 )
@@ -533,13 +534,17 @@ STREAM_API_PRELOADED_PROCESSES = get_integer_from_env(
     "STREAM_API_PRELOADED_PROCESSES", default=0
 )
 STREAM_MANAGER_HOST = os.environ.get("STREAM_MANAGER_HOST", "127.0.0.1")
-STREAM_MANAGER_PORT = get_integer_from_env("STREAM_MANAGER_PORT", default=7070)
-STREAM_MANAGER_SOCKET_TIMEOUT = get_float_from_env(
-    "STREAM_MANAGER_SOCKET_TIMEOUT", default=5.0
-)
-STREAM_MANAGER_OPERATIONS_TIMEOUT = _optional_float_from_env(
-    "STREAM_MANAGER_OPERATIONS_TIMEOUT"
-)
+STREAM_MANAGER_PORT = 7070
+STREAM_MANAGER_SOCKET_TIMEOUT = 5.0
+STREAM_MANAGER_OPERATIONS_TIMEOUT = None
+if ENABLE_STREAM_API:
+    STREAM_MANAGER_PORT = get_integer_from_env("STREAM_MANAGER_PORT", default=7070)
+    STREAM_MANAGER_SOCKET_TIMEOUT = get_float_from_env(
+        "STREAM_MANAGER_SOCKET_TIMEOUT", default=5.0
+    )
+    STREAM_MANAGER_OPERATIONS_TIMEOUT = _optional_float_from_env(
+        "STREAM_MANAGER_OPERATIONS_TIMEOUT"
+    )
 STREAM_MANAGER_MAX_ACTIVE_PIPELINES = max(
     get_integer_from_env("STREAM_MANAGER_MAX_ACTIVE_PIPELINES", default=8),
     STREAM_API_PRELOADED_PROCESSES,
@@ -641,6 +646,9 @@ SERVER_ID = uuid.uuid4().hex
 # ── Hosted deployments (hosted/, app.py, legacy/router.py) ────────────────
 LAMBDA = get_boolean_from_env("LAMBDA", default=False)
 GCP_SERVERLESS = get_boolean_from_env("GCP_SERVERLESS", default=False)
+SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED = get_boolean_from_env(
+    "SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED", default=False
+)
 WORKFLOWS_REMOTE_EXECUTION_TIME_FORWARDING = get_boolean_from_env(
     "WORKFLOWS_REMOTE_EXECUTION_TIME_FORWARDING", default=True
 )
