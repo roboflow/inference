@@ -45,7 +45,6 @@ from roboflow_workflows.core_steps.models.foundation.segment_anything_common.str
     TensorVideoMaskManifest,
     extract_box_prompts_tensor,
     masks_to_instance_detections,
-    prepare_rle_output,
 )
 from roboflow_workflows.core_steps.models.workload_presets import (
     REMOTE_STEP_EXECUTION_NOT_SUPPORTED,
@@ -97,15 +96,9 @@ from roboflow_workflows.prototypes.platform_client import (
 PromptMode = Literal["first_frame", "every_n_frames", "every_frame"]
 
 
-def _resolve_mask_representation() -> str:
-    """Execution-level selection of the instance-mask carrier ("rle"/"dense").
-
-    Deliberately NOT a manifest field: the numpy sibling has no such knob and
-    manifests must stay identical across the flag swap. Driven by the
-    ``WORKFLOWS_SAM_VIDEO_MASK_REPRESENTATION`` env variable ("rle" default);
-    ``GCP_SERVERLESS`` forces the compact RLE carrier regardless.
-    """
-    if GCP_SERVERLESS:
+def _resolve_mask_representation(output_format: VideoMaskFormat) -> str:
+    """Use compact masks for RLE output and serverless execution."""
+    if output_format == "rle" or GCP_SERVERLESS:
         return "rle"
     return WORKFLOWS_SAM_VIDEO_MASK_REPRESENTATION
 
@@ -376,7 +369,7 @@ class SegmentAnything2VideoBlockV1(WorkflowBlock):
         """
         if self._step_execution_mode is not StepExecutionMode.LOCAL:
             raise NotImplementedError(self._REMOTE_EXECUTION_NOT_SUPPORTED_MESSAGE)
-        mask_representation = _resolve_mask_representation()
+        mask_representation = _resolve_mask_representation(output_format)
         model = self._get_model(model_id=model_id)
         boxes_iter = boxes if boxes is not None else [None] * len(images)
 
@@ -465,11 +458,9 @@ class SegmentAnything2VideoBlockV1(WorkflowBlock):
                         obj_id_metadata=session.obj_id_metadata,
                         threshold=threshold,
                         mask_representation=mask_representation,
+                        output_format=output_format,
                     )
                 }
             )
 
-        if output_format == "rle":
-            for result in results:
-                prepare_rle_output(result["predictions"])
         return results
