@@ -75,6 +75,10 @@ from inference_models.errors import ModelInputError
 
 T = TypeVar("T")
 
+# _detections_from_inference reproduces from_inference of exactly this release
+_VERIFIED_SUPERVISION_VERSION = "0.30.9"
+_SUPERVISION_VERSION = sv.__version__
+
 # Brittle but necessary: CLIP models signal a text prompt exceeding the context
 # length only via ModelInputError with this message (inference_models
 # clip/preprocessing.py and inference/models/clip/clip_model.py). Other
@@ -170,6 +174,55 @@ def _get_or_create_detection_id(prediction: dict) -> object:
     return str(uuid.uuid4())
 
 
+def _detections_from_inference(response: dict) -> sv.Detections:
+    predictions = response["predictions"]
+    if (
+        _SUPERVISION_VERSION != _VERIFIED_SUPERVISION_VERSION
+        or not predictions
+        or not all(_is_polygon_prediction(p) for p in predictions)
+    ):
+        return sv.Detections.from_inference(response)
+    detections = sv.Detections.from_inference(
+        {
+            **response,
+            "predictions": [
+                {key: value for key, value in p.items() if key != "points"}
+                for p in predictions
+            ],
+        }
+    )
+    try:
+        polygons = [
+            np.array(
+                [[point["x"], point["y"]] for point in p["points"]], dtype=np.float64
+            )
+            for p in predictions
+        ]
+    except Exception:
+        return sv.Detections.from_inference(response)
+    if not all(
+        polygon.ndim == 2 and polygon.shape[1] == 2 and np.isfinite(polygon).all()
+        for polygon in polygons
+    ):
+        return sv.Detections.from_inference(response)
+    width = int(response["image"]["width"])
+    height = int(response["image"]["height"])
+    masks = np.zeros((len(polygons), height, width), dtype=bool)
+    for mask, polygon in zip(masks, polygons):
+        cv2.fillPoly(
+            mask.view(np.uint8), [np.round(polygon).astype(np.int32)], color=(1,)
+        )
+    detections.mask = masks
+    return detections
+
+
+def _is_polygon_prediction(prediction: Any) -> bool:
+    if not isinstance(prediction, dict) or _has_valid_rle_payload(prediction):
+        return False
+    points = prediction.get("points")
+    return isinstance(points, (list, tuple)) and len(points) >= 3
+
+
 def attach_prediction_type_info_to_sv_detections_batch(
     predictions: List[sv.Detections],
     prediction_type: str,
@@ -209,7 +262,7 @@ def convert_inference_detections_batch_to_sv_detections(
                 "Oriented Object Detection model block."
             )
 
-        detections = sv.Detections.from_inference({**p, "predictions": raw_predictions})
+        detections = _detections_from_inference({**p, "predictions": raw_predictions})
         parent_ids = [d.get(PARENT_ID_KEY, "") for d in raw_predictions]
         detection_ids = [_get_or_create_detection_id(d) for d in raw_predictions]
         detections[DETECTION_ID_KEY] = np.array(detection_ids)
