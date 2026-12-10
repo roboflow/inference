@@ -57,6 +57,7 @@ from inference_models.weights_providers.trt_manifest import (
     GPUServerSpecsV1,
     JetsonMachineSpecsV1,
     TrtModelPackageV1,
+    as_optional_driver_version,
     as_version,
 )
 
@@ -578,7 +579,9 @@ def parse_trt_model_package(
         environment_requirements = ServerEnvironmentRequirements(
             cuda_device_cc=as_version(parsed_manifest.cuda_device_cc),
             cuda_device_name=parsed_manifest.cuda_device_type,
-            driver_version=as_version(parsed_manifest.machine_specs.driver_version),
+            driver_version=as_optional_driver_version(
+                parsed_manifest.machine_specs.driver_version
+            ),
             cuda_version=as_version(parsed_manifest.cuda_version),
             trt_version=as_version(parsed_manifest.trt_version),
             os_version=parsed_manifest.machine_specs.os_version,
@@ -598,7 +601,9 @@ def parse_trt_model_package(
             jetson_product_name=parsed_manifest.machine_specs.device_name,
             cuda_version=as_version(parsed_manifest.cuda_version),
             trt_version=as_version(parsed_manifest.trt_version),
-            driver_version=as_version(parsed_manifest.machine_specs.driver_version),
+            driver_version=as_optional_driver_version(
+                parsed_manifest.machine_specs.driver_version
+            ),
         )
     else:
         raise ModelMetadataHandlerNotImplementedError(

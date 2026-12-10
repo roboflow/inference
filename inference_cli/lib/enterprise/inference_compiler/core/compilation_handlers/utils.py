@@ -244,19 +244,32 @@ def execute_compilation(
         trt_config = TRTConfig(
             static_batch_size=static_batch_size,
         )
+    driver_version = None
+    if runtime_xray.driver_version is not None:
+        driver_version = str(runtime_xray.driver_version)
+    elif platform_registration == PlatformRegistrationPolicy.REQUIRED:
+        raise CompiledPackageRegistrationError(
+            "Could not establish GPU driver version for environment - it is "
+            "required to register the compiled package on Roboflow platform."
+        )
+    else:
+        logger.warning(
+            "Could not establish GPU driver version for environment - the "
+            "package manifest will be saved without it."
+        )
     if runtime_xray.l4t_version is not None:
         machine_type = TRTMachineType.JETSON
         machine_specs = JetsonMachineSpecsV1(
             type="jetson-machine-specs-v1",
             l4t_version=str(runtime_xray.l4t_version),
             device_name=runtime_xray.jetson_type or "unknown",
-            driver_version=str(runtime_xray.driver_version),
+            driver_version=driver_version,
         )
     else:
         machine_type = TRTMachineType.GPU_SERVER
         machine_specs = GPUServerSpecsV1(
             type="gpu-server-specs-v1",
-            driver_version=str(runtime_xray.driver_version),
+            driver_version=driver_version,
             os_version=runtime_xray.os_version,
         )
     if runtime_xray.cuda_version is None:

@@ -34,6 +34,7 @@ from inference_models.weights_providers.trt_manifest import (
     GPUServerSpecsV1,
     JetsonMachineSpecsV1,
     TrtModelPackageV1,
+    as_optional_driver_version,
     as_version,
 )
 
@@ -162,6 +163,38 @@ def discover_local_trt_packages(model_id: str) -> List[ModelPackageMetadata]:
             [package.package_id for package in discovered],
         )
     return discovered
+
+
+def find_local_trt_packages_installed_after(
+    model_id: str,
+    timestamp: float,
+) -> List[str]:
+    """List local TRT packages of the model that landed on disk after ``timestamp``.
+
+    Metadata-only check (directory listing + ``lstat`` of the manifests) meant
+    for callers deciding if a remembered package selection is still current.
+    Never raises - a cache directory that cannot be inspected yields no results.
+    """
+    try:
+        cache_root = generate_model_cache_root_for_model_id(model_id=model_id)
+        package_ids = _discover_local_trt_package_ids(model_id=model_id)
+    except Exception:
+        return []
+    results = []
+    for package_id in package_ids:
+        if not package_id.startswith(LOCAL_TRT_PACKAGE_PREFIX):
+            continue
+        manifest_path = os.path.join(cache_root, package_id, LOCAL_TRT_MANIFEST_FILE)
+        try:
+            manifest_stat = os.lstat(manifest_path)
+        except OSError:
+            continue
+        if not stat.S_ISREG(manifest_stat.st_mode):
+            continue
+        # ctime covers packages copied into the cache with preserved mtime.
+        if max(manifest_stat.st_mtime, manifest_stat.st_ctime) > timestamp:
+            results.append(package_id)
+    return results
 
 
 def _discover_local_trt_package_ids(model_id: str) -> List[str]:
@@ -336,7 +369,9 @@ def _environment_requirements_from_manifest(
         return ServerEnvironmentRequirements(
             cuda_device_cc=as_version(parsed_manifest.cuda_device_cc),
             cuda_device_name=parsed_manifest.cuda_device_type,
-            driver_version=as_version(parsed_manifest.machine_specs.driver_version),
+            driver_version=as_optional_driver_version(
+                parsed_manifest.machine_specs.driver_version
+            ),
             cuda_version=as_version(parsed_manifest.cuda_version),
             trt_version=as_version(parsed_manifest.trt_version),
             os_version=parsed_manifest.machine_specs.os_version,
@@ -351,6 +386,8 @@ def _environment_requirements_from_manifest(
             jetson_product_name=parsed_manifest.machine_specs.device_name,
             cuda_version=as_version(parsed_manifest.cuda_version),
             trt_version=as_version(parsed_manifest.trt_version),
-            driver_version=as_version(parsed_manifest.machine_specs.driver_version),
+            driver_version=as_optional_driver_version(
+                parsed_manifest.machine_specs.driver_version
+            ),
         )
     return None

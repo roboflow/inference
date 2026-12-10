@@ -38,6 +38,7 @@ from inference_models.weights_providers.roboflow import (
     RoboflowModelMetadata,
     RoboflowModelPackageFile,
     RoboflowModelPackageV1,
+    as_optional_driver_version,
     as_version,
     get_error_response_payload,
     get_model_metadata,
@@ -68,6 +69,22 @@ def test_as_version_when_valid_version_provided() -> None:
 
     # then
     assert result == Version("1.2.3")
+
+
+@pytest.mark.parametrize("value", [None, "None", " none ", "", "unknown", "N/A"])
+def test_as_optional_driver_version_when_version_unknown(
+    value: Optional[str],
+) -> None:
+    assert as_optional_driver_version(value=value) is None
+
+
+def test_as_optional_driver_version_when_valid_version_provided() -> None:
+    assert as_optional_driver_version(value="560.94") == Version("560.94")
+
+
+def test_as_optional_driver_version_when_invalid_version_provided() -> None:
+    with pytest.raises(ModelMetadataConsistencyError):
+        _ = as_optional_driver_version(value="invalid")
 
 
 def test_as_version_when_invalid_version_provided() -> None:

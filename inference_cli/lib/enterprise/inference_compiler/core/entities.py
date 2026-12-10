@@ -98,7 +98,8 @@ class CompilationConfig(BaseModel):
 
 class GPUServerSpecsV1(BaseModel):
     type: Literal["gpu-server-specs-v1"] = Field(default="gpu-server-specs-v1")
-    driver_version: str = Field(alias="driverVersion")
+    # None = the compiling machine could not establish its GPU driver version.
+    driver_version: Optional[str] = Field(alias="driverVersion", default=None)
     os_version: str = Field(alias="osVersion")
 
     class Config:
@@ -109,7 +110,8 @@ class JetsonMachineSpecsV1(BaseModel):
     type: Literal["jetson-machine-specs-v1"] = Field(default="jetson-machine-specs-v1")
     l4t_version: str = Field(alias="l4tVersion")
     device_name: str = Field(alias="deviceName")
-    driver_version: str = Field(alias="driverVersion")
+    # None = the compiling machine could not establish its GPU driver version.
+    driver_version: Optional[str] = Field(alias="driverVersion", default=None)
 
     class Config:
         populate_by_name = True

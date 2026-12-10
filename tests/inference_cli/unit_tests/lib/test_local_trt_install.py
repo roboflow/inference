@@ -21,6 +21,9 @@ from inference_models.models.auto_loaders.model_cache_paths import (
     generate_shared_blobs_path,
 )
 from inference_models.weights_providers import offline_registry
+from inference_models.weights_providers.local_trt_packages import (
+    discover_local_trt_packages,
+)
 from inference_models.weights_providers.local_trt_constants import (
     LOCAL_TRT_MANIFEST_FILE,
     LOCAL_TRT_PACKAGE_PREFIX,
@@ -62,6 +65,7 @@ def _run_installer(
     model_id: str,
     compilation_directory: str,
     with_keypoints_metadata: bool = False,
+    manifest_payload: dict = _PACKAGE_MANIFEST_PAYLOAD,
 ):
     os.makedirs(compilation_directory, exist_ok=True)
     engine_path = os.path.join(compilation_directory, "compiled.plan")
@@ -86,7 +90,7 @@ def _run_installer(
         model_id=model_id,
         model_architecture="rfdetr",
         task_type="object-detection",
-        package_manifest=TRTModelPackageV1.model_validate(_PACKAGE_MANIFEST_PAYLOAD),
+        package_manifest=TRTModelPackageV1.model_validate(manifest_payload),
         trt_config=TRTConfig(static_batch_size=1),
         engine_path=engine_path,
         inference_config_path=inference_config_path,
@@ -226,3 +230,28 @@ def test_reinstall_of_same_package_is_idempotent(inference_home, tmp_path):
     assert [package["package_id"] for package in record["packages"]] == [
         first_package_id
     ]
+
+
+def test_install_package_compiled_without_known_driver_version(
+    inference_home, tmp_path
+):
+    # given - e.g. WSL2 host where the driver version could not be established
+    manifest_payload = json.loads(json.dumps(_PACKAGE_MANIFEST_PAYLOAD))
+    del manifest_payload["machineSpecs"]["driverVersion"]
+
+    # when
+    package_id, install_dir = _run_installer(
+        model_id="workspace/rfdetr-nano",
+        compilation_directory=str(tmp_path / "compilation"),
+        manifest_payload=manifest_payload,
+    )
+
+    # then
+    with open(
+        os.path.join(install_dir, LOCAL_TRT_MANIFEST_FILE), encoding="utf-8"
+    ) as file:
+        manifest = json.load(file)
+    assert "driverVersion" not in manifest["packageManifest"]["machineSpecs"]
+    discovered = discover_local_trt_packages(model_id="workspace/rfdetr-nano")
+    assert [package.package_id for package in discovered] == [package_id]
+    assert discovered[0].environment_requirements.driver_version is None

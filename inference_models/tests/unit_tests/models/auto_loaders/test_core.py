@@ -2501,6 +2501,98 @@ def test_auto_load_cache_rejects_entry_without_trusted_provenance(
     model_access_manager.is_model_package_access_granted.assert_not_called()
 
 
+def _trusted_onnx_cache_entry() -> AutoResolutionCacheEntry:
+    return AutoResolutionCacheEntry(
+        model_id="workspace/alias",
+        cache_model_id="workspace/model/1",
+        canonical_model_id="workspace/model/1",
+        cache_attribution_version=core.CACHE_ATTRIBUTION_VERSION,
+        model_package_id="package",
+        resolved_files=[],
+        model_architecture="yolov8",
+        task_type="object-detection",
+        backend_type=BackendType.ONNX,
+        created_at=datetime.now(),
+        trusted_source=True,
+    )
+
+
+def test_auto_load_cache_skipped_when_local_trt_package_installed_after_entry() -> (
+    None
+):
+    # given
+    cache_entry = _trusted_onnx_cache_entry()
+    auto_resolution_cache = MagicMock()
+    auto_resolution_cache.retrieve.return_value = cache_entry
+    model_access_manager = MagicMock()
+
+    def find_newer_packages(model_id: str, timestamp: float) -> list:
+        assert timestamp == cache_entry.created_at.timestamp()
+        return ["localtrtabc123"] if model_id == "workspace/model/1" else []
+
+    # when
+    with mock.patch.object(
+        core,
+        "find_local_trt_packages_installed_after",
+        side_effect=find_newer_packages,
+    ) as finder_mock:
+        result = attempt_loading_model_with_auto_load_cache(
+            use_auto_resolution_cache=True,
+            auto_resolution_cache=auto_resolution_cache,
+            auto_negotiation_hash="a" * 64,
+            model_access_manager=model_access_manager,
+            model_name_or_path="workspace/alias",
+            model_init_kwargs={},
+            api_key="api-key",
+            allow_loading_dependency_models=True,
+            forwarded_kwargs_values={},
+            allow_untrusted_packages=True,
+        )
+
+    # then - entry is bypassed (full resolution replaces it), not deleted
+    assert result is None
+    assert {call.kwargs["model_id"] for call in finder_mock.call_args_list} == {
+        "workspace/alias",
+        "workspace/model/1",
+    }
+    auto_resolution_cache.invalidate.assert_not_called()
+    model_access_manager.is_model_package_access_granted.assert_not_called()
+
+
+def test_auto_load_cache_not_checked_for_local_trt_packages_when_untrusted_forbidden() -> (
+    None
+):
+    # given - local TRT packages are untrusted, so they could not be selected
+    auto_resolution_cache = MagicMock()
+    auto_resolution_cache.retrieve.return_value = _trusted_onnx_cache_entry()
+
+    # when
+    with mock.patch.object(
+        core,
+        "find_local_trt_packages_installed_after",
+        return_value=["localtrtabc123"],
+    ) as finder_mock, mock.patch.object(
+        core, "_verified_auto_cache_package_dir", return_value=None
+    ) as verification_mock:
+        result = attempt_loading_model_with_auto_load_cache(
+            use_auto_resolution_cache=True,
+            auto_resolution_cache=auto_resolution_cache,
+            auto_negotiation_hash="a" * 64,
+            model_access_manager=MagicMock(),
+            model_name_or_path="workspace/alias",
+            model_init_kwargs={},
+            api_key="api-key",
+            allow_loading_dependency_models=True,
+            forwarded_kwargs_values={},
+            allow_untrusted_packages=False,
+        )
+
+    # then - cached entry is processed as before
+    assert result is None
+    finder_mock.assert_not_called()
+    verification_mock.assert_called_once()
+
+
 def test_auto_load_cache_rejects_dependencies_when_disabled() -> None:
     cache_entry = AutoResolutionCacheEntry(
         model_id="workspace/model/1",
