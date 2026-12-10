@@ -322,12 +322,11 @@ class HFStreamingVideoBase(HFVideoModelBase):
 
         config = self._model.config
         window = max(config.num_maskmem, config.max_object_pointers_in_encoder)
-        oldest_frame = next_frame - window + 1
-
+        expired_frame = next_frame - window
         for outputs in session.output_dict_per_obj.values():
-            tracked = outputs["non_cond_frame_outputs"]
-            for frame_idx in [idx for idx in tracked if idx < oldest_frame]:
-                del tracked[frame_idx]
+            outputs["non_cond_frame_outputs"].pop(expired_frame, None)
+        for tracked_frames in session.frames_tracked_per_obj.values():
+            tracked_frames.pop(expired_frame, None)
 
     def _extract_masks_and_ids(
         self,

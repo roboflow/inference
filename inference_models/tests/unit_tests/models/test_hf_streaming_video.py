@@ -154,13 +154,13 @@ def _make_frames() -> List[np.ndarray]:
 
 def _run(
     tracker: HFStreamingVideoBase, prompts: Dict[int, Dict[str, Any]]
-) -> Tuple[List[torch.Tensor], List[int]]:
+) -> Tuple[List[torch.Tensor], List[Tuple[int, int]]]:
     """Prompt on the frames in ``prompts`` and track on the others.
 
     Returns the raw mask logits and the size of the session state per frame.
     """
     logits: List[torch.Tensor] = []
-    state_sizes: List[int] = []
+    state_sizes: List[Tuple[int, int]] = []
     hook = tracker._model.register_forward_hook(
         lambda _module, _args, output: logits.append(output.pred_masks.clone())
     )
@@ -173,14 +173,14 @@ def _run(
                 )
             else:
                 _, _, state = tracker.track(image=frame, state_dict=state)
-            state_sizes.append(_state_bytes(state[SESSION_KEY]))
+            state_sizes.append(_state_size(state[SESSION_KEY]))
     finally:
         hook.remove()
     return logits, state_sizes
 
 
-def _state_bytes(session: Any) -> int:
-    """Bytes of the distinct tensor buffers in the frames and the model outputs."""
+def _state_size(session: Any) -> Tuple[int, int]:
+    """Bytes of the tensors, and number of tracked frames, that the session keeps."""
     buffers: Dict[int, int] = {}
 
     def visit(value: Any) -> None:
@@ -196,7 +196,8 @@ def _state_bytes(session: Any) -> int:
 
     visit(session.processed_frames)
     visit(session.output_dict_per_obj)
-    return sum(buffers.values())
+    tracked_frames = sum(map(len, session.frames_tracked_per_obj.values()))
+    return sum(buffers.values()), tracked_frames
 
 
 _POINT = {"points": [(40.0, 20.0, True)]}

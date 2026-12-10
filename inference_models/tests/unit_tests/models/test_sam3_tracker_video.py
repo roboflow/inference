@@ -29,6 +29,7 @@ class _FakeSession:
         self.num_frames = 1
         self.processed_frames = {}
         self.output_dict_per_obj = {}
+        self.frames_tracked_per_obj = {}
         self.obj_ids: List[int] = []
         self.boxes_added: List[List[float]] = []
 
