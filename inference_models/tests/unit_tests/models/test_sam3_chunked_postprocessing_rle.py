@@ -16,6 +16,8 @@ from inference_models.models.sam3.chunked_postprocessing import (  # noqa: E402
     _rle_encode,
 )
 
+pytestmark = [pytest.mark.gpu_only, pytest.mark.torch_models]
+
 requires_cuda = pytest.mark.skipif(
     not torch.cuda.is_available(), reason="requires CUDA"
 )

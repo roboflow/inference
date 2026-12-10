@@ -8,6 +8,7 @@ from copy import copy, deepcopy
 from dataclasses import replace
 from threading import Lock, RLock, local
 from typing import Callable, Dict, Generator, List, Optional, Tuple, TypeVar, Union
+from weakref import WeakMethod
 
 import numpy as np
 import torch
@@ -148,6 +149,20 @@ class _CachedTextFeatures:
         return dict(features)
 
 
+def _cache_text_features(backbone: torch.nn.Module) -> None:
+    forward_text = backbone.forward_text
+    try:
+        weak_forward_text = WeakMethod(forward_text)
+    except TypeError:
+        backbone.forward_text = _CachedTextFeatures(forward_text)
+        return
+
+    # a strong reference would keep the backbone alive until a garbage collection pass
+    backbone.forward_text = _CachedTextFeatures(
+        lambda *args, **kwargs: weak_forward_text()(*args, **kwargs)
+    )
+
+
 def _ready_event(features: Dict[str, torch.Tensor]) -> Optional[torch.cuda.Event]:
     device = next(iter(features.values())).device
     if device.type != "cuda":
@@ -240,9 +255,7 @@ class SAM3Torch:
         # same pytest session. Eject it; SAM3 inference paths in this file
         # re-enter autocast in scoped `with` blocks where actually needed.
         _eject_sam3_leaked_bf16_autocast(sam3_model)
-        sam3_model.backbone.forward_text = _CachedTextFeatures(
-            sam3_model.backbone.forward_text
-        )
+        _cache_text_features(sam3_model.backbone)
 
         transform = ComposeAPI(
             transforms=[
