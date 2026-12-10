@@ -2,23 +2,29 @@ import functools
 import inspect
 import threading
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
 import torch
 
 from inference_models.configuration import (
+    AUTO_CUDA_GRAPHS_PER_SHAPE_FOR_TRT_BACKEND_ENV_NAME,
+    DEFAULT_AUTO_CUDA_GRAPHS_PER_SHAPE_FOR_TRT_BACKEND,
     DEFAULT_ENABLE_AUTO_CUDA_GRAPHS_FOR_TRT_BACKEND,
     ENABLE_AUTO_CUDA_GRAPHS_FOR_TRT_BACKEND_ENV_NAME,
 )
 from inference_models.errors import (
     CorruptedModelPackageError,
+    InvalidParameterError,
     MissingDependencyError,
     ModelRuntimeError,
 )
 from inference_models.logger import LOGGER
 from inference_models.models.common.roboflow.model_packages import TRTConfig
-from inference_models.utils.environment import get_boolean_from_env
+from inference_models.utils.environment import (
+    get_boolean_from_env,
+    get_integer_from_env,
+)
 
 try:
     try:
@@ -111,6 +117,9 @@ class TRTCudaGraphState:
     output_buffers: List[torch.Tensor]
     execution_context: trt.IExecutionContext
     consumer_done_event: Optional[torch.cuda.Event] = None
+    # Further graphs captured for the same input shape. Only the state stored
+    # in the cache holds them, so they are evicted together with it.
+    replicas: List["TRTCudaGraphState"] = field(default_factory=list)
 
 
 class TRTCudaGraphCache:
@@ -120,13 +129,25 @@ class TRTCudaGraphCache:
     ``(shape, dtype, device)`` tuples. When the cache exceeds its capacity,
     the least recently used entry is evicted and its GPU resources are released.
 
+    An entry can hold more than one graph for its shape. When an inference call
+    has to split its input into several chunks, because it carries more images
+    than the engine accepts in one batch, the chunks are queued on those graphs
+    and awaited together instead of running one after another on a single graph.
+
     The cache is thread-safe — all mutating operations acquire an internal
     ``threading.RLock``.
 
     Args:
-        capacity: Maximum number of CUDA graphs to store. Each entry holds
-            a dedicated TensorRT execution context and GPU memory buffers,
-            so higher values increase VRAM usage.
+        capacity: Maximum number of input shapes to store. Each graph of an
+            entry holds a dedicated TensorRT execution context and GPU memory
+            buffers, so higher values increase VRAM usage.
+        graphs_per_shape: Maximum number of CUDA graphs captured for one input
+            shape. Graphs beyond the first are captured only when a call splits
+            its input into that many chunks. The default of ``1`` runs the
+            chunks one after another on a single graph.
+
+    Raises:
+        InvalidParameterError: If ``graphs_per_shape`` is lower than 1.
 
     Examples:
         Create a cache and pass it to a model:
@@ -143,21 +164,46 @@ class TRTCudaGraphCache:
         ...     trt_cuda_graph_cache=cache,
         ... )
 
+        Keep up to 8 graphs per shape, for calls that carry several images
+        to an engine built for a batch of one:
+
+        >>> cache = TRTCudaGraphCache(capacity=16, graphs_per_shape=8)
+
     See Also:
         - ``establish_trt_cuda_graph_cache()``: Factory that creates a cache
           based on environment configuration
         - ``infer_from_trt_engine()``: Uses the cache during TRT inference
     """
 
-    def __init__(self, capacity: int):
+    def __init__(self, capacity: int, *, graphs_per_shape: int = 1):
+        if graphs_per_shape < 1:
+            raise InvalidParameterError(
+                message="TRTCudaGraphCache requires `graphs_per_shape` to be at least 1 "
+                f"- received value `{graphs_per_shape}`.",
+                help_url="https://inference-models.roboflow.com/errors/input-validation/#invalidparametererror",
+            )
+
         self._cache: OrderedDict[
             Tuple[Tuple[int, ...], torch.dtype, torch.device], TRTCudaGraphState
         ] = OrderedDict()
         self._capacity = capacity
+        self._graphs_per_shape = graphs_per_shape
         self._state_lock = threading.RLock()
 
+    @property
+    def graphs_per_shape(self) -> int:
+        """Return the maximum number of CUDA graphs kept for one input shape.
+
+        Returns:
+            Number of graphs a single cache entry may hold.
+        """
+        return self._graphs_per_shape
+
     def get_current_size(self) -> int:
-        """Return the number of CUDA graphs currently stored in the cache.
+        """Return the number of entries currently stored in the cache.
+
+        An entry stands for one input shape, whatever the number of graphs
+        captured for it.
 
         Returns:
             Number of cached entries.
@@ -296,10 +342,12 @@ class TRTCudaGraphCache:
                 self._evict(evicted=evicted)
 
     def _evict(self, evicted: TRTCudaGraphState, empty_cuda_cache: bool = True) -> None:
-        del evicted.cuda_graph
-        del evicted.input_buffer
-        del evicted.output_buffers
-        del evicted.execution_context
+        for state in (evicted, *evicted.replicas):
+            del state.cuda_graph
+            del state.input_buffer
+            del state.output_buffers
+            del state.execution_context
+        evicted.replicas.clear()
         if empty_cuda_cache:
             torch.cuda.empty_cache()
 
@@ -317,15 +365,19 @@ def establish_trt_cuda_graph_cache(
     variable is disabled (the default), no cache is created and CUDA graphs
     are not used.
 
+    A cache created here keeps as many graphs per input shape as the
+    ``AUTO_CUDA_GRAPHS_PER_SHAPE_FOR_TRT_BACKEND`` environment variable says
+    (``1`` by default).
+
     This function is typically called inside ``from_pretrained()`` of TRT model
     classes. End users who want explicit control should create a
     ``TRTCudaGraphCache`` themselves and pass it to ``AutoModel.from_pretrained``.
 
     Args:
-        default_cuda_graph_cache_size: Maximum number of CUDA graphs to cache
-            when a new cache is created automatically. Each entry holds a
-            dedicated TensorRT execution context and GPU memory buffers, so
-            higher values increase VRAM usage.
+        default_cuda_graph_cache_size: Maximum number of input shapes to cache
+            when a new cache is created automatically. Each graph of an entry
+            holds a dedicated TensorRT execution context and GPU memory buffers,
+            so higher values increase VRAM usage.
 
         cuda_graph_cache: Optional pre-existing cache instance. When provided,
             it is returned directly and the environment variable is ignored.
@@ -375,8 +427,10 @@ def establish_trt_cuda_graph_cache(
     Note:
         - The environment variable ``ENABLE_AUTO_CUDA_GRAPHS_FOR_TRT_BACKEND``
           defaults to ``False``
-        - When a caller-provided cache is given, the environment variable
-          is not checked
+        - The environment variable ``AUTO_CUDA_GRAPHS_PER_SHAPE_FOR_TRT_BACKEND``
+          defaults to ``1``
+        - When a caller-provided cache is given, the environment variables
+          are not checked
         - CUDA graphs require TensorRT and a CUDA-capable GPU
         - Each cached graph consumes VRAM proportional to the model's
           execution context size
@@ -393,7 +447,17 @@ def establish_trt_cuda_graph_cache(
     )
     if not auto_cuda_graphs_enabled:
         return None
-    return TRTCudaGraphCache(capacity=default_cuda_graph_cache_size)
+
+    graphs_per_shape = get_integer_from_env(
+        variable_name=AUTO_CUDA_GRAPHS_PER_SHAPE_FOR_TRT_BACKEND_ENV_NAME,
+        default=DEFAULT_AUTO_CUDA_GRAPHS_PER_SHAPE_FOR_TRT_BACKEND,
+    )
+    trt_cuda_graph_cache = TRTCudaGraphCache(
+        capacity=default_cuda_graph_cache_size,
+        graphs_per_shape=graphs_per_shape,
+    )
+
+    return trt_cuda_graph_cache
 
 
 def get_trt_engine_inputs_and_outputs(
@@ -479,6 +543,11 @@ def infer_from_trt_engine(
     for improved performance on repeated inference with the same input shape. Each
     graph is keyed by (shape, dtype, device) and stored in the cache. The cache
     itself must be created by the caller (typically in the model class).
+
+    A batch larger than the engine accepts is split into chunks. With a cache
+    that keeps more than one graph per shape (``graphs_per_shape``), the chunks
+    are queued on those graphs, each with its own execution context and CUDA
+    stream, and awaited together; otherwise they run one after another.
 
     When ``trt_cuda_graph_cache`` is ``None``, inference runs through the standard
     TRT execution path using the provided ``context``.
@@ -684,6 +753,21 @@ def _infer_from_trt_engine_with_batch_size_boundaries(
     all_results = []
     for _ in outputs:
         all_results.append([])
+    # A caller that does not synchronize receives the graph's own output buffers
+    # and events. Pooled chunks need clones, so that path keeps a single graph.
+    graph_pool_round = None
+    if (
+        trt_cuda_graph_cache is not None
+        and trt_cuda_graph_cache.graphs_per_shape > 1
+        and synchronize
+    ):
+        graph_pool_round = _TRTCudaGraphPoolRound(
+            trt_cuda_graph_cache,
+            engine=engine,
+            device=device,
+            input_name=input_name,
+            outputs=outputs,
+        )
     for i in range(0, pre_processed_images.shape[0], max_batch_size):
         batch = pre_processed_images[i : i + max_batch_size].contiguous()
         reminder = min_batch_size - batch.shape[0]
@@ -699,21 +783,115 @@ def _infer_from_trt_engine_with_batch_size_boundaries(
                 ),
                 dim=0,
             )
-        results = _execute_trt_engine(
-            pre_processed_images=batch,
-            engine=engine,
-            context=context,
-            device=device,
-            input_name=input_name,
-            outputs=outputs,
-            trt_cuda_graph_cache=trt_cuda_graph_cache,
-            synchronize=synchronize,
-        )
+        if graph_pool_round is not None:
+            results = graph_pool_round.execute(batch)
+        else:
+            results = _execute_trt_engine(
+                pre_processed_images=batch,
+                engine=engine,
+                context=context,
+                device=device,
+                input_name=input_name,
+                outputs=outputs,
+                trt_cuda_graph_cache=trt_cuda_graph_cache,
+                synchronize=synchronize,
+            )
         if reminder > 0:
             results = [r[:-reminder] for r in results]
         for partial_result, all_result_element in zip(results, all_results):
             all_result_element.append(partial_result)
+    if graph_pool_round is not None:
+        graph_pool_round.synchronize()
     return [torch.cat(e, dim=0).contiguous() for e in all_results]
+
+
+class _TRTCudaGraphPoolRound:
+    """Queue the chunks of one inference call on the pooled CUDA graphs.
+
+    Chunks of one shape go to the graphs of that shape in turn, and a graph
+    that is missing is captured from the chunk that first needs it. Replays
+    do not wait for each other, so ``synchronize()`` must run before the
+    results are read.
+    """
+
+    def __init__(
+        self,
+        trt_cuda_graph_cache: TRTCudaGraphCache,
+        *,
+        engine: trt.ICudaEngine,
+        device: torch.device,
+        input_name: str,
+        outputs: List[str],
+    ) -> None:
+        self._trt_cuda_graph_cache = trt_cuda_graph_cache
+        self._engine = engine
+        self._device = device
+        self._input_name = input_name
+        self._outputs = outputs
+        self._chunks_seen: Dict[
+            Tuple[Tuple[int, ...], torch.dtype, torch.device], int
+        ] = {}
+        self._pending_states: Dict[int, TRTCudaGraphState] = {}
+
+    def execute(self, pre_processed_images: torch.Tensor) -> List[torch.Tensor]:
+        cache_key = (
+            tuple(pre_processed_images.shape),
+            pre_processed_images.dtype,
+            self._device,
+        )
+        chunk_index = self._chunks_seen.get(cache_key, 0)
+        self._chunks_seen[cache_key] = chunk_index + 1
+        graph_index = chunk_index % self._trt_cuda_graph_cache.graphs_per_shape
+
+        if cache_key not in self._trt_cuda_graph_cache:
+            results, trt_cuda_graph_state = self._capture(pre_processed_images)
+            self._trt_cuda_graph_cache[cache_key] = trt_cuda_graph_state
+            return results
+
+        first_graph_state = self._trt_cuda_graph_cache[cache_key]
+        graph_states = [first_graph_state, *first_graph_state.replicas]
+        if graph_index >= len(graph_states):
+            results, trt_cuda_graph_state = self._capture(pre_processed_images)
+            first_graph_state.replicas.append(trt_cuda_graph_state)
+            return results
+
+        trt_cuda_graph_state = graph_states[graph_index]
+        results = _replay_cuda_graph(
+            pre_processed_images,
+            trt_cuda_graph_state=trt_cuda_graph_state,
+            device=self._device,
+            clone_outputs=True,
+        )
+        self._pending_states[id(trt_cuda_graph_state)] = trt_cuda_graph_state
+
+        return results
+
+    def synchronize(self) -> None:
+        # A capture waits for its own stream, so only replays are still pending.
+        for trt_cuda_graph_state in self._pending_states.values():
+            trt_cuda_graph_state.cuda_stream.synchronize()
+        self._pending_states.clear()
+
+    def _capture(
+        self, pre_processed_images: torch.Tensor
+    ) -> Tuple[List[torch.Tensor], TRTCudaGraphState]:
+        # Storing a new entry can evict another one, whose graphs must not be
+        # released while they still run. Captures are rare, so every one of
+        # them waits for the replays queued so far.
+        self.synchronize()
+        LOGGER.debug(
+            "Capturing pooled CUDA graph for shape %s",
+            tuple(pre_processed_images.shape),
+        )
+        captured = _capture_cuda_graph(
+            pre_processed_images=pre_processed_images,
+            engine=self._engine,
+            device=self._device,
+            input_name=self._input_name,
+            outputs=self._outputs,
+        )
+
+        return captured
 
 
 def _execute_trt_engine(
@@ -751,53 +929,14 @@ def _execute_trt_engine(
 
         else:
             trt_cuda_graph_state = trt_cuda_graph_cache[cache_key]
-            stream = trt_cuda_graph_state.cuda_stream
-            # The caller stream may own readiness waits without a tensor event.
-            # Preserve those dependencies before copying or replaying on this stream.
-            stream.wait_stream(torch.cuda.current_stream(device))
-            pre_processed_images.record_stream(stream)
-            consumer_done = trt_cuda_graph_state.consumer_done_event
-            if consumer_done is not None:
-                stream.wait_event(consumer_done)
-            input_ready = getattr(pre_processed_images, "_trt_ready_event", None)
-            with torch.cuda.stream(stream):
-                if input_ready is not None:
-                    stream.wait_event(input_ready)
-                if (
-                    trt_cuda_graph_state.input_buffer.data_ptr()
-                    != pre_processed_images.data_ptr()
-                ):
-                    trt_cuda_graph_state.input_buffer.copy_(pre_processed_images)
-                    input_consumed_event = torch.cuda.Event()
-                    input_consumed_event.record(stream)
-                    pre_processed_images._trt_consumed_event = (  # type: ignore[attr-defined]
-                        input_consumed_event
-                    )
-                trt_cuda_graph_state.cuda_graph.replay()
-                if (
-                    trt_cuda_graph_state.input_buffer.data_ptr()
-                    == pre_processed_images.data_ptr()
-                ):
-                    input_consumed_event = torch.cuda.Event()
-                    input_consumed_event.record(stream)
-                    pre_processed_images._trt_consumed_event = (  # type: ignore[attr-defined]
-                        input_consumed_event
-                    )
-                if synchronize:
-                    results = [
-                        buf.clone() for buf in trt_cuda_graph_state.output_buffers
-                    ]
-                else:
-                    results = list(trt_cuda_graph_state.output_buffers)
-                produce_event = torch.cuda.Event()
-                produce_event.record(stream)
-            if synchronize:
-                stream.synchronize()
-            _attach_trt_graph_metadata(
-                results=results,
+            results = _replay_cuda_graph(
+                pre_processed_images,
                 trt_cuda_graph_state=trt_cuda_graph_state,
-                produce_event=produce_event,
+                device=device,
+                clone_outputs=synchronize,
             )
+            if synchronize:
+                trt_cuda_graph_state.cuda_stream.synchronize()
             return results
 
     else:
@@ -832,6 +971,61 @@ def _execute_trt_engine(
                 help_url="https://inference-models.roboflow.com/errors/models-runtime/#modelruntimeerror",
             )
         return results
+
+
+def _replay_cuda_graph(
+    pre_processed_images: torch.Tensor,
+    *,
+    trt_cuda_graph_state: TRTCudaGraphState,
+    device: torch.device,
+    clone_outputs: bool,
+) -> List[torch.Tensor]:
+    """Queue one replay of a captured graph on its stream, without waiting for it."""
+    stream = trt_cuda_graph_state.cuda_stream
+    # The caller stream may own readiness waits without a tensor event.
+    # Preserve those dependencies before copying or replaying on this stream.
+    stream.wait_stream(torch.cuda.current_stream(device))
+    pre_processed_images.record_stream(stream)
+    consumer_done = trt_cuda_graph_state.consumer_done_event
+    if consumer_done is not None:
+        stream.wait_event(consumer_done)
+    input_ready = getattr(pre_processed_images, "_trt_ready_event", None)
+    with torch.cuda.stream(stream):
+        if input_ready is not None:
+            stream.wait_event(input_ready)
+        if (
+            trt_cuda_graph_state.input_buffer.data_ptr()
+            != pre_processed_images.data_ptr()
+        ):
+            trt_cuda_graph_state.input_buffer.copy_(pre_processed_images)
+            input_consumed_event = torch.cuda.Event()
+            input_consumed_event.record(stream)
+            pre_processed_images._trt_consumed_event = (  # type: ignore[attr-defined]
+                input_consumed_event
+            )
+        trt_cuda_graph_state.cuda_graph.replay()
+        if (
+            trt_cuda_graph_state.input_buffer.data_ptr()
+            == pre_processed_images.data_ptr()
+        ):
+            input_consumed_event = torch.cuda.Event()
+            input_consumed_event.record(stream)
+            pre_processed_images._trt_consumed_event = (  # type: ignore[attr-defined]
+                input_consumed_event
+            )
+        if clone_outputs:
+            results = [buf.clone() for buf in trt_cuda_graph_state.output_buffers]
+        else:
+            results = list(trt_cuda_graph_state.output_buffers)
+        produce_event = torch.cuda.Event()
+        produce_event.record(stream)
+    _attach_trt_graph_metadata(
+        results=results,
+        trt_cuda_graph_state=trt_cuda_graph_state,
+        produce_event=produce_event,
+    )
+
+    return results
 
 
 def _capture_cuda_graph(

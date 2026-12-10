@@ -139,6 +139,43 @@ default is **8–16 entries**. Consider:
   you expect, or quantize to powers of two and set `capacity=4–5`.
 - **Memory-constrained environments**: lower the capacity to reduce VRAM usage.
 
+## Sending Several Images to a Fixed-Batch Engine
+
+An engine built for a fixed batch size receives a larger batch in chunks. By default the chunks run one
+after another on the single graph captured for their shape, and each one is awaited before the next starts.
+
+A cache can keep more than one graph per shape. The chunks of a call are then queued on those graphs -
+each with its own TensorRT execution context, CUDA stream and buffers - and awaited together, so the GPU
+works on several chunks at once. Every chunk still runs through the same engine.
+
+Set the number of graphs per shape with the `AUTO_CUDA_GRAPHS_PER_SHAPE_FOR_TRT_BACKEND` environment
+variable, next to the one that enables CUDA graphs:
+
+```bash
+export ENABLE_AUTO_CUDA_GRAPHS_FOR_TRT_BACKEND=True
+export AUTO_CUDA_GRAPHS_PER_SHAPE_FOR_TRT_BACKEND=8
+```
+
+or on a cache you create yourself:
+
+```python
+cache = TRTCudaGraphCache(capacity=16, graphs_per_shape=8)
+```
+
+Things to keep in mind:
+
+- The default is `1`: chunks run one after another on one graph.
+- Graphs beyond the first are captured on demand. A call split into `n` chunks captures up to
+  `min(n, graphs_per_shape)` graphs, and the call that captures them pays the capture cost.
+- Each graph holds its own execution context and buffers, so VRAM grows with the number of graphs
+  captured for a shape. `capacity` counts shapes, not graphs, and evicting an entry releases all of its graphs.
+- Calls that fit in one engine batch use a single graph, whatever the setting.
+- PyTorch reuses CUDA streams once a process has asked for more than its pool holds (32 per device at
+  the time of writing). Graphs beyond that share a stream and run in turn on it.
+- Calls that do not wait for the engine (`synchronize=False` in `infer_from_trt_engine`, as in the
+  asynchronous forward pass of RF-DETR instance segmentation) receive the output buffers of the graph
+  itself, so they keep a single graph per shape.
+
 ## Disabling CUDA Graphs Per Call
 
 Even with a cache configured, you can bypass CUDA graphs for individual forward passes using the
