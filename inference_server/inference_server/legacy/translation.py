@@ -1674,6 +1674,12 @@ def _repack_text_segmentation(
     keep_rle = response_format == "rle" and not (
         nms_iou_threshold is not None and prompts
     )
+    if nms_iou_threshold is not None and prompts:
+        response = _repack_text_segmentation_with_rle_nms(
+            prompt_outputs, prompts, request, response_format, nms_iou_threshold
+        )
+        if response is not None:
+            return response
     decoded: List[Tuple[int, Any, List[float]]] = []
     for output in prompt_outputs:
         index = int(output.get("prompt_index", len(decoded)))
@@ -1775,6 +1781,138 @@ def _repack_text_segmentation_with_nms(
             )
         )
     return Sam3SegmentationResponse(prompt_results=prompt_results, time=0.0)
+
+
+_SAM3_RLE_NMS_MIN_PIXELS_PER_CHAR = 64
+
+
+def _repack_text_segmentation_with_rle_nms(
+    prompt_outputs: List[dict],
+    prompts: List[Any],
+    request: Any,
+    response_format: Any,
+    nms_iou_threshold: Any,
+) -> Optional[Sam3SegmentationResponse]:
+    if (response_format or "polygon") not in ("polygon", "json", "rle"):
+        return None
+    parsed_outputs = []
+    for output in prompt_outputs:
+        raw_masks = output.get("masks")
+        if raw_masks is None:
+            raw_masks = []
+        if not isinstance(raw_masks, list):
+            return None
+        parsed = [_canonical_coco_rle(mask) for mask in raw_masks]
+        if any(mask is None for mask in parsed):
+            return None
+        parsed_outputs.append(parsed)
+    sizes = {tuple(rle["size"]) for parsed in parsed_outputs for rle in parsed}
+    if len(sizes) > 1:
+        return None
+    decoded = []
+    for output, parsed in zip(prompt_outputs, parsed_outputs):
+        index = int(output.get("prompt_index", len(decoded)))
+        scores = [float(score) for score in output.get("scores", [])]
+        decoded.append((index, parsed, scores))
+    nms_iou_threshold = float(nms_iou_threshold)
+    default_threshold = float(getattr(request, "output_prob_thresh", None) or 0.5)
+    collected = []
+    for index, parsed, scores in decoded:
+        prompt = prompts[index] if index < len(prompts) else None
+        prompt_threshold = getattr(prompt, "output_prob_thresh", None)
+        if prompt_threshold is None:
+            prompt_threshold = default_threshold
+        for mask, score in zip(parsed, scores):
+            if score >= prompt_threshold:
+                collected.append((index, mask, float(score)))
+    if collected:
+        keep = _nms_greedy_pycocotools_rles(
+            [rle for _, rle, _ in collected],
+            np.array([score for _, _, score in collected]),
+            nms_iou_threshold,
+        )
+        collected = [collected[i] for i in range(len(collected)) if keep[i]]
+    regrouped: Dict[int, List[Tuple[dict, float]]] = {
+        i: [] for i in range(len(prompts))
+    }
+    for index, mask, score in collected:
+        regrouped[index].append((mask, score))
+    prompt_results = []
+    for index, prompt in enumerate(prompts):
+        predictions = [
+            _sam3_rle_prediction(rle, score, response_format)
+            for rle, score in regrouped.get(index, [])
+        ]
+        prompt_results.append(
+            Sam3PromptResult(
+                prompt_index=index,
+                echo=_sam3_prompt_echo(index, prompt),
+                predictions=predictions,
+            )
+        )
+    return Sam3SegmentationResponse(prompt_results=prompt_results, time=0.0)
+
+
+def _canonical_coco_rle(mask: Any) -> Optional[dict]:
+    from pycocotools import mask as mask_utils
+
+    if not isinstance(mask, dict) or "size" not in mask or "counts" not in mask:
+        return None
+    size, counts = mask["size"], mask["counts"]
+    if not isinstance(size, (list, tuple)) or len(size) != 2:
+        return None
+    if not all(isinstance(v, (int, np.integer)) for v in size):
+        return None
+    height, width = int(size[0]), int(size[1])
+    if height <= 0 or width <= 0 or height * width >= 2**32:
+        return None
+    if not isinstance(counts, (str, bytes)):
+        return None
+    if len(counts) * _SAM3_RLE_NMS_MIN_PIXELS_PER_CHAR >= height * width:
+        return None
+    try:
+        if isinstance(counts, str):
+            counts = counts.encode("utf-8")
+        runs = _coco_rle_runs(counts, height * width)
+        if runs is None or not np.all(runs[1:] > 0):
+            return None
+        canonical = mask_utils.frPyObjects(
+            {"size": [height, width], "counts": runs.tolist()}, height, width
+        )
+    except Exception:
+        return None
+    if canonical["counts"] != counts:
+        return None
+    return {"size": [height, width], "counts": counts}
+
+
+def _sam3_rle_prediction(
+    rle: dict, score: float, response_format: Any
+) -> Sam3SegmentationPrediction:
+    if response_format == "rle":
+        return Sam3SegmentationPrediction(
+            masks=_passthrough_rle(rle), confidence=float(score), format="rle"
+        )
+    return Sam3SegmentationPrediction(
+        masks=[polygon.tolist() for polygon in _rle_mask_to_multipoly(rle)],
+        confidence=float(score),
+        format="polygon",
+    )
+
+
+def _rle_mask_to_multipoly(rle: dict) -> List[np.ndarray]:
+    from pycocotools import mask as mask_utils
+
+    height, width = rle["size"]
+    bbox = _rle_support_bbox(rle, height, width)
+    if bbox is None:
+        return masks2multipoly(mask_utils.decode(rle)[None])[0]
+    x, y, w, h = bbox
+    if w == 0:
+        return [np.zeros((0, 2), dtype=np.float32)]
+    runs = _coco_rle_runs(rle["counts"], height * width)
+    roi = _decode_coco_rle_roi(runs, height, x, y, w, h)
+    return _mask2multipoly(roi, offset=(x, y))
 
 
 def _sam3_prompt_echo(index: int, prompt: Any) -> Sam3PromptEcho:
