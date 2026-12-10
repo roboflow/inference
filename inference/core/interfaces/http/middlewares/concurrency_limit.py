@@ -161,18 +161,22 @@ class ConcurrencyLimitMiddleware:
     async def _wait_for_slot(self) -> bool:
         """Acquire a slot like ``_acquire_slot`` and record the wait.
 
-        If recording raises after the slot was acquired, the slot is released
-        before the error propagates, so a failing metrics write cannot leak it.
+        A request counts as queued only while it waits: no slot was free and
+        the queue timeout is positive. If recording raises after the slot was
+        acquired, the slot is released before the error propagates, so a
+        failing metrics write cannot leak it.
         """
         started = time.monotonic()
         outcome = "cancelled"
-        self._metrics.queued.inc()
+        waits = self._semaphore.locked() and self._queue_timeout > 0
+        if waits:
+            self._metrics.queued.inc()
         try:
             acquired = await self._acquire_slot()
             outcome = "acquired" if acquired else "rejected"
         finally:
             try:
-                self._record_wait(outcome=outcome, started=started)
+                self._record_wait(outcome=outcome, started=started, waited=waits)
             except BaseException:
                 if outcome == "acquired":
                     self._semaphore.release()
@@ -180,8 +184,9 @@ class ConcurrencyLimitMiddleware:
 
         return acquired
 
-    def _record_wait(self, outcome: str, started: float) -> None:
-        self._metrics.queued.dec()
+    def _record_wait(self, outcome: str, started: float, waited: bool) -> None:
+        if waited:
+            self._metrics.queued.dec()
         self._metrics.queue_wait.labels(outcome=outcome).observe(
             time.monotonic() - started
         )
@@ -200,12 +205,13 @@ class ConcurrencyLimitMiddleware:
         return is_exempt
 
     async def _acquire_slot(self) -> bool:
-        if self._queue_timeout <= 0:
-            if self._semaphore.locked():
-                return False
-
+        if not self._semaphore.locked():
+            # Returns without suspending, so a free slot is taken inline.
             await self._semaphore.acquire()
             return True
+
+        if self._queue_timeout <= 0:
+            return False
 
         acquisition = asyncio.ensure_future(self._semaphore.acquire())
         try:

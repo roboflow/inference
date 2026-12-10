@@ -577,14 +577,50 @@ async def test_failed_metric_write_after_acquiring_releases_slot(
 ) -> None:
     registry = CollectorRegistry()
     metrics = ConcurrencyLimitMetrics(registry)
-    target, method = write_target(metrics=metrics, write=write)
-    fail_once(monkeypatch, target=target, method=method)
     gate = Gate()
-    app = build_app(gate, queue_timeout=0, limit=1, metrics=metrics)
+    app = build_app(gate, queue_timeout=5, metrics=metrics)
     async with client_for(app) as client:
-        failed = await client.get("/quick")
+        tasks = await fill_slots(client, gate, LIMIT)
+        waiter = asyncio.ensure_future(client.get("/quick"))
+        await wait_until_queued(registry, count=1)
+        target, method = write_target(metrics=metrics, write=write)
+        fail_once(monkeypatch, target=target, method=method)
+        gate.release.set()
+        held = await asyncio.gather(*tasks)
+        failed = await waiter
         next_response = await client.get("/quick")
 
+    assert [r.status_code for r in held] == [200] * LIMIT
     assert failed.status_code == 500
     assert next_response.status_code == 200
     assert sample(registry, "inference_requests_in_flight") == 0
+
+
+@pytest.mark.asyncio
+async def test_metrics_count_queued_only_when_no_slot_is_free(monkeypatch) -> None:
+    registry = CollectorRegistry()
+    metrics = ConcurrencyLimitMetrics(registry)
+    queued_increments = []
+    original_inc = metrics.queued.inc
+
+    def counting_inc(*args, **kwargs):
+        queued_increments.append(sample(registry, "inference_requests_in_flight"))
+        return original_inc(*args, **kwargs)
+
+    monkeypatch.setattr(metrics.queued, "inc", counting_inc)
+    gate = Gate()
+    app = build_app(gate, queue_timeout=5, metrics=metrics)
+    async with client_for(app) as client:
+        tasks = await fill_slots(client, gate, LIMIT)
+
+        assert queued_increments == []
+        assert sample(registry, "inference_requests_in_flight") == LIMIT
+
+        waiter = asyncio.ensure_future(client.get("/quick"))
+        await wait_until_queued(registry, count=1)
+        gate.release.set()
+        responses = await asyncio.gather(waiter, *tasks)
+
+    assert [r.status_code for r in responses] == [200] * (LIMIT + 1)
+    assert queued_increments == [LIMIT]
+    assert sample(registry, "inference_requests_queued") == 0
