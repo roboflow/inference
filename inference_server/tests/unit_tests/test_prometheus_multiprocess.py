@@ -9,9 +9,11 @@ import json
 import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
-from typing import Dict, List
+from typing import Callable, Dict, Iterator, List
 
+import pytest
 from prometheus_client.parser import text_string_to_metric_families
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[2]
@@ -103,6 +105,9 @@ def test_metrics_add_up_every_worker(tmp_path: Path) -> None:
     assert "python_gc_objects_collected" in family_names
 
 
+# Seconds a holding worker gets to start serving its request.
+READY_TIMEOUT = 120
+
 WORKER_SCRIPT = """
 import json
 import sys
@@ -161,18 +166,40 @@ def _worker_env(multiprocess_dir: Path) -> Dict[str, str]:
     return env
 
 
-def _start_holding_worker(limit: int, multiprocess_dir: Path) -> subprocess.Popen:
-    worker = subprocess.Popen(
-        [sys.executable, "-c", WORKER_SCRIPT, json.dumps(limit)],
-        cwd=PACKAGE_ROOT,
-        env=_worker_env(multiprocess_dir),
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        text=True,
-    )
-    assert worker.stdout.readline() == "holding\n"
+@pytest.fixture
+def start_holding_worker() -> Iterator[Callable[[int, Path], subprocess.Popen]]:
+    workers = []
 
-    return worker
+    def start(limit: int, multiprocess_dir: Path) -> subprocess.Popen:
+        worker = subprocess.Popen(
+            [sys.executable, "-c", WORKER_SCRIPT, json.dumps(limit)],
+            cwd=PACKAGE_ROOT,
+            env=_worker_env(multiprocess_dir),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        # Registered before the readiness wait, so teardown kills it if that fails.
+        workers.append(worker)
+        _wait_until_holding(worker)
+
+        return worker
+
+    yield start
+    for worker in workers:
+        worker.kill()
+        worker.wait()
+
+
+def _wait_until_holding(worker: subprocess.Popen) -> None:
+    lines = []
+    reader = threading.Thread(
+        target=lambda: lines.append(worker.stdout.readline()), daemon=True
+    )
+    reader.start()
+    reader.join(timeout=READY_TIMEOUT)
+
+    assert lines == ["holding\n"], "the worker never started holding a request"
 
 
 def _scrape_gauges(multiprocess_dir: Path) -> Dict[str, float]:
@@ -206,23 +233,17 @@ def _concurrency_gauges(exposition: str) -> Dict[str, float]:
     return gauges
 
 
-def test_concurrency_gauges_add_up_live_workers_only(tmp_path: Path) -> None:
+def test_concurrency_gauges_add_up_live_workers_only(
+    tmp_path: Path, start_holding_worker
+) -> None:
     multiprocess_dir = tmp_path / "prometheus"
     multiprocess_dir.mkdir()
-    workers = [
-        _start_holding_worker(limit, multiprocess_dir=multiprocess_dir)
-        for limit in (2, 3)
-    ]
-    try:
-        both_alive = _scrape_gauges(multiprocess_dir)
-        # A crashed worker never cleans up after itself.
-        workers[0].kill()
-        workers[0].wait()
-        one_alive = _scrape_gauges(multiprocess_dir)
-    finally:
-        for worker in workers:
-            worker.kill()
-            worker.wait()
+    workers = [start_holding_worker(limit, multiprocess_dir) for limit in (2, 3)]
+    both_alive = _scrape_gauges(multiprocess_dir)
+    # A crashed worker never cleans up after itself.
+    workers[0].kill()
+    workers[0].wait()
+    one_alive = _scrape_gauges(multiprocess_dir)
 
     assert both_alive == {
         "inference_concurrency_limit": 5.0,
@@ -270,18 +291,25 @@ with TestClient(app) as client:
 """
 
 
-def _start_dead_worker_files(multiprocess_dir: Path) -> int:
-    worker = _start_holding_worker(2, multiprocess_dir=multiprocess_dir)
+def _start_dead_worker_files(
+    multiprocess_dir: Path,
+    start_holding_worker: Callable[[int, Path], subprocess.Popen],
+) -> int:
+    worker = start_holding_worker(2, multiprocess_dir)
     worker.kill()
     worker.wait()
 
     return worker.pid
 
 
-def test_worker_reusing_a_dead_worker_pid_starts_from_zero(tmp_path: Path) -> None:
+def test_worker_reusing_a_dead_worker_pid_starts_from_zero(
+    tmp_path: Path, start_holding_worker
+) -> None:
     multiprocess_dir = tmp_path / "prometheus"
     multiprocess_dir.mkdir()
-    dead_pid = _start_dead_worker_files(multiprocess_dir)
+    dead_pid = _start_dead_worker_files(
+        multiprocess_dir, start_holding_worker=start_holding_worker
+    )
     (dead_gauge_file,) = multiprocess_dir.glob(f"gauge_livesum_{dead_pid}.db")
     completed = subprocess.run(
         [sys.executable, "-c", REUSED_PID_SCRIPT, str(dead_gauge_file)],
