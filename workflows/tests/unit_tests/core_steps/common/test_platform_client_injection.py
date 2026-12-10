@@ -33,6 +33,10 @@ PROXY_BLOCKS = [
     (".models.foundation.google_gemini.v5", "GoogleGeminiBlockV5"),
     (".models.foundation.google_gemini.v6", "GoogleGeminiBlockV6"),
     (".models.foundation.google_gemini.v7", "GoogleGeminiBlockV7"),
+    (
+        ".models.foundation.google_gemini_segmentation_map.v1",
+        "GoogleGeminiSegmentationMapBlockV1",
+    ),
     (".models.foundation.anthropic_claude.v3", "AnthropicClaudeBlockV3"),
     (".models.foundation.anthropic_claude.v4", "AnthropicClaudeBlockV4"),
     (".models.foundation.anthropic_claude.v5", "AnthropicClaudeBlockV5"),

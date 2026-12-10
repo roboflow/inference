@@ -19,6 +19,7 @@ for contributor and maintainer responsibilities.
 ### Added
 
 - Python 3.14 support: `requires-python` is now `>=3.11,<3.15`.
+- Google Gemini Segmentation Map (`roboflow_core/google_gemini_segmentation_map@v1`) segments instances with a Gemini image model, Nano Banana 3 (`gemini-nano-banana-3`). For each class it sends the image with the required `prompt` input, every `{class_name}` in it replaced by the class, and reads the image the model answers with as an instance map (black background, one color per instance) into RLE instance masks. The block adds no instructions of its own, and no output, error or log line carries the prompt or the model's words. An answer in words gives a class no masks; an answer with neither an image nor words is asked for once more, then sets `error_status`. Requests go through Roboflow's Gemini proxy with `rf_key:account`, or straight to Google with a Google AI API key; image output tokens are reported apart, in `image_output_tokens`.
 
 ### Changed
 

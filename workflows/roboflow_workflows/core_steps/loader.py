@@ -603,6 +603,9 @@ from roboflow_workflows.core_steps.models.foundation.google_gemini.v6 import (
 from roboflow_workflows.core_steps.models.foundation.google_gemini.v7 import (
     GoogleGeminiBlockV7,
 )
+from roboflow_workflows.core_steps.models.foundation.google_gemini_segmentation_map.v1 import (
+    GoogleGeminiSegmentationMapBlockV1,
+)
 from roboflow_workflows.core_steps.models.foundation.google_gemma.v1 import (
     GoogleGemmaBlockV1,
 )
@@ -2002,6 +2005,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         GoogleGeminiBlockV5,
         GoogleGeminiBlockV6,
         GoogleGeminiBlockV7,
+        GoogleGeminiSegmentationMapBlockV1,
         GoogleVisionOCRBlockV1,
         GridVisualizationBlockV1,
         HaloVisualizationBlockV1,
