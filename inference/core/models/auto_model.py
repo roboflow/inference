@@ -8,7 +8,8 @@ from inference_models import AutoModel as InferenceModelsAutoModel
 def _resolve_aliases_in_overrides(
     overrides: Dict[str, Dict[str, Any]],
 ) -> Dict[str, Dict[str, Any]]:
-    # Adapters hand over model IDs with aliases already resolved, so the mapping is keyed the same way.
+    # Keys are stored as resolved model IDs. Most adapters hand over the model ID as requested
+    # (alias included), hence `AutoModel.from_pretrained(...)` resolves the alias for the lookup.
     return {
         resolve_roboflow_model_alias(model_id=model_id): parameters
         for model_id, parameters in overrides.items()
@@ -41,7 +42,10 @@ class AutoModel(InferenceModelsAutoModel):
         2. `MODELS_AUTO_NEGOTIATION_OVERRIDES` entry for the model.
         3. `kwargs` - explicit asks of whoever requested the model load.
         """
-        overrides = _OVERRIDES_BY_RESOLVED_MODEL_ID.get(model_id_or_path, {})
+        # alias is resolved for the lookup only - the model ID is forwarded as given
+        overrides = _OVERRIDES_BY_RESOLVED_MODEL_ID.get(
+            resolve_roboflow_model_alias(model_id=model_id_or_path), {}
+        )
         return super().from_pretrained(
             model_id_or_path=model_id_or_path,
             **{"backend": backend, **overrides, **kwargs},

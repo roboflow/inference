@@ -1770,6 +1770,12 @@ else:
 # Supported parameters: `backend`, `quantization`, `model_package_id`. Invalid value stops
 # the server at start. Precedence, weakest first: server-wide defaults (including
 # `DISABLED_INFERENCE_MODELS_BACKENDS`), this variable, explicit arguments of a model load.
+# An override `backend` is used even if that backend is listed in
+# `DISABLED_INFERENCE_MODELS_BACKENDS`. A `model_package_id` override loads exactly that
+# package; `backend`, `quantization` and `DISABLED_INFERENCE_MODELS_BACKENDS` are not
+# checked against it.
+# Keys for Perception Encoder must use `perception-encoder/...` - the `perception_encoder/`
+# prefix is renamed in the adapter, not through the alias table.
 MODELS_AUTO_NEGOTIATION_OVERRIDES = {}
 if os.getenv("MODELS_AUTO_NEGOTIATION_OVERRIDES"):
     # imported only on demand - validation needs `inference-models` enums

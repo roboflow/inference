@@ -87,6 +87,10 @@ if not DISABLED_INFERENCE_MODELS_BACKENDS.issubset(VALID_INFERENCE_MODELS_BACKEN
 # {"yolov8n-640": {"backend": ["onnx"]}, "my-project/3": {"model_package_id": "abc"}}
 # An invalid value fails the import. Precedence, weakest first: load defaults
 # (DISABLED_INFERENCE_MODELS_BACKENDS included), this variable, explicit load kwargs.
+# An override `backend` is used even if that backend is listed in
+# DISABLED_INFERENCE_MODELS_BACKENDS. A `model_package_id` override loads exactly
+# that package; `backend`, `quantization` and DISABLED_INFERENCE_MODELS_BACKENDS
+# are not checked against it.
 class ModelAutoNegotiationOverrides(BaseModel):
     """Auto-negotiation parameters an operator may set for a single model.
 

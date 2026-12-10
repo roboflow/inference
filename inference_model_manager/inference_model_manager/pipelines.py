@@ -168,6 +168,10 @@ def with_load_defaults(model_id: str, load_kwargs: dict) -> dict:
     is set. Also applies the ``MODELS_AUTO_NEGOTIATION_OVERRIDES`` entry for
     ``model_id``. Precedence, weakest first: load defaults, that entry, values
     already present in ``load_kwargs``.
+    A ``backend`` taken from that entry is used even if listed in
+    ``disabled_backends``: both are sent, and ``inference_models``
+    (``auto_loaders/core.py``) applies ``disabled_backends`` only when
+    ``backend is None``.
 
     Args:
         model_id: Identifier of the model about to be loaded.
