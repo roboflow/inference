@@ -66,8 +66,11 @@ reads the same contract, so both paths cut identical clips.
 }
 ```
 
-Record the geometry used during training. Each clip contains `clip_frames`
-consecutive source frames. A new clip starts every `stride_frames` frames.
+By default the encoder reads every frame. If training used a fixed sampling rate,
+record it in `sample_fps`. At each sampling time the reader uses the first frame
+at or after that time, or the last frame if the video ends first. Each clip contains
+`clip_frames` frames from that sequence. A new clip starts every `stride_frames`
+frames. Predictions always refer to frames in the original video.
 The decoder stretches each frame to a square with side `frame_side` using the
 recorded resize method. Version 1 packages that omit `frame_side` use 224 pixels.
 

@@ -70,12 +70,11 @@ DENSE_CLIP_RESIZE_METHODS = ("tensor_bilinear_noaa", "pil_bilinear")
 
 @dataclass(frozen=True)
 class DenseClipSampling:
-    """Overlapping clips cut from every decoded frame of a finite video.
+    """Overlapping clips cut from a finite video.
 
-    A temporal detector does not sample a clip at a rate. It reads the file's
-    own frame grid: each clip holds ``clip_frames`` consecutive source frames
-    and clips start ``stride_frames`` apart, so the reader has to decode every
-    frame and cannot seek. A trailing run too short for a clip is not encoded.
+    Without ``sample_fps``, the encoder reads every frame in order. With a
+    rate, it reads one frame per sampling time. Window length and spacing
+    count those sampled frames. A trailing partial window is discarded.
 
     ``frame_side`` is the square side each frame is stretched to and
     ``resize`` names the interpolation training used, one of
@@ -93,10 +92,11 @@ class DenseClipSampling:
     resize: str
     max_clips: int
     clips_per_batch: int = 1
+    sample_fps: Optional[float] = None
 
     @property
     def max_frames(self) -> int:
-        """The most source frames a video may hold."""
+        """The most frames the encoder input may hold after sampling."""
         return self.clip_frames + self.max_clips * self.stride_frames - 1
 
 
@@ -202,7 +202,6 @@ class ActionRecognitionContract:
 
 
 class ActionRecognitionModel(ABC):
-
     span_semantics = "instances"
     confidence_threshold = None
     supports_confidence: bool = False

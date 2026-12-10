@@ -1,11 +1,4 @@
-"""Read a finite video on its native frame grid and cut it into dense clips.
-
-A temporal detector reads every decoded frame in presentation order, so this
-reader never seeks or samples. It retains the pixels of one clip and every
-frame's time, which is what maps the detector's answer back onto source frames.
-The clip geometry comes from the model's ``DenseClipSampling``, so the same
-reader serves a model in process and a gateway decoding on a worker's behalf.
-"""
+"""Read bounded batches of overlapping clips and retain the original video timestamps."""
 
 import math
 from collections import deque
@@ -30,6 +23,7 @@ from inference_models.models.base.action_recognition import (
 
 # The largest frame decoded, which is DCI 4K. A frame is stretched to the
 # model's side straight away, so this bounds one decoded frame, not a clip.
+MAX_SOURCE_FRAMES = 16_399
 MAX_FRAME_PIXELS = 4096 * 2160
 _CONTAINER_FORMATS = "mov,matroska,webm,avi,mpeg,mpegts"
 _DECODER_THREADS = 2
@@ -71,6 +65,12 @@ def resize_frame(frame: Frame, *, side: int, method: str) -> np.ndarray:
         pixels, size=(side, side), mode="bilinear", align_corners=False, antialias=False
     )
     return resized[0].permute(1, 2, 0).numpy()
+
+
+def sample_count(duration: float, rate: float, limit: int) -> int:
+    if duration * rate > limit + 1e-9:
+        raise VideoLimitError("Video exceeds the sampled frame limit.")
+    return max(1, math.ceil(duration * rate - 1e-9))
 
 
 class DenseClipWindows:
@@ -126,7 +126,22 @@ class DenseClipWindows:
         sampling = self.sampling
         window = deque(maxlen=sampling.clip_frames)
         batch = []
+        for index, pixel in enumerate(self._sampled_pixels(frames, check_cancelled)):
+            window.append(pixel)
+            clip_start = index + 1 - sampling.clip_frames
+            if clip_start >= 0 and clip_start % sampling.stride_frames == 0:
+                batch.append(np.stack(window))
+                if len(batch) == sampling.clips_per_batch:
+                    yield np.stack(batch)
+                    batch = []
+        if batch:
+            yield np.stack(batch)
+
+    def _sampled_pixels(self, frames, check_cancelled):
+        sampling = self.sampling
         origin = 0.0
+        sampled = 0
+        rate = self.sampling.sample_fps
         for index, (pts, frame) in enumerate(frames):
             if check_cancelled is not None:
                 check_cancelled()
@@ -138,21 +153,26 @@ class DenseClipWindows:
                     "Video must have increasing presentation timestamps."
                 )
             self._ensure_within_duration(time)
-            if index >= sampling.max_frames:
-                raise VideoLimitError(
-                    f"Video exceeds the limit of {sampling.max_clips} feature steps."
-                )
+            if index >= MAX_SOURCE_FRAMES:
+                raise VideoLimitError("Video exceeds the source frame limit.")
             self.edges.append(time)
             self.frame_count += 1
-            window.append(
-                resize_frame(frame, side=sampling.frame_side, method=sampling.resize)
-            )
-            clip_start = index + 1 - sampling.clip_frames
-            if clip_start >= 0 and clip_start % sampling.stride_frames == 0:
-                batch.append(np.stack(window))
-                if len(batch) == sampling.clips_per_batch:
-                    yield np.stack(batch)
-                    batch = []
+            if rate is None:
+                end = index + 1
+            else:
+                if time * rate >= sampling.max_frames:
+                    raise VideoLimitError("Video exceeds the sampled frame limit.")
+                end = math.floor(time * rate + 1e-9) + 1
+            if end > sampling.max_frames:
+                raise VideoLimitError("Video exceeds the sampled frame limit.")
+            pixel = None
+            if sampled < end:
+                pixel = resize_frame(
+                    frame, side=sampling.frame_side, method=sampling.resize
+                )
+                for _ in range(sampled, end):
+                    yield pixel
+                sampled = end
         if self.edges:
             # The last frame is shown for as long as the one before it was.
             interval = (
@@ -161,8 +181,15 @@ class DenseClipWindows:
             end = self.edges[-1] + interval
             self._ensure_within_duration(end)
             self.edges.append(end)
-        if batch:
-            yield np.stack(batch)
+            if rate is not None:
+                count = sample_count(end, rate, sampling.max_frames)
+                if count > sampled:
+                    if pixel is None:
+                        pixel = resize_frame(
+                            frame, side=sampling.frame_side, method=sampling.resize
+                        )
+                    for _ in range(sampled, count):
+                        yield pixel
 
     def _ensure_within_duration(self, time: float) -> None:
         if (

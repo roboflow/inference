@@ -44,6 +44,23 @@ def test_native_windows_and_trailing_frames():
     assert list(reader.batches(frames[:15])) == []
 
 
+@pytest.mark.parametrize(
+    ("rate", "expected"), [(2, [0, 2]), (8, [0, 1, 1, 2, 2, 3, 3, 3])]
+)
+def test_dense_windows_use_the_configured_rate_and_retain_source_times(rate, expected):
+    reader = DenseClipWindows(
+        4,
+        sampling=_sampling(
+            clip_frames=2, stride_frames=2, frame_side=16, max_clips=8, sample_fps=rate
+        ),
+    )
+    frames = [(5 + i / 4, np.full((16, 16, 3), i, np.uint8)) for i in range(4)]
+    clips = np.concatenate(list(reader.batches(frames)))
+    assert clips[:, :, 0, 0, 0].flatten().tolist() == expected
+    assert reader.edges == pytest.approx([0, 0.25, 0.5, 0.75, 1])
+    assert reader.frame_count == 4
+
+
 def test_windows_honour_the_batch_size_and_duration_limit():
     pixels = np.zeros((224, 224, 3), np.uint8)
     frames = [(i / 30, pixels) for i in range(24)]
@@ -266,6 +283,14 @@ def test_non_native_geometry_encodes_and_localizes(
     monkeypatch.setattr(model, "encode_clips", encode_batch)
     (prediction,) = model.infer(decoded_frames(), fps=1)
     assert (prediction.start_frame_idx, prediction.end_frame_idx) == (4, 9)
+
+    package_config["sample_fps"] = 2
+    (tmp_path / "inference_config.json").write_text(json.dumps(package_config))
+    sampled_model = TriDetPlus.from_pretrained(
+        str(tmp_path), device=torch.device("cpu")
+    )
+    (prediction,) = sampled_model.infer(frames * 2, fps=4)
+    assert (prediction.start_frame_idx, prediction.end_frame_idx) == (8, 19)
 
 
 def test_oblique_rotation_checks_expanded_canvas_before_allocating(monkeypatch):

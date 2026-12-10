@@ -28,9 +28,11 @@ from inference_models.models.base.action_recognition import (
 from inference_models.models.common.model_packages import get_model_package_contents
 from inference_models.models.common.roboflow.post_processing import ConfidenceFilter
 from inference_models.models.common.video_clips import (
+    MAX_SOURCE_FRAMES,
     DenseClipWindows,
     TimestampedFrame,
     open_dense_clip_video,
+    sample_count,
 )
 from inference_models.weights_providers.entities import RecommendedParameters
 
@@ -45,7 +47,6 @@ TUBELET = 2
 PATCH = 16
 FEATURE_DIM = 768
 MAX_STEPS = 4096
-MAX_SOURCE_FRAMES = 16_399
 NATIVE_TOKENS = (NATIVE_FRAMES // TUBELET) * (NATIVE_SIDE // PATCH) ** 2
 MAX_CLIP_TOKENS = 81_920
 
@@ -111,7 +112,10 @@ def _contract(directory: str) -> Tuple[dict, ActionRecognitionContract]:
     # Early packages recorded a clock setting. The input now determines frame times.
     if isinstance(config, dict):
         config.pop("clock", None)
-    if not isinstance(config, dict) or set(config) - {"frame_side"} != required:
+    if (
+        not isinstance(config, dict)
+        or set(config) - {"frame_side", "sample_fps"} != required
+    ):
         raise ValueError(
             "Unexpected or missing fields in the TriDet+ package configuration."
         )
@@ -132,6 +136,9 @@ def _contract(directory: str) -> Tuple[dict, ActionRecognitionContract]:
         or not 0 <= config["confidence"] <= 1
     ):
         raise ValueError("Unsupported TriDet+ input or confidence configuration.")
+    rate = config.get("sample_fps")
+    if rate is not None and (type(rate) not in (int, float) or not 0 < rate <= 30):
+        raise ValueError("sample_fps must be greater than zero and at most 30.")
     frames = config["clip_frames"]
     stride = config["stride_frames"]
     side = config.get("frame_side", NATIVE_SIDE)
@@ -140,7 +147,9 @@ def _contract(directory: str) -> Tuple[dict, ActionRecognitionContract]:
     if type(stride) is not int or not 1 <= stride <= frames:
         raise ValueError("stride_frames must be an integer between 1 and clip_frames.")
     if type(side) is not int or not 64 <= side <= 1080 or side % PATCH:
-        raise ValueError("frame_side must be between 64 and 1080 pixels and divisible by 16.")
+        raise ValueError(
+            "frame_side must be between 64 and 1080 pixels and divisible by 16."
+        )
     tokens = (frames // TUBELET) * (side // PATCH) ** 2
     if tokens > MAX_CLIP_TOKENS:
         raise ValueError(f"TriDet+ clips must not exceed {MAX_CLIP_TOKENS} tokens.")
@@ -176,6 +185,7 @@ def _contract(directory: str) -> Tuple[dict, ActionRecognitionContract]:
         mode=WHOLE_VIDEO_MODE,
         min_frames=frames,
         dense_clips=DenseClipSampling(
+            sample_fps=rate,
             clip_frames=frames,
             stride_frames=stride,
             frame_side=side,
@@ -378,18 +388,25 @@ class TriDetPlus(ActionRecognitionModel):
             )
         sampling = self.video_sampling.dense_clips
         frames, stride = sampling.clip_frames, sampling.stride_frames
-        if len(features) > sampling.max_clips or len(edges) > sampling.max_frames + 1:
+        if len(features) > sampling.max_clips or len(edges) > MAX_SOURCE_FRAMES + 1:
             raise VideoLimitError("Video exceeds the feature-step limit.")
         edges = np.asarray(edges, dtype=np.float64)
         if (
             edges.ndim != 1
-            or len(features) != max(0, 1 + (len(edges) - 1 - frames) // stride)
             or not np.isfinite(features).all()
             or not np.isfinite(edges).all()
             or (len(edges) and edges[0] != 0)
             or np.any(np.diff(edges) <= 0)
         ):
             raise ModelInputError("Features and source-frame boundaries do not align.")
+        sampled_edges = edges
+        if sampling.sample_fps is not None and len(edges) >= 2:
+            count = sample_count(edges[-1], sampling.sample_fps, sampling.max_frames)
+            sampled_edges = np.append(np.arange(count) / sampling.sample_fps, edges[-1])
+        if len(sampled_edges) > sampling.max_frames + 1 or len(features) != max(
+            0, 1 + (len(sampled_edges) - 1 - frames) // stride
+        ):
+            raise ModelInputError("Features and sampled frame boundaries do not align.")
         if not len(features):
             return []
         if check_cancelled is None:
@@ -398,7 +415,9 @@ class TriDetPlus(ActionRecognitionModel):
             bounds, scores, labels = self.network.detector(
                 torch.from_numpy(features).to(self.device, dtype=torch.float32)
             )
-        seconds = feature_times(bounds, edges, clip_frames=frames, stride_frames=stride)
+        seconds = feature_times(
+            bounds, sampled_edges, clip_frames=frames, stride_frames=stride
+        )
         keep, scores = soft_nms(
             seconds,
             scores,
