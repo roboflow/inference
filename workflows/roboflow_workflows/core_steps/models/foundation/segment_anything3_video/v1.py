@@ -35,8 +35,8 @@ from roboflow_workflows.core_steps.common.workload_presets import (
 from roboflow_workflows.core_steps.models.foundation.segment_anything3_video.visual_seed import (
     BoxInput,
     MaskInput,
-    single_object_prompt,
-    validate_single_object_seed,
+    _prepare_visual_frame,
+    _validate_single_object_seed,
 )
 from roboflow_workflows.core_steps.models.foundation.segment_anything_common.streaming_video import (
     SAM3_CONCEPT_VIDEO_MODEL_ID,
@@ -44,7 +44,6 @@ from roboflow_workflows.core_steps.models.foundation.segment_anything_common.str
     VideoSessionBookkeeping,
     build_obj_id_metadata_from_visual_prompts,
     concept_frame_to_sv_detections,
-    decide_prompt_vs_track,
     extract_box_prompts,
     masks_to_sv_detections,
     normalise_class_names,
@@ -303,8 +302,8 @@ class BlockManifest(WorkflowBlockManifest):
     )
 
     @model_validator(mode="after")
-    def validate_tracking_mode(self) -> "BlockManifest":
-        validate_single_object_seed(
+    def _validate_tracking_mode(self) -> "BlockManifest":
+        _validate_single_object_seed(
             tracking_mode=self.tracking_mode,
             prompt_mode=self.prompt_mode,
             box=self.box,
@@ -517,7 +516,7 @@ class SegmentAnything3VideoBlockV1(WorkflowBlock):
         if self._step_execution_mode is not StepExecutionMode.LOCAL:
             raise NotImplementedError(self._REMOTE_EXECUTION_NOT_SUPPORTED_MESSAGE)
 
-        validate_single_object_seed(
+        _validate_single_object_seed(
             tracking_mode=tracking_mode,
             prompt_mode=prompt_mode,
             box=box,
@@ -590,10 +589,9 @@ class SegmentAnything3VideoBlockV1(WorkflowBlock):
         prompt_mode: PromptMode,
         prompt_interval: int,
     ) -> BlockResult:
-        model = self._get_model(model_id=model_id)
         if tracking_mode == "visual":
             return self._run_visual(
-                model=model,
+                model_id=model_id,
                 images=images,
                 points=points,
                 boxes=boxes,
@@ -604,7 +602,7 @@ class SegmentAnything3VideoBlockV1(WorkflowBlock):
                 threshold=threshold,
             )
         return self._run_concept(
-            model=model,
+            model=self._get_model(model_id=model_id),
             images=images,
             class_names=class_names,
             threshold=threshold,
@@ -685,7 +683,7 @@ class SegmentAnything3VideoBlockV1(WorkflowBlock):
 
     def _run_visual(
         self,
-        model,
+        model_id: str,
         images: Batch[WorkflowImageData],
         points: Optional[List[Any]],
         boxes: Optional[Batch[sv.Detections]],
@@ -703,29 +701,23 @@ class SegmentAnything3VideoBlockV1(WorkflowBlock):
             metadata = single_image.video_metadata
             video_id = metadata.video_identifier
             frame_number = metadata.frame_number or 0
-            session = self._visual_sessions.setdefault(
-                video_id, VideoSessionBookkeeping()
+            session = (
+                self._visual_sessions.get(video_id)
+                if self._current_model_id == model_id
+                else None
             )
-            has_box_prompts = boxes_for_image is not None and len(boxes_for_image) > 0
-            has_prompts = (
-                has_box_prompts
-                or bool(point_prompts)
-                or box is not None
-                or mask is not None
-            )
-            should_reset, should_prompt = decide_prompt_vs_track(
+            session, prompt_kwargs = _prepare_visual_frame(
+                single_image,
                 session=session,
-                frame_number=frame_number,
                 prompt_mode=prompt_mode,
                 prompt_interval=prompt_interval,
-                has_prompts=has_prompts,
+                has_other_prompts=bool(point_prompts)
+                or (boxes_for_image is not None and len(boxes_for_image) > 0),
+                box=box,
+                mask=mask,
             )
-            if should_reset:
-                session.state_dict = None
-                session.obj_id_metadata = {}
-                session.frames_since_prompt = 0
-
-            if should_prompt:
+            model = self._get_model(model_id=model_id)
+            if prompt_kwargs is not None:
                 frame_np = _frame_for_model(single_image)
                 boxes_xyxy, per_box_meta = extract_box_prompts(boxes_for_image)
                 masks, obj_ids, new_state = model.prompt(
@@ -734,7 +726,7 @@ class SegmentAnything3VideoBlockV1(WorkflowBlock):
                     points=point_prompts,
                     clear_old_prompts=True,
                     frame_idx=frame_number,
-                    **single_object_prompt(box=box, mask=mask, image=single_image),
+                    **prompt_kwargs,
                 )
                 session.obj_id_metadata = build_obj_id_metadata_from_visual_prompts(
                     obj_ids=obj_ids,
@@ -756,6 +748,7 @@ class SegmentAnything3VideoBlockV1(WorkflowBlock):
                 obj_ids = np.zeros((0,), dtype=np.int64)
 
             session.last_frame_number = frame_number
+            self._visual_sessions[video_id] = session
             batch_detections.append(
                 masks_to_sv_detections(
                     masks=masks,

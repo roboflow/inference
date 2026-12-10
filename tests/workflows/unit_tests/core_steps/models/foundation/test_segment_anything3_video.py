@@ -158,12 +158,17 @@ class _FakeVisualModel:
         state_dict=None,
         clear_old_prompts=True,
         frame_idx=0,
+        *,
+        box=None,
+        mask=None,
     ):
         self.calls.append(
             (
                 "prompt",
                 {
                     "bboxes": list(bboxes),
+                    "box": box,
+                    "mask": mask,
                     "points": list(points),
                     "frame_idx": frame_idx,
                     "had_prior_state": state_dict is not None,
@@ -171,7 +176,9 @@ class _FakeVisualModel:
                 },
             )
         )
-        object_count = len(bboxes) + (1 if points else 0)
+        object_count = len(bboxes) + int(
+            bool(points) or box is not None or mask is not None
+        )
         return self._result(image=image, object_count=object_count)
 
     def track(self, image, state_dict=None):
@@ -489,17 +496,17 @@ def test_run_selects_model_id_for_tracking_mode(block_type):
         api_key=None,
         step_execution_mode=StepExecutionMode.LOCAL,
     )
-    block._get_model = MagicMock(return_value=object())
+    block._get_model = MagicMock(side_effect=[_FakeConceptModel(), _FakeVisualModel()])
 
     block.run(
-        images=[],
+        images=[_make_frame()],
         class_names=[],
         model_id="custom-concept-model",
         visual_model_id="custom-visual-model",
         threshold=0.5,
     )
     block.run(
-        images=[],
+        images=[_make_frame()],
         class_names=None,
         model_id="custom-concept-model",
         visual_model_id="custom-visual-model",
@@ -1075,32 +1082,9 @@ def test_visual_manifest_rejects_invalid_single_seed(manifest_type, seed, error)
         _visual_manifest(manifest_type, **seed)
 
 
-@pytest.mark.parametrize(
-    "block_factory",
-    [_make_visual_block_with_fake_model, _make_tensor_visual_block_with_fake_model],
-)
-def test_visual_seed_mask_checks_frame_size(block_factory):
-    block, fake = block_factory()
-
-    with pytest.raises(ValueError, match="mask.*size.*frame"):
-        block.run(
-            images=[_make_frame(shape=(3, 4, 3))],
-            class_names=None,
-            model_id="sam3video",
-            threshold=0,
-            tracking_mode="visual",
-            mask={"size": [4, 3], "counts": [4, 3, 5]},
-        )
-
-    assert fake.calls == []
-
-
 @pytest.mark.parametrize("counts", [[4, 3, 5], "435"])
 def test_seed_mask_decodes_in_column_order(counts):
     block, fake = _make_visual_block_with_fake_model()
-    fake.prompt = MagicMock(
-        return_value=(np.ones((1, 3, 4), dtype=bool), np.array([0]), {})
-    )
 
     block.run(
         images=[_make_frame(shape=(3, 4, 3))],
@@ -1111,7 +1095,7 @@ def test_seed_mask_decodes_in_column_order(counts):
         mask={"size": [3, 4], "counts": counts},
     )
 
-    mask = fake.prompt.call_args.kwargs["mask"]
+    mask = fake.calls[0][1]["mask"]
     np.testing.assert_array_equal(mask, [[0, 0, 1, 0], [0, 1, 0, 0], [0, 1, 0, 0]])
 
 
@@ -1170,9 +1154,10 @@ def reduced_sam3_tracker():
     "seed",
     [
         {"box": [12, 8, 35, 30]},
+        {"box": [12, 8, 35, 30], "points": [{"x": 20, "y": 15, "positive": True}]},
         {"mask": {"size": [60, 80], "counts": [728, 22] + [38, 22] * 22 + [2730]}},
     ],
-    ids=["box", "mask"],
+    ids=["box", "box-with-points", "mask"],
 )
 def test_single_seed_tracks_one_object_on_next_frame(
     block_type, seed, reduced_sam3_tracker
@@ -1204,27 +1189,6 @@ def test_single_seed_tracks_one_object_on_next_frame(
             expected[8:30, 12:35] = True
             iou = (result.mask[0] & expected).sum() / (result.mask[0] | expected).sum()
             assert iou > 0.9
-
-
-@pytest.mark.parametrize(
-    "block_factory",
-    [_make_visual_block_with_fake_model, _make_tensor_visual_block_with_fake_model],
-)
-def test_resolved_visual_seed_rejects_mask_with_box(block_factory):
-    block, fake = block_factory()
-
-    with pytest.raises(ValueError, match="mask.*cannot"):
-        block.run(
-            images=[_make_frame(shape=(3, 4, 3))],
-            class_names=None,
-            model_id="sam3video",
-            threshold=0,
-            tracking_mode="visual",
-            box=[0, 0, 4, 3],
-            mask={"size": [3, 4], "counts": [4, 3, 5]},
-        )
-
-    assert fake.calls == []
 
 
 @pytest.mark.parametrize("manifest_type", [BlockManifest, TensorBlockManifest])
@@ -1271,6 +1235,11 @@ def test_single_object_seeds_require_visual_mode(manifest_type, seed):
 @pytest.mark.parametrize(
     "seed,error",
     [
+        ({"mask": {"size": [4, 3], "counts": [4, 3, 5]}}, "mask.*size.*frame"),
+        (
+            {"box": [0, 0, 4, 3], "mask": {"size": [3, 4], "counts": [4, 3, 5]}},
+            "mask.*cannot",
+        ),
         ({"box": [5, 1, 7, 3]}, "box.*pixel"),
         ({"box": [-3, 1, -1, 3]}, "box.*pixel"),
         ({"box": [0, -2, 3, 0.5]}, "box.*pixel"),
@@ -1280,11 +1249,13 @@ def test_single_object_seeds_require_visual_mode(manifest_type, seed):
         ({"mask": {"size": [3, 4], "counts": "<"}}, "mask.*foreground"),
     ],
 )
-def test_seed_requires_visible_pixels(block_factory, seed, error):
-    block, fake = block_factory()
-    fake.prompt = MagicMock(
-        return_value=(np.ones((1, 3, 4), dtype=bool), np.array([0]), {})
+def test_invalid_seed_precedes_model_load(block_factory, seed, error, monkeypatch):
+    block, _ = block_factory()
+    block._model = None
+    monkeypatch.setattr(
+        block, "_get_model", lambda **_: pytest.fail("loaded tracker for invalid seed")
     )
+
     with pytest.raises(ValueError, match=error):
         block.run(
             images=[_make_frame(shape=(3, 4, 3))],
@@ -1294,7 +1265,7 @@ def test_seed_requires_visible_pixels(block_factory, seed, error):
             tracking_mode="visual",
             **seed,
         )
-    fake.prompt.assert_not_called()
+    assert not block._visual_sessions
 
 
 @pytest.mark.parametrize(
@@ -1303,9 +1274,6 @@ def test_seed_requires_visible_pixels(block_factory, seed, error):
 )
 def test_partial_box_and_points_reach_tracker_together(block_factory):
     block, fake = block_factory()
-    fake.prompt = MagicMock(
-        return_value=(np.ones((1, 3, 4), dtype=bool), np.array([0]), {})
-    )
     result = block.run(
         images=[_make_frame(shape=(3, 4, 3))],
         class_names=None,
@@ -1315,9 +1283,44 @@ def test_partial_box_and_points_reach_tracker_together(block_factory):
         box=[-2, 1, 1, 2],
         points=[{"x": 0, "y": 1, "positive": False}],
     )
-    fake.prompt.assert_called_once()
-    inputs = fake.prompt.call_args.kwargs
+    [(method, inputs)] = fake.calls
+    assert method == "prompt"
     assert inputs["box"] == [-2, 1, 1, 2]
     assert inputs["points"] == [(0, 1, False)]
     assert len(inputs["bboxes"]) == 0
     assert len(result[0]["predictions"]) == 1
+
+
+@pytest.mark.parametrize(
+    "block_factory",
+    [_make_visual_block_with_fake_model, _make_tensor_visual_block_with_fake_model],
+)
+def test_invalid_seed_preserves_active_stream(block_factory, monkeypatch):
+    block, fake = block_factory()
+    decode = MagicMock(wraps=sv.rle_to_mask)
+    monkeypatch.setattr(sv, "rle_to_mask", decode)
+    args = dict(
+        class_names=None, model_id="sam3video", threshold=0, tracking_mode="visual"
+    )
+    seed = {"size": [3, 4], "counts": "435"}
+
+    block.run(images=[_make_frame(frame_number=3, shape=(3, 4, 3))], mask=seed, **args)
+    # The bad rewind must leave the running session usable for frame 4.
+    with pytest.raises(ValueError, match="mask.*size.*frame"):
+        block.run(images=[_make_frame(frame_number=0)], mask=seed, **args)
+
+    with monkeypatch.context() as guard:
+        guard.setattr(
+            block, "_get_model", lambda **_: pytest.fail("invalid seed reached loader")
+        )
+        with pytest.raises(ValueError, match="mask.*size.*frame"):
+            block.run(
+                images=[_make_frame(frame_number=4)],
+                mask=seed,
+                visual_model_id="other",
+                **args,
+            )
+
+    block.run(images=[_make_frame(frame_number=4)], mask=seed, **args)
+    assert [name for name, _ in fake.calls] == ["prompt", "track"]
+    decode.assert_called_once()

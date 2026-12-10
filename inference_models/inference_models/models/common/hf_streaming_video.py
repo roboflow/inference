@@ -23,8 +23,10 @@ per-frame API on the plumbing layer instead, because its prompts are
 session-wide concepts rather than per-frame visual seeds.
 """
 
+from math import isfinite
+from numbers import Real
 from threading import RLock
-from typing import Any, List, Optional, Tuple, Union
+from typing import Any, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import torch
@@ -177,7 +179,7 @@ class HFStreamingVideoBase(HFVideoModelBase):
         frame_idx: int = 0,
         points: Optional[List[Tuple[float, float, bool]]] = None,
         *,
-        box: Optional[List[float]] = None,
+        box: Optional[Sequence[float]] = None,
         mask: Optional[np.ndarray] = None,
     ) -> Tuple[np.ndarray, np.ndarray, dict]:
         """Seed a session and run one streaming step.
@@ -222,13 +224,12 @@ class HFStreamingVideoBase(HFVideoModelBase):
                     )
                 if mask.shape != image_np.shape[:2]:
                     raise ValueError("mask size must match the frame height and width.")
+                if not mask.any():
+                    raise ValueError("mask must contain at least one foreground pixel.")
             if box is not None:
                 if box_list:
                     raise ValueError("box cannot be combined with bboxes.")
-                if len(box) != 4:
-                    raise ValueError("box requires four XYXY pixel coordinates.")
-                if not point_list:
-                    box_list = [tuple(box)]
+                box = _normalise_single_box(box, frame_shape=image_np.shape[:2])
 
             session = self._resolve_session(
                 state_dict=state_dict, reset=clear_old_prompts
@@ -278,16 +279,22 @@ class HFStreamingVideoBase(HFVideoModelBase):
                     original_size=original_sizes[0],
                 )
 
-            elif point_list:
+            elif box is not None or point_list:
                 self._processor.add_inputs_to_inference_session(
                     inference_session=session,
                     frame_idx=frame_idx,
                     obj_ids=[0],
                     input_boxes=[[box]] if box is not None else None,
-                    input_points=[[[[x, y] for x, y, _positive in point_list]]],
-                    input_labels=[
-                        [[1 if positive else 0 for _x, _y, positive in point_list]]
-                    ],
+                    input_points=(
+                        [[[[x, y] for x, y, _positive in point_list]]]
+                        if point_list
+                        else None
+                    ),
+                    input_labels=(
+                        [[[int(positive) for _x, _y, positive in point_list]]]
+                        if point_list
+                        else None
+                    ),
                     original_size=original_sizes[0],
                 )
 
@@ -393,6 +400,33 @@ def _ensure_numpy_image(image: Union[np.ndarray, torch.Tensor]) -> np.ndarray:
             image = image.permute(1, 2, 0)
         return image.detach().cpu().numpy()
     return image
+
+
+def _normalise_single_box(
+    box: Sequence[float], *, frame_shape: Tuple[int, int]
+) -> List[float]:
+    if len(box) != 4:
+        raise ValueError("box requires four XYXY pixel coordinates.")
+    if not all(
+        isinstance(v, Real) and not isinstance(v, bool) and isfinite(v) for v in box
+    ):
+        raise ValueError("box coordinates must be finite numbers.")
+
+    coords = [float(v) for v in box]
+    x1, y1, x2, y2 = coords
+    height, width = frame_shape
+    if not (x1 < x2 and y1 < y2):
+        raise ValueError("box requires x1 < x2 and y1 < y2.")
+    if frame_shape != (1, 1) and min(x1, y1) >= 0 and max(x2, y2) <= 1:
+        raise ValueError(
+            "box requires pixel coordinates; normalized coordinates are unsupported."
+        )
+    if min(x2, width) - max(x1, 0) < 1 or min(y2, height) - max(y1, 0) < 1:
+        raise ValueError(
+            "box must overlap the frame by at least one pixel on each axis."
+        )
+
+    return coords
 
 
 def _normalise_bboxes(

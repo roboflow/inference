@@ -5,6 +5,11 @@ from typing import Annotated, Any, Optional, Union
 
 import supervision as sv
 from pydantic import AfterValidator, Field, StrictFloat, TypeAdapter
+from roboflow_workflows.core_steps.models.foundation.segment_anything_common.streaming_video import (
+    PromptMode,
+    VideoSessionBookkeeping,
+    decide_prompt_vs_track,
+)
 from roboflow_workflows.execution_engine.entities.base import WorkflowImageData
 from roboflow_workflows.execution_engine.entities.types import (
     DICTIONARY_KIND,
@@ -81,22 +86,9 @@ MaskInput = Annotated[
 ]
 
 
-def validate_single_object_seed(
+def _validate_single_object_seed(
     *, tracking_mode, box, mask, boxes, points, prompt_mode
 ) -> None:
-    """Check single-object prompts before workflow execution.
-
-    Args:
-        tracking_mode: Selected tracker mode.
-        box: Single XYXY box or selector.
-        mask: Single COCO RLE mask or selector.
-        boxes: Existing detection selector.
-        points: Labeled points or selector.
-        prompt_mode: When the visual tracker reads its prompts.
-
-    Raises:
-        ValueError: If prompts select incompatible modes or object groupings.
-    """
     if box is None and mask is None:
         return
 
@@ -112,20 +104,33 @@ def validate_single_object_seed(
         raise ValueError("box cannot be combined with the boxes prediction selector.")
 
 
-def single_object_prompt(*, box, mask, image: WorkflowImageData) -> dict:
-    """Prepare a resolved seed only on frames that start a tracker session.
+def _prepare_visual_frame(
+    image: WorkflowImageData,
+    *,
+    session: Optional[VideoSessionBookkeeping],
+    prompt_mode: PromptMode,
+    prompt_interval: int,
+    has_other_prompts: bool,
+    box: Optional[list[float]],
+    mask: Optional[dict],
+) -> tuple[VideoSessionBookkeeping, Optional[dict]]:
+    """Return the session and prompt kwargs. None means this frame consumes no prompt."""
+    session = session or VideoSessionBookkeeping()
+    reset, prompt = decide_prompt_vs_track(
+        session=session,
+        frame_number=image.video_metadata.frame_number or 0,
+        prompt_mode=prompt_mode,
+        prompt_interval=prompt_interval,
+        has_prompts=has_other_prompts or box is not None or mask is not None,
+    )
+    kwargs = _single_object_prompt(box=box, mask=mask, image=image) if prompt else None
+    if reset:
+        session = VideoSessionBookkeeping()
 
-    Args:
-        box: Resolved XYXY list.
-        mask: Resolved COCO RLE dictionary.
-        image: Current workflow frame.
+    return session, kwargs
 
-    Returns:
-        Additional keyword arguments for the visual tracker's prompt.
 
-    Raises:
-        ValueError: If coordinates, mask encoding or frame dimensions are invalid.
-    """
+def _single_object_prompt(*, box, mask, image: WorkflowImageData) -> dict:
     if box is not None:
         box = _BOX_ADAPTER.validate_python(box)
         x1, y1, x2, y2 = box

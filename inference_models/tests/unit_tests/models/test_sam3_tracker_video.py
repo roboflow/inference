@@ -245,17 +245,18 @@ def test_sam3_tracker_video_resolves_transformers_tracker_family():
     assert not hasattr(processor_cls, "add_text_prompt")
 
 
-def test_single_box_and_points_condition_one_object():
+@pytest.mark.parametrize("points", [None, [(8, 9, False)]])
+def test_single_box_conditions_one_object(points):
     tracker, processor, _ = _build_model()
     frame = np.zeros((32, 48, 3), dtype=np.uint8)
 
-    _, ids, _ = tracker.prompt(image=frame, box=[1, 2, 10, 12], points=[(8, 9, False)])
+    _, ids, _ = tracker.prompt(image=frame, box=(1, 2, 10, 12), points=points)
 
     assert ids.tolist() == [0]
     inputs = processor.last_add_inputs_kwargs
     assert inputs["input_boxes"] == [[[1, 2, 10, 12]]]
-    assert inputs["input_points"] == [[[[8, 9]]]]
-    assert inputs["input_labels"] == [[[0]]]
+    assert inputs["input_points"] == ([[[[8, 9]]]] if points else None)
+    assert inputs["input_labels"] == ([[[0]]] if points else None)
 
 
 def test_single_mask_conditions_one_object():
@@ -274,21 +275,22 @@ def test_single_mask_conditions_one_object():
 
 
 @pytest.mark.parametrize(
-    "extra",
-    [{"points": [(1, 2, True)]}, {"bboxes": [(1, 2, 3, 4)]}, {"box": [1, 2, 3, 4]}],
-)
-def test_single_mask_rejects_other_prompts(extra):
-    tracker, _, _ = _build_model()
-    frame = np.zeros((32, 48, 3), dtype=np.uint8)
-
-    with pytest.raises(ValueError, match="mask.*cannot"):
-        tracker.prompt(image=frame, mask=np.zeros((32, 48), dtype=bool), **extra)
-
-
-@pytest.mark.parametrize(
     "seed,error",
     [
         ({"mask": np.ones((48, 32), dtype=bool)}, "mask size"),
+        ({"mask": np.zeros((32, 48), dtype=bool)}, "foreground"),
+        ({"box": [10, 2, 1, 12]}, "x1 < x2"),
+        ({"box": [1, 2, np.inf, 12]}, "finite"),
+        ({"box": [0, 0, 0.5, 1]}, "pixel"),
+        ({"box": [50, 2, 52, 12]}, "pixel"),
+        *[
+            ({"mask": np.ones((32, 48), dtype=bool), **other}, "mask cannot")
+            for other in (
+                {"points": [(1, 2, True)]},
+                {"bboxes": [(1, 2, 3, 4)]},
+                {"box": [1, 2, 3, 4]},
+            )
+        ],
         ({"box": [1, 2, 3]}, "four XYXY"),
         ({"box": [1, 2, 10, 12], "bboxes": [(3, 4, 9, 10)]}, "box cannot"),
     ],
