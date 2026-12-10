@@ -430,7 +430,9 @@ def raise_client_error(details: dict) -> None:
         details: The details of the error.
     """
     status_code = details["value"][0]
-    request_data = details["kwargs"]["request_data"]
+    # make_parallel_requests_async passes the request positionally, so backoff
+    # records it in "args" rather than "kwargs"
+    request_data = details["kwargs"].get("request_data") or details["args"][0]
     raise ClientResponseError(
         request_info=RequestInfo(
             url=request_data.url,
