@@ -30,7 +30,11 @@ score-descending ordering. Callers (the concept adapter) threshold and
 NMS order-independently.
 """
 
+import threading
+from typing import Optional
+
 import torch
+from pycocotools import mask as mask_util
 from sam3.eval.postprocessors import PostProcessImage
 from sam3.model import box_ops
 from sam3.model.data_misc import interpolate
@@ -39,6 +43,116 @@ from sam3.train.masks_ops import robust_rle_encode
 from inference_models.configuration import (
     INFERENCE_MODELS_SAM3_MASK_PROCESSING_CHUNK_SIZE,
 )
+
+# largest float32 x with sigmoid(x) <= 0.5: exhaustive on torch 2.6.0+cu124, sm_89
+_CUDA_FLOAT32_SIGMOID_HALF_LOGIT = 8.26295760703033e-08
+_SIGMOID_CUTOFF_HOLDS = {}
+_SIGMOID_CUTOFF_LOCK = threading.Lock()
+# nonzero's index output must stay below upstream's N x (HW + 1) bool matrix
+_NONZERO_BYTES_PER_CHANGE = 24
+
+
+def _check_sigmoid_cutoff(device: torch.device) -> bool:
+    span = 4096
+    cutoff = torch.tensor(_CUDA_FLOAT32_SIGMOID_HALF_LOGIT)
+    cutoff_bits = cutoff.view(torch.int32).item()
+    generator = torch.Generator().manual_seed(0)
+    bits = torch.cat(
+        [
+            torch.arange(cutoff_bits - span, cutoff_bits + span + 1),
+            torch.arange(0, 2 * span + 1),
+            torch.arange(-(2**31), -(2**31) + 2 * span + 1),
+            torch.randint(-(2**31), 2**31, (512,), generator=generator),
+        ]
+    ).to(torch.int32)
+    specials = torch.tensor([float("inf"), float("-inf"), float("nan")])
+    logits = torch.cat([bits.view(torch.float32), specials]).to(device)
+    return torch.equal(
+        logits.sigmoid() > 0.5, logits > _CUDA_FLOAT32_SIGMOID_HALF_LOGIT
+    )
+
+
+def _sigmoid_cutoff_holds(device: torch.device) -> bool:
+    if torch.compiler.is_compiling():
+        return False
+    with torch.cuda.device(device):
+        if torch.cuda.is_current_stream_capturing():
+            return False
+    with _SIGMOID_CUTOFF_LOCK:
+        holds = _SIGMOID_CUTOFF_HOLDS.get(device)
+        if holds is None:
+            try:
+                holds = _check_sigmoid_cutoff(device)
+            except Exception:
+                holds = False
+            _SIGMOID_CUTOFF_HOLDS[device] = holds
+    return holds
+
+
+def _binarize_logits(logits: torch.Tensor) -> torch.Tensor:
+    if (
+        logits.is_cuda
+        and logits.dtype == torch.float32
+        and _sigmoid_cutoff_holds(logits.device)
+    ):
+        return logits > _CUDA_FLOAT32_SIGMOID_HALF_LOGIT
+    return logits.sigmoid() > 0.5
+
+
+def _too_many_changes(changes: torch.Tensor, budget_bytes: int) -> bool:
+    flat = changes.view(-1)
+    whole = flat.numel() // 8 * 8
+    words = torch.count_nonzero(flat[:whole].view(torch.int64))
+    upper_bound = int(words * 8 + torch.count_nonzero(flat[whole:]))
+    if upper_bound * _NONZERO_BYTES_PER_CHANGE <= budget_bytes:
+        return False
+    count = int(torch.count_nonzero(changes))
+    return count * _NONZERO_BYTES_PER_CHANGE > budget_bytes
+
+
+def _rle_encode_cuda(masks: torch.Tensor) -> Optional[list]:
+    if masks.numel() == 0:
+        return []
+    n, h, w = masks.shape
+    stride = h * w + 1
+    changes = torch.empty(masks.shape, dtype=torch.bool, device=masks.device)
+    torch.ne(masks[:, 1:], masks[:, :-1], out=changes[:, 1:])
+    torch.ne(masks[:, 0, 1:], masks[:, -1, :-1], out=changes[:, 0, 1:])
+    changes[:, 0, 0] = masks[:, 0, 0]
+    if _too_many_changes(changes, n * stride):
+        return None
+    index, y, x = changes.nonzero(as_tuple=True)
+    end_keys = torch.arange(1, n + 1, device=masks.device) * stride - 1
+    keys = torch.cat([index * stride + x * h + y, end_keys]).sort().values
+    positions = keys % stride
+    previous = positions.roll(1)
+    previous.masked_fill_(previous == stride - 1, 0)
+    ends = torch.searchsorted(keys, end_keys, right=True)
+    host = torch.cat([ends, positions - previous]).tolist()
+    rles = []
+    begin = n
+    for end in host[:n]:
+        rle = mask_util.frPyObjects(
+            {"counts": host[begin : n + end], "size": [h, w]}, h, w
+        )
+        rle["counts"] = rle["counts"].decode("utf-8")
+        rles.append(rle)
+        begin = n + end
+    return rles
+
+
+def _rle_encode(masks: torch.Tensor) -> list:
+    assert masks.ndim == 3, "Mask must be of shape (N, H, W)"
+    assert masks.dtype == torch.bool, "Mask must have dtype=torch.bool"
+    rles = None
+    if masks.is_cuda:
+        try:
+            rles = _rle_encode_cuda(masks)
+        except RuntimeError:
+            pass
+    if rles is None:
+        rles = robust_rle_encode(masks)
+    return rles
 
 
 class ChunkedPostProcessImage(PostProcessImage):
@@ -131,14 +245,13 @@ class ChunkedPostProcessImage(PostProcessImage):
             for start in range(0, mask.shape[0], self._mask_chunk_size):
                 chunk = mask[start : start + self._mask_chunk_size]
                 try:
-                    interpolated = (
+                    interpolated = _binarize_logits(
                         interpolate(
                             chunk.unsqueeze(1),
                             (h, w),
                             mode="bilinear",
                             align_corners=False,
-                        ).sigmoid()
-                        > 0.5
+                        )
                     )
                 except Exception:
                     chunk_cpu = chunk.cpu()
@@ -153,7 +266,7 @@ class ChunkedPostProcessImage(PostProcessImage):
                     )
                     interpolated = interpolated.to(chunk.device)
                 if self.convert_mask_to_rle:
-                    pieces.extend(robust_rle_encode(interpolated.squeeze(1)))
+                    pieces.extend(_rle_encode(interpolated.squeeze(1)))
                 else:
                     pieces.append(interpolated.cpu() if self.to_cpu else interpolated)
                 del interpolated
