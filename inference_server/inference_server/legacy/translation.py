@@ -42,7 +42,6 @@ from inference_server.legacy.entities import (
     OCRInferenceResponse,
     PerceptionEncoderCompareResponse,
     PerceptionEncoderEmbeddingResponse,
-    Point,
     Sam2EmbeddingResponse,
     Sam2SegmentationPrediction,
     Sam2SegmentationResponse,
@@ -355,8 +354,8 @@ def repack_instance_segmentation_response(
             predictions.append(
                 InstanceSegmentationPrediction(
                     points=[
-                        Point(x=float(point[0]), y=float(point[1]))
-                        for point in mask_as_poly_or_rle
+                        {"x": x, "y": y}
+                        for x, y in np.asarray(mask_as_poly_or_rle).tolist()
                     ],
                     **{"class": class_name},
                     **common,
@@ -616,10 +615,12 @@ def masks2poly(masks: np.ndarray) -> List[np.ndarray]:
     segments = []
     for mask in masks:
         binary_mask = _as_binary_uint8(mask)
-        if not np.any(binary_mask):
+        support = _support_bbox(binary_mask)
+        if support is None:
             segments.append(np.zeros((0, 2), dtype=np.float32))
             continue
-        segments.append(mask2poly(binary_mask))
+        x0, y0, x1, y1 = support
+        segments.append(mask2poly(binary_mask[y0:y1, x0:x1], offset=(x0, y0)))
     return segments
 
 
@@ -627,15 +628,19 @@ def masks2multipoly(masks: np.ndarray) -> List[List[np.ndarray]]:
     segments = []
     for mask in masks:
         binary_mask = _as_binary_uint8(mask)
-        if not np.any(binary_mask):
+        support = _support_bbox(binary_mask)
+        if support is None:
             segments.append([np.zeros((0, 2), dtype=np.float32)])
             continue
-        segments.append(_mask2multipoly(binary_mask))
+        x0, y0, x1, y1 = support
+        segments.append(_mask2multipoly(binary_mask[y0:y1, x0:x1], offset=(x0, y0)))
     return segments
 
 
-def mask2poly(mask: np.ndarray) -> np.ndarray:
-    contours = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]
+def mask2poly(mask: np.ndarray, offset: Tuple[int, int] = (0, 0)) -> np.ndarray:
+    contours = cv2.findContours(
+        mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE, offset=offset
+    )[0]
     if contours:
         contours = np.array(
             contours[np.array([len(x) for x in contours]).argmax()]
@@ -645,11 +650,24 @@ def mask2poly(mask: np.ndarray) -> np.ndarray:
     return contours.astype("float32")
 
 
-def _mask2multipoly(mask: np.ndarray) -> List[np.ndarray]:
-    contours = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]
+def _mask2multipoly(
+    mask: np.ndarray, offset: Tuple[int, int] = (0, 0)
+) -> List[np.ndarray]:
+    contours = cv2.findContours(
+        mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE, offset=offset
+    )[0]
     if contours:
         return [contour.reshape(-1, 2).astype("float32") for contour in contours]
     return [np.zeros((0, 2)).astype("float32")]
+
+
+def _support_bbox(mask: np.ndarray) -> Optional[Tuple[int, int, int, int]]:
+    rows = mask.max(axis=1, initial=0) > 0
+    if not rows.any():
+        return None
+    y0, y1 = int(rows.argmax()), len(rows) - int(rows[::-1].argmax())
+    cols = mask[y0:y1].max(axis=0) > 0
+    return int(cols.argmax()), y0, len(cols) - int(cols[::-1].argmax()), y1
 
 
 def _as_binary_uint8(mask: np.ndarray) -> np.ndarray:
@@ -705,20 +723,84 @@ def _dense_mask_to_coco_rle(mask: np.ndarray) -> dict:
     return mask_utils.encode(np.asfortranarray(np.asarray(mask).astype(np.uint8)))
 
 
-def _rle_masks_to_polygons(masks: Any) -> List[np.ndarray]:
-    from pycocotools import mask as mask_utils
+_RLE_ROI_DECODE_MIN_PIXELS_PER_CHAR = 64
+_RLE_ROI_DECODE_MAX_WIDTH_SHARE = 0.5
 
+
+def _rle_masks_to_polygons(masks: Any) -> List[np.ndarray]:
     height, width = masks.image_size
     segments = []
     for counts in masks.masks:
-        decoded = np.ascontiguousarray(
-            mask_utils.decode({"size": [height, width], "counts": counts})
-        )
-        if not np.any(decoded):
+        rle = {"size": [height, width], "counts": counts}
+        bbox = _rle_support_bbox(rle, int(height), int(width))
+        runs = None if bbox is None else _coco_rle_runs(counts, height * width)
+        if runs is None:
+            segments.append(_rle_full_frame_polygon(rle))
+            continue
+        x, y, w, h = bbox
+        if w == 0:
             segments.append(np.zeros((0, 2), dtype=np.float32))
-        else:
-            segments.append(mask2poly(decoded))
+            continue
+        roi = _decode_coco_rle_roi(runs, height, x, y, w, h)
+        segments.append(mask2poly(roi, offset=(x, y)))
     return segments
+
+
+def _rle_support_bbox(
+    rle: dict, height: int, width: int
+) -> Optional[Tuple[int, int, int, int]]:
+    from pycocotools import mask as mask_utils
+
+    if height * width >= 2**32:
+        return None
+    if len(rle["counts"]) * _RLE_ROI_DECODE_MIN_PIXELS_PER_CHAR >= height * width:
+        return None
+    x, y, w, h = (int(v) for v in mask_utils.toBbox(rle))
+    if x + w > width or y + h > height:
+        return None
+    if w > width * _RLE_ROI_DECODE_MAX_WIDTH_SHARE:
+        return None
+    return x, y, w, h
+
+
+def _rle_full_frame_polygon(rle: dict) -> np.ndarray:
+    from pycocotools import mask as mask_utils
+
+    decoded = np.ascontiguousarray(mask_utils.decode(rle))
+    if not np.any(decoded):
+        return np.zeros((0, 2), dtype=np.float32)
+    return mask2poly(decoded)
+
+
+def _coco_rle_runs(counts: Union[str, bytes], total: int) -> Optional[np.ndarray]:
+    if isinstance(counts, str):
+        counts = counts.encode()
+    chars = np.frombuffer(counts, dtype=np.uint8).astype(np.int64) - 48
+    if not len(chars) or chars[-1] & 0x20:
+        return None
+    ends = np.flatnonzero((chars & 0x20) == 0)
+    starts = np.concatenate(([0], ends[:-1] + 1))
+    shifts = 5 * (np.arange(len(chars)) - np.repeat(starts, ends - starts + 1))
+    runs = np.add.reduceat((chars & 0x1F) << shifts, starts)
+    negative = (chars[ends] & 0x10) != 0
+    runs[negative] -= np.int64(1) << (shifts[ends[negative]] + 5)
+    # Runs after the third are stored as deltas from the run two positions back.
+    runs[2::2] = np.cumsum(runs[2::2])
+    runs[1::2] = np.cumsum(runs[1::2])
+    if runs.sum() != total or np.any(runs < 0):
+        return None
+    return runs
+
+
+def _decode_coco_rle_roi(
+    runs: np.ndarray, height: int, x: int, y: int, w: int, h: int
+) -> np.ndarray:
+    run_ends = np.cumsum(runs)
+    first, last = x * height, (x + w) * height
+    lengths = np.clip(run_ends, first, last) - np.clip(run_ends - runs, first, last)
+    del run_ends
+    band = np.repeat((np.arange(len(runs)) & 1).astype(np.uint8), lengths)
+    return np.ascontiguousarray(band.reshape(w, height)[:, y : y + h].T)
 
 
 def _png_b64(image: np.ndarray) -> str:
@@ -1544,13 +1626,31 @@ def _repack_visual_segmentation(
     prediction: Any, request: Any
 ) -> Sam2SegmentationResponse:
     result = unwrap_single_prediction(prediction)
+    response_format = getattr(request, "format", "polygon")
     if isinstance(result, dict):
-        masks = _decode_coco_rle_masks(result.get("masks") or [])
+        raw_masks = result.get("masks") or []
+        if (
+            response_format == "rle"
+            and isinstance(raw_masks, list)
+            and all(
+                isinstance(mask, dict) and "size" in mask and "counts" in mask
+                for mask in raw_masks
+            )
+        ):
+            scores = [float(score) for score in result.get("scores") or []]
+            predictions = [
+                Sam2SegmentationPrediction(
+                    masks=_passthrough_rle(mask), confidence=float(score), format="rle"
+                )
+                for mask, score in zip(raw_masks, scores)
+            ]
+            return Sam2SegmentationResponse(predictions=predictions, time=0.0)
+        masks = _decode_coco_rle_masks(raw_masks)
         scores = [float(score) for score in result.get("scores") or []]
     else:
         masks, scores = _choose_most_confident_sam_masks(result.masks, result.scores)
     predictions = _sam_masks_to_predictions(
-        masks, scores, getattr(request, "format", "polygon"), Sam2SegmentationPrediction
+        masks, scores, response_format, Sam2SegmentationPrediction
     )
     return Sam2SegmentationResponse(predictions=predictions, time=0.0)
 
@@ -1570,20 +1670,29 @@ def _repack_text_segmentation(
         )
     prompts = list(getattr(request, "prompts", None) or [])
     response_format = getattr(request, "format", "polygon")
-    decoded: List[Tuple[int, np.ndarray, List[float]]] = []
+    nms_iou_threshold = getattr(request, "nms_iou_threshold", None)
+    keep_rle = response_format == "rle" and not (
+        nms_iou_threshold is not None and prompts
+    )
+    if nms_iou_threshold is not None and prompts:
+        response = _repack_text_segmentation_with_rle_nms(
+            prompt_outputs, prompts, request, response_format, nms_iou_threshold
+        )
+        if response is not None:
+            return response
+    decoded: List[Tuple[int, Any, List[float]]] = []
     for output in prompt_outputs:
         index = int(output.get("prompt_index", len(decoded)))
         raw_masks = output.get("masks")
         if raw_masks is None:
             raw_masks = []
         if isinstance(raw_masks, list) and raw_masks and isinstance(raw_masks[0], dict):
-            masks = _decode_coco_rle_masks(raw_masks)
+            masks = raw_masks if keep_rle else _decode_coco_rle_masks(raw_masks)
         else:
             masks = np.asarray(raw_masks)
         scores = [float(score) for score in output.get("scores", [])]
         decoded.append((index, masks, scores))
 
-    nms_iou_threshold = getattr(request, "nms_iou_threshold", None)
     if nms_iou_threshold is not None and prompts:
         return _repack_text_segmentation_with_nms(
             decoded, prompts, request, response_format, float(nms_iou_threshold)
@@ -1595,18 +1704,37 @@ def _repack_text_segmentation(
         prompt_threshold = getattr(prompt, "output_prob_thresh", None)
         if prompt_threshold is not None:
             kept = [i for i, score in enumerate(scores) if score >= prompt_threshold]
-            masks = masks[kept] if len(kept) else masks[:0]
+            if keep_rle and isinstance(masks, list):
+                masks = [masks[i] for i in kept]
+            else:
+                masks = masks[kept] if len(kept) else masks[:0]
             scores = [scores[i] for i in kept]
+        if keep_rle and isinstance(masks, list):
+            predictions = [
+                Sam3SegmentationPrediction(
+                    masks=_passthrough_rle(mask), confidence=float(score), format="rle"
+                )
+                for mask, score in zip(masks, scores)
+            ]
+        else:
+            predictions = _sam_masks_to_predictions(
+                masks, scores, response_format, Sam3SegmentationPrediction
+            )
         prompt_results.append(
             Sam3PromptResult(
                 prompt_index=index,
                 echo=_sam3_prompt_echo(index, prompt),
-                predictions=_sam_masks_to_predictions(
-                    masks, scores, response_format, Sam3SegmentationPrediction
-                ),
+                predictions=predictions,
             )
         )
     return Sam3SegmentationResponse(prompt_results=prompt_results, time=0.0)
+
+
+def _passthrough_rle(mask_dict: dict) -> dict:
+    counts = mask_dict["counts"]
+    if isinstance(counts, bytes):
+        counts = counts.decode("utf-8")
+    return {"size": [int(v) for v in mask_dict["size"]], "counts": counts}
 
 
 def _repack_text_segmentation_with_nms(
@@ -1653,6 +1781,138 @@ def _repack_text_segmentation_with_nms(
             )
         )
     return Sam3SegmentationResponse(prompt_results=prompt_results, time=0.0)
+
+
+_SAM3_RLE_NMS_MIN_PIXELS_PER_CHAR = 64
+
+
+def _repack_text_segmentation_with_rle_nms(
+    prompt_outputs: List[dict],
+    prompts: List[Any],
+    request: Any,
+    response_format: Any,
+    nms_iou_threshold: Any,
+) -> Optional[Sam3SegmentationResponse]:
+    if (response_format or "polygon") not in ("polygon", "json", "rle"):
+        return None
+    parsed_outputs = []
+    for output in prompt_outputs:
+        raw_masks = output.get("masks")
+        if raw_masks is None:
+            raw_masks = []
+        if not isinstance(raw_masks, list):
+            return None
+        parsed = [_canonical_coco_rle(mask) for mask in raw_masks]
+        if any(mask is None for mask in parsed):
+            return None
+        parsed_outputs.append(parsed)
+    sizes = {tuple(rle["size"]) for parsed in parsed_outputs for rle in parsed}
+    if len(sizes) > 1:
+        return None
+    decoded = []
+    for output, parsed in zip(prompt_outputs, parsed_outputs):
+        index = int(output.get("prompt_index", len(decoded)))
+        scores = [float(score) for score in output.get("scores", [])]
+        decoded.append((index, parsed, scores))
+    nms_iou_threshold = float(nms_iou_threshold)
+    default_threshold = float(getattr(request, "output_prob_thresh", None) or 0.5)
+    collected = []
+    for index, parsed, scores in decoded:
+        prompt = prompts[index] if index < len(prompts) else None
+        prompt_threshold = getattr(prompt, "output_prob_thresh", None)
+        if prompt_threshold is None:
+            prompt_threshold = default_threshold
+        for mask, score in zip(parsed, scores):
+            if score >= prompt_threshold:
+                collected.append((index, mask, float(score)))
+    if collected:
+        keep = _nms_greedy_pycocotools_rles(
+            [rle for _, rle, _ in collected],
+            np.array([score for _, _, score in collected]),
+            nms_iou_threshold,
+        )
+        collected = [collected[i] for i in range(len(collected)) if keep[i]]
+    regrouped: Dict[int, List[Tuple[dict, float]]] = {
+        i: [] for i in range(len(prompts))
+    }
+    for index, mask, score in collected:
+        regrouped[index].append((mask, score))
+    prompt_results = []
+    for index, prompt in enumerate(prompts):
+        predictions = [
+            _sam3_rle_prediction(rle, score, response_format)
+            for rle, score in regrouped.get(index, [])
+        ]
+        prompt_results.append(
+            Sam3PromptResult(
+                prompt_index=index,
+                echo=_sam3_prompt_echo(index, prompt),
+                predictions=predictions,
+            )
+        )
+    return Sam3SegmentationResponse(prompt_results=prompt_results, time=0.0)
+
+
+def _canonical_coco_rle(mask: Any) -> Optional[dict]:
+    from pycocotools import mask as mask_utils
+
+    if not isinstance(mask, dict) or "size" not in mask or "counts" not in mask:
+        return None
+    size, counts = mask["size"], mask["counts"]
+    if not isinstance(size, (list, tuple)) or len(size) != 2:
+        return None
+    if not all(isinstance(v, (int, np.integer)) for v in size):
+        return None
+    height, width = int(size[0]), int(size[1])
+    if height <= 0 or width <= 0 or height * width >= 2**32:
+        return None
+    if not isinstance(counts, (str, bytes)):
+        return None
+    if len(counts) * _SAM3_RLE_NMS_MIN_PIXELS_PER_CHAR >= height * width:
+        return None
+    try:
+        if isinstance(counts, str):
+            counts = counts.encode("utf-8")
+        runs = _coco_rle_runs(counts, height * width)
+        if runs is None or not np.all(runs[1:] > 0):
+            return None
+        canonical = mask_utils.frPyObjects(
+            {"size": [height, width], "counts": runs.tolist()}, height, width
+        )
+    except Exception:
+        return None
+    if canonical["counts"] != counts:
+        return None
+    return {"size": [height, width], "counts": counts}
+
+
+def _sam3_rle_prediction(
+    rle: dict, score: float, response_format: Any
+) -> Sam3SegmentationPrediction:
+    if response_format == "rle":
+        return Sam3SegmentationPrediction(
+            masks=_passthrough_rle(rle), confidence=float(score), format="rle"
+        )
+    return Sam3SegmentationPrediction(
+        masks=[polygon.tolist() for polygon in _rle_mask_to_multipoly(rle)],
+        confidence=float(score),
+        format="polygon",
+    )
+
+
+def _rle_mask_to_multipoly(rle: dict) -> List[np.ndarray]:
+    from pycocotools import mask as mask_utils
+
+    height, width = rle["size"]
+    bbox = _rle_support_bbox(rle, height, width)
+    if bbox is None:
+        return masks2multipoly(mask_utils.decode(rle)[None])[0]
+    x, y, w, h = bbox
+    if w == 0:
+        return [np.zeros((0, 2), dtype=np.float32)]
+    runs = _coco_rle_runs(rle["counts"], height * width)
+    roi = _decode_coco_rle_roi(runs, height, x, y, w, h)
+    return _mask2multipoly(roi, offset=(x, y))
 
 
 def _sam3_prompt_echo(index: int, prompt: Any) -> Sam3PromptEcho:

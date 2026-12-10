@@ -405,9 +405,28 @@ def _numpy_object_payload(value: Any, *, ndarray_ok: bool) -> ImagePayload:
     width, height = int(value.shape[1]), int(value.shape[0])
     if ndarray_ok:
         return ImagePayload(value, width, height)
-    buffer = io.BytesIO()
-    np.save(buffer, np.ascontiguousarray(value), allow_pickle=False)
-    return ImagePayload(buffer.getvalue(), width, height)
+    if value.dtype != np.uint8 or value.flags.c_contiguous:
+        buffer = io.BytesIO()
+        np.save(buffer, np.ascontiguousarray(value), allow_pickle=False)
+        return ImagePayload(buffer.getvalue(), width, height)
+    return ImagePayload(_npy_bytes(value), width, height)
+
+
+def _npy_bytes(value: np.ndarray) -> bytes:
+    header = io.BytesIO()
+    np.lib.format.write_array_header_1_0(
+        header,
+        {
+            "descr": np.lib.format.dtype_to_descr(value.dtype),
+            "fortran_order": False,
+            "shape": value.shape,
+        },
+    )
+    header_size = header.tell()
+    out = np.empty(header_size + value.nbytes, dtype=np.uint8)
+    out[:header_size] = np.frombuffer(header.getbuffer(), dtype=np.uint8)
+    out[header_size:].view(value.dtype).reshape(value.shape)[...] = value
+    return out.tobytes()
 
 
 def _local_file_payload(value: Any, *, budget: dict) -> ImagePayload:
