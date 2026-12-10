@@ -5,7 +5,6 @@ rejects text prompts (which are not part of SAM2's prompt vocabulary).
 The broader streaming contract lives in ``HFStreamingVideoBase``.
 """
 
-from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import numpy as np
@@ -18,7 +17,7 @@ from inference_models.models.sam2_video.sam2_video_hf import SAM2Video
 
 
 def _build_model_with_mocks():
-    fake_session = SimpleNamespace(num_frames=None)
+    fake_session = object()
     model = MagicMock(name="Sam2VideoModel")
     processor = MagicMock(name="Sam2VideoProcessor")
     processor.init_video_session.return_value = fake_session

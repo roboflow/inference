@@ -174,7 +174,7 @@ class HFStreamingVideoBase(HFVideoModelBase):
         text: Optional[str] = None,
         state_dict: Optional[dict] = None,
         clear_old_prompts: bool = True,
-        frame_idx: Optional[int] = None,
+        frame_idx: int = 0,
         points: Optional[List[Tuple[float, float, bool]]] = None,
     ) -> Tuple[np.ndarray, np.ndarray, dict]:
         """Seed a session and run one streaming step.
@@ -182,10 +182,6 @@ class HFStreamingVideoBase(HFVideoModelBase):
         ``clear_old_prompts=True`` starts a fresh session (discarding
         any prior state).  Pass ``False`` along with ``state_dict`` to
         append prompts to an ongoing session.
-
-        ``frame_idx`` is the index of ``image`` inside the session, which
-        numbers its frames from 0. It is not the frame number of the stream.
-        By default it is the next index of the session.
         """
         if text is not None and not self._supports_text_prompts:
             raise ModelRuntimeError(
@@ -203,8 +199,6 @@ class HFStreamingVideoBase(HFVideoModelBase):
             session = self._resolve_session(
                 state_dict=state_dict, reset=clear_old_prompts
             )
-            if frame_idx is None:
-                frame_idx = session.num_frames or 0
 
             inputs = self._processor(
                 images=image_np, device=self._device, return_tensors="pt"

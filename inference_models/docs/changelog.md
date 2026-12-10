@@ -35,9 +35,6 @@
   no longer share a three-slot output ring and a single readiness event, which
   could hand a request another request's buffer or make it wait on another
   request's event.
-- `SAM2Video.prompt` and `SAM3TrackerVideo.prompt` with `clear_old_prompts=False` and no
-  `frame_idx` attach the prompt to the image they receive. The default was index 0, so the new
-  prompt was lost.
 
 ## `0.42.0`
 
