@@ -1345,12 +1345,47 @@ def _decode_ic(data: bytes | memoryview) -> np.ndarray:
     return apply_exif_orientation(image, orientation)
 
 
+def _decode_pam_dropping_alpha(
+    buffer: np.ndarray,
+    *,
+    width: int,
+    height: int,
+    limit: int,
+) -> np.ndarray | None:
+    """RGB for an alpha-carrying PAM, read without uninitialised pixels.
+
+    OpenCV's IMREAD_COLOR leaves part of the image uninitialised for a PAM
+    whose tuple carries alpha (gray+alpha, RGBA), so it is read with
+    IMREAD_UNCHANGED and its alpha dropped. None for a PAM without alpha, which
+    IMREAD_COLOR reads correctly.
+    """
+    try:
+        unchanged = cv2.imdecode(buffer, cv2.IMREAD_UNCHANGED)
+    except cv2.error as error:
+        raise ValueError("image data could not be decoded") from error
+    if unchanged is None or unchanged.ndim != 3 or unchanged.shape[2] not in (2, 4):
+        return None
+
+    if unchanged.shape[:2] != (height, width):
+        raise ValueError("image header could not be read")
+
+    _guard_decoded(unchanged, limit)
+    samples = _to_rgb_hwc(unchanged)
+    if samples.dtype == np.uint16:
+        samples = (samples >> 8).astype(np.uint8)
+    rgb = samples[..., ::-1]
+
+    return rgb
+
+
 def _decode_with_opencv(raw: bytes) -> np.ndarray:
-    """Decode a format imagecodecs lacks exactly as cv2.imdecode(IMREAD_COLOR).
+    """Decode a format imagecodecs lacks the way cv2.imdecode(IMREAD_COLOR) does.
 
     The decode limits are checked against the header before OpenCV allocates
     the image, whoever calls this. A grayscale result is expanded to three
     channels, as the previous server did. Returns an RGB view of the BGR image.
+    A PAM whose tuple carries alpha is read with IMREAD_UNCHANGED instead,
+    because IMREAD_COLOR leaves part of such an image uninitialised.
     """
     layout = _opencv_layout(raw)
     if layout is None:
@@ -1360,8 +1395,16 @@ def _decode_with_opencv(raw: bytes) -> np.ndarray:
     _reject_oversized(width * height, limit, "header")
     _reject_overweight(width * height * sample_bytes, limit, "header")
 
+    buffer = np.frombuffer(raw, dtype=np.uint8)
+    if _opencv_format(raw) == "pam":
+        alpha_free = _decode_pam_dropping_alpha(
+            buffer, width=width, height=height, limit=limit
+        )
+        if alpha_free is not None:
+            return alpha_free
+
     try:
-        bgr = cv2.imdecode(np.frombuffer(raw, dtype=np.uint8), cv2.IMREAD_COLOR)
+        bgr = cv2.imdecode(buffer, cv2.IMREAD_COLOR)
     except cv2.error as error:
         raise ValueError("image data could not be decoded") from error
     if bgr is None:

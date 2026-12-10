@@ -55,6 +55,10 @@ ENCODED_FORMATS = {
         b"P7\nWIDTH 20\nHEIGHT 10\nDEPTH 2\nMAXVAL 255\nTUPLTYPE GRAYSCALE_ALPHA\n"
         b"ENDHDR\n" + PIXELS[..., :2].tobytes()
     ),
+    "rgb alpha pam": lambda: (
+        b"P7\nWIDTH 20\nHEIGHT 10\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\n"
+        b"ENDHDR\n" + np.dstack((PIXELS, GRAY)).tobytes()
+    ),
     "pfm": lambda: _encoded(".pfm", PIXELS.astype(np.float32) / 64),
     "grayscale pfm": lambda: _encoded(".pfm", GRAY.astype(np.float32) / 64),
     "sun raster": lambda: _encoded(".ras", PIXELS),
@@ -199,7 +203,9 @@ def opencv_decode_calls(monkeypatch):
     return calls
 
 
-@pytest.mark.parametrize("image_format", list(ENCODED_FORMATS))
+@pytest.mark.parametrize(
+    "image_format", [name for name in ENCODED_FORMATS if "alpha" not in name]
+)
 def test_format_reaches_the_model_as_the_legacy_decoder_reads_it(
     legacy_client, fake_stat, image_format
 ):
@@ -216,6 +222,35 @@ def test_format_reaches_the_model_as_the_legacy_decoder_reads_it(
     assert len(decoded) == 1
     assert decoded[0].shape == (HEIGHT, WIDTH, 3)
     assert decoded[0].dtype == expected.dtype == np.uint8
+    assert np.array_equal(decoded[0], expected)
+
+
+@pytest.mark.parametrize(
+    "image_format, without_alpha",
+    [("grayscale alpha pam", "grayscale pam"), ("rgb alpha pam", "pam")],
+)
+def test_alpha_pam_decodes_to_the_full_image_without_uninitialised_pixels(
+    legacy_client, fake_stat, image_format, without_alpha
+):
+    """A PAM with an alpha channel decodes to every pixel of the image.
+
+    OpenCV's IMREAD_COLOR leaves part of such an image uninitialised, which
+    would hand arbitrary process memory to the model; the decoder reads it with
+    IMREAD_UNCHANGED, so the result is the same image without its alpha channel.
+    """
+    client, decoded = _client(legacy_client, fake_stat)
+    data = ENCODED_FORMATS[image_format]()
+    expected = _legacy_decode(ENCODED_FORMATS[without_alpha]())
+
+    response = _post_image(
+        client, {"type": "base64", "value": base64.b64encode(data).decode()}
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["image"] == {"width": WIDTH, "height": HEIGHT}
+    assert len(decoded) == 1
+    assert decoded[0].shape == (HEIGHT, WIDTH, 3)
+    assert decoded[0].dtype == np.uint8
     assert np.array_equal(decoded[0], expected)
 
 
