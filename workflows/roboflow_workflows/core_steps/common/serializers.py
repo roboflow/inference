@@ -477,11 +477,11 @@ def serialise_rle_sv_detections(detections: sv.Detections) -> dict:
             "This serializer requires RLE masks to be present."
         )
 
-    # A downstream block can edit the pixels of an RLE instance prediction in place.
-    # RLE-only detections (e.g. semantic segmentation) already carry their source mask.
+    # Dense pixels are editable. Compact and RLE-only carriers can export their
+    # original runs without materializing a full-frame mask.
     prediction_types = detections.data.get(PREDICTION_TYPE_KEY)
     if (
-        detections.mask is not None
+        isinstance(detections.mask, np.ndarray)
         and prediction_types is not None
         and np.all(prediction_types == "rle-instance-segmentation")
     ):
