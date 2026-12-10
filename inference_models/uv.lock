@@ -2513,7 +2513,7 @@ requires-dist = [
     { name = "onnx", marker = "extra == 'onnx-cu13'", specifier = ">=1.22.0" },
     { name = "onnx", marker = "extra == 'onnx-jp6-cu126'", specifier = ">=1.22.0" },
     { name = "onnxruntime", marker = "extra == 'onnx-cpu'", specifier = ">=1.15.1,<1.28.0" },
-    { name = "onnxruntime-gpu", marker = "python_full_version >= '3.14' and sys_platform != 'darwin' and extra == 'onnx-cu13'", specifier = ">=1.27.0,<1.28.0" },
+    { name = "onnxruntime-gpu", marker = "python_full_version >= '3.14' and sys_platform != 'darwin' and extra == 'onnx-cu13'", specifier = ">=1.27.0,<1.30.0" },
     { name = "onnxruntime-gpu", marker = "sys_platform != 'darwin' and extra == 'onnx-cu118'", specifier = ">=1.15.1,<1.23.0", index = "https://aiinfra.pkgs.visualstudio.com/PublicPackages/_packaging/onnxruntime-cuda-11/pypi/simple/", conflict = { package = "inference-models", extra = "onnx-cu118" } },
     { name = "onnxruntime-gpu", marker = "sys_platform != 'darwin' and extra == 'onnx-cu12'", specifier = ">=1.17.0,<1.27.0" },
     { name = "onnxruntime-gpu", marker = "platform_machine == 'aarch64' and sys_platform == 'linux' and extra == 'onnx-jp6-cu126'", specifier = ">=1.17.0,<1.24.0" },

@@ -11,7 +11,7 @@
   - PyTorch: use `torch-cpu`, `torch-cu126`, `torch-cu128` or `torch-cu130`. The `torch-cu118` and `torch-cu124` indexes stop before torch 2.9, the first release with Python 3.14 wheels. `uv.lock` still records those two extras for Python 3.14, so `uv sync --locked` is not supported on Python 3.14 yet.
   - TensorRT: NVIDIA publishes Python 3.14 bindings from TensorRT 11.1 on, none for TensorRT 10. Use the new `trt11` extra on Python 3.14.
 - `trt11` and `trt11-runtime` extras: TensorRT 11 (`>=11.1.0,<12.0.0` for the meta-package, the bindings and the libs), for Python 3.14 only. On Python 3.11-3.13 they install no TensorRT. Of the engines built by TensorRT 10, only forward-compatible ones are eligible under TensorRT 11; running them there is not validated yet.
-- CUDA 13 extras for Python 3.14: `onnx-cu13` (`onnxruntime-gpu>=1.27.0,<1.28.0`, the CUDA 13 builds on PyPI that still load every model), `trt11-cu13` and `trt11-cu13-runtime` (`tensorrt-cu13` packages, `>=11.1.0,<12.0.0`). Use them with `torch-cu130`. On Python 3.11-3.13 they install no ONNX Runtime and no TensorRT. Do not combine `trt11-cu13` with `trt11`: both ship the `tensorrt` module. Registry TensorRT engines are built by TensorRT 10 for CUDA 12; only forward-compatible ones are eligible, and loading them under CUDA 13 is not validated yet.
+- CUDA 13 extras for Python 3.14: `onnx-cu13` (`onnxruntime-gpu>=1.27.0,<1.30.0`, the CUDA 13 builds on PyPI), `trt11-cu13` and `trt11-cu13-runtime` (`tensorrt-cu13` packages, `>=11.1.0,<12.0.0`). Use them with `torch-cu130`. On Python 3.11-3.13 they install no ONNX Runtime and no TensorRT. Do not combine `trt11-cu13` with `trt11`: both ship the `tensorrt` module. Registry TensorRT engines are built by TensorRT 10 for CUDA 12; only forward-compatible ones are eligible, and loading them under CUDA 13 is not validated yet.
 
 ### Changed
 
@@ -19,6 +19,7 @@
 
 ### Fixed
 
+- YOLACT ONNX packages load on `onnxruntime` 1.28.0 and newer. These packages come from an opset 9 export whose `Upsample` scales are `float32(output_size / input_size)`. For some sizes that value is slightly below the exact ratio (18 × `float32(35 / 18)` is 34.9999995). The ONNX Runtime kernel multiplies in float32 and gets 35; shape inference in 1.28.0+ gets 34 and failed the load with `ShapeInferenceError` on node `Add_244`. The loader now moves such a scale up by one float32 step before it creates the session. Outputs change by at most 7e-6. The `onnx-cpu` bound (`<1.28.0`) is not changed here.
 - The `trt10` and `trt10-runtime` extras now bound `tensorrt-cu12-bindings`, `tensorrt-cu12-libs` and their `lean` variants to `>=10.0.0,<11.0.0`. Before, only the meta-package was bound, so a `uv` install of this project without the lockfile (as GPU CI does) paired a TensorRT 10 meta-package with TensorRT 11 bindings and libs. Installs from `uv.lock` are not affected: they stay on 10.12.0.36.
 - The `trt10`, `trt10-runtime` and `trt10-serving` extras install TensorRT only on Python < 3.14. Use `trt11` on Python 3.14.
 

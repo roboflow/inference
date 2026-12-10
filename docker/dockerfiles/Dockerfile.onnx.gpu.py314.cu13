@@ -346,7 +346,7 @@ require(sys.version_info[:2] == (3, 14), f"expected Python 3.14, got {sys.versio
 torch = version("torch")
 require(torch.endswith("+cu130"), f"expected a cu130 torch build, got {torch}")
 ort = Version(version("onnxruntime-gpu"))
-require(Version("1.27.0") <= ort < Version("1.28.0"), f"onnxruntime-gpu {ort} is not the validated CUDA 13 build (1.27.x)")
+require(Version("1.27.0") <= ort < Version("1.30.0"), f"onnxruntime-gpu {ort} is not a CUDA 13 build in the supported range (>=1.27.0,<1.30.0)")
 trt = {name: version(name) for name in (
     "tensorrt-cu13", "tensorrt-cu13-bindings", "tensorrt-cu13-libs",
     "tensorrt-lean-cu13", "tensorrt-lean-cu13-bindings", "tensorrt-lean-cu13-libs",

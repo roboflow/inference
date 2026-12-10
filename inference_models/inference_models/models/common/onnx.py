@@ -237,8 +237,12 @@ def create_onnx_inference_session(
     model_path: str,
     providers: List[Union[str, tuple]],
     sess_options: Optional[onnxruntime.SessionOptions] = None,
+    model_bytes: Optional[bytes] = None,
 ) -> onnxruntime.InferenceSession:
     """Create an ONNX Runtime session, guarding CoreMLExecutionProvider options generated for the package.
+
+    When `model_bytes` is given, the session is created from it instead of the file (a model
+    repaired in memory). `model_path` still names the package file the CoreML cache is keyed by.
 
     onnxruntime fails session creation, rather than falling back to the CPU, when CoreML cannot
     compile the model. So if the generated CoreML options fail, the session is created once more
@@ -251,15 +255,16 @@ def create_onnx_inference_session(
     """
     if sess_options is None:
         sess_options = default_onnx_session_options()
+    model = model_path if model_bytes is None else model_bytes
     coreml_options = _get_coreml_provider_options(providers=providers)
     if not isinstance(coreml_options, _PackageCoreMLProviderOptions):
         return onnxruntime.InferenceSession(
-            path_or_bytes=model_path, providers=providers, sess_options=sess_options
+            path_or_bytes=model, providers=providers, sess_options=sess_options
         )
     try:
         if coreml_options.get("ModelCacheDirectory") is None:
             return onnxruntime.InferenceSession(
-                path_or_bytes=model_path,
+                path_or_bytes=model,
                 providers=_replace_coreml_provider(
                     providers=providers,
                     replacement=(COREML_EXECUTION_PROVIDER, dict(coreml_options)),
@@ -267,6 +272,7 @@ def create_onnx_inference_session(
                 sess_options=sess_options,
             )
         return _create_session_with_coreml_cache(
+            model=model,
             model_path=model_path,
             providers=providers,
             coreml_options=coreml_options,
@@ -281,7 +287,7 @@ def create_onnx_inference_session(
             error,
         )
         return onnxruntime.InferenceSession(
-            path_or_bytes=model_path,
+            path_or_bytes=model,
             providers=_replace_coreml_provider(
                 providers=providers, replacement=COREML_EXECUTION_PROVIDER
             ),
@@ -290,6 +296,7 @@ def create_onnx_inference_session(
 
 
 def _create_session_with_coreml_cache(
+    model: Union[str, bytes],
     model_path: str,
     providers: List[Union[str, tuple]],
     coreml_options: Dict[str, str],
@@ -323,7 +330,7 @@ def _create_session_with_coreml_cache(
         )
         try:
             return onnxruntime.InferenceSession(
-                path_or_bytes=model_path, providers=providers, sess_options=sess_options
+                path_or_bytes=model, providers=providers, sess_options=sess_options
             )
         except Exception as error:
             if not os.path.isdir(cache_directory):
@@ -337,7 +344,7 @@ def _create_session_with_coreml_cache(
             )
             shutil.rmtree(cache_directory, ignore_errors=True)
         return onnxruntime.InferenceSession(
-            path_or_bytes=model_path, providers=providers, sess_options=sess_options
+            path_or_bytes=model, providers=providers, sess_options=sess_options
         )
 
 
