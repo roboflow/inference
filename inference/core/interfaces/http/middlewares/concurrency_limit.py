@@ -166,23 +166,18 @@ class ConcurrencyLimitMiddleware:
             await response(scope, receive, send)
             return None
 
-        counted_in_flight = False
+        self._metrics.in_flight.inc()
         try:
-            self._metrics.in_flight.inc()
-            counted_in_flight = True
             await self.app(scope, receive, send)
         finally:
             self._semaphore.release()
-            if counted_in_flight:
-                self._metrics.in_flight.dec()
+            self._metrics.in_flight.dec()
 
     async def _wait_for_slot(self) -> bool:
         """Acquire a slot like ``_acquire_slot`` and record the wait.
 
         A request counts as queued only while it waits: no slot was free and
-        the queue timeout is positive. If recording raises after the slot was
-        acquired, the slot is released before the error propagates, so a
-        failing metrics write cannot leak it.
+        the queue timeout is positive.
         """
         started = time.monotonic()
         outcome = "cancelled"
@@ -193,12 +188,7 @@ class ConcurrencyLimitMiddleware:
             acquired = await self._acquire_slot()
             outcome = "acquired" if acquired else "rejected"
         finally:
-            try:
-                self._record_wait(outcome=outcome, started=started, waited=waits)
-            except BaseException:
-                if outcome == "acquired":
-                    self._semaphore.release()
-                raise
+            self._record_wait(outcome=outcome, started=started, waited=waits)
 
         return acquired
 

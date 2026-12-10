@@ -367,60 +367,6 @@ async def test_metrics_release_in_flight_when_app_raises() -> None:
     assert sample(registry, "inference_requests_in_flight") == 0
 
 
-def fail_once(monkeypatch, target: object, method: str) -> None:
-    original = getattr(target, method)
-    calls = []
-
-    def failing(*args, **kwargs):
-        if not calls:
-            calls.append(None)
-            raise RuntimeError("metrics storage failed")
-
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(target, method, failing)
-
-
-def write_target(metrics: ConcurrencyLimitMetrics, write: str) -> tuple:
-    targets = {
-        "queued.dec": (metrics.queued, "dec"),
-        "queue_wait.observe": (
-            metrics.queue_wait.labels(outcome="acquired"),
-            "observe",
-        ),
-        "in_flight.inc": (metrics.in_flight, "inc"),
-    }
-
-    return targets[write]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("write", ["queued.dec", "queue_wait.observe", "in_flight.inc"])
-async def test_failed_metric_write_after_acquiring_releases_slot(
-    monkeypatch, write: str
-) -> None:
-    registry = CollectorRegistry()
-    metrics = ConcurrencyLimitMetrics(registry)
-    gate = Gate()
-    app = build_app(gate, queue_timeout=5, metrics=metrics)
-    async with client_for(app) as client:
-        tasks = await fill_slots(client, gate)
-        waiter = asyncio.ensure_future(client.get("/quick"))
-        await wait_until_queued(registry, count=1)
-        target, method = write_target(metrics=metrics, write=write)
-        fail_once(monkeypatch, target=target, method=method)
-        gate.release.set()
-        held = await asyncio.gather(*tasks)
-        failed = await waiter
-        next_response = await client.get("/quick")
-
-    assert [r.status_code for r in held] == [200] * LIMIT
-    assert failed.status_code == 500
-    assert next_response.status_code == 200
-    assert sample(registry, "inference_requests_in_flight") == 0
-    await assert_full_capacity(app)
-
-
 @pytest.mark.asyncio
 async def test_metrics_count_queued_only_when_no_slot_is_free(monkeypatch) -> None:
     registry = CollectorRegistry()
