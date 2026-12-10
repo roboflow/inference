@@ -624,7 +624,6 @@ def _dense_clip_model(predictions, *, frame_count=40):
             stride_frames=4,
             frame_side=224,
             resize="pil_bilinear",
-            clock="presentation",
             max_clips=4096,
             clips_per_batch=2,
         ),

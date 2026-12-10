@@ -25,8 +25,6 @@ from inference_models.errors import (
 )
 from inference_models.models.base.action_recognition import (
     DENSE_CLIP_RESIZE_METHODS,
-    FRAME_INDEX_CLOCK,
-    PRESENTATION_CLOCK,
     DenseClipSampling,
 )
 
@@ -97,8 +95,6 @@ class DenseClipWindows:
             raise ModelInputError("Video has no usable source frame rate.")
         if sampling.resize not in DENSE_CLIP_RESIZE_METHODS:
             raise ValueError(f"Unsupported dense clip resize: {sampling.resize!r}")
-        if sampling.clock not in (PRESENTATION_CLOCK, FRAME_INDEX_CLOCK):
-            raise ValueError(f"Unsupported dense clip clock: {sampling.clock!r}")
         self.fps = source_fps
         self.sampling = sampling
         self.duration_limit_seconds = duration_limit_seconds
@@ -136,11 +132,7 @@ class DenseClipWindows:
                 check_cancelled()
             if index == 0:
                 origin = pts
-            time = (
-                index / self.fps
-                if sampling.clock == FRAME_INDEX_CLOCK
-                else pts - origin
-            )
+            time = pts - origin
             if not math.isfinite(time) or (self.edges and time <= self.edges[-1]):
                 raise ModelInputError(
                     "Video must have increasing presentation timestamps."
@@ -223,11 +215,9 @@ def open_dense_clip_video(
             for frame in container.decode(stream):
                 if frame.width * frame.height > MAX_FRAME_PIXELS:
                     raise VideoLimitError("Frame exceeds the decoded pixel limit.")
-                if frame.pts is None and sampling.clock == PRESENTATION_CLOCK:
+                if frame.pts is None or frame.time_base is None:
                     raise ModelInputError("Video is missing presentation timestamps.")
-                pts = (
-                    float(frame.pts * frame.time_base) if frame.pts is not None else 0.0
-                )
+                pts = float(frame.pts * frame.time_base)
                 yield pts, frame.to_ndarray(format="rgb24")
         except av.FFmpegError as error:
             raise ModelInputError("Could not decode the video stream.") from error

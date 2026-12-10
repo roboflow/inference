@@ -66,8 +66,6 @@ UNTRAINED_MAX_FRAMES = 76
 UNTRAINED_MAX_FRAME_SIDE = 1920
 
 DENSE_CLIP_RESIZE_METHODS = ("tensor_bilinear_noaa", "pil_bilinear")
-PRESENTATION_CLOCK = "presentation"
-FRAME_INDEX_CLOCK = "frame_index"
 
 
 @dataclass(frozen=True)
@@ -81,9 +79,7 @@ class DenseClipSampling:
 
     ``frame_side`` is the square side each frame is stretched to and
     ``resize`` names the interpolation training used, one of
-    ``DENSE_CLIP_RESIZE_METHODS``. ``clock`` says where a frame's time comes
-    from: ``presentation`` reads the decoded timestamp, ``frame_index``
-    divides the frame's index by the declared rate.
+    ``DENSE_CLIP_RESIZE_METHODS``.
 
     ``max_clips`` bounds the clips one video may produce and
     ``clips_per_batch`` the clips one encoder call accepts. Both are the
@@ -95,7 +91,6 @@ class DenseClipSampling:
     stride_frames: int
     frame_side: int
     resize: str
-    clock: str
     max_clips: int
     clips_per_batch: int = 1
 

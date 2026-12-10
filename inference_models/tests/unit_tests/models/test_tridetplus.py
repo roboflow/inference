@@ -21,7 +21,6 @@ def _sampling(**overrides) -> DenseClipSampling:
         stride_frames=4,
         frame_side=224,
         resize="pil_bilinear",
-        clock="presentation",
         max_clips=2,
         clips_per_batch=2,
     )
@@ -63,6 +62,13 @@ def test_windows_reject_frames_out_of_presentation_order():
     reader = DenseClipWindows(30, sampling=_sampling())
     with pytest.raises(ModelInputError):
         list(reader.batches([(0.0, pixels), (0.0, pixels)]))
+
+
+def test_reader_preserves_uneven_frame_intervals():
+    pixels = np.zeros((224, 224, 3), np.uint8)
+    reader = DenseClipWindows(25, sampling=_sampling())
+    list(reader.batches((pts, pixels) for pts in (5.0, 5.04, 5.10)))
+    assert reader.edges == pytest.approx([0.0, 0.04, 0.10, 0.16])
 
 
 def test_reader_encodes_overlapping_windows_from_a_reused_decoder_buffer():
@@ -122,7 +128,6 @@ def package_config():
     return {
         "schema_version": 1,
         "architecture": "tridetplus-videomaev2-vitb",
-        "clock": "presentation",
         "resize": "tensor_bilinear_noaa",
         "confidence": 0.5,
         "clip_frames": 16,
@@ -177,7 +182,9 @@ def test_metadata_contract_is_whole_video_and_limits_architecture(
         {"frame_side": 0},
         {"frame_side": 225},
         {"frame_side": 224.0},
-        {"clip_frames": 64, "frame_side": 448},
+        {"frame_side": 48},
+        {"frame_side": 1088},
+        {"clip_frames": 162, "frame_side": 512},
     ],
 )
 def test_package_rejects_invalid_geometry(tmp_path, package_config, geometry):
@@ -189,12 +196,15 @@ def test_package_rejects_invalid_geometry(tmp_path, package_config, geometry):
         TriDetPlus.contract_from_package(str(tmp_path))
 
 
-def test_longer_clips_bound_batch_size_and_decoded_frames(tmp_path, package_config):
-    package_config.update(clip_frames=64, stride_frames=64)
+@pytest.mark.parametrize("frames, side", [(64, 384), (160, 512), (256, 384)])
+def test_longer_clips_bound_batch_size_and_decoded_frames(
+    tmp_path, package_config, frames, side
+):
+    package_config.update(clip_frames=frames, stride_frames=64, frame_side=side)
     (tmp_path / "class_names.txt").write_text("action\n")
     (tmp_path / "inference_config.json").write_text(json.dumps(package_config))
     sampling = TriDetPlus.contract_from_package(str(tmp_path)).video_sampling
-    assert sampling.min_frames == 64
+    assert sampling.min_frames == frames
     dense = sampling.dense_clips
     assert dense.clips_per_batch == 1
     assert dense.max_frames <= 16399 < dense.max_frames + dense.stride_frames

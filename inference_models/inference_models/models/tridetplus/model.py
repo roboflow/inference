@@ -47,7 +47,7 @@ FEATURE_DIM = 768
 MAX_STEPS = 4096
 MAX_SOURCE_FRAMES = 16_399
 NATIVE_TOKENS = (NATIVE_FRAMES // TUBELET) * (NATIVE_SIDE // PATCH) ** 2
-MAX_CLIP_TOKENS = 4 * NATIVE_TOKENS
+MAX_CLIP_TOKENS = 81_920
 
 
 def _encoder(sampling: DenseClipSampling) -> VideoMAEForVideoClassification:
@@ -100,7 +100,6 @@ def _contract(directory: str) -> Tuple[dict, ActionRecognitionContract]:
     required = {
         "schema_version",
         "architecture",
-        "clock",
         "resize",
         "clip_frames",
         "stride_frames",
@@ -109,6 +108,9 @@ def _contract(directory: str) -> Tuple[dict, ActionRecognitionContract]:
         "confidence",
         "detector",
     }
+    # Early packages recorded a clock setting. The input now determines frame times.
+    if isinstance(config, dict):
+        config.pop("clock", None)
     if not isinstance(config, dict) or set(config) - {"frame_side"} != required:
         raise ValueError(
             "Unexpected or missing fields in the TriDet+ package configuration."
@@ -125,7 +127,6 @@ def _contract(directory: str) -> Tuple[dict, ActionRecognitionContract]:
         )
     if (
         config["resize"] not in ("tensor_bilinear_noaa", "pil_bilinear")
-        or config["clock"] not in ("presentation", "frame_index")
         or config["normalization"] != "imagenet"
         or config["pooling"] != "mean_then_norm"
         or not 0 <= config["confidence"] <= 1
@@ -138,8 +139,8 @@ def _contract(directory: str) -> Tuple[dict, ActionRecognitionContract]:
         raise ValueError("clip_frames must be an even integer between 2 and 256.")
     if type(stride) is not int or not 1 <= stride <= frames:
         raise ValueError("stride_frames must be an integer between 1 and clip_frames.")
-    if type(side) is not int or side < PATCH or side % PATCH:
-        raise ValueError("frame_side must be a positive integer divisible by 16.")
+    if type(side) is not int or not 64 <= side <= 1080 or side % PATCH:
+        raise ValueError("frame_side must be between 64 and 1080 pixels and divisible by 16.")
     tokens = (frames // TUBELET) * (side // PATCH) ** 2
     if tokens > MAX_CLIP_TOKENS:
         raise ValueError(f"TriDet+ clips must not exceed {MAX_CLIP_TOKENS} tokens.")
@@ -179,7 +180,6 @@ def _contract(directory: str) -> Tuple[dict, ActionRecognitionContract]:
             stride_frames=stride,
             frame_side=side,
             resize=config["resize"],
-            clock=config["clock"],
             max_clips=min(MAX_STEPS, (MAX_SOURCE_FRAMES + 1 - frames) // stride),
             clips_per_batch=2 if tokens <= NATIVE_TOKENS else 1,
         ),

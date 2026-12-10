@@ -26,7 +26,7 @@ video ends. The detector then scores the full timeline.
 If you already have a constant-rate decoder, pass its RGB frame iterator
 directly to `model.infer(frames, fps=source_fps)`. It reads the iterator once
 and returns predictions at the end. To preserve the timing of a variable-rate
-file, use `infer_video` with a package that sets `clock` to `"presentation"`.
+file, use `infer_video`.
 
 The model declares its clip geometry and limits as
 `model.video_sampling.dense_clips`. A server that decodes on the model's behalf
@@ -51,7 +51,6 @@ reads the same contract, so both paths cut identical clips.
   "schema_version": 1,
   "architecture": "tridetplus-videomaev2-vitb",
   "resize": "tensor_bilinear_noaa",
-  "clock": "presentation",
   "normalization": "imagenet",
   "clip_frames": 16,
   "stride_frames": 4,
@@ -72,8 +71,8 @@ The decoder stretches each frame to a square with side `frame_side` using the
 recorded resize method. Version 1 packages that omit `frame_side` use 224 pixels.
 
 Clip length must be an even integer from 2 through 256. Stride must be an
-integer from 1 through the clip length. The side must be a positive multiple of
-16 pixels. Each clip can contain up to 6,272 encoder tokens:
+integer from 1 through the clip length. The square side must be between 64 and
+1080 pixels and divisible by 16. Each clip can contain up to 81,920 encoder tokens:
 `(clip_frames / 2) × (frame_side / 16)²`. For other geometries, the encoder
 uses trilinear interpolation of the native 16-frame, 224-pixel positional grid
 with `align_corners=False`. Use this convention when training or exporting.
@@ -83,16 +82,9 @@ final tokens and applies the trained layer normalization. Features round to
 FP16 for storage. The detector runs in FP32. The encoder uses BF16 autocast on
 CUDA devices that support it and FP32 otherwise.
 
-The package field `clock` tells the file reader how to assign a time in seconds
-to each frame. Both settings put the first frame at zero and use the same
-frames in each clip.
-
-- `"presentation"` uses the time when the video file says each frame appears,
-  including any uneven gaps. Subtracting the first frame's timestamp expresses
-  those times as seconds since the video began.
-- `"frame_index"` assumes evenly spaced frames. At a reported 25 FPS, it
-  assigns times of 0.00, 0.04, and 0.08 seconds to the first three frames,
-  even if the file says the third frame appears at 0.10 seconds.
+For files, the reader gets playback times from the video and treats the first
+frame as time zero. For an RGB frame iterator, it calculates each frame time
+from its index and the constant FPS supplied by the caller.
 
 The detector predicts action boundaries as positions in the sequence of clip
 embeddings. Each embedding represents the midpoint in time of its clip. If two
