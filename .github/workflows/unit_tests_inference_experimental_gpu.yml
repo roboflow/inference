@@ -107,3 +107,10 @@ jobs:
           export PATH=/usr/local/cuda-12.5/bin:$PATH
           export LD_LIBRARY_PATH=/usr/local/cuda-12.5/targets/x86_64-linux/lib64:$LD_LIBRARY_PATH
           python -m pytest -v -m "gpu_only and trt_extras" tests/unit_tests
+      - name: 🧪 Run CUDA unit tests of inference-model-manager
+        working-directory: inference_model_manager
+        timeout-minutes: 5
+        run: |
+          python -m uv pip install -e ".[test]" --python ../inference_models/.venv
+          source ../inference_models/.venv/bin/activate
+          python -m pytest -v -n0 -m cuda tests/unit_tests
