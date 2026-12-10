@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, patch
 import numpy as np
 import pytest
 from fastapi import FastAPI, Request, Response
+from fastapi.staticfiles import StaticFiles
 from fastapi.testclient import TestClient
 from PIL import Image
 
@@ -207,6 +208,57 @@ def test_slash_redirects_use_the_route_template():
     assert (
         'inference_http_requests_total{handler="/items/{item_id}",method="GET",'
         'status="3xx"} 2.0' in body
+    )
+
+
+def test_requests_served_by_a_root_mount_are_grouped_under_none(tmp_path):
+    (tmp_path / "index.html").write_text("landing")
+    app = FastAPI()
+
+    @app.get("/items/{item_id}")
+    def item(item_id: str):
+        return item_id
+
+    install_prometheus_metrics(app)
+    # As in the server: the mount at "/" comes after every route.
+    app.mount("/", StaticFiles(directory=tmp_path, html=True), name="root")
+    with TestClient(app) as client:
+        assert client.get("/").status_code == 200
+        assert client.get("/not-a-route").status_code == 404
+        assert client.get("/items/alpha").status_code == 200
+        body = client.get("/metrics").text
+
+    assert 'handler="/"' not in body
+    assert "/not-a-route" not in body
+    assert (
+        'inference_http_requests_total{handler="none",method="GET",status="2xx"} 1.0'
+        in body
+    )
+    assert (
+        'inference_http_requests_total{handler="none",method="GET",status="4xx"} 1.0'
+        in body
+    )
+    assert (
+        'inference_http_requests_total{handler="/items/{item_id}",method="GET",'
+        'status="2xx"} 1.0' in body
+    )
+
+
+def test_root_route_keeps_its_template():
+    app = FastAPI()
+
+    @app.get("/")
+    def root():
+        return "ok"
+
+    install_prometheus_metrics(app)
+    with TestClient(app) as client:
+        assert client.get("/").status_code == 200
+        body = client.get("/metrics").text
+
+    assert (
+        'inference_http_requests_total{handler="/",method="GET",status="2xx"} 1.0'
+        in body
     )
 
 

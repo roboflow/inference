@@ -312,15 +312,16 @@ class FusedObjectDetectionPostprocessor:
             # Variable-length Python results require one bounded count handoff.
             # This synchronizes the fused kernel once for the whole batch.
             counts = output_counts.cpu().tolist()
+            output_xyxy = output_boxes.round().int()
             results = [
                 Detections(
-                    xyxy=output_boxes[index, :count].round().int(),
+                    xyxy=output_xyxy[index, :count],
                     confidence=output_scores[index, :count],
                     class_id=output_classes[index, :count],
                 )
                 for index, count in enumerate(counts)
             ]
-            for tensor in (output_scores, output_classes, output_boxes):
+            for tensor in (output_scores, output_classes, output_boxes, output_xyxy):
                 tensor.record_stream(stream)
         return results
 
