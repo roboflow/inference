@@ -1,5 +1,6 @@
 import asyncio
 import socket
+import sys
 import threading
 import time
 from typing import Any, Callable, Optional
@@ -9,6 +10,14 @@ from asyncua import Server, ua
 from asyncua.common.callback import CallbackType
 from asyncua.crypto.permission_rules import SimpleRoleRuleset
 from asyncua.server.internal_subscription import InternalSubscription
+
+# asyncua 1.x cannot open a connection on Python 3.14 (`TypeError: issubclass()
+# arg 1 must be a class`), so the OPC UA blocks are not supported there yet.
+pytestmark = pytest.mark.skipif(
+    sys.version_info >= (3, 14),
+    reason="asyncua 1.x does not work on Python 3.14",
+)
+
 
 try:
     from asyncua.server.users import User, UserRole
