@@ -71,7 +71,7 @@ jobs:
           python -m uv pip install -e inference_models[test] --python .venv
           python -m uv pip install -e inference_model_manager[test] --python .venv
           python -m uv pip install -e workflows[test] --python .venv
-          python -m uv pip install -e stream_vision --python .venv
+          python -m uv pip install -e stream_vision[webrtc] --python .venv
           python -m uv pip install -e inference_server[test,workflows] --python .venv
       - name: 🧪 Unit Tests of Inference Server
         timeout-minutes: 10
