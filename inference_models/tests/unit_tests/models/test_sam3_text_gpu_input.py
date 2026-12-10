@@ -93,7 +93,7 @@ def _spy_cpu_path(module: ModuleType, monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.mark.gpu_only
-@pytest.mark.trt_extras
+@pytest.mark.torch_models
 @requires_cuda
 @pytest.mark.parametrize("input_kind", ["cuda-tensor", "numpy"])
 def test_input_is_prepared_on_device_without_the_pil_path(
@@ -135,7 +135,7 @@ def _spy_device_path(module: ModuleType, monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.mark.gpu_only
-@pytest.mark.trt_extras
+@pytest.mark.torch_models
 @requires_cuda
 @pytest.mark.parametrize("input_kind", ["cuda-tensor", "numpy"])
 def test_box_prompts_on_a_cuda_model_keep_the_pil_transform_path(
@@ -170,7 +170,7 @@ def test_box_prompts_on_a_cuda_model_keep_the_pil_transform_path(
 
 
 @pytest.mark.gpu_only
-@pytest.mark.trt_extras
+@pytest.mark.torch_models
 @requires_cuda
 @pytest.mark.parametrize(
     "h, w", [(480, 640), (2203, 2938), (37, 1500), (4000, 777), (3000, 1009)]
@@ -198,7 +198,7 @@ def test_device_preparation_matches_the_cpu_transform(
 
 
 @pytest.mark.gpu_only
-@pytest.mark.trt_extras
+@pytest.mark.torch_models
 @requires_cuda
 @pytest.mark.parametrize("pixels", ["zeros", "ones", "mixed"])
 def test_device_preparation_matches_the_old_path_for_binary_images(
@@ -232,7 +232,7 @@ def test_device_preparation_matches_the_old_path_for_binary_images(
 
 
 @pytest.mark.gpu_only
-@pytest.mark.trt_extras
+@pytest.mark.torch_models
 @requires_cuda
 def test_device_preparation_is_ordered_after_the_callers_stream(
     stubbed_sam3_torch_module: ModuleType,
@@ -262,7 +262,7 @@ def test_device_preparation_is_ordered_after_the_callers_stream(
 
 
 @pytest.mark.gpu_only
-@pytest.mark.trt_extras
+@pytest.mark.torch_models
 @requires_cuda
 @pytest.mark.parametrize("color_format", ["bgr", "rgb"])
 def test_numpy_input_on_a_cuda_model_is_prepared_on_device_in_rgb_chw(
@@ -296,7 +296,7 @@ def test_numpy_input_on_a_cuda_model_is_prepared_on_device_in_rgb_chw(
 
 
 @pytest.mark.gpu_only
-@pytest.mark.trt_extras
+@pytest.mark.torch_models
 @requires_cuda
 def test_chw_numpy_input_on_a_cuda_model_keeps_its_layout(
     stubbed_sam3_torch_module: ModuleType, monkeypatch: pytest.MonkeyPatch
@@ -315,7 +315,7 @@ def test_chw_numpy_input_on_a_cuda_model_keeps_its_layout(
 
 
 @pytest.mark.gpu_only
-@pytest.mark.trt_extras
+@pytest.mark.torch_models
 @requires_cuda
 def test_non_contiguous_numpy_input_is_prepared_on_device(
     stubbed_sam3_torch_module: ModuleType, monkeypatch: pytest.MonkeyPatch
@@ -335,7 +335,7 @@ def test_non_contiguous_numpy_input_is_prepared_on_device(
 
 
 @pytest.mark.gpu_only
-@pytest.mark.trt_extras
+@pytest.mark.torch_models
 @requires_cuda
 @pytest.mark.parametrize(
     "image",
@@ -390,7 +390,7 @@ def test_numpy_input_on_a_cpu_model_never_uploads(
 
 
 @pytest.mark.gpu_only
-@pytest.mark.trt_extras
+@pytest.mark.torch_models
 @requires_cuda
 @pytest.mark.parametrize(
     "image",
