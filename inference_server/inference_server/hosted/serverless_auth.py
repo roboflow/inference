@@ -150,6 +150,7 @@ def _usage_check_response(url: str) -> Any:
                 request_url,
                 headers=headers,
                 timeout=platform_http.API_REQUEST_TIMEOUT_S,
+                unreachable_on_any_failure=True,
                 # A redirect would carry the secret to whatever host it names.
                 allow_redirects=platform_http.INTERNAL_SERVICE_SECRET_HEADER
                 not in headers,
