@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Changed
+
+- With `INFERENCE_MODELS_RFDETR_TRITON_PREPROC_ENABLED=True`, RF-DETR TensorRT
+  instance segmentation (`RFDetrForInstanceSegmentationTRT`) runs its Triton
+  preprocessing fast path for CUDA `uint8` image tensors (CHW or HWC, including
+  non-contiguous views) as well as numpy images, through
+  `UniversalFastPreprocessRuntime`. Images larger than
+  `INFERENCE_MODELS_RFDETR_TRITON_PREPROC_MAX_SOURCE_PIXELS` or
+  `INFERENCE_MODELS_RFDETR_TRITON_PREPROC_MAX_SOURCE_DIMENSION` take the
+  reference path. Each preprocessed tensor carries its own readiness event
+  instead of one event shared by the model.
+
 ### Added
 
 - Python 3.14 support (`requires-python` is now `>=3.11,<3.15`). The `pycuda` and TensorRT pins below are gated on `python_version >= '3.14'`, so they resolve as before on Python 3.11-3.13. `uv.lock` keeps the previous versions for Python 3.11-3.13, with one exception that was never installable: `onnx-cu12` on Linux aarch64 (`onnxruntime-gpu` has no aarch64 wheels).
@@ -16,14 +28,16 @@
 
 - The `trt10` and `trt10-runtime` extras now bound `tensorrt-cu12-bindings`, `tensorrt-cu12-libs` and their `lean` variants to `>=10.0.0,<11.0.0`. Before, only the meta-package was bound, so a `uv` install of this project without the lockfile (as GPU CI does) paired a TensorRT 10 meta-package with TensorRT 11 bindings and libs. Installs from `uv.lock` are not affected: they stay on 10.12.0.36.
 - The `trt10`, `trt10-runtime` and `trt10-serving` extras install TensorRT only on Python < 3.14. Use `trt11` on Python 3.14.
-- `SAM2Video` and `SAM3TrackerVideo` no longer keep the image and the model outputs of every
-  tracked frame. They used about 3.4 MiB of GPU memory per object and 5.8 MiB of host memory per
-  frame with SAM3, so long videos ran out of memory. After each `prompt` and `track` the tracker
-  drops what the model cannot read again, using the memory window in the model config. Masks are
-  unchanged. The outputs of each prompted frame stay until the session ends.
+- With the flag on, a BGR network called with `input_color_format=None` takes
+  the reference path. The previous fast path skipped the channel swap the
+  reference path applies, so the two paths returned different results.
+- With the flag on, concurrent callers of one `RFDetrForInstanceSegmentationTRT`
+  no longer share a three-slot output ring and a single readiness event, which
+  could hand a request another request's buffer or make it wait on another
+  request's event.
 - `SAM2Video.prompt` and `SAM3TrackerVideo.prompt` with `clear_old_prompts=False` and no
   `frame_idx` attach the prompt to the image they receive. The default was index 0, so the new
-  prompt was lost and the session kept every later output.
+  prompt was lost.
 
 ## `0.42.0`
 
