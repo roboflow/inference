@@ -92,7 +92,7 @@ class _FakeModelOutputs:
     """Mimics ``Sam3TrackerVideoSegmentationOutput`` (same field names
     as SAM2's: ``object_ids`` / ``pred_masks``)."""
 
-    __slots__ = ("object_ids", "pred_masks", "object_score_logits")
+    __slots__ = ("object_ids", "pred_masks")
 
     def __init__(self, object_ids: List[int], height: int, width: int):
         self.object_ids = object_ids
@@ -242,22 +242,3 @@ def test_sam3_tracker_video_resolves_transformers_tracker_family():
     assert processor_cls is transformers.Sam3TrackerVideoProcessor
     # The concept-tracker surface must NOT leak into this family.
     assert not hasattr(processor_cls, "add_text_prompt")
-
-
-def test_tracker_returns_current_presence_probabilities_with_session(monkeypatch):
-    tracker, _, model = _build_model()
-    frame = np.zeros((32, 48, 3), dtype=np.uint8)
-    logits = iter([[0.0, -2.0], [2.0, 0.0]])
-
-    def forward(self, inference_session, frame, reverse):
-        output = _FakeModelOutputs(inference_session.obj_ids, 32, 48)
-        output.object_score_logits = torch.tensor(next(logits), dtype=torch.bfloat16)
-        return output
-
-    monkeypatch.setattr(type(model), "__call__", forward)
-    _, ids, seed = tracker.prompt(frame, bboxes=[(1, 2, 10, 12), (5, 6, 20, 22)])
-    _, tracked_ids, tracked = tracker.track(frame, state_dict=seed)
-
-    assert ids.tolist() == tracked_ids.tolist() == [0, 1]
-    assert seed["object_scores"] == pytest.approx({0: 0.5, 1: 0.11920292})
-    assert tracked["object_scores"] == pytest.approx({0: 0.88079708, 1: 0.5})

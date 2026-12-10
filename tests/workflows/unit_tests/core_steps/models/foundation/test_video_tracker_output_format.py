@@ -68,7 +68,11 @@ def test_video_mask_wire_format(tensor, tracker, output_format, monkeypatch):
             state_dict={},
         )
     else:
-        model.prompt.return_value = mask[None], np.array([7]), {}
+        model.prompt.return_value = (
+            mask[None],
+            np.array([7]),
+            {"object_scores": {7: 0.63}},
+        )
 
     block = block_type(
         model_manager=MagicMock(),
@@ -82,6 +86,8 @@ def test_video_mask_wire_format(tensor, tracker, output_format, monkeypatch):
     serializer = serializers_tensor if tensor else serializers
     event = json.loads(json.dumps(serializer.serialize_wildcard_kind(value=result)))
     (prediction,) = event["predictions"]
+    expected_confidence = 0.8 if tracker == "sam3-concept" else 0.91
+    assert prediction["confidence"] == pytest.approx(expected_confidence)
     assert prediction["tracker_id"] == 7
     assert event["image"] == {"height": 8, "width": 12}
     if output_format == "rle":

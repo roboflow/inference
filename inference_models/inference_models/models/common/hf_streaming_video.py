@@ -152,9 +152,7 @@ class HFStreamingVideoBase(HFVideoModelBase):
 
     ``prompt`` seeds a session with box, point, or supported text prompts
     attached to a specific frame. ``track`` propagates the resulting tracks.
-    Both return ``(masks, obj_ids, state_dict)``. When the model supplies
-    presence logits, ``state_dict["object_scores"]`` maps its object IDs to
-    probabilities for this frame only.
+    Both return ``(masks, obj_ids, state_dict)``.
     """
 
     #: Whether ``prompt`` should accept ``text=...`` prompts alongside
@@ -262,8 +260,7 @@ class HFStreamingVideoBase(HFVideoModelBase):
                 model_outputs=model_outputs,
                 original_sizes=original_sizes,
             )
-            state = _frame_state(session=session, model_outputs=model_outputs)
-            return masks, object_ids, state
+            return masks, object_ids, {SESSION_KEY: session}
 
     @torch.inference_mode()
     def track(
@@ -305,8 +302,7 @@ class HFStreamingVideoBase(HFVideoModelBase):
                 model_outputs=model_outputs,
                 original_sizes=inputs.original_sizes,
             )
-            state = _frame_state(session=session, model_outputs=model_outputs)
-            return masks, object_ids, state
+            return masks, object_ids, {SESSION_KEY: session}
 
     # ------------------------------------------------------------------
     # Internals
@@ -345,19 +341,6 @@ class HFStreamingVideoBase(HFVideoModelBase):
 # ---------------------------------------------------------------------------
 # Module-level helpers (pure, easy to unit-test)
 # ---------------------------------------------------------------------------
-
-
-def _frame_state(session: Any, model_outputs: Any) -> dict:
-    state = {SESSION_KEY: session}
-    logits = getattr(model_outputs, "object_score_logits", None)
-    if logits is not None:
-        probabilities = logits.float().sigmoid().flatten().tolist()
-        object_ids = _extract_object_ids(model_outputs, n=len(probabilities))
-        state["object_scores"] = dict(
-            zip(object_ids.tolist(), probabilities, strict=True)
-        )
-
-    return state
 
 
 def _ensure_numpy_image(image: Union[np.ndarray, torch.Tensor]) -> np.ndarray:

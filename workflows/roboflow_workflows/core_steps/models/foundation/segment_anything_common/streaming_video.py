@@ -198,30 +198,18 @@ def masks_to_sv_detections(
     threshold: float,
     fallback_class_id: int = 0,
     fallback_class_name: str = "foreground",
-    *,
-    object_scores: Optional[Dict[int, float]] = None,
 ) -> sv.Detections:
-    """Build detections for non-empty masks that pass the prompt threshold.
+    """Assemble one ``sv.Detections`` of instance-seg predictions.
 
-    Args:
-        masks: Binary masks at the input image resolution.
-        obj_ids: Tracker IDs in mask order.
-        image: Source frame and parent metadata.
-        obj_id_metadata: Labels and confidence inherited from each prompt.
-        threshold: Minimum prompt confidence for emitting an object.
-        fallback_class_id: Class ID for objects without prompt metadata.
-        fallback_class_name: Class label for objects without prompt metadata.
-        object_scores: Current presence probabilities keyed by tracker ID.
-
-    Returns:
-        Detections with the current score when available, otherwise prompt confidence.
+    Emits one detection per SAM-assigned object (preserving the
+    one-to-one mapping with ``tracker_id``). Masks without any positive
+    pixels are dropped.
     """
     h, w = image.numpy_image.shape[:2]
     if masks.shape[0] == 0:
         return _empty_detections(h, w)
 
     xyxy: List[List[float]] = []
-    scores = object_scores or {}
     confidences: List[float] = []
     class_ids: List[int] = []
     class_names: List[str] = []
@@ -246,7 +234,7 @@ def masks_to_sv_detections(
                 float(ys.max()),
             ]
         )
-        confidences.append(scores.get(obj_id, confidence))
+        confidences.append(float(confidence))
         class_ids.append(meta.class_id if meta is not None else fallback_class_id)
         class_names.append(meta.class_name if meta is not None else fallback_class_name)
         tracker_ids.append(int(obj_id))
