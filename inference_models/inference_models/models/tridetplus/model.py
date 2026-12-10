@@ -104,18 +104,13 @@ def _contract(directory: str) -> Tuple[dict, ActionRecognitionContract]:
         "resize",
         "clip_frames",
         "stride_frames",
+        "frame_side",
         "normalization",
         "pooling",
         "confidence",
         "detector",
     }
-    # Early packages recorded a clock setting. The input now determines frame times.
-    if isinstance(config, dict):
-        config.pop("clock", None)
-    if (
-        not isinstance(config, dict)
-        or set(config) - {"frame_side", "sample_fps"} != required
-    ):
+    if not isinstance(config, dict) or set(config) - {"sample_fps"} != required:
         raise ValueError(
             "Unexpected or missing fields in the TriDet+ package configuration."
         )
@@ -141,7 +136,7 @@ def _contract(directory: str) -> Tuple[dict, ActionRecognitionContract]:
         raise ValueError("sample_fps must be greater than zero and at most 30.")
     frames = config["clip_frames"]
     stride = config["stride_frames"]
-    side = config.get("frame_side", NATIVE_SIDE)
+    side = config["frame_side"]
     if type(frames) is not int or not 2 <= frames <= 256 or frames % TUBELET:
         raise ValueError("clip_frames must be an even integer between 2 and 256.")
     if type(stride) is not int or not 1 <= stride <= frames:

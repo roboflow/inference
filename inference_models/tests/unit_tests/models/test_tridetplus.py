@@ -149,6 +149,7 @@ def package_config():
         "confidence": 0.5,
         "clip_frames": 16,
         "stride_frames": 4,
+        "frame_side": 224,
         "normalization": "imagenet",
         "pooling": "mean_then_norm",
         "detector": {
