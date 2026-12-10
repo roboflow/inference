@@ -81,7 +81,7 @@ Both backends accept `np.ndarray` (`bgr` assumed; `HW`, `HWC` or an `NHWC` batch
 | ONNX | `weights.onnx` (unmodified upstream graph), `plate_config.yaml` (unmodified upstream config), `LICENSE.txt` |
 | TensorRT | `engine.plan`, `plate_config.yaml`, `LICENSE.txt`, optional `trt_config.json` |
 
-By default, auto-negotiation loads only FP32 packages for this model: the device's FP32 TensorRT engine if there is one, otherwise the FP32 ONNX package. Pass `quantization="fp16"` or a `model_package_id` to load an FP16 engine.
+By default, auto-negotiation loads only FP32 packages for this model: the device's FP32 TensorRT engine if there is one, otherwise the FP32 ONNX package. Pass `quantization="fp16"` or a `model_package_id` to load an FP16 engine. The ONNX package's default TensorRT provider options also set `trt_fp16_enable=False`; pass `("TensorrtExecutionProvider", {...})` with your own options to change that.
 
 Without `trt_config.json`, TensorRT batch limits are read from the engine's first optimization profile. Outputs are bound by name (`plate`, `region`).
 

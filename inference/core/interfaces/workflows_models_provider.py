@@ -74,6 +74,7 @@ from inference.core.workflows.prototypes.models_provider import (
     InferenceResultsDC,
     _Unset,
 )
+from inference.usage_tracking.collector import usage_collector
 
 _WORKFLOW_SOURCE = "workflow-execution"
 
@@ -556,6 +557,7 @@ class ModelManagerModelsProvider:
         )
         return self._dump(self._infer(model_id=core_model_id, request=request))[0]
 
+    @usage_collector("model")
     def run_fast_plate_ocr(
         self,
         model_id: str,
@@ -568,6 +570,9 @@ class ModelManagerModelsProvider:
         remove_pad_char: bool = True,
     ) -> List[dict]:
         """Read plate crops through the registered FastPlateOCR adapter.
+
+        The native call skips the model's own usage decorator, so the batch is
+        recorded here once: one model row, one frame per crop.
 
         Args:
             model_id: Previously registered FastPlateOCR model id.

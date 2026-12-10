@@ -79,9 +79,10 @@ async def v2_model_interface(
 
     Resolution order:
       1. Ask the proxy for the loaded-model interface. Cheap, in-memory.
-      2. If the model is not loaded, resolve its task_type via the
-         Roboflow registry (TTL-cached) and serve the static handler
-         interface for that task_type — no load required.
+      2. Resolve the task_type via the Roboflow registry (TTL-cached), the
+         lookup HTTP dispatch uses. Only actions with a v2 HTTP handler for
+         it are advertised: a loaded model reports their runtime specs, an
+         unloaded one the static handler interface — no load required.
     """
     model_id = request.query_params.get("model_id", "")
     if not model_id:
@@ -90,18 +91,14 @@ async def v2_model_interface(
         return _unknown_model_response()
 
     try:
-        info = await mm.interface(model_id)
-        return Response(
-            content=json.dumps(info).encode(),
-            media_type="application/json",
-        )
+        loaded = await mm.interface(model_id)
     except RuntimeError:
-        pass
+        loaded = None
     except Exception:
         return error_response(503, "STATS_UNAVAILABLE", "could not reach model manager")
 
     common = CommonRequestParams(model_id=model_id, api_key=api_key)
-    registry_response = await _interface_from_registry(common)
+    registry_response = await _interface_from_registry(common, loaded)
     if registry_response is not None:
         return registry_response
 
@@ -115,36 +112,54 @@ async def v2_model_interface(
 
 async def _interface_from_registry(
     common: CommonRequestParams,
+    loaded: dict | None = None,
 ) -> Response | None:
+    """Advertise the actions v2 HTTP dispatch serves for the model.
+
+    The model manager also lists in-process actions, such as the Workflow
+    bridge's, that have no HTTP handler; dispatch rejects those, so a loaded
+    model advertises none of them. When the registry cannot resolve the
+    model, dispatch serves nothing, so a loaded model advertises no actions.
+    """
     try:
         model_type, _action_default = await stat_model_while_checking_auth(common)
     except PermissionError as exc:
         logger.warning("Permission error: %s", exc)
         return error_response(401, "UNAUTHORIZED", "invalid api key")
     except (LookupError, RuntimeError):
-        return None
+        model_type = None
 
-    actions = supported_actions_for(model_type)
-    if not actions:
-        return None
-
-    actions_payload: dict[str, dict] = {}
-    for action in actions:
-        desc = DYNAMIC_MODELS_HANDLERS.get((model_type, action))
-        if desc is None:
-            continue
-        interface = desc.interface_provider()
-        actions_payload[action] = {
-            "task": interface.task,
-            "params": interface.params,
-            "output_schema": interface.output_schema,
+    actions = supported_actions_for(model_type) if model_type else []
+    if loaded is not None:
+        loaded_actions = loaded.get("actions") or {}
+        body = {
+            **loaded,
+            "actions": {
+                action: spec
+                for action, spec in loaded_actions.items()
+                if action in actions
+            },
         }
+    elif actions:
+        actions_payload: dict[str, dict] = {}
+        for action in actions:
+            desc = DYNAMIC_MODELS_HANDLERS.get((model_type, action))
+            if desc is None:
+                continue
+            interface = desc.interface_provider()
+            actions_payload[action] = {
+                "task": interface.task,
+                "params": interface.params,
+                "output_schema": interface.output_schema,
+            }
+        body = {
+            "model_id": common.model_id,
+            "model_type": model_type,
+            "actions": actions_payload,
+        }
+    else:
+        return None
 
-    body = {
-        "model_id": common.model_id,
-        "model_type": model_type,
-        "actions": actions_payload,
-    }
     return Response(
         content=json.dumps(body).encode(),
         media_type="application/json",

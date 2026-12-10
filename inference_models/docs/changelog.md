@@ -12,8 +12,10 @@
   `trt_config.json`), the upstream `plate_config.yaml` and the MIT `LICENSE.txt`.
   `infer` returns one plate string per crop. `recognize_plates` adds optional
   per-slot `char_probs`, `region` and `region_prob`. Both backends share the
-  upstream pre-processing and decoding. See
-  [FastPlateOCR](models/fast-plate-ocr.md).
+  upstream pre-processing and decoding. Without `quantization` or
+  `model_package_id` it loads FP32 packages and ONNX Runtime TensorRT builds
+  FP32 engines; models declare such defaults in
+  `REGISTERED_DEFAULT_QUANTIZATION`. See [FastPlateOCR](models/fast-plate-ocr.md).
 
 ## `0.42.0`
 

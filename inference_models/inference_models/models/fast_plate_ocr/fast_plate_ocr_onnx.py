@@ -16,6 +16,7 @@ from inference_models.models.common.onnx import (
     run_onnx_session_with_batch_size_limit,
     set_onnx_execution_provider_defaults,
 )
+from inference_models.models.fast_plate_ocr import DEFAULT_QUANTIZATION
 from inference_models.models.fast_plate_ocr.fast_plate_ocr_common import (
     PLATE_CONFIG_FILE,
     FastPlateOCRConfig,
@@ -29,6 +30,7 @@ from inference_models.models.fast_plate_ocr.fast_plate_ocr_common import (
 from inference_models.utils.onnx_introspection import (
     get_selected_onnx_execution_providers,
 )
+from inference_models.weights_providers.entities import Quantization
 
 try:
     import onnxruntime
@@ -67,7 +69,9 @@ class FastPlateOCROnnx(FastPlateOCRModel):
             model_name_or_path: Directory holding the flat model package.
             onnx_execution_providers: ONNX Runtime providers in priority order.
                 Defaults to ``ONNXRUNTIME_EXECUTION_PROVIDERS``.
-            default_onnx_trt_options: Apply default TensorRT provider options.
+            default_onnx_trt_options: Apply default TensorRT provider options,
+                which keep the model's FP32 default (``trt_fp16_enable=False``).
+                Options passed with a provider tuple are used unchanged.
             device: Device for model inputs and outputs.
             max_batch_size: Largest batch sent to ONNX Runtime in one run.
             **kwargs: Ignored.
@@ -94,6 +98,7 @@ class FastPlateOCROnnx(FastPlateOCRModel):
             providers=onnx_execution_providers,
             model_package_path=model_name_or_path,
             device=device,
+            enable_fp16=DEFAULT_QUANTIZATION is Quantization.FP16,
             default_onnx_trt_options=default_onnx_trt_options,
         )
         model_package_content = get_model_package_contents(

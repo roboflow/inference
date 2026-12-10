@@ -1,9 +1,11 @@
+import json
 from pathlib import Path
 
 import numpy as np
 import pytest
 import torch
 
+from inference_models import AutoModel
 from inference_models.errors import CorruptedModelPackageError, ModelInputError
 from inference_models.models.auto_loaders.entities import BackendType
 from inference_models.models.auto_loaders.models_registry import (
@@ -16,6 +18,7 @@ pytest.importorskip("onnxruntime", reason="requires the onnx-* extra")
 
 from onnx import TensorProto, helper  # noqa: E402
 
+from inference_models.models.fast_plate_ocr import fast_plate_ocr_onnx  # noqa: E402
 from inference_models.models.fast_plate_ocr.fast_plate_ocr_onnx import (  # noqa: E402
     FastPlateOCROnnx,
 )
@@ -238,3 +241,71 @@ def test_from_pretrained_rejects_channels_first_graph(tmp_path: Path) -> None:
             onnx_execution_providers=["CPUExecutionProvider"],
             device=torch.device("cpu"),
         )
+
+
+def _record_delivered_providers(monkeypatch) -> list:
+    # TensorRT is unavailable in unit tests: record the providers handed to
+    # ONNX Runtime, then build the session on CPU.
+    delivered = []
+    create_session = fast_plate_ocr_onnx.create_onnx_inference_session
+
+    def record(model_path, providers):
+        delivered.extend(providers)
+        session = create_session(
+            model_path=model_path, providers=["CPUExecutionProvider"]
+        )
+
+        return session
+
+    monkeypatch.setattr(fast_plate_ocr_onnx, "create_onnx_inference_session", record)
+
+    return delivered
+
+
+@pytest.mark.parametrize("loader", [FastPlateOCROnnx, AutoModel])
+def test_default_tensorrt_options_keep_fp32(
+    loader, tmp_path: Path, monkeypatch
+) -> None:
+    package_dir = _write_synthetic_package(tmp_path / "package")
+    (package_dir / "model_config.json").write_text(
+        json.dumps(
+            {
+                "model_architecture": "fast-plate-ocr",
+                "task_type": TEXT_ONLY_OCR_TASK,
+                "backend_type": "onnx",
+            }
+        )
+    )
+    delivered = _record_delivered_providers(monkeypatch)
+
+    loader.from_pretrained(
+        str(package_dir),
+        onnx_execution_providers=["TensorrtExecutionProvider"],
+        device=torch.device("cpu"),
+    )
+
+    assert delivered[0][0] == "TensorrtExecutionProvider"
+    assert delivered[0][1]["trt_fp16_enable"] is False
+
+
+@pytest.mark.parametrize(
+    "provider, default_onnx_trt_options",
+    [
+        (("TensorrtExecutionProvider", {"trt_fp16_enable": True}), True),
+        ("TensorrtExecutionProvider", False),
+    ],
+)
+def test_caller_tensorrt_options_are_used_unchanged(
+    provider, default_onnx_trt_options: bool, tmp_path: Path, monkeypatch
+) -> None:
+    package_dir = _write_synthetic_package(tmp_path / "package")
+    delivered = _record_delivered_providers(monkeypatch)
+
+    FastPlateOCROnnx.from_pretrained(
+        str(package_dir),
+        onnx_execution_providers=[provider],
+        default_onnx_trt_options=default_onnx_trt_options,
+        device=torch.device("cpu"),
+    )
+
+    assert delivered == [provider]
