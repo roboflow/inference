@@ -35,6 +35,13 @@ class ConcurrencyLimitMetrics:
     multiprocess mode, so with ``PROMETHEUS_MULTIPROC_DIR`` set ``/metrics``
     reports the sum over the live workers.
 
+    The ``outcome`` label of ``inference_request_queue_wait_seconds`` is
+    ``acquired`` (the request got a slot), ``rejected`` (it got 503) or
+    ``cancelled`` (the server task running the request was cancelled while it
+    waited). A client disconnect is not detected while waiting, because the
+    limiter leaves ``receive`` unread: that request still takes a slot when
+    one frees and is recorded as ``acquired``.
+
     Args:
         registry: Registry to create the metrics in.
     """
