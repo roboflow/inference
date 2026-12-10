@@ -185,9 +185,15 @@ def _scrape_gauges(multiprocess_dir: Path) -> Dict[str, float]:
         timeout=120,
     )
     assert completed.returncode == 0, completed.stderr
+    gauges = _concurrency_gauges(completed.stdout)
+
+    return gauges
+
+
+def _concurrency_gauges(exposition: str) -> Dict[str, float]:
     gauges = {
         sample.name: sample.value
-        for family in text_string_to_metric_families(completed.stdout)
+        for family in text_string_to_metric_families(exposition)
         for sample in family.samples
         if sample.name
         in (
@@ -226,5 +232,69 @@ def test_concurrency_gauges_add_up_live_workers_only(tmp_path: Path) -> None:
     assert one_alive == {
         "inference_concurrency_limit": 3.0,
         "inference_requests_in_flight": 1.0,
+        "inference_requests_queued": 0.0,
+    }
+
+
+REUSED_PID_SCRIPT = """
+import os
+import shutil
+import sys
+from pathlib import Path
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from inference_server.middlewares.concurrency_limit import (
+    ConcurrencyLimitMetrics,
+    ConcurrencyLimitMiddleware,
+)
+from inference_server.prometheus import build_registries, install_prometheus_metrics
+
+# This process takes the PID of a dead worker: its gauge file is already there.
+multiprocess_dir = Path(os.environ["PROMETHEUS_MULTIPROC_DIR"])
+shutil.copy(sys.argv[1], multiprocess_dir / f"gauge_livesum_{os.getpid()}.db")
+
+registries = build_registries()
+app = FastAPI()
+app.add_middleware(
+    ConcurrencyLimitMiddleware,
+    max_concurrent_requests=4,
+    queue_timeout=5,
+    metrics=ConcurrencyLimitMetrics(registries[1]),
+)
+install_prometheus_metrics(app, registries=registries)
+
+with TestClient(app) as client:
+    sys.stdout.write(client.get("/metrics").text)
+"""
+
+
+def _start_dead_worker_files(multiprocess_dir: Path) -> int:
+    worker = _start_holding_worker(2, multiprocess_dir=multiprocess_dir)
+    worker.kill()
+    worker.wait()
+
+    return worker.pid
+
+
+def test_worker_reusing_a_dead_worker_pid_starts_from_zero(tmp_path: Path) -> None:
+    multiprocess_dir = tmp_path / "prometheus"
+    multiprocess_dir.mkdir()
+    dead_pid = _start_dead_worker_files(multiprocess_dir)
+    (dead_gauge_file,) = multiprocess_dir.glob(f"gauge_livesum_{dead_pid}.db")
+    completed = subprocess.run(
+        [sys.executable, "-c", REUSED_PID_SCRIPT, str(dead_gauge_file)],
+        cwd=PACKAGE_ROOT,
+        env=_worker_env(multiprocess_dir),
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    assert _concurrency_gauges(completed.stdout) == {
+        "inference_concurrency_limit": 4.0,
+        "inference_requests_in_flight": 0.0,
         "inference_requests_queued": 0.0,
     }

@@ -83,6 +83,10 @@ class ConcurrencyLimitMetrics:
             labelnames=["reason"],
             registry=registry,
         )
+        # A worker that reuses a dead worker's PID opens its gauge file and
+        # would inherit the dead worker's values.
+        self.in_flight.set(0)
+        self.queued.set(0)
         # Export every series from the start, so increase() sees the first event.
         for outcome in QUEUE_WAIT_OUTCOMES:
             self.queue_wait.labels(outcome=outcome)
