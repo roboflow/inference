@@ -148,15 +148,22 @@ class ConcurrencyLimitMiddleware:
             await response(scope, receive, send)
             return None
 
-        self._metrics.in_flight.inc()
+        counted_in_flight = False
         try:
+            self._metrics.in_flight.inc()
+            counted_in_flight = True
             await self.app(scope, receive, send)
         finally:
             self._semaphore.release()
-            self._metrics.in_flight.dec()
+            if counted_in_flight:
+                self._metrics.in_flight.dec()
 
     async def _wait_for_slot(self) -> bool:
-        """Acquire a slot like ``_acquire_slot`` and record the wait."""
+        """Acquire a slot like ``_acquire_slot`` and record the wait.
+
+        If recording raises after the slot was acquired, the slot is released
+        before the error propagates, so a failing metrics write cannot leak it.
+        """
         started = time.monotonic()
         outcome = "cancelled"
         self._metrics.queued.inc()
@@ -164,16 +171,23 @@ class ConcurrencyLimitMiddleware:
             acquired = await self._acquire_slot()
             outcome = "acquired" if acquired else "rejected"
         finally:
-            self._metrics.queued.dec()
-            self._metrics.queue_wait.labels(outcome=outcome).observe(
-                time.monotonic() - started
-            )
-
-        if not acquired:
-            reason = "queue_timeout" if self._queue_timeout > 0 else "queue_disabled"
-            self._metrics.rejected.labels(reason=reason).inc()
+            try:
+                self._record_wait(outcome=outcome, started=started)
+            except BaseException:
+                if outcome == "acquired":
+                    self._semaphore.release()
+                raise
 
         return acquired
+
+    def _record_wait(self, outcome: str, started: float) -> None:
+        self._metrics.queued.dec()
+        self._metrics.queue_wait.labels(outcome=outcome).observe(
+            time.monotonic() - started
+        )
+        if outcome == "rejected":
+            reason = "queue_timeout" if self._queue_timeout > 0 else "queue_disabled"
+            self._metrics.rejected.labels(reason=reason).inc()
 
     @staticmethod
     def _is_exempt(scope: Scope) -> bool:

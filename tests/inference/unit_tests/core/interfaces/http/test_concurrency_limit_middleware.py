@@ -541,3 +541,50 @@ async def test_metrics_release_in_flight_when_app_raises() -> None:
 
     assert response.status_code == 500
     assert sample(registry, "inference_requests_in_flight") == 0
+
+
+def fail_once(monkeypatch, target: object, method: str) -> None:
+    original = getattr(target, method)
+    calls = []
+
+    def failing(*args, **kwargs):
+        if not calls:
+            calls.append(None)
+            raise RuntimeError("metrics storage failed")
+
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(target, method, failing)
+
+
+def write_target(metrics: ConcurrencyLimitMetrics, write: str) -> tuple:
+    targets = {
+        "queued.dec": (metrics.queued, "dec"),
+        "queue_wait.observe": (
+            metrics.queue_wait.labels(outcome="acquired"),
+            "observe",
+        ),
+        "in_flight.inc": (metrics.in_flight, "inc"),
+    }
+
+    return targets[write]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("write", ["queued.dec", "queue_wait.observe", "in_flight.inc"])
+async def test_failed_metric_write_after_acquiring_releases_slot(
+    monkeypatch, write: str
+) -> None:
+    registry = CollectorRegistry()
+    metrics = ConcurrencyLimitMetrics(registry)
+    target, method = write_target(metrics=metrics, write=write)
+    fail_once(monkeypatch, target=target, method=method)
+    gate = Gate()
+    app = build_app(gate, queue_timeout=0, limit=1, metrics=metrics)
+    async with client_for(app) as client:
+        failed = await client.get("/quick")
+        next_response = await client.get("/quick")
+
+    assert failed.status_code == 500
+    assert next_response.status_code == 200
+    assert sample(registry, "inference_requests_in_flight") == 0
