@@ -17,6 +17,8 @@ from roboflow_workflows.core_steps.common.vlm_decoding.oriented_detection import
     build_oriented_json_schema,
     build_oriented_response_schema,
     decode_oriented_detections,
+    oriented_box_corners,
+    oriented_box_lies_outside,
     resolve_class_heading,
 )
 from roboflow_workflows.execution_engine.entities.base import (
@@ -455,6 +457,161 @@ def test_decode_reports_an_error_when_only_collapsed_boxes_remain() -> None:
     # then
     assert error_status is True
     assert detections is None
+
+
+def test_decode_drops_a_box_with_no_overlap_with_the_image_and_keeps_the_rest() -> None:
+    # given: an 80x30 box centered at (500, 250) on a 200x100 image, next to a good one
+    raw_output = _answer(
+        _entry(cx=500.0, cy=250.0, length=80.0, width=30.0),
+        _entry(cx=100.0, cy=50.0, length=80.0, width=30.0),
+    )
+
+    # when
+    (row,) = _rows(
+        raw_output,
+        image=_build_image(width=200, height=100),
+        upload_width=200,
+        upload_height=100,
+    )
+
+    # then: only the box that can be seen is kept
+    assert row["obb"][:2] == pytest.approx([100.0, 50.0])
+
+
+@pytest.mark.parametrize(
+    "box",
+    [
+        {"cx": 0.0, "cy": 50.0, "angle_deg": 0.0},  # centered on the left edge
+        {"cx": 200.0, "cy": 100.0, "angle_deg": 45.0},  # on the corner, rotated
+        {"cx": 100.0, "cy": 0.0, "angle_deg": 90.0},  # on the top edge, upright
+        {"cx": 215.0, "cy": 50.0, "angle_deg": 0.0},  # only its end inside
+    ],
+)
+def test_decode_keeps_a_box_that_crosses_an_edge_of_the_image(box: dict) -> None:
+    # given
+    raw_output = _answer(_entry(length=80.0, width=30.0, **box))
+
+    # when
+    rows = _rows(
+        raw_output,
+        image=_build_image(width=200, height=100),
+        upload_width=200,
+        upload_height=100,
+    )
+
+    # then
+    assert len(rows) == 1
+
+
+def test_decode_drops_a_box_that_only_touches_the_edge_of_the_image() -> None:
+    # given: its nearest side lies on the right edge, so no area is inside
+    raw_output = _answer(_entry(cx=240.0, cy=50.0, length=80.0, width=30.0))
+
+    # when
+    error_status, detections = _decode(
+        raw_output,
+        image=_build_image(width=200, height=100),
+        upload_width=200,
+        upload_height=100,
+    )
+
+    # then
+    assert error_status is True
+    assert detections is None
+
+
+def test_decode_judges_the_footprint_of_a_rotated_box_not_its_center() -> None:
+    # given: both are centered beyond the right edge; the first one is long enough
+    # along x to reach into the image, the second one runs along y and stays out
+    reaching = _entry(cx=250.0, cy=50.0, length=200.0, width=10.0, angle_deg=0.0)
+    away = _entry(cx=250.0, cy=50.0, length=200.0, width=10.0, angle_deg=90.0)
+
+    # when
+    rows = _rows(
+        _answer(reaching, away),
+        image=_build_image(width=200, height=100),
+        upload_width=200,
+        upload_height=100,
+    )
+
+    # then
+    assert len(rows) == 1
+    assert rows[0]["obb"][4] == pytest.approx(0.0)
+
+
+def test_decode_judges_the_box_in_the_original_image_not_in_the_upload() -> None:
+    # given: 480x300 upload of a 1920x1200 image. The first box is inside the
+    # upload and maps to x=1600 in the original, far beyond 480 pixels
+    inside_upload = _entry(cx=400.0, cy=250.0, length=40.0, width=20.0)
+    outside_upload = _entry(cx=700.0, cy=250.0, length=40.0, width=20.0)
+
+    # when
+    rows = _rows(
+        _answer(inside_upload, outside_upload),
+        upload_width=480,
+        upload_height=300,
+    )
+
+    # then: the box of the original frame is kept, the one beyond its width is not
+    assert [row["obb"][0] for row in rows] == pytest.approx([1600.0])
+
+
+def test_decode_reports_an_error_when_every_box_lies_outside_the_image() -> None:
+    # given: the model answered in another frame
+    raw_output = _answer(
+        _entry(cx=900.0, cy=600.0), _entry(label="scissor-lift", cx=-400.0, cy=50.0)
+    )
+
+    # when
+    error_status, detections = _decode(
+        raw_output,
+        image=_build_image(width=200, height=100),
+        upload_width=200,
+        upload_height=100,
+    )
+
+    # then
+    assert error_status is True
+    assert detections is None
+
+
+def test_oriented_box_corners_start_along_the_heading() -> None:
+    # when
+    corners = oriented_box_corners([10.0, 20.0, 8.0, 4.0, math.pi / 2])
+
+    # then: turned a quarter clockwise, the first edge runs down the image
+    assert corners[0] == pytest.approx([12.0, 16.0])
+    assert corners[1] == pytest.approx([12.0, 24.0])
+    assert corners[2] == pytest.approx([8.0, 24.0])
+    assert corners[3] == pytest.approx([8.0, 16.0])
+
+
+@pytest.mark.parametrize(
+    "obb, outside",
+    [
+        ([50.0, 50.0, 20.0, 10.0, 0.3], False),
+        ([-5.0, 50.0, 20.0, 10.0, 0.0], False),  # crosses the left edge
+        ([-10.0, 50.0, 20.0, 10.0, 0.0], True),  # touches the left edge
+        ([-30.0, 50.0, 20.0, 10.0, 0.0], True),
+        ([110.0, 50.0, 40.0, 10.0, 0.0], False),  # reaches in from the right
+        ([110.0, 50.0, 40.0, 10.0, math.pi / 2], True),  # same box, turned away
+        ([-4.0, -4.0, 20.0, 20.0, math.pi / 4], False),  # a corner reaches in
+        # The bounding box of this diamond overlaps the image, the diamond does not.
+        ([-11.0, -11.0, 20.0, 20.0, math.pi / 4], True),
+        ([500.0, 250.0, 80.0, 30.0, 0.0], True),
+    ],
+)
+def test_oriented_box_lies_outside_judges_the_footprint(
+    obb: list, outside: bool
+) -> None:
+    # given
+    corners = oriented_box_corners(obb)
+
+    # when
+    result = oriented_box_lies_outside(corners, width=100, height=100)
+
+    # then
+    assert result is outside
 
 
 def test_decode_reports_an_error_when_no_entry_is_well_formed() -> None:

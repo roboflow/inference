@@ -1,4 +1,4 @@
-"""Oriented object detection in the Google Gemini v7 block."""
+"""Oriented object detection in the Google Gemini v8 block."""
 
 import base64
 import json
@@ -16,9 +16,9 @@ from roboflow_workflows.core_steps.common.vlm_reference_examples import (
     SHARED_REFERENCE_PARTS_CACHE,
     OrientedReferenceExample,
 )
-from roboflow_workflows.core_steps.models.foundation.google_gemini.v7 import (
+from roboflow_workflows.core_steps.models.foundation.google_gemini.v8 import (
     BlockManifest,
-    GoogleGeminiBlockV7,
+    GoogleGeminiBlockV8,
     prepare_oriented_object_detection_prompt,
 )
 from roboflow_workflows.execution_engine.entities.base import (
@@ -38,7 +38,7 @@ from roboflow_workflows.execution_engine.entities.types import (
 )
 
 EXECUTE_REQUESTS_SEAM = (
-    "roboflow_workflows.core_steps.models.foundation.google_gemini.v7"
+    "roboflow_workflows.core_steps.models.foundation.google_gemini.v8"
     ".execute_gemini_requests"
 )
 
@@ -81,7 +81,7 @@ def _run_block(
     keypoint_schema: Optional[dict] = None,
     class_heading: Optional[Dict[str, bool]] = None,
 ) -> dict:
-    block = GoogleGeminiBlockV7(api_key="rf-key")
+    block = GoogleGeminiBlockV8(api_key="rf-key")
     with patch(EXECUTE_REQUESTS_SEAM) as mock_execute:
         mock_execute.return_value = [(raw_output, 11, 3)]
         results = block.run(
@@ -140,7 +140,7 @@ def test_get_actual_outputs_narrows_predictions(
     # given
     manifest = BlockManifest.model_validate(
         {
-            "type": "roboflow_core/google_gemini@v7",
+            "type": "roboflow_core/google_gemini@v8",
             "name": "gemini",
             "images": "$inputs.image",
             "task_type": task_type,
@@ -190,7 +190,7 @@ def test_manifest_accepts_oriented_object_detection_with_class_heading() -> None
     # when
     result = BlockManifest.model_validate(
         {
-            "type": "roboflow_core/google_gemini@v7",
+            "type": "roboflow_core/google_gemini@v8",
             "name": "gemini",
             "images": "$inputs.image",
             "task_type": "oriented-object-detection",
@@ -208,7 +208,7 @@ def test_manifest_rejects_a_class_heading_that_is_not_class_to_boolean() -> None
     with pytest.raises(ValueError):
         BlockManifest.model_validate(
             {
-                "type": "roboflow_core/google_gemini@v7",
+                "type": "roboflow_core/google_gemini@v8",
                 "name": "gemini",
                 "images": "$inputs.image",
                 "task_type": "oriented-object-detection",
@@ -222,7 +222,7 @@ def test_manifest_requires_classes_for_oriented_object_detection() -> None:
     with pytest.raises(ValueError, match="classes"):
         BlockManifest.model_validate(
             {
-                "type": "roboflow_core/google_gemini@v7",
+                "type": "roboflow_core/google_gemini@v8",
                 "name": "gemini",
                 "images": "$inputs.image",
                 "task_type": "oriented-object-detection",
@@ -234,7 +234,7 @@ def test_manifest_rejects_code_execution_for_oriented_object_detection() -> None
     with pytest.raises(ValueError, match="google_code_execution"):
         BlockManifest.model_validate(
             {
-                "type": "roboflow_core/google_gemini@v7",
+                "type": "roboflow_core/google_gemini@v8",
                 "name": "gemini",
                 "images": "$inputs.image",
                 "task_type": "oriented-object-detection",
@@ -301,7 +301,7 @@ def test_run_prompts_oriented_object_detection_with_the_image_size_and_heading()
     None
 ):
     # given
-    block = GoogleGeminiBlockV7(api_key="rf-key")
+    block = GoogleGeminiBlockV8(api_key="rf-key")
 
     # when
     with patch(EXECUTE_REQUESTS_SEAM) as mock_execute:
@@ -332,7 +332,7 @@ def test_run_prompts_oriented_object_detection_with_the_image_size_and_heading()
 
 def test_run_rejects_code_execution_for_oriented_object_detection() -> None:
     # given
-    block = GoogleGeminiBlockV7(api_key="rf-key")
+    block = GoogleGeminiBlockV8(api_key="rf-key")
 
     # when
     with patch(EXECUTE_REQUESTS_SEAM), pytest.raises(
@@ -362,6 +362,121 @@ def test_run_requires_classes_for_oriented_object_detection() -> None:
             image=_build_image(),
             classes=None,
         )
+
+
+LOAD_IMAGE_SEAM = (
+    "roboflow_workflows.core_steps.models.foundation.google_gemini.v8.load_image"
+)
+
+
+def _answer_with_the_middle_of_the_upload(**kwargs) -> list:
+    # Answers like a model that boxes the middle of the image it was sent.
+    (prompt,) = kwargs["gemini_prompts"]
+    jpeg = base64.b64decode(prompt["contents"]["parts"][0]["inline_data"]["data"])
+    uploaded = cv2.imdecode(np.frombuffer(jpeg, dtype=np.uint8), cv2.IMREAD_COLOR)
+    height, width = uploaded.shape[:2]
+    answer = {
+        "oriented_detections": [
+            {
+                "label": "cat",
+                "cx": width / 2,
+                "cy": height / 2,
+                "length": 20.0,
+                "width": 10.0,
+                "angle_deg": 0.0,
+            }
+        ]
+    }
+
+    return [(json.dumps(answer), 11, 3)]
+
+
+def test_run_uploads_the_pixels_the_workflow_holds_when_a_url_answers_differently() -> (
+    None
+):
+    # given: a URL input whose second fetch answers with a copy twice as large
+    image = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="parent"),
+        image_reference="https://example.com/camera.jpg",
+        numpy_image=np.zeros((100, 200, 3), dtype=np.uint8),
+    )
+    requested_types = []
+
+    def load_image(value, *args, **kwargs):
+        requested_types.append(value["type"])
+        if value["type"] == "url":
+            return np.zeros((200, 400, 3), dtype=np.uint8), True
+
+        return value["value"], True
+
+    block = GoogleGeminiBlockV8(api_key="rf-key")
+
+    # when
+    with patch(
+        EXECUTE_REQUESTS_SEAM, side_effect=_answer_with_the_middle_of_the_upload
+    ) as mock_execute, patch(LOAD_IMAGE_SEAM, side_effect=load_image):
+        (result,) = block.run(
+            images=Batch(content=[image], indices=[(0,)]),
+            task_type="oriented-object-detection",
+            prompt=None,
+            output_structure=None,
+            classes=["cat"],
+            model_version="gemini-2.5-pro",
+            max_tokens=None,
+            temperature=None,
+            thinking_level=None,
+            google_code_execution=None,
+            max_concurrent_requests=None,
+            api_key="google-key",
+            class_heading={"cat": True},
+        )
+
+    # then: the model was shown the 200x100 frame and its box is in the middle of it
+    (prompt,) = mock_execute.call_args[1]["gemini_prompts"]
+    assert "the image is 200x100 pixels" in prompt["contents"]["parts"][1]["text"]
+    assert requested_types == ["numpy_object"]
+    assert result["error_status"] is False
+    (row,) = serialise_native_obb(result["predictions"])["predictions"]
+    assert row["obb"][:2] == pytest.approx([100.0, 50.0])
+
+
+def test_run_keeps_fetching_a_url_for_the_other_tasks() -> None:
+    # given: the request of the existing tasks is not touched by the oriented fix
+    image = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="parent"),
+        image_reference="https://example.com/camera.jpg",
+        numpy_image=np.zeros((100, 200, 3), dtype=np.uint8),
+    )
+    requested_types = []
+
+    def load_image(value, *args, **kwargs):
+        requested_types.append(value["type"])
+        return np.zeros((100, 200, 3), dtype=np.uint8), True
+
+    block = GoogleGeminiBlockV8(api_key="rf-key")
+
+    # when
+    with patch(EXECUTE_REQUESTS_SEAM) as mock_execute, patch(
+        LOAD_IMAGE_SEAM, side_effect=load_image
+    ):
+        mock_execute.return_value = [(DETECTION_OUTPUT, 11, 3)]
+        block.run(
+            images=Batch(content=[image], indices=[(0,)]),
+            task_type="object-detection",
+            prompt=None,
+            output_structure=None,
+            classes=["cat"],
+            model_version="gemini-2.5-pro",
+            max_tokens=None,
+            temperature=None,
+            thinking_level=None,
+            google_code_execution=None,
+            max_concurrent_requests=None,
+            api_key="google-key",
+        )
+
+    # then
+    assert requested_types == ["url"]
 
 
 def test_run_skips_an_oriented_box_that_collapses_and_keeps_the_others() -> None:
@@ -395,6 +510,70 @@ def test_run_skips_an_oriented_box_that_collapses_and_keeps_the_others() -> None
     assert result["error_status"] is False
     (row,) = serialise_native_obb(result["predictions"])["predictions"]
     assert row["obb"] == pytest.approx([400.0, 200.0, 300.0, 100.0, math.radians(-60)])
+
+
+def test_run_drops_an_oriented_box_outside_the_image_and_keeps_the_others() -> None:
+    # given: a 80x30 box centered at (2000, 900) of an 800x400 image
+    output = json.dumps(
+        {
+            "oriented_detections": [
+                {
+                    "label": "cat",
+                    "cx": 2000.0,
+                    "cy": 900.0,
+                    "length": 80.0,
+                    "width": 30.0,
+                    "angle_deg": 0.0,
+                },
+                json.loads(ORIENTED_OUTPUT)["oriented_detections"][0],
+            ]
+        }
+    )
+
+    # when
+    result = _run_block(
+        task_type="oriented-object-detection",
+        raw_output=output,
+        image=_build_image(),
+        classes=["cat", "dog"],
+        class_heading={"cat": True},
+    )
+
+    # then
+    assert result["error_status"] is False
+    (row,) = serialise_native_obb(result["predictions"])["predictions"]
+    assert row["obb"] == pytest.approx([400.0, 200.0, 300.0, 100.0, math.radians(-60)])
+
+
+def test_run_reports_an_error_when_every_oriented_box_is_outside_the_image() -> None:
+    # given
+    output = json.dumps(
+        {
+            "oriented_detections": [
+                {
+                    "label": "cat",
+                    "cx": 2000.0,
+                    "cy": 900.0,
+                    "length": 80.0,
+                    "width": 30.0,
+                    "angle_deg": 0.0,
+                }
+            ]
+        }
+    )
+
+    # when
+    result = _run_block(
+        task_type="oriented-object-detection",
+        raw_output=output,
+        image=_build_image(),
+        classes=["cat", "dog"],
+        class_heading={"cat": True},
+    )
+
+    # then
+    assert result["error_status"] is True
+    assert result["predictions"] is None
 
 
 def test_run_reports_an_error_when_every_oriented_box_collapses() -> None:
@@ -453,7 +632,7 @@ def _run_oriented_with_mock(
     reference_examples: Optional[list],
     class_heading: Optional[dict] = None,
 ) -> tuple:
-    block = GoogleGeminiBlockV7(api_key="rf-key")
+    block = GoogleGeminiBlockV8(api_key="rf-key")
     with patch(EXECUTE_REQUESTS_SEAM) as mock_execute:
         mock_execute.return_value = [(ORIENTED_OUTPUT, 11, 3)]
         results = block.run(
@@ -480,7 +659,7 @@ def test_manifest_accepts_reference_examples_for_oriented_object_detection() -> 
     # when
     result = BlockManifest.model_validate(
         {
-            "type": "roboflow_core/google_gemini@v7",
+            "type": "roboflow_core/google_gemini@v8",
             "name": "gemini",
             "images": "$inputs.image",
             "task_type": "oriented-object-detection",
@@ -500,7 +679,7 @@ def test_manifest_rejects_oriented_reference_examples_without_an_obb() -> None:
     with pytest.raises(ValueError, match="needs an `obb` on every annotation"):
         BlockManifest.model_validate(
             {
-                "type": "roboflow_core/google_gemini@v7",
+                "type": "roboflow_core/google_gemini@v8",
                 "name": "gemini",
                 "images": "$inputs.image",
                 "task_type": "oriented-object-detection",

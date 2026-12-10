@@ -60,6 +60,10 @@ from roboflow_workflows.core_steps.common.vlm_decoding.keypoint_detection import
     KEYPOINT_DETECTION_TASK,
     KeypointSkeleton,
 )
+from roboflow_workflows.core_steps.common.vlm_decoding.oriented_detection import (
+    oriented_box_corners,
+    oriented_box_lies_outside,
+)
 from roboflow_workflows.utils.images import encode_image_to_jpeg_bytes, load_image
 
 REFERENCE_EXAMPLES_TASK = "object-detection"
@@ -314,6 +318,20 @@ ReferenceExamples = Annotated[
 OrientedBoxValues = Annotated[List[float], Field(min_length=5, max_length=5)]
 
 
+def _publish_obb_as_a_box(schema: Dict[str, Any]) -> None:
+    """Let the JSON schema accept a box given as ``obb`` alone.
+
+    The model fills in ``x``, ``y``, ``width`` and ``height`` from ``obb`` when they
+    are missing, so the schema asks for either of the two geometries, not for the
+    horizontal box in every case.
+    """
+    horizontal_box = ["x", "y", "width", "height"]
+    schema["required"] = [
+        name for name in schema.get("required", []) if name not in horizontal_box
+    ]
+    schema["anyOf"] = [{"required": horizontal_box}, {"required": ["obb"]}]
+
+
 class OrientedReferenceAnnotation(ReferenceAnnotation):
     """An annotation that oriented object detection can read as well.
 
@@ -322,6 +340,8 @@ class OrientedReferenceAnnotation(ReferenceAnnotation):
     alone gets the axis-aligned ``x``, ``y``, ``width`` and ``height`` that contain
     it, so the other tasks read the same annotation.
     """
+
+    model_config = ConfigDict(json_schema_extra=_publish_obb_as_a_box)
 
     obb: Optional[OrientedBoxValues] = Field(
         default=None,
@@ -1625,7 +1645,7 @@ def _draw_boxes(
 
     for label, *geometry in example.oriented_boxes:
         color = _BOX_COLORS[label_positions[label] % len(_BOX_COLORS)]
-        corners = _oriented_corners(*geometry) * scale
+        corners = oriented_box_corners(geometry) * scale
         points = [(float(x), float(y)) for x, y in corners]
         draw.line([*points, points[0]], fill=color, width=line_width, joint="curve")
         if label in front_labels:
@@ -1858,48 +1878,6 @@ def _oriented_box_bounds(value: Any) -> Optional[Tuple[float, float, float, floa
     return bounds
 
 
-def _oriented_corners(
-    center_x: float, center_y: float, width: float, height: float, angle: float
-) -> np.ndarray:
-    """Ordered corners of an oriented box; the first edge runs along the heading."""
-    cos_angle, sin_angle = math.cos(angle), math.sin(angle)
-    local = np.array(
-        [
-            [-width / 2, -height / 2],
-            [width / 2, -height / 2],
-            [width / 2, height / 2],
-            [-width / 2, height / 2],
-        ]
-    )
-    rotation = np.array([[cos_angle, sin_angle], [-sin_angle, cos_angle]])
-    corners = local @ rotation + [center_x, center_y]
-    return corners
-
-
-def _lies_outside(corners: np.ndarray, *, width: int, height: int) -> bool:
-    """Whether an oriented box shares no area with the image.
-
-    Two convex shapes are apart when some side's normal separates them, so it is
-    enough to compare their projections on the image's axes and the box's.
-    """
-    image_corners = np.array(
-        [[0, 0], [width, 0], [width, height], [0, height]], dtype=float
-    )
-    axes = (
-        np.array([1.0, 0.0]),
-        np.array([0.0, 1.0]),
-        corners[1] - corners[0],
-        corners[3] - corners[0],
-    )
-    for axis in axes:
-        on_box = corners @ axis
-        on_image = image_corners @ axis
-        if on_box.max() <= on_image.min() or on_image.max() <= on_box.min():
-            return True
-
-    return False
-
-
 def _require_oriented_boxes(example: ReferenceExample, *, index: int) -> None:
     if any(annotation.obb is None for annotation in example.annotations):
         raise ValueError(
@@ -1915,8 +1893,8 @@ def _read_oriented_boxes(
     boxes = []
     for annotation in example.annotations:
         center_x, center_y, box_width, box_height, angle = annotation.obb
-        corners = _oriented_corners(center_x, center_y, box_width, box_height, angle)
-        if _lies_outside(corners, width=width, height=height):
+        corners = oriented_box_corners(annotation.obb)
+        if oriented_box_lies_outside(corners, width=width, height=height):
             raise ValueError(
                 f"`reference_examples[{index}]` has a box outside its "
                 f"{width}x{height} image"

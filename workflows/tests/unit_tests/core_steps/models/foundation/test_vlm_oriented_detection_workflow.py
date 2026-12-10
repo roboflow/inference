@@ -30,18 +30,18 @@ CLASS_HEADING = {"forklift": True, "scissor-lift": False}
 BLOCKS = {
     "openai": {
         "step": {
-            "type": "roboflow_core/open_ai@v8",
+            "type": "roboflow_core/open_ai@v9",
             "model_version": "gpt-6-astra",
         },
-        "seam": "roboflow_workflows.core_steps.models.foundation.openai.v8"
+        "seam": "roboflow_workflows.core_steps.models.foundation.openai.v9"
         ".execute_openai_requests",
     },
     "gemini": {
         "step": {
-            "type": "roboflow_core/google_gemini@v7",
+            "type": "roboflow_core/google_gemini@v8",
             "model_version": "gemini-2.5-pro",
         },
-        "seam": "roboflow_workflows.core_steps.models.foundation.google_gemini.v7"
+        "seam": "roboflow_workflows.core_steps.models.foundation.google_gemini.v8"
         ".execute_gemini_requests",
     },
 }

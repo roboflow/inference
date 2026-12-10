@@ -41,7 +41,7 @@ VLM_TASKS_METADATA = {
     },
     "oriented-object-detection": {
         "name": "Oriented Object Detection",
-        "description": "Model finds every instance of the provided classes and returns a rotated rectangle per instance, with the direction of its front for the classes that have one (`class_heading`)",
+        "description": "Detect objects of the selected classes and return a rotated bounding box for each instance. For classes marked `true` in `class_heading`, also report which direction the object faces.",
     },
     "instance-segmentation": {
         "name": "Instance Segmentation",

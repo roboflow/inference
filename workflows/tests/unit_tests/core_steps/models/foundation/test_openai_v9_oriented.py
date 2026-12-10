@@ -1,4 +1,4 @@
-"""Oriented object detection in the OpenAI v8 block."""
+"""Oriented object detection in the OpenAI v9 block."""
 
 import base64
 import json
@@ -15,9 +15,9 @@ from roboflow_workflows.core_steps.common.vlm_reference_examples import (
     SHARED_REFERENCE_PARTS_CACHE,
     OrientedReferenceExample,
 )
-from roboflow_workflows.core_steps.models.foundation.openai.v8 import (
+from roboflow_workflows.core_steps.models.foundation.openai.v9 import (
     BlockManifest,
-    OpenAIBlockV8,
+    OpenAIBlockV9,
     detection_upload_dimensions,
     encode_image_for_task,
     get_detection_box_format,
@@ -40,7 +40,7 @@ from roboflow_workflows.execution_engine.entities.types import (
 )
 
 EXECUTE_REQUESTS_SEAM = (
-    "roboflow_workflows.core_steps.models.foundation.openai.v8"
+    "roboflow_workflows.core_steps.models.foundation.openai.v9"
     ".execute_openai_requests"
 )
 
@@ -84,7 +84,7 @@ def _run_block(
     keypoint_schema: Optional[dict] = None,
     class_heading: Optional[Dict[str, bool]] = None,
 ) -> dict:
-    block = OpenAIBlockV8(api_key="rf-key")
+    block = OpenAIBlockV9(api_key="rf-key")
     with patch(EXECUTE_REQUESTS_SEAM) as mock_execute:
         mock_execute.return_value = [(raw_output, 11, 3)]
         results = block.run(
@@ -151,7 +151,7 @@ def test_get_actual_outputs_narrows_predictions(
     # given
     manifest = BlockManifest.model_validate(
         {
-            "type": "roboflow_core/open_ai@v8",
+            "type": "roboflow_core/open_ai@v9",
             "name": "open_ai",
             "images": "$inputs.image",
             "task_type": task_type,
@@ -171,7 +171,7 @@ def test_get_actual_outputs_keeps_union_for_unconstrained_task() -> None:
     # given
     manifest = BlockManifest.model_validate(
         {
-            "type": "roboflow_core/open_ai@v8",
+            "type": "roboflow_core/open_ai@v9",
             "name": "open_ai",
             "images": "$inputs.image",
             "task_type": "unconstrained",
@@ -227,7 +227,7 @@ ORIENTED_OUTPUT = json.dumps(
 def test_manifest_accepts_oriented_object_detection_with_class_heading() -> None:
     # given
     raw_manifest = {
-        "type": "roboflow_core/open_ai@v8",
+        "type": "roboflow_core/open_ai@v9",
         "name": "open_ai",
         "images": "$inputs.image",
         "task_type": "oriented-object-detection",
@@ -249,7 +249,7 @@ def test_manifest_accepts_class_heading_from_a_selector() -> None:
     # when
     result = BlockManifest.model_validate(
         {
-            "type": "roboflow_core/open_ai@v8",
+            "type": "roboflow_core/open_ai@v9",
             "name": "open_ai",
             "images": "$inputs.image",
             "task_type": "oriented-object-detection",
@@ -266,7 +266,7 @@ def test_manifest_rejects_a_class_heading_that_is_not_class_to_boolean() -> None
     with pytest.raises(ValueError):
         BlockManifest.model_validate(
             {
-                "type": "roboflow_core/open_ai@v8",
+                "type": "roboflow_core/open_ai@v9",
                 "name": "open_ai",
                 "images": "$inputs.image",
                 "task_type": "oriented-object-detection",
@@ -280,7 +280,7 @@ def test_manifest_requires_classes_for_oriented_object_detection() -> None:
     with pytest.raises(ValueError, match="`classes` parameter required"):
         BlockManifest.model_validate(
             {
-                "type": "roboflow_core/open_ai@v8",
+                "type": "roboflow_core/open_ai@v9",
                 "name": "open_ai",
                 "images": "$inputs.image",
                 "task_type": "oriented-object-detection",
@@ -465,6 +465,73 @@ def test_run_skips_an_oriented_box_that_collapses_and_keeps_the_others() -> None
     assert row["obb"] == pytest.approx([1600.0, 800.0, 937.5, 312.5, math.radians(30)])
 
 
+def test_run_drops_an_oriented_box_outside_the_image_and_keeps_the_others() -> None:
+    # given: the first box lies at (3000, 2000) of the 2048x1024 upload, which is
+    # (4687.5, 3125) in the 3200x1600 image
+    output = json.dumps(
+        {
+            "oriented_detections": [
+                {
+                    "label": "cat",
+                    "cx": 3000.0,
+                    "cy": 2000.0,
+                    "length": 600.0,
+                    "width": 200.0,
+                    "angle_deg": 0.0,
+                },
+                json.loads(ORIENTED_OUTPUT)["oriented_detections"][0],
+            ]
+        }
+    )
+
+    # when
+    result = _run_block(
+        task_type="oriented-object-detection",
+        raw_output=output,
+        image=_build_image(width=DETECTION_IMAGE_WIDTH, height=DETECTION_IMAGE_HEIGHT),
+        classes=["cat"],
+        class_heading={"cat": True},
+        model_version="gpt-6-astra",
+    )
+
+    # then
+    assert result["error_status"] is False
+    (row,) = serialise_native_obb(result["predictions"])["predictions"]
+    assert row["obb"] == pytest.approx([1600.0, 800.0, 937.5, 312.5, math.radians(30)])
+
+
+def test_run_reports_an_error_when_every_oriented_box_is_outside_the_image() -> None:
+    # given
+    output = json.dumps(
+        {
+            "oriented_detections": [
+                {
+                    "label": "cat",
+                    "cx": 3000.0,
+                    "cy": 2000.0,
+                    "length": 600.0,
+                    "width": 200.0,
+                    "angle_deg": 0.0,
+                }
+            ]
+        }
+    )
+
+    # when
+    result = _run_block(
+        task_type="oriented-object-detection",
+        raw_output=output,
+        image=_build_image(width=DETECTION_IMAGE_WIDTH, height=DETECTION_IMAGE_HEIGHT),
+        classes=["cat"],
+        class_heading={"cat": True},
+        model_version="gpt-6-astra",
+    )
+
+    # then
+    assert result["error_status"] is True
+    assert result["predictions"] is None
+
+
 def test_run_reports_an_error_when_every_oriented_box_collapses() -> None:
     # given
     output = json.dumps(
@@ -501,7 +568,7 @@ def test_run_prompts_oriented_object_detection_with_the_resolved_class_heading()
     None
 ):
     # given
-    block = OpenAIBlockV8(api_key="rf-key")
+    block = OpenAIBlockV9(api_key="rf-key")
 
     # when
     with patch(EXECUTE_REQUESTS_SEAM) as mock_execute:
@@ -541,6 +608,122 @@ def test_run_requires_classes_for_oriented_object_detection() -> None:
         )
 
 
+LOAD_IMAGE_SEAM = "roboflow_workflows.core_steps.models.foundation.openai.v9.load_image"
+
+
+def _answer_with_the_middle_of_the_upload(**kwargs) -> list:
+    # Answers like a model that boxes the middle of the image it was sent.
+    (prompt,) = kwargs["openai_prompts"]
+    image_url = prompt["input"][0]["content"][0]["image_url"]
+    png = base64.b64decode(image_url.split(",", 1)[1])
+    uploaded = cv2.imdecode(np.frombuffer(png, dtype=np.uint8), cv2.IMREAD_COLOR)
+    height, width = uploaded.shape[:2]
+    answer = {
+        "oriented_detections": [
+            {
+                "label": "cat",
+                "cx": width / 2,
+                "cy": height / 2,
+                "length": 20.0,
+                "width": 10.0,
+                "angle_deg": 0.0,
+            }
+        ]
+    }
+
+    return [(json.dumps(answer), 11, 3)]
+
+
+def test_run_uploads_the_pixels_the_workflow_holds_when_a_url_answers_differently() -> (
+    None
+):
+    # given: a URL input whose second fetch answers with a copy twice as large
+    image = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="parent"),
+        image_reference="https://example.com/camera.jpg",
+        numpy_image=np.zeros((100, 200, 3), dtype=np.uint8),
+    )
+    requested_types = []
+
+    def load_image(value, *args, **kwargs):
+        requested_types.append(value["type"])
+        if value["type"] == "url":
+            return np.zeros((200, 400, 3), dtype=np.uint8), True
+
+        return value["value"], True
+
+    block = OpenAIBlockV9(api_key="rf-key")
+
+    # when
+    with patch(
+        EXECUTE_REQUESTS_SEAM, side_effect=_answer_with_the_middle_of_the_upload
+    ) as mock_execute, patch(LOAD_IMAGE_SEAM, side_effect=load_image):
+        (result,) = block.run(
+            images=Batch(content=[image], indices=[(0,)]),
+            task_type="oriented-object-detection",
+            prompt=None,
+            output_structure=None,
+            classes=["cat"],
+            output_classes=None,
+            model_version="gpt-6-astra",
+            reasoning_effort=None,
+            image_detail="auto",
+            max_tokens=None,
+            temperature=None,
+            max_concurrent_requests=None,
+            api_key="sk-test",
+            class_heading={"cat": True},
+        )
+
+    # then: the model was shown the 200x100 frame and its box is in the middle of it
+    (prompt,) = mock_execute.call_args[1]["openai_prompts"]
+    assert "the image is 200x100 pixels" in prompt["input"][0]["content"][1]["text"]
+    assert requested_types == ["numpy_object"]
+    assert result["error_status"] is False
+    (row,) = serialise_native_obb(result["predictions"])["predictions"]
+    assert row["obb"][:2] == pytest.approx([100.0, 50.0])
+
+
+def test_run_keeps_fetching_a_url_for_the_other_tasks() -> None:
+    # given: the request of the existing tasks is not touched by the oriented fix
+    image = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="parent"),
+        image_reference="https://example.com/camera.jpg",
+        numpy_image=np.zeros((100, 200, 3), dtype=np.uint8),
+    )
+    requested_types = []
+
+    def load_image(value, *args, **kwargs):
+        requested_types.append(value["type"])
+        return np.zeros((100, 200, 3), dtype=np.uint8), True
+
+    block = OpenAIBlockV9(api_key="rf-key")
+
+    # when
+    with patch(EXECUTE_REQUESTS_SEAM) as mock_execute, patch(
+        LOAD_IMAGE_SEAM, side_effect=load_image
+    ):
+        mock_execute.return_value = [(STRUCTURED_ABSOLUTE_OUTPUT, 11, 3)]
+        block.run(
+            images=Batch(content=[image], indices=[(0,)]),
+            task_type="object-detection",
+            prompt=None,
+            output_structure=None,
+            classes=["cat"],
+            output_classes=None,
+            model_version="gpt-6-astra",
+            reasoning_effort=None,
+            image_detail="auto",
+            max_tokens=None,
+            temperature=None,
+            max_concurrent_requests=None,
+            api_key="sk-test",
+        )
+
+    # then
+    assert requested_types == ["url"]
+
+
 def test_run_reports_an_error_for_an_oriented_answer_in_another_contract() -> None:
     # when
     result = _run_block(
@@ -571,7 +754,7 @@ def _run_oriented_with_mock(
     output_classes: Optional[List[str]] = None,
     raw_output: str = ORIENTED_OUTPUT,
 ) -> tuple:
-    block = OpenAIBlockV8(api_key="rf-key")
+    block = OpenAIBlockV9(api_key="rf-key")
     with patch(EXECUTE_REQUESTS_SEAM) as mock_execute:
         mock_execute.return_value = [(raw_output, 11, 3)]
         results = block.run(
@@ -606,7 +789,7 @@ def test_manifest_accepts_reference_examples_for_oriented_object_detection() -> 
     # when
     result = BlockManifest.model_validate(
         {
-            "type": "roboflow_core/open_ai@v8",
+            "type": "roboflow_core/open_ai@v9",
             "name": "open_ai",
             "images": "$inputs.image",
             "task_type": "oriented-object-detection",
@@ -627,7 +810,7 @@ def test_manifest_checks_oriented_reference_labels_against_output_classes() -> N
     with pytest.raises(ValueError, match=r"does not have: \['a forklift truck'\]"):
         BlockManifest.model_validate(
             {
-                "type": "roboflow_core/open_ai@v8",
+                "type": "roboflow_core/open_ai@v9",
                 "name": "open_ai",
                 "images": "$inputs.image",
                 "task_type": "oriented-object-detection",
@@ -644,7 +827,7 @@ def test_manifest_rejects_oriented_reference_examples_without_an_obb() -> None:
     with pytest.raises(ValueError, match="needs an `obb` on every annotation"):
         BlockManifest.model_validate(
             {
-                "type": "roboflow_core/open_ai@v8",
+                "type": "roboflow_core/open_ai@v9",
                 "name": "open_ai",
                 "images": "$inputs.image",
                 "task_type": "oriented-object-detection",

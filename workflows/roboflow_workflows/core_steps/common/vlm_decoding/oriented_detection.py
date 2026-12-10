@@ -14,7 +14,9 @@ image coordinates.
 the direction its front points to over the full circle; a class without one
 reports its long axis, so its orientation is only defined modulo 180 degrees.
 Decoding mirrors ``detections.py``: entries are read leniently and the geometry
-is scaled back onto the original image. The result is the native OBB carrier
+is scaled back onto the original image. An entry whose rectangle shares no area
+with the image is skipped like a malformed one, since it would be an invisible
+annotation. The result is the native OBB carrier
 (ordered corners, per-row front flag and the frozen ``class_heading``), the same
 one ``roboflow_core/roboflow_oriented_object_detection_model@v1`` produces, so
 the visualization, filters and the native serializer all apply to it. VLMs give
@@ -22,9 +24,10 @@ no confidence, so every detection has confidence ``1.0``.
 """
 
 import math
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 from uuid import uuid4
 
+import numpy as np
 import supervision as sv
 from roboflow_workflows._compat_names import get_logger
 from roboflow_workflows.core_steps.common.oriented import (
@@ -329,10 +332,11 @@ def build_oriented_detections(
     Raises:
         ValueError: If the payload shape is not recognised, the upload
             dimensions are missing, or entries were present but none was
-            well-formed - i.e. the model answered in a different contract
-            (a partial mismatch keeps skipping the offending entries). An
-            entry whose box the native transport cannot carry, such as a
-            rectangle that collapses onto a line, counts as not well-formed.
+            well-formed and inside the image - i.e. the model answered in a
+            different contract (a partial mismatch keeps skipping the offending
+            entries). An entry whose box the native transport cannot carry, such
+            as a rectangle that collapses onto a line, or that shares no area with
+            the image, counts as not well-formed.
     """
     if not upload_width or not upload_height:
         raise ValueError("The dimensions of the uploaded image are required")
@@ -350,10 +354,13 @@ def build_oriented_detections(
             class_heading=class_heading,
             scale_x=scale_x,
             scale_y=scale_y,
+            image_width=image_width,
+            image_height=image_height,
         )
         if row is None:
             logger.warning(
-                "Skipping VLM oriented detection entry that is not well formed: %r",
+                "Skipping VLM oriented detection entry that is not well formed or "
+                "lies outside the image: %r",
                 entry,
             )
             continue
@@ -391,7 +398,8 @@ def build_oriented_detections(
         # Reporting that as "nothing detected" would hide it, so fail instead
         # and let `decode_oriented_detections` surface `error_status=True`.
         raise ValueError(
-            f"none of {len(entries)} oriented detection entries was well formed"
+            f"none of {len(entries)} oriented detection entries was well formed "
+            "and inside the image"
         )
 
     if detections is None:
@@ -453,6 +461,73 @@ def extract_oriented_entries(parsed: Any) -> List[dict]:
     return entries
 
 
+def oriented_box_corners(obb: Sequence[float]) -> np.ndarray:
+    """Compute the corners of an oriented box.
+
+    Args:
+        obb: The native ``[center x, center y, width, height, angle]`` of an
+            oriented box: pixels, ``angle`` in radians clockwise from +x and
+            ``width`` along the heading.
+
+    Returns:
+        Array of shape ``(4, 2)`` with the corners in order; the first edge runs
+        along the heading.
+    """
+    center_x, center_y, width, height, angle = obb
+    cos_angle, sin_angle = math.cos(angle), math.sin(angle)
+    local = np.array(
+        [
+            [-width / 2, -height / 2],
+            [width / 2, -height / 2],
+            [width / 2, height / 2],
+            [-width / 2, height / 2],
+        ]
+    )
+    rotation = np.array([[cos_angle, sin_angle], [-sin_angle, cos_angle]])
+    corners = local @ rotation + [center_x, center_y]
+
+    return corners
+
+
+def oriented_box_lies_outside(
+    corners: np.ndarray,
+    *,
+    width: int,
+    height: int,
+) -> bool:
+    """Tell whether an oriented box shares no area with the image.
+
+    Two convex shapes are apart when some side's normal separates them, so it is
+    enough to compare their projections on the image's axes and the box's. A box
+    that only touches the edge of the image shares no area with it.
+
+    Args:
+        corners: Corners of the box, as ``oriented_box_corners`` returns them.
+        width: Width of the image in pixels.
+        height: Height of the image in pixels.
+
+    Returns:
+        ``True`` when no part of the box is inside the image, ``False`` when it
+        lies inside or crosses an edge.
+    """
+    image_corners = np.array(
+        [[0, 0], [width, 0], [width, height], [0, height]], dtype=float
+    )
+    axes = (
+        np.array([1.0, 0.0]),
+        np.array([0.0, 1.0]),
+        corners[1] - corners[0],
+        corners[3] - corners[0],
+    )
+    for axis in axes:
+        on_box = corners @ axis
+        on_image = image_corners @ axis
+        if on_box.max() <= on_image.min() or on_image.max() <= on_box.min():
+            return True
+
+    return False
+
+
 def _read_entry(
     entry: dict,
     *,
@@ -460,8 +535,14 @@ def _read_entry(
     class_heading: Dict[str, bool],
     scale_x: float,
     scale_y: float,
+    image_width: int,
+    image_height: int,
 ) -> Optional[dict]:
-    """Build one native prediction row from an answer entry, or ``None``."""
+    """Build one native prediction row from an answer entry, or ``None``.
+
+    ``None`` stands for an entry that is not well formed and for one whose box,
+    in the original image, shares no area with the image.
+    """
     label = get_detection_class_name(entry)
     if label not in label_to_id:
         return None
@@ -501,6 +582,9 @@ def _read_entry(
         "heading": has_front,
         "detection_id": str(uuid4()),
     }
+    corners = oriented_box_corners(row["obb"])
+    if oriented_box_lies_outside(corners, width=image_width, height=image_height):
+        return None
 
     return row
 
