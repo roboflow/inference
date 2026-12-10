@@ -49,7 +49,7 @@ def resize_frame(frame: Frame, *, side: int, method: str) -> np.ndarray:
         method: One of ``DENSE_CLIP_RESIZE_METHODS``.
 
     Returns:
-        An HWC RGB uint8 array. A frame already at that size is returned as is.
+        An HWC RGB uint8 array with storage independent of the source frame.
 
     Raises:
         ModelInputError: The frame is not RGB uint8.
@@ -62,7 +62,8 @@ def resize_frame(frame: Frame, *, side: int, method: str) -> np.ndarray:
     if frame.shape[0] * frame.shape[1] > MAX_FRAME_PIXELS:
         raise VideoLimitError("Frame exceeds the decoded pixel limit.")
     if frame.shape[:2] == (side, side):
-        return frame
+        # A decoder can reuse its output buffer while this frame is still in a clip.
+        return frame.copy()
     if method == "pil_bilinear":
         return np.asarray(
             Image.fromarray(frame).resize((side, side), Image.Resampling.BILINEAR)

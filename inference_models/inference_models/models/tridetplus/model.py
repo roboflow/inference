@@ -477,7 +477,7 @@ class TriDetPlus(ActionRecognitionModel):
 
     def infer(
         self,
-        frames: List[Union[np.ndarray, torch.Tensor]],
+        frames: Iterable[Union[np.ndarray, torch.Tensor]],
         class_names: Optional[List[str]] = None,
         fps: Optional[float] = None,
         confidence: Optional[Confidence] = None,
@@ -488,7 +488,8 @@ class TriDetPlus(ActionRecognitionModel):
         """Detect instances in a complete sequence of source frames.
 
         Args:
-            frames: Every RGB frame of the video, in order.
+            frames: A finite iterable that yields RGB frames in source order.
+                The encoder consumes batches as frames arrive.
             class_names: Optional subset of the model's class vocabulary.
             fps: Constant frame rate of the frames. Required.
             confidence: Numeric override, model-eval recommendations with "best",

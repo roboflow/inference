@@ -65,6 +65,21 @@ def test_windows_reject_frames_out_of_presentation_order():
         list(reader.batches([(0.0, pixels), (0.0, pixels)]))
 
 
+def test_reader_encodes_overlapping_windows_from_a_reused_decoder_buffer():
+    buffer = np.empty((16, 16, 3), np.uint8)
+
+    def decoded_frames():
+        for index in range(6):
+            buffer.fill(index)
+            yield index / 30, buffer
+
+    reader = DenseClipWindows(
+        30, sampling=_sampling(clip_frames=4, stride_frames=2, frame_side=16)
+    )
+    (clips,) = reader.batches(decoded_frames())
+    np.testing.assert_array_equal(clips[:, :, 0, 0, 0], [[0, 1, 2, 3], [2, 3, 4, 5]])
+
+
 def test_dense_clip_contract_survives_the_dict_it_crosses_processes_as():
     from dataclasses import asdict
 
@@ -225,5 +240,19 @@ def test_non_native_geometry_encodes_and_localizes(
     assert model.infer(frames[:7], fps=1) == []
     (prediction,) = model.infer(frames[:10], fps=1)
     assert (prediction.start_frame_idx, prediction.end_frame_idx) == (1, 6)
-    (prediction,) = model.infer(frames, fps=1)
+    encode_clips = model.encode_clips
+    encoded = []
+
+    def encode_batch(clips, **kwargs):
+        encoded.append(len(clips))
+        return encode_clips(clips, **kwargs)
+
+    def decoded_frames():
+        for index, frame in enumerate(frames):
+            if index == 11:
+                assert encoded == [2]
+            yield frame
+
+    monkeypatch.setattr(model, "encode_clips", encode_batch)
+    (prediction,) = model.infer(decoded_frames(), fps=1)
     assert (prediction.start_frame_idx, prediction.end_frame_idx) == (4, 9)

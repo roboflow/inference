@@ -4,8 +4,9 @@ A trained `tridetplus-videomaev2-vitb` package detects action instances in a
 complete video. Submit a video URL or base64 payload to
 `/infer/action_recognition` with the trained model ID. Each instance has a
 class, confidence and inclusive source-frame indices. Instances can overlap.
-The streaming workflow requires a different model because the detector needs
-the end of the video.
+The Action Recognition Model block in Workflows processes windows of incoming
+frames. It rejects whole-video models, including TriDet+, even when the source
+is a file. Use the HTTP endpoint or the Python file API for offline detection.
 
 ```python
 from inference_models.models.tridetplus.model import TriDetPlus
@@ -17,10 +18,15 @@ for instance in result.predictions:
 print(result.source_fps, result.frame_count)
 ```
 
-For local file decoding, install the `video-decoding` extra alongside the Torch
-backend. Direct calls to `infer(frames, fps=...)` take a complete sequence of
-RGB source frames at a constant frame rate. Use the file API for variable-rate
-videos and for inputs too large to keep in memory.
+For local files, install the `video-decoding` extra alongside the Torch backend.
+`infer_video` decodes frames one at a time and encodes overlapping clips in
+small batches. It keeps timestamps and one feature vector per clip until the
+video ends. The detector then scores the full timeline.
+
+If you already have a constant-rate decoder, pass its RGB frame iterator
+directly to `model.infer(frames, fps=source_fps)`. It reads the iterator once
+and returns predictions at the end. For variable-rate files, use `infer_video`
+with a presentation-clock package to preserve the frame timestamps.
 
 The model declares its clip geometry and limits as
 `model.video_sampling.dense_clips`. A server that decodes on the model's behalf
