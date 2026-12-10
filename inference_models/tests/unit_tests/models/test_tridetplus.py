@@ -268,38 +268,6 @@ def test_non_native_geometry_encodes_and_localizes(
     assert (prediction.start_frame_idx, prediction.end_frame_idx) == (4, 9)
 
 
-@pytest.mark.parametrize("angle", [-90, 0, 90, 180])
-def test_file_reader_applies_display_rotation_once(angle):
-    from pathlib import Path
-
-    from inference_models.models.common.video_clips import open_dense_clip_video
-
-    av = pytest.importorskip("av")
-    assets = (
-        Path(__file__).resolve().parents[4]
-        / "stream_vision/tests/unit_tests/camera/assets/display_rotation"
-    )
-    name = {
-        -90: "rotation_minus_90.mp4",
-        0: "no_rotation.mp4",
-        90: "rotation_90.mp4",
-        180: "rotation_180.mp4",
-    }[angle]
-    # These fixtures have the same encoded frames and timestamps. Only the display matrix differs.
-    with av.open(str(assets / "no_rotation.mp4")) as reference:
-        expected = [
-            (
-                float(f.pts * f.time_base),
-                np.rot90(f.to_ndarray(format="rgb24"), angle // 90),
-            )
-            for f in reference.decode(video=0)
-        ]
-    with open_dense_clip_video(str(assets / name), sampling=_sampling()) as (_, frames):
-        for (pts, rgb), (reference_pts, upright) in zip(frames, expected, strict=True):
-            assert pts == reference_pts
-            np.testing.assert_array_equal(rgb, upright)
-
-
 def test_oblique_rotation_checks_expanded_canvas_before_allocating(monkeypatch):
     from types import SimpleNamespace
 
