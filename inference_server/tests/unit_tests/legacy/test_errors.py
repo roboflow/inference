@@ -811,12 +811,12 @@ def test_registry_failure_on_a_legacy_route(
 ):
     from tests.unit_tests.legacy.conftest import FakeGateway
 
-    fake_stat["ws/model/1"] = outcome
+    fake_stat["model/1"] = outcome
     client = legacy_client(FakeGateway())
 
     response = client.post(
         "/infer/object_detection",
-        json={"model_id": "ws/model/1", "image": {"type": "base64", "value": "AA=="}},
+        json={"model_id": "model/1", "image": {"type": "base64", "value": "AA=="}},
     )
 
     assert response.status_code == status
@@ -831,14 +831,14 @@ def test_value_error_from_the_gateway_on_a_legacy_route_is_a_model_input_error(
     def _reject(image, params):
         raise ValueError("bad shape")
 
-    fake_stat["ws/model/1"] = ("object-detection", "infer")
-    client = legacy_client(FakeGateway(predictions={("ws/model/1", "infer"): _reject}))
+    fake_stat["model/1"] = ("object-detection", "infer")
+    client = legacy_client(FakeGateway(predictions={("model/1", "infer"): _reject}))
 
     with caplog.at_level(logging.DEBUG, logger="inference_server.legacy.errors"):
         response = client.post(
             "/infer/object_detection",
             json={
-                "model_id": "ws/model/1",
+                "model_id": "model/1",
                 "image": {"type": "base64", "value": _jpeg_b64()},
             },
         )
@@ -858,12 +858,12 @@ def test_value_error_raised_by_the_route_before_inference_is_an_internal_error(
 ):
     from tests.unit_tests.legacy.conftest import FakeGateway
 
-    fake_stat["ws/model/1"] = ValueError("bad id")
+    fake_stat["model/1"] = ValueError("bad id")
     client = legacy_client(FakeGateway())
 
     response = client.post(
         "/infer/object_detection",
-        json={"model_id": "ws/model/1", "image": {"type": "base64", "value": "AA=="}},
+        json={"model_id": "model/1", "image": {"type": "base64", "value": "AA=="}},
     )
 
     assert response.status_code == 500
