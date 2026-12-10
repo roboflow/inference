@@ -60,6 +60,7 @@ from typing import (
 )
 from urllib.parse import SplitResult, urlsplit
 
+import psutil
 from fastapi import FastAPI, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from prometheus_client import (
@@ -597,7 +598,7 @@ def prune_dead_worker_gauges(multiprocess_dir: Path) -> None:
             continue
 
         pid = int(match.group(1))
-        if _is_process_running(pid):
+        if psutil.pid_exists(pid):
             continue
 
         try:
@@ -605,17 +606,6 @@ def prune_dead_worker_gauges(multiprocess_dir: Path) -> None:
         except FileNotFoundError:
             # Another worker's scrape deleted it first.
             pass
-
-
-def _is_process_running(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-
-    return True
 
 
 def _render_metrics(

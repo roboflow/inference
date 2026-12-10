@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
+import psutil
 from fastapi import Response
 from prometheus_client import (
     CONTENT_TYPE_LATEST,
@@ -82,7 +83,7 @@ def prune_dead_worker_gauges(multiprocess_dir: Path) -> None:
             continue
 
         pid = int(match.group(1))
-        if _is_process_running(pid):
+        if psutil.pid_exists(pid):
             continue
 
         try:
@@ -90,17 +91,6 @@ def prune_dead_worker_gauges(multiprocess_dir: Path) -> None:
         except FileNotFoundError:
             # Another worker's scrape deleted it first.
             pass
-
-
-def _is_process_running(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-
-    return True
 
 
 def build_metrics_registry(collector: Collector) -> CollectorRegistry:
