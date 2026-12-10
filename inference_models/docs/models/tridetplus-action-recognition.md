@@ -19,12 +19,13 @@ print(result.source_fps, result.frame_count)
 ```
 
 For local files, install the `video-decoding` extra alongside the Torch backend.
-`infer_video` decodes frames one at a time and encodes overlapping clips in
-small batches. It keeps timestamps and one feature vector per clip until the
-video ends. The detector then scores the full timeline.
+`infer_video` applies the video's display rotation before resizing each frame.
+It decodes frames one at a time and encodes overlapping clips in small batches.
+It keeps timestamps and one feature vector per clip until the video ends.
+The detector then scores the full timeline.
 
 If you already have a constant-rate decoder, pass its RGB frame iterator
-directly to `model.infer(frames, fps=source_fps)`. It reads the iterator once
+in display orientation to `model.infer(frames, fps=source_fps)`. It reads the iterator once
 and returns predictions at the end. To preserve the timing of a variable-rate
 file, use `infer_video`.
 

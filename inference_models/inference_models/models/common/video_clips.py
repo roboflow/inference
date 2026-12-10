@@ -172,6 +172,24 @@ class DenseClipWindows:
             raise VideoLimitError("Video exceeds the server duration limit.")
 
 
+def _display_rgb(frame) -> np.ndarray:
+    angle = frame.rotation
+    if angle % 90 == 0:
+        pixels = frame.to_ndarray(format="rgb24")
+        return np.rot90(pixels, angle // 90) if angle else pixels
+
+    # A non-right-angle rotation expands the canvas. Bound that allocation before rotating.
+    radians = math.radians(angle)
+    cosine, sine = abs(math.cos(radians)), abs(math.sin(radians))
+    w, h = frame.width, frame.height
+    dx, dy = (w * cosine + h * sine) / 2, (w * sine + h * cosine) / 2
+    width = math.ceil(w / 2 + dx) - math.floor(w / 2 - dx)
+    height = math.ceil(h / 2 + dy) - math.floor(h / 2 - dy)
+    if width * height > MAX_FRAME_PIXELS:
+        raise VideoLimitError("Rotated frame exceeds the decoded pixel limit.")
+    return np.array(frame.to_image().rotate(angle, expand=True))
+
+
 @contextmanager
 def open_dense_clip_video(
     path: str,
@@ -218,7 +236,7 @@ def open_dense_clip_video(
                 if frame.pts is None or frame.time_base is None:
                     raise ModelInputError("Video is missing presentation timestamps.")
                 pts = float(frame.pts * frame.time_base)
-                yield pts, frame.to_ndarray(format="rgb24")
+                yield pts, _display_rgb(frame)
         except av.FFmpegError as error:
             raise ModelInputError("Could not decode the video stream.") from error
 
