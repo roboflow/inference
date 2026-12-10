@@ -91,9 +91,15 @@ embeddings. Each embedding represents the midpoint in time of its clip. If two
 adjacent clip centers are at 0.32 and 0.48 seconds, a boundary halfway between
 their embeddings maps to 0.40 seconds.
 
-Class-wise Gaussian Soft-NMS runs in seconds
-before clipping to the video duration and applying the user confidence threshold.
-This multilabel mode preserves individual detections and disables segment voting.
+If two predictions have the same action label, TriDet+ compares their start
+and end times. The more they overlap, the more it lowers the score of the
+weaker prediction. Predictions with different labels can overlap without
+affecting each other's scores.
+
+TriDet+ then trims each interval to the video boundaries and drops predictions
+whose adjusted scores fall below the confidence threshold. If both predictions
+survive, each keeps its own start and end.
+
 For variable-rate clips, use source-frame indices to look up actual presentation
 times. The reported average FPS alone does not determine those times.
 
