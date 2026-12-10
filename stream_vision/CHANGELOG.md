@@ -4,6 +4,14 @@ This is the canonical changelog for the `streamvision` package.
 
 ## Unreleased
 
+### Added
+
+- Python 3.14 support: `requires-python` is now `>=3.11,<3.15`.
+
+### Changed
+
+- Dependency ranges are wider, on every Python version: `pydantic>=2.8.0,<2.13.0` and `opencv-python>=4.8.1.78,<4.14.0`.
+
 ## `0.2.1`
 
 ### Added
