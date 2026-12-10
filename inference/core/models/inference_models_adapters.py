@@ -64,7 +64,6 @@ from inference.core.env import (
     MAX_ACTION_RECOGNITION_RESPONSE_BYTES,
     MAX_VIDEO_DURATION_SECONDS,
     RFDETR_ONNX_MAX_RESOLUTION,
-    TRIDETPLUS_ENABLED,
     VALID_INFERENCE_MODELS_BACKENDS,
     VJEPA2_1_ENABLED,
     WORKFLOWS_ASYNC_FUTURE_RESULT_TIMEOUT,
@@ -2693,30 +2692,10 @@ def load_action_recognition_model(
         A loaded action-recognition model.
 
     Raises:
-        ModelDeploymentNotSupportedError: The model's architecture is disabled
-            on this server.
+        ModelDeploymentNotSupportedError: V-JEPA is disabled on this server.
     """
     model_id = resolve_roboflow_model_alias(model_id=model_id)
-    disabled_model_types = {
-        model_type: (name, flag)
-        for model_types, name, flag, enabled in (
-            (
-                ("vjepa2-1-vitb-384", "vjepa2_1"),
-                "V-JEPA 2.1",
-                "VJEPA2_1_ENABLED",
-                VJEPA2_1_ENABLED,
-            ),
-            (
-                ("tridetplus-videomaev2-vitb",),
-                "TriDet+",
-                "TRIDETPLUS_ENABLED",
-                TRIDETPLUS_ENABLED,
-            ),
-        )
-        if not enabled
-        for model_type in model_types
-    }
-    if disabled_model_types:
+    if not VJEPA2_1_ENABLED:
         from inference.core.registries.roboflow import get_model_type
 
         _, model_type = get_model_type(
@@ -2725,11 +2704,10 @@ def load_action_recognition_model(
             countinference=kwargs.get("countinference"),
             service_secret=kwargs.get("service_secret"),
         )
-        if model_type in disabled_model_types:
-            name, flag = disabled_model_types[model_type]
+        if model_type in {"vjepa2-1-vitb-384", "vjepa2_1"}:
             raise ModelDeploymentNotSupportedError(
-                f"{name} is disabled on this server. Set {flag}=True "
-                f"and restart the server to enable it."
+                "V-JEPA 2.1 is disabled on this server. Set VJEPA2_1_ENABLED=True "
+                "and restart the server to enable it."
             )
     loaded_model = AutoModel.from_pretrained(
         model_id_or_path=model_id,

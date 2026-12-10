@@ -4768,7 +4768,6 @@
     "QWEN_3_ENABLED": true,
     "SAM3_3D_OBJECTS_ENABLED": false,
     "SMOLVLM2_ENABLED": true,
-    "TRIDETPLUS_ENABLED": true,
     "VJEPA2_1_ENABLED": true
   }
 }

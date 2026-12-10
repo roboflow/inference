@@ -27,7 +27,6 @@ from inference.core.env import (
     QWEN_3_ENABLED,
     SAM3_3D_OBJECTS_ENABLED,
     SMOLVLM2_ENABLED,
-    TRIDETPLUS_ENABLED,
     USE_INFERENCE_MODELS,
     VJEPA2_1_ENABLED,
 )
@@ -689,7 +688,7 @@ if QWEN_3_ENABLED:
         }
     ROBOFLOW_MODEL_TYPES.update(qwen3vl_models)
 
-if USE_INFERENCE_MODELS and (VJEPA2_1_ENABLED or COSMOS3_ENABLED or TRIDETPLUS_ENABLED):
+if USE_INFERENCE_MODELS:
     InferenceModelsActionRecognitionAdapter = _LazyModelClass(
         "inference.core.models.inference_models_adapters:"
         "InferenceModelsActionRecognitionAdapter",
@@ -698,7 +697,6 @@ if USE_INFERENCE_MODELS and (VJEPA2_1_ENABLED or COSMOS3_ENABLED or TRIDETPLUS_E
         warning_category=ModelDependencyMissing,
     )
 
-if TRIDETPLUS_ENABLED and USE_INFERENCE_MODELS:
     ROBOFLOW_MODEL_TYPES[("action-recognition", "tridetplus-videomaev2-vitb")] = (
         InferenceModelsActionRecognitionAdapter
     )

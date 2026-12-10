@@ -580,6 +580,7 @@ def test_load_action_recognition_model_passes_the_zero_shot_id_through(
         (False, "vjepa2-1-vitb-384", True),
         (False, "vjepa2_1", True),
         (False, "cosmos-3-edge", False),
+        (False, "tridetplus-videomaev2-vitb", False),
     ],
 )
 def test_shared_loader_honors_vjepa_enablement(
@@ -613,41 +614,6 @@ def test_shared_loader_honors_vjepa_enablement(
                 countinference=None,
                 service_secret=None,
             )
-
-
-@pytest.mark.parametrize(
-    "enabled, model_type, blocked",
-    [
-        (True, "tridetplus-videomaev2-vitb", False),
-        (False, "tridetplus-videomaev2-vitb", True),
-        (False, "vjepa2_1", False),
-    ],
-)
-def test_shared_loader_honors_tridetplus_enablement(
-    monkeypatch, enabled, model_type, blocked
-) -> None:
-    from inference.core.exceptions import ModelDeploymentNotSupportedError
-    from inference.core.models import inference_models_adapters as adapters
-    from inference.core.registries import roboflow
-
-    monkeypatch.setattr(adapters, "VJEPA2_1_ENABLED", True)
-    monkeypatch.setattr(adapters, "TRIDETPLUS_ENABLED", enabled)
-    with patch.object(
-        roboflow, "get_model_type", return_value=("action-recognition", model_type)
-    ), patch.object(adapters, "AutoModel") as auto_model, patch.object(
-        adapters,
-        "_as_action_recognition_model",
-        side_effect=lambda model, model_id: model,
-    ):
-        if blocked:
-            with pytest.raises(
-                ModelDeploymentNotSupportedError, match="TRIDETPLUS_ENABLED=True"
-            ):
-                adapters.load_action_recognition_model("project/2", api_key="key")
-            auto_model.from_pretrained.assert_not_called()
-        else:
-            adapters.load_action_recognition_model("project/2", api_key="key")
-            auto_model.from_pretrained.assert_called_once()
 
 
 def _dense_clip_model(predictions, *, frame_count=40):

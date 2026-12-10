@@ -32,9 +32,6 @@ The model declares its clip geometry and limits as
 `model.video_sampling.dense_clips`. A server that decodes on the model's behalf
 reads the same contract, so both paths cut identical clips.
 
-In the `inference` server, set `TRIDETPLUS_ENABLED=False` to stop serving this
-architecture.
-
 ## Model package, version 1
 
 - `model.safetensors` contains the complete encoder and detector state under
