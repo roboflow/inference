@@ -1,5 +1,6 @@
 import hashlib
 import json
+import math
 import os.path
 from copy import copy, deepcopy
 from dataclasses import replace
@@ -50,6 +51,7 @@ T = TypeVar("T")
 
 MAX_SAM3_BATCH_SIZE = 8
 DEFAULT_SAM3_IMAGE_SIZE = SAM3_IMAGE_SIZE
+_PIL_PRECISION_BITS = 22
 
 SUPPORTED_VERSIONS = {
     "base",
@@ -554,6 +556,37 @@ class SAM3Torch:
             logits=logits_tensor,
         )
 
+    def _is_on_model_device(self, image: ArrayOrTensor) -> bool:
+        if not isinstance(image, torch.Tensor) or not image.is_cuda:
+            return False
+        device = torch.device(self._device)
+        if device.type != "cuda":
+            return False
+        device_index = (
+            device.index if device.index is not None else torch.cuda.current_device()
+        )
+        return (
+            image.get_device() == device_index
+            and image.dtype == torch.uint8
+            and image.ndim == 3
+            and image.shape[0] == 3
+        )
+
+    def _upload_numpy_image(self, image: ArrayOrTensor) -> Optional[torch.Tensor]:
+        if (
+            not isinstance(image, np.ndarray)
+            or image.dtype != np.uint8
+            or image.ndim != 3
+            or torch.device(self._device).type != "cuda"
+        ):
+            return None
+        if image.shape[0] != 3 and image.shape[2] != 3:
+            return None
+        if not image.flags.c_contiguous or any(s < 0 for s in image.strides):
+            image = image.copy(order="C")
+        uploaded = torch.from_numpy(image).to(self._device)
+        return uploaded if image.shape[0] == 3 else uploaded.permute(2, 0, 1)
+
     def segment_with_text_prompts(
         self,
         images: Union[np.ndarray, List[np.ndarray]],
@@ -576,21 +609,37 @@ class SAM3Torch:
                 help_url="https://todo",
             )
 
+        has_box_prompts = any(p.get("boxes") for p in prompts)
         results = []
         for image in images_list:
-            if input_color_format == "bgr":
+            device_image = None if has_box_prompts else self._upload_numpy_image(image)
+            if device_image is not None:
+                image = device_image
+                if input_color_format == "bgr":
+                    image = image.flip(0)
+            elif input_color_format == "bgr":
                 image = _bgr_to_rgb(image)
-            np_image = _normalize_to_hwc_uint8(image)
-
-            h, w = np_image.shape[:2]
-            pil_image = Image.fromarray(np_image)
+            prepare_on_device = not has_box_prompts and self._is_on_model_device(
+                image
+            )
+            if prepare_on_device:
+                h, w = image.shape[1:]
+                image_dp = Sam3ImageDP(
+                    data=_resize_and_normalize_on_device(image, self._image_size),
+                    objects=[],
+                    size=(self._image_size, self._image_size),
+                )
+                image = device_image = None
+            else:
+                np_image = _normalize_to_hwc_uint8(image)
+                h, w = np_image.shape[:2]
+                image_dp = Sam3ImageDP(
+                    data=Image.fromarray(np_image), objects=[], size=(h, w)
+                )
 
             with torch.inference_mode():
                 with torch.autocast(device_type="cuda", dtype=torch.bfloat16):
-                    datapoint = Sam3Datapoint(
-                        find_queries=[],
-                        images=[Sam3ImageDP(data=pil_image, objects=[], size=(h, w))],
-                    )
+                    datapoint = Sam3Datapoint(find_queries=[], images=[image_dp])
 
                     prompt_ids = []
                     for idx, p in enumerate(prompts):
@@ -613,7 +662,8 @@ class SAM3Torch:
                         datapoint.find_queries.append(q)
                         prompt_ids.append(idx)
 
-                    datapoint = self._transform(datapoint)
+                    if not prepare_on_device:
+                        datapoint = self._transform(datapoint)
                     batch = collate_fn_api(batch=[datapoint], dict_key="dummy")["dummy"]
                     batch = copy_data_to_device(
                         batch,
@@ -791,6 +841,57 @@ def _normalize_to_hwc_uint8(image: Union[np.ndarray, torch.Tensor]) -> np.ndarra
     if np_image.max() <= 1:
         np_image = np_image * 255
     return np_image.astype(np.uint8)
+
+
+@torch.inference_mode()
+def _resize_and_normalize_on_device(
+    image: torch.Tensor, image_size: int
+) -> torch.Tensor:
+    height, width = image.shape[1:]
+    # Same 0/1 rescale as _normalize_to_hwc_uint8, without a host sync.
+    scale = torch.where(image.amax() <= 1, 255, 1).to(torch.uint8)
+    # Emulates Pillow 13 libImaging/Resample.c: pass order, per-pass uint8 rounding.
+    vertical_first = height - image_size > max(2 * (width - image_size), 0)
+    resized = image * scale
+    for dim in (1, 2) if vertical_first else (2, 1):
+        if resized.shape[dim] != image_size:
+            resized = _pil_bilinear_pass(resized, image_size, dim)
+    # CUDA divides by a Python scalar via its reciprocal; CPU to_tensor does not.
+    divisor = torch.full((), 255.0, device=image.device)
+    return resized.float().div(divisor).sub(0.5).div(0.5)
+
+
+def _pil_bilinear_pass(image: torch.Tensor, out_size: int, dim: int) -> torch.Tensor:
+    positions, coefficients = _pil_bilinear_taps(
+        image.shape[dim], out_size, image.device
+    )
+    shape = [1, 1, 1]
+    shape[dim] = out_size
+    accumulated = 1 << (_PIL_PRECISION_BITS - 1)
+    for tap in range(positions.shape[1]):
+        gathered = image.index_select(dim, positions[:, tap]).int()
+        accumulated = accumulated + gathered * coefficients[:, tap].view(shape)
+    return (accumulated >> _PIL_PRECISION_BITS).clamp_(0, 255).to(torch.uint8)
+
+
+def _pil_bilinear_taps(
+    in_size: int, out_size: int, device: torch.device
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    scale = in_size / out_size
+    support = max(scale, 1.0)
+    taps = torch.arange(math.ceil(support) * 2 + 1, device=device)
+    centers = torch.arange(out_size, device=device, dtype=torch.float64)
+    centers = (centers + 0.5) * scale
+    first = (centers - support + 0.5).long().clamp_(min=0)
+    count = (centers + support + 0.5).long().clamp_(max=in_size) - first
+    positions = first[:, None] + taps
+    weights = 1.0 - ((positions - centers[:, None] + 0.5) * (1.0 / support)).abs()
+    weights = torch.where((weights > 0) & (taps < count[:, None]), weights, 0.0)
+    total = weights[:, 0]
+    for tap in range(1, taps.numel()):
+        total = total + weights[:, tap]
+    coefficients = weights / total[:, None] * (1 << _PIL_PRECISION_BITS) + 0.5
+    return positions.clamp_(max=in_size - 1), coefficients.int()
 
 
 def _bgr_to_rgb(image: ArrayOrTensor) -> ArrayOrTensor:
