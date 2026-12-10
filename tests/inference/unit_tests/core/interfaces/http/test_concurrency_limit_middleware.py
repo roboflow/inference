@@ -437,6 +437,22 @@ async def wait_until_queued(registry: CollectorRegistry, count: int) -> None:
     raise AssertionError(f"never saw {count} queued requests")
 
 
+def test_metrics_export_zero_for_every_outcome_and_reason() -> None:
+    registry = CollectorRegistry()
+    ConcurrencyLimitMetrics(registry)
+
+    for outcome in ("acquired", "rejected", "cancelled"):
+        count = registry.get_sample_value(
+            "inference_request_queue_wait_seconds_count", {"outcome": outcome}
+        )
+        assert count == 0
+    for reason in ("queue_timeout", "queue_disabled"):
+        rejected = registry.get_sample_value(
+            "inference_requests_rejected_total", {"reason": reason}
+        )
+        assert rejected == 0
+
+
 def test_default_metrics_are_shared_in_global_registry() -> None:
     first = build_app(Gate(), queue_timeout=0)
     second = build_app(Gate(), queue_timeout=0, limit=5)

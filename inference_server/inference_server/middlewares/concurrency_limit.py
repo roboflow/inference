@@ -12,6 +12,8 @@ logger = logging.getLogger(__name__)
 
 # Up to the default queue timeout of 30 seconds; longer waits land in +Inf.
 QUEUE_WAIT_BUCKETS = (0.01, 0.05, 0.1, 0.5, 1.0, 5.0, 10.0, 30.0)
+QUEUE_WAIT_OUTCOMES = ("acquired", "rejected", "cancelled")
+REJECTION_REASONS = ("queue_timeout", "queue_disabled")
 
 EXEMPT_PATHS = frozenset(
     {
@@ -81,6 +83,11 @@ class ConcurrencyLimitMetrics:
             labelnames=["reason"],
             registry=registry,
         )
+        # Export every series from the start, so increase() sees the first event.
+        for outcome in QUEUE_WAIT_OUTCOMES:
+            self.queue_wait.labels(outcome=outcome)
+        for reason in REJECTION_REASONS:
+            self.rejected.labels(reason=reason)
 
 
 class ConcurrencyLimitMiddleware:
