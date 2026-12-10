@@ -165,7 +165,9 @@ def with_load_defaults(model_id: str, load_kwargs: dict) -> dict:
     Adds the RF-DETR input resolution cap and the disabled backends from the
     model manager configuration, and extends ``forwarded_kwargs`` so dependent
     models receive them. Opts into the vLLM proxy when ``VLLM_PROXY_ENABLED``
-    is set. Values already present in ``load_kwargs`` take precedence.
+    is set. Values already present in ``load_kwargs`` take precedence over those
+    defaults. Entries of ``MODELS_AUTO_NEGOTIATION_OVERRIDES`` for ``model_id``
+    are applied last and take precedence over everything.
 
     Args:
         model_id: Identifier of the model about to be loaded.
@@ -202,6 +204,9 @@ def with_load_defaults(model_id: str, load_kwargs: dict) -> dict:
             if name not in forwarded_kwargs
         ),
     ]
+    load_kwargs.update(
+        configuration.MODELS_AUTO_NEGOTIATION_OVERRIDES.get(model_id, {})
+    )
     return load_kwargs
 
 

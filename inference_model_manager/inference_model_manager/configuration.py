@@ -10,9 +10,10 @@ call site keeps the ``os.environ.get`` so the read happens at the right
 moment.
 """
 
+import json
 import math
 import os
-from typing import Optional
+from typing import Any, Dict, Optional
 
 from inference_models.models.auto_loaders.entities import BackendType
 from inference_models.utils.environment import (
@@ -77,6 +78,52 @@ if not DISABLED_INFERENCE_MODELS_BACKENDS.issubset(VALID_INFERENCE_MODELS_BACKEN
         "Invalid value of `DISABLED_INFERENCE_MODELS_BACKENDS` variable - each enlisted "
         f"backend must be within {sorted(VALID_INFERENCE_MODELS_BACKENDS)}"
     )
+
+# Per-model overrides of inference-models auto-negotiation: a JSON object mapping
+# the model id handed to the model manager into enforced load parameters, e.g.
+# {"yolov8n-640": {"backend": ["onnx"]}, "my-project/3": {"model_package_id": "abc"}}
+# Values are passed to AutoModel.from_pretrained unchanged and take precedence over
+# everything else, DISABLED_INFERENCE_MODELS_BACKENDS included. To support a new
+# parameter, extend SUPPORTED_MODELS_AUTO_NEGOTIATION_OVERRIDES.
+SUPPORTED_MODELS_AUTO_NEGOTIATION_OVERRIDES = {
+    "backend",
+    "quantization",
+    "model_package_id",
+}
+
+
+def _parse_models_auto_negotiation_overrides(
+    value: Optional[str],
+) -> Dict[str, Dict[str, Any]]:
+    if not value:
+        return {}
+    try:
+        overrides = json.loads(value)
+    except ValueError as error:
+        raise ValueError(
+            f"`MODELS_AUTO_NEGOTIATION_OVERRIDES` must be valid JSON: {error}"
+        ) from error
+    if not isinstance(overrides, dict) or not all(
+        isinstance(parameters, dict) for parameters in overrides.values()
+    ):
+        raise ValueError(
+            "`MODELS_AUTO_NEGOTIATION_OVERRIDES` must be a JSON object mapping model "
+            "id into a JSON object with auto-negotiation parameters."
+        )
+    for model_id, parameters in overrides.items():
+        unsupported = set(parameters) - SUPPORTED_MODELS_AUTO_NEGOTIATION_OVERRIDES
+        if unsupported:
+            raise ValueError(
+                f"`MODELS_AUTO_NEGOTIATION_OVERRIDES` for model `{model_id}` holds "
+                f"unsupported parameters: {sorted(unsupported)}. Supported: "
+                f"{sorted(SUPPORTED_MODELS_AUTO_NEGOTIATION_OVERRIDES)}."
+            )
+    return overrides
+
+
+MODELS_AUTO_NEGOTIATION_OVERRIDES = _parse_models_auto_negotiation_overrides(
+    os.getenv("MODELS_AUTO_NEGOTIATION_OVERRIDES")
+)
 
 # ── Decode gate (backends/decode.py) ───────────────────────────────────────
 # Decompression-bomb ceiling: encoded-byte limits say nothing about how much

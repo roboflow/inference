@@ -6,7 +6,11 @@ from typing import Optional
 
 from dotenv import load_dotenv
 
-from inference.core.utils.environment import safe_split_value, str2bool
+from inference.core.utils.environment import (
+    parse_models_auto_negotiation_overrides,
+    safe_split_value,
+    str2bool,
+)
 from inference.core.utils.regions import (
     get_roboflow_region,
     resolve_roboflow_service_url,
@@ -1763,6 +1767,16 @@ if DISABLED_INFERENCE_MODELS_BACKENDS is not None:
         )
 else:
     DISABLED_INFERENCE_MODELS_BACKENDS = set()
+
+# Per-model overrides of `inference-models` auto-negotiation - JSON object mapping model ID
+# (or alias) into enforced parameters, for example:
+# {"yolov8n-640": {"backend": ["onnx"]}, "my-project/3": {"model_package_id": "abc"}}
+# Supported parameters: `backend`, `quantization`, `model_package_id`. Override takes
+# precedence over anything the server would request for the model, including
+# `DISABLED_INFERENCE_MODELS_BACKENDS`.
+MODELS_AUTO_NEGOTIATION_OVERRIDES = parse_models_auto_negotiation_overrides(
+    value=os.getenv("MODELS_AUTO_NEGOTIATION_OVERRIDES")
+)
 
 ENABLE_TENSOR_DATA_REPRESENTATION = (
     str2bool(os.getenv("ENABLE_TENSOR_DATA_REPRESENTATION", "False"))

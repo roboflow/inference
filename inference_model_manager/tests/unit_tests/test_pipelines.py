@@ -425,6 +425,37 @@ def test_with_load_defaults_applies_configuration_and_keeps_explicit_values(
     assert explicit["disabled_backends"] == ["x"]
 
 
+def test_with_load_defaults_applies_auto_negotiation_overrides_for_matching_model(
+    monkeypatch,
+):
+    monkeypatch.setattr(
+        cfg,
+        "MODELS_AUTO_NEGOTIATION_OVERRIDES",
+        {"m/1": {"backend": ["onnx"], "model_package_id": "package-1"}},
+    )
+
+    overridden = with_load_defaults("m/1", {"backend": ["trt"], "device": "cpu"})
+    untouched = with_load_defaults("m/2", {"backend": ["trt"]})
+
+    assert overridden["backend"] == ["onnx"]
+    assert overridden["model_package_id"] == "package-1"
+    assert overridden["device"] == "cpu"
+    assert untouched["backend"] == ["trt"]
+    assert "model_package_id" not in untouched
+
+
+def test_auto_negotiation_overrides_parsing():
+    parse = cfg._parse_models_auto_negotiation_overrides
+
+    assert parse(None) == {}
+    assert parse('{"m/1": {"quantization": ["fp16"]}}') == {
+        "m/1": {"quantization": ["fp16"]}
+    }
+    for invalid in ("not-a-json", '["m/1"]', '{"m/1": "onnx"}', '{"m/1": {"x": 1}}'):
+        with pytest.raises(ValueError):
+            parse(invalid)
+
+
 def test_with_load_defaults_opts_into_vllm_proxy_when_enabled(monkeypatch):
     monkeypatch.setattr(models_configuration, "VLLM_PROXY_ENABLED", True)
 
