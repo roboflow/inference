@@ -260,6 +260,7 @@ class HFStreamingVideoBase(HFVideoModelBase):
                 model_outputs=model_outputs,
                 original_sizes=original_sizes,
             )
+            self._release_old_frames(session)
             return masks, object_ids, {SESSION_KEY: session}
 
     @torch.inference_mode()
@@ -302,11 +303,31 @@ class HFStreamingVideoBase(HFVideoModelBase):
                 model_outputs=model_outputs,
                 original_sizes=inputs.original_sizes,
             )
+            self._release_old_frames(session)
             return masks, object_ids, {SESSION_KEY: session}
 
     # ------------------------------------------------------------------
     # Internals
     # ------------------------------------------------------------------
+
+    def _release_old_frames(self, session: Any) -> None:
+        """Drop the frames of ``session`` that the model cannot read again.
+
+        A transformers session keeps every frame, so a long video runs out of
+        memory. The model reads the prompted frames and a window of recent ones.
+        """
+        next_frame = session.num_frames
+        # The session numbers the next frame by the number of keys: keep the key.
+        session.processed_frames[next_frame - 1] = None
+
+        config = self._model.config
+        window = max(config.num_maskmem, config.max_object_pointers_in_encoder)
+        oldest_frame = next_frame - window + 1
+
+        for outputs in session.output_dict_per_obj.values():
+            tracked = outputs["non_cond_frame_outputs"]
+            for frame_idx in [idx for idx in tracked if idx < oldest_frame]:
+                del tracked[frame_idx]
 
     def _extract_masks_and_ids(
         self,
