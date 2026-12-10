@@ -25,8 +25,8 @@ video ends. The detector then scores the full timeline.
 
 If you already have a constant-rate decoder, pass its RGB frame iterator
 directly to `model.infer(frames, fps=source_fps)`. It reads the iterator once
-and returns predictions at the end. For variable-rate files, use `infer_video`
-with a presentation-clock package to preserve the frame timestamps.
+and returns predictions at the end. To preserve the timing of a variable-rate
+file, use `infer_video` with a package that sets `clock` to `"presentation"`.
 
 The model declares its clip geometry and limits as
 `model.video_sampling.dense_clips`. A server that decodes on the model's behalf
@@ -83,10 +83,23 @@ final tokens and applies the trained layer normalization. Features round to
 FP16 for storage. The detector runs in FP32. The encoder uses BF16 autocast on
 CUDA devices that support it and FP32 otherwise.
 
-The detector uses the center of each observed window to map fractional feature
-coordinates to seconds. The `presentation` clock uses decoded timestamps after
-subtracting the first timestamp. The `frame_index` clock uses the source frame
-index divided by the reported FPS. Class-wise Gaussian Soft-NMS runs in seconds
+The package field `clock` tells the file reader how to assign a time in seconds
+to each frame. Both settings put the first frame at zero and use the same
+frames in each clip.
+
+- `"presentation"` uses the time when the video file says each frame appears,
+  including any uneven gaps. Subtracting the first frame's timestamp expresses
+  those times as seconds since the video began.
+- `"frame_index"` assumes evenly spaced frames. At a reported 25 FPS, it
+  assigns times of 0.00, 0.04, and 0.08 seconds to the first three frames,
+  even if the file says the third frame appears at 0.10 seconds.
+
+The detector predicts action boundaries as positions in the sequence of clip
+embeddings. Each embedding represents the midpoint in time of its clip. If two
+adjacent clip centers are at 0.32 and 0.48 seconds, a boundary halfway between
+their embeddings maps to 0.40 seconds.
+
+Class-wise Gaussian Soft-NMS runs in seconds
 before clipping to the video duration and applying the user confidence threshold.
 This multilabel mode preserves individual detections and disables segment voting.
 For variable-rate clips, use source-frame indices to look up actual presentation
