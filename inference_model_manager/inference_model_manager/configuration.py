@@ -10,10 +10,11 @@ call site keeps the ``os.environ.get`` so the read happens at the right
 moment.
 """
 
-import json
 import math
 import os
-from typing import Any, Dict, Optional
+from typing import Annotated, Any, Dict, List, Optional, Union
+
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from inference_models.models.auto_loaders.entities import BackendType
 from inference_models.utils.environment import (
@@ -22,6 +23,7 @@ from inference_models.utils.environment import (
     get_integer_from_env,
     parse_comma_separated_values,
 )
+from inference_models.weights_providers.entities import Quantization
 
 
 def _require_finite(name: str, value: float) -> float:
@@ -79,17 +81,33 @@ if not DISABLED_INFERENCE_MODELS_BACKENDS.issubset(VALID_INFERENCE_MODELS_BACKEN
         f"backend must be within {sorted(VALID_INFERENCE_MODELS_BACKENDS)}"
     )
 
+
 # Per-model overrides of inference-models auto-negotiation: a JSON object mapping
-# the model id handed to the model manager into enforced load parameters, e.g.
+# the model id handed to the model manager into load parameters, e.g.
 # {"yolov8n-640": {"backend": ["onnx"]}, "my-project/3": {"model_package_id": "abc"}}
-# Values are passed to AutoModel.from_pretrained unchanged and take precedence over
-# everything else, DISABLED_INFERENCE_MODELS_BACKENDS included. To support a new
-# parameter, extend SUPPORTED_MODELS_AUTO_NEGOTIATION_OVERRIDES.
-SUPPORTED_MODELS_AUTO_NEGOTIATION_OVERRIDES = {
-    "backend",
-    "quantization",
-    "model_package_id",
-}
+# An invalid value fails the import. Precedence, weakest first: load defaults
+# (DISABLED_INFERENCE_MODELS_BACKENDS included), this variable, explicit load kwargs.
+class ModelAutoNegotiationOverrides(BaseModel):
+    """Auto-negotiation parameters an operator may set for a single model.
+
+    Field names are ``AutoModel.from_pretrained`` parameter names. To support a
+    new parameter, add a field.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    backend: Optional[
+        Union[BackendType, Annotated[List[BackendType], Field(min_length=1)]]
+    ] = None
+    quantization: Optional[
+        Union[Quantization, Annotated[List[Quantization], Field(min_length=1)]]
+    ] = None
+    model_package_id: Optional[Annotated[str, Field(min_length=1)]] = None
+
+
+_OVERRIDES_ADAPTER = TypeAdapter(
+    Dict[Annotated[str, Field(min_length=1)], ModelAutoNegotiationOverrides]
+)
 
 
 def _parse_models_auto_negotiation_overrides(
@@ -98,27 +116,15 @@ def _parse_models_auto_negotiation_overrides(
     if not value:
         return {}
     try:
-        overrides = json.loads(value)
-    except ValueError as error:
+        overrides = _OVERRIDES_ADAPTER.validate_json(value)
+    except ValidationError as error:
         raise ValueError(
-            f"`MODELS_AUTO_NEGOTIATION_OVERRIDES` must be valid JSON: {error}"
+            f"Invalid value of `MODELS_AUTO_NEGOTIATION_OVERRIDES` variable: {error}"
         ) from error
-    if not isinstance(overrides, dict) or not all(
-        isinstance(parameters, dict) for parameters in overrides.values()
-    ):
-        raise ValueError(
-            "`MODELS_AUTO_NEGOTIATION_OVERRIDES` must be a JSON object mapping model "
-            "id into a JSON object with auto-negotiation parameters."
-        )
-    for model_id, parameters in overrides.items():
-        unsupported = set(parameters) - SUPPORTED_MODELS_AUTO_NEGOTIATION_OVERRIDES
-        if unsupported:
-            raise ValueError(
-                f"`MODELS_AUTO_NEGOTIATION_OVERRIDES` for model `{model_id}` holds "
-                f"unsupported parameters: {sorted(unsupported)}. Supported: "
-                f"{sorted(SUPPORTED_MODELS_AUTO_NEGOTIATION_OVERRIDES)}."
-            )
-    return overrides
+    return {
+        model_id: parameters.model_dump(mode="json", exclude_none=True)
+        for model_id, parameters in overrides.items()
+    }
 
 
 MODELS_AUTO_NEGOTIATION_OVERRIDES = _parse_models_auto_negotiation_overrides(

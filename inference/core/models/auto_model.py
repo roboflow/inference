@@ -1,4 +1,4 @@
-from typing import Any, Dict
+from typing import Any, Dict, List, Optional, Union
 
 from inference.core.env import MODELS_AUTO_NEGOTIATION_OVERRIDES
 from inference.models.aliases import resolve_roboflow_model_alias
@@ -28,8 +28,21 @@ class AutoModel(InferenceModelsAutoModel):
     """
 
     @classmethod
-    def from_pretrained(cls, model_id_or_path: str, **kwargs) -> Any:
+    def from_pretrained(
+        cls,
+        model_id_or_path: str,
+        backend: Optional[Union[str, List[str]]] = None,
+        **kwargs,
+    ) -> Any:
+        """Loads the model, layering auto-negotiation parameters - later layer wins:
+
+        1. `backend` - server-wide default: adapters pass here the backends which are
+            left after `DISABLED_INFERENCE_MODELS_BACKENDS` is applied.
+        2. `MODELS_AUTO_NEGOTIATION_OVERRIDES` entry for the model.
+        3. `kwargs` - explicit asks of whoever requested the model load.
+        """
         overrides = _OVERRIDES_BY_RESOLVED_MODEL_ID.get(model_id_or_path, {})
         return super().from_pretrained(
-            model_id_or_path=model_id_or_path, **{**kwargs, **overrides}
+            model_id_or_path=model_id_or_path,
+            **{"backend": backend, **overrides, **kwargs},
         )

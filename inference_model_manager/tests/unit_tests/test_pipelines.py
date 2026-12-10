@@ -425,7 +425,7 @@ def test_with_load_defaults_applies_configuration_and_keeps_explicit_values(
     assert explicit["disabled_backends"] == ["x"]
 
 
-def test_with_load_defaults_applies_auto_negotiation_overrides_for_matching_model(
+def test_with_load_defaults_layers_auto_negotiation_overrides_below_explicit_values(
     monkeypatch,
 ):
     monkeypatch.setattr(
@@ -434,24 +434,36 @@ def test_with_load_defaults_applies_auto_negotiation_overrides_for_matching_mode
         {"m/1": {"backend": ["onnx"], "model_package_id": "package-1"}},
     )
 
-    overridden = with_load_defaults("m/1", {"backend": ["trt"], "device": "cpu"})
-    untouched = with_load_defaults("m/2", {"backend": ["trt"]})
+    from_overrides = with_load_defaults("m/1", {"device": "cpu"})
+    explicit = with_load_defaults("m/1", {"backend": ["trt"]})
+    other_model = with_load_defaults("m/2", {})
 
-    assert overridden["backend"] == ["onnx"]
-    assert overridden["model_package_id"] == "package-1"
-    assert overridden["device"] == "cpu"
-    assert untouched["backend"] == ["trt"]
-    assert "model_package_id" not in untouched
+    assert from_overrides["backend"] == ["onnx"]
+    assert from_overrides["model_package_id"] == "package-1"
+    assert from_overrides["device"] == "cpu"
+    assert explicit["backend"] == ["trt"]
+    assert explicit["model_package_id"] == "package-1"
+    assert "backend" not in other_model
+    assert "model_package_id" not in other_model
 
 
 def test_auto_negotiation_overrides_parsing():
     parse = cfg._parse_models_auto_negotiation_overrides
 
     assert parse(None) == {}
-    assert parse('{"m/1": {"quantization": ["fp16"]}}') == {
-        "m/1": {"quantization": ["fp16"]}
+    assert parse('{"m/1": {"quantization": ["fp16"], "backend": "trt"}}') == {
+        "m/1": {"quantization": ["fp16"], "backend": "trt"}
     }
-    for invalid in ("not-a-json", '["m/1"]', '{"m/1": "onnx"}', '{"m/1": {"x": 1}}'):
+    for invalid in (
+        "not-a-json",
+        '["m/1"]',
+        '{"m/1": "onnx"}',
+        '{"m/1": {"x": 1}}',
+        '{"m/1": {"backend": "onxx"}}',
+        '{"m/1": {"backend": []}}',
+        '{"m/1": {"quantization": "fp8"}}',
+        '{"m/1": {"model_package_id": 7}}',
+    ):
         with pytest.raises(ValueError):
             parse(invalid)
 

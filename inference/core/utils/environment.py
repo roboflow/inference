@@ -1,6 +1,5 @@
-import json
 import os
-from typing import Any, Callable, Dict, List, Optional, Type, TypeVar, Union
+from typing import Any, Callable, List, Optional, Type, TypeVar, Union
 
 from inference.core.exceptions import InvalidEnvironmentVariableError
 
@@ -76,49 +75,3 @@ def safe_split_value(
         if strip:
             result = [element.strip() for element in result if len(element.strip())]
         return result
-
-
-SUPPORTED_MODELS_AUTO_NEGOTIATION_OVERRIDES = {
-    "backend",
-    "quantization",
-    "model_package_id",
-}
-
-
-def parse_models_auto_negotiation_overrides(
-    value: Optional[str],
-) -> Dict[str, Dict[str, Any]]:
-    """
-    Parses `MODELS_AUTO_NEGOTIATION_OVERRIDES` - JSON object mapping model ID (or alias) into
-    parameters of `inference-models` auto-negotiation that are to be enforced for that model, for example:
-    `{"yolov8n-640": {"backend": ["onnx"], "quantization": "fp16"}, "my-project/3": {"model_package_id": "abc"}}`.
-
-    Values are handed to `AutoModel.from_pretrained(...)` unchanged, hence only the structure and parameters
-    names are verified here. To support new parameter - extend `SUPPORTED_MODELS_AUTO_NEGOTIATION_OVERRIDES`.
-
-    Raises:
-        InvalidEnvironmentVariableError: If the value is not JSON object of the shape described above.
-    """
-    if not value:
-        return {}
-    try:
-        overrides = json.loads(value)
-    except ValueError as error:
-        raise InvalidEnvironmentVariableError(
-            f"`MODELS_AUTO_NEGOTIATION_OVERRIDES` must be valid JSON: {error}"
-        ) from error
-    if not isinstance(overrides, dict) or not all(
-        isinstance(parameters, dict) for parameters in overrides.values()
-    ):
-        raise InvalidEnvironmentVariableError(
-            "`MODELS_AUTO_NEGOTIATION_OVERRIDES` must be JSON object mapping model ID into "
-            "JSON object with auto-negotiation parameters."
-        )
-    for model_id, parameters in overrides.items():
-        unsupported = set(parameters) - SUPPORTED_MODELS_AUTO_NEGOTIATION_OVERRIDES
-        if unsupported:
-            raise InvalidEnvironmentVariableError(
-                f"`MODELS_AUTO_NEGOTIATION_OVERRIDES` for model `{model_id}` holds unsupported parameters: "
-                f"{sorted(unsupported)}. Supported: {sorted(SUPPORTED_MODELS_AUTO_NEGOTIATION_OVERRIDES)}."
-            )
-    return overrides
