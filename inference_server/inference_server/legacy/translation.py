@@ -1544,13 +1544,31 @@ def _repack_visual_segmentation(
     prediction: Any, request: Any
 ) -> Sam2SegmentationResponse:
     result = unwrap_single_prediction(prediction)
+    response_format = getattr(request, "format", "polygon")
     if isinstance(result, dict):
-        masks = _decode_coco_rle_masks(result.get("masks") or [])
+        raw_masks = result.get("masks") or []
+        if (
+            response_format == "rle"
+            and isinstance(raw_masks, list)
+            and all(
+                isinstance(mask, dict) and "size" in mask and "counts" in mask
+                for mask in raw_masks
+            )
+        ):
+            scores = [float(score) for score in result.get("scores") or []]
+            predictions = [
+                Sam2SegmentationPrediction(
+                    masks=_passthrough_rle(mask), confidence=float(score), format="rle"
+                )
+                for mask, score in zip(raw_masks, scores)
+            ]
+            return Sam2SegmentationResponse(predictions=predictions, time=0.0)
+        masks = _decode_coco_rle_masks(raw_masks)
         scores = [float(score) for score in result.get("scores") or []]
     else:
         masks, scores = _choose_most_confident_sam_masks(result.masks, result.scores)
     predictions = _sam_masks_to_predictions(
-        masks, scores, getattr(request, "format", "polygon"), Sam2SegmentationPrediction
+        masks, scores, response_format, Sam2SegmentationPrediction
     )
     return Sam2SegmentationResponse(predictions=predictions, time=0.0)
 
@@ -1570,20 +1588,23 @@ def _repack_text_segmentation(
         )
     prompts = list(getattr(request, "prompts", None) or [])
     response_format = getattr(request, "format", "polygon")
-    decoded: List[Tuple[int, np.ndarray, List[float]]] = []
+    nms_iou_threshold = getattr(request, "nms_iou_threshold", None)
+    keep_rle = response_format == "rle" and not (
+        nms_iou_threshold is not None and prompts
+    )
+    decoded: List[Tuple[int, Any, List[float]]] = []
     for output in prompt_outputs:
         index = int(output.get("prompt_index", len(decoded)))
         raw_masks = output.get("masks")
         if raw_masks is None:
             raw_masks = []
         if isinstance(raw_masks, list) and raw_masks and isinstance(raw_masks[0], dict):
-            masks = _decode_coco_rle_masks(raw_masks)
+            masks = raw_masks if keep_rle else _decode_coco_rle_masks(raw_masks)
         else:
             masks = np.asarray(raw_masks)
         scores = [float(score) for score in output.get("scores", [])]
         decoded.append((index, masks, scores))
 
-    nms_iou_threshold = getattr(request, "nms_iou_threshold", None)
     if nms_iou_threshold is not None and prompts:
         return _repack_text_segmentation_with_nms(
             decoded, prompts, request, response_format, float(nms_iou_threshold)
@@ -1595,18 +1616,37 @@ def _repack_text_segmentation(
         prompt_threshold = getattr(prompt, "output_prob_thresh", None)
         if prompt_threshold is not None:
             kept = [i for i, score in enumerate(scores) if score >= prompt_threshold]
-            masks = masks[kept] if len(kept) else masks[:0]
+            if keep_rle and isinstance(masks, list):
+                masks = [masks[i] for i in kept]
+            else:
+                masks = masks[kept] if len(kept) else masks[:0]
             scores = [scores[i] for i in kept]
+        if keep_rle and isinstance(masks, list):
+            predictions = [
+                Sam3SegmentationPrediction(
+                    masks=_passthrough_rle(mask), confidence=float(score), format="rle"
+                )
+                for mask, score in zip(masks, scores)
+            ]
+        else:
+            predictions = _sam_masks_to_predictions(
+                masks, scores, response_format, Sam3SegmentationPrediction
+            )
         prompt_results.append(
             Sam3PromptResult(
                 prompt_index=index,
                 echo=_sam3_prompt_echo(index, prompt),
-                predictions=_sam_masks_to_predictions(
-                    masks, scores, response_format, Sam3SegmentationPrediction
-                ),
+                predictions=predictions,
             )
         )
     return Sam3SegmentationResponse(prompt_results=prompt_results, time=0.0)
+
+
+def _passthrough_rle(mask_dict: dict) -> dict:
+    counts = mask_dict["counts"]
+    if isinstance(counts, bytes):
+        counts = counts.decode("utf-8")
+    return {"size": [int(v) for v in mask_dict["size"]], "counts": counts}
 
 
 def _repack_text_segmentation_with_nms(
