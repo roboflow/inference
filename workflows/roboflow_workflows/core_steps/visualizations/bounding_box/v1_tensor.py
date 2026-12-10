@@ -30,6 +30,8 @@ from roboflow_workflows.core_steps.visualizations.common.device_staging import (
 from roboflow_workflows.core_steps.visualizations.common.triton_launch import (
     TRITON_AVAILABLE,
     FusedKernelLauncher,
+    frame_fits_fused_kernel,
+    overlap_bit_words,
     tl,
     triton,
 )
@@ -362,11 +364,7 @@ def _pack_box_bands(
     table[: 16 * n] = rects.reshape(-1)
     table[16 * n : first_bits].reshape(3, n)[:] = np.asarray(colors_rgb).reshape(n, 3).T
     if words:
-        table[first_bits:] = 0
-        bits = np.packbits(overlapping, axis=1, bitorder="little")
-        table[first_bits:].view(np.uint8).reshape(n, 8 * words)[
-            :, : bits.shape[1]
-        ] = bits
+        table[first_bits:] = overlap_bit_words(overlapping)
     return table, words, longest
 
 
@@ -382,15 +380,7 @@ def _fused_box_draw_applies(
         return False
     if not isinstance(thickness, int) or not 1 <= thickness <= _FUSED_MAX_THICKNESS:
         return False
-    if not scene_chw.is_cuda or scene_chw.dtype != torch.uint8:
-        return False
-    if scene_chw.dim() != 3 or int(scene_chw.shape[0]) != 3:
-        return False
-    if 3 * int(scene_chw.shape[1]) * int(scene_chw.shape[2]) >= 2**31:
-        return False  # the kernel indexes all three planes with int32
-    if not scene_chw.is_contiguous():
-        return False  # the torch painter raises on these, as before
-    return scene_chw.device.index == torch.cuda.current_device()
+    return frame_fits_fused_kernel(scene_chw)
 
 
 def _draw_boxes_fused(

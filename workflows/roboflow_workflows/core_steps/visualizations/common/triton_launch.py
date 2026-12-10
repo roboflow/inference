@@ -9,6 +9,7 @@ stops being ``usable``.
 import threading
 from typing import Any, Dict, Optional, Sequence, Set, Tuple
 
+import numpy as np
 import torch
 from roboflow_workflows._compat_names import get_logger
 
@@ -50,6 +51,34 @@ def _current_raw_stream(device_index: int) -> int:
     from triton.runtime import driver
 
     return driver.active.get_current_stream(device_index)
+
+
+def frame_fits_fused_kernel(scene_chw: torch.Tensor) -> bool:
+    """True for the frames the painters' kernels are written for: a
+    contiguous CHW uint8 RGB tensor on the current CUDA device whose three
+    planes can be indexed with int32."""
+    if not scene_chw.is_cuda or scene_chw.dtype != torch.uint8:
+        return False
+    if scene_chw.dim() != 3 or int(scene_chw.shape[0]) != 3:
+        return False
+    if 3 * int(scene_chw.shape[1]) * int(scene_chw.shape[2]) >= 2**31:
+        return False
+    if not scene_chw.is_contiguous():
+        return False  # the torch painters raise on these, as before
+    return scene_chw.device.index == torch.cuda.current_device()
+
+
+def overlap_bit_words(overlapping: np.ndarray) -> np.ndarray:
+    """Pack an ``n x n`` boolean matrix into ``(n + 63) // 64`` int64 words
+    per row, row after row: bit ``j % 64`` of word ``j // 64`` of row ``i`` is
+    ``overlapping[i, j]``. The painters' kernels read "which later items can
+    cover my pixels" from these words."""
+    n = int(overlapping.shape[0])
+    words = (n + 63) // 64
+    packed = np.zeros(n * words, dtype=np.int64)
+    bits = np.packbits(overlapping, axis=1, bitorder="little")
+    packed.view(np.uint8).reshape(n, 8 * words)[:, : bits.shape[1]] = bits
+    return packed
 
 
 class FusedKernelLauncher:

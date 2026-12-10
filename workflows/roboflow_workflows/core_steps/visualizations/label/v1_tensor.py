@@ -1,6 +1,6 @@
 import logging
 from collections import OrderedDict
-from typing import List, Literal, Optional, Tuple, Type, Union
+from typing import Dict, List, Literal, Optional, Tuple, Type, Union
 
 import cv2
 import numpy as np
@@ -29,6 +29,14 @@ from roboflow_workflows.core_steps.visualizations.common.device_staging import (
 )
 from roboflow_workflows.core_steps.visualizations.common.label_text import (
     build_detection_labels,
+)
+from roboflow_workflows.core_steps.visualizations.common.triton_launch import (
+    TRITON_AVAILABLE,
+    FusedKernelLauncher,
+    frame_fits_fused_kernel,
+    overlap_bit_words,
+    tl,
+    triton,
 )
 from roboflow_workflows.core_steps.visualizations.common.utils import str_to_color
 from roboflow_workflows.execution_engine.entities.base import WorkflowImageData
@@ -110,6 +118,133 @@ _PENDING_TRACK_COLOR_BGR = (128, 128, 128)
 #: churn (a cache miss costs one small CPU patch render + one small H2D)
 #: instead of an unbounded device-memory leak.
 _SPRITE_CACHE_MAX_ENTRIES = 512
+
+#: Pixels one kernel program covers along a label row.
+_LABEL_BLOCK = 128
+
+#: Most labels the fused kernel takes in one frame; larger frames keep the
+#: torch paste. Bounds the overlap bit matrix (labels x labels / 64 table
+#: entries) and the loop a kernel program runs over it.
+_FUSED_MAX_LABELS = 1024
+
+#: Table entries per label ahead of the overlap bits: first row, first
+#: column, rows, columns, and where the label's colors start.
+_LABEL_TABLE_ENTRIES = 5
+
+#: Bounds on what a block's color atlas carries over from earlier frames.
+_COLOR_ATLAS_MAX_SPRITES = 64
+_COLOR_ATLAS_MAX_BYTES = 4 * 1024 * 1024
+
+_LABEL_ROW_LAUNCHER: Optional[FusedKernelLauncher] = None
+
+if TRITON_AVAILABLE:
+    try:
+
+        @triton.jit(
+            do_not_specialize=[
+                "num_labels",
+                "height",
+                "width",
+                "overlap_words",
+                "color_bytes",
+            ]
+        )
+        def _paste_label_rows_kernel(
+            scene_ptr,
+            colors_ptr,
+            table_ptr,
+            num_labels,
+            height,
+            width,
+            overlap_words,
+            color_bytes,
+            BLOCK: tl.constexpr,
+        ):
+            # One program pastes up to BLOCK pixels of one row of one label.
+            # grid = (num_labels, rows of the tallest label, chunks along the
+            # widest label).
+            label = tl.program_id(0)
+            row = tl.program_id(1)
+            chunk = tl.program_id(2)
+            entry = table_ptr + label
+            top = tl.load(entry).to(tl.int32)
+            left = tl.load(entry + num_labels).to(tl.int32)
+            rows = tl.load(entry + 2 * num_labels).to(tl.int32)
+            cols = tl.load(entry + 3 * num_labels).to(tl.int32)
+            start = chunk * BLOCK
+            # The host validated the rectangle; checking again means a label
+            # that does not lie inside the frame is not pasted, whatever the
+            # table holds.
+            inside = (
+                (top >= 0)
+                & (left >= 0)
+                & (top + rows <= height)
+                & (left + cols <= width)
+            )
+            if inside & (row < rows) & (start < cols):
+                source = tl.load(entry + 4 * num_labels)
+                within = start + tl.arange(0, BLOCK)  # column inside the label
+                visible = within < cols
+                scene_row = top + row
+                scene_cols = left + within
+                seg_left = left + start
+                seg_right = tl.minimum(left + cols, seg_left + BLOCK) - 1
+                # Later label wins: drop every pixel a later, overlapping
+                # label covers. That label pastes it, so no two programs ever
+                # store different values to one pixel and the result does not
+                # depend on the order the programs run in.
+                overlap_row = table_ptr + 5 * num_labels + label * overlap_words
+                # Set once one later label hides the whole segment; the rest
+                # of the scan is then skipped (nothing is left to drop).
+                hidden = row * 0
+                for word_index in range((label + 1) // 64, overlap_words):
+                    word = tl.load(overlap_row + word_index)
+                    if word != 0:
+                        for bit in range(64):
+                            later = word_index * 64 + bit
+                            overlaps = ((word >> bit) & 1) != 0
+                            if (
+                                overlaps
+                                & (later > label)
+                                & (later < num_labels)
+                                & (hidden == 0)
+                            ):
+                                other = table_ptr + later
+                                o_top = tl.load(other).to(tl.int32)
+                                o_rows = tl.load(other + 2 * num_labels).to(tl.int32)
+                                if (o_top <= scene_row) & (scene_row < o_top + o_rows):
+                                    o_left = tl.load(other + num_labels).to(tl.int32)
+                                    o_cols = tl.load(other + 3 * num_labels).to(
+                                        tl.int32
+                                    )
+                                    o_right = o_left + o_cols - 1
+                                    visible = visible & (
+                                        (scene_cols < o_left) | (scene_cols > o_right)
+                                    )
+                                    hides_segment = (o_left <= seg_left) & (
+                                        o_right >= seg_right
+                                    )
+                                    hidden = hidden | hides_segment.to(tl.int32)
+                # Colors are RGB triples in row-major order from ``source``.
+                color_index = source + (row * cols + within) * 3
+                visible = visible & (color_index >= 0) & (color_index + 2 < color_bytes)
+                pixel = scene_row * width + scene_cols
+                plane = height * width
+                for channel in tl.static_range(3):
+                    value = tl.load(
+                        colors_ptr + color_index + channel, mask=visible, other=0
+                    )
+                    tl.store(scene_ptr + channel * plane + pixel, value, mask=visible)
+
+        _LABEL_ROW_LAUNCHER = FusedKernelLauncher(
+            _paste_label_rows_kernel, {"BLOCK": _LABEL_BLOCK, "num_warps": 1}
+        )
+    except Exception as kernel_error:  # pragma: no cover - needs Triton
+        logger.warning(
+            "Label Visualization: the fused Triton label kernel could not be "
+            "defined (%s); the torch paste is used instead.",
+            kernel_error,
+        )
 
 
 class _SceneDependentLabelError(ValueError):
@@ -197,6 +332,7 @@ class _LabelSprite:
         "col_min",
         "col_max",
         "colors_dev",
+        "solid",
         "_flat_by_width",
         "_pending",
     )
@@ -218,6 +354,12 @@ class _LabelSprite:
         self.col_min = int(cols.min()) if cols.size else 0
         self.col_max = int(cols.max()) if cols.size else -1
         self.colors_dev = colors_dev  # (K, 3) uint8 RGB on the pipeline device
+        # True when the opaque pixels are exactly their bounding rectangle,
+        # listed in row-major order (sv's square-cornered background): pixel
+        # ``k`` then sits at ``(row_min + k // columns, col_min + k %
+        # columns)`` with its color at ``colors_dev[k]`` — the layout the
+        # fused paste kernel reads. Rounded backgrounds are not solid.
+        self.solid = _is_solid_rectangle(rows, cols, colors_dev)
         self._flat_by_width: dict = {}
         # (pinned staging tensor, recorded event) pairs for this sprite's
         # in-flight non-blocking uploads: the pinned source provably outlives
@@ -250,6 +392,29 @@ class _LabelSprite:
             flat = staged_upload(flat_np, self.colors_dev.device, self._pending)
             self._flat_by_width[frame_width] = flat
         return flat
+
+
+def _is_solid_rectangle(
+    rows: np.ndarray, cols: np.ndarray, colors_dev: torch.Tensor
+) -> bool:
+    count = int(rows.shape[0])
+    if count == 0:
+        return False
+    first_row, first_col = int(rows.min()), int(cols.min())
+    row_count = int(rows.max()) - first_row + 1
+    col_count = int(cols.max()) - first_col + 1
+    if row_count * col_count != count:
+        return False
+    position = (rows.astype(np.int64) - first_row) * col_count + (
+        cols.astype(np.int64) - first_col
+    )
+    if not np.array_equal(position, np.arange(count, dtype=np.int64)):
+        return False
+    return (
+        colors_dev.dtype == torch.uint8
+        and tuple(colors_dev.shape) == (count, 3)
+        and colors_dev.is_contiguous()
+    )
 
 
 def _draw_label_patch(
@@ -397,11 +562,75 @@ def _render_label_sprite(
     return sprite
 
 
+class _SpriteColorAtlas:
+    """Sprite colors of recent frames in one device buffer, for the fused
+    paste.
+
+    The fused kernel reads every label's colors from one buffer. Building it
+    per frame (one concatenation of the cached color tensors) costs a kernel
+    launch; the atlas keeps the buffer between frames, so a frame whose
+    sprites are all in it costs none. A frame with a sprite the atlas lacks
+    rebuilds it with one concatenation: of the sprites it holds plus the new
+    ones while that stays within the bounds above, otherwise of that frame's
+    sprites alone. A label vocabulary that is stable settles after a few
+    frames; one that changes every frame costs the one concatenation per
+    frame it always did.
+
+    A buffer is never written after it is built, so a kernel already queued
+    keeps reading the bytes it was launched with, and the whole state is
+    swapped in one assignment. The atlas holds its sprites, so the ``id`` of
+    a sprite in it cannot be reused by another object.
+    """
+
+    __slots__ = ("_state",)
+
+    def __init__(self):
+        # (buffer, offset of each sprite's first byte by id(sprite), sprites,
+        #  bytes in the buffer)
+        self._state: Optional[
+            Tuple[torch.Tensor, Dict[int, int], List["_LabelSprite"], int]
+        ] = None
+
+    def locate(
+        self, wanted: List["_LabelSprite"], device: torch.device
+    ) -> Optional[Tuple[torch.Tensor, Dict[int, int], int]]:
+        """``(buffer, offsets by id(sprite), bytes in the buffer)`` covering
+        the frame's distinct sprites ``wanted``, or None when one of them
+        lives on another device than the frame."""
+        state = self._state
+        if state is not None and state[0].device != device:
+            state = None
+        held = state[1] if state is not None else {}
+        missing = [sprite for sprite in wanted if id(sprite) not in held]
+        if state is not None and not missing:
+            return state[0], state[1], state[3]
+        for sprite in missing:
+            if sprite.colors_dev.device != device:
+                return None
+        sprites = (state[2] if state is not None else []) + missing
+        if (
+            len(sprites) > _COLOR_ATLAS_MAX_SPRITES
+            or sum(3 * sprite.pixel_count for sprite in sprites)
+            > _COLOR_ATLAS_MAX_BYTES
+        ):
+            sprites = list(wanted)
+        offsets: Dict[int, int] = {}
+        total = 0
+        for sprite in sprites:
+            offsets[id(sprite)] = total
+            total += 3 * sprite.pixel_count
+        parts = [sprite.colors_dev for sprite in sprites]
+        buffer = torch.cat(parts) if len(parts) > 1 else parts[0]
+        self._state = (buffer, offsets, sprites, total)
+        return buffer, offsets, total
+
+
 def gpu_paste_label_sprites(
     scene_chw: torch.Tensor,
     sprites: List[_LabelSprite],
     canvas_origins: List[Tuple[int, int]],
     table_ring: Optional[PinnedSlabRing] = None,
+    color_atlas: Optional[_SpriteColorAtlas] = None,
 ) -> torch.Tensor:
     """Composite pre-rendered label sprites into a CHW RGB uint8 tensor, in
     place, with a device-op budget that is flat in the label count.
@@ -443,14 +672,23 @@ def gpu_paste_label_sprites(
     picked an interior sprite whose pixel bounds fit, or a frame-clipped
     variant whose canvas lies inside the frame); a violation raises before
     anything is written.
+
+    The steps above are the torch paste (``_paste_label_sprites_torch``). On
+    a CUDA frame with Triton installed, a frame whose sprites are all solid
+    rectangles (square-cornered backgrounds, the default) is pasted by the
+    fused paste instead (``_paste_label_sprites_fused``): one small table
+    upload and one kernel launch, with the same bytes as the torch paste.
+    The kernel reads the colors from ``color_atlas`` (the block's
+    ``_SpriteColorAtlas``), which costs one more launch only on a frame that
+    brings a sprite the atlas lacks; without an atlas every call builds its
+    own. Every kernel launch costs host CPU (most of all in a sandboxed
+    runtime), so one launch instead of about ten is the saving. Any failure
+    to compile or launch the kernel is logged once and leaves the fused
+    paste off.
     """
-    device = scene_chw.device
     height, width = int(scene_chw.shape[1]), int(scene_chw.shape[2])
-    flat_parts: List[torch.Tensor] = []
-    color_parts: List[torch.Tensor] = []
-    piece_offsets: List[int] = []
-    piece_lengths: List[int] = []
-    piece_rects: List[Tuple[int, int, int, int]] = []
+    pieces: List[Tuple[_LabelSprite, int, int]] = []
+    all_solid = True
     for sprite, (origin_x, origin_y) in zip(sprites, canvas_origins):
         if sprite.pixel_count == 0:
             continue
@@ -461,6 +699,161 @@ def gpu_paste_label_sprites(
             or origin_y + sprite.row_max >= height
         ):
             raise ValueError("label sprite pixels fall outside the frame")
+        pieces.append((sprite, origin_x, origin_y))
+        all_solid = all_solid and sprite.solid
+    if not pieces:
+        return scene_chw
+    launcher = _LABEL_ROW_LAUNCHER
+    if (
+        all_solid
+        and launcher is not None
+        and launcher.usable
+        and len(pieces) <= _FUSED_MAX_LABELS
+        and frame_fits_fused_kernel(scene_chw)
+    ):
+        try:
+            if _paste_label_sprites_fused(
+                scene_chw, pieces, table_ring, color_atlas, launcher
+            ):
+                return scene_chw
+        except Exception as fused_error:
+            # Either nothing was pasted or the torch paste stores the same
+            # opaque pixels again: falling back is always safe.
+            launcher.disable(f"{type(fused_error).__name__}: {fused_error}")
+            logger.warning(
+                "Label Visualization: the fused Triton label paste failed "
+                "(%s); the torch paste is used from now on.",
+                fused_error,
+            )
+    return _paste_label_sprites_torch(scene_chw, pieces, table_ring)
+
+
+def _pack_label_rectangles(
+    tops: List[int],
+    lefts: List[int],
+    row_counts: List[int],
+    col_counts: List[int],
+    sources: List[int],
+) -> Tuple[np.ndarray, int]:
+    """Host half of the fused label paste: the int64 table the kernel reads.
+
+    Layout, ``n`` labels:
+
+    * ``[0, 5n)`` as ``[field, label]``: first row and first column in the
+      frame, rows, columns, and the offset of the label's first color byte
+      in the colors buffer;
+    * ``[5n, 5n + n * words)`` overlap bits, present only when two labels
+      overlap: bit ``j`` of label ``i``'s ``words`` 64-bit words is set when
+      the rectangles of labels ``i`` and ``j`` intersect.
+
+    Returns ``(table, words)``.
+    """
+    rectangles = np.array(
+        [tops, lefts, row_counts, col_counts, sources], dtype=np.int64
+    )
+    n = int(rectangles.shape[1])
+    words = 0
+    if n > 1:
+        # int32 halves the cost of the n x n comparison.
+        firsts = rectangles[:2].astype(np.int32)
+        ends = firsts + rectangles[2:4].astype(np.int32)
+        begins_before = firsts[:, :, None] < ends[:, None, :]
+        touching = begins_before[0] & begins_before[1]
+        overlapping = touching & touching.T
+        if np.count_nonzero(overlapping) > n:  # the diagonal is always set
+            words = (n + 63) // 64
+    first_bits = _LABEL_TABLE_ENTRIES * n
+    table = np.empty(first_bits + n * words, dtype=np.int64)
+    table[:first_bits] = rectangles.reshape(-1)
+    if words:
+        table[first_bits:] = overlap_bit_words(overlapping)
+    return table, words
+
+
+def _paste_label_sprites_fused(
+    scene_chw: torch.Tensor,
+    pieces: List[Tuple[_LabelSprite, int, int]],
+    table_ring: Optional[PinnedSlabRing],
+    color_atlas: Optional[_SpriteColorAtlas],
+    launcher: FusedKernelLauncher,
+) -> bool:
+    """Paste solid-rectangle sprites with one kernel launch.
+
+    Labels sharing a sprite share its bytes in the atlas buffer. Returns
+    False, before anything is written, when the frame is left to the torch
+    paste after all.
+    """
+    device = scene_chw.device
+    distinct: Dict[int, _LabelSprite] = {}
+    for sprite, _, _ in pieces:
+        distinct[id(sprite)] = sprite
+    if color_atlas is None:
+        color_atlas = _SpriteColorAtlas()
+    located = color_atlas.locate(list(distinct.values()), device)
+    if located is None:
+        return False
+    colors, source_of, color_bytes = located
+    if color_bytes >= 2**31:
+        return False  # the kernel is handed the buffer size as an int32
+    tops: List[int] = []
+    lefts: List[int] = []
+    row_counts: List[int] = []
+    col_counts: List[int] = []
+    sources: List[int] = []
+    most_rows = most_cols = 0
+    for sprite, origin_x, origin_y in pieces:
+        row_count = sprite.row_max - sprite.row_min + 1
+        col_count = sprite.col_max - sprite.col_min + 1
+        tops.append(origin_y + sprite.row_min)
+        lefts.append(origin_x + sprite.col_min)
+        row_counts.append(row_count)
+        col_counts.append(col_count)
+        sources.append(source_of[id(sprite)])
+        if row_count > most_rows:
+            most_rows = row_count
+        if col_count > most_cols:
+            most_cols = col_count
+    table, words = _pack_label_rectangles(tops, lefts, row_counts, col_counts, sources)
+    if table_ring is not None:
+        table_dev = table_ring.upload_int64(table, device)
+    else:
+        table_dev = staged_upload(table, device)
+    grid = (
+        len(pieces),
+        most_rows,
+        (most_cols + _LABEL_BLOCK - 1) // _LABEL_BLOCK,
+    )
+    launcher.launch(
+        grid,
+        (scene_chw, colors, table_dev),
+        (
+            len(pieces),
+            int(scene_chw.shape[1]),
+            int(scene_chw.shape[2]),
+            words,
+            color_bytes,
+        ),
+    )
+    return True
+
+
+def _paste_label_sprites_torch(
+    scene_chw: torch.Tensor,
+    placed: List[Tuple[_LabelSprite, int, int]],
+    table_ring: Optional[PinnedSlabRing] = None,
+) -> torch.Tensor:
+    """The torch paste behind ``gpu_paste_label_sprites`` (steps 1-4 of its
+    docstring): every device and every sprite shape, and the reference the
+    fused kernel must match byte for byte. ``placed`` are the non-empty
+    sprites with their canvas origins, already checked to lie in the frame."""
+    device = scene_chw.device
+    height, width = int(scene_chw.shape[1]), int(scene_chw.shape[2])
+    flat_parts: List[torch.Tensor] = []
+    color_parts: List[torch.Tensor] = []
+    piece_offsets: List[int] = []
+    piece_lengths: List[int] = []
+    piece_rects: List[Tuple[int, int, int, int]] = []
+    for sprite, origin_x, origin_y in placed:
         flat_parts.append(sprite.flat_template(width))
         color_parts.append(sprite.colors_dev)
         piece_offsets.append(origin_y * width + origin_x)
@@ -473,8 +866,6 @@ def gpu_paste_label_sprites(
                 origin_y + sprite.row_max + 1,
             )
         )
-    if not flat_parts:
-        return scene_chw
     pieces = len(flat_parts)
     total = int(sum(piece_lengths))
     packed_host = np.empty(2 * pieces, dtype=np.int64)
@@ -691,6 +1082,9 @@ class LabelVisualizationBlockV1(ColorableVisualizationBlock):
         # steady-state path allocates/pins nothing per frame and its single
         # upload never blocks the stream (see PinnedSlabRing).
         self._table_ring = PinnedSlabRing()
+        # Sprite colors of recent frames in one device buffer, read by the
+        # fused paste kernel (see _SpriteColorAtlas).
+        self._color_atlas = _SpriteColorAtlas()
         # One-shot latch so a permanently broken GPU fast path is visible in
         # production logs (WARNING) without emitting one record per frame.
         # Deliberately unsynchronised: a benign race can only cost a duplicate
@@ -999,7 +1393,11 @@ class LabelVisualizationBlockV1(ColorableVisualizationBlock):
                 if copy_image:
                     scene_t = scene_t.clone()
                 annotated_tensor = gpu_paste_label_sprites(
-                    scene_t, sprites, canvas_origins, table_ring=self._table_ring
+                    scene_t,
+                    sprites,
+                    canvas_origins,
+                    table_ring=self._table_ring,
+                    color_atlas=self._color_atlas,
                 )
                 if not copy_image:
                     # The paste mutated `image.tensor_image` storage in place
