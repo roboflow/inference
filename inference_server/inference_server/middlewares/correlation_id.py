@@ -4,8 +4,8 @@
 named by ``configuration.CORRELATION_ID_HEADER`` when ``API_LOGGING_ENABLED``
 is set, and from ``X-Request-ID`` otherwise, the name the legacy server gets
 from its correlation library defaults. With ``API_LOGGING_ENABLED`` any
-non-empty value is accepted; otherwise a value that is not a UUID is replaced
-with a warning. A missing or replaced value becomes a new uuid4 hex.
+non-empty value is accepted; otherwise a value that is not a version 4 UUID is
+replaced with a warning. A missing or replaced value becomes a new uuid4 hex.
 The final id is written back into the request headers, published on the
 ``correlation_id`` contextvar and appended to the response headers under the
 same name, as the legacy correlation library does, even when the response
@@ -61,10 +61,9 @@ def correlation_id_header_name() -> str:
 
 def _is_valid_uuid4(value: str) -> bool:
     try:
-        uuid.UUID(value, version=4)
+        return uuid.UUID(value).version == 4
     except ValueError:
         return False
-    return True
 
 
 def _header(headers: List[Tuple[bytes, bytes]], name: bytes) -> str:

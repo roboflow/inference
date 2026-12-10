@@ -18,6 +18,7 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import pytest
 
+from inference_model_manager.errors import ModelNotLoadedError
 from inference_model_manager.model_manager import ModelManager
 from inference_model_manager.registry_defaults import registry as _registry
 from inference_model_manager.serializers_typed import serialize_passthrough
@@ -165,6 +166,25 @@ class TestModelManagerLifecycle:
         assert "model-a" not in mm
         assert len(mm) == 0
         assert backends["model-a"]._unloaded is True
+
+    @pytest.mark.parametrize(
+        "call",
+        [
+            lambda mm: mm.unload("nonexistent"),
+            lambda mm: mm.pin("nonexistent"),
+            lambda mm: mm.process("nonexistent", images="image"),
+            lambda mm: mm.model_stats("nonexistent"),
+        ],
+        ids=["unload", "pin", "process", "model_stats"],
+    )
+    def test_missing_model_raises_model_not_loaded_error(self, call):
+        mm = ModelManager()
+
+        with pytest.raises(ModelNotLoadedError) as raised:
+            call(mm)
+
+        assert isinstance(raised.value, KeyError)
+        assert raised.value.args == ("Model 'nonexistent' is not loaded",)
 
     def test_unload_missing_raises(self):
         mm = ModelManager()
