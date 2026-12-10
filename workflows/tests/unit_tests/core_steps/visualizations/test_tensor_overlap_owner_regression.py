@@ -21,6 +21,7 @@ import numpy as np
 import pytest
 import torch
 from roboflow_workflows.core_steps.visualizations.bounding_box.v1_tensor import (
+    _draw_boxes_torch,
     gpu_draw_boxes,
 )
 from roboflow_workflows.core_steps.visualizations.common import base_tensor
@@ -29,6 +30,11 @@ from roboflow_workflows.core_steps.visualizations.common.base_tensor import (
 )
 
 DEVICES = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
+
+# With CUDA and Triton ``gpu_draw_boxes`` paints through its fused kernel, so
+# the torch painter (the code the abort regression lives in) is also called
+# directly. Without them both entries are the same torch painter.
+PAINTERS = [gpu_draw_boxes, _draw_boxes_torch]
 
 SCENE_H, SCENE_W = 240, 320
 
@@ -99,15 +105,16 @@ def _dense_overlap_boxes() -> np.ndarray:
     return np.concatenate([clustered, identical, edge_cases, jitter[:8]])
 
 
+@pytest.mark.parametrize("painter", PAINTERS)
 @pytest.mark.parametrize("device", DEVICES)
 @pytest.mark.parametrize("thickness", [1, 2, 3, 5])
 def test_dense_overlap_matches_sequential_paint_exactly(
-    device: str, thickness: int
+    painter, device: str, thickness: int
 ) -> None:
     xyxy = _dense_overlap_boxes()
     colors = _distinct_colors(xyxy.shape[0])
     scene = torch.zeros((3, SCENE_H, SCENE_W), dtype=torch.uint8, device=device)
-    annotated = gpu_draw_boxes(scene, xyxy.astype(int), colors, thickness)
+    annotated = painter(scene, xyxy.astype(int), colors, thickness)
     if device == "cuda":
         torch.cuda.synchronize()
     got = annotated.permute(1, 2, 0).cpu().numpy()
@@ -119,8 +126,9 @@ def test_dense_overlap_matches_sequential_paint_exactly(
     )
 
 
+@pytest.mark.parametrize("painter", PAINTERS)
 @pytest.mark.parametrize("device", DEVICES)
-def test_dense_overlap_repeated_iterations_are_stable(device: str) -> None:
+def test_dense_overlap_repeated_iterations_are_stable(painter, device: str) -> None:
     # The historical failure was intermittent (more likely under load /
     # repetition): repeat the worst-case frame many times and require every
     # iteration to be finite, correct, and identical to the first.
@@ -131,7 +139,7 @@ def test_dense_overlap_repeated_iterations_are_stable(device: str) -> None:
     first = None
     for i in range(iterations):
         scene = torch.zeros((3, SCENE_H, SCENE_W), dtype=torch.uint8, device=device)
-        annotated = gpu_draw_boxes(scene, xyxy.astype(int), colors, 2)
+        annotated = painter(scene, xyxy.astype(int), colors, 2)
         if device == "cuda":
             torch.cuda.synchronize()  # surface async device asserts HERE
         got = annotated.permute(1, 2, 0).cpu().numpy()
@@ -219,8 +227,10 @@ def test_winner_validation_names_the_failure() -> None:
         )
 
 
+@pytest.mark.parametrize("painter", PAINTERS)
 @pytest.mark.parametrize("device", DEVICES)
 def test_off_frame_and_degenerate_only_boxes_do_not_scatter_out_of_range(
+    painter,
     device: str,
 ) -> None:
     # Geometry whose bands clip to nothing must never build an out-of-range
@@ -235,7 +245,7 @@ def test_off_frame_and_degenerate_only_boxes_do_not_scatter_out_of_range(
     )
     colors = _distinct_colors(xyxy.shape[0])
     scene = torch.zeros((3, SCENE_H, SCENE_W), dtype=torch.uint8, device=device)
-    annotated = gpu_draw_boxes(scene, xyxy, colors, 3)
+    annotated = painter(scene, xyxy, colors, 3)
     if device == "cuda":
         torch.cuda.synchronize()
     expected = _sequential_band_reference(xyxy, colors, 3, SCENE_H, SCENE_W)
