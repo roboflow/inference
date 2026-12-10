@@ -1,3 +1,4 @@
+import os
 from dataclasses import dataclass
 from typing import Any, Callable, FrozenSet, List, Optional, Sequence, Tuple
 
@@ -164,12 +165,20 @@ def with_load_defaults(model_id: str, load_kwargs: dict) -> dict:
 
     Adds the RF-DETR input resolution cap and the disabled backends from the
     model manager configuration, and extends ``forwarded_kwargs`` so dependent
-    models receive them. Opts into the vLLM proxy when ``VLLM_PROXY_ENABLED``
-    is set. Also applies the ``MODELS_AUTO_NEGOTIATION_OVERRIDES`` entry for
-    ``model_id``. Precedence, weakest first: load defaults, that entry, values
-    already present in ``load_kwargs``.
-    A ``backend`` taken from that entry is used even if listed in
-    ``disabled_backends``: both are sent, and ``inference_models``
+    models receive them. Passes the default backends without the disabled ones
+    as ``backend`` for the top-level automatic package selection of a model id
+    that is not a local path; dependency models resolve with their own
+    ``backend``, an explicit ``model_package_id`` bypasses the filter, and an
+    explicit ``backend`` (even ``None``) wins. Local package directories and
+    untrusted packages are refused unless
+    ``ALLOW_INFERENCE_MODELS_DIRECTLY_ACCESS_LOCAL_PACKAGES`` and
+    ``ALLOW_INFERENCE_MODELS_UNTRUSTED_PACKAGES`` allow them. Opts into the vLLM
+    proxy when ``VLLM_PROXY_ENABLED`` is set. Also applies the
+    ``MODELS_AUTO_NEGOTIATION_OVERRIDES`` entry whose key equals ``model_id``
+    exactly (no alias resolution). Precedence, weakest first: load defaults,
+    that entry, values already present in ``load_kwargs``.
+    A ``backend`` taken from that entry replaces the default backends, so it is
+    used even if listed in ``disabled_backends``: ``inference_models``
     (``auto_loaders/core.py``) applies ``disabled_backends`` only when
     ``backend is None``.
 
@@ -193,10 +202,30 @@ def with_load_defaults(model_id: str, load_kwargs: dict) -> dict:
     load_kwargs.setdefault(
         "rf_detr_max_input_resolution", configuration.RFDETR_ONNX_MAX_RESOLUTION
     )
+    load_kwargs.setdefault(
+        "allow_direct_local_storage_loading",
+        configuration.ALLOW_INFERENCE_MODELS_DIRECTLY_ACCESS_LOCAL_PACKAGES,
+    )
+    load_kwargs.setdefault(
+        "allow_untrusted_packages",
+        configuration.ALLOW_INFERENCE_MODELS_UNTRUSTED_PACKAGES,
+    )
     if configuration.DISABLED_INFERENCE_MODELS_BACKENDS:
         load_kwargs.setdefault(
             "disabled_backends",
             sorted(configuration.DISABLED_INFERENCE_MODELS_BACKENDS),
+        )
+    is_local_path = load_kwargs["allow_direct_local_storage_loading"] and (
+        os.path.exists(model_id)
+    )
+    if not is_local_path:
+        load_kwargs.setdefault(
+            "backend",
+            sorted(
+                configuration.DEFAULT_INFERENCE_MODELS_BACKENDS.difference(
+                    load_kwargs.get("disabled_backends") or ()
+                )
+            ),
         )
     if getattr(models_configuration, "VLLM_PROXY_ENABLED", False):
         load_kwargs.setdefault("allow_vllm_proxy", True)

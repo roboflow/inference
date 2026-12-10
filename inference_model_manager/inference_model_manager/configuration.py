@@ -12,6 +12,7 @@ moment.
 
 import math
 import os
+import warnings
 from typing import Annotated, Any, Dict, List, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
@@ -69,12 +70,35 @@ _RFDETR_ONNX_MAX_RESOLUTION_RAW = get_integer_from_env(
 RFDETR_ONNX_MAX_RESOLUTION: Optional[int] = (
     _RFDETR_ONNX_MAX_RESOLUTION_RAW if _RFDETR_ONNX_MAX_RESOLUTION_RAW > 0 else None
 )
+ALLOW_INFERENCE_MODELS_UNTRUSTED_PACKAGES = get_boolean_from_env(
+    "ALLOW_INFERENCE_MODELS_UNTRUSTED_PACKAGES", default=False
+)
+ALLOW_INFERENCE_MODELS_DIRECTLY_ACCESS_LOCAL_PACKAGES = get_boolean_from_env(
+    "ALLOW_INFERENCE_MODELS_DIRECTLY_ACCESS_LOCAL_PACKAGES", default=False
+)
 VALID_INFERENCE_MODELS_BACKENDS = {backend.value for backend in BackendType}
+DEFAULT_INFERENCE_MODELS_BACKENDS = {
+    BackendType.TORCH.value,
+    BackendType.TORCH_SCRIPT.value,
+    BackendType.ONNX.value,
+    BackendType.TRT.value,
+    BackendType.HF.value,
+    BackendType.ULTRALYTICS.value,
+    BackendType.CUSTOM.value,
+}
 DISABLED_INFERENCE_MODELS_BACKENDS = set(
     parse_comma_separated_values(
         values=os.getenv("DISABLED_INFERENCE_MODELS_BACKENDS", "")
     )
 )
+if "mediapipe" in DISABLED_INFERENCE_MODELS_BACKENDS:
+    warnings.warn(
+        "`mediapipe` backend got deprecated and is ignored in "
+        "`DISABLED_INFERENCE_MODELS_BACKENDS` - please remove it from your configuration.",
+        category=FutureWarning,
+        stacklevel=1,
+    )
+    DISABLED_INFERENCE_MODELS_BACKENDS.discard("mediapipe")
 if not DISABLED_INFERENCE_MODELS_BACKENDS.issubset(VALID_INFERENCE_MODELS_BACKENDS):
     raise ValueError(
         "Invalid value of `DISABLED_INFERENCE_MODELS_BACKENDS` variable - each enlisted "
@@ -84,7 +108,10 @@ if not DISABLED_INFERENCE_MODELS_BACKENDS.issubset(VALID_INFERENCE_MODELS_BACKEN
 
 # Per-model overrides of inference-models auto-negotiation: a JSON object mapping
 # the model id handed to the model manager into load parameters, e.g.
-# {"yolov8n-640": {"backend": ["onnx"]}, "my-project/3": {"model_package_id": "abc"}}
+# {"coco/3": {"backend": ["onnx"]}, "my-project/3": {"model_package_id": "abc"}}
+# Keys are matched exactly, with no alias resolution: this package has no alias
+# table. Legacy routes of inference_server hand over the canonical registry id
+# (`yolov8n-640` arrives as `coco/3`), so an alias key is ignored there.
 # An invalid value fails the import. Precedence, weakest first: load defaults
 # (DISABLED_INFERENCE_MODELS_BACKENDS included), this variable, explicit load kwargs.
 # An override `backend` is used even if that backend is listed in

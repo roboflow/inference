@@ -443,8 +443,28 @@ def test_with_load_defaults_layers_auto_negotiation_overrides_below_explicit_val
     assert from_overrides["device"] == "cpu"
     assert explicit["backend"] == ["trt"]
     assert explicit["model_package_id"] == "package-1"
-    assert "backend" not in other_model
+    assert other_model["backend"] == sorted(cfg.DEFAULT_INFERENCE_MODELS_BACKENDS)
     assert "model_package_id" not in other_model
+
+
+def test_with_load_defaults_matches_auto_negotiation_overrides_without_alias_resolution(
+    monkeypatch,
+):
+    monkeypatch.setattr(cfg, "DISABLED_INFERENCE_MODELS_BACKENDS", {"onnx"})
+    monkeypatch.setattr(
+        cfg,
+        "MODELS_AUTO_NEGOTIATION_OVERRIDES",
+        {"yolov8n-640": {"backend": ["trt"]}, "coco/5": {"backend": ["onnx"]}},
+    )
+
+    canonical_id_of_alias_key = with_load_defaults("coco/3", {})
+    alias_as_requested = with_load_defaults("yolov8n-640", {})
+    canonical_key = with_load_defaults("coco/5", {})
+
+    assert "onnx" not in canonical_id_of_alias_key["backend"]
+    assert canonical_id_of_alias_key["backend"] != ["trt"]
+    assert alias_as_requested["backend"] == ["trt"]
+    assert canonical_key["backend"] == ["onnx"]
 
 
 def test_auto_negotiation_overrides_parsing():

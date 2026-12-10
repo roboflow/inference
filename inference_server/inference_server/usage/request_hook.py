@@ -16,17 +16,22 @@ from typing import Any, Dict, Iterator, Optional
 
 from fastapi import Request
 
-from inference_sdk.config import execution_id, outbound_service_secret
+from inference_sdk.config import (
+    execution_id,
+    outbound_service_secret,
+    usage_source_tags,
+)
 from inference_server import configuration
 from inference_server.hosted.common import (
     _coerce_optional_bool,
     service_secret_is_valid,
 )
-from inference_server.legacy.common import resolve_api_key
+from inference_server.legacy.common import resolve_api_key, usage_api_key_for
 from inference_server.legacy.errors import add_redaction_values
 from inference_server.middlewares.model_load import REQUESTED_MODEL_ID
 from inference_server.usage.rows import (
     UNKNOWN_RESOURCE_ID,
+    USAGE_SCOPE,
     UsageScope,
     bound_scope,
     error_status_code,
@@ -42,6 +47,9 @@ EXTERNAL_SOURCE = "external"
 RESPONSE_ERROR_TYPE = "HTTPResponseError"
 BODY_FIELDS = ("api_key", "model_id", "source", "source_info")
 WORKFLOW_REQUEST_ARGUMENT = "workflow_request"
+SOURCE_INFO_ARGUMENT = "source_info"
+REQUEST_SOURCE_INFO_ARGUMENT = "request_source_info"
+INHERITED_SOURCE_INFO_ORIGIN = "context"
 BATCH_BILLING_CONTEXT_VERSION = "batch-v1"
 BATCH_BILLING_MEDIA = ("image", "video")
 # Same shape the batch service validates; the id is copied into usage rows.
@@ -66,11 +74,20 @@ def report_request_usage(fn: Any) -> Any:
     except the catch-all route, which reads its image from the body. A
     workflow run handler (``workflow_request`` argument) is attributed to the
     workflow: the path's or the body's ``workflow_id``, ``None`` when the body
-    has none; its row also carries the workflow steps. While
+    has none; its row also carries the steps of a specification given in the
+    body and, like the run, ignores the ``api_key`` query parameter. The
+    ``source_info`` tag comes from the body before the query, except on a handler with a
+    ``request_source_info`` argument, which copies the query into its body.
+    Only a handler with a
+    ``source_info`` argument, the catch-all route, reports the request's
+    ``source_info`` as the row's service name, unless the query marks it
+    inherited (``source_info_origin=context``). The billing intent is the
+    handler's typed ``countinference`` argument, never the raw query, so a
+    handler without that argument bills the request. While
     the handler runs, the request's usage scope is bound so nested rows inherit
     its key, billing intent and source tags; a request that opted out of
-    billing with a valid service secret forwards the opt-out to the remote
-    steps it runs.
+    billing with a valid service secret forwards the opt-out, and a request
+    with source tags forwards those tags, to the remote steps it runs.
 
     Args:
         fn: Route handler called with the request as ``request``.
@@ -99,7 +116,9 @@ def report_request_usage(fn: Any) -> Any:
             return await fn(*args, **kwargs)
 
         started = time.perf_counter()
-        with bound_scope(scope), _forwarded_opt_out(scope):
+        with bound_scope(scope), _forwarded_opt_out(scope), _forwarded_source_tags(
+            scope
+        ):
             try:
                 response = await fn(*args, **kwargs)
             except Exception as error:
@@ -124,6 +143,24 @@ def report_request_usage(fn: Any) -> Any:
         return response
 
     return wrapper
+
+
+def attribute_request_usage(request: Request, api_key: Optional[str]) -> None:
+    """Attribute the usage of the running request to the key its route resolved.
+
+    A route that resolves its key differently from the request's usage scope
+    calls it, so the ``request`` row and the nested rows without a key of
+    their own are attributed like the legacy server attributes them: to the
+    key the request runs with, or to the ``Authorization`` header key when
+    that key is empty.
+
+    Args:
+        request: Request the usage belongs to.
+        api_key: Key the request runs with.
+    """
+    scope = USAGE_SCOPE.get()
+    if scope is not None:
+        scope.api_key = usage_api_key_for(request, api_key)
 
 
 def _request_of(args: tuple, kwargs: Dict[str, Any]) -> Optional[Request]:
@@ -156,24 +193,43 @@ def _forwarded_opt_out(scope: UsageScope) -> Iterator[None]:
         outbound_service_secret.reset(token)
 
 
+@contextmanager
+def _forwarded_source_tags(scope: UsageScope) -> Iterator[None]:
+    tags = {
+        key: value
+        for key, value in (("source", scope.source), ("source_info", scope.source_info))
+        if value is not None
+    }
+    if not tags:
+        yield
+        return
+
+    token = usage_source_tags.set(tags)
+    try:
+        yield
+    finally:
+        usage_source_tags.reset(token)
+
+
 def _scope_of(
     collector: Any, request: Request, kwargs: Dict[str, Any], subject: Any
 ) -> UsageScope:
     query = request.query_params
-    api_key = resolve_api_key(
-        request, query.get("api_key"), getattr(subject, "api_key", None)
+    query_api_key = (
+        None if WORKFLOW_REQUEST_ARGUMENT in kwargs else query.get("api_key")
+    )
+    api_key = usage_api_key_for(
+        request,
+        resolve_api_key(request, query_api_key, getattr(subject, "api_key", None)),
     )
     service_secret = query.get("service_secret")
-    if "countinference" in kwargs:
-        countinference = kwargs["countinference"]
-    else:
-        countinference = query.get("countinference")
+    countinference = kwargs.get("countinference")
     scope = UsageScope(
         collector=collector,
         api_key=api_key,
         billable=not _non_billable_intent(countinference, service_secret),
         source=_source_tag(query, subject, "source"),
-        source_info=_source_tag(query, subject, "source_info"),
+        source_info=_source_info_tag(query, subject, kwargs),
         service_secret=service_secret,
         exec_session_id=execution_id.get(),
         billing_context=batch_billing_context(
@@ -310,15 +366,16 @@ def _row(
     duration: float,
     error_details: Dict[str, Any],
 ) -> Dict[str, Any]:
-    workflow = WORKFLOW_REQUEST_ARGUMENT in kwargs
-    specification = _workflow_specification(request, subject) if workflow else None
+    specification = None
+    if WORKFLOW_REQUEST_ARGUMENT in kwargs:
+        specification = getattr(subject, "specification", None)
 
     details: Dict[str, Any] = {}
     if configuration.DEDICATED_DEPLOYMENT_ID:
         details["dedicated_deployment_id"] = configuration.DEDICATED_DEPLOYMENT_ID
     if configuration.DEVICE_ID:
         details["device_id"] = configuration.DEVICE_ID
-    if specification is not None:
+    if isinstance(specification, dict):
         details["steps"] = workflow_steps(specification)
     if scope.source is not None:
         details["source"] = scope.source
@@ -341,22 +398,22 @@ def _row(
         "billable": scope.billable,
         "error_type": error_details.get("error_type"),
         "error_status_code": error_details.get("error_status_code"),
-        "roboflow_service_name": scope.source_info,
+        "roboflow_service_name": _service_name(request, kwargs, scope),
         "roboflow_internal_secret": scope.service_secret,
     }
 
     return row
 
 
-def _workflow_specification(request: Request, subject: Any) -> Optional[dict]:
-    specification = getattr(subject, "specification", None)
-    if isinstance(specification, dict):
-        return specification
-    specification = getattr(request.state, "workflow_specification", None)
-    if isinstance(specification, dict):
-        return specification
+def _service_name(
+    request: Request, kwargs: Dict[str, Any], scope: UsageScope
+) -> Optional[str]:
+    if SOURCE_INFO_ARGUMENT not in kwargs:
+        return None
+    if request.query_params.get("source_info_origin") == INHERITED_SOURCE_INFO_ORIGIN:
+        return None
 
-    return None
+    return scope.source_info
 
 
 def _non_billable_intent(countinference: Any, service_secret: Any) -> bool:
@@ -379,6 +436,17 @@ def _source_tag(query: Any, subject: Any, key: str) -> Optional[str]:
     tag = _meaningful_source(query.get(key))
     if tag is None:
         tag = _meaningful_source(getattr(subject, key, None))
+
+    return tag
+
+
+def _source_info_tag(query: Any, subject: Any, kwargs: Dict[str, Any]) -> Optional[str]:
+    if REQUEST_SOURCE_INFO_ARGUMENT in kwargs:
+        return _source_tag(query, subject, "source_info")
+
+    tag = _meaningful_source(getattr(subject, "source_info", None))
+    if tag is None:
+        tag = _meaningful_source(query.get("source_info"))
 
     return tag
 

@@ -7,10 +7,15 @@ step for the region-dependent legacy defaults (`ROBOFLOW_SERVICE_URLS`,
 `DERIVED_URL_DEFAULTS`), `LEGACY_ENV_ALIASES` (legacy name -> new name),
 `LEGACY_FLAG_ALIASES` (legacy boolean name -> new name, propagated only when
 true) and `LEGACY_DEFAULTS` (new-stack name -> legacy default), applied in that
-order. `apply_legacy_env()` writes `os.environ` only and runs before any
-configuration module of `inference_server`, `inference_model_manager`,
-`inference_models`, `roboflow_workflows` or `streamvision` is imported. Explicit
-values always win.
+order after the `.env` file of the working directory is loaded without replacing
+set variables, as the legacy server loads it. `apply_legacy_env()` writes
+`os.environ` only and runs before any configuration module of
+`inference_server`, `inference_model_manager`, `inference_models`,
+`roboflow_workflows` or `streamvision` is imported. The aliases are applied to
+the process environment once before the load and again after it, so a setting
+in the process environment under either name beats the same setting in `.env`,
+which beats every default above; `API_KEY` is copied only after the load, so
+`ROBOFLOW_API_KEY` wins from either source as on the legacy server.
 
 Categories:
 
@@ -175,7 +180,7 @@ pool summary lists only `VLLM_PROXY_ENABLED`, `VLLM_BASE_URL` and
 `PINNED_MODELS` and `PRELOAD_HF_IDS` are read under the same spelling, see (a).
 Hosted names from the summary that are legacy-only today and therefore need an
 infra decision rather than a mapping:
-`ENFORCE_CREDITS_VERIFICATION`, `MODELS_CACHE_AUTH_ENABLED`,
+`MODELS_CACHE_AUTH_ENABLED`,
 `ENABLE_PROMETHEUS`, `WEBRTC_*`,
 `VLLM_PROXY_ENABLED`. Each is in the (d) table.
 
@@ -197,7 +202,7 @@ definition; the last column is the new reader.
 | `VALIDATE_IMAGE_URL_REDIRECTS` | `env.py:74` | `configuration.py:79`; on legacy-compatible routes and workflow image inputs redirect targets are checked against the URL rules only when it is on (`legacy/common.py`); `/v2` checks every redirect target regardless | `False` |
 | `ALLOW_ORIGINS` | `env.py:191` | `configuration.py:187` | `*` |
 | `API_BASE_URL` | `env.py:195-198` | `configuration.py:75` | `https://api.roboflow.com` for the us/prod case; the module derives the other cases, see note 1 |
-| `ROBOFLOW_API_EXTRA_HEADERS` | `env.py:216` | `configuration.py:268` | unset |
+| `ROBOFLOW_API_EXTRA_HEADERS` | `env.py:216` | `configuration.py:268`; `platform_http.py` (`build_platform_service_headers`): sent on the weights downloads of model loads of the default gateway and on model metadata lookups | unset |
 | `ROBOFLOW_API_KEY` | `env.py:222-223` | `configuration.py:143,189`; `inference_models/configuration.py:48` | unset |
 | `API_KEY` | `env.py:222-223` | `configuration.py:189`; `host.py:359` | unset; also aliased for `inference_models`, see (b) |
 | `CLIP_VERSION_ID` | `env.py:239` | `configuration.py:174`; `host.py:295` | `ViT-B-16` |
@@ -216,7 +221,7 @@ definition; the last column is the new reader.
 | `SAM3_MAX_PROMPT_BATCH_SIZE` | `env.py:323` | `configuration.py:180` | `16` |
 | `SAM3_EXEC_MODE` | `env.py:324-329` | `configuration.py:232`; `host.py:114` | `local` |
 | `SAM3_FINE_TUNED_MODELS_ENABLED` | `env.py:333-336` | `configuration.py:233-235` | `True` unless `SAM3_EXEC_MODE=remote` |
-| `CORE_MODEL_GAZE_ENABLED` | `env.py:343` | `configuration.py:204`; `host.py:305` | `True` |
+| `CORE_MODEL_GAZE_ENABLED` | `env.py:343` | `configuration.py:204`; `host.py:305`; with `CORE_MODELS_ENABLED`, a `gaze/...` model id answers 410 `FeatureDeprecatedError` on the legacy-compatible routes, after the id checks and, under cache auth, the access check; `/infer/embeddings` answers 501, a Workflow model step fails with `FeatureDeprecatedError` (410), `/start` keeps its registry answer; with either flag off it answers 500 `Service misconfiguration.` (`legacy/bridge.py`) | `True` |
 | `CORE_MODEL_DOCTR_ENABLED` | `env.py:355` | `configuration.py:205` | `True` |
 | `CORE_MODEL_EASYOCR_ENABLED` | `env.py:358` | `configuration.py:208` | `True` |
 | `CORE_MODEL_TROCR_ENABLED` | `env.py:361` | `configuration.py:211` | `True` |
@@ -239,7 +244,7 @@ definition; the last column is the new reader.
 | `BUILDER_ORIGIN` | `env.py:823-826` | `configuration.py:117-124` | `https://app.roboflow.com` for the us/prod case; the module derives the other cases, see note 1 |
 | `ENABLE_DASHBOARD` | `env.py:841` | `configuration.py:111` | `False` |
 | `NUM_WORKERS` | `env.py:844` | `configuration.py:99` | `1` |
-| `API_LOGGING_ENABLED` | `env.py:653` | `configuration.py:113`; `middlewares/correlation_id.py`: selects `CORRELATION_ID_HEADER` and accepts any non-empty id when true, `X-Request-ID` and UUID-only ids when false, like the legacy correlation library defaults; `logging_config.py`: JSON application logs when true | `False` |
+| `API_LOGGING_ENABLED` | `env.py:653` | `configuration.py:113`; `middlewares/correlation_id.py`: selects `CORRELATION_ID_HEADER` and accepts any non-empty id when true, `X-Request-ID` and version 4 UUID-only ids when false, like the legacy correlation library defaults; `logging_config.py`: JSON application logs when true | `False` |
 | `STRUCTURED_API_LOGGING` | `env.py:657` | `configuration.py:118`; `logging_config.py`: with `API_LOGGING_ENABLED`, the structured access log middleware replaces uvicorn's access line, health paths at `DEBUG`, like the legacy `structured_access_log` middleware | `False` |
 | `CORRELATION_ID_LOG_KEY` | `env.py:663` | `configuration.py:119`; `logging_config.py`: JSON field of the correlation id | `request_id` |
 | `CORRELATION_ID_HEADER` | `env.py:660` | `configuration.py:102`; `middlewares/correlation_id.py`, honoured only with `API_LOGGING_ENABLED=true` | `X-Request-ID` |
@@ -249,6 +254,7 @@ definition; the last column is the new reader.
 | `DISABLE_SAM3_LOGITS_CACHE` | `env.py:896` | `configuration.py:243` | `False` |
 | `DISABLE_SAM2_LOGITS_CACHE` | `env.py:879` | `configuration.py:389`; `legacy/translation.py`: gates the SAM2 logits cache | `False` |
 | `SAM3_MAX_DETECTIONS` | `env.py:891` | `configuration.py:392`; `legacy/translation.py`: sent as `max_detections` with every SAM3 text-prompt segmentation | `-1` |
+| `MAX_DETECTIONS` | `env.py:745-747` | `configuration.py:397`; `legacy/translation.py`: sent as `max_detections` (with `iou_threshold` `0.3`) with every `/owlv2/infer` request; also the stream default above | `300` |
 | `EASYOCR_VERSION_ID` | `env.py:899` | `configuration.py:183` | `english_g2` |
 | `INFERENCE_SERVER_ID` | `env.py:902` | `configuration.py:316`; `server_identity.py`: `/info` `uuid`; when unset it is generated once per process as in legacy (six random characters plus `-JETSON-<serial>` or `-GPU-<index>`, `UNKNOWN` on failure; GPU is detected through torch, not pynvml) | unset |
 | `DISABLE_WORKFLOW_ENDPOINTS` | `env.py:1034` | `configuration.py:153` | `False` |
@@ -258,12 +264,13 @@ definition; the last column is the new reader.
 | `WORKFLOWS_BLOCK_CLOSE_DEADLINE_SECONDS` | `env.py:1310` | `configuration.py`; `streams/configuration.py`: seconds a workflow pipeline gives blocks to finish in-flight work (the Video Clip Recorder muxing and uploading pending clips) between `prepare_close()` and `close()` when it ends | `30.0` |
 | `WORKFLOWS_PROFILING_DIRECTORY` | `env.py:1308` | `configuration.py:494`; directory where a stream pipeline writes its Workflow profiler trace | `./inference_profiling` |
 | `WORKFLOWS_DEFINITION_CACHE_EXPIRY` | `env.py:1293` | `configuration.py:258` | `900` |
-| `USE_FILE_CACHE_FOR_WORKFLOWS_DEFINITIONS` | `env.py:1296` | `configuration.py`; `workflows/host.py`, `workflows/definition_cache.py`: a saved Workflow definition fetched from the platform is written under `{MODEL_CACHE_DIR}/workflow/<workspace>/` in the legacy layout and served from there when the platform cannot be reached (connection error, timeout, offline mode); forced on in offline mode, where the file cache is the only source | `True` |
-| `SINGLE_TENANT_WORKFLOW_CACHE` | `env.py:1299` | `configuration.py`; `workflows/definition_cache.py`: `True` keeps definition files in the `.canonical-v2` namespace without a tenant fingerprint and reads the pre-namespace `<workspace>/<workflow>.json` files; forced on in offline mode, which also reads `.tenanted-v2` entries written online | `False` |
+| `USE_FILE_CACHE_FOR_WORKFLOWS_DEFINITIONS` | `env.py:1296` | `configuration.py`; `workflows/host.py`, `workflows/definition_cache.py`: a saved Workflow definition fetched from the platform is written under `{MODEL_CACHE_DIR}/workflow/<workspace>/` in the legacy layout and served from there when the platform cannot be reached (connection error, timeout, HTTP 5xx answer, offline mode); forced on in offline mode, where the file cache is the only source | `True` |
+| `SINGLE_TENANT_WORKFLOW_CACHE` | `env.py:1299` | `configuration.py`; `workflows/definition_cache.py`: `True` keeps definition files in the `.canonical-v2` namespace without a tenant fingerprint and reads the pre-namespace `<workspace>/<workflow>.json` files, and drops the tenant fingerprint from the Redis or in-memory definition key, so any API key reuses an entry; forced on in offline mode, which also reads `.tenanted-v2` entries written online | `False` |
 | `ALLOW_WORKFLOWS_FONTS_DOWNLOAD` | `env.py:1324` | `configuration.py:261` | `True` |
-| `ROBOFLOW_INTERNAL_SERVICE_SECRET` | `env.py:1331` | `configuration.py:270` | unset |
+| `ROBOFLOW_INTERNAL_SERVICE_SECRET` | `env.py:1331` | `configuration.py:270`; `platform_http.py` (`build_platform_service_headers`): sent as `X-Roboflow-Internal-Service-Secret` on the weights downloads of model loads of the default gateway, of the SAM2 and SAM3 video blocks and on model metadata lookups | unset |
 | `ROBOFLOW_INTERNAL_SERVICE_NAME` | `env.py:1332` | `configuration.py:269` | unset |
 | `ROBOFLOW_SERVICE_SECRET` | `env.py:872` | `configuration.py`; `hosted/common.py`, `legacy/router.py`, `usage/request_hook.py`: a request with `countinference=false` and a `service_secret` equal to it is served and its usage row is `billable: false`; `/{dataset_id}/{version_id}` answers 500 `Service misconfiguration.` to `countinference=false` without a matching secret, every other route ignores the flag and bills the request | unset |
+| `ENFORCE_CREDITS_VERIFICATION` | `env.py:664` | `configuration.py`; `framework/model_stat.py`: model metadata lookups send `x-enforce-credits-verification: true` unless the request is `countinference=false` with a matching `ROBOFLOW_SERVICE_SECRET`, read from the query as the routes' typed boolean parameter on every deployment (on `/v2` routes from the JSON body first, then the query); the lookups of workflow steps always send it; `workflows/host.py` (`build_weights_provider_headers`): the weights downloads of the SAM2 and SAM3 video blocks send it too; the weights downloads of model loads of the default gateway do not (a load carries no request) | `False` |
 | `EXECUTION_ID_HEADER` | `inference_sdk/config.py:181` | `configuration.py:152`; `middlewares/correlation_id.py`, `hosted/serverless_context.py`: under `GCP_SERVERLESS` names the request header that carries the execution id (a generated `<time_ns>_<4 hex>` when absent or empty) and the response header that echoes it | `execution_id` |
 | `WORKFLOWS_REMOTE_EXECUTION_TIME_FORWARDING` | `env.py:646` | `configuration.py:436`; `hosted/serverless_context.py`: under `GCP_SERVERLESS`, `False` stops the `X-Remote-Processing-Time` and `X-Remote-Processing-Times` response headers | `True` |
 | `MODELS_CACHE_AUTH_CACHE_TTL` | `env.py:760` | `configuration.py:404-406` (`WORKSPACE_CACHE_TTL_S`); sizes the api_key to workspace lookup cache, not the model-access cache, which is sized by `INFERENCE_MODEL_STAT_CACHE_TTL_S` | `900` |
@@ -303,7 +310,7 @@ definition; the last column is the new reader.
 | `TAGS` | `env.py:912` | `configuration.py`; `pingback.py`: comma-separated list posted as `tags` | empty |
 | `METRICS_COLLECTOR_BASE_URL` | `env.py:210-213` | `configuration.py`: base of the usage endpoint default | `API_BASE_URL` |
 | `API_PROXY_BASE_URL` | `env.py:199` | `configuration.py:147`; `workflows/host.py`: base of the platform requests whose endpoint is under `apiproxy/` or `api-proxy/` | `API_BASE_URL` |
-| `TELEMETRY_API_USAGE_ENDPOINT_URL` | `usage_tracking/config.py:16` | `configuration.py`; `usage/collector.py`: destination of usage rows, routed through `SECURE_GATEWAY` when set; certificates are verified unless the requested host is `localhost` or `127.0.0.1`. `usage/request_hook.py` records one `request` row per request of the legacy model and workflow routes (`/infer/*`, the core model routes, `/{dataset_id}/{version_id}`, `/workflows/run` and `/{workspace_name}/workflows/{workflow_id}`); `usage/rows.py` records the legacy nested rows of the request: a `model` row per model call served by this server (route calls and local workflow steps, with the model-side duration and megapixel buckets), a `workflows` row per workflow run and a `workflow_block` row per custom Python block run, all inheriting the request's key, billing opt-out, source tags and execution session; remote workflow steps are recorded by the server that runs them, and an authenticated opt-out is forwarded to them. A stream pipeline records the same `workflows`, `model` and `workflow_block` rows per run. Nothing is recorded for `/v2/*`. Offline mode records as online (legacy recorded nothing). A request that raises or is not answered with HTTP 200 is logged at DEBUG level with the error class name or the status only, never above; the rows stay queued | `{METRICS_COLLECTOR_BASE_URL}/usage/inference` |
+| `TELEMETRY_API_USAGE_ENDPOINT_URL` | `usage_tracking/config.py:16` | `configuration.py`; `usage/collector.py`: destination of usage rows, routed through `SECURE_GATEWAY` when set; certificates are verified unless the requested host is `localhost` or `127.0.0.1`. `usage/request_hook.py` records one `request` row per request of the legacy model and workflow routes (`/infer/*`, the core model routes, `/{dataset_id}/{version_id}`, `/workflows/run` and `/{workspace_name}/workflows/{workflow_id}`); `usage/rows.py` records the legacy nested rows of the request: a `model` row per model call served by this server (route calls and local workflow steps, with the model-side duration and megapixel buckets), a `workflows` row per workflow run and a `workflow_block` row per custom Python block run, all inheriting the request's key, billing opt-out, source tags and execution session; remote workflow steps are recorded by the server that runs them, and an authenticated opt-out and the request's `source` and `source_info` tags are handed to the SDK for them (an inherited `source_info` adds `source_info_origin=context` on query-string calls, not in v1 task payloads). A stream pipeline records the same `workflows`, `model` and `workflow_block` rows per run. Nothing is recorded for `/v2/*`. Offline mode records as online (legacy recorded nothing). A request that raises or is not answered with HTTP 200 is logged at DEBUG level with the error class name or the status only, never above; the rows stay queued | `{METRICS_COLLECTOR_BASE_URL}/usage/inference` |
 | `TELEMETRY_FLUSH_INTERVAL` | `usage_tracking/config.py:20,26` | `configuration.py`; `usage/collector.py`: seconds between two moves of aggregated usage rows to the queue, and between two send attempts; after a send pass answered only with failures the next pass of the sender thread waits this interval doubled per consecutive such pass, up to 5 minutes, and an accepted request resets it (legacy retried every interval); legacy rejects a value outside 10..300, the new server clamps it into that range | `10` |
 | `TELEMETRY_USE_PERSISTENT_QUEUE` | `usage_tracking/config.py:21` | `configuration.py`; `usage/collector.py`: `True` queues usage rows in `{MODEL_CACHE_DIR}/usage.db` with API keys stored as hashes; a process takes from the file only the rows of the API keys it has served and leaves the others for a process that serves them (legacy posted them with the hash as the key); rows left in the file for 30 days are deleted, one warning line naming the count; `False`, `LAMBDA` or `GCP_SERVERLESS` queue them in memory | `True` |
 | `TELEMETRY_QUEUE_SIZE` | `usage_tracking/config.py:22,27` | `configuration.py`; `usage/collector.py`: slots of the in-memory usage queue; a full queue is merged into one slot, nothing is dropped; legacy rejects a value outside 10..10000, the new server clamps it into that range | `10` |
@@ -313,6 +320,10 @@ definition; the last column is the new reader.
 | `REDIS_TIMEOUT` | `env.py:863` | `configuration.py`; `usage/queues.py`, `workflows/redis_cache.py`: socket and connect timeout in seconds | `2.0` |
 | `ACTIVE_LEARNING_ENABLED` | `env.py:946-948` | `configuration.py:263-265`; forced off in offline mode; `legacy/active_learning_registration.py` (`start`): when on and `roboflow-workflows` is installed, inferences on `/infer/object_detection`, `/infer/instance_segmentation`, `/infer/classification` and `/{dataset_id}/{version_id}` are registered on a bounded worker pool, in the background, or before the response when `LAMBDA` or `GCP_SERVERLESS` is set | `True` |
 | `ACTIVE_LEARNING_TAGS` | `env.py:949` | `configuration.py:266-269`; `active_learning/core.py` (`collect_tags`): comma-separated tags put on every registered image, split without trimming | unset |
+| `TRANSIENT_ROBOFLOW_API_ERRORS` | `env.py:1401` | `configuration.py:673-675`; `workflows/host.py`: a saved Workflow definition fetch (the saved Workflow routes, inner workflows fetched by id, pipeline initialisation) answered with one of these comma-separated statuses is tried again before the file cache and the error mapping apply, for statuses 400 to 599 only, as legacy; `hosted/serverless_auth.py`: a serverless usage check answered with a listed status is tried again, except 401 and 402, which are never retried | empty |
+| `TRANSIENT_ROBOFLOW_API_ERRORS_RETRIES` | `env.py:1409` | `configuration.py:676-678`; `workflows/host.py`, `hosted/serverless_auth.py`: tries per request, the first one included; a truncated definition answer is tried again up to this many times regardless of the other two names; a value of 0 or below means one try, where legacy retried without end | `3` |
+| `TRANSIENT_ROBOFLOW_API_ERRORS_RETRY_INTERVAL` | `env.py:1412` | `configuration.py:679-681`; `workflows/host.py`: the definition fetch waits a random time of up to this many seconds between tries, as legacy; `hosted/serverless_auth.py` waits the full interval | `1` |
+| `RETRY_CONNECTION_ERRORS_TO_ROBOFLOW_API` | `env.py:1406` | `configuration.py:682-684`; `workflows/host.py`: connection failures and timeouts of the definition fetch are tried again; `hosted/serverless_auth.py`: a usage-check transport failure it answers with 503 (any failure but a timeout) is tried again, a timeout answers 504 at once; `inference_models` uses `API_CALLS_MAX_TRIES` / `IDEMPOTENT_API_REQUEST_CODES_TO_RETRY` with different semantics | `False` |
 
 ### Read by `build_workflows_configuration` (`inference_server/workflows/host.py`)
 
@@ -384,7 +395,8 @@ definition; the last column is the new reader.
 | `WORKFLOWS_TENSOR_VISUALISATION_VALIDATE_OWNERS` | `env.py:1762` | `host.py:200` | `False` |
 | `WORKFLOWS_IMAGE_TENSOR_DEVICE` | `env.py:1766-1789` | `host.py:196-199` | unset (auto) |
 | `WORKFLOWS_SAM_VIDEO_MASK_REPRESENTATION` | `env.py:1809-1818` | `host.py:132-142` | `rle` |
-| `GCP_SERVERLESS` | `env.py:626` | `configuration.py:453`; `host.py:293` passes it to the engine platform configuration, which makes the blocks that refuse hosted serverless runs refuse them | `False` |
+| `GCP_SERVERLESS` | `env.py:626` | `configuration.py:453`; `host.py:293` passes it to the engine platform configuration, which makes the blocks that refuse hosted serverless runs refuse them; `platform_http.py` (`build_platform_service_headers`) adds `x-enforce-internal-artefacts-urls: true` to the weights downloads of model loads of the default gateway and of the SAM2 and SAM3 video blocks, and to model metadata lookups | `False` |
+| `SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED` | `env.py:623-625` | `configuration.py:649-651`; `legacy/router.py` (`include_legacy_routers`): under `GCP_SERVERLESS`, `True` keeps `POST /infer/embeddings` registered (`/infer/object_detection`, `/infer/instance_segmentation`, `/infer/semantic_segmentation`, `/infer/classification` and `/infer/keypoints_detection` stay off); outside `LAMBDA` it has no effect otherwise | `False` |
 | `LOAD_ENTERPRISE_BLOCKS` | `env.py:1355` | `configuration.py:415`; `host.py:382` prepends `roboflow_workflows.enterprise_blocks.loader` to `WORKFLOWS_PLUGINS` as legacy does with its own loader path (idempotent, empty entries dropped); `host.py:402` fails the import of the host module, naming the `enterprise` extra of `roboflow-workflows`, when the loader cannot be imported (legacy fails at the first blocks load) | `False` |
 | `MQTT_WORKFLOWS_BLOCKS_ALLOW_USER_PROVIDED_HOST` | `env.py:167` | `configuration.py:416`; `host.py:201` | `True` |
 | `MQTT_WORKFLOWS_BLOCKS_WHITELISTED_HOSTS` | `env.py:179` | `configuration.py:420` (comma list, entries trimmed, empties dropped, order kept; set but empty is an empty allowlist); `host.py:202` | unset |
@@ -406,6 +418,8 @@ definition; the last column is the new reader.
 | `SAM3_MAX_EMBEDDING_CACHE_SIZE` | `env.py:888` | `configuration.py:59` | `100` |
 | `SAM3_MAX_LOGITS_CACHE_SIZE` | `env.py:892` | `configuration.py:62` | `1000` |
 | `SAM3_INTERACTIVE_CACHE_SEND_TO_CPU` | `env.py:893` | `configuration.py:65` | `True` |
+| `ALLOW_INFERENCE_MODELS_UNTRUSTED_PACKAGES` | `env.py:410` | `configuration.py:70`; `pipelines.with_load_defaults` passes it as `from_pretrained(allow_untrusted_packages=...)` unless the caller sets it | `False` |
+| `ALLOW_INFERENCE_MODELS_DIRECTLY_ACCESS_LOCAL_PACKAGES` | `env.py:413` | `configuration.py:73`; `pipelines.with_load_defaults` passes it as `from_pretrained(allow_direct_local_storage_loading=...)` unless the caller sets it, so a `model_id` naming a local directory is refused by default | `False` |
 
 ### Read by `inference_models/configuration.py`
 
@@ -420,10 +434,10 @@ definition; the last column is the new reader.
 | `SAM3_IMAGE_SIZE` | `env.py:886` | `configuration.py:137` | `1008` |
 | `RUNNING_ON_JETSON` | `env.py:1248` (fallback spelling) | `configuration.py:96` | unset |
 | `RFDETR_ONNX_MAX_RESOLUTION` | `env.py:1466-1469` | `inference_model_manager/configuration.py` (passed as `rf_detr_max_input_resolution` by `pipelines.load_model`; `inference_models` itself applies no cap) | `1600`, `<= 0` disables on both sides |
-| `DISABLED_INFERENCE_MODELS_BACKENDS` | `env.py:1703-1726` (validates entries) | `inference_model_manager/configuration.py` (validates entries; `pipelines.load_model` passes `disabled_backends=[...]` and forwards it to dependency loads). `inference_models` parses it into `configuration.DISABLED_INFERENCE_MODELS_BACKENDS` but applies it only when passed as `from_pretrained(disabled_backends=...)` | empty |
-| `MODELS_AUTO_NEGOTIATION_OVERRIDES` | `env.py` (typed validation in `inference/core/utils/auto_negotiation_overrides.py`, invalid value stops the server at start); applied by `inference/core/models/auto_model.py`, keys may be model ids or aliases and match a request for the same model in either form; keys for Perception Encoder must use `perception-encoder/...` | `inference_model_manager/configuration.py` (same typed validation); applied by `pipelines.with_load_defaults`, keys are matched exactly against the model id handed to the model manager. Precedence on both sides, weakest first: load defaults, this variable, explicit load arguments. An override `backend` is used even if that backend is listed in `DISABLED_INFERENCE_MODELS_BACKENDS`. A `model_package_id` override loads exactly that package; `backend`, `quantization` and `DISABLED_INFERENCE_MODELS_BACKENDS` are not checked against it. Not read by `inference_models` - `backend`, `quantization` and `model_package_id` are passed as `from_pretrained(...)` arguments | empty |
+| `DISABLED_INFERENCE_MODELS_BACKENDS` | `env.py:1703-1726` (validates entries) | `inference_model_manager/configuration.py` (validates entries; ignores `mediapipe` with a warning, as on the legacy server; `pipelines.load_model` passes `disabled_backends=[...]` and forwards it to dependency loads; `pipelines.with_load_defaults` also passes `from_pretrained(backend=...)` with the legacy backend set (`torch`, `torch-script`, `onnx`, `trt`, `hugging-face`, `ultralytics`, `custom`) minus the disabled ones for the top-level automatic package selection of an id that is not a local path, including pipeline stages; dependency models resolve with their own `backend`, an explicit `model_package_id` bypasses the filter and an explicit `backend` from the caller (even `None`) wins; the vLLM proxy is unaffected). `inference_models` parses it into `configuration.DISABLED_INFERENCE_MODELS_BACKENDS` but applies it only when passed as `from_pretrained(disabled_backends=...)` | empty |
+| `MODELS_AUTO_NEGOTIATION_OVERRIDES` | `env.py` (typed validation in `inference/core/utils/auto_negotiation_overrides.py`, invalid value stops the server at start); applied by `inference/core/models/auto_model.py`, keys may be model ids or aliases and match a request for the same model in either form; keys for Perception Encoder must use `perception-encoder/...` | `inference_model_manager/configuration.py` (same typed validation); applied by `pipelines.with_load_defaults`, keys are matched exactly against the model id handed to the model manager, with no alias resolution. Legacy routes of `inference_server` hand over the canonical registry id (`registry_id_for`: `yolov8n-640` becomes `coco/3`, `perception_encoder/...` becomes `perception-encoder/...`), so keys must be canonical ids there; an alias key is ignored. `/v2` routes hand over the id as requested. Precedence on both sides, weakest first: load defaults, this variable, explicit load arguments. An override `backend` is used even if that backend is listed in `DISABLED_INFERENCE_MODELS_BACKENDS`. A `model_package_id` override loads exactly that package; `backend`, `quantization` and `DISABLED_INFERENCE_MODELS_BACKENDS` are not checked against it. Not read by `inference_models` - `backend`, `quantization` and `model_package_id` are passed as `from_pretrained(...)` arguments | empty |
 | `HF_HUB_OFFLINE`, `TRANSFORMERS_OFFLINE`, `YOLO_OFFLINE` | written by `env.py:515-517` under `OFFLINE_MODE` | written by `inference_models/_offline.py:140-142` under the same condition | not read by either side |
-| `VLLM_PROXY_ENABLED` | `inference/models/vllm_proxy/config.py:24`; `env.py:519` | `configuration.py:439-441`; with `OFFLINE_MODE` the module raises `InvalidEnvVariable` (`configuration.py:442-449`) | `False` |
+| `VLLM_PROXY_ENABLED` | `inference/models/vllm_proxy/config.py:24`; `env.py:519` | `configuration.py:439-441`; `apply_legacy_env` rewrites a set value to `True` for `true/1/yes/y/on` (trimmed, any case) and `False` otherwise before it is read; with `OFFLINE_MODE` `app.py` raises `RuntimeError` at import | `False` |
 | `VLLM_BASE_URL` | `vllm_proxy/config.py:49` | `configuration.py:450` | `http://127.0.0.1:8000` |
 | `VLLM_REQUEST_TIMEOUT_S` | `vllm_proxy/config.py:54` | `configuration.py:451-453` | `120` |
 | `VLLM_MAX_LORA_RANK` | `vllm_proxy/config.py:59` | `configuration.py:454-456` | `64` |
@@ -548,8 +562,6 @@ No new package reads these. They never get an alias or a default row.
 
 | name | legacy | reason |
 |---|---|---|
-| `ALLOW_INFERENCE_MODELS_DIRECTLY_ACCESS_LOCAL_PACKAGES` | `env.py:413` | legacy adapter flag forwarded as a `from_pretrained` argument; no new package reads the env |
-| `ALLOW_INFERENCE_MODELS_UNTRUSTED_PACKAGES` | `env.py:410` | legacy adapter flag forwarded as a `from_pretrained` argument; no new package reads the env |
 | `ALLOW_NUMPY_INPUT` | `env.py:48` | legacy pickled-numpy input type; the new server has no numpy input |
 | `ALLOW_OFFLINE_MODEL_CACHE_AUTH_BYPASS` | `env.py:732` | legacy models-cache auth; unread by any new package (hosting summary) |
 | `API_DEBUG` | `env.py:219` | legacy debug flag with no consumer in the new stack |
@@ -576,7 +588,6 @@ No new package reads these. They never get an alias or a default row.
 | `ENABLE_BYTE_TRACK` | `env.py:561` | legacy stream-mode setting |
 | `ENABLE_HTTPS` | `env.py:587` | legacy uvicorn TLS; the new entrypoints (Task 5.7) own TLS |
 | `ENABLE_PROMETHEUS` | `env.py:563` | legacy metrics; unread (hosting summary) |
-| `ENFORCE_CREDITS_VERIFICATION` | `env.py:642` | unread (hosting summary) |
 | `ENFORCE_FPS` | `env.py:574` | legacy stream-mode setting |
 | `FIX_BATCH_SIZE` | `env.py:580` | legacy ORT batch padding |
 | `GAZE_MAX_BATCH_SIZE` | `env.py:286` | gaze was removed; legacy keeps a 410 stub |
@@ -616,7 +627,6 @@ No new package reads these. They never get an alias or a default row.
 | `PROFILE` | `env.py:855` | legacy profiler flag |
 | `QWEN_3_8_ENABLED` | `env.py:381` | legacy model-route gate; no `ModelsConfiguration` field |
 | `REQUIRED_ONNX_PROVIDERS` | `env.py:866` | legacy ORT provider assertion |
-| `RETRY_CONNECTION_ERRORS_TO_ROBOFLOW_API` | `env.py:1406` | legacy API client; `inference_models` uses `API_CALLS_MAX_TRIES` / `IDEMPOTENT_API_REQUEST_CODES_TO_RETRY` with different semantics |
 | `ROBOFLOW_ASSUME_IDENTITY_SERVICE_ACCESS_TOKEN` | `env.py:1333` | legacy assume-identity headers; unread (hosting summary) |
 | `ROBOFLOW_SERVER_UUID` | `env.py:869` | the new server generates `SERVER_ID` per process (`configuration.py:275`) |
 | `SSL_CA_CERTS` | `env.py:606` | legacy uvicorn TLS |
@@ -626,9 +636,6 @@ No new package reads these. They never get an alias or a default row.
 | `STREAM_ID` | `env.py:905` | legacy device-mode setting |
 | `STUB_CACHE_SIZE` | `env.py:953` | legacy stub model cache |
 | `TENSORRT_CACHE_PATH` | `env.py:915` | legacy ORT TensorRT cache |
-| `TRANSIENT_ROBOFLOW_API_ERRORS` | `env.py:1401` | legacy API client |
-| `TRANSIENT_ROBOFLOW_API_ERRORS_RETRIES` | `env.py:1409` | legacy API client |
-| `TRANSIENT_ROBOFLOW_API_ERRORS_RETRY_INTERVAL` | `env.py:1412` | legacy API client |
 | `USE_INFERENCE_MODELS` | `env.py:407` | legacy adapter switch; the new stack is `inference_models`-only |
 | `USE_PYTORCH_FOR_PREPROCESSING` | `env.py:475` | legacy ORT preprocessing |
 | `VERSION_CHECK_MODE` | `env.py:921` | legacy version check |
