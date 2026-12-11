@@ -679,7 +679,6 @@ class SegmentAnything3VideoBlockV1(WorkflowBlock):
                     bboxes=boxes_xyxy,
                     points=point_prompts,
                     clear_old_prompts=True,
-                    frame_idx=frame_number,
                     **prompt_kwargs,
                 )
                 session.obj_id_metadata = build_obj_id_metadata_from_visual_prompts(
