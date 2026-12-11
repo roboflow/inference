@@ -25,7 +25,11 @@ from inference_models.errors import (
     UnauthorizedModelAccessError,
     UntrustedFileError,
 )
-from inference_models.models.auto_loaders import core, model_cache_paths
+from inference_models.models.auto_loaders import (
+    auto_negotiation,
+    core,
+    model_cache_paths,
+)
 from inference_models.models.auto_loaders.access_manager import (
     AccessIdentifiers,
     LiberalModelAccessManager,
@@ -4335,3 +4339,133 @@ def test_runtime_compatibility_content_changes_once_core_ml_can_run() -> None:
     assert {k: v for k, v in with_core_ml.items() if k != "coremltools_version"} == (
         without_core_ml
     )
+
+
+@pytest.mark.parametrize(
+    "model_architecture, task_type, cached_quantization, request_kwargs, expected",
+    [
+        ("fast-plate-ocr", "text-only-ocr", None, {}, {Quantization.FP32}),
+        (
+            "fast-plate-ocr",
+            "text-only-ocr",
+            None,
+            {"quantization": "fp16"},
+            {Quantization.FP16},
+        ),
+        (
+            "fast-plate-ocr",
+            "text-only-ocr",
+            None,
+            {"model_package_id": "fp16"},
+            {Quantization.FP16},
+        ),
+        (
+            "yolov8",
+            "object-detection",
+            None,
+            {},
+            {Quantization.FP16, Quantization.FP32},
+        ),
+        # A warm entry resolved before the FP32 default is negotiated again.
+        ("fast-plate-ocr", "text-only-ocr", "fp16", {}, {Quantization.FP32}),
+        ("fast-plate-ocr", "text-only-ocr", "fp32", {}, "cache"),
+        ("fast-plate-ocr", "text-only-ocr", "fp16", {"quantization": "fp16"}, "cache"),
+        (
+            "fast-plate-ocr",
+            "text-only-ocr",
+            "fp16",
+            {"model_package_id": "fp16"},
+            "cache",
+        ),
+        ("yolov8", "object-detection", "fp16", {}, "cache"),
+    ],
+)
+def test_from_pretrained_applies_registered_default_quantization(
+    model_architecture: str,
+    task_type: str,
+    cached_quantization: Optional[str],
+    request_kwargs: dict,
+    expected,
+) -> None:
+    packages = [
+        ModelPackageMetadata(
+            package_id=quantization.value,
+            backend=BackendType.TRT,
+            quantization=quantization,
+            static_batch_size=1,
+            package_artefacts=[],
+            trusted_source=True,
+        )
+        for quantization in (Quantization.FP16, Quantization.FP32)
+    ]
+    metadata = ModelMetadata(
+        model_id="workspace/model/1",
+        model_architecture=model_architecture,
+        model_packages=packages,
+        task_type=task_type,
+    )
+    cache_entry = None
+    if cached_quantization is not None:
+        cache_entry = AutoResolutionCacheEntry(
+            model_id="workspace/model/1",
+            cache_model_id="workspace/model/1",
+            canonical_model_id="workspace/model/1",
+            cache_attribution_version=core.CACHE_ATTRIBUTION_VERSION,
+            model_package_id=cached_quantization,
+            resolved_files=[],
+            model_architecture=model_architecture,
+            task_type=task_type,
+            backend_type=BackendType.TRT,
+            created_at=datetime.now(),
+            trusted_source=True,
+            package_manifest_hash=TEST_PACKAGE_MANIFEST_HASH,
+        )
+    package_config = InferenceModelConfig(
+        model_architecture=model_architecture,
+        task_type=task_type,
+        backend_type=BackendType.TRT,
+        model_module=None,
+        model_class=None,
+        quantization=cached_quantization,
+        dependency_package_paths=[],
+    )
+    auto_resolution_cache = MagicMock(spec=AutoResolutionCache)
+    auto_resolution_cache.retrieve.return_value = cache_entry
+    model_access_manager = MagicMock(spec=LiberalModelAccessManager)
+    model_access_manager.is_model_access_forbidden.return_value = False
+    model_access_manager.retrieve_model_instance.return_value = None
+    model_access_manager.is_model_package_access_granted.return_value = True
+    cached_model_class = MagicMock()
+
+    with mock.patch.object(
+        core, "_verified_auto_cache_package_dir", return_value="/cached/model"
+    ), mock.patch.object(
+        core, "parse_model_config", return_value=package_config
+    ), mock.patch.object(
+        core, "resolve_model_class", return_value=cached_model_class
+    ), mock.patch.object(
+        core, "get_model_from_provider", return_value=metadata
+    ), mock.patch.object(
+        auto_negotiation,
+        "filter_model_packages_matching_runtime_environment",
+        side_effect=lambda model_packages, **kwargs: (model_packages, []),
+    ), mock.patch.object(
+        core, "attempt_loading_matching_model_packages"
+    ) as load_packages:
+        result = core.AutoModel.from_pretrained(
+            "workspace/model/1",
+            api_key="api-key",
+            device="cuda",
+            model_access_manager=model_access_manager,
+            auto_resolution_cache=auto_resolution_cache,
+            **request_kwargs,
+        )
+
+    if expected == "cache":
+        assert result is cached_model_class.from_pretrained.return_value
+        auto_resolution_cache.invalidate.assert_not_called()
+        return
+    cached_model_class.from_pretrained.assert_not_called()
+    assert auto_resolution_cache.invalidate.called is (cache_entry is not None)
+    selected = load_packages.call_args.kwargs["matching_model_packages"]
+    assert {package.quantization for package in selected} == expected
