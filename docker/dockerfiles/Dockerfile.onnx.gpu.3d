@@ -153,7 +153,7 @@ ENV SAM3_3D_OBJECTS_ENABLED=True
 
 COPY docker/entrypoint/with_venv.sh /usr/local/bin/with_venv.sh
 # orjson has unpatched vulnerabilities (meteorjson replaces it); fail the build if anything installed it.
-COPY docker/scripts/verify_no_orjson.py /usr/local/bin/verify_no_orjson.py
-RUN /usr/local/bin/with_venv.sh python3 /usr/local/bin/verify_no_orjson.py
+COPY docker/scripts/verify_no_orjson.py /tmp/verify_no_orjson.py
+RUN /usr/local/bin/with_venv.sh python3 /tmp/verify_no_orjson.py && rm -f /tmp/verify_no_orjson.py
 
 ENTRYPOINT ["/usr/local/bin/with_venv.sh", "/usr/local/bin/run_uvicorn.sh", "gpu_http:app"]
