@@ -132,7 +132,7 @@ def artifact_server():
 def model_load(artifact_server, monkeypatch, tmp_path):
     server = artifact_server
     monkeypatch.setattr(download, "MIN_SIZE_FOR_THREADED_DOWNLOAD", 1)
-    monkeypatch.setattr(download, "MIN_THREAD_CHUNK_SIZE", 1)
+    monkeypatch.setattr(download, "THREAD_CHUNK_SIZE", len(server.payload) // 8)
     monkeypatch.setattr(download, "DISABLE_INTERACTIVE_PROGRESS_BARS", True)
     monkeypatch.setattr(core, "OFFLINE_MODE", False)
     monkeypatch.setattr(core, "OFFLINE_MODE_WARM_UP", False)
