@@ -449,6 +449,45 @@ def test_failing_step_records_an_error_row_per_category(
     assert model["resource_details"]["error"] == "RuntimeError: step broke"
 
 
+def _error_status_codes(usage_collector):
+    """The ``error_status_code`` of each failed row, by category."""
+    status_codes = {}
+    for row in usage_collector.rows:
+        assert row["error_type"] is not None, row
+        status_codes[row["category"]] = row["error_status_code"]
+
+    return status_codes
+
+
+def test_a_run_whose_model_runs_out_of_memory_reports_it_on_the_model_row(
+    usage_client, usage_collector, fake_stat
+):
+    gateway = _detection_gateway(fake_stat, "ds/1")
+
+    async def _out_of_memory(**kwargs):
+        raise RuntimeError("CUDA out of memory")
+
+    gateway.infer = _out_of_memory
+    client = usage_client(gateway)
+
+    response = client.post(
+        "/workflows/run",
+        json={
+            "specification": _detection_workflow("ds/1"),
+            "inputs": {"image": {"type": "base64", "value": _jpeg_b64()}},
+            "api_key": "k",
+        },
+    )
+
+    assert response.status_code == 500, response.text
+    # The platform leaves a Serverless row with a 5xx status out of billing.
+    assert _error_status_codes(usage_collector) == {
+        "model": 500,
+        "workflows": None,
+        "request": None,
+    }
+
+
 @pytest.mark.parametrize(
     "error,status_code",
     [

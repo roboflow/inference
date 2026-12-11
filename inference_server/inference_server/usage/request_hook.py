@@ -27,7 +27,7 @@ from inference_server.hosted.common import (
     service_secret_is_valid,
 )
 from inference_server.legacy.common import resolve_api_key, usage_api_key_for
-from inference_server.legacy.errors import add_redaction_values
+from inference_server.legacy.errors import add_redaction_values, server_error_status
 from inference_server.middlewares.model_load import REQUESTED_MODEL_ID
 from inference_server.usage.rows import (
     UNKNOWN_RESOURCE_ID,
@@ -37,6 +37,7 @@ from inference_server.usage.rows import (
     error_status_code,
     exception_error_details,
     execution_duration,
+    failure_status_reported_by,
     workflow_steps,
 )
 
@@ -120,7 +121,9 @@ def report_request_usage(fn: Any) -> Any:
             scope
         ):
             try:
-                response = await fn(*args, **kwargs)
+                # A failed call's model rows report the status of a server error.
+                with failure_status_reported_by(server_error_status):
+                    response = await fn(*args, **kwargs)
             except Exception as error:
                 _record(
                     request,
@@ -317,7 +320,7 @@ def _record(
         if error is not None:
             add_redaction_values(scope.api_key, scope.service_secret)
             error_details = exception_error_details(
-                error, (scope.api_key, scope.service_secret)
+                error, (scope.api_key, scope.service_secret), category=REQUEST_CATEGORY
             )
         else:
             error_details = _response_error_details(response)

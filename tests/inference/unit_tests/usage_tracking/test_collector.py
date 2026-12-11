@@ -3276,7 +3276,7 @@ def test_a_bound_failure_status_fills_in_only_a_missing_status(
 ):
     token = usage_failure_status.set(_server_error_status)
     try:
-        details = UsageCollector._exception_error_details(error)
+        details = UsageCollector._exception_error_details(error, category="model")
     finally:
         usage_failure_status.reset(token)
 
@@ -3284,6 +3284,21 @@ def test_a_bound_failure_status_fills_in_only_a_missing_status(
 
 
 def test_an_error_without_a_status_has_none_unless_a_route_binds_one():
-    details = UsageCollector._exception_error_details(RuntimeError("out of memory"))
+    details = UsageCollector._exception_error_details(
+        RuntimeError("out of memory"), category="model"
+    )
+
+    assert "error_status_code" not in details
+
+
+@pytest.mark.parametrize("category", ["request", "workflows", "workflow_block"])
+def test_only_a_model_row_reports_a_bound_failure_status(category):
+    token = usage_failure_status.set(_server_error_status)
+    try:
+        details = UsageCollector._exception_error_details(
+            RuntimeError("out of memory"), category=category
+        )
+    finally:
+        usage_failure_status.reset(token)
 
     assert "error_status_code" not in details

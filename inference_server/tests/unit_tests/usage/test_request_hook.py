@@ -40,6 +40,7 @@ from inference_server.usage import request_hook
 from inference_server.usage.collector import UsageCollector
 from inference_server.usage.request_hook import report_request_usage
 from inference_server.usage.rows import (
+    MODEL_CATEGORY,
     USAGE_SCOPE,
     exception_error_details,
     execution_duration,
@@ -267,15 +268,63 @@ def test_bound_failure_status_fills_in_only_a_missing_status(
     error, expected_status_code
 ):
     with failure_status_reported_by(_server_error_status):
-        details = exception_error_details(error, ())
+        details = exception_error_details(error, (), category=MODEL_CATEGORY)
 
     assert details.get("error_status_code") == expected_status_code
 
 
 def test_error_without_a_status_has_none_unless_a_route_binds_one():
-    details = exception_error_details(RuntimeError("out of memory"), ())
+    details = exception_error_details(
+        RuntimeError("out of memory"), (), category=MODEL_CATEGORY
+    )
 
     assert "error_status_code" not in details
+
+
+@pytest.mark.parametrize("category", ["request", "workflows", "workflow_block"])
+def test_only_a_model_row_reports_a_bound_failure_status(category):
+    with failure_status_reported_by(_server_error_status):
+        details = exception_error_details(
+            RuntimeError("out of memory"), (), category=category
+        )
+
+    assert "error_status_code" not in details
+
+
+@pytest.mark.parametrize(
+    "error, status_code, error_type, error_status_code",
+    [
+        (RuntimeError("CUDA out of memory"), 500, "RuntimeError", 500),
+        (ValueError("bad shape"), 400, "ModelInputError", None),
+    ],
+    ids=["out_of_memory", "model_input_error"],
+)
+def test_failed_detection_reports_a_status_only_on_its_model_row(
+    usage_client,
+    usage_collector,
+    fake_stat,
+    error,
+    status_code,
+    error_type,
+    error_status_code,
+):
+    fake_stat["ds/1"] = OBJECT_DETECTION
+    gateway = FakeGateway(predictions={("ds/1", "infer"): _raising(error)})
+    client = usage_client(gateway)
+
+    response = client.post(
+        "/infer/object_detection",
+        json={"model_id": "ds/1", "api_key": "k", "image": _image()},
+    )
+
+    assert response.status_code == status_code, response.text
+    request_row = _request_row(usage_collector)
+    model_row = _model_row(usage_collector)
+    assert request_row["error_type"] == model_row["error_type"] == error_type
+    assert request_row["error_status_code"] is None
+    # The platform leaves a Serverless row with a 5xx status out of billing.
+    assert model_row["error_status_code"] == error_status_code
+    assert model_row["resource_details"].get("error_status_code") == error_status_code
 
 
 def test_object_detection_request_records_one_billable_row(
@@ -2115,7 +2164,7 @@ def test_undecodable_image_records_no_model_row_when_the_model_does_not_resolve(
 def test_vllm_connection_error_row_carries_its_status_code(status_code):
     error = VLLMConnectionError("Could not reach vLLM sidecar", status_code=status_code)
 
-    details = exception_error_details(error, ())
+    details = exception_error_details(error, (), category=MODEL_CATEGORY)
 
     assert details == {
         "error": "VLLMConnectionError: Could not reach vLLM sidecar",

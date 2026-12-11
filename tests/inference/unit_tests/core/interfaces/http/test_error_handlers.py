@@ -6,6 +6,7 @@ from inference.core.exceptions import (
     CannotInitialiseModelDueToInputSizeError,
     InputImageLoadError,
     InvalidImageTypeDeclared,
+    InvalidMaskDecodeArgument,
     ModelDeploymentNotSupportedError,
     PayloadTooLargeError,
     PreProcessingError,
@@ -28,6 +29,7 @@ from inference.core.workflows.execution_engine.v1.inner_workflow.errors import (
     InnerWorkflowParameterBindingsUnknownInputError,
 )
 from inference.models.vllm_proxy.errors import VLLMConnectionError, VLLMHTTPError
+from inference.usage_tracking.decorator_helpers import usage_failure_status
 from inference_models.errors import (
     FileHashSumMissmatch,
     ModelInputError,
@@ -58,6 +60,7 @@ class ModelRetrievalErrorWithStatus(ModelRetrievalError):
         InvalidImageTypeDeclared(message="no URLs", public_message="no URLs"),
         PayloadTooLargeError(message="too large", public_message="too large"),
         ModelInputError("bad shape"),
+        InvalidMaskDecodeArgument("no mask decoding for this model"),
     ],
     ids=[
         "out_of_memory",
@@ -66,6 +69,7 @@ class ModelRetrievalErrorWithStatus(ModelRetrievalError):
         "image_type_error",
         "payload_too_large",
         "model_input_error",
+        "invalid_mask_decode_argument",
     ],
 )
 def test_model_call_server_error_status_follows_the_route_answer(error):
@@ -78,6 +82,37 @@ def test_model_call_server_error_status_follows_the_route_answer(error):
     status_code = model_call_server_error_status(error)
     expected_status_code = 500 if response.status_code >= 500 else None
     assert status_code == expected_status_code
+
+
+def test_with_route_exceptions_binds_the_model_call_status_while_the_route_runs():
+    bound = []
+
+    @with_route_exceptions
+    def route():
+        bound.append(usage_failure_status.get())
+        raise RuntimeError("CUDA out of memory")
+
+    response = route()
+
+    assert response.status_code == 500
+    assert bound == [model_call_server_error_status]
+    assert usage_failure_status.get() is None
+
+
+@pytest.mark.asyncio
+async def test_with_route_exceptions_async_binds_the_model_call_status_while_the_route_runs():
+    bound = []
+
+    @with_route_exceptions_async
+    async def route():
+        bound.append(usage_failure_status.get())
+        raise RuntimeError("CUDA out of memory")
+
+    response = await route()
+
+    assert response.status_code == 500
+    assert bound == [model_call_server_error_status]
+    assert usage_failure_status.get() is None
 
 
 def test_with_route_exceptions_reports_non_ascii_image_as_bad_request():
