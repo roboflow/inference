@@ -10,6 +10,11 @@
   raises `ModelInputError` when given a prompt. `ActionRecognitionModel` gains
   `supports_prompt` (default `False`).
 
+### Fixed
+
+- RF-DETR Atto, Femto and Pico Torch packages and standalone checkpoints now load
+  the learned position grid from the weights when its size differs from the input patch grid.
+
 ## `0.43.0`
 
 ### Changed
