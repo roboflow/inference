@@ -37,10 +37,15 @@ def sent_local(
 ) -> List[Tuple[str, dict]]:
     calls: List[Tuple[str, dict]] = []
 
-    def fake_send_local_event(url: str, payload: dict) -> Tuple[bool, str, str]:
+    def fake_send_local_event(
+        url: str, payload: dict, prepared_images: Any = ()
+    ) -> Tuple[bool, str, str]:
+        for base64_key, _, value in prepared_images:
+            payload["images"][0][base64_key] = value
         calls.append((url, payload))
         return False, "ok", f"evt-{len(calls)}"
 
+    monkeypatch.setenv("EVENT_STORE_SHARED_MEMORY", "false")
     monkeypatch.setattr(sink, "_send_local_event", fake_send_local_event)
 
     return calls
