@@ -200,12 +200,30 @@ def test_pretrained_embedding_endpoint_returns_vectors_and_rejects_logits(
 
 @pytest.mark.parametrize(
     "model_id",
-    ["dinov2/small", "siglip2/base-patch16-224", "clip/ViT-B-16", "ws/project/3", "a"],
+    [
+        "dinov2/small",
+        "siglip2/base-patch16-224",
+        "clip/ViT-B-16",
+        "ws/project/3",
+        "a",
+        "my-workflows/1",
+        "ws/workflows",
+    ],
 )
 def test_body_routed_request_path_appends_the_model_id_unchanged(model_id):
     assert (
         body_routed_request_path(endpoint="/infer/embeddings", model_id=model_id)
         == f"/infer/embeddings/{model_id}"
+    )
+
+
+@pytest.mark.parametrize("model_id", ["workflows/1", "acme/workflows/3"])
+def test_body_routed_request_path_keeps_the_queue_the_producer_uses(model_id):
+    # async-serverless's producer leaves "*/workflows/*" queue names on the
+    # endpoint's queue, and the consumer looks loaded models up by queue name.
+    assert (
+        body_routed_request_path(endpoint="/infer/embeddings", model_id=model_id)
+        is None
     )
 
 
@@ -271,6 +289,7 @@ def test_embedding_endpoint_is_served_on_serverless_only_when_enabled(
     [
         (True, "dinov2/small", "/infer/embeddings/dinov2/small"),
         (True, "resnet101", "/infer/embeddings/resnet101"),
+        (True, "workflows/1", "/infer/embeddings"),
         (True, "dino v2/small", "/infer/embeddings"),
         (False, "dinov2/small", "/infer/embeddings"),
     ],

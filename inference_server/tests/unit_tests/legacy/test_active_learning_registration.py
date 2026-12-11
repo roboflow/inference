@@ -288,6 +288,74 @@ def test_catch_all_route_registers_a_keypoints_model(
     assert active_learning.calls[0].prediction_type == "keypoint-detection"
 
 
+def _ocr_gateway():
+    detections = SimpleNamespace(
+        xyxy=np.array([[0, 0, 2, 2]], dtype=float),
+        confidence=np.array([0.9]),
+        class_id=np.array([0]),
+        bboxes_metadata=[{"text": "hi"}],
+    )
+    structured = (["hi"], [detections])
+    model_ids = (
+        "easy_ocr/english_g2",
+        "trocr/trocr-base-printed",
+        "pp_ocr/small-small",
+    )
+
+    return FakeGateway(
+        predictions={
+            ("easy_ocr/english_g2", "infer"): structured,
+            ("trocr/trocr-base-printed", "infer"): ["hi"],
+            ("pp_ocr/small-small", "infer"): structured,
+        },
+        model_info={model_id: {"actions": {"infer": {}}} for model_id in model_ids},
+    )
+
+
+def _ocr_stat(fake_stat):
+    fake_stat["pp-ocrv6-det/small"] = ("object-detection", "infer")
+    fake_stat["pp-ocrv6-rec/small"] = ("text-only-ocr", "infer")
+
+
+@pytest.mark.parametrize(
+    "model_id",
+    ["easy_ocr/english_g2", "trocr/trocr-base-printed", "pp_ocr/small-small"],
+)
+def test_catch_all_route_registers_an_ocr_model(
+    legacy_client, fake_stat, active_learning, model_id
+):
+    _ocr_stat(fake_stat)
+    client = legacy_client(_ocr_gateway())
+
+    response = client.post(
+        f"/{model_id}?api_key=k", content=_png_b64(), headers=FORM_HEADERS
+    )
+    _settle()
+
+    assert response.status_code == 200, response.text
+    assert len(active_learning.calls) == 1
+    call = active_learning.calls[0]
+    assert np.array_equal(call.images[0], _expected_bgr())
+    assert call.prediction_type == "ocr"
+    assert call.middleware.model_id == model_id
+    assert call.middleware.target_dataset == model_id.split("/")[0]
+    assert [prediction["result"] for prediction in call.predictions] == ["hi"]
+
+
+@pytest.mark.parametrize("path", ["/easy_ocr/ocr", "/ocr/trocr", "/ocr/pp-ocr"])
+def test_dedicated_ocr_route_does_not_register(
+    legacy_client, fake_stat, active_learning, path
+):
+    _ocr_stat(fake_stat)
+    client = legacy_client(_ocr_gateway())
+
+    response = client.post(path, json={"image": _image(), "api_key": "k"})
+
+    assert response.status_code == 200, response.text
+    assert active_learning.submitted == []
+    assert active_learning.created == []
+
+
 def test_keypoints_route_does_not_register(legacy_client, fake_stat, active_learning):
     fake_stat["ds/1"] = ("keypoint-detection", "infer")
     client = legacy_client(_keypoints_gateway())

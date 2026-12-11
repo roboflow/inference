@@ -116,6 +116,23 @@ def test_hosted_flags_default_to_legacy_values():
     assert result.returncode == 0, result.stderr
 
 
+def test_serverless_image_embeddings_limit_is_off_unless_set():
+    code = (
+        "from inference_server import configuration as c; "
+        "assert c.SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE == 0, "
+        "c.SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE"
+    )
+    env = {
+        name: value
+        for name, value in os.environ.items()
+        if name != "SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE"
+    }
+    result = subprocess.run(
+        [sys.executable, "-c", code], env=env, capture_output=True, text=True
+    )
+    assert result.returncode == 0, result.stderr
+
+
 def test_hosted_flags_read_legacy_spellings():
     code = (
         "from inference_server import configuration as c; "
@@ -651,3 +668,20 @@ def _infer_timeout(**env):
 )
 def test_infer_timeout_default_follows_vllm_proxy(env, expected):
     assert _infer_timeout(**env) == expected
+
+
+@pytest.mark.parametrize("raw, expected", [(None, 300), ("50", 50)])
+def test_max_detections_is_read_from_the_environment(raw, expected):
+    code = (
+        "from inference_server import configuration as c; "
+        f"assert c.MAX_DETECTIONS == {expected}"
+    )
+    env = {
+        name: value for name, value in os.environ.items() if name != "MAX_DETECTIONS"
+    }
+    if raw is not None:
+        env["MAX_DETECTIONS"] = raw
+    result = subprocess.run(
+        [sys.executable, "-c", code], env=env, capture_output=True, text=True
+    )
+    assert result.returncode == 0, result.stderr

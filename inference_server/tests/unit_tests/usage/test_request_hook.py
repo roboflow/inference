@@ -26,12 +26,15 @@ from inference_models.models.vllm_proxy.errors import VLLMConnectionError
 from inference_models.weights_providers.roboflow import RoboflowModelMetadata
 from inference_sdk.config import apply_duration_minimum, outbound_service_secret
 from inference_server import configuration
+from inference_server.errors import PayloadTooLargeError
 from inference_server.framework import model_stat
 from inference_server.gateway import _load_failure
 from inference_server.legacy.errors import (
     SERVICE_MISCONFIGURATION_MESSAGE,
     VLLM_TIMEOUT_MESSAGE,
     VLLM_UNAVAILABLE_MESSAGE,
+    InputImageLoadError,
+    LegacyHTTPError,
 )
 from inference_server.usage import request_hook
 from inference_server.usage.collector import UsageCollector
@@ -40,8 +43,15 @@ from inference_server.usage.rows import (
     USAGE_SCOPE,
     exception_error_details,
     execution_duration,
+    failure_status_reported_by,
 )
 from tests.unit_tests.legacy.conftest import FakeGateway
+from tests.unit_tests.legacy.test_router_embeddings import (
+    _clip_gateway,
+    _envelope,
+    _gateway,
+    _pretrained_gateway,
+)
 
 SECRET = "service-secret-1"
 OBJECT_DETECTION = ("object-detection", "infer", "yolov8", "yolov8-n")
@@ -133,6 +143,141 @@ def _assert_success_row(row, *, resource_id, api_key="k"):
     assert "device_id" not in details
 
 
+def _classifier_embeddings_gateway():
+    gateway = _gateway(
+        "ds/1",
+        "feature_vector",
+        lambda image, params: _envelope("feature_vector", [1.0, 2.0]),
+    )
+
+    return gateway
+
+
+@pytest.mark.parametrize(
+    "model_id, registry, build_gateway, architecture, task_type",
+    [
+        (
+            "ds/1",
+            {"ds/1": ("classification", "infer", "resnet", "resnet18")},
+            _classifier_embeddings_gateway,
+            "resnet",
+            "classification",
+        ),
+        (
+            "dinov2/small",
+            {"dinov2/small": ("embedding", "embed_images", "dinov2", "small")},
+            _pretrained_gateway,
+            "dinov2",
+            "embedding",
+        ),
+        ("clip/ViT-B-16", {}, _clip_gateway, "clip", "embedding"),
+    ],
+    ids=["classifier", "pretrained", "clip"],
+)
+def test_embedding_request_records_billable_model_frames_for_every_image(
+    usage_client,
+    usage_collector,
+    fake_stat,
+    model_id,
+    registry,
+    build_gateway,
+    architecture,
+    task_type,
+):
+    fake_stat.update(registry)
+    client = usage_client(build_gateway())
+
+    response = client.post(
+        "/infer/embeddings",
+        json={"model_id": model_id, "api_key": "k", "image": [_image(), _image()]},
+    )
+
+    assert response.status_code == 200, response.text
+    models = _rows_of(usage_collector, "model")
+    assert sum(row["frames"] for row in models) == 2
+    assert {row["resource_id"] for row in models} == {model_id}
+    assert all(row["billable"] for row in models)
+    details = [row["resource_details"] for row in models]
+    assert {detail["model_architecture"] for detail in details} == {architecture}
+    assert {detail["task_type"] for detail in details} == {task_type}
+
+
+@pytest.mark.parametrize(
+    "envelope, image, status_code, error_type, error_status_code",
+    [
+        (_raising(RuntimeError("out of memory")), _image(), 500, "RuntimeError", 500),
+        (_raising(ValueError("bad shape")), _image(), 400, "ModelInputError", None),
+        (
+            _raising(PayloadTooLargeError("too large")),
+            _image(),
+            413,
+            "PayloadTooLargeError",
+            None,
+        ),
+        (
+            _raising(AssertionError("not reached")),
+            {"type": "base64", "value": "bm90LWFuLWltYWdl"},
+            400,
+            "InputImageLoadError",
+            None,
+        ),
+    ],
+    ids=["server_error", "model_input_error", "payload_too_large", "unreadable_image"],
+)
+def test_failed_embedding_call_reports_a_status_only_for_a_server_error(
+    usage_client,
+    usage_collector,
+    fake_stat,
+    envelope,
+    image,
+    status_code,
+    error_type,
+    error_status_code,
+):
+    fake_stat["ds/1"] = ("classification", "infer", "resnet", "resnet18")
+    client = usage_client(_gateway("ds/1", "feature_vector", envelope))
+
+    response = client.post(
+        "/infer/embeddings",
+        json={"model_id": "ds/1", "api_key": "k", "image": [image] * 3},
+    )
+
+    assert response.status_code == status_code, response.text
+    model = _model_row(usage_collector)
+    assert model["frames"] == 3
+    assert model["error_type"] == error_type
+    assert model["error_status_code"] == error_status_code
+
+
+def _server_error_status(error):
+    return None if isinstance(error, ValueError) else 500
+
+
+@pytest.mark.parametrize(
+    "error, expected_status_code",
+    [
+        (RuntimeError("out of memory"), 500),
+        (ValueError("bad input"), None),
+        (LegacyHTTPError(503, "busy"), 503),
+        (InputImageLoadError("bad image"), None),
+    ],
+    ids=["server_error", "client_error", "own_status", "image_load_error"],
+)
+def test_bound_failure_status_fills_in_only_a_missing_status(
+    error, expected_status_code
+):
+    with failure_status_reported_by(_server_error_status):
+        details = exception_error_details(error, ())
+
+    assert details.get("error_status_code") == expected_status_code
+
+
+def test_error_without_a_status_has_none_unless_a_route_binds_one():
+    details = exception_error_details(RuntimeError("out of memory"), ())
+
+    assert "error_status_code" not in details
+
+
 def test_object_detection_request_records_one_billable_row(
     usage_client, usage_collector, detection_gateway
 ):
@@ -202,7 +347,8 @@ def test_source_tags_and_deployment_ids_are_recorded(
         assert details["device_id"] == "device-1"
         assert details["source"] == "sdk"
         assert details["source_info"] == "sdk-1.0"
-        assert row["roboflow_service_name"] == "sdk-1.0"
+    assert _request_row(usage_collector)["roboflow_service_name"] is None
+    assert _model_row(usage_collector)["roboflow_service_name"] == "sdk-1.0"
 
 
 def test_source_tags_of_the_body_are_used_and_external_is_dropped(
@@ -414,6 +560,7 @@ def test_rfdetr_nas_model_row_posts_the_registry_latency_the_platform_prices(
         }
     )
     monkeypatch.setattr(model_stat, "get_one_page_of_model_metadata", lambda **_: meta)
+    monkeypatch.setattr(model_stat, "_get_model_stat", lambda **_: meta)
     gateway = FakeGateway(
         predictions={("ds/1", "infer"): _det()},
         model_info={
@@ -1293,7 +1440,7 @@ def test_501_stubs_attribute_the_row_to_the_body_key_and_model(
     assert row["resource_id"] == "ws/model/7"
     assert row["resource_details"]["source"] == "body-source"
     assert row["resource_details"]["source_info"] == "body-info"
-    assert row["roboflow_service_name"] == "body-info"
+    assert row["roboflow_service_name"] is None
     assert (row["error_type"], row["error_status_code"]) == ("LegacyHTTPError", 501)
 
 

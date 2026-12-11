@@ -1,3 +1,7 @@
-onnxruntime-gpu>=1.15.1,<1.22.0
-inference-models[torch-cu124,onnx-cu12]==0.42.0 # keep in sync between requirements.jetson requirements.gpu.txt, requirements.cpu.txt, requirements.vino.txt
+# Python 3.11-3.13 keep the range the released GPU images and the Windows installer were
+# validated with. 1.24.1 is the first release with Python 3.14 wheels; PyPI wheels from
+# 1.27.0 on are CUDA 13 builds.
+onnxruntime-gpu>=1.15.1,<1.22.0; python_version < "3.14"
+onnxruntime-gpu>=1.24.1,<1.27.0; python_version >= "3.14"
+inference-models[torch-cu124,onnx-cu12]==0.43.0 # keep in sync between requirements.jetson requirements.gpu.txt, requirements.cpu.txt, requirements.vino.txt
 pynvvideocodec>=2.1.0,<3.0.0; platform_machine == "x86_64"

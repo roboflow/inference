@@ -3,7 +3,7 @@ set -euo pipefail
 mode="${1:?Choose unit, integration, e2e, install or retained}"
 run_options=()
 python_version="${2:-3.12}"
-case "$python_version" in 3.11|3.12|3.13) ;; *) exit 2 ;; esac
+case "$python_version" in 3.11|3.12|3.13|3.14) ;; *) exit 2 ;; esac
 case "$mode" in
     unit)
         target=sdk-tests

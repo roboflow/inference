@@ -7,7 +7,11 @@ from inference_models.models.auto_loaders.entities import (
     ModelArchitecture,
     TaskType,
 )
+from inference_models.models.fast_plate_ocr import (
+    DEFAULT_QUANTIZATION as FAST_PLATE_OCR_DEFAULT_QUANTIZATION,
+)
 from inference_models.utils.imports import LazyClass
+from inference_models.weights_providers.entities import Quantization
 
 OBJECT_DETECTION_TASK = "object-detection"
 ORIENTED_OBJECT_DETECTION_TASK = "oriented-object-detection"
@@ -699,6 +703,14 @@ REGISTERED_MODELS: Dict[
         module_name="inference_models.models.pp_ocrv6.pp_ocrv6_recognition_onnx",
         class_name="PPOCRv6RecognitionOnnx",
     ),
+    ("fast-plate-ocr", TEXT_ONLY_OCR_TASK, BackendType.ONNX): LazyClass(
+        module_name="inference_models.models.fast_plate_ocr.fast_plate_ocr_onnx",
+        class_name="FastPlateOCROnnx",
+    ),
+    ("fast-plate-ocr", TEXT_ONLY_OCR_TASK, BackendType.TRT): LazyClass(
+        module_name="inference_models.models.fast_plate_ocr.fast_plate_ocr_trt",
+        class_name="FastPlateOCRTRT",
+    ),
     ("pp-ocrv6-det", OBJECT_DETECTION_TASK, BackendType.ONNX): LazyClass(
         module_name="inference_models.models.pp_ocrv6.pp_ocrv6_detection_onnx",
         class_name="PPOCRv6DetectionOnnx",
@@ -803,6 +815,14 @@ REGISTERED_MODELS: Dict[
         module_name="inference_models.models.sam3.sam3_torch",
         class_name="SAM3Torch",
     ),
+}
+
+# Quantization loaded when the caller passes neither `quantization` nor
+# `model_package_id`. Unlisted models use the device defaults.
+REGISTERED_DEFAULT_QUANTIZATION: Dict[
+    Tuple[ModelArchitecture, TaskType], Quantization
+] = {
+    ("fast-plate-ocr", TEXT_ONLY_OCR_TASK): FAST_PLATE_OCR_DEFAULT_QUANTIZATION,
 }
 
 
