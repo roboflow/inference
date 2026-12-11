@@ -14,7 +14,13 @@ onnxruntime = pytest.importorskip(
 
 from onnx import TensorProto, helper, numpy_helper
 
+from inference_models.models.common import onnx as onnx_module
+from inference_models.models.common.onnx import (
+    create_onnx_inference_session_repairing_upsample_scales,
+)
 from inference_models.models.common.onnx_upsample_scales import repair_upsample_scales
+
+CPU_PROVIDERS = ["CPUExecutionProvider"]
 
 # float32(35 / 18) * 18 is 34.9999995 in exact arithmetic and 35.0 in float32 arithmetic.
 INPUT_SIZE = 18
@@ -130,3 +136,116 @@ def test_repair_when_model_file_is_not_an_onnx_model(tmp_path: Path) -> None:
 
     # then
     assert repaired is None
+
+
+def test_session_creation_for_model_with_scale_below_the_exact_ratio(
+    tmp_path: Path,
+) -> None:
+    # given
+    # onnxruntime < 1.28 loads this file as it is, 1.28+ only after the repair.
+    model_path = save_upsample_model(tmp_path, scale=OUTPUT_SIZE / INPUT_SIZE)
+    input_tensor = np.zeros((1, 1, INPUT_SIZE, INPUT_SIZE), dtype=np.float32)
+
+    # when
+    session = create_onnx_inference_session_repairing_upsample_scales(
+        model_path=model_path, providers=CPU_PROVIDERS
+    )
+
+    # then
+    result = session.run(None, {"input": input_tensor})[0]
+    assert result.shape == (1, 1, OUTPUT_SIZE, OUTPUT_SIZE)
+
+
+def test_session_creation_does_not_repair_a_model_that_loads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # given
+    model_path = save_upsample_model(tmp_path, scale=OUTPUT_SIZE / INPUT_SIZE)
+    created_from = []
+
+    def create_session(model_path: str, **kwargs):
+        created_from.append(kwargs.get("model_bytes"))
+        return "session"
+
+    def fail_on_repair(model_path: str):
+        raise AssertionError("a model that loads must not be repaired")
+
+    monkeypatch.setattr(onnx_module, "create_onnx_inference_session", create_session)
+    monkeypatch.setattr(onnx_module, "repair_upsample_scales", fail_on_repair)
+
+    # when
+    session = create_onnx_inference_session_repairing_upsample_scales(
+        model_path=model_path, providers=CPU_PROVIDERS
+    )
+
+    # then
+    assert session == "session"
+    assert created_from == [None]
+
+
+def test_session_creation_repairs_after_a_shape_inference_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # given
+    model_path = save_upsample_model(tmp_path, scale=OUTPUT_SIZE / INPUT_SIZE)
+    created_from = []
+
+    def create_session(model_path: str, **kwargs):
+        created_from.append(kwargs.get("model_bytes"))
+        if kwargs.get("model_bytes") is None:
+            raise RuntimeError(
+                "Node (add) Op (Add) [ShapeInferenceError] Incompatible dimensions"
+            )
+        return "session"
+
+    monkeypatch.setattr(onnx_module, "create_onnx_inference_session", create_session)
+
+    # when
+    session = create_onnx_inference_session_repairing_upsample_scales(
+        model_path=model_path, providers=CPU_PROVIDERS
+    )
+
+    # then
+    assert session == "session"
+    assert created_from == [None, repair_upsample_scales(model_path=model_path)]
+
+
+def test_session_creation_raises_other_errors_without_a_repair(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # given
+    model_path = save_upsample_model(tmp_path, scale=OUTPUT_SIZE / INPUT_SIZE)
+
+    def create_session(model_path: str, **kwargs):
+        raise RuntimeError("CUDA out of memory")
+
+    def fail_on_repair(model_path: str):
+        raise AssertionError("only a shape inference failure triggers the repair")
+
+    monkeypatch.setattr(onnx_module, "create_onnx_inference_session", create_session)
+    monkeypatch.setattr(onnx_module, "repair_upsample_scales", fail_on_repair)
+
+    # when
+    with pytest.raises(RuntimeError, match="CUDA out of memory"):
+        create_onnx_inference_session_repairing_upsample_scales(
+            model_path=model_path, providers=CPU_PROVIDERS
+        )
+
+
+def test_session_creation_raises_the_shape_inference_error_when_no_scale_is_repaired(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # given
+    # 2.0 * 18 = 36 against a 35x35 lateral: a real shape mismatch, not a scale problem.
+    model_path = save_upsample_model(tmp_path, scale=2.0)
+
+    def create_session(model_path: str, **kwargs):
+        raise RuntimeError("[ShapeInferenceError] Incompatible dimensions")
+
+    monkeypatch.setattr(onnx_module, "create_onnx_inference_session", create_session)
+
+    # when
+    with pytest.raises(RuntimeError, match="ShapeInferenceError"):
+        create_onnx_inference_session_repairing_upsample_scales(
+            model_path=model_path, providers=CPU_PROVIDERS
+        )

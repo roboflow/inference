@@ -126,6 +126,22 @@ pip install "inference-models[onnx-cpu]"
 
 ### CUDA 13.0
 
+**Python 3.14** (TensorRT 11 and ONNX Runtime built for CUDA 13):
+
+```bash
+# Using uv (recommended)
+uv pip install --index-url https://download.pytorch.org/whl/cu130 torch torchvision
+uv pip install "inference-models[torch-cu130,onnx-cu13,trt11-cu13]"
+
+# Using pip
+pip install --index-url https://download.pytorch.org/whl/cu130 torch torchvision
+pip install "inference-models[torch-cu130,onnx-cu13,trt11-cu13]"
+```
+
+NVIDIA publishes no TensorRT 10 bindings for Python 3.14, so do not pin `tensorrt==10.12.0.36` here. Of the TensorRT engines provided by Roboflow, only forward-compatible ones are eligible under TensorRT 11.
+
+**Python 3.11-3.13** (TensorRT 10; `onnx-cu13` and `trt11-cu13` install nothing on these versions):
+
 ```bash
 # Using uv (recommended)
 uv pip install --index-url https://download.pytorch.org/whl/cu130 torch torchvision

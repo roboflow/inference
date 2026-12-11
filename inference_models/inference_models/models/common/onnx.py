@@ -29,6 +29,10 @@ from inference_models.models.common.model_packages import (
     COREML_CACHE_LOCK_NAME,
     get_file_identity,
 )
+from inference_models.models.common.onnx_upsample_scales import (
+    is_shape_inference_failure,
+    repair_upsample_scales,
+)
 
 try:
     import onnxruntime
@@ -293,6 +297,37 @@ def create_onnx_inference_session(
             ),
             sess_options=sess_options,
         )
+
+
+def create_onnx_inference_session_repairing_upsample_scales(
+    model_path: str,
+    providers: List[Union[str, tuple]],
+    sess_options: Optional[onnxruntime.SessionOptions] = None,
+) -> onnxruntime.InferenceSession:
+    """Create a session for a model whose `Upsample` scales ONNX Runtime 1.28+ may reject.
+
+    The model file is loaded as it is. Only when ONNX Runtime refuses it with a shape inference
+    error, the scales are repaired in memory (see `onnx_upsample_scales`) and the session is
+    created from the repaired model. A runtime that loads the file never sees a repaired model,
+    so its outputs do not change. Any other error, and a shape inference error the repair does
+    not apply to, is raised unchanged.
+    """
+    try:
+        return create_onnx_inference_session(
+            model_path=model_path, providers=providers, sess_options=sess_options
+        )
+    except Exception as error:
+        if not is_shape_inference_failure(error):
+            raise
+        repaired_model = repair_upsample_scales(model_path=model_path)
+        if repaired_model is None:
+            raise
+    return create_onnx_inference_session(
+        model_path=model_path,
+        providers=providers,
+        sess_options=sess_options,
+        model_bytes=repaired_model,
+    )
 
 
 def _create_session_with_coreml_cache(

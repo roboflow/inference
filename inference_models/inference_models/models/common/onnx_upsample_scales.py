@@ -10,6 +10,12 @@ creation multiplies in higher precision, gets 34, and fails the load with
 
 The repair moves such a scale up by the smallest float32 steps that make both
 computations agree on the size the kernel has always produced.
+
+A repaired scale is not free: it shifts the source coordinate of every output position
+by a tiny amount, and with ``nearest`` interpolation that can move a position to the
+neighbouring source pixel. So the repair is a fallback. Load the model file first and
+repair only after ONNX Runtime refused it with a shape inference error (see
+``is_shape_inference_failure``); runtimes that load the file keep their outputs.
 """
 
 import math
@@ -22,6 +28,14 @@ from inference_models.logger import LOGGER
 # One pass repairs every `Upsample` whose input shape is known. A repaired node unblocks
 # shape inference for the nodes behind it, so a chain of N broken nodes needs N passes.
 MAX_REPAIR_PASSES = 16
+
+
+SHAPE_INFERENCE_ERROR_MARKER = "ShapeInferenceError"
+
+
+def is_shape_inference_failure(error: BaseException) -> bool:
+    """Tell whether ONNX Runtime refused a model because shape inference failed."""
+    return SHAPE_INFERENCE_ERROR_MARKER in str(error)
 
 
 def repair_upsample_scales(model_path: str) -> Optional[bytes]:

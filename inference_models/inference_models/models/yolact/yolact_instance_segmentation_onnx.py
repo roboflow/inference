@@ -28,11 +28,10 @@ from inference_models.errors import (
 )
 from inference_models.models.common.model_packages import get_model_package_contents
 from inference_models.models.common.onnx import (
-    create_onnx_inference_session,
+    create_onnx_inference_session_repairing_upsample_scales,
     run_onnx_session_with_batch_size_limit,
     set_onnx_execution_provider_defaults,
 )
-from inference_models.models.common.onnx_upsample_scales import repair_upsample_scales
 from inference_models.models.common.roboflow.model_packages import (
     InferenceConfig,
     PreProcessingMetadata,
@@ -134,12 +133,9 @@ class YOLOACTForInstanceSegmentationOnnx(
         )
         # YOLACT packages come from an opset 9 export whose `Upsample` scales
         # ONNX Runtime 1.28+ rejects at session creation.
-        session = create_onnx_inference_session(
+        session = create_onnx_inference_session_repairing_upsample_scales(
             model_path=model_package_content["weights.onnx"],
             providers=onnx_execution_providers,
-            model_bytes=repair_upsample_scales(
-                model_path=model_package_content["weights.onnx"]
-            ),
         )
         device = align_device_with_onnx_session(session=session, device=device)
         input_batch_size = session.get_inputs()[0].shape[0]
