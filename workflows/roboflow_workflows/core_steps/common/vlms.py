@@ -39,6 +39,10 @@ VLM_TASKS_METADATA = {
         "name": "Unprompted Object Detection",
         "description": "Model detects and returns the bounding boxes for prominent objects in the image",
     },
+    "oriented-object-detection": {
+        "name": "Oriented Object Detection",
+        "description": "Detect objects of the selected classes and return a rotated bounding box for each instance. For classes marked `true` in `class_heading`, also report which direction the object faces.",
+    },
     "instance-segmentation": {
         "name": "Instance Segmentation",
         "description": "Model segments every instance of the provided classes and returns a polygon outline per instance",
