@@ -5,9 +5,11 @@ server onto the names the new packages read. Every entry is justified in
 ``inference_server/docs/legacy_env.md``.
 """
 
+import json
 import logging
 import os
 from pathlib import Path
+from typing import Any
 
 from dotenv import load_dotenv
 
@@ -61,6 +63,9 @@ _DEFAULT_REGION = "us"
 _US_PROD_PROJECT_NAME = "roboflow-platform"
 _TRUE_FLAG_VALUES = frozenset({"true", "1", "yes", "y", "t"})
 _VLLM_PROXY_TRUE_VALUES = frozenset({"true", "1", "yes", "y", "on"})
+
+
+_AUTO_NEGOTIATION_OVERRIDES_ENV = "MODELS_AUTO_NEGOTIATION_OVERRIDES"
 
 
 def _resolve_region() -> str:
@@ -120,6 +125,65 @@ def _normalize_vllm_proxy_flag() -> None:
         os.environ["VLLM_PROXY_ENABLED"] = str(enabled in _VLLM_PROXY_TRUE_VALUES)
 
 
+def _by_meaning(parameters: Any) -> Any:
+    """Return override parameters in a form equal for entries that mean the same.
+
+    Matches what the legacy server compares after validation: an unset (null)
+    parameter is dropped, one value equals a one-element list, and the order of
+    a list does not matter. A value that is not yet validated and has another
+    shape is returned as written.
+    """
+    if not isinstance(parameters, dict):
+        return parameters
+    try:
+        return {
+            name: sorted(value) if isinstance(value, list) else [value]
+            for name, value in parameters.items()
+            if value is not None
+        }
+    except TypeError:
+        return parameters
+
+
+def _add_registry_ids_to_auto_negotiation_overrides() -> None:
+    """Make ``MODELS_AUTO_NEGOTIATION_OVERRIDES`` keys match legacy routes.
+
+    The model manager matches keys exactly, and legacy routes hand it the
+    registry id of the requested model (``yolov8n-640`` arrives as ``coco/3``).
+    Each entry is therefore repeated under its registry id; the key as written
+    stays for ``/v2`` routes, which hand over the id as requested. A value
+    that is not a JSON object is left for the model manager to reject.
+
+    Raises:
+        ValueError: Two keys name the same model with parameters of different
+            meaning.
+    """
+    raw = os.environ.get(_AUTO_NEGOTIATION_OVERRIDES_ENV)
+    if not raw:
+        return
+    try:
+        overrides = json.loads(raw)
+    except ValueError:
+        return
+    if not isinstance(overrides, dict):
+        return
+    # Imported here, not at module level: it pulls in inference_sdk, whose
+    # configuration reads the environment at import, so it must not load
+    # before apply_legacy_env has written the legacy aliases and defaults.
+    from inference_server.registry_ids import registry_id_for
+
+    completed = dict(overrides)
+    for model_id, parameters in overrides.items():
+        registry_id = registry_id_for(model_id)
+        declared = completed.setdefault(registry_id, parameters)
+        if _by_meaning(declared) != _by_meaning(parameters):
+            raise ValueError(
+                f"`{_AUTO_NEGOTIATION_OVERRIDES_ENV}` holds different parameters "
+                f"for `{model_id}` and `{registry_id}`, which name the same model."
+            )
+    os.environ[_AUTO_NEGOTIATION_OVERRIDES_ENV] = json.dumps(completed)
+
+
 def apply_legacy_env() -> None:
     """Write legacy environment aliases and defaults into ``os.environ``.
 
@@ -138,8 +202,10 @@ def apply_legacy_env() -> None:
     set while its new name is unset is copied to the new name with a warning;
     a flag alias propagates only a value that parses as true. A set
     ``VLLM_PROXY_ENABLED`` is rewritten to ``True`` or ``False`` with the
-    legacy spellings. Finally every
-    legacy default is applied to a new name that is still unset. Explicit
+    legacy spellings. Then every
+    legacy default is applied to a new name that is still unset. Finally each
+    ``MODELS_AUTO_NEGOTIATION_OVERRIDES`` entry is repeated under the registry
+    id of its model. Explicit
     values always win. Runs before any configuration module is imported and
     is safe to call more than once.
     """
@@ -153,3 +219,5 @@ def apply_legacy_env() -> None:
 
     for name, value in LEGACY_DEFAULTS.items():
         os.environ.setdefault(name, value)
+    # last: it imports inference_sdk, which reads the environment at import
+    _add_registry_ids_to_auto_negotiation_overrides()
