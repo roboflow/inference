@@ -216,7 +216,7 @@ def execute_compilation(
     )
     os.makedirs(compilation_directory, exist_ok=True)
     engine_builder = EngineBuilder(workspace=workspace_size_gb)
-    engine_builder.create_network(onnx_path=onnx_path)
+    engine_builder.create_network(onnx_path=onnx_path, precision=precision)
     dynamic_batch_sizes = None
     dynamic_dimensions_in_use = all(
         e is not None for e in [min_batch_size, opt_batch_size, max_batch_size]

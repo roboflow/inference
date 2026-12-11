@@ -19,6 +19,13 @@ from inference_cli.lib.enterprise.inference_compiler.core.entities import (
 from inference_cli.lib.enterprise.inference_compiler.core.model_checks.default import (
     verify_auto_model,
 )
+from inference_cli.lib.enterprise.inference_compiler.core.model_checks.entities import (
+    ResultsVerificationConfig,
+)
+from inference_cli.lib.enterprise.inference_compiler.core.model_checks.results_verification import (
+    load_results_verification_config,
+    prepare_results_verification,
+)
 from inference_cli.lib.enterprise.inference_compiler.errors import (
     ModelArchitectureNotSupportedError,
 )
@@ -128,7 +135,21 @@ def compile_model(
     trt_same_cc_compatible: bool = False,
     console: Optional[Console] = None,
     platform_registration: PlatformRegistrationPolicy = PlatformRegistrationPolicy.REQUIRED,
+    verification_config_path: Optional[str] = None,
 ) -> CompilationPipelineResult:
+    """Compile a Roboflow model into TensorRT engines.
+
+    Args:
+        verification_config_path: Path to a JSON file (`ResultsVerificationConfig`)
+            with images and tolerances. When given, every compiled engine is
+            compared with the ONNX model on those images; an engine outside the
+            tolerance raises and is neither installed nor registered.
+    """
+    verification_config = None
+    if verification_config_path is not None:
+        verification_config = load_results_verification_config(
+            path=verification_config_path
+        )
     print_to_console(
         message="Inference Compiler",
         justify="center",
@@ -160,6 +181,7 @@ def compile_model(
         trt_same_cc_compatible=trt_same_cc_compatible,
         console=console,
         platform_registration=platform_registration,
+        verification_config=verification_config,
     )
 
 
@@ -170,11 +192,20 @@ def compile_and_register(
     trt_same_cc_compatible: bool,
     console: Optional[Console] = None,
     platform_registration: PlatformRegistrationPolicy = PlatformRegistrationPolicy.REQUIRED,
+    verification_config: Optional[ResultsVerificationConfig] = None,
 ) -> CompilationPipelineResult:
     print_to_console(message="Model compilation in progress...", console=console)
     if model_metadata.model_architecture not in REGISTERED_COMPILATION_HANDLERS:
         raise ModelArchitectureNotSupportedError(
             f"Model architecture {model_metadata.model_architecture} not supported for compilation."
+        )
+    results_verification = None
+    if verification_config is not None:
+        print_to_console(message="Loading verification images...", console=console)
+        results_verification = prepare_results_verification(
+            config=verification_config,
+            model_architecture=model_metadata.model_architecture,
+            task_type=model_metadata.task_type,
         )
     with tempfile.TemporaryDirectory() as compilation_directory:
         return REGISTERED_COMPILATION_HANDLERS[model_metadata.model_architecture](
@@ -185,4 +216,5 @@ def compile_and_register(
             trt_same_cc_compatible,
             console,
             platform_registration=platform_registration,
+            results_verification=results_verification,
         )
