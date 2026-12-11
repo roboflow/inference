@@ -4,6 +4,10 @@ This is the canonical changelog for the `streamvision` package.
 
 ## Unreleased
 
+### Changed
+
+- The `webrtc` extra pins `meteorjson==3.13.0` instead of the range `>=3.13.0,<4.0.0`, so a later upload of the fork cannot be installed without a reviewed version bump.
+
 ## `0.2.2`
 
 ### Added
