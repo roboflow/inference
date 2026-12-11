@@ -40,6 +40,7 @@ from inference_server.framework.model_stat import (
 from inference_server.gateway import (
     ModelManagerGateway,
     ReloadAfterEvictionError,
+    is_loading_model_entry,
     loaded_model_entries,
 )
 from inference_server.hosted.assume_identity import enforce_credits_verification
@@ -1719,6 +1720,10 @@ def _duration_weights(
 
 
 def _apply_metadata(route: Route, entry: dict) -> None:
+    if is_loading_model_entry(entry):
+        route.metadata_ts = 0.0
+        return
+
     route.actions = set(entry.get("actions") or {})
     route.class_names = entry.get("class_names")
     route.key_points_classes = entry.get("key_points_classes")
