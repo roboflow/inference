@@ -1,6 +1,7 @@
 import json
 
 import pytest
+from fastapi import HTTPException
 
 from inference.core.exceptions import (
     CannotInitialiseModelDueToInputSizeError,
@@ -12,7 +13,7 @@ from inference.core.exceptions import (
     RoboflowAPIUsagePausedError,
 )
 from inference.core.interfaces.http.error_handlers import (
-    model_call_server_error_status,
+    server_error_status,
     with_route_exceptions,
     with_route_exceptions_async,
 )
@@ -28,6 +29,7 @@ from inference.core.workflows.execution_engine.v1.inner_workflow.errors import (
     InnerWorkflowParameterBindingsUnknownInputError,
 )
 from inference.models.vllm_proxy.errors import VLLMConnectionError, VLLMHTTPError
+from inference.usage_tracking.decorator_helpers import usage_failure_status
 from inference_models.errors import (
     FileHashSumMissmatch,
     ModelInputError,
@@ -50,34 +52,88 @@ class ModelRetrievalErrorWithStatus(ModelRetrievalError):
 
 
 @pytest.mark.parametrize(
-    "error",
+    "error, status_code",
     [
-        RuntimeError("CUDA out of memory"),
-        PreProcessingError("could not resize"),
-        InputImageLoadError(message="bad image", public_message="bad image"),
-        InvalidImageTypeDeclared(message="no URLs", public_message="no URLs"),
-        PayloadTooLargeError(message="too large", public_message="too large"),
-        ModelInputError("bad shape"),
+        (RuntimeError("CUDA out of memory"), 500),
+        (PreProcessingError("could not resize"), 500),
+        (ModelDeploymentNotSupportedError("fine-tuned SAM3 disabled"), 501),
+        (VLLMConnectionError("vLLM is down", status_code=503), 503),
+        (ModelPackageRestrictedError("too large for this server"), 507),
+        (InputImageLoadError(message="bad image", public_message="bad image"), None),
+        (InvalidImageTypeDeclared(message="no URLs", public_message="no URLs"), None),
+        (PayloadTooLargeError(message="too large", public_message="too large"), None),
+        (ModelInputError("bad shape"), None),
+        (ModelNotFoundError("model not found"), None),
+        (RoboflowAPIUsagePausedError("usage paused"), None),
     ],
     ids=[
         "out_of_memory",
         "pre_processing_error",
+        "deployment_not_supported",
+        "vllm_unavailable",
+        "package_restricted",
         "image_load_error",
         "image_type_error",
         "payload_too_large",
         "model_input_error",
+        "model_not_found",
+        "usage_paused",
     ],
 )
-def test_model_call_server_error_status_follows_the_route_answer(error):
+def test_server_error_status_is_the_status_of_a_server_error_answer(error, status_code):
     @with_route_exceptions
     def model_route():
         raise error
 
     response = model_route()
 
-    status_code = model_call_server_error_status(error)
-    expected_status_code = 500 if response.status_code >= 500 else None
-    assert status_code == expected_status_code
+    assert server_error_status(error) == status_code
+    if status_code is None:
+        assert response.status_code < 500
+    else:
+        assert response.status_code == status_code
+
+
+def test_with_route_exceptions_binds_the_server_error_status_while_the_route_runs():
+    bound = []
+
+    @with_route_exceptions
+    def model_route():
+        bound.append(usage_failure_status.get())
+        raise RuntimeError("CUDA out of memory")
+
+    response = model_route()
+
+    assert response.status_code == 500
+    assert bound == [server_error_status]
+    assert usage_failure_status.get() is None
+
+
+@pytest.mark.asyncio
+async def test_with_route_exceptions_async_binds_the_server_error_status_while_the_route_runs():
+    bound = []
+
+    @with_route_exceptions_async
+    async def model_route():
+        bound.append(usage_failure_status.get())
+        raise RuntimeError("CUDA out of memory")
+
+    response = await model_route()
+
+    assert response.status_code == 500
+    assert bound == [server_error_status]
+    assert usage_failure_status.get() is None
+
+
+def test_with_route_exceptions_unbinds_the_status_when_it_reraises():
+    @with_route_exceptions
+    def model_route():
+        raise HTTPException(status_code=404, detail="not here")
+
+    with pytest.raises(HTTPException):
+        model_route()
+
+    assert usage_failure_status.get() is None
 
 
 def test_with_route_exceptions_reports_non_ascii_image_as_bad_request():

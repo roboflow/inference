@@ -8,10 +8,16 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
+from unittest.mock import MagicMock
+
 import numpy as np
 import pytest
 from PIL import Image
 from roboflow_workflows.execution_engine.entities.base import Batch
+from roboflow_workflows.execution_engine.v1.dynamic_blocks import (
+    block_scaffolding,
+    modal_executor,
+)
 from roboflow_workflows.execution_engine.v1.dynamic_blocks.block_duration import (
     record_block_duration,
 )
@@ -39,10 +45,15 @@ from inference_server.usage.rows import (
     steps_resource_id,
     workflow_steps,
 )
+from inference_server.workflows import host
 from inference_server.workflows import router as workflows_router
 from inference_server.workflows.models_provider import GatewayModelsProvider
 from tests.unit_tests.legacy.conftest import FakeGateway
 from tests.unit_tests.usage.conftest import FakeUsageCollector
+from tests.unit_tests.usage.test_no_secondary_rows import (
+    _python_block,
+    _python_workflow,
+)
 
 SECRET = "service-secret-1"
 
@@ -447,6 +458,112 @@ def test_failing_step_records_an_error_row_per_category(
     assert model["resource_id"] == "ds/1"
     assert model["error_type"] == "RuntimeError"
     assert model["resource_details"]["error"] == "RuntimeError: step broke"
+
+
+def _error_status_codes(usage_collector):
+    """The ``error_status_code`` of each failed row, by category."""
+    status_codes = {}
+    for row in usage_collector.rows:
+        assert row["error_type"] is not None, row
+        status_codes[row["category"]] = row["error_status_code"]
+
+    return status_codes
+
+
+def test_a_run_whose_model_runs_out_of_memory_reports_a_server_error(
+    usage_client, usage_collector, fake_stat
+):
+    gateway = _detection_gateway(fake_stat, "ds/1")
+
+    async def _out_of_memory(**kwargs):
+        raise RuntimeError("CUDA out of memory")
+
+    gateway.infer = _out_of_memory
+    client = usage_client(gateway)
+
+    response = client.post(
+        "/workflows/run",
+        json={
+            "specification": _detection_workflow("ds/1"),
+            "inputs": {"image": {"type": "base64", "value": _jpeg_b64()}},
+            "api_key": "k",
+        },
+    )
+
+    assert response.status_code == 500, response.text
+    # The platform leaves a Serverless row with a 5xx status out of billing.
+    assert _error_status_codes(usage_collector) == {
+        "model": 500,
+        "workflows": 500,
+        "request": 500,
+    }
+
+
+_FAILING_PYTHON_CODE = "def run(self, value):\n    raise RuntimeError('exploded')\n"
+_ECHO_PYTHON_CODE = "def run(self, value):\n    return {'value': value}\n"
+
+
+def test_a_run_whose_python_code_fails_reports_no_status(usage_client, usage_collector):
+    client = usage_client(FakeGateway())
+    specification = _python_workflow([_python_block("Boom", _FAILING_PYTHON_CODE)])
+
+    response = client.post(
+        "/workflows/run",
+        json={"specification": specification, "inputs": {"x": 3}, "api_key": "k"},
+    )
+
+    assert response.status_code == 400, response.text
+    assert _error_status_codes(usage_collector) == {
+        "workflow_block": None,
+        "workflows": None,
+        "request": None,
+    }
+
+
+@pytest.fixture
+def isolated_modal_executor_cache():
+    def _clear():
+        with block_scaffolding._MODAL_EXECUTOR_CACHE_LOCK:
+            block_scaffolding._MODAL_EXECUTOR_CACHE.clear()
+
+    _clear()
+    yield
+    _clear()
+
+
+def test_a_run_whose_python_sandbox_fails_reports_a_server_error(
+    usage_client, usage_collector, monkeypatch, isolated_modal_executor_cache
+):
+    executor = MagicMock()
+    executor.execute_remote.side_effect = ConnectionError(
+        "undecodable websocket handshake reply"
+    )
+    monkeypatch.setattr(
+        block_scaffolding, "WORKFLOWS_CUSTOM_PYTHON_EXECUTION_MODE", "modal"
+    )
+    monkeypatch.setattr(modal_executor, "validate_code_in_modal", MagicMock())
+    monkeypatch.setattr(
+        modal_executor, "ModalExecutor", MagicMock(return_value=executor)
+    )
+    monkeypatch.setattr(
+        host.ServerWorkspaceResolver,
+        "resolve_workspace",
+        lambda self, api_key: "workspace",
+    )
+    client = usage_client(FakeGateway())
+    specification = _python_workflow([_python_block("Remote", _ECHO_PYTHON_CODE)])
+
+    response = client.post(
+        "/workflows/run",
+        json={"specification": specification, "inputs": {"x": 3}, "api_key": "k"},
+    )
+
+    assert response.status_code == 500, response.text
+    assert _error_status_codes(usage_collector) == {
+        "workflow_block": 500,
+        "workflows": 500,
+        "request": 500,
+    }
 
 
 @pytest.mark.parametrize(

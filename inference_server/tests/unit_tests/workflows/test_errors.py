@@ -24,12 +24,14 @@ from roboflow_workflows.prototypes.platform_errors import (
 
 from inference_models.errors import ModelInputError, ModelLoadingError
 
+from inference_server.usage.failure_status import reported_failure_status
 from inference_server.workflows.errors import (
     MalformedRoboflowAPIResponseError,
     PaymentRequiredError,
     RoboflowAPIUsagePausedError,
     WorkspaceLoadError,
     with_workflow_errors,
+    workflow_server_error_status,
 )
 
 
@@ -321,3 +323,83 @@ def test_workflow_route_reaches_the_mapping_through_the_decorator():
 
     assert response.status_code == 401
     assert response.json() == {"message": UNAUTHORIZED}
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        RuntimeError("CUDA out of memory"),
+        StepExecutionError(
+            block_id="step",
+            block_type="some/block@v1",
+            public_message="failed",
+            context="ctx",
+            inner_error=RuntimeError("CUDA out of memory"),
+        ),
+        WorkflowEnvironmentConfigurationError(public_message="bad", context="ctx"),
+        WorkflowsInvalidEnvironmentValueError("x"),
+        RoboflowAPIUnsuccessfulRequestError("x"),
+        RoboflowAPIConnectionError("x"),
+        RoboflowAPITimeoutError("x"),
+        ModelLoadingError("broken"),
+        WorkflowDefinitionError(public_message="bad", context="ctx"),
+        WorkflowSyntaxError(public_message="bad", context="ctx"),
+        FeatureDeprecatedError(feature="/old"),
+        PaymentRequiredError("x"),
+        RoboflowAPINotNotFoundError("x"),
+        ModelInputError("bad shape"),
+    ],
+    ids=[
+        "out_of_memory",
+        "step_execution_error",
+        "environment_configuration_error",
+        "invalid_environment_value",
+        "registry_request_failed",
+        "registry_unreachable",
+        "registry_timeout",
+        "model_loading_error",
+        "definition_error",
+        "syntax_error",
+        "feature_deprecated",
+        "payment_required",
+        "not_found",
+        "model_input_error",
+    ],
+)
+@pytest.mark.asyncio
+async def test_workflow_server_error_status_is_the_status_of_a_server_error_answer(
+    error,
+):
+    @with_workflow_errors
+    async def handler():
+        raise error
+
+    response = await handler()
+
+    status_code = workflow_server_error_status(error)
+
+    expected_status_code = response.status_code if response.status_code >= 500 else None
+    assert status_code == expected_status_code
+
+
+@pytest.mark.asyncio
+async def test_with_workflow_errors_binds_the_workflow_status_while_the_route_runs():
+    out_of_memory = RuntimeError("CUDA out of memory")
+    definition_error = WorkflowDefinitionError(public_message="bad", context="ctx")
+    bound = []
+
+    @with_workflow_errors
+    async def handler():
+        bound.append(
+            (
+                reported_failure_status(out_of_memory),
+                reported_failure_status(definition_error),
+            )
+        )
+        raise out_of_memory
+
+    response = await handler()
+
+    assert response.status_code == 500
+    assert bound == [(500, None)]
+    assert reported_failure_status(out_of_memory) is None

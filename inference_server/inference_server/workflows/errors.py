@@ -28,11 +28,13 @@ from inference_server.legacy.errors import (
     SERVICE_MISCONFIGURATION_MESSAGE,
     UNAUTHORIZED_MESSAGE,
     legacy_error_response,
+    server_error_status,
 )
 from inference_server.legacy.telemetry_recording import (
     record_route_error,
     request_telemetry_scope,
 )
+from inference_server.usage.failure_status import failure_status_reported_by
 
 logger = logging.getLogger(__name__)
 
@@ -66,7 +68,11 @@ class ModelDeploymentNotSupportedError(Exception):
 def with_workflow_errors(fn: Callable) -> Callable:
     @functools.wraps(fn)
     async def wrapper(*args, **kwargs):
-        with request_telemetry_scope():
+        # The rows of a run that fails report the status of the server error it
+        # is answered with, so the platform does not bill them.
+        with request_telemetry_scope(), failure_status_reported_by(
+            workflow_server_error_status
+        ):
             try:
                 try:
                     return await fn(*args, **kwargs)
@@ -91,6 +97,26 @@ def with_workflow_errors(fn: Callable) -> Callable:
                 return JSONResponse(status_code=status_code, content=content)
 
     return wrapper
+
+
+def workflow_server_error_status(error: BaseException) -> Optional[int]:
+    """Status of the server error a workflow route answers ``error`` with.
+
+    Args:
+        error: What a workflow route raised.
+
+    Returns:
+        The 5xx status of the answer, or None when it is not a server error.
+    """
+    payload = workflow_error_payload(error) or _platform_error_payload(error)
+    if payload is None:
+        status_code = server_error_status(error)
+
+        return status_code
+
+    status_code = payload[0]
+
+    return status_code if status_code >= 500 else None
 
 
 def _platform_error_payload(error: BaseException) -> Optional[Tuple[int, dict]]:

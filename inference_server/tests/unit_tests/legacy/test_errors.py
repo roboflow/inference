@@ -70,6 +70,7 @@ from inference_server.legacy.errors import (
     server_error_status,
     with_legacy_errors,
 )
+from inference_server.usage.failure_status import reported_failure_status
 
 HELP_URL = "https://help.example/errors"
 HELP_SUFFIX = f" - VISIT {HELP_URL} FOR FURTHER SUPPORT"
@@ -1001,3 +1002,20 @@ def test_server_error_status_is_the_status_of_a_server_error_answer(error):
 
     expected_status_code = response.status_code if response.status_code >= 500 else None
     assert status_code == expected_status_code
+
+
+@pytest.mark.asyncio
+async def test_with_legacy_errors_binds_the_server_error_status_while_the_route_runs():
+    error = RuntimeError("CUDA out of memory")
+    bound = []
+
+    @with_legacy_errors
+    async def handler():
+        bound.append(reported_failure_status(error))
+        raise error
+
+    response = await handler()
+
+    assert response.status_code == 500
+    assert bound == [500]
+    assert reported_failure_status(error) is None

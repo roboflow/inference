@@ -43,6 +43,7 @@ from inference_server.legacy.telemetry_recording import (
     record_route_error,
     request_telemetry_scope,
 )
+from inference_server.usage.failure_status import failure_status_reported_by
 
 logger = logging.getLogger(__name__)
 
@@ -451,7 +452,11 @@ def with_legacy_errors(fn: Callable) -> Callable:
     async def wrapper(*args, **kwargs):
         token = REDACTION_VALUES.set([])
         try:
-            with request_telemetry_scope():
+            # The rows of a call that fails report the status of the server
+            # error it is answered with, so the platform does not bill them.
+            with request_telemetry_scope(), failure_status_reported_by(
+                server_error_status
+            ):
                 try:
                     try:
                         return await fn(*args, **kwargs)
