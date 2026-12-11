@@ -40,12 +40,16 @@ RUN mkdir -p /app/inference_models/inference_models \
 # only-system: use the slim image's python3.12 so the runtime stage (same base)
 # has the exact interpreter the venv symlinks to.
 WORKDIR /app/inference_models
+# The `onnx-cu12` / `onnx-cpu` extras allow newer onnxruntime for Python 3.14.
+# This image is not locked, so the cap below keeps the version it shipped with
+# (1.22.x). Raise it only together with a server integration test run on the new image.
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv venv --python 3.12 --python-preference only-system /opt/venv \
     && uv pip install \
         -e ".[torch-cpu,onnx-cpu]" \
         -e "../inference_model_manager" \
-        -e "../inference_server[workflows,otel,redis,enterprise,streams,databricks]"
+        -e "../inference_server[workflows,otel,redis,enterprise,streams,databricks]" \
+        "onnxruntime<1.23.0"
 
 # ── source layer: real packages over the stubs (editable finders already point
 #    at these dirs, so no reinstall needed) ─────────────────────────────────
@@ -79,6 +83,7 @@ RUN chmod +x /usr/local/bin/run_uvicorn.sh
 COPY inference_server/inference_server/entrypoints/cpu_http.py inference_server/inference_server/entrypoints/gpu_http.py /app/inference_server/
 
 WORKDIR /app/inference_server
+RUN ln -sf /app/.env /app/inference_server/.env
 
 # Same defaults as the legacy server image.
 ENV ALLOW_WORKFLOWS_FONTS_DOWNLOAD=False \
@@ -91,6 +96,7 @@ ENV ALLOW_WORKFLOWS_FONTS_DOWNLOAD=False \
     API_LOGGING_ENABLED=True \
     CORE_MODEL_SAM2_ENABLED=True \
     CORE_MODEL_OWLV2_ENABLED=True \
+    ENABLE_STREAM_API=True \
     ENABLE_PROMETHEUS=True \
     CORE_MODEL_SAM3_ENABLED=False
 

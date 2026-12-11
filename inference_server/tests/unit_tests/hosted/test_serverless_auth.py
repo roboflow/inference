@@ -205,6 +205,59 @@ def test_usage_check_request_shape(client, platform, monkeypatch):
     assert kwargs["timeout"] == platform_http.API_REQUEST_TIMEOUT_S
 
 
+def test_usage_check_sends_internal_service_secret(client, platform, monkeypatch):
+    monkeypatch.setattr(configuration, "ROBOFLOW_INTERNAL_SERVICE_SECRET", "s3cret")
+    platform.answer = (200, _ok_payload())
+
+    client.get("/some/route?api_key=k")
+
+    _, _, kwargs = platform.calls[0]
+    assert kwargs["headers"]["X-Roboflow-Internal-Service-Secret"] == "s3cret"
+    assert kwargs["allow_redirects"] is False
+
+
+def test_usage_check_without_secret_sends_no_secret_header(
+    client, platform, monkeypatch
+):
+    monkeypatch.setattr(configuration, "ROBOFLOW_INTERNAL_SERVICE_SECRET", None)
+    platform.answer = (200, _ok_payload())
+
+    client.get("/some/route?api_key=k")
+
+    _, _, kwargs = platform.calls[0]
+    names = {name.lower() for name in kwargs["headers"]}
+    assert "x-roboflow-internal-service-secret" not in names
+    assert kwargs["allow_redirects"] is True
+
+
+def test_usage_check_redirect_is_an_uncached_error(client, platform, monkeypatch):
+    monkeypatch.setattr(configuration, "ROBOFLOW_INTERNAL_SERVICE_SECRET", "s3cret")
+    platform.answer = (301, {})
+
+    first = client.get("/some/route?api_key=k")
+    second = client.get("/some/route?api_key=k")
+
+    assert first.status_code == second.status_code == 500
+    assert len(platform.calls) == 2
+
+
+def test_usage_check_through_secure_gateway_never_sends_secret(
+    client, platform, monkeypatch
+):
+    from inference_models.weights_providers import roboflow as roboflow_provider
+
+    monkeypatch.setattr(roboflow_provider, "SECURE_GATEWAY", "https://gw.example")
+    monkeypatch.setattr(configuration, "ROBOFLOW_INTERNAL_SERVICE_SECRET", "s3cret")
+    platform.answer = (200, _ok_payload())
+
+    client.get("/some/route?api_key=k")
+
+    _, url, kwargs = platform.calls[0]
+    assert url.startswith("https://gw.example/proxy?url=")
+    names = {name.lower() for name in kwargs["headers"]}
+    assert "x-roboflow-internal-service-secret" not in names
+
+
 def test_authorized_request_passes_body_and_sets_workspace_header(client, platform):
     platform.answer = (200, _ok_payload())
 
