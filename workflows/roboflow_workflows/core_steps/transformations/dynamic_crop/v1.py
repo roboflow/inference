@@ -328,7 +328,7 @@ def crop_image(
             ] - np.array([x_min, y_min])
 
         if translated_detection.metadata.get(NATIVE_OBB):
-            dimensions = list(result.numpy_image.shape[:2])
+            dimensions = list(result.get_height_and_width())
             translated_detection.metadata["image_dimensions"] = dimensions
             translated_detection.data["image_dimensions"] = np.asarray([dimensions])
             translated_detection = attach_parents_coordinates_to_sv_detections(
