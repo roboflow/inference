@@ -6,6 +6,17 @@
 
 - RF-DETR Atto, Femto and Pico Torch packages and standalone checkpoints now load
   the learned position grid from the weights when its size differs from the input patch grid.
+- `get_driver_version()` reads the driver version from NVML when
+  `/proc/driver/nvidia/version` is missing on a host that is not a Jetson (WSL2,
+  native Windows). Before, it returned `None` there. The driver version is part of
+  the auto-negotiation hash, so on those hosts each cached auto-resolution misses
+  once after the upgrade. Local TRT packages compiled earlier on such hosts carry
+  `driverVersion: "None"`; they are still skipped and must be recompiled.
+- With `allow_untrusted_packages=True`, `AutoModel.from_pretrained` skips an
+  auto-resolution cache entry when a local TRT package of the same model was
+  installed after the entry was created. Before, a package compiled after the first
+  load stayed unused until the entry expired (24 hours by default). The full
+  resolution replaces the entry, so the skip happens once.
 
 ## `0.43.0`
 

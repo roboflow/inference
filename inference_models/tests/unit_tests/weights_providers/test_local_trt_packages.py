@@ -29,6 +29,7 @@ from inference_models.weights_providers.local_trt_constants import (
 )
 from inference_models.weights_providers.local_trt_packages import (
     discover_local_trt_packages,
+    find_local_trt_packages_installed_after,
 )
 from inference_models.weights_providers.roboflow import get_roboflow_model
 
@@ -541,4 +542,54 @@ def test_cli_installed_package_is_recorded_in_offline_registry(cli_installed_pac
     assert (
         recorded_package.environment_requirements
         == discovered_package.environment_requirements
+    )
+
+
+def test_find_local_trt_packages_installed_after(local_trt_layout):
+    # given
+    manifest_path = os.path.join(
+        local_trt_layout["package_dir"], LOCAL_TRT_MANIFEST_FILE
+    )
+    installed_at = os.lstat(manifest_path).st_mtime
+
+    # when
+    newer = find_local_trt_packages_installed_after(
+        model_id=local_trt_layout["model_id"], timestamp=installed_at - 60
+    )
+    older = find_local_trt_packages_installed_after(
+        model_id=local_trt_layout["model_id"], timestamp=installed_at + 60
+    )
+
+    # then
+    assert newer == [local_trt_layout["package_id"]]
+    assert older == []
+
+
+def test_find_local_trt_packages_installed_after_ignores_other_packages(
+    tmp_path, monkeypatch
+):
+    # given - regular (platform) package dir and a local package without manifest
+    monkeypatch.setattr(model_cache_paths, "INFERENCE_HOME", str(tmp_path))
+    model_id = "workspace/rfdetr-nano"
+    for package_id in ("platformpackage", "localtrtnomanifest"):
+        os.makedirs(
+            generate_model_package_cache_path(model_id=model_id, package_id=package_id)
+        )
+
+    # when
+    result = find_local_trt_packages_installed_after(model_id=model_id, timestamp=0)
+
+    # then
+    assert result == []
+
+
+def test_find_local_trt_packages_installed_after_when_model_never_cached(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(model_cache_paths, "INFERENCE_HOME", str(tmp_path))
+    assert (
+        find_local_trt_packages_installed_after(
+            model_id="workspace/missing", timestamp=0
+        )
+        == []
     )

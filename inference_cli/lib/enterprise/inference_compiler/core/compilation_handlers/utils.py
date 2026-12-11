@@ -244,6 +244,10 @@ def execute_compilation(
         trt_config = TRTConfig(
             static_batch_size=static_batch_size,
         )
+    if runtime_xray.driver_version is None:
+        raise CompiledPackageRegistrationError(
+            "Could not establish GPU driver version for environment."
+        )
     if runtime_xray.l4t_version is not None:
         machine_type = TRTMachineType.JETSON
         machine_specs = JetsonMachineSpecsV1(
