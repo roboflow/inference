@@ -24,7 +24,10 @@ from roboflow_workflows.prototypes.models_provider import (
 )
 from roboflow_workflows.prototypes.platform_errors import FeatureDeprecatedError
 
-from inference_model_manager.registry_defaults import IMAGE_EMBEDDINGS_ACTION
+from inference_model_manager.registry_defaults import (
+    FAST_PLATE_OCR_ACTION,
+    IMAGE_EMBEDDINGS_ACTION,
+)
 from inference_model_manager.stream_pipeline import STREAM_PIPELINE_PRODUCER_ID_KWARG
 from inference_models.errors import BaseInferenceModelsError
 from inference_models.models.base.action_recognition import VideoSampling
@@ -903,6 +906,50 @@ class GatewayModelsProvider:
         core_model_id = request.model_id
         self.add_model(core_model_id, api_key)
         return self._dump(self._run_ocr(core_model_id, request, api_key))[0]
+
+    def run_fast_plate_ocr(
+        self,
+        model_id: str,
+        images: List[Any],
+        *,
+        input_color_format: str,
+        api_key: Optional[str] = None,
+        return_region: bool = False,
+        return_confidence: bool = False,
+        remove_pad_char: bool = True,
+    ) -> List[dict]:
+        """Read plate crops with the structured FastPlateOCR action.
+
+        Crops cross the model manager as NumPy arrays without a colour
+        conversion, so ``input_color_format`` keeps describing them.
+
+        Args:
+            model_id: Previously registered FastPlateOCR model id.
+            images: Materialized CHW RGB tensors or HWC BGR NumPy crops.
+            input_color_format: Color ordering of the supplied images.
+            api_key: Credential used to register the model.
+            return_region: Ask the model for the predicted plate region.
+            return_confidence: Ask for per-slot and region probabilities.
+            remove_pad_char: Strip trailing padding characters from the text.
+
+        Returns:
+            One structured read per crop, in input order.
+        """
+        key = self._key_for(model_id, api_key)
+        route = self._resolve(model_id, key)
+        with self._bridge.image_load_usage(route, key, len(images)):
+            payloads = native_image_payloads(
+                images, ndarray_ok=self._bridge.accepts_ndarray
+            )
+        params = {
+            "input_color_format": input_color_format,
+            "return_region": return_region,
+            "return_confidence": return_confidence,
+            "remove_pad_char": remove_pad_char,
+        }
+        reads = self._bridge.infer(route, key, FAST_PLATE_OCR_ACTION, payloads, params)
+
+        return reads
 
     def run_owlv2_text(
         self,

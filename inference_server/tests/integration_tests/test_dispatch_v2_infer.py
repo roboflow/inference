@@ -376,10 +376,14 @@ async def test_interface_returns_proxy_data_when_model_loaded(
         "model_id": "acme/1",
         "actions": {"infer": {"params": {}}},
     }
-    resp = await client.get(
-        "/v2/models/interface?model_id=acme/1",
-        headers={"authorization": "Bearer k"},
-    )
+    with patch(
+        "inference_server.routers.v2_models.stat_model_while_checking_auth",
+        new=AsyncMock(return_value=("object-detection", "infer")),
+    ):
+        resp = await client.get(
+            "/v2/models/interface?model_id=acme/1",
+            headers={"authorization": "Bearer k"},
+        )
     assert resp.status_code == 200
     body = resp.json()
     assert body["actions"] == {"infer": {"params": {}}}
