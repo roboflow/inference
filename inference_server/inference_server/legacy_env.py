@@ -9,6 +9,7 @@ import json
 import logging
 import os
 from pathlib import Path
+from typing import Any
 
 from dotenv import load_dotenv
 
@@ -124,6 +125,26 @@ def _normalize_vllm_proxy_flag() -> None:
         os.environ["VLLM_PROXY_ENABLED"] = str(enabled in _VLLM_PROXY_TRUE_VALUES)
 
 
+def _by_meaning(parameters: Any) -> Any:
+    """Return override parameters in a form equal for entries that mean the same.
+
+    Matches what the legacy server compares after validation: an unset (null)
+    parameter is dropped, one value equals a one-element list, and the order of
+    a list does not matter. A value that is not yet validated and has another
+    shape is returned as written.
+    """
+    if not isinstance(parameters, dict):
+        return parameters
+    try:
+        return {
+            name: sorted(value) if isinstance(value, list) else [value]
+            for name, value in parameters.items()
+            if value is not None
+        }
+    except TypeError:
+        return parameters
+
+
 def _add_registry_ids_to_auto_negotiation_overrides() -> None:
     """Make ``MODELS_AUTO_NEGOTIATION_OVERRIDES`` keys match legacy routes.
 
@@ -134,7 +155,8 @@ def _add_registry_ids_to_auto_negotiation_overrides() -> None:
     that is not a JSON object is left for the model manager to reject.
 
     Raises:
-        ValueError: Two keys name the same model with different parameters.
+        ValueError: Two keys name the same model with parameters of different
+            meaning.
     """
     raw = os.environ.get(_AUTO_NEGOTIATION_OVERRIDES_ENV)
     if not raw:
@@ -153,7 +175,8 @@ def _add_registry_ids_to_auto_negotiation_overrides() -> None:
     completed = dict(overrides)
     for model_id, parameters in overrides.items():
         registry_id = registry_id_for(model_id)
-        if completed.setdefault(registry_id, parameters) != parameters:
+        declared = completed.setdefault(registry_id, parameters)
+        if _by_meaning(declared) != _by_meaning(parameters):
             raise ValueError(
                 f"`{_AUTO_NEGOTIATION_OVERRIDES_ENV}` holds different parameters "
                 f"for `{model_id}` and `{registry_id}`, which name the same model."

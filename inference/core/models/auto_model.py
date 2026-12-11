@@ -6,6 +6,14 @@ from inference.models.aliases import resolve_roboflow_model_alias
 from inference_models import AutoModel as InferenceModelsAutoModel
 
 
+def _by_meaning(parameters: Dict[str, Any]) -> Dict[str, List[Any]]:
+    # one value and one-element list mean the same, order of a list does not matter
+    return {
+        name: sorted(value) if isinstance(value, list) else [value]
+        for name, value in parameters.items()
+    }
+
+
 def _resolve_aliases_in_overrides(
     overrides: Dict[str, Dict[str, Any]],
 ) -> Dict[str, Dict[str, Any]]:
@@ -14,7 +22,8 @@ def _resolve_aliases_in_overrides(
     result = {}
     for model_id, parameters in overrides.items():
         resolved_model_id = resolve_roboflow_model_alias(model_id=model_id)
-        if result.setdefault(resolved_model_id, parameters) != parameters:
+        declared = result.setdefault(resolved_model_id, parameters)
+        if _by_meaning(declared) != _by_meaning(parameters):
             raise InvalidEnvironmentVariableError(
                 f"`MODELS_AUTO_NEGOTIATION_OVERRIDES` holds different parameters for `{model_id}` "
                 f"and another key which names the same model (`{resolved_model_id}`)."

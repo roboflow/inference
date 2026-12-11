@@ -165,3 +165,43 @@ def test_overrides_declared_twice_for_one_model_with_different_parameters() -> N
     # when
     with pytest.raises(InvalidEnvironmentVariableError):
         _ = auto_model._resolve_aliases_in_overrides(overrides=declared)
+
+
+@pytest.mark.parametrize(
+    "first, second",
+    [
+        ({"backend": "onnx"}, {"backend": ["onnx"]}),
+        ({"backend": ["onnx", "trt"]}, {"backend": ["trt", "onnx"]}),
+        (
+            {"quantization": "fp16", "backend": "trt"},
+            {"backend": ["trt"], "quantization": ["fp16"]},
+        ),
+    ],
+)
+def test_overrides_declared_twice_for_one_model_with_the_same_meaning(
+    first: dict, second: dict
+) -> None:
+    # when
+    result = auto_model._resolve_aliases_in_overrides(
+        overrides={"yolov8n-640": first, "coco/3": second}
+    )
+
+    # then
+    assert result == {"coco/3": first}
+
+
+@pytest.mark.parametrize(
+    "first, second",
+    [
+        ({"backend": ["onnx", "trt"]}, {"backend": ["onnx"]}),
+        ({"backend": "onnx"}, {"backend": "onnx", "quantization": "fp16"}),
+        ({"backend": "onnx"}, {"model_package_id": "onnx"}),
+    ],
+)
+def test_overrides_declared_twice_for_one_model_with_different_meaning(
+    first: dict, second: dict
+) -> None:
+    with pytest.raises(InvalidEnvironmentVariableError):
+        _ = auto_model._resolve_aliases_in_overrides(
+            overrides={"yolov8n-640": first, "coco/3": second}
+        )
