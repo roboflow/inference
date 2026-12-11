@@ -92,4 +92,8 @@ COPY docker/config/udp_stream_config.py udp_stream_config.py
 RUN python3 -c "import sys, torch; assert sys.version_info[:2] == (3, 12) and torch.version.cuda == '12.4'"
 
 COPY docker/entrypoint/with_venv.sh /usr/local/bin/with_venv.sh
+# orjson has unpatched vulnerabilities (meteorjson replaces it); fail the build if anything installed it.
+COPY docker/scripts/verify_no_orjson.py /usr/local/bin/verify_no_orjson.py
+RUN /usr/local/bin/with_venv.sh python3 /usr/local/bin/verify_no_orjson.py
+
 ENTRYPOINT ["/usr/local/bin/with_venv.sh", "python3", "udp_stream_config.py"]

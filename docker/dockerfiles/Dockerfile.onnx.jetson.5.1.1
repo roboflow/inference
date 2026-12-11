@@ -173,4 +173,8 @@ ENV CORE_MODEL_SAM3_ENABLED=False \
     INFERENCE_MODELS_RFDETR_POSTPROCESSOR=base \
     L4T_VERSION=35.2.1
 
+# orjson has unpatched vulnerabilities (meteorjson replaces it); fail the build if anything installed it.
+COPY docker/scripts/verify_no_orjson.py /usr/local/bin/verify_no_orjson.py
+RUN python /usr/local/bin/verify_no_orjson.py
+
 ENTRYPOINT ["/usr/local/bin/run_uvicorn.sh", "gpu_http:app"]

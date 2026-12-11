@@ -29,7 +29,7 @@ BASE_CHECKS = (
     "manager_roundtrip",
 )
 WEBRTC_CHECKS = ("webrtc",)
-WEBRTC_MODULES = frozenset({"aioice", "aiortc", "av", "orjson"})
+WEBRTC_MODULES = frozenset({"aioice", "aiortc", "av", "meteorjson"})
 # The only streamvision modules that legitimately import aiortc/av at module level.
 WEBRTC_IMPORT_ALLOWLIST = frozenset(
     {
