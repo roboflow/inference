@@ -38,12 +38,13 @@ from inference_server.legacy.errors import (
 )
 from inference_server.usage import request_hook
 from inference_server.usage.collector import UsageCollector
-from inference_server.usage.failure_status import failure_status_reported_by
 from inference_server.usage.request_hook import report_request_usage
 from inference_server.usage.rows import (
+    MODEL_CATEGORY,
     USAGE_SCOPE,
     exception_error_details,
     execution_duration,
+    failure_status_reported_by,
 )
 from tests.unit_tests.legacy.conftest import FakeGateway
 from tests.unit_tests.legacy.test_router_embeddings import (
@@ -267,37 +268,29 @@ def test_bound_failure_status_fills_in_only_a_missing_status(
     error, expected_status_code
 ):
     with failure_status_reported_by(_server_error_status):
-        details = exception_error_details(error, ())
+        details = exception_error_details(error, (), category=MODEL_CATEGORY)
 
     assert details.get("error_status_code") == expected_status_code
 
 
 def test_error_without_a_status_has_none_unless_a_route_binds_one():
-    details = exception_error_details(RuntimeError("out of memory"), ())
+    details = exception_error_details(
+        RuntimeError("out of memory"), (), category=MODEL_CATEGORY
+    )
 
     assert "error_status_code" not in details
 
 
-def _detect_on_the_infer_route(client):
-    response = client.post(
-        "/infer/object_detection",
-        json={"model_id": "ds/1", "api_key": "k", "image": _image()},
-    )
+@pytest.mark.parametrize("category", ["request", "workflows", "workflow_block"])
+def test_only_a_model_row_reports_a_bound_failure_status(category):
+    with failure_status_reported_by(_server_error_status):
+        details = exception_error_details(
+            RuntimeError("out of memory"), (), category=category
+        )
 
-    return response
-
-
-def _detect_on_the_catch_all_route(client):
-    response = _catch_all(client, "")
-
-    return response
+    assert "error_status_code" not in details
 
 
-@pytest.mark.parametrize(
-    "detect",
-    [_detect_on_the_infer_route, _detect_on_the_catch_all_route],
-    ids=["infer_route", "catch_all_route"],
-)
 @pytest.mark.parametrize(
     "error, status_code, error_type, error_status_code",
     [
@@ -306,11 +299,10 @@ def _detect_on_the_catch_all_route(client):
     ],
     ids=["out_of_memory", "model_input_error"],
 )
-def test_failed_detection_reports_a_status_only_for_a_server_error(
+def test_failed_detection_reports_a_status_only_on_its_model_row(
     usage_client,
     usage_collector,
     fake_stat,
-    detect,
     error,
     status_code,
     error_type,
@@ -320,14 +312,19 @@ def test_failed_detection_reports_a_status_only_for_a_server_error(
     gateway = FakeGateway(predictions={("ds/1", "infer"): _raising(error)})
     client = usage_client(gateway)
 
-    response = detect(client)
+    response = client.post(
+        "/infer/object_detection",
+        json={"model_id": "ds/1", "api_key": "k", "image": _image()},
+    )
 
     assert response.status_code == status_code, response.text
+    request_row = _request_row(usage_collector)
+    model_row = _model_row(usage_collector)
+    assert request_row["error_type"] == model_row["error_type"] == error_type
+    assert request_row["error_status_code"] is None
     # The platform leaves a Serverless row with a 5xx status out of billing.
-    for row in (_request_row(usage_collector), _model_row(usage_collector)):
-        assert row["error_type"] == error_type
-        assert row["error_status_code"] == error_status_code
-        assert row["resource_details"].get("error_status_code") == error_status_code
+    assert model_row["error_status_code"] == error_status_code
+    assert model_row["resource_details"].get("error_status_code") == error_status_code
 
 
 def test_object_detection_request_records_one_billable_row(
@@ -643,21 +640,19 @@ def test_rfdetr_nas_model_row_posts_the_registry_latency_the_platform_prices(
 
 
 @pytest.mark.parametrize(
-    "error, status_code",
-    [(OSError("unreachable"), 500), (RetryError("retries exhausted"), 502)],
+    "error",
+    [OSError("unreachable"), RetryError("retries exhausted")],
 )
-def test_wrapped_registry_failure_posts_the_status_it_is_answered_with(
-    usage_client, fake_stat, monkeypatch, error, status_code
+def test_wrapped_registry_failure_without_a_status_posts_no_status(
+    usage_client, fake_stat, monkeypatch, error
 ):
     fake_stat["ds/1"] = error
 
-    response, rows = _posted_rows(usage_client, FakeGateway(), monkeypatch)
+    _, rows = _posted_rows(usage_client, FakeGateway(), monkeypatch)
 
-    assert response.status_code == status_code
     assert [row["category"] for row in rows] == ["request"]
     details = json.loads(rows[0]["resource_details"])
-    # The error carries no status of its own, so the row reports the answer's.
-    assert details["error_status_code"] == status_code
+    assert "error_status_code" not in details
 
 
 def test_invalid_image_records_the_legacy_error_type_without_a_status(
@@ -2169,7 +2164,7 @@ def test_undecodable_image_records_no_model_row_when_the_model_does_not_resolve(
 def test_vllm_connection_error_row_carries_its_status_code(status_code):
     error = VLLMConnectionError("Could not reach vLLM sidecar", status_code=status_code)
 
-    details = exception_error_details(error, ())
+    details = exception_error_details(error, (), category=MODEL_CATEGORY)
 
     assert details == {
         "error": "VLLMConnectionError: Could not reach vLLM sidecar",

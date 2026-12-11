@@ -1063,7 +1063,9 @@ class UsageCollector:
         return cls._apply_duration_floor(t2 - t1)
 
     @classmethod
-    def _exception_error_details(cls, error: Exception) -> Dict[str, Any]:
+    def _exception_error_details(
+        cls, error: Exception, *, category: str
+    ) -> Dict[str, Any]:
         error_type = cls._normalize_error_type(type(error).__name__)
         inner_error_type = getattr(error, "inner_error_type", None)
         if inner_error_type:
@@ -1077,8 +1079,9 @@ class UsageCollector:
             error_status_code = cls._normalize_error_status_code(
                 getattr(inner_error, "status_code", None)
             )
+        # Only a model row takes the status a route binds for a failed call.
         status_of = usage_failure_status.get()
-        if error_status_code is None and status_of is not None:
+        if error_status_code is None and status_of is not None and category == "model":
             error_status_code = cls._normalize_error_status_code(status_of(error))
 
         error_details = {
@@ -1172,7 +1175,9 @@ class UsageCollector:
                                     ),
                                     func=func,
                                     category=category,
-                                    error_details=self._exception_error_details(exc),
+                                    error_details=self._exception_error_details(
+                                        exc, category=category
+                                    ),
                                     args=args,
                                     kwargs=kwargs,
                                 )
@@ -1279,7 +1284,9 @@ class UsageCollector:
                                     ),
                                     func=func,
                                     category=category,
-                                    error_details=self._exception_error_details(exc),
+                                    error_details=self._exception_error_details(
+                                        exc, category=category
+                                    ),
                                     args=args,
                                     kwargs=kwargs,
                                 )

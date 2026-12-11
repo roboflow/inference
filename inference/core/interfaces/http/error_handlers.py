@@ -1,6 +1,6 @@
-from dataclasses import dataclass
+from contextlib import contextmanager
 from functools import wraps
-from typing import Any, Callable, Dict, Literal, Optional
+from typing import Iterator, Optional
 
 from fastapi import HTTPException
 from starlette.responses import JSONResponse
@@ -116,61 +116,41 @@ MODEL_ACCESS_ERROR_MESSAGES = {
     423: "Roboflow API usage is paused. Please contact your workspace administrator to re-enable api keys.",
 }
 
-VLLM_TIMEOUT_MESSAGE = "Timed out waiting for the model serving backend."
-VLLM_UNAVAILABLE_MESSAGE = (
-    "Model serving backend is temporarily unavailable - retry request."
-)
 
-MODEL_RESTRICTED_MESSAGE = (
-    "Model loading failed due to restrictions of server configuration - "
-    "usually due to excessive runtime memory requirement of the model (for instance "
-    "caused by large input size)."
-)
-
-
-@dataclass(frozen=True)
-class _RouteErrorAnswer:
-    """The answer a route wrapped by ``with_route_exceptions`` gives an error.
-
-    ``content`` builds the body only when the route answers, so reading the
-    status takes no more than the error's own attributes. ``log_method`` names
-    the ``logger`` method the route logs the error with.
-    """
-
-    status_code: int
-    content: Callable[[], Dict[str, Any]]
-    headers: Optional[Dict[str, str]] = None
-    log_method: Literal["exception", "error", "warning"] = "exception"
-
-
-def _model_retrieval_error_answer(error: ModelRetrievalError) -> _RouteErrorAnswer:
+def _build_model_retrieval_error_response(
+    error: ModelRetrievalError,
+) -> JSONResponse:
     status_code = getattr(error, "status_code", None)
     if status_code in MODEL_ACCESS_ERROR_MESSAGES:
-        message = MODEL_ACCESS_ERROR_MESSAGES[status_code]
-        return _RouteErrorAnswer(
-            status_code=status_code, content=lambda: {"message": message}
+        return JSONResponse(
+            status_code=status_code,
+            content={"message": MODEL_ACCESS_ERROR_MESSAGES[status_code]},
         )
-
-    return _RouteErrorAnswer(
+    return JSONResponse(
         status_code=500,
-        content=lambda: {
+        content={
             "message": f"Could not retrieve model {error}",
             "help_url": error.help_url,
         },
     )
 
 
-def _vllm_connection_error_answer(error: VLLMConnectionError) -> _RouteErrorAnswer:
+VLLM_TIMEOUT_MESSAGE = "Timed out waiting for the model serving backend."
+VLLM_UNAVAILABLE_MESSAGE = (
+    "Model serving backend is temporarily unavailable - retry request."
+)
+
+
+def _build_vllm_connection_error_response(
+    error: VLLMConnectionError,
+) -> JSONResponse:
     """Answer with the status the error carries, as usage tracking records it."""
     message = (
         VLLM_TIMEOUT_MESSAGE
         if error.status_code == VLLM_TIMEOUT_STATUS_CODE
         else VLLM_UNAVAILABLE_MESSAGE
     )
-
-    return _RouteErrorAnswer(
-        status_code=error.status_code, content=lambda: {"message": message}
-    )
+    return JSONResponse(status_code=error.status_code, content={"message": message})
 
 
 def _build_execution_error_response(
@@ -214,100 +194,164 @@ def _build_execution_error_response(
     )
 
 
-def _route_error_answer(error: BaseException) -> Optional[_RouteErrorAnswer]:
-    """How a route wrapped by ``with_route_exceptions`` answers ``error``.
+def model_call_server_error_status(error: BaseException) -> Optional[int]:
+    """Status of the server error a route answers a failed model call with.
 
-    The first type that matches wins, as in an ``except`` chain. None for an
-    ``HTTPException``, which the route re-raises for FastAPI to answer, and for
-    an error that is not an ``Exception``, which the route does not catch.
+    A model call fails on its input when an image cannot be loaded or is too
+    large, when the mask decoding it asks for is invalid, or when the model
+    rejects it, and ``with_route_exceptions`` answers those with a 4xx. It
+    answers any other error of a model call with a 5xx, reported here as 500.
+
+    Args:
+        error: What the model call raised.
+
+    Returns:
+        500 for a server error, or None for an error of the caller's input.
     """
-    if isinstance(error, ContentTypeInvalid):
-        return _RouteErrorAnswer(
-            status_code=400,
-            content=lambda: {
-                "message": "Invalid Content-Type header provided with request."
-            },
-        )
-    if isinstance(error, ContentTypeMissing):
-        return _RouteErrorAnswer(
-            status_code=400,
-            content=lambda: {
-                "message": "Content-Type header not provided with request."
-            },
-        )
-    if isinstance(error, PayloadTooLargeError):
-        return _RouteErrorAnswer(
-            status_code=413,
-            content=lambda: {"message": error.get_public_error_details()},
-        )
-    if isinstance(error, InputImageLoadError):
-        return _RouteErrorAnswer(
-            status_code=400,
-            content=lambda: {
-                "message": f"Could not load input image. Cause: {error.get_public_error_details()}"
-            },
-        )
-    if isinstance(error, ModelInputError):
-        return _RouteErrorAnswer(
-            status_code=400,
-            content=lambda: {
-                "message": f"Error with model input. Cause: {error}",
-                "help_url": error.help_url,
-            },
-        )
-    if isinstance(error, RequestDataContradiction):
-        return _RouteErrorAnswer(
-            status_code=400, content=lambda: {"message": str(error)}
-        )
-    if isinstance(error, InvalidModelIDError):
-        return _RouteErrorAnswer(
-            status_code=400,
-            content=lambda: {"message": "Invalid Model ID sent in request."},
-        )
-    if isinstance(error, InvalidMaskDecodeArgument):
-        return _RouteErrorAnswer(
-            status_code=400,
-            content=lambda: {
-                "message": "Invalid mask decode argument sent. tradeoff_factor must be in [0.0, 1.0], "
-                "mask_decode_mode: must be one of ['accurate', 'fast', 'tradeoff']"
-            },
-        )
-    if isinstance(error, MissingApiKeyError):
-        return _RouteErrorAnswer(
-            status_code=400,
-            content=lambda: {
-                "message": "Required Roboflow API key is missing. Visit https://docs.roboflow.com/api-reference/authentication#retrieve-an-api-key "
-                "to learn how to retrieve one."
-            },
-        )
     if isinstance(
         error,
         (
+            InputImageLoadError,
+            InvalidMaskDecodeArgument,
+            ModelInputError,
+            PayloadTooLargeError,
+        ),
+    ):
+        return None
+
+    return 500
+
+
+@contextmanager
+def _model_rows_report_server_errors() -> Iterator[None]:
+    """Make a failed model call's row report the status of a server error.
+
+    The model rows of a failed call recorded inside take the status
+    ``model_call_server_error_status`` gives when their error carries none of
+    its own, so the platform does not bill a call that failed on the server.
+
+    Yields:
+        Nothing.
+    """
+    token = usage_failure_status.set(model_call_server_error_status)
+    try:
+        yield
+    finally:
+        usage_failure_status.reset(token)
+
+
+def with_route_exceptions(route):
+    """
+    A decorator that wraps a FastAPI route to handle specific exceptions. If an exception
+    is caught, it returns a JSON response with the error message.
+
+    Args:
+        route (Callable): The FastAPI route to be wrapped.
+
+    Returns:
+        Callable: The wrapped route.
+    """
+
+    @wraps(route)
+    def wrapped_route(*args, **kwargs):
+        try:
+            try:
+                with _model_rows_report_server_errors():
+                    return route(*args, **kwargs)
+            except Exception as error:
+                record_error(error)
+                record_error_metric(type(error).__name__)
+                raise
+        except ContentTypeInvalid as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=400,
+                content={
+                    "message": "Invalid Content-Type header provided with request."
+                },
+            )
+        except ContentTypeMissing as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=400,
+                content={"message": "Content-Type header not provided with request."},
+            )
+        except PayloadTooLargeError as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=413,
+                content={"message": error.get_public_error_details()},
+            )
+        except InputImageLoadError as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=400,
+                content={
+                    "message": f"Could not load input image. Cause: {error.get_public_error_details()}"
+                },
+            )
+        except ModelInputError as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=400,
+                content={
+                    "message": f"Error with model input. Cause: {error}",
+                    "help_url": error.help_url,
+                },
+            )
+        except RequestDataContradiction as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=400,
+                content={
+                    "message": str(error),
+                },
+            )
+        except InvalidModelIDError as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=400,
+                content={"message": "Invalid Model ID sent in request."},
+            )
+        except InvalidMaskDecodeArgument as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=400,
+                content={
+                    "message": "Invalid mask decode argument sent. tradeoff_factor must be in [0.0, 1.0], "
+                    "mask_decode_mode: must be one of ['accurate', 'fast', 'tradeoff']"
+                },
+            )
+        except MissingApiKeyError as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=400,
+                content={
+                    "message": "Required Roboflow API key is missing. Visit https://docs.roboflow.com/api-reference/authentication#retrieve-an-api-key "
+                    "to learn how to retrieve one."
+                },
+            )
+        except (
             WorkflowSyntaxError,
             InvalidReferenceTargetError,
             ExecutionGraphStructureError,
             StepInputDimensionalityError,
-        ),
-    ):
-        return _RouteErrorAnswer(
-            status_code=400,
-            content=lambda: WorkflowErrorResponse(
+        ) as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            content = WorkflowErrorResponse(
                 message=str(error.public_message),
                 error_type=error.__class__.__name__,
                 context=str(error.context),
                 inner_error_type=str(error.inner_error_type),
                 inner_error_message=str(error.inner_error),
                 blocks_errors=error.blocks_errors,
-            ).model_dump(),
-        )
-    if isinstance(error, DynamicBlockCodeError):
-        return _RouteErrorAnswer(
-            status_code=400,
-            content=lambda: _build_execution_error_response(error).model_dump(),
-        )
-    if isinstance(
-        error,
-        (
+            )
+            resp = JSONResponse(status_code=400, content=content.model_dump())
+        except DynamicBlockCodeError as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            content = _build_execution_error_response(error)
+            resp = JSONResponse(status_code=400, content=content.model_dump())
+        except (
             WorkflowDefinitionError,
             ReferenceTypeError,
             RuntimeInputError,
@@ -321,106 +365,107 @@ def _route_error_answer(error: BaseException) -> Optional[_RouteErrorAnswer]:
             InnerWorkflowParameterBindingsError,
             WorkflowExecutionEngineVersionError,
             NotSupportedExecutionEngineError,
-        ),
-    ):
-        return _RouteErrorAnswer(
-            status_code=400,
-            content=lambda: {
-                "message": error.public_message,
-                "error_type": error.__class__.__name__,
-                "context": error.context,
-                "inner_error_type": error.inner_error_type,
-                "inner_error_message": str(error.inner_error),
-            },
-        )
-    if isinstance(
-        error,
-        (
+        ) as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=400,
+                content={
+                    "message": error.public_message,
+                    "error_type": error.__class__.__name__,
+                    "context": error.context,
+                    "inner_error_type": error.inner_error_type,
+                    "inner_error_message": str(error.inner_error),
+                },
+            )
+        except (
             ProcessesManagerInvalidPayload,
             MalformedPayloadError,
             MessageToBigError,
-        ),
-    ):
-        return _RouteErrorAnswer(
-            status_code=400,
-            content=lambda: {
-                "message": error.public_message,
-                "error_type": error.__class__.__name__,
-                "inner_error_type": error.inner_error_type,
-            },
-        )
-    if isinstance(
-        error,
-        (
+        ) as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=400,
+                content={
+                    "message": error.public_message,
+                    "error_type": error.__class__.__name__,
+                    "inner_error_type": error.inner_error_type,
+                },
+            )
+        except (
             RoboflowAPINotAuthorizedError,
             ProcessesManagerAuthorisationError,
             UnauthorizedModelAccessError,
-        ),
-    ):
-        return _RouteErrorAnswer(
-            status_code=401,
-            content=lambda: {
-                "message": "Unauthorized access to roboflow API - check API key and make sure the key is valid for "
-                "workspace you use. Visit https://docs.roboflow.com/api-reference/authentication#retrieve-an-api-key "
-                "to learn how to retrieve one."
-            },
-        )
-    if isinstance(error, PaymentRequiredError):
-        return _RouteErrorAnswer(
-            status_code=402,
-            content=lambda: {
-                "message": "Not enough credits to perform this request. Verify your workspace billing page."
-            },
-            log_method="warning",
-        )
-    if isinstance(error, RoboflowAPIForbiddenError):
-        return _RouteErrorAnswer(
-            status_code=403,
-            content=lambda: {
-                "message": "Unauthorized access to roboflow API - check API key and make sure the key is valid and "
-                "have required scopes. Visit https://docs.roboflow.com/api-reference/authentication#retrieve-an-api-key "
-                "to learn how to retrieve one."
-            },
-        )
-    if isinstance(error, RoboflowAPIUsagePausedError):
-        return _RouteErrorAnswer(
-            status_code=423,
-            content=lambda: {
-                "message": "Roboflow API usage is paused. Please contact your workspace administrator to re-enable api keys."
-            },
-        )
-    if isinstance(error, (RoboflowAPINotNotFoundError, ModelNotFoundError)):
-        return _RouteErrorAnswer(
-            status_code=404,
-            content=lambda: {
-                "message": "Requested Roboflow resource not found. Make sure that workspace, project or model "
-                "you referred in request exists."
-            },
-        )
-    if isinstance(error, ProcessesManagerNotFoundError):
-        return _RouteErrorAnswer(
-            status_code=404,
-            content=lambda: {
-                "message": error.public_message,
-                "error_type": error.__class__.__name__,
-                "inner_error_type": error.inner_error_type,
-            },
-        )
-    if isinstance(error, ModelPackageNegotiationError):
-        return _RouteErrorAnswer(
-            status_code=500,
-            content=lambda: {
-                "message": f"Could not negotiate model package - {error}",
-                "help_url": error.help_url,
-            },
-        )
-    if isinstance(error, ModelDeploymentNotSupportedError):
-        return _RouteErrorAnswer(
-            status_code=501, content=lambda: {"message": str(error)}
-        )
-    if isinstance(
-        error,
-        (
+        ) as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=401,
+                content={
+                    "message": "Unauthorized access to roboflow API - check API key and make sure the key is valid for "
+                    "workspace you use. Visit https://docs.roboflow.com/api-reference/authentication#retrieve-an-api-key "
+                    "to learn how to retrieve one."
+                },
+            )
+        except PaymentRequiredError as error:
+            logger.warning("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=402,
+                content={
+                    "message": "Not enough credits to perform this request. Verify your workspace billing page."
+                },
+            )
+        except RoboflowAPIForbiddenError as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=403,
+                content={
+                    "message": "Unauthorized access to roboflow API - check API key and make sure the key is valid and "
+                    "have required scopes. Visit https://docs.roboflow.com/api-reference/authentication#retrieve-an-api-key "
+                    "to learn how to retrieve one."
+                },
+            )
+        except RoboflowAPIUsagePausedError as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=423,
+                content={
+                    "message": "Roboflow API usage is paused. Please contact your workspace administrator to re-enable api keys."
+                },
+            )
+        except (RoboflowAPINotNotFoundError, ModelNotFoundError) as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=404,
+                content={
+                    "message": "Requested Roboflow resource not found. Make sure that workspace, project or model "
+                    "you referred in request exists."
+                },
+            )
+        except ProcessesManagerNotFoundError as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=404,
+                content={
+                    "message": error.public_message,
+                    "error_type": error.__class__.__name__,
+                    "inner_error_type": error.inner_error_type,
+                },
+            )
+        except ModelPackageNegotiationError as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=500,
+                content={
+                    "message": f"Could not negotiate model package - {error}",
+                    "help_url": error.help_url,
+                },
+            )
+        except ModelDeploymentNotSupportedError as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=501,
+                content={"message": str(error)},
+            )
+        except (
             InvalidEnvironmentVariableError,
             WorkflowsInvalidEnvironmentValueError,
             MissingServiceSecretError,
@@ -430,123 +475,141 @@ def _route_error_answer(error: BaseException) -> Optional[_RouteErrorAnswer]:
             JetsonTypeResolutionError,
             MissingDependencyError,
             InvalidParameterError,
-        ),
-    ):
-        return _RouteErrorAnswer(
-            status_code=500, content=lambda: {"message": "Service misconfiguration."}
-        )
-    if isinstance(error, (PreProcessingError, PostProcessingError)):
-        return _RouteErrorAnswer(
-            status_code=500,
-            content=lambda: {
-                "message": "Model configuration related to pre- or post-processing is invalid."
-            },
-        )
-    if isinstance(error, ModelArtefactError):
-        return _RouteErrorAnswer(
-            status_code=500, content=lambda: {"message": "Model package is broken."}
-        )
-    if isinstance(
-        error, (CannotInitialiseModelDueToInputSizeError, ModelPackageRestrictedError)
-    ):
-        return _RouteErrorAnswer(
-            status_code=507, content=lambda: {"message": MODEL_RESTRICTED_MESSAGE}
-        )
-    if isinstance(error, ModelPackageAlternativesExhaustedError):
-        inner_errors = error.alternatives_errors or []
-        if any(isinstance(e, ModelPackageRestrictedError) for e in inner_errors):
-            return _RouteErrorAnswer(
+        ) as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=500, content={"message": "Service misconfiguration."}
+            )
+        except (
+            PreProcessingError,
+            PostProcessingError,
+        ) as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=500,
+                content={
+                    "message": "Model configuration related to pre- or post-processing is invalid."
+                },
+            )
+        except ModelArtefactError as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=500, content={"message": "Model package is broken."}
+            )
+        except (
+            CannotInitialiseModelDueToInputSizeError,
+            ModelPackageRestrictedError,
+        ) as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
                 status_code=507,
-                content=lambda: {
-                    "message": MODEL_RESTRICTED_MESSAGE,
+                content={
+                    "message": "Model loading failed due to restrictions of server configuration - "
+                    "usually due to excessive runtime memory requirement of the model (for instance "
+                    "caused by large input size).",
+                },
+            )
+        except ModelPackageAlternativesExhaustedError as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            inner_errors = error.alternatives_errors or []
+            if any(isinstance(e, ModelPackageRestrictedError) for e in inner_errors):
+                resp = JSONResponse(
+                    status_code=507,
+                    content={
+                        "message": "Model loading failed due to restrictions of server configuration - "
+                        "usually due to excessive runtime memory requirement of the model (for instance "
+                        "caused by large input size).",
+                        "help_url": error.help_url,
+                    },
+                )
+            else:
+                resp = JSONResponse(
+                    status_code=500,
+                    content={
+                        "message": f"Model loading failed: {error}",
+                        "help_url": error.help_url,
+                    },
+                )
+        except ModelLoadingError as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=500,
+                content={
+                    "message": f"Model loading failed: {error}",
                     "help_url": error.help_url,
                 },
             )
-        return _RouteErrorAnswer(
-            status_code=500,
-            content=lambda: {
-                "message": f"Model loading failed: {error}",
-                "help_url": error.help_url,
-            },
-        )
-    if isinstance(error, ModelLoadingError):
-        return _RouteErrorAnswer(
-            status_code=500,
-            content=lambda: {
-                "message": f"Model loading failed: {error}",
-                "help_url": error.help_url,
-            },
-        )
-    if isinstance(error, (UntrustedFileError, FileHashSumMissmatch)):
-        return _RouteErrorAnswer(
-            status_code=500,
-            content=lambda: {
-                "message": f"Issue with model package file: {error}",
-                "help_url": error.help_url,
-            },
-        )
-    if isinstance(error, ModelRetrievalError):
-        return _model_retrieval_error_answer(error)
-    if isinstance(error, OnnxProviderNotAvailable):
-        return _RouteErrorAnswer(
-            status_code=501,
-            content=lambda: {
-                "message": "Could not find requested ONNX Runtime Provider. Check that you are using "
-                "the correct docker image on a supported device."
-            },
-        )
-    if isinstance(
-        error,
-        (
+        except (UntrustedFileError, FileHashSumMissmatch) as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=500,
+                content={
+                    "message": f"Issue with model package file: {error}",
+                    "help_url": error.help_url,
+                },
+            )
+        except ModelRetrievalError as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = _build_model_retrieval_error_response(error=error)
+        except OnnxProviderNotAvailable as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=501,
+                content={
+                    "message": "Could not find requested ONNX Runtime Provider. Check that you are using "
+                    "the correct docker image on a supported device."
+                },
+            )
+        except (
             MalformedRoboflowAPIResponseError,
             RoboflowAPIUnsuccessfulRequestError,
             WorkspaceLoadError,
             MalformedWorkflowResponseError,
-        ),
-    ):
-        return _RouteErrorAnswer(
-            status_code=502,
-            content=lambda: {
-                "message": "Internal error. Request to Roboflow API failed."
-            },
-        )
-    if isinstance(error, InferenceModelNotFound):
-        return _RouteErrorAnswer(
-            status_code=503,
-            content=lambda: {
-                "message": "Model is temporarily not ready - retry request."
-            },
-            headers={"Retry-After": "1"},
-        )
-    if isinstance(error, RoboflowAPIConnectionError):
-        return _RouteErrorAnswer(
-            status_code=503,
-            content=lambda: {
-                "message": "Internal error. Could not connect to Roboflow API."
-            },
-        )
-    if isinstance(error, ModelManagerLockAcquisitionError):
-        return _RouteErrorAnswer(
-            status_code=503,
-            content=lambda: {
-                "message": "Could not acquire model manager lock due to other request performing "
-                "blocking operation. Try again...."
-            },
-            headers={"Retry-After": "1"},
-        )
-    if isinstance(error, RoboflowAPITimeoutError):
-        return _RouteErrorAnswer(
-            status_code=504,
-            content=lambda: {
-                "message": "Timeout when attempting to connect to Roboflow API."
-            },
-        )
-    if isinstance(
-        error, (ClientCausedStepExecutionError, RuntimeLimitsCausedStepExecutionError)
-    ):
-        return _RouteErrorAnswer(
-            status_code=error.status_code,
-            content=lambda: WorkflowErrorResponse(
+        ) as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=502,
+                content={"message": "Internal error. Request to Roboflow API failed."},
+            )
+        except InferenceModelNotFound as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=503,
+                content={"message": "Model is temporarily not ready - retry request."},
+                headers={"Retry-After": "1"},
+            )
+        except RoboflowAPIConnectionError as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=503,
+                content={
+                    "message": "Internal error. Could not connect to Roboflow API."
+                },
+            )
+        except ModelManagerLockAcquisitionError as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=503,
+                content={
+                    "message": "Could not acquire model manager lock due to other request performing "
+                    "blocking operation. Try again...."
+                },
+                headers={"Retry-After": "1"},
+            )
+        except RoboflowAPITimeoutError as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=504,
+                content={
+                    "message": "Timeout when attempting to connect to Roboflow API."
+                },
+            )
+        except (
+            ClientCausedStepExecutionError,
+            RuntimeLimitsCausedStepExecutionError,
+        ) as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            content = WorkflowErrorResponse(
                 message=str(error.public_message),
                 error_type=error.__class__.__name__,
                 context=str(error.context),
@@ -565,148 +628,98 @@ def _route_error_answer(error: BaseException) -> Optional[_RouteErrorAnswer]:
                 python_blocks_debug_traces=getattr(
                     error, "python_blocks_debug_traces", None
                 ),
-            ).model_dump(),
-        )
-    if isinstance(error, StepExecutionError):
-        return _RouteErrorAnswer(
-            status_code=500,
-            content=lambda: _build_execution_error_response(error).model_dump(),
-        )
-    if isinstance(error, WorkflowError):
-        return _RouteErrorAnswer(
-            status_code=500,
-            content=lambda: {
-                "message": error.public_message,
-                "error_type": error.__class__.__name__,
-                "context": error.context,
-                "inner_error_type": error.inner_error_type,
-                "inner_error_message": str(error.inner_error),
-                # Attached by the workflow-run route when `debug=True` and the
-                # run failed; carries logs of python blocks executed before the
-                # failure.
-                "python_blocks_output_streams": getattr(
-                    error, "python_blocks_output_streams", None
-                ),
-                "python_blocks_debug_traces": getattr(
-                    error, "python_blocks_debug_traces", None
-                ),
-            },
-        )
-    if isinstance(error, (ProcessesManagerClientError, CommunicationProtocolError)):
-        return _RouteErrorAnswer(
-            status_code=500,
-            content=lambda: {
-                "message": error.public_message,
-                "error_type": error.__class__.__name__,
-                "inner_error_type": error.inner_error_type,
-            },
-        )
-    if isinstance(error, WebRTCConfigurationError):
-        return _RouteErrorAnswer(
-            status_code=400,
-            content=lambda: {
-                "message": str(error),
-                "error_type": "WebRTCConfigurationError",
-            },
-            log_method="error",
-        )
-    if isinstance(error, CreditsExceededError):
-        return _RouteErrorAnswer(
-            status_code=402,
-            content=lambda: {
-                "message": "Not enough credits to perform this request.",
-                "error_type": "CreditsExceededError",
-            },
-            log_method="error",
-        )
-    if isinstance(error, WorkspaceStreamQuotaError):
-        return _RouteErrorAnswer(
-            status_code=429,
-            content=lambda: {
-                "message": str(error),
-                "error_type": "WorkspaceStreamQuotaError",
-            },
-            log_method="error",
-        )
-    if isinstance(error, FeatureDeprecatedError):
-        return _RouteErrorAnswer(
-            status_code=410,
-            content=lambda: {
-                "message": str(error),
-                "error_type": "FeatureDeprecatedError",
-                **error.get_structured_public_error_details(),
-            },
-            log_method="warning",
-        )
-    if isinstance(error, VLLMConnectionError):
-        return _vllm_connection_error_answer(error)
-    if isinstance(error, HTTPException) or not isinstance(error, Exception):
-        return None
-
-    return _RouteErrorAnswer(
-        status_code=500, content=lambda: {"message": "Internal error."}
-    )
-
-
-def server_error_status(error: BaseException) -> Optional[int]:
-    """Status of the server error a route answers ``error`` with.
-
-    Every route wrapped by ``with_route_exceptions`` binds it as the status the
-    usage rows of a failed call report when their error carries none of its
-    own, so the platform can tell a server error from an error of the caller.
-
-    Args:
-        error: What the route, or a call it made, raised.
-
-    Returns:
-        The status of the answer when it is a server error (5xx), else None.
-    """
-    answer = _route_error_answer(error)
-    if answer is None or answer.status_code < 500:
-        return None
-
-    return answer.status_code
-
-
-def with_route_exceptions(route):
-    """
-    A decorator that wraps a FastAPI route to handle specific exceptions. If an exception
-    is caught, it returns a JSON response with the error message.
-
-    While the route runs, the usage rows of a failed call, its ``request`` row
-    included, report the status of a server error it answers with (see
-    ``server_error_status``).
-
-    Args:
-        route (Callable): The FastAPI route to be wrapped.
-
-    Returns:
-        Callable: The wrapped route.
-    """
-
-    @wraps(route)
-    def wrapped_route(*args, **kwargs):
-        failure_status_token = usage_failure_status.set(server_error_status)
-        try:
-            try:
-                return route(*args, **kwargs)
-            except Exception as error:
-                record_error(error)
-                record_error_metric(type(error).__name__)
-                raise
-        except Exception as error:
-            answer = _route_error_answer(error)
-            if answer is None:
-                raise
-
-            getattr(logger, answer.log_method)("%s: %s", type(error).__name__, error)
-            return JSONResponse(
-                status_code=answer.status_code,
-                content=answer.content(),
-                headers=answer.headers,
             )
-        finally:
-            usage_failure_status.reset(failure_status_token)
+            resp = JSONResponse(
+                status_code=error.status_code,
+                content=content.model_dump(),
+            )
+        except StepExecutionError as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            content = _build_execution_error_response(error)
+            resp = JSONResponse(
+                status_code=500,
+                content=content.model_dump(),
+            )
+        except WorkflowError as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=500,
+                content={
+                    "message": error.public_message,
+                    "error_type": error.__class__.__name__,
+                    "context": error.context,
+                    "inner_error_type": error.inner_error_type,
+                    "inner_error_message": str(error.inner_error),
+                    # Attached by the workflow-run route when `debug=True` and the
+                    # run failed; carries logs of python blocks executed before the
+                    # failure.
+                    "python_blocks_output_streams": getattr(
+                        error, "python_blocks_output_streams", None
+                    ),
+                    "python_blocks_debug_traces": getattr(
+                        error, "python_blocks_debug_traces", None
+                    ),
+                },
+            )
+        except (
+            ProcessesManagerClientError,
+            CommunicationProtocolError,
+        ) as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=500,
+                content={
+                    "message": error.public_message,
+                    "error_type": error.__class__.__name__,
+                    "inner_error_type": error.inner_error_type,
+                },
+            )
+        except WebRTCConfigurationError as error:
+            logger.error("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=400,
+                content={
+                    "message": str(error),
+                    "error_type": "WebRTCConfigurationError",
+                },
+            )
+        except CreditsExceededError as error:
+            logger.error("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=402,
+                content={
+                    "message": "Not enough credits to perform this request.",
+                    "error_type": "CreditsExceededError",
+                },
+            )
+        except WorkspaceStreamQuotaError as error:
+            logger.error("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=429,
+                content={
+                    "message": str(error),
+                    "error_type": "WorkspaceStreamQuotaError",
+                },
+            )
+        except FeatureDeprecatedError as error:
+            logger.warning("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=410,
+                content={
+                    "message": str(error),
+                    "error_type": "FeatureDeprecatedError",
+                    **error.get_structured_public_error_details(),
+                },
+            )
+        except VLLMConnectionError as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = _build_vllm_connection_error_response(error)
+        except HTTPException:
+            raise
+        except Exception as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(status_code=500, content={"message": "Internal error."})
+        return resp
 
     return wrapped_route
 
@@ -715,10 +728,6 @@ def with_route_exceptions_async(route):
     """
     A decorator that wraps a FastAPI route to handle specific exceptions. If an exception
     is caught, it returns a JSON response with the error message.
-
-    While the route runs, the usage rows of a failed call, its ``request`` row
-    included, report the status of a server error it answers with (see
-    ``server_error_status``).
 
     Args:
         route (Callable): The FastAPI route to be wrapped.
@@ -729,26 +738,471 @@ def with_route_exceptions_async(route):
 
     @wraps(route)
     async def wrapped_route(*args, **kwargs):
-        failure_status_token = usage_failure_status.set(server_error_status)
         try:
             try:
-                return await route(*args, **kwargs)
+                with _model_rows_report_server_errors():
+                    return await route(*args, **kwargs)
             except Exception as error:
                 record_error(error)
                 record_error_metric(type(error).__name__)
                 raise
-        except Exception as error:
-            answer = _route_error_answer(error)
-            if answer is None:
-                raise
-
-            getattr(logger, answer.log_method)("%s: %s", type(error).__name__, error)
-            return JSONResponse(
-                status_code=answer.status_code,
-                content=answer.content(),
-                headers=answer.headers,
+        except ContentTypeInvalid as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=400,
+                content={
+                    "message": "Invalid Content-Type header provided with request."
+                },
             )
-        finally:
-            usage_failure_status.reset(failure_status_token)
+        except ContentTypeMissing as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=400,
+                content={"message": "Content-Type header not provided with request."},
+            )
+        except PayloadTooLargeError as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=413,
+                content={"message": error.get_public_error_details()},
+            )
+        except InputImageLoadError as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=400,
+                content={
+                    "message": f"Could not load input image. Cause: {error.get_public_error_details()}"
+                },
+            )
+        except ModelInputError as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=400,
+                content={
+                    "message": f"Error with model input. Cause: {error}",
+                    "help_url": error.help_url,
+                },
+            )
+        except RequestDataContradiction as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=400,
+                content={
+                    "message": str(error),
+                },
+            )
+        except InvalidModelIDError as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=400,
+                content={"message": "Invalid Model ID sent in request."},
+            )
+        except InvalidMaskDecodeArgument as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=400,
+                content={
+                    "message": "Invalid mask decode argument sent. tradeoff_factor must be in [0.0, 1.0], "
+                    "mask_decode_mode: must be one of ['accurate', 'fast', 'tradeoff']"
+                },
+            )
+        except MissingApiKeyError as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=400,
+                content={
+                    "message": "Required Roboflow API key is missing. Visit https://docs.roboflow.com/api-reference/authentication#retrieve-an-api-key "
+                    "to learn how to retrieve one."
+                },
+            )
+        except (
+            WorkflowSyntaxError,
+            InvalidReferenceTargetError,
+            ExecutionGraphStructureError,
+            StepInputDimensionalityError,
+        ) as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            content = WorkflowErrorResponse(
+                message=str(error.public_message),
+                error_type=error.__class__.__name__,
+                context=str(error.context),
+                inner_error_type=str(error.inner_error_type),
+                inner_error_message=str(error.inner_error),
+                blocks_errors=error.blocks_errors,
+            )
+            resp = JSONResponse(status_code=400, content=content.model_dump())
+        except DynamicBlockCodeError as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            content = _build_execution_error_response(error)
+            resp = JSONResponse(status_code=400, content=content.model_dump())
+        except (
+            WorkflowDefinitionError,
+            ReferenceTypeError,
+            RuntimeInputError,
+            InvalidInputTypeError,
+            OperationTypeNotRecognisedError,
+            DynamicBlockError,
+            InnerWorkflowCompositionCycleError,
+            InnerWorkflowInvalidStepEntryError,
+            InnerWorkflowNestingDepthError,
+            InnerWorkflowTotalCountError,
+            InnerWorkflowParameterBindingsError,
+            WorkflowExecutionEngineVersionError,
+            NotSupportedExecutionEngineError,
+        ) as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=400,
+                content={
+                    "message": error.public_message,
+                    "error_type": error.__class__.__name__,
+                    "context": error.context,
+                    "inner_error_type": error.inner_error_type,
+                    "inner_error_message": str(error.inner_error),
+                },
+            )
+        except (
+            ProcessesManagerInvalidPayload,
+            MalformedPayloadError,
+            MessageToBigError,
+        ) as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=400,
+                content={
+                    "message": error.public_message,
+                    "error_type": error.__class__.__name__,
+                    "inner_error_type": error.inner_error_type,
+                },
+            )
+        except (
+            RoboflowAPINotAuthorizedError,
+            ProcessesManagerAuthorisationError,
+            UnauthorizedModelAccessError,
+        ) as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=401,
+                content={
+                    "message": "Unauthorized access to roboflow API - check API key and make sure the key is valid for "
+                    "workspace you use. Visit https://docs.roboflow.com/api-reference/authentication#retrieve-an-api-key "
+                    "to learn how to retrieve one."
+                },
+            )
+        except PaymentRequiredError as error:
+            logger.warning("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=402,
+                content={
+                    "message": "Not enough credits to perform this request. Verify your workspace billing page."
+                },
+            )
+        except RoboflowAPIForbiddenError as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=403,
+                content={
+                    "message": "Unauthorized access to roboflow API - check API key and make sure the key is valid and "
+                    "have required scopes. Visit https://docs.roboflow.com/api-reference/authentication#retrieve-an-api-key "
+                    "to learn how to retrieve one."
+                },
+            )
+        except RoboflowAPIUsagePausedError as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=423,
+                content={
+                    "message": "Roboflow API usage is paused. Please contact your workspace administrator to re-enable api keys."
+                },
+            )
+        except (RoboflowAPINotNotFoundError, ModelNotFoundError) as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=404,
+                content={
+                    "message": "Requested Roboflow resource not found. Make sure that workspace, project or model "
+                    "you referred in request exists."
+                },
+            )
+        except ProcessesManagerNotFoundError as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=404,
+                content={
+                    "message": error.public_message,
+                    "error_type": error.__class__.__name__,
+                    "inner_error_type": error.inner_error_type,
+                },
+            )
+        except ModelPackageNegotiationError as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=500,
+                content={
+                    "message": f"Could not negotiate model package - {error}",
+                    "help_url": error.help_url,
+                },
+            )
+        except ModelDeploymentNotSupportedError as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=501,
+                content={"message": str(error)},
+            )
+        except (
+            InvalidEnvironmentVariableError,
+            WorkflowsInvalidEnvironmentValueError,
+            MissingServiceSecretError,
+            ServiceConfigurationError,
+            EnvironmentConfigurationError,
+            InvalidEnvVariable,
+            JetsonTypeResolutionError,
+            MissingDependencyError,
+            InvalidParameterError,
+        ) as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=500, content={"message": "Service misconfiguration."}
+            )
+        except (
+            PreProcessingError,
+            PostProcessingError,
+        ) as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=500,
+                content={
+                    "message": "Model configuration related to pre- or post-processing is invalid."
+                },
+            )
+        except ModelArtefactError as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=500, content={"message": "Model package is broken."}
+            )
+        except (
+            CannotInitialiseModelDueToInputSizeError,
+            ModelPackageRestrictedError,
+        ) as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=507,
+                content={
+                    "message": "Model loading failed due to restrictions of server configuration - "
+                    "usually due to excessive runtime memory requirement of the model (for instance "
+                    "caused by large input size).",
+                },
+            )
+        except ModelPackageAlternativesExhaustedError as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            inner_errors = error.alternatives_errors or []
+            if any(isinstance(e, ModelPackageRestrictedError) for e in inner_errors):
+                resp = JSONResponse(
+                    status_code=507,
+                    content={
+                        "message": "Model loading failed due to restrictions of server configuration - "
+                        "usually due to excessive runtime memory requirement of the model (for instance "
+                        "caused by large input size).",
+                        "help_url": error.help_url,
+                    },
+                )
+            else:
+                resp = JSONResponse(
+                    status_code=500,
+                    content={
+                        "message": f"Model loading failed: {error}",
+                        "help_url": error.help_url,
+                    },
+                )
+        except ModelLoadingError as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=500,
+                content={
+                    "message": f"Model loading failed: {error}",
+                    "help_url": error.help_url,
+                },
+            )
+        except (UntrustedFileError, FileHashSumMissmatch) as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=500,
+                content={
+                    "message": f"Issue with model package file: {error}",
+                    "help_url": error.help_url,
+                },
+            )
+        except ModelRetrievalError as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = _build_model_retrieval_error_response(error=error)
+        except OnnxProviderNotAvailable as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=501,
+                content={
+                    "message": "Could not find requested ONNX Runtime Provider. Check that you are using "
+                    "the correct docker image on a supported device."
+                },
+            )
+        except (
+            MalformedRoboflowAPIResponseError,
+            RoboflowAPIUnsuccessfulRequestError,
+            WorkspaceLoadError,
+            MalformedWorkflowResponseError,
+        ) as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=502,
+                content={"message": "Internal error. Request to Roboflow API failed."},
+            )
+        except InferenceModelNotFound as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=503,
+                content={"message": "Model is temporarily not ready - retry request."},
+                headers={"Retry-After": "1"},
+            )
+        except RoboflowAPIConnectionError as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=503,
+                content={
+                    "message": "Internal error. Could not connect to Roboflow API."
+                },
+            )
+        except ModelManagerLockAcquisitionError as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=503,
+                content={
+                    "message": "Could not acquire model manager lock due to other request performing "
+                    "blocking operation. Try again...."
+                },
+                headers={"Retry-After": "1"},
+            )
+        except RoboflowAPITimeoutError as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=504,
+                content={
+                    "message": "Timeout when attempting to connect to Roboflow API."
+                },
+            )
+        except (
+            ClientCausedStepExecutionError,
+            RuntimeLimitsCausedStepExecutionError,
+        ) as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            content = WorkflowErrorResponse(
+                message=str(error.public_message),
+                error_type=error.__class__.__name__,
+                context=str(error.context),
+                inner_error_type=str(error.inner_error_type),
+                inner_error_message=str(error.inner_error),
+                blocks_errors=[
+                    WorkflowBlockError(
+                        block_id=error.block_id,
+                    ),
+                ],
+                # Attached by the workflow-run route when `debug=True` and the run
+                # failed; carries logs of python blocks executed before the failure.
+                python_blocks_output_streams=getattr(
+                    error, "python_blocks_output_streams", None
+                ),
+                python_blocks_debug_traces=getattr(
+                    error, "python_blocks_debug_traces", None
+                ),
+            )
+            resp = JSONResponse(
+                status_code=error.status_code,
+                content=content.model_dump(),
+            )
+        except StepExecutionError as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            content = _build_execution_error_response(error)
+            resp = JSONResponse(
+                status_code=500,
+                content=content.model_dump(),
+            )
+        except WorkflowError as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=500,
+                content={
+                    "message": error.public_message,
+                    "error_type": error.__class__.__name__,
+                    "context": error.context,
+                    "inner_error_type": error.inner_error_type,
+                    "inner_error_message": str(error.inner_error),
+                    # Attached by the workflow-run route when `debug=True` and the
+                    # run failed; carries logs of python blocks executed before the
+                    # failure.
+                    "python_blocks_output_streams": getattr(
+                        error, "python_blocks_output_streams", None
+                    ),
+                    "python_blocks_debug_traces": getattr(
+                        error, "python_blocks_debug_traces", None
+                    ),
+                },
+            )
+        except (
+            ProcessesManagerClientError,
+            CommunicationProtocolError,
+        ) as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=500,
+                content={
+                    "message": error.public_message,
+                    "error_type": error.__class__.__name__,
+                    "inner_error_type": error.inner_error_type,
+                },
+            )
+        except WebRTCConfigurationError as error:
+            logger.error("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=400,
+                content={
+                    "message": str(error),
+                    "error_type": "WebRTCConfigurationError",
+                },
+            )
+        except CreditsExceededError as error:
+            logger.error("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=402,
+                content={
+                    "message": "Not enough credits to perform this request.",
+                    "error_type": "CreditsExceededError",
+                },
+            )
+        except WorkspaceStreamQuotaError as error:
+            logger.error("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=429,
+                content={
+                    "message": str(error),
+                    "error_type": "WorkspaceStreamQuotaError",
+                },
+            )
+        except FeatureDeprecatedError as error:
+            logger.warning("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(
+                status_code=410,
+                content={
+                    "message": str(error),
+                    "error_type": "FeatureDeprecatedError",
+                    **error.get_structured_public_error_details(),
+                },
+            )
+        except VLLMConnectionError as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = _build_vllm_connection_error_response(error)
+        except HTTPException:
+            raise
+        except Exception as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = JSONResponse(status_code=500, content={"message": "Internal error."})
+        return resp
 
     return wrapped_route
