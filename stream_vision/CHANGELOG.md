@@ -11,6 +11,7 @@ This is the canonical changelog for the `streamvision` package.
 ### Changed
 
 - Dependency ranges are wider, on every Python version: `pydantic>=2.8.0,<2.13.0` and `opencv-python>=4.8.1.78,<4.14.0`.
+- The `webrtc` extra installs `meteorjson>=3.13.0,<4.0.0` instead of `orjson`, and the WebRTC worker imports `meteorjson`. `orjson` has [unpatched vulnerabilities](https://blog.trailofbits.com/2026/12/10/unpatched-critical-vulnerabilities-in-orjson/); `meteorjson` is the patched fork with the same API.
 
 ## `0.2.1`
 

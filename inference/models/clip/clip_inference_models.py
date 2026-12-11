@@ -32,6 +32,7 @@ from inference.core.env import (
     DISABLED_INFERENCE_MODELS_BACKENDS,
     VALID_INFERENCE_MODELS_BACKENDS,
 )
+from inference.core.models.auto_model import AutoModel
 from inference.core.models.base import Model
 from inference.core.models.embeddings import (
     FEATURE_VECTOR_OUTPUT_TYPE,
@@ -48,7 +49,6 @@ from inference.usage_tracking.collector import usage_collector
 from inference.usage_tracking.decorator_helpers import (
     record_fixed_model_input_for_request,
 )
-from inference_models import AutoModel
 from inference_models.models.clip.clip_onnx import ClipOnnx
 from inference_models.models.clip.clip_pytorch import ClipTorch
 
