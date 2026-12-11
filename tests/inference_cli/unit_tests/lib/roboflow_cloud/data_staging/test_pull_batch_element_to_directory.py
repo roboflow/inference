@@ -7,6 +7,7 @@ without an extension). The fix uses `file_metadata.file_name` directly. These
 tests pin the corrected behavior for both the loose-file and archive branches.
 """
 
+import os
 from unittest.mock import MagicMock
 
 from inference_cli.lib.roboflow_cloud.data_staging import api_operations
@@ -24,6 +25,11 @@ def _file_metadata(file_name: str, download_url: str) -> FileMetadata:
 def _export_log_allowing_export() -> MagicMock:
     log = MagicMock()
     log.is_already_exported.return_value = False
+    log.reserve_local_path.side_effect = (
+        lambda file_metadata, target_directory: os.path.join(
+            target_directory, file_metadata.file_name
+        )
+    )
     return log
 
 
@@ -48,6 +54,7 @@ def test_pull_uses_metadata_file_name_not_url_basename_for_loose_files(
 
     assert pull_file.call_count == 1
     assert pull_file.call_args.kwargs["file_name"] == "my-image.jpg"
+    assert pull_file.call_args.kwargs["target_directory"] == str(tmp_path)
 
 
 def test_pull_uses_metadata_file_name_for_tar_gz_archive_branch(

@@ -1,3 +1,4 @@
+import hashlib
 import os
 import zipfile
 from pathlib import Path
@@ -2049,6 +2050,53 @@ def pp_ocrv6_small_rec_onnx_package() -> str:
         model_package_zip_url=PP_OCRV6_SMALL_REC_PACKAGE_URL,
         package_name="pp-ocrv6-rec-small",
     )
+
+
+# Stock MIT-licensed FastPlateOCR release assets, pinned by SHA-256 and renamed to
+# the Roboflow package layout (weights.onnx + plate_config.yaml).
+FAST_PLATE_OCR_RELEASE_URL = (
+    "https://github.com/ankandrew/cnn-ocr-lp/releases/download/arg-plates"
+)
+FAST_PLATE_OCR_PLATE_CONFIG_SHA256 = (
+    "0335c74a305173bb6f393efed0fde03cadeaa0b649ed8e19f431016d8232d0a6"
+)
+FAST_PLATE_OCR_WEIGHTS_SHA256 = {
+    "xs": "8031afb5fdc6b4d80462c9d542f1284ebd2cfddf5dbacd62609848d7e2855f44",
+    "s": "384bbbd2cea3ef54761d3df70822ef3a349ee1a112aeafddbe0e3ba06bc6e47b",
+}
+
+
+def _fast_plate_ocr_onnx_package(size: str) -> str:
+    package_dir = Path(MODELS_DIR) / f"fast-plate-ocr-{size}-v2-global-onnx"
+    files = {
+        "weights.onnx": (
+            f"cct_{size}_v2_global.onnx",
+            FAST_PLATE_OCR_WEIGHTS_SHA256[size],
+        ),
+        "plate_config.yaml": (
+            f"cct_{size}_v2_global_plate_config.yaml",
+            FAST_PLATE_OCR_PLATE_CONFIG_SHA256,
+        ),
+    }
+    for file_name, (release_name, expected_digest) in files.items():
+        file_path = package_dir / file_name
+        _download_if_not_exists(
+            file_path=str(file_path),
+            url=f"{FAST_PLATE_OCR_RELEASE_URL}/{release_name}",
+        )
+        digest = hashlib.sha256(file_path.read_bytes()).hexdigest()
+        assert digest == expected_digest, f"Unexpected digest of {file_path}"
+    return str(package_dir)
+
+
+@pytest.fixture(scope="module")
+def fast_plate_ocr_xs_v2_global_onnx_package() -> str:
+    return _fast_plate_ocr_onnx_package(size="xs")
+
+
+@pytest.fixture(scope="module")
+def fast_plate_ocr_s_v2_global_onnx_package() -> str:
+    return _fast_plate_ocr_onnx_package(size="s")
 
 
 @pytest.fixture(autouse=True)

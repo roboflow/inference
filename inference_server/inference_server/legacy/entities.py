@@ -615,6 +615,15 @@ class InstanceSegmentationInferenceRequest(ObjectDetectionInferenceRequest):
         examples=[0.5],
         description="The amount to tradeoff between 0='fast' and 1='accurate'",
     )
+    allow_reduced_mask_resolution: bool = Field(
+        default=False,
+        examples=[True],
+        description="Opt into mask_decode_mode and tradeoff_factor. Without this flag, "
+        "masks stay at image resolution. With it, boxes, polygon points and RLE masks "
+        "all use the selected mask grid, reported in image. original_image retains "
+        "the input dimensions and mask_metadata maps output coordinates back to the "
+        "input.",
+    )
     response_mask_format: Literal["polygon", "rle"] = Field(
         default="polygon",
         examples=["rle"],

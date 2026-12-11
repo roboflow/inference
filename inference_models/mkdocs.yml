@@ -72,6 +72,7 @@ nav:
           - TrOCR: models/trocr.md
           - GLM-OCR: models/glm-ocr.md
           - PP-OCRv6: models/pp-ocrv6.md
+          - FastPlateOCR: models/fast-plate-ocr.md
       - Oriented Object Detection:
           - RF-DETR: models/rfdetr-oriented-object-detection.md
       - Keypoint Detection:
