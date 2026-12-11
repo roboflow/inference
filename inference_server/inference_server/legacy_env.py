@@ -145,6 +145,9 @@ def _add_registry_ids_to_auto_negotiation_overrides() -> None:
         return
     if not isinstance(overrides, dict):
         return
+    # Imported here, not at module level: it pulls in inference_sdk, whose
+    # configuration reads the environment at import, so it must not load
+    # before apply_legacy_env has written the legacy aliases and defaults.
     from inference_server.registry_ids import registry_id_for
 
     completed = dict(overrides)
@@ -176,9 +179,10 @@ def apply_legacy_env() -> None:
     set while its new name is unset is copied to the new name with a warning;
     a flag alias propagates only a value that parses as true. A set
     ``VLLM_PROXY_ENABLED`` is rewritten to ``True`` or ``False`` with the
-    legacy spellings. Each ``MODELS_AUTO_NEGOTIATION_OVERRIDES`` entry is
-    repeated under the registry id of its model. Finally every
-    legacy default is applied to a new name that is still unset. Explicit
+    legacy spellings. Then every
+    legacy default is applied to a new name that is still unset. Finally each
+    ``MODELS_AUTO_NEGOTIATION_OVERRIDES`` entry is repeated under the registry
+    id of its model. Explicit
     values always win. Runs before any configuration module is imported and
     is safe to call more than once.
     """
@@ -189,7 +193,8 @@ def apply_legacy_env() -> None:
     _apply_aliases()
     _apply_flag_aliases()
     _normalize_vllm_proxy_flag()
-    _add_registry_ids_to_auto_negotiation_overrides()
 
     for name, value in LEGACY_DEFAULTS.items():
         os.environ.setdefault(name, value)
+    # last: it imports inference_sdk, which reads the environment at import
+    _add_registry_ids_to_auto_negotiation_overrides()
