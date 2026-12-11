@@ -99,6 +99,25 @@ def is_loaded_model_entry(entry: dict) -> bool:
     return is_loaded
 
 
+def is_loading_model_entry(entry: dict) -> bool:
+    """Tell whether one ``stats()["models"]`` entry describes a model still loading.
+
+    Args:
+        entry (dict): A single model entry as the gateway ``stats()`` reports it.
+
+    Returns:
+        True when the model has not finished loading, so the entry's model
+        metadata may be incomplete. False otherwise, including for an entry
+        that is not a dict.
+    """
+    if not isinstance(entry, dict) or entry.get("loaded"):
+        return False
+
+    is_loading = bool(entry.get("loading")) or entry.get("state") == "loading"
+
+    return is_loading
+
+
 def loaded_model_entries(models: dict) -> dict:
     """Keep the entries of a ``stats()["models"]`` dict that are loaded or loading.
 
