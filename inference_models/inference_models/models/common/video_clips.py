@@ -67,9 +67,16 @@ def resize_frame(frame: Frame, *, side: int, method: str) -> np.ndarray:
     return resized[0].permute(1, 2, 0).numpy()
 
 
-def sample_count(duration: float, rate: float, limit: int) -> int:
-    if duration * rate > limit + 1e-9:
-        raise VideoLimitError("Video exceeds the sampled frame limit.")
+def _window_limit_error(sampling: DenseClipSampling) -> VideoLimitError:
+    return VideoLimitError(
+        f"Video produces more than {sampling.max_clips:,} windows at stride "
+        f"{sampling.stride_frames} ({sampling.clip_frames} frames per window)."
+    )
+
+
+def sample_count(duration: float, rate: float, sampling: DenseClipSampling) -> int:
+    if duration * rate > sampling.max_frames + 1e-9:
+        raise _window_limit_error(sampling)
     return max(1, math.ceil(duration * rate - 1e-9))
 
 
@@ -154,17 +161,19 @@ class DenseClipWindows:
                 )
             self._ensure_within_duration(time)
             if index >= MAX_SOURCE_FRAMES:
-                raise VideoLimitError("Video exceeds the source frame limit.")
+                raise VideoLimitError(
+                    f"Video exceeds the limit of {MAX_SOURCE_FRAMES:,} source frames."
+                )
             self.edges.append(time)
             self.frame_count += 1
             if rate is None:
                 end = index + 1
             else:
                 if time * rate >= sampling.max_frames:
-                    raise VideoLimitError("Video exceeds the sampled frame limit.")
+                    raise _window_limit_error(sampling)
                 end = math.floor(time * rate + 1e-9) + 1
             if end > sampling.max_frames:
-                raise VideoLimitError("Video exceeds the sampled frame limit.")
+                raise _window_limit_error(sampling)
             pixel = None
             if sampled < end:
                 pixel = resize_frame(
@@ -182,7 +191,7 @@ class DenseClipWindows:
             self._ensure_within_duration(end)
             self.edges.append(end)
             if rate is not None:
-                count = sample_count(end, rate, sampling.max_frames)
+                count = sample_count(end, rate, sampling)
                 if count > sampled:
                     if pixel is None:
                         pixel = resize_frame(

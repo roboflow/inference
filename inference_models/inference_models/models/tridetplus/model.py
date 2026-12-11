@@ -383,8 +383,15 @@ class TriDetPlus(ActionRecognitionModel):
             )
         sampling = self.video_sampling.dense_clips
         frames, stride = sampling.clip_frames, sampling.stride_frames
-        if len(features) > sampling.max_clips or len(edges) > MAX_SOURCE_FRAMES + 1:
-            raise VideoLimitError("Video exceeds the feature-step limit.")
+        if len(features) > sampling.max_clips:
+            raise VideoLimitError(
+                f"Video produces {len(features):,} windows at stride {stride}. "
+                f"Whole-video inference supports up to {sampling.max_clips:,}."
+            )
+        if len(edges) > MAX_SOURCE_FRAMES + 1:
+            raise VideoLimitError(
+                f"Video exceeds the limit of {MAX_SOURCE_FRAMES:,} source frames."
+            )
         edges = np.asarray(edges, dtype=np.float64)
         if (
             edges.ndim != 1
@@ -396,7 +403,7 @@ class TriDetPlus(ActionRecognitionModel):
             raise ModelInputError("Features and source-frame boundaries do not align.")
         sampled_edges = edges
         if sampling.sample_fps is not None and len(edges) >= 2:
-            count = sample_count(edges[-1], sampling.sample_fps, sampling.max_frames)
+            count = sample_count(edges[-1], sampling.sample_fps, sampling)
             sampled_edges = np.append(np.arange(count) / sampling.sample_fps, edges[-1])
         if len(sampled_edges) > sampling.max_frames + 1 or len(features) != max(
             0, 1 + (len(sampled_edges) - 1 - frames) // stride
