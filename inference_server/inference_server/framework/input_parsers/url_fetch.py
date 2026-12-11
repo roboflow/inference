@@ -24,6 +24,7 @@ logger = logging.getLogger(__name__)
 URL_FETCH_TIMEOUT_S = 10
 URL_FETCH_MAX_BYTES = 50 * 1024 * 1024  # 50 MB
 _CHUNK_BYTES = 64 * 1024
+_MAX_HEADER_LINE_BYTES = 64 * 1024
 _REDIRECT_STATUSES = frozenset((301, 302, 303, 307, 308))
 _extract_domain = tldextract.TLDExtract(suffix_list_urls=())
 
@@ -44,6 +45,27 @@ class DestinationPolicy:
     validate_redirect: Optional[
         Callable[[str], tuple[Optional[str], Optional[Response]]]
     ] = None
+
+
+def _is_redirect(resp, destination_policy: Optional[DestinationPolicy]) -> bool:
+    if resp.status not in _REDIRECT_STATUSES:
+        return False
+    if destination_policy is None:
+        return True
+    if "location" not in resp.headers:
+        return False
+
+    return bool(resp.headers["location"]) or (
+        destination_policy.validate_redirect is not None
+    )
+
+
+def _fetch_attempts(destination_policy: Optional[DestinationPolicy]) -> int:
+    redirects = configuration.MAX_IMAGE_URL_REDIRECTS
+    if destination_policy is not None and destination_policy.validate_redirect is None:
+        redirects = max(redirects, 0)
+
+    return redirects + 1
 
 
 async def fetch_images_from_urls(
@@ -251,9 +273,12 @@ async def fetch_image_from_url(
             resolver=_PinnedResolver(pinned), use_dns_cache=False
         )
         async with aiohttp.ClientSession(
-            timeout=timeout, connector=connector
+            timeout=timeout,
+            connector=connector,
+            max_line_size=_MAX_HEADER_LINE_BYTES,
+            max_field_size=_MAX_HEADER_LINE_BYTES,
         ) as session:
-            for _ in range(configuration.MAX_IMAGE_URL_REDIRECTS + 1):
+            for _ in range(_fetch_attempts(destination_policy)):
                 validated, destination_error = await _ensure_destination_allowed(
                     current, destination_policy=destination_policy
                 )
@@ -263,8 +288,8 @@ async def fetch_image_from_url(
                 host, addresses = validated
                 pinned[host] = addresses
                 async with session.get(current, allow_redirects=False) as resp:
-                    if resp.status in _REDIRECT_STATUSES:
-                        location = resp.headers.get("location")
+                    location = resp.headers.get("location")
+                    if _is_redirect(resp, destination_policy):
                         if not location:
                             return None, error_response(
                                 502,
@@ -282,7 +307,9 @@ async def fetch_image_from_url(
                             if redirect_error is not None:
                                 return None, redirect_error
                         continue
-                    if resp.status != 200:
+                    if resp.status != 200 and (
+                        destination_policy is None or resp.status >= 400
+                    ):
                         status_error = error_response(
                             502,
                             "URL_FETCH_FAILED",
@@ -382,9 +409,12 @@ async def fetch_to_sink(
             resolver=_PinnedResolver(pinned), use_dns_cache=False
         )
         async with aiohttp.ClientSession(
-            timeout=timeout, connector=connector
+            timeout=timeout,
+            connector=connector,
+            max_line_size=_MAX_HEADER_LINE_BYTES,
+            max_field_size=_MAX_HEADER_LINE_BYTES,
         ) as session:
-            for _ in range(configuration.MAX_IMAGE_URL_REDIRECTS + 1):
+            for _ in range(_fetch_attempts(destination_policy)):
                 validated, destination_error = await _ensure_destination_allowed(
                     current, destination_policy=destination_policy
                 )
@@ -394,8 +424,8 @@ async def fetch_to_sink(
                 host, addresses = validated
                 pinned[host] = addresses
                 async with session.get(current, allow_redirects=False) as resp:
-                    if resp.status in _REDIRECT_STATUSES:
-                        location = resp.headers.get("location")
+                    location = resp.headers.get("location")
+                    if _is_redirect(resp, destination_policy):
                         if not location:
                             return error_response(
                                 502, "URL_FETCH_FAILED", "fetching URL failed"
@@ -411,7 +441,9 @@ async def fetch_to_sink(
                             if redirect_error is not None:
                                 return redirect_error
                         continue
-                    if resp.status != 200:
+                    if resp.status != 200 and (
+                        destination_policy is None or resp.status >= 400
+                    ):
                         return error_response(
                             502,
                             "URL_FETCH_FAILED",

@@ -322,7 +322,7 @@ LEGACY_ANSWERS = {
         {**WITHOUT_FQDN, **VALIDATING},
     ),
     "dns-failure": (400, f"{PREFIX}{URL_FETCH}", {}),
-    "redirect-without-location": (400, f"{PREFIX}{URL_FETCH}", {}),
+    "redirect-without-location": (400, f"{PREFIX}Data is not image.", {}),
     "upstream-status": (400, f"{PREFIX}{URL_FETCH}", {}),
     "redirect-limit": (400, f"{PREFIX}{URL_FETCH}", {}),
     "timeout": (400, f"{PREFIX}{URL_FETCH}", {}),

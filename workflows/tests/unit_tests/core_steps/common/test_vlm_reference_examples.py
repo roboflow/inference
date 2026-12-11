@@ -47,8 +47,14 @@ from roboflow_workflows.core_steps.common.vlm_reference_examples import (
 from roboflow_workflows.core_steps.models.foundation.google_gemini.v6 import (
     BlockManifest as GeminiManifest,
 )
+from roboflow_workflows.core_steps.models.foundation.google_gemini.v7 import (
+    BlockManifest as GeminiV7Manifest,
+)
 from roboflow_workflows.core_steps.models.foundation.openai.v7 import (
     BlockManifest as OpenAIManifest,
+)
+from roboflow_workflows.core_steps.models.foundation.openai.v8 import (
+    BlockManifest as OpenAIV8Manifest,
 )
 from roboflow_workflows.errors import RuntimeInputError
 from roboflow_workflows.prototypes.image_codec import (
@@ -285,8 +291,20 @@ def test_validate_reference_examples_refuses_selectors_inside_an_example(
         )
 
 
-@pytest.mark.parametrize("manifest", [GeminiManifest, OpenAIManifest])
-def test_manifest_schema_describes_the_examples_and_their_limit(manifest) -> None:
+# The versions that shipped in `roboflow-workflows` 0.5.0 and older ones that
+# read reference examples. Workflows pin them, so their parser stays as it was.
+SHIPPED_MANIFESTS = [
+    (GeminiManifest, "roboflow_core/google_gemini@v6"),
+    (GeminiV7Manifest, "roboflow_core/google_gemini@v7"),
+    (OpenAIManifest, "roboflow_core/open_ai@v7"),
+    (OpenAIV8Manifest, "roboflow_core/open_ai@v8"),
+]
+
+
+@pytest.mark.parametrize("manifest, block_type", SHIPPED_MANIFESTS)
+def test_manifest_schema_describes_the_examples_and_their_limit(
+    manifest, block_type
+) -> None:
     # when
     schema = manifest.model_json_schema()
 
@@ -299,6 +317,78 @@ def test_manifest_schema_describes_the_examples_and_their_limit(manifest) -> Non
     assert sorted(example["required"]) == ["annotations", "image"]
     annotation = schema["$defs"]["ReferenceAnnotation"]
     assert sorted(annotation["required"]) == ["class", "height", "width", "x", "y"]
+    assert "obb" not in annotation["properties"]
+    assert "anyOf" not in annotation
+
+
+FOUR_CORNER_OBBS = [
+    [[40, 40], [60, 40], [60, 60], [40, 60]],
+    [40, 40, 60, 40, 60, 60, 40, 60],
+]
+
+
+@pytest.mark.parametrize("obb", FOUR_CORNER_OBBS)
+@pytest.mark.parametrize("manifest, block_type", SHIPPED_MANIFESTS)
+def test_shipped_manifests_use_the_horizontal_box_of_an_annotation_with_an_extra_obb(
+    manifest, block_type, obb
+) -> None:
+    # given: `obb` is the native box of a newer version here, and four corners in
+    # this workflow. A pinned block never read it, so it is still ignored.
+    annotation = {"x": 50, "y": 50, "width": 40, "height": 20, "class": "cat"}
+
+    # when
+    result = manifest.model_validate(
+        {
+            "type": block_type,
+            "name": "vlm",
+            "images": "$inputs.image",
+            "task_type": "object-detection",
+            "classes": ["cat"],
+            "reference_examples": [_example(annotations=[{**annotation, "obb": obb}])],
+        }
+    )
+
+    # then
+    (parsed,) = result.reference_examples[0].annotations
+    assert (parsed.x, parsed.y, parsed.width, parsed.height) == (50, 50, 40, 20)
+    assert parsed.class_name == "cat"
+    assert not hasattr(parsed, "obb")
+
+
+@pytest.mark.parametrize("obb", FOUR_CORNER_OBBS)
+def test_validate_reference_examples_ignores_an_extra_obb_by_default(obb) -> None:
+    # given
+    annotation = {"x": 50, "y": 50, "width": 40, "height": 20, "class": "cat"}
+
+    # when
+    result = validate_reference_examples(
+        [_example(annotations=[{**annotation, "obb": obb}])],
+        task_type="object-detection",
+        labels=["cat"],
+    )
+
+    # then
+    (parsed,) = result[0].annotations
+    assert (parsed.x, parsed.y, parsed.width, parsed.height) == (50, 50, 40, 20)
+    assert not hasattr(parsed, "obb")
+
+
+def test_validate_reference_examples_does_not_read_oriented_examples_by_default() -> (
+    None
+):
+    # given: a block version that does not run oriented object detection
+    example = _example(annotations=[{"class": "cat", "obb": [100, 50, 60, 20, 0.5]}])
+
+    # when
+    with pytest.raises(ValueError) as error:
+        validate_reference_examples(
+            [example], task_type="oriented-object-detection", labels=["cat"]
+        )
+
+    # then
+    assert "only supported for the object-detection and keypoint-detection" in str(
+        error.value
+    )
 
 
 @pytest.mark.parametrize(
