@@ -1665,7 +1665,7 @@ class DataExportLog:
         if self._logged_path2metadata_key.get(logged_path_key) != metadata_key:
             return None
 
-        logged_directory = os.path.dirname(os.path.abspath(logged_path))
+        logged_directory = os.path.dirname(logged_path) or os.curdir
         if _is_same_directory(
             first_directory=logged_directory, second_directory=target_directory
         ):
@@ -1885,11 +1885,8 @@ def _claim_path_key(path: str) -> str:
 
 
 def _is_same_directory(first_directory: str, second_directory: str) -> bool:
-    # Spelling decides only when it is exactly the same: directories differing
-    # in case are two directories on case-sensitive file systems. Otherwise the
-    # file system tells whether both lead to one existing directory.
-    first_directory_key = _exact_path_key(path=first_directory)
-    if first_directory_key == _exact_path_key(path=second_directory):
+    # Windows normcase folds names even in directories with case sensitivity enabled.
+    if first_directory == second_directory:
         return True
 
     try:

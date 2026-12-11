@@ -1378,8 +1378,11 @@ def test_export_part_rerun_follows_the_file_system_for_legacy_unicode_variant_pa
     _assert_both_tables_intact(target_directory=tmp_path)
 
 
+@pytest.mark.parametrize("fold_path_case", [False, True], ids=["native", "case-folded"])
 def test_export_part_override_writes_the_requested_copy_of_an_export_directory(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    fold_path_case: bool,
 ) -> None:
     # A copied export keeps a log of absolute paths into the original directory.
     downloads = _install_fakes(
@@ -1395,10 +1398,15 @@ def test_export_part_override_writes_the_requested_copy_of_an_export_directory(
     is_copy = _is_case_sensitive(directory=tmp_path)
     if is_copy:
         shutil.copytree(original_directory, copied_directory)
-    for directory in {original_directory, copied_directory}:
+    for directory in (original_directory, copied_directory):
         for path in (directory / PART_NAME).iterdir():
             path.write_bytes(b"stale")
     downloads.requested_urls.clear()
+
+    if fold_path_case:
+        # Windows folds path case even when the filesystem distinguishes the names.
+        normcase = os.path.normcase
+        monkeypatch.setattr(os.path, "normcase", lambda path: normcase(path).lower())
 
     _export_part(target_directory=copied_directory, override_existing=True)
 
