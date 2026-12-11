@@ -516,6 +516,10 @@ from inference_server.framework.input_parsers.url_fetch import (  # noqa: E402
     URL_FETCH_TIMEOUT_S,
 )
 from inference_server.framework.model_stat import _TtlLruCache  # noqa: E402
+from inference_server.hosted.assume_identity import (  # noqa: E402
+    ENFORCE_CREDITS_VERIFICATION_HEADER,
+)
+from inference_server.hosted.common import service_secret_is_valid  # noqa: E402
 from inference_server.legacy import bridge as legacy_bridge  # noqa: E402
 from inference_server.legacy.bridge import LoopBridge  # noqa: E402
 from inference_server.legacy.errors import (  # noqa: E402
@@ -903,13 +907,16 @@ class ServerRoboflowPlatformClient:
         countinference: Optional[bool] = None,
         service_secret: Optional[str] = None,
     ) -> Optional[Dict[str, str]]:
-        if configuration.ROBOFLOW_INTERNAL_SERVICE_SECRET:
-            return self.build_api_headers(
-                explicit_headers={
-                    "X-Roboflow-Internal-Service-Secret": configuration.ROBOFLOW_INTERNAL_SERVICE_SECRET
-                }
-            )
-        return self.build_api_headers()
+        headers = {}
+        if configuration.ENFORCE_CREDITS_VERIFICATION and not (
+            countinference is False and service_secret_is_valid(service_secret)
+        ):
+            headers[ENFORCE_CREDITS_VERIFICATION_HEADER] = "true"
+        weights_provider_headers = platform_http.build_platform_service_headers(
+            explicit_headers=headers
+        )
+
+        return weights_provider_headers
 
     def wrap_url(self, url: str) -> str:
         return platform_http.wrap_url(url)
@@ -1504,11 +1511,28 @@ def _workflow_fetch_failure(status_code: int) -> LegacyHTTPError:
     return LegacyHTTPError(status_code, message)
 
 
-_PLATFORM_UNREACHABLE_CAUSES = (
-    requests.exceptions.ConnectionError,
-    ConnectionError,
-    requests.exceptions.Timeout,
-)
+_sleep = time.sleep
+
+
+def _is_platform_unavailable(cause: Optional[BaseException]) -> bool:
+    if isinstance(cause, requests.exceptions.HTTPError):
+        return cause.response is not None and 500 <= cause.response.status_code < 600
+
+    return isinstance(cause, platform_http.PLATFORM_UNREACHABLE_CAUSES)
+
+
+def _request_workflow_definition(url: str) -> requests.Response:
+    response = platform_http.retry_transient_platform_failures(
+        lambda: _platform_request(
+            "get",
+            PLATFORM_CLIENT.wrap_url(url),
+            headers=PLATFORM_CLIENT.build_api_headers(),
+            timeout=API_REQUEST_TIMEOUT_S,
+        ),
+        sleep=_sleep,
+    )
+
+    return response
 
 
 def _fetch_workflow_response(
@@ -1530,14 +1554,11 @@ def _fetch_workflow_response(
         url=f"{configuration.API_BASE_URL.rstrip('/')}/{workspace_id}/workflows/{workflow_id}",
         params=params,
     )
-    response = _platform_request(
-        "get",
-        PLATFORM_CLIENT.wrap_url(url),
-        headers=PLATFORM_CLIENT.build_api_headers(),
-        timeout=API_REQUEST_TIMEOUT_S,
-    )
+    response = _request_workflow_definition(url)
     if not _is_successful(response):
-        raise _workflow_fetch_failure(response.status_code)
+        raise _workflow_fetch_failure(response.status_code) from (
+            requests.exceptions.HTTPError(response=response)
+        )
     try:
         payload = response.json()
     except ValueError as error:
@@ -1562,7 +1583,7 @@ def _fetch_workflow_response_with_file_cache(
     except LegacyHTTPError as error:
         if (
             not configuration.USE_FILE_CACHE_FOR_WORKFLOWS_DEFINITIONS
-            or not isinstance(error.__cause__, _PLATFORM_UNREACHABLE_CAUSES)
+            or not _is_platform_unavailable(error.__cause__)
         ):
             raise
         cached_response = definition_cache.load_definition(
@@ -1617,9 +1638,11 @@ def get_workflow_specification(
     use_cache: bool = True,
     workflow_version_id: Optional[str] = None,
 ) -> dict:
-    cache_key = (
-        f"workflow_definition:{workspace_id}:{workflow_id}:{workflow_version_id}:"
-        f"{sha256((api_key or '').encode()).hexdigest()}"
+    cache_key = definition_cache.ephemeral_cache_key(
+        workspace_id,
+        workflow_id,
+        api_key=api_key,
+        workflow_version_id=workflow_version_id,
     )
     if use_cache:
         cached = _try_read_definition_cache(cache_key)

@@ -1,17 +1,21 @@
 import asyncio
 from types import SimpleNamespace
-from typing import List
+from typing import List, Optional
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
+from prometheus_client import REGISTRY
+from prometheus_client.registry import CollectorRegistry
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import PlainTextResponse, StreamingResponse
 from starlette.routing import Route
 
 from inference.core.interfaces.http.middlewares.concurrency_limit import (
+    ConcurrencyLimitMetrics,
     ConcurrencyLimitMiddleware,
+    get_default_metrics,
 )
 
 LIMIT = 2
@@ -27,7 +31,12 @@ class Gate:
         self.release = asyncio.Event()
 
 
-def build_app(gate: Gate, queue_timeout: float, limit: int = LIMIT):
+def build_app(
+    gate: Gate,
+    queue_timeout: float,
+    limit: int = LIMIT,
+    metrics: Optional[ConcurrencyLimitMetrics] = None,
+):
     async def hold(request: Request):
         gate.entered.release()
         await gate.release.wait()
@@ -60,7 +69,10 @@ def build_app(gate: Gate, queue_timeout: float, limit: int = LIMIT):
     ]
     inner = Starlette(routes=routes)
     middleware = ConcurrencyLimitMiddleware(
-        inner, max_concurrent_requests=limit, queue_timeout=queue_timeout
+        inner,
+        max_concurrent_requests=limit,
+        queue_timeout=queue_timeout,
+        metrics=metrics,
     )
 
     return middleware
@@ -407,3 +419,171 @@ def test_metrics_middleware_runs_before_auth_and_limiter(monkeypatch) -> None:
     classes = [m.cls for m in interface.app.user_middleware]
     assert classes[0] is _MetricsMarker
     assert classes[1] is ConcurrencyLimitMiddleware
+
+
+def sample(registry: CollectorRegistry, name: str, **labels: str) -> float:
+    value = registry.get_sample_value(name, labels)
+
+    return 0.0 if value is None else value
+
+
+async def wait_until_queued(registry: CollectorRegistry, count: int) -> None:
+    for _ in range(100):
+        if sample(registry, "inference_requests_queued") == count:
+            return None
+
+        await asyncio.sleep(0.01)
+
+    raise AssertionError(f"never saw {count} queued requests")
+
+
+def test_metrics_export_zero_for_every_outcome_and_reason() -> None:
+    registry = CollectorRegistry()
+    ConcurrencyLimitMetrics(registry)
+
+    for outcome in ("acquired", "rejected", "cancelled"):
+        count = registry.get_sample_value(
+            "inference_request_queue_wait_seconds_count", {"outcome": outcome}
+        )
+        assert count == 0
+    for reason in ("queue_timeout", "queue_disabled"):
+        rejected = registry.get_sample_value(
+            "inference_requests_rejected_total", {"reason": reason}
+        )
+        assert rejected == 0
+
+
+def test_default_metrics_are_shared_in_global_registry() -> None:
+    first = build_app(Gate(), queue_timeout=0)
+    second = build_app(Gate(), queue_timeout=0, limit=5)
+
+    assert first._metrics is second._metrics is get_default_metrics()
+    assert REGISTRY.get_sample_value("inference_concurrency_limit") == 5
+
+
+@pytest.mark.asyncio
+async def test_metrics_track_queued_and_in_flight_requests() -> None:
+    registry = CollectorRegistry()
+    gate = Gate()
+    app = build_app(gate, queue_timeout=5, metrics=ConcurrencyLimitMetrics(registry))
+    async with client_for(app) as client:
+        tasks = await fill_slots(client, gate, LIMIT)
+        queued = asyncio.ensure_future(client.get("/quick"))
+        await wait_until_queued(registry, count=1)
+
+        assert sample(registry, "inference_concurrency_limit") == LIMIT
+        assert sample(registry, "inference_requests_in_flight") == LIMIT
+
+        gate.release.set()
+        await asyncio.gather(queued, *tasks)
+
+    assert sample(registry, "inference_requests_queued") == 0
+    assert sample(registry, "inference_requests_in_flight") == 0
+    assert (
+        sample(
+            registry,
+            "inference_request_queue_wait_seconds_count",
+            outcome="acquired",
+        )
+        == LIMIT + 1
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "queue_timeout, reason", [(0.05, "queue_timeout"), (0, "queue_disabled")]
+)
+async def test_metrics_count_rejections(queue_timeout: float, reason: str) -> None:
+    registry = CollectorRegistry()
+    gate = Gate()
+    app = build_app(
+        gate, queue_timeout=queue_timeout, metrics=ConcurrencyLimitMetrics(registry)
+    )
+    async with client_for(app) as client:
+        tasks = await fill_slots(client, gate, LIMIT)
+
+        rejected = await client.get("/quick")
+
+        gate.release.set()
+        await asyncio.gather(*tasks)
+
+    assert rejected.status_code == 503
+    assert sample(registry, "inference_requests_rejected_total", reason=reason) == 1
+    assert (
+        sample(
+            registry,
+            "inference_request_queue_wait_seconds_count",
+            outcome="rejected",
+        )
+        == 1
+    )
+    assert sample(registry, "inference_requests_queued") == 0
+
+
+@pytest.mark.asyncio
+async def test_metrics_record_waiter_cancelled_while_queued() -> None:
+    registry = CollectorRegistry()
+    gate = Gate()
+    app = build_app(gate, queue_timeout=5, metrics=ConcurrencyLimitMetrics(registry))
+    async with client_for(app) as client:
+        tasks = await fill_slots(client, gate, LIMIT)
+        waiter = asyncio.ensure_future(run_asgi(app, "/quick"))
+        await wait_until_queued(registry, count=1)
+
+        waiter.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiter
+
+        gate.release.set()
+        await asyncio.gather(*tasks)
+
+    assert sample(registry, "inference_requests_queued") == 0
+    assert (
+        sample(
+            registry,
+            "inference_request_queue_wait_seconds_count",
+            outcome="cancelled",
+        )
+        == 1
+    )
+
+
+@pytest.mark.asyncio
+async def test_metrics_release_in_flight_when_app_raises() -> None:
+    registry = CollectorRegistry()
+    app = build_app(Gate(), queue_timeout=0, metrics=ConcurrencyLimitMetrics(registry))
+    async with client_for(app) as client:
+        response = await client.get("/boom")
+
+    assert response.status_code == 500
+    assert sample(registry, "inference_requests_in_flight") == 0
+
+
+@pytest.mark.asyncio
+async def test_metrics_count_queued_only_when_no_slot_is_free(monkeypatch) -> None:
+    registry = CollectorRegistry()
+    metrics = ConcurrencyLimitMetrics(registry)
+    queued_increments = []
+    original_inc = metrics.queued.inc
+
+    def counting_inc(*args, **kwargs):
+        queued_increments.append(sample(registry, "inference_requests_in_flight"))
+        return original_inc(*args, **kwargs)
+
+    monkeypatch.setattr(metrics.queued, "inc", counting_inc)
+    gate = Gate()
+    app = build_app(gate, queue_timeout=5, metrics=metrics)
+    async with client_for(app) as client:
+        tasks = await fill_slots(client, gate, LIMIT)
+
+        assert queued_increments == []
+        assert sample(registry, "inference_requests_in_flight") == LIMIT
+
+        waiter = asyncio.ensure_future(client.get("/quick"))
+        await wait_until_queued(registry, count=1)
+        gate.release.set()
+        responses = await asyncio.gather(waiter, *tasks)
+
+    assert [r.status_code for r in responses] == [200] * (LIMIT + 1)
+    assert queued_increments == [LIMIT]
+    assert sample(registry, "inference_requests_queued") == 0
