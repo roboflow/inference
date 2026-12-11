@@ -1,6 +1,12 @@
 imagePullSecrets:
   - name: registry-credentials
 
+envFrom:
+  - secretRef:
+      name: inference-secrets
+  - configMapRef:
+      name: inference-config
+
 serviceAccount:
   annotations:
     example.com/role: inference
@@ -22,6 +28,19 @@ securityContext:
   capabilities:
     drop:
       - ALL
+
+volumes:
+  - name: tmp
+    emptyDir: {}
+  - name: model-cache
+    persistentVolumeClaim:
+      claimName: inference-model-cache
+
+volumeMounts:
+  - name: tmp
+    mountPath: /tmp
+  - name: model-cache
+    mountPath: /tmp/cache
 
 ingress:
   enabled: true
