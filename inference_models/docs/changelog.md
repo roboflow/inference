@@ -16,6 +16,13 @@
 
 ### Added
 
+- `TRTCudaGraphCache(graphs_per_shape=...)` and the `AUTO_CUDA_GRAPHS_PER_SHAPE_FOR_TRT_BACKEND`
+  environment variable (default `1`). With a value above 1, a TensorRT call that splits its input into
+  chunks - it carries more images than the engine accepts in one batch - queues the chunks on up to that
+  many CUDA graphs of the same shape, each with its own execution context, stream and buffers, and waits
+  for them together. With `1` the chunks run one after another on one graph, as before. Each extra graph
+  takes VRAM for its execution context and buffers. See
+  [Using CUDA Graphs](how-to/use-cuda-graphs.md#sending-several-images-to-a-fixed-batch-engine).
 - Python 3.14 support (`requires-python` is now `>=3.11,<3.15`). The `pycuda` and TensorRT pins below are gated on `python_version >= '3.14'`, so they resolve as before on Python 3.11-3.13. `uv.lock` keeps the previous versions for Python 3.11-3.13, with one exception that was never installable: `onnx-cu12` on Linux aarch64 (`onnxruntime-gpu` has no aarch64 wheels).
   - `onnxruntime` (`onnx-cpu`) is now `>=1.15.1,<1.28.0` (was `<1.23.0`) and `onnxruntime-gpu` (`onnx-cu12`) is `>=1.17.0,<1.27.0` (was `<1.23.0`) on every Python version. 1.24.1 is the first release with Python 3.14 wheels. The PyPI `onnxruntime-gpu` wheel is a CUDA 12.8 build for 1.24.1-1.26.x and a CUDA 13 build from 1.27.0 on. `onnxruntime` 1.28.0 and newer fail to load YOLACT ONNX packages (`ShapeInferenceError` on node `Add_244`). Installs without the lockfile can now pick these releases on Python 3.11-3.13 too.
   - `scikit-image` is now `>=0.24.0,<0.27.0` (was `<0.26.0`) and `pybase64` is `>=1.0.0,<2.0.0` (was `~=1.0.0`) on every Python version. Python 3.14 wheels start at `scikit-image` 0.26.0 and `pybase64` 1.4.2, so installs without the lockfile can now pick those releases on Python 3.11-3.13 too.

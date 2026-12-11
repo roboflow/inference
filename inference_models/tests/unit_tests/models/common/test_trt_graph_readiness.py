@@ -46,6 +46,9 @@ class _Context:
 
     def execute_async_v3(self, *, stream_handle):
         assert torch.cuda.current_stream().cuda_stream == stream_handle
+        if self.engine.busy_cycles:
+            # Keep the stream busy before the outputs are written.
+            torch.cuda._sleep(self.engine.busy_cycles)
         source = self.engine.tensors[self.addresses["images"]]
         for name in ("dets", "labels"):
             destination = self.engine.tensors[self.addresses[name]]
@@ -56,6 +59,7 @@ class _Context:
 class _Engine:
     def __init__(self):
         self.tensors = {}
+        self.busy_cycles = 0
 
     def create_execution_context(self):
         context = _Context(self)
@@ -256,3 +260,113 @@ def test_graph_disabled_preserves_scheduler_readiness(graph_runtime):
     )
     for result in results:
         torch.testing.assert_close(result, torch.full_like(result, 74.0))
+
+
+def _graph_states(cache, tensor):
+    first_graph_state = cache[((1, *tensor.shape[1:]), tensor.dtype, tensor.device)]
+    graph_states = [first_graph_state, *first_graph_state.replicas]
+
+    return graph_states
+
+
+@pytest.mark.parametrize("graphs_per_shape", [1, 3], ids=["single-graph", "pool"])
+def test_fixed_batch_engine_returns_the_result_of_each_image(
+    graph_runtime, graphs_per_shape
+):
+    runtime, engine = graph_runtime
+    caller_stream = torch.cuda.Stream()
+    values = torch.arange(1, 8, dtype=torch.float32, device="cuda")
+    tensor = values.reshape(7, 1, 1, 1).expand(7, 3, 4, 4).contiguous()
+    cache = runtime.TRTCudaGraphCache(capacity=1, graphs_per_shape=graphs_per_shape)
+    torch.cuda.synchronize()
+
+    # The first call captures the graphs, the second one only replays them.
+    for _ in range(2):
+        results = _infer(
+            runtime, engine, tensor, stream=caller_stream, cache=cache, synchronize=True
+        )
+        for result in results:
+            torch.testing.assert_close(result, tensor * 2)
+
+    graph_states = _graph_states(cache, tensor)
+    assert cache.get_current_size() == 1
+    assert len(graph_states) == graphs_per_shape
+    graph_streams = {state.cuda_stream.cuda_stream for state in graph_states}
+    assert len(graph_streams) == graphs_per_shape
+
+
+def test_pooled_results_are_read_after_every_graph_has_finished(graph_runtime):
+    runtime, engine = graph_runtime
+    # Every engine execution keeps its stream busy before it writes its outputs,
+    # so results read before the graphs finish would not hold them yet.
+    engine.busy_cycles = 20_000_000
+    caller_stream = torch.cuda.Stream()
+    cache = runtime.TRTCudaGraphCache(capacity=1, graphs_per_shape=3)
+
+    # The second call replays warm graphs with other values, so results left
+    # over from the first call cannot pass for its own.
+    for first_value in (1, 101):
+        values = torch.arange(
+            first_value, first_value + 7, dtype=torch.float32, device="cuda"
+        )
+        tensor = values.reshape(7, 1, 1, 1).expand(7, 3, 4, 4).contiguous()
+        # The input is produced on another stream than the one of the call.
+        torch.cuda.synchronize()
+        results = _infer(
+            runtime, engine, tensor, stream=caller_stream, cache=cache, synchronize=True
+        )
+        for result in results:
+            torch.testing.assert_close(result, tensor * 2)
+
+
+@pytest.mark.parametrize("warm_cache", [False, True], ids=["capture", "replay"])
+def test_pooled_graphs_wait_for_asynchronous_input(graph_runtime, warm_cache):
+    runtime, engine = graph_runtime
+    caller_stream = torch.cuda.Stream()
+    producer_stream = torch.cuda.Stream()
+    scheduler = _scheduler(stream=caller_stream)
+    tensor = torch.full((6, 3, 4, 4), -113.0, device="cuda")
+    cache = runtime.TRTCudaGraphCache(capacity=1, graphs_per_shape=3)
+    torch.cuda.synchronize()
+
+    if warm_cache:
+        _infer(
+            runtime, engine, tensor, stream=caller_stream, cache=cache, synchronize=True
+        )
+
+    with torch.cuda.stream(producer_stream):
+        # Every pooled graph copies its chunk on its own stream, so each of
+        # them has to inherit the caller's wait for this delayed producer.
+        torch.cuda._sleep(1_000_000_000)
+        tensor.fill_(37.0)
+        ready_event = torch.cuda.Event()
+        ready_event.record(producer_stream)
+    assert not ready_event.query(), "The delayed producer completed before the probe"
+
+    scheduled_tensor = scheduler.finalize_preprocess(
+        EngineInputBuffer(
+            tensor=tensor,
+            ready_event=ready_event,
+            input_kind="test",
+            preprocessor_implementation_id="delayed-cuda-producer",
+        ),
+        context=ExecutionContext(
+            device_kind="gpu", device="cuda:0", current_stream=producer_stream
+        ),
+        independent_stage_execution=False,
+    )
+    results = scheduler.execute_engine(
+        scheduled_tensor,
+        operation=lambda stream: _infer(
+            runtime,
+            engine,
+            scheduled_tensor,
+            stream=stream,
+            cache=cache,
+            synchronize=True,
+        ),
+    )
+
+    for result in results:
+        torch.testing.assert_close(result, torch.full_like(result, 74.0))
+    assert len(_graph_states(cache, tensor)) == 3

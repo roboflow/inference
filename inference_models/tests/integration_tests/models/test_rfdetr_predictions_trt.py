@@ -535,6 +535,51 @@ def test_trt_cudagraph_output_matches_non_cudagraph_output(
 
 @pytest.mark.slow
 @pytest.mark.trt_extras
+def test_trt_cuda_graph_pool_output_matches_single_graph_output(
+    rfdetr_nano_t4_trt_package: str,
+    dog_image_numpy: np.ndarray,
+    bike_image_numpy: np.ndarray,
+) -> None:
+    from inference_models import AutoModel
+    from inference_models.models.common.trt import TRTCudaGraphCache
+
+    device = torch.device("cuda:0")
+    single_graph_model = AutoModel.from_pretrained(
+        model_id_or_path=rfdetr_nano_t4_trt_package,
+        device=device,
+        trt_cuda_graph_cache=TRTCudaGraphCache(capacity=16),
+    )
+    pooled_cache = TRTCudaGraphCache(capacity=16, graphs_per_shape=3)
+    pooled_model = AutoModel.from_pretrained(
+        model_id_or_path=rfdetr_nano_t4_trt_package,
+        device=device,
+        trt_cuda_graph_cache=pooled_cache,
+    )
+    # The engine takes one image per batch, so 7 images make 7 chunks for 3 graphs.
+    images = [dog_image_numpy, bike_image_numpy] * 3 + [dog_image_numpy]
+    pre_processed, _ = single_graph_model.pre_process(images)
+
+    single_graph_model.forward(pre_processed)  # capture
+    single_graph = single_graph_model.forward(pre_processed)
+    capture_pool = pooled_model.forward(pre_processed)
+    replay_pool = pooled_model.forward(pre_processed)
+
+    chunk_key = ((1, *pre_processed.shape[1:]), pre_processed.dtype, device)
+    assert len(pooled_cache[chunk_key].replicas) == 2
+    for result_idx in range(2):
+        assert torch.equal(single_graph[result_idx], capture_pool[result_idx])
+        assert torch.equal(single_graph[result_idx], replay_pool[result_idx])
+        # make sure the outputs aren't equal because of buffer aliasing:
+        # consecutive images differ, so do their outputs.
+        assert not torch.allclose(
+            replay_pool[result_idx][0],
+            replay_pool[result_idx][1],
+            atol=1e-6,
+        )
+
+
+@pytest.mark.slow
+@pytest.mark.trt_extras
 def test_trt_outputs_match_expected_shapes(
     rfdetr_nano_t4_trt_package: str,
     dog_image_numpy: np.ndarray,
