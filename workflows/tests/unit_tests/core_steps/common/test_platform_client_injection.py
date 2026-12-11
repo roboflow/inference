@@ -28,11 +28,13 @@ PROXY_BLOCKS = [
     (".models.foundation.openai.v6", "OpenAIBlockV6"),
     (".models.foundation.openai.v7", "OpenAIBlockV7"),
     (".models.foundation.openai.v8", "OpenAIBlockV8"),
+    (".models.foundation.openai.v9", "OpenAIBlockV9"),
     (".models.foundation.google_gemini.v3", "GoogleGeminiBlockV3"),
     (".models.foundation.google_gemini.v4", "GoogleGeminiBlockV4"),
     (".models.foundation.google_gemini.v5", "GoogleGeminiBlockV5"),
     (".models.foundation.google_gemini.v6", "GoogleGeminiBlockV6"),
     (".models.foundation.google_gemini.v7", "GoogleGeminiBlockV7"),
+    (".models.foundation.google_gemini.v8", "GoogleGeminiBlockV8"),
     (".models.foundation.anthropic_claude.v3", "AnthropicClaudeBlockV3"),
     (".models.foundation.anthropic_claude.v4", "AnthropicClaudeBlockV4"),
     (".models.foundation.anthropic_claude.v5", "AnthropicClaudeBlockV5"),
@@ -114,6 +116,7 @@ def test_openai_managed_key_path_uses_the_injected_client() -> None:
         ),
         (".models.foundation.spacexai.v3", "SpaceXAIBlockV3", "grok-4"),
         (".models.foundation.openai.v8", "OpenAIBlockV8", "gpt-5.1"),
+        (".models.foundation.openai.v9", "OpenAIBlockV9", "gpt-5.1"),
         (
             ".models.foundation.anthropic_claude.v6",
             "AnthropicClaudeBlockV6",
@@ -122,6 +125,11 @@ def test_openai_managed_key_path_uses_the_injected_client() -> None:
         (
             ".models.foundation.google_gemini.v7",
             "GoogleGeminiBlockV7",
+            "gemini-2.5-flash",
+        ),
+        (
+            ".models.foundation.google_gemini.v8",
+            "GoogleGeminiBlockV8",
             "gemini-2.5-flash",
         ),
         (".models.foundation.spacexai.v4", "SpaceXAIBlockV4", "grok-4"),
