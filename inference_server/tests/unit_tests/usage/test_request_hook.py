@@ -193,19 +193,21 @@ def test_embedding_request_records_billable_model_frames_for_every_image(
     )
 
     assert response.status_code == 200, response.text
-    models = _rows_of(usage_collector, "model")
-    assert sum(row["frames"] for row in models) == 2
-    assert {row["resource_id"] for row in models} == {model_id}
-    assert all(row["billable"] for row in models)
-    details = [row["resource_details"] for row in models]
-    assert {detail["model_architecture"] for detail in details} == {architecture}
-    assert {detail["task_type"] for detail in details} == {task_type}
+    model = _model_row(usage_collector)
+    assert model["frames"] == 2
+    assert model["resource_id"] == model_id
+    assert model["billable"] is True
+    assert model["error_type"] is None
+    assert model["error_status_code"] is None
+    assert model["resource_details"]["model_architecture"] == architecture
+    assert model["resource_details"]["task_type"] == task_type
 
 
 @pytest.mark.parametrize(
     "envelope, image, status_code, error_type, error_status_code",
     [
         (_raising(RuntimeError("out of memory")), _image(), 500, "RuntimeError", 500),
+        ({"embeddings": np.array([[1.0, 2.0]])}, _image(), 500, "KeyError", 500),
         (_raising(ValueError("bad shape")), _image(), 400, "ModelInputError", None),
         (
             _raising(PayloadTooLargeError("too large")),
@@ -222,7 +224,13 @@ def test_embedding_request_records_billable_model_frames_for_every_image(
             None,
         ),
     ],
-    ids=["server_error", "model_input_error", "payload_too_large", "unreadable_image"],
+    ids=[
+        "server_error",
+        "missing_embedding_info",
+        "model_input_error",
+        "payload_too_large",
+        "unreadable_image",
+    ],
 )
 def test_failed_embedding_call_reports_a_status_only_for_a_server_error(
     usage_client,
@@ -247,6 +255,39 @@ def test_failed_embedding_call_reports_a_status_only_for_a_server_error(
     assert model["frames"] == 3
     assert model["error_type"] == error_type
     assert model["error_status_code"] == error_status_code
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "inference_server.legacy.translation._stack_embeddings",
+        "inference_server.legacy.router.orjson_response",
+    ],
+    ids=["stack_embeddings", "serialize_response"],
+)
+def test_embedding_response_failure_marks_the_model_row(
+    usage_client, usage_collector, fake_stat, target
+):
+    fake_stat["ds/1"] = ("classification", "infer", "resnet", "resnet18")
+    gateway = _classifier_embeddings_gateway()
+    gateway.infer_with_duration = AsyncMock(
+        return_value=(_envelope("feature_vector", [1.0, 2.0]), 0.125)
+    )
+    client = usage_client(gateway)
+
+    with patch(target, side_effect=MemoryError("allocation failed")):
+        response = client.post(
+            "/infer/embeddings",
+            json={"model_id": "ds/1", "api_key": "k", "image": [_image()] * 3},
+        )
+
+    assert response.status_code == 500, response.text
+    model = _model_row(usage_collector)
+    assert model["frames"] == 3
+    assert model["execution_duration"] == 0.375
+    assert model["error_status_code"] == 500
+    assert model["error_type"] == "MemoryError"
+    assert model["resource_details"]["error"] == "MemoryError: allocation failed"
 
 
 def _server_error_status(error):

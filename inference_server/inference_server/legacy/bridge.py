@@ -5,7 +5,7 @@ import contextvars
 import logging
 import re
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterator, Optional
@@ -954,6 +954,7 @@ class LegacyModelBridge:
         record: bool = True,
         runs_per_image: bool = False,
         load_api_key: Optional[str] = None,
+        response_scope: Optional[ExitStack] = None,
     ) -> list[Any]:
         try:
             results, _model_durations = await self._infer(
@@ -966,6 +967,7 @@ class LegacyModelBridge:
                 record=record,
                 runs_per_image=runs_per_image,
                 load_api_key=load_api_key,
+                response_scope=response_scope,
             )
         finally:
             self._record_cold_starts(route.registry_id)
@@ -984,6 +986,7 @@ class LegacyModelBridge:
         record: bool,
         runs_per_image: bool = False,
         load_api_key: Optional[str] = None,
+        response_scope: Optional[ExitStack] = None,
     ) -> tuple[list[Any], list[Optional[float]]]:
         if load_api_key is None:
             load_api_key = api_key
@@ -1044,6 +1047,7 @@ class LegacyModelBridge:
                 duration,
                 model_durations,
                 None,
+                response_scope,
             )
         elif not record:
             _add_to_usage_call(images, model_durations)
@@ -1538,6 +1542,7 @@ def _record_model_invocation(
     duration: float,
     model_durations: Optional[list[Optional[float]]],
     error: Optional[BaseException],
+    response_scope: Optional[ExitStack] = None,
 ) -> None:
     scope = USAGE_SCOPE.get()
     if scope is None:
@@ -1549,18 +1554,30 @@ def _record_model_invocation(
     model_duration = execution_duration(
         _model_duration(duration, model_durations, error)
     )
-    record_model_usage(
-        scope,
-        model_id=model_id,
-        api_key=load_api_key_for(api_key),
-        frames=frames,
-        duration=model_duration,
-        details=_usage_details(route, resolve_roboflow_model_alias(model_id)),
-        megapixel_buckets=_megapixel_buckets(
-            route, images, frames, model_duration, model_durations
-        ),
-        error=error,
-    )
+    row_api_key = load_api_key_for(api_key)
+    details = _usage_details(route, resolve_roboflow_model_alias(model_id))
+    buckets = _megapixel_buckets(route, images, frames, model_duration, model_durations)
+
+    def record(error: Optional[BaseException]) -> None:
+        record_model_usage(
+            scope,
+            model_id=model_id,
+            api_key=row_api_key,
+            frames=frames,
+            duration=model_duration,
+            details=details,
+            megapixel_buckets=buckets,
+            error=error,
+        )
+
+    if response_scope is None:
+        record(error)
+    else:
+        # Keep only the usage fields while the route builds and serializes its response.
+        def record_response_usage(_exc_type, response_error, _traceback):
+            record_telemetry(record, response_error)
+
+        response_scope.push(record_response_usage)
 
 
 def _record_image_load_failure(
