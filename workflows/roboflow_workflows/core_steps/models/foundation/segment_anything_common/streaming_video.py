@@ -204,7 +204,7 @@ def masks_to_sv_detections(
     one-to-one mapping with ``tracker_id``). Masks without any positive
     pixels are dropped.
     """
-    h, w = image.numpy_image.shape[:2]
+    h, w = image.get_height_and_width()
     if masks.shape[0] == 0:
         return _empty_detections(h, w)
 
@@ -349,7 +349,7 @@ def concept_frame_to_sv_detections(
     ``class_id`` is the prompt's position in ``class_names`` (the exact
     texts sent to the model), so ids are stable for a given prompt set.
     """
-    h, w = image.numpy_image.shape[:2]
+    h, w = image.get_height_and_width()
     if masks.shape[0] == 0:
         return _empty_detections(h, w)
 
