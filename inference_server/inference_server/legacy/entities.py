@@ -1,4 +1,5 @@
 import base64
+import math
 from typing import Annotated, Any, ClassVar, Dict, List, Literal, Optional, Union
 from uuid import uuid4
 
@@ -7,6 +8,7 @@ from pydantic import (
     ConfigDict,
     Field,
     SerializerFunctionWrapHandler,
+    StrictBool,
     field_serializer,
     field_validator,
     model_serializer,
@@ -1655,6 +1657,49 @@ class ObjectDetectionInferenceResponse(CvInferenceResponse, WithVisualizationRes
     """
 
     predictions: List[ObjectDetectionPrediction]
+
+
+class OrientedObjectDetectionPrediction(BaseModel):
+    """Native rectangle/front tuple, expressed in original-image pixels and CW radians."""
+
+    obb: List[float] = Field(
+        min_length=5,
+        max_length=5,
+        description="Ordered cx, cy, width, height, clockwise angle; sides remain ordered.",
+    )
+    confidence: float = Field(ge=0, le=1, description="Sigmoid class confidence.")
+    class_name: str = Field(alias="class", description="Frozen class name.")
+    class_id: int = Field(description="Native dataset category identifier.")
+    heading: StrictBool = Field(description="Whether this class has a semantic front.")
+    detection_id: str = Field(
+        description="Stable query/category identity within an input result."
+    )
+    parent_id: Optional[str] = Field(
+        default=None, description="Input image region identity."
+    )
+
+    @field_validator("obb")
+    @classmethod
+    def _check_obb(cls, value):
+        if not all(math.isfinite(v) for v in value) or value[2] <= 0 or value[3] <= 0:
+            raise ValueError("OBB requires finite geometry and positive ordered sides")
+        return value
+
+
+class OrientedObjectDetectionInferenceResponse(
+    CvInferenceResponse, WithVisualizationResponse
+):
+    """Native task response; AABB geometry is never substituted for an OBB."""
+
+    predictions: List[OrientedObjectDetectionPrediction] = Field(
+        description="Native oriented detections."
+    )
+    task_type: Literal["oriented-object-detection"] = Field(
+        default="oriented-object-detection", description="Native task identity."
+    )
+    class_heading: Dict[str, bool] = Field(
+        description="Frozen class heading capabilities."
+    )
 
 
 class Keypoint(Point):

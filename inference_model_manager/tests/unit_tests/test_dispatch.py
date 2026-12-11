@@ -32,6 +32,23 @@ def test_list_actions_by_mro_names_walks_mro():
     assert "infer" in actions
 
 
+def test_list_actions_by_mro_names_oriented_box_models():
+    from inference_models.models.base.object_detection import (
+        ObjectDetectionModelWithOrientedBoxes,
+    )
+
+    mro_names = [
+        "RFDetrForOrientedObjectDetectionONNX",
+        *(cls.__name__ for cls in ObjectDetectionModelWithOrientedBoxes.__mro__),
+    ]
+    lazy_register_by_names(mro_names)
+
+    actions = list_actions_by_mro_names(mro_names)
+
+    assert actions["infer"]["default"] is True
+    assert {"images", "confidence", "max_detections"} <= set(actions["infer"]["params"])
+
+
 def test_invoke_action_applies_param_aliases():
     from inference_model_manager.dispatch import invoke_action
     from inference_model_manager.registry_defaults import registry
