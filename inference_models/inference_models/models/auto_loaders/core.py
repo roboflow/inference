@@ -103,6 +103,7 @@ from inference_models.models.auto_loaders.model_cache_paths import (
 from inference_models.models.auto_loaders.models_registry import (
     INSTANCE_SEGMENTATION_TASK,
     OBJECT_DETECTION_TASK,
+    REGISTERED_DEFAULT_QUANTIZATION,
     model_implementation_exists,
     resolve_model_class,
 )
@@ -2060,6 +2061,8 @@ class AutoModel:
                     point_model_directory=point_model_directory,
                     content_addressed_artifact_cache=content_addressed_artifact_cache,
                     allow_vllm_proxy=allow_vllm_proxy,
+                    requested_quantization=quantization,
+                    requested_model_package_id=model_package_id,
                 )
 
             warm_up_metadata: Optional[ModelMetadata] = None
@@ -2207,6 +2210,9 @@ class AutoModel:
                 nms_fusion_preferences=nms_fusion_preferences,
                 verbose=verbose,
                 required_capabilities=required_capabilities,
+                model_default_quantization=REGISTERED_DEFAULT_QUANTIZATION.get(
+                    (model_metadata.model_architecture, model_metadata.task_type)
+                ),
             )
             model_dependencies_instances = {}
             model_dependencies_directories = {}
@@ -2484,6 +2490,10 @@ def attempt_loading_model_with_auto_load_cache(
     *,
     preloaded_model_dependencies: Optional[Dict[str, SuppliedDependency]] = None,
     allow_vllm_proxy: bool = False,
+    requested_quantization: Optional[
+        Union[str, Quantization, List[Union[str, Quantization]]]
+    ] = None,
+    requested_model_package_id: Optional[str] = None,
 ) -> Optional[AnyModel]:
     if not use_auto_resolution_cache:
         return None
@@ -2586,6 +2596,22 @@ def attempt_loading_model_with_auto_load_cache(
                 MODEL_CONFIG_FILE_NAME,
             )
         )
+        model_default_quantization = REGISTERED_DEFAULT_QUANTIZATION.get(
+            (cache_entry.model_architecture, cache_entry.task_type)
+        )
+        if (
+            model_default_quantization is not None
+            and requested_quantization is None
+            and requested_model_package_id is None
+            and package_config.quantization != model_default_quantization.value
+        ):
+            # Entries resolved before the model registered its default may point
+            # at another precision; negotiate again instead of serving them.
+            invalidate_cache_entry(
+                f"cached package quantization {package_config.quantization} does "
+                f"not match the model's {model_default_quantization.value} default"
+            )
+            return None
         expected_dependency_paths = _expected_dependency_package_paths(
             model_dependencies=model_dependencies,
             identities=package_config.dependency_package_paths,

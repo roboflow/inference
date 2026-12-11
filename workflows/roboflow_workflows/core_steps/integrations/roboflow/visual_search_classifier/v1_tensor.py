@@ -432,7 +432,7 @@ def _build_classification_prediction(
     inference_id: str,
     confidence: float,
 ) -> Union[ClassificationPrediction, MultiLabelClassificationPrediction]:
-    height, width = image.numpy_image.shape[:2]
+    height, width = image.get_height_and_width()
     if classification["type"] == "multi_label":
         return _build_multi_label_classification_prediction(
             image=image,

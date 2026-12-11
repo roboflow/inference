@@ -47,7 +47,11 @@ from inference_server.auth import (  # noqa: E402
 )
 from inference_server.cors import PathAwareCORSMiddleware  # noqa: E402
 from inference_server.errors import AuthBackendUnavailable  # noqa: E402
-from inference_server.hosted.common import BillingIntentMiddleware  # noqa: E402
+from inference_server.hosted.common import (  # noqa: E402
+    BillingIntentMiddleware,
+    HostedRequest,
+    _is_v2_request,
+)
 from inference_server.legacy import active_learning_registration  # noqa: E402
 from inference_server.legacy.bridge import (  # noqa: E402
     LegacyModelBridge,
@@ -55,6 +59,7 @@ from inference_server.legacy.bridge import (  # noqa: E402
     registry_id_for,
 )
 from inference_server.middlewares.concurrency_limit import (  # noqa: E402
+    ConcurrencyLimitMetrics,
     ConcurrencyLimitMiddleware,
 )
 from inference_server.middlewares.correlation_id import (  # noqa: E402
@@ -393,6 +398,8 @@ async def _lifespan(app: FastAPI):
 
 
 def _ensure_offline_mode_is_supported() -> None:
+    from inference_models import configuration as models_cfg
+
     if _cfg.OFFLINE_MODE and (_cfg.LAMBDA or _cfg.GCP_SERVERLESS):
         raise RuntimeError(
             "OFFLINE_MODE is not supported together with LAMBDA / "
@@ -407,6 +414,11 @@ def _ensure_offline_mode_is_supported() -> None:
             "OFFLINE_MODE is not supported together with dedicated or "
             "workspace-whitelist authentication because API keys cannot be "
             "mapped to workspaces without API connectivity."
+        )
+    if _cfg.LEGACY_OFFLINE_MODE and models_cfg.VLLM_PROXY_ENABLED is True:
+        raise RuntimeError(
+            "VLLM_PROXY_ENABLED is not supported while OFFLINE_MODE is enabled. "
+            "Disable the vLLM HTTP proxy or restart without OFFLINE_MODE."
         )
 
 
@@ -451,8 +463,6 @@ _CONTROL_PLANE_ROUTES = frozenset(
     }
 )
 
-_V2_PREFIX = "/v2/"
-
 
 def _route_path(scope) -> str:
     path = scope.get("path", "")
@@ -493,7 +503,7 @@ class _AuthMiddleware:
             await self.app(scope, receive, send)
             return
 
-        if not path.startswith(_V2_PREFIX):
+        if not _is_v2_request(HostedRequest(scope, receive)):
             await self.app(scope, receive, send)
             return
 
@@ -510,10 +520,9 @@ class _AuthMiddleware:
             return
 
         # Extract Bearer token from headers
-        headers = dict(
-            (k.decode("latin-1").lower(), v.decode("latin-1"))
-            for k, v in scope.get("headers", [])
-        )
+        headers: dict[str, str] = {}
+        for k, v in scope.get("headers", []):
+            headers.setdefault(k.decode("latin-1").lower(), v.decode("latin-1"))
         token = extract_bearer(headers.get("authorization", ""))
 
         if not token:
@@ -579,17 +588,6 @@ if _cfg.ALLOW_ORIGINS:
         expose_headers=CORS_EXPOSE_HEADERS,
     )
 
-if _cfg.ENABLE_BUILDER:
-    app.add_middleware(
-        PathAwareCORSMiddleware,
-        match_paths=r"^/(build/api|workflows/).*",
-        allow_origins=[_cfg.BUILDER_ORIGIN],
-        allow_methods=["*"],
-        allow_headers=["*"],
-        allow_credentials=True,
-        allow_private_network=True,
-    )
-
 if _cfg.GCP_SERVERLESS:
     from inference_server.hosted.serverless_auth import ServerlessAuthMiddleware
 
@@ -603,13 +601,35 @@ if (
 
     app.add_middleware(DedicatedAuthMiddleware)
 
+if _cfg.ENABLE_BUILDER:
+    app.add_middleware(
+        PathAwareCORSMiddleware,
+        match_paths=r"^/(build/api|workflows/).*",
+        allow_origins=[_cfg.BUILDER_ORIGIN],
+        allow_methods=["*"],
+        allow_headers=["*"],
+        allow_credentials=True,
+        allow_private_network=True,
+    )
+
 app.add_middleware(ModelLoadHeadersMiddleware)
 app.add_middleware(CorrelationIdMiddleware)
+_prometheus_registries = None
+if _cfg.ENABLE_PROMETHEUS:
+    from inference_server.prometheus import build_registries
+
+    _prometheus_registries = build_registries()
 if _cfg.MAX_CONCURRENT_INFERENCE_REQUESTS > 0:
+    _concurrency_limit_metrics = None
+    if _prometheus_registries is not None:
+        _concurrency_limit_metrics = ConcurrencyLimitMetrics(
+            registry=_prometheus_registries[1]
+        )
     app.add_middleware(
         ConcurrencyLimitMiddleware,
         max_concurrent_requests=_cfg.MAX_CONCURRENT_INFERENCE_REQUESTS,
         queue_timeout=_cfg.CONCURRENT_INFERENCE_REQUESTS_QUEUE_TIMEOUT,
+        metrics=_concurrency_limit_metrics,
     )
 # After the auth and limiter middleware, so the responses they send are counted
 # (Starlette runs the last added middleware first), and before the legacy
@@ -617,7 +637,11 @@ if _cfg.MAX_CONCURRENT_INFERENCE_REQUESTS > 0:
 if _cfg.ENABLE_PROMETHEUS:
     from inference_server.prometheus import install_prometheus_metrics
 
-    install_prometheus_metrics(app, resolve_model_id=_metrics_model_id)
+    install_prometheus_metrics(
+        app,
+        resolve_model_id=_metrics_model_id,
+        registries=_prometheus_registries,
+    )
 setup_telemetry(app)
 install_structured_access_log(app)
 

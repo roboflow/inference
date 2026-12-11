@@ -120,6 +120,31 @@ def test_run_owlv2_text_uses_the_requested_prompts_to_label_detections():
     assert result[0]["predictions"][0]["class"] == "bus"
 
 
+def test_run_owlv2_text_sends_legacy_iou_and_default_max_detections():
+    bridge = _od_bridge()
+    bridge.routes["ds/1"].task_type = "open-vocabulary-object-detection"
+    provider = GatewayModelsProvider(bridge, api_key="key")
+    image = {"type": "numpy_object", "value": np.zeros((4, 6, 3), dtype=np.uint8)}
+
+    provider.run_owlv2_text("ds/1", [image], ["bus"], 0.4, "key")
+
+    params = bridge.calls[0][2]
+    assert params["iou_threshold"] == 0.3
+    assert params["max_detections"] == 300
+
+
+def test_run_owlv2_text_max_detections_follows_configured_cap(monkeypatch):
+    monkeypatch.setattr("inference_server.configuration.MAX_DETECTIONS", 50)
+    bridge = _od_bridge()
+    bridge.routes["ds/1"].task_type = "open-vocabulary-object-detection"
+    provider = GatewayModelsProvider(bridge, api_key="key")
+    image = {"type": "numpy_object", "value": np.zeros((4, 6, 3), dtype=np.uint8)}
+
+    provider.run_owlv2_text("ds/1", [image], ["bus"], 0.4, "key")
+
+    assert bridge.calls[0][2]["max_detections"] == 50
+
+
 def test_a_step_batch_above_the_http_image_cap_is_not_refused(monkeypatch):
     monkeypatch.setattr("inference_server.configuration.MAX_IMAGES_PER_REQUEST", 2)
     bridge = _od_bridge()
@@ -686,6 +711,37 @@ def test_sam2_segmentation_returns_rle_masks_when_asked():
     assert np.array_equal(mask_utils.decode(prediction.masks).astype(bool), mask[0])
 
 
+def test_sam2_segmentation_takes_last_of_tied_top_scores():
+    from pycocotools import mask as mask_utils
+
+    b = FakeSyncBridge()
+    b.routes["sam2/hiera_large"] = Route(
+        model_id="sam2/hiera_large",
+        registry_id="sam2/hiera_large",
+        task_type="interactive-instance-segmentation",
+        action="embed",
+        actions={"embed", "segment_with_visual_prompts"},
+    )
+    masks = np.zeros((1, 3, 4, 6), dtype=bool)
+    masks[0, 0, 0:2, 0:2] = True
+    masks[0, 1, 1:3, 2:5] = True
+    b.predictions[("sam2/hiera_large", "segment_with_visual_prompts")] = (
+        SimpleNamespace(masks=masks, scores=np.array([[0.8, 0.8, 0.1]]))
+    )
+
+    out = GatewayModelsProvider(b, api_key=None).run_sam2_segmentation(
+        "sam2/hiera_large",
+        {"type": "numpy_object", "value": np.zeros((4, 6, 3), np.uint8)},
+        [{"points": [{"x": 2, "y": 2, "positive": True}]}],
+        version_id="hiera_large",
+        multimask_output=True,
+        format="rle",
+    )
+
+    (prediction,) = out[0].predictions
+    assert np.array_equal(mask_utils.decode(prediction.masks).astype(bool), masks[0, 1])
+
+
 def test_sam3_3d_objects_is_501():
     from inference_server.legacy.errors import LegacyHTTPError
 
@@ -931,6 +987,58 @@ def test_run_tensor_image_embeddings_lands_on_the_workflow_tensor_device(monkeyp
 
     assert result["embeddings"].device.type == "meta"
     assert result["embeddings"].shape == (1, 2)
+
+
+_RGB_CROP = torch.tensor([10, 20, 30], dtype=torch.uint8).view(3, 1, 1).repeat(1, 4, 6)
+_BGR_CROP = np.tile(np.array([30, 20, 10], dtype=np.uint8), (4, 6, 1))
+
+
+@pytest.mark.parametrize(
+    "image, input_color_format, expected_first_pixel",
+    [(_RGB_CROP, "rgb", [10, 20, 30]), (_BGR_CROP, "bgr", [30, 20, 10])],
+)
+def test_run_fast_plate_ocr_sends_crops_with_their_color_format(
+    image, input_color_format, expected_first_pixel
+):
+    bridge = _PerImageBridge()
+    bridge.routes["fast-plate-ocr/xs-v2-global"] = Route(
+        model_id="fast-plate-ocr/xs-v2-global",
+        registry_id="fast-plate-ocr/xs-v2-global",
+        task_type="text-only-ocr",
+        action="infer",
+        actions={"infer", "recognize_plates"},
+    )
+    reads = iter(
+        [
+            {"result": "AB12", "char_probs": None, "region": "X", "region_prob": None},
+            {"result": "", "char_probs": None, "region": "Y", "region_prob": None},
+        ]
+    )
+    bridge.predictions[("fast-plate-ocr/xs-v2-global", "recognize_plates")] = (
+        lambda: next(reads)
+    )
+    provider = GatewayModelsProvider(bridge, api_key="req-key")
+
+    result = provider.run_fast_plate_ocr(
+        "fast-plate-ocr/xs-v2-global",
+        [image, image],
+        input_color_format=input_color_format,
+        api_key="key",
+        return_region=True,
+    )
+
+    assert [read["result"] for read in result] == ["AB12", ""]
+    assert [read["region"] for read in result] == ["X", "Y"]
+    assert bridge.calls[0][1] == "recognize_plates"
+    assert bridge.calls[0][2] == {
+        "input_color_format": input_color_format,
+        "return_region": True,
+        "return_confidence": False,
+        "remove_pad_char": True,
+    }
+    for data in bridge.calls[0][3]:
+        assert data.shape == (4, 6, 3)
+        assert data[0, 0].tolist() == expected_first_pixel
 
 
 def test_run_image_embeddings_time_includes_image_loading(monkeypatch):
@@ -1763,3 +1871,19 @@ def test_submit_unload_reload_cycles_leave_a_bounded_frame_map(monkeypatch):
         assert list(_recorded_frames(provider)) == [f"c{10 + cycle}"]
 
     assert len(provider._stream_frames) == 1
+
+
+def test_instance_segmentation_step_ignores_an_unknown_mask_decode_mode(monkeypatch):
+    provider, _, _, _ = _pipelined_provider(monkeypatch)
+
+    result = provider.run_instance_segmentation(
+        "seg/1",
+        [_numpy_image(0)],
+        api_key="k",
+        confidence=0.4,
+        mask_decode_mode="bogus",
+        tradeoff_factor=2.0,
+        stream_pipeline_context_id="c0",
+    )
+
+    assert result is not None

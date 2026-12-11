@@ -1,6 +1,6 @@
 [project]
 name = "inference-models"
-version = "0.42.0"
+version = "0.43.0"
 description = "The new inference engine for Computer Vision models"
 readme = "README.md"
 requires-python = ">=3.11,<3.15"
@@ -367,5 +367,6 @@ conflicts = [
 [tool.setuptools.package-data]
 inference_models = [
   "models/rfdetr/dinov2_configs/*.json",
+  "models/fast_plate_ocr/LICENSE.txt",
   "models/perception_encoder/vision_encoder/bpe_simple_vocab_16e6.txt.gz",
 ]
