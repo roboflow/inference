@@ -221,6 +221,7 @@ class TraceVisualizationBlockV1(ColorableVisualizationBlock):
                 "Expected tracked predictions in `roboflow_core/trace_visualization@v1` block."
             )
         annotator = self.getAnnotator(
+            video_id=image.video_metadata.video_identifier,
             color_palette=color_palette,
             palette_size=palette_size,
             custom_colors=custom_colors,
@@ -246,6 +247,7 @@ class TraceVisualizationBlockV1(ColorableVisualizationBlock):
 
     def getAnnotator(
         self,
+        video_id: str,
         color_palette: str,
         palette_size: int,
         custom_colors: List[str],
@@ -254,10 +256,15 @@ class TraceVisualizationBlockV1(ColorableVisualizationBlock):
         trace_length: int,
         thickness: int,
     ) -> BaseAnnotator:
+        # sv.TraceAnnotator keeps the trajectory history, and trackers number
+        # their tracks per video, so every video needs an annotator of its own:
+        # with a shared one, equal tracker ids from two videos are drawn as one
+        # trajectory.
         key = "_".join(
             map(
                 str,
                 [
+                    video_id,
                     color_palette,
                     palette_size,
                     color_axis,
