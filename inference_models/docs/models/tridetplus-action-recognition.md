@@ -83,8 +83,9 @@ with `align_corners=False`. Use this convention when training or exporting.
 
 The readout averages all
 final tokens and applies the trained layer normalization. Features round to
-FP16 for storage. The detector runs in FP32. The encoder uses BF16 autocast on
-CUDA devices that support it and FP32 otherwise.
+FP16 for storage. The detector runs in FP32. On CUDA, the encoder uses BF16
+on Ampere and newer GPUs and FP16 on older GPUs such as the T4.
+The encoder uses FP32 on the CPU.
 
 For files, the reader gets playback times from the video and treats the first
 frame as time zero. For an RGB frame iterator, it calculates each frame time

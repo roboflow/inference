@@ -279,6 +279,11 @@ class TriDetPlus(ActionRecognitionModel):
         self.config = config
         self.recommended_parameters = recommended_parameters
         self.device = next(network.parameters()).device
+        # Emulated BF16 on T4 forces attention to materialize the full score matrix.
+        self._encoder_dtype = torch.float32
+        if self.device.type == "cuda":
+            major, _ = torch.cuda.get_device_capability(self.device)
+            self._encoder_dtype = torch.bfloat16 if major >= 8 else torch.float16
         self._lock = Lock()
 
     @property
@@ -334,8 +339,8 @@ class TriDetPlus(ActionRecognitionModel):
             x.div_(x.new_tensor([0.229, 0.224, 0.225])[None, None, :, None, None])
             with torch.autocast(
                 self.device.type,
-                dtype=torch.bfloat16,
-                enabled=self.device.type == "cuda" and torch.cuda.is_bf16_supported(),
+                dtype=self._encoder_dtype,
+                enabled=self.device.type == "cuda",
             ):
                 encoder = self.network.encoder
                 tokens = encoder.videomae(pixel_values=x).last_hidden_state
