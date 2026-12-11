@@ -327,6 +327,51 @@ def test_multi_wave_run_with_host_executor_builds_no_pool(
         )
 
 
+def test_linear_workflow_on_host_executor_runs_every_step_in_the_calling_thread(
+    wave_dispatch_sizes: List[int],
+) -> None:
+    """Every wave of a linear workflow has one step: nothing to parallelise,
+    so nothing is handed to the host pool, and the result is the same as when
+    each step went through a pool thread."""
+
+    class ThreadRecordingRelay(RelayBlock):
+        def __init__(self) -> None:
+            self.threads: List[int] = []
+
+        def run(self, predictions: Any) -> BlockResult:
+            self.threads.append(threading.get_ident())
+            return {"consumed": predictions}
+
+    workflow = _three_wave_workflow(second_relay_class=ThreadRecordingRelay)
+    with ThreadPoolExecutor(max_workers=3) as host_pool:
+        result = _run(workflow, executor=host_pool)
+
+    assert result == [{"result": "seed"}]
+    assert wave_dispatch_sizes == [], wave_dispatch_sizes
+    assert workflow.steps["relay_2"].step.threads == [threading.get_ident()]
+
+    # run-owned pool (no host executor): still one dispatch per wave
+    wave_dispatch_sizes.clear()
+    workflow = _three_wave_workflow(second_relay_class=ThreadRecordingRelay)
+    assert _run(workflow, executor=None) == result
+    assert wave_dispatch_sizes == [1, 1, 1], wave_dispatch_sizes
+    assert workflow.steps["relay_2"].step.threads != [threading.get_ident()]
+
+
+def test_step_error_in_a_one_step_wave_on_host_executor_is_reported_as_before() -> None:
+    workflow = _three_wave_workflow(second_relay_class=ExplodingBlock)
+
+    with ThreadPoolExecutor(max_workers=3) as host_pool:
+        with pytest.raises(StepExecutionError) as on_host_pool:
+            _run(workflow, executor=host_pool)
+    with pytest.raises(StepExecutionError) as on_owned_pool:
+        _run(workflow, executor=None)
+
+    assert on_host_pool.value.block_id == on_owned_pool.value.block_id == "relay_2"
+    assert on_host_pool.value.public_message == on_owned_pool.value.public_message
+    assert isinstance(on_host_pool.value.inner_error, RuntimeError)
+
+
 def test_results_identical_with_and_without_host_executor(
     created_pools: List[ThreadPoolExecutor],
 ) -> None:
@@ -507,7 +552,8 @@ def test_owned_pool_dispatches_wide_wave_flat_like_the_old_per_wave_pool(
     """executor=None historical scheduling: one flat dispatch per wave.
 
     Host-provided pools keep batched dispatch (server semantics):
-    max_concurrent_steps=2 over the 4-wide wave -> chunks of 2.
+    max_concurrent_steps=2 over the 4-wide wave -> chunks of 2. A wave of
+    one step is not dispatched to a host pool at all.
     """
     result = _run(_wide_wave_workflow(), executor=None)
     assert result == [{"result": "seed"}]
@@ -519,7 +565,9 @@ def test_owned_pool_dispatches_wide_wave_flat_like_the_old_per_wave_pool(
     with ThreadPoolExecutor(max_workers=2) as host_pool:
         result = _run(_wide_wave_workflow(), executor=host_pool)
     assert result == [{"result": "seed"}]
-    assert wave_dispatch_sizes == [1, 2, 2], wave_dispatch_sizes
+    # the one-step [seed] wave runs in the calling thread, so the host pool
+    # only sees the wide wave, in chunks of max_concurrent_steps
+    assert wave_dispatch_sizes == [2, 2], wave_dispatch_sizes
 
 
 def test_flat_dispatch_wave_joins_inflight_siblings_before_raising() -> None:
