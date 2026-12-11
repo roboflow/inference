@@ -1,5 +1,4 @@
 import hashlib
-import math
 import os
 import re
 import time
@@ -12,6 +11,7 @@ import backoff
 import requests
 from filelock import FileLock
 from requests import Response, Timeout
+from requests.adapters import HTTPAdapter
 from requests.exceptions import ChunkedEncodingError, HTTPError
 from rich.progress import (
     BarColumn,
@@ -49,7 +49,6 @@ from inference_models.utils.file_system import (
     ensure_parent_dir_exists,
     pre_allocate_file,
     remove_file_if_exists,
-    stream_file_bytes,
 )
 
 FileHandle = str
@@ -101,12 +100,35 @@ def _raise_for_artifact_status(
     raise _ArtifactDownloadForbiddenError(byte_range=byte_range, request_id=request_id)
 
 
+#: MD5 of the files this process hashed while it downloaded them, by file identity.
+_verified_files: Dict[Tuple[int, ...], str] = {}
+
+
+def _file_identity(path: str) -> Tuple[int, ...]:
+    status = os.lstat(path)
+    return (
+        status.st_dev,
+        status.st_ino,
+        status.st_size,
+        status.st_mtime_ns,
+        status.st_ctime_ns,
+    )
+
+
+def get_verified_md5(path: str) -> Optional[str]:
+    """MD5 of ``path`` if this process verified it and nothing changed it since."""
+    try:
+        return _verified_files.get(_file_identity(path))
+    except OSError:
+        return None
+
+
 def is_valid_md5_hash(value: object) -> bool:
     return isinstance(value, str) and _MD5_HASH_PATTERN.fullmatch(value) is not None
 
 
 MIN_SIZE_FOR_THREADED_DOWNLOAD = 32 * 1024 * 1024  # 32MB
-MIN_THREAD_CHUNK_SIZE = 16 * 1024 * 1024  # 16MB
+THREAD_CHUNK_SIZE = 16 * 1024 * 1024  # 16MB
 DEFAULT_STREAM_DOWNLOAD_CHUNK = 1 * 1024 * 1024  # 1MB
 
 _CONNECTIVITY_ERRORS = (
@@ -484,32 +506,11 @@ def safe_execute_download(
         start=True,
         visible=True,
     )
-    hash_calculation_task = (
-        []
-    )  # yeah, this is a dirty trick to add task in closure in runtime
-
     progress_task_lock = Lock()
 
     def on_chunk_downloaded(bytes_num: int) -> None:
         with progress_task_lock:
             progress.advance(download_task, bytes_num)
-
-    def on_hash_calculation_started() -> None:
-        if len(hash_calculation_task) > 0:
-            return None
-        progress.remove_task(download_task)
-        new_hash_calculation_task = progress.add_task(
-            description=f"{original_file_name}: Verify hash",
-            total=expected_file_size,
-            start=True,
-            visible=True,
-        )
-        hash_calculation_task.append(new_hash_calculation_task)
-
-    def on_hash_chunk_calculated(bytes_num: int) -> None:
-        if len(hash_calculation_task) != 1:
-            return None
-        progress.advance(hash_calculation_task[0], bytes_num)
 
     if (
         expected_file_size is None
@@ -538,10 +539,10 @@ def safe_execute_download(
             max_threads_per_download=max_threads_per_download,
             on_chunk_downloaded=on_chunk_downloaded,
             on_file_created=on_file_created,
-            on_hash_calculation_started=on_hash_calculation_started,
-            on_hash_chunk_calculated=on_hash_chunk_calculated,
         )
     os.replace(tmp_download_file, target_file_path)
+    if verify_hash_while_download and md5_hash is not None:
+        _verified_files[_file_identity(target_file_path)] = md5_hash
     if on_file_renamed:
         on_file_renamed(tmp_download_file, target_file_path)
 
@@ -638,22 +639,21 @@ def threaded_download_file(
     verify_hash_while_download: bool,
     on_chunk_downloaded: Optional[Callable[[int], None]] = None,
     on_file_created: Optional[Callable[[str], None]] = None,
-    on_hash_calculation_started: Optional[Callable[[], None]] = None,
-    on_hash_chunk_calculated: Optional[Callable[[int], None]] = None,
 ) -> None:
     chunks_boundaries = generate_chunks_boundaries(
-        file_size=file_size,
-        max_threads=max_threads_per_download,
-        min_chunk_size=MIN_THREAD_CHUNK_SIZE,
+        file_size=file_size, chunk_size=THREAD_CHUNK_SIZE
     )
     pre_allocate_file(
         path=target_path, file_size=file_size, on_file_created=on_file_created
     )
-    futures = []
+    computed_hash = hashlib.md5() if verify_hash_while_download else HashNullObject()
     max_workers = min(len(chunks_boundaries), max_threads_per_download)
-    with ThreadPoolExecutor(max_workers=max_workers) as executor:
-        for start, end in chunks_boundaries:
-            future = executor.submit(
+    with requests.Session() as session, ThreadPoolExecutor(
+        max_workers=max_workers
+    ) as executor:
+        session.mount("https://", HTTPAdapter(pool_maxsize=max_workers))
+        futures = [
+            executor.submit(
                 download_chunk,
                 url=url,
                 start=start,
@@ -665,66 +665,41 @@ def threaded_download_file(
                 max_chunk_fetch_passes=CHUNK_DOWNLOAD_MAX_ATTEMPTS,
                 max_consecutive_retryable_http=API_CALLS_MAX_TRIES,
                 on_chunk_downloaded=on_chunk_downloaded,
+                session=session,
             )
-            futures.append(future)
-        done_futures, pending_futures = wait(futures, return_when=FIRST_EXCEPTION)
-        for pending_future in pending_futures:
-            pending_future.cancel()
-        _ = wait(pending_futures)
-        for future in done_futures:
-            future_exception = future.exception()
-            if future_exception:
-                raise future_exception
+            for start, end in chunks_boundaries
+        ]
+        try:
+            # Workers take the chunks in file order, so hashing them in that order
+            # runs during the download instead of after it. Unbuffered: read-ahead
+            # would return bytes of a chunk that has not arrived yet.
+            with open(target_path, "rb", buffering=0) as file:
+                for (start, end), future in zip(chunks_boundaries, futures):
+                    future.result()
+                    remaining = end - start + 1
+                    while remaining and (content := file.read(remaining)):
+                        computed_hash.update(content)
+                        remaining -= len(content)
+        except BaseException:
+            executor.shutdown(wait=False, cancel_futures=True)
+            raise
     if not verify_hash_while_download:
         return None
-    if on_hash_calculation_started:
-        on_hash_calculation_started()
-    verify_hash_sum_of_local_file(
-        url=url,
-        file_path=target_path,
-        expected_md5_hash=md5_hash,
-        on_hash_chunk_calculated=on_hash_chunk_calculated,
-    )
-
-
-def verify_hash_sum_of_local_file(
-    url: str,
-    file_path: str,
-    expected_md5_hash: MD5Hash,
-    on_hash_chunk_calculated: Optional[Callable[[int], None]] = None,
-) -> None:
-    computed_hash = hashlib.md5()
-    for file_chunk in stream_file_bytes(
-        path=file_path, chunk_size=MIN_THREAD_CHUNK_SIZE
-    ):
-        computed_hash.update(file_chunk)
-        if on_hash_chunk_calculated:
-            on_hash_chunk_calculated(len(file_chunk))
-    if computed_hash.hexdigest() != expected_md5_hash:
+    if computed_hash.hexdigest() != md5_hash:
         raise FileHashSumMissmatch(
             f"Could not confirm the validity of file content for url: {url}. "
-            f"Expected MD5: {expected_md5_hash}, calculated hash: {computed_hash.hexdigest()}",
+            f"Expected MD5: {md5_hash}, calculated hash: {computed_hash.hexdigest()}",
             help_url="https://inference-models.roboflow.com/errors/file-download/#filehashsummissmatch",
         )
 
 
 def generate_chunks_boundaries(
-    file_size: int,
-    max_threads: int,
-    min_chunk_size: int,
+    file_size: int, chunk_size: int
 ) -> List[Tuple[int, int]]:
-    if file_size <= 0:
-        return []
-    chunk_size = math.ceil(file_size / max_threads)
-    if chunk_size < min_chunk_size:
-        chunk_size = min_chunk_size
-    ranges = []
-    accumulated_size = 0
-    while accumulated_size < file_size:
-        ranges.append((accumulated_size, accumulated_size + chunk_size - 1))
-        accumulated_size += chunk_size
-    ranges[-1] = (ranges[-1][0], file_size - 1)
-    return ranges
+    return [
+        (start, min(start + chunk_size, file_size) - 1)
+        for start in range(0, file_size, chunk_size)
+    ]
 
 
 def download_chunk(
@@ -739,6 +714,7 @@ def download_chunk(
     max_consecutive_retryable_http: int = API_CALLS_MAX_TRIES,
     file_chunk: int = DEFAULT_STREAM_DOWNLOAD_CHUNK,
     on_chunk_downloaded: Optional[Callable[[int], None]] = None,
+    session: Optional[requests.Session] = None,
 ) -> None:
     """Download the inclusive byte range ``[start, end]`` into ``target_path``.
 
@@ -765,6 +741,7 @@ def download_chunk(
             without advancing the downloaded byte offset (counter resets on progress).
         file_chunk: ``iter_content`` read size for streaming the response body.
         on_chunk_downloaded: Optional callback with bytes written per read.
+        session: Optional session whose open connections the requests reuse.
     """
     _ensure_online_download_allowed()
     current_start = start
@@ -776,7 +753,7 @@ def download_chunk(
 
         headers = {"Range": f"bytes={current_start}-{end}"}
         try:
-            with requests.get(
+            with (session or requests).get(
                 url,
                 headers=headers,
                 stream=True,

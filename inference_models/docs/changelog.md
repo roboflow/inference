@@ -13,6 +13,9 @@
   `INFERENCE_MODELS_RFDETR_TRITON_PREPROC_MAX_SOURCE_DIMENSION` take the
   reference path. Each preprocessed tensor carries its own readiness event
   instead of one event shared by the model.
+- Model files of 32 MB and more are hashed while they download instead of afterwards, over
+  reused connections. Loading a package in the process that downloaded it no longer hashes
+  those files again, unless they changed on disk.
 
 ### Added
 
