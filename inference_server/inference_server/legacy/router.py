@@ -1,6 +1,8 @@
 import asyncio
 import base64
+import fnmatch
 import logging
+import string
 import time
 from typing import Any, List, Literal, Optional, Tuple, Union
 
@@ -129,6 +131,7 @@ from inference_server.legacy.errors import (
     LegacyHTTPError,
     MissingServiceSecretError,
     redact_text,
+    server_error_status,
     with_legacy_errors,
 )
 from inference_server.legacy.telemetry_recording import record_telemetry
@@ -181,6 +184,7 @@ from inference_server.usage.request_hook import (
     attribute_request_usage,
     report_request_usage,
 )
+from inference_server.usage.rows import failure_status_reported_by
 
 logger = logging.getLogger(__name__)
 
@@ -267,6 +271,15 @@ _IMAGE_EMBEDDINGS_UNSUPPORTED_MESSAGE = (
     "classifier, or a pretrained embedding model (CLIP, "
     "DINOv2, SigLIP2)."
 )
+# Model IDs that legacy's body_routed_request_path accepts in a request path.
+_BODY_ROUTED_MODEL_ID_MAX_LENGTH = 200
+_BODY_ROUTED_MODEL_ID_MAX_SEGMENTS = 4
+_BODY_ROUTED_MODEL_ID_CHARACTERS = frozenset(
+    string.ascii_letters + string.digits + "._-"
+)
+# Paths that legacy's body_routed_request_path leaves on the route's own path:
+# async-serverless's producer keeps them on the endpoint's queue.
+_BODY_ROUTED_EXCLUDED_PATH_PATTERNS = ("*/workflows/*",)
 SAM3_INTERACTIVE_MODEL_ID = "sam3/sam3_interactive"
 _GAZE_DEPRECATION_BODY = {
     "message": (
@@ -321,6 +334,7 @@ def include_legacy_routers(app: FastAPI) -> None:
     app.include_router(router)
     if not hosted:
         app.include_router(infer_router)
+    # Unlike infer_router, this one can be enabled on GCP_SERVERLESS deployments.
     if not configuration.LAMBDA and (
         not configuration.GCP_SERVERLESS
         or configuration.SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED
@@ -848,6 +862,19 @@ async def infer_embeddings(
     service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Response:
+    if (
+        configuration.GCP_SERVERLESS
+        and configuration.SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE > 0
+        and isinstance(inference_request.image, list)
+        and len(inference_request.image)
+        > configuration.SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE
+    ):
+        raise LegacyHTTPError(
+            413,
+            "The maximum number of images that can be embedded at once is "
+            f"{configuration.SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE}",
+        )
+
     api_key = resolve_api_key(request, api_key, inference_request.api_key)
     inference_request.api_key = api_key
 
@@ -881,23 +908,64 @@ async def infer_embeddings(
 
     alias = request_alias_for(inference_request.model_id)
     row_key = registration_key(inference_request.model_id, instance)
+    request_path = _embeddings_request_path(
+        request, model_id=inference_request.model_id
+    )
     route = await bridge.resolve(
         inference_request.model_id,
         api_key,
         row_key=row_key,
-        path=request.scope["path"],
+        path=request_path,
         alias=alias,
         instance=instance,
     )
-    bridge.record_request(route, row_key, request.scope["path"], alias=alias)
+    bridge.record_request(route, row_key, request_path, alias=alias)
     if route.is_stub or (text_image is not None and action not in route.actions):
         raise LegacyHTTPError(501, _IMAGE_EMBEDDINGS_UNSUPPORTED_MESSAGE)
 
-    response = await _embed_images(
-        inference_request, bridge, route, api_key, action=action
-    )
+    # The model row of a call that fails with a server error reports its status,
+    # so the platform does not bill it.
+    with failure_status_reported_by(server_error_status):
+        response = await _embed_images(
+            inference_request, bridge, route, api_key, action=action
+        )
 
     return orjson_response(response)
+
+
+def _embeddings_request_path(request: Request, *, model_id: str) -> str:
+    """Path recorded for an embeddings request, as legacy records it.
+
+    On GCP Serverless it is ``/infer/embeddings/<model_id>``, the queue
+    async-serverless puts each model's requests on. Elsewhere, for a model ID
+    that is not one to four segments of letters, digits, ``.``, ``_`` and ``-``,
+    and for a path the producer keeps on the route's queue (``*/workflows/*``),
+    it is the route's own path.
+    """
+    path = request.scope["path"]
+    if not configuration.GCP_SERVERLESS:
+        return path
+
+    if len(model_id) > _BODY_ROUTED_MODEL_ID_MAX_LENGTH:
+        return path
+
+    segments = model_id.split("/")
+    if len(segments) > _BODY_ROUTED_MODEL_ID_MAX_SEGMENTS:
+        return path
+
+    for segment in segments:
+        if segment in {"", ".", ".."}:
+            return path
+
+        if not _BODY_ROUTED_MODEL_ID_CHARACTERS.issuperset(segment):
+            return path
+
+    model_path = f"{path}/{model_id}"
+    for pattern in _BODY_ROUTED_EXCLUDED_PATH_PATTERNS:
+        if fnmatch.fnmatchcase(model_path, pattern):
+            return path
+
+    return model_path
 
 
 async def _embed_images(
