@@ -75,6 +75,7 @@ from inference.core.exceptions import (
     PostProcessingError,
 )
 from inference.core.models.action_recognition import merge_window_segments
+from inference.core.models.auto_model import AutoModel
 from inference.core.models.base import Model
 from inference.core.models.embeddings import make_embedding_info
 from inference.core.models.semantic_segmentation_utils import (
@@ -103,7 +104,6 @@ from inference.core.workflows.execution_engine.entities.base import (
 )
 from inference.models.aliases import resolve_roboflow_model_alias
 from inference_models import (
-    AutoModel,
     ClassificationModel,
     ClassificationPrediction,
     DepthEstimationModel,
