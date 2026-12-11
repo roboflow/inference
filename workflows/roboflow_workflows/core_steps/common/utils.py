@@ -567,7 +567,7 @@ def sv_detections_to_root_coordinates(
             # predictions (`mask=None`) pass through untouched, as in
             # `scale_sv_detections`.
             detections_copy.data[RLE_MASK_KEY_IN_SV_DETECTIONS] = (
-                _dense_masks_to_coco_rle(masks=detections_copy.mask)
+                dense_masks_to_coco_rle(masks=detections_copy.mask)
             )
     new_root_metadata = ImageParentMetadata(
         parent_id=root_parent_id,
@@ -652,11 +652,17 @@ def _resize_compact_masks(
     return result
 
 
-def _dense_masks_to_coco_rle(
+def dense_masks_to_coco_rle(
     masks: Union[np.ndarray, sv.CompactMask],
 ) -> np.ndarray:
-    """Encode each ``(H, W)`` mask as COCO RLE with string counts, empty masks
-    included, so the result stays aligned with the detections."""
+    """Encode binary instance masks as JSON-compatible COCO RLE.
+
+    Args:
+        masks: Binary masks in detection order.
+
+    Returns:
+        One RLE dictionary per detection, including empty masks.
+    """
     # pycocotools is not a base dependency - it ships with the extras that
     # produce RLE predictions - so keep the import deferred and only reach it
     # when RLE masks are actually involved.
@@ -828,7 +834,7 @@ def scale_sv_detections(
                 # arithmetically. Re-encode every resized mask, including valid
                 # all-zero masks, to preserve detection-to-RLE alignment.
                 detections_copy.data[RLE_MASK_KEY_IN_SV_DETECTIONS] = (
-                    _dense_masks_to_coco_rle(masks=resized_masks)
+                    dense_masks_to_coco_rle(masks=resized_masks)
                 )
 
     if POLYGON_KEY_IN_SV_DETECTIONS in detections_copy.data:

@@ -1239,6 +1239,29 @@ def test_serialise_rle_sv_detections_preserves_detection_with_empty_dense_mask()
     assert np.array_equal(detections.mask, masks)
 
 
+def test_typed_rle_uses_current_pixels_after_dense_mask_edit():
+    from pycocotools import mask as mask_utils
+
+    mask = np.zeros((4, 6), dtype=bool)
+    mask[1:3, 1:3] = True
+    cached = mask_utils.encode(np.asfortranarray(mask, dtype=np.uint8))
+    detections = sv.Detections(
+        xyxy=np.array([[1, 1, 3, 3]]),
+        confidence=np.ones(1),
+        class_id=np.zeros(1, dtype=int),
+        mask=mask[None],
+        data={
+            "class_name": np.array(["person"]),
+            "detection_id": np.array(["1"]),
+            "prediction_type": np.array(["rle-instance-segmentation"]),
+            "rle_mask": np.array([cached], dtype=object),
+        },
+    )
+    detections.mask[0, 3, 5] = True
+    (prediction,) = serialise_rle_sv_detections(detections)["predictions"]
+    np.testing.assert_array_equal(mask_utils.decode(prediction["rle_mask"]), mask)
+
+
 def test_serialise_rle_sv_detections_with_bytes_counts() -> None:
     # given - RLE mask with bytes counts (as returned by pycocotools)
     rle_mask = {"size": [192, 168], "counts": b"abc123"}

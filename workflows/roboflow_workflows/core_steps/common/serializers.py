@@ -43,6 +43,7 @@ from roboflow_workflows.execution_engine.constants import (
     POLYGON_KEY,
     POLYGON_KEY_IN_INFERENCE_RESPONSE,
     POLYGON_KEY_IN_SV_DETECTIONS,
+    PREDICTION_TYPE_KEY,
     RLE_MASK_KEY_IN_INFERENCE_RESPONSE,
     RLE_MASK_KEY_IN_SV_DETECTIONS,
     ROOT_PARENT_COORDINATES_KEY,
@@ -475,6 +476,18 @@ def serialise_rle_sv_detections(detections: sv.Detections) -> dict:
             "No RLE masks found in detections.data['rle_mask']. "
             "This serializer requires RLE masks to be present."
         )
+
+    # Dense pixels are editable. Compact and RLE-only carriers can export their
+    # original runs without materializing a full-frame mask.
+    prediction_types = detections.data.get(PREDICTION_TYPE_KEY)
+    if (
+        isinstance(detections.mask, np.ndarray)
+        and prediction_types is not None
+        and np.all(prediction_types == "rle-instance-segmentation")
+    ):
+        from roboflow_workflows.core_steps.common.utils import dense_masks_to_coco_rle
+
+        rle_masks = dense_masks_to_coco_rle(detections.mask)
 
     # The shared serializer converts dense masks to polygons and drops an
     # instance when no contour exists. RLE can represent an empty mask, and the

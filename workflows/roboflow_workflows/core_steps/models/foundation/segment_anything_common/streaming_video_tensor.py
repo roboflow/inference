@@ -11,6 +11,8 @@ from roboflow_workflows.core_steps.common.tensor_native import (
 )
 from roboflow_workflows.core_steps.models.foundation.segment_anything_common.streaming_video import (
     BoxPromptMetadata,
+    VideoMaskFormat,
+    VideoMaskManifest,
 )
 from roboflow_workflows.environment import WORKFLOWS_IMAGE_TENSOR_DEVICE
 from roboflow_workflows.execution_engine.constants import (
@@ -20,12 +22,26 @@ from roboflow_workflows.execution_engine.constants import (
     TRACKER_ID_KEY,
 )
 from roboflow_workflows.execution_engine.entities.base import WorkflowImageData
+from roboflow_workflows.execution_engine.entities.tensor_native_types import (
+    TENSOR_NATIVE_INSTANCE_SEGMENTATION_PREDICTION_KIND,
+    TENSOR_NATIVE_RLE_INSTANCE_SEGMENTATION_PREDICTION_KIND,
+)
 
 from inference_models.models.base.instance_segmentation import InstanceDetections
 from inference_models.models.base.types import InstancesRLEMasks
 from inference_models.models.common.rle_utils import torch_mask_to_coco_rle
 
-PREDICTION_TYPE = "instance-segmentation"
+VIDEO_PREDICTION_TYPES = {
+    "polygons": "instance-segmentation",
+    "rle": "rle-instance-segmentation",
+}
+
+
+class TensorVideoMaskManifest(VideoMaskManifest):
+    """Declare tensor-native carriers for the selected video mask format."""
+
+    polygon_kind = TENSOR_NATIVE_INSTANCE_SEGMENTATION_PREDICTION_KIND
+    rle_kind = TENSOR_NATIVE_RLE_INSTANCE_SEGMENTATION_PREDICTION_KIND
 
 
 def _resolve_prompt_class_name(detections, index: int, bbox_metadata: dict) -> str:
@@ -88,6 +104,7 @@ def masks_to_instance_detections(
     mask_representation: str,
     fallback_class_id: int = 0,
     fallback_class_name: str = "foreground",
+    output_format: VideoMaskFormat = "polygons",
 ) -> InstanceDetections:
     """Convert tracked masks into tensor-native instance detections."""
     height, width = image._read_shape_without_materialization()
@@ -162,7 +179,7 @@ def masks_to_instance_detections(
     detections.image_metadata = build_native_image_metadata(
         image=image,
         class_names=class_names_map,
-        prediction_type=PREDICTION_TYPE,
+        prediction_type=VIDEO_PREDICTION_TYPES[output_format],
         inference_id=str(uuid.uuid4()),
     )
     detections.bboxes_metadata = bboxes_metadata if detection_count else None

@@ -18,6 +18,8 @@ for contributor and maintainer responsibilities.
 
 ### Added
 
+- SAM2 and SAM3 Video Tracker blocks accept `output_format="rle"` to preserve holes and disconnected regions in serialized masks. The default `"polygons"` emits the largest contour. Both formats connect to blocks that accept instance segmentation predictions.
+
 - FastPlateOCR (`roboflow_core/fast_plate_ocr@v1`) reads plate crops with the XS
   or S global v2 model. It returns plate text by default and can also return
   the predicted country or territory, region confidence, and per-character
