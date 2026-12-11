@@ -8,6 +8,7 @@ concept-tracker family).  Hand-rolled fakes (rather than permissive
 ``MagicMock``s) make any call outside that surface fail loudly.
 """
 
+from types import SimpleNamespace
 from typing import List, Optional, Tuple
 
 import numpy as np
@@ -25,6 +26,10 @@ class _FakeSession:
     """Mimics ``Sam3TrackerVideoInferenceSession``'s prompt bookkeeping."""
 
     def __init__(self):
+        self.num_frames = 1
+        self.processed_frames = {}
+        self.output_dict_per_obj = {}
+        self.frames_tracked_per_obj = {}
         self.obj_ids: List[int] = []
         self.boxes_added: List[List[float]] = []
 
@@ -102,6 +107,7 @@ class _FakeModelOutputs:
 
 class _FakeSam3TrackerVideoModel:
     def __init__(self):
+        self.config = SimpleNamespace(num_maskmem=7, max_object_pointers_in_encoder=16)
         self.frames_seen = 0
 
     def __call__(self, inference_session, frame=None, reverse=False):

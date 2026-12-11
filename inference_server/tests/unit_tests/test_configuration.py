@@ -116,6 +116,23 @@ def test_hosted_flags_default_to_legacy_values():
     assert result.returncode == 0, result.stderr
 
 
+def test_serverless_image_embeddings_limit_is_off_unless_set():
+    code = (
+        "from inference_server import configuration as c; "
+        "assert c.SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE == 0, "
+        "c.SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE"
+    )
+    env = {
+        name: value
+        for name, value in os.environ.items()
+        if name != "SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE"
+    }
+    result = subprocess.run(
+        [sys.executable, "-c", code], env=env, capture_output=True, text=True
+    )
+    assert result.returncode == 0, result.stderr
+
+
 def test_hosted_flags_read_legacy_spellings():
     code = (
         "from inference_server import configuration as c; "
