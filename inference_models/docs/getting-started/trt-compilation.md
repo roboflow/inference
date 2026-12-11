@@ -73,6 +73,51 @@ inference enterprise inference-compiler compile-model \
     --api-key <your_api_key>
 ```
 
+#### FP16 engines on TensorRT 11
+
+TensorRT 11 removed the FP16 builder flag: an engine runs in the precision written in the ONNX graph. On TensorRT 11 the compiler converts the graph to FP16 before parsing it (with `onnxconverter-common`) and keeps the inputs and outputs in FP32. On TensorRT 10 it still uses the builder flag. The compiler stops with an error when the converted network has no FP16 layer.
+
+#### Verifying compilation results
+
+Pass `--verification-config <file.json>` to compare every compiled engine with the ONNX model it was built from. Both models run on the images from the file and their post-processed predictions are compared. When a result is outside the tolerance, the command fails and the engine is neither installed locally nor uploaded.
+
+```json
+{
+  "images": ["https://example.com/image-1.jpg", "/data/images/image-2.jpg"],
+  "tolerances": {
+    "fp32": {
+      "confidence_threshold": 0.4,
+      "confidence_margin": 0.05,
+      "min_box_iou": 0.95,
+      "max_confidence_difference": 0.02,
+      "min_matched_fraction": 1.0
+    },
+    "fp16": {
+      "confidence_threshold": 0.4,
+      "confidence_margin": 0.05,
+      "min_box_iou": 0.9,
+      "max_confidence_difference": 0.05,
+      "min_matched_fraction": 1.0
+    }
+  }
+}
+```
+
+`images` are URLs or local paths. `tolerances` needs one object per compiled precision (`fp32` and `fp16`). No tolerance has a default: every field of the task's schema must be given. The values above are an example, not a recommendation.
+
+| Task type | Tolerance fields |
+|---|---|
+| `object-detection` | `confidence_threshold`, `confidence_margin`, `min_box_iou`, `max_confidence_difference`, `min_matched_fraction` |
+| `instance-segmentation` | object detection fields + `min_mask_iou` |
+| `keypoint-detection` | object detection fields + `keypoint_confidence_threshold`, `max_keypoint_distance_px` |
+| `classification` | `min_top_class_agreement`, `max_confidence_difference` |
+| `multi-label-classification` | `max_confidence_difference` |
+| `semantic-segmentation` | `min_pixel_agreement` |
+
+For detection-like tasks both models run with `confidence_threshold`. A prediction is *confident* when its confidence is at least `confidence_threshold + confidence_margin`; only confident predictions must have a counterpart, because a prediction just above the threshold can fall below it in the other model. Two predictions are the same object when they have the same class and box IoU of at least `min_box_iou`. `min_matched_fraction` is the lowest allowed share of confident predictions, of both models, that have a counterpart. The verification fails when neither model returns a confident prediction, so use images on which the model detects something.
+
+A model architecture can replace the default verifier of its task, with its own tolerance schema, through `register_predictions_verifier` in `inference_cli/lib/enterprise/inference_compiler/core/model_checks/registry.py`.
+
 ---
 
 ## On-Demand Compilation on Roboflow Platform

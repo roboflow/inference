@@ -38,6 +38,10 @@ from inference_cli.lib.enterprise.inference_compiler.core.local_trt_install impo
     install_compiled_trt_package,
     local_package_id_for_manifest,
 )
+from inference_cli.lib.enterprise.inference_compiler.core.model_checks.results_verification import (
+    ResultsVerification,
+    verify_compilation_results,
+)
 from inference_cli.lib.enterprise.inference_compiler.errors import (
     AlreadyCompiledError,
     CompiledPackageRegistrationError,
@@ -87,6 +91,7 @@ def compile_and_register_default_model(
     console: Optional[Console],
     compilation_config: CompilationConfig,
     platform_registration: PlatformRegistrationPolicy = PlatformRegistrationPolicy.REQUIRED,
+    results_verification: Optional[ResultsVerification] = None,
 ) -> CompilationPipelineResult:
     (
         package_with_static_batch_size,
@@ -153,6 +158,7 @@ def compile_and_register_default_model(
                     verify_model=compilation_config.verify_model,
                     console=console,
                     platform_registration=platform_registration,
+                    results_verification=results_verification,
                 ),
             )
         )
@@ -176,6 +182,7 @@ def compile_and_register_default_model(
                     verify_model=compilation_config.verify_model,
                     console=console,
                     platform_registration=platform_registration,
+                    results_verification=results_verification,
                 ),
             )
         )
@@ -207,6 +214,7 @@ def compile_and_register_default_model(
                 verify_model=compilation_config.verify_model,
                 console=console,
                 platform_registration=platform_registration,
+                results_verification=results_verification,
             ),
         )
     )
@@ -233,6 +241,7 @@ def compile_and_register_default_model(
                 verify_model=compilation_config.verify_model,
                 console=console,
                 platform_registration=platform_registration,
+                results_verification=results_verification,
             ),
         )
     )
@@ -259,6 +268,7 @@ def compile_and_register_default_model_trt_variant(
     verify_model: Optional[Callable[[str], None]] = None,
     console: Optional[Console] = None,
     platform_registration: PlatformRegistrationPolicy = PlatformRegistrationPolicy.REQUIRED,
+    results_verification: Optional[ResultsVerification] = None,
 ) -> CompilationPipelineResult:
     print_to_console(
         message=f"Building TRT engine - precision={precision}", console=console
@@ -319,18 +329,30 @@ def compile_and_register_default_model_trt_variant(
         raise
 
     pending_local_package_id = local_package_id_for_manifest(package_manifest)
-    if verify_model is not None:
+    if verify_model is not None or results_verification is not None:
         print_to_console(message="Verifying compiled artefacts...", console=console)
-        verify_model_package(
-            model_metadata=model_metadata,
-            model_package_id=pending_local_package_id,
-            trt_config=trt_config,
-            inference_config_path=local_files[INFERENCE_CONFIG_FILE],
-            class_names_path=local_files[CLASS_NAMES_FILE],
-            engine_path=engine_path,
-            verify_model=verify_model,
-            keypoints_metadata_path=local_files.get(KEYPOINTS_METADATA_FILE),
-        )
+        try:
+            verify_model_package(
+                model_metadata=model_metadata,
+                model_package_id=pending_local_package_id,
+                trt_config=trt_config,
+                inference_config_path=local_files[INFERENCE_CONFIG_FILE],
+                class_names_path=local_files[CLASS_NAMES_FILE],
+                engine_path=engine_path,
+                verify_model=verify_model,
+                keypoints_metadata_path=local_files.get(KEYPOINTS_METADATA_FILE),
+                reference_package_dir=os.path.dirname(local_files[WEIGHTS_ONNX_FILE]),
+                precision=precision,
+                results_verification=results_verification,
+                console=console,
+            )
+        except ModelVerificationError:
+            if results_verification is not None and registration_response is not None:
+                discard_package_registration(
+                    registration_response=registration_response,
+                    models_service_client=models_service_client,
+                )
+            raise
 
     local_package_id, local_install_path = install_compiled_trt_package(
         model_id=model_metadata.model_id,
@@ -409,8 +431,12 @@ def verify_model_package(
     inference_config_path: str,
     class_names_path: str,
     engine_path: str,
-    verify_model: Callable[[str], None],
+    verify_model: Optional[Callable[[str], None]],
     keypoints_metadata_path: Optional[str],
+    reference_package_dir: Optional[str] = None,
+    precision: Optional[str] = None,
+    results_verification: Optional[ResultsVerification] = None,
+    console: Optional[Console] = None,
 ) -> None:
     try:
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -440,7 +466,25 @@ def verify_model_package(
                     tmp_dir, KEYPOINTS_METADATA_FILE
                 )
                 os.symlink(keypoints_metadata_path, local_keypoints_metadata_path)
-            verify_model(tmp_dir)
+            if verify_model is not None:
+                verify_model(tmp_dir)
+            if results_verification is not None:
+                ensure_model_config(
+                    package_dir=reference_package_dir,
+                    model_metadata=model_metadata,
+                    backend_type="onnx",
+                )
+                report = verify_compilation_results(
+                    reference_package_dir=reference_package_dir,
+                    compiled_package_dir=tmp_dir,
+                    precision=precision,
+                    verification=results_verification,
+                )
+                print_to_console(
+                    message=f"Compiled {precision} model matches the ONNX model:\n"
+                    f"{report.describe()}",
+                    console=console,
+                )
             logger.info("Model package %s verified", model_package_id)
     except ModelVerificationError as error:
         raise error
@@ -448,6 +492,48 @@ def verify_model_package(
         raise ModelVerificationError(
             "Could not verify compiled model correctness"
         ) from error
+
+
+def ensure_model_config(
+    package_dir: str, model_metadata: ModelMetadata, backend_type: str
+) -> None:
+    """Write `model_config.json` into a package directory when it is missing."""
+    model_config_path = os.path.join(package_dir, MODEL_CONFIG_FILE)
+    if os.path.exists(model_config_path):
+        return None
+    dump_json(
+        path=model_config_path,
+        content={
+            "model_architecture": model_metadata.model_architecture,
+            "task_type": model_metadata.task_type,
+            "backend_type": backend_type,
+        },
+    )
+
+
+def discard_package_registration(
+    registration_response: ModelPackageRegistrationResponse,
+    models_service_client: ModelsServiceClient,
+) -> None:
+    """Remove the platform record of a package whose results failed verification.
+
+    The package was registered before verification and has no artefacts yet.
+    A failure to remove it is logged and does not hide the verification error.
+    """
+    try:
+        models_service_client.delete_model_package(
+            model_id=registration_response.model_id,
+            model_package_id=registration_response.model_package_id,
+        )
+        logger.info(
+            "Removed registration of package %s after failed verification",
+            registration_response.model_package_id,
+        )
+    except Exception:
+        logger.exception(
+            "Could not remove registration of package %s after failed verification",
+            registration_response.model_package_id,
+        )
 
 
 def register_default_model_package_artefacts(
