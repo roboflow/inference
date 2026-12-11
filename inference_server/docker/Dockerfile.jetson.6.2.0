@@ -22,5 +22,6 @@ WORKDIR /app/inference_server
 COPY docker/entrypoint/run_uvicorn.sh /usr/local/bin/run_uvicorn.sh
 RUN chmod +x /usr/local/bin/run_uvicorn.sh
 COPY inference_server/inference_server/entrypoints/cpu_http.py inference_server/inference_server/entrypoints/gpu_http.py /app/inference_server/
+RUN ln -sf /app/.env /app/inference_server/.env
 
 ENTRYPOINT ["/usr/local/bin/run_uvicorn.sh", "gpu_http:app"]

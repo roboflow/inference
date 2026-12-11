@@ -303,5 +303,13 @@ class DirectBackend(Backend):
         return dataclasses.asdict(sampling)
 
     @property
+    def supports_confidence(self) -> bool:
+        return bool(getattr(self._model, "supports_confidence", False))
+
+    @property
+    def supports_observed_duration(self) -> bool:
+        return bool(getattr(self._model, "supports_observed_duration", False))
+
+    @property
     def last_used_ts(self) -> Optional[float]:
         return self._last_inference_ts or self._start_ts
