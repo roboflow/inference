@@ -103,7 +103,7 @@ ENV ALLOW_WORKFLOWS_FONTS_DOWNLOAD=False \
 EXPOSE 9001
 
 # orjson has unpatched vulnerabilities (meteorjson replaces it); fail the build if anything installed it.
-COPY docker/scripts/verify_no_orjson.py /tmp/verify_no_orjson.py
-RUN python /tmp/verify_no_orjson.py && rm -f /tmp/verify_no_orjson.py
+RUN --mount=type=bind,source=docker/scripts/verify_no_orjson.py,target=/tmp/verify_no_orjson.py,ro \
+    python /tmp/verify_no_orjson.py
 
 ENTRYPOINT ["/usr/local/bin/run_uvicorn.sh", "cpu_http:app"]
