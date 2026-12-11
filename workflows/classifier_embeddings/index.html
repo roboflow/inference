@@ -828,9 +828,15 @@ metadata across batches. Both SDK methods forward the four
 <code>disable_preproc_auto_orient</code> field. These overrides affect the embedding space;
 configure reference and query requests consistently.
 Remote Workflow execution requires a server exposing
-<code>/infer/embeddings</code>. Hosted routing and the workspace model-picker UI must ship
-support for this block alongside the server; this repository exposes the block
-schema and capability requirement but does not deploy those hosted services.
+<code>/infer/embeddings</code>. Self-hosted servers do, and GCP Serverless deployments do when
+<code>SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED</code> is set. There, every embedded image
+bills as a model call on the model that produced it, unless the call fails with a
+server error. A deployment can cap the
+images in one request with <code>SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE</code>: a longer
+list gets HTTP 413. Unset, there is no cap. The SDK and this block send one image
+per request by default. The workspace model-picker
+UI must ship support for this block separately; this repository exposes the block
+schema and capability requirement but does not deploy that UI.
 Release the updated <code>inference-models</code> and <code>roboflow-workflows</code> packages together
 with the Inference server and SDK; older installed packages do not provide this
 capability and its tensor execution port.</p>
