@@ -120,6 +120,31 @@ def test_run_owlv2_text_uses_the_requested_prompts_to_label_detections():
     assert result[0]["predictions"][0]["class"] == "bus"
 
 
+def test_run_owlv2_text_sends_legacy_iou_and_default_max_detections():
+    bridge = _od_bridge()
+    bridge.routes["ds/1"].task_type = "open-vocabulary-object-detection"
+    provider = GatewayModelsProvider(bridge, api_key="key")
+    image = {"type": "numpy_object", "value": np.zeros((4, 6, 3), dtype=np.uint8)}
+
+    provider.run_owlv2_text("ds/1", [image], ["bus"], 0.4, "key")
+
+    params = bridge.calls[0][2]
+    assert params["iou_threshold"] == 0.3
+    assert params["max_detections"] == 300
+
+
+def test_run_owlv2_text_max_detections_follows_configured_cap(monkeypatch):
+    monkeypatch.setattr("inference_server.configuration.MAX_DETECTIONS", 50)
+    bridge = _od_bridge()
+    bridge.routes["ds/1"].task_type = "open-vocabulary-object-detection"
+    provider = GatewayModelsProvider(bridge, api_key="key")
+    image = {"type": "numpy_object", "value": np.zeros((4, 6, 3), dtype=np.uint8)}
+
+    provider.run_owlv2_text("ds/1", [image], ["bus"], 0.4, "key")
+
+    assert bridge.calls[0][2]["max_detections"] == 50
+
+
 def test_a_step_batch_above_the_http_image_cap_is_not_refused(monkeypatch):
     monkeypatch.setattr("inference_server.configuration.MAX_IMAGES_PER_REQUEST", 2)
     bridge = _od_bridge()
@@ -684,6 +709,37 @@ def test_sam2_segmentation_returns_rle_masks_when_asked():
     (prediction,) = out[0].predictions
     assert prediction.format == "rle"
     assert np.array_equal(mask_utils.decode(prediction.masks).astype(bool), mask[0])
+
+
+def test_sam2_segmentation_takes_last_of_tied_top_scores():
+    from pycocotools import mask as mask_utils
+
+    b = FakeSyncBridge()
+    b.routes["sam2/hiera_large"] = Route(
+        model_id="sam2/hiera_large",
+        registry_id="sam2/hiera_large",
+        task_type="interactive-instance-segmentation",
+        action="embed",
+        actions={"embed", "segment_with_visual_prompts"},
+    )
+    masks = np.zeros((1, 3, 4, 6), dtype=bool)
+    masks[0, 0, 0:2, 0:2] = True
+    masks[0, 1, 1:3, 2:5] = True
+    b.predictions[("sam2/hiera_large", "segment_with_visual_prompts")] = (
+        SimpleNamespace(masks=masks, scores=np.array([[0.8, 0.8, 0.1]]))
+    )
+
+    out = GatewayModelsProvider(b, api_key=None).run_sam2_segmentation(
+        "sam2/hiera_large",
+        {"type": "numpy_object", "value": np.zeros((4, 6, 3), np.uint8)},
+        [{"points": [{"x": 2, "y": 2, "positive": True}]}],
+        version_id="hiera_large",
+        multimask_output=True,
+        format="rle",
+    )
+
+    (prediction,) = out[0].predictions
+    assert np.array_equal(mask_utils.decode(prediction.masks).astype(bool), masks[0, 1])
 
 
 def test_sam3_3d_objects_is_501():
@@ -1815,3 +1871,19 @@ def test_submit_unload_reload_cycles_leave_a_bounded_frame_map(monkeypatch):
         assert list(_recorded_frames(provider)) == [f"c{10 + cycle}"]
 
     assert len(provider._stream_frames) == 1
+
+
+def test_instance_segmentation_step_ignores_an_unknown_mask_decode_mode(monkeypatch):
+    provider, _, _, _ = _pipelined_provider(monkeypatch)
+
+    result = provider.run_instance_segmentation(
+        "seg/1",
+        [_numpy_image(0)],
+        api_key="k",
+        confidence=0.4,
+        mask_decode_mode="bogus",
+        tradeoff_factor=2.0,
+        stream_pipeline_context_id="c0",
+    )
+
+    assert result is not None

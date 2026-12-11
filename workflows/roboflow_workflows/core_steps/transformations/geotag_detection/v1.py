@@ -189,8 +189,7 @@ class GeoTagDetectionBlockV1(WorkflowBlock):
         horizontal_fov: float = 73.7,
         heading: float = 0.0,
     ) -> BlockResult:
-        frame = image.numpy_image
-        image_h, image_w = frame.shape[:2]
+        image_h, image_w = image.get_height_and_width()
         geo_detections, features = project_detections(
             predictions,
             image_w,

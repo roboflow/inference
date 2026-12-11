@@ -185,23 +185,25 @@ def test_vlm_params_require_prompt_for_families_without_a_default(model_class_na
 
 
 @pytest.mark.parametrize(
-    "model_class_name",
+    "model_class_name,expected",
     [
-        "Qwen25VLHF",
-        "Qwen3VLHF",
-        "Qwen35HF",
-        "Cosmos3EdgeReasoner",
-        "Gemma4HF",
-        "SmolVLMHF",
-        None,
+        ("Qwen25VLHF", {"prompt": None, "skip_special_tokens": False}),
+        ("Qwen3VLHF", {"prompt": None, "skip_special_tokens": False}),
+        ("Qwen35HF", {"prompt": None}),
+        ("Cosmos3EdgeReasoner", {"prompt": None}),
+        ("Gemma4HF", {"prompt": None}),
+        ("SmolVLMHF", {"prompt": None}),
+        (None, {"prompt": None}),
     ],
 )
-def test_vlm_params_let_families_with_a_default_prompt_omit_it(model_class_name):
+def test_vlm_params_let_families_with_a_default_prompt_omit_it(
+    model_class_name, expected
+):
     params = build_vlm_params(
         LMMInferenceRequest(model_id="m/1", image=IMG),
         model_class_name=model_class_name,
     )
-    assert params == {"prompt": None}
+    assert params == expected
 
 
 @pytest.mark.parametrize(
@@ -226,7 +228,7 @@ def test_task_is_not_derived_for_other_vlm_families():
         LMMInferenceRequest(model_id="m/1", image=IMG, prompt="<OD>"),
         model_class_name="Qwen25VLHF",
     )
-    assert params == {"prompt": "<OD>"}
+    assert params == {"prompt": "<OD>", "skip_special_tokens": False}
 
 
 def test_vlm_repack_string_and_dict():
@@ -413,6 +415,8 @@ def test_few_shot_params_map_training_data_to_reference_examples():
             }
         ],
         "confidence": 0.9,
+        "iou_threshold": 0.3,
+        "max_detections": 300,
     }
 
 

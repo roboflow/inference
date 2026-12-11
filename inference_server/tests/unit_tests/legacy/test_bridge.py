@@ -432,6 +432,60 @@ async def test_eviction_invalidates_cached_metadata(fake_stat):
     assert stats_reads and route.class_names == ["new"]
 
 
+_LOADING_ENTRIES = [
+    {"state": "loading"},
+    {"loaded": False, "loading": True, "class_names": None},
+]
+
+
+@pytest.mark.parametrize("loading_entry", _LOADING_ENTRIES)
+@pytest.mark.asyncio
+async def test_describe_during_a_reload_keeps_cached_metadata(fake_stat, loading_entry):
+    fake_stat["kp/1"] = ("keypoint-detection", "infer")
+    loaded_entry = {
+        "state": "loaded",
+        "class_names": ["person"],
+        "key_points_classes": [["nose", "left_eye"]],
+        "actions": {"infer": {}},
+        "model_class_name": "KeypointsModel",
+        "input_height": 640,
+        "input_width": 640,
+    }
+    gw = FakeGateway(model_info={"kp/1": dict(loaded_entry)})
+    bridge = LegacyModelBridge(gw)
+    route = await bridge.resolve("kp/1", None)
+
+    gw.loaded["kp/1"] = dict(loading_entry)
+    listed = await bridge.describe()
+
+    assert len(listed) == 1 and listed[0] is route
+    assert route.class_names == ["person"]
+    assert route.key_points_classes == [["nose", "left_eye"]]
+    assert route.actions == {"infer"}
+    assert route.model_class_name == "KeypointsModel"
+    assert (route.input_height, route.input_width) == (640, 640)
+
+    gw.loaded["kp/1"] = dict(loaded_entry, class_names=["athlete"])
+    assert (await bridge.resolve("kp/1", None)).class_names == ["athlete"]
+
+
+@pytest.mark.parametrize("loading_entry", _LOADING_ENTRIES)
+@pytest.mark.asyncio
+async def test_metadata_refresh_skips_an_entry_that_is_still_loading(
+    fake_stat, monkeypatch, loading_entry
+):
+    monkeypatch.setattr("inference_server.legacy.bridge.LEGACY_ROUTE_METADATA_TTL_S", 0)
+    fake_stat["ds/1"] = ("classification", "infer")
+    gw = FakeGateway(model_info={"ds/1": {"class_names": ["a", "b", "c"]}})
+    bridge = LegacyModelBridge(gw)
+    assert (await bridge.resolve("ds/1", None)).class_names == ["a", "b", "c"]
+
+    gw.loaded["ds/1"] = dict(loading_entry)
+    route = await bridge.resolve("ds/1", None)
+
+    assert route.class_names == ["a", "b", "c"]
+
+
 @pytest.mark.asyncio
 async def test_ensure_loaded_polls_until_ready(fake_stat, monkeypatch):
     monkeypatch.setattr("inference_server.legacy.bridge.LEGACY_LOAD_POLL_INTERVAL_S", 0)
@@ -912,6 +966,7 @@ def _recording_stat(monkeypatch, table, calls):
         return SimpleNamespace(task_type=outcome[0])
 
     monkeypatch.setattr(model_stat, "get_one_page_of_model_metadata", _metadata)
+    monkeypatch.setattr(model_stat, "_get_model_stat", _metadata)
 
 
 @pytest.mark.asyncio
@@ -983,7 +1038,7 @@ async def test_loaded_pipeline_is_reauthorized_on_every_resolve(monkeypatch):
     calls = []
     outcome = [ModelStat("structured-ocr", "infer")]
 
-    async def _stat(common):
+    async def _stat(common, **_):
         calls.append((common.model_id, common.api_key))
         if isinstance(outcome[0], Exception):
             raise outcome[0]
