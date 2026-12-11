@@ -6,6 +6,10 @@ import numpy as np
 import pytest
 from PIL import Image
 
+from inference_models.models.base.object_detection import (
+    ObjectDetectionModelWithOrientedBoxes,
+    OrientedDetections,
+)
 from tests.unit_tests.legacy.conftest import FakeGateway
 
 
@@ -375,6 +379,72 @@ def test_catch_all_dispatches_keypoint_detection(legacy_client, fake_stat):
     first = response.json()["predictions"][0]
     assert first["class"] == "person"
     assert [point["class"] for point in first["keypoints"]] == ["nose", "eye"]
+
+
+@pytest.mark.parametrize(
+    "registry_task_type", ["oriented-object-detection", "obb-detection"]
+)
+def test_catch_all_dispatches_oriented_object_detection(
+    legacy_client, fake_stat, registry_task_type
+):
+    class_heading = {"forklift": True, "obb-v1": False, "scissor-lift": False}
+    prediction = OrientedDetections(
+        obb=np.array(
+            [[4.0, 3.0, 2.5, 1.5, 0.25], [2.0, 1.0, 1.5, 0.5, -2.5]],
+            dtype=np.float32,
+        ),
+        class_id=np.array([1, 0], dtype=np.int32),
+        confidence=np.array([0.75, 0.5], dtype=np.float32),
+        heading=np.array([False, True]),
+        image_metadata={"native_obb": True, "class_heading": class_heading},
+    )
+
+    response, gateway = _post_catch_all(
+        legacy_client,
+        fake_stat,
+        registry_task_type,
+        prediction,
+        {
+            "class_names": ["forklift", "scissor-lift"],
+            "model_class_name": "RFDetrForOrientedObjectDetectionONNX",
+            "model_mro_names": [
+                "RFDetrForOrientedObjectDetectionONNX",
+                *(
+                    cls.__name__
+                    for cls in ObjectDetectionModelWithOrientedBoxes.__mro__
+                ),
+            ],
+        },
+        query="&confidence=0.5",
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    detection_ids = [pred.pop("detection_id") for pred in body["predictions"]]
+    assert body["task_type"] == "oriented-object-detection"
+    assert body["image"] == {"width": 8, "height": 6}
+    assert body["class_heading"] == class_heading
+    assert body["predictions"] == [
+        {
+            "obb": [4.0, 3.0, 2.5, 1.5, 0.25],
+            "confidence": 0.75,
+            "class": "scissor-lift",
+            "class_id": 1,
+            "heading": False,
+        },
+        {
+            "obb": [2.0, 1.0, 1.5, 0.5, -2.5],
+            "confidence": 0.5,
+            "class": "forklift",
+            "class_id": 0,
+            "heading": True,
+        },
+    ]
+    assert all(isinstance(detection_id, str) for detection_id in detection_ids)
+    assert len(set(detection_ids)) == 2
+    params = next(call for call in gateway.calls if call[0] == "infer")[3]
+    assert params["confidence"] == 0.5
+    assert params["max_detections"] == 300
 
 
 def test_catch_all_dispatches_classification(legacy_client, fake_stat):

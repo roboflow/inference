@@ -331,6 +331,32 @@ def test_action_recognition_action_config():
     assert infer_action[7] == {}
 
 
+def test_oriented_object_detection_action_config():
+    from inference_model_manager.registry_defaults import (
+        _ACTION_CONFIGS,
+        _unpack_config,
+    )
+
+    cfgs = {
+        c[0]: _unpack_config(c)
+        for c in _ACTION_CONFIGS["ObjectDetectionModelWithOrientedBoxes"]
+    }
+    infer_action = cfgs["infer"]
+
+    assert infer_action[1] == "infer"
+    assert infer_action[2] is True
+    assert infer_action[3] == {
+        "images": {"type": "image", "required": True},
+        "confidence": {"type": "float", "required": False},
+        "max_detections": {"type": "int", "required": False},
+        **{flag: {"type": "bool", "required": False} for flag in PREPROC_FLAGS},
+    }
+    assert infer_action[4] == "validate_images_required"
+    assert infer_action[5] == "serialize_passthrough"
+    assert infer_action[6] == "roboflow-generic-v1"
+    assert infer_action[7] == {}
+
+
 @pytest.mark.parametrize(
     "kwargs,message",
     [

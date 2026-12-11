@@ -42,6 +42,8 @@ from inference_server.legacy.entities import (
     ObjectDetectionInferenceResponse,
     ObjectDetectionPrediction,
     OCRInferenceResponse,
+    OrientedObjectDetectionInferenceResponse,
+    OrientedObjectDetectionPrediction,
     OwlV2TextInferenceRequest,
     PerceptionEncoderCompareResponse,
     PerceptionEncoderEmbeddingResponse,
@@ -293,6 +295,10 @@ def repack_prediction(
     class_names = route.class_names
     if task_type == "object-detection":
         return repack_object_detection_response(prediction, dims, class_names, request)
+    if task_type == "oriented-object-detection":
+        return repack_oriented_object_detection_response(
+            prediction, dims, class_names, request
+        )
     if task_type == "instance-segmentation":
         return repack_instance_segmentation_response(
             prediction, dims, class_names, request
@@ -348,6 +354,57 @@ def repack_object_detection_response(
         predictions=predictions,
         image=InferenceResponseImage(width=width, height=height),
     )
+
+
+def repack_oriented_object_detection_response(
+    prediction: Any,
+    dims: Tuple[int, int],
+    class_names: Optional[List[str]],
+    request: Any,
+) -> OrientedObjectDetectionInferenceResponse:
+    """Repack rotated boxes of one image into the legacy response.
+
+    Args:
+        prediction: Oriented detections of one image, bare or in a one-item list.
+        dims: Width and height of the request image.
+        class_names: Class names of the model, indexed by class id.
+        request: Inference request; its ``class_filter`` limits the classes kept.
+
+    Returns:
+        Response with every box as ``[cx, cy, width, height, theta]`` in
+        original-image pixels and clockwise radians.
+    """
+    detections = unwrap_single_prediction(prediction)
+    class_filter = getattr(request, "class_filter", None)
+
+    predictions: List[OrientedObjectDetectionPrediction] = []
+    for obb, confidence, class_id, heading in zip(
+        detections.obb.tolist(),
+        detections.confidence.tolist(),
+        detections.class_id.tolist(),
+        detections.heading.tolist(),
+    ):
+        class_name = _class_name(class_names, class_id)
+        if class_filter and class_name not in class_filter:
+            continue
+        predictions.append(
+            OrientedObjectDetectionPrediction(
+                obb=obb,
+                confidence=confidence,
+                **{"class": class_name},
+                class_id=class_id,
+                heading=heading,
+                detection_id=str(uuid.uuid4()),
+            )
+        )
+    width, height = dims
+    response = OrientedObjectDetectionInferenceResponse(
+        predictions=predictions,
+        image=InferenceResponseImage(width=width, height=height),
+        class_heading=detections.image_metadata["class_heading"],
+    )
+
+    return response
 
 
 def repack_instance_segmentation_response(
@@ -636,6 +693,20 @@ def _anomaly_metadata(predicted: Any) -> Optional[dict]:
     return metadata
 
 
+def _encode_anomaly_map(anomaly_map: Any) -> Dict[str, Any]:
+    values = np.ascontiguousarray(anomaly_map, dtype=np.dtype("<f4"))
+    if values.ndim != 2:
+        raise ValueError(
+            f"Anomaly map must be a 2-D array, got an array of shape {values.shape}."
+        )
+    height, width = values.shape
+    return {
+        "shape": [int(height), int(width)],
+        "dtype": "float32",
+        "data": base64.b64encode(values.tobytes()).decode("ascii"),
+    }
+
+
 def _repack_anomaly_detection_response(
     predicted: Any,
     metadata: dict,
@@ -665,7 +736,7 @@ def _repack_anomaly_detection_response(
         anomaly_scale=metadata["anomaly_scale"],
         is_anomalous=metadata["is_anomalous"],
         anomaly_map=(
-            np.asarray(anomaly_map).tolist() if anomaly_map is not None else None
+            _encode_anomaly_map(anomaly_map) if anomaly_map is not None else None
         ),
     )
 
