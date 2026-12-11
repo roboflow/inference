@@ -29,9 +29,11 @@ JSON_TYPES = {
 
 
 def _schema_accepts(schema: Dict[str, Any], value: Any, root: Dict[str, Any]) -> bool:
-    """Check ``value`` against the keywords the manifests publish.
+    """Check the geometry tests' subset of JSON Schema keywords.
 
-    Covers the schema keywords used by the geometry tests below.
+    Handles ``$ref``, ``anyOf``, ``type``, ``required``, ``properties``, ``items``,
+    ``minItems``, ``maxItems``, ``prefixItems``, and ``exclusiveMinimum``.
+    The helper ignores all other keywords, so they cannot cause a rejection.
     """
     if "$ref" in schema:
         target = root
