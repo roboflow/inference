@@ -6,6 +6,11 @@
 
 - The Hugging Face streaming video tracker accepts a single pixel-space XYXY `box` with optional labeled points for the same object, or an exclusive binary `mask` matching the frame.
 
+### Fixed
+
+- RF-DETR Atto, Femto and Pico Torch packages and standalone checkpoints now load
+  the learned position grid from the weights when its size differs from the input patch grid.
+
 ## `0.43.0`
 
 ### Changed
