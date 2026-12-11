@@ -72,6 +72,7 @@ from roboflow_workflows.core_steps.models.foundation.google_vision_ocr.v1 import
 )
 from roboflow_workflows.core_steps.models.foundation.openai import v7 as openai_v7
 from roboflow_workflows.core_steps.models.foundation.openai import v8 as openai_v8
+from roboflow_workflows.core_steps.models.foundation.openai import v9 as openai_v9
 from roboflow_workflows.core_steps.models.foundation.openai_decisions.v1 import (
     MULTI_LABEL_QUESTION_NAME_TEMPLATE,
     build_multi_label_prediction,
@@ -411,6 +412,33 @@ CASES = [
             image=image,
             task_type="object-detection",
             box_format=openai_v8.ABSOLUTE_BOX_FORMAT,
+        ),
+        _reversed,
+    ),
+    (
+        "openai_v9_upload_dimensions_for_segmentation",
+        lambda image: openai_v9.detection_upload_dimensions(
+            image=image,
+            task_type=openai_v9.INSTANCE_SEGMENTATION_TASK,
+            box_format=openai_v9.ABSOLUTE_BOX_FORMAT,
+        ),
+        _reversed,
+    ),
+    (
+        "openai_v9_upload_dimensions_for_oriented_detection",
+        lambda image: openai_v9.detection_upload_dimensions(
+            image=image,
+            task_type=openai_v9.ORIENTED_OBJECT_DETECTION_TASK,
+            box_format=openai_v9.ABSOLUTE_BOX_FORMAT,
+        ),
+        _reversed,
+    ),
+    (
+        "openai_v9_upload_dimensions_for_detection",
+        lambda image: openai_v9.detection_upload_dimensions(
+            image=image,
+            task_type="object-detection",
+            box_format=openai_v9.ABSOLUTE_BOX_FORMAT,
         ),
         _reversed,
     ),
