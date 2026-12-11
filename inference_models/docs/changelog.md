@@ -41,6 +41,10 @@
   no longer share a three-slot output ring and a single readiness event, which
   could hand a request another request's buffer or make it wait on another
   request's event.
+- `SAM2Video` and `SAM3TrackerVideo` no longer keep the image and the model outputs of every
+  tracked frame. They used about 3.4 MiB of GPU memory per object and 5.8 MiB of host memory per
+  frame with SAM3, so long videos ran out of memory. They now keep only the recent frames that
+  the model reads, according to its config, and the prompted frames. Masks are unchanged.
 
 ## `0.42.0`
 

@@ -10,10 +10,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
-from inference_sdk.http.utils.aliases import resolve_roboflow_model_alias
-
 from inference_model_manager import configuration as manager_configuration
 from inference_models.errors import ModelInputError
+from inference_sdk.http.utils.aliases import resolve_roboflow_model_alias
 from inference_server import configuration, platform_http, telemetry
 from inference_server.configuration import (
     ALLOW_URL_INPUT,
@@ -41,6 +40,7 @@ from inference_server.framework.model_stat import (
 from inference_server.gateway import (
     ModelManagerGateway,
     ReloadAfterEvictionError,
+    is_loading_model_entry,
     loaded_model_entries,
 )
 from inference_server.hosted.assume_identity import enforce_credits_verification
@@ -78,6 +78,7 @@ from inference_server.middlewares.model_load import (
     set_requested_model_id,
 )
 from inference_server.prometheus import measure_inference
+from inference_server.registry_ids import registry_id_for
 from inference_server.routing import (
     has_capability_marker,
     is_capability_instance,
@@ -368,8 +369,6 @@ _LEGACY_CORE_DATASET_IDS = frozenset(
     ]
 )
 
-_REGISTRY_ID_ALIASES = {"perception_encoder": "perception-encoder"}
-
 # Pretrained embedding models legacy registers only while
 # CORE_MODEL_PRETRAINED_IMAGE_EMBEDDINGS_ENABLED is on. Full ids only, as in
 # legacy GENERIC_MODELS.
@@ -501,15 +500,6 @@ _DEFAULT_ACTION_BY_TASK_TYPE = {
     "embedding": "embed_images",
     "interactive-instance-segmentation": "embed",
 }
-
-
-def registry_id_for(model_id: str) -> str:
-    resolved = resolve_roboflow_model_alias(model_id)
-    dataset, separator, version = resolved.partition("/")
-    alias = _REGISTRY_ID_ALIASES.get(dataset)
-    if alias is None:
-        return resolved
-    return f"{alias}{separator}{version}"
 
 
 def is_pretrained_image_embedding_model(model_id: str) -> bool:
@@ -1730,6 +1720,10 @@ def _duration_weights(
 
 
 def _apply_metadata(route: Route, entry: dict) -> None:
+    if is_loading_model_entry(entry):
+        route.metadata_ts = 0.0
+        return
+
     route.actions = set(entry.get("actions") or {})
     route.class_names = entry.get("class_names")
     route.key_points_classes = entry.get("key_points_classes")

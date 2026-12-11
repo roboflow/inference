@@ -27,13 +27,13 @@ from inference.core.env import (
     PERCEPTION_ENCODER_MODEL_ID,
     VALID_INFERENCE_MODELS_BACKENDS,
 )
+from inference.core.models.auto_model import AutoModel
 from inference.core.models.base import Model
 from inference.core.models.types import PreprocessReturnMetadata
 from inference.core.roboflow_api import get_extra_weights_provider_headers
 from inference.core.utils.image_utils import load_image_bgr
 from inference.core.utils.postprocess import cosine_similarity
 from inference.usage_tracking.collector import usage_collector
-from inference_models import AutoModel
 from inference_models.models.perception_encoder.perception_encoder_pytorch import (
     PerceptionEncoderTorch,
 )
