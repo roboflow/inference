@@ -479,6 +479,24 @@ def test_manifest_checks_reference_example_labels_against_output_classes() -> No
     assert "['small household feline']" in str(error.value)
 
 
+def test_astra_6_3_model_registration() -> None:
+    model = "gpt-6.3-astra"
+    assert model in v9.MODEL_VERSION_IDS
+    assert v9.MODEL_REASONING_EFFORT_VALUES[model] == [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+    ]
+    manifest = BlockManifest.model_validate(
+        _specification(model_version=model, reasoning_effort="max")
+    )
+    (resource,) = manifest.discover_dependent_resources()
+    assert resource.metadata.model_id == model
+    assert get_detection_prompt_style(model) == "structured-absolute"
+
+
 def test_manifest_accepts_a_reasoning_effort_the_model_supports() -> None:
     # given
     specification = _specification(
