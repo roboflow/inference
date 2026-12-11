@@ -223,6 +223,10 @@ def _flush_and_stop(collector):
     assert collector.stop(timeout=5) is True
 
 
+def _freeze_duration_clock(monkeypatch):
+    monkeypatch.setattr(time, "perf_counter", lambda: 1.0)
+
+
 def _assert_common_row_shape(row, *, before, after):
     assert set(row) == ROW_KEYS
     assert row["api_key"] == "key-1"
@@ -383,9 +387,10 @@ def test_row_carries_a_generated_execution_id_when_the_request_has_none(
 
 
 def test_verified_internal_request_is_not_floored_and_a_plain_one_is(
-    serverless_contract_client, real_collector, posts, detection_gateway
+    serverless_contract_client, real_collector, posts, detection_gateway, monkeypatch
 ):
     client = serverless_contract_client(detection_gateway)
+    _freeze_duration_clock(monkeypatch)
 
     internal = _infer_catch_all(
         client,
@@ -496,6 +501,7 @@ def test_custom_python_duration_is_floored_for_a_plain_caller_only(
         lambda: SimpleNamespace(duration=0.02, source="local_runtime"),
     )
     client = serverless_contract_client(_detection_gateway(fake_stat, "ds/1"))
+    _freeze_duration_clock(monkeypatch)
 
     def _run(**headers):
         return client.post(

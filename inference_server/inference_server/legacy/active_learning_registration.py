@@ -19,6 +19,7 @@ from inference_model_manager.backends.decode import make_decoder
 
 from inference_sdk.http.utils.aliases import resolve_roboflow_model_alias
 from inference_server import configuration
+from inference_server.legacy.translation import project_mask_grid_to_original
 
 logger = logging.getLogger(__name__)
 
@@ -113,8 +114,7 @@ class ActiveLearningRegistrar:
 
             images = [_decode_image(data) for data in job.images]
             predictions = [
-                response.model_dump(by_alias=True, exclude={"visualization"})
-                for response in job.responses
+                _registered_prediction(response) for response in job.responses
             ]
 
             middleware.register_batch(
@@ -392,3 +392,13 @@ def _decode_image(data: Union[bytes, np.ndarray]) -> np.ndarray:
         image = cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
 
     return image
+
+
+def _registered_prediction(response: Any) -> dict:
+    prediction = response.model_dump(by_alias=True, exclude={"visualization"})
+    if not prediction.get("mask_metadata") or not prediction.get("original_image"):
+        return prediction
+
+    projected = project_mask_grid_to_original(prediction, rle_to_polygons=True)
+
+    return projected
