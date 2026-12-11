@@ -16,6 +16,10 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Added
+
+- SAM3 Video Tracker (`roboflow_core/sam3_video@v1`) can start visual tracking from a single XYXY pixel box or a COCO RLE mask in the workflow JSON or a workflow parameter. Labeled points can refine the single box. Both literal and parameter-supplied single-object seeds require `first_frame`. A box must overlap the frame by at least one pixel on each axis. A mask must match the frame size, include foreground pixels and be used on its own. The tracker checks the seed against the prompt frame before loading weights or replacing the session. These inputs require the corresponding `inference-models` update (`0.43.0` lacks both arguments).
+
 ## `0.6.0`
 
 Bundled execution engine: `1.20.0`.
