@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Added
+
+- The Hugging Face streaming video tracker accepts a single pixel-space XYXY `box` with optional labeled points for the same object, or an exclusive binary `mask` matching the frame.
+
+## `0.43.0`
+
 ### Changed
 
 - With `INFERENCE_MODELS_RFDETR_TRITON_PREPROC_ENABLED=True`, RF-DETR TensorRT
@@ -15,8 +21,6 @@
   instead of one event shared by the model.
 
 ### Added
-
-- The Hugging Face streaming video tracker accepts a single pixel-space XYXY `box` with optional labeled points for the same object, or an exclusive binary `mask` matching the frame.
 
 - FastPlateOCR v2 global license plate readers (`fast-plate-ocr/xs-v2-global`,
   `fast-plate-ocr/s-v2-global`), registered as

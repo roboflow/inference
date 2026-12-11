@@ -18,6 +18,14 @@ for contributor and maintainer responsibilities.
 
 ### Added
 
+- SAM3 Video Tracker (`roboflow_core/sam3_video@v1`) can start visual tracking from a single XYXY pixel box or a COCO RLE mask in the workflow JSON or a workflow parameter. Labeled points can refine the single box. Both literal and parameter-supplied single-object seeds require `first_frame`. A box must overlap the frame by at least one pixel on each axis. A mask must match the frame size, include foreground pixels and be used on its own. The tracker checks the seed against the prompt frame before loading weights or replacing the session. These inputs require the corresponding `inference-models` update (`0.43.0` lacks both arguments).
+
+## `0.6.0`
+
+Bundled execution engine: `1.20.0`.
+
+### Added
+
 - FastPlateOCR (`roboflow_core/fast_plate_ocr@v1`) reads plate crops with the XS
   or S global v2 model. It returns plate text by default and can also return
   the predicted country or territory, region confidence, and per-character
@@ -29,7 +37,6 @@ for contributor and maintainer responsibilities.
 
 - The same two new block versions accept `reference_examples` for the `oriented-object-detection` task. An annotation takes an optional `obb`, the native `[center x, center y, width, height, angle]` of an oriented prediction: pixels of the example image, `angle` in radians clockwise from +x, `width` along the heading. A box given as `obb` alone gets the `x`, `y`, `width` and `height` of its axis-aligned box, so a whole oriented prediction is a valid annotation, and the manifest schema of both blocks accepts an annotation given as `obb` alone. The schema requires positive oriented side lengths and accepts a null `obb` only alongside a complete horizontal box. Gemini gets the example images with each rotated outline drawn and a triangle on the front edge of the classes that have a front. OpenAI gets crops cut along the rotation and turned upright, the front on the right, or the long side horizontal for a class without a front. The task's `class_heading` decides which classes have a front, keyed by the labels the model answers with (`output_classes` when set). For this task every annotation of an example needs an `obb`, and a box that crosses the edge of its image is kept whole instead of clipped. The manifest shows the input for the object, keypoint and oriented detection tasks. Without examples the requests are unchanged, and so are object-detection requests with examples. Both new versions refuse an `obb` that is not five finite numbers with a positive width and height, in every task; Gemini v7 and OpenAI v8 still ignore an `obb` on an annotation, as they did.
 
-- SAM3 Video Tracker (`roboflow_core/sam3_video@v1`) can start visual tracking from a single XYXY pixel box or a COCO RLE mask in the workflow JSON or a workflow parameter. Labeled points can refine the single box. Both literal and parameter-supplied single-object seeds require `first_frame`. A box must overlap the frame by at least one pixel on each axis. A mask must match the frame size, include foreground pixels and be used on its own. The tracker checks the seed against the prompt frame before loading weights or replacing the session. These inputs require the corresponding `inference-models` update (`0.42.0` lacks both arguments).
 - Python 3.14 support: `requires-python` is now `>=3.11,<3.15`.
 - `WorkflowImageData.get_height_and_width()` returns `(height, width)`, the same values as `numpy_image.shape[:2]`, without converting between representations. Blocks that only need the size of an image should call it instead of `numpy_image.shape`, which copies a tensor image to host memory. An image that holds only its source (base64 string, file or URL) is still decoded through `numpy_image`.
 
