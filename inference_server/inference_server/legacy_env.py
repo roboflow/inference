@@ -7,6 +7,9 @@ server onto the names the new packages read. Every entry is justified in
 
 import logging
 import os
+from pathlib import Path
+
+from dotenv import load_dotenv
 
 logger = logging.getLogger(__name__)
 
@@ -53,9 +56,11 @@ DERIVED_URL_DEFAULTS = {
     "BUILDER_ORIGIN": "app",
 }
 
+_LEGACY_PREFERRED_NEW_NAMES = frozenset({"ROBOFLOW_API_KEY"})
 _DEFAULT_REGION = "us"
 _US_PROD_PROJECT_NAME = "roboflow-platform"
 _TRUE_FLAG_VALUES = frozenset({"true", "1", "yes", "y", "t"})
+_VLLM_PROXY_TRUE_VALUES = frozenset({"true", "1", "yes", "y", "on"})
 
 
 def _resolve_region() -> str:
@@ -90,8 +95,10 @@ def _apply_derived_defaults() -> None:
     os.environ.setdefault("ROBOFLOW_API_HOST", os.environ["API_BASE_URL"])
 
 
-def _apply_aliases() -> None:
+def _apply_aliases(*, skipped_new_names: frozenset = frozenset()) -> None:
     for legacy_name, new_name in LEGACY_ENV_ALIASES.items():
+        if new_name in skipped_new_names:
+            continue
         if legacy_name in os.environ and new_name not in os.environ:
             os.environ[new_name] = os.environ[legacy_name]
             logger.warning("Legacy env %s mapped to %s", legacy_name, new_name)
@@ -107,23 +114,42 @@ def _apply_flag_aliases() -> None:
             logger.warning("Legacy env %s mapped to %s", legacy_name, new_name)
 
 
+def _normalize_vllm_proxy_flag() -> None:
+    if "VLLM_PROXY_ENABLED" in os.environ:
+        enabled = os.environ["VLLM_PROXY_ENABLED"].strip().lower()
+        os.environ["VLLM_PROXY_ENABLED"] = str(enabled in _VLLM_PROXY_TRUE_VALUES)
+
+
 def apply_legacy_env() -> None:
     """Write legacy environment aliases and defaults into ``os.environ``.
 
-    First the region-dependent legacy defaults are derived: ``API_BASE_URL``
+    First the aliases below are applied to the process environment, then the
+    ``.env`` file of the working directory is loaded like on the legacy server,
+    without replacing variables that are already set, so a value from the
+    process environment under either name beats one from ``.env``, which beats
+    every default below. ``API_KEY`` is copied only after the load, because
+    ``ROBOFLOW_API_KEY`` wins over it from either source like on the legacy
+    server. Then the region-dependent legacy defaults
+    are derived: ``API_BASE_URL``
     and ``BUILDER_ORIGIN`` from ``ROBOFLOW_REGION`` and ``PROJECT`` /
     ``ROBOFLOW_ENVIRONMENT`` when unset, ``ROBOFLOW_ENVIRONMENT`` from
     ``PROJECT`` when only the latter is set, and ``ROBOFLOW_API_HOST`` from
     the resulting ``API_BASE_URL`` when unset. Then every legacy name that is
     set while its new name is unset is copied to the new name with a warning;
-    a flag alias propagates only a value that parses as true. Finally every
+    a flag alias propagates only a value that parses as true. A set
+    ``VLLM_PROXY_ENABLED`` is rewritten to ``True`` or ``False`` with the
+    legacy spellings. Finally every
     legacy default is applied to a new name that is still unset. Explicit
     values always win. Runs before any configuration module is imported and
     is safe to call more than once.
     """
+    _apply_aliases(skipped_new_names=_LEGACY_PREFERRED_NEW_NAMES)
+    _apply_flag_aliases()
+    load_dotenv(Path.cwd() / ".env")
     _apply_derived_defaults()
     _apply_aliases()
     _apply_flag_aliases()
+    _normalize_vllm_proxy_flag()
 
     for name, value in LEGACY_DEFAULTS.items():
         os.environ.setdefault(name, value)
