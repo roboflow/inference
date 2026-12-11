@@ -167,9 +167,8 @@ def test_v2_model_route_with_invalid_bearer_is_rejected(
 
 
 def test_v2_model_route_with_valid_bearer_reaches_the_route(
-    legacy_client, fake_stat, validate_api_key
+    legacy_client, validate_api_key
 ):
-    fake_stat["ds/1"] = ("object-detection", "infer")
     gateway = FakeGateway()
     gateway.loaded["ds/1"] = {"actions": {"infer": {}}}
 
