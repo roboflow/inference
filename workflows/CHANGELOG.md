@@ -18,6 +18,12 @@ for contributor and maintainer responsibilities.
 
 ### Added
 
+- FastPlateOCR (`roboflow_core/fast_plate_ocr@v1`) reads plate crops with the XS
+  or S global v2 model. It returns plate text by default and can also return
+  the predicted country or territory, region confidence, and per-character
+  confidences. Trailing padding can be retained. The block runs locally in the
+  Workflow worker.
+
 - Add Muse Ember 1.1 to the Meta VLM block (`roboflow_core/meta_vlm@v4`).
 - Google Gemini v8 (`roboflow_core/google_gemini@v8`) and OpenAI v9 (`roboflow_core/open_ai@v9`) are new block versions with an `oriented-object-detection` task. Gemini v7, OpenAI v8 and every earlier version keep the manifest and the behavior they shipped with, so a workflow that pins one of them is unchanged. The task takes `classes` (OpenAI also `output_classes`) and a new `class_heading` input, a mapping of class name to whether the class has a front. A strict response schema has the model return one rotated rectangle per instance as `cx`, `cy`, `length`, `width` and `angle_deg` (clockwise direction of the main axis), in absolute pixels of the uploaded image: the downscaled PNG that `object-detection` uploads for OpenAI, the original JPEG for Gemini. `predictions` are native `oriented_object_detection_prediction` detections, with ordered corners, a front flag per row and the `class_heading` completed for every class, so Oriented Box Visualization and the native serializer apply to them. A class with a front keeps a full-circle angle; a class without one is written with its longer side first and an angle in half a turn. Like the other absolute-coordinate formats, detections get confidence `1.0`. Each side is scaled back by the factor of its own axis, since an upload's size is rounded per axis, and an entry is skipped like a malformed one when its box collapses (a side that vanishes next to a large coordinate) or has no overlap with the image; a box that crosses an edge is kept. The upload is built from the pixels the workflow already holds, so an image given as a URL is not fetched a second time, and the answer is decoded with the size of that upload. Gemini rejects `google_code_execution` for this task.
 
@@ -30,6 +36,7 @@ for contributor and maintainer responsibilities.
 
 - Dependency ranges are wider, on every Python version: `pydantic>=2.8.0,<2.13.0`, `opencv-python>=4.8.1.78,<4.14.0`, `shapely>=2.0.4,<2.2.0`, `scikit-image>=0.19.0,<0.27.0`, `pybase64>=1.0.0,<2.0.0`. On Python 3.14 `zxing-cpp` is `>=3.0.0,<4.0.0`; older Python versions keep the previous range.
 - Mask Visualization (`roboflow_core/mask_visualization@v1`) and mask-to-polygon serialization work only within the region each mask covers, and polygon-to-mask conversion of model responses fills masks directly; outputs are unchanged. Mask painting and polygon-to-mask conversion take these paths only on Supervision releases verified to match, and otherwise defer to Supervision.
+- `roboflow_core/embedding_model@v1` in remote step execution against the hosted Serverless API, where deployments serve `POST /infer/embeddings` with `SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED`: Inference servers now bill each embedded image as a `model` usage row, except in a call that fails with a server error, and a deployment can cap the images in one request with `SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE` (no cap unless set). No block code changes; the block sends one image per request by default.
 
 ### Fixed
 
