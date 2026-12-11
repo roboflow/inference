@@ -173,8 +173,14 @@ def with_load_defaults(model_id: str, load_kwargs: dict) -> dict:
     untrusted packages are refused unless
     ``ALLOW_INFERENCE_MODELS_DIRECTLY_ACCESS_LOCAL_PACKAGES`` and
     ``ALLOW_INFERENCE_MODELS_UNTRUSTED_PACKAGES`` allow them. Opts into the vLLM
-    proxy when ``VLLM_PROXY_ENABLED`` is set. Values already present
-    in ``load_kwargs`` take precedence.
+    proxy when ``VLLM_PROXY_ENABLED`` is set. Also applies the
+    ``MODELS_AUTO_NEGOTIATION_OVERRIDES`` entry whose key equals ``model_id``
+    exactly (no alias resolution). Precedence, weakest first: load defaults,
+    that entry, values already present in ``load_kwargs``.
+    A ``backend`` taken from that entry replaces the default backends, so it is
+    used even if listed in ``disabled_backends``: ``inference_models``
+    (``auto_loaders/core.py``) applies ``disabled_backends`` only when
+    ``backend is None``.
 
     Args:
         model_id: Identifier of the model about to be loaded.
@@ -189,7 +195,10 @@ def with_load_defaults(model_id: str, load_kwargs: dict) -> dict:
         DEFAULT_KWARGS_PARAMS_TO_BE_FORWARDED_TO_DEPENDENT_MODELS,
     )
 
-    load_kwargs = dict(load_kwargs)
+    load_kwargs = {
+        **configuration.MODELS_AUTO_NEGOTIATION_OVERRIDES.get(model_id, {}),
+        **load_kwargs,
+    }
     load_kwargs.setdefault(
         "rf_detr_max_input_resolution", configuration.RFDETR_ONNX_MAX_RESOLUTION
     )
