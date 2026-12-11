@@ -3,6 +3,7 @@ import os
 import shutil
 import tarfile
 import tempfile
+import unicodedata
 from datetime import datetime, timedelta, timezone
 from functools import partial
 from io import BytesIO
@@ -66,6 +67,10 @@ from inference_cli.lib.utils import (
 
 # Longest file name, in bytes, that common file systems accept.
 MAX_FILE_NAME_BYTES = 255
+
+# File name, part name and shard id of a batch file. Kept as separate fields:
+# joined into one text, different files can read the same.
+FileMetadataKey = Tuple[str, str, Optional[str]]
 
 
 def display_batches(api_key: str, pages: int, page_size: Optional[int]) -> None:
@@ -1427,10 +1432,10 @@ class DataExportLog:
             for line in file_descriptor.readlines()
             if len(line.strip()) > 0
         ]
-        overwritten_metadata_hashes = _find_overwritten_metadata_hashes(
+        overwritten_metadata_keys = _find_overwritten_metadata_keys(
             log_content=log_content
         )
-        if overwritten_metadata_hashes:
+        if overwritten_metadata_keys:
             # Logs written before same-named files were told apart may record
             # several files at one path that holds only the last of them. Their
             # lines leave the log before anything is downloaded, so these files
@@ -1440,15 +1445,15 @@ class DataExportLog:
             log_content = [
                 entry
                 for entry in log_content
-                if _generate_file_metadata_hash(entry.file_metadata)
-                not in overwritten_metadata_hashes
+                if _generate_file_metadata_key(entry.file_metadata)
+                not in overwritten_metadata_keys
             ]
             _rewrite_export_log(file_path=file_path, log_content=log_content)
             file_descriptor = open(file_path, "a")
         return cls(
             log_file=file_descriptor,
             log_content=log_content,
-            repaired_files_count=len(overwritten_metadata_hashes),
+            repaired_files_count=len(overwritten_metadata_keys),
         )
 
     def __init__(
@@ -1458,36 +1463,34 @@ class DataExportLog:
         repaired_files_count: int = 0,
     ):
         self._log_file = log_file
-        self._metadata_hash2log_entry: Dict[str, DownloadLogEntry] = {
-            _generate_file_metadata_hash(element.file_metadata): element
+        self._metadata_key2log_entry: Dict[FileMetadataKey, DownloadLogEntry] = {
+            _generate_file_metadata_key(element.file_metadata): element
             for element in log_content
         }
         # Archive entries log the directory they were unpacked into, which many
         # archives share by design, so only loose files claim their local path.
-        self._path2metadata_hash: Dict[str, str] = {}
+        self._path2metadata_key: Dict[str, FileMetadataKey] = {}
         # Logged files that keep their logged path. Several of them share one
         # claim when their paths differ only in case and still are distinct
         # files, as on case-sensitive file systems.
-        self._logged_path2metadata_hash: Dict[str, str] = {}
-        for metadata_hash, entry in self._metadata_hash2log_entry.items():
+        self._logged_path2metadata_key: Dict[str, FileMetadataKey] = {}
+        for metadata_key, entry in self._metadata_key2log_entry.items():
             if _is_archive(file_name=entry.file_metadata.file_name):
                 continue
             claim_key = _claim_path_key(path=entry.local_path)
-            claiming_hash = self._path2metadata_hash.setdefault(
-                claim_key, metadata_hash
-            )
-            claiming_entry = self._metadata_hash2log_entry[claiming_hash]
-            if claiming_hash == metadata_hash or _are_distinct_files(
+            claiming_key = self._path2metadata_key.setdefault(claim_key, metadata_key)
+            claiming_entry = self._metadata_key2log_entry[claiming_key]
+            if claiming_key == metadata_key or _are_distinct_files(
                 first_path=claiming_entry.local_path, second_path=entry.local_path
             ):
                 logged_path_key = _exact_path_key(path=entry.local_path)
-                self._logged_path2metadata_hash[logged_path_key] = metadata_hash
+                self._logged_path2metadata_key[logged_path_key] = metadata_key
 
-        self._metadata_hash2reserved_path: Dict[str, str] = {}
+        self._metadata_key2reserved_path: Dict[FileMetadataKey, str] = {}
         self._repaired_files_count = repaired_files_count
         # Counted when the file is exported, not when its name is reserved: a
         # file skipped as already exported is not written to the reserved path.
-        self._metadata_hashes_with_generated_name: Set[str] = set()
+        self._metadata_keys_with_generated_name: Set[FileMetadataKey] = set()
         self._generated_names_count = 0
         self._lock = Lock()
 
@@ -1506,12 +1509,12 @@ class DataExportLog:
         self, file_metadata: FileMetadata, override_existing: bool
     ) -> bool:
         with self._lock:
-            metadata_hash = _generate_file_metadata_hash(file_metadata)
-            if metadata_hash not in self._metadata_hash2log_entry:
+            metadata_key = _generate_file_metadata_key(file_metadata)
+            if metadata_key not in self._metadata_key2log_entry:
                 return False
             if override_existing:
                 return False
-            entry = self._metadata_hash2log_entry[metadata_hash]
+            entry = self._metadata_key2log_entry[metadata_key]
             return os.path.exists(entry.local_path)
 
     def reserve_local_path(
@@ -1548,12 +1551,17 @@ class DataExportLog:
         claims it, as when several shards publish ``aggregated_results.csv`` in
         one part. The later file is then stored as ``<shard_id>_<file_name>``,
         prefixed by a number when that is taken too or the file has no shard.
+        Generated names also skip files already on disk that the log does not
+        assign to the file, so they never replace a file the export did not
+        write; a file's own name is used even when such a file holds it.
         Within one call, files take their own names first, in listing order,
         before any generated name, so a file never loses its name to a generated
         one of the same call. Names reserved by earlier calls, as for earlier
-        listing pages, stay taken. A file exported before keeps the path it was
-        logged at, so re-runs find and override the same files. Path separators
-        in names become ``_``, and generated names are cut to fit the file name
+        listing pages, stay taken. A file exported before keeps the name it was
+        logged with, so re-runs find and override the same files; it is always
+        placed in ``target_directory``, even when the log records another
+        directory, as after the export directory was copied. Path separators in
+        names become ``_``, and generated names are cut to fit the file name
         length limit.
 
         Args:
@@ -1570,89 +1578,118 @@ class DataExportLog:
                 ``target_directory``.
         """
         with self._lock:
-            metadata_hashes = [
-                _generate_file_metadata_hash(file_metadata)
+            metadata_keys = [
+                _generate_file_metadata_key(file_metadata)
                 for file_metadata in files_metadata
             ]
-            for file_metadata, metadata_hash in zip(files_metadata, metadata_hashes):
-                if metadata_hash in self._metadata_hash2reserved_path:
+            for file_metadata, metadata_key in zip(files_metadata, metadata_keys):
+                if metadata_key in self._metadata_key2reserved_path:
                     continue
                 local_path = self._find_listed_local_path(
                     file_metadata=file_metadata,
-                    metadata_hash=metadata_hash,
+                    metadata_key=metadata_key,
                     target_directory=target_directory,
                 )
                 if local_path is not None:
                     self._claim_local_path(
-                        local_path=local_path, metadata_hash=metadata_hash
+                        local_path=local_path, metadata_key=metadata_key
                     )
 
-            for file_metadata, metadata_hash in zip(files_metadata, metadata_hashes):
-                if metadata_hash in self._metadata_hash2reserved_path:
+            for file_metadata, metadata_key in zip(files_metadata, metadata_keys):
+                if metadata_key in self._metadata_key2reserved_path:
                     continue
                 local_path = self._find_generated_local_path(
                     file_metadata=file_metadata,
-                    metadata_hash=metadata_hash,
+                    metadata_key=metadata_key,
                     target_directory=target_directory,
                 )
-                self._claim_local_path(
-                    local_path=local_path, metadata_hash=metadata_hash
-                )
-                self._metadata_hashes_with_generated_name.add(metadata_hash)
+                self._claim_local_path(local_path=local_path, metadata_key=metadata_key)
+                self._metadata_keys_with_generated_name.add(metadata_key)
 
             local_paths = [
-                self._metadata_hash2reserved_path[metadata_hash]
-                for metadata_hash in metadata_hashes
+                self._metadata_key2reserved_path[metadata_key]
+                for metadata_key in metadata_keys
             ]
 
         return local_paths
 
     def _find_listed_local_path(
-        self, file_metadata: FileMetadata, metadata_hash: str, target_directory: str
+        self,
+        file_metadata: FileMetadata,
+        metadata_key: FileMetadataKey,
+        target_directory: str,
     ) -> Optional[str]:
-        logged_entry = self._metadata_hash2log_entry.get(metadata_hash)
-        if logged_entry is not None and self._is_logged_path_reusable(
-            logged_path=logged_entry.local_path,
-            metadata_hash=metadata_hash,
-            target_directory=target_directory,
-        ):
-            return logged_entry.local_path
+        logged_local_path = self._find_logged_local_path(
+            metadata_key=metadata_key, target_directory=target_directory
+        )
+        if logged_local_path is not None:
+            return logged_local_path
 
         local_path = _build_local_path(
             target_directory=target_directory, file_name=file_metadata.file_name
         )
-        if not self._is_path_free_for(path=local_path, metadata_hash=metadata_hash):
+        if not self._is_path_free_for(path=local_path, metadata_key=metadata_key):
             return None
 
         return local_path
 
     def _find_generated_local_path(
-        self, file_metadata: FileMetadata, metadata_hash: str, target_directory: str
+        self,
+        file_metadata: FileMetadata,
+        metadata_key: FileMetadataKey,
+        target_directory: str,
     ) -> str:
         for file_name in _generate_local_file_names(file_metadata=file_metadata):
             local_path = _build_local_path(
                 target_directory=target_directory, file_name=file_name
             )
-            if self._is_path_free_for(path=local_path, metadata_hash=metadata_hash):
-                return local_path
+            if not self._is_path_free_for(path=local_path, metadata_key=metadata_key):
+                continue
+            # A file on disk that the log does not assign to this file is not
+            # the export's to replace. The file's own logged name never gets
+            # here: it is reused before names are generated.
+            if os.path.lexists(local_path):
+                continue
 
-    def _is_logged_path_reusable(
-        self, logged_path: str, metadata_hash: str, target_directory: str
-    ) -> bool:
-        logged_directory = os.path.dirname(_claim_path_key(path=logged_path))
-        if logged_directory != _claim_path_key(path=target_directory):
-            return False
+            return local_path
 
+    def _find_logged_local_path(
+        self, metadata_key: FileMetadataKey, target_directory: str
+    ) -> Optional[str]:
+        logged_entry = self._metadata_key2log_entry.get(metadata_key)
+        if logged_entry is None:
+            return None
+
+        logged_path = logged_entry.local_path
         logged_path_key = _exact_path_key(path=logged_path)
-        return self._logged_path2metadata_hash.get(logged_path_key) == metadata_hash
+        if self._logged_path2metadata_key.get(logged_path_key) != metadata_key:
+            return None
 
-    def _is_path_free_for(self, path: str, metadata_hash: str) -> bool:
-        claimed_by = self._path2metadata_hash.get(_claim_path_key(path=path))
-        return claimed_by is None or claimed_by == metadata_hash
+        logged_directory = os.path.dirname(os.path.abspath(logged_path))
+        if _is_same_directory(
+            first_directory=logged_directory, second_directory=target_directory
+        ):
+            return logged_path
 
-    def _claim_local_path(self, local_path: str, metadata_hash: str) -> None:
-        self._metadata_hash2reserved_path[metadata_hash] = local_path
-        self._path2metadata_hash[_claim_path_key(path=local_path)] = metadata_hash
+        # The log was written for another directory, as when an export directory
+        # is copied or renamed. Nothing is written there: the file keeps its
+        # logged name inside the requested directory, where a copy has it.
+        relocated_path = _build_local_path(
+            target_directory=target_directory,
+            file_name=os.path.basename(logged_path),
+        )
+        if not self._is_path_free_for(path=relocated_path, metadata_key=metadata_key):
+            return None
+
+        return relocated_path
+
+    def _is_path_free_for(self, path: str, metadata_key: FileMetadataKey) -> bool:
+        claimed_by = self._path2metadata_key.get(_claim_path_key(path=path))
+        return claimed_by is None or claimed_by == metadata_key
+
+    def _claim_local_path(self, local_path: str, metadata_key: FileMetadataKey) -> None:
+        self._metadata_key2reserved_path[metadata_key] = local_path
+        self._path2metadata_key[_claim_path_key(path=local_path)] = metadata_key
 
     def denote_export(self, file_metadata: FileMetadata, local_path: str) -> None:
         with self._lock:
@@ -1660,10 +1697,10 @@ class DataExportLog:
                 file_metadata=file_metadata,
                 local_path=local_path,
             )
-            metadata_hash = _generate_file_metadata_hash(entry.file_metadata)
-            self._metadata_hash2log_entry[metadata_hash] = entry
-            if metadata_hash in self._metadata_hashes_with_generated_name:
-                self._metadata_hashes_with_generated_name.discard(metadata_hash)
+            metadata_key = _generate_file_metadata_key(entry.file_metadata)
+            self._metadata_key2log_entry[metadata_key] = entry
+            if metadata_key in self._metadata_keys_with_generated_name:
+                self._metadata_keys_with_generated_name.discard(metadata_key)
                 self._generated_names_count += 1
             self._log_file.write(f"{json.dumps(entry.model_dump(by_alias=True))}\n")
 
@@ -1671,29 +1708,56 @@ class DataExportLog:
         self._log_file.close()
 
 
-def _find_overwritten_metadata_hashes(log_content: List[DownloadLogEntry]) -> Set[str]:
-    # Several loose files whose latest entries share a local path: only the
-    # last one written survives on disk. Paths differing only in case are
-    # distinct files on case-sensitive file systems, so they are not grouped.
-    metadata_hash2log_entry = {
-        _generate_file_metadata_hash(entry.file_metadata): entry
-        for entry in log_content
+def _find_overwritten_metadata_keys(
+    log_content: List[DownloadLogEntry],
+) -> Set[FileMetadataKey]:
+    # Several loose files whose latest entries lead to one file: only the last
+    # one written survives on disk. Entries logged at one path always do. Paths
+    # differing only in case or Unicode form do where the file system takes
+    # them for one file, which shows as both leading to the same existing file;
+    # where it tells them apart they are distinct, intact files and stay.
+    metadata_key2log_entry = {
+        _generate_file_metadata_key(entry.file_metadata): entry for entry in log_content
     }
-    path2metadata_hashes: Dict[str, List[str]] = {}
-    for metadata_hash, entry in metadata_hash2log_entry.items():
+    claim_key2metadata_keys: Dict[str, List[FileMetadataKey]] = {}
+    for metadata_key, entry in metadata_key2log_entry.items():
         if _is_archive(file_name=entry.file_metadata.file_name):
             continue
-        path_key = _exact_path_key(path=entry.local_path)
-        path2metadata_hashes.setdefault(path_key, []).append(metadata_hash)
+        claim_key = _claim_path_key(path=entry.local_path)
+        claim_key2metadata_keys.setdefault(claim_key, []).append(metadata_key)
 
-    overwritten_metadata_hashes = {
-        metadata_hash
-        for metadata_hashes in path2metadata_hashes.values()
-        if len(metadata_hashes) > 1
-        for metadata_hash in metadata_hashes
-    }
+    overwritten_metadata_keys: Set[FileMetadataKey] = set()
+    for metadata_keys in claim_key2metadata_keys.values():
+        if len(metadata_keys) < 2:
+            continue
 
-    return overwritten_metadata_hashes
+        file_identity2metadata_keys: Dict[tuple, List[FileMetadataKey]] = {}
+        for metadata_key in metadata_keys:
+            file_identity = _identify_local_file(
+                metadata_key2log_entry[metadata_key].local_path
+            )
+            file_identity2metadata_keys.setdefault(file_identity, []).append(
+                metadata_key
+            )
+        for sharing_metadata_keys in file_identity2metadata_keys.values():
+            if len(sharing_metadata_keys) > 1:
+                overwritten_metadata_keys.update(sharing_metadata_keys)
+
+    return overwritten_metadata_keys
+
+
+def _identify_local_file(path: str) -> tuple:
+    # Paths leading to one existing file share an identity, as `os.path.samefile`
+    # tells. A missing file is identified by its path alone.
+    try:
+        file_status = os.stat(path)
+    except OSError:
+        file_identity = ("path", _exact_path_key(path=path))
+        return file_identity
+
+    file_identity = ("file", file_status.st_dev, file_status.st_ino)
+
+    return file_identity
 
 
 def _rewrite_export_log(file_path: str, log_content: List[DownloadLogEntry]) -> None:
@@ -1717,10 +1781,14 @@ def _rewrite_export_log(file_path: str, log_content: List[DownloadLogEntry]) -> 
         raise
 
 
-def _generate_file_metadata_hash(file_metadata: FileMetadata) -> str:
-    return (
-        f"{file_metadata.file_name}-{file_metadata.part_name}-{file_metadata.shard_id}"
+def _generate_file_metadata_key(file_metadata: FileMetadata) -> FileMetadataKey:
+    file_metadata_key = (
+        file_metadata.file_name,
+        file_metadata.part_name,
+        file_metadata.shard_id,
     )
+
+    return file_metadata_key
 
 
 def _generate_local_file_names(
@@ -1789,32 +1857,53 @@ def _build_local_path(target_directory: str, file_name: str) -> str:
     return local_path
 
 
-# Two keys identify a local path, and they differ in case handling on purpose.
-# Do not merge them.
+# Two keys identify a local path, and they differ in case and Unicode form
+# handling on purpose. Do not merge them.
 
 
 def _exact_path_key(path: str) -> str:
-    # Keeps case wherever the file system does. It tells which logged files
-    # were written to one path: files whose paths differ only in case are
-    # distinct, intact files on case-sensitive file systems, so they must not
-    # be taken for overwritten ones.
+    # Keeps case and Unicode form wherever the system does. It tells which
+    # logged files were written to the very same path, and which logged file
+    # owns a path: files whose paths differ only in case are distinct, intact
+    # files on case-sensitive file systems.
     exact_path_key = os.path.normcase(os.path.abspath(path))
 
     return exact_path_key
 
 
 def _claim_path_key(path: str) -> str:
-    # Always lower-cased. It decides which path a file may take: names differing
-    # only in case must not be handed out together, as they are one file on the
-    # case-insensitive file systems that macOS and Windows use by default.
-    claim_path_key = _exact_path_key(path=path).lower()
+    # Always case-folded and in one Unicode form. It decides which path a file
+    # may take: names differing only in case, or in spelling a character as one
+    # code point or as a letter plus combining marks, must not be handed out
+    # together, as they are one file on the file systems that macOS and Windows
+    # use by default. Decomposing before and after folding follows Unicode
+    # canonical caseless matching.
+    decomposed_path = unicodedata.normalize("NFD", _exact_path_key(path=path))
+    claim_path_key = unicodedata.normalize("NFD", decomposed_path.casefold())
 
     return claim_path_key
 
 
+def _is_same_directory(first_directory: str, second_directory: str) -> bool:
+    # Spelling decides only when it is exactly the same: directories differing
+    # in case are two directories on case-sensitive file systems. Otherwise the
+    # file system tells whether both lead to one existing directory.
+    first_directory_key = _exact_path_key(path=first_directory)
+    if first_directory_key == _exact_path_key(path=second_directory):
+        return True
+
+    try:
+        is_same_directory = os.path.samefile(first_directory, second_directory)
+    except OSError:
+        is_same_directory = False
+
+    return is_same_directory
+
+
 def _are_distinct_files(first_path: str, second_path: str) -> bool:
-    # Paths differing only in case name two files only where the file system
-    # tells them apart: there, both can exist without being the same file.
+    # Paths differing only in case or Unicode form name two files only where
+    # the file system tells them apart: there, both can exist without being
+    # the same file.
     first_exists = os.path.exists(first_path)
     second_exists = os.path.exists(second_path)
     if not first_exists and not second_exists:

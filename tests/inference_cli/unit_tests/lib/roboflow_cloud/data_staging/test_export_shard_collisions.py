@@ -10,6 +10,8 @@ survives the first export and later re-runs.
 import gc
 import json
 import os
+import shutil
+import unicodedata
 from pathlib import Path
 from threading import Barrier, Lock, Thread
 from typing import Dict, List, Optional
@@ -55,12 +57,15 @@ class _FakeDownloads:
 
 
 def _file_metadata(
-    file_name: str, shard_id: Optional[str], download_url: str
+    file_name: str,
+    shard_id: Optional[str],
+    download_url: str,
+    part_name: str = PART_NAME,
 ) -> FileMetadata:
     return FileMetadata(
         downloadURL=download_url,
         fileName=file_name,
-        partName=PART_NAME,
+        partName=part_name,
         shardId=shard_id,
         contentType="text/csv",
     )
@@ -561,6 +566,8 @@ def test_export_part_keeps_legacy_files_whose_paths_differ_only_in_case(
 ) -> None:
     # On case-sensitive file systems these are two distinct, intact files, so
     # the legacy recovery must not treat them as overwritten.
+    if not _is_case_sensitive(directory=tmp_path):
+        pytest.skip("paths differing only in case are one file here")
     upper_case_file = _file_metadata(
         file_name="IMG_1.JPG", shard_id="shard-a", download_url="https://x/upper"
     )
@@ -942,20 +949,31 @@ def test_export_rerun_skipping_every_file_reports_no_generated_names(
     tmp_path: Path,
     capsys: pytest.CaptureFixture,
 ) -> None:
-    # Where case does not tell files apart, the second logged file reserves a
-    # generated name on every run, yet nothing is written to it when skipped.
-    upper_case_file = _file_metadata(
-        file_name="IMG_1.JPG", shard_id="shard-a", download_url="https://x/upper"
+    # The first shard's file is logged in another directory, so it reserves a
+    # generated name in the part directory on every run, yet nothing is written
+    # to that name while the file is skipped as already exported.
+    other_directory = tmp_path / "elsewhere"
+    other_directory.mkdir()
+    logged_path = other_directory / "aggregated_results.csv"
+    logged_path.write_bytes(FIRST_SHARD_TABLE)
+    log_line = json.dumps(
+        {
+            "file_metadata": FIRST_SHARD_FILE.model_dump(by_alias=True),
+            "local_path": str(logged_path),
+        }
     )
-    lower_case_file = _file_metadata(
-        file_name="img_1.jpg", shard_id="shard-b", download_url="https://x/lower"
+    (tmp_path / ".export_log.jsonl").write_text(f"{log_line}\n")
+    second_shard_file = _file_metadata(
+        file_name="aggregated_results.csv",
+        shard_id="shard-b",
+        download_url="https://x/second",
     )
     _write_export_log_of_intact_files(
-        target_directory=tmp_path, logged_files=[upper_case_file, lower_case_file]
+        target_directory=tmp_path, logged_files=[second_shard_file]
     )
     downloads = _install_fakes(
         monkeypatch=monkeypatch,
-        pages=[[upper_case_file, lower_case_file]],
+        pages=[[second_shard_file, FIRST_SHARD_FILE]],
         url2content={},
     )
 
@@ -963,6 +981,9 @@ def test_export_rerun_skipping_every_file_reports_no_generated_names(
 
     assert downloads.requested_urls == []
     assert "another file" not in capsys.readouterr().out
+    assert _part_files(target_directory=tmp_path) == {
+        "aggregated_results.csv": b"exported"
+    }
 
 
 def test_generated_names_count_only_counts_exported_files(tmp_path: Path) -> None:
@@ -981,3 +1002,479 @@ def test_generated_names_count_only_counts_exported_files(tmp_path: Path) -> Non
     assert count_after_reservation == 0
     assert count_after_bare_name_export == 0
     assert export_log.generated_names_count == 1
+
+
+def test_export_part_generated_name_skips_unlogged_file_on_disk(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # A file the export did not write holds the generated name of the second
+    # shard's table: it is kept and the table takes the next free name.
+    part_directory = tmp_path / PART_NAME
+    part_directory.mkdir()
+    (part_directory / "shard-b_aggregated_results.csv").write_bytes(b"not exported")
+    downloads = _install_fakes(
+        monkeypatch=monkeypatch,
+        pages=[[FIRST_SHARD_FILE], [SECOND_SHARD_FILE]],
+        url2content=URL2CONTENT,
+    )
+    expected_files = {
+        "aggregated_results.csv": FIRST_SHARD_TABLE,
+        "shard-b_aggregated_results.csv": b"not exported",
+        "1_shard-b_aggregated_results.csv": SECOND_SHARD_TABLE,
+    }
+
+    _export_part(target_directory=tmp_path)
+
+    assert _part_files(target_directory=tmp_path) == expected_files
+    downloads.requested_urls.clear()
+
+    _export_part(target_directory=tmp_path)
+
+    assert downloads.requested_urls == []
+    assert _part_files(target_directory=tmp_path) == expected_files
+
+
+def test_export_part_override_rewrites_logged_files_holding_generated_names(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Files on disk that the log assigns to a file are its own: an override
+    # rewrites them in place instead of moving on to further generated names.
+    part_directory = tmp_path / PART_NAME
+    part_directory.mkdir()
+    (part_directory / "shard-b_aggregated_results.csv").write_bytes(b"not exported")
+    _install_fakes(
+        monkeypatch=monkeypatch,
+        pages=[[FIRST_SHARD_FILE], [SECOND_SHARD_FILE]],
+        url2content=URL2CONTENT,
+    )
+    _export_part(target_directory=tmp_path)
+    files_after_first_export = _part_files(target_directory=tmp_path)
+    (part_directory / "aggregated_results.csv").write_bytes(b"stale")
+    (part_directory / "1_shard-b_aggregated_results.csv").write_bytes(b"stale")
+
+    _export_part(target_directory=tmp_path, override_existing=True)
+
+    assert _part_files(target_directory=tmp_path) == files_after_first_export
+
+
+def test_export_part_overwrites_unlogged_file_holding_a_listed_name(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Only generated names avoid files on disk; a file keeps its listed name
+    # even when an unlogged file holds it, as before names were generated.
+    part_directory = tmp_path / PART_NAME
+    part_directory.mkdir()
+    (part_directory / "aggregated_results.csv").write_bytes(b"not exported")
+    _install_fakes(
+        monkeypatch=monkeypatch, pages=[[FIRST_SHARD_FILE]], url2content=URL2CONTENT
+    )
+
+    _export_part(target_directory=tmp_path)
+
+    assert _part_files(target_directory=tmp_path) == {
+        "aggregated_results.csv": FIRST_SHARD_TABLE
+    }
+
+
+@pytest.mark.parametrize("override_existing", [False, True])
+def test_export_keeps_one_file_per_part_when_part_and_shard_names_join_alike(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, override_existing: bool
+) -> None:
+    # Joined with hyphens, both files read `table.csv-model-a-b`.
+    first_file = _file_metadata(
+        file_name="table.csv",
+        shard_id="b",
+        download_url="https://x/model-a/b",
+        part_name="model-a",
+    )
+    second_file = _file_metadata(
+        file_name="table.csv",
+        shard_id="a-b",
+        download_url="https://x/model/a-b",
+        part_name="model",
+    )
+    part_name2file = {"model-a": first_file, "model": second_file}
+    monkeypatch.setattr(api_operations, "get_batch_count", lambda **kwargs: 1)
+    monkeypatch.setattr(
+        api_operations,
+        "get_one_page_of_batch_content",
+        lambda part_name, **kwargs: ListBatchResponse(
+            filesMetadata=[part_name2file[part_name]], nextPageToken=None
+        ),
+    )
+    monkeypatch.setattr(
+        api_operations.requests,
+        "get",
+        _FakeDownloads(
+            url2content={
+                first_file.download_url: b"model-a",
+                second_file.download_url: b"model",
+            }
+        ),
+    )
+    monkeypatch.setattr(
+        api_operations,
+        "list_multipart_batch_parts",
+        lambda **kwargs: [
+            MultipartBatchPartMetadata(
+                partName=part_name, partType="data", contentType="text/csv"
+            )
+            for part_name in part_name2file
+        ],
+    )
+
+    api_operations.export_multipart_batch(
+        workspace="my-workspace",
+        batch_id=BATCH_ID,
+        api_key="my-api-key",
+        target_directory=str(tmp_path),
+        override_existing=override_existing,
+    )
+    gc.collect()
+
+    assert (tmp_path / "model-a" / "table.csv").read_bytes() == b"model-a"
+    assert (tmp_path / "model" / "table.csv").read_bytes() == b"model"
+    logged_files = [
+        json.loads(line)["file_metadata"]
+        for line in (tmp_path / ".export_log.jsonl").read_text().splitlines()
+    ]
+    assert sorted(entry["partName"] for entry in logged_files) == ["model", "model-a"]
+
+
+def test_file_metadata_key_tells_apart_fields_joining_to_the_same_text() -> None:
+    first_key = api_operations._generate_file_metadata_key(
+        _file_metadata(
+            file_name="table.csv", shard_id="b", download_url="", part_name="model-a"
+        )
+    )
+    second_key = api_operations._generate_file_metadata_key(
+        _file_metadata(
+            file_name="table.csv", shard_id="a-b", download_url="", part_name="model"
+        )
+    )
+
+    assert first_key == ("table.csv", "model-a", "b")
+    assert second_key == ("table.csv", "model", "a-b")
+
+
+def _name_the_same_file(directory: Path, first_name: str, second_name: str) -> bool:
+    probe_path = directory / first_name
+    probe_path.touch()
+    name_the_same_file = (directory / second_name).exists()
+    probe_path.unlink()
+
+    return name_the_same_file
+
+
+def _write_export_log_of_files_sharing_content(
+    target_directory: Path, logged_files: List[FileMetadata], link_files: bool
+) -> str:
+    # Every file is logged at its own name while the names lead to one file
+    # holding the table written last: where the file system takes the names for
+    # one, or, with `link_files`, through hard links standing in for it.
+    part_directory = target_directory / PART_NAME
+    part_directory.mkdir()
+    log_lines = []
+    first_path = part_directory / logged_files[0].file_name
+    for file_metadata in logged_files:
+        local_path = part_directory / file_metadata.file_name
+        if link_files and not local_path.exists():
+            if first_path.exists():
+                os.link(first_path, local_path)
+        local_path.write_bytes(SECOND_SHARD_TABLE)
+        log_lines.append(
+            json.dumps(
+                {
+                    "file_metadata": file_metadata.model_dump(by_alias=True),
+                    "local_path": str(local_path),
+                }
+            )
+        )
+    log_content = "\n".join(log_lines) + "\n"
+    (target_directory / ".export_log.jsonl").write_text(log_content)
+
+    return log_content
+
+
+UPPER_CASE_REPORT = _file_metadata(
+    file_name="Report.csv",
+    shard_id="shard-a",
+    download_url="https://storage.example.com/shard-a/Report.csv",
+)
+LOWER_CASE_REPORT = _file_metadata(
+    file_name="report.csv",
+    shard_id="shard-b",
+    download_url="https://storage.example.com/shard-b/report.csv",
+)
+REPORT_URL2CONTENT = {
+    UPPER_CASE_REPORT.download_url: FIRST_SHARD_TABLE,
+    LOWER_CASE_REPORT.download_url: SECOND_SHARD_TABLE,
+}
+
+
+@pytest.mark.parametrize("override_existing", [False, True])
+def test_export_part_rerun_restores_legacy_files_whose_case_variant_paths_are_one_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, override_existing: bool
+) -> None:
+    # Hard links stand in for a case-insensitive file system where needed, so
+    # the repair is exercised on every file system.
+    _write_export_log_of_files_sharing_content(
+        target_directory=tmp_path,
+        logged_files=[UPPER_CASE_REPORT, LOWER_CASE_REPORT],
+        link_files=True,
+    )
+    downloads = _install_fakes(
+        monkeypatch=monkeypatch,
+        pages=[[UPPER_CASE_REPORT], [LOWER_CASE_REPORT]],
+        url2content=REPORT_URL2CONTENT,
+    )
+
+    _export_part(target_directory=tmp_path, override_existing=override_existing)
+
+    assert sorted(downloads.requested_urls) == sorted(REPORT_URL2CONTENT)
+    files = _part_files(target_directory=tmp_path)
+    assert files["Report.csv"] == FIRST_SHARD_TABLE
+    assert files["shard-b_report.csv"] == SECOND_SHARD_TABLE
+    downloads.requested_urls.clear()
+
+    _export_part(target_directory=tmp_path)
+
+    assert downloads.requested_urls == []
+    assert _part_files(target_directory=tmp_path) == files
+
+
+def test_export_part_rerun_follows_the_file_system_for_legacy_case_variant_paths(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    is_case_sensitive = _is_case_sensitive(directory=tmp_path)
+    log_content = _write_export_log_of_files_sharing_content(
+        target_directory=tmp_path,
+        logged_files=[UPPER_CASE_REPORT, LOWER_CASE_REPORT],
+        link_files=False,
+    )
+    downloads = _install_fakes(
+        monkeypatch=monkeypatch,
+        pages=[[UPPER_CASE_REPORT], [LOWER_CASE_REPORT]],
+        url2content=REPORT_URL2CONTENT,
+    )
+
+    _export_part(target_directory=tmp_path)
+
+    if is_case_sensitive:
+        # Two intact files: nothing to repair.
+        assert downloads.requested_urls == []
+        assert (tmp_path / ".export_log.jsonl").read_text() == log_content
+        return None
+
+    assert sorted(downloads.requested_urls) == sorted(REPORT_URL2CONTENT)
+    assert _part_files(target_directory=tmp_path) == {
+        "Report.csv": FIRST_SHARD_TABLE,
+        "shard-b_report.csv": SECOND_SHARD_TABLE,
+    }
+
+
+def test_find_overwritten_files_ignores_one_file_logged_under_unrelated_names(
+    tmp_path: Path,
+) -> None:
+    # Hard-linked files with unrelated names are not a path collision.
+    first_path = tmp_path / "first.csv"
+    second_path = tmp_path / "second.csv"
+    first_path.write_bytes(b"content")
+    os.link(first_path, second_path)
+    log_content = [
+        api_operations.DownloadLogEntry(
+            file_metadata=_file_metadata(
+                file_name=local_path.name, shard_id="shard-a", download_url=""
+            ),
+            local_path=str(local_path),
+        )
+        for local_path in (first_path, second_path)
+    ]
+
+    overwritten_keys = api_operations._find_overwritten_metadata_keys(
+        log_content=log_content
+    )
+
+    assert overwritten_keys == set()
+
+
+COMPOSED_NAME = unicodedata.normalize("NFC", "café.csv")
+DECOMPOSED_NAME = unicodedata.normalize("NFD", "café.csv")
+COMPOSED_FILE = _file_metadata(
+    file_name=COMPOSED_NAME,
+    shard_id="shard-a",
+    download_url="https://storage.example.com/shard-a/composed.csv",
+)
+DECOMPOSED_FILE = _file_metadata(
+    file_name=DECOMPOSED_NAME,
+    shard_id="shard-b",
+    download_url="https://storage.example.com/shard-b/decomposed.csv",
+)
+CAFE_URL2CONTENT = {
+    COMPOSED_FILE.download_url: FIRST_SHARD_TABLE,
+    DECOMPOSED_FILE.download_url: SECOND_SHARD_TABLE,
+}
+
+
+@pytest.mark.parametrize(
+    "pages",
+    [
+        [[COMPOSED_FILE], [DECOMPOSED_FILE]],
+        [[DECOMPOSED_FILE, COMPOSED_FILE]],
+    ],
+    ids=["composed-first", "decomposed-first"],
+)
+def test_export_part_keeps_files_whose_names_differ_only_in_unicode_form(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, pages: List[List[FileMetadata]]
+) -> None:
+    assert COMPOSED_NAME != DECOMPOSED_NAME
+    _install_fakes(monkeypatch=monkeypatch, pages=pages, url2content=CAFE_URL2CONTENT)
+
+    _export_part(target_directory=tmp_path)
+
+    files = _assert_both_tables_intact(target_directory=tmp_path)
+    second_file = pages[-1][-1]
+    generated_name = f"{second_file.shard_id}_{second_file.file_name}"
+    generated_path = tmp_path / PART_NAME / generated_name
+    assert (
+        generated_path.read_bytes() == URL2CONTENT_BY_FILE_NAME[second_file.file_name]
+    )
+    assert len(files) == 2
+
+
+URL2CONTENT_BY_FILE_NAME = {
+    COMPOSED_NAME: FIRST_SHARD_TABLE,
+    DECOMPOSED_NAME: SECOND_SHARD_TABLE,
+}
+
+
+def test_export_part_rerun_follows_the_file_system_for_legacy_unicode_variant_paths(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    name_the_same_file = _name_the_same_file(
+        tmp_path, first_name=COMPOSED_NAME, second_name=DECOMPOSED_NAME
+    )
+    log_content = _write_export_log_of_files_sharing_content(
+        target_directory=tmp_path,
+        logged_files=[COMPOSED_FILE, DECOMPOSED_FILE],
+        link_files=False,
+    )
+    downloads = _install_fakes(
+        monkeypatch=monkeypatch,
+        pages=[[COMPOSED_FILE], [DECOMPOSED_FILE]],
+        url2content=CAFE_URL2CONTENT,
+    )
+
+    _export_part(target_directory=tmp_path)
+
+    if not name_the_same_file:
+        assert downloads.requested_urls == []
+        assert (tmp_path / ".export_log.jsonl").read_text() == log_content
+        return None
+
+    assert sorted(downloads.requested_urls) == sorted(CAFE_URL2CONTENT)
+    _assert_both_tables_intact(target_directory=tmp_path)
+
+
+def test_export_part_override_writes_the_requested_copy_of_an_export_directory(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # A copied export keeps a log of absolute paths into the original directory.
+    downloads = _install_fakes(
+        monkeypatch=monkeypatch,
+        pages=[[FIRST_SHARD_FILE], [SECOND_SHARD_FILE]],
+        url2content=URL2CONTENT,
+    )
+    original_directory = tmp_path / "Results"
+    original_directory.mkdir()
+    _export_part(target_directory=original_directory)
+    exported_files = _assert_both_tables_intact(target_directory=original_directory)
+    copied_directory = tmp_path / "results"
+    is_copy = _is_case_sensitive(directory=tmp_path)
+    if is_copy:
+        shutil.copytree(original_directory, copied_directory)
+    for directory in {original_directory, copied_directory}:
+        for path in (directory / PART_NAME).iterdir():
+            path.write_bytes(b"stale")
+    downloads.requested_urls.clear()
+
+    _export_part(target_directory=copied_directory, override_existing=True)
+
+    assert sorted(downloads.requested_urls) == sorted(URL2CONTENT)
+    # Where case does not tell directories apart, `results` is the original
+    # directory under another spelling and its files are rewritten in place.
+    assert _part_files(target_directory=copied_directory) == exported_files
+    if is_copy:
+        assert _part_files(target_directory=original_directory) == {
+            name: b"stale" for name in exported_files
+        }
+
+
+def test_export_part_override_reuses_logged_paths_through_a_linked_directory(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # The requested directory is the logged one under another spelling, so the
+    # logged paths are the files to rewrite. Allocating new paths instead would
+    # skip the files on disk and leave the second table under a third name.
+    downloads = _install_fakes(
+        monkeypatch=monkeypatch,
+        pages=[[FIRST_SHARD_FILE], [SECOND_SHARD_FILE]],
+        url2content=URL2CONTENT,
+    )
+    original_directory = tmp_path / "Results"
+    part_directory = original_directory / PART_NAME
+    part_directory.mkdir(parents=True)
+    (part_directory / "shard-b_aggregated_results.csv").write_bytes(b"not exported")
+    _export_part(target_directory=original_directory)
+    exported_files = _part_files(target_directory=original_directory)
+    linked_directory = tmp_path / "linked"
+    linked_directory.symlink_to(original_directory, target_is_directory=True)
+    (part_directory / "aggregated_results.csv").write_bytes(b"stale")
+    (part_directory / "1_shard-b_aggregated_results.csv").write_bytes(b"stale")
+    downloads.requested_urls.clear()
+
+    _export_part(target_directory=linked_directory, override_existing=True)
+
+    assert sorted(downloads.requested_urls) == sorted(URL2CONTENT)
+    assert exported_files == {
+        "aggregated_results.csv": FIRST_SHARD_TABLE,
+        "shard-b_aggregated_results.csv": b"not exported",
+        "1_shard-b_aggregated_results.csv": SECOND_SHARD_TABLE,
+    }
+    assert _part_files(target_directory=original_directory) == exported_files
+    # The log keeps one spelling of every path instead of gaining a second one.
+    logged_paths = {
+        json.loads(line)["local_path"]
+        for line in (original_directory / ".export_log.jsonl").read_text().splitlines()
+    }
+    assert logged_paths == {
+        str(part_directory / "aggregated_results.csv"),
+        str(part_directory / "1_shard-b_aggregated_results.csv"),
+    }
+
+
+def test_export_part_override_keeps_logged_names_in_a_renamed_export_directory(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # The log still records the old directory, which is gone. Files keep the
+    # names they were logged with, generated ones included, in the new one.
+    downloads = _install_fakes(
+        monkeypatch=monkeypatch,
+        pages=[[FIRST_SHARD_FILE], [SECOND_SHARD_FILE]],
+        url2content=URL2CONTENT,
+    )
+    original_directory = tmp_path / "original"
+    original_directory.mkdir()
+    _export_part(target_directory=original_directory)
+    exported_files = _assert_both_tables_intact(target_directory=original_directory)
+    renamed_directory = tmp_path / "renamed"
+    original_directory.rename(renamed_directory)
+    for path in (renamed_directory / PART_NAME).iterdir():
+        path.write_bytes(b"stale")
+    downloads.requested_urls.clear()
+
+    _export_part(target_directory=renamed_directory, override_existing=True)
+
+    assert sorted(downloads.requested_urls) == sorted(URL2CONTENT)
+    assert _part_files(target_directory=renamed_directory) == exported_files
+    assert not original_directory.exists()
