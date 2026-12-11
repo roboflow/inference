@@ -188,6 +188,11 @@ def test_counter_includes_concurrency_limit_rejections(monkeypatch):
         'inference_http_requests_total{handler="/v2/models/infer",method="POST",'
         'status="5xx"} 1.0' in body
     )
+    assert _gauge_value(body, "inference_concurrency_limit") == 1.0
+    assert _gauge_value(body, "inference_requests_in_flight") == 0.0
+    assert _gauge_value(body, "inference_requests_queued") == 0.0
+    assert 'inference_requests_rejected_total{reason="queue_timeout"} 1.0' in body
+    assert 'inference_request_queue_wait_seconds_count{outcome="rejected"} 1.0' in body
 
 
 def test_slash_redirects_use_the_route_template():
