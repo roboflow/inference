@@ -8,9 +8,11 @@ survives the first export and later re-runs.
 """
 
 import gc
+import io
 import json
 import os
 import shutil
+import tarfile
 import unicodedata
 from pathlib import Path
 from threading import Barrier, Lock, Thread
@@ -1478,3 +1480,202 @@ def test_export_part_override_keeps_logged_names_in_a_renamed_export_directory(
     assert sorted(downloads.requested_urls) == sorted(URL2CONTENT)
     assert _part_files(target_directory=renamed_directory) == exported_files
     assert not original_directory.exists()
+
+
+class _BrokenResponse(_FakeResponse):
+    """Delivers the first half of the content, then loses the connection."""
+
+    def iter_content(self, chunk_size: int = 1):
+        yield self._content[: len(self._content) // 2]
+        raise ConnectionError("connection lost")
+
+
+class _FlakyDownloads(_FakeDownloads):
+    """Breaks the first ``failures`` downloads of the URLs in ``broken_urls``."""
+
+    def __init__(
+        self, url2content: Dict[str, bytes], broken_urls: List[str], failures: int
+    ):
+        super().__init__(url2content=url2content)
+        self._broken_urls = broken_urls
+        self._remaining_failures = failures
+
+    def __call__(self, url: str, **kwargs) -> _FakeResponse:
+        response = super().__call__(url, **kwargs)
+        with self._lock:
+            if url not in self._broken_urls or self._remaining_failures < 1:
+                return response
+            self._remaining_failures -= 1
+
+        return _BrokenResponse(self._url2content[url])
+
+
+@pytest.fixture
+def no_retry_delay(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("backoff._sync.time.sleep", lambda seconds: None)
+
+
+FILE_URL = "https://storage.example.com/table.csv"
+
+
+def test_pull_file_to_directory_leaves_no_file_when_every_attempt_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, no_retry_delay: None
+) -> None:
+    downloads = _FlakyDownloads(
+        url2content={FILE_URL: FIRST_SHARD_TABLE}, broken_urls=[FILE_URL], failures=3
+    )
+    monkeypatch.setattr(api_operations.requests, "get", downloads)
+
+    with pytest.raises(ConnectionError):
+        api_operations.pull_file_to_directory(
+            url=FILE_URL, target_directory=str(tmp_path), file_name="table.csv"
+        )
+
+    assert downloads.requested_urls == [FILE_URL] * 3
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_pull_file_to_directory_keeps_the_existing_file_when_the_download_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, no_retry_delay: None
+) -> None:
+    target_path = tmp_path / "table.csv"
+    target_path.write_bytes(b"previous export")
+    downloads = _FlakyDownloads(
+        url2content={FILE_URL: FIRST_SHARD_TABLE}, broken_urls=[FILE_URL], failures=3
+    )
+    monkeypatch.setattr(api_operations.requests, "get", downloads)
+
+    with pytest.raises(ConnectionError):
+        api_operations.pull_file_to_directory(
+            url=FILE_URL, target_directory=str(tmp_path), file_name="table.csv"
+        )
+
+    assert target_path.read_bytes() == b"previous export"
+    assert list(tmp_path.iterdir()) == [target_path]
+
+
+def test_pull_file_to_directory_writes_the_whole_file_after_a_failed_attempt(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, no_retry_delay: None
+) -> None:
+    downloads = _FlakyDownloads(
+        url2content={FILE_URL: FIRST_SHARD_TABLE}, broken_urls=[FILE_URL], failures=1
+    )
+    monkeypatch.setattr(api_operations.requests, "get", downloads)
+
+    result_path = api_operations.pull_file_to_directory(
+        url=FILE_URL, target_directory=str(tmp_path), file_name="table.csv"
+    )
+
+    target_path = tmp_path / "table.csv"
+    assert result_path == str(target_path)
+    assert target_path.read_bytes() == FIRST_SHARD_TABLE
+    assert list(tmp_path.iterdir()) == [target_path]
+
+
+def test_pull_file_to_directory_gives_new_and_replaced_files_the_usual_permissions(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # A new file gets the permissions of any file created here, not the
+    # private ones of a temporary file; a replaced file keeps its own.
+    reference_path = tmp_path / "reference"
+    reference_path.touch()
+    existing_path = tmp_path / "existing.csv"
+    existing_path.touch()
+    existing_path.chmod(0o600)
+    monkeypatch.setattr(
+        api_operations.requests,
+        "get",
+        _FakeDownloads(url2content={FILE_URL: FIRST_SHARD_TABLE}),
+    )
+
+    for file_name in ("new.csv", "existing.csv"):
+        api_operations.pull_file_to_directory(
+            url=FILE_URL, target_directory=str(tmp_path), file_name=file_name
+        )
+
+    new_file_mode = (tmp_path / "new.csv").stat().st_mode
+    assert new_file_mode == reference_path.stat().st_mode
+    assert existing_path.stat().st_mode & 0o777 == 0o600
+    assert existing_path.read_bytes() == FIRST_SHARD_TABLE
+
+
+def test_export_part_rerun_reuses_the_generated_name_of_an_interrupted_download(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, no_retry_delay: None
+) -> None:
+    _install_fakes(
+        monkeypatch=monkeypatch,
+        pages=[[FIRST_SHARD_FILE], [SECOND_SHARD_FILE]],
+        url2content=URL2CONTENT,
+    )
+    monkeypatch.setattr(
+        api_operations.requests,
+        "get",
+        _FlakyDownloads(
+            url2content=URL2CONTENT,
+            broken_urls=[SECOND_SHARD_FILE.download_url],
+            failures=3,
+        ),
+    )
+    with pytest.raises(ConnectionError):
+        _export_part(target_directory=tmp_path)
+    gc.collect()
+    files_after_interruption = _part_files(target_directory=tmp_path)
+    _install_fakes(
+        monkeypatch=monkeypatch,
+        pages=[[FIRST_SHARD_FILE], [SECOND_SHARD_FILE]],
+        url2content=URL2CONTENT,
+    )
+
+    _export_part(target_directory=tmp_path)
+
+    assert files_after_interruption == {"aggregated_results.csv": FIRST_SHARD_TABLE}
+    assert _part_files(target_directory=tmp_path) == {
+        "aggregated_results.csv": FIRST_SHARD_TABLE,
+        "shard-b_aggregated_results.csv": SECOND_SHARD_TABLE,
+    }
+
+
+def _tar_archive(member_name2content: Dict[str, bytes]) -> bytes:
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as tar_file:
+        for member_name, content in member_name2content.items():
+            member = tarfile.TarInfo(name=member_name)
+            member.size = len(content)
+            tar_file.addfile(member, io.BytesIO(content))
+    archive = buffer.getvalue()
+
+    return archive
+
+
+def test_export_part_unpacks_archive_after_a_failed_download_attempt(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, no_retry_delay: None
+) -> None:
+    archive_file = _file_metadata(
+        file_name="images.tar.gz",
+        shard_id="shard-a",
+        download_url="https://storage.example.com/shard-a/images.tar.gz",
+    )
+    url2content = {
+        archive_file.download_url: _tar_archive(
+            member_name2content={"1.jpg": b"first", "2.jpg": b"second"}
+        )
+    }
+    _install_fakes(
+        monkeypatch=monkeypatch, pages=[[archive_file]], url2content=url2content
+    )
+    monkeypatch.setattr(
+        api_operations.requests,
+        "get",
+        _FlakyDownloads(
+            url2content=url2content,
+            broken_urls=[archive_file.download_url],
+            failures=1,
+        ),
+    )
+
+    _export_part(target_directory=tmp_path)
+
+    assert _part_files(target_directory=tmp_path) == {
+        "1.jpg": b"first",
+        "2.jpg": b"second",
+    }

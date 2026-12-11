@@ -2199,9 +2199,24 @@ def pull_file_to_directory(url: str, target_directory: str, file_name: str) -> s
     response = requests.get(url, stream=True, timeout=REQUEST_TIMEOUT)
     response.raise_for_status()
     target_path = os.path.join(target_directory, file_name)
-    with open(target_path, "wb") as f:
-        for chunk in response.iter_content(chunk_size=8192):
-            f.write(chunk)
+    # The content is streamed to a temporary file next to the target and moved
+    # over it once complete, so a failed or interrupted download leaves neither
+    # a partial file at the target path nor a changed previous file. The
+    # temporary file is opened like any new file, not with `tempfile.mkstemp`,
+    # so the result gets the usual permissions instead of private ones.
+    temporary_path = os.path.join(target_directory, f".{uuid4().hex}.part")
+    try:
+        with open(temporary_path, "xb") as f:
+            for chunk in response.iter_content(chunk_size=8192):
+                f.write(chunk)
+        if os.path.isfile(target_path):
+            shutil.copymode(target_path, temporary_path)
+        os.replace(temporary_path, target_path)
+    except BaseException:
+        if os.path.lexists(temporary_path):
+            os.remove(temporary_path)
+        raise
+
     return target_path
 
 
