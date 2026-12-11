@@ -29,11 +29,11 @@ JSON_TYPES = {
 
 
 def _schema_accepts(schema: Dict[str, Any], value: Any, root: Dict[str, Any]) -> bool:
-    """Check ``value`` against the keywords the manifests publish.
+    """Check the geometry tests' subset of JSON Schema keywords.
 
-    It reads ``$ref``, ``anyOf``, ``type``, ``required``, ``properties``, ``items``,
-    ``minItems`` and ``maxItems``, and nothing else: `jsonschema` is not a dependency
-    of this package. A keyword it does not read never rejects.
+    Handles ``$ref``, ``anyOf``, ``type``, ``required``, ``properties``, ``items``,
+    ``minItems``, ``maxItems``, ``prefixItems``, and ``exclusiveMinimum``.
+    The helper ignores all other keywords, so they cannot cause a rejection.
     """
     if "$ref" in schema:
         target = root
@@ -55,6 +55,10 @@ def _schema_accepts(schema: Dict[str, Any], value: Any, root: Dict[str, Any]) ->
     elif json_type is not None and not isinstance(value, JSON_TYPES[json_type]):
         return False
 
+    if isinstance(value, (int, float)) and "exclusiveMinimum" in schema:
+        if value <= schema["exclusiveMinimum"]:
+            return False
+
     if isinstance(value, dict):
         if any(name not in value for name in schema.get("required", [])):
             return False
@@ -72,8 +76,16 @@ def _schema_accepts(schema: Dict[str, Any], value: Any, root: Dict[str, Any]) ->
         if len(value) > schema.get("maxItems", len(value)):
             return False
 
+        prefix = schema.get("prefixItems", [])
+        for item, item_schema in zip(value, prefix):
+            if not _schema_accepts(item_schema, item, root):
+                return False
+
         if "items" in schema:
-            return all(_schema_accepts(schema["items"], item, root) for item in value)
+            return all(
+                _schema_accepts(schema["items"], item, root)
+                for item in value[len(prefix) :]
+            )
 
     return True
 
@@ -121,6 +133,13 @@ BOTH = {**HORIZONTAL_ONLY, "obb": [100, 50, 60, 20, 0.5]}
         (OBB_ONLY, True),
         (HORIZONTAL_ONLY, True),
         (BOTH, True),
+        ({**HORIZONTAL_ONLY, "obb": None}, True),
+        ({"class": "boat", "obb": [-10, 0, 0.1, 0.2, -0.5]}, True),
+        ({"class": "boat", "obb": None}, False),
+        ({"class": "boat", "obb": [100, 50, 0, 20, 0.5]}, False),
+        ({"class": "boat", "obb": [100, 50, 60, -1, 0.5]}, False),
+        ({**HORIZONTAL_ONLY, "obb": [100, 50, -1, 20, 0.5]}, False),
+        ({**HORIZONTAL_ONLY, "obb": [100, 50, 60, 0, 0.5]}, False),
         ({"class": "boat"}, False),
         ({"class": "boat", "x": 100, "y": 50}, False),
         ({"class": "boat", "x": 100, "y": 50, "width": 60}, False),
@@ -185,7 +204,7 @@ def test_published_schema_does_not_ask_for_the_horizontal_box_in_every_case(
     assert annotation["required"] == ["class"]
     assert annotation["anyOf"] == [
         {"required": ["x", "y", "width", "height"]},
-        {"required": ["obb"]},
+        {"required": ["obb"], "properties": {"obb": {"type": "array"}}},
     ]
     assert {"x", "y", "width", "height", "obb"} <= set(annotation["properties"])
 

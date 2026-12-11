@@ -315,7 +315,22 @@ ReferenceExamples = Annotated[
 ]
 
 
-OrientedBoxValues = Annotated[List[float], Field(min_length=5, max_length=5)]
+OrientedBoxValues = Annotated[
+    List[float],
+    Field(
+        min_length=5,
+        max_length=5,
+        json_schema_extra={
+            # Only width and height must be positive in [cx, cy, width, height, angle].
+            "prefixItems": [
+                {"type": "number"},
+                {"type": "number"},
+                {"type": "number", "exclusiveMinimum": 0},
+                {"type": "number", "exclusiveMinimum": 0},
+            ],
+        },
+    ),
+]
 
 
 def _publish_obb_as_a_box(schema: Dict[str, Any]) -> None:
@@ -329,7 +344,10 @@ def _publish_obb_as_a_box(schema: Dict[str, Any]) -> None:
     schema["required"] = [
         name for name in schema.get("required", []) if name not in horizontal_box
     ]
-    schema["anyOf"] = [{"required": horizontal_box}, {"required": ["obb"]}]
+    schema["anyOf"] = [
+        {"required": horizontal_box},
+        {"required": ["obb"], "properties": {"obb": {"type": "array"}}},
+    ]
 
 
 class OrientedReferenceAnnotation(ReferenceAnnotation):

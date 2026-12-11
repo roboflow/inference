@@ -2,7 +2,7 @@ from threading import BoundedSemaphore, Event
 from time import perf_counter, time
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
-import orjson
+import meteorjson
 from redis import Redis
 
 from inference.core.entities.requests.inference import (
@@ -72,7 +72,7 @@ class ResultsChecker:
             for message in pubsub.listen():
                 if message["type"] != "message":
                     continue
-                message = orjson.loads(message["data"])
+                message = meteorjson.loads(message["data"])
                 task_id = message.pop("task_id")
                 if task_id not in self.tasks:
                     continue
