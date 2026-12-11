@@ -74,7 +74,7 @@ def parse_gemini_object_detection_response(
     inference_id: str,
 ) -> sv.Detections:
     class_name2id = create_classes_index(classes=classes)
-    image_height, image_width = image.numpy_image.shape[:2]
+    image_height, image_width = image.get_height_and_width()
     detections = extract_gemini_detection_entries(parsed_data=parsed_data)
     if len(detections) == 0:
         return empty_detections_with_image_metadata(image=image)

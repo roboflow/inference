@@ -229,6 +229,9 @@ def _redacted_exc_info(error: BaseException) -> tuple:
 
 def legacy_error_response(error: BaseException) -> JSONResponse:
     if isinstance(error, LegacyHTTPError):
+        if error.status_code in (500, 502):
+            logger.error("%s: %s", error.status_code, _redacted_message(error))
+
         return JSONResponse(
             status_code=error.status_code,
             content={"message": error.message, **error.extra},
