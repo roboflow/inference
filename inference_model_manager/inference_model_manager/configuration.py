@@ -110,8 +110,9 @@ if not DISABLED_INFERENCE_MODELS_BACKENDS.issubset(VALID_INFERENCE_MODELS_BACKEN
 # the model id handed to the model manager into load parameters, e.g.
 # {"coco/3": {"backend": ["onnx"]}, "my-project/3": {"model_package_id": "abc"}}
 # Keys are matched exactly, with no alias resolution: this package has no alias
-# table. Legacy routes of inference_server hand over the canonical registry id
-# (`yolov8n-640` arrives as `coco/3`), so an alias key is ignored there.
+# table. inference_server repeats each entry under the registry id of its model
+# before this module is read (`legacy_env.apply_legacy_env`), so alias keys work
+# on its legacy routes, which hand over `coco/3` for `yolov8n-640`.
 # An invalid value fails the import. Precedence, weakest first: load defaults
 # (DISABLED_INFERENCE_MODELS_BACKENDS included), this variable, explicit load kwargs.
 # An override `backend` is used even if that backend is listed in

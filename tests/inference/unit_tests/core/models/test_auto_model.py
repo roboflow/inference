@@ -2,6 +2,7 @@ from unittest import mock
 
 import pytest
 
+from inference.core.exceptions import InvalidEnvironmentVariableError
 from inference.core.models import auto_model
 from inference.core.models.auto_model import AutoModel, InferenceModelsAutoModel
 
@@ -144,3 +145,23 @@ def test_from_pretrained_when_override_key_and_request_are_different_aliases_of_
     from_pretrained_mock.assert_called_once_with(
         model_id_or_path="yolo26n-640", backend=["onnx"]
     )
+
+
+def test_overrides_declared_twice_for_one_model_with_the_same_parameters() -> None:
+    # given
+    declared = {"yolov8n-640": {"backend": ["onnx"]}, "coco/3": {"backend": ["onnx"]}}
+
+    # when
+    result = auto_model._resolve_aliases_in_overrides(overrides=declared)
+
+    # then
+    assert result == {"coco/3": {"backend": ["onnx"]}}
+
+
+def test_overrides_declared_twice_for_one_model_with_different_parameters() -> None:
+    # given
+    declared = {"yolov8n-640": {"backend": ["onnx"]}, "coco/3": {"backend": ["trt"]}}
+
+    # when
+    with pytest.raises(InvalidEnvironmentVariableError):
+        _ = auto_model._resolve_aliases_in_overrides(overrides=declared)

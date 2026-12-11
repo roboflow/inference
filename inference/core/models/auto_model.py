@@ -1,6 +1,7 @@
 from typing import Any, Dict, List, Optional, Union
 
 from inference.core.env import MODELS_AUTO_NEGOTIATION_OVERRIDES
+from inference.core.exceptions import InvalidEnvironmentVariableError
 from inference.models.aliases import resolve_roboflow_model_alias
 from inference_models import AutoModel as InferenceModelsAutoModel
 
@@ -10,10 +11,15 @@ def _resolve_aliases_in_overrides(
 ) -> Dict[str, Dict[str, Any]]:
     # Keys are stored as resolved model IDs. Most adapters hand over the model ID as requested
     # (alias included), hence `AutoModel.from_pretrained(...)` resolves the alias for the lookup.
-    return {
-        resolve_roboflow_model_alias(model_id=model_id): parameters
-        for model_id, parameters in overrides.items()
-    }
+    result = {}
+    for model_id, parameters in overrides.items():
+        resolved_model_id = resolve_roboflow_model_alias(model_id=model_id)
+        if result.setdefault(resolved_model_id, parameters) != parameters:
+            raise InvalidEnvironmentVariableError(
+                f"`MODELS_AUTO_NEGOTIATION_OVERRIDES` holds different parameters for `{model_id}` "
+                f"and another key which names the same model (`{resolved_model_id}`)."
+            )
+    return result
 
 
 _OVERRIDES_BY_RESOLVED_MODEL_ID = _resolve_aliases_in_overrides(

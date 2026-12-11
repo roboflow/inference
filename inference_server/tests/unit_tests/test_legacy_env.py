@@ -1,4 +1,5 @@
 import ast
+import json
 import logging
 import os
 import subprocess
@@ -346,3 +347,54 @@ def test_importing_configuration_first_applies_legacy_env():
         "https://api.roboflow.one",
         "7",
     ]
+
+
+def test_auto_negotiation_overrides_are_repeated_under_registry_ids(
+    clean_env, monkeypatch
+):
+    monkeypatch.setenv(
+        "MODELS_AUTO_NEGOTIATION_OVERRIDES",
+        json.dumps(
+            {
+                "yolov8n-640": {"backend": ["onnx"]},
+                "perception_encoder/PE-Core-L14-336": {"quantization": "fp16"},
+                "my-project/3": {"model_package_id": "abc"},
+            }
+        ),
+    )
+
+    apply_legacy_env()
+    apply_legacy_env()
+
+    assert json.loads(os.environ["MODELS_AUTO_NEGOTIATION_OVERRIDES"]) == {
+        "yolov8n-640": {"backend": ["onnx"]},
+        "coco/3": {"backend": ["onnx"]},
+        "perception_encoder/PE-Core-L14-336": {"quantization": "fp16"},
+        "perception-encoder/PE-Core-L14-336": {"quantization": "fp16"},
+        "my-project/3": {"model_package_id": "abc"},
+    }
+
+
+def test_auto_negotiation_overrides_with_conflicting_keys_of_one_model_are_refused(
+    clean_env, monkeypatch
+):
+    monkeypatch.setenv(
+        "MODELS_AUTO_NEGOTIATION_OVERRIDES",
+        json.dumps(
+            {"yolov8n-640": {"backend": ["onnx"]}, "coco/3": {"backend": ["trt"]}}
+        ),
+    )
+
+    with pytest.raises(ValueError, match="name the same model"):
+        apply_legacy_env()
+
+
+@pytest.mark.parametrize("value", ["not-a-json", '["yolov8n-640"]'])
+def test_malformed_auto_negotiation_overrides_are_left_for_the_model_manager(
+    clean_env, monkeypatch, value
+):
+    monkeypatch.setenv("MODELS_AUTO_NEGOTIATION_OVERRIDES", value)
+
+    apply_legacy_env()
+
+    assert os.environ["MODELS_AUTO_NEGOTIATION_OVERRIDES"] == value
