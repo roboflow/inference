@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, patch
 import numpy as np
 import pytest
 from fastapi import FastAPI, Request, Response
+from fastapi.staticfiles import StaticFiles
 from fastapi.testclient import TestClient
 from PIL import Image
 
@@ -92,6 +93,7 @@ def test_metrics_route_is_served_by_default(monkeypatch):
     try:
         with TestClient(module.app) as client:
             client.get("/v2/server/health")
+            client.get("/not-a-route")
             record_inference("coco/3", [0.02], False)
             response = client.get("/metrics")
     finally:
@@ -106,6 +108,7 @@ def test_metrics_route_is_served_by_default(monkeypatch):
     for name in (
         "python_gc_objects_collected_total",
         "python_info",
+        "inference_http_requests_total",
         "http_requests_total",
         "http_request_size_bytes",
         "http_response_size_bytes",
@@ -119,10 +122,13 @@ def test_metrics_route_is_served_by_default(monkeypatch):
         "num_errors_total",
     ):
         assert f"# TYPE {name}" in body or f"# HELP {name}" in body, name
+    # Probes are not traffic; unknown paths are grouped under "none".
+    assert "/v2/server/health" not in body
     assert (
-        'http_requests_total{handler="/v2/server/health",method="GET",status="2xx"} 1.0'
+        'inference_http_requests_total{handler="none",method="GET",status="4xx"} 1.0'
         in body
     )
+    assert '\nhttp_requests_total{handler="none",method="GET",status="4xx"} 1.0' in body
 
 
 def test_metrics_route_needs_no_auth_and_is_not_control_plane_gated(monkeypatch):
@@ -136,6 +142,8 @@ def test_metrics_route_needs_no_auth_and_is_not_control_plane_gated(monkeypatch)
         with TestClient(module.app) as client:
             metrics = client.get("/metrics")
             v2_metrics = client.get("/v2/server/metrics")
+            unauthorized = client.post("/v2/models/infer")
+            body = client.get("/metrics").text
     finally:
         monkeypatch.undo()
         importlib.reload(module)
@@ -143,6 +151,115 @@ def test_metrics_route_needs_no_auth_and_is_not_control_plane_gated(monkeypatch)
     assert metrics.status_code == 200
     # /v2/server/metrics keeps its own gate.
     assert v2_metrics.status_code == 403
+    assert unauthorized.status_code == 401
+    # Responses sent by the auth middleware are counted too.
+    assert (
+        'inference_http_requests_total{handler="/v2/server/metrics",method="GET",'
+        'status="4xx"} 1.0' in body
+    )
+    assert (
+        'inference_http_requests_total{handler="/v2/models/infer",method="POST",'
+        'status="4xx"} 1.0' in body
+    )
+
+
+def test_counter_includes_concurrency_limit_rejections(monkeypatch):
+    module = _reloaded_app(
+        monkeypatch,
+        _StatsGateway({}),
+        ENABLE_PROMETHEUS=True,
+        MAX_CONCURRENT_INFERENCE_REQUESTS=1,
+    )
+    monkeypatch.setattr(
+        module.ConcurrencyLimitMiddleware,
+        "_acquire_slot",
+        AsyncMock(return_value=False),
+    )
+    try:
+        with TestClient(module.app) as client:
+            rejected = client.post("/v2/models/infer")
+            body = client.get("/metrics").text
+    finally:
+        monkeypatch.undo()
+        importlib.reload(module)
+
+    assert rejected.status_code == 503
+    assert (
+        'inference_http_requests_total{handler="/v2/models/infer",method="POST",'
+        'status="5xx"} 1.0' in body
+    )
+
+
+def test_slash_redirects_use_the_route_template():
+    app = FastAPI()
+
+    @app.get("/items/{item_id}")
+    def item(item_id: str):
+        return item_id
+
+    install_prometheus_metrics(app)
+    with TestClient(app, follow_redirects=False) as client:
+        assert client.get("/items/alpha/").status_code == 307
+        assert client.get("/items/beta/").status_code == 307
+        body = client.get("/metrics").text
+
+    assert "/items/alpha/" not in body
+    assert "/items/beta/" not in body
+    assert (
+        'inference_http_requests_total{handler="/items/{item_id}",method="GET",'
+        'status="3xx"} 2.0' in body
+    )
+
+
+def test_requests_served_by_a_root_mount_are_grouped_under_none(tmp_path):
+    (tmp_path / "index.html").write_text("landing")
+    app = FastAPI()
+
+    @app.get("/items/{item_id}")
+    def item(item_id: str):
+        return item_id
+
+    install_prometheus_metrics(app)
+    # As in the server: the mount at "/" comes after every route.
+    app.mount("/", StaticFiles(directory=tmp_path, html=True), name="root")
+    with TestClient(app) as client:
+        assert client.get("/").status_code == 200
+        assert client.get("/not-a-route").status_code == 404
+        assert client.get("/items/alpha").status_code == 200
+        body = client.get("/metrics").text
+
+    assert 'handler="/"' not in body
+    assert "/not-a-route" not in body
+    assert (
+        'inference_http_requests_total{handler="none",method="GET",status="2xx"} 1.0'
+        in body
+    )
+    assert (
+        'inference_http_requests_total{handler="none",method="GET",status="4xx"} 1.0'
+        in body
+    )
+    assert (
+        'inference_http_requests_total{handler="/items/{item_id}",method="GET",'
+        'status="2xx"} 1.0' in body
+    )
+
+
+def test_root_route_keeps_its_template():
+    app = FastAPI()
+
+    @app.get("/")
+    def root():
+        return "ok"
+
+    install_prometheus_metrics(app)
+    with TestClient(app) as client:
+        assert client.get("/").status_code == 200
+        body = client.get("/metrics").text
+
+    assert (
+        'inference_http_requests_total{handler="/",method="GET",status="2xx"} 1.0'
+        in body
+    )
 
 
 def test_metrics_route_absent_when_disabled(monkeypatch):
@@ -658,12 +775,12 @@ def _series(scraped: str) -> list:
     ]
 
 
-def _v2_request(model_id: str, instance: str = "") -> Request:
+def _v2_request(model_id: str) -> Request:
     scope = {
         "type": "http",
         "method": "POST",
         "path": "/v2/models/infer",
-        "query_string": f"model_id={model_id}&instance={instance}".encode(),
+        "query_string": f"model_id={model_id}".encode(),
         "headers": [(b"authorization", b"Bearer k1")],
     }
 
@@ -673,7 +790,7 @@ def _v2_request(model_id: str, instance: str = "") -> Request:
     return Request(scope, receive)
 
 
-async def _dispatch_v2(model_id: str, model, count: int, instance: str = "") -> list:
+async def _dispatch_v2(model_id: str, model, count: int) -> list:
     async def handler(action, input_data, proxy, hooks):
         return model(None, None)
 
@@ -694,9 +811,7 @@ async def _dispatch_v2(model_id: str, model, count: int, instance: str = "") -> 
         ):
             statuses = [
                 (
-                    await handle_model_inference_request(
-                        _v2_request(model_id, instance), proxy
-                    )
+                    await handle_model_inference_request(_v2_request(model_id), proxy)
                 ).status_code
                 for _ in range(count)
             ]
@@ -745,40 +860,6 @@ def test_legacy_alias_and_v2_registry_id_share_one_series(
     assert _gauge_value(scraped, "avg_inference_time_yolov8n_640") == pytest.approx(
         0.02
     )
-
-
-@pytest.mark.asyncio
-async def test_v2_named_instance_records_under_its_routing_key(clock):
-    statuses = await _dispatch_v2(
-        "ds/1", _scripted_model(clock, [0.01]), 1, instance="blue"
-    )
-    MODEL_METRICS.observe_loaded(["ds/1:blue"])
-
-    metrics = MODEL_METRICS.metrics()
-
-    assert statuses == [200]
-    assert metrics["ds/1:blue"]["num_inferences"] == 1
-    assert metrics["ds/1:blue"]["avg_inference_time"] == pytest.approx(0.01)
-
-
-@pytest.mark.asyncio
-async def test_v2_named_instance_and_default_instance_have_separate_series(clock):
-    default_statuses = await _dispatch_v2("ds/1", _scripted_model(clock, [0.01]), 1)
-    named_statuses = await _dispatch_v2(
-        "ds/1", _scripted_model(clock, [0.03, None]), 2, instance="blue"
-    )
-    MODEL_METRICS.observe_loaded(["ds/1", "ds/1:blue"])
-
-    metrics = MODEL_METRICS.metrics()
-
-    assert default_statuses == [200]
-    assert named_statuses == [200, 500]
-    assert metrics["ds/1"]["num_inferences"] == 1
-    assert metrics["ds/1"]["num_errors"] == 0
-    assert metrics["ds/1"]["avg_inference_time"] == pytest.approx(0.01)
-    assert metrics["ds/1:blue"]["num_inferences"] == 1
-    assert metrics["ds/1:blue"]["num_errors"] == 1
-    assert metrics["ds/1:blue"]["avg_inference_time"] == pytest.approx(0.03)
 
 
 _CLIP = "clip/ViT-B-16"

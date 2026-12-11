@@ -3,12 +3,12 @@ name = "inference-model-manager"
 version = "0.5.4"
 description = "Model lifecycle management: load, unload, evict, and dispatch inference via direct in-process backends"
 readme = "README.md"
-requires-python = ">=3.10,<3.14"
+requires-python = ">=3.11,<3.15"
 dependencies = [
-  "inference-models>=0.39.9,<1.0",
+  "inference-models>=0.42.0,<1.0",
   "numpy",
   "imagecodecs",
-  "filelock",
+  "filelock>=4.2.1,<5.0.0",
   "packaging",
 ]
 

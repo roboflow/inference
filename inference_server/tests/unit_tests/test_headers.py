@@ -17,6 +17,7 @@ import pytest
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
+from inference_model_manager.errors import ModelNotLoadedError
 from inference_models.errors import (
     ModelNotFoundError,
     ModelPackageAlternativesExhaustedError,
@@ -150,7 +151,7 @@ class _Manager:
         if self.evict_next:
             self.evict_next = False
             self.loaded.discard(key)
-            raise KeyError(key)
+            raise ModelNotLoadedError(f"Model '{key}' is not loaded")
         return _det()
 
 
@@ -1238,7 +1239,10 @@ def test_serverless_denial_carries_the_trace_id_of_the_active_span(monkeypatch):
 def test_observability_middlewares_wrap_every_other_middleware():
     classes = [entry.cls for entry in app_mod.app.user_middleware]
 
-    assert classes[:2] == [CorrelationIdMiddleware, ModelLoadHeadersMiddleware]
+    # Prometheus metrics first, so the responses auth and the limiter send are
+    # counted.
+    assert classes[0].__name__ == "_RouteTemplateMiddleware"
+    assert classes[1:3] == [CorrelationIdMiddleware, ModelLoadHeadersMiddleware]
 
 
 def test_cors_exposes_legacy_response_headers():

@@ -27,7 +27,10 @@ This modular approach keeps installations lightweight and avoids dependency conf
 
 ## ✅ Prerequisites
 
-- **Python 3.10 - 3.12**
+- **Python 3.11 - 3.14**
+    - On Python 3.14 use `torch-cpu`, `torch-cu126`, `torch-cu128` or `torch-cu130`. The `torch-cu118` and `torch-cu124` indexes publish no Python 3.14 wheels.
+    - Python 3.14 wheels start at `onnxruntime` / `onnxruntime-gpu` 1.24.1. `onnx-cu12` stops below 1.27.0, because PyPI `onnxruntime-gpu` wheels from 1.27.0 on are CUDA 13 builds. `onnx-cu118` is not available on Python 3.14.
+    - TensorRT 10 publishes no Python 3.14 bindings. NVIDIA ships them from TensorRT 11.1 on. Use the `trt11` extra instead of `trt10` on Python 3.14.
 - **pip** or **uv** package manager
 - For GPU support: **CUDA-compatible GPU** with appropriate drivers
 
@@ -73,7 +76,8 @@ Install additional backends and specialized models using extras:
 | `onnx-cu118`       | ONNX Runtime + CUDA 11.8     | GPU inference with CUDA 11.8                                                    |
 | `onnx-cu12`        | ONNX Runtime + CUDA 12.x     | GPU inference with CUDA 12.x                                                    |
 | `onnx-jp6-cu126`   | ONNX Runtime for Jetson      | NVIDIA Jetson devices (see [Hardware Compatibility](hardware-compatibility.md)) |
-| `trt10`            | TensorRT 10                  | Maximum GPU performance, production                                             |
+| `trt10`            | TensorRT 10                  | Maximum GPU performance, production (Python 3.11-3.13; installs no TensorRT on 3.14) |
+| `trt11`            | TensorRT 11                  | TensorRT on Python 3.14 (`trt10` covers Python 3.11-3.13)                       |
 | `coreml`           | Core ML (coremltools)        | Apple Silicon Macs running macOS 13+ (RF-DETR)                                  |
 | **Capability Extras** |                           |                                                                                 |
 | `model-blob-cache` | S3 client for the shared model blob cache | Fleets caching model files in an S3-compatible bucket (see [Environment Variables](../how-to/environment-variables.md#shared-s3-compatible-blob-cache)) |
@@ -178,21 +182,19 @@ pip install "inference-models[torch-cu124,onnx-cu12,trt10]"
 
 For NVIDIA Jetson devices, see the [Hardware Compatibility](hardware-compatibility.md) guide for detailed installation instructions and platform-specific requirements.
 
-### Jetson with JetPack 6 (CUDA 12.6)
+### JetPack 6.2 on Orin (CUDA 12.6)
 
-```bash
-# Using uv (recommended)
-uv pip install --index-url https://pypi.jetson-ai-lab.io/jp6/cu126/+simple torch torchvision onnxruntime-gpu
-uv pip install "inference-models[torch-jp6-cu126,onnx-jp6-cu126]"
+The JetPack 6.2 server image includes Python 3.12 and CUDA builds of PyTorch,
+torchvision, ONNX Runtime and TensorRT. For Docker deployment, see
+[Jetson images](docker.md#jetson-images).
 
-# Using pip
-pip install --index-url https://pypi.jetson-ai-lab.io/jp6/cu126/+simple torch torchvision onnxruntime-gpu
-pip install "inference-models[torch-jp6-cu126,onnx-jp6-cu126]"
-```
+Bare-metal installs require your own CPython 3.12 aarch64 wheels for PyTorch,
+torchvision and ONNX Runtime GPU built for Orin and CUDA 12.6. Supply these
+wheels when installing the JP6 extras. The extras alone resolve generic PyPI
+torch, and PyPI lacks the matching aarch64 ONNX Runtime GPU wheel.
 
-!!! info "Jetson TensorRT"
-    Jetson installations should use the pre-compiled TensorRT package shipped with JetPack.
-    Do not install the `trt10` extra on Jetson devices.
+TensorRT also requires the matching Python bindings and shared libraries from
+the [NVIDIA Tegra TensorRT 10.7 archive](https://developer.download.nvidia.com/compute/machine-learning/tensorrt/10.7.0/tars/TensorRT-10.7.0.23.l4t.aarch64-gnu.cuda-12.6.tar.gz).
 
 ## 🔧 Additional Features
 

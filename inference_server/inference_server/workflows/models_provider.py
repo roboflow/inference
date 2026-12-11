@@ -6,14 +6,23 @@ from concurrent.futures import Future
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Tuple, Union
+from uuid import uuid4
 
+import cv2
+import numpy as np
 import torch
+from matplotlib import colormaps
 from roboflow_workflows import environment
+from roboflow_workflows.execution_engine.entities.base import (
+    ImageParentMetadata,
+    WorkflowImageData,
+)
 from roboflow_workflows.prototypes.models_provider import (
     UNSET,
     InferenceResultsDC,
     _Unset,
 )
+from roboflow_workflows.prototypes.platform_errors import FeatureDeprecatedError
 
 from inference_model_manager.registry_defaults import IMAGE_EMBEDDINGS_ACTION
 from inference_model_manager.stream_pipeline import STREAM_PIPELINE_PRODUCER_ID_KWARG
@@ -61,6 +70,7 @@ from inference_server.legacy.entities import (
     LMMInferenceRequest,
     Moondream2InferenceRequest,
     ObjectDetectionInferenceRequest,
+    OwlV2TextInferenceRequest,
     PerceptionEncoderImageEmbeddingRequest,
     PerceptionEncoderTextEmbeddingRequest,
     PPOCRInferenceRequest,
@@ -89,6 +99,7 @@ from inference_server.legacy.translation import (
     build_vlm_params,
     ensure_ocr_request_supported,
     ensure_request_supported,
+    is_metric_depth_model_class,
     make_embedding_info,
     repack_depth_estimation,
     repack_embedding_response,
@@ -122,8 +133,12 @@ from inference_server.workflows.tensor_native import (
 logger = logging.getLogger(__name__)
 
 _WORKFLOW_SOURCE = "workflow-execution"
+_OPENCV_VIRIDIS_DEPTH_MODEL_CLASS_PREFIX = "DepthAnythingV2"
 _SAM3_3D_UNAVAILABLE = (
     "SAM3 3D object reconstruction is not available on inference_server"
+)
+_ORIENTED_OBJECT_DETECTION_UNAVAILABLE = (
+    "Native oriented object detection is not available on inference_server"
 )
 
 
@@ -172,17 +187,26 @@ class _ActionRecognitionModelProxy:
             return VideoSampling()
         return VideoSampling(**self._route.video_sampling)
 
+    @property
+    def supports_confidence(self) -> bool:
+        return self._route.supports_confidence
+
+    @property
+    def supports_observed_duration(self) -> bool:
+        return self._route.supports_observed_duration
+
     def infer(
         self,
         frames: List[Any],
         class_names: Optional[List[str]] = None,
         fps: Optional[float] = None,
+        **kwargs: Any,
     ) -> List[Any]:
         segments = self._bridge.infer_params_only(
             self._route,
             self._api_key,
             ACTION_RECOGNITION_ACTION,
-            {"frames": frames, "class_names": class_names, "fps": fps},
+            {"frames": frames, "class_names": class_names, "fps": fps, **kwargs},
         )
 
         return segments
@@ -261,6 +285,16 @@ class GatewayModelsProvider:
             kwargs["instance"] = instance
         try:
             route = self._bridge.resolve(model_id, api_key, **kwargs)
+        except LegacyHTTPError as error:
+            if error.extra.get("error_type") != FeatureDeprecatedError.__name__:
+                raise
+
+            raise FeatureDeprecatedError(
+                error.extra["feature"],
+                removal_release=error.extra["removal_release"],
+                replacement=error.extra["replacement"],
+                reason=error.extra["reason"],
+            ) from None
         except (PermissionError, LookupError, RuntimeError) as error:
             cause = error.__cause__
             if not isinstance(cause, BaseInferenceModelsError):
@@ -313,6 +347,17 @@ class GatewayModelsProvider:
             confidence=confidence,
         )
         return self._dump(self._run_cv(model_id, request, api_key))
+
+    def run_oriented_object_detection(
+        self,
+        model_id: str,
+        images: List[Any],
+        api_key: Optional[str] = None,
+        confidence: float = 0.5,
+        max_detections: int = 300,
+        class_filter: Optional[List[str]] = None,
+    ) -> List[dict]:
+        raise LegacyHTTPError(501, f"{_ORIENTED_OBJECT_DETECTION_UNAVAILABLE}.")
 
     def run_classification(
         self,
@@ -683,12 +728,30 @@ class GatewayModelsProvider:
         route = self._resolve(model_id, key)
         payloads = self._request_payloads(request, route, key)
         predictions = self._bridge.infer(route, key, route.action, payloads, {})
-        depth = repack_depth_estimation(predictions[0])
+        depth = repack_depth_estimation(
+            predictions[0], invert=is_metric_depth_model_class(route.model_class_name)
+        )
         pingback.record_inference(route.registry_id, request, depth)
-        return {
-            "normalized_depth": depth["normalized_depth"],
-            "image": SimpleNamespace(base64_image=depth["image"]["base64_image"]),
-        }
+
+        normalized_depth = depth["normalized_depth"]
+        depth_levels = (normalized_depth * 255.0).astype(np.uint8)
+        if (route.model_class_name or "").startswith(
+            _OPENCV_VIRIDIS_DEPTH_MODEL_CLASS_PREFIX
+        ):
+            colored_depth = cv2.cvtColor(
+                cv2.applyColorMap(depth_levels, cv2.COLORMAP_VIRIDIS),
+                cv2.COLOR_BGR2RGB,
+            )
+        else:
+            colored_depth = (colormaps["viridis"](depth_levels)[:, :, :3] * 255).astype(
+                np.uint8
+            )
+        colored_depth_image = WorkflowImageData(
+            parent_metadata=ImageParentMetadata(parent_id=str(uuid4())),
+            numpy_image=colored_depth,
+        )
+
+        return {"normalized_depth": normalized_depth, "image": colored_depth_image}
 
     def run_moondream2(
         self,
@@ -840,6 +903,24 @@ class GatewayModelsProvider:
         core_model_id = request.model_id
         self.add_model(core_model_id, api_key)
         return self._dump(self._run_ocr(core_model_id, request, api_key))[0]
+
+    def run_owlv2_text(
+        self,
+        model_id: str,
+        images: List[Any],
+        text_prompts: List[str],
+        confidence: float,
+        api_key: Optional[str] = None,
+    ) -> List[dict]:
+        request = OwlV2TextInferenceRequest(
+            model_id=model_id,
+            image=images,
+            text=text_prompts,
+            confidence=confidence,
+            api_key=api_key,
+            source=_WORKFLOW_SOURCE,
+        )
+        return self._dump(self._run_open_vocabulary(model_id, request, api_key))
 
     def run_yolo_world(
         self,

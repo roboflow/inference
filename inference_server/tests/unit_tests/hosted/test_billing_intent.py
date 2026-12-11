@@ -13,6 +13,10 @@ from inference_server.hosted.common import BillingIntentMiddleware
 from tests.unit_tests.legacy.conftest import FakeGateway
 
 CREDITS_HEADER = "x-enforce-credits-verification"
+PLATFORM_HEADERS = {
+    "x-roboflow-inference-version": configuration.SERVER_VERSION,
+    "X-Allow-Chunked": "true",
+}
 
 
 @pytest.fixture
@@ -57,7 +61,7 @@ def test_valid_non_billable_intent_from_query(client, secret):
 def test_valid_non_billable_intent_from_body_and_body_replayed(client, secret):
     payload = {"countinference": False, "service_secret": "s3cret", "v": 1}
 
-    response = client.post("/x", json=payload)
+    response = client.post("/v2/models/infer", json=payload)
 
     assert response.json()["enforce"] is False
     assert json.loads(response.json()["body"]) == payload
@@ -65,7 +69,7 @@ def test_valid_non_billable_intent_from_body_and_body_replayed(client, secret):
 
 def test_body_wins_over_query(client, secret):
     response = client.post(
-        "/x?countinference=false&service_secret=s3cret",
+        "/v2/models/infer?countinference=false&service_secret=s3cret",
         json={"countinference": True},
     )
 
@@ -114,6 +118,7 @@ def stat_recorder(monkeypatch):
         return MagicMock(task_type="object-detection")
 
     monkeypatch.setattr(model_stat, "get_one_page_of_model_metadata", _metadata)
+    monkeypatch.setattr(model_stat, "_get_model_stat", _metadata)
     model_stat._reset_cache_for_tests()
     yield calls
     model_stat._reset_cache_for_tests()
@@ -144,7 +149,10 @@ def test_legacy_route_omits_credits_header_for_valid_non_billable_request(
     )
 
     assert refused.status_code == 500
-    assert stat_recorder == [None, {CREDITS_HEADER: "true"}]
+    assert stat_recorder == [
+        PLATFORM_HEADERS,
+        {CREDITS_HEADER: "true", **PLATFORM_HEADERS},
+    ]
 
 
 def test_v2_route_omits_credits_header_for_valid_non_billable_request(
@@ -169,7 +177,10 @@ def test_v2_route_omits_credits_header_for_valid_non_billable_request(
         json={"model_id": "ds/1", "images": []},
     )
 
-    assert stat_recorder == [None, {CREDITS_HEADER: "true"}]
+    assert stat_recorder == [
+        PLATFORM_HEADERS,
+        {CREDITS_HEADER: "true", **PLATFORM_HEADERS},
+    ]
 
 
 def _async_return(value):

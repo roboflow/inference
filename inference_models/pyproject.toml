@@ -1,9 +1,9 @@
 [project]
 name = "inference-models"
-version = "0.39.9"
+version = "0.42.0"
 description = "The new inference engine for Computer Vision models"
 readme = "README.md"
-requires-python = ">=3.10,<3.14"
+requires-python = ">=3.11,<3.15"
 dependencies = [
   "numpy",
   "torch>=2.0.0,<3.0.0",
@@ -32,14 +32,16 @@ dependencies = [
   "packaging>=24.0.0",
   "rich>=14.1.0,<15.0.0",
   "pydantic>=2.11.7,<3.0.0",
-  "filelock>=3.20.3,<4.0.0",
+  "filelock>=4.2.1,<5.0.0",
   "segmentation-models-pytorch>=0.5.0,<1.0.0",
-  "scikit-image>=0.24.0,<0.26.0",
+  # 0.26 is the first release with Python 3.14 wheels
+  "scikit-image>=0.24.0,<0.27.0",
   "easyocr~=1.7.2",
   "sentencepiece>=0.2.1,<0.3.0",
   "rf_groundingdino==0.3.0",
   "tldextract~=5.1.2",
-  "pybase64~=1.0.0",
+  # 1.4.2 is the first release with Python 3.14 wheels
+  "pybase64>=1.0.0,<2.0.0",
   "rf-segment-anything==1.0",
   "rf-sam-2==1.0.3",
   "pycocotools>=2.0.10,<2.1.0",
@@ -47,10 +49,9 @@ dependencies = [
   "pyclipper>=1.3.0,<2.0.0",
   "shapely>=2.0.0,<3.0.0",
   # transitive-dependencies pinning
-  "hydra-core>=1.3.7",
+  "hydra-core>=1.3.8",
   "urllib3>=2.8.0,<3.0.0",
-  "pillow>=12.3.0,<13.0.0; python_version < '3.11'",
-  "pillow>=13.0.0,<14.0.0; python_version >= '3.11'",
+  "pillow>=13.0.0,<14.0.0",
   "GitPython>=3.2.1,<4.0.0",
   "CairoSVG>=2.9.1,<3.0.0",
   "fonttools>=4.60.2,<5.0.0",
@@ -64,69 +65,88 @@ dependencies = [
 [project.optional-dependencies]
 model-blob-cache = ["boto3>=1.40.0,<=1.41.5", "botocore>=1.40.0,<=1.41.5"]
 torch-cpu = ["torch>=2.0.0,<3.0.0", "torchvision"]
+# pycuda 2025.x builds against numpy<2.3, which has no Python 3.14 wheels, so the
+# build would compile numpy from source. pycuda 2026.1 drops that build cap.
 torch-cu118 = [
   "sam3==0.1.4; sys_platform != 'darwin'",
   "torch>=2.0.0,<3.0.0",
   "torchvision",
-  "pycuda>=2025.0.0,<2026.0.0; platform_system != 'darwin' and python_version >= '3.10'",
+  "pycuda>=2025.0.0,<2026.0.0; platform_system != 'darwin' and python_version < '3.14'",
+  "pycuda>=2026.1,<2027.0.0; platform_system != 'darwin' and python_version >= '3.14'",
   "Mako>=1.4.2",
 ]
 torch-cu124 = [
   "sam3==0.1.4; sys_platform != 'darwin'",
   "torch>=2.0.0,<3.0.0",
   "torchvision",
-  "pycuda>=2025.0.0,<2026.0.0; platform_system != 'darwin' and python_version >= '3.10'",
+  "pycuda>=2025.0.0,<2026.0.0; platform_system != 'darwin' and python_version < '3.14'",
+  "pycuda>=2026.1,<2027.0.0; platform_system != 'darwin' and python_version >= '3.14'",
   "Mako>=1.4.2",
 ]
 torch-cu126 = [
   "sam3==0.1.4; sys_platform != 'darwin'",
   "torch>=2.0.0,<3.0.0",
   "torchvision",
-  "pycuda>=2025.0.0,<2026.0.0; platform_system != 'darwin' and python_version >= '3.10'",
+  "pycuda>=2025.0.0,<2026.0.0; platform_system != 'darwin' and python_version < '3.14'",
+  "pycuda>=2026.1,<2027.0.0; platform_system != 'darwin' and python_version >= '3.14'",
 ]
 torch-cu128 = [
   "sam3==0.1.4; sys_platform != 'darwin'",
   "torch>=2.0.0,<3.0.0",
   "torchvision",
-  "pycuda>=2025.0.0,<2026.0.0; platform_system != 'darwin' and python_version >= '3.10'",
+  "pycuda>=2025.0.0,<2026.0.0; platform_system != 'darwin' and python_version < '3.14'",
+  "pycuda>=2026.1,<2027.0.0; platform_system != 'darwin' and python_version >= '3.14'",
   "Mako>=1.4.2",
 ]
 torch-cu130 = [
   "sam3==0.1.4; sys_platform != 'darwin'",
   "torch>=2.0.0,<3.0.0",
   "torchvision",
-  "pycuda>=2025.0.0,<=2026.1.0; platform_system != 'darwin' and python_version >= '3.10'",
+  "pycuda>=2025.0.0,<=2026.1.0; platform_system != 'darwin' and python_version < '3.14'",
+  "pycuda>=2026.1,<2027.0.0; platform_system != 'darwin' and python_version >= '3.14'",
   "Mako>=1.4.2",
 ]
 torch-jp6-cu126 = [
   "sam3==0.1.4; sys_platform != 'darwin'",
-  "numpy<2.0.0; python_version < '3.13'",
-  "numpy>=2.1.0; python_version >= '3.13'",
+  "numpy>=2.1.0,<2.4.0",
   "torch>=2.0.0,<3.0.0",
   "torchvision",
-  "pycuda>=2025.0.0,<2026.0.0",
+  "pycuda>=2025.0.0,<2026.0.0; python_version < '3.14'",
+  "pycuda>=2026.1,<2027.0.0; python_version >= '3.14'",
   "Mako>=1.4.2",
 ]
-onnx-cpu = ["onnxruntime>=1.15.1,<1.23.0", "onnx>=1.22.0", "protobuf>=5.29.6"]
+# One range for every Python version; pip picks what has wheels for the interpreter.
+# onnxruntime 1.24.1 is the first release with Python 3.14 wheels (CPU and GPU).
+# 1.28.0 and newer reject the YOLACT ONNX exports at load time
+# (`Node (Add_244) Op (Add) [ShapeInferenceError] Incompatible dimensions`).
+onnx-cpu = [
+  "onnxruntime>=1.15.1,<1.28.0",
+  "onnx>=1.22.0",
+  "protobuf>=5.29.6",
+]
 onnx-cu118 = [
   "onnxruntime-gpu>=1.15.1,<1.23.0; platform_system != 'darwin'",
-  "pycuda>=2025.0.0,<2026.0.0; platform_system != 'darwin'",
+  "pycuda>=2025.0.0,<2026.0.0; platform_system != 'darwin' and python_version < '3.14'",
+  "pycuda>=2026.1,<2027.0.0; platform_system != 'darwin' and python_version >= '3.14'",
   "onnx>=1.22.0",
   "protobuf>=5.29.6",
   "Mako>=1.4.2",
 ]
 onnx-cu12 = [
-  "onnxruntime-gpu>=1.17.0,<1.23.0; platform_system != 'darwin'",
-  "pycuda>=2025.0.0,<2026.0.0; platform_system != 'darwin'",
+  # PyPI onnxruntime-gpu is a CUDA 12.8 build for 1.24.1-1.26.x and a CUDA 13 build
+  # from 1.27.0 on (it needs libcudart.so.13), so CUDA 12 stops at 1.26.x.
+  "onnxruntime-gpu>=1.17.0,<1.27.0; platform_system != 'darwin'",
+  "pycuda>=2025.0.0,<2026.0.0; platform_system != 'darwin' and python_version < '3.14'",
+  "pycuda>=2026.1,<2027.0.0; platform_system != 'darwin' and python_version >= '3.14'",
   "onnx>=1.22.0",
   "protobuf>=5.29.6",
   "Mako>=1.4.2",
 ]
 onnx-jp6-cu126 = [
-  "numpy<2.0.0; platform_system == 'Linux' and platform_machine == 'aarch64' and python_version >= '3.10' and python_version < '3.13'",
-  "numpy>=2.1.0; platform_system == 'Linux' and platform_machine == 'aarch64' and python_version >= '3.13'",
-  "onnxruntime-gpu>=1.17.0,<1.24.0; platform_system == 'Linux' and platform_machine == 'aarch64' and python_version >= '3.10'",
-  "pycuda>=2025.0.0,<2026.0.0; platform_system == 'Linux' and platform_machine == 'aarch64' and python_version >= '3.10'",
+  "numpy>=2.1.0,<2.4.0; platform_system == 'Linux' and platform_machine == 'aarch64'",
+  "onnxruntime-gpu>=1.17.0,<1.24.0; platform_system == 'Linux' and platform_machine == 'aarch64'",
+  "pycuda>=2025.0.0,<2026.0.0; platform_system == 'Linux' and platform_machine == 'aarch64' and python_version < '3.14'",
+  "pycuda>=2026.1,<2027.0.0; platform_system == 'Linux' and platform_machine == 'aarch64' and python_version >= '3.14'",
   "onnx>=1.22.0",
   "protobuf>=5.29.6",
   "Mako>=1.4.2",
@@ -134,26 +154,65 @@ onnx-jp6-cu126 = [
 coreml = [
   "coremltools>=8.3,<10.0; sys_platform == 'darwin' and platform_machine == 'arm64'",
 ]
+# The bindings and libs carry their own bounds: the dependency-metadata
+# overrides below strip the `==` pins that the meta-package declares, so
+# without them an unlocked install pairs a 10.x meta-package with TensorRT 11.
 trt10 = [
-  "tensorrt-cu12>=10.0.0,<11.0.0; platform_system == 'Linux' or platform_system == 'Windows'",
-  "tensorrt-lean-cu12>=10.0.0,<11.0.0; platform_system == 'Linux' or platform_system == 'Windows'",
-  "pycuda>=2025.0.0,<2026.0.0; platform_system != 'darwin' and python_version >= '3.10'",
+  "tensorrt-cu12>=10.0.0,<11.0.0; (platform_system == 'Linux' or platform_system == 'Windows') and python_version < '3.14'",
+  "tensorrt-cu12-bindings>=10.0.0,<11.0.0; (platform_system == 'Linux' or platform_system == 'Windows') and python_version < '3.14'",
+  "tensorrt-cu12-libs>=10.0.0,<11.0.0; (platform_system == 'Linux' or platform_system == 'Windows') and python_version < '3.14'",
+  "tensorrt-lean-cu12>=10.0.0,<11.0.0; (platform_system == 'Linux' or platform_system == 'Windows') and python_version < '3.14'",
+  "tensorrt-lean-cu12-bindings>=10.0.0,<11.0.0; (platform_system == 'Linux' or platform_system == 'Windows') and python_version < '3.14'",
+  "tensorrt-lean-cu12-libs>=10.0.0,<11.0.0; (platform_system == 'Linux' or platform_system == 'Windows') and python_version < '3.14'",
+  "pycuda>=2025.0.0,<2026.0.0; platform_system != 'darwin' and python_version < '3.14'",
+  "pycuda>=2026.1,<2027.0.0; platform_system != 'darwin' and python_version >= '3.14'",
   "Mako>=1.4.2",
 ]
 # Runtime-only TRT: lean runtime (executes prebuilt engines) without the ~6GB
 # full builder libs. Code prefers `tensorrt` and falls back to `tensorrt_lean`. Use for
 # serving images; use `trt10` (full) where engines are BUILT (development/).
 trt10-runtime = [
-  "tensorrt-lean-cu12>=10.0.0,<11.0.0; platform_system == 'Linux' or platform_system == 'Windows'",
-  "pycuda>=2025.0.0,<2026.0.0; platform_system != 'darwin' and python_version >= '3.10'",
+  "tensorrt-lean-cu12>=10.0.0,<11.0.0; (platform_system == 'Linux' or platform_system == 'Windows') and python_version < '3.14'",
+  "tensorrt-lean-cu12-bindings>=10.0.0,<11.0.0; (platform_system == 'Linux' or platform_system == 'Windows') and python_version < '3.14'",
+  "tensorrt-lean-cu12-libs>=10.0.0,<11.0.0; (platform_system == 'Linux' or platform_system == 'Windows') and python_version < '3.14'",
+  "pycuda>=2025.0.0,<2026.0.0; platform_system != 'darwin' and python_version < '3.14'",
+  "pycuda>=2026.1,<2027.0.0; platform_system != 'darwin' and python_version >= '3.14'",
   "Mako>=1.4.2",
 ]
 # Serving images: full runtime pinned to the registry engine build (non-version-compatible engines need it).
 trt10-serving = [
-  "tensorrt-cu12==10.12.0.36; platform_system == 'Linux' or platform_system == 'Windows'",
-  "tensorrt-cu12-bindings==10.12.0.36; platform_system == 'Linux' or platform_system == 'Windows'",
-  "tensorrt-cu12-libs==10.12.0.36; platform_system == 'Linux' or platform_system == 'Windows'",
-  "pycuda>=2025.0.0,<2026.0.0; platform_system != 'darwin' and python_version >= '3.10'",
+  "tensorrt-cu12==10.12.0.36; (platform_system == 'Linux' or platform_system == 'Windows') and python_version < '3.14'",
+  "tensorrt-cu12-bindings==10.12.0.36; (platform_system == 'Linux' or platform_system == 'Windows') and python_version < '3.14'",
+  "tensorrt-cu12-libs==10.12.0.36; (platform_system == 'Linux' or platform_system == 'Windows') and python_version < '3.14'",
+  "pycuda>=2025.0.0,<2026.0.0; platform_system != 'darwin' and python_version < '3.14'",
+  "pycuda>=2026.1,<2027.0.0; platform_system != 'darwin' and python_version >= '3.14'",
+  "Mako>=1.4.2",
+]
+# TensorRT 11, for Python 3.14 only. No TensorRT 10 release has Python 3.14
+# bindings (first: 11.1.0), so the `trt10*` extras are gated to Python < 3.14
+# and this one to Python >= 3.14. The split is by Python version on purpose:
+# it lets one `uv.lock` hold both major versions without a `conflicts` group
+# (such a group made `uv export` / `uv sync` 10-25x slower).
+# On Python < 3.14 this extra installs no TensorRT.
+# Of engines built by TensorRT 10, only forward-compatible ones are eligible under TensorRT 11.
+trt11 = [
+  "tensorrt-cu12>=11.1.0,<12.0.0; (platform_system == 'Linux' or platform_system == 'Windows') and python_version >= '3.14'",
+  "tensorrt-cu12-bindings>=11.1.0,<12.0.0; (platform_system == 'Linux' or platform_system == 'Windows') and python_version >= '3.14'",
+  "tensorrt-cu12-libs>=11.1.0,<12.0.0; (platform_system == 'Linux' or platform_system == 'Windows') and python_version >= '3.14'",
+  "tensorrt-lean-cu12>=11.1.0,<12.0.0; (platform_system == 'Linux' or platform_system == 'Windows') and python_version >= '3.14'",
+  "tensorrt-lean-cu12-bindings>=11.1.0,<12.0.0; (platform_system == 'Linux' or platform_system == 'Windows') and python_version >= '3.14'",
+  "tensorrt-lean-cu12-libs>=11.1.0,<12.0.0; (platform_system == 'Linux' or platform_system == 'Windows') and python_version >= '3.14'",
+  "pycuda>=2025.0.0,<2026.0.0; platform_system != 'darwin' and python_version < '3.14'",
+  "pycuda>=2026.1,<2027.0.0; platform_system != 'darwin' and python_version >= '3.14'",
+  "Mako>=1.4.2",
+]
+# Runtime-only TensorRT 11 (lean runtime, no builder). See `trt10-runtime`.
+trt11-runtime = [
+  "tensorrt-lean-cu12>=11.1.0,<12.0.0; (platform_system == 'Linux' or platform_system == 'Windows') and python_version >= '3.14'",
+  "tensorrt-lean-cu12-bindings>=11.1.0,<12.0.0; (platform_system == 'Linux' or platform_system == 'Windows') and python_version >= '3.14'",
+  "tensorrt-lean-cu12-libs>=11.1.0,<12.0.0; (platform_system == 'Linux' or platform_system == 'Windows') and python_version >= '3.14'",
+  "pycuda>=2025.0.0,<2026.0.0; platform_system != 'darwin' and python_version < '3.14'",
+  "pycuda>=2026.1,<2027.0.0; platform_system != 'darwin' and python_version >= '3.14'",
   "Mako>=1.4.2",
 ]
 test = [
@@ -168,19 +227,23 @@ docs = [
   "mkdocstrings>=0.25.2,<0.31.0",
   "mkdocstrings-python>=1.10.9, <2.0.0",
   "mike>=2.0.0",
-  "mkdocs-jupyter>=0.24.3",
-  "nbconvert>=7.17.2",
+  # soupsieve>=4.0.0 (security floor, reached via nbconvert -> beautifulsoup4)
+  # needs Python>=3.11.5, so the notebook docs tooling carries the same marker.
+  "mkdocs-jupyter>=0.24.3; python_full_version >= '3.11.5'",
+  "nbconvert>=7.17.2; python_full_version >= '3.11.5'",
   "mkdocs-git-committers-plugin-2>=2.4.1; python_version >= '3.9' and python_version < '4'",
   "mkdocs-git-revision-date-localized-plugin>=1.2.4",
   "mkdocs-literate-nav~=0.6.2",
   "mkdocs-gen-files~=0.6.0",
-  "tornado>=6.5.10",
-  "mistune>=3.3.3,<4.0.0",
+  "tornado>=6.6.1",
+  "mistune>=3.3.4,<4.0.0",
   "pymdown-extensions>=11.0.0",
   "bleach>=6.4.0",
-  "soupsieve>=2.8.4,<3.0.0",
+  "soupsieve>=4.0.0,<5.0.0; python_full_version >= '3.11.5'",
 ]
 
+# JetPack 6.2 uses locally built Python 3.12 CUDA wheels. Install those
+# wheels alongside the jp6 extras (see docs/getting-started/installation.md).
 [tool.uv.sources]
 torch = [
   { index = "torch-cpu", extra = "torch-cpu" },
@@ -189,7 +252,6 @@ torch = [
   { index = "torch-cu126", extra = "torch-cu126" },
   { index = "torch-cu128", extra = "torch-cu128" },
   { index = "torch-cu130", extra = "torch-cu130" },
-  { index = "jp6-cu126", extra = "torch-jp6-cu126" },
 ]
 torchvision = [
   { index = "torch-cpu", extra = "torch-cpu" },
@@ -198,12 +260,10 @@ torchvision = [
   { index = "torch-cu126", extra = "torch-cu126" },
   { index = "torch-cu128", extra = "torch-cu128" },
   { index = "torch-cu130", extra = "torch-cu130" },
-  { index = "jp6-cu126", extra = "torch-jp6-cu126" },
 ]
 
 onnxruntime-gpu = [
   { index = "onnx-cu118", extra = "onnx-cu118" },
-  { index = "jp6-cu126", extra = "onnx-jp6-cu126" },
 ]
 
 [[tool.uv.index]]
@@ -234,11 +294,6 @@ explicit = true
 [[tool.uv.index]]
 name = "torch-cu118"
 url = "https://download.pytorch.org/whl/cu118"
-explicit = true
-
-[[tool.uv.index]]
-name = "jp6-cu126"
-url = "https://pypi.jetson-ai-lab.io/jp6/cu126/+simple"
 explicit = true
 
 [[tool.uv.index]]
@@ -278,17 +333,19 @@ name = "tensorrt-lean-cu12-bindings"
 [[tool.uv.dependency-metadata]]
 name = "tensorrt"
 requires-dist = [
-  "tensorrt-cu12; platform_system == 'Linux' or platform_system == 'Windows'",
+  "tensorrt-cu12; (platform_system == 'Linux' or platform_system == 'Windows') and python_version < '3.14'",
 ]
 
 [[tool.uv.dependency-metadata]]
 name = "tensorrt-lean"
 requires-dist = [
-  "tensorrt-lean-cu12; platform_system == 'Linux' or platform_system == 'Windows'",
+  "tensorrt-lean-cu12; (platform_system == 'Linux' or platform_system == 'Windows') and python_version < '3.14'",
 ]
 
 
 [tool.uv]
+# Older uv can reuse Jetson Torch metadata for the plain PyPI wheel.
+required-version = ">=0.10.10"
 conflicts = [
   [
     { extra = "torch-cpu" },

@@ -11,6 +11,7 @@ from tests.inference.hosted_platform_tests.conftest import (
     apply_auth_mode,
     without_api_key_in_header_mode,
 )
+from tests.inference.owlv2_fixture import DOGS_IMAGE, TEXT_PROMPTS, assert_dogs_detected
 
 EXPECTED_AUTH_ERROR_FOR_ENVIRONMENT = {
     PlatformEnvironment.ROBOFLOW_STAGING_LAMBDA: 403,
@@ -442,3 +443,20 @@ def test_infer_from_yolo_world_model_when_ip_based_input_url_given(
     assert (
         "URL without FQDN" in error_message
     ), "Expected bad request be caused by lack of FQDN"
+
+
+@pytest.mark.flaky(retries=4, delay=1)
+def test_uploaded_owlv2_detects_dogs(
+    core_models_service_url, owlv2_model_id, auth_mode
+):
+    client = apply_auth_mode(
+        InferenceHTTPClient(api_url=core_models_service_url, api_key=ROBOFLOW_API_KEY),
+        auth_mode,
+    )
+    (response,) = client.infer_from_owlv2(
+        str(DOGS_IMAGE),
+        model_id=owlv2_model_id,
+        text_prompts=TEXT_PROMPTS,
+        confidence=0.2,
+    )
+    assert_dogs_detected(response["predictions"])

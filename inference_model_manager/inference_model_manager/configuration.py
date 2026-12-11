@@ -10,7 +10,9 @@ call site keeps the ``os.environ.get`` so the read happens at the right
 moment.
 """
 
+import math
 import os
+import warnings
 from typing import Optional
 
 from inference_models.models.auto_loaders.entities import BackendType
@@ -21,9 +23,22 @@ from inference_models.utils.environment import (
     parse_comma_separated_values,
 )
 
+
+def _require_finite(name: str, value: float) -> float:
+    if not math.isfinite(value):
+        raise ValueError(f"{name} must be a finite number, got {value}")
+
+    return value
+
+
 # ── ModelManager (model_manager.py) ─────────────────────────────────────────
+# Thread pool shared by every direct-backend model
 INFERENCE_DIRECT_MAX_WORKERS = get_integer_from_env(
     "INFERENCE_DIRECT_MAX_WORKERS", default=8
+)
+# Per-model in-flight cap; set (e.g. 4) when slow models share the pool with fast ones; 0 disables
+INFERENCE_MAX_INFLIGHT_PER_MODEL = get_integer_from_env(
+    "INFERENCE_MAX_INFLIGHT_PER_MODEL", default=0
 )
 INFERENCE_PROCESS_TIMEOUT_S = get_float_from_env(
     "INFERENCE_PROCESS_TIMEOUT_S", default=300.0
@@ -39,6 +54,11 @@ INFERENCE_MAX_ACTIVE_MODELS = get_integer_from_env(
 INFERENCE_MEMORY_FREE_THRESHOLD = get_float_from_env(
     "INFERENCE_MEMORY_FREE_THRESHOLD", default=0.0
 )
+# Seconds a new model is spared from LRU eviction until its first request runs; 0 off.
+INFERENCE_UNSERVED_MODEL_GRACE_S = _require_finite(
+    "INFERENCE_UNSERVED_MODEL_GRACE_S",
+    get_float_from_env("INFERENCE_UNSERVED_MODEL_GRACE_S", default=30.0),
+)
 
 # ── Model loading (pipelines.py) ───────────────────────────────────────────
 _RFDETR_ONNX_MAX_RESOLUTION_RAW = get_integer_from_env(
@@ -47,12 +67,35 @@ _RFDETR_ONNX_MAX_RESOLUTION_RAW = get_integer_from_env(
 RFDETR_ONNX_MAX_RESOLUTION: Optional[int] = (
     _RFDETR_ONNX_MAX_RESOLUTION_RAW if _RFDETR_ONNX_MAX_RESOLUTION_RAW > 0 else None
 )
+ALLOW_INFERENCE_MODELS_UNTRUSTED_PACKAGES = get_boolean_from_env(
+    "ALLOW_INFERENCE_MODELS_UNTRUSTED_PACKAGES", default=False
+)
+ALLOW_INFERENCE_MODELS_DIRECTLY_ACCESS_LOCAL_PACKAGES = get_boolean_from_env(
+    "ALLOW_INFERENCE_MODELS_DIRECTLY_ACCESS_LOCAL_PACKAGES", default=False
+)
 VALID_INFERENCE_MODELS_BACKENDS = {backend.value for backend in BackendType}
+DEFAULT_INFERENCE_MODELS_BACKENDS = {
+    BackendType.TORCH.value,
+    BackendType.TORCH_SCRIPT.value,
+    BackendType.ONNX.value,
+    BackendType.TRT.value,
+    BackendType.HF.value,
+    BackendType.ULTRALYTICS.value,
+    BackendType.CUSTOM.value,
+}
 DISABLED_INFERENCE_MODELS_BACKENDS = set(
     parse_comma_separated_values(
         values=os.getenv("DISABLED_INFERENCE_MODELS_BACKENDS", "")
     )
 )
+if "mediapipe" in DISABLED_INFERENCE_MODELS_BACKENDS:
+    warnings.warn(
+        "`mediapipe` backend got deprecated and is ignored in "
+        "`DISABLED_INFERENCE_MODELS_BACKENDS` - please remove it from your configuration.",
+        category=FutureWarning,
+        stacklevel=1,
+    )
+    DISABLED_INFERENCE_MODELS_BACKENDS.discard("mediapipe")
 if not DISABLED_INFERENCE_MODELS_BACKENDS.issubset(VALID_INFERENCE_MODELS_BACKENDS):
     raise ValueError(
         "Invalid value of `DISABLED_INFERENCE_MODELS_BACKENDS` variable - each enlisted "

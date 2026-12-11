@@ -39,7 +39,7 @@ def _sdk_wheel(
         "inference_sdk/__init__.py": b"class InferenceHTTPClient: pass\n",
         f"{DIST_INFO}/METADATA": (
             f"Metadata-Version: 2.4\nName: inference-sdk\nVersion: {VERSION}\n"
-            "Requires-Dist: requests>=2\nRequires-Python: >=3.10,<3.14\n\nREADME\n"
+            "Requires-Dist: requests>=2\nRequires-Python: >=3.11,<3.15\n\nREADME\n"
         ).encode(),
         f"{DIST_INFO}/WHEEL": b"Wheel-Version: 1.0\nGenerator: setuptools (83.0.0)\nTag: py3-none-any\n",
         f"{DIST_INFO}/RECORD": b"fixture record\n",
@@ -232,7 +232,7 @@ def test_transport_timeout_is_a_clean_cli_failure(candidate, monkeypatch, error)
         [f"inference-sdk=={VERSION}", f"inference-sdk=={VERSION}"],
         [f"inference-sdk>={VERSION}"],
         ["inference-sdk==9.8.6"],
-        [f'inference-sdk=={VERSION}; python_version >= "3.10"'],
+        [f'inference-sdk=={VERSION}; python_version >= "3.11"'],
         ["inference-sdk @ https://example.com/inference_sdk.whl"],
     ],
     ids=["missing", "duplicate", "loose", "wrong-version", "marker", "direct-url"],
@@ -683,6 +683,7 @@ def test_sdk_build_needs_no_runtime_cli_or_standalone_source(tmp_path, monkeypat
         "LICENSE.core",
         "inference/core/version.py",
         ".release/pypi/inference.sdk.setup.py",
+        ".release/pypi/build-requirements.txt",
         "requirements/requirements.sdk.http.txt",
         "requirements/requirements.sdk.webrtc.txt",
     ]:

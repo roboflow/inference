@@ -145,7 +145,7 @@ def test_sam1_mask_input_without_has_mask_input_is_passed_through():
     mask = np.zeros((256, 256), dtype=float).tolist()
     req = SamSegmentationRequest(image=IMG, mask_input=mask)
     params = build_interactive_segmentation_params("segment", req, None)
-    assert params["mask_input"] == [mask]
+    assert params["mask_input"] == mask
     assert "enforce_mask_input" not in params
 
 

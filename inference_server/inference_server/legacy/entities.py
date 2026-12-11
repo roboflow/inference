@@ -1,5 +1,5 @@
 import base64
-from typing import Any, ClassVar, Dict, List, Literal, Optional, Union
+from typing import Annotated, Any, ClassVar, Dict, List, Literal, Optional, Union
 from uuid import uuid4
 
 from pydantic import (
@@ -406,6 +406,7 @@ class ActionRecognitionInferenceRequest(BaseRequest):
     Attributes:
         model_id (str): The model to classify with.
         video (InferenceRequestVideo): The clip to classify.
+        confidence: Threshold for scored predictions before merging windows.
         class_filter (Optional[List[str]]): The subset of a fine-tuned
             model's classes to report. A zero-shot model answers in its own
             words and ignores this.
@@ -416,6 +417,17 @@ class ActionRecognitionInferenceRequest(BaseRequest):
         description="The model to classify with",
     )
     video: InferenceRequestVideo
+    confidence: Optional[
+        Union[Annotated[float, Field(ge=0, le=1)], Literal["best", "default"]]
+    ] = Field(
+        default=None,
+        examples=[0.5, "best", "default"],
+        description=(
+            "Confidence threshold for scored spans before merging. Pass a number "
+            'from 0 to 1, "best" for model-evaluation thresholds, or "default" '
+            "for the model's built-in threshold."
+        ),
+    )
     class_filter: Optional[List[str]] = Field(
         None,
         examples=[["entering", "leaving"]],
@@ -582,6 +594,15 @@ class InstanceSegmentationInferenceRequest(ObjectDetectionInferenceRequest):
         examples=[0.5],
         description="The amount to tradeoff between 0='fast' and 1='accurate'",
     )
+    allow_reduced_mask_resolution: bool = Field(
+        default=False,
+        examples=[True],
+        description="Opt into mask_decode_mode and tradeoff_factor. Without this flag, "
+        "masks stay at image resolution. With it, boxes, polygon points and RLE masks "
+        "all use the selected mask grid, reported in image. original_image retains "
+        "the input dimensions and mask_metadata maps output coordinates back to the "
+        "input.",
+    )
     response_mask_format: Literal["polygon", "rle"] = Field(
         default="polygon",
         examples=["rle"],
@@ -678,15 +699,20 @@ class ClassificationInferenceRequest(CVInferenceRequest):
 
 
 class ImageEmbeddingRequest(CVInferenceRequest):
-    """Raw features or logits from an existing ResNet, ViT or DINOv3 classifier."""
+    """Raw features or logits from a ResNet, ConvNeXt, ViT or DINOv3 classifier, or raw
+    features from a pretrained embedding model."""
 
     model_id: str = Field(
-        min_length=1, description="Classification model ID or pretrained alias"
+        min_length=1,
+        description="Classification model ID, pretrained classifier alias, or "
+        "pretrained embedding model ID such as `dinov2/small`",
     )
     model_type: Literal["classification"] = "classification"
     output_type: Literal["feature_vector", "logits"] = Field(
         default="feature_vector",
-        description="Feature Vector: input to the final linear layer. Logits: its output before Softmax or Sigmoid.",
+        description="Feature Vector: input to a classifier's final linear layer, or the "
+        "image embedding of a pretrained embedding model. Logits: a classifier's final "
+        "layer output before Softmax or Sigmoid; pretrained embedding models have none.",
     )
 
     @field_validator("image")
@@ -807,6 +833,16 @@ class Sam3_3D_Objects_InferenceRequest(BaseRequest):
         if value is not None:
             return value
         return "sam3-3d-objects"
+
+
+class OwlV2TextInferenceRequest(DynamicClassBaseInferenceRequest):
+    """Detect the supplied text queries with pretrained or uploaded OWLv2 weights."""
+
+    model_id: str = Field(min_length=1, pattern=r"^[A-Za-z0-9_-]+/[A-Za-z0-9_-]+$")
+    text: List[Annotated[str, Field(max_length=1024)]] = Field(
+        min_length=1, max_length=configuration.OWLV2_MAX_TEXT_PROMPTS
+    )
+    confidence: float = Field(default=0.1, ge=0, le=1)
 
 
 class OwlV2InferenceRequest(BaseRequest):
@@ -1848,16 +1884,20 @@ class EmbeddingInfo(BaseModel):
     """Describe the model and representation defining an embedding space."""
 
     model_id: str = Field(
-        description="Resolved classification model ID used to produce the vectors.",
-        examples=["my-classifier/1"],
+        description="Resolved model ID used to produce the vectors: a classifier version or a pretrained embedding model.",
+        examples=["my-classifier/1", "dinov2/small"],
     )
     feature_definition: str = Field(
         description="Versioned definition of the feature or logit extraction boundary.",
-        examples=["classifier-linear-input@v1", "classifier-linear-output@v1"],
+        examples=[
+            "classifier-linear-input@v1",
+            "classifier-linear-output@v1",
+            "dinov2-cls-token@v1",
+        ],
     )
     output_type: Literal["feature_vector", "logits"] = Field(
         default="feature_vector",
-        description="Whether vectors contain features before the final linear layer or logits before Softmax/Sigmoid.",
+        description="Whether vectors contain features (a classifier's input to its final linear layer, or a pretrained model's embedding) or a classifier's logits before Softmax/Sigmoid.",
         examples=["feature_vector", "logits"],
     )
     dimension: int = Field(
@@ -1870,7 +1910,7 @@ class EmbeddingInfo(BaseModel):
         examples=["none"],
     )
     preprocessing: Dict[str, Any] = Field(
-        description="Model preprocessing configuration and request overrides used for these vectors.",
+        description="Model preprocessing configuration and the request overrides that change these vectors: all of them for classifiers, auto-orient only for pretrained models and CLIP.",
         examples=[{"overrides": {"disable_preproc_grayscale": False}}],
     )
     space_id: str = Field(
@@ -1879,7 +1919,7 @@ class EmbeddingInfo(BaseModel):
     )
     backend: str = Field(
         description="Model implementation or execution backend that produced the vectors.",
-        examples=["ResNetForClassificationOnnx"],
+        examples=["ResNetForClassificationOnnx", "PretrainedImageEmbeddingOnnx"],
     )
     precision: str = Field(
         description="Model output dtype before conversion to JSON floating-point values.",
