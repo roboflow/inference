@@ -44,6 +44,12 @@ The output of the `helm` command has useful information on how to access the Rob
 
 Refer to the Helm documentation to learn how to manage your deployment for upgrades, rollbacks etc.
 
+### Security context
+
+Both values files run the server as an unprivileged user (UID/GID 1000) with a read-only root filesystem, all Linux capabilities dropped and privilege escalation disabled. The server only needs to write under `/tmp` (which holds the model cache, `MODEL_CACHE_DIR`, by default), so the chart mounts an `emptyDir` there through the `volumes` and `volumeMounts` values.
+
+To keep downloaded models across pod restarts, add a persistent volume to `volumes` and mount it at `/tmp/cache`; `podSecurityContext.fsGroup` makes it writable by the server. If your environment needs different settings (for example a GPU node setup that requires extra permissions), override `podSecurityContext` and `securityContext` in your values file.
+
 After a few minutes you should see the inference pod and its associated cluster-IP service running in the Kubernetes cluster:
 
 ```
