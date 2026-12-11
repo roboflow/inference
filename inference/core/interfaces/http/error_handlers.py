@@ -1,4 +1,5 @@
 from functools import wraps
+from typing import Optional
 
 from fastapi import HTTPException
 from starlette.responses import JSONResponse
@@ -189,6 +190,26 @@ def _build_execution_error_response(
         ),
         python_blocks_debug_traces=getattr(error, "python_blocks_debug_traces", None),
     )
+
+
+def model_call_server_error_status(error: BaseException) -> Optional[int]:
+    """Status of the server error a route answers a failed model call with.
+
+    A model call fails on its input when an image cannot be loaded or is too
+    large, or when the model rejects it, and ``with_route_exceptions`` answers
+    those with a 4xx. It answers any other error of a model call with a 5xx,
+    reported here as 500.
+
+    Args:
+        error: What the model call raised.
+
+    Returns:
+        500 for a server error, or None for an error of the caller's input.
+    """
+    if isinstance(error, (InputImageLoadError, ModelInputError, PayloadTooLargeError)):
+        return None
+
+    return 500
 
 
 def with_route_exceptions(route):

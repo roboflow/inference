@@ -13,7 +13,7 @@ import math
 import numbers
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from inference_sdk.config import apply_duration_minimum, execution_id
 from inference_server import configuration
@@ -235,6 +235,37 @@ def error_status_code(error: Any) -> Optional[int]:
     return None
 
 
+# Gives the status a failed call's row reports when its error carries none of its
+# own; bound by `failure_status_reported_by`.
+_FAILURE_STATUS: contextvars.ContextVar[
+    Optional[Callable[[BaseException], Optional[int]]]
+] = contextvars.ContextVar("failure_status", default=None)
+
+
+@contextmanager
+def failure_status_reported_by(
+    status_of: Callable[[BaseException], Optional[int]],
+) -> Iterator[None]:
+    """Report the status ``status_of`` gives on failed rows recorded inside.
+
+    A route binds the function that tells which status it answers an error
+    with around the calls whose rows should report it, so the platform can
+    leave a server error out of billing, as on the legacy server. An error with
+    a status of its own keeps it, and an image that cannot be loaded keeps none.
+
+    Args:
+        status_of: Status to report for an error, or None to report none.
+
+    Yields:
+        Nothing.
+    """
+    token = _FAILURE_STATUS.set(status_of)
+    try:
+        yield
+    finally:
+        _FAILURE_STATUS.reset(token)
+
+
 def exception_error_details(error: BaseException, secrets: tuple) -> Dict[str, Any]:
     """Error fields of a row recording a failed call.
 
@@ -243,7 +274,8 @@ def exception_error_details(error: BaseException, secrets: tuple) -> Dict[str, A
         secrets: Values redacted from the message.
 
     Returns:
-        ``error``, ``error_type`` and, when known, ``error_status_code``; an
+        ``error``, ``error_type`` and, when known, ``error_status_code``: the
+        error's own, else the one ``failure_status_reported_by`` gives. An
         image that cannot be loaded carries no status, as on the legacy server.
     """
     recorded_error = _recorded_error(error)
@@ -254,6 +286,9 @@ def exception_error_details(error: BaseException, secrets: tuple) -> Dict[str, A
     message = redact_text(str(error), secrets)[:MAX_ERROR_MESSAGE_LENGTH]
     details = {"error": f"{error_type}: {message}", "error_type": error_type}
     status_code = error_status_code(recorded_error)
+    status_of = _FAILURE_STATUS.get()
+    if status_code is None and status_of is not None:
+        status_code = status_of(error)
     if status_code is not None and not isinstance(error, InputImageLoadError):
         details["error_status_code"] = status_code
 
