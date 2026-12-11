@@ -367,5 +367,6 @@ conflicts = [
 [tool.setuptools.package-data]
 inference_models = [
   "models/rfdetr/dinov2_configs/*.json",
+  "models/fast_plate_ocr/LICENSE.txt",
   "models/perception_encoder/vision_encoder/bpe_simple_vocab_16e6.txt.gz",
 ]
