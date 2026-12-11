@@ -67,6 +67,7 @@ from inference_server.errors import PayloadTooLargeError, ServerBusyError
 from inference_server.legacy.errors import (
     LegacyHTTPError,
     legacy_error_response,
+    server_error_status,
     with_legacy_errors,
 )
 
@@ -964,3 +965,39 @@ async def test_body_limit_middleware_rejects_streamed_typed_body(monkeypatch):
     assert sent[0]["status"] == 413
     assert json.loads(sent[1]["body"]) == {"message": "Request payload too large."}
     assert not chunks
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        RuntimeError("CUDA out of memory"),
+        ModelRuntimeError("forward pass failed"),
+        ServerBusyError("busy"),
+        asyncio.TimeoutError(),
+        LegacyHTTPError(503, "not ready"),
+        ModelInputError("bad shape"),
+        PayloadTooLargeError("big"),
+        UnauthorizedModelAccessError("no access"),
+        ModelNotFoundError("missing"),
+        LegacyHTTPError(400, "bad request"),
+    ],
+    ids=[
+        "out_of_memory",
+        "model_runtime_error",
+        "server_busy",
+        "timeout",
+        "legacy_server_error",
+        "model_input_error",
+        "payload_too_large",
+        "unauthorized",
+        "model_not_found",
+        "legacy_client_error",
+    ],
+)
+def test_server_error_status_is_the_status_of_a_server_error_answer(error):
+    response = legacy_error_response(error)
+
+    status_code = server_error_status(error)
+
+    expected_status_code = response.status_code if response.status_code >= 500 else None
+    assert status_code == expected_status_code
