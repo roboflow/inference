@@ -1,4 +1,5 @@
-"""Labeled example images for VLM object and keypoint detection ("label by example").
+"""Labeled example images for VLM object, keypoint and oriented object detection
+("label by example").
 
 A reference example is an image with its annotations. Detection blocks send the
 examples before the image to label, so the model sees what each label looks like
@@ -11,6 +12,12 @@ names. The examples go first in the request, so every image of a batch shares th
 same prefix and the provider can cache it. The example images load and render one
 at a time, so they hold one full-size image at most. The blocks keep the rendered
 parts for the whole process in ``SHARED_REFERENCE_PARTS_CACHE``.
+
+Oriented object detection takes the same examples with an ``obb`` on every
+annotation, the native ``[center x, center y, width, height, angle]``. Its crops
+follow the rotated box and are turned upright: the front of a class with a front is
+on the right, and the long side of the others is horizontal. Its boxed images draw
+the rotated outline, with a triangle on the front edge of a class with a front.
 """
 
 import base64
@@ -22,12 +29,15 @@ import threading
 import time
 from collections import OrderedDict
 from dataclasses import dataclass
+from functools import partial
 from typing import (
     Annotated,
     Any,
     Callable,
     Dict,
+    FrozenSet,
     List,
+    Mapping,
     Optional,
     Sequence,
     Tuple,
@@ -37,16 +47,33 @@ from typing import (
 import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 from roboflow_workflows.core_steps.common.deserializers import deserialize_image_kind
 from roboflow_workflows.core_steps.common.vlm_decoding.keypoint_detection import (
     KEYPOINT_DETECTION_TASK,
     KeypointSkeleton,
 )
+from roboflow_workflows.core_steps.common.vlm_decoding.oriented_detection import (
+    oriented_box_corners,
+    oriented_box_lies_outside,
+)
 from roboflow_workflows.utils.images import encode_image_to_jpeg_bytes, load_image
 
 REFERENCE_EXAMPLES_TASK = "object-detection"
 REFERENCE_EXAMPLES_TASKS = (REFERENCE_EXAMPLES_TASK, KEYPOINT_DETECTION_TASK)
+ORIENTED_REFERENCE_EXAMPLES_TASK = "oriented-object-detection"
+# For the block versions that also run oriented object detection.
+REFERENCE_EXAMPLES_TASKS_WITH_ORIENTED = (
+    *REFERENCE_EXAMPLES_TASKS,
+    ORIENTED_REFERENCE_EXAMPLES_TASK,
+)
 MAX_REFERENCE_EXAMPLES = 10
 # Bounds the boxes drawn for one request, whatever the task.
 MAX_REFERENCE_ANNOTATIONS = 5_000
@@ -59,6 +86,7 @@ CROP_MARGIN = 0.15
 CROP_MIN_MARGIN = 8
 CROP_MIN_EDGE = 128
 CROP_MAX_EDGE = 384
+CROP_FILL_VALUE = 114
 # Keypoint crops are larger, so the number next to each keypoint stays legible.
 KEYPOINT_CROP_MIN_EDGE = 256
 KEYPOINT_CROP_MAX_EDGE = 512
@@ -84,6 +112,27 @@ REFERENCE_NUMBERED_INTRO = (
     "They show what each label looks like and how tightly it is boxed. The numbers "
     "stand for these labels:"
 )
+REFERENCE_ORIENTED_CROPS_INTRO = (
+    "Reference examples: crops of labeled objects taken from other images of the "
+    "same dataset, grouped by label. Each crop follows the rotated box of its object "
+    "and is turned so that the box is horizontal; for a label with a front, the "
+    "front is on the right. They show what each label looks like."
+)
+REFERENCE_ORIENTED_BOXED_INTRO = (
+    "Reference examples: other images of the same dataset where every object with "
+    "one of the labels is outlined by a colored rotated box with its label written "
+    "on it. They show what each label looks like and how tightly it is boxed."
+)
+REFERENCE_ORIENTED_NUMBERED_INTRO = (
+    "Reference examples: other images of the same dataset where every object with "
+    "one of the labels is outlined by a colored rotated box with a number written "
+    "on it. They show what each label looks like and how tightly it is boxed."
+)
+REFERENCE_FRONT_MARKER_RULE = (
+    " A filled triangle outside one side of a box marks the front of an object "
+    "that has a front."
+)
+REFERENCE_NUMBERS_LEGEND_INTRO = " The numbers stand for these labels:"
 TARGET_IMAGE_INTRO = "Target image:"
 # On its own line, because a detection prompt can end with the list of labels.
 TARGET_ONLY_RULE = (
@@ -130,6 +179,13 @@ REFERENCE_EXAMPLES_DESCRIPTION = (
     "annotations, and the keypoints and skeleton edges of all the examples at most "
     f"{MAX_REFERENCE_DRAW_ITEMS} together. A selector can provide the whole list, "
     "but selectors inside an example are not resolved."
+)
+REFERENCE_EXAMPLES_DESCRIPTION_WITH_ORIENTED = (
+    f"{REFERENCE_EXAMPLES_DESCRIPTION} Oriented-object-detection takes examples too. "
+    "There an annotation gives its box as `obb` instead of `x`, `y`, `width` and "
+    "`height`: `[center x, center y, width, height, angle]` in pixels of the example "
+    "image, the angle in radians clockwise from +x and the width along the heading, "
+    "as in a prediction of the oriented model block."
 )
 REFERENCE_EXAMPLES_EXAMPLE = [
     {
@@ -259,6 +315,91 @@ ReferenceExamples = Annotated[
 ]
 
 
+OrientedBoxValues = Annotated[List[float], Field(min_length=5, max_length=5)]
+
+
+def _publish_obb_as_a_box(schema: Dict[str, Any]) -> None:
+    """Let the JSON schema accept a box given as ``obb`` alone.
+
+    The model fills in ``x``, ``y``, ``width`` and ``height`` from ``obb`` when they
+    are missing, so the schema asks for either of the two geometries, not for the
+    horizontal box in every case.
+    """
+    horizontal_box = ["x", "y", "width", "height"]
+    schema["required"] = [
+        name for name in schema.get("required", []) if name not in horizontal_box
+    ]
+    schema["anyOf"] = [{"required": horizontal_box}, {"required": ["obb"]}]
+
+
+class OrientedReferenceAnnotation(ReferenceAnnotation):
+    """An annotation that oriented object detection can read as well.
+
+    It adds ``obb``, the native ``[center x, center y, width, height, angle]`` of a
+    prediction, which the oriented task reads with the class. A box given as ``obb``
+    alone gets the axis-aligned ``x``, ``y``, ``width`` and ``height`` that contain
+    it, so the other tasks read the same annotation.
+    """
+
+    model_config = ConfigDict(json_schema_extra=_publish_obb_as_a_box)
+
+    obb: Optional[OrientedBoxValues] = Field(
+        default=None,
+        description=(
+            "Oriented box `[center x, center y, width, height, angle]`, in pixels of "
+            "the example image: `width` runs along the heading (toward the front of a "
+            "class with a front) and `angle` is that heading in radians, clockwise "
+            "from +x. Required for oriented object detection."
+        ),
+        examples=[[120, 80, 60, 20, 0.5]],
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _contain_the_oriented_box(cls, data: Any) -> Any:
+        if not isinstance(data, dict) or data.get("obb") is None:
+            return data
+
+        bounds = _oriented_box_bounds(data["obb"])
+        if bounds is None:
+            # `obb` is malformed and fails its own validation. Placeholders keep the
+            # error about it from being buried in "field required" ones.
+            bounds = (0.0, 0.0, 1.0, 1.0)
+
+        filled = {**dict(zip(("x", "y", "width", "height"), bounds)), **data}
+        return filled
+
+    @field_validator("obb")
+    @classmethod
+    def _check_the_oriented_box(
+        cls, value: Optional[List[float]]
+    ) -> Optional[List[float]]:
+        if value is None:
+            return value
+
+        if not all(math.isfinite(item) for item in value):
+            raise ValueError("every value must be finite")
+
+        if value[2] <= 0 or value[3] <= 0:
+            raise ValueError("width and height must be greater than 0")
+
+        return value
+
+
+class OrientedReferenceExample(ReferenceExample):
+    """An example image of a block version that also does oriented object detection."""
+
+    annotations: List[OrientedReferenceAnnotation] = Field(
+        max_length=MAX_REFERENCE_ANNOTATIONS,
+        description="Every object of the block's labels in the image.",
+    )
+
+
+OrientedReferenceExamples = Annotated[
+    List[OrientedReferenceExample], Field(max_length=MAX_REFERENCE_EXAMPLES)
+]
+
+
 InstanceKeypoints = Tuple[Optional[Tuple[float, float, bool]], ...]
 
 
@@ -268,12 +409,15 @@ class LoadedReferenceExample:
 
     For keypoint detection, ``keypoints`` holds one entry per box, in the same order:
     an ``(x, y, occluded)`` per keypoint of the class skeleton, ``None`` for a
-    keypoint the instance does not show. Without skeletons it is empty.
+    keypoint the instance does not show. Without skeletons it is empty. For the
+    oriented task ``oriented_boxes`` holds (label, center x, center y, width, height,
+    angle) instead, and ``boxes`` is empty.
     """
 
     image: np.ndarray
     boxes: Tuple[Tuple[str, float, float, float, float], ...]
     keypoints: Tuple[InstanceKeypoints, ...] = ()
+    oriented_boxes: Tuple[Tuple[str, float, float, float, float, float], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -510,6 +654,7 @@ def validate_reference_examples(
     task_type: str,
     labels: Optional[Sequence[str]],
     keypoint_skeletons: Optional[Dict[str, KeypointSkeleton]] = None,
+    with_oriented: bool = False,
 ) -> List[ReferenceExample]:
     """Validate reference examples against the task and the labels of the block.
 
@@ -517,33 +662,45 @@ def validate_reference_examples(
         value: Manifest literal or resolved selector value; ``None`` and an empty
             list mean no examples.
         task_type: Task the block runs; examples are only supported for
-            object-detection and keypoint-detection.
+            object-detection and keypoint-detection, and with ``with_oriented``
+            for oriented-object-detection too.
         labels: Labels the block returns, or ``None`` when they are only known at
             runtime (a selector).
         keypoint_skeletons: The skeleton of each class, for keypoint-detection, to
             check each instance's keypoints against; ``None`` when the skeletons
             are only known at runtime (a selector).
+        with_oriented: Set by the block versions that run oriented object
+            detection. Their annotations may carry ``obb``, whatever the task.
 
     Returns:
         Parsed examples, empty when there are none.
 
     Raises:
         ValueError: If the task takes no examples, an example is malformed, there
-            are too many, an annotation uses a label the block does not have, or a
-            keypoint-detection instance has no keypoints or one its class skeleton
-            does not have, or the examples have more keypoints and edges than one
-            request may draw.
+            are too many, an annotation uses a label the block does not have, an
+            oriented-object-detection annotation has no ``obb``, a keypoint-detection
+            instance has no keypoints or one its class skeleton does not have, or the
+            examples have more keypoints and edges than one request may draw.
     """
     if not value:
         return []
 
-    if task_type not in REFERENCE_EXAMPLES_TASKS:
+    supported_tasks = (
+        REFERENCE_EXAMPLES_TASKS_WITH_ORIENTED
+        if with_oriented
+        else REFERENCE_EXAMPLES_TASKS
+    )
+    if task_type not in supported_tasks:
         raise ValueError(
             "`reference_examples` are only supported for the "
-            f"{' and '.join(REFERENCE_EXAMPLES_TASKS)} tasks"
+            f"{', '.join(supported_tasks[:-1])} and {supported_tasks[-1]} tasks"
         )
 
-    examples = _parse_reference_examples(value)
+    examples = _parse_reference_examples(value, with_oriented=with_oriented)
+    if task_type == ORIENTED_REFERENCE_EXAMPLES_TASK:
+        for index, example in enumerate(examples):
+            _require_oriented_boxes(example, index=index)
+
     if labels is not None:
         used_labels = {
             annotation.class_name
@@ -604,6 +761,7 @@ def load_reference_example(
     *,
     index: int,
     keypoint_skeletons: Optional[Dict[str, KeypointSkeleton]] = None,
+    task_type: str = REFERENCE_EXAMPLES_TASK,
 ) -> LoadedReferenceExample:
     """Decode an example image and convert its boxes to clipped corners.
 
@@ -618,14 +776,17 @@ def load_reference_example(
         keypoint_skeletons: The skeleton of each class, for keypoint detection. Each
             instance's keypoints are then placed in skeleton order, leaving out
             those outside the image.
+        task_type: Task the example is for. The oriented task keeps each box rotated
+            instead of clipping it.
 
     Returns:
         The decoded image with its boxes, and their keypoints with skeletons.
 
     Raises:
         RuntimeInputError: If the image cannot be loaded, which includes a local path.
-        ValueError: If a box lies entirely outside its image, or an instance's
-            keypoints do not fit its class skeleton.
+        ValueError: If a box lies entirely outside its image, an instance's
+            keypoints do not fit its class skeleton, or an annotation of an oriented
+            example has no ``obb``.
     """
     image = deserialize_image_kind(
         f"reference_examples[{index}].image",
@@ -634,6 +795,15 @@ def load_reference_example(
     )
     pixels, _ = load_image(image.to_inference_format(numpy_preferred=True))
     height, width = pixels.shape[:2]
+    if task_type == ORIENTED_REFERENCE_EXAMPLES_TASK:
+        oriented_boxes = _read_oriented_boxes(
+            example, index=index, width=width, height=height
+        )
+        loaded = LoadedReferenceExample(
+            image=pixels, boxes=(), oriented_boxes=oriented_boxes
+        )
+        return loaded
+
     boxes = []
     instance_keypoints = []
     for position, box in enumerate(example.annotations):
@@ -677,6 +847,8 @@ def render_boxed_examples(
     labels: Sequence[str],
     numbers: Optional[Dict[str, str]] = None,
     keypoint_skeletons: Optional[Dict[str, KeypointSkeleton]] = None,
+    task_type: str = REFERENCE_EXAMPLES_TASK,
+    class_heading: Optional[Mapping[str, bool]] = None,
 ) -> List[str]:
     """Load each example image in turn and draw its boxes and labels on it.
 
@@ -692,6 +864,9 @@ def render_boxed_examples(
         keypoint_skeletons: The skeleton of each class, for keypoint detection; each
             instance's skeleton is drawn on top, its keypoints numbered from 1 in
             skeleton order.
+        task_type: Task the examples are for; the oriented task draws rotated boxes.
+        class_heading: Which labels have a front, for the oriented task: a triangle
+            marks the front edge of the boxes of those labels.
 
     Returns:
         One base64 JPEG per example, downscaled to ``BOXED_IMAGE_MAX_EDGE``.
@@ -708,16 +883,21 @@ def render_boxed_examples(
         label: number_tag.format(numbers[label]) if label in numbers else label
         for label in labels
     }
+    front_labels = _front_labels(class_heading)
     # Each loaded example goes straight into the drawing, so nothing keeps its image
     # once the JPEG is made.
     rendered = [
         _draw_boxes(
             load_reference_example(
-                example, index=index, keypoint_skeletons=keypoint_skeletons
+                example,
+                index=index,
+                keypoint_skeletons=keypoint_skeletons,
+                task_type=task_type,
             ),
             label_positions=label_positions,
             tags=tags,
             skeletons=keypoint_skeletons,
+            front_labels=front_labels,
         )
         for index, example in enumerate(examples)
     ]
@@ -729,6 +909,8 @@ def render_example_crops(
     *,
     labels: Sequence[str],
     keypoint_skeletons: Optional[Dict[str, KeypointSkeleton]] = None,
+    task_type: str = REFERENCE_EXAMPLES_TASK,
+    class_heading: Optional[Mapping[str, bool]] = None,
 ) -> List[Tuple[str, List[str]]]:
     """Load each example image in turn and cut crops of its boxes, grouped by label.
 
@@ -743,6 +925,11 @@ def render_example_crops(
             crop then shows its instance's box and skeleton, its keypoints numbered
             from 1 in skeleton order, and its longest edge is between
             ``KEYPOINT_CROP_MIN_EDGE`` and ``KEYPOINT_CROP_MAX_EDGE``.
+        task_type: Task the examples are for. The oriented task cuts each box along
+            its rotation and turns the crop upright.
+        class_heading: Which labels have a front, for the oriented task: the front
+            of those labels is on the right of the crop, and the long side of the
+            others is horizontal.
 
     Returns:
         ``(label, crops)`` pairs with up to ``MAX_CROPS_PER_LABEL`` base64 JPEG crops
@@ -754,12 +941,19 @@ def render_example_crops(
         ValueError: If a box lies entirely outside its image, or an instance's
             keypoints do not fit its class skeleton.
     """
-    largest_crops = _LargestCrops(labels, skeletons=keypoint_skeletons)
+    largest_crops = _LargestCrops(
+        labels,
+        skeletons=keypoint_skeletons,
+        front_labels=_front_labels(class_heading),
+    )
     for index, example in enumerate(examples):
         # Passed straight in, so nothing keeps the image once its crops are cut.
         largest_crops.add(
             load_reference_example(
-                example, index=index, keypoint_skeletons=keypoint_skeletons
+                example,
+                index=index,
+                keypoint_skeletons=keypoint_skeletons,
+                task_type=task_type,
             )
         )
 
@@ -773,6 +967,9 @@ def gemini_reference_parts_for(
     labels: Sequence[str],
     cache: Optional[ReferencePartsCache] = None,
     keypoint_skeletons: Optional[Dict[str, KeypointSkeleton]] = None,
+    task_type: str = REFERENCE_EXAMPLES_TASK,
+    class_heading: Optional[Mapping[str, bool]] = None,
+    with_oriented: bool = False,
 ) -> List[dict]:
     """Build Gemini content parts for validated examples: boxed images.
 
@@ -786,11 +983,16 @@ def gemini_reference_parts_for(
         cache: Keeps the parts for later calls, as ``SHARED_REFERENCE_PARTS_CACHE``
             does for the block; without one the examples load on every call.
         keypoint_skeletons: The skeleton of each class, for keypoint detection.
+        task_type: Task the examples are for; the oriented task draws rotated boxes.
+        class_heading: Which labels have a front, for the oriented task.
+        with_oriented: Set by the block versions that run oriented object
+            detection, whose annotations may carry ``obb`` whatever the task.
 
     Returns:
         Content parts to place before the target image. A cache shares them with
         other callers, so they are not to be modified.
     """
+    oriented = task_type == ORIENTED_REFERENCE_EXAMPLES_TASK
 
     def render(examples: List[ReferenceExample]) -> List[dict]:
         numbers = numbered_labels(examples, labels=labels)
@@ -799,7 +1001,16 @@ def gemini_reference_parts_for(
             labels=labels,
             numbers=numbers,
             keypoint_skeletons=keypoint_skeletons,
+            task_type=task_type,
+            class_heading=class_heading,
         )
+        if oriented:
+            intro = _oriented_gemini_intro(
+                numbers=numbers,
+                front_marked=_uses_a_front(examples, class_heading),
+            )
+            rendered = _gemini_parts(boxed_images, numbers=None, intro=intro)
+            return rendered
         if keypoint_skeletons is None:
             rendered = _gemini_parts(boxed_images, numbers=numbers)
             return rendered
@@ -824,6 +1035,9 @@ def gemini_reference_parts_for(
         cache=cache,
         render=render,
         skeletons=keypoint_skeletons,
+        task_type=task_type,
+        class_heading=class_heading,
+        with_oriented=with_oriented,
     )
     return parts
 
@@ -834,6 +1048,9 @@ def openai_reference_parts_for(
     labels: Sequence[str],
     cache: Optional[ReferencePartsCache] = None,
     keypoint_skeletons: Optional[Dict[str, KeypointSkeleton]] = None,
+    task_type: str = REFERENCE_EXAMPLES_TASK,
+    class_heading: Optional[Mapping[str, bool]] = None,
+    with_oriented: bool = False,
 ) -> List[dict]:
     """Build OpenAI Responses API content parts for validated examples: crops.
 
@@ -846,6 +1063,11 @@ def openai_reference_parts_for(
         cache: Keeps the parts for later calls, as ``SHARED_REFERENCE_PARTS_CACHE``
             does for the block; without one the examples load on every call.
         keypoint_skeletons: The skeleton of each class, for keypoint detection.
+        task_type: Task the examples are for; the oriented task turns each crop
+            upright along its box.
+        class_heading: Which labels have a front, for the oriented task.
+        with_oriented: Set by the block versions that run oriented object
+            detection, whose annotations may carry ``obb`` whatever the task.
 
     Returns:
         Content parts to place before the target image. A cache shares them with
@@ -854,8 +1076,15 @@ def openai_reference_parts_for(
 
     def render(examples: List[ReferenceExample]) -> List[dict]:
         crop_groups = render_example_crops(
-            examples, labels=labels, keypoint_skeletons=keypoint_skeletons
+            examples,
+            labels=labels,
+            keypoint_skeletons=keypoint_skeletons,
+            task_type=task_type,
+            class_heading=class_heading,
         )
+        if task_type == ORIENTED_REFERENCE_EXAMPLES_TASK:
+            rendered = _openai_parts(crop_groups, intro=REFERENCE_ORIENTED_CROPS_INTRO)
+            return rendered
         if keypoint_skeletons is None:
             rendered = _openai_parts(crop_groups)
             return rendered
@@ -876,6 +1105,9 @@ def openai_reference_parts_for(
         cache=cache,
         render=render,
         skeletons=keypoint_skeletons,
+        task_type=task_type,
+        class_heading=class_heading,
+        with_oriented=with_oriented,
     )
     return parts
 
@@ -915,9 +1147,14 @@ def with_reference_parts(
     return combined
 
 
-def _parse_reference_examples(value: Optional[Sequence[Any]]) -> List[ReferenceExample]:
+def _parse_reference_examples(
+    value: Optional[Sequence[Any]], *, with_oriented: bool = False
+) -> List[ReferenceExample]:
     if not value:
         return []
+
+    # Without oriented support `obb` is ignored, like any other extra field.
+    example_model = OrientedReferenceExample if with_oriented else ReferenceExample
 
     if not isinstance(value, (list, tuple)):
         raise ValueError("`reference_examples` must be a list of examples")
@@ -929,11 +1166,11 @@ def _parse_reference_examples(value: Optional[Sequence[Any]]) -> List[ReferenceE
 
     examples = []
     for index, item in enumerate(value):
-        if isinstance(item, ReferenceExample):
+        if isinstance(item, example_model):
             examples.append(item)
             continue
         try:
-            examples.append(ReferenceExample.model_validate(item))
+            examples.append(example_model.model_validate(item))
         except ValidationError as error:
             problems = "; ".join(
                 f"{'.'.join(str(part) for part in detail['loc'])}: {detail['msg']}"
@@ -1105,6 +1342,24 @@ def _keypoints_intro(
     return text
 
 
+def _oriented_gemini_intro(
+    *, numbers: Optional[Dict[str, str]], front_marked: bool
+) -> str:
+    marker = REFERENCE_FRONT_MARKER_RULE if front_marked else ""
+    if not numbers:
+        return f"{REFERENCE_ORIENTED_BOXED_INTRO}{marker}"
+
+    legend = "\n".join(
+        f"{number}: {json.dumps(label, ensure_ascii=False)}"
+        for label, number in numbers.items()
+    )
+    intro = (
+        f"{REFERENCE_ORIENTED_NUMBERED_INTRO}{marker}"
+        f"{REFERENCE_NUMBERS_LEGEND_INTRO}\n{legend}"
+    )
+    return intro
+
+
 def _gemini_parts(
     boxed_images: Sequence[str],
     *,
@@ -1148,16 +1403,28 @@ def _reference_parts(
     cache: Optional[ReferencePartsCache],
     render: Callable[[List[ReferenceExample]], List[dict]],
     skeletons: Optional[Dict[str, KeypointSkeleton]] = None,
+    task_type: str = REFERENCE_EXAMPLES_TASK,
+    class_heading: Optional[Mapping[str, bool]] = None,
+    with_oriented: bool = False,
 ) -> List[dict]:
+    reads_obb = with_oriented or task_type == ORIENTED_REFERENCE_EXAMPLES_TASK
+
     def build() -> List[dict]:
-        built = render(_parse_reference_examples(value))
+        built = render(_parse_reference_examples(value, with_oriented=reads_obb))
         return built
 
     if cache is None:
         parts = build()
         return parts
 
-    key = _cache_key(value, labels=labels, rendering=rendering, skeletons=skeletons)
+    key = _cache_key(
+        value,
+        labels=labels,
+        rendering=rendering,
+        skeletons=skeletons,
+        task_type=task_type,
+        class_heading=class_heading,
+    )
     parts = cache.get_or_build(key, build=build)
     return parts
 
@@ -1168,6 +1435,8 @@ def _cache_key(
     labels: Sequence[str],
     rendering: str,
     skeletons: Optional[Dict[str, KeypointSkeleton]] = None,
+    task_type: str = REFERENCE_EXAMPLES_TASK,
+    class_heading: Optional[Mapping[str, bool]] = None,
 ) -> Optional[str]:
     items = []
     image_digests = []
@@ -1185,6 +1454,15 @@ def _cache_key(
         image_digests.append(digest)
 
     key_parts = [rendering, items, list(labels)]
+    if task_type == ORIENTED_REFERENCE_EXAMPLES_TASK:
+        # Which labels have a front changes how the boxes are rendered.
+        front_labels = _front_labels(class_heading)
+        key_parts.append(
+            {
+                "task_type": task_type,
+                "front": [label for label in labels if label in front_labels],
+            }
+        )
     if skeletons is not None:
         # The legend and the drawn numbers follow the skeletons.
         key_parts.append(
@@ -1248,8 +1526,10 @@ class _LargestCrops:
         labels: Sequence[str],
         *,
         skeletons: Optional[Dict[str, KeypointSkeleton]] = None,
+        front_labels: FrozenSet[str] = frozenset(),
     ) -> None:
         self._labels = list(labels)
+        self._front_labels = front_labels
         self._label_positions = {label: index for index, label in enumerate(labels)}
         self._skeletons = skeletons
         # Listed once per skeleton, not for each crop.
@@ -1264,16 +1544,29 @@ class _LargestCrops:
         self._arrivals = 0
 
     def add(self, example: LoadedReferenceExample) -> None:
-        instances = list(
-            zip(example.boxes, example.keypoints or [None] * len(example.boxes))
-        )
-        # Processing larger boxes first avoids replacing crops within this image.
-        ordered_instances = sorted(
-            instances, key=lambda instance: -_area(instance[0][1:])
-        )
-        for (label, x_min, y_min, x_max, y_max), points in ordered_instances:
+        candidates = []
+        points_of = example.keypoints or [None] * len(example.boxes)
+        for (label, x_min, y_min, x_max, y_max), points in zip(
+            example.boxes, points_of
+        ):
             box = (x_min, y_min, x_max, y_max)
-            rank = (-_area(box), self._arrivals)
+            cut = partial(
+                self._crop, example.image, box=box, label=label, points=points
+            )
+            candidates.append((label, _area(box), cut))
+        for label, *values in example.oriented_boxes:
+            oriented_box = tuple(values)
+            cut = partial(
+                _oriented_crop_base64,
+                example.image,
+                oriented_box=oriented_box,
+                has_front=label in self._front_labels,
+            )
+            candidates.append((label, oriented_box[2] * oriented_box[3], cut))
+
+        # Processing larger boxes first avoids replacing crops within this image.
+        for label, area, cut in sorted(candidates, key=lambda item: -item[1]):
+            rank = (-area, self._arrivals)
             self._arrivals += 1
             kept = self._kept[label]
             if len(kept) == MAX_CROPS_PER_LABEL:
@@ -1282,9 +1575,7 @@ class _LargestCrops:
                     continue
 
                 kept.remove(last)
-            kept.append(
-                (*rank, self._crop(example.image, box=box, label=label, points=points))
-            )
+            kept.append((*rank, cut()))
 
     def _crop(
         self,
@@ -1322,6 +1613,7 @@ def _draw_boxes(
     label_positions: Dict[str, int],
     tags: Dict[str, str],
     skeletons: Optional[Dict[str, KeypointSkeleton]] = None,
+    front_labels: FrozenSet[str] = frozenset(),
 ) -> str:
     height, width = example.image.shape[:2]
     scale = min(1.0, BOXED_IMAGE_MAX_EDGE / max(height, width))
@@ -1339,27 +1631,36 @@ def _draw_boxes(
 
     for label, x_min, y_min, x_max, y_max in example.boxes:
         color = _BOX_COLORS[label_positions[label] % len(_BOX_COLORS)]
-        tag = tags[label]
         box = [x_min * scale, y_min * scale, x_max * scale, y_max * scale]
         draw.rectangle(box, outline=color, width=line_width)
-        left, top, right, bottom = draw.textbbox((0, 0), tag, font=font)
-        tag_top = box[1] - (bottom - top) - 4
-        if tag_top < 0:
-            tag_top = box[1] + line_width
-        draw.rectangle(
-            [
-                box[0],
-                tag_top,
-                box[0] + right - left + 4,
-                tag_top + bottom - top + 4,
-            ],
-            fill=color,
-        )
-        draw.text(
-            (box[0] + 2 - left, tag_top + 2 - top),
-            tag,
-            fill=_text_color(color),
+        _draw_tag(
+            draw,
+            tag=tags[label],
             font=font,
+            color=color,
+            left=box[0],
+            anchor_top=box[1],
+            line_width=line_width,
+        )
+
+    for label, *geometry in example.oriented_boxes:
+        color = _BOX_COLORS[label_positions[label] % len(_BOX_COLORS)]
+        corners = oriented_box_corners(geometry) * scale
+        points = [(float(x), float(y)) for x, y in corners]
+        draw.line([*points, points[0]], fill=color, width=line_width, joint="curve")
+        if label in front_labels:
+            _draw_front_marker(
+                draw, corners, color=color, size=max(16, max(canvas.size) / 40)
+            )
+        left, anchor_top = min(points, key=lambda point: point[1])
+        _draw_tag(
+            draw,
+            tag=tags[label],
+            font=font,
+            color=color,
+            left=left,
+            anchor_top=anchor_top,
+            line_width=line_width,
         )
 
     if skeletons is not None and example.keypoints:
@@ -1476,6 +1777,134 @@ def _area(box: Tuple[float, float, float, float]) -> float:
     return (x_max - x_min) * (y_max - y_min)
 
 
+def _draw_tag(
+    draw: ImageDraw.ImageDraw,
+    *,
+    tag: str,
+    font: ImageFont.ImageFont,
+    color: Tuple[int, int, int],
+    left: float,
+    anchor_top: float,
+    line_width: int,
+) -> None:
+    """Write ``tag`` on a filled label above ``anchor_top``, or inside when it is cut off."""
+    text_left, text_top, text_right, text_bottom = draw.textbbox((0, 0), tag, font=font)
+    tag_top = anchor_top - (text_bottom - text_top) - 4
+    if tag_top < 0:
+        tag_top = anchor_top + line_width
+    draw.rectangle(
+        [
+            left,
+            tag_top,
+            left + text_right - text_left + 4,
+            tag_top + text_bottom - text_top + 4,
+        ],
+        fill=color,
+    )
+    draw.text(
+        (left + 2 - text_left, tag_top + 2 - text_top),
+        tag,
+        fill=_text_color(color),
+        font=font,
+    )
+
+
+def _draw_front_marker(
+    draw: ImageDraw.ImageDraw,
+    corners: np.ndarray,
+    *,
+    color: Tuple[int, int, int],
+    size: float,
+) -> None:
+    """Draw a filled triangle on the outside of the front edge of an oriented box.
+
+    The front edge joins the second and third corners, the end of the heading axis.
+    The triangle is as wide and as tall as ``size``, or as wide as the edge when the
+    edge is shorter.
+    """
+    start, end = corners[1], corners[2]
+    heading = start - corners[0]
+    across = end - start
+    heading_length = max(float(np.linalg.norm(heading)), 1e-9)
+    across_length = max(float(np.linalg.norm(across)), 1e-9)
+    base = min(size, across_length)
+    middle = (start + end) / 2
+    apex = middle + heading / heading_length * base
+    base_start = middle + across / across_length * base / 2
+    base_end = middle - across / across_length * base / 2
+    draw.polygon([tuple(base_start), tuple(apex), tuple(base_end)], fill=color)
+
+
+def _front_labels(class_heading: Optional[Mapping[str, bool]]) -> FrozenSet[str]:
+    labels = frozenset(
+        label for label, has_front in (class_heading or {}).items() if has_front
+    )
+    return labels
+
+
+def _uses_a_front(
+    examples: Sequence[ReferenceExample], class_heading: Optional[Mapping[str, bool]]
+) -> bool:
+    front_labels = _front_labels(class_heading)
+    used = any(
+        annotation.class_name in front_labels
+        for example in examples
+        for annotation in example.annotations
+    )
+    return used
+
+
+def _oriented_box_bounds(value: Any) -> Optional[Tuple[float, float, float, float]]:
+    """Center and size of the axis-aligned box that contains an oriented box.
+
+    Returns ``None`` when ``value`` is not a valid ``[cx, cy, width, height, angle]``.
+    """
+    try:
+        center_x, center_y, width, height, angle = (float(item) for item in value)
+    except (TypeError, ValueError):
+        return None
+
+    values = (center_x, center_y, width, height, angle)
+    if not all(math.isfinite(item) for item in values) or width <= 0 or height <= 0:
+        return None
+
+    cos_angle, sin_angle = abs(math.cos(angle)), abs(math.sin(angle))
+    bounds = (
+        center_x,
+        center_y,
+        width * cos_angle + height * sin_angle,
+        width * sin_angle + height * cos_angle,
+    )
+    return bounds
+
+
+def _require_oriented_boxes(example: ReferenceExample, *, index: int) -> None:
+    if any(annotation.obb is None for annotation in example.annotations):
+        raise ValueError(
+            f"`reference_examples[{index}]` needs an `obb` on every annotation for "
+            f"the {ORIENTED_REFERENCE_EXAMPLES_TASK} task"
+        )
+
+
+def _read_oriented_boxes(
+    example: ReferenceExample, *, index: int, width: int, height: int
+) -> Tuple[Tuple[str, float, float, float, float, float], ...]:
+    _require_oriented_boxes(example, index=index)
+    boxes = []
+    for annotation in example.annotations:
+        center_x, center_y, box_width, box_height, angle = annotation.obb
+        corners = oriented_box_corners(annotation.obb)
+        if oriented_box_lies_outside(corners, width=width, height=height):
+            raise ValueError(
+                f"`reference_examples[{index}]` has a box outside its "
+                f"{width}x{height} image"
+            )
+        boxes.append(
+            (annotation.class_name, center_x, center_y, box_width, box_height, angle)
+        )
+    return tuple(boxes)
+
+
 def _crop_region(
     image: np.ndarray, *, box: Tuple[float, float, float, float]
 ) -> Tuple[np.ndarray, int, int]:
@@ -1546,6 +1975,74 @@ def _skeleton_crop_base64(
 
     bgr = np.ascontiguousarray(np.asarray(canvas)[:, :, ::-1])
     encoded = _jpeg_base64(bgr)
+    return encoded
+
+
+def _oriented_crop_base64(
+    image: np.ndarray,
+    *,
+    oriented_box: Tuple[float, float, float, float, float],
+    has_front: bool,
+) -> str:
+    """Cut an oriented box out of ``image`` with its margin, turned upright.
+
+    The crop is horizontal along the heading with the front on the right. A box
+    without a front is turned so that its long side is horizontal. Parts outside the
+    image are filled with gray.
+    """
+    center_x, center_y, width, height, angle = oriented_box
+    if not has_front and height > width:
+        width, height, angle = height, width, angle + math.pi / 2
+    patch_width = width + 2 * max(CROP_MIN_MARGIN, width * CROP_MARGIN)
+    patch_height = height + 2 * max(CROP_MIN_MARGIN, height * CROP_MARGIN)
+    longest = max(patch_width, patch_height)
+    if longest > CROP_MAX_EDGE:
+        scale = CROP_MAX_EDGE / longest
+    elif longest < CROP_MIN_EDGE:
+        scale = CROP_MIN_EDGE / longest
+    else:
+        scale = 1.0
+    out_width = max(1, round(patch_width * scale))
+    out_height = max(1, round(patch_height * scale))
+
+    # The part of the image the patch covers, with the pixels the interpolation reads
+    # around it, so a large box never allocates more than the image holds.
+    cos_angle, sin_angle = math.cos(angle), math.sin(angle)
+    half_x = (abs(cos_angle) * patch_width + abs(sin_angle) * patch_height) / 2
+    half_y = (abs(sin_angle) * patch_width + abs(cos_angle) * patch_height) / 2
+    image_height, image_width = image.shape[:2]
+    left = min(max(0, math.floor(center_x - half_x) - 2), image_width - 1)
+    top = min(max(0, math.floor(center_y - half_y) - 2), image_height - 1)
+    right = max(left + 1, min(image_width, math.ceil(center_x + half_x) + 2))
+    bottom = max(top + 1, min(image_height, math.ceil(center_y + half_y) + 2))
+    window = image[top:bottom, left:right]
+    shrink = np.array([1.0, 1.0])
+    if scale < 0.5:
+        # Averaging before the warp keeps a big box from aliasing.
+        window_height, window_width = window.shape[:2]
+        size = (
+            max(1, round(window_width * 2 * scale)),
+            max(1, round(window_height * 2 * scale)),
+        )
+        shrink = np.array([size[0] / window_width, size[1] / window_height])
+        window = cv2.resize(window, size, interpolation=cv2.INTER_AREA)
+
+    rotation = np.array([[cos_angle, -sin_angle], [sin_angle, cos_angle]])
+    linear = np.diag(shrink) @ rotation / scale
+    # Pixel centers sit at half-integers of the continuous coordinates the box is
+    # given in, and at integers in the arrays OpenCV samples.
+    out_center = np.array([(out_width - 1) / 2, (out_height - 1) / 2])
+    origin = np.array([center_x - left, center_y - top]) * shrink - 0.5
+    matrix = np.hstack([linear, (origin - linear @ out_center)[:, None]])
+    crop = cv2.warpAffine(
+        window,
+        matrix,
+        (out_width, out_height),
+        flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=(CROP_FILL_VALUE,) * 3,
+    )
+    encoded = _jpeg_base64(np.ascontiguousarray(crop))
     return encoded
 
 
