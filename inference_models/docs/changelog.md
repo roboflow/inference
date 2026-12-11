@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `Cosmos3EdgeActionRecognition.infer(..., prompt=...)` replaces the zero-shot
+  instruction ("List all action segments in the video."). The answer format block
+  is always appended, so the output still parses into spans. A fine-tuned model
+  raises `ModelInputError` when given a prompt. `ActionRecognitionModel` gains
+  `supports_prompt` (default `False`).
+
 ## `0.43.0`
 
 ### Changed
@@ -16,11 +26,6 @@
 
 ### Added
 
-- `Cosmos3EdgeActionRecognition.infer(..., prompt=...)` replaces the zero-shot
-  instruction ("List all action segments in the video."). The answer format block
-  is always appended, so the output still parses into spans. A fine-tuned model
-  raises `ModelInputError` when given a prompt. `ActionRecognitionModel` gains
-  `supports_prompt` (default `False`).
 - FastPlateOCR v2 global license plate readers (`fast-plate-ocr/xs-v2-global`,
   `fast-plate-ocr/s-v2-global`), registered as
   `("fast-plate-ocr", "text-only-ocr", "onnx" | "trt")` and served by
