@@ -4,6 +4,7 @@ import fnmatch
 import logging
 import string
 import time
+from contextlib import ExitStack
 from typing import Any, List, Literal, Optional, Tuple, Union
 
 import numpy as np
@@ -925,12 +926,18 @@ async def infer_embeddings(
 
     # The model row of a call that fails with a server error reports its status,
     # so the platform does not bill it.
-    with failure_status_reported_by(server_error_status):
+    with failure_status_reported_by(server_error_status), ExitStack() as response_scope:
         response = await _embed_images(
-            inference_request, bridge, route, api_key, action=action
+            inference_request,
+            bridge,
+            route,
+            api_key,
+            action=action,
+            response_scope=response_scope,
         )
+        http_response = orjson_response(response)
 
-    return orjson_response(response)
+    return http_response
 
 
 def _embeddings_request_path(request: Request, *, model_id: str) -> str:
@@ -975,6 +982,7 @@ async def _embed_images(
     api_key: Optional[str],
     *,
     action: str,
+    response_scope: ExitStack,
 ) -> ImageEmbeddingResponse:
     images, _ = as_image_list(inference_request.image)
     started = time.perf_counter()
@@ -995,6 +1003,7 @@ async def _embed_images(
         payloads,
         params,
         model_monitoring=_model_monitoring_enabled(inference_request),
+        response_scope=response_scope,
     )
     response = repack_image_embeddings(
         results,
