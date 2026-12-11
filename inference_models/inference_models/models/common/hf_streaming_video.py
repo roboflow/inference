@@ -255,12 +255,12 @@ class HFStreamingVideoBase(HFVideoModelBase):
                 frame=inputs.pixel_values[0],
                 reverse=False,
             )
+            self._release_old_frames(session)
             masks, object_ids = self._extract_masks_and_ids(
                 session=session,
                 model_outputs=model_outputs,
                 original_sizes=original_sizes,
             )
-            self._release_old_frames(session)
             return masks, object_ids, {SESSION_KEY: session}
 
     @torch.inference_mode()
@@ -298,12 +298,12 @@ class HFStreamingVideoBase(HFVideoModelBase):
                 frame=inputs.pixel_values[0],
                 reverse=False,
             )
+            self._release_old_frames(session)
             masks, object_ids = self._extract_masks_and_ids(
                 session=session,
                 model_outputs=model_outputs,
                 original_sizes=inputs.original_sizes,
             )
-            self._release_old_frames(session)
             return masks, object_ids, {SESSION_KEY: session}
 
     # ------------------------------------------------------------------

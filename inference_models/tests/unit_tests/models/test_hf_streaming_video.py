@@ -243,3 +243,43 @@ def test_session_state_stops_growing(tracker: HFStreamingVideoBase) -> None:
     _, state_sizes = _run(tracker, {0: _BOXES_AND_POINT})
 
     assert len(set(state_sizes[MAX_OBJECT_POINTERS:])) == 1
+
+
+@pytest.mark.parametrize("failing_call", ["prompt", "track"])
+def test_state_is_released_when_mask_post_processing_fails(
+    tracker: HFStreamingVideoBase,
+    failing_call: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    failing_frames = (6, 8)
+
+    def fail(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("post-processing failed")
+
+    first_frame, *frames = _make_frames()
+    _, _, state = tracker.prompt(image=first_frame, **_POINT)
+    for index, frame in enumerate(frames, start=1):
+        if index not in failing_frames:
+            tracker.track(image=frame, state_dict=state)
+            continue
+        with monkeypatch.context() as patch:
+            patch.setattr(tracker._processor, "post_process_masks", fail)
+            with pytest.raises(RuntimeError, match="post-processing failed"):
+                if failing_call == "track":
+                    tracker.track(image=frame, state_dict=state)
+                else:
+                    tracker.prompt(
+                        image=frame,
+                        state_dict=state,
+                        clear_old_prompts=False,
+                        frame_idx=index,
+                        **_POINT,
+                    )
+
+    session = state[SESSION_KEY]
+    recent_frames = set(range(FRAMES - MAX_OBJECT_POINTERS + 1, FRAMES))
+    assert not any(image is not None for image in session.processed_frames.values())
+    for outputs in session.output_dict_per_obj.values():
+        assert set(outputs["non_cond_frame_outputs"]) == recent_frames
+    for tracked_frames in session.frames_tracked_per_obj.values():
+        assert set(tracked_frames) == recent_frames
