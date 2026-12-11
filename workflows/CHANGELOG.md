@@ -46,6 +46,10 @@ Bundled execution engine: `1.20.0`.
 
 - Oriented Object Detection Model (`roboflow_core/roboflow_oriented_object_detection_model@v1`) runs as a remote step against the hosted API. With `WORKFLOWS_REMOTE_API_TARGET=hosted` it used to raise `ValueError`; it now calls `HOSTED_DETECT_URL` through API v0 (`/{model_id}`), as the other Roboflow model blocks do. The block no longer declares the `oriented_object_detection_hosted_remote_unsupported` restriction. Local execution and remote steps against a self-hosted server (API v1) are unchanged.
 
+### Changed
+
+- OpenAI (`roboflow_core/open_ai@v3`) now defaults `model_version` to `gpt-5.1`, matching v4–v7, because OpenAI shuts down `gpt-5` on 2026-12-11; `gpt-5.1` is also accepted as an explicit value. Steps that set `model_version` explicitly are unchanged.
+
 ## `0.5.0`
 
 Bundled execution engine: `1.20.0`.
