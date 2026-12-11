@@ -1520,6 +1520,39 @@ def test_run_sends_reference_crops_before_the_image_to_label() -> None:
     assert content[5]["text"].startswith("Detect all objects in the target image. ")
 
 
+@pytest.mark.parametrize(
+    "obb",
+    [
+        [[40, 40], [60, 40], [60, 60], [40, 60]],
+        [40, 40, 60, 40, 60, 60, 40, 60],
+    ],
+)
+def test_run_reads_the_horizontal_box_of_a_reference_annotation_with_an_extra_obb(
+    obb,
+) -> None:
+    # given: this version never read `obb`, and workflows pin it with that input
+    plain_example = _reference_example("cat")
+    example_with_obb = _reference_example("cat")
+    example_with_obb["annotations"][0]["obb"] = obb
+    sent_requests = []
+
+    # when
+    for example in (plain_example, example_with_obb):
+        client = RecordingPlatformClient(post_response=_answer('{"detections": []}'))
+        _run_block(
+            client,
+            task_type="object-detection",
+            classes=["cat", "dog"],
+            reference_examples=[example],
+            model_version=STRUCTURED_STYLE_MODEL,
+        )
+        sent_requests.append(client.posts[0]["payload"]["input"][0]["content"])
+
+    # then
+    assert len(sent_requests[0]) == 6
+    assert sent_requests[1] == sent_requests[0]
+
+
 # --------------------------------------------------------------------------
 # Dependent resources
 # --------------------------------------------------------------------------

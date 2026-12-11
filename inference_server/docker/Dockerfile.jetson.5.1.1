@@ -14,12 +14,37 @@
 # our three packages WITHOUT torch/onnx extras so the baked torch is not clobbered
 # (torch==2.4.1 already satisfies inference-models' torch>=2.0,<3.0).
 
-FROM roboflow/l4t-ml:r35.2.1-py3.12-cu118-trt-10-v0.0.3
+FROM roboflow/l4t-ml:r35.2.1-py3.12-cu118-trt-10-v0.0.4-experimental AS jetson-tensor-bridge-builder
 
+ARG DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update -y && \
+    apt-get install -y --no-install-recommends \
+        build-essential \
+        libglib2.0-dev \
+        pkg-config && \
+    rm -rf /var/lib/apt/lists/*
+
+COPY docker/native/jetson_tensor_bridge /src/jetson_tensor_bridge
+COPY docker/scripts/build_jetson_tensor_bridge.sh /usr/local/bin/build_jetson_tensor_bridge
+COPY docker/scripts/verify_jetson_tensor_bridge.sh /usr/local/bin/verify_jetson_tensor_bridge
+
+RUN chmod +x \
+        /usr/local/bin/build_jetson_tensor_bridge \
+        /usr/local/bin/verify_jetson_tensor_bridge && \
+    JETSON_TENSOR_BRIDGE_CUDA_ARCHITECTURES="72;87" build_jetson_tensor_bridge && \
+    verify_jetson_tensor_bridge && \
+    du -sh /opt/roboflow/lib
+
+FROM roboflow/l4t-ml:r35.2.1-py3.12-cu118-trt-10-v0.0.4-experimental
+
+COPY --from=jetson-tensor-bridge-builder /opt/roboflow/lib /opt/roboflow/lib
+
+# Preload libGLdispatch: loaded late, the tensor bridge's EGL load runs out of static TLS.
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \
     OPENBLAS_CORETYPE=ARMV8 \
-    LD_PRELOAD=/usr/lib/aarch64-linux-gnu/libgomp.so.1 \
+    LD_PRELOAD=/usr/lib/aarch64-linux-gnu/libgomp.so.1:/usr/lib/aarch64-linux-gnu/libGLdispatch.so.0 \
     LANDING_DIR=/app/landing
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -47,12 +72,17 @@ RUN python -m pip install --no-cache-dir \
 
 # Editable install WITHOUT torch/onnx extras → keeps the aarch64 torch above.
 # [cuda] only adds pycuda (already present) + nvidia-ml-py.
-RUN python -m pip install --no-cache-dir \
+# The constraints stop newer accelerate/python-doctr/torchvision from pulling a CUDA 13 torch.
+RUN printf '%s\n' "torch==2.4.1" "torchvision==0.19.1" "accelerate<1.16" "python-doctr<1.2" > /tmp/jp5-constraints.txt \
+    && python -m pip install --no-cache-dir -c /tmp/jp5-constraints.txt \
         -e ./inference_models \
         -e "./inference_model_manager" \
         -e ./workflows \
         -e ./stream_vision \
         -e "./inference_server[workflows,otel,redis,enterprise,streams,databricks]"
+
+# Force-downgrade transformers: torch 2.4.1 cannot run transformers >= 5.10.
+RUN python -m pip install "transformers==5.7.0"
 
 COPY docker/entrypoint/run_uvicorn.sh /usr/local/bin/run_uvicorn.sh
 RUN chmod +x /usr/local/bin/run_uvicorn.sh
@@ -63,6 +93,8 @@ WORKDIR /app/inference_server
 # Same defaults as the legacy server image.
 ENV ALLOW_WORKFLOWS_FONTS_DOWNLOAD=False \
     PROJECT=roboflow-platform \
+    ORT_TENSORRT_FP16_ENABLE=1 \
+    ORT_TENSORRT_ENGINE_CACHE_ENABLE=1 \
     CORE_MODEL_SAM_ENABLED=False \
     NUM_WORKERS=1 \
     HOST=0.0.0.0 \
@@ -73,11 +105,18 @@ ENV ALLOW_WORKFLOWS_FONTS_DOWNLOAD=False \
     CORE_MODEL_TROCR_ENABLED=false \
     RUNS_ON_JETSON=True \
     ENABLE_PROMETHEUS=True \
+    ENABLE_STREAM_API=True \
+    STREAM_API_PRELOADED_PROCESSES=2 \
     CORE_MODEL_SAM3_ENABLED=False \
     RUNNING_ON_JETSON=True \
+    L4T_VERSION=35.2.1 \
     INFERENCE_MODELS_RFDETR_PREPROCESSOR=base \
     INFERENCE_MODELS_RFDETR_POSTPROCESSOR=base
 
 EXPOSE 9001
+
+# orjson has unpatched vulnerabilities (meteorjson replaces it); fail the build if anything installed it.
+RUN --mount=type=bind,source=docker/scripts/verify_no_orjson.py,target=/tmp/verify_no_orjson.py,ro \
+    python /tmp/verify_no_orjson.py
 
 ENTRYPOINT ["/usr/local/bin/run_uvicorn.sh", "gpu_http:app"]

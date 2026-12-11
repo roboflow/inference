@@ -363,7 +363,7 @@ unit/integration, SDK unit, CLI, or Docker/runtime smoke).
 ## Repository Conventions
 
 Per-surface architecture, contracts, and key files live in the dispatched
-skills. Supported Python versions are 3.11–3.13. Style: Black (88 columns), isort, flake8 via
+skills. Supported Python versions are 3.11–3.14. Style: Black (88 columns), isort, flake8 via
 `make check_code_quality`.
 
 ## Review-Only Constraints

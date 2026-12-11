@@ -23,6 +23,7 @@ from roboflow_workflows.core_steps.common.workload_presets import (
     COOLDOWN_ACTUAL_RESTRICTION,
     FIRE_AND_FORGET_RESTRICTION,
 )
+from roboflow_workflows.enterprise_blocks.sinks import opc_compatibility
 from roboflow_workflows.enterprise_blocks.sinks.event_writer.v1 import (
     BlockManifest as EventWriterManifest,
 )
@@ -329,6 +330,10 @@ def test_opc_writer_fire_and_forget_returns_before_the_write_runs(
 ) -> None:
     write = MagicMock(return_value=(True, "failed"))
     monkeypatch.setattr(opc_writer_module, "opc_connect_and_write_value", write)
+    # The write is replaced, so the test also runs where asyncua cannot connect.
+    monkeypatch.setattr(
+        opc_compatibility, "opc_ua_client_supported", lambda *args, **kwargs: True
+    )
     tasks = BackgroundTasks()
     arguments = {
         "url": "opc.tcp://10.0.0.5:4840",
