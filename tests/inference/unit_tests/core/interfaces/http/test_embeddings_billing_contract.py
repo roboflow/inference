@@ -39,6 +39,7 @@ from inference.models.pretrained_image_embeddings.pretrained_image_embeddings_in
 )
 from inference.models.resnet.resnet_classification import ResNetClassification
 from inference.usage_tracking.megapixel_buckets import record_measured_model_hw
+from inference_models.errors import ModelInputError
 from tests.inference.unit_tests.core.interfaces.http.test_workflow_billing_contract import (
     SERVICE_SECRET,
     _billable_by_category,
@@ -310,23 +311,60 @@ def test_header_api_key_owns_the_row_not_the_key_that_loaded_the_model(
     assert _model_rows(LOADER_API_KEY) == []
 
 
-def test_a_failed_embedding_call_still_records_its_model_row(monkeypatch, api_key):
+@pytest.mark.parametrize(
+    "error, status_code, error_status_code",
+    [
+        (RuntimeError("out of memory"), 500, 500),
+        (ModelInputError("bad shape"), 400, None),
+    ],
+    ids=["server_error", "model_input_error"],
+)
+def test_a_failed_embedding_call_reports_a_status_only_for_a_server_error(
+    monkeypatch, api_key, error, status_code, error_status_code
+):
     # given
     model = _inference_models_adapter()
-    model._model.forward_embedding.side_effect = RuntimeError("out of memory")
+    model._model.forward_embedding.side_effect = error
     client = _hosted_client(monkeypatch, model)
 
     # when
     response = client.post(
         "/infer/embeddings",
         params={"api_key": api_key},
-        json={"model_id": MODEL_ID, "image": _image()},
+        json={"model_id": MODEL_ID, "image": [_image(), _image(), _image()]},
     )
 
     # then
-    assert response.status_code == 500
+    assert response.status_code == status_code
     (row,) = _model_rows(api_key)
-    assert json.loads(row["resource_details"])["error_type"] == "RuntimeError"
+    assert row["processed_frames"] == 3
+    details = json.loads(row["resource_details"])
+    assert details["error_type"] == type(error).__name__
+    # The platform leaves a Serverless row with a 5xx status out of billing.
+    assert details.get("error_status_code") == error_status_code
+
+
+def test_an_unreadable_image_records_its_model_row_without_a_status(
+    monkeypatch, api_key
+):
+    # given
+    client = _hosted_client(monkeypatch, _inference_models_adapter())
+
+    # when
+    response = client.post(
+        "/infer/embeddings",
+        params={"api_key": api_key},
+        json={
+            "model_id": MODEL_ID,
+            "image": {"type": "base64", "value": "bm90LWFuLWltYWdl"},
+        },
+    )
+
+    # then
+    assert response.status_code == 400
+    (row,) = _model_rows(api_key)
+    details = json.loads(row["resource_details"])
+    assert "error_status_code" not in details, details
 
 
 def test_a_key_without_access_cannot_embed_with_a_cached_model(monkeypatch, api_key):

@@ -26,12 +26,15 @@ from inference_models.models.vllm_proxy.errors import VLLMConnectionError
 from inference_models.weights_providers.roboflow import RoboflowModelMetadata
 from inference_sdk.config import apply_duration_minimum, outbound_service_secret
 from inference_server import configuration
+from inference_server.errors import PayloadTooLargeError
 from inference_server.framework import model_stat
 from inference_server.gateway import _load_failure
 from inference_server.legacy.errors import (
     SERVICE_MISCONFIGURATION_MESSAGE,
     VLLM_TIMEOUT_MESSAGE,
     VLLM_UNAVAILABLE_MESSAGE,
+    InputImageLoadError,
+    LegacyHTTPError,
 )
 from inference_server.usage import request_hook
 from inference_server.usage.collector import UsageCollector
@@ -40,6 +43,7 @@ from inference_server.usage.rows import (
     USAGE_SCOPE,
     exception_error_details,
     execution_duration,
+    failure_status_reported_by,
 )
 from tests.unit_tests.legacy.conftest import FakeGateway
 from tests.unit_tests.legacy.test_router_embeddings import (
@@ -196,6 +200,82 @@ def test_embedding_request_records_billable_model_frames_for_every_image(
     details = [row["resource_details"] for row in models]
     assert {detail["model_architecture"] for detail in details} == {architecture}
     assert {detail["task_type"] for detail in details} == {task_type}
+
+
+@pytest.mark.parametrize(
+    "envelope, image, status_code, error_type, error_status_code",
+    [
+        (_raising(RuntimeError("out of memory")), _image(), 500, "RuntimeError", 500),
+        (_raising(ValueError("bad shape")), _image(), 400, "ModelInputError", None),
+        (
+            _raising(PayloadTooLargeError("too large")),
+            _image(),
+            413,
+            "PayloadTooLargeError",
+            None,
+        ),
+        (
+            _raising(AssertionError("not reached")),
+            {"type": "base64", "value": "bm90LWFuLWltYWdl"},
+            400,
+            "InputImageLoadError",
+            None,
+        ),
+    ],
+    ids=["server_error", "model_input_error", "payload_too_large", "unreadable_image"],
+)
+def test_failed_embedding_call_reports_a_status_only_for_a_server_error(
+    usage_client,
+    usage_collector,
+    fake_stat,
+    envelope,
+    image,
+    status_code,
+    error_type,
+    error_status_code,
+):
+    fake_stat["ds/1"] = ("classification", "infer", "resnet", "resnet18")
+    client = usage_client(_gateway("ds/1", "feature_vector", envelope))
+
+    response = client.post(
+        "/infer/embeddings",
+        json={"model_id": "ds/1", "api_key": "k", "image": [image] * 3},
+    )
+
+    assert response.status_code == status_code, response.text
+    model = _model_row(usage_collector)
+    assert model["frames"] == 3
+    assert model["error_type"] == error_type
+    assert model["error_status_code"] == error_status_code
+
+
+def _server_error_status(error):
+    return None if isinstance(error, ValueError) else 500
+
+
+@pytest.mark.parametrize(
+    "error, expected_status_code",
+    [
+        (RuntimeError("out of memory"), 500),
+        (ValueError("bad input"), None),
+        (LegacyHTTPError(503, "busy"), 503),
+        (InputImageLoadError("bad image"), None),
+    ],
+    ids=["server_error", "client_error", "own_status", "image_load_error"],
+)
+def test_bound_failure_status_fills_in_only_a_missing_status(
+    error, expected_status_code
+):
+    with failure_status_reported_by(_server_error_status):
+        details = exception_error_details(error, ())
+
+    assert details.get("error_status_code") == expected_status_code
+
+
+def test_error_without_a_status_has_none_unless_a_route_binds_one():
+    details = exception_error_details(RuntimeError("out of memory"), ())
+
+    assert "error_status_code" not in details
 
 
 def test_object_detection_request_records_one_billable_row(

@@ -266,6 +266,7 @@ from inference.core.interfaces.http.dependencies import (
     parse_body_content_for_legacy_request_handler,
 )
 from inference.core.interfaces.http.error_handlers import (
+    model_call_server_error_status,
     with_route_exceptions,
     with_route_exceptions_async,
 )
@@ -420,6 +421,7 @@ from inference.usage_tracking.collector import usage_collector
 from inference.usage_tracking.decorator_helpers import (
     non_billable_intent_is_authenticated,
     request_billing_context_query,
+    usage_failure_status,
 )
 
 if LAMBDA and not OFFLINE_MODE:
@@ -2321,6 +2323,11 @@ class HttpInterface(BaseInterface):
                     if request_path is not None
                     else None
                 )
+                # The model row of a call that fails with a server error
+                # reports its status, so the platform does not bill it.
+                failure_status_token = usage_failure_status.set(
+                    model_call_server_error_status
+                )
                 try:
                     response = process_inference_request(
                         inference_request,
@@ -2329,6 +2336,7 @@ class HttpInterface(BaseInterface):
                         service_secret=service_secret,
                     )
                 finally:
+                    usage_failure_status.reset(failure_status_token)
                     if token is not None:
                         current_request_path.reset(token)
 

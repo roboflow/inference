@@ -79,6 +79,7 @@ from .decorator_helpers import (
     resolve_workflow_block_execution,
     usage_batch_billing_context,
     usage_billing_suppressed,
+    usage_failure_status,
     usage_source_tags,
     usage_workflow_is_preview,
 )
@@ -1076,6 +1077,9 @@ class UsageCollector:
             error_status_code = cls._normalize_error_status_code(
                 getattr(inner_error, "status_code", None)
             )
+        status_of = usage_failure_status.get()
+        if error_status_code is None and status_of is not None:
+            error_status_code = cls._normalize_error_status_code(status_of(error))
 
         error_details = {
             "error": f"{error_type}: {str(error)}",
