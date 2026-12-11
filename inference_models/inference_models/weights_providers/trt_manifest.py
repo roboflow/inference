@@ -17,12 +17,12 @@ class JetsonMachineSpecsV1(BaseModel):
     type: Literal["jetson-machine-specs-v1"]
     l4t_version: str = Field(alias="l4tVersion")
     device_name: str = Field(alias="deviceName")
-    driver_version: Optional[str] = Field(alias="driverVersion", default=None)
+    driver_version: str = Field(alias="driverVersion")
 
 
 class GPUServerSpecsV1(BaseModel):
     type: Literal["gpu-server-specs-v1"]
-    driver_version: Optional[str] = Field(alias="driverVersion", default=None)
+    driver_version: str = Field(alias="driverVersion")
     os_version: str = Field(alias="osVersion")
 
 
@@ -61,19 +61,3 @@ def as_version(value: str) -> Version:
             "likely Roboflow API bug - contact Roboflow to solve the problem.",
             help_url="https://inference-models.roboflow.com/errors/model-retrieval/#modelmetadataconsistencyerror",
         ) from error
-
-
-UNKNOWN_DRIVER_VERSION_PLACEHOLDERS = {"", "none", "null", "unknown", "n/a"}
-
-
-def as_optional_driver_version(value: Optional[str]) -> Optional[Version]:
-    """Parse the driver version of the machine that compiled a TRT package.
-
-    The driver version is advisory (it only feeds package ranking), and the
-    compiling machine may not be able to establish it. Manifests written in
-    such environments either omit the field or - when produced by older
-    compiler versions - carry the literal ``"None"``. Both mean "unknown".
-    """
-    if value is None or value.strip().lower() in UNKNOWN_DRIVER_VERSION_PLACEHOLDERS:
-        return None
-    return as_version(value)

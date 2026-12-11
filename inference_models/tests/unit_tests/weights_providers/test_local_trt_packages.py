@@ -28,8 +28,8 @@ from inference_models.weights_providers.local_trt_constants import (
     LOCAL_TRT_MANIFEST_FILE,
 )
 from inference_models.weights_providers.local_trt_packages import (
-    find_local_trt_packages_installed_after,
     discover_local_trt_packages,
+    find_local_trt_packages_installed_after,
 )
 from inference_models.weights_providers.roboflow import get_roboflow_model
 
@@ -543,89 +543,6 @@ def test_cli_installed_package_is_recorded_in_offline_registry(cli_installed_pac
         recorded_package.environment_requirements
         == discovered_package.environment_requirements
     )
-
-
-_GPU_SERVER_MANIFEST_OVERRIDES = {
-    "cudaDeviceType": "nvidia-geforce-rtx-4090",
-    "cudaDeviceCC": "8.9",
-    "machineType": "gpu-server",
-}
-
-
-@pytest.mark.parametrize("driver_version", ["None", "none", "", "unknown"])
-def test_discover_local_trt_packages_accepts_unknown_driver_version_placeholder(
-    tmp_path, monkeypatch, driver_version
-):
-    # given - manifest written by a compiler that could not establish the
-    # driver version (e.g. WSL2) and serialised `str(None)`
-    monkeypatch.setattr(model_cache_paths, "INFERENCE_HOME", str(tmp_path))
-    layout = _build_local_trt_layout(
-        model_id="workspace/rfdetr-nano",
-        manifest_overrides={
-            **_GPU_SERVER_MANIFEST_OVERRIDES,
-            "machineSpecs": {
-                "type": "gpu-server-specs-v1",
-                "driverVersion": driver_version,
-                "osVersion": "ubuntu-22.04",
-            },
-        },
-    )
-
-    # when
-    discovered = discover_local_trt_packages(model_id=layout["model_id"])
-
-    # then
-    assert len(discovered) == 1
-    assert discovered[0].environment_requirements.driver_version is None
-    assert str(discovered[0].environment_requirements.trt_version) == "8.6.2"
-
-
-def test_discover_local_trt_packages_accepts_manifest_without_driver_version(
-    tmp_path, monkeypatch
-):
-    # given
-    monkeypatch.setattr(model_cache_paths, "INFERENCE_HOME", str(tmp_path))
-    layout = _build_local_trt_layout(
-        model_id="workspace/rfdetr-nano",
-        manifest_overrides={
-            **_GPU_SERVER_MANIFEST_OVERRIDES,
-            "machineSpecs": {
-                "type": "gpu-server-specs-v1",
-                "osVersion": "ubuntu-22.04",
-            },
-        },
-    )
-
-    # when
-    discovered = discover_local_trt_packages(model_id=layout["model_id"])
-
-    # then
-    assert len(discovered) == 1
-    assert discovered[0].environment_requirements.driver_version is None
-
-
-def test_discover_local_trt_packages_skips_unparseable_driver_version(
-    tmp_path, monkeypatch
-):
-    # given
-    monkeypatch.setattr(model_cache_paths, "INFERENCE_HOME", str(tmp_path))
-    layout = _build_local_trt_layout(
-        model_id="workspace/rfdetr-nano",
-        manifest_overrides={
-            "machineSpecs": {
-                "type": "jetson-machine-specs-v1",
-                "l4tVersion": "36.3",
-                "deviceName": "jetson-orin-nano",
-                "driverVersion": "not-a-version",
-            },
-        },
-    )
-
-    # when
-    discovered = discover_local_trt_packages(model_id=layout["model_id"])
-
-    # then
-    assert discovered == []
 
 
 def test_find_local_trt_packages_installed_after(local_trt_layout):

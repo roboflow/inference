@@ -34,7 +34,6 @@ from inference_models.weights_providers.trt_manifest import (
     GPUServerSpecsV1,
     JetsonMachineSpecsV1,
     TrtModelPackageV1,
-    as_optional_driver_version,
     as_version,
 )
 
@@ -369,9 +368,7 @@ def _environment_requirements_from_manifest(
         return ServerEnvironmentRequirements(
             cuda_device_cc=as_version(parsed_manifest.cuda_device_cc),
             cuda_device_name=parsed_manifest.cuda_device_type,
-            driver_version=as_optional_driver_version(
-                parsed_manifest.machine_specs.driver_version
-            ),
+            driver_version=as_version(parsed_manifest.machine_specs.driver_version),
             cuda_version=as_version(parsed_manifest.cuda_version),
             trt_version=as_version(parsed_manifest.trt_version),
             os_version=parsed_manifest.machine_specs.os_version,
@@ -386,8 +383,6 @@ def _environment_requirements_from_manifest(
             jetson_product_name=parsed_manifest.machine_specs.device_name,
             cuda_version=as_version(parsed_manifest.cuda_version),
             trt_version=as_version(parsed_manifest.trt_version),
-            driver_version=as_optional_driver_version(
-                parsed_manifest.machine_specs.driver_version
-            ),
+            driver_version=as_version(parsed_manifest.machine_specs.driver_version),
         )
     return None
