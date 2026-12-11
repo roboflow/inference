@@ -36,19 +36,39 @@ def parse_models_auto_negotiation_overrides(value: str) -> Dict[str, Dict[str, A
     `{"yolov8n-640": {"backend": ["onnx"], "quantization": "fp16"}, "my-project/3": {"model_package_id": "abc"}}`.
 
     Returns:
-        Mapping from model ID into keyword arguments for `AutoModel.from_pretrained(...)`.
+        Mapping from model ID with alias resolved into keyword arguments for `AutoModel.from_pretrained(...)`.
 
     Raises:
         InvalidEnvironmentVariableError: If the value is not valid JSON, holds unknown parameter
-            or a value which is not accepted for the parameter.
+            or a value which is not accepted for the parameter, or when two keys name the same
+            model with parameters of different meaning.
     """
+    # Imported here, not at module level: `inference.models` imports `inference.core.env`,
+    # which is the module calling this function while it is being imported.
+    from inference.models.aliases import resolve_roboflow_model_alias
+
     try:
         overrides = _OVERRIDES_ADAPTER.validate_json(value)
     except ValidationError as error:
         raise InvalidEnvironmentVariableError(
             f"Invalid value of `MODELS_AUTO_NEGOTIATION_OVERRIDES` variable: {error}"
         ) from error
+    result = {}
+    for model_id, parameters in overrides.items():
+        parameters = parameters.model_dump(mode="json", exclude_none=True)
+        resolved_model_id = resolve_roboflow_model_alias(model_id=model_id)
+        declared = result.setdefault(resolved_model_id, parameters)
+        if _by_meaning(declared) != _by_meaning(parameters):
+            raise InvalidEnvironmentVariableError(
+                f"`MODELS_AUTO_NEGOTIATION_OVERRIDES` holds different parameters for `{model_id}` "
+                f"and another key which names the same model (`{resolved_model_id}`)."
+            )
+    return result
+
+
+def _by_meaning(parameters: Dict[str, Any]) -> Dict[str, List[Any]]:
+    # one value and one-element list mean the same, order of a list does not matter
     return {
-        model_id: parameters.model_dump(mode="json", exclude_none=True)
-        for model_id, parameters in overrides.items()
+        name: sorted(value) if isinstance(value, list) else [value]
+        for name, value in parameters.items()
     }

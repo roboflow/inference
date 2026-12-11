@@ -1,10 +1,17 @@
+import ast
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
 from unittest import mock
 
 import pytest
 
-from inference.core.exceptions import InvalidEnvironmentVariableError
 from inference.core.models import auto_model
 from inference.core.models.auto_model import AutoModel, InferenceModelsAutoModel
+
+ROOT = Path(__file__).resolve().parents[5]
 
 
 @mock.patch.object(InferenceModelsAutoModel, "from_pretrained")
@@ -15,7 +22,7 @@ def test_from_pretrained_when_model_has_no_overrides(
     overrides = {"coco/3": {"backend": ["onnx"]}}
 
     # when
-    with mock.patch.object(auto_model, "_OVERRIDES_BY_RESOLVED_MODEL_ID", overrides):
+    with mock.patch.object(auto_model, "MODELS_AUTO_NEGOTIATION_OVERRIDES", overrides):
         result = AutoModel.from_pretrained(
             model_id_or_path="some/1", api_key="key", backend=["trt", "onnx"]
         )
@@ -35,7 +42,7 @@ def test_from_pretrained_when_overrides_win_over_server_default_backend(
     overrides = {"coco/3": {"backend": ["onnx"], "quantization": "fp16"}}
 
     # when
-    with mock.patch.object(auto_model, "_OVERRIDES_BY_RESOLVED_MODEL_ID", overrides):
+    with mock.patch.object(auto_model, "MODELS_AUTO_NEGOTIATION_OVERRIDES", overrides):
         AutoModel.from_pretrained(
             model_id_or_path="coco/3", api_key="key", backend=["trt", "onnx"]
         )
@@ -57,7 +64,7 @@ def test_from_pretrained_when_explicit_arguments_win_over_overrides(
     overrides = {"coco/3": {"quantization": "fp16", "model_package_id": "package-1"}}
 
     # when
-    with mock.patch.object(auto_model, "_OVERRIDES_BY_RESOLVED_MODEL_ID", overrides):
+    with mock.patch.object(auto_model, "MODELS_AUTO_NEGOTIATION_OVERRIDES", overrides):
         AutoModel.from_pretrained(
             model_id_or_path="coco/3", backend=["trt"], quantization="int8"
         )
@@ -76,7 +83,7 @@ def test_from_pretrained_when_neither_default_backend_nor_overrides_given(
     from_pretrained_mock: mock.MagicMock,
 ) -> None:
     # when
-    with mock.patch.object(auto_model, "_OVERRIDES_BY_RESOLVED_MODEL_ID", {}):
+    with mock.patch.object(auto_model, "MODELS_AUTO_NEGOTIATION_OVERRIDES", {}):
         AutoModel.from_pretrained(model_id_or_path="coco/3", api_key="key")
 
     # then
@@ -85,15 +92,36 @@ def test_from_pretrained_when_neither_default_backend_nor_overrides_given(
     )
 
 
-def test_overrides_declared_for_alias_are_keyed_by_resolved_model_id() -> None:
+@pytest.mark.parametrize("requested_model_id", ["yolov8n-640", "coco/3"])
+@mock.patch.object(InferenceModelsAutoModel, "from_pretrained")
+def test_from_pretrained_when_model_requested_by_alias_or_resolved_id(
+    from_pretrained_mock: mock.MagicMock,
+    requested_model_id: str,
+) -> None:
     # given
-    declared = {"yolov8n-640": {"backend": ["onnx"]}, "some/1": {"backend": "trt"}}
+    overrides = {"coco/3": {"backend": ["onnx"]}}
 
     # when
-    result = auto_model._resolve_aliases_in_overrides(overrides=declared)
+    with mock.patch.object(auto_model, "MODELS_AUTO_NEGOTIATION_OVERRIDES", overrides):
+        AutoModel.from_pretrained(
+            model_id_or_path=requested_model_id, backend=["trt", "onnx"]
+        )
 
-    # then
-    assert result == {"coco/3": {"backend": ["onnx"]}, "some/1": {"backend": "trt"}}
+    # then - override applied, requested model ID forwarded unchanged
+    from_pretrained_mock.assert_called_once_with(
+        model_id_or_path=requested_model_id, backend=["onnx"]
+    )
+
+
+def _run_python(code: str, **environment: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=ROOT,
+        env={**os.environ, "DISABLE_VERSION_CHECK": "True", **environment},
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
 
 
 @pytest.mark.parametrize(
@@ -102,106 +130,65 @@ def test_overrides_declared_for_alias_are_keyed_by_resolved_model_id() -> None:
         ("yolov8n-640", "yolov8n-640"),
         ("coco/3", "yolov8n-640"),
         ("yolov8n-640", "coco/3"),
-        ("coco/3", "coco/3"),
+        ("yolov26n-640", "yolo26n-640"),
     ],
 )
-@mock.patch.object(InferenceModelsAutoModel, "from_pretrained")
-def test_from_pretrained_when_override_key_and_request_name_the_same_model(
-    from_pretrained_mock: mock.MagicMock,
-    override_key: str,
-    requested_model_id: str,
+def test_env_variable_reaches_inference_models_loader(
+    override_key: str, requested_model_id: str
 ) -> None:
     # given
-    overrides = auto_model._resolve_aliases_in_overrides(
-        overrides={override_key: {"backend": ["onnx"]}}
+    code = (
+        "import json\n"
+        "from unittest import mock\n"
+        "from inference.core.models.auto_model import AutoModel, InferenceModelsAutoModel\n"
+        "with mock.patch.object(InferenceModelsAutoModel, 'from_pretrained') as loader:\n"
+        f"    AutoModel.from_pretrained(model_id_or_path={requested_model_id!r}, backend=['trt', 'onnx'])\n"
+        "print('LOADER_KWARGS=' + json.dumps(loader.call_args.kwargs))\n"
     )
 
     # when
-    with mock.patch.object(auto_model, "_OVERRIDES_BY_RESOLVED_MODEL_ID", overrides):
-        AutoModel.from_pretrained(
-            model_id_or_path=requested_model_id, backend=["trt", "onnx"]
-        )
-
-    # then
-    from_pretrained_mock.assert_called_once_with(
-        model_id_or_path=requested_model_id, backend=["onnx"]
-    )
-
-
-@mock.patch.object(InferenceModelsAutoModel, "from_pretrained")
-def test_from_pretrained_when_override_key_and_request_are_different_aliases_of_one_model(
-    from_pretrained_mock: mock.MagicMock,
-) -> None:
-    # given
-    overrides = auto_model._resolve_aliases_in_overrides(
-        overrides={"yolov26n-640": {"backend": ["onnx"]}}
-    )
-
-    # when
-    with mock.patch.object(auto_model, "_OVERRIDES_BY_RESOLVED_MODEL_ID", overrides):
-        AutoModel.from_pretrained(model_id_or_path="yolo26n-640", backend=["trt"])
-
-    # then
-    from_pretrained_mock.assert_called_once_with(
-        model_id_or_path="yolo26n-640", backend=["onnx"]
-    )
-
-
-def test_overrides_declared_twice_for_one_model_with_the_same_parameters() -> None:
-    # given
-    declared = {"yolov8n-640": {"backend": ["onnx"]}, "coco/3": {"backend": ["onnx"]}}
-
-    # when
-    result = auto_model._resolve_aliases_in_overrides(overrides=declared)
-
-    # then
-    assert result == {"coco/3": {"backend": ["onnx"]}}
-
-
-def test_overrides_declared_twice_for_one_model_with_different_parameters() -> None:
-    # given
-    declared = {"yolov8n-640": {"backend": ["onnx"]}, "coco/3": {"backend": ["trt"]}}
-
-    # when
-    with pytest.raises(InvalidEnvironmentVariableError):
-        _ = auto_model._resolve_aliases_in_overrides(overrides=declared)
-
-
-@pytest.mark.parametrize(
-    "first, second",
-    [
-        ({"backend": "onnx"}, {"backend": ["onnx"]}),
-        ({"backend": ["onnx", "trt"]}, {"backend": ["trt", "onnx"]}),
-        (
-            {"quantization": "fp16", "backend": "trt"},
-            {"backend": ["trt"], "quantization": ["fp16"]},
+    result = _run_python(
+        code,
+        MODELS_AUTO_NEGOTIATION_OVERRIDES=json.dumps(
+            {override_key: {"backend": ["onnx"], "quantization": "fp16"}}
         ),
-    ],
-)
-def test_overrides_declared_twice_for_one_model_with_the_same_meaning(
-    first: dict, second: dict
-) -> None:
-    # when
-    result = auto_model._resolve_aliases_in_overrides(
-        overrides={"yolov8n-640": first, "coco/3": second}
     )
 
     # then
-    assert result == {"coco/3": first}
+    assert result.returncode == 0, result.stderr
+    reported = [
+        line for line in result.stdout.splitlines() if line.startswith("LOADER_KWARGS=")
+    ]
+    assert json.loads(reported[-1].split("=", 1)[1]) == {
+        "model_id_or_path": requested_model_id,
+        "backend": ["onnx"],
+        "quantization": "fp16",
+    }
 
 
-@pytest.mark.parametrize(
-    "first, second",
-    [
-        ({"backend": ["onnx", "trt"]}, {"backend": ["onnx"]}),
-        ({"backend": "onnx"}, {"backend": "onnx", "quantization": "fp16"}),
-        ({"backend": "onnx"}, {"model_package_id": "onnx"}),
-    ],
-)
-def test_overrides_declared_twice_for_one_model_with_different_meaning(
-    first: dict, second: dict
-) -> None:
-    with pytest.raises(InvalidEnvironmentVariableError):
-        _ = auto_model._resolve_aliases_in_overrides(
-            overrides={"yolov8n-640": first, "coco/3": second}
-        )
+def test_only_auto_model_module_imports_inference_models_auto_model() -> None:
+    # given
+    package_root = ROOT / "inference"
+    allowed = package_root / "core" / "models" / "auto_model.py"
+
+    # when
+    offenders = []
+    for path in package_root.rglob("*.py"):
+        if path == allowed:
+            continue
+        source = path.read_text()
+        if "AutoModel" not in source:
+            continue
+        for node in ast.walk(ast.parse(source)):
+            if (
+                isinstance(node, ast.ImportFrom)
+                and (node.module or "").split(".")[0] == "inference_models"
+                and any(alias.name == "AutoModel" for alias in node.names)
+            ):
+                offenders.append(f"{path.relative_to(ROOT)}:{node.lineno}")
+
+    # then
+    assert offenders == [], (
+        "Import `AutoModel` from `inference.core.models.auto_model` - the one from "
+        "`inference_models` ignores `MODELS_AUTO_NEGOTIATION_OVERRIDES`."
+    )

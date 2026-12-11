@@ -1764,29 +1764,6 @@ if DISABLED_INFERENCE_MODELS_BACKENDS is not None:
 else:
     DISABLED_INFERENCE_MODELS_BACKENDS = set()
 
-# Per-model overrides of `inference-models` auto-negotiation - JSON object mapping model ID
-# (or alias) into parameters to apply, for example:
-# {"yolov8n-640": {"backend": ["onnx"]}, "my-project/3": {"model_package_id": "abc"}}
-# Supported parameters: `backend`, `quantization`, `model_package_id`. Invalid value stops
-# the server at start. Precedence, weakest first: server-wide defaults (including
-# `DISABLED_INFERENCE_MODELS_BACKENDS`), this variable, explicit arguments of a model load.
-# An override `backend` is used even if that backend is listed in
-# `DISABLED_INFERENCE_MODELS_BACKENDS`. A `model_package_id` override loads exactly that
-# package; `backend`, `quantization` and `DISABLED_INFERENCE_MODELS_BACKENDS` are not
-# checked against it.
-# Keys for Perception Encoder must use `perception-encoder/...` - the `perception_encoder/`
-# prefix is renamed in the adapter, not through the alias table.
-MODELS_AUTO_NEGOTIATION_OVERRIDES = {}
-if os.getenv("MODELS_AUTO_NEGOTIATION_OVERRIDES"):
-    # imported only on demand - validation needs `inference-models` enums
-    from inference.core.utils.auto_negotiation_overrides import (
-        parse_models_auto_negotiation_overrides,
-    )
-
-    MODELS_AUTO_NEGOTIATION_OVERRIDES = parse_models_auto_negotiation_overrides(
-        value=os.environ["MODELS_AUTO_NEGOTIATION_OVERRIDES"]
-    )
-
 ENABLE_TENSOR_DATA_REPRESENTATION = (
     str2bool(os.getenv("ENABLE_TENSOR_DATA_REPRESENTATION", "False"))
     and USE_INFERENCE_MODELS
@@ -1878,3 +1855,28 @@ if WORKFLOWS_SAM_VIDEO_MASK_REPRESENTATION not in {"rle", "dense"}:
         "and 'dense'. Falling back to 'rle'."
     )
     WORKFLOWS_SAM_VIDEO_MASK_REPRESENTATION = "rle"
+
+# Per-model overrides of `inference-models` auto-negotiation - JSON object mapping model ID
+# (or alias) into parameters to apply, for example:
+# {"yolov8n-640": {"backend": ["onnx"]}, "my-project/3": {"model_package_id": "abc"}}
+# Supported parameters: `backend`, `quantization`, `model_package_id`. Invalid value stops
+# the server at start, and so do two keys which name the same model with parameters of
+# different meaning. Precedence, weakest first: server-wide defaults (including
+# `DISABLED_INFERENCE_MODELS_BACKENDS`), this variable, explicit arguments of a model load.
+# An override `backend` is used even if that backend is listed in
+# `DISABLED_INFERENCE_MODELS_BACKENDS`. A `model_package_id` override loads exactly that
+# package; `backend`, `quantization` and `DISABLED_INFERENCE_MODELS_BACKENDS` are not
+# checked against it.
+# Keys for Perception Encoder must use `perception-encoder/...` - the `perception_encoder/`
+# prefix is renamed in the adapter, not through the alias table.
+MODELS_AUTO_NEGOTIATION_OVERRIDES = {}
+if os.getenv("MODELS_AUTO_NEGOTIATION_OVERRIDES"):
+    # Imported only on demand - validation needs `inference-models` enums. Must stay the last
+    # statement of this module: the parser imports `inference.models`, which imports this module.
+    from inference.core.utils.auto_negotiation_overrides import (
+        parse_models_auto_negotiation_overrides,
+    )
+
+    MODELS_AUTO_NEGOTIATION_OVERRIDES = parse_models_auto_negotiation_overrides(
+        value=os.environ["MODELS_AUTO_NEGOTIATION_OVERRIDES"]
+    )
