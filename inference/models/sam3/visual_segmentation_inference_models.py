@@ -34,6 +34,7 @@ from inference.core.env import (
 from inference.core.managers.sam3_metrics import (
     record_sam3_visual_segment_embedding_cache_outcome,
 )
+from inference.core.models.auto_model import AutoModel
 from inference.core.models.base import Model
 from inference.core.roboflow_api import get_extra_weights_provider_headers
 from inference.core.utils.image_utils import load_image_rgb
@@ -42,7 +43,6 @@ from inference.usage_tracking.collector import usage_collector
 from inference.usage_tracking.decorator_helpers import (
     record_fixed_model_input_for_request,
 )
-from inference_models import AutoModel
 from inference_models.errors import ModelInputError
 from inference_models.models.sam3.cache import (
     Sam3ImageEmbeddingsInMemoryCache,

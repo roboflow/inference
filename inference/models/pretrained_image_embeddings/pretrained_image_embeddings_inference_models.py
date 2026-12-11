@@ -18,6 +18,7 @@ from inference.core.env import (
     VALID_INFERENCE_MODELS_BACKENDS,
 )
 from inference.core.exceptions import ModelDeploymentNotSupportedError
+from inference.core.models.auto_model import AutoModel
 from inference.core.models.base import Model
 from inference.core.models.embeddings import (
     FEATURE_VECTOR_OUTPUT_TYPE,
@@ -28,7 +29,6 @@ from inference.core.models.embeddings import (
 )
 from inference.core.roboflow_api import get_extra_weights_provider_headers
 from inference.models.aliases import resolve_roboflow_model_alias
-from inference_models import AutoModel
 
 
 class InferenceModelsPretrainedImageEmbeddingAdapter(Model):
