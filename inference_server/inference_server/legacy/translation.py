@@ -636,6 +636,20 @@ def _anomaly_metadata(predicted: Any) -> Optional[dict]:
     return metadata
 
 
+def _encode_anomaly_map(anomaly_map: Any) -> Dict[str, Any]:
+    values = np.ascontiguousarray(anomaly_map, dtype=np.dtype("<f4"))
+    if values.ndim != 2:
+        raise ValueError(
+            f"Anomaly map must be a 2-D array, got an array of shape {values.shape}."
+        )
+    height, width = values.shape
+    return {
+        "shape": [int(height), int(width)],
+        "dtype": "float32",
+        "data": base64.b64encode(values.tobytes()).decode("ascii"),
+    }
+
+
 def _repack_anomaly_detection_response(
     predicted: Any,
     metadata: dict,
@@ -665,7 +679,7 @@ def _repack_anomaly_detection_response(
         anomaly_scale=metadata["anomaly_scale"],
         is_anomalous=metadata["is_anomalous"],
         anomaly_map=(
-            np.asarray(anomaly_map).tolist() if anomaly_map is not None else None
+            _encode_anomaly_map(anomaly_map) if anomaly_map is not None else None
         ),
     )
 

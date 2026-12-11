@@ -1708,6 +1708,14 @@ class ClassificationInferenceResponse(CvInferenceResponse, WithVisualizationResp
     )
 
 
+class AnomalyMapPayload(BaseModel):
+    shape: List[int] = Field(description="Height and width of the anomaly map")
+    dtype: Literal["float32"] = Field(description="Element type of the encoded data")
+    data: str = Field(
+        description="Base64 of the row-major little-endian float32 bytes of the map"
+    )
+
+
 class AnomalyDetectionResponse(ClassificationInferenceResponse):
     """Classification response of an anomaly detection model.
 
@@ -1716,7 +1724,7 @@ class AnomalyDetectionResponse(ClassificationInferenceResponse):
         anomaly_threshold (float): Decision threshold fitted on validation images.
         anomaly_scale (float): Calibration scale of the anomalous confidence.
         is_anomalous (bool): Whether the anomalous confidence reached the request confidence.
-        anomaly_map (Optional[List[List[float]]]): Raw local anomaly evidence in original image coordinates.
+        anomaly_map (Optional[AnomalyMapPayload]): Raw local anomaly evidence at the network input resolution, base64-encoded float32.
     """
 
     anomaly_score: float = Field(
@@ -1732,9 +1740,9 @@ class AnomalyDetectionResponse(ClassificationInferenceResponse):
     is_anomalous: bool = Field(
         description="Whether the anomalous confidence reached the request confidence"
     )
-    anomaly_map: Optional[List[List[float]]] = Field(
+    anomaly_map: Optional[AnomalyMapPayload] = Field(
         default=None,
-        description="Raw local anomaly evidence in original image coordinates",
+        description="Raw local anomaly evidence at the network input resolution",
     )
 
 
