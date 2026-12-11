@@ -442,12 +442,12 @@ def test_serverless_embeddings_route_refuses_a_list_above_the_limit(
 
 
 @pytest.mark.parametrize(
-    "gcp_serverless, image_count",
-    [(True, 2), (False, 3)],
-    ids=["at_the_limit", "above_the_limit_off_serverless"],
+    "gcp_serverless, max_batch_size, image_count",
+    [(True, 2, 2), (False, 2, 3), (True, 0, 9)],
+    ids=["at_the_limit", "above_the_limit_off_serverless", "no_limit_set"],
 )
-def test_embeddings_route_runs_a_list_within_the_limit_or_off_serverless(
-    monkeypatch, gcp_serverless, image_count
+def test_embeddings_route_runs_a_list_no_limit_refuses(
+    monkeypatch, gcp_serverless, max_batch_size, image_count
 ) -> None:
     import inference.core.interfaces.http.http_api as http_api
 
@@ -460,7 +460,9 @@ def test_embeddings_route_runs_a_list_within_the_limit_or_off_serverless(
         ),
     )
     monkeypatch.setattr(http_api, "GCP_SERVERLESS", gcp_serverless)
-    monkeypatch.setattr(http_api, "SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE", 2)
+    monkeypatch.setattr(
+        http_api, "SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE", max_batch_size
+    )
     image = _make_embedding_request()["image"]
 
     with TestClient(interface.app) as client:

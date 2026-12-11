@@ -123,9 +123,10 @@ configure reference and query requests consistently.
 Remote Workflow execution requires a server exposing
 `/infer/embeddings`. Self-hosted servers do, and GCP Serverless deployments do when
 `SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED` is set. There, every embedded image
-bills as a model call on the model that produced it, and a request carrying more
-than 8 images gets HTTP 413 (`SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE`). The SDK
-and this block send one image per request by default. The workspace model-picker
+bills as a model call on the model that produced it. A deployment can cap the
+images in one request with `SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE`: a longer
+list gets HTTP 413. Unset, there is no cap. The SDK and this block send one image
+per request by default. The workspace model-picker
 UI must ship support for this block separately; this repository exposes the block
 schema and capability requirement but does not deploy that UI.
 Release the updated `inference-models` and `roboflow-workflows` packages together

@@ -167,17 +167,18 @@ def test_serverless_refuses_an_embedding_list_above_the_limit_without_loading(
 
 
 @pytest.mark.parametrize(
-    "gcp_serverless, image_count",
-    [(True, 2), (False, 3)],
-    ids=["at_the_limit", "above_the_limit_off_serverless"],
+    "gcp_serverless, max_batch_size, image_count",
+    [(True, 2, 2), (False, 2, 3), (True, 0, 9)],
+    ids=["at_the_limit", "above_the_limit_off_serverless", "no_limit_set"],
 )
-def test_embedding_list_is_embedded_within_the_limit_or_off_serverless(
-    legacy_client, fake_stat, monkeypatch, gcp_serverless, image_count
+def test_embedding_list_is_embedded_when_no_limit_refuses_it(
+    legacy_client, fake_stat, monkeypatch, gcp_serverless, max_batch_size, image_count
 ):
     fake_stat["ds/1"] = ("classification", "infer")
     monkeypatch.setattr("inference_server.configuration.GCP_SERVERLESS", gcp_serverless)
     monkeypatch.setattr(
-        "inference_server.configuration.SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE", 2
+        "inference_server.configuration.SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE",
+        max_batch_size,
     )
     gw = _gateway(
         "ds/1",

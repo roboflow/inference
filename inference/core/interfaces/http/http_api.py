@@ -2297,6 +2297,7 @@ class HttpInterface(BaseInterface):
             ):
                 if (
                     GCP_SERVERLESS
+                    and SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE > 0
                     and isinstance(inference_request.image, list)
                     and len(inference_request.image)
                     > SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE

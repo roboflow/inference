@@ -292,9 +292,9 @@ TINY_CACHE = str2bool(os.getenv("TINY_CACHE", True))
 # Maximum batch size for CLIP, default is 8
 CLIP_MAX_BATCH_SIZE = int(os.getenv("CLIP_MAX_BATCH_SIZE", 8))
 
-# Max images in one POST /infer/embeddings request on GCP Serverless.
+# Max images in one POST /infer/embeddings request on GCP Serverless, 0 for no limit.
 SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE = int(
-    os.getenv("SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE", 8)
+    os.getenv("SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE", 0)
 )
 
 # Class agnostic NMS flag, default is False

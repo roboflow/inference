@@ -862,6 +862,7 @@ async def infer_embeddings(
 ) -> Response:
     if (
         configuration.GCP_SERVERLESS
+        and configuration.SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE > 0
         and isinstance(inference_request.image, list)
         and len(inference_request.image)
         > configuration.SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE
