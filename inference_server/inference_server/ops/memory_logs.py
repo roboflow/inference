@@ -19,8 +19,6 @@ MAX_LOG_ENTRIES = 1000
 DEFAULT_LOG_LIMIT = 100
 NON_PROPAGATING_LOGGER_CANDIDATES = (
     APPLICATION_LOGGER_NAME,
-    "inference-models",
-    "inference-models-verbose",
     "inference_model_manager",
     "roboflow_workflows",
     "streamvision",
