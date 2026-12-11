@@ -30,6 +30,7 @@ for contributor and maintainer responsibilities.
 
 - Dependency ranges are wider, on every Python version: `pydantic>=2.8.0,<2.13.0`, `opencv-python>=4.8.1.78,<4.14.0`, `shapely>=2.0.4,<2.2.0`, `scikit-image>=0.19.0,<0.27.0`, `pybase64>=1.0.0,<2.0.0`. On Python 3.14 `zxing-cpp` is `>=3.0.0,<4.0.0`; older Python versions keep the previous range.
 - Mask Visualization (`roboflow_core/mask_visualization@v1`) and mask-to-polygon serialization work only within the region each mask covers, and polygon-to-mask conversion of model responses fills masks directly; outputs are unchanged. Mask painting and polygon-to-mask conversion take these paths only on Supervision releases verified to match, and otherwise defer to Supervision.
+- `roboflow_core/embedding_model@v1` in remote step execution against the hosted Serverless API, where deployments serve `POST /infer/embeddings` with `SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED`: Inference servers now bill each embedded image as a `model` usage row, except in a call that fails with a server error, and a deployment can cap the images in one request with `SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE` (no cap unless set). No block code changes; the block sends one image per request by default.
 
 ### Fixed
 
