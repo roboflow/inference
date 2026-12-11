@@ -21,3 +21,6 @@
 .idea/
 *.tmproj
 .vscode/
+
+# CI-only values overlays
+ci/
