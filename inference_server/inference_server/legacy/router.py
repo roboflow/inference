@@ -1444,7 +1444,7 @@ async def legacy_infer_from_request(
         route,
         resolved_key,
         image_format=format if format in _VISUALIZATION_FORMATS else None,
-        active_learning_eligible=True,
+        active_learning_eligible=route.task_type != "oriented-object-detection",
     )
 
 
