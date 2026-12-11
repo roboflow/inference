@@ -270,3 +270,15 @@ def test_adapter_init_honors_cache_device_setting(
     # then
     assert emb_init.call_args.kwargs["send_to_cpu"] is send_to_cpu
     assert masks_init.call_args.kwargs["send_to_cpu"] is send_to_cpu
+
+
+def test_embed_image_without_image_raises_model_input_error(
+    adapter_module: ModuleType,
+) -> None:
+    # given
+    adapter = _build_adapter(adapter_module, _single_prediction())
+
+    # when / then
+    with pytest.raises(adapter_module.ModelInputError):
+        adapter.embed_image(image=None)
+    adapter._model.embed_images.assert_not_called()

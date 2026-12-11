@@ -128,3 +128,15 @@ def test_segment_image_propagates_non_cache_miss_input_error(
     with pytest.raises(adapter_module.ModelInputError):
         adapter.segment_image(image=object(), image_id="abc")
     adapter.preproc_image.assert_not_called()
+
+
+def test_embed_image_without_image_raises_model_input_error(
+    adapter_module: ModuleType,
+) -> None:
+    # given
+    adapter = _build_adapter(adapter_module, _single_prediction())
+
+    # when / then
+    with pytest.raises(adapter_module.ModelInputError):
+        adapter.embed_image(image=None)
+    adapter._model.embed_images.assert_not_called()
