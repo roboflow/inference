@@ -18,6 +18,19 @@
 
 - The Hugging Face streaming video tracker accepts a single pixel-space XYXY `box` with optional labeled points for the same object, or an exclusive binary `mask` matching the frame.
 
+- FastPlateOCR v2 global license plate readers (`fast-plate-ocr/xs-v2-global`,
+  `fast-plate-ocr/s-v2-global`), registered as
+  `("fast-plate-ocr", "text-only-ocr", "onnx" | "trt")` and served by
+  `FastPlateOCROnnx` and `FastPlateOCRTRT`. Packages hold the unmodified
+  upstream graph as `weights.onnx` (or a compiled `engine.plan` with an optional
+  `trt_config.json`), the upstream `plate_config.yaml` and the MIT `LICENSE.txt`.
+  `infer` returns one plate string per crop. `recognize_plates` adds optional
+  per-slot `char_probs`, `region` and `region_prob`. Both backends share the
+  upstream pre-processing and decoding. Without `quantization` or
+  `model_package_id` it loads FP32 packages and ONNX Runtime TensorRT builds
+  FP32 engines; models declare such defaults in
+  `REGISTERED_DEFAULT_QUANTIZATION`. See [FastPlateOCR](models/fast-plate-ocr.md).
+
 - Python 3.14 support (`requires-python` is now `>=3.11,<3.15`). The `pycuda` and TensorRT pins below are gated on `python_version >= '3.14'`, so they resolve as before on Python 3.11-3.13. `uv.lock` keeps the previous versions for Python 3.11-3.13, with one exception that was never installable: `onnx-cu12` on Linux aarch64 (`onnxruntime-gpu` has no aarch64 wheels).
   - `onnxruntime` (`onnx-cpu`) is now `>=1.15.1,<1.28.0` (was `<1.23.0`) and `onnxruntime-gpu` (`onnx-cu12`) is `>=1.17.0,<1.27.0` (was `<1.23.0`) on every Python version. 1.24.1 is the first release with Python 3.14 wheels. The PyPI `onnxruntime-gpu` wheel is a CUDA 12.8 build for 1.24.1-1.26.x and a CUDA 13 build from 1.27.0 on. `onnxruntime` 1.28.0 and newer fail to load YOLACT ONNX packages (`ShapeInferenceError` on node `Add_244`). Installs without the lockfile can now pick these releases on Python 3.11-3.13 too.
   - `scikit-image` is now `>=0.24.0,<0.27.0` (was `<0.26.0`) and `pybase64` is `>=1.0.0,<2.0.0` (was `~=1.0.0`) on every Python version. Python 3.14 wheels start at `scikit-image` 0.26.0 and `pybase64` 1.4.2, so installs without the lockfile can now pick those releases on Python 3.11-3.13 too.

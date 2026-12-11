@@ -989,6 +989,58 @@ def test_run_tensor_image_embeddings_lands_on_the_workflow_tensor_device(monkeyp
     assert result["embeddings"].shape == (1, 2)
 
 
+_RGB_CROP = torch.tensor([10, 20, 30], dtype=torch.uint8).view(3, 1, 1).repeat(1, 4, 6)
+_BGR_CROP = np.tile(np.array([30, 20, 10], dtype=np.uint8), (4, 6, 1))
+
+
+@pytest.mark.parametrize(
+    "image, input_color_format, expected_first_pixel",
+    [(_RGB_CROP, "rgb", [10, 20, 30]), (_BGR_CROP, "bgr", [30, 20, 10])],
+)
+def test_run_fast_plate_ocr_sends_crops_with_their_color_format(
+    image, input_color_format, expected_first_pixel
+):
+    bridge = _PerImageBridge()
+    bridge.routes["fast-plate-ocr/xs-v2-global"] = Route(
+        model_id="fast-plate-ocr/xs-v2-global",
+        registry_id="fast-plate-ocr/xs-v2-global",
+        task_type="text-only-ocr",
+        action="infer",
+        actions={"infer", "recognize_plates"},
+    )
+    reads = iter(
+        [
+            {"result": "AB12", "char_probs": None, "region": "X", "region_prob": None},
+            {"result": "", "char_probs": None, "region": "Y", "region_prob": None},
+        ]
+    )
+    bridge.predictions[("fast-plate-ocr/xs-v2-global", "recognize_plates")] = (
+        lambda: next(reads)
+    )
+    provider = GatewayModelsProvider(bridge, api_key="req-key")
+
+    result = provider.run_fast_plate_ocr(
+        "fast-plate-ocr/xs-v2-global",
+        [image, image],
+        input_color_format=input_color_format,
+        api_key="key",
+        return_region=True,
+    )
+
+    assert [read["result"] for read in result] == ["AB12", ""]
+    assert [read["region"] for read in result] == ["X", "Y"]
+    assert bridge.calls[0][1] == "recognize_plates"
+    assert bridge.calls[0][2] == {
+        "input_color_format": input_color_format,
+        "return_region": True,
+        "return_confidence": False,
+        "remove_pad_char": True,
+    }
+    for data in bridge.calls[0][3]:
+        assert data.shape == (4, 6, 3)
+        assert data[0, 0].tolist() == expected_first_pixel
+
+
 def test_run_image_embeddings_time_includes_image_loading(monkeypatch):
     import time as time_module
 
