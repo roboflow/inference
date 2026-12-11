@@ -70,11 +70,15 @@ for package in ${development_packages}; do
 done
 
 python3 - <<'PY'
-import cv2
-import bitsandbytes
-import flash_attn
 import importlib.metadata
 import importlib.util
+from pathlib import Path
+import re
+import subprocess
+
+import bitsandbytes
+import cv2
+import flash_attn
 import onnxruntime
 import supervision
 import tensorrt
@@ -93,7 +97,14 @@ providers = set(onnxruntime.get_available_providers())
 assert {"CUDAExecutionProvider", "TensorrtExecutionProvider"}.issubset(providers)
 
 assert flash_attn.__version__
-assert tensorrt.__version__
+assert tensorrt.__version__.split(".")[0] == "11", tensorrt.__version__
+provider = Path(onnxruntime.__file__).parent / "capi/libonnxruntime_providers_tensorrt.so"
+dependencies = subprocess.check_output(["ldd", str(provider)], text=True)
+for library in ("libnvinfer.so.11", "libnvonnxparser.so.11"):
+    assert re.search(rf"^\s*{re.escape(library)} => /", dependencies, re.MULTILINE), dependencies
+missing = set(re.findall(r"^\s*(\S+) => not found$", dependencies, re.MULTILINE))
+# The Jetson host injects its CUDA driver when starting the container.
+assert not missing - {"libcuda.so.1"}, dependencies
 assert torch.__version__
 assert torchvision.__version__
 assert triton.__version__
