@@ -3,7 +3,8 @@
 A definition fetched from the platform is written under
 ``MODEL_CACHE_DIR/workflow/<workspace>/`` where the legacy server writes it
 and is read back from the same places, in the same order, when the platform
-cannot be reached.
+cannot be reached. Redis and in-memory definition entries use the legacy
+server's keys too.
 """
 
 import hashlib
@@ -72,6 +73,44 @@ def _tenant_fingerprint(workspace_id: str, api_key: Optional[str]) -> str:
     ).hexdigest()
 
     return fingerprint
+
+
+def ephemeral_cache_key(
+    workspace_id: str,
+    workflow_id: str,
+    *,
+    api_key: Optional[str],
+    workflow_version_id: Optional[str],
+) -> str:
+    """Return the Redis or in-memory cache key of a definition, as legacy builds it.
+
+    Args:
+        workspace_id: Workspace the Workflow belongs to.
+        workflow_id: Workflow identifier within the workspace.
+        api_key: API key of the request; attributes the entry to a tenant
+            unless ``SINGLE_TENANT_WORKFLOW_CACHE`` is on.
+        workflow_version_id: Pinned version, or None/empty for the latest.
+
+    Returns:
+        The cache key, without the raw API key.
+    """
+    identity = json.dumps(
+        [
+            "inference-workflow-definition-v2",
+            workspace_id,
+            workflow_id,
+            workflow_version_id or None,
+        ],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    cache_key = f"workflow_definition:v2:{_identity_fingerprint(identity)}"
+    if configuration.SINGLE_TENANT_WORKFLOW_CACHE:
+        return cache_key
+
+    tenant_cache_key = f"{cache_key}:{_tenant_fingerprint(workspace_id, api_key)}"
+
+    return tenant_cache_key
 
 
 def _has_ambiguous_legacy_filename_suffix(value: str) -> bool:

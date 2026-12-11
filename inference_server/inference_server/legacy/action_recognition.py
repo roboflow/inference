@@ -69,6 +69,7 @@ async def classify_video(
     video_value: Any,
     class_filter: Optional[List[str]],
     confidence: Optional[Confidence] = None,
+    model_monitoring: bool = True,
 ) -> ActionRecognitionInferenceResponse:
     """Classify the actions in a clip with the model behind ``route``.
 
@@ -92,6 +93,7 @@ async def classify_video(
         class_filter: Classes a fine-tuned model should report; ``None`` for
             all of them.
         confidence: Optional prediction threshold for models that score spans.
+        model_monitoring: False when the request opted out of model monitoring.
 
     Returns:
         The classified ranges covering the clip, sorted by start frame and
@@ -138,7 +140,11 @@ async def classify_video(
                 if confidence is not None:
                     params["confidence"] = confidence
                 segments = await bridge.infer_params_only(
-                    route, api_key, ACTION_RECOGNITION_ACTION, params
+                    route,
+                    api_key,
+                    ACTION_RECOGNITION_ACTION,
+                    params,
+                    model_monitoring=model_monitoring,
                 )
                 # Off the event loop: a low confidence threshold can return one
                 # span per frame and class, and merging them is quadratic.
