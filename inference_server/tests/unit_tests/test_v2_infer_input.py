@@ -741,6 +741,525 @@ async def test_fetch_images_from_urls_offline_mode_enabled():
     assert err.status_code == 403
 
 
+class _SlowResp(_FakeResp):
+    def __init__(self, delay_s: float, location=None):
+        super().__init__(
+            [b"ok"],
+            status=302 if location else 200,
+            headers={"location": location} if location else None,
+        )
+        self._delay_s = delay_s
+
+    async def __aenter__(self):
+        await asyncio.sleep(self._delay_s)
+        return self
+
+
+class _SlowHopsSession(_FakeSession):
+    def __init__(self, redirects: dict, delay_s: float):
+        super().__init__(None, redirects=redirects)
+        self._delay_s = delay_s
+
+    def get(self, url, allow_redirects=True):
+        self.requested.append(url)
+        return _SlowResp(self._delay_s, location=self._redirects.get(url))
+
+
+@pytest.mark.parametrize(
+    "dns_delay_s,http_delay_s", [(0.4, 0.0), (0.0, 0.4), (0.2, 0.2)]
+)
+@pytest.mark.asyncio
+async def test_fetch_image_from_url_one_deadline_covers_dns_and_every_hop(
+    monkeypatch, dns_delay_s, http_delay_s
+):
+    import json
+    from unittest.mock import patch
+
+    from inference_server.framework.input_parsers import fetch_image_from_url
+
+    async def _slow_resolve(host: str):
+        await asyncio.sleep(dns_delay_s)
+        return ["93.184.216.34"]
+
+    monkeypatch.setattr(
+        "inference_server.framework.input_parsers.url_fetch.URL_FETCH_TIMEOUT_S", 1.0
+    )
+    session = _SlowHopsSession(
+        {
+            "https://example.com/0": "https://example.com/1",
+            "https://example.com/1": "https://example.com/2",
+        },
+        http_delay_s,
+    )
+    with patch(
+        "inference_server.framework.input_parsers.url_fetch.resolve_host",
+        _slow_resolve,
+    ), patch(
+        "inference_server.framework.input_parsers.url_fetch.aiohttp.ClientSession",
+        return_value=session,
+    ):
+        data, err = await fetch_image_from_url("https://example.com/0")
+
+    assert data is None
+    assert err.status_code == 504
+    assert json.loads(err.body) == {
+        "error_code": "URL_FETCH_TIMEOUT",
+        "description": "fetching image URL timed out after 1.0s",
+    }
+
+
+_MALFORMED_URLS = [
+    "https://[",
+    "http://[::1/img.jpg",
+    "https://example.com:abc/img.jpg",
+    "https://a..example.com/img.jpg",
+    f"https://{'a' * 64}.example.com/img.jpg",
+    "http://8.8.8.8\x00.example.com/img.jpg",
+    "https://8.8.8.8\x00.example.com/img.jpg",
+    "https://exa\x01mple.com/img.jpg",
+    "https://example.com\x7f/img.jpg",
+    "https://exa\tmple.com/img.jpg",
+    "https://exa\nmple.com/img.jpg",
+    "https://exa mple.com/img.jpg",
+    "https://exa\u00a0mple.com/img.jpg",
+]
+
+
+@pytest.mark.parametrize("url", _MALFORMED_URLS)
+@pytest.mark.asyncio
+async def test_fetch_image_from_url_refuses_a_malformed_url_as_invalid(
+    monkeypatch, url
+):
+    import json
+
+    from inference_server.framework.input_parsers import fetch_image_from_url
+
+    monkeypatch.setattr(
+        "inference_server.configuration.ALLOW_NON_HTTPS_URL_INPUT", True
+    )
+    with _patch_http([b"ok"]) as session:
+        data, err = await fetch_image_from_url(url)
+
+    assert data is None
+    assert err.status_code == 400
+    assert json.loads(err.body)["error_code"] == "INVALID_URL"
+    assert session.requested == []
+
+
+@pytest.mark.parametrize("location", _MALFORMED_URLS)
+@pytest.mark.asyncio
+async def test_fetch_image_from_url_refuses_a_malformed_redirect_as_invalid(
+    monkeypatch, location
+):
+    import json
+
+    from inference_server.framework.input_parsers import fetch_image_from_url
+
+    monkeypatch.setattr(
+        "inference_server.configuration.ALLOW_NON_HTTPS_URL_INPUT", True
+    )
+    with _patch_http(
+        [b"ok"], redirects={"https://example.com/img.jpg": location}
+    ) as session:
+        data, err = await fetch_image_from_url("https://example.com/img.jpg")
+
+    assert data is None
+    assert err.status_code == 400
+    assert json.loads(err.body)["error_code"] == "INVALID_URL"
+    assert session.requested == ["https://example.com/img.jpg"]
+
+
+@pytest.mark.parametrize("location", _MALFORMED_URLS)
+@pytest.mark.asyncio
+async def test_fetch_to_sink_refuses_a_malformed_redirect_as_invalid(location):
+    import json
+
+    from inference_server.framework.input_parsers.url_fetch import fetch_to_sink
+
+    received, sink = _sink()
+    with _patch_http(
+        [b"ok"], redirects={"https://example.com/clip.mp4": location}
+    ) as session:
+        error = await fetch_to_sink(
+            "https://example.com/clip.mp4", sink=sink, max_bytes=None, timeout_s=None
+        )
+
+    assert error.status_code == 400
+    assert json.loads(error.body)["error_code"] == "INVALID_URL"
+    assert session.requested == ["https://example.com/clip.mp4"]
+    assert received == []
+
+
+_EQUIVALENT_HOSTS = [
+    ("example.com", "example.com."),
+    ("example.com.", "example.com"),
+    ("exämple.com", "xn--exmple-cua.com"),
+    ("xn--exmple-cua.com", "exämple.com"),
+    ("EXÄMPLE.com.", "xn--exmple-cua.com"),
+    ("xn--strae-oqa.de", "straße.de"),
+    ("example.com\u3002", "example.com"),
+    ("example.com\uff0e", "example.com"),
+    ("example.com\uff61", "example.com"),
+    ("example.com", "example.com\u3002"),
+    ("example.com", "example.com\uff0e"),
+    ("example.com", "example.com\uff61"),
+    ("example.com..", "example.com"),
+    ("example.com", "example.com.."),
+]
+
+
+@pytest.mark.parametrize("listed,requested", _EQUIVALENT_HOSTS)
+@pytest.mark.asyncio
+async def test_fetch_image_from_url_blocklist_matches_equivalent_host_forms(
+    listed, requested
+):
+    from unittest.mock import patch
+
+    from inference_server.framework.input_parsers import fetch_image_from_url
+
+    with _patch_http([b"ok"]) as session, patch(
+        "inference_server.configuration.BLACKLISTED_DESTINATIONS_FOR_URL_INPUT",
+        frozenset({listed.lower()}),
+    ):
+        data, err = await fetch_image_from_url(f"https://{requested}/img.jpg")
+    assert data is None
+    assert err.status_code == 403
+    assert session.requested == []
+
+
+@pytest.mark.parametrize("listed,requested", _EQUIVALENT_HOSTS)
+@pytest.mark.asyncio
+async def test_fetch_image_from_url_allowlist_matches_equivalent_host_forms(
+    listed, requested
+):
+    from unittest.mock import patch
+
+    from inference_server.framework.input_parsers import fetch_image_from_url
+
+    with _patch_http([b"ok"]), patch(
+        "inference_server.configuration.WHITELISTED_DESTINATIONS_FOR_URL_INPUT",
+        frozenset({listed.lower()}),
+    ):
+        data, err = await fetch_image_from_url(f"https://{requested}/img.jpg")
+    assert err is None
+    assert data == b"ok"
+
+
+@pytest.mark.parametrize(
+    "url,connect_host",
+    [
+        ("https://example.com./img.jpg", "example.com."),
+        ("https://exämple.com/img.jpg", "xn--exmple-cua.com"),
+        ("https://straße.de/img.jpg", "xn--strae-oqa.de"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_fetch_image_from_url_pins_the_host_aiohttp_connects_to(
+    url, connect_host
+):
+    from inference_server.framework.input_parsers import fetch_image_from_url
+
+    with _patch_pinning([["93.184.216.34"], ["169.254.169.254"]]) as captured:
+        data, err = await fetch_image_from_url(url)
+        assert err is None
+        resolved = await captured["resolver"].resolve(connect_host, 443)
+
+    assert [entry["host"] for entry in resolved] == ["93.184.216.34"]
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "example.com",
+        "EXAMPLE.com",
+        "example.com.",
+        "example.com..",
+        "example.com\u3002",
+        "example.com\uff0e",
+        "example.com\uff61",
+        "example.com\u3002.",
+        "\uff45\uff58\uff41\uff4d\uff50\uff4c\uff45.com",
+        "exämple.com",
+        "EXÄMPLE.com\u3002",
+        "xn--exmple-cua.com",
+        "straße.de",
+        "2606:4700:4700:0:0:0:0:1111",
+        "2606:4700:4700::ABCD",
+        "::ffff:808:808",
+        "8.8.8.8",
+    ],
+)
+def test_host_normalisation_is_idempotent(host):
+    from inference_server.framework.input_parsers.url_fetch import _normalise_host
+
+    once = _normalise_host(host)
+
+    assert once is not None
+    assert once.isascii()
+    assert _normalise_host(once) == once
+
+
+@pytest.mark.parametrize(
+    "host",
+    ["example.com\u3002", "example.com\uff0e", "example.com\uff61", "example.com.."],
+)
+@pytest.mark.asyncio
+async def test_fetch_image_from_url_pins_the_validated_key_for_separator_forms(host):
+    from unittest.mock import patch
+
+    from yarl import URL
+
+    from inference_server.framework.input_parsers import fetch_image_from_url
+
+    url = f"https://{host}/img.jpg"
+    resolved_hosts = []
+
+    async def _resolve(name: str):
+        resolved_hosts.append(name)
+        return ["93.184.216.34"]
+
+    with _patch_pinning([]) as captured, patch(
+        "inference_server.framework.input_parsers.url_fetch.resolve_host", _resolve
+    ):
+        data, err = await fetch_image_from_url(url)
+        assert err is None
+        resolved = await captured["resolver"].resolve(URL(url).raw_host, 443)
+
+    assert resolved_hosts == ["example.com"]
+    assert [entry["host"] for entry in resolved] == ["93.184.216.34"]
+
+
+_EQUIVALENT_IP_HOSTS = [
+    ("2606:4700:4700::1111", "[2606:4700:4700:0:0:0:0:1111]"),
+    ("2606:4700:4700:0:0:0:0:1111", "[2606:4700:4700::1111]"),
+    ("2606:4700:4700::1111", "[2606:4700:4700:0000::1111]"),
+    ("2606:4700:4700::abcd", "[2606:4700:4700::ABCD]"),
+    ("8.8.8.8", "[::ffff:8.8.8.8]"),
+    ("8.8.8.8", "[::ffff:808:808]"),
+    ("::ffff:8.8.8.8", "8.8.8.8"),
+]
+
+
+@pytest.mark.parametrize("listed,requested", _EQUIVALENT_IP_HOSTS)
+@pytest.mark.parametrize("via_redirect", [False, True])
+@pytest.mark.asyncio
+async def test_blocklist_matches_equivalent_ip_literal_spellings(
+    monkeypatch, listed, requested, via_redirect
+):
+    from unittest.mock import patch
+
+    from inference_server.framework.input_parsers import fetch_image_from_url
+    from inference_server.framework.input_parsers.url_fetch import fetch_to_sink
+
+    monkeypatch.setattr(
+        "inference_server.configuration.ALLOW_URL_INPUT_WITHOUT_FQDN", True
+    )
+    target = f"https://{requested}/img.jpg"
+    first = "https://example.com/img.jpg" if via_redirect else target
+    received, sink = _sink()
+    with _patch_http([b"ok"], redirects={first: target} if via_redirect else {}), patch(
+        "inference_server.configuration.BLACKLISTED_DESTINATIONS_FOR_URL_INPUT",
+        frozenset({listed}),
+    ):
+        data, image_error = await fetch_image_from_url(first)
+        sink_error = await fetch_to_sink(
+            first, sink=sink, max_bytes=None, timeout_s=None
+        )
+
+    assert data is None
+    assert received == []
+    assert image_error.status_code == 403
+    assert sink_error.status_code == 403
+
+
+@pytest.mark.parametrize("listed,requested", _EQUIVALENT_IP_HOSTS)
+@pytest.mark.asyncio
+async def test_allowlist_matches_equivalent_ip_literal_spellings(
+    monkeypatch, listed, requested
+):
+    from unittest.mock import patch
+
+    from inference_server.framework.input_parsers import fetch_image_from_url
+
+    monkeypatch.setattr(
+        "inference_server.configuration.ALLOW_URL_INPUT_WITHOUT_FQDN", True
+    )
+    with _patch_http([b"ok"]), patch(
+        "inference_server.configuration.WHITELISTED_DESTINATIONS_FOR_URL_INPUT",
+        frozenset({listed}),
+    ):
+        data, err = await fetch_image_from_url(f"https://{requested}/img.jpg")
+
+    assert err is None
+    assert data == b"ok"
+
+
+_NON_CANONICAL_IPV4_HOSTS = [
+    "0x08.8.8.8",
+    "134744072",
+    "010.8.8.8",
+    "8.8.8",
+    "0x8080808",
+]
+
+
+@pytest.mark.parametrize("host", _NON_CANONICAL_IPV4_HOSTS)
+@pytest.mark.parametrize("via_redirect", [False, True])
+@pytest.mark.asyncio
+async def test_non_canonical_ipv4_spelling_is_refused_as_invalid(
+    monkeypatch, host, via_redirect
+):
+    import json
+    from unittest.mock import patch
+
+    from inference_server.framework.input_parsers import fetch_image_from_url
+    from inference_server.framework.input_parsers.url_fetch import fetch_to_sink
+
+    monkeypatch.setattr(
+        "inference_server.configuration.ALLOW_URL_INPUT_WITHOUT_FQDN", True
+    )
+    target = f"https://{host}/img.jpg"
+    first = "https://example.com/img.jpg" if via_redirect else target
+    received, sink = _sink()
+    with _patch_http([b"ok"], redirects={first: target} if via_redirect else {}), patch(
+        "inference_server.configuration.BLACKLISTED_DESTINATIONS_FOR_URL_INPUT",
+        frozenset({"8.8.8.8"}),
+    ):
+        data, image_error = await fetch_image_from_url(first)
+        sink_error = await fetch_to_sink(
+            first, sink=sink, max_bytes=None, timeout_s=None
+        )
+
+    assert data is None
+    assert received == []
+    for error in (image_error, sink_error):
+        assert error.status_code == 400
+        assert json.loads(error.body)["error_code"] == "INVALID_URL"
+
+
+_SCOPED_IPV6_HOSTS = [
+    "[2606:4700:4700::1111%0]",
+    "[2606:4700:4700::1111%25eth0]",
+    "[2606:4700:4700::1111%25]",
+]
+
+
+@pytest.mark.parametrize("host", _SCOPED_IPV6_HOSTS)
+@pytest.mark.parametrize("via_redirect", [False, True])
+@pytest.mark.asyncio
+async def test_scoped_ipv6_literal_is_refused_as_invalid(
+    monkeypatch, host, via_redirect
+):
+    import json
+    from unittest.mock import patch
+
+    from inference_server.framework.input_parsers import fetch_image_from_url
+    from inference_server.framework.input_parsers.url_fetch import fetch_to_sink
+
+    monkeypatch.setattr(
+        "inference_server.configuration.ALLOW_URL_INPUT_WITHOUT_FQDN", True
+    )
+    target = f"https://{host}/img.jpg"
+    first = "https://example.com/img.jpg" if via_redirect else target
+    received, sink = _sink()
+    with _patch_http([b"ok"], redirects={first: target} if via_redirect else {}), patch(
+        "inference_server.configuration.BLACKLISTED_DESTINATIONS_FOR_URL_INPUT",
+        frozenset({"2606:4700:4700::1111"}),
+    ):
+        data, image_error = await fetch_image_from_url(first)
+        sink_error = await fetch_to_sink(
+            first, sink=sink, max_bytes=None, timeout_s=None
+        )
+
+    assert data is None
+    assert received == []
+    for error in (image_error, sink_error):
+        assert error.status_code == 400
+        assert json.loads(error.body)["error_code"] == "INVALID_URL"
+
+
+_UNSENDABLE_CREDENTIALS = [
+    "https://%E2%98%83@example.com/img.jpg",
+    "https://u%3Ap@example.com/img.jpg",
+]
+
+
+@pytest.mark.parametrize("url", _UNSENDABLE_CREDENTIALS)
+@pytest.mark.asyncio
+async def test_fetch_image_from_url_refuses_unsendable_credentials_as_invalid(url):
+    import json
+
+    from inference_server.framework.input_parsers import fetch_image_from_url
+
+    with _patch_public_dns():
+        data, err = await fetch_image_from_url(url)
+
+    assert data is None
+    assert err.status_code == 400
+    assert json.loads(err.body)["error_code"] == "INVALID_URL"
+
+
+@pytest.mark.parametrize("url", _UNSENDABLE_CREDENTIALS)
+@pytest.mark.asyncio
+async def test_fetch_to_sink_refuses_unsendable_credentials_as_invalid(url):
+    import json
+
+    from inference_server.framework.input_parsers.url_fetch import fetch_to_sink
+
+    received, sink = _sink()
+    with _patch_public_dns():
+        error = await fetch_to_sink(url, sink=sink, max_bytes=None, timeout_s=None)
+
+    assert error.status_code == 400
+    assert json.loads(error.body)["error_code"] == "INVALID_URL"
+    assert received == []
+
+
+@pytest.mark.parametrize("location", _UNSENDABLE_CREDENTIALS)
+@pytest.mark.asyncio
+async def test_redirect_to_unsendable_credentials_is_refused_as_invalid(location):
+    import json
+
+    from inference_server.framework.input_parsers import fetch_image_from_url
+    from inference_server.framework.input_parsers.url_fetch import fetch_to_sink
+
+    received, sink = _sink()
+    redirects = {
+        "https://example.com/img.jpg": location,
+        "https://example.com/clip.mp4": location,
+    }
+    with _patch_http([b"ok"], redirects=redirects) as session:
+        data, image_error = await fetch_image_from_url("https://example.com/img.jpg")
+        sink_error = await fetch_to_sink(
+            "https://example.com/clip.mp4", sink=sink, max_bytes=None, timeout_s=None
+        )
+
+    assert data is None
+    assert received == []
+    for error in (image_error, sink_error):
+        assert error.status_code == 400
+        assert json.loads(error.body)["error_code"] == "INVALID_URL"
+    assert session.requested == [
+        "https://example.com/img.jpg",
+        "https://example.com/clip.mp4",
+    ]
+
+
+@pytest.mark.parametrize(
+    "url", ["https://user:pass@example.com/img.jpg", "https://:p@example.com/img.jpg"]
+)
+@pytest.mark.asyncio
+async def test_fetch_image_from_url_fetches_with_sendable_credentials(url):
+    from inference_server.framework.input_parsers import fetch_image_from_url
+
+    with _patch_http([b"ok"]) as session:
+        data, err = await fetch_image_from_url(url)
+
+    assert err is None
+    assert data == b"ok"
+    assert session.requested == [url]
+
+
 # ---------------------------------------------------------------------------
 # DNS rebinding — the connection is pinned to the validated addresses
 # ---------------------------------------------------------------------------

@@ -370,8 +370,233 @@ def test_redirect_to_an_unparsable_location_answers_like_legacy(
 
     response = _post_urls(legacy_client, fake_stat, [A])
 
-    assert response.status_code == 500
-    assert response.json() == {"message": "Internal error."}
+    assert response.status_code == 400
+    assert response.json() == {"message": f"{PREFIX}{URL_INVALID}"}
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        "http://[::1/a.jpg",
+        "https://example.com:abc/a.jpg",
+        "https://a..example.com/a.jpg",
+        f"https://{'a' * 64}.example.com/a.jpg",
+        "http://8.8.8.8\x00.example.com/a.jpg",
+        "https://exa\x01mple.com/a.jpg",
+        "https://exa\tmple.com/a.jpg",
+        "https://exa mple.com/a.jpg",
+    ],
+)
+def test_redirect_to_a_malformed_location_is_refused_as_invalid_on_the_route(
+    legacy_client, fake_stat, monkeypatch, location
+):
+    session = _Session(redirects={A: location})
+    _configure(monkeypatch, session=session, allow_non_https=True)
+
+    response = _post_urls(legacy_client, fake_stat, [A])
+
+    assert response.status_code == 400, response.text
+    assert response.json() == {"message": f"{PREFIX}{URL_INVALID}"}
+    assert session.requested == [A]
+
+
+_EQUIVALENT_HOSTS = [
+    ("example.com", "example.com."),
+    ("example.com.", "example.com"),
+    ("exämple.com", "xn--exmple-cua.com"),
+    ("xn--exmple-cua.com", "exämple.com"),
+    ("EXÄMPLE.com.", "exämple.com"),
+    ("straße.de", "straße.de"),
+    ("xn--strae-oqa.de", "straße.de"),
+    ("example.com\u3002", "example.com"),
+    ("example.com\uff0e", "example.com"),
+    ("example.com\uff61", "example.com"),
+    ("example.com..", "example.com"),
+    ("example.com", "example.com.."),
+]
+
+
+@pytest.mark.parametrize("listed,requested", _EQUIVALENT_HOSTS)
+def test_deny_list_matches_equivalent_host_forms_on_the_route(
+    legacy_client, fake_stat, monkeypatch, listed, requested
+):
+    session = _Session()
+    _configure(monkeypatch, session=session, blocked=frozenset({listed.lower()}))
+
+    response = _post_urls(legacy_client, fake_stat, [f"https://{requested}/a.jpg"])
+
+    assert response.status_code == 400, response.text
+    assert response.json() == {"message": f"{PREFIX}{URL_BLACKLIST}"}
+    assert session.requested == []
+
+
+@pytest.mark.parametrize("listed,requested", _EQUIVALENT_HOSTS)
+def test_allow_list_matches_equivalent_host_forms_on_the_route(
+    legacy_client, fake_stat, monkeypatch, listed, requested
+):
+    session = _Session()
+    _configure(monkeypatch, session=session, allowed=frozenset({listed.lower()}))
+
+    response = _post_urls(legacy_client, fake_stat, [f"https://{requested}/a.jpg"])
+
+    assert response.status_code == 200, response.text
+    assert len(session.requested) == 1
+
+
+@pytest.mark.parametrize("separator", ["\u3002", "\uff0e", "\uff61"])
+@pytest.mark.parametrize(
+    "lists",
+    [{"blocked": frozenset({"example.com"})}, {"allowed": frozenset({"example.com"})}],
+)
+def test_request_to_a_unicode_separator_host_is_invalid_on_the_route(
+    legacy_client, fake_stat, monkeypatch, separator, lists
+):
+    session = _Session()
+    _configure(monkeypatch, session=session, **lists)
+
+    response = _post_urls(
+        legacy_client, fake_stat, [f"https://example.com{separator}/a.jpg"]
+    )
+
+    assert response.status_code == 400, response.text
+    assert response.json() == {"message": f"{PREFIX}{URL_INVALID}"}
+    assert session.requested == []
+
+
+_EQUIVALENT_IP_HOSTS = [
+    ("2606:4700:4700::1111", "[2606:4700:4700:0:0:0:0:1111]"),
+    ("2606:4700:4700:0:0:0:0:1111", "[2606:4700:4700::1111]"),
+    ("2606:4700:4700::abcd", "[2606:4700:4700::ABCD]"),
+    ("8.8.8.8", "[::ffff:8.8.8.8]"),
+    ("8.8.8.8", "[::ffff:808:808]"),
+    ("::ffff:8.8.8.8", "8.8.8.8"),
+]
+
+
+@pytest.mark.parametrize("listed,requested", _EQUIVALENT_IP_HOSTS)
+def test_deny_list_matches_equivalent_ip_literal_spellings_on_the_route(
+    legacy_client, fake_stat, monkeypatch, listed, requested
+):
+    session = _Session()
+    _configure(
+        monkeypatch, session=session, blocked=frozenset({listed}), **WITHOUT_FQDN
+    )
+
+    response = _post_urls(legacy_client, fake_stat, [f"https://{requested}/a.jpg"])
+
+    assert response.status_code == 400, response.text
+    assert response.json() == {"message": f"{PREFIX}{URL_BLACKLIST}"}
+    assert session.requested == []
+
+
+@pytest.mark.parametrize("listed,requested", _EQUIVALENT_IP_HOSTS)
+def test_redirect_to_an_equivalent_ip_literal_spelling_is_refused_on_the_route(
+    legacy_client, fake_stat, monkeypatch, listed, requested
+):
+    session = _Session(redirects={A: f"https://{requested}/a.jpg"})
+    _configure(
+        monkeypatch,
+        session=session,
+        blocked=frozenset({listed}),
+        **WITHOUT_FQDN,
+        **VALIDATING,
+    )
+
+    response = _post_urls(legacy_client, fake_stat, [A])
+
+    assert response.status_code == 400, response.text
+    assert response.json() == {"message": f"{PREFIX}{URL_BLACKLIST}"}
+    assert session.requested == [A]
+
+
+@pytest.mark.parametrize("listed,requested", _EQUIVALENT_IP_HOSTS)
+def test_allow_list_matches_equivalent_ip_literal_spellings_on_the_route(
+    legacy_client, fake_stat, monkeypatch, listed, requested
+):
+    session = _Session()
+    _configure(
+        monkeypatch,
+        session=session,
+        allowed=frozenset({listed}),
+        allow_non_global=True,
+        **WITHOUT_FQDN,
+    )
+
+    response = _post_urls(legacy_client, fake_stat, [f"https://{requested}/a.jpg"])
+
+    assert response.status_code == 200, response.text
+    assert len(session.requested) == 1
+
+
+@pytest.mark.parametrize(
+    "host", ["0x08.8.8.8", "134744072", "010.8.8.8", "8.8.8", "0x8080808"]
+)
+@pytest.mark.parametrize("via_redirect", [False, True])
+def test_non_canonical_ipv4_spelling_is_refused_as_invalid_on_the_route(
+    legacy_client, fake_stat, monkeypatch, host, via_redirect
+):
+    target = f"https://{host}/a.jpg"
+    session = _Session(redirects={A: target} if via_redirect else {})
+    _configure(
+        monkeypatch,
+        session=session,
+        blocked=frozenset({"8.8.8.8"}),
+        **WITHOUT_FQDN,
+    )
+
+    response = _post_urls(legacy_client, fake_stat, [A if via_redirect else target])
+
+    assert response.status_code == 400, response.text
+    assert response.json() == {"message": f"{PREFIX}{URL_INVALID}"}
+    assert session.requested == ([A] if via_redirect else [])
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "[2606:4700:4700::1111%0]",
+        "[2606:4700:4700::1111%25eth0]",
+        "[2606:4700:4700::1111%25]",
+    ],
+)
+@pytest.mark.parametrize("route", ["direct", "redirect", "validated-redirect"])
+def test_scoped_ipv6_literal_is_refused_as_invalid_on_the_route(
+    legacy_client, fake_stat, monkeypatch, host, route
+):
+    target = f"https://{host}/a.jpg"
+    session = _Session(redirects={} if route == "direct" else {A: target})
+    _configure(
+        monkeypatch,
+        session=session,
+        blocked=frozenset({"2606:4700:4700::1111"}),
+        validate_redirects=route == "validated-redirect",
+        **WITHOUT_FQDN,
+    )
+
+    response = _post_urls(
+        legacy_client, fake_stat, [target if route == "direct" else A]
+    )
+
+    assert response.status_code == 400, response.text
+    assert response.json() == {"message": f"{PREFIX}{URL_INVALID}"}
+    assert session.requested == ([] if route == "direct" else [A])
+
+
+@pytest.mark.parametrize(
+    "location",
+    ["https://%E2%98%83@example.com/a.jpg", "https://u%3Ap@example.com/a.jpg"],
+)
+def test_redirect_to_unsendable_credentials_is_refused_as_invalid_on_the_route(
+    legacy_client, fake_stat, monkeypatch, location
+):
+    session = _Session(redirects={A: location})
+    _configure(monkeypatch, session=session)
+
+    response = _post_urls(legacy_client, fake_stat, [A])
+
+    assert response.status_code == 400, response.text
+    assert response.json() == {"message": f"{PREFIX}{URL_INVALID}"}
+    assert session.requested == [A]
 
 
 def test_fetched_content_that_is_not_an_image_answers_like_legacy_on_the_route(

@@ -260,3 +260,36 @@ async def test_few_shot_fetched_reference_images_keep_their_positions(monkeypatc
         inline,
         b"bytes:https://example.com/b.jpg",
     ]
+
+
+_MALFORMED_URLS = [
+    "https://[",
+    "http://[::1/ref.jpg",
+    "https://example.com:abc/ref.jpg",
+    "https://a..example.com/ref.jpg",
+]
+
+
+@pytest.mark.parametrize("malformed", _MALFORMED_URLS)
+@pytest.mark.parametrize("where", ["image", "reference", "redirect"])
+@pytest.mark.asyncio
+async def test_malformed_url_is_refused_as_invalid_on_the_v2_route(
+    monkeypatch, malformed, where
+):
+    redirects = {_REFERENCE_URL: malformed} if where == "redirect" else {}
+    session = _Session(redirects=redirects)
+    _configure(monkeypatch, session=session, allow_non_https=True)
+    proxy = _proxy()
+    if where == "image":
+        request = _few_shot_request(_REFERENCE_URL, image_url=malformed)
+    elif where == "reference":
+        request = _few_shot_request(malformed)
+    else:
+        request = _few_shot_request(_REFERENCE_URL)
+
+    response = await _dispatch(request, proxy)
+
+    assert response.status_code == 400, response.body
+    assert json.loads(response.body)["error_code"] == "INVALID_URL"
+    assert session.requested == ([_REFERENCE_URL] if where == "redirect" else [])
+    proxy.infer.assert_not_awaited()
