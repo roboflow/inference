@@ -8,6 +8,13 @@ import requests
 from PIL import Image
 
 from tests.unit_tests.legacy.conftest import FakeGateway, route_paths
+from tests.unit_tests.legacy.test_url_fetch_translation import (
+    PREFIX,
+    REDIRECT_CHAIN,
+    URL_FETCH,
+    _configure,
+    _Session,
+)
 
 
 def _jpeg_b64(w=8, h=6):
@@ -515,6 +522,54 @@ def test_owlv2_refused_reference_url_answers_like_a_refused_image_url(
     assert [c for c in gw.calls if c[0] == "infer"] == []
 
 
+def test_owlv2_reference_url_at_non_global_address_is_refused_like_an_image_url(
+    monkeypatch, fake_stat
+):
+    session = _Session()
+    _configure(
+        monkeypatch,
+        session=session,
+        addresses={"internal.example.com": ("10.0.0.5",)},
+    )
+    gw = FakeGateway()
+    client = _owlv2_client(monkeypatch, fake_stat, gw)
+    body = _owlv2_body()
+    body["training_data"][0]["image"] = {
+        "type": "url",
+        "value": "https://internal.example.com/ref.jpg",
+    }
+    refused_reference = client.post("/owlv2/infer", json=body)
+    refused_image = client.post(
+        "/owlv2/infer",
+        json={
+            **_owlv2_body(),
+            "image": {"type": "url", "value": "https://internal.example.com/a.jpg"},
+        },
+    )
+    assert refused_reference.status_code == refused_image.status_code == 400
+    assert refused_reference.json() == refused_image.json()
+    assert session.requested == []
+    assert [c for c in gw.calls if c[0] == "infer"] == []
+
+
+def test_owlv2_reference_url_beyond_the_redirect_limit_is_refused(
+    monkeypatch, fake_stat
+):
+    session = _Session(redirects=REDIRECT_CHAIN)
+    _configure(monkeypatch, session=session, max_redirects=2)
+    gw = FakeGateway()
+    body = _owlv2_body()
+    body["training_data"][0]["image"] = {
+        "type": "url",
+        "value": "https://example.com/0",
+    }
+    r = _owlv2_client(monkeypatch, fake_stat, gw).post("/owlv2/infer", json=body)
+    assert r.status_code == 400, r.text
+    assert r.json() == {"message": f"{PREFIX}{URL_FETCH}"}
+    assert session.requested == [f"https://example.com/{i}" for i in range(3)]
+    assert [c for c in gw.calls if c[0] == "infer"] == []
+
+
 def test_owlv2_batch_returns_one_response_per_image(monkeypatch, fake_stat):
     gw = FakeGateway(
         predictions={(_OWLV2_MODEL_ID, "infer_with_reference_examples"): _det()},
@@ -706,10 +761,9 @@ def _sam3_3d_client(monkeypatch):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
+    from inference_server.legacy.bridge import LegacyModelBridge
     from inference_server.legacy.router import include_legacy_routers
     from inference_server.middlewares.model_load import ModelLoadHeadersMiddleware
-
-    from inference_server.legacy.bridge import LegacyModelBridge
 
     monkeypatch.setattr("inference_server.configuration.SAM3_3D_OBJECTS_ENABLED", True)
     app = FastAPI()
