@@ -54,6 +54,10 @@ Bundled execution engine: `1.20.0`.
 - The OPC UA Reader (`roboflow_enterprise/opc_reader@v1`) and OPC UA Writer (`roboflow_enterprise/opc_writer_sink@v1`) blocks are not supported. Their client library, `asyncua` 1.x, cannot connect to a server on Python 3.14. A workflow that uses one of them fails at compilation with `WorkflowEnvironmentConfigurationError`. A writer created with sinks disabled still initialises. Python 3.11–3.13 are not affected.
 - A custom Python block whose `run` function uses an undefined name in an annotation is accepted at initialisation. Python 3.14 evaluates annotations lazily, so the error appears only if the annotation is read.
 
+### Fixed
+
+- Preserve tracker IDs when tensor-native Workflows read serialized object detections or RLE instance segmentation predictions.
+
 ## `0.5.1`
 
 Bundled execution engine: `1.20.0`.
