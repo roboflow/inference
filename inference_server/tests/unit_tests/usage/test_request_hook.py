@@ -459,6 +459,26 @@ def test_registry_denial_records_the_cause_as_error_type(
     assert "error_status_code" not in row["resource_details"]
 
 
+def test_registry_lookup_overload_answers_503_and_records_a_busy_error(
+    usage_client, usage_collector, fake_stat, monkeypatch
+):
+    fake_stat["ds/1"] = ("object-detection", "infer")
+    monkeypatch.setattr(model_stat, "_INFLIGHT_MAXSIZE", 0, raising=False)
+    client = usage_client(FakeGateway())
+
+    response = client.post(
+        "/infer/object_detection",
+        json={"model_id": "ds/1", "api_key": "k", "image": _image()},
+    )
+
+    assert response.status_code == 503
+    row = _request_row(usage_collector)
+    assert row["error_type"] == "ServerBusyError"
+    assert row["resource_details"]["error"] == (
+        "ServerBusyError: Too many Roboflow registry lookups in flight"
+    )
+
+
 def _posted_rows(
     usage_client,
     gateway,

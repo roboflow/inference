@@ -28,6 +28,7 @@ from inference_server.framework.entities import (
 )
 from inference_server.framework.model_stat import (
     ModelStat,
+    registry_refusal_status,
     stat_model_details_while_checking_auth,
 )
 from inference_server.framework.registry import (
@@ -35,6 +36,7 @@ from inference_server.framework.registry import (
     has_handler_for_model_type,
     supported_actions_for,
 )
+from inference_server.legacy.errors import MODEL_ACCESS_ERROR_MESSAGES
 from inference_server.middlewares.model_load import record_model_load
 from inference_server.prometheus import measure_inference
 from inference_server.routing import has_capability_marker, routing_key
@@ -79,6 +81,12 @@ _NON_MODEL_PARAMS: frozenset[str] = frozenset(
         "stream_pipeline_producer_id",
     }
 )
+
+_MODEL_ACCESS_ERROR_CODES: dict[int, str] = {
+    402: "PAYMENT_REQUIRED",
+    403: "FORBIDDEN",
+    423: "USAGE_PAUSED",
+}
 
 _COERCIBLE_QUERY_TYPES: frozenset[str] = frozenset(
     {"str", "int", "float", "bool", "list", "list[str]", "confidence"}
@@ -225,6 +233,40 @@ def _cap_request_body(request: Request, max_bytes: int) -> Request:
     return Request(request.scope, receive)
 
 
+def model_access_refused_response(error: BaseException) -> Response | None:
+    """Answer a registry refusal with the status the legacy routes answer.
+
+    Args:
+        error: What the registry lookup raised.
+
+    Returns:
+        The answer, or None when the error is no registry refusal.
+    """
+    status_code = registry_refusal_status(error)
+    if status_code is None:
+        return None
+
+    response = error_response(
+        status_code,
+        _MODEL_ACCESS_ERROR_CODES[status_code],
+        MODEL_ACCESS_ERROR_MESSAGES[status_code],
+    )
+
+    return response
+
+
+def registry_unavailable_response() -> Response:
+    """Answer a registry lookup that failed for a reason worth retrying."""
+    response = error_response(
+        503,
+        "REGISTRY_UNAVAILABLE",
+        "model registry unreachable",
+        follow_up="retry shortly",
+    )
+
+    return response
+
+
 async def handle_model_inference_request(
     request: Request, proxy: Any
 ) -> Response | None:
@@ -262,12 +304,11 @@ async def handle_model_inference_request(
         logger.warning(
             "Runtime error when calling stat_model_details_while_checking_auth: %s", exc
         )
-        return error_response(
-            503,
-            "REGISTRY_UNAVAILABLE",
-            "model registry unreachable",
-            follow_up="retry shortly",
-        )
+        refused = model_access_refused_response(exc)
+        if refused is not None:
+            return refused
+
+        return registry_unavailable_response()
 
     model_type = stat.task_type
     action = common.action or stat.default_action

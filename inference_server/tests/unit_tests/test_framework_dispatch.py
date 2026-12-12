@@ -10,7 +10,16 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import Request, Response
 
+from inference_models.errors import (
+    ForbiddenModelAccessError,
+    ModelInputError,
+    ModelRetrievalError,
+    PaymentRequiredModelAccessError,
+    RetryError,
+    UsagePausedModelAccessError,
+)
 from inference_server.errors import ClientDisconnected
+from inference_server.framework import model_stat
 from inference_server.framework.dispatch import (
     decode_common_request_params,
     handle_model_inference_request,
@@ -24,6 +33,7 @@ from inference_server.framework.input_parsers import extract_images_and_params
 from inference_server.framework.model_stat import ModelStat
 from inference_server.framework.registry import _HANDLERS
 from inference_server.gateway import ModelManagerGateway
+from inference_server.legacy.errors import MODEL_ACCESS_ERROR_MESSAGES
 from inference_server.routing import routing_key
 from tests.unit_tests.legacy.conftest import EvictedModelManager
 
@@ -194,6 +204,75 @@ async def test_registry_unreachable_returns_503():
         r = await handle_model_inference_request(
             _request(query=b"model_id=m"), _mock_proxy()
         )
+    assert r.status_code == 503
+    assert b"REGISTRY_UNAVAILABLE" in r.body
+
+
+@pytest.fixture
+def fresh_model_stat():
+    model_stat._reset_cache_for_tests()
+    yield
+    model_stat._reset_cache_for_tests()
+
+
+def _registry_raises(error):
+    return patch(
+        "inference_server.framework.model_stat.get_one_page_of_model_metadata",
+        side_effect=error,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "raised, status, error_code",
+    [
+        (PaymentRequiredModelAccessError, 402, "PAYMENT_REQUIRED"),
+        (ForbiddenModelAccessError, 403, "FORBIDDEN"),
+        (UsagePausedModelAccessError, 423, "USAGE_PAUSED"),
+    ],
+)
+async def test_registry_refusal_answers_the_status_legacy_routes_answer(
+    fresh_model_stat, raised, status, error_code
+):
+    with _registry_raises(raised(message="refused", help_url="")):
+        r = await handle_model_inference_request(
+            _request(query=b"model_id=acme/1"), _mock_proxy()
+        )
+
+    body = json.loads(r.body)
+    assert r.status_code == status
+    assert body["error_code"] == error_code
+    assert body["description"] == MODEL_ACCESS_ERROR_MESSAGES[status]
+    assert "actionable_follow_up" not in body
+
+
+@pytest.mark.asyncio
+async def test_registry_lookup_overload_answers_503(fresh_model_stat, monkeypatch):
+    monkeypatch.setattr(model_stat, "_INFLIGHT_MAXSIZE", 0, raising=False)
+    with _registry_raises(AssertionError("the registry must not be asked")):
+        r = await handle_model_inference_request(
+            _request(query=b"model_id=acme/1"), _mock_proxy()
+        )
+
+    assert r.status_code == 503
+    assert b"REGISTRY_UNAVAILABLE" in r.body
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "raised",
+    [
+        RetryError(message="timed out", help_url=""),
+        ModelRetrievalError(message="registry answered 500", help_url=""),
+        OSError("connection refused"),
+    ],
+)
+async def test_registry_outage_still_answers_503(fresh_model_stat, raised):
+    with _registry_raises(raised):
+        r = await handle_model_inference_request(
+            _request(query=b"model_id=acme/1"), _mock_proxy()
+        )
+
     assert r.status_code == 503
     assert b"REGISTRY_UNAVAILABLE" in r.body
 
@@ -680,7 +759,6 @@ async def test_client_action_overrides_api_default(fake_handler_entry):
 
 @pytest.mark.asyncio
 async def test_model_input_error_maps_to_400(fake_handler_entry):
-    from inference_models.errors import ModelInputError
 
     fake_handler_entry["handler"].side_effect = ModelInputError(
         message="no embeddings were found in the cache"

@@ -5,7 +5,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from inference_models.errors import ModelNotFoundError
+from inference_models.errors import (
+    ForbiddenModelAccessError,
+    ModelNotFoundError,
+    PaymentRequiredModelAccessError,
+    UsagePausedModelAccessError,
+)
+from inference_server.errors import ServerBusyError
 from inference_server.framework import model_stat
 from inference_server.framework.entities import CommonRequestParams
 from inference_server.routers.v2_models import (
@@ -114,6 +120,22 @@ async def test_loaded_model_advertises_no_action_http_cannot_dispatch(stat, stat
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("loaded_actions", [None, {"infer": {}}])
+async def test_interface_answers_503_while_registry_lookups_are_overloaded(
+    loaded_actions,
+):
+    response = await _interface(
+        loaded_actions,
+        AsyncMock(side_effect=ServerBusyError("too many lookups")),
+    )
+
+    body = json.loads(response.body)
+    assert response.status_code == 503
+    assert body["error_code"] == "REGISTRY_UNAVAILABLE"
+    assert body["actionable_follow_up"] == "retry shortly"
+
+
+@pytest.mark.asyncio
 async def test_interface_of_a_pipeline_id_resolves_without_statting_it():
     calls: list = []
     with _registry(calls):
@@ -129,6 +151,33 @@ async def test_interface_of_a_pipeline_id_resolves_without_statting_it():
         ("pp-ocrv6-det/small", "key-1"),
         ("pp-ocrv6-rec/medium", "key-1"),
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "raised, status, error_code",
+    [
+        (PaymentRequiredModelAccessError, 402, "PAYMENT_REQUIRED"),
+        (ForbiddenModelAccessError, 403, "FORBIDDEN"),
+        (UsagePausedModelAccessError, 423, "USAGE_PAUSED"),
+    ],
+)
+@pytest.mark.parametrize("loaded", [False, True])
+async def test_interface_answers_a_registry_refusal_with_the_legacy_status(
+    raised, status, error_code, loaded
+):
+    with patch(
+        "inference_server.framework.model_stat.get_one_page_of_model_metadata",
+        side_effect=raised(message="refused", help_url=""),
+    ):
+        response = await _interface_from_registry(
+            CommonRequestParams(model_id="acme/1", api_key="key-1"),
+            {"model_id": "acme/1", "actions": {"infer": {}}} if loaded else None,
+        )
+
+    assert response is not None
+    assert response.status_code == status
+    assert json.loads(response.body)["error_code"] == error_code
 
 
 @pytest.mark.asyncio
