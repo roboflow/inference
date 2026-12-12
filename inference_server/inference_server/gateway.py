@@ -277,6 +277,7 @@ class ModelManagerGateway:
         # reload to reuse instead of falling back to anonymous defaults.
         self._load_context: dict[str, tuple[str, str]] = {}
         self._load_failures: dict[str, tuple] = {}
+        self._load_generations: dict[str, int] = {}
         self._pinned_ids: set[str] = set()
         self._shutting_down = False
 
@@ -406,6 +407,7 @@ class ModelManagerGateway:
         self._load_failures.pop(key, None)
 
         def _forget(_f: asyncio.Future) -> None:
+            self._bump_load_generation(key)
             # A finished future stays registered until this callback runs on
             # the next loop tick; the lookup above already skips it, and the
             # identity check keeps a stale callback from dropping a newer load.
@@ -491,6 +493,27 @@ class ModelManagerGateway:
         api_key, _ = self._load_context.get(key, ("", ""))
 
         return api_key or None
+
+    def load_generation(self, model_id: str, instance: str = "") -> int:
+        """Count the loads of a model that have finished.
+
+        A model only serves again after a load, so cached details of a model
+        are current while this number stays the same.
+
+        Args:
+            model_id: Model the count is asked for.
+            instance: Instance part of the routing key.
+
+        Returns:
+            A number that changes whenever a load of the model finishes,
+            before the callers waiting on that load resume.
+        """
+        generation = self._load_generations.get(routing_key(model_id, instance), 0)
+
+        return generation
+
+    def _bump_load_generation(self, key: str) -> None:
+        self._load_generations[key] = self._load_generations.get(key, 0) + 1
 
     def last_load_failure(self, model_id: str, instance: str = "") -> Optional[tuple]:
         """Report the failure of the latest load of a model.
