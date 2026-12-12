@@ -18,7 +18,7 @@ ARG PYTORCH_VERSION=2.13.0
 ARG TORCHVISION_VERSION=0.28.0
 ARG TRITON_VERSION=3.7.1
 ARG TRITON_WHEEL_SHA256=9497f2e696ee368862a181a90b2dcc03ca978cc4f602abd67c7d81022a6988e1
-ARG ONNXRUNTIME_VERSION=1.26.0
+ARG ONNXRUNTIME_VERSION=1.27.0
 ARG PYTORCH_MAX_JOBS=12
 ARG ORT_BUILD_PARALLEL=8
 ARG FLASH_ATTN_MAX_JOBS=8
@@ -30,6 +30,7 @@ ARG FLASH_ATTN_REF=2402cb0bed7a2185cb9ddbe88fb998656cf73066
 FROM ubuntu:24.04 AS toolchain
 
 ARG DEBIAN_FRONTEND=noninteractive
+ARG TENSORRT_VERSION
 ARG CMAKE_VERSION
 ARG NINJA_VERSION
 ARG TARGETARCH
@@ -59,11 +60,11 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked,id=apt-cache-jp72-on
     cuda-toolkit-13-2 \
     libcudnn9-cuda-13 \
     libcudnn9-dev-cuda-13 \
-    tensorrt \
-    python3-libnvinfer \
-    python3-libnvinfer-dev \
-    python3-libnvinfer-dispatch \
-    python3-libnvinfer-lean \
+    tensorrt=${TENSORRT_VERSION} \
+    python3-libnvinfer=${TENSORRT_VERSION} \
+    python3-libnvinfer-dev=${TENSORRT_VERSION} \
+    python3-libnvinfer-dispatch=${TENSORRT_VERSION} \
+    python3-libnvinfer-lean=${TENSORRT_VERSION} \
     build-essential \
     cmake \
     ninja-build \
@@ -187,6 +188,7 @@ RUN --mount=type=cache,target=/build/torchvision/vision/build,sharing=locked,id=
 
 FROM toolchain AS ort-builder
 
+ARG TENSORRT_VERSION
 ARG ONNXRUNTIME_VERSION
 ARG ORT_BUILD_PARALLEL
 ARG ORT_CUDA_ARCHITECTURES
@@ -208,7 +210,7 @@ RUN cccl_root=/usr/local/cuda/targets/sbsa-linux/include/cccl && \
 
 WORKDIR /build/onnxruntime
 RUN git clone --recursive --branch v${ONNXRUNTIME_VERSION} https://github.com/microsoft/onnxruntime.git
-RUN --mount=type=cache,target=/build/onnxruntime/onnxruntime/build/Linux,sharing=locked,id=ort-build-${ONNXRUNTIME_VERSION}-${TARGETARCH}-sm87-sm110-cu132 \
+RUN --mount=type=cache,target=/build/onnxruntime/onnxruntime/build/Linux,sharing=locked,id=ort-build-${ONNXRUNTIME_VERSION}-${TENSORRT_VERSION}-${TARGETARCH}-sm87-sm110-cu132 \
     --mount=type=cache,target=/root/.cache/pip,sharing=locked,id=pip-cache-jp72-ort-${TARGETARCH} \
     cd onnxruntime && \
     python3 -m pip install --break-system-packages -r requirements-dev.txt && \
@@ -227,6 +229,7 @@ RUN --mount=type=cache,target=/build/onnxruntime/onnxruntime/build/Linux,sharing
         --cmake_extra_defines \
             CMAKE_POLICY_VERSION_MINIMUM=3.5 \
             CMAKE_CUDA_ARCHITECTURES="${ORT_CUDA_ARCHITECTURES}" \
+            onnxruntime_USE_TENSORRT_BUILTIN_PARSER=ON \
             onnxruntime_BUILD_UNIT_TESTS=OFF && \
     cp build/Linux/Release/dist/onnxruntime_gpu*.whl /opt/wheels/ && \
     python3 -m pip install --break-system-packages build/Linux/Release/dist/onnxruntime_gpu*.whl && \

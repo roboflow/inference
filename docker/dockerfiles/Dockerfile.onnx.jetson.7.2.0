@@ -5,6 +5,7 @@ ARG JETSON_MEDIA_IMAGE=jetson-media
 # framework compilation outside the server build makes the final image build
 # reproducible and lets it consume the separately validated CUDA wheel set.
 FROM jetson-wheels AS prebuilt-wheels
+FROM jetson-ort-wheels AS ort-wheels
 
 FROM ubuntu:24.04 AS nvidia-repository-key
 
@@ -22,6 +23,7 @@ FROM ${JETSON_MEDIA_IMAGE} AS jetson-runtime-base
 
 ARG DEBIAN_FRONTEND=noninteractive
 ARG L4T_REPOSITORY=r39.2
+ARG TENSORRT_VERSION
 ARG TARGETARCH
 
 WORKDIR /app
@@ -61,10 +63,10 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked,id=apt-cache-jp72-se
         libsqlite3-0 \
         libvips42 \
         python3.12-dev \
-        python3-libnvinfer \
-        python3-libnvinfer-dispatch \
-        python3-libnvinfer-lean \
-        tensorrt-libs && \
+        python3-libnvinfer=${TENSORRT_VERSION} \
+        python3-libnvinfer-dispatch=${TENSORRT_VERSION} \
+        python3-libnvinfer-lean=${TENSORRT_VERSION} \
+        tensorrt-libs=${TENSORRT_VERSION} && \
     dpkg --compare-versions "$(dpkg-query -W -f='${Version}' ca-certificates)" ge 20260816 && \
     rm -f \
         /etc/apt/sources.list.d/nvidia-jetson.list \
@@ -73,6 +75,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked,id=apt-cache-jp72-se
 FROM ubuntu:24.04 AS builder
 
 ARG DEBIAN_FRONTEND=noninteractive
+ARG TENSORRT_VERSION
 ARG CMAKE_VERSION=4.2.0
 ARG NINJA_VERSION=1.11.1.4
 ARG PYTORCH_VERSION=2.13.0
@@ -80,22 +83,25 @@ ARG TORCHVISION_VERSION=0.28.0
 ARG TRITON_VERSION=3.7.1
 ARG TRITON_WHEEL_SHA256=9497f2e696ee368862a181a90b2dcc03ca978cc4f602abd67c7d81022a6988e1
 ARG BITSANDBYTES_VERSION=0.48.2
-ARG ONNXRUNTIME_VERSION=1.26.0
 ARG PYTORCH_MAX_JOBS=12
-ARG ORT_BUILD_PARALLEL=8
 ARG FLASH_ATTN_MAX_JOBS=8
 ARG BITSANDBYTES_CUDA_ARCHITECTURES=87;110
 ARG USE_PREBUILT_WHEELS=1
 ARG TORCH_CUDA_ARCH_LIST=8.7;11.0
-ARG ORT_CUDA_ARCHITECTURES=87-real;110-real;110-virtual
 ARG FLASH_ATTN_CUDA_ARCHS=87;110
 ARG TARGETARCH
 ENV LANG=en_US.UTF-8
 
 WORKDIR /build
 
-RUN mkdir -p /opt/wheels
-COPY --from=prebuilt-wheels /opt/wheels /opt/wheels
+# Use the pinned bundle for the other frameworks and build ORT against this image's TensorRT ABI.
+RUN --mount=type=bind,from=prebuilt-wheels,source=/opt/wheels,target=/opt/prebuilt-wheels,ro \
+    mkdir -p /opt/wheels && \
+    for wheel in /opt/prebuilt-wheels/*.whl; do \
+        case "${wheel##*/}" in onnxruntime_gpu-*) continue ;; esac; \
+        cp "${wheel}" /opt/wheels/; \
+    done
+COPY --from=ort-wheels /opt/wheels/onnxruntime_gpu-*.whl /opt/wheels/
 
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked,id=apt-cache-jp72-onnx-builder-${TARGETARCH} \
     --mount=type=cache,target=/var/lib/apt,sharing=locked,id=apt-lib-jp72-onnx-builder-${TARGETARCH} \
@@ -117,11 +123,11 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked,id=apt-cache-jp72-on
     cuda-toolkit-13-2 \
     libcudnn9-cuda-13 \
     libcudnn9-dev-cuda-13 \
-    tensorrt \
-    python3-libnvinfer \
-    python3-libnvinfer-dev \
-    python3-libnvinfer-dispatch \
-    python3-libnvinfer-lean \
+    tensorrt=${TENSORRT_VERSION} \
+    python3-libnvinfer=${TENSORRT_VERSION} \
+    python3-libnvinfer-dev=${TENSORRT_VERSION} \
+    python3-libnvinfer-dispatch=${TENSORRT_VERSION} \
+    python3-libnvinfer-lean=${TENSORRT_VERSION} \
     build-essential \
     cmake \
     ninja-build \
@@ -173,11 +179,11 @@ RUN python3 -m pip install --break-system-packages --ignore-installed pip setupt
         "numpy>=2.0.0,<2.4.0" \
         "typing_extensions>=4.10"
 
-RUN if [ "${USE_PREBUILT_WHEELS}" = "1" ]; then \
+RUN python3 -m pip install --break-system-packages --no-deps /opt/wheels/onnxruntime_gpu-*.whl && \
+    if [ "${USE_PREBUILT_WHEELS}" = "1" ]; then \
       python3 -m pip install --break-system-packages --no-deps \
         /opt/wheels/torch-*.whl \
         /opt/wheels/torchvision-*.whl \
-        /opt/wheels/onnxruntime_gpu-*.whl \
         /opt/wheels/flash_attn-*.whl \
         /opt/wheels/triton-*.whl \
         /opt/wheels/pycuda-*.whl; \
@@ -242,52 +248,7 @@ RUN --mount=type=cache,target=/build/torchvision/vision/build,sharing=locked,id=
     test -n "${torchvision_image}" && \
     readelf -d "${torchvision_image}" | grep -q 'Shared library: \[libnvjpeg.so.13\]'; fi
 
-WORKDIR /build/onnxruntime
-# CUDA 13.2's SBSA CCCL package places explicit specializations at global
-# scope with an invalid leading ``::`` qualification. GCC rejects them when
-# ONNX Runtime includes CUB under C++20. Apply the same committed two-header
-# patch as the wheel builder, guarded so prebuilt-wheel server builds remain a
-# no-op.
-COPY docker/patches/cuda-13.2-cccl-gcc.patch /tmp/cuda-13.2-cccl-gcc.patch
-RUN if [ "${USE_PREBUILT_WHEELS}" != "1" ]; then \
-      cccl_root=/usr/local/cuda/targets/sbsa-linux/include/cccl; \
-      patch --directory="${cccl_root}" --strip=1 < /tmp/cuda-13.2-cccl-gcc.patch; \
-      grep -q '^namespace cuda$' "${cccl_root}/cub/device/device_transform.cuh"; \
-      ! grep -R -q 'struct ::cuda::proclaims_copyable_arguments' \
-        "${cccl_root}/cub/device/device_transform.cuh" \
-        "${cccl_root}/cub/device/dispatch/tuning/tuning_transform.cuh"; \
-    fi
-RUN if [ "${USE_PREBUILT_WHEELS}" != "1" ]; then \
-      git clone --recursive --branch v${ONNXRUNTIME_VERSION} https://github.com/microsoft/onnxruntime.git; \
-    fi
-RUN --mount=type=cache,target=/build/onnxruntime/onnxruntime/build/Linux,sharing=locked,id=ort-build-${ONNXRUNTIME_VERSION}-${TARGETARCH}-sm87-sm110-cu132 \
-    --mount=type=cache,target=/root/.cache/pip,sharing=locked,id=pip-cache-jp72-onnx-${TARGETARCH} \
-    if [ "${USE_PREBUILT_WHEELS}" != "1" ]; then cd onnxruntime && \
-    python3 -m pip install --break-system-packages -r requirements-dev.txt && \
-    test "$(python3 -c 'import importlib.metadata as m; print(m.version("cmake"))')" = "${CMAKE_VERSION}" && \
-    test "$(python3 -c 'import importlib.metadata as m; print(m.version("ninja"))')" = "${NINJA_VERSION}" && \
-    ./build.sh --config Release --update --build --parallel ${ORT_BUILD_PARALLEL} \
-        --build_wheel \
-        --allow_running_as_root \
-        --compile_no_warning_as_error \
-        --use_cuda \
-        --cuda_home /usr/local/cuda \
-        --cudnn_home /usr \
-        --use_tensorrt \
-        --tensorrt_home /usr \
-        --skip_tests \
-        --cmake_extra_defines \
-            CMAKE_POLICY_VERSION_MINIMUM=3.5 \
-            CMAKE_CUDA_ARCHITECTURES="${ORT_CUDA_ARCHITECTURES}" \
-            onnxruntime_BUILD_UNIT_TESTS=OFF && \
-    cp build/Linux/Release/dist/onnxruntime_gpu*.whl /opt/wheels/ && \
-    python3 -m pip install --break-system-packages build/Linux/Release/dist/onnxruntime_gpu*.whl && \
-    ort_cuda_provider="$(find /usr/local/lib/python3.12/dist-packages \
-        -type f -name 'libonnxruntime_providers_cuda.so' -print -quit)" && \
-    test -n "${ort_cuda_provider}" && \
-    cuobjdump --list-elf "${ort_cuda_provider}" | grep -q 'sm_87' && \
-    cuobjdump --list-elf "${ort_cuda_provider}" | grep -q 'sm_110'; fi
-
+WORKDIR /build/flash-attention
 ARG FLASH_ATTN_REF=2402cb0bed7a2185cb9ddbe88fb998656cf73066
 RUN --mount=type=bind,source=docker/patches/flash-attention-sm87.patch,target=/tmp/flash-attention-sm87.patch,ro \
     --mount=type=cache,target=/root/.cache/pip,sharing=locked,id=pip-cache-jp72-onnx-${TARGETARCH} \
@@ -611,7 +572,6 @@ ENV CUDA_HOME=/usr/local/cuda \
     HOST=0.0.0.0 \
     PORT=9001 \
     ONNXRUNTIME_EXECUTION_PROVIDERS=CUDAExecutionProvider,CPUExecutionProvider \
-    ORT_TENSORRT_FP16_ENABLE=1 \
     ORT_TENSORRT_ENGINE_CACHE_ENABLE=1 \
     ORT_TENSORRT_ENGINE_CACHE_PATH=/tmp/ort_cache \
     ORT_TENSORRT_MAX_WORKSPACE_SIZE=4294967296 \
