@@ -51,6 +51,33 @@ from inference_models.weights_providers.entities import (
 )
 
 
+@pytest.mark.parametrize(
+    "build_profile,runtime_profile,same_cc,expected",
+    [
+        ("", " MIG 1g.10gb", False, False),
+        (" MIG 1g.10gb", "", False, False),
+        (" MIG 1g.10gb", " MIG 1g.10gb", False, True),
+        (" MIG 2g.20gb", " MIG 1c.2g.20gb", False, False),
+        (" MIG 1g.10gb", " MIG 2g.20gb", True, True),
+    ],
+)
+def test_trt_compatibility_for_h100_profiles(
+    build_profile: str, runtime_profile: str, same_cc: bool, expected: bool
+) -> None:
+    parent = "NVIDIA H100 80GB HBM3"
+    compatible = verify_trt_package_compatibility_with_cuda_device(
+        selected_device=torch.device("cuda:0"),
+        all_available_cuda_devices=[
+            (parent + runtime_profile).lower().replace(" ", "-")
+        ],
+        all_available_devices_cc=[Version("9.0")],
+        compilation_device=(parent + build_profile).lower().replace(" ", "-"),
+        compilation_device_cc=Version("9.0"),
+        trt_compiled_with_cc_compatibility=same_cc,
+    )
+    assert compatible is expected
+
+
 def test_parse_quantization_when_quantization_recognized() -> None:
     # when
     result = parse_quantization(value="fp16")

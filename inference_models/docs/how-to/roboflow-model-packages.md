@@ -208,6 +208,33 @@ When you load a Roboflow Platform model:
 4. Model is initialized with appropriate backend
 5. Post-processing is configured based on settings
 
+### Qualify a TensorRT package on a MIG device
+
+Build and register a TensorRT engine for the GPU and effective MIG profile
+used by the serving process. The compiler records the normalized CUDA device
+name in `cudaDeviceType`. On an H100 80 GB, a full card and a `1g.10gb`
+instance report `nvidia-h100-80gb-hbm3` and
+`nvidia-h100-80gb-hbm3-mig-1g.10gb`, respectively. Equivalent instances
+share a package. Their individual MIG UUIDs identify where a process ran.
+
+To check automatic selection for the staging ViT classifier, expose one
+device to the container, configure staging API access and set the two test
+expectations to the values from its sealed registration. Run from the
+repository root in the matching CUDA and TensorRT environment.
+
+```bash
+export TEST_VIT_TRT_PACKAGE_ID="<expected staging package ID>"
+export TEST_VIT_CUDA_DEVICE_TYPE="nvidia-h100-80gb-hbm3-mig-1g.10gb"
+python -m pytest -q -m e2e_model_inference inference_models/tests/e2e_platform_tests/test_vit_trt_profile.py
+```
+
+Run this on the full GPU with its own expectations, then on two equivalent
+slices with the same slice expectations. The test loads by model ID, checks
+the selected package directory and serving class, and makes a batch-one
+prediction. Passing an explicit `model_package_id` bypasses automatic hardware
+selection. A package explicitly built for same-compute-capability compatibility
+uses the compiler's wider device contract.
+
 ## Next Steps
 
 - [Load Models Locally](local-packages.md)
