@@ -20,6 +20,8 @@ Pretrained vision backbones that turn an image into a single feature vector, for
 
 Each model's `embedding_info` names its vector with a versioned feature definition: `dinov2-cls-token@v1` and `siglip2-pooler-output@v1`. Vectors with different feature definitions live in different spaces and must not be compared.
 
+On macOS, `siglip2/base-patch16-224` evaluates one image at a time with ONNX Runtime's default CoreML provider. Batch requests return the embeddings in input order.
+
 A package holds the graph and `preprocessor_config.json` of a pinned revision of its source repository, unchanged; the `source` field of its `embedding_config.json` records which. Until the models are published by a weights provider, load packages from a local directory.
 
 ## Supported Backends
