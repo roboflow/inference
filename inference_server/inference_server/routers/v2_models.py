@@ -1,10 +1,9 @@
 """v2 model endpoints — /v2/models/*"""
 
-from __future__ import annotations
-
 import asyncio
 import json
 import logging
+from types import SimpleNamespace
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request, Response
@@ -21,6 +20,10 @@ from inference_server.framework.registry import (
 )
 from inference_server.middlewares.model_load import record_model_load
 from inference_server.routing import has_capability_marker
+from inference_server.usage.request_hook import (
+    attribute_request_usage,
+    report_request_usage,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +40,10 @@ def _bearer_token(request: Request) -> str:
     return extract_bearer(request.headers.get("authorization", ""))
 
 
+def _usage_subject(request: Request) -> SimpleNamespace:
+    return SimpleNamespace(model_id=request.query_params.get("model_id") or None)
+
+
 def _unknown_model_response() -> Response:
     return error_response(404, "MODEL_NOT_FOUND", "unknown model_id")
 
@@ -47,12 +54,16 @@ def _unknown_model_response() -> Response:
 
 
 @router.post("/infer")
+@report_request_usage
 async def v2_infer(
     request: Request,
     api_key: str = Depends(_bearer_token),
     mm: Any = Depends(get_model_manager),
+    # The usage hook attributes the row to this and never reads the body.
+    inference_request: SimpleNamespace = Depends(_usage_subject),
 ) -> Response:
     """v2 model inference — structured JSON response with typed predictions."""
+    attribute_request_usage(request, api_key)
     dispatched = await handle_model_inference_request(request, mm)
     if dispatched is not None:
         return dispatched

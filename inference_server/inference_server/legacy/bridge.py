@@ -92,8 +92,13 @@ from inference_server.routing import (
     routed_instance,
     routing_key,
 )
+from inference_server.usage.model_calls import (
+    REGISTRY_TASK_TYPE_ALIASES,
+    legacy_task_type,
+)
+from inference_server.usage.model_calls import model_usage_details as _usage_details
+from inference_server.usage.model_calls import record_model_call
 from inference_server.usage.rows import (
-    MEGAPIXEL_BUCKET_UNKNOWN,
     USAGE_SCOPE,
     WORKFLOW_EXECUTION_SOURCE,
     add_megapixel_bucket,
@@ -390,38 +395,6 @@ _GAZE_REMOVED_MESSAGE = (
     "Roboflow if you require this capability."
 )
 
-_LEGACY_CORE_MODEL_DESCRIPTORS: dict[str, tuple[str, str]] = {
-    "clip": ("clip", "embedding"),
-    "depth-anything-v2": ("depth-anything-v2", "depth-estimation"),
-    "depth-anything-v3": ("depth-anything-v3", "depth-estimation"),
-    "doctr": ("doctr", "ocr"),
-    "easy_ocr": ("easy_ocr", "ocr"),
-    "grounding_dino": ("grounding-dino", "object-detection"),
-    "moondream2": ("moondream2", "llm"),
-    "owlv2": ("owlv2", "object-detection"),
-    "perception_encoder": ("perception_encoder", "embedding"),
-    "pp_ocr": ("pp_ocr", "ocr"),
-    "qwen3_5-0.8b": ("qwen3_5-0.8b", "lmm"),
-    "qwen3_5-2b": ("qwen3_5-2b", "lmm"),
-    "qwen3_5-4b": ("qwen3_5-4b", "lmm"),
-    "qwen3_8-27b": ("qwen3_8-27b", "lmm"),
-    "sam": ("sam", "unsupervised-segmentation"),
-    "sam2": ("sam2", "unsupervised-segmentation"),
-    "sam3": ("sam3", "unsupervised-segmentation"),
-    "smolvlm2": ("smolvlm-2.2b-instruct", "lmm"),
-    "trocr": ("trocr", "ocr"),
-    "yolo_world": ("yolo-world", "object-detection"),
-}
-
-_LEGACY_USAGE_TASK_TYPES = {
-    "multi-label-classification": "classification",
-    "open-vocabulary-object-detection": "object-detection",
-    "interactive-instance-segmentation": "unsupervised-segmentation",
-    "structured-ocr": "ocr",
-    "text-only-ocr": "ocr",
-    "vlm": "lmm",
-}
-
 _TASK_TYPE_BY_MRO = {
     "ObjectDetectionModel": "object-detection",
     "OWLv2HF": "open-vocabulary-object-detection",
@@ -491,22 +464,11 @@ _TASK_TYPE_BY_MRO = {
 
 _NO_HTTP_ROUTE = frozenset(["SAM2ForStream"])
 
-_LEGACY_TASK_TYPE_BY_MODEL_CLASS = {
-    "MoonDream2HF": "llm",
-    "SAMTorch": "unsupervised-segmentation",
-    "SAM2Torch": "unsupervised-segmentation",
-    "SAM3Torch": "unsupervised-segmentation",
-    "RFDetrForOrientedObjectDetectionONNX": "oriented-object-detection",
-    "RFDetrForOrientedObjectDetectionTRT": "oriented-object-detection",
-}
-
 _DEFAULT_ACTION_BY_TASK_TYPE = {
     "vlm": "prompt",
     "embedding": "embed_images",
     "interactive-instance-segmentation": "embed",
 }
-
-_REGISTRY_TASK_TYPE_ALIASES = {"obb-detection": "oriented-object-detection"}
 
 
 def is_pretrained_image_embedding_model(model_id: str) -> bool:
@@ -1536,7 +1498,7 @@ def _ensure_model_supported_on_this_deployment(
 def _apply_stat(route: Route, stat: Optional[ModelStat]) -> None:
     if stat is None:
         return
-    route.task_type = _REGISTRY_TASK_TYPE_ALIASES.get(stat.task_type, stat.task_type)
+    route.task_type = REGISTRY_TASK_TYPE_ALIASES.get(stat.task_type, stat.task_type)
     route.action = stat.default_action or route.action
     route.model_architecture = stat.model_architecture
     route.model_variant = stat.model_variant
@@ -1551,26 +1513,15 @@ def _record_model_invocation(
     model_durations: Optional[list[Optional[float]]],
     error: Optional[BaseException],
 ) -> None:
-    scope = USAGE_SCOPE.get()
-    if scope is None:
-        return
-
-    model_id = requested_model_id_for(route.registry_id)
-    present = [image for image in images if image is not None]
-    frames = max(1, len(present))
-    model_duration = execution_duration(
-        _model_duration(duration, model_durations, error)
-    )
-    record_model_usage(
-        scope,
-        model_id=model_id,
+    record_model_call(
+        route,
+        requested_model_id_for(route.registry_id),
         api_key=load_api_key_for(api_key),
-        frames=frames,
-        duration=model_duration,
-        details=_usage_details(route, resolve_roboflow_model_alias(model_id)),
-        megapixel_buckets=_megapixel_buckets(
-            route, images, frames, model_duration, model_durations
-        ),
+        image_sizes=[
+            None if image is None else (image.height, image.width) for image in images
+        ],
+        duration=duration,
+        model_durations=model_durations,
         error=error,
     )
 
@@ -1608,52 +1559,6 @@ def _record_image_load_failure(
     )
 
 
-def legacy_task_type(route: Route, model_id: str) -> str:
-    """Name the task type as the legacy server reports it.
-
-    Args:
-        route: Route of the loaded model.
-        model_id: Model id as requested.
-
-    Returns:
-        Legacy task type name.
-    """
-    family = resolve_roboflow_model_alias(model_id).partition("/")[0]
-    core = _LEGACY_CORE_MODEL_DESCRIPTORS.get(family)
-    if core is not None:
-        return core[1]
-    for class_name in [route.model_class_name, *route.model_mro_names]:
-        by_class = _LEGACY_TASK_TYPE_BY_MODEL_CLASS.get(class_name)
-        if by_class is not None:
-            return by_class
-    return _LEGACY_USAGE_TASK_TYPES.get(route.task_type, route.task_type)
-
-
-def _usage_details(route: Route, model_id: str) -> dict[str, Any]:
-    architecture = route.model_architecture
-    variant = route.model_variant
-    task_type = legacy_task_type(route, model_id)
-    family, _, suffix = model_id.partition("/")
-    core = _LEGACY_CORE_MODEL_DESCRIPTORS.get(family)
-    if core is not None:
-        architecture = core[0]
-        variant = suffix or None
-
-    details: dict[str, Any] = {}
-    if architecture:
-        details["model_architecture"] = architecture
-    if route.model_latency_ms is not None:
-        details["model_latency_ms"] = float(route.model_latency_ms)
-    if variant:
-        details["model_variant"] = variant
-    details["task_type"] = task_type
-    if route.input_height is not None and route.input_width is not None:
-        details["model_input_height"] = route.input_height
-        details["model_input_width"] = route.input_width
-
-    return details
-
-
 def _add_to_usage_call(
     images: list[Optional[ImagePayload]],
     model_durations: Optional[list[Optional[float]]],
@@ -1663,71 +1568,6 @@ def _add_to_usage_call(
         return
 
     call.add(images, model_durations)
-
-
-def _model_duration(
-    round_trip: float,
-    model_durations: Optional[list[Optional[float]]],
-    error: Optional[BaseException],
-) -> float:
-    if error is not None:
-        return round_trip
-    if not model_durations or any(value is None for value in model_durations):
-        return round_trip
-
-    total = float(sum(model_durations))
-
-    return total
-
-
-def _megapixel_buckets(
-    route: Route,
-    images: list[Optional[ImagePayload]],
-    frames: int,
-    duration: float,
-    model_durations: Optional[list[Optional[float]]],
-) -> dict[str, dict[str, Any]]:
-    buckets: dict[str, dict[str, Any]] = {}
-    present = [index for index, image in enumerate(images) if image is not None]
-    if not present:
-        add_megapixel_bucket(
-            buckets, MEGAPIXEL_BUCKET_UNKNOWN, frames=frames, duration=duration
-        )
-        return buckets
-    fixed = megapixel_bucket(route.input_height, route.input_width)
-    if fixed != MEGAPIXEL_BUCKET_UNKNOWN:
-        add_megapixel_bucket(buckets, fixed, frames=frames, duration=duration)
-        return buckets
-
-    weights = _duration_weights(present, model_durations)
-    for index, weight in zip(present, weights):
-        image = images[index]
-        add_megapixel_bucket(
-            buckets,
-            megapixel_bucket(image.height, image.width),
-            frames=1,
-            duration=duration * weight,
-        )
-
-    return buckets
-
-
-def _duration_weights(
-    present: list[int], model_durations: Optional[list[Optional[float]]]
-) -> list[float]:
-    even = [1.0 / len(present)] * len(present)
-    if not model_durations or len(model_durations) < len(present):
-        return even
-    measured = [model_durations[index] for index in present]
-    if any(value is None for value in measured):
-        return even
-    total = float(sum(measured))
-    if total <= 0:
-        return even
-
-    weights = [value / total for value in measured]
-
-    return weights
 
 
 def _apply_metadata(route: Route, entry: dict) -> None:

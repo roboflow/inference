@@ -21,6 +21,7 @@ from inference_server.framework.entities import (
     ModelInterfaceDescription,
 )
 from inference_server.framework.input_parsers import extract_images_and_params
+from inference_server.framework.model_stat import ModelStat
 from inference_server.framework.registry import _HANDLERS
 from inference_server.gateway import ModelManagerGateway
 from inference_server.routing import routing_key
@@ -61,14 +62,14 @@ def _mock_proxy():
 
 def _stat_returns(value):
     return patch(
-        "inference_server.framework.dispatch.stat_model_while_checking_auth",
-        new=AsyncMock(return_value=value),
+        "inference_server.framework.dispatch.stat_model_details_while_checking_auth",
+        new=AsyncMock(return_value=ModelStat(*value)),
     )
 
 
 def _stat_raises(exc):
     return patch(
-        "inference_server.framework.dispatch.stat_model_while_checking_auth",
+        "inference_server.framework.dispatch.stat_model_details_while_checking_auth",
         new=AsyncMock(side_effect=exc),
     )
 
