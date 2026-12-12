@@ -98,6 +98,10 @@
 
 ### Fixed
 
+- Added an opt-in RF-DETR ONNX attention rewrite for the CoreML MLProgram GPU
+  memory growth reported in #3302. Set
+  `INFERENCE_MODELS_COREML_KEY_SCALE_WORKAROUND=true` to try the temporary
+  workaround on affected Apple Silicon deployments.
 - OWLv2 (`OWLv2HF`) raises `ModelInputError` that names each text query longer than the text
   encoder limit (16 tokens for the released checkpoints). Such queries previously failed in the
   tokenizer with an unrelated tensor error.
