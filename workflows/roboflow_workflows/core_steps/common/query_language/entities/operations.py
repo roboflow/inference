@@ -1123,3 +1123,19 @@ class StatementGroup(BaseModel):
         ]
     ] = Field(min_items=1)
     operator: StatementsGroupsOperator = StatementsGroupsOperator.OR
+
+
+# These models name each other before they are defined, so pydantic would build their schemas on
+# first use. That build is not thread-safe: two requests that arrive together on a new server can
+# see a half-built schema. Build them here, while the import lock is held.
+for _model in (
+    DetectionsFilter,
+    SequenceApply,
+    OperationsChain,
+    StaticOperand,
+    DynamicOperand,
+    BinaryStatement,
+    UnaryStatement,
+    StatementGroup,
+):
+    _model.model_rebuild()
