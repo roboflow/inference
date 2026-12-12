@@ -255,6 +255,7 @@ class HFStreamingVideoBase(HFVideoModelBase):
                 frame=inputs.pixel_values[0],
                 reverse=False,
             )
+            self._release_old_frames(session)
             masks, object_ids = self._extract_masks_and_ids(
                 session=session,
                 model_outputs=model_outputs,
@@ -297,6 +298,7 @@ class HFStreamingVideoBase(HFVideoModelBase):
                 frame=inputs.pixel_values[0],
                 reverse=False,
             )
+            self._release_old_frames(session)
             masks, object_ids = self._extract_masks_and_ids(
                 session=session,
                 model_outputs=model_outputs,
@@ -307,6 +309,24 @@ class HFStreamingVideoBase(HFVideoModelBase):
     # ------------------------------------------------------------------
     # Internals
     # ------------------------------------------------------------------
+
+    def _release_old_frames(self, session: Any) -> None:
+        """Drop the frames of ``session`` that the model cannot read again.
+
+        A transformers session keeps every frame, so a long video runs out of
+        memory. The model reads the prompted frames and a window of recent ones.
+        """
+        next_frame = session.num_frames
+        # The session numbers the next frame by the number of keys: keep the key.
+        session.processed_frames[next_frame - 1] = None
+
+        config = self._model.config
+        window = max(config.num_maskmem, config.max_object_pointers_in_encoder)
+        expired_frame = next_frame - window
+        for outputs in session.output_dict_per_obj.values():
+            outputs["non_cond_frame_outputs"].pop(expired_frame, None)
+        for tracked_frames in session.frames_tracked_per_obj.values():
+            tracked_frames.pop(expired_frame, None)
 
     def _extract_masks_and_ids(
         self,

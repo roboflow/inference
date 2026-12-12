@@ -14,10 +14,11 @@ from inference.core.env import (
     DISABLED_INFERENCE_MODELS_BACKENDS,
     VALID_INFERENCE_MODELS_BACKENDS,
 )
+from inference.core.models.auto_model import AutoModel
 from inference.core.models.base import Model
 from inference.core.roboflow_api import get_extra_weights_provider_headers
 from inference.core.utils.image_utils import load_image_bgr
-from inference_models import AutoModel, PreProcessingOverrides
+from inference_models import PreProcessingOverrides
 from inference_models.entities import ImageDimensions
 from inference_models.models.florence2.florence2_hf import Florence2HF
 
