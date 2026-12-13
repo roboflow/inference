@@ -151,3 +151,25 @@ def test_path_like_id_is_not_probed_when_local_loading_is_off(monkeypatch, tmp_p
     exists.assert_not_called()
     path_exists.assert_not_called()
     assert kwargs["backend"] == _ALL_REQUESTED_BACKENDS
+
+
+def test_direct_load_does_not_forward_gpu_and_ipc_flags_to_from_pretrained(
+    monkeypatch,
+):
+    monkeypatch.setattr(cfg, "DISABLED_INFERENCE_MODELS_BACKENDS", set())
+    mm = ModelManager()
+    try:
+        with patch(_FROM_PRETRAINED, return_value=SimpleNamespace()) as fp:
+            mm.load(
+                "m-flags",
+                api_key="k",
+                use_gpu=True,
+                use_cuda_ipc=True,
+                model_package_id="pkg-1",
+            )
+    finally:
+        mm.shutdown()
+
+    assert fp.call_args.kwargs["model_package_id"] == "pkg-1"
+    assert "use_gpu" not in fp.call_args.kwargs
+    assert "use_cuda_ipc" not in fp.call_args.kwargs

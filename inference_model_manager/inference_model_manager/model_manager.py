@@ -88,24 +88,45 @@ def _normalized_future(future: Future, action_name: Optional[str]) -> Future:
         if done.cancelled():
             normalized.cancel()
             return
+        if not normalized.set_running_or_notify_cancel():
+            return
         error = done.exception()
         if error is not None:
             normalized.set_exception(error)
             return
         normalized.set_result(_normalize_raw_result(action_name, done.result()))
 
+    def _cancel_source(done: Future) -> None:
+        if done.cancelled():
+            future.cancel()
+
     future.add_done_callback(_copy)
+    normalized.add_done_callback(_cancel_source)
     return normalized
 
 
-def _retrieve_exception(future: "asyncio.Future") -> None:
-    if not future.cancelled():
-        future.exception()
+def _cancel_submitted_request(submitted: Future) -> None:
+    if not submitted.cancelled() and submitted.exception() is None:
+        submitted.result().cancel()
 
 
-def _release_inflight(semaphore: asyncio.Semaphore, task: "asyncio.Future") -> None:
-    semaphore.release()
-    _retrieve_exception(task)
+def _release_when_done(cleanup: contextlib.ExitStack, job: Future) -> None:
+    release = cleanup.pop_all()
+    job.add_done_callback(lambda _: release.close())
+
+
+def _release_permit(
+    loop: asyncio.AbstractEventLoop, semaphore: asyncio.Semaphore
+) -> None:
+    try:
+        running = asyncio.get_running_loop()
+    except RuntimeError:
+        running = None
+    if running is loop:
+        semaphore.release()
+    elif not loop.is_closed():
+        with contextlib.suppress(RuntimeError):
+            loop.call_soon_threadsafe(semaphore.release)
 
 
 def _serialize_remote_result(
@@ -134,9 +155,12 @@ def _remote_action(backend: Any, action: Optional[str]) -> Tuple[Optional[str], 
     return action_name, entry
 
 
-def _direct_backend_factory(model_id, api_key, *, manager, **kwargs):
+def _direct_backend_factory(
+    model_id, api_key, *, manager, use_gpu=None, use_cuda_ipc=None, **kwargs
+):
     from inference_model_manager.backends.direct import DirectBackend
 
+    del use_gpu, use_cuda_ipc
     kwargs.setdefault(
         "torchscript_state_global_lock", manager.torchscript_state_global_lock
     )
@@ -783,13 +807,21 @@ class ModelManager:
 
         if hasattr(backend, "submit_request"):
             raw_input = kwargs.pop("images", None)
-            result = self.submit(
-                model_id, action=action, raw_input=raw_input, **kwargs
-            ).result(timeout=cfg.INFERENCE_PROCESS_TIMEOUT_S)
+            future = self.submit(model_id, action=action, raw_input=raw_input, **kwargs)
+            try:
+                result = future.result(timeout=cfg.INFERENCE_PROCESS_TIMEOUT_S)
+            except TimeoutError:
+                future.cancel()
+                raise
             return _serialize_remote_result(backend, action, result, serialize)
 
+        model = backend.model
+        if model is None:
+            raise RuntimeError(
+                f"Backend '{model_id}' not accepting requests (state={backend.state})"
+            )
         # Resolve action (validates it exists, raises ValueError if not)
-        action_name, entry = resolve_action(backend.model, action)
+        action_name, entry = resolve_action(model, action)
         kwargs = apply_action_defaults(entry, kwargs)
 
         clock = [0.0]
@@ -802,10 +834,10 @@ class ModelManager:
                     kwargs, n_images = self._wire_marshal_inputs(backend, kwargs)
                 finally:
                     clock[0] += time.perf_counter() - decode_started
-                kwargs = with_decoded_color_format(backend.model, entry.method, kwargs)
+                kwargs = with_decoded_color_format(model, entry.method, kwargs)
 
             # Validate kwargs through registry (if entry exists)
-            kwargs = _get_registry().validate(backend.model, action_name, kwargs)
+            kwargs = _get_registry().validate(model, action_name, kwargs)
         except Exception:
             if measured:
                 timing["model_s"] = clock[0]
@@ -874,47 +906,32 @@ class ModelManager:
         Raises:
             KeyError: If model_id is not loaded.
             ValueError: If action is not supported by the model.
+            TimeoutError: If the call outlasts ``INFERENCE_PROCESS_TIMEOUT_S``.
         """
-        if cfg.INFERENCE_MAX_INFLIGHT_PER_MODEL <= 0:
+        async with asyncio.timeout(cfg.INFERENCE_PROCESS_TIMEOUT_S):
+            if cfg.INFERENCE_MAX_INFLIGHT_PER_MODEL <= 0:
+                return await self._process_async(
+                    model_id,
+                    action,
+                    serialize=serialize,
+                    wire_marshalling=wire_marshalling,
+                    timing=timing,
+                    **kwargs,
+                )
+
+            self._check_open()
+            semaphore = self._inflight_semaphore(model_id)
+            await semaphore.acquire()
+
             return await self._process_async(
                 model_id,
                 action,
                 serialize=serialize,
                 wire_marshalling=wire_marshalling,
                 timing=timing,
+                inflight_permit=semaphore,
                 **kwargs,
             )
-
-        self._check_open()
-        semaphore = self._inflight_semaphore(model_id)
-        await semaphore.acquire()
-        executor_jobs: List[Future] = []
-        try:
-            task = asyncio.ensure_future(
-                self._process_async(
-                    model_id,
-                    action,
-                    serialize=serialize,
-                    wire_marshalling=wire_marshalling,
-                    timing=timing,
-                    executor_jobs=executor_jobs,
-                    **kwargs,
-                )
-            )
-        except BaseException:
-            semaphore.release()
-            raise
-
-        task.add_done_callback(lambda done: _release_inflight(semaphore, done))
-        try:
-            result = await asyncio.shield(task)
-        except asyncio.CancelledError:
-            # Future.cancel() fails once the job runs, so a running job keeps its permit
-            if executor_jobs and executor_jobs[0].cancel():
-                await asyncio.wait([task])
-            raise
-
-        return result
 
     def _inflight_semaphore(self, model_id: str) -> asyncio.Semaphore:
         loop = asyncio.get_running_loop()
@@ -937,57 +954,61 @@ class ModelManager:
         serialize: bool = True,
         wire_marshalling: bool = False,
         timing: Optional[dict] = None,
-        executor_jobs: Optional[List[Future]] = None,
+        inflight_permit: Optional[asyncio.Semaphore] = None,
         **kwargs: Any,
     ) -> Any:
-        self._check_open()
         loop = asyncio.get_running_loop()
         context = contextvars.copy_context()
-        with self._pending_request(model_id):
+        with contextlib.ExitStack() as cleanup:
+            if inflight_permit is not None:
+                cleanup.callback(_release_permit, loop, inflight_permit)
+            self._check_open()
+            cleanup.enter_context(self._pending_request(model_id))
             backend, _ = self._admit(model_id, queued=True)
-            try:
-                if hasattr(backend, "submit_request"):
-                    raw_input = kwargs.pop("images", None)
-                    future = await loop.run_in_executor(
-                        self._executor,
-                        lambda: context.run(
-                            self.submit,
-                            model_id,
-                            action=action,
-                            raw_input=raw_input,
-                            **kwargs,
-                        ),
-                    )
-                    waiter = asyncio.wrap_future(future)
-                    waiter.add_done_callback(_retrieve_exception)
-                    result = await asyncio.wait_for(
-                        asyncio.shield(waiter), timeout=cfg.INFERENCE_PROCESS_TIMEOUT_S
-                    )
-                    return await loop.run_in_executor(
-                        self._executor,
-                        lambda: context.run(
-                            _serialize_remote_result, backend, action, result, serialize
-                        ),
-                    )
-                job = self._executor.submit(
+            cleanup.callback(self._release_queued_claim, model_id, backend)
+            if hasattr(backend, "submit_request"):
+                raw_input = kwargs.pop("images", None)
+                submitted = self._executor.submit(
                     lambda: context.run(
-                        self.process,
+                        self.submit,
                         model_id,
                         action=action,
-                        serialize=serialize,
-                        wire_marshalling=wire_marshalling,
-                        timing=timing,
+                        raw_input=raw_input,
                         **kwargs,
                     )
                 )
-                if executor_jobs is not None:
-                    executor_jobs.append(job)
+                try:
+                    future = await asyncio.wrap_future(submitted)
+                except asyncio.CancelledError:
+                    submitted.add_done_callback(_cancel_submitted_request)
+                    _release_when_done(cleanup, submitted)
+                    raise
+                result = await asyncio.wrap_future(future)
+                serialized = self._executor.submit(
+                    lambda: context.run(
+                        _serialize_remote_result, backend, action, result, serialize
+                    )
+                )
+                try:
+                    return await asyncio.wrap_future(serialized)
+                except asyncio.CancelledError:
+                    _release_when_done(cleanup, serialized)
+                    raise
+            job = self._executor.submit(
+                lambda: context.run(
+                    self.process,
+                    model_id,
+                    action=action,
+                    serialize=serialize,
+                    wire_marshalling=wire_marshalling,
+                    timing=timing,
+                    **kwargs,
+                )
+            )
+            _release_when_done(cleanup, job)
+            result = await asyncio.wrap_future(job)
 
-                result = await asyncio.wrap_future(job)
-
-                return result
-            finally:
-                self._release_queued_claim(model_id, backend)
+            return result
 
     def submit(
         self,
@@ -1025,18 +1046,19 @@ class ModelManager:
                 raw_input = kwargs.pop("images", None)
             validate = entry.validator if entry is not None else None
             future = backend.submit_request(
-                action=action, raw_input=raw_input, validate=validate, **kwargs
+                action=action_name, raw_input=raw_input, validate=validate, **kwargs
             )
             return _normalized_future(future, action_name)
 
         # Direct backend: validate sync, run in thread pool, record stats.
-        if not backend.is_accepting:
+        model = backend.model
+        if model is None or not backend.is_accepting:
             raise RuntimeError(
                 f"Backend '{model_id}' not accepting requests (state={backend.state})"
             )
-        action_name, entry = resolve_action(backend.model, action)
+        action_name, entry = resolve_action(model, action)
         kwargs = apply_action_defaults(entry, kwargs)
-        kwargs = _get_registry().validate(backend.model, action_name, kwargs)
+        kwargs = _get_registry().validate(model, action_name, kwargs)
 
         def _run():
             t0 = time.monotonic()
