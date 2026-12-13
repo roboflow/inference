@@ -428,6 +428,42 @@ def test_shutdown_waits_a_bounded_time_for_a_stuck_frame(pipeline, monkeypatch):
     assert [int(r.xyxy[0][0]) for r in reopened] == [3]
 
 
+def test_shutdown_does_not_hold_the_lock_while_waiting_for_a_stuck_frame(
+    pipeline, monkeypatch
+):
+    monkeypatch.setattr(cfg, "INFERENCE_PROCESS_TIMEOUT_S", 3.0)
+    pipeline.infer(image(), **ctx("a"))
+    pipeline.infer(image(), **ctx("b"))
+    shutdown = threading.Thread(target=pipeline.shutdown_pipeline)
+    shutdown.start()
+    try:
+        time.sleep(0.3)
+        acquired = pipeline._lock.acquire(timeout=1)
+        if acquired:
+            pipeline._lock.release()
+        assert shutdown.is_alive()
+        assert acquired
+    finally:
+        for future in pipeline.model.futures:
+            future.release.set()
+        shutdown.join(timeout=10)
+
+
+def test_flush_gives_up_on_a_never_finishing_frame_and_logs(
+    pipeline, monkeypatch, caplog
+):
+    monkeypatch.setattr(cfg, "INFERENCE_PROCESS_TIMEOUT_S", 0.2)
+    pipeline.infer(image(), **ctx("a"))
+    started = time.monotonic()
+
+    with caplog.at_level("WARNING"):
+        with pytest.raises(RuntimeError, match="Timed out"):
+            pipeline.flush()
+
+    assert time.monotonic() - started < 4
+    assert "stream pipeline" in caplog.text
+
+
 def test_infer_after_shutdown_is_pipelined_again_from_an_empty_pipeline(pipeline):
     model = pipeline.model
     pipeline.shutdown_pipeline()
