@@ -20,6 +20,7 @@ from inference.core.env import (
     API_KEY,
     AWS_ACCESS_KEY_ID,
     AWS_SECRET_ACCESS_KEY,
+    CLASSIFICATION_STRETCH_ANTIALIAS,
     CORE_MODEL_BUCKET,
     DISABLE_PREPROC_AUTO_ORIENT,
     DISK_CACHE_CLEANUP,
@@ -127,7 +128,8 @@ class RoboflowInferenceModel(Model):
     """Base Roboflow inference model."""
 
     # A "Stretch to" shrink of a numpy image uses PIL bilinear (stretch_antialiased) when the
-    # trainer of the model resized that way. Else it uses cv2 INTER_LINEAR.
+    # trainer of the model resized that way and CLASSIFICATION_STRETCH_ANTIALIAS is set.
+    # Else it uses cv2 INTER_LINEAR.
     antialias_stretch_shrink = False
 
     def __init__(
@@ -574,8 +576,10 @@ class RoboflowInferenceModel(Model):
         if self.resize_method == "Stretch to":
             if isinstance(preprocessed_image, np.ndarray):
                 size = (self.img_size_w, self.img_size_h)
-                if self.antialias_stretch_shrink and is_shrink(
-                    preprocessed_image, size
+                if (
+                    CLASSIFICATION_STRETCH_ANTIALIAS
+                    and self.antialias_stretch_shrink
+                    and is_shrink(preprocessed_image, size)
                 ):
                     resized = stretch_antialiased(preprocessed_image, size)
                 else:

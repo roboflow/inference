@@ -4,6 +4,9 @@ The classification trainers resize a PIL image with PIL bilinear (torchvision Re
 transformers ViT image processor). PIL bilinear widens its filter on a shrink. cv2 INTER_LINEAR
 reads only the four nearest pixels, so a large shrink drops thin lines. A ViT classifier of
 large images with thin lines lost 13 of 23 right answers to that difference.
+
+The PIL resize is opt-in: CLASSIFICATION_STRETCH_ANTIALIAS=True. With the default the
+resize stays cv2 INTER_LINEAR for every model.
 """
 
 import cv2
@@ -11,6 +14,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
+from inference.core.models import roboflow
 from inference.core.models.roboflow import RoboflowInferenceModel
 from inference.core.utils.preprocess import is_shrink, stretch_antialiased
 from inference.models.dinov3.dinov3_classification import DinoV3Classification
@@ -19,6 +23,11 @@ from inference.models.vit.vit_classification import VitClassification
 from inference.models.yolov8.yolov8_classification import YOLOv8Classification
 
 SIZE = (224, 224)
+
+
+@pytest.fixture
+def antialias_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(roboflow, "CLASSIFICATION_STRETCH_ANTIALIAS", True)
 
 
 def thin_line_image(width: int = 2213, height: int = 1572) -> np.ndarray:
@@ -58,7 +67,7 @@ def cv2_input(image: np.ndarray) -> np.ndarray:
 @pytest.mark.parametrize(
     "cls", [VitClassification, ResNetClassification, DinoV3Classification]
 )
-def test_a_classification_shrink_equals_the_trainer_resize(cls) -> None:
+def test_a_classification_shrink_equals_the_trainer_resize(cls, antialias_on) -> None:
     image = thin_line_image()
     img_in, img_dims = stretch_model(cls).preproc_image(image)
     assert img_dims == (1572, 2213)
@@ -72,15 +81,27 @@ def test_a_classification_shrink_equals_the_trainer_resize(cls) -> None:
 @pytest.mark.parametrize(
     "cls", [VitClassification, ResNetClassification, YOLOv8Classification]
 )
-def test_an_enlarge_gives_the_same_bytes_as_before(cls) -> None:
+def test_an_enlarge_gives_the_same_bytes_as_before(cls, antialias_on) -> None:
     image = thin_line_image(width=120, height=90)
     img_in, _ = stretch_model(cls).preproc_image(image)
     assert img_in.tobytes() == cv2_input(image).tobytes()
 
 
-def test_yolov8_classification_keeps_the_cv2_shrink() -> None:
+def test_yolov8_classification_keeps_the_cv2_shrink(antialias_on) -> None:
     image = thin_line_image()
     img_in, _ = stretch_model(YOLOv8Classification).preproc_image(image)
+    assert img_in.tobytes() == cv2_input(image).tobytes()
+
+
+@pytest.mark.parametrize(
+    "cls", [VitClassification, ResNetClassification, DinoV3Classification]
+)
+def test_with_the_flag_off_the_shrink_stays_cv2(
+    cls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(roboflow, "CLASSIFICATION_STRETCH_ANTIALIAS", False)
+    image = thin_line_image()
+    img_in, _ = stretch_model(cls).preproc_image(image)
     assert img_in.tobytes() == cv2_input(image).tobytes()
 
 
