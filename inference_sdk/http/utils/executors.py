@@ -473,7 +473,8 @@ async def execute_requests_packages_async(
     session cleanup. Errors during cancellation do not replace it.
 
     A slow failure can allow the entire batch to be sent and metered.
-    The concurrency cap limits only simultaneous requests.
+    The concurrency cap limits only simultaneous requests. Serial requests
+    each use a fresh session.
 
     Args:
         requests_data: The list of requests to execute.
@@ -487,6 +488,17 @@ async def execute_requests_packages_async(
         return []
 
     workers = max(1, max_concurrent_requests)
+    if workers == 1:
+        # Keep cookies and connection state local to each serial request.
+        responses = []
+        for request_data in requests_data:
+            batch = await make_parallel_requests_async(
+                requests_data=[request_data],
+                request_method=request_method,
+            )
+            responses.extend(batch)
+        return responses
+
     responses = await _execute_requests_rolling_async(
         requests_data=requests_data,
         request_method=request_method,

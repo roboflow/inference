@@ -1,7 +1,6 @@
 import asyncio
 import contextvars
 import threading
-import time
 from typing import Dict, List, Optional, Tuple
 from unittest.mock import MagicMock
 
@@ -83,34 +82,14 @@ def _join_worker(worker: threading.Thread, timeout: float = 10.0) -> None:
     assert not worker.is_alive()
 
 
-class _PendingTracker:
-    """Tracks submitted-but-unfinished futures for bounded-pending proofs."""
-
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self.outstanding = 0
-        self.max_outstanding = 0
-        self.submitted = 0
-
-    def record_submit(self, future) -> None:
-        with self._lock:
-            self.outstanding += 1
-            self.submitted += 1
-            self.max_outstanding = max(self.max_outstanding, self.outstanding)
-        future.add_done_callback(self._record_done)
-
-    def _record_done(self, _future) -> None:
-        with self._lock:
-            self.outstanding -= 1
-
-
 @pytest.mark.parametrize(("total", "cap"), [(9, 3), (4, 4), (3, 10)])
 def test_in_flight_and_pending_submissions_never_exceed_cap(
     monkeypatch: pytest.MonkeyPatch, total: int, cap: int
 ) -> None:
     # given
     expected = min(total, cap)
-    tracker = _PendingTracker()
+    submitted = []
+    window_full = threading.Event()
     release_all = threading.Event()
     active, max_active, lock = 0, 0, threading.Lock()
 
@@ -119,6 +98,8 @@ def test_in_flight_and_pending_submissions_never_exceed_cap(
         with lock:
             active += 1
             max_active = max(max_active, active)
+            if active == expected:
+                window_full.set()
         try:
             release_all.wait(timeout=15)
             return _ok_response(request_data.payload["index"])
@@ -128,27 +109,27 @@ def test_in_flight_and_pending_submissions_never_exceed_cap(
 
     class _TrackingExecutor(executors.ThreadPoolExecutor):
         def submit(self, fn, *args, **kwargs):
+            # Only the scheduler submits. Completion callbacks may lag behind done().
+            assert sum(not future.done() for future in submitted) < expected
             future = super().submit(fn, *args, **kwargs)
-            tracker.record_submit(future)
+            submitted.append(future)
             return future
 
     monkeypatch.setattr(executors, "make_request", fake_make_request)
     monkeypatch.setattr(executors, "ThreadPoolExecutor", _TrackingExecutor)
     outcome, worker = _start_sync_worker(_requests_data(total), cap)
 
-    # when - wait until the window is full, then release everything
-    deadline = time.monotonic() + 10
-    while tracker.max_outstanding < expected and time.monotonic() < deadline:
-        time.sleep(0.005)
-    release_all.set()
-    _join_worker(worker)
+    try:
+        reached_cap = window_full.wait(timeout=10)
+    finally:
+        release_all.set()
+        _join_worker(worker)
 
-    # then - this intentionally verifies bounded submission, not merely
-    # active concurrency: the tracker counts each future from submit() until
-    # it finishes, so max_outstanding == cap proves no more than cap futures
-    # were ever pending while submitted == total proves all work was admitted
-    assert tracker.max_outstanding == expected
-    assert tracker.submitted == total
+    if "error" in outcome:
+        raise outcome["error"]
+
+    assert reached_cap
+    assert len(submitted) == total
     assert max_active == expected
     assert len(outcome["result"]) == total
 
@@ -674,6 +655,29 @@ async def test_async_single_concurrency_runs_sequentially(
     # then
     assert result == [{"index": index} for index in range(total)]
     assert started == list(range(total))
+
+
+@pytest.mark.asyncio
+async def test_serial_async_requests_do_not_share_cookies(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sessions = []
+
+    async def fake_request(rd, request_method, session):
+        if sessions:
+            assert sessions[-1].closed
+        sessions.append(session)
+        assert not session.cookie_jar
+        session.cookie_jar.update_cookies({"display_pref": "compact"})
+        return 200, {"index": rd.payload["index"]}
+
+    monkeypatch.setattr(executors, "make_request_async", fake_request)
+    result = await _run_executor_with_watchdog(
+        _requests_data(2), max_concurrent_requests=1
+    )
+
+    assert result == [{"index": 0}, {"index": 1}]
+    assert all(session.closed for session in sessions)
 
 
 @pytest.mark.asyncio
