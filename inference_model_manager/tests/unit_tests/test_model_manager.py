@@ -32,6 +32,13 @@ from inference_model_manager.validators import validate_passthrough
 REQUEST_ID: contextvars.ContextVar = contextvars.ContextVar("request_id", default=None)
 
 
+@pytest.fixture(autouse=True)
+def _default_device_is_cpu(monkeypatch):
+    import inference_models.configuration as models_cfg
+
+    monkeypatch.setattr(models_cfg, "DEFAULT_DEVICE_STR", "cpu")
+
+
 class FakeModel:
     """Minimal model for unit tests. No base class needed."""
 
@@ -2444,6 +2451,240 @@ class TestMemoryPressureEviction:
 
         monkeypatch.setattr(cfg, "INFERENCE_MEMORY_FREE_THRESHOLD", 0.0)
         assert mm_mod._memory_pressure_detected() is False
+
+
+class _DeviceBackend(FakeBackend):
+    def __init__(self, model_id: str, device: str = "cpu", **kwargs):
+        super().__init__(model_id, **kwargs)
+        self._device = device
+
+    @property
+    def device(self) -> str:
+        return self._device
+
+
+def _patch_device_backends(manager: ModelManager, backends: Dict[str, Any]):
+    def fake_create(model_id, api_key, backend, device=None, **kwargs):
+        import inference_models.configuration as models_cfg
+
+        fb = _DeviceBackend(model_id, device=device or models_cfg.DEFAULT_DEVICE_STR)
+        backends[model_id] = fb
+        return fb
+
+    manager._create_backend = fake_create
+
+
+def _fake_cuda(monkeypatch, free_ratio_by_device: Dict[str, float]):
+    import torch
+
+    calls: List[Any] = []
+
+    def mem_get_info(device=None):
+        calls.append(device)
+        key = "cuda:0" if device is None else str(device)
+        return int(free_ratio_by_device[key] * 1000), 1000
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", mem_get_info)
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    return calls
+
+
+class TestPerDeviceMemoryPressure:
+    def test_pressure_is_read_on_the_requested_device(self, monkeypatch):
+        import inference_model_manager.configuration as cfg
+        import inference_model_manager.model_manager as mm_mod
+
+        monkeypatch.setattr(cfg, "INFERENCE_MEMORY_FREE_THRESHOLD", 0.1)
+        calls = _fake_cuda(monkeypatch, {"cuda:0": 0.5, "cuda:1": 0.01})
+
+        assert mm_mod._memory_pressure_detected("cuda:1") is True
+        assert calls and all(str(c) == "cuda:1" for c in calls)
+
+        calls.clear()
+        assert mm_mod._memory_pressure_detected("cuda:0") is False
+        assert calls and all(str(c) == "cuda:0" for c in calls)
+
+    def test_pressure_without_device_reads_the_current_device(self, monkeypatch):
+        import inference_model_manager.configuration as cfg
+        import inference_model_manager.model_manager as mm_mod
+
+        monkeypatch.setattr(cfg, "INFERENCE_MEMORY_FREE_THRESHOLD", 0.1)
+        calls = _fake_cuda(monkeypatch, {"cuda:0": 0.5, "cuda:1": 0.01})
+
+        assert mm_mod._memory_pressure_detected() is False
+        assert calls == [None]
+
+    def test_victims_are_taken_only_from_the_pressured_device(self, monkeypatch):
+        import inference_model_manager.configuration as cfg
+
+        monkeypatch.setattr(cfg, "INFERENCE_MAX_ACTIVE_MODELS", 0)
+        monkeypatch.setattr(cfg, "INFERENCE_UNSERVED_MODEL_GRACE_S", 0.0)
+        mm = ModelManager()
+        backends: dict = {}
+        _patch_device_backends(mm, backends)
+        for i, (name, device) in enumerate(
+            [("g0a", "cuda:0"), ("g1a", "cuda:1"), ("g0b", "cuda:0"), ("g1b", "cuda:1")]
+        ):
+            mm.load(name, api_key="", device=device)
+            backends[name].last_used_ts = float(i)
+
+        victims = mm._select_and_pop_victims(
+            incoming="new", pressure=True, count=3, device="cuda:1"
+        )
+
+        assert sorted(victim for victim, _, _ in victims) == ["g1a", "g1b"]
+        assert set(mm.loaded_models) == {"g0a", "g0b"}
+
+    def test_model_keeps_the_device_resolved_when_it_was_loaded(self, monkeypatch):
+        import torch
+
+        import inference_model_manager.configuration as cfg
+
+        monkeypatch.setattr(cfg, "INFERENCE_MAX_ACTIVE_MODELS", 0)
+        monkeypatch.setattr(cfg, "INFERENCE_UNSERVED_MODEL_GRACE_S", 0.0)
+        monkeypatch.setattr(cfg, "INFERENCE_MEMORY_FREE_THRESHOLD", 0.0)
+        _fake_cuda(monkeypatch, {"cuda:0": 0.5, "cuda:1": 0.5})
+        current = [0]
+        monkeypatch.setattr(torch.cuda, "current_device", lambda: current[0])
+        mm = ModelManager()
+        backends: dict = {}
+        _patch_device_backends(mm, backends)
+        for i, (name, current_device) in enumerate([("first", 0), ("second", 1)]):
+            current[0] = current_device
+            mm.load(name, api_key="", device="cuda")
+            backends[name].last_used_ts = float(i)
+        current[0] = 1
+
+        victims = mm._select_and_pop_victims(
+            incoming="new", pressure=True, count=3, device="cuda:1"
+        )
+
+        assert [victim for victim, _, _ in victims] == ["second"]
+        assert set(mm.loaded_models) == {"first"}
+
+    def test_unloaded_model_leaves_no_device_record(self):
+        mm = ModelManager()
+        _patch_device_backends(mm, {})
+        mm.load("a", api_key="", device="cuda:1")
+        assert mm._device_keys == {"a": "cuda:1"}
+
+        mm.unload("a")
+
+        assert mm._device_keys == {}
+
+    def test_load_without_device_checks_the_default_device(self, monkeypatch):
+        import inference_model_manager.configuration as cfg
+        import inference_models.configuration as models_cfg
+
+        monkeypatch.setattr(models_cfg, "DEFAULT_DEVICE_STR", "cuda:1")
+        monkeypatch.setattr(cfg, "INFERENCE_MAX_ACTIVE_MODELS", 0)
+        monkeypatch.setattr(cfg, "INFERENCE_UNSERVED_MODEL_GRACE_S", 0.0)
+        monkeypatch.setattr(cfg, "INFERENCE_MEMORY_FREE_THRESHOLD", 0.0)
+        calls = _fake_cuda(monkeypatch, {"cuda:0": 0.5, "cuda:1": 0.01})
+        mm = ModelManager()
+        backends: dict = {}
+        _patch_device_backends(mm, backends)
+        mm.load("g0a", api_key="", device="cuda:0")
+        mm.load("g1a", api_key="", device="cuda:1")
+        backends["g0a"].last_used_ts = 2.0
+        backends["g1a"].last_used_ts = 1.0
+        monkeypatch.setattr(cfg, "INFERENCE_MEMORY_FREE_THRESHOLD", 0.1)
+        calls.clear()
+
+        mm.load("new", api_key="")
+
+        assert backends["g1a"]._unloaded is True
+        assert backends["g0a"]._unloaded is False
+        assert {str(c) for c in calls} == {"cuda:1"}
+
+    def test_pressured_device_without_models_still_trims_the_global_cap(
+        self, monkeypatch
+    ):
+        import inference_model_manager.configuration as cfg
+
+        monkeypatch.setattr(cfg, "INFERENCE_MAX_ACTIVE_MODELS", 2)
+        monkeypatch.setattr(cfg, "INFERENCE_UNSERVED_MODEL_GRACE_S", 0.0)
+        mm = ModelManager()
+        backends: dict = {}
+        _patch_device_backends(mm, backends)
+        for i, name in enumerate(["g0a", "g0b"]):
+            mm.load(name, api_key="", device="cuda:0")
+            backends[name].last_used_ts = float(i)
+
+        victims = mm._select_and_pop_victims(
+            incoming="new", pressure=True, count=3, device="cuda:1"
+        )
+
+        assert [victim for victim, _, _ in victims] == ["g0a"]
+        assert set(mm.loaded_models) == {"g0b"}
+
+    def test_pressured_device_without_models_and_no_cap_evicts_nothing(
+        self, monkeypatch
+    ):
+        import inference_model_manager.configuration as cfg
+
+        monkeypatch.setattr(cfg, "INFERENCE_MAX_ACTIVE_MODELS", 0)
+        mm = ModelManager()
+        backends: dict = {}
+        _patch_device_backends(mm, backends)
+        mm.load("g0a", api_key="", device="cuda:0")
+
+        victims = mm._select_and_pop_victims(
+            incoming="new", pressure=True, count=3, device="cuda:1"
+        )
+
+        assert victims == []
+        assert set(mm.loaded_models) == {"g0a"}
+
+    def test_load_on_a_device_evicts_only_models_of_that_device(self, monkeypatch):
+        import inference_model_manager.configuration as cfg
+
+        monkeypatch.setattr(cfg, "INFERENCE_MAX_ACTIVE_MODELS", 0)
+        monkeypatch.setattr(cfg, "INFERENCE_MEMORY_FREE_THRESHOLD", 0.1)
+        calls = _fake_cuda(monkeypatch, {"cuda:0": 0.5, "cuda:1": 0.01})
+        mm = ModelManager()
+        backends: dict = {}
+        _patch_device_backends(mm, backends)
+        for name, device in [
+            ("g0a", "cuda:0"),
+            ("g1a", "cuda:1"),
+            ("g0b", "cuda:0"),
+        ]:
+            monkeypatch.setattr(cfg, "INFERENCE_MEMORY_FREE_THRESHOLD", 0.0)
+            mm.load(name, api_key="", device=device)
+        monkeypatch.setattr(cfg, "INFERENCE_MEMORY_FREE_THRESHOLD", 0.1)
+        calls.clear()
+        backends["g1a"].last_used_ts = 1.0
+        backends["g0a"].last_used_ts = 2.0
+        backends["g0b"].last_used_ts = 3.0
+
+        mm.load("new", api_key="", device="cuda:1")
+
+        assert backends["g1a"]._unloaded is True
+        assert backends["g0a"]._unloaded is False
+        assert backends["g0b"]._unloaded is False
+        assert {"g0a", "g0b", "new"} <= set(mm.loaded_models)
+        assert {str(c) for c in calls} == {"cuda:1"}
+
+    def test_cpu_only_load_reads_pressure_without_device(self, monkeypatch):
+        import inference_model_manager.model_manager as mm_mod
+
+        seen: list = []
+
+        def detect(*args, **kwargs):
+            seen.append((args, kwargs))
+            return False
+
+        monkeypatch.setattr(mm_mod, "_memory_pressure_detected", detect)
+        mm = ModelManager()
+        _patch_device_backends(mm, {})
+
+        mm.load("a", api_key="")
+        mm.load("b", api_key="", device="cpu")
+
+        assert seen and all(call == ((), {}) for call in seen)
 
 
 def _occupy_executor(manager: ModelManager) -> threading.Event:

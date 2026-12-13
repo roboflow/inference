@@ -127,6 +127,10 @@ class RecommendedParameters(BaseModel):
     per_class_confidence: Optional[Dict[str, float]] = None
 
 
+def _ceil_div(numerator: int, denominator: int) -> int:
+    return -(-numerator // denominator)
+
+
 class MemoryProfile(BaseModel):
     model_config = ConfigDict(
         frozen=True,
@@ -141,10 +145,20 @@ class MemoryProfile(BaseModel):
         if not self.peak_vram_mb:
             return None
         keys = sorted(self.peak_vram_mb)
-        for key in keys:
-            if key >= batch_size:
-                return self.peak_vram_mb[key]
-        return self.peak_vram_mb[keys[-1]]
+        values = self.peak_vram_mb
+        if batch_size > keys[-1]:
+            last = keys[-1]
+            if len(keys) == 1:
+                if last <= 0:
+                    return values[last]
+                return _ceil_div(values[last] * batch_size, last)
+            previous = keys[-2]
+            extra = _ceil_div(
+                (values[last] - values[previous]) * (batch_size - last),
+                last - previous,
+            )
+            return values[last] + max(extra, 0)
+        return values[next(key for key in keys if key >= batch_size)]
 
 
 @dataclass(frozen=True)

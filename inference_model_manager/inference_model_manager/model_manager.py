@@ -45,7 +45,32 @@ def _try_release_cuda_memory() -> None:
         logger.warning("CUDA cache release after unload failed", exc_info=True)
 
 
-def _memory_pressure_detected() -> bool:
+def _cuda_device_key(device: Optional[str]) -> Optional[str]:
+    if not device or not str(device).startswith("cuda"):
+        return None
+    device = str(device)
+    if ":" in device:
+        return device
+    try:
+        import torch
+
+        return f"cuda:{torch.cuda.current_device()}"
+    except Exception:
+        return "cuda:0"
+
+
+def _effective_device_key(device: Optional[str]) -> Optional[str]:
+    if not device:
+        try:
+            from inference_models.configuration import DEFAULT_DEVICE_STR
+
+            device = DEFAULT_DEVICE_STR
+        except Exception:
+            return None
+    return _cuda_device_key(device)
+
+
+def _memory_pressure_detected(device: Optional[str] = None) -> bool:
     threshold = cfg.INFERENCE_MEMORY_FREE_THRESHOLD
     if not threshold:
         return False
@@ -54,11 +79,12 @@ def _memory_pressure_detected() -> bool:
 
         if not torch.cuda.is_available():
             return False
-        free, total = torch.cuda.mem_get_info()
+        mem_args = () if device is None else (device,)
+        free, total = torch.cuda.mem_get_info(*mem_args)
         if free / total >= threshold:
             return False
         torch.cuda.empty_cache()
-        free, total = torch.cuda.mem_get_info()
+        free, total = torch.cuda.mem_get_info(*mem_args)
         return free / total < threshold
     except Exception:
         logger.warning("GPU memory pressure check failed", exc_info=True)
@@ -235,9 +261,11 @@ class _BackendRegistry(MutableMapping[str, Backend]):
         loaded_ts: Dict[str, float],
         awaiting_first_request: Dict[str, int],
         lock: threading.RLock,
+        device_keys: Dict[str, str],
     ) -> None:
         self._data: Dict[str, Backend] = {}
         self._loaded_ts = loaded_ts
+        self._device_keys = device_keys
         self._awaiting_first_request = awaiting_first_request
         self._lock = lock
 
@@ -256,6 +284,7 @@ class _BackendRegistry(MutableMapping[str, Backend]):
             del self._data[model_id]
             self._loaded_ts.pop(model_id, None)
             self._awaiting_first_request.pop(model_id, None)
+            self._device_keys.pop(model_id, None)
 
     def pop(self, model_id: str, *args):
         with self._lock:
@@ -270,6 +299,7 @@ class _BackendRegistry(MutableMapping[str, Backend]):
             self._data.clear()
             self._loaded_ts.clear()
             self._awaiting_first_request.clear()
+            self._device_keys.clear()
 
     def __iter__(self) -> Iterator[str]:
         return iter(self._data)
@@ -308,8 +338,12 @@ class ModelManager:
         self._lifecycle_lock = threading.RLock()
         self._loaded_ts: Dict[str, float] = {}
         self._awaiting_first_request: Dict[str, int] = {}
+        self._device_keys: Dict[str, str] = {}
         self._backends = _BackendRegistry(
-            self._loaded_ts, self._awaiting_first_request, self._lifecycle_lock
+            self._loaded_ts,
+            self._awaiting_first_request,
+            self._lifecycle_lock,
+            self._device_keys,
         )
         self.torchscript_state_global_lock = threading.Lock()
         # model_ids reserved by an in-progress load (built outside the lock)
@@ -396,7 +430,11 @@ class ModelManager:
         )
 
         try:
-            self._evict_for_capacity(incoming=model_id)
+            requested_device = _effective_device_key(device)
+            self._evict_for_capacity(
+                incoming=model_id,
+                **({} if requested_device is None else {"device": requested_device}),
+            )
             b = self._create_backend(
                 model_id=load_target,
                 api_key=api_key,
@@ -407,6 +445,12 @@ class ModelManager:
                 batch_max_size=batch_max_size,
                 batch_max_delay_ms=batch_max_delay_ms,
                 **kwargs,
+            )
+            backend_device = str(b.device or "")
+            loaded_device = (
+                requested_device or _cuda_device_key(backend_device)
+                if backend_device == "cuda"
+                else _cuda_device_key(backend_device)
             )
             # Register model class in registry for action dispatch + serialization.
             from inference_model_manager.registry_defaults import (
@@ -422,6 +466,8 @@ class ModelManager:
                 lazy_register_by_names(b._model_mro_names)
             with self._lifecycle_lock:
                 self._backends[model_id] = b
+                if loaded_device is not None:
+                    self._device_keys[model_id] = loaded_device
                 if pinned:
                     self._pinned.add(model_id)
         finally:
@@ -440,7 +486,11 @@ class ModelManager:
             b.device,
         )
 
-        self._evict_for_capacity(incoming=model_id, load_finished=True)
+        self._evict_for_capacity(
+            incoming=model_id,
+            load_finished=True,
+            **({} if loaded_device is None else {"device": loaded_device}),
+        )
 
     @property
     def executor(self) -> ThreadPoolExecutor:
@@ -540,15 +590,24 @@ class ModelManager:
             self._pinned.add(model_id)
 
     def _evict_for_capacity(
-        self, incoming: str, *, load_finished: bool = False
+        self,
+        incoming: str,
+        *,
+        load_finished: bool = False,
+        device: Optional[str] = None,
     ) -> None:
         while True:
-            pressure = _memory_pressure_detected()
+            pressure = (
+                _memory_pressure_detected()
+                if device is None
+                else _memory_pressure_detected(device)
+            )
             popped = self._select_and_pop_victims(
                 incoming=incoming,
                 pressure=pressure,
                 count=3 if pressure else 1,
                 load_finished=load_finished,
+                device=device,
             )
             if popped is None:
                 return
@@ -588,7 +647,13 @@ class ModelManager:
             gc.collect()
 
     def _select_and_pop_victims(
-        self, incoming: str, pressure: bool, count: int, *, load_finished: bool = False
+        self,
+        incoming: str,
+        pressure: bool,
+        count: int,
+        *,
+        load_finished: bool = False,
+        device: Optional[str] = None,
     ) -> Optional[List[Tuple[str, Backend, Optional["StreamPipelinedModel"]]]]:
         """Atomically decide whether eviction is needed and, if so, remove the
         victims from ``_backends`` in the same lock acquisition used to select
@@ -631,17 +696,34 @@ class ModelManager:
             over_capacity = max_active > 0 and total_reserved > max_active
             if not over_capacity and not pressure:
                 return None
-            pool = sorted(
-                (
-                    max(
-                        getattr(b, "last_used_ts", None) or 0.0,
-                        self._loaded_ts.get(mid, 0.0),
-                    ),
-                    mid,
+
+            def _pool(only_device: Optional[str]):
+                return sorted(
+                    (
+                        max(
+                            getattr(b, "last_used_ts", None) or 0.0,
+                            self._loaded_ts.get(mid, 0.0),
+                        ),
+                        mid,
+                    )
+                    for mid, b in self._backends.items()
+                    if mid != incoming
+                    and mid not in self._pinned
+                    and (
+                        only_device is None
+                        or (
+                            self._device_keys.get(mid)
+                            or _cuda_device_key(getattr(b, "device", None))
+                        )
+                        == only_device
+                    )
                 )
-                for mid, b in self._backends.items()
-                if mid != incoming and mid not in self._pinned
-            )
+
+            pool = _pool(device if pressure else None)
+            if pressure and device is not None and not pool and over_capacity:
+                pressure = False
+                count = 1
+                pool = _pool(None)
             now = time.monotonic()
             busy = {
                 mid
