@@ -3,6 +3,7 @@ from typing import Dict, Tuple
 
 import cv2
 import numpy as np
+from PIL import Image
 from skimage.exposure import rescale_intensity
 
 from inference.core.env import (
@@ -248,6 +249,41 @@ def downscale_image_keeping_aspect_ratio(
     if image.shape[0] <= desired_size[1] and image.shape[1] <= desired_size[0]:
         return image
     return resize_image_keeping_aspect_ratio(image=image, desired_size=desired_size)
+
+
+def is_shrink(image: np.ndarray, size: Tuple[int, int]) -> bool:
+    """True when a stretch of image to size (width, height) makes either side smaller."""
+    return size[0] < image.shape[1] or size[1] < image.shape[0]
+
+
+def stretch_antialiased(image: np.ndarray, size: Tuple[int, int]) -> np.ndarray:
+    """
+    Stretch an image to size (width, height) with PIL bilinear, as float32.
+
+    PIL bilinear widens its filter on a shrink, so thin lines stay in the result. This is the
+    resize of the classification trainers: torchvision Resize and the transformers image
+    processors both resize a PIL image with PIL bilinear. cv2 INTER_LINEAR reads only the four
+    nearest pixels, so a large shrink drops thin lines that the model saw in training.
+    """
+    width, height = size
+    if image.dtype == np.uint8 and image.ndim == 3 and image.shape[2] == 3:
+        resized = Image.fromarray(image).resize(
+            (width, height), Image.Resampling.BILINEAR
+        )
+        return np.asarray(resized, dtype=np.float32)
+    planes = image[..., None] if image.ndim == 2 else image
+    resized = np.stack(
+        [
+            np.asarray(
+                Image.fromarray(
+                    np.ascontiguousarray(planes[..., c], dtype=np.float32)
+                ).resize((width, height), Image.Resampling.BILINEAR)
+            )
+            for c in range(planes.shape[2])
+        ],
+        axis=-1,
+    )
+    return resized[..., 0] if image.ndim == 2 else resized
 
 
 def resize_image_keeping_aspect_ratio(

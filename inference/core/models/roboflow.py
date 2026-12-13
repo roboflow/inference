@@ -81,7 +81,12 @@ from inference.core.roboflow_api import (
 from inference.core.telemetry import set_span_attribute, start_span
 from inference.core.utils.image_utils import load_image
 from inference.core.utils.onnx import get_onnxruntime_execution_providers
-from inference.core.utils.preprocess import letterbox_image, prepare
+from inference.core.utils.preprocess import (
+    is_shrink,
+    letterbox_image,
+    prepare,
+    stretch_antialiased,
+)
 from inference.core.utils.roboflow import get_model_id_chunks
 from inference.core.utils.visualisation import draw_detection_predictions
 from inference.models.aliases import resolve_roboflow_model_alias
@@ -120,6 +125,10 @@ DEFAULT_COLOR_PALETTE = [
 
 class RoboflowInferenceModel(Model):
     """Base Roboflow inference model."""
+
+    # A "Stretch to" shrink of a numpy image uses PIL bilinear (stretch_antialiased) when the
+    # trainer of the model resized that way. Else it uses cv2 INTER_LINEAR.
+    antialias_stretch_shrink = False
 
     def __init__(
         self,
@@ -564,11 +573,14 @@ class RoboflowInferenceModel(Model):
             )
         if self.resize_method == "Stretch to":
             if isinstance(preprocessed_image, np.ndarray):
-                preprocessed_image = preprocessed_image.astype(np.float32)
-                resized = cv2.resize(
-                    preprocessed_image,
-                    (self.img_size_w, self.img_size_h),
-                )
+                size = (self.img_size_w, self.img_size_h)
+                if self.antialias_stretch_shrink and is_shrink(
+                    preprocessed_image, size
+                ):
+                    resized = stretch_antialiased(preprocessed_image, size)
+                else:
+                    preprocessed_image = preprocessed_image.astype(np.float32)
+                    resized = cv2.resize(preprocessed_image, size)
             elif USE_PYTORCH_FOR_PREPROCESSING:
                 resized = torch.nn.functional.interpolate(
                     preprocessed_image,
