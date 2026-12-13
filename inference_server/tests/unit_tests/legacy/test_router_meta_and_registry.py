@@ -644,7 +644,7 @@ def test_model_kept_after_canonical_row_removal_serves_alias_and_canonical(
     assert gw.fresh_loads == ["coco/3"]
 
 
-def test_remove_when_only_aliases_were_requested_changes_nothing(
+def test_remove_when_only_aliases_were_requested_unloads_the_model(
     legacy_client, fake_stat
 ):
     fake_stat["coco/3"] = ("object-detection", "infer")
@@ -654,10 +654,44 @@ def test_remove_when_only_aliases_were_requested_changes_nothing(
 
     body = c.post("/model/remove", json={"model_id": "yolov8n-640"}).json()
 
-    assert _registry_rows(body) == [
-        ("yolov8n-640", ["coco/3"], ["/infer/object_detection"])
+    assert _registry_rows(body) == []
+    assert _unloads(gw) == [("unload", "coco/3")]
+
+
+class _FailingUnloadGateway(FakeGateway):
+    def __init__(self, failing, **kwargs):
+        super().__init__(**kwargs)
+        self.failing = failing
+
+    async def unload(self, model_id):
+        if model_id not in self.failing:
+            return await super().unload(model_id)
+
+        self.calls.append(("unload", model_id))
+        return ("error", 5)
+
+
+def test_failed_unload_answers_an_error_and_keeps_the_model_listed(
+    legacy_client, fake_stat
+):
+    fake_stat["ds/1"] = ("object-detection", "infer")
+    fake_stat["ds/2"] = ("object-detection", "infer")
+    gw = _FailingUnloadGateway({"ds/1"})
+    c = legacy_client(gw)
+    c.post("/model/add", json={"model_id": "ds/1", "api_key": "k"})
+    c.post("/model/add", json={"model_id": "ds/2", "api_key": "k"})
+
+    removed = c.post("/model/remove", json={"model_id": "ds/1"})
+    cleared = c.post("/model/clear")
+
+    assert removed.status_code == 500
+    assert removed.json() == {"message": "Internal error."}
+    assert cleared.status_code == 500
+    assert cleared.json() == {"message": "Internal error."}
+    assert _unloads(gw) == [("unload", "ds/1"), ("unload", "ds/1"), ("unload", "ds/2")]
+    assert _registry_rows(c.get("/model/registry").json()) == [
+        ("ds/1", [], ["/model/add"])
     ]
-    assert _unloads(gw) == []
 
 
 def test_remove_by_canonical_unloads_a_model_requested_only_canonically(

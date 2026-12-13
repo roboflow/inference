@@ -40,7 +40,7 @@ from inference_server.legacy.bridge import (
     resolved_model_for,
 )
 from inference_server.legacy.common import ImagePayload
-from inference_server.legacy.errors import LegacyHTTPError
+from inference_server.legacy.errors import LegacyHTTPError, legacy_error_response
 from inference_server.legacy.load_failures import (
     ModelLoadFailedError,
     load_failure_error,
@@ -3146,3 +3146,98 @@ def test_sync_bridge_runs_flush_and_shutdown_through_the_loop(fake_stat, server_
         ("flush_model_stream_pipeline", "seg/1"),
         ("shutdown_model_stream_pipeline", "seg/1"),
     ]
+
+
+class _FailingUnloadGateway(FakeGateway):
+    def __init__(self, failing, **kwargs):
+        super().__init__(**kwargs)
+        self.failing = failing
+
+    async def unload(self, model_id):
+        if model_id not in self.failing:
+            return await super().unload(model_id)
+
+        self.calls.append(("unload", model_id))
+        return ("error", 5)
+
+
+@pytest.mark.asyncio
+async def test_unload_all_unloads_the_rest_and_keeps_the_model_that_failed(
+    fake_stat,
+):
+    fake_stat["ds/1"] = ("object-detection", "infer")
+    fake_stat["ds/2"] = ("object-detection", "infer")
+    gw = _FailingUnloadGateway({"ds/1"})
+    bridge = LegacyModelBridge(gw)
+    await bridge.resolve("ds/1", None)
+    await bridge.resolve("ds/2", None)
+
+    with pytest.raises(LegacyHTTPError) as raised:
+        await bridge.unload_all()
+
+    assert raised.value.status_code == 500
+    assert [call for call in gw.calls if call[0] == "unload"] == [
+        ("unload", "ds/1"),
+        ("unload", "ds/2"),
+    ]
+    assert "ds/1" in bridge and "ds/2" not in bridge
+    assert set(bridge._routes) == {"ds/1"}
+
+
+def test_loop_bridge_cancels_the_coroutine_when_the_wait_times_out(server_loop):
+    loop, _ = server_loop
+    cancelled = threading.Event()
+
+    async def _never_finishes():
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    with pytest.raises(asyncio.TimeoutError) as raised:
+        LoopBridge(loop).run(_never_finishes(), 0.05)
+
+    assert legacy_error_response(raised.value).status_code == 504
+    assert cancelled.wait(5)
+
+
+@pytest.mark.asyncio
+async def test_routes_keep_only_the_most_recently_resolved_models(
+    fake_stat, monkeypatch
+):
+    monkeypatch.setattr(bridge_mod, "_MAX_ROUTES", 2)
+    for model_id in ("ds/1", "ds/2", "ds/3"):
+        fake_stat[model_id] = ("object-detection", "infer")
+    bridge = LegacyModelBridge(FakeGateway())
+    await bridge.resolve("ds/1", None)
+    await bridge.resolve("ds/2", None)
+    await bridge.resolve("ds/1", None)
+
+    await bridge.resolve("ds/3", None)
+
+    assert set(bridge._routes) == {"ds/1", "ds/3"}
+
+    await bridge.unload("ds/3")
+
+    assert set(bridge._routes) == {"ds/1"}
+
+
+@pytest.mark.asyncio
+async def test_route_with_rows_of_a_resident_model_outlives_the_route_bound(
+    fake_stat, monkeypatch
+):
+    monkeypatch.setattr(bridge_mod, "_MAX_ROUTES", 2)
+    for model_id in ("coco/3", "ds/1", "ds/2", "ds/3"):
+        fake_stat[model_id] = ("object-detection", "infer")
+    gw = FakeGateway()
+    bridge = LegacyModelBridge(gw)
+    await _recorded_resolve(bridge, "yolov8n-640", "/p1")
+    await _recorded_resolve(bridge, "coco/3", "/p2")
+    for model_id in ("ds/1", "ds/2", "ds/3"):
+        await bridge.resolve(model_id, None)
+
+    await bridge.remove("coco/3")
+
+    assert _rows(await bridge.describe()) == {"yolov8n-640": (["/p1"], [])}
+    assert [call for call in gw.calls if call[0] == "unload"] == []
