@@ -40,7 +40,7 @@ import hashlib
 import os
 import re
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -169,6 +169,7 @@ class AdapterManager:
         api_key: Optional[str] = None,
         weights_provider_extra_headers: Optional[Dict[str, str]] = None,
         allow_untrusted_packages: bool = False,
+        model_package_id: Optional[str] = None,
     ) -> str:
         """Resolves `model_id` to the name it is served under in vLLM.
 
@@ -197,6 +198,8 @@ class AdapterManager:
                 fetch.
             allow_untrusted_packages: Whether HF packages from an untrusted
                 source may be selected.
+            model_package_id: When set, only the package with this id is
+                considered.
 
         Returns:
             The served model name (base name or adapter slug).
@@ -226,6 +229,15 @@ class AdapterManager:
                 provider="roboflow",
                 api_key=api_key,
                 weights_provider_extra_headers=weights_provider_extra_headers,
+            )
+        if model_package_id is not None:
+            metadata = replace(
+                metadata,
+                model_packages=[
+                    package
+                    for package in metadata.model_packages
+                    if package.package_id == model_package_id
+                ],
             )
         if (
             not (metadata.model_architecture or "")

@@ -1,15 +1,20 @@
 import importlib
 import warnings
+from dataclasses import replace
 from pathlib import Path
 from typing import List
 from unittest import mock
 from unittest.mock import MagicMock
 
+import numpy as np
 import pytest
 
 from inference_models import _offline, configuration
 from inference_models.errors import InvalidEnvVariable, ModelRetrievalError
 from inference_models.models.auto_loaders import core
+from inference_models.models.auto_loaders.access_manager import (
+    LiberalModelAccessManager,
+)
 from inference_models.models.auto_loaders.entities import BackendType
 from inference_models.models.auto_loaders.models_registry import (
     REGISTERED_MODELS,
@@ -20,7 +25,10 @@ from inference_models.models.vllm_proxy import qwen3_5_vllm as qwen3_5_vllm_modu
 from inference_models.models.vllm_proxy import qwen3_8_vllm as qwen3_8_vllm_module
 from inference_models.models.vllm_proxy import qwen3vl_vllm as qwen3vl_vllm_module
 from inference_models.models.vllm_proxy.adapter_manager import AdapterManager
-from inference_models.models.vllm_proxy.errors import NotServableOnVLLMError
+from inference_models.models.vllm_proxy.errors import (
+    NotServableOnVLLMError,
+    VLLMHTTPError,
+)
 from inference_models.models.vllm_proxy.qwen3_5_vllm import Qwen35VLLMProxy
 from inference_models.models.vllm_proxy.qwen3_8_vllm import Qwen38VLLMProxy
 from inference_models.models.vllm_proxy.qwen3vl_vllm import Qwen3VLVLLMProxy
@@ -144,7 +152,7 @@ def test_flag_on_returns_proxy_without_negotiation_or_package_download(
     ) as provider, mock.patch.object(
         core, "negotiate_model_packages"
     ) as negotiate, mock.patch.object(
-        core, "attempt_loading_model_with_auto_load_cache"
+        core, "attempt_loading_model_with_auto_load_cache", return_value=None
     ) as cache_load, mock.patch.object(
         core, "download_files_to_directory"
     ) as package_download:
@@ -166,7 +174,7 @@ def test_flag_on_returns_proxy_without_negotiation_or_package_download(
         weights_provider_extra_headers={"X-Extra": "1"},
     )
     negotiate.assert_not_called()
-    cache_load.assert_not_called()
+    cache_load.assert_called_once()
     package_download.assert_not_called()
     assert adapter_downloads == [["adapter_config.json", "adapter_model.safetensors"]]
     adapter_manager.client.load_lora_adapter.assert_called_once()
@@ -560,3 +568,234 @@ def test_opt_in_is_forwarded_to_online_dependency_load(
 
     dependency_load.assert_called_once()
     assert dependency_load.call_args.kwargs["allow_vllm_proxy"] is allow_vllm_proxy
+
+
+class RecordingAccessManager(LiberalModelAccessManager):
+    def __init__(self) -> None:
+        self.events: list = []
+
+    def on_model_access_forbidden(self, model_id, api_key) -> None:
+        self.events.append(("forbidden", model_id))
+
+    def on_model_package_access_granted(self, access_identifiers) -> None:
+        self.events.append(("granted", access_identifiers.package_id))
+
+    def on_model_loaded(self, model, access_identifiers, model_storage_path) -> None:
+        self.events.append(("loaded", access_identifiers.package_id, model))
+
+
+def build_two_package_metadata() -> ModelMetadata:
+    metadata = build_metadata()
+    second = ModelPackageMetadata(
+        package_id="pkg2",
+        backend=BackendType.HF,
+        package_artefacts=metadata.model_packages[0].package_artefacts,
+        trusted_source=True,
+    )
+    return replace(metadata, model_packages=[*metadata.model_packages, second])
+
+
+def test_flag_on_proxy_load_runs_granted_and_loaded_hooks(vllm_pool) -> None:
+    access_manager = RecordingAccessManager()
+    sentinel = object()
+
+    with mock.patch.object(
+        core, "get_model_from_provider", return_value=build_metadata()
+    ), mock.patch.object(Qwen35VLLMProxy, "from_model_metadata", return_value=sentinel):
+        result = core.AutoModel.from_pretrained(
+            "ws/proj/1",
+            api_key="key",
+            allow_vllm_proxy=True,
+            model_access_manager=access_manager,
+        )
+
+    assert result is sentinel
+    assert access_manager.events == [
+        ("granted", "pkg1"),
+        ("loaded", "pkg1", sentinel),
+    ]
+
+
+@pytest.mark.parametrize("backend", ["onnx", BackendType.TORCH, ["onnx", "torch"]])
+def test_flag_on_pinned_non_vllm_backend_skips_the_proxy(vllm_pool, backend) -> None:
+    expected_model = MagicMock()
+
+    with mock.patch.object(
+        core, "get_model_from_provider", return_value=build_metadata()
+    ), mock.patch.object(
+        core, "attempt_loading_model_with_auto_load_cache", return_value=None
+    ), mock.patch.object(
+        core, "negotiate_model_packages", return_value=[]
+    ) as negotiate, mock.patch.object(
+        core, "attempt_loading_matching_model_packages", return_value=expected_model
+    ), mock.patch.object(
+        Qwen35VLLMProxy, "from_model_metadata"
+    ) as from_model_metadata:
+        result = core.AutoModel.from_pretrained(
+            "ws/proj/1",
+            api_key="key",
+            backend=backend,
+            use_auto_resolution_cache=False,
+            allow_vllm_proxy=True,
+        )
+
+    assert result is expected_model
+    from_model_metadata.assert_not_called()
+    negotiate.assert_called_once()
+
+
+@pytest.mark.parametrize("backend", ["vllm", BackendType.VLLM, ["onnx", "vllm"]])
+def test_flag_on_backend_including_vllm_keeps_the_proxy(vllm_pool, backend) -> None:
+    sentinel = object()
+
+    with mock.patch.object(
+        core, "get_model_from_provider", return_value=build_metadata()
+    ), mock.patch.object(Qwen35VLLMProxy, "from_model_metadata", return_value=sentinel):
+        result = core.AutoModel.from_pretrained(
+            "ws/proj/1", api_key="key", backend=backend, allow_vllm_proxy=True
+        )
+
+    assert result is sentinel
+
+
+def test_flag_on_requested_package_id_selects_that_package(vllm_pool) -> None:
+    access_manager = RecordingAccessManager()
+    sentinel = object()
+
+    with mock.patch.object(
+        core, "get_model_from_provider", return_value=build_two_package_metadata()
+    ), mock.patch.object(
+        Qwen35VLLMProxy, "from_model_metadata", return_value=sentinel
+    ) as from_model_metadata:
+        core.AutoModel.from_pretrained(
+            "ws/proj/1",
+            api_key="key",
+            model_package_id="pkg2",
+            allow_vllm_proxy=True,
+            model_access_manager=access_manager,
+        )
+
+    passed_metadata = from_model_metadata.call_args.kwargs["metadata"]
+    assert [p.package_id for p in passed_metadata.model_packages] == ["pkg2"]
+    assert ("loaded", "pkg2", sentinel) in access_manager.events
+
+
+def test_flag_on_unknown_requested_package_id_falls_back_to_regular_path(
+    vllm_pool,
+) -> None:
+    expected_model = MagicMock()
+
+    with mock.patch.object(
+        core, "get_model_from_provider", return_value=build_metadata()
+    ), mock.patch.object(
+        core, "attempt_loading_model_with_auto_load_cache", return_value=None
+    ), mock.patch.object(
+        core, "negotiate_model_packages", return_value=[]
+    ) as negotiate, mock.patch.object(
+        core, "attempt_loading_matching_model_packages", return_value=expected_model
+    ), mock.patch.object(
+        Qwen35VLLMProxy, "from_model_metadata"
+    ) as from_model_metadata:
+        result = core.AutoModel.from_pretrained(
+            "ws/proj/1",
+            api_key="key",
+            model_package_id="missing",
+            use_auto_resolution_cache=False,
+            allow_vllm_proxy=True,
+        )
+
+    assert result is expected_model
+    from_model_metadata.assert_not_called()
+    assert negotiate.call_args.kwargs["requested_model_package_id"] == "missing"
+
+
+def test_flag_on_cached_model_skips_metadata_fetch_and_proxy(vllm_pool) -> None:
+    cached_model = MagicMock()
+
+    with mock.patch.object(
+        core, "get_model_from_provider"
+    ) as provider, mock.patch.object(
+        core, "attempt_loading_model_with_auto_load_cache", return_value=cached_model
+    ), mock.patch.object(
+        Qwen35VLLMProxy, "from_model_metadata"
+    ) as from_model_metadata:
+        result = core.AutoModel.from_pretrained(
+            "ws/proj/1", api_key="key", allow_vllm_proxy=True
+        )
+
+    assert result is cached_model
+    provider.assert_not_called()
+    from_model_metadata.assert_not_called()
+
+
+def test_flag_on_proxy_request_is_not_shadowed_by_an_earlier_local_load(
+    vllm_pool,
+) -> None:
+    local_model = MagicMock()
+    sentinel = object()
+    cached_hashes = []
+
+    def cache_lookup(**kwargs):
+        cached_hashes.append(kwargs["auto_negotiation_hash"])
+        if len(cached_hashes) == 1:
+            return None
+        return (
+            local_model if kwargs["auto_negotiation_hash"] == cached_hashes[0] else None
+        )
+
+    with mock.patch.object(
+        core, "get_model_from_provider", return_value=build_metadata()
+    ), mock.patch.object(
+        core, "attempt_loading_model_with_auto_load_cache", side_effect=cache_lookup
+    ), mock.patch.object(
+        core, "negotiate_model_packages", return_value=[]
+    ), mock.patch.object(
+        core, "attempt_loading_matching_model_packages", return_value=local_model
+    ), mock.patch.object(
+        Qwen35VLLMProxy, "from_model_metadata", return_value=sentinel
+    ):
+        first = core.AutoModel.from_pretrained("ws/proj/1", api_key="key")
+        second = core.AutoModel.from_pretrained(
+            "ws/proj/1", api_key="key", allow_vllm_proxy=True
+        )
+        third = core.AutoModel.from_pretrained("ws/proj/1", api_key="key")
+
+    assert first is local_model
+    assert second is sentinel
+    assert third is local_model
+    assert cached_hashes[0] == cached_hashes[2]
+    assert cached_hashes[1] != cached_hashes[0]
+
+
+def test_flag_on_recovery_after_lost_registration_keeps_the_requested_package(
+    vllm_pool, adapter_downloads, adapter_manager: AdapterManager, monkeypatch
+) -> None:
+    metadata = build_two_package_metadata()
+    monkeypatch.setattr(
+        adapter_manager_module, "get_model_from_provider", lambda **kwargs: metadata
+    )
+    with mock.patch.object(core, "get_model_from_provider", return_value=metadata):
+        proxy = core.AutoModel.from_pretrained(
+            "ws/proj/1",
+            api_key="key",
+            model_package_id="pkg2",
+            allow_vllm_proxy=True,
+        )
+    adapter_manager.client.chat_completion.side_effect = [
+        VLLMHTTPError(
+            message="404",
+            status_code=404,
+            response_body=f'{{"message":"The model `{proxy._served_name}` does not exist."}}',
+        ),
+        {"choices": [{"message": {"content": "a cat"}}]},
+    ]
+
+    result = proxy.prompt(np.zeros((64, 64, 3), dtype=np.uint8))
+
+    assert result == ["a cat"]
+    registered = [
+        call.kwargs["name"]
+        for call in adapter_manager.client.load_lora_adapter.call_args_list
+    ]
+    assert len(registered) == 2
+    assert all("pkg2" in name for name in registered)
