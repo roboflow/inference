@@ -56,8 +56,11 @@ _EPS_LOCK = threading.Lock()
 def _build_direct_gateway() -> Any:
     from inference_model_manager.model_manager import ModelManager
     from inference_server.gateway import ModelManagerGateway
+    from inference_server.platform_http import build_platform_service_headers
 
-    return ModelManagerGateway(ModelManager())
+    load_kwargs = {"weights_provider_extra_headers": build_platform_service_headers()}
+
+    return ModelManagerGateway(ModelManager(), load_kwargs=load_kwargs)
 
 
 GATEWAY_FACTORIES["direct"] = _build_direct_gateway

@@ -1,5 +1,7 @@
 """Unit tests for registry_defaults — class-vs-MRO skip logic on _register_from_config."""
 
+import inspect
+
 import pytest
 
 from inference_model_manager import registry_defaults
@@ -320,11 +322,38 @@ def test_action_recognition_action_config():
         "frames": {"type": "list", "required": True},
         "class_names": {"type": "list[str]", "required": False},
         "fps": {"type": "float", "required": True},
+        "confidence": {"type": "confidence", "required": False},
     }
     assert "images" not in infer_action[3]
     assert infer_action[4] == "validate_frames_and_fps"
     assert infer_action[5] == "serialize_passthrough"
     assert infer_action[6] == "roboflow-action-recognition-v1"
+    assert infer_action[7] == {}
+
+
+def test_oriented_object_detection_action_config():
+    from inference_model_manager.registry_defaults import (
+        _ACTION_CONFIGS,
+        _unpack_config,
+    )
+
+    cfgs = {
+        c[0]: _unpack_config(c)
+        for c in _ACTION_CONFIGS["ObjectDetectionModelWithOrientedBoxes"]
+    }
+    infer_action = cfgs["infer"]
+
+    assert infer_action[1] == "infer"
+    assert infer_action[2] is True
+    assert infer_action[3] == {
+        "images": {"type": "image", "required": True},
+        "confidence": {"type": "float", "required": False},
+        "max_detections": {"type": "int", "required": False},
+        **{flag: {"type": "bool", "required": False} for flag in PREPROC_FLAGS},
+    }
+    assert infer_action[4] == "validate_images_required"
+    assert infer_action[5] == "serialize_passthrough"
+    assert infer_action[6] == "roboflow-generic-v1"
     assert infer_action[7] == {}
 
 
@@ -745,3 +774,40 @@ def test_roboflow_trained_families_declare_pre_processing_flags():
     for key in not_declaring:
         params = _unpack_config(_ACTION_CONFIGS[key][0])[3]
         assert not set(params) & set(PRE_PROCESSING_OVERRIDE_FIELDS), key
+
+
+@pytest.mark.parametrize("class_name", ["FastPlateOCROnnx", "FastPlateOCRTRT"])
+def test_fast_plate_ocr_registers_structured_reads_beside_text_default(
+    monkeypatch, class_name
+):
+    fast_plate_ocr = pytest.importorskip(
+        "inference_models.models.fast_plate_ocr.fast_plate_ocr_common"
+    )
+    test_registry = ModelRegistry()
+    monkeypatch.setattr(registry_defaults, "registry", test_registry)
+    model_class = type(
+        class_name,
+        (fast_plate_ocr.FastPlateOCRModel,),
+        {"from_pretrained": classmethod(lambda cls, *a, **k: None), "forward": None},
+    )
+
+    for cls in model_class.__mro__:
+        registry_defaults._register_from_config(cls)
+
+    model = object.__new__(model_class)
+    text = test_registry.get_entry(model, "infer")
+    reads = test_registry.get_entry(model, registry_defaults.FAST_PLATE_OCR_ACTION)
+    assert text is not None and text.default is True
+    assert text.response_type == "roboflow-text-v1"
+    assert reads is not None and reads.default is False
+    assert reads.method == "recognize_plates"
+    accepted = set(
+        inspect.signature(fast_plate_ocr.FastPlateOCRModel.recognize_plates).parameters
+    ) | set(inspect.signature(fast_plate_ocr.FastPlateOCRModel.pre_process).parameters)
+    assert set(reads.params) <= accepted
+    assert {
+        "return_region",
+        "return_confidence",
+        "remove_pad_char",
+        "input_color_format",
+    } <= set(reads.params)

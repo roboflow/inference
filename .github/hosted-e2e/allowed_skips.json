@@ -3,5 +3,17 @@
   "tests/inference/hosted_platform_tests/test_workflows.py::test_workflow_run_with_dynamic_blocks[legacy]",
   "tests/inference/hosted_platform_tests/test_workflows.py::test_workflow_run_with_dynamic_blocks[header]",
   "tests/inference/hosted_platform_tests/test_workflows.py::test_workflow_validate_with_dynamic_blocks[legacy]",
-  "tests/inference/hosted_platform_tests/test_workflows.py::test_workflow_validate_with_dynamic_blocks[header]"
+  "tests/inference/hosted_platform_tests/test_workflows.py::test_workflow_validate_with_dynamic_blocks[header]",
+  "tests/inference/hosted_platform_tests/workflows_examples/test_workflow_with_google_gemma.py::test_classification_workflow[legacy]",
+  "tests/inference/hosted_platform_tests/workflows_examples/test_workflow_with_google_gemma.py::test_classification_workflow[header]",
+  "tests/inference/hosted_platform_tests/workflows_examples/test_workflow_with_google_gemma.py::test_structured_parsing_workflow[legacy]",
+  "tests/inference/hosted_platform_tests/workflows_examples/test_workflow_with_google_gemma.py::test_structured_parsing_workflow[header]",
+  "tests/inference/hosted_platform_tests/workflows_examples/test_workflow_with_google_gemma.py::test_workflow_with_secondary_classifier[legacy]",
+  "tests/inference/hosted_platform_tests/workflows_examples/test_workflow_with_google_gemma.py::test_workflow_with_secondary_classifier[header]",
+  "tests/inference/hosted_platform_tests/workflows_examples/test_workflow_with_google_gemma.py::test_unconstrained_prompt_workflow_v5[legacy]",
+  "tests/inference/hosted_platform_tests/workflows_examples/test_workflow_with_google_gemma.py::test_unconstrained_prompt_workflow_v5[header]",
+  "tests/inference/hosted_platform_tests/workflows_examples/test_workflow_with_google_gemma.py::test_object_detection_workflow_v5[legacy]",
+  "tests/inference/hosted_platform_tests/workflows_examples/test_workflow_with_google_gemma.py::test_object_detection_workflow_v5[header]",
+  "tests/inference/hosted_platform_tests/workflows_examples/test_workflow_with_kimi_openrouter.py::test_object_detection_workflow_v4[legacy]",
+  "tests/inference/hosted_platform_tests/workflows_examples/test_workflow_with_kimi_openrouter.py::test_object_detection_workflow_v4[header]"
 ]

@@ -274,3 +274,100 @@ def test_fused_postprocessor_matches_reference(
             rtol=0,
             atol=0,
         )
+
+
+def _sahi_like_batch(device: torch.device):
+    generator = torch.Generator(device=device).manual_seed(7)
+    batch_size, num_queries, logits_classes = 35, 300, 91
+    bboxes = torch.rand(
+        (batch_size, num_queries, 4), device=device, generator=generator
+    )
+    logits = torch.randn(
+        (batch_size, num_queries, logits_classes),
+        device=device,
+        generator=generator,
+    )
+    logits[3] = -20.0
+    metadata = [
+        _metadata(
+            source_height=600 + 7 * index,
+            source_width=700 + 11 * index,
+            target_height=768,
+            target_width=768,
+        )
+        for index in range(batch_size)
+    ]
+    return bboxes, logits, metadata, logits_classes - 1
+
+
+@pytest.mark.gpu_only
+@pytest.mark.trt_extras
+@pytest.mark.skipif(
+    not torch.cuda.is_available() or not TRITON_AVAILABLE,
+    reason="CUDA and Triton are required",
+)
+def test_fused_postprocessor_batch_cast_matches_reference_per_image() -> None:
+    device = torch.device("cuda:0")
+    bboxes, logits, metadata, num_classes = _sahi_like_batch(device)
+    expected = post_process_object_detection_results(
+        bboxes=bboxes,
+        logits=logits,
+        pre_processing_meta=metadata,
+        threshold=0.5,
+        num_classes=num_classes,
+        classes_re_mapping=None,
+        device=device,
+    )
+    stream = torch.cuda.Stream(device=device)
+
+    actual = FusedObjectDetectionPostprocessor(device).postprocess(
+        bboxes=bboxes,
+        logits=logits,
+        pre_processing_meta=metadata,
+        threshold=0.5,
+        num_classes=num_classes,
+        classes_re_mapping=None,
+        stream=stream,
+    )
+    stream.synchronize()
+
+    assert len(actual) == len(expected) == 35
+    assert actual[3].xyxy.shape == (0, 4)
+    assert len({tuple(image.xyxy.shape) for image in actual}) > 2
+    for actual_image, expected_image in zip(actual, expected):
+        assert actual_image.xyxy.dtype == torch.int32
+        assert actual_image.xyxy.device == device
+        assert actual_image.xyxy.is_contiguous()
+        assert actual_image.xyxy.shape == expected_image.xyxy.shape
+        assert torch.equal(actual_image.xyxy, expected_image.xyxy.int())
+        assert torch.equal(actual_image.class_id, expected_image.class_id.int())
+        assert torch.equal(actual_image.confidence, expected_image.confidence)
+
+
+@pytest.mark.gpu_only
+@pytest.mark.trt_extras
+@pytest.mark.skipif(
+    not torch.cuda.is_available() or not TRITON_AVAILABLE,
+    reason="CUDA and Triton are required",
+)
+def test_fused_postprocessor_rounds_boxes_once_per_batch() -> None:
+    device = torch.device("cuda:0")
+    bboxes, logits, metadata, num_classes = _sahi_like_batch(device)
+    postprocessor = FusedObjectDetectionPostprocessor(device)
+    stream = torch.cuda.Stream(device=device)
+
+    with torch.profiler.profile(
+        activities=[torch.profiler.ProfilerActivity.CPU]
+    ) as profile:
+        postprocessor.postprocess(
+            bboxes=bboxes,
+            logits=logits,
+            pre_processing_meta=metadata,
+            threshold=0.5,
+            num_classes=num_classes,
+            classes_re_mapping=None,
+            stream=stream,
+        )
+    stream.synchronize()
+
+    assert sum(1 for e in profile.events() if e.name == "aten::round") == 1

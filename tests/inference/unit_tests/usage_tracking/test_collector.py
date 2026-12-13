@@ -23,9 +23,11 @@ from inference.core.workflows.errors import (
 from inference.models.vllm_proxy.errors import VLLMConnectionError, VLLMHTTPError
 from inference.models.vllm_proxy.vllm_client import VLLMClient
 from inference.usage_tracking import payload_helpers
+from inference.usage_tracking.collector import UsageCollector
 from inference.usage_tracking.decorator_helpers import (
     record_fixed_model_input_for_request,
     usage_billing_suppressed,
+    usage_failure_status,
 )
 from inference.usage_tracking.megapixel_buckets import (
     clear_measured_model_input,
@@ -3250,3 +3252,38 @@ def test_push_usage_payloads_waits_for_payload_being_persisted(
     # then
     assert not pushed_early
     assert "fake" in offload_to_api.call_args.kwargs["payloads"][0]
+
+
+class _UpstreamUnavailableError(Exception):
+    status_code = 503
+
+
+def _server_error_status(error):
+    return None if isinstance(error, ValueError) else 500
+
+
+@pytest.mark.parametrize(
+    "error, expected_status_code",
+    [
+        (RuntimeError("out of memory"), 500),
+        (ValueError("bad input"), None),
+        (_UpstreamUnavailableError("down"), 503),
+    ],
+    ids=["server_error", "client_error", "own_status"],
+)
+def test_a_bound_failure_status_fills_in_only_a_missing_status(
+    error, expected_status_code
+):
+    token = usage_failure_status.set(_server_error_status)
+    try:
+        details = UsageCollector._exception_error_details(error)
+    finally:
+        usage_failure_status.reset(token)
+
+    assert details.get("error_status_code") == expected_status_code
+
+
+def test_an_error_without_a_status_has_none_unless_a_route_binds_one():
+    details = UsageCollector._exception_error_details(RuntimeError("out of memory"))
+
+    assert "error_status_code" not in details

@@ -164,12 +164,6 @@ CLAUDE_MODELS = [
         "max_output_tokens": 64000,
     },
     {
-        "id": "claude-sonnet-4-5",
-        "name": "Claude Sonnet 4.5",
-        "exact_version": "claude-sonnet-4-5-20250929",
-        "max_output_tokens": 64000,
-    },
-    {
         "id": "claude-haiku-4-5",
         "name": "Claude Haiku 4.5",
         "exact_version": "claude-haiku-4-5-20251001",
@@ -663,7 +657,7 @@ def detection_upload_dimensions(
     """
     if task_type != "object-detection":
         return None, None
-    height, width = image.numpy_image.shape[:2]
+    height, width = image.get_height_and_width()
     return compute_anthropic_upload_dimensions(width, height)
 
 

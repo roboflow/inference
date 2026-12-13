@@ -256,6 +256,7 @@ GAZE_VERSION_ID = os.getenv("GAZE_VERSION_ID", "L2CS")
 GAZE_MODEL_ID = f"gaze/{GAZE_VERSION_ID}"
 
 # OWLv2 version ID, default is "owlv2-large-patch14-ensemble"
+OWLV2_MAX_TEXT_PROMPTS = int(os.getenv("OWLV2_MAX_TEXT_PROMPTS", 200))
 OWLV2_VERSION_ID = os.getenv("OWLV2_VERSION_ID", "owlv2-large-patch14-ensemble")
 
 # OWLv2 image cache size, default is 10000 since each image has max <MAX_DETECTIONS> boxes at ~4kb each
@@ -291,6 +292,11 @@ TINY_CACHE = str2bool(os.getenv("TINY_CACHE", True))
 # Maximum batch size for CLIP, default is 8
 CLIP_MAX_BATCH_SIZE = int(os.getenv("CLIP_MAX_BATCH_SIZE", 8))
 
+# Max images in one POST /infer/embeddings request on GCP Serverless, 0 for no limit.
+SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE = int(
+    os.getenv("SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE", 0)
+)
+
 # Class agnostic NMS flag, default is False
 CLASS_AGNOSTIC_NMS_ENV = "CLASS_AGNOSTIC_NMS"
 DEFAULT_CLASS_AGNOSTIC_NMS = False
@@ -311,6 +317,12 @@ CORE_MODEL_CLIP_ENABLED = str2bool(os.getenv("CORE_MODEL_CLIP_ENABLED", True))
 
 # Flag to enable PE core model, default is True
 CORE_MODEL_PE_ENABLED = str2bool(os.getenv("CORE_MODEL_PE_ENABLED", True))
+
+# Flag to enable pretrained image embedding models (DINOv2, SigLIP2) on
+# /infer/embeddings. They require USE_INFERENCE_MODELS. Default is True
+CORE_MODEL_PRETRAINED_IMAGE_EMBEDDINGS_ENABLED = str2bool(
+    os.getenv("CORE_MODEL_PRETRAINED_IMAGE_EMBEDDINGS_ENABLED", True)
+)
 
 # Flag to enable SAM core model, default is True
 CORE_MODEL_SAM_ENABLED = str2bool(os.getenv("CORE_MODEL_SAM_ENABLED", True))
@@ -610,6 +622,12 @@ LAMBDA = str2bool(os.getenv("LAMBDA", False))
 
 # Whether is's GCP serverless service
 GCP_SERVERLESS = str2bool(os.getenv("GCP_SERVERLESS", "False"))
+
+# Serve POST /infer/embeddings on GCP_SERVERLESS deployments, where the other
+# /infer/<task> routes stay off
+SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED = str2bool(
+    os.getenv("SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED", "False")
+)
 
 if OFFLINE_MODE and (LAMBDA or GCP_SERVERLESS):
     # Roboflow-hosted serverless runtimes require API connectivity for auth
@@ -1305,6 +1323,11 @@ DOCKER_SOCKET_PATH: Optional[str] = os.getenv("DOCKER_SOCKET_PATH")
 
 ENABLE_WORKFLOWS_PROFILING = str2bool(os.getenv("ENABLE_WORKFLOWS_PROFILING", "False"))
 WORKFLOWS_PROFILER_BUFFER_SIZE = int(os.getenv("WORKFLOWS_PROFILER_BUFFER_SIZE", "64"))
+# Seconds a stopping InferencePipeline gives workflow blocks to finish (for example a
+# video clip recorder muxing pending clips) between `prepare_close()` and `close()`.
+WORKFLOWS_BLOCK_CLOSE_DEADLINE_SECONDS = float(
+    os.getenv("WORKFLOWS_BLOCK_CLOSE_DEADLINE_SECONDS", "30.0")
+)
 WORKFLOWS_PROFILING_DIRECTORY = os.getenv(
     "WORKFLOWS_PROFILING_DIRECTORY", "./inference_profiling"
 )
@@ -1837,3 +1860,28 @@ if WORKFLOWS_SAM_VIDEO_MASK_REPRESENTATION not in {"rle", "dense"}:
         "and 'dense'. Falling back to 'rle'."
     )
     WORKFLOWS_SAM_VIDEO_MASK_REPRESENTATION = "rle"
+
+# Per-model overrides of `inference-models` auto-negotiation - JSON object mapping model ID
+# (or alias) into parameters to apply, for example:
+# {"yolov8n-640": {"backend": ["onnx"]}, "my-project/3": {"model_package_id": "abc"}}
+# Supported parameters: `backend`, `quantization`, `model_package_id`. Invalid value stops
+# the server at start, and so do two keys which name the same model with parameters of
+# different meaning. Precedence, weakest first: server-wide defaults (including
+# `DISABLED_INFERENCE_MODELS_BACKENDS`), this variable, explicit arguments of a model load.
+# An override `backend` is used even if that backend is listed in
+# `DISABLED_INFERENCE_MODELS_BACKENDS`. A `model_package_id` override loads exactly that
+# package; `backend`, `quantization` and `DISABLED_INFERENCE_MODELS_BACKENDS` are not
+# checked against it.
+# Keys for Perception Encoder must use `perception-encoder/...` - the `perception_encoder/`
+# prefix is renamed in the adapter, not through the alias table.
+MODELS_AUTO_NEGOTIATION_OVERRIDES = {}
+if os.getenv("MODELS_AUTO_NEGOTIATION_OVERRIDES"):
+    # Imported only on demand - validation needs `inference-models` enums. Must stay the last
+    # statement of this module: the parser imports `inference.models`, which imports this module.
+    from inference.core.utils.auto_negotiation_overrides import (
+        parse_models_auto_negotiation_overrides,
+    )
+
+    MODELS_AUTO_NEGOTIATION_OVERRIDES = parse_models_auto_negotiation_overrides(
+        value=os.environ["MODELS_AUTO_NEGOTIATION_OVERRIDES"]
+    )

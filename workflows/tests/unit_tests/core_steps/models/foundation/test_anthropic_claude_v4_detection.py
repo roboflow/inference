@@ -181,7 +181,7 @@ def test_run_claude_prompting_states_uploaded_dimensions_in_detection_prompt(
         output_structure=None,
         classes=["cat", "dog"],
         anthropic_api_key="sk-ant-test",
-        model_version="claude-sonnet-4-5",
+        model_version="claude-sonnet-4-6",
         max_tokens=None,
         temperature=None,
         extended_thinking=None,

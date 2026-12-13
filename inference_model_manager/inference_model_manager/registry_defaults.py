@@ -202,11 +202,27 @@ _P_SAM2_SEGMENT = _p(
 )
 
 IMAGE_EMBEDDINGS_ACTION = "embed_images"
+# FastPlateOCR structured reads (text, per-slot and region probabilities).
+FAST_PLATE_OCR_ACTION = "recognize_plates"
+# Text-image models keep `embed_images` for their compact embeddings; this
+# action returns the same vectors with the description of their space.
+IMAGE_EMBEDDINGS_WITH_INFO_ACTION = "embed_images_with_info"
 IMAGE_EMBEDDINGS_RESPONSE_TYPE = "roboflow-image-embeddings-v1"
 _P_IMAGE_EMBEDDINGS = {
     "output_type": {"type": "str", "required": False},
     "input_color_format": {"type": "str", "required": False},
 }
+_E_TEXT_IMAGE_EMBEDDINGS_WITH_INFO = [
+    (
+        IMAGE_EMBEDDINGS_WITH_INFO_ACTION,
+        "embed_images",
+        False,
+        _p(_P_IMAGES, _P_IMAGE_EMBEDDINGS),
+        "validate_images_required",
+        "serialize_image_embeddings",
+        IMAGE_EMBEDDINGS_RESPONSE_TYPE,
+    ),
+]
 
 _E_OD_CONF_ONLY = [
     (
@@ -412,6 +428,24 @@ _ACTION_CONFIGS: dict[str, list[tuple[str, str, bool, dict, str, str, str]]] = {
             "roboflow-object-detection-compact-v1",
         ),
     ],
+    "ObjectDetectionModelWithOrientedBoxes": [
+        (
+            "infer",
+            "infer",
+            True,
+            _p(
+                _P_IMAGES,
+                {
+                    **_P_FLOAT_CONFIDENCE,
+                    "max_detections": {"type": "int", "required": False},
+                },
+                _K_PREPROC,
+            ),
+            "validate_images_required",
+            "serialize_passthrough",
+            "roboflow-generic-v1",
+        ),
+    ],
     # --- Classification ---
     "ClassificationModel": [
         (
@@ -584,6 +618,23 @@ _ACTION_CONFIGS: dict[str, list[tuple[str, str, bool, dict, str, str, str]]] = {
             IMAGE_EMBEDDINGS_RESPONSE_TYPE,
         ),
     ],
+    # Pretrained image backbones have no other action: unlike classifiers, they
+    # embed images by default.
+    "PretrainedImageEmbeddingOnnx": [
+        (
+            IMAGE_EMBEDDINGS_ACTION,
+            IMAGE_EMBEDDINGS_ACTION,
+            True,
+            _p(_P_IMAGES, _P_IMAGE_EMBEDDINGS, _K_PREPROC),
+            "validate_images_required",
+            "serialize_image_embeddings",
+            IMAGE_EMBEDDINGS_RESPONSE_TYPE,
+        ),
+    ],
+    # Text-image models that describe their image embedding space; Perception
+    # Encoder does not, so it has no such action.
+    "ClipOnnx": _E_TEXT_IMAGE_EMBEDDINGS_WITH_INFO,
+    "ClipTorch": _E_TEXT_IMAGE_EMBEDDINGS_WITH_INFO,
     # --- Gaze ---
     "L2CSNetOnnx": [
         (
@@ -1021,13 +1072,33 @@ _ACTION_CONFIGS: dict[str, list[tuple[str, str, bool, dict, str, str, str]]] = {
             "roboflow-text-v1",
         ),
     ],
+    # Structured plate reads; `infer` (plain text) comes from TextOnlyOCRModel.
+    "FastPlateOCRModel": [
+        (
+            FAST_PLATE_OCR_ACTION,
+            "recognize_plates",
+            False,
+            _p(
+                _P_IMAGES,
+                {
+                    "return_region": {"type": "bool", "required": False},
+                    "return_confidence": {"type": "bool", "required": False},
+                    "remove_pad_char": {"type": "bool", "required": False},
+                    "input_color_format": {"type": "str", "required": False},
+                },
+            ),
+            "validate_images_required",
+            "serialize_passthrough",
+            "roboflow-generic-v1",
+        ),
+    ],
     # --- Action recognition (base — fallback for all action recognition models) ---
     "ActionRecognitionModel": [
         (
             "infer",
             "infer",
             True,
-            _p(_P_ACTION_RECOGNITION),
+            _p(_P_ACTION_RECOGNITION, _P_CONFIDENCE),
             "validate_frames_and_fps",
             "serialize_passthrough",
             "roboflow-action-recognition-v1",

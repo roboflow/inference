@@ -94,13 +94,26 @@ def test_hosted_route_matrix(reloaded_app, lambda_flag, gcp_flag, path):
     assert (_openapi_path(path) in _openapi_paths(module.app)) is visible
 
 
+def test_serverless_embeddings_flag_opens_only_the_embedding_route(reloaded_app):
+    module = reloaded_app(
+        GCP_SERVERLESS=True, SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED=True
+    )
+
+    paths = route_paths(module.app)
+    other_gated_paths = set(HIDDEN_ON_ANY_HOSTED_FLAG) - {"/infer/embeddings"}
+    assert "/infer/embeddings" in paths
+    assert "/infer/embeddings" in _openapi_paths(module.app)
+    assert not other_gated_paths & paths
+
+
 def test_default_configuration_has_no_hosted_middleware(reloaded_app):
     module = reloaded_app()
 
     names = [middleware.cls.__name__ for middleware in module.app.user_middleware]
     assert "ServerlessAuthMiddleware" not in names
     assert "DedicatedAuthMiddleware" not in names
-    assert names[:3] == [
+    assert names[:4] == [
+        "_RouteTemplateMiddleware",
         "CorrelationIdMiddleware",
         "ModelLoadHeadersMiddleware",
         "PathAwareCORSMiddleware",
@@ -115,7 +128,8 @@ def test_serverless_middleware_is_outermost_under_gcp_serverless(reloaded_app):
     module = reloaded_app(GCP_SERVERLESS=True)
 
     names = [middleware.cls.__name__ for middleware in module.app.user_middleware]
-    assert names[:3] == [
+    assert names[:4] == [
+        "_RouteTemplateMiddleware",
         "CorrelationIdMiddleware",
         "ModelLoadHeadersMiddleware",
         "ServerlessAuthMiddleware",
@@ -134,7 +148,7 @@ def test_dedicated_middleware_added_by_allow_list(reloaded_app, overrides):
     module = reloaded_app(**overrides)
 
     names = [middleware.cls.__name__ for middleware in module.app.user_middleware]
-    assert names[2] == "DedicatedAuthMiddleware"
+    assert names[3] == "DedicatedAuthMiddleware"
     assert "ServerlessAuthMiddleware" not in names
 
 
@@ -142,7 +156,7 @@ def test_dedicated_wraps_serverless_when_both_configured(reloaded_app):
     module = reloaded_app(GCP_SERVERLESS=True, DEDICATED_DEPLOYMENT_WORKSPACE_URL="ws")
 
     names = [middleware.cls.__name__ for middleware in module.app.user_middleware]
-    assert names[2:4] == ["DedicatedAuthMiddleware", "ServerlessAuthMiddleware"]
+    assert names[3:5] == ["DedicatedAuthMiddleware", "ServerlessAuthMiddleware"]
 
 
 def test_lambda_alone_adds_no_middleware(reloaded_app):

@@ -89,7 +89,6 @@ async def _run_workflow(
 ) -> Response:
     if workflow_request.workflow_id:
         REQUEST_WORKFLOW_ID.set(workflow_request.workflow_id)
-    request.state.workflow_specification = specification
     sink_background_tasks = (
         None
         if configuration.LAMBDA or configuration.GCP_SERVERLESS
@@ -245,6 +244,8 @@ async def infer_from_predefined_workflow(
     workflow_id: str,
     workflow_request: PredefinedWorkflowInferenceRequest,
     background_tasks: BackgroundTasks,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
 ) -> Response:
     api_key = resolve_api_key(request, None, workflow_request.api_key)
     profiler = execution.make_profiler(workflow_request.enable_profiling)
@@ -291,6 +292,8 @@ async def infer_from_workflow(
     request: Request,
     workflow_request: WorkflowSpecificationInferenceRequest,
     background_tasks: BackgroundTasks,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
 ) -> Response:
     api_key = resolve_api_key(request, None, workflow_request.api_key)
     return await _run_workflow(
@@ -486,7 +489,7 @@ async def validate_workflow(
         inner_workflow_dispatch_depth=0,
         step_execution_mode=host.SERVER_WORKFLOWS_CONFIGURATION.engine.step_execution_mode,
     )
-    await run_in_threadpool(
+    execution_engine = await run_in_threadpool(
         ExecutionEngine.init,
         workflow_definition=specification,
         init_parameters=init_parameters,
@@ -494,4 +497,7 @@ async def validate_workflow(
         prevent_local_images_loading=True,
         step_error_handler=host.step_error_handler,
     )
+    # Validation never runs the workflow, so no sink task can still need a
+    # block: release what the initialised blocks hold right away.
+    await run_in_threadpool(execution_engine.close)
     return WorkflowValidationStatus(status="ok")

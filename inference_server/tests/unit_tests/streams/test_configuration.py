@@ -14,9 +14,11 @@ from streamvision.stream.configuration import (
 )
 
 STREAM_ENV_NAMES = (
+    "ENABLE_STREAM_API",
     "ENABLE_TENSOR_DATA_REPRESENTATION",
     "ENABLE_WORKFLOWS_PROFILING",
     "WORKFLOWS_PROFILER_BUFFER_SIZE",
+    "WORKFLOWS_BLOCK_CLOSE_DEADLINE_SECONDS",
     "WORKFLOWS_PROFILING_DIRECTORY",
     "OFFLINE_MODE",
     "STREAM_MANAGER_HOST",
@@ -47,6 +49,7 @@ STREAM_ENV_NAMES = (
 )
 
 EXPLICIT_VALUES = {
+    "ENABLE_STREAM_API": "True",
     "STREAM_MANAGER_HOST": "0.0.0.0",
     "STREAM_MANAGER_PORT": "7171",
     "STREAM_MANAGER_SOCKET_TIMEOUT": "2.5",
@@ -71,6 +74,7 @@ EXPLICIT_VALUES = {
     "WEBRTC_REALTIME_PROCESSING": "False",
     "ENABLE_WORKFLOWS_PROFILING": "True",
     "WORKFLOWS_PROFILER_BUFFER_SIZE": "12",
+    "WORKFLOWS_BLOCK_CLOSE_DEADLINE_SECONDS": "5",
     "WORKFLOWS_PROFILING_DIRECTORY": "/data/profiling",
     "CLASS_AGNOSTIC_NMS": "True",
 }
@@ -136,6 +140,11 @@ EXPECTED_FIELDS = [
     ("WEBRTC_REALTIME_PROCESSING", "webrtc_realtime_processing", False),
     ("ENABLE_WORKFLOWS_PROFILING", "enable_workflows_profiling", True),
     ("WORKFLOWS_PROFILER_BUFFER_SIZE", "workflows_profiler_buffer_size", 12),
+    (
+        "WORKFLOWS_BLOCK_CLOSE_DEADLINE_SECONDS",
+        "workflows_block_close_deadline_seconds",
+        5.0,
+    ),
     (
         "WORKFLOWS_PROFILING_DIRECTORY",
         "workflows_profiling_directory",

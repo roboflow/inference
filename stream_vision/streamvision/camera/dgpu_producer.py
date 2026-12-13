@@ -4,10 +4,14 @@ Decodes a video file through the NVIDIA Video Codec SDK and yields each frame as
 ``torch.Tensor`` on CUDA. DLPack wraps the decoded surface, then ``clone()`` gives the
 consumer independent storage. ``SimpleDecoder`` accepts file sources. Its runtime library
 closure includes ``libnvidia-encode`` and requires the NVIDIA ``video`` driver capability.
+
+NVDEC ignores a file's display-matrix rotation (portrait phone video). The producer reads
+it with OpenCV, as the cv2 file decoder does, and turns each frame upright.
 """
 
 from typing import TYPE_CHECKING, Dict, Optional, Tuple, Union
 
+import cv2
 from streamvision.camera.entities import (
     FrameImage,
     SourceProperties,
@@ -59,6 +63,7 @@ class PyNvVideoCodecFrameProducer(VideoFrameProducer):
         self._iterator = iter(self._decoder)
         self._last_frame = None
         self._opened = True
+        self._quarter_turns = _upright_quarter_turns(video)
 
     def isOpened(self) -> bool:
         return self._opened
@@ -80,7 +85,16 @@ class PyNvVideoCodecFrameProducer(VideoFrameProducer):
         if frame is None:
             return False, None
         tensor = torch.from_dlpack(frame)
-        return True, tensor.clone()
+        if not self._quarter_turns:
+            frame_copy = tensor.clone()
+            return True, frame_copy
+
+        # RGBP frames are CHW: turn the height and width axes. rot90 copies;
+        # contiguous() makes a quarter turn's strided result dense.
+        upright_frame = torch.rot90(
+            tensor, self._quarter_turns, dims=(-2, -1)
+        ).contiguous()
+        return True, upright_frame
 
     def initialize_source_properties(
         self, properties: Dict[str, Union[float, str]]
@@ -89,6 +103,8 @@ class PyNvVideoCodecFrameProducer(VideoFrameProducer):
 
     def discover_source_properties(self) -> SourceProperties:
         width, height, fps, total_frames = self._read_stream_metadata()
+        if self._quarter_turns % 2:
+            width, height = height, width
         return SourceProperties(
             width=width,
             height=height,
@@ -121,3 +137,16 @@ class PyNvVideoCodecFrameProducer(VideoFrameProducer):
         self._iterator = None
         self._decoder = None
         self._opened = False
+
+
+def _upright_quarter_turns(video: str) -> int:
+    """Counterclockwise quarter turns (``rot90`` ``k``) that make the stored frames upright."""
+    capture = cv2.VideoCapture(video)
+    try:
+        # Degrees the stored picture turns clockwise for display; 0 when absent.
+        rotation = int(capture.get(cv2.CAP_PROP_ORIENTATION_META))
+    finally:
+        capture.release()
+
+    quarter_turns = (-rotation // 90) % 4 if rotation % 90 == 0 else 0
+    return quarter_turns

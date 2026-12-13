@@ -5,6 +5,8 @@ from typing import Optional
 
 import pytest
 
+from inference_model_manager.errors import ModelNotLoadedError
+
 
 class FakeGateway:
     """Minimal duck-surface gateway; records calls, returns canned predictions."""
@@ -119,7 +121,7 @@ class EvictedModelManager:
     async def process_async(self, key, **kwargs):
         self.process_calls += 1
         self.loaded.discard(key)
-        raise KeyError(key)
+        raise ModelNotLoadedError(f"Model '{key}' is not loaded")
 
 
 def route_paths(app) -> set[str]:
@@ -170,6 +172,7 @@ def fake_stat(monkeypatch):
         return meta
 
     monkeypatch.setattr(model_stat, "get_one_page_of_model_metadata", _metadata)
+    monkeypatch.setattr(model_stat, "_get_model_stat", _metadata)
     return table
 
 
@@ -194,6 +197,7 @@ def key_gated_stat(monkeypatch):
         return SimpleNamespace(task_type=gate.task_type)
 
     monkeypatch.setattr(model_stat, "get_one_page_of_model_metadata", _metadata)
+    monkeypatch.setattr(model_stat, "_get_model_stat", _metadata)
     return gate
 
 
