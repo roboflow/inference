@@ -31,6 +31,7 @@ from inference_server.framework.model_stat import (
     ModelStat,
     registry_refusal_status,
     stat_model_details_while_checking_auth,
+    task_default_action,
 )
 from inference_server.framework.registry import (
     DYNAMIC_MODELS_HANDLERS,
@@ -135,6 +136,17 @@ def _apply_param_defaults(params_spec: dict, params: dict) -> None:
     for name, spec in params_spec.items():
         if name not in params and "default" in spec:
             params[name] = spec["default"]
+
+
+def _carries_required_params(params_spec: dict, params: dict) -> bool:
+    required = [
+        name
+        for name, spec in params_spec.items()
+        if spec.get("required") and spec.get("type", "str") != "image"
+    ]
+    carried = bool(required) and all(name in params for name in required)
+
+    return carried
 
 
 def _validate_action_params(params_spec: dict, params: dict) -> Response | None:
@@ -307,6 +319,7 @@ async def handle_model_inference_request(
         )
 
     model_type = stat.task_type
+    task_default = None if common.action else task_default_action(stat)
     action = common.action or stat.default_action
     common.action = action
 
@@ -337,6 +350,16 @@ async def handle_model_inference_request(
     params = input_data.setdefault("params", {})
     for name in _NON_MODEL_PARAMS:
         params.pop(name, None)
+    task_default_description = DYNAMIC_MODELS_HANDLERS.get((model_type, task_default))
+    if (
+        task_default_description is not None
+        and task_default_description.input_parser is description.input_parser
+        and _carries_required_params(
+            task_default_description.interface_provider().params, params
+        )
+    ):
+        action = common.action = task_default
+        description = task_default_description
     params_spec = description.interface_provider().params
     err = _validate_action_params(params_spec, params)
     if err is not None:

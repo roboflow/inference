@@ -68,9 +68,13 @@ async def _interface(loaded_actions, stat):
         mm.interface = AsyncMock(
             return_value={"model_id": "acme/1", "actions": loaded_actions}
         )
+
+    async def _details(common):
+        return model_stat.ModelStat(*await stat(common))
+
     with patch(
-        "inference_server.routers.v2_models.stat_model_while_checking_auth",
-        new=stat,
+        "inference_server.routers.v2_models.stat_model_details_while_checking_auth",
+        new=_details,
     ):
         response = await v2_model_interface(
             request=MagicMock(query_params={"model_id": "acme/1"}),
@@ -250,3 +254,56 @@ async def test_confidence_type_is_the_same_before_and_after_load(
     after_load = discover_actions_by_mro(mro_names)[action]["params"]
 
     assert before_load["confidence"]["type"] == after_load["confidence"]["type"]
+
+
+async def _registry_interface(task_type, architecture, loaded=None):
+    with patch(
+        "inference_server.framework.model_stat.get_one_page_of_model_metadata",
+        return_value=MagicMock(task_type=task_type, model_architecture=architecture),
+    ):
+        response = await _interface_from_registry(
+            CommonRequestParams(model_id="acme/1", api_key="key-1"), loaded
+        )
+
+    body = json.loads(response.body)
+
+    return body
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "task_type, architecture, mro_names",
+    [
+        ("interactive-instance-segmentation", "sam3", ["SAM3Torch"]),
+        ("interactive-instance-segmentation", "sam", ["SAMTorch"]),
+        ("vlm", "florence-2", ["Florence2HF"]),
+        ("vlm", "moondream2", ["MoonDream2HF"]),
+        ("vlm", "paligemma", ["PaliGemmaHF"]),
+    ],
+)
+async def test_loaded_and_unloaded_model_advertise_the_same_actions(
+    task_type, architecture, mro_names
+):
+    from inference_model_manager.dispatch import discover_actions_by_mro
+
+    loaded = {"model_id": "acme/1", "actions": discover_actions_by_mro(mro_names)}
+    before_load = await _registry_interface(task_type, architecture)
+    model_stat._reset_cache_for_tests()
+    after_load = await _registry_interface(task_type, architecture, loaded)
+
+    assert set(before_load["actions"]) == set(after_load["actions"])
+    assert "actions_scope" not in before_load
+    for action, before in before_load["actions"].items():
+        after = after_load["actions"][action]
+        assert before["output_schema"] == after["output_schema"], action
+        assert after["response_type"] == after["output_schema"]["type"], action
+
+
+@pytest.mark.asyncio
+async def test_unloaded_model_of_an_unknown_family_lists_task_type_actions_marked_so():
+    from inference_server.framework.registry import supported_actions_for
+
+    body = await _registry_interface("vlm", "unknown-architecture")
+
+    assert set(body["actions"]) == set(supported_actions_for("vlm"))
+    assert body["actions_scope"] == "task_type"

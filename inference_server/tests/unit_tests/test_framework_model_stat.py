@@ -1011,3 +1011,32 @@ async def test_pipeline_stage_lookups_share_the_pipeline_lookup_deadline(monkeyp
     assert elapsed < 0.55
     assert isinstance(timed_out.value.__cause__, requests.exceptions.Timeout)
     assert _key("pp_ocr/small-medium") not in model_stat._inflight
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "task_type, architecture, expected",
+    [
+        ("interactive-instance-segmentation", "sam3", "embed_images"),
+        ("vlm", "florence-2", "caption"),
+        ("vlm", "moondream2", "caption"),
+        ("vlm", "paligemma", "prompt"),
+        ("interactive-instance-segmentation", "sam", "embed"),
+        ("instance-segmentation", "sam3", "infer"),
+        ("object-detection", "rfdetr", "infer"),
+        ("vlm", "unknown-architecture", "prompt"),
+        ("embedding", None, "embed_images"),
+    ],
+)
+async def test_default_action_is_the_model_family_default_when_dispatch_serves_it(
+    task_type, architecture, expected
+):
+    with patch(
+        "inference_server.framework.model_stat.get_one_page_of_model_metadata",
+        return_value=_registry_meta(task_type=task_type, architecture=architecture),
+    ):
+        details = await stat_model_details_while_checking_auth(
+            CommonRequestParams(model_id="acme/1", api_key="k")
+        )
+
+    assert details.default_action == expected

@@ -62,6 +62,28 @@ def serialize_vlm_detections(prediction: Any, common: CommonRequestParams) -> Re
     return _envelope(typed, common)
 
 
+def _serialize_document_one(prediction: Any, style: str) -> Any:
+    while isinstance(prediction, list) and len(prediction) == 1:
+        prediction = prediction[0]
+    typed = _serialize_detections_one(prediction, style)
+    metadata = getattr(prediction, "bboxes_metadata", None) or []
+    texts = [box.get("class_name") for box in metadata]
+    if style == "rich":
+        for detection, text in zip(typed["detections"], texts):
+            detection["text"] = text
+    else:
+        typed["texts"] = texts
+
+    return typed
+
+
+def serialize_vlm_document(prediction: Any, common: CommonRequestParams) -> Response:
+    items = prediction if isinstance(prediction, list) else [prediction]
+    style = common.response_style
+    typed = [_serialize_document_one(p, style) for p in items]
+    return _envelope(typed, common)
+
+
 def serialize_vlm_embeddings(prediction: Any, common: CommonRequestParams) -> Response:
     items = prediction if isinstance(prediction, list) else [prediction]
     proxy = NO_CLASS_NAMES
