@@ -95,6 +95,11 @@
   images with the same bytes but different shapes no longer share cached
   embeddings.
 
+- SAM2, SAM3 and OWLv2 image cache keys now include the image shape and dtype as
+  well, so equal bytes with a different shape or dtype no longer share cached
+  embeddings or reference features. The module-level `hash_function` helper in
+  `inference_models.models.sam2.sam2_torch` is removed.
+
 ## `0.43.0`
 
 ### Changed

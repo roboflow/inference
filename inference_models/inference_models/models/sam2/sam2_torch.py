@@ -480,11 +480,9 @@ def decode_sam_version(config_path: str) -> str:
 def compute_image_hash(image: Union[torch.Tensor, np.ndarray]) -> str:
     if isinstance(image, torch.Tensor):
         image = image.cpu().numpy()
-    return hash_function(value=image.tobytes())
-
-
-def hash_function(value: Union[str, bytes]) -> str:
-    return hashlib.sha1(value).hexdigest()
+    digest = hashlib.sha1(f"{image.dtype.str}{image.shape}".encode())
+    digest.update(image.tobytes())
+    return digest.hexdigest()
 
 
 def maybe_wrap_in_list(value: Optional[Union[T, List[T]]]) -> Optional[List[T]]:

@@ -875,7 +875,9 @@ def decode_sam_version(config_path: str) -> str:
 def compute_image_hash(image: Union[torch.Tensor, np.ndarray]) -> str:
     if isinstance(image, torch.Tensor):
         image = image.cpu().numpy()
-    return hashlib.sha1(image.tobytes()).hexdigest()
+    digest = hashlib.sha1(f"{image.dtype.str}{image.shape}".encode())
+    digest.update(image.tobytes())
+    return digest.hexdigest()
 
 
 def get_image_size(image: Union[torch.Tensor, np.ndarray]) -> Tuple[int, int]:
