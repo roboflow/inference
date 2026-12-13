@@ -34,6 +34,7 @@ SQLITE_MAX_PAYLOAD_AGE_S = 30 * 24 * 3600
 STALE_PAYLOADS_LOG_LINE = (
     "Deleted %s usage payloads older than %s days from the persistent queue"
 )
+READ_FAILED_LOG_LINE = "Failed to read the persistent usage queue: %s"
 UNDECODABLE_PAYLOAD_LOG_LINE = "Failed to process a stored usage payload: %s"
 REDIS_SORTED_SET_NAME = "UsageCollector"
 
@@ -176,6 +177,7 @@ class SQLiteQueue:
             db_file_path = Path(configuration.MODEL_CACHE_DIR) / SQLITE_FILE_NAME
         self._db_file_path = Path(db_file_path)
         self._tbl_name = table_name
+        self._last_read_failure_log = float("-inf")
 
         if sqlite_connection is None:
             self._db_file_path.parent.mkdir(parents=True, exist_ok=True)
@@ -220,6 +222,12 @@ class SQLiteQueue:
             cursor.close()
 
         return result
+
+    def _log_read_failure(self, error: Exception) -> None:
+        now = time.monotonic()
+        if now - self._last_read_failure_log >= configuration.TELEMETRY_FLUSH_INTERVAL:
+            self._last_read_failure_log = now
+            logger.warning(READ_FAILED_LOG_LINE, type(error).__name__)
 
     def _create_table(self, connection: sqlite3.Connection) -> None:
         sql_create_table = (
@@ -346,7 +354,8 @@ class SQLiteQueue:
         """
         try:
             count = self._run(self._count, sqlite_connection)
-        except Exception:
+        except Exception as error:
+            self._log_read_failure(error)
             return 0
 
         return count
@@ -398,7 +407,8 @@ class SQLiteQueue:
                 ),
                 sqlite_connection,
             )
-        except Exception:
+        except Exception as error:
+            self._log_read_failure(error)
             return []
         if stale:
             logger.warning(
