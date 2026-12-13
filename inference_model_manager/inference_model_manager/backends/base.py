@@ -1,8 +1,15 @@
 from __future__ import annotations
 
+import logging
+import threading
+import time
 from abc import ABC, abstractmethod
 from enum import Enum
 from typing import Any, Dict, List, Optional, Tuple
+
+logger = logging.getLogger(__name__)
+
+_INFLIGHT_LOCK = threading.Lock()
 
 
 class BackendState(str, Enum):
@@ -244,10 +251,19 @@ class Backend(ABC):
     - ``stats()``: aggregated into ``ModelManager.stats()``; also read
       directly by ``model_stats()`` for a single model.
     - ``class_names``: surfaced in ``ModelManager.stats()``.
-    - ``unload()``: called by ``ModelManager.unload()`` when not draining;
+    - ``unload()``: called by ``ModelManager.unload(..., drain=False)``;
       releases the backend's resources.
-    - ``drain_and_unload()``: called by ``ModelManager.unload(..., drain=True)``;
-      inherited concrete default just calls ``unload()``.
+    - ``drain_and_unload()``: called by ``ModelManager.unload()`` (draining
+      is the default) and by eviction; inherited concrete default refuses new
+      leases, waits for ``inflight_count`` to reach zero, then calls
+      ``unload()``.
+    - ``inflight_begin()`` / ``inflight_end()``: called around each
+      direct-dispatch inference; ``inflight_count`` is read to keep a model
+      with requests in flight out of idle eviction. Inherited concrete
+      defaults count leases; override all three together.
+    - ``inflight_close_if_idle()``: called on an idle eviction victim;
+      refuses new leases only if none is held, atomically with
+      ``inflight_begin()``, and returns whether it did.
     - ``record_inference()``: called after each direct-dispatch inference;
       inherited concrete default is a no-op.
     - ``worker_pid``: surfaced in ``list_models()``; inherited concrete
@@ -282,17 +298,53 @@ class Backend(ABC):
         """
         ...
 
+    _inflight_leases: int = 0
+    _inflight_refused: bool = False
+
+    def inflight_begin(self) -> None:
+        """Take an in-flight lease, or refuse once a drain has started."""
+        with _INFLIGHT_LOCK:
+            refused = self._inflight_refused
+            if not refused:
+                self._inflight_leases += 1
+        if refused:
+            raise RuntimeError(f"Backend not accepting requests (state={self.state})")
+
+    def inflight_end(self) -> None:
+        with _INFLIGHT_LOCK:
+            self._inflight_leases = max(0, self._inflight_leases - 1)
+
+    @property
+    def inflight_count(self) -> int:
+        return self._inflight_leases
+
+    def inflight_close_if_idle(self) -> bool:
+        with _INFLIGHT_LOCK:
+            if self.inflight_count:
+                return False
+            self._inflight_refused = True
+
+        return True
+
     def drain_and_unload(self, timeout_s: float = 30.0) -> None:
         """Stop accepting new work, wait for in-flight to finish, then unload.
 
-        1. Set state to 'draining' — new submit/signal calls are rejected.
-        2. Wait up to ``timeout_s`` for pending work to complete.
-        3. If timeout expires, force-cancel remaining work.
-        4. Call ``unload()`` for final cleanup.
-
-        Default implementation just calls ``unload()`` immediately.
-        Backends override to implement graceful drain.
+        1. Refuse new leases from ``inflight_begin()``.
+        2. Wait up to ``timeout_s`` for ``inflight_count`` to reach zero.
+        3. Call ``unload()``, even if leases are still held.
         """
+        with _INFLIGHT_LOCK:
+            self._inflight_refused = True
+        deadline = time.monotonic() + timeout_s
+        while self.inflight_count > 0 and time.monotonic() < deadline:
+            time.sleep(0.05)
+        remaining = self.inflight_count
+        if remaining > 0:
+            logger.warning(
+                "%s: drain timeout — %d inference(s) still in flight, unloading",
+                type(self).__name__,
+                remaining,
+            )
         self.unload()
 
     # ------------------------------------------------------------------

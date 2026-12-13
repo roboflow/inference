@@ -175,6 +175,19 @@ class DirectBackend(Backend):
         with self._inflight_lock:
             self._inflight = max(0, self._inflight - 1)
 
+    @property
+    def inflight_count(self) -> int:
+        return self._inflight
+
+    def inflight_close_if_idle(self) -> bool:
+        with self._inflight_lock:
+            if self._inflight:
+                return False
+            if self._state_value == BackendState.LOADED:
+                self._state_value = BackendState.DRAINING
+
+        return True
+
     def drain_and_unload(self, timeout_s: float = 30.0) -> None:
         with self._inflight_lock:
             self._state_value = BackendState.DRAINING
