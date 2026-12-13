@@ -16,6 +16,7 @@ from typing import Generator, Optional, Set
 from unittest import mock
 
 import pytest
+from filelock import FileLock
 
 from inference_model_manager import watchdogs as mod
 from inference_model_manager.watchdogs import (
@@ -33,6 +34,7 @@ from inference_model_manager.watchdogs import (
     reclaim_cuda_memory,
     summarize_disk_size,
 )
+from inference_models.models.common.model_packages import COREML_CACHE_LOCK_NAME
 
 
 @pytest.fixture(scope="function")
@@ -846,6 +848,232 @@ def test_purge_with_undeletable_file_reclaims_partial_amount(
 
     assert not os.path.exists(deletable.path)
     assert os.path.exists(protected.path)
+
+
+def _create_coreml_bundle(directory: str, name: str, file_mb: float) -> list:
+    bundle = os.path.join(directory, name)
+    data_dir = os.path.join(bundle, "Data", "com.apple.CoreML", "weights")
+    os.makedirs(data_dir)
+    return [
+        _create_file(bundle, "Manifest.json", size_mb=file_mb),
+        _create_file(
+            os.path.join(bundle, "Data", "com.apple.CoreML"), "model.mlmodel", file_mb
+        ),
+        _create_file(data_dir, "weight.bin", size_mb=file_mb),
+    ]
+
+
+def _create_coreml_cache(package_dir: str, file_mb: float) -> list:
+    native = os.path.join(
+        package_dir, "coreml_cache", "native", "key", "weights.mlpackage"
+    )
+    os.makedirs(native)
+    return [
+        _create_file(native, "Manifest.json", size_mb=file_mb),
+        _create_file(os.path.dirname(native), "extra.bin", size_mb=file_mb),
+    ]
+
+
+@pytest.mark.parametrize("bundle_name", ["weights.mlpackage", "weights.mlmodelc"])
+def test_purge_cache_removes_whole_coreml_bundle_when_one_file_is_stale(
+    empty_local_dir: str, bundle_name: str
+) -> None:
+    _, models = _setup_inference_home(empty_local_dir)
+    files = _create_coreml_bundle(models, bundle_name, file_mb=1.0)
+    outside = _create_file(models, "other.bin", size_mb=1.0)
+    _touch_with_age(outside.path, days_old=1)
+    for f in files:
+        _touch_with_age(f.path, days_old=60)
+
+    purge_inference_models_cache(inference_home=empty_local_dir, max_cache_size_mb=1)
+
+    assert not os.path.exists(os.path.join(models, bundle_name))
+    assert os.path.exists(outside.path)
+    assert os.path.isdir(models)
+
+
+def test_purge_files_removes_coreml_unit_directory_and_reports_its_size(
+    empty_local_dir: str,
+) -> None:
+    _, models = _setup_inference_home(empty_local_dir)
+    _create_coreml_bundle(models, "weights.mlpackage", file_mb=1.0)
+    unit = os.path.join(models, "weights.mlpackage")
+
+    result = purge_files(
+        files=[FileInfo(path=unit, size_mb=0.1, modified_at=datetime.now())]
+    )
+
+    assert result == 3.0
+    assert not os.path.exists(unit)
+
+
+def test_purge_files_still_purges_non_coreml_files_individually(
+    empty_local_dir: str,
+) -> None:
+    _, models = _setup_inference_home(empty_local_dir)
+    nested_dir = os.path.join(models, "model", "sub")
+    os.makedirs(nested_dir)
+    target = _create_file(nested_dir, "a.bin", size_mb=1.0)
+    sibling = _create_file(nested_dir, "b.bin", size_mb=1.0)
+
+    result = purge_files(files=[target])
+
+    assert result == 1.0
+    assert not os.path.exists(target.path)
+    assert os.path.exists(sibling.path)
+
+
+def test_group_coreml_units_collapses_members_into_one_entry(
+    empty_local_dir: str,
+) -> None:
+    _, models = _setup_inference_home(empty_local_dir)
+    files = _create_coreml_bundle(models, "weights.mlpackage", file_mb=1.0)
+    plain = _create_file(models, "plain.bin", size_mb=1.0)
+    _touch_with_age(files[0].path, days_old=40)
+    newest = datetime.fromtimestamp(os.stat(files[2].path).st_mtime)
+
+    result = mod.group_coreml_units(files=files + [plain], roots=[models])
+
+    by_path = {f.path: f for f in result}
+    assert set(by_path) == {os.path.join(models, "weights.mlpackage"), plain.path}
+    unit = by_path[os.path.join(models, "weights.mlpackage")]
+    assert unit.size_mb == 3.0
+    assert unit.modified_at == newest
+
+
+def test_group_coreml_units_ignores_coreml_named_directory_above_cache_root(
+    empty_local_dir: str,
+) -> None:
+    home = os.path.join(empty_local_dir, "home.mlpackage")
+    os.makedirs(home)
+    _, models = _setup_inference_home(home)
+    target = _create_file(models, "a.bin", size_mb=1.0)
+
+    result = mod.group_coreml_units(files=[target], roots=[models])
+
+    assert result == [target]
+
+
+def test_purge_cache_does_not_choose_unit_with_recent_member_before_older_plain_file(
+    empty_local_dir: str,
+) -> None:
+    _, models = _setup_inference_home(empty_local_dir)
+    files = _create_coreml_bundle(models, "weights.mlpackage", file_mb=1.0)
+    plain = _create_file(models, "plain.bin", size_mb=1.0)
+    _touch_with_age(files[0].path, days_old=60)
+    _touch_with_age(files[1].path, days_old=60)
+    _touch_with_age(plain.path, days_old=10)
+
+    purge_inference_models_cache(inference_home=empty_local_dir, max_cache_size_mb=3)
+
+    assert not os.path.exists(plain.path)
+    assert os.path.isdir(os.path.join(models, "weights.mlpackage"))
+
+
+def test_purge_cache_stops_once_budget_met_without_overshooting(
+    empty_local_dir: str,
+) -> None:
+    _, models = _setup_inference_home(empty_local_dir)
+    old_unit_files = _create_coreml_bundle(models, "weights.mlpackage", file_mb=5.0)
+    for f in old_unit_files:
+        _touch_with_age(f.path, days_old=20)
+    plain = _create_file(models, "plain.bin", size_mb=1.0)
+    _touch_with_age(plain.path, days_old=40)
+    other = _create_file(models, "other.bin", size_mb=1.0)
+
+    purge_inference_models_cache(inference_home=empty_local_dir, max_cache_size_mb=16)
+
+    assert not os.path.exists(plain.path)
+    assert os.path.isdir(os.path.join(models, "weights.mlpackage"))
+    assert os.path.exists(other.path)
+
+
+def test_purge_files_skips_coreml_cache_while_loader_holds_its_lock(
+    empty_local_dir: str,
+) -> None:
+    _, models = _setup_inference_home(empty_local_dir)
+    package = os.path.join(models, "model", "pkg")
+    os.makedirs(package)
+    files = _create_coreml_cache(package, file_mb=2.0)
+    for f in files:
+        _touch_with_age(f.path, days_old=60)
+    lock_path = os.path.join(package, COREML_CACHE_LOCK_NAME)
+
+    with FileLock(lock_path):
+        purged = purge_files(
+            files=mod.group_coreml_units(files=files, roots=[models]),
+            file_lock_acquire_timeout=0.1,
+        )
+
+    assert purged == 0
+    assert all(os.path.exists(f.path) for f in files)
+
+
+def test_purge_cache_removes_coreml_cache_when_loader_lock_is_free(
+    empty_local_dir: str,
+) -> None:
+    _, models = _setup_inference_home(empty_local_dir)
+    package = os.path.join(models, "model", "pkg")
+    os.makedirs(package)
+    files = _create_coreml_cache(package, file_mb=2.0)
+    for f in files:
+        _touch_with_age(f.path, days_old=60)
+    keep = _create_file(package, "weights.onnx", size_mb=1.0)
+
+    purge_inference_models_cache(inference_home=empty_local_dir, max_cache_size_mb=1)
+
+    assert not os.path.exists(os.path.join(package, "coreml_cache"))
+    assert os.path.exists(keep.path)
+
+
+class _BlockingDaemon(mod._IntervalDaemon):
+    def __init__(self) -> None:
+        super().__init__(name="blocking", interval_seconds=60, min_interval_seconds=1)
+        self.entered = threading.Event()
+        self.release = threading.Event()
+        self.cycles = 0
+
+    def _cycle(self) -> None:
+        self.cycles += 1
+        self.entered.set()
+        self.release.wait(timeout=10)
+
+
+def test_stop_keeps_thread_reference_when_join_times_out() -> None:
+    wd = _BlockingDaemon()
+    wd.start()
+    try:
+        assert wd.entered.wait(timeout=2)
+        first_thread = wd._thread
+
+        wd.stop(timeout=0.05)
+
+        assert wd._thread is first_thread
+        assert first_thread.is_alive()
+    finally:
+        wd.release.set()
+        wd.stop(timeout=2)
+    assert wd._thread is None
+
+
+def test_start_does_not_spawn_second_thread_after_stop_timed_out() -> None:
+    wd = _BlockingDaemon()
+    wd.start()
+    try:
+        assert wd.entered.wait(timeout=2)
+        first_thread = wd._thread
+        wd.stop(timeout=0.05)
+
+        wd.start()
+
+        assert wd._thread is first_thread
+        assert (
+            sum(t.name == "blocking" and t.is_alive() for t in threading.enumerate())
+            == 1
+        )
+    finally:
+        wd.release.set()
+        wd.stop(timeout=2)
 
 
 def _days_ago(from_date: datetime, days: float) -> datetime:
