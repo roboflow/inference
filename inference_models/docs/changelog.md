@@ -88,6 +88,14 @@
   channel-last `uint8` tensor that is 3 pixels high is now read as channel-first;
   pass such an image as a numpy array.
 
+- `Qwen25VLHF.prompt` now applies `pre_processing_overrides`; they were previously
+  passed under a wrong keyword and ignored.
+
+- SAM image embedding cache keys now include the image shape and dtype, so two
+  images with the same bytes but different shapes no longer share cached
+  embeddings. The module-level `hash_function` helper in
+  `inference_models.models.sam.sam_torch` is removed.
+
 ## `0.43.0`
 
 ### Changed
