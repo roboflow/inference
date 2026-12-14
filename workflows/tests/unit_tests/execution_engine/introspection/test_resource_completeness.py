@@ -156,7 +156,7 @@ def test_selector_fed_model_is_step_and_inventory_incomplete_without_lookup() ->
     assert provider.calls == []
 
 
-@pytest.mark.parametrize("action_model_version", ["v1", "v2"])
+@pytest.mark.parametrize("action_model_version", ["v1", "v2", "v3"])
 def test_streaming_video_models_are_visible_and_preloadable_stays_internal(
     action_model_version: str,
 ) -> None:

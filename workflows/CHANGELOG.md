@@ -16,6 +16,15 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Added
+
+- **Action Recognition Model v3** (`roboflow_core/roboflow_action_recognition_model@v3`) keeps the v2 `predictions` output unchanged and adds two outputs of kind `action_recognition_prediction`, so a workflow can act once per action instead of once per frame. `new_actions` holds the timeline ranges that first appear on a frame. A range that later widens or fuses with a neighbor of its class is not reported again. `completed_actions` holds the ranges that no later window can change. A range completes when every later window starts after its end plus the merge gap, so a failed or skipped window does not delay it. The last frame of a video file that reports its frame count completes every open range. A state reset completes the open ranges of the old state on the first frame of the new one, and a range that the 5000-range ceiling drops completes on that frame. Each range completes exactly once: on a video file below the ceiling, the completed ranges add up to the final timeline. Both outputs come from the merged timeline, not from the overlapping per-window model answers, and both are empty on frames where nothing changed. Local, tensor and REMOTE execution report the same events. v1 and v2 are unchanged.
+- The `ActionRecognitionPredictionsPropertyExtract` query language operation reads `class_name`, `class_id`, `start_frame_idx`, `end_frame_idx` or `confidence` from each entry of a list of action ranges, such as a timeline or the new v3 outputs. With it, Continue If can test for a class with `any in (Sequence)`, and Data Aggregator can count actions per class with `values_counts`.
+
+### Fixed
+
+- Webhook Sink (`roboflow_core/webhook_sink@v1`) serializes `json_payload` with the workflow output serializer after `json_payload_operations` run. Action ranges, action recognition results, detections, images and timestamps in the payload used to make the request fail with a JSON encoding error; action ranges now arrive as dictionaries with the `class` key. Payloads of plain JSON values are sent unchanged.
+
 ## `0.6.0`
 
 Bundled execution engine: `1.20.0`.
