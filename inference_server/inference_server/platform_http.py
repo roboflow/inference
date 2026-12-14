@@ -24,6 +24,7 @@ from inference_server.legacy.errors import (
     INTERNAL_ERROR_MESSAGE,
     REGISTRY_UNREACHABLE_MESSAGE,
     LegacyHTTPError,
+    redact_text,
 )
 
 logger = logging.getLogger(__name__)
@@ -287,6 +288,12 @@ def tls_verification_options() -> Dict[str, bool]:
     return {"verify": False}
 
 
+def _without_credentials(
+    error: requests.exceptions.RequestException,
+) -> requests.exceptions.RequestException:
+    return type(error)(redact_text(str(error)))
+
+
 def _platform_request(
     method: str,
     url: str,
@@ -327,8 +334,12 @@ def _platform_request(
     except requests.exceptions.Timeout as error:
         raise LegacyHTTPError(
             504, "Timeout when attempting to connect to Roboflow API."
-        ) from error
+        ) from _without_credentials(error)
     except requests.exceptions.RequestException as error:
         if unreachable_on_any_failure or isinstance(error, _UNREACHABLE_FAILURES):
-            raise LegacyHTTPError(503, REGISTRY_UNREACHABLE_MESSAGE) from error
-        raise LegacyHTTPError(500, INTERNAL_ERROR_MESSAGE) from error
+            raise LegacyHTTPError(
+                503, REGISTRY_UNREACHABLE_MESSAGE
+            ) from _without_credentials(error)
+        raise LegacyHTTPError(500, INTERNAL_ERROR_MESSAGE) from _without_credentials(
+            error
+        )

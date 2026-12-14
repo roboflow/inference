@@ -581,15 +581,6 @@ def _redact_api_key(value: str) -> str:
     return _API_KEY_PATTERN.sub(_replace, value)
 
 
-def _add_params_to_url(url: str, params: List[Tuple[str, str]]) -> str:
-    if not params:
-        return url
-    query = "&".join(
-        f"{name}={urllib.parse.quote_plus(value)}" for name, value in params
-    )
-    return f"{url}?{query}"
-
-
 def _is_successful(response: requests.Response) -> bool:
     return 200 <= response.status_code < 300
 
@@ -715,12 +706,12 @@ def _translate_platform_api_errors(
         handlers = {**_PLATFORM_API_ERRORS, **(http_error_overrides or {})}
         if status_code in handlers:
             error_class, message = handlers[status_code]
-            raise error_class(message) from error
-        raise _unsuccessful_request_error(status_code) from error
+            raise error_class(message) from None
+        raise _unsuccessful_request_error(status_code) from None
     except (requests.exceptions.InvalidJSONError, ValueError) as error:
         raise MalformedRoboflowAPIResponseError(
             "Could not decode JSON response from Roboflow API."
-        ) from error
+        ) from None
 
 
 def _platform_api_error(status_code: int) -> Exception:

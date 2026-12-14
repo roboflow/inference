@@ -423,7 +423,11 @@ def build_effective_updates(
 
 
 def _extract_response_body(error: Exception) -> str:
-    for exc in (error, getattr(error, "__cause__", None)):
+    for exc in (
+        error,
+        getattr(error, "__cause__", None),
+        getattr(error, "__context__", None),
+    ):
         response = getattr(exc, "response", None)
         if response is None:
             continue

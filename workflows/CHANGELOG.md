@@ -18,6 +18,7 @@ for contributor and maintainer responsibilities.
 
 ### Fixed
 
+- Asset Library attribute updates that fail now report the platform's response body also when the error reaches the block without an explicit cause.
 - The default in-memory workflows cache now sweeps expired entries periodically on writes, so entries that are never read again no longer accumulate.
 
 ## `0.7.0`
