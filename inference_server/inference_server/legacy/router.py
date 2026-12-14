@@ -39,7 +39,10 @@ from inference_server.legacy.action_recognition import (
     classify_video,
     ensure_action_recognition_route,
 )
-from inference_server.legacy.active_learning_registration import register_inference
+from inference_server.legacy.active_learning_registration import (
+    register_inference,
+    registration_possible,
+)
 from inference_server.legacy.bridge import (
     LegacyModelBridge,
     Route,
@@ -591,7 +594,16 @@ async def _run_cv_inference(
         alias=alias,
     )
     if route.is_stub:
-        return orjson_response(_stub_response(inference_request, route))
+        stub_response = _stub_response(inference_request, route)
+        await _register_stub_inference(
+            inference_request,
+            bridge,
+            route,
+            stub_response,
+            active_learning_eligible=active_learning_eligible,
+        )
+
+        return orjson_response(stub_response)
 
     if route.task_type not in expected_task_types:
         raise LegacyHTTPError(
@@ -627,6 +639,38 @@ def _stub_response(inference_request, route: Route) -> StubResponse:
     response.time = time.perf_counter() - started
 
     return response
+
+
+async def _register_stub_inference(
+    inference_request,
+    bridge: LegacyModelBridge,
+    route: Route,
+    stub_response: StubResponse,
+    *,
+    active_learning_eligible: bool,
+) -> None:
+    if not active_learning_eligible or not registration_possible(inference_request):
+        return None
+
+    try:
+        images, _ = as_image_list(inference_request.image)
+        payloads = await load_request_images(
+            images,
+            ndarray_ok=bridge.accepts_ndarray,
+            keep_orientation=bool(
+                getattr(inference_request, "disable_preproc_auto_orient", False)
+            ),
+        )
+    except Exception:
+        return None
+
+    await register_inference(
+        inference_request,
+        task_type=route.task_type,
+        payloads=payloads,
+        responses=[stub_response] * len(payloads),
+        eligible=active_learning_eligible,
+    )
 
 
 def _ensure_mask_decode_arguments(
@@ -1419,6 +1463,13 @@ async def legacy_infer_from_request(
         raise LegacyHTTPError(400, str(error)) from error
     if route.is_stub:
         stub_response = _stub_response(inference_request, route)
+        await _register_stub_inference(
+            inference_request,
+            bridge,
+            route,
+            stub_response,
+            active_learning_eligible=route.task_type != "oriented-object-detection",
+        )
         if format == "image":
             return Response(
                 content=stub_response.visualization, media_type="image/jpeg"

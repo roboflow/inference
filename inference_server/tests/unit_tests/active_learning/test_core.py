@@ -306,6 +306,7 @@ def test_safe_register_image_at_roboflow_when_registration_fails(
         batch_name="some-batch",
         tags=[],
         inference_id=None,
+        annotation_follows=False,
     )
     return_strategy_credit_mock.assert_called_once_with(
         cache=cache,
@@ -349,6 +350,7 @@ def test_safe_register_image_at_roboflow_when_registration_detects_duplicate(
         batch_name="some-batch",
         tags=[],
         inference_id=None,
+        annotation_follows=False,
     )
     return_strategy_credit_mock.assert_called_once_with(
         cache=cache,
@@ -392,6 +394,7 @@ def test_safe_register_image_at_roboflow_when_registration_succeeds(
         batch_name="some-batch",
         tags=[],
         inference_id="inference-id-234",
+        annotation_follows=False,
     )
     return_strategy_credit_mock.assert_not_called()
     assert result == "roboflow-id"
@@ -438,6 +441,7 @@ def test_register_datapoint_at_roboflow_when_predictions_not_to_be_persisted(
         tags=["a", "b"],
         inference_id="inference-id-987",
         platform_client=platform_client,
+        annotation_follows=False,
     )
     platform_client.annotate_image_at_roboflow.assert_not_called()
 
@@ -483,6 +487,7 @@ def test_register_datapoint_at_roboflow_when_predictions_to_be_persisted_but_dup
         tags=["a", "b"],
         inference_id="inference-id-123",
         platform_client=platform_client,
+        annotation_follows=False,
     )
     platform_client.annotate_image_at_roboflow.assert_not_called()
 
@@ -528,6 +533,7 @@ def test_register_datapoint_at_roboflow_when_predictions_to_be_persisted(
         tags=["a", "b"],
         inference_id="inference-id-ABC",
         platform_client=platform_client,
+        annotation_follows=True,
     )
     platform_client.annotate_image_at_roboflow.assert_called_once_with(
         api_key="api-key",
@@ -584,6 +590,7 @@ def test_register_datapoint_at_roboflow_when_image_registration_error_occurs(
         tags=["a", "b"],
         inference_id="inference-id-876",
         platform_client=platform_client,
+        annotation_follows=False,
     )
     platform_client.annotate_image_at_roboflow.assert_not_called()
 
@@ -624,6 +631,9 @@ def test_execute_datapoint_registration_when_no_spare_credit_found(
         prediction={"some": "prediction"},
         scaling_factor=1.0,
         prediction_type="object-detection",
+        scale_x=1.0,
+        scale_y=1.0,
+        final_size_wh=mock.ANY,
     )
     use_credit_of_matching_strategy_mock.assert_called_once_with(
         cache=cache,
@@ -678,6 +688,9 @@ def test_execute_datapoint_registration_when_spare_credit_found(
         prediction={"some": "prediction"},
         scaling_factor=1.0,
         prediction_type="object-detection",
+        scale_x=1.0,
+        scale_y=1.0,
+        final_size_wh=mock.ANY,
     )
     use_credit_of_matching_strategy_mock.assert_called_once_with(
         cache=cache,
@@ -780,3 +793,50 @@ def test_is_prediction_registration_forbidden_when_detection_output_without_pred
     )
 
     assert result is True
+
+
+@pytest.mark.parametrize(
+    "prediction, persist_predictions, expected",
+    [
+        ({"predictions": [{"x": 1}]}, True, True),
+        ({"predictions": [{"x": 1}]}, False, False),
+        ({"is_stub": True, "predictions": [{"x": 1}]}, True, False),
+        ({"predictions": []}, True, False),
+        ({"predictions": [], "top": "cat"}, True, True),
+        ({}, True, False),
+    ],
+)
+def test_should_persist_prediction(prediction, persist_predictions, expected) -> None:
+    result = core.should_persist_prediction(
+        prediction=prediction, persist_predictions=persist_predictions
+    )
+
+    assert result is expected
+
+
+@mock.patch.object(core, "safe_register_image_at_roboflow")
+@pytest.mark.parametrize(
+    "prediction, expected", [({"predictions": [{"x": 1}]}, True), ({}, False)]
+)
+def test_register_datapoint_tells_the_upload_whether_an_annotation_follows(
+    safe_register_mock: MagicMock, prediction, expected
+) -> None:
+    safe_register_mock.return_value = None
+    configuration = MagicMock()
+    configuration.persist_predictions = True
+
+    register_datapoint_at_roboflow(
+        cache=MagicMock(),
+        strategy_with_spare_credit="s",
+        encoded_image=b"IMAGE",
+        local_image_id="id",
+        prediction=prediction,
+        prediction_type="object-detection",
+        configuration=configuration,
+        api_key="k",
+        batch_name="b",
+        inference_id=None,
+        platform_client=MagicMock(),
+    )
+
+    assert safe_register_mock.call_args[1]["annotation_follows"] is expected

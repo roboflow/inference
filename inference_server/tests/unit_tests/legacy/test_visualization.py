@@ -166,12 +166,27 @@ def test_render_visualization_object_detection_labels_toggle(labels):
     _assert_untouched(pixels, 3, 3)
     if labels:
         _assert_drawn(pixels, 11, 16)
-        _assert_drawn(pixels, 16, 16)
+        _assert_drawn(pixels, 16, 16, DEFAULT_CAT_COLOR)
         _assert_drawn(pixels, 26, 14)
     else:
         _assert_drawn(pixels, 11, 16, DEFAULT_CAT_COLOR)
         _assert_untouched(pixels, 16, 16)
         _assert_untouched(pixels, 26, 14)
+
+
+def test_render_visualization_label_background_has_the_color_of_its_box():
+    route = _route("object-detection", class_colors={"cat": "#FF0000"})
+    rendered = render_visualization(
+        route,
+        _od_request(visualize_predictions=True, visualization_labels=True),
+        _od_response(),
+        _payload(),
+    )
+
+    pixels = _decode(rendered)
+
+    _assert_drawn(pixels, 11, 16, (255, 0, 0))
+    _assert_drawn(pixels, 16, 16, (255, 0, 0))
 
 
 def test_render_visualization_accepts_ndarray_payload():
