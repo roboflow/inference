@@ -96,6 +96,12 @@ def _first_window_frame(bookkeeping: _ActionRecognitionBookkeeping) -> Optional[
 
 
 class BlockManifest(V2Manifest):
+    # The workload audit reads hooks each manifest declares itself. v3 buffers
+    # video and loads the same model as v2.
+    discover_work_operations = V2Manifest.discover_work_operations
+    discover_dependent_resources = V2Manifest.discover_dependent_resources
+    get_actual_restrictions = V2Manifest.get_actual_restrictions
+
     model_config = ConfigDict(
         json_schema_extra={
             **V2Manifest.model_config["json_schema_extra"],
