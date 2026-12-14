@@ -142,7 +142,7 @@ class ActionRecognitionModelBlockV3(ActionRecognitionModelBlockV2):
         bookkeeping.events.record_merge(
             before,
             bookkeeping.timeline,
-            merge_gap=max(1, math.ceil(call.sampling_stride)),
+            merge_gap=call.merge_stride(),
         )
 
     def _process_frame(self, model, image: WorkflowImageData, **kwargs) -> dict:

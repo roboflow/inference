@@ -188,6 +188,14 @@ class _WindowCall:
 
         return self.sampled[-1].source_frame_number
 
+    def merge_stride(self) -> int:
+        # Same-class ranges merge only when no sampled frame lies in the
+        # gap. ceil(stride) is that rule exactly: consecutive samples sit
+        # floor/ceil(stride) apart; the next sampled gap is ~2x the stride.
+        stride = max(1, math.ceil(self.sampling_stride))
+
+        return stride
+
 
 _WindowResult = List[ModelActionRecognitionPrediction]
 
@@ -684,15 +692,12 @@ class ActionRecognitionModelBlockV2(ActionRecognitionModelBlockV1):
         call: _WindowCall,
         segments: List[ModelActionRecognitionPrediction],
     ) -> None:
-        # Same-class ranges merge only when no sampled frame lies in the
-        # gap. ceil(stride) is that rule exactly: consecutive samples sit
-        # floor/ceil(stride) apart; the next sampled gap is ~2x the stride.
         self._merge_segments(
             sampled=call.sampled,
             bookkeeping=bookkeeping,
             segments=segments,
             id_vocabulary=call.id_vocabulary,
-            stride=max(1, math.ceil(call.sampling_stride)),
+            stride=call.merge_stride(),
             block_filter=call.block_filter,
             sample_stride=call.sampling_stride,
             frame_limit=call.frame_limit,
