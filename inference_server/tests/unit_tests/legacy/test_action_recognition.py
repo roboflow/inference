@@ -84,9 +84,13 @@ class FakeBridge:
     def __init__(self, segments):
         self._segments = segments
         self.calls = []
+        self.monitoring = []
 
-    async def infer_params_only(self, route, api_key, action, params):
+    async def infer_params_only(
+        self, route, api_key, action, params, *, model_monitoring=True
+    ):
         self.calls.append((action, params))
+        self.monitoring.append(model_monitoring)
         if callable(self._segments):
             return self._segments(action, params)
         return self._segments
@@ -534,7 +538,9 @@ async def test_dense_clip_detector_sees_all_clips_before_producing_instances(tmp
         video_type="base64",
         video_value=clip_base64(path),
         class_filter=None,
+        model_monitoring=False,
     )
+    assert not any(bridge.monitoring)
     assert [action for action, _ in bridge.calls] == [
         "encode_clips",
         "encode_clips",

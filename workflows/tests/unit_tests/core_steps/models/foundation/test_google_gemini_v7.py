@@ -1081,6 +1081,38 @@ def test_reference_examples_are_sent_before_the_image_to_label() -> None:
     assert parts[5]["text"].startswith("Detect all objects in the target image. ")
 
 
+@pytest.mark.parametrize(
+    "obb",
+    [
+        [[40, 40], [60, 40], [60, 60], [40, 60]],
+        [40, 40, 60, 40, 60, 60, 40, 60],
+    ],
+)
+def test_reference_examples_read_the_horizontal_box_of_an_annotation_with_an_extra_obb(
+    obb,
+) -> None:
+    # given: this version never read `obb`, and workflows pin it with that input
+    plain_example = _reference_example()
+    example_with_obb = _reference_example()
+    example_with_obb["annotations"][0]["obb"] = obb
+    sent_requests = []
+
+    # when
+    for example in (plain_example, example_with_obb):
+        client = RecordingPlatformClient(post_response=_answer("[]"))
+        _prompt_with_managed_key(
+            client,
+            task_type="object-detection",
+            classes=["cat", "dog"],
+            reference_examples=[example],
+        )
+        sent_requests.append(client.posts[0]["payload"]["contents"]["parts"])
+
+    # then
+    assert len(sent_requests[0]) == 6
+    assert sent_requests[1] == sent_requests[0]
+
+
 def test_request_without_reference_examples_holds_the_image_and_the_prompt() -> None:
     # given
     client = RecordingPlatformClient(post_response=_answer("[]"))

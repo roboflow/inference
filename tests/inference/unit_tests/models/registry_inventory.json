@@ -3364,6 +3364,12 @@
           "qwen3vl"
         ]
       ],
+      "inference.models.fast_plate_ocr.fast_plate_ocr_inference_models:InferenceModelsFastPlateOCRAdapter": [
+        [
+          "text-only-ocr",
+          "fast-plate-ocr"
+        ]
+      ],
       "inference.models.glm_ocr.glm_ocr_inference_models:InferenceModelsGLMOCRAdapter": [
         [
           "vlm",
@@ -4730,6 +4736,12 @@
         [
           "vlm",
           "qwen3vl"
+        ]
+      ],
+      "inference.models.fast_plate_ocr.fast_plate_ocr_inference_models:InferenceModelsFastPlateOCRAdapter": [
+        [
+          "text-only-ocr",
+          "fast-plate-ocr"
         ]
       ],
       "inference.models.glm_ocr.glm_ocr_inference_models:InferenceModelsGLMOCRAdapter": [

@@ -18,6 +18,7 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import pytest
 
+from inference_model_manager.errors import ModelNotLoadedError
 from inference_model_manager.model_manager import ModelManager
 from inference_model_manager.registry_defaults import registry as _registry
 from inference_model_manager.serializers_typed import serialize_passthrough
@@ -165,6 +166,25 @@ class TestModelManagerLifecycle:
         assert "model-a" not in mm
         assert len(mm) == 0
         assert backends["model-a"]._unloaded is True
+
+    @pytest.mark.parametrize(
+        "call",
+        [
+            lambda mm: mm.unload("nonexistent"),
+            lambda mm: mm.pin("nonexistent"),
+            lambda mm: mm.process("nonexistent", images="image"),
+            lambda mm: mm.model_stats("nonexistent"),
+        ],
+        ids=["unload", "pin", "process", "model_stats"],
+    )
+    def test_missing_model_raises_model_not_loaded_error(self, call):
+        mm = ModelManager()
+
+        with pytest.raises(ModelNotLoadedError) as raised:
+            call(mm)
+
+        assert isinstance(raised.value, KeyError)
+        assert raised.value.args == ("Model 'nonexistent' is not loaded",)
 
     def test_unload_missing_raises(self):
         mm = ModelManager()
@@ -740,6 +760,93 @@ class TestActionRecognitionDispatch:
         entry = next(m for m in mm.stats()["models"] if m["model_id"] == "plain/1")
 
         assert entry["video_sampling"] is None
+
+
+class TestOrientedObjectDetectionDispatch:
+
+    def test_infer_returns_the_raw_detections_with_numpy_fields(self):
+        import torch
+
+        from inference_models.models.auto_loaders.entities import PreProcessingOverrides
+        from inference_models.models.base.object_detection import (
+            ObjectDetectionModelWithOrientedBoxes,
+            OrientedDetections,
+        )
+
+        received = []
+
+        class FakeOrientedBoxes(ObjectDetectionModelWithOrientedBoxes):
+            _inference_count = 0
+
+            @classmethod
+            def from_pretrained(cls, model_name_or_path, **kwargs):
+                return cls()
+
+            @property
+            def class_names(self):
+                return ["forklift", "scissor-lift"]
+
+            def pre_process(self, images, **kwargs):
+                return images, None
+
+            def forward(self, pre_processed_images, **kwargs):
+                return pre_processed_images
+
+            def post_process(self, model_results, pre_processing_meta, **kwargs):
+                received.append(kwargs)
+                return [
+                    OrientedDetections(
+                        obb=torch.tensor([[10.0, 20.0, 4.0, 2.0, 0.5]]),
+                        class_id=torch.tensor([1], dtype=torch.int32),
+                        confidence=torch.tensor([0.75]),
+                        heading=torch.tensor([True]),
+                        image_metadata={"class_heading": {"forklift": True}},
+                    )
+                ]
+
+        mm = ModelManager()
+        backends = {}
+        _patch_create_backend(mm, backends)
+        mm.load("obb/1", api_key="")
+        backends["obb/1"]._fake_model = FakeOrientedBoxes()
+
+        result = mm.process(
+            "obb/1",
+            action="infer",
+            serialize=False,
+            wire_marshalling=True,
+            images=np.zeros((4, 4, 3), dtype=np.uint8),
+            confidence=0.5,
+            max_detections=10,
+            disable_preproc_static_crop=True,
+        )
+
+        assert isinstance(result, OrientedDetections)
+        assert all(
+            isinstance(field, np.ndarray)
+            for field in (
+                result.obb,
+                result.class_id,
+                result.confidence,
+                result.heading,
+            )
+        )
+        assert result.obb.tolist() == [[10.0, 20.0, 4.0, 2.0, 0.5]]
+        assert result.class_id.tolist() == [1]
+        assert result.confidence.tolist() == [0.75]
+        assert result.heading.tolist() == [True]
+        assert result.image_metadata == {"class_heading": {"forklift": True}}
+        assert received == [
+            {
+                "confidence": 0.5,
+                "max_detections": 10,
+                "pre_processing_overrides": PreProcessingOverrides(
+                    disable_contrast_enhancement=False,
+                    disable_grayscale=False,
+                    disable_static_crop=True,
+                ),
+            }
+        ]
 
 
 class TestAnomalyClassificationDefaultProcess:

@@ -1,0 +1,18 @@
+"""Canonical registry ids of models requested through legacy routes.
+
+Kept free of configuration imports so ``legacy_env`` may use it before any
+configuration module is read.
+"""
+
+from inference_sdk.http.utils.aliases import resolve_roboflow_model_alias
+
+_REGISTRY_ID_ALIASES = {"perception_encoder": "perception-encoder"}
+
+
+def registry_id_for(model_id: str) -> str:
+    resolved = resolve_roboflow_model_alias(model_id)
+    dataset, separator, version = resolved.partition("/")
+    alias = _REGISTRY_ID_ALIASES.get(dataset)
+    if alias is None:
+        return resolved
+    return f"{alias}{separator}{version}"

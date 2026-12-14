@@ -159,7 +159,7 @@ def test_predefined_route_records_a_request_row_and_a_workflows_row(
     assert "is_preview" not in row
     assert row["error_type"] is None
     assert row["execution_duration"] > 0
-    assert row["resource_details"] == {"steps": []}
+    assert row["resource_details"] == {}
     workflow = _only_row_of(usage_collector, "workflows")
     assert workflow == {
         "api_key": "k",
@@ -302,10 +302,10 @@ def test_steps_of_a_predefined_workflow_come_from_the_fetched_specification(
     )
 
     assert response.status_code == 200, response.text
-    for category in ("request", "workflows"):
-        assert _only_row_of(usage_collector, category)["resource_details"]["steps"] == [
-            "roboflow_core/roboflow_object_detection_model@v2:det0"
-        ]
+    assert "steps" not in _only_row_of(usage_collector, "request")["resource_details"]
+    assert _only_row_of(usage_collector, "workflows")["resource_details"]["steps"] == [
+        "roboflow_core/roboflow_object_detection_model@v2:det0"
+    ]
 
 
 def test_local_model_steps_record_a_model_row_each_attributed_to_the_workflow_key(

@@ -69,6 +69,11 @@ REGISTRY_TIMEOUT_MESSAGE = "Timeout when attempting to connect to Roboflow API."
 SERVICE_MISCONFIGURATION_MESSAGE = "Service misconfiguration."
 INFERENCE_TIMEOUT_MESSAGE = "Timed out waiting for inference result."
 INTERNAL_ERROR_MESSAGE = "Internal error."
+FINE_TUNED_SAM3_DEPLOYMENT_ERROR = (
+    "Fine-tuned SAM 3 models are not supported on Serverless. "
+    "Use the base SAM 3 model (sam3/sam3_final), a Dedicated Deployment, "
+    "or self-hosted Inference."
+)
 VLLM_TIMEOUT_MESSAGE = "Timed out waiting for the model serving backend."
 VLLM_UNAVAILABLE_MESSAGE = (
     "Model serving backend is temporarily unavailable - retry request."
@@ -224,6 +229,9 @@ def _redacted_exc_info(error: BaseException) -> tuple:
 
 def legacy_error_response(error: BaseException) -> JSONResponse:
     if isinstance(error, LegacyHTTPError):
+        if error.status_code in (500, 502):
+            logger.error("%s: %s", error.status_code, _redacted_message(error))
+
         return JSONResponse(
             status_code=error.status_code,
             content={"message": error.message, **error.extra},
@@ -263,6 +271,30 @@ def legacy_error_response(error: BaseException) -> JSONResponse:
         )
 
     return JSONResponse(status_code=status_code, content=content)
+
+
+def server_error_status(error: BaseException) -> Optional[int]:
+    """Status of the server error ``legacy_error_response`` answers ``error`` with.
+
+    Args:
+        error: What a legacy route raised.
+
+    Returns:
+        The 5xx status of the answer, or None when it is not a server error.
+    """
+    if isinstance(error, LegacyHTTPError):
+        status_code = error.status_code
+    elif isinstance(error, (PayloadTooLargeError, BodyTooLargeHTTPException)):
+        status_code = 413
+    elif isinstance(error, ServerBusyError):
+        status_code = 503
+    elif isinstance(error, asyncio.TimeoutError):
+        status_code = 504
+    else:
+        answer = _mapped_answer(error)
+        status_code = 500 if answer is None else answer[0]
+
+    return status_code if status_code >= 500 else None
 
 
 def _mapped_answer(error: BaseException) -> Optional[Tuple[int, dict]]:

@@ -202,6 +202,8 @@ _P_SAM2_SEGMENT = _p(
 )
 
 IMAGE_EMBEDDINGS_ACTION = "embed_images"
+# FastPlateOCR structured reads (text, per-slot and region probabilities).
+FAST_PLATE_OCR_ACTION = "recognize_plates"
 # Text-image models keep `embed_images` for their compact embeddings; this
 # action returns the same vectors with the description of their space.
 IMAGE_EMBEDDINGS_WITH_INFO_ACTION = "embed_images_with_info"
@@ -424,6 +426,24 @@ _ACTION_CONFIGS: dict[str, list[tuple[str, str, bool, dict, str, str, str]]] = {
             "validate_images_and_classes",
             "serialize_detections_compact",
             "roboflow-object-detection-compact-v1",
+        ),
+    ],
+    "ObjectDetectionModelWithOrientedBoxes": [
+        (
+            "infer",
+            "infer",
+            True,
+            _p(
+                _P_IMAGES,
+                {
+                    **_P_FLOAT_CONFIDENCE,
+                    "max_detections": {"type": "int", "required": False},
+                },
+                _K_PREPROC,
+            ),
+            "validate_images_required",
+            "serialize_passthrough",
+            "roboflow-generic-v1",
         ),
     ],
     # --- Classification ---
@@ -1050,6 +1070,26 @@ _ACTION_CONFIGS: dict[str, list[tuple[str, str, bool, dict, str, str, str]]] = {
             "validate_images_required",
             "serialize_text",
             "roboflow-text-v1",
+        ),
+    ],
+    # Structured plate reads; `infer` (plain text) comes from TextOnlyOCRModel.
+    "FastPlateOCRModel": [
+        (
+            FAST_PLATE_OCR_ACTION,
+            "recognize_plates",
+            False,
+            _p(
+                _P_IMAGES,
+                {
+                    "return_region": {"type": "bool", "required": False},
+                    "return_confidence": {"type": "bool", "required": False},
+                    "remove_pad_char": {"type": "bool", "required": False},
+                    "input_color_format": {"type": "str", "required": False},
+                },
+            ),
+            "validate_images_required",
+            "serialize_passthrough",
+            "roboflow-generic-v1",
         ),
     ],
     # --- TriDet+ (clips are encoded in batches, then localized in one call) ---

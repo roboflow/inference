@@ -430,6 +430,8 @@ def test_owlv2_few_shot_calls_infer_with_reference_examples(
             }
         ],
         "confidence": 0.95,
+        "iou_threshold": 0.3,
+        "max_detections": 300,
     }
     assert isinstance(call[4], bytes)
 
@@ -1055,7 +1057,7 @@ def test_lmm_missing_prompt_is_sent_as_none_for_families_with_a_default(
         "/infer/lmm", json={"model_id": "qwen25vl/x", "image": _image()}
     )
     assert r.status_code == 200, r.text
-    assert _infer_params(gw) == {"prompt": None}
+    assert _infer_params(gw) == {"prompt": None, "skip_special_tokens": False}
 
 
 def test_lmm_missing_prompt_is_400_for_florence2(legacy_client, fake_stat):

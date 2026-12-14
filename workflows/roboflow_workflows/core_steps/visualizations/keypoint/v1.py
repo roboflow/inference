@@ -302,6 +302,29 @@ def _keypoints_in_skeleton_slots(
     return slotted_xy, slotted_confidence, slotted_class_name
 
 
+def _is_skeleton_known_not_to_be_coco(detections: sv.Detections) -> bool:
+    if len(detections) == 0 or KEYPOINTS_CLASS_ID_KEY_IN_SV_DETECTIONS not in (
+        detections.data
+    ):
+        return False
+
+    keypoints_class_id = np.asarray(
+        detections.data[KEYPOINTS_CLASS_ID_KEY_IN_SV_DETECTIONS], dtype=int
+    )
+    keypoints_class_name = np.asarray(
+        detections.data["keypoints_class_name"], dtype=object
+    )
+    is_real = keypoints_class_name.astype(str) != KEYPOINT_PADDING_CLASS_NAME
+    if not is_real.any():
+        return False
+
+    is_coco = is_coco_skeleton(
+        keypoints_class_id[is_real], keypoints_class_name[is_real]
+    )
+
+    return not is_coco
+
+
 class KeypointVisualizationBlockV1(VisualizationBlock):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -406,6 +429,12 @@ class KeypointVisualizationBlockV1(VisualizationBlock):
         radius: Optional[int],
         edges: Optional[List[Tuple[int, int]]] = None,
     ) -> BlockResult:
+        if (
+            annotator_type == "edge"
+            and not edges
+            and _is_skeleton_known_not_to_be_coco(predictions)
+        ):
+            annotator_type = "vertex"
         annotator: sv.EdgeAnnotator = self.getAnnotator(
             color,
             text_color,

@@ -12,6 +12,9 @@ from roboflow_workflows.core_steps.models.foundation.google_gemini import (
 from roboflow_workflows.core_steps.models.foundation.google_gemini import (
     v7 as gemini_v7,
 )
+from roboflow_workflows.core_steps.models.foundation.google_gemini import (
+    v8 as gemini_v8,
+)
 from roboflow_workflows.core_steps.models.foundation.meta_vlm import v2 as meta_vlm_v2
 from roboflow_workflows.core_steps.models.foundation.meta_vlm import v3 as meta_vlm_v3
 from roboflow_workflows.core_steps.models.foundation.meta_vlm import v4 as meta_vlm_v4
@@ -23,6 +26,7 @@ from roboflow_workflows.core_steps.models.foundation.mistral_vlm import (
 )
 from roboflow_workflows.core_steps.models.foundation.openai import v6 as openai_v6
 from roboflow_workflows.core_steps.models.foundation.openai import v8 as openai_v8
+from roboflow_workflows.core_steps.models.foundation.openai import v9 as openai_v9
 from roboflow_workflows.core_steps.models.foundation.qwen_vlm import v3 as qwen_vlm_v3
 from roboflow_workflows.core_steps.models.foundation.qwen_vlm import v4 as qwen_vlm_v4
 from roboflow_workflows.core_steps.models.foundation.qwen_vlm import v5 as qwen_vlm_v5
@@ -136,10 +140,22 @@ BLOCK_CONTRACTS = {
         openai_v8.MODEL_VERSION_METADATA,
         None,
     ),
+    "open_ai@v9": (
+        openai_v9.MODEL_REASONING_EFFORT_VALUES,
+        openai_v9.REASONING_EFFORT_VALUES,
+        openai_v9.MODEL_VERSION_METADATA,
+        None,
+    ),
     "google_gemini@v7": (
         gemini_v7.MODEL_THINKING_LEVELS,
         gemini_v7.THINKING_LEVEL_VALUES,
         gemini_v7.MODEL_VERSION_METADATA,
+        None,
+    ),
+    "google_gemini@v8": (
+        gemini_v8.MODEL_THINKING_LEVELS,
+        gemini_v8.THINKING_LEVEL_VALUES,
+        gemini_v8.MODEL_VERSION_METADATA,
         None,
     ),
     "spacexai@v4": (
