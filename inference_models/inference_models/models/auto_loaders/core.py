@@ -2608,16 +2608,15 @@ def attempt_loading_model_with_auto_load_cache(
         return None
     try:
         model_dependencies = cache_entry.model_dependencies or []
-        if model_dependencies and not allow_loading_dependency_models:
+        if (
+            _has_unsupplied_dependency(model_dependencies, preloaded_model_dependencies)
+            and not allow_loading_dependency_models
+        ):
             LOGGER.warning(
                 "Ignoring auto-load cache entry for %s because dependency "
                 "loading is disabled for this request.",
                 model_name_or_path,
             )
-        if (
-            _has_unsupplied_dependency(model_dependencies, preloaded_model_dependencies)
-            and not allow_loading_dependency_models
-        ):
             return None
         package_config = parse_model_config(
             config_path=os.path.join(

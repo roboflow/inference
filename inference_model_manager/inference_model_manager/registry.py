@@ -173,6 +173,28 @@ class ModelRegistry:
                                 return action_name
         return None
 
+    def entries_for_class(self, model_class: type) -> Dict[str, ActionEntry]:
+        """Collect all registered actions for a class, following MRO."""
+        result: Dict[str, ActionEntry] = {}
+        with self._lock:
+            for cls in model_class.__mro__:
+                for name, entry in self._entries.get(cls, {}).items():
+                    if name not in result:
+                        result[name] = entry
+        return result
+
+    def entries_by_mro_names(self, mro_names: list[str]) -> Dict[str, ActionEntry]:
+        """Collect all registered actions matching MRO class name strings."""
+        result: Dict[str, ActionEntry] = {}
+        with self._lock:
+            for name in mro_names:
+                for cls, class_entries in self._entries.items():
+                    if cls.__name__ == name:
+                        for action_name, entry in class_entries.items():
+                            if action_name not in result:
+                                result[action_name] = entry
+        return result
+
     def registered_classes(self) -> List[type]:
         """Return all classes with registered entries."""
         with self._lock:

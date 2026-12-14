@@ -266,27 +266,12 @@ def _entries_for_model(model: Any, registry) -> Dict[str, ActionEntry]:
 
 def _entries_for_class(model_class: type, registry) -> Dict[str, ActionEntry]:
     """Collect all registered actions for a model class, following MRO."""
-    result: Dict[str, ActionEntry] = {}
-    for cls in model_class.__mro__:
-        class_entries = registry._entries.get(cls, {})
-        for name, entry in class_entries.items():
-            if name not in result:
-                result[name] = entry
-    return result
+    return registry.entries_for_class(model_class)
 
 
 def list_actions_by_mro_names(mro_names: list[str]) -> Dict[str, Dict[str, Any]]:
     """Return action info by MRO class name strings."""
-    registry = _get_registry()
-    result: Dict[str, "ActionEntry"] = {}
-    with registry._lock:
-        for name in mro_names:
-            for cls, class_entries in registry._entries.items():
-                if cls.__name__ == name:
-                    for action_name, entry in class_entries.items():
-                        if action_name not in result:
-                            result[action_name] = entry
-    return _entries_to_dict(result)
+    return _entries_to_dict(_get_registry().entries_by_mro_names(mro_names))
 
 
 def _entries_to_dict(actions: Dict[str, ActionEntry]) -> Dict[str, Dict[str, Any]]:

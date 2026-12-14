@@ -12,13 +12,15 @@ Usage:
 
 from __future__ import annotations
 
+import weakref
+
 from inference_model_manager.registry import ModelRegistry
 
 # Module-level singleton.
 registry = ModelRegistry()
 
-# Track which classes we've already registered (by id) to avoid re-scanning MRO.
-_registered_classes: set[int] = set()
+# Weak: an id reused by a new class cannot alias a dropped one.
+_registered_classes: "weakref.WeakSet[type]" = weakref.WeakSet()
 
 
 # ---------------------------------------------------------------------------
@@ -1154,10 +1156,9 @@ def lazy_register(model_class: type) -> None:
     # blocks until registration is complete, instead of returning early on the
     # dedup check and serving before the entries exist.
     with registry._lock:
-        cls_id = id(model_class)
-        if cls_id in _registered_classes:
+        if model_class in _registered_classes:
             return
-        _registered_classes.add(cls_id)
+        _registered_classes.add(model_class)
 
         for cls in model_class.__mro__:
             _register_from_config(cls)
@@ -1181,7 +1182,9 @@ def lazy_register_by_names(mro_names: list[str]) -> None:
             config = _ACTION_CONFIGS.get(name)
             if config is None:
                 continue
-            placeholder = type(name, (), {})
+            placeholder = _placeholder_classes.get(name)
+            if placeholder is None:
+                placeholder = _placeholder_classes[name] = type(name, (), {})
             for cfg in config:
                 (
                     action_name,
@@ -1207,6 +1210,7 @@ def lazy_register_by_names(mro_names: list[str]) -> None:
 
 
 _registered_name_keys: set[str] = set()
+_placeholder_classes: dict[str, type] = {}
 
 
 def _register_from_config(cls: type) -> None:
