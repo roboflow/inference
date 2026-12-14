@@ -1,11 +1,14 @@
+import json
 import socket
 import time
+from typing import Any, Dict, List
 from unittest import mock
 from unittest.mock import MagicMock
 
 import pytest
 import requests
 from roboflow_workflows.core_steps.common.query_language.entities.operations import (
+    ActionRecognitionPredictionsPropertyExtract,
     StringToUpperCase,
 )
 from roboflow_workflows.core_steps.sinks.webhook import v1
@@ -14,6 +17,9 @@ from roboflow_workflows.core_steps.sinks.webhook.v1 import (
     WebhookSinkBlockV1,
     execute_operations_on_parameters,
     execute_request,
+)
+from roboflow_workflows.execution_engine.entities.base import (
+    ActionRecognitionPrediction,
 )
 from roboflow_workflows.utils import url_input
 from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
@@ -767,3 +773,116 @@ def test_execute_request_forwards_deny_non_global_when_flag_disabled(
     )
 
     assert holder["allow_non_global_addresses"] is False
+
+
+def _run_sync_json_webhook(
+    json_payload: Dict[str, Any],
+    *,
+    json_payload_operations: Dict[str, List[Any]],
+) -> dict:
+    block = WebhookSinkBlockV1(
+        background_tasks=None,
+        thread_pool_executor=None,
+    )
+    result = block.run(
+        url="https://public.example/webhook",
+        method="POST",
+        query_parameters={},
+        headers={},
+        json_payload=json_payload,
+        json_payload_operations=json_payload_operations,
+        form_data={},
+        form_data_operations={},
+        multi_part_encoded_files={},
+        multi_part_encoded_files_operations={},
+        request_timeout=3,
+        fire_and_forget=False,
+        disable_sink=False,
+        cooldown_seconds=0,
+    )
+
+    return result
+
+
+def test_webhook_sends_action_ranges_as_json_with_the_class_alias(
+    monkeypatch,
+) -> None:
+    # given
+    holder = _install_capturing_adapter(monkeypatch, _FakeResponse(status_code=200))
+    fall = ActionRecognitionPrediction(
+        class_name="fall", class_id=2, start_frame_idx=10, end_frame_idx=14
+    )
+
+    # when
+    result = _run_sync_json_webhook(
+        {"actions": [fall]},
+        json_payload_operations={},
+    )
+
+    # then
+    assert result == {
+        "error_status": False,
+        "throttling_status": False,
+        "message": "Notification sent successfully",
+    }
+    # An unscored range omits confidence, and the class name keeps the kind's key.
+    assert json.loads(holder["request"].body) == {
+        "actions": [
+            {"start_frame_idx": 10, "end_frame_idx": 14, "class": "fall", "class_id": 2}
+        ]
+    }
+
+
+def test_webhook_sends_class_names_extracted_from_action_ranges(monkeypatch) -> None:
+    # given
+    holder = _install_capturing_adapter(monkeypatch, _FakeResponse(status_code=200))
+    fall = ActionRecognitionPrediction(
+        class_name="fall",
+        class_id=2,
+        start_frame_idx=10,
+        end_frame_idx=14,
+        confidence=0.8,
+    )
+    operations = {
+        "actions": [
+            ActionRecognitionPredictionsPropertyExtract(
+                type="ActionRecognitionPredictionsPropertyExtract",
+                property_name="class_name",
+            )
+        ]
+    }
+
+    # when
+    result = _run_sync_json_webhook(
+        {"actions": [fall]},
+        json_payload_operations=operations,
+    )
+
+    # then
+    assert result["error_status"] is False
+    assert json.loads(holder["request"].body) == {"actions": ["fall"]}
+
+
+@mock.patch.object(v1, "execute_request")
+def test_webhook_passes_json_native_payload_unchanged(
+    execute_request_mock: MagicMock,
+) -> None:
+    # given
+    execute_request_mock.return_value = (False, "ok")
+    payload = {
+        "name": "camera-1",
+        "count": 3,
+        "score": 0.25,
+        "active": True,
+        "missing": None,
+        "tags": ["a", 1, 2.5, False, None],
+        "nested": {"inner": {"values": [{"x": 1}, []], "empty": {}}},
+    }
+    expected = json.loads(json.dumps(payload))
+
+    # when
+    result = _run_sync_json_webhook(payload, json_payload_operations={})
+
+    # then
+    assert result["message"] == "ok"
+    assert execute_request_mock.call_args.kwargs["json_payload"] == expected
