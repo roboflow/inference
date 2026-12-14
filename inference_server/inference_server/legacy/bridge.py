@@ -434,6 +434,7 @@ _TASK_TYPE_BY_MRO = {
     "PassthroughModel": "passthrough",
     "OpenVocabularyObjectDetectionModel": "open-vocabulary-object-detection",
     "GroundingDinoForObjectDetectionTorch": "open-vocabulary-object-detection",
+    "ObjectDetectionModelWithOrientedBoxes": "oriented-object-detection",
     "InstanceSegmentationModel": "instance-segmentation",
     "YOLOv5ForInstanceSegmentationOnnx": "instance-segmentation",
     "YOLOv5ForInstanceSegmentationTRT": "instance-segmentation",
@@ -500,6 +501,8 @@ _DEFAULT_ACTION_BY_TASK_TYPE = {
     "embedding": "embed_images",
     "interactive-instance-segmentation": "embed",
 }
+
+_REGISTRY_TASK_TYPE_ALIASES = {"obb-detection": "oriented-object-detection"}
 
 
 def is_pretrained_image_embedding_model(model_id: str) -> bool:
@@ -1525,7 +1528,7 @@ def _ensure_model_supported_on_this_deployment(
 def _apply_stat(route: Route, stat: Optional[ModelStat]) -> None:
     if stat is None:
         return
-    route.task_type = stat.task_type
+    route.task_type = _REGISTRY_TASK_TYPE_ALIASES.get(stat.task_type, stat.task_type)
     route.action = stat.default_action or route.action
     route.model_architecture = stat.model_architecture
     route.model_variant = stat.model_variant
