@@ -9,6 +9,9 @@ import typer
 from rich.console import Console
 
 from inference_cli.lib.container_adapter import get_image, pull_image
+from inference_cli.lib.enterprise.inference_compiler.errors import (
+    InferenceCompilerError,
+)
 from inference_cli.lib.env import ROBOFLOW_API_KEY
 from inference_cli.lib.utils import read_env_file
 
@@ -293,7 +296,10 @@ def run_compilation_in_container(
     exit_code = result["StatusCode"]
     console.print(f"\nTRT compilation container exited with code {exit_code}")
     if exit_code != 0:
-        typer.Exit(code=result["StatusCode"])
+        raise InferenceCompilerError(
+            f"Compilation inside the container failed with exit code {exit_code}. "
+            "See the container output above for the cause."
+        )
 
 
 def build_container_command(

@@ -252,3 +252,39 @@ def test_container_command_passes_the_config_path(tmp_path) -> None:
 
     assert command.endswith(f" --verification-config {config}")
     assert "--verification-config" not in build_container_command(model_id="project/1")
+
+
+@pytest.mark.parametrize("exit_code, fails", [(0, False), (1, True)])
+def test_run_compilation_in_container_fails_when_container_fails(
+    monkeypatch: pytest.MonkeyPatch, exit_code: int, fails: bool
+) -> None:
+    # given
+    from unittest import mock
+
+    import docker
+    from inference_cli.lib.enterprise.inference_compiler.errors import (
+        InferenceCompilerError,
+    )
+
+    container = mock.MagicMock()
+    container.logs.return_value = [b"log line\n"]
+    container.wait.return_value = {"StatusCode": exit_code}
+    docker_client = mock.MagicMock()
+    docker_client.containers.run.return_value = container
+    monkeypatch.setattr(docker, "from_env", lambda: docker_client)
+    monkeypatch.setattr(cli_core, "pull_image", lambda *args, **kwargs: None)
+
+    def run() -> None:
+        cli_core.run_compilation_in_container(
+            model_id="project/1",
+            api_key="key",
+            console=mock.MagicMock(),
+            image="roboflow/roboflow-inference-server-gpu:test",
+        )
+
+    # when / then
+    if fails:
+        with pytest.raises(InferenceCompilerError):
+            run()
+    else:
+        run()
