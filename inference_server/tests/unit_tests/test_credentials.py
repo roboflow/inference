@@ -41,13 +41,14 @@ def test_secret_matches_any(presented, candidates, expected):
     assert secret_matches_any(presented, candidates) == expected
 
 
-def test_secret_matches_any_compares_against_every_usable_candidate():
+def test_secret_matches_any_stops_at_first_match_and_skips_unusable_candidates():
     with mock.patch.object(
         credentials.hmac, "compare_digest", wraps=credentials.hmac.compare_digest
     ) as compare_digest:
-        assert secret_matches_any("primary", ("primary", None, "secondary")) == 0
+        assert secret_matches_any("primary", ("primary", "secondary")) == 0
+        assert secret_matches_any("secondary", (None, "", "primary", "secondary")) == 3
 
-    assert compare_digest.call_count == 2
+    assert compare_digest.call_count == 3
 
 
 @pytest.mark.parametrize(

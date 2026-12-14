@@ -23,9 +23,9 @@ def secret_matches_any(
 ) -> Optional[int]:
     """Return the index of the configured candidate equal to the presented value.
 
-    Every usable candidate is compared in constant time. Candidates that are not
-    non-empty strings are skipped, and an empty or non-string presented value
-    never matches.
+    Each candidate is compared in constant time, in order, and the first match
+    is returned. Candidates that are not non-empty strings are skipped, and an
+    empty or non-string presented value never matches.
 
     Args:
         presented: Value taken from the request.
@@ -40,7 +40,6 @@ def secret_matches_any(
         presented_bytes = presented.encode("utf-8")
     except UnicodeEncodeError:
         return None
-    matched_index = None
     for index, candidate in enumerate(candidates):
         if not isinstance(candidate, str) or not candidate:
             continue
@@ -49,9 +48,8 @@ def secret_matches_any(
         except UnicodeEncodeError:
             continue
         if hmac.compare_digest(presented_bytes, candidate_bytes):
-            if matched_index is None:
-                matched_index = index
-    return matched_index
+            return index
+    return None
 
 
 def any_secret_configured(*values: object) -> bool:
