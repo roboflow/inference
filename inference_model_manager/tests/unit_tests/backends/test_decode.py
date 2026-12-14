@@ -5,7 +5,6 @@ from __future__ import annotations
 import io
 import os
 import struct
-import sys
 import tempfile
 import time
 from contextlib import contextmanager
@@ -1135,6 +1134,10 @@ def _explode(*args, **kwargs):
     raise AssertionError("must not run past the gate")
 
 
+def _no_image(*args, **kwargs):
+    return None
+
+
 class TestMultiFrameGate:
     @pytest.mark.parametrize("fmt", ["GIF", "WEBP", "AVIF"])
     def test_animation_decodes_to_its_first_frame(self, fmt):
@@ -1150,7 +1153,7 @@ class TestMultiFrameGate:
 
         monkeypatch.setattr(decode_mod, "_AVIF_FRAME_INDEX_SAFE", False)
         monkeypatch.setattr(decode_mod.imagecodecs, "avif_decode", _explode)
-        monkeypatch.setitem(sys.modules, "cv2", None)
+        monkeypatch.setattr(decode_mod.cv2, "imdecode", _no_image)
 
         image = decode_mod.make_decoder("imagecodecs")(_animation("AVIF"))
 
@@ -1177,7 +1180,7 @@ class TestMultiFrameGate:
         expected = decode_mod.make_decoder("imagecodecs")(data)
         monkeypatch.setattr(decode_mod, "_AVIF_FRAME_INDEX_SAFE", False)
         monkeypatch.setattr(decode_mod.imagecodecs, "avif_decode", _explode)
-        monkeypatch.setitem(sys.modules, "cv2", None)
+        monkeypatch.setattr(decode_mod.cv2, "imdecode", _no_image)
 
         image = decode_mod.make_decoder("imagecodecs")(data)
 
@@ -1197,6 +1200,36 @@ class TestMultiFrameGate:
 
         with pytest.raises(ValueError, match="could not be decoded"):
             decode_mod.make_decoder("imagecodecs")(truncated)
+
+    @pytest.mark.parametrize("quality", [80, 100])
+    @pytest.mark.parametrize("layout", ["gray", "rgb", "rgba"])
+    @pytest.mark.parametrize("bits", [10, 12])
+    def test_avif_fallback_equals_cv2_imdecode_where_opencv_reads_avif(
+        self, bits, layout, quality, monkeypatch
+    ):
+        import inference_model_manager.backends.decode as decode_mod
+
+        expected, data = _deep_avif(bits, layout, quality=quality)
+        monkeypatch.setattr(decode_mod, "_AVIF_FRAME_INDEX_SAFE", False)
+        monkeypatch.setattr(decode_mod.imagecodecs, "avif_decode", _explode)
+
+        image = decode_mod.make_decoder("imagecodecs")(data)
+
+        np.testing.assert_array_equal(image, expected)
+
+    def test_avif_refused_by_opencv_is_an_input_error(self, monkeypatch):
+        import inference_model_manager.backends.decode as decode_mod
+
+        def _refuse(*args, **kwargs):
+            raise decode_mod.cv2.error("refused")
+
+        monkeypatch.setattr(decode_mod, "_AVIF_FRAME_INDEX_SAFE", False)
+        monkeypatch.setattr(decode_mod.imagecodecs, "avif_decode", _explode)
+        monkeypatch.setattr(decode_mod.cv2, "imdecode", _refuse)
+        monkeypatch.setattr(decode_mod, "_decode_avif_with_pillow", _explode)
+
+        with pytest.raises(ValueError, match="could not be decoded"):
+            decode_mod.make_decoder("imagecodecs")(_animation("AVIF"))
 
     @pytest.mark.parametrize(
         "version, safe",
