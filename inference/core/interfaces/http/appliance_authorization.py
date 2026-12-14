@@ -56,6 +56,10 @@ GLOBAL_MANAGEMENT_ROUTE_MESSAGE = (
 QUOTA_EXCEEDED_REASON = "credit_cap_exceeded"
 WORKSPACE_RESTRICTED_REASON = "workspace_restricted"
 APPLIANCE_API_UNAVAILABLE_RETRY_AFTER_SECONDS = 5
+# The longest API key, in bytes of its UTF-8 form, that the authorizer looks up
+# or keeps. The keys that the appliance API issues are much shorter. Each cache
+# bounds its number of keys, so this bounds the key bytes that a cache can hold.
+MAX_API_KEY_BYTES = 512
 
 _EXEMPT_PATHS = frozenset(
     {
@@ -151,6 +155,8 @@ class ApplianceKeyAuthorizer:
     ``negative_ttl_seconds``; each cache holds at most ``max_size`` keys. When
     the appliance API does not answer, the key is refused with 503 and nothing
     is cached. Concurrent requests with the same uncached key share one lookup.
+    A key longer than ``MAX_API_KEY_BYTES`` gets the answer of an unknown key
+    with no lookup, and it is not kept.
 
     The authorizer is used from one event loop and is not thread-safe.
     """
@@ -200,6 +206,11 @@ class ApplianceKeyAuthorizer:
         Returns:
             The decision. It never raises for an appliance API failure.
         """
+        if _api_key_is_too_long(api_key):
+            return ApplianceKeyDecision(
+                status_code=401, message=UNAUTHORIZED_API_KEY_MESSAGE
+            )
+
         cached = self._accepted.get(api_key) or self._refused.get(api_key)
         if cached is not None:
             return cached
@@ -293,6 +304,17 @@ class ApplianceKeyAuthorizer:
         self._refused[api_key] = decision
 
         return decision
+
+
+def _api_key_is_too_long(api_key: str) -> bool:
+    # A character is at least one byte, so a key with more characters than the
+    # limit is over it. That answer needs no encoded copy of a very long key.
+    if len(api_key) > MAX_API_KEY_BYTES:
+        return True
+    # A JSON body can carry a lone surrogate, which strict UTF-8 refuses.
+    encoded_api_key = api_key.encode("utf-8", errors="surrogatepass")
+
+    return len(encoded_api_key) > MAX_API_KEY_BYTES
 
 
 def _appliance_api_unavailable(*, error_type: str) -> ApplianceKeyDecision:

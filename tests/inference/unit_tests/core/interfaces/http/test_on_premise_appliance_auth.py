@@ -25,8 +25,11 @@ from inference.core.exceptions import (
 from inference.core.interfaces.http.appliance_authorization import (
     CONFLICTING_API_KEYS_MESSAGE,
     GLOBAL_MANAGEMENT_ROUTE_MESSAGE,
+    MAX_API_KEY_BYTES,
     MISSING_API_KEY_MESSAGE,
+    UNAUTHORIZED_API_KEY_MESSAGE,
     ApplianceKeyAuthorizer,
+    ApplianceKeyDecision,
     ConflictingApiKeysError,
     read_request_api_key,
     request_is_global_management,
@@ -283,6 +286,44 @@ def test_form_body_key_is_not_read(monkeypatch) -> None:
 
     assert response.status_code == 401
     lookup.assert_not_awaited()
+
+
+OVERSIZED_API_KEY = "k" * (MAX_API_KEY_BYTES + 1)
+
+
+@pytest.mark.parametrize(
+    "oversized_key_request",
+    [
+        {"params": {"api_key": OVERSIZED_API_KEY}, "json": _inference_body()},
+        {
+            "headers": {"Authorization": f"Bearer {OVERSIZED_API_KEY}"},
+            "json": _inference_body(),
+        },
+        {"json": _inference_body(api_key=OVERSIZED_API_KEY)},
+    ],
+    ids=["query", "header", "json_body"],
+)
+def test_oversized_key_gets_the_unknown_key_answer_without_a_lookup(
+    monkeypatch, oversized_key_request
+) -> None:
+    lookup = AsyncMock(return_value=ServerlessUsageCheckResponse(status_code=401))
+    model_manager = _model_manager()
+    _patch_modes(monkeypatch, appliance=True)
+    monkeypatch.setattr(http_api, "get_serverless_usage_check_async", lookup)
+    interface = http_api.HttpInterface(model_manager=model_manager)
+
+    with TestClient(interface.app) as client:
+        unknown = client.post(
+            INFER_PATH, params={"api_key": API_KEY}, json=_inference_body()
+        )
+        oversized = client.post(INFER_PATH, **oversized_key_request)
+
+    assert oversized.status_code == unknown.status_code == 401
+    assert oversized.json() == unknown.json()
+    assert oversized.json() == {"status": 401, "message": UNAUTHORIZED_API_KEY_MESSAGE}
+    assert "Retry-After" not in oversized.headers
+    lookup.assert_awaited_once_with(api_key=API_KEY)
+    model_manager.infer_from_request_sync.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -953,6 +994,94 @@ def test_authorizer_cache_size_is_bounded() -> None:
         "key-3",
         "key-1",
     ]
+
+
+def _refusing_authorizer(usage_check) -> ApplianceKeyAuthorizer:
+    return ApplianceKeyAuthorizer(
+        usage_check,
+        ttl_seconds=300,
+        negative_ttl_seconds=30,
+        max_size=10,
+        lookup_timeout_seconds=5,
+        max_concurrent_lookups=8,
+    )
+
+
+UNKNOWN_KEY_DECISION = ApplianceKeyDecision(
+    status_code=401, message=UNAUTHORIZED_API_KEY_MESSAGE
+)
+
+
+def test_authorizer_looks_up_a_key_at_the_size_limit_and_not_a_longer_key() -> None:
+    key_at_limit = "k" * MAX_API_KEY_BYTES
+    key_over_limit = key_at_limit + "k"
+    lookup = AsyncMock(return_value=ServerlessUsageCheckResponse(status_code=401))
+    authorizer = _refusing_authorizer(lookup)
+
+    async def scenario() -> list:
+        return [
+            await authorizer.authorize(key_at_limit),
+            await authorizer.authorize(key_over_limit),
+        ]
+
+    decisions = asyncio.run(scenario())
+
+    assert decisions == [UNKNOWN_KEY_DECISION, UNKNOWN_KEY_DECISION]
+    assert [call.args[0] for call in lookup.await_args_list] == [key_at_limit]
+    assert list(authorizer._refused) == [key_at_limit]
+    assert len(authorizer._accepted) == 0
+
+
+def test_authorizer_refuses_an_oversized_key_before_it_schedules_a_lookup() -> None:
+    lookup = AsyncMock(return_value=ServerlessUsageCheckResponse(status_code=401))
+    authorizer = _refusing_authorizer(lookup)
+
+    async def scenario() -> tuple:
+        request = asyncio.ensure_future(
+            authorizer.authorize("k" * (MAX_API_KEY_BYTES + 1))
+        )
+        # One turn of the event loop: a refusal that needs no lookup is ready.
+        await asyncio.sleep(0)
+        answered_at_once = request.done()
+        pending_keys = list(authorizer._pending)
+        return answered_at_once, pending_keys, await request
+
+    answered_at_once, pending_keys, decision = asyncio.run(scenario())
+
+    assert answered_at_once is True
+    assert pending_keys == []
+    assert decision == UNKNOWN_KEY_DECISION
+    lookup.assert_not_awaited()
+    assert len(authorizer._refused) == 0
+    assert len(authorizer._accepted) == 0
+
+
+@pytest.mark.parametrize(
+    "character, bytes_per_character",
+    [("\u00e9", 2), ("\u20ac", 3), ("\ud800", 3)],
+    ids=["two_byte_character", "three_byte_character", "lone_surrogate"],
+)
+def test_authorizer_counts_the_key_size_in_bytes(
+    character: str, bytes_per_character: int
+) -> None:
+    # Both keys have fewer characters than the limit has bytes.
+    key_within_limit = character * (MAX_API_KEY_BYTES // bytes_per_character)
+    key_over_limit = character * (MAX_API_KEY_BYTES // bytes_per_character + 1)
+    lookup = AsyncMock(return_value=ServerlessUsageCheckResponse(status_code=401))
+    authorizer = _refusing_authorizer(lookup)
+
+    async def scenario() -> list:
+        return [
+            await authorizer.authorize(key_within_limit),
+            await authorizer.authorize(key_over_limit),
+        ]
+
+    decisions = asyncio.run(scenario())
+
+    assert len(key_over_limit) < MAX_API_KEY_BYTES
+    assert decisions == [UNKNOWN_KEY_DECISION, UNKNOWN_KEY_DECISION]
+    assert [call.args[0] for call in lookup.await_args_list] == [key_within_limit]
+    assert list(authorizer._refused) == [key_within_limit]
 
 
 def test_quota_message_leaves_out_amounts_the_api_did_not_send() -> None:
