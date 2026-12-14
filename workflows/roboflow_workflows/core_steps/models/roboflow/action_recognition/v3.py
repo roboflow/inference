@@ -60,7 +60,11 @@ A live stream completes its last ranges only when its state resets, for example
 when a window input changes. The ranges of the old state are then completed on
 the first frame of the new one. A range that the 5000-range ceiling drops is
 completed on that frame if it was not yet completed. A stream whose state is
-dropped because the block tracks too many videos loses its open ranges.
+dropped because the block tracks too many videos, or because model_id changes,
+loses its open ranges. A video file that delivers frames past its reported
+frame count can still widen a completed range. The block does not report that
+range again, so counts stay correct, but its completed entry ends earlier than
+the timeline range.
 """
 
 

@@ -86,11 +86,17 @@ class TimelineEvents:
         changed = [entry for entry in after if _identity(entry) not in before_ids]
         removed = [entry for entry in before if _identity(entry) not in after_ids]
 
-        for entry in changed:
-            if not any(_covers(entry, old) for old in removed):
-                self._new.append(entry)
-
         open_ids = {_identity(entry) for entry in self._open}
+        still_open = []
+        for entry in changed:
+            absorbed = [old for old in removed if _covers(entry, old)]
+            if not absorbed:
+                self._new.append(entry)
+            # A range grown from a completed one was already reported. Only a
+            # file that delivers frames past its reported count gets here.
+            if all(_identity(old) in open_ids for old in absorbed):
+                still_open.append(entry)
+
         for old in removed:
             # A removed range that no changed range absorbed fell to the range
             # cap. No window can change it again.
@@ -101,7 +107,7 @@ class TimelineEvents:
 
         self._open = [
             entry for entry in self._open if _identity(entry) in after_ids
-        ] + changed
+        ] + still_open
 
     def complete_before(self, first_window_frame: int) -> None:
         """Complete the ranges that no window from ``first_window_frame`` can change.

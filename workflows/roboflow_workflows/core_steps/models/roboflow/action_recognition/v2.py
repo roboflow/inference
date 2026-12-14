@@ -692,6 +692,7 @@ class ActionRecognitionModelBlockV2(ActionRecognitionModelBlockV1):
         call: _WindowCall,
         segments: List[ModelActionRecognitionPrediction],
     ) -> None:
+        # v3 diffs the timeline around this call: keep every timeline change here.
         self._merge_segments(
             sampled=call.sampled,
             bookkeeping=bookkeeping,

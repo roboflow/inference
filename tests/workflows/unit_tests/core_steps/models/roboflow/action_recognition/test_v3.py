@@ -26,6 +26,10 @@ from roboflow_workflows.execution_engine.entities.types import (
     ACTION_RECOGNITION_RESULT_KIND,
 )
 
+from inference_models import (
+    ActionRecognitionPrediction as ModelActionRecognitionPrediction,
+)
+
 from .helpers import (
     _FakeActionRecognitionModel,
     _make_frame,
@@ -56,12 +60,15 @@ def _make_block(responses=None, tensor=False, block_type=None):
     return block, model
 
 
-def _drive(block, frame_numbers, *, total_frames=None, video_id="stream-0", **kwargs):
+def _drive(
+    block, frame_numbers, *, total_frames=None, video_id="stream-0", fps=4.0, **kwargs
+):
     outputs = []
     for frame_number in frame_numbers:
         frame = _make_frame(
             frame_number,
             video_id=video_id,
+            fps=fps,
             comes_from_video_file=total_frames is not None,
             total_frames=total_frames,
         )
@@ -316,6 +323,29 @@ def test_a_range_dropped_by_the_range_cap_completes_once(monkeypatch):
     }
 
 
+def test_frames_past_the_reported_count_do_not_complete_a_range_twice():
+    # The container claims 9 frames, but 15 arrive. A later window widens the
+    # run that the last reported frame already completed.
+    block, _ = _make_block(
+        responses=[
+            [],
+            [],
+            [],
+            [_model_segment("run", 2, 3)],
+            [],
+            [_model_segment("run", 0, 3)],
+        ]
+    )
+    frame_numbers = list(range(1, 16))
+
+    outputs = _drive(block, frame_numbers, total_frames=9)
+
+    assert _ranges(outputs[-1]["predictions"].timeline) == [("run", 7, 13)]
+    assert _events_by_frame(frame_numbers, outputs, "completed_actions") == {
+        9: [("run", 7, 9)]
+    }
+
+
 def test_events_are_copies_of_the_stream_state():
     block, _ = _make_block(responses=[[_model_segment("walk", 0, 1)]])
     outputs = _drive(block, [1, 2, 3])
@@ -376,27 +406,64 @@ def test_background_results_report_events_on_the_frame_that_collects_them():
     assert outputs[completion_frame - 1]["predictions"].timeline
 
 
-def _random_answers(seed, calls=60):
+def _random_answers(seed, *, continuous, calls=60):
     rng = random.Random(seed)
     answers = []
     for _ in range(calls):
         segments = []
         for _ in range(rng.choice([0, 0, 1, 2, 3])):
-            start = rng.randrange(4)
-            end = rng.randrange(start, 4)
-            segments.append(_model_segment(rng.choice(CLASSES), start, end))
+            class_name = rng.choice(CLASSES)
+            if continuous:
+                start = rng.uniform(0, 4)
+                segment = ModelActionRecognitionPrediction(
+                    start_frame_idx=start,
+                    end_frame_idx=rng.uniform(start, 4),
+                    class_name=class_name,
+                    end_exclusive=True,
+                )
+            else:
+                start = rng.randrange(4)
+                segment = _model_segment(class_name, start, rng.randrange(start, 4))
+            segments.append(segment)
         answers.append(segments)
 
     return answers
 
 
+# Continuous spans start from the floor of the intended sample frame, which a
+# non-integer sampling stride (7 FPS sampled at 2 FPS) and regular sampling
+# move away from the source frame.
+GEOMETRIES = {
+    "discrete": {"continuous": False, "fps": 4.0, "run": {}},
+    "continuous": {
+        "continuous": True,
+        "fps": 7.0,
+        "run": {"requires_regular_sampling": True, "max_sample_lateness_seconds": 0.2},
+    },
+}
+
+
 @pytest.mark.parametrize("tensor", [False, True], ids=["numpy", "tensor"])
+@pytest.mark.parametrize("geometry", GEOMETRIES)
 @pytest.mark.parametrize("seed", range(12))
-def test_completed_ranges_of_a_file_add_up_to_its_final_timeline(seed, tensor):
-    block, _ = _make_block(responses=_random_answers(seed), tensor=tensor)
+def test_completed_ranges_of_a_file_add_up_to_its_final_timeline(
+    seed, geometry, tensor
+):
+    settings = GEOMETRIES[geometry]
+    block, model = _make_block(
+        responses=_random_answers(seed, continuous=settings["continuous"]),
+        tensor=tensor,
+    )
+    model.supports_observed_duration = settings["continuous"]
     frame_numbers = list(range(1, 101))
 
-    outputs = _drive(block, frame_numbers, total_frames=100)
+    outputs = _drive(
+        block,
+        frame_numbers,
+        total_frames=100,
+        fps=settings["fps"],
+        **settings["run"],
+    )
 
     final_timeline = _ranges(outputs[-1]["predictions"].timeline)
     new_ranges = [entry for output in outputs for entry in output["new_actions"]]
