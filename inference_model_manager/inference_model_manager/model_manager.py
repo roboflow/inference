@@ -20,6 +20,7 @@ from inference_model_manager.dispatch import (
     invoke_action,
     resolve_action,
 )
+from inference_model_manager.errors import ModelNotLoadedError
 from inference_model_manager.marshalling import (
     model_supports_rle,
     sam3_text_scores_to_floats,
@@ -460,7 +461,7 @@ class ModelManager:
         with self._lifecycle_lock:
             backend = self._backends.pop(model_id, None)
             if backend is None:
-                raise KeyError(f"Model '{model_id}' is not loaded")
+                raise ModelNotLoadedError(f"Model '{model_id}' is not loaded")
             self._pinned.discard(model_id)
             pipeline = self._stream_pipelines.pop(model_id, None)
 
@@ -483,7 +484,7 @@ class ModelManager:
         """Protect a loaded model from LRU eviction."""
         with self._lifecycle_lock:
             if model_id not in self._backends:
-                raise KeyError(f"Model '{model_id}' is not loaded")
+                raise ModelNotLoadedError(f"Model '{model_id}' is not loaded")
             self._pinned.add(model_id)
 
     def _evict_for_capacity(
@@ -663,7 +664,7 @@ class ModelManager:
         with self._lifecycle_lock:
             backend = self._backends.get(model_id)
             if backend is None:
-                raise KeyError(f"Model '{model_id}' is not loaded")
+                raise ModelNotLoadedError(f"Model '{model_id}' is not loaded")
             if not queued:
                 self._awaiting_first_request.pop(model_id, None)
             elif model_id in self._awaiting_first_request:
@@ -1206,6 +1207,10 @@ class ModelManager:
                 s["video_sampling"] = getattr(backend, "video_sampling", None)
             except Exception:
                 s["video_sampling"] = None
+            s["supports_confidence"] = getattr(backend, "supports_confidence", False)
+            s["supports_observed_duration"] = getattr(
+                backend, "supports_observed_duration", False
+            )
             try:
                 s["actions"] = self.get_supported_actions(model_id)
             except Exception:
@@ -1286,7 +1291,7 @@ class ModelManager:
         try:
             return self._backends[model_id]
         except KeyError:
-            raise KeyError(f"Model '{model_id}' is not loaded") from None
+            raise ModelNotLoadedError(f"Model '{model_id}' is not loaded") from None
 
     def __contains__(self, model_id: str) -> bool:
         return model_id in self._backends

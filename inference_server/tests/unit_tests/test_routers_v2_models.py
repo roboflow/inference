@@ -54,22 +54,62 @@ async def test_load_answers_503_server_busy_when_server_is_full():
     assert response.headers["Retry-After"] == "1"
 
 
-@pytest.mark.asyncio
-async def test_interface_of_a_loaded_model_is_served_verbatim():
+async def _interface(loaded_actions, stat):
     mm = MagicMock()
-    mm.interface = AsyncMock(
-        return_value={"model_id": "acme/1", "actions": {"infer": {"params": {}}}}
+    if loaded_actions is None:
+        mm.interface = AsyncMock(side_effect=RuntimeError("not loaded"))
+    else:
+        mm.interface = AsyncMock(
+            return_value={"model_id": "acme/1", "actions": loaded_actions}
+        )
+    with patch(
+        "inference_server.routers.v2_models.stat_model_while_checking_auth",
+        new=stat,
+    ):
+        response = await v2_model_interface(
+            request=MagicMock(query_params={"model_id": "acme/1"}),
+            api_key="key-1",
+            mm=mm,
+        )
+
+    return response
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("loaded", [False, True])
+async def test_fast_plate_ocr_advertises_only_infer_before_and_after_load(loaded):
+    from inference_model_manager.dispatch import discover_actions_by_mro
+    from inference_model_manager.registry_defaults import FAST_PLATE_OCR_ACTION
+
+    # The manager keeps the structured action for the Workflow bridge.
+    runtime_actions = discover_actions_by_mro(["FastPlateOCRModel", "TextOnlyOCRModel"])
+    assert FAST_PLATE_OCR_ACTION in runtime_actions
+
+    response = await _interface(
+        runtime_actions if loaded else None,
+        AsyncMock(return_value=("text-only-ocr", "infer")),
     )
-    response = await v2_model_interface(
-        request=MagicMock(query_params={"model_id": "acme/1"}),
-        api_key="key-1",
-        mm=mm,
-    )
+
     assert response.status_code == 200
-    assert json.loads(response.body) == {
-        "model_id": "acme/1",
-        "actions": {"infer": {"params": {}}},
-    }
+    assert set(json.loads(response.body)["actions"]) == {"infer"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "stat, status",
+    [
+        (AsyncMock(return_value=("task-type-without-handler", "infer")), 200),
+        (AsyncMock(side_effect=LookupError("unknown")), 200),
+        (AsyncMock(side_effect=RuntimeError("registry down")), 200),
+        (AsyncMock(side_effect=PermissionError("denied")), 401),
+    ],
+)
+async def test_loaded_model_advertises_no_action_http_cannot_dispatch(stat, status):
+    response = await _interface({"infer": {}, "recognize_plates": {}}, stat)
+
+    assert response.status_code == status
+    if status == 200:
+        assert json.loads(response.body)["actions"] == {}
 
 
 @pytest.mark.asyncio

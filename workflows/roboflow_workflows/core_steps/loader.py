@@ -580,6 +580,9 @@ else:
         Florence2BlockV2,
     )
 
+from roboflow_workflows.core_steps.models.foundation.fast_plate_ocr.v1 import (
+    FastPlateOCRBlockV1,
+)
 from roboflow_workflows.core_steps.models.foundation.gaze.v1 import GazeBlockV1
 from roboflow_workflows.core_steps.models.foundation.glm_ocr.v1 import GLMOCRBlockV1
 from roboflow_workflows.core_steps.models.foundation.google_gemini.v1 import (
@@ -602,6 +605,9 @@ from roboflow_workflows.core_steps.models.foundation.google_gemini.v6 import (
 )
 from roboflow_workflows.core_steps.models.foundation.google_gemini.v7 import (
     GoogleGeminiBlockV7,
+)
+from roboflow_workflows.core_steps.models.foundation.google_gemini.v8 import (
+    GoogleGeminiBlockV8,
 )
 from roboflow_workflows.core_steps.models.foundation.google_gemma.v1 import (
     GoogleGemmaBlockV1,
@@ -684,6 +690,7 @@ from roboflow_workflows.core_steps.models.foundation.openai.v5 import OpenAIBloc
 from roboflow_workflows.core_steps.models.foundation.openai.v6 import OpenAIBlockV6
 from roboflow_workflows.core_steps.models.foundation.openai.v7 import OpenAIBlockV7
 from roboflow_workflows.core_steps.models.foundation.openai.v8 import OpenAIBlockV8
+from roboflow_workflows.core_steps.models.foundation.openai.v9 import OpenAIBlockV9
 from roboflow_workflows.core_steps.models.foundation.openai_compatible.v1 import (
     OpenAICompatibleBlockV1,
 )
@@ -2002,6 +2009,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         GoogleGeminiBlockV5,
         GoogleGeminiBlockV6,
         GoogleGeminiBlockV7,
+        GoogleGeminiBlockV8,
         GoogleVisionOCRBlockV1,
         GridVisualizationBlockV1,
         HaloVisualizationBlockV1,
@@ -2038,6 +2046,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         OpenAIBlockV6,
         OpenAIBlockV7,
         OpenAIBlockV8,
+        OpenAIBlockV9,
         OpenAIDecisionsBlockV1,
         PathDeviationAnalyticsBlockV1,
         PathDeviationAnalyticsBlockV2,
@@ -2178,6 +2187,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         GLMOCRBlockV1,
         EasyOCRBlockV1,
         PPOCRBlockV1,
+        FastPlateOCRBlockV1,
         QRCodeGeneratorBlockV1,
         DetectionsCombineBlockV1,
         MaskAreaMeasurementBlockV1,

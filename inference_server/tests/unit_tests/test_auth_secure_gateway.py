@@ -259,7 +259,9 @@ def test_cache_limit_holds_over_wrapped_and_direct_entries(
 
 def test_v2_bearer_auth_performs_the_direct_lookup_with_a_gateway(session, gateway):
     sent, downstream = _run_middleware(
-        _http_scope("/v2/models/infer", [(b"authorization", b"Bearer k1")]),
+        _http_scope(
+            "/v2/models/infer", [(b"authorization", b"Bearer k1")], method="POST"
+        ),
         validate=auth_mod.validate_api_key,
     )
 

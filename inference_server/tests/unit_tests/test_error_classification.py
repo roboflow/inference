@@ -178,7 +178,9 @@ class TestAuthMiddleware:
             raise AuthBackendUnavailable("api down")
 
         sent, downstream = _run_middleware(
-            _http_scope("/v2/models/infer", [(b"authorization", b"Bearer k")]),
+            _http_scope(
+                "/v2/models/infer", [(b"authorization", b"Bearer k")], method="POST"
+            ),
             validate=_unavailable,
         )
         assert downstream is False
@@ -191,7 +193,9 @@ class TestAuthMiddleware:
             return True, "ws"
 
         sent, downstream = _run_middleware(
-            _http_scope("/v2/models/infer", [(b"authorization", b"bearer k")]),
+            _http_scope(
+                "/v2/models/infer", [(b"authorization", b"bearer k")], method="POST"
+            ),
             validate=_ok,
         )
         assert downstream is True
