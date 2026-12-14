@@ -272,6 +272,10 @@ class ModelManager:
         # Set by shutdown() before draining — closes admission so nothing new
         # is queued while in-flight work finishes.
         self._closed = False
+        # The newest model whose post-load pass could not trim to the cap
+        # because every candidate was busy. When the last request of a model
+        # ends, a retry trims to the cap in one pass.
+        self._deferred_trim_for: Optional[str] = None
 
         self._inflight_loop: Optional[asyncio.AbstractEventLoop] = None
         self._inflight_semaphores: Dict[str, asyncio.Semaphore] = {}
@@ -548,9 +552,11 @@ class ModelManager:
 
         Returns None if nothing needs to be evicted this pass, or if a
         finished load of ``incoming`` cannot trim because every candidate
-        is busy, otherwise the list of (model_id, backend, stream pipeline or
-        None) triples already popped from ``_backends`` and
-        ``_stream_pipelines`` (empty if every other model is pinned).
+        is busy (the end of the last request of a model retries that trim),
+        or if a finished load runs after ``shutdown()`` starts, otherwise
+        the list of (model_id, backend, stream pipeline or None) triples
+        already popped from ``_backends`` and ``_stream_pipelines`` (empty if
+        every other model is pinned).
 
         Raises:
             ModelCapacityExhaustedError: If ``incoming`` is still loading,
@@ -558,6 +564,9 @@ class ModelManager:
                 candidate is busy.
         """
         with self._lifecycle_lock:
+            if load_finished and self._closed:
+                # shutdown() unloads every model, and a pop here races with it.
+                return None
             max_active = cfg.INFERENCE_MAX_ACTIVE_MODELS
             incoming_slots = 0 if load_finished else 1
             total_reserved = len(self._backends) + incoming_slots
@@ -587,6 +596,7 @@ class ModelManager:
             idle = [c for c in pool if c[1] not in busy]
             if not idle and pool and not pressure:
                 if load_finished:
+                    self._deferred_trim_for = incoming
                     return None
                 raise ModelCapacityExhaustedError(
                     f"Cannot load '{incoming}': INFERENCE_MAX_ACTIVE_MODELS="
@@ -655,8 +665,42 @@ class ModelManager:
             with self._lifecycle_lock:
                 started = self._pending_requests[model_id]
                 del started[token]
+                trim_for = None
                 if not started:
                     del self._pending_requests[model_id]
+                    trim_for = self._claim_deferred_trim()
+            if trim_for is not None:
+                threading.Thread(
+                    target=self._run_deferred_trim,
+                    args=(trim_for,),
+                    name="mm-trim",
+                    daemon=True,
+                ).start()
+
+    def _claim_deferred_trim(self) -> Optional[str]:
+        """Claim the trim that a post-load pass skipped, once it can run.
+
+        A finished load does not evict a busy model. The end of the last
+        request of a model is the first moment that model can become idle, so
+        it retries the trim. The caller holds the lifecycle lock.
+
+        Returns:
+            The model the skipped pass loaded, or None if no trim is due.
+        """
+        incoming = self._deferred_trim_for
+        if incoming is None or self._loading_ids or self._closed:
+            return None
+        self._deferred_trim_for = None
+        max_active = cfg.INFERENCE_MAX_ACTIVE_MODELS
+        if max_active <= 0 or len(self._backends) <= max_active:
+            return None
+        return incoming
+
+    def _run_deferred_trim(self, incoming: str) -> None:
+        try:
+            self._evict_for_capacity(incoming=incoming, load_finished=True)
+        except Exception:
+            logger.warning("Deferred trim to the model cap failed", exc_info=True)
 
     def _admit(
         self, model_id: str, queued: bool = False
