@@ -1,3 +1,5 @@
+import sys
+
 import pytest
 
 from tests.unit_tests.legacy.conftest import (  # noqa: F401
@@ -34,9 +36,37 @@ class _InertUsageCollector:
         return True
 
 
+APP_MODULE = "inference_server.app"
+
+
 @pytest.fixture(autouse=True)
 def _usage_reporting_off(monkeypatch):
-    monkeypatch.setattr("inference_server.app._start_usage_collector", lambda: None)
+    from inference_server.usage import collector as collector_module
+
+    real_collector = collector_module.UsageCollector
+    app_was_loaded = APP_MODULE in sys.modules
+    if app_was_loaded:
+        monkeypatch.setattr(
+            sys.modules[APP_MODULE], "_start_usage_collector", lambda: None
+        )
+    monkeypatch.setattr(collector_module, "UsageCollector", _InertUsageCollector)
+    yield
+    app_module = sys.modules.get(APP_MODULE)
+    if (
+        not app_was_loaded
+        and app_module is not None
+        and app_module.UsageCollector is _InertUsageCollector
+    ):
+        app_module.UsageCollector = real_collector
+
+
+class _InertPingbackSender:
+    def stop(self):
+        pass
+
+
+@pytest.fixture(autouse=True)
+def _pingback_off(monkeypatch):
     monkeypatch.setattr(
-        "inference_server.usage.collector.UsageCollector", _InertUsageCollector
+        "inference_server.pingback.start_sender", lambda: _InertPingbackSender()
     )

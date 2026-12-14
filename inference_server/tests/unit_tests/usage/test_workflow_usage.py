@@ -4,7 +4,6 @@ import io
 import json
 import logging
 import threading
-import time
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
@@ -690,11 +689,11 @@ def test_observe_block_run_records_the_measured_duration_of_a_custom_block():
     assert collector.rows == [_block_row("Echo", "echo")]
 
 
-def test_observe_block_run_falls_back_to_its_own_clock():
+def test_observe_block_run_falls_back_to_its_own_clock(perf_clock):
     observer, scope, collector = _scoped_observer()
 
     def _run():
-        time.sleep(0.02)
+        perf_clock.advance(0.02)
         return {"value": 1}
 
     with bound_scope(scope):
