@@ -7,6 +7,7 @@ import uuid
 from typing import Any
 
 from fastapi import Request, Response
+from starlette.exceptions import HTTPException
 from starlette.requests import ClientDisconnect
 
 from inference_models.errors import ModelInputError
@@ -271,6 +272,23 @@ def model_access_refused_response(error: BaseException) -> Response | None:
 
 
 async def handle_model_inference_request(
+    request: Request, proxy: Any
+) -> Response | None:
+    try:
+        response = await _handle_model_inference_request(request, proxy)
+    except HTTPException:
+        raise
+    except Exception:
+        ref = uuid.uuid4().hex[:8]
+        logger.exception("[dispatch] request failed (ref %s)", ref)
+        response = error_response(
+            500, "INTERNAL_ERROR", f"internal server error (ref {ref})"
+        )
+
+    return response
+
+
+async def _handle_model_inference_request(
     request: Request, proxy: Any
 ) -> Response | None:
     common = decode_common_request_params(request)

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import contextvars
 import logging
 import re
@@ -67,6 +68,7 @@ from inference_server.legacy.errors import (
     REGISTRY_UNREACHABLE_MESSAGE,
     SERVICE_MISCONFIGURATION_MESSAGE,
     UNAUTHORIZED_MESSAGE,
+    DeadlineExceededError,
     InputImageLoadError,
     LegacyHTTPError,
     ModelNotReadyError,
@@ -648,10 +650,15 @@ class LoopBridge:
             raise RuntimeError("LoopBridge used on the event loop thread")
         future = asyncio.run_coroutine_threadsafe(coro, self._loop)
         try:
-            return future.result(timeout)
+            done, _ = concurrent.futures.wait([future], timeout)
         except BaseException:
             future.cancel()
             raise
+        if not done:
+            future.cancel()
+            raise DeadlineExceededError()
+
+        return future.result()
 
 
 class LegacyModelBridge:

@@ -1730,3 +1730,66 @@ async def test_prompt_without_action_on_a_model_without_prompt_is_a_400(
 
     assert r.status_code == 400
     assert proxy.infer.await_args.kwargs["action"] == "prompt"
+
+
+def _assert_internal_error_envelope(response, leaked_text):
+    body = json.loads(response.body)
+    assert response.status_code == 500
+    assert response.media_type == "application/json"
+    assert body["error_code"] == "INTERNAL_ERROR"
+    assert leaked_text not in body["description"]
+
+
+@pytest.mark.asyncio
+async def test_unexpected_handler_error_returns_the_enveloped_500(
+    fake_handler_entry, caplog
+):
+    fake_handler_entry["handler"].side_effect = KeyError("/srv/cache/model.onnx")
+    with _stat_returns(("fake-task", "infer")), caplog.at_level(
+        logging.ERROR, logger="inference_server.framework.dispatch"
+    ):
+        r = await handle_model_inference_request(
+            _request(query=b"model_id=m"), _mock_proxy()
+        )
+
+    _assert_internal_error_envelope(r, "/srv/cache/model.onnx")
+    assert any(record.exc_info for record in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_ensure_loaded_failure_during_shutdown_returns_the_enveloped_500(
+    fake_handler_entry,
+):
+    proxy = _mock_proxy()
+    proxy.ensure_loaded = AsyncMock(
+        side_effect=RuntimeError("cannot schedule new futures after shutdown")
+    )
+    with _stat_returns(("fake-task", "infer")):
+        r = await handle_model_inference_request(_request(query=b"model_id=m"), proxy)
+
+    _assert_internal_error_envelope(r, "cannot schedule")
+
+
+@pytest.mark.asyncio
+async def test_unexpected_model_lookup_error_returns_the_enveloped_500(
+    fake_handler_entry,
+):
+    with _stat_raises(TypeError("unexpected registry payload")):
+        r = await handle_model_inference_request(
+            _request(query=b"model_id=m"), _mock_proxy()
+        )
+
+    _assert_internal_error_envelope(r, "registry payload")
+
+
+@pytest.mark.asyncio
+async def test_unexpected_input_parser_error_returns_the_enveloped_500(
+    fake_handler_entry,
+):
+    fake_handler_entry["parser"].side_effect = AttributeError("no attribute body")
+    with _stat_returns(("fake-task", "infer")):
+        r = await handle_model_inference_request(
+            _request(query=b"model_id=m"), _mock_proxy()
+        )
+
+    _assert_internal_error_envelope(r, "no attribute")

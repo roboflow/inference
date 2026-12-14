@@ -6,6 +6,7 @@ import json
 import os
 import re
 import stat
+import tokenize
 from dataclasses import dataclass
 from typing import Any, Optional, Union
 from urllib.parse import urlparse
@@ -195,11 +196,14 @@ def image_dims(
 ) -> tuple[int, int]:
     if data[:6] == _NPY_MAGIC:
         buffer = io.BytesIO(data)
-        version = np.lib.format.read_magic(buffer)
-        if version == (1, 0):
-            shape, _, _ = np.lib.format.read_array_header_1_0(buffer)
-        else:
-            shape, _, _ = np.lib.format.read_array_header_2_0(buffer)
+        try:
+            version = np.lib.format.read_magic(buffer)
+            if version == (1, 0):
+                shape, _, _ = np.lib.format.read_array_header_1_0(buffer)
+            else:
+                shape, _, _ = np.lib.format.read_array_header_2_0(buffer)
+        except (ValueError, TypeError, tokenize.TokenError) as error:
+            raise image_load_error(not_image_message) from error
         if len(shape) < 2:
             raise image_load_error(not_image_message)
         return int(shape[1]), int(shape[0])

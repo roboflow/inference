@@ -483,12 +483,7 @@ LEGACY_MATRIX = [
         REGISTRY_REQUEST_FAILED,
         id="registry-unsuccessful-request",
     ),
-    pytest.param(
-        asyncio.TimeoutError(),
-        504,
-        {"message": "Timed out waiting for inference result."},
-        id="inference-timeout",
-    ),
+    pytest.param(asyncio.TimeoutError(), 500, INTERNAL_ERROR, id="builtin-timeout"),
     pytest.param(ValueError("bad"), 500, INTERNAL_ERROR, id="value-error"),
     pytest.param(_validation_error(), 500, INTERNAL_ERROR, id="validation-error"),
     pytest.param(RuntimeError("boom"), 500, INTERNAL_ERROR, id="runtime-error"),
@@ -658,7 +653,9 @@ def test_server_busy_answer_carries_retry_after():
     response = legacy_error_response(ServerBusyError("busy"))
 
     assert response.status_code == 503
-    assert json.loads(response.body) == {"message": "busy"}
+    assert json.loads(response.body) == {
+        "message": "Server is at its concurrent request limit - retry request."
+    }
     assert response.headers["retry-after"] == "1"
     assert "x-inference-refusal" not in response.headers
 
