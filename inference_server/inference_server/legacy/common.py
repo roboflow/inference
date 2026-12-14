@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 import json
@@ -301,7 +302,7 @@ async def load_request_images(
             url_positions.append(position)
             urls.append(value)
         else:
-            payloads[position] = _inline_payload(
+            payloads[position] = await _inline_payload_maybe_off_loop(
                 image_type, value, ndarray_ok=ndarray_ok, file_budget=file_budget
             )
     if urls:
@@ -405,6 +406,29 @@ def _orjson_default(obj: Any) -> Any:
 
 def _file_budget() -> dict:
     return {"left": configuration.MAX_BODY_BYTES}
+
+
+_OFFLOAD_MIN_BASE64_LENGTH = 256 * 1024
+
+
+async def _inline_payload_maybe_off_loop(
+    image_type: Optional[str], value: Any, *, ndarray_ok: bool, file_budget: dict
+) -> ImagePayload:
+    if (
+        image_type in ("base64", None)
+        and isinstance(value, (str, bytes, bytearray, memoryview))
+        and len(value) >= _OFFLOAD_MIN_BASE64_LENGTH
+    ):
+        return await asyncio.to_thread(
+            _inline_payload,
+            image_type,
+            value,
+            ndarray_ok=ndarray_ok,
+            file_budget=file_budget,
+        )
+    return _inline_payload(
+        image_type, value, ndarray_ok=ndarray_ok, file_budget=file_budget
+    )
 
 
 def _inline_payload(

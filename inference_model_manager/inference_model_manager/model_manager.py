@@ -319,7 +319,10 @@ class ModelManager:
 
     Thread safety: all public methods are safe to call from multiple threads.
     The manager serializes load/unload operations internally. Inference calls
-    are concurrent (bounded by the GPU execution semaphore).
+    are concurrent. ``process_async()`` on direct backends is bounded by the
+    shared worker pool (``INFERENCE_DIRECT_MAX_WORKERS``) and by
+    ``INFERENCE_MAX_INFLIGHT_PER_MODEL`` when above 0; ``process()`` runs the
+    model on the caller's thread.
     """
 
     def __init__(self) -> None:

@@ -1136,7 +1136,9 @@ async def infer_sam3_3d(
     except ValueError:
         sam3_3d_request = None
     if sam3_3d_request is not None:
-        api_key = resolve_api_key(request, None, sam3_3d_request.api_key)
+        api_key = resolve_api_key(
+            request, request.query_params.get("api_key"), sam3_3d_request.api_key
+        )
         await get_bridge(request).record_model_access(sam3_3d_request.model_id, api_key)
     raise LegacyHTTPError(501, _TASK_UNAVAILABLE_MESSAGE.format(route="/sam3_3d/infer"))
 
@@ -1729,22 +1731,28 @@ async def _run_few_shot_detection(
         model_monitoring=_model_monitoring_enabled(inference_request),
     )
     elapsed = time.perf_counter() - started
-    responses = []
-    for prediction, payload in zip(predictions, payloads):
-        response = repack_object_detection_response(
-            prediction,
-            (payload.width, payload.height),
-            few_shot_class_names(prediction, inference_request),
-            inference_request,
-        )
-        response.time = elapsed
-        response.inference_id = inference_request.id
-        response.resolved_model = resolved_model_for(route)
-        if inference_request.visualize_predictions:
-            response.visualization = render_visualization(
-                route, inference_request, response, payload
+
+    def _repack_all():
+        repacked = []
+        for prediction, payload in zip(predictions, payloads):
+            response = repack_object_detection_response(
+                prediction,
+                (payload.width, payload.height),
+                few_shot_class_names(prediction, inference_request),
+                inference_request,
             )
-        responses.append(response)
+            response.time = elapsed
+            response.inference_id = inference_request.id
+            response.resolved_model = resolved_model_for(route)
+            if inference_request.visualize_predictions:
+                response.visualization = render_visualization(
+                    route, inference_request, response, payload
+                )
+            repacked.append(response)
+
+        return repacked
+
+    responses = await asyncio.to_thread(_repack_all)
     pingback.record_inference(route.registry_id, inference_request, responses)
     return responses if is_batch else responses[0]
 

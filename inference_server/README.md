@@ -111,6 +111,9 @@ Settings are also read from a `.env` file in the working directory (in the CPU, 
 | `INFERENCE_INFER_TIMEOUT_S` | `30.0` (with `VLLM_PROXY_ENABLED`: `max(30.0, VLLM_REQUEST_TIMEOUT_S)`) | Per-request inference timeout |
 | `INFERENCE_MAX_BODY_BYTES` | `100MB` | Max request body / aggregate URL-image size |
 | `INFERENCE_MAX_IMAGES_PER_REQUEST` | `32` | Max images per request (body, multipart, or `?image=<url>` params) |
+| `INFERENCE_MAX_CONCURRENT_IMAGES_PER_REQUEST` | `8` | Max images of one request processed concurrently; `0` unbounded |
+| `WHITELISTED_DESTINATIONS_FOR_URL_INPUT` | unset | Comma-separated hosts; when set, `?image=<url>` and URL image inputs may fetch only these hosts, and the non-global address check does not apply to them |
+| `INFERENCE_DECODE_MAX_MEGAPIXELS` | `512.0` | Decompression-bomb ceiling: images above this many megapixels are refused before or after decode; `0` disables |
 | `API_BASE_URL` | `https://api.roboflow.com` | Roboflow API for auth |
 | `AUTH_CACHE_TTL_S` | `3600` | Seconds a key the Roboflow API accepted stays cached per server process; a revoked key keeps working on a server for up to this long. It governs the shared validation cache only: the hosted serverless middleware adds its own cache of accepted keys, keyed by the key itself with a fixed 3600 s lifetime, so a revoked key can keep working there for up to this long plus 3600 s |
 | `AUTH_CACHE_FAIL_TTL_S` | `60` | Seconds a key the Roboflow API rejected stays cached, so repeated requests with an invalid key do not call the API again; API outages and 5xx/429 answers are never cached |
