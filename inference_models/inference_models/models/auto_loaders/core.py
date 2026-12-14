@@ -126,6 +126,7 @@ from inference_models.utils.download import (
     FileHandle,
     _ArtifactDownloadForbiddenError,
     download_files_to_directory,
+    get_verified_md5,
     is_valid_md5_hash,
 )
 from inference_models.utils.file_system import dump_json, read_json
@@ -804,7 +805,7 @@ def _sha256_file(path: str) -> str:
 
 
 def _md5_file(path: str) -> str:
-    return _hash_regular_file(path=path, algorithm="md5")
+    return get_verified_md5(path) or _hash_regular_file(path=path, algorithm="md5")
 
 
 def _materialize_package_artifact_identities(
