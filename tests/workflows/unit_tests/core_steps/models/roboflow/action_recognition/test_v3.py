@@ -348,13 +348,18 @@ def test_frames_past_the_reported_count_do_not_complete_a_range_twice():
 
 def test_events_are_copies_of_the_stream_state():
     block, _ = _make_block(responses=[[_model_segment("walk", 0, 1)]])
-    outputs = _drive(block, [1, 2, 3])
+    frame_numbers = list(range(1, 16))
+    outputs = _drive(block, frame_numbers[:3])
 
     outputs[-1]["new_actions"][0].end_frame_idx = 99
     outputs[-1]["new_actions"].clear()
-    (later,) = _drive(block, [4])
+    outputs += _drive(block, frame_numbers[3:])
 
-    assert _ranges(later["predictions"].timeline) == [("walk", 1, 3)]
+    # An edited event would leak into the open range and stop its completion.
+    assert _ranges(outputs[-1]["predictions"].timeline) == [("walk", 1, 3)]
+    assert _events_by_frame(frame_numbers, outputs, "completed_actions") == {
+        13: [("walk", 1, 3)]
+    }
 
 
 class _GatedActionRecognitionModel(_FakeActionRecognitionModel):
@@ -370,22 +375,26 @@ class _GatedActionRecognitionModel(_FakeActionRecognitionModel):
         return result
 
 
-def test_background_results_report_events_on_the_frame_that_collects_them():
+def test_a_running_background_call_holds_back_completion():
+    # The first call (frame 3) reports a walk on frame 4, the frame that
+    # collects it. The second call (frame 5) covers frames 1-5 and is held
+    # while the buffer alone moves past the walk's merge gap.
     block, _ = _make_block()
     model = _GatedActionRecognitionModel(
-        responses=[[_model_segment("walk", 0, 1)], [], [], [], [], [], [], []]
+        responses=[[_model_segment("walk", 0, 1)], [_model_segment("walk", 0, 2)]]
     )
     block._model = model
     outputs = {}
     try:
-        for frame_number in range(1, 30):
-            pending = block._video_bookkeeping.get("stream-0")
-            pending = pending.pending if pending is not None else None
-            if pending is not None and frame_number % 3 == 0:
-                # Let each call finish one or two frames after it started.
+        for frame_number in range(1, 21):
+            bookkeeping = block._video_bookkeeping.get("stream-0")
+            pending = bookkeeping.pending if bookkeeping is not None else None
+            if pending is not None and frame_number in (4, 15):
                 model.gate.set()
                 pending.future.exception(timeout=5)
                 model.gate.clear()
+            if frame_number == 14:
+                buffer_start = bookkeeping.sampled[0].intended_frame_number
             (outputs[frame_number],) = _drive(
                 block, [frame_number], background_inference=True
             )
@@ -399,11 +408,11 @@ def test_background_results_report_events_on_the_frame_that_collects_them():
         for n, o in outputs.items()
         if o["completed_actions"]
     }
-    assert new == {6: [("walk", 1, 3)]}
-    assert list(completed.values()) == [[("walk", 1, 3)]]
-    # A call that is still running bounds completion like the buffer does.
-    (completion_frame,) = completed
-    assert outputs[completion_frame - 1]["predictions"].timeline
+    # Without the running call's bound, the walk would complete on frame 13.
+    assert buffer_start > 3 + 2
+    assert new == {4: [("walk", 1, 3)]}
+    assert completed == {15: [("walk", 1, 5)]}
+    assert _ranges(outputs[20]["predictions"].timeline) == [("walk", 1, 5)]
 
 
 def _random_answers(seed, *, continuous, calls=60):

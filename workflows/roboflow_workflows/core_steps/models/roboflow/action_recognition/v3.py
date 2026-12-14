@@ -39,15 +39,17 @@ from inference_models.models.base.action_recognition import (
 
 LONG_DESCRIPTION = V2_LONG_DESCRIPTION + """
 Two more outputs report changes of the timeline, so downstream blocks can act
-once per action instead of once per frame. Both are lists of
+once per range instead of once per frame. Both are lists of
 action_recognition_prediction entries, the same entries as the timeline, and
 both are empty on frames where nothing changed.
 
 new_actions holds the ranges that first appear in the timeline on this frame.
 Use it for alerts: a Continue If step that tests its class names fires once per
-action. The entry shows the range as the first merge reported it. Later windows
-can widen the range or fuse it with a neighbor of its class; such changes do not
-report the range again.
+new range, not on every frame. The entry shows the range as the first merge
+reported it. Later windows can widen the range or fuse it with a neighbor of
+its class; such changes do not report the range again. Because two new ranges
+can later fuse into one, one action can raise more than one alert. Count
+actions with completed_actions instead.
 
 completed_actions holds the ranges that no later window can change. Each range
 of the timeline is completed exactly once, so the completed lists of a video
