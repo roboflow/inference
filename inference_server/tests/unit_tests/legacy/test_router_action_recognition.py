@@ -98,6 +98,7 @@ def test_route_classifies_each_window_in_order(legacy_client, fake_stat, clip):
         "source_fps",
         "frame_count",
         "windows_classified",
+        "span_semantics",
         "inference_id",
         "time",
         "resolved_model",
@@ -116,6 +117,32 @@ def test_route_classifies_each_window_in_order(legacy_client, fake_stat, clip):
         assert len(params["frames"]) == len(indices)
         assert params["fps"] == SAMPLING["sample_fps"]
         assert params["class_names"] == ["wave", "jump"]
+
+
+def test_route_returns_candidates_when_asked(legacy_client, fake_stat, clip):
+    gateway = _gateway(
+        fake_stat, model_class_name="VJepaActionRecognition", supports_confidence=True
+    )
+
+    def scored(image, params):
+        threshold = params.get("confidence", 0.5)
+        return [
+            ModelPrediction(0, 1, name, confidence=score)
+            for name, score in [("wave", 0.72), ("jump", 0.30)]
+            if score >= threshold
+        ]
+
+    gateway.predictions[(MODEL_ID, "infer")] = scored
+    response = legacy_client(gateway).post(
+        "/infer/action_recognition",
+        json=_request(clip, confidence=0.5, include_candidates=True),
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["span_semantics"] == "class_union"
+    assert {span["class"] for span in body["timeline"]} == {"wave"}
+    assert {span["class"] for span in body["candidates"]} == {"wave", "jump"}
 
 
 def test_route_stamps_the_request_id(legacy_client, fake_stat, clip):

@@ -1128,12 +1128,15 @@ async def infer_action_recognition(
         return orjson_response(_stub_response(inference_request, route))
 
     ensure_action_recognition_route(inference_request.model_id, route)
-    http_response = await _classify_and_repack(inference_request, bridge, route)
+    http_response = await _classify_and_repack(
+        request, inference_request, bridge, route
+    )
 
     return http_response
 
 
 async def _classify_and_repack(
+    request: Request,
     inference_request: ActionRecognitionInferenceRequest,
     bridge: LegacyModelBridge,
     route: Route,
@@ -1147,7 +1150,9 @@ async def _classify_and_repack(
         video_value=inference_request.video.value,
         class_filter=inference_request.class_filter or None,
         confidence=inference_request.confidence,
+        include_candidates=inference_request.include_candidates,
         model_monitoring=_model_monitoring_enabled(inference_request),
+        is_disconnected=request.is_disconnected,
     )
     response.time = time.perf_counter() - started
     response.inference_id = inference_request.id
@@ -1403,7 +1408,9 @@ async def legacy_infer_from_request(
         except ValidationError as error:
             raise LegacyHTTPError(400, str(error)) from error
 
-        http_response = await _classify_and_repack(inference_request, bridge, route)
+        http_response = await _classify_and_repack(
+            request, inference_request, bridge, route
+        )
 
         return http_response
 

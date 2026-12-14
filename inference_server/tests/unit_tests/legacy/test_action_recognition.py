@@ -295,7 +295,7 @@ class TestClassifyVideo:
 
         assert [len(params["frames"]) for _, params in bridge.calls] == [2, 2]
         assert response.windows_classified == 2
-        assert response.frame_count == _FRAME_COUNT + 10
+        assert response.frame_count == _FRAME_COUNT
 
     @pytest.mark.asyncio
     async def test_timeline_is_sorted_by_start_then_class_id(self, clip):

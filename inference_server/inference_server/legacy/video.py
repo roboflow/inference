@@ -10,16 +10,32 @@ decoding functions off the event loop.
 import asyncio
 import base64
 import binascii
+import concurrent.futures
 import contextlib
 import json
 import os
 import tempfile
+import threading
+from dataclasses import dataclass
 from pathlib import Path
-from typing import AsyncIterator, Dict, Iterator, List, Optional, Sequence, Tuple
+from typing import (
+    Any,
+    AsyncIterator,
+    BinaryIO,
+    Callable,
+    Dict,
+    Iterator,
+    List,
+    Optional,
+    Sequence,
+    Tuple,
+    TypeVar,
+)
 
 import cv2
 import numpy as np
 from fastapi import Response
+from PIL import Image
 
 from inference_server import configuration
 from inference_server.configuration import ALLOW_URL_INPUT, LEGACY_OFFLINE_MODE
@@ -30,6 +46,12 @@ from inference_server.framework.input_parsers.url_fetch import (
 from inference_server.legacy.common import _check_url, image_load_error
 from inference_server.legacy.errors import InvalidImageTypeDeclared, LegacyHTTPError
 
+T = TypeVar("T")
+
+VIDEO_THREAD_PREFIX = "legacy-video"
+_VIDEO_EXECUTOR_WORKERS = 4
+_video_executor: Optional[concurrent.futures.ThreadPoolExecutor] = None
+_video_executor_lock = threading.Lock()
 VIDEO_TYPE_URL = "url"
 VIDEO_TYPE_BASE64 = "base64"
 _VIDEO_OFFLINE_ERROR = "Cannot load a video from URL while OFFLINE_MODE is enabled."
@@ -46,6 +68,64 @@ _VIDEO_DECODE_ERROR = "Video could not be decoded."
 _NO_FRAME_RATE_ERROR = "Video declares no usable frame rate."
 _URL_REFUSED_CODE = "URL_REFUSED"
 _URL_FETCH_FAILED_CODES = frozenset({"URL_FETCH_FAILED", "URL_FETCH_TIMEOUT"})
+
+
+def video_executor() -> concurrent.futures.ThreadPoolExecutor:
+    """Get the small pool that runs every blocking video call.
+
+    The pool is created on first use, so a server that never sees a clip
+    starts no threads, and it is bounded so a burst of clips cannot occupy
+    the threads the rest of the server shares.
+
+    Returns:
+        The process-wide executor of video probing, decoding and writing.
+    """
+    global _video_executor
+    with _video_executor_lock:
+        if _video_executor is None:
+            _video_executor = concurrent.futures.ThreadPoolExecutor(
+                max_workers=_VIDEO_EXECUTOR_WORKERS,
+                thread_name_prefix=VIDEO_THREAD_PREFIX,
+            )
+        return _video_executor
+
+
+async def run_video_work(
+    function: Callable[..., T],
+    *arguments: Any,
+    on_cancel: Optional[Callable[[], None]] = None,
+) -> T:
+    """Run a blocking video call on the video pool and wait for it.
+
+    A cancelled caller does not return while the call still runs, because the
+    call may hold a file descriptor or a decoder the caller is about to close.
+    ``on_cancel`` runs first, so a call that checks for cancellation can stop.
+
+    Args:
+        function: The blocking call.
+        *arguments: Its arguments.
+        on_cancel: Called once when the caller is cancelled, before waiting.
+
+    Returns:
+        What the call returned.
+
+    Raises:
+        asyncio.CancelledError: The caller was cancelled; the call has ended.
+    """
+    work = asyncio.get_running_loop().run_in_executor(
+        video_executor(), function, *arguments
+    )
+    try:
+        return await asyncio.shield(work)
+    except asyncio.CancelledError:
+        if on_cancel is not None:
+            on_cancel()
+        while not work.done():
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.wait({work})
+        if not work.cancelled():
+            work.exception()
+        raise
 
 
 @contextlib.asynccontextmanager
@@ -82,24 +162,31 @@ async def video_source_path(video_type: str, value: str) -> AsyncIterator[str]:
         if refusal is not None:
             raise _video_fetch_error(refusal)
     else:
-        payload = await asyncio.to_thread(_decode_base64_video, value)
+        payload = await run_video_work(_decode_base64_video, value)
 
     handle, path = tempfile.mkstemp(suffix=".video")
     try:
-        if video_type == VIDEO_TYPE_URL:
-            with os.fdopen(handle, "wb") as file:
+        try:
+            file = os.fdopen(handle, "wb")
+        except BaseException:
+            os.close(handle)
+            raise
+        try:
+            if video_type == VIDEO_TYPE_URL:
                 await _stream_url_into(prepared_url, sink=file.write)
-        else:
-            await asyncio.to_thread(_write_payload, handle, payload)
-        yield path
+            else:
+                await run_video_work(_write_payload, file, payload)
+            file.close()
+            yield path
+        finally:
+            file.close()
     finally:
         with contextlib.suppress(OSError):
             Path(path).unlink()
 
 
-def _write_payload(handle: int, payload: bytes) -> None:
-    with os.fdopen(handle, "wb") as file:
-        file.write(payload)
+def _write_payload(file: BinaryIO, payload: bytes) -> None:
+    file.write(payload)
 
 
 async def _stream_url_into(prepared_url: str, *, sink) -> None:
@@ -190,6 +277,20 @@ def ensure_clip_fits_the_duration_cap(frame_count: int, fps: float) -> None:
     raise LegacyHTTPError(413, message)
 
 
+@dataclass
+class VideoDecodeState:
+    """What a decoding pass has observed of the clip so far.
+
+    Attributes:
+        frame_count: Frames decoded so far.
+        reached_end: Whether the decoder ran out of frames before the pass
+            was done, which means the container declared more than it holds.
+    """
+
+    frame_count: int = 0
+    reached_end: bool = False
+
+
 def probe_video(path: str) -> Tuple[float, int]:
     """Report the clip's frame rate and frame count without decoding it.
 
@@ -232,6 +333,10 @@ def read_frame_windows(
     path: str,
     windows: Sequence[Sequence[int]],
     max_frame_side: Optional[int] = None,
+    frame_size: Optional[Tuple[int, int]] = None,
+    decode_state: Optional[VideoDecodeState] = None,
+    window_end_frames: Optional[Sequence[int]] = None,
+    check_cancelled: Optional[Callable[[], None]] = None,
 ) -> Iterator[List[np.ndarray]]:
     """Read every window's frames in one sequential pass, a window at a time.
 
@@ -246,17 +351,31 @@ def read_frame_windows(
         windows: Frame indices of each window, in clip order.
         max_frame_side: Longest side to downscale frames to; ``None`` keeps
             their own size.
+        frame_size: ``(height, width)`` to resize every kept frame to, which
+            replaces ``max_frame_side``; ``None`` leaves the size to it.
+        decode_state: Filled with the frames decoded and whether the clip ran
+            out of frames.
+        window_end_frames: Exclusive source frame each window reaches, which
+            is read before the window is yielded.
+        check_cancelled: Called before each frame is read and before each
+            window is yielded; it raises to stop the pass.
 
     Yields:
         The RGB ``HWC`` ``uint8`` frames of each window, in window order.
 
     Raises:
         LegacyHTTPError: 400 when the file does not decode.
+        ValueError: ``window_end_frames`` does not hold one entry per window.
     """
     if not windows:
         return
     needed = {int(index) for window in windows for index in window}
     last_of = [max((int(i) for i in window), default=-1) for window in windows]
+    if window_end_frames is not None:
+        if len(window_end_frames) != len(windows):
+            raise ValueError("Each window needs one exclusive source endpoint")
+        last_of = [max(last, end - 1) for last, end in zip(last_of, window_end_frames)]
+    state = decode_state if decode_state is not None else VideoDecodeState()
     by_index: Dict[int, np.ndarray] = {}
     emitted = 0
 
@@ -268,14 +387,22 @@ def read_frame_windows(
         if not capture.isOpened():
             raise image_load_error(_VIDEO_DECODE_ERROR)
         position = 0
-        stop = max(needed) if needed else -1
+        stop = max(last_of, default=-1)
         while emitted < len(windows) and position <= stop:
+            if check_cancelled is not None:
+                check_cancelled()
             read_succeeded, frame = capture.read()
             if not read_succeeded:
+                state.reached_end = True
                 break
+            state.frame_count = position + 1
             if position in needed:
-                by_index[position] = _to_rgb(frame=frame, max_side=max_frame_side)
+                by_index[position] = _to_rgb(
+                    frame=frame, max_side=max_frame_side, size=frame_size
+                )
             while emitted < len(windows) and last_of[emitted] <= position:
+                if check_cancelled is not None:
+                    check_cancelled()
                 yield _window_frames(emitted)
                 emitted += 1
                 still_wanted = {int(i) for window in windows[emitted:] for i in window}
@@ -288,7 +415,19 @@ def read_frame_windows(
         emitted += 1
 
 
-def _to_rgb(frame: np.ndarray, max_side: Optional[int]) -> np.ndarray:
+def _to_rgb(
+    frame: np.ndarray,
+    max_side: Optional[int],
+    size: Optional[Tuple[int, int]] = None,
+) -> np.ndarray:
+    if size is not None:
+        rgb = np.ascontiguousarray(frame[:, :, ::-1])
+        if rgb.shape[:2] == tuple(size):
+            return rgb
+        resized = Image.fromarray(rgb).resize(
+            (size[1], size[0]), Image.Resampling.BILINEAR
+        )
+        return np.array(resized)
     height, width = frame.shape[:2]
     scale = max_side / max(height, width) if max_side and max_side > 0 else 1.0
     if scale < 1.0:
