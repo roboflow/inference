@@ -428,6 +428,24 @@ _ACTION_CONFIGS: dict[str, list[tuple[str, str, bool, dict, str, str, str]]] = {
             "roboflow-object-detection-compact-v1",
         ),
     ],
+    "ObjectDetectionModelWithOrientedBoxes": [
+        (
+            "infer",
+            "infer",
+            True,
+            _p(
+                _P_IMAGES,
+                {
+                    **_P_FLOAT_CONFIDENCE,
+                    "max_detections": {"type": "int", "required": False},
+                },
+                _K_PREPROC,
+            ),
+            "validate_images_required",
+            "serialize_passthrough",
+            "roboflow-generic-v1",
+        ),
+    ],
     # --- Classification ---
     "ClassificationModel": [
         (

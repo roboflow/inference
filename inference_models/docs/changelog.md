@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Fixed
+
+- RF-DETR Atto, Femto and Pico Torch packages and standalone checkpoints now load
+  the learned position grid from the weights when its size differs from the input patch grid.
+
+## `0.43.0`
+
 ### Changed
 
 - With `INFERENCE_MODELS_RFDETR_TRITON_PREPROC_ENABLED=True`, RF-DETR TensorRT
