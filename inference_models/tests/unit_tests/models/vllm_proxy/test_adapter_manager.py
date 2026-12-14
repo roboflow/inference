@@ -536,6 +536,77 @@ class TestResolveAndRegister:
         assert "DoRA" in str(error.value)
         client.load_lora_adapter.assert_not_called()
 
+    def test_cached_patched_adapter_is_refused_after_dora_policy_tightens(
+        self, monkeypatch, model_cache_dir
+    ) -> None:
+        monkeypatch.setattr(configuration, "VLLM_DORA_POLICY", "strip")
+        model_id = "some-workspace/some-project/1"
+        metadata = build_metadata(model_id=model_id)
+
+        def _fake_download(target_dir: str, files_specs, verbose=True, **kwargs):
+            write_adapter_package(
+                target_dir=target_dir, config=build_adapter_config(use_dora=True)
+            )
+
+        monkeypatch.setattr(
+            adapter_manager_module, "download_files_to_directory", _fake_download
+        )
+        client = MagicMock()
+        manager = AdapterManager(client=client)
+        manager.resolve_and_register(model_id, metadata=metadata)
+        assert client.load_lora_adapter.call_count == 1
+        monkeypatch.setattr(configuration, "VLLM_DORA_POLICY", "reject")
+
+        with pytest.raises(AdapterNotServableError) as error:
+            manager.resolve_and_register(model_id, metadata=metadata)
+        assert "DoRA" in str(error.value)
+        assert client.load_lora_adapter.call_count == 1
+
+    def test_cached_patched_adapter_is_refused_after_rank_limit_tightens(
+        self, monkeypatch, fake_download, model_cache_dir
+    ) -> None:
+        model_id = "some-workspace/some-project/1"
+        metadata = build_metadata(model_id=model_id)
+        client = MagicMock()
+        manager = AdapterManager(client=client)
+        manager.resolve_and_register(model_id, metadata=metadata)
+        monkeypatch.setattr(configuration, "VLLM_MAX_LORA_RANK", 2)
+
+        with pytest.raises(AdapterNotServableError) as error:
+            manager.resolve_and_register(model_id, metadata=metadata)
+        assert "VLLM_MAX_LORA_RANK=2" in str(error.value)
+        assert client.load_lora_adapter.call_count == 1
+
+    def test_cached_patched_adapter_is_refused_when_served_base_changes(
+        self, monkeypatch, model_cache_dir
+    ) -> None:
+        model_id = "some-workspace/some-project/1"
+        metadata = build_metadata(model_id=model_id)
+        _install_download_with_config(
+            monkeypatch, base_model_name_or_path="qwen/qwen3_5-0.8b"
+        )
+        client = MagicMock()
+        manager = AdapterManager(client=client)
+        manager.resolve_and_register(model_id, metadata=metadata)
+        _set_served_base(monkeypatch, variant="qwen3_5-2b")
+
+        with pytest.raises(AdapterNotServableError) as error:
+            manager.resolve_and_register(model_id, metadata=metadata)
+        assert "qwen3_5-2b" in str(error.value)
+        assert client.load_lora_adapter.call_count == 1
+
+    def test_metadata_fetch_uses_the_given_weights_provider(
+        self, monkeypatch, fake_download, model_cache_dir
+    ) -> None:
+        provider = _install_provider(
+            monkeypatch, {"x/y/1": build_metadata(model_id="x/y/1")}
+        )
+        manager = AdapterManager(client=MagicMock())
+
+        manager.resolve_and_register("x/y/1", weights_provider="custom")
+
+        assert provider.call_args.kwargs["provider"] == "custom"
+
     def test_overflow_past_max_registered_warns_and_never_unloads(
         self, monkeypatch, fake_download, model_cache_dir
     ) -> None:

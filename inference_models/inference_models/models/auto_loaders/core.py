@@ -2209,6 +2209,7 @@ class AutoModel:
                         weights_provider_extra_headers=weights_provider_extra_headers,
                         allow_untrusted_packages=allow_untrusted_packages,
                         model_package_id=model_package_id,
+                        weights_provider=weights_provider,
                         **model_init_kwargs,
                     )
                     model_access_manager.on_model_loaded(

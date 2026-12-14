@@ -37,6 +37,7 @@ concurrently.
 """
 
 import hashlib
+import json
 import os
 import re
 import threading
@@ -57,6 +58,7 @@ from inference_models.models.vllm_proxy.adapter_patch import (
     BASE_MODEL_CHECK_MATCH,
     PATCH_REPORT_FILE,
     patch_adapter,
+    patched_report_is_servable,
 )
 from inference_models.models.vllm_proxy.errors import (
     AdapterNotServableError,
@@ -170,6 +172,7 @@ class AdapterManager:
         weights_provider_extra_headers: Optional[Dict[str, str]] = None,
         allow_untrusted_packages: bool = False,
         model_package_id: Optional[str] = None,
+        weights_provider: str = "roboflow",
     ) -> str:
         """Resolves `model_id` to the name it is served under in vLLM.
 
@@ -200,6 +203,7 @@ class AdapterManager:
                 source may be selected.
             model_package_id: When set, only the package with this id is
                 considered.
+            weights_provider: Weights provider used for the metadata fetch.
 
         Returns:
             The served model name (base name or adapter slug).
@@ -226,7 +230,7 @@ class AdapterManager:
         if metadata is None:
             metadata = get_model_from_provider(
                 model_id=model_id,
-                provider="roboflow",
+                provider=weights_provider,
                 api_key=api_key,
                 weights_provider_extra_headers=weights_provider_extra_headers,
             )
@@ -503,10 +507,16 @@ class AdapterManager:
 
     @staticmethod
     def _patched_adapter_ready(patched_dir: Path) -> bool:
-        return patched_dir.is_dir() and all(
+        if not patched_dir.is_dir() or not all(
             (patched_dir / file_name).is_file()
             for file_name in PATCHED_ADAPTER_REQUIRED_FILES
-        )
+        ):
+            return False
+        try:
+            report = json.loads((patched_dir / PATCH_REPORT_FILE).read_text())
+        except (OSError, ValueError):
+            return False
+        return isinstance(report, dict) and patched_report_is_servable(report)
 
     def _load_adapter_into_vllm(
         self, slug: str, model_id: str, patched_dir: str

@@ -477,6 +477,38 @@ def cross_check_base_model(
     )
 
 
+def patched_report_is_servable(report: dict) -> bool:
+    """Checks that a persisted patch report still matches the current deployment.
+
+    A patched adapter on disk is reusable only if it was produced under the
+    current DoRA policy, its LoRA rank is within `VLLM_MAX_LORA_RANK`, and its
+    declared base model matches the served base. A report without a declared
+    base skips the base check.
+
+    Args:
+        report (dict): Parsed `patch_report.json` written by `patch_adapter`.
+
+    Returns:
+        True when the patched adapter can be loaded as is; False when the
+        report is incomplete or malformed, or violates the policy, the rank
+        limit or the served base, in which case the adapter must be re-patched.
+    """
+    try:
+        if report["policy"] != configuration.VLLM_DORA_POLICY:
+            return False
+        if int(report["lora_rank"]) > configuration.VLLM_MAX_LORA_RANK:
+            return False
+        declared_base = report.get("base_model_name_or_path")
+        if not declared_base:
+            return True
+        return normalize_base_model_reference(declared_base) in {
+            normalize_base_model_reference(configuration.VLLM_SERVED_BASE_VARIANT),
+            normalize_base_model_reference(configuration.VLLM_SERVED_BASE_NAME),
+        }
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
 def extract_module_path(key: str) -> Optional[str]:
     """Returns the module path of a LoRA tensor key, or None for other keys.
 
