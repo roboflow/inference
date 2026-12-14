@@ -98,5 +98,7 @@ def test_oriented_object_detection_workflow(
         assert prediction["confidence"] == pytest.approx(confidence, abs=0.01)
         assert prediction["obb"][:4] == pytest.approx(obb[:4], abs=2.0)
         assert abs(_wrapped(prediction["obb"][4] - obb[4])) < 0.01
-    assert result[0]["visualization"]["type"] == "base64"
-    assert result[0]["visualization"]["value"], "Expected the rendered image"
+    # The SDK client decodes a workflow image output to a base64 string.
+    visualization = result[0]["visualization"]
+    assert isinstance(visualization, str), "Expected the rendered image as base64"
+    assert visualization, "Expected the rendered image"

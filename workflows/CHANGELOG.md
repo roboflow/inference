@@ -16,11 +16,59 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+## `0.6.0`
+
+Bundled execution engine: `1.20.0`.
+
+### Added
+
+- FastPlateOCR (`roboflow_core/fast_plate_ocr@v1`) reads plate crops with the XS
+  or S global v2 model. It returns plate text by default and can also return
+  the predicted country or territory, region confidence, and per-character
+  confidences. Trailing padding can be retained. The block runs locally in the
+  Workflow worker.
+
+- Add Muse Ember 1.1 to the Meta VLM block (`roboflow_core/meta_vlm@v4`).
+- Google Gemini v8 (`roboflow_core/google_gemini@v8`) and OpenAI v9 (`roboflow_core/open_ai@v9`) are new block versions with an `oriented-object-detection` task. Gemini v7, OpenAI v8 and every earlier version keep the manifest and the behavior they shipped with, so a workflow that pins one of them is unchanged. The task takes `classes` (OpenAI also `output_classes`) and a new `class_heading` input, a mapping of class name to whether the class has a front. A strict response schema has the model return one rotated rectangle per instance as `cx`, `cy`, `length`, `width` and `angle_deg` (clockwise direction of the main axis), in absolute pixels of the uploaded image: the downscaled PNG that `object-detection` uploads for OpenAI, the original JPEG for Gemini. `predictions` are native `oriented_object_detection_prediction` detections, with ordered corners, a front flag per row and the `class_heading` completed for every class, so Oriented Box Visualization and the native serializer apply to them. A class with a front keeps a full-circle angle; a class without one is written with its longer side first and an angle in half a turn. Like the other absolute-coordinate formats, detections get confidence `1.0`. Each side is scaled back by the factor of its own axis, since an upload's size is rounded per axis, and an entry is skipped like a malformed one when its box collapses (a side that vanishes next to a large coordinate) or has no overlap with the image; a box that crosses an edge is kept. The upload is built from the pixels the workflow already holds, so an image given as a URL is not fetched a second time, and the answer is decoded with the size of that upload. Gemini rejects `google_code_execution` for this task.
+
+- The same two new block versions accept `reference_examples` for the `oriented-object-detection` task. An annotation takes an optional `obb`, the native `[center x, center y, width, height, angle]` of an oriented prediction: pixels of the example image, `angle` in radians clockwise from +x, `width` along the heading. A box given as `obb` alone gets the `x`, `y`, `width` and `height` of its axis-aligned box, so a whole oriented prediction is a valid annotation, and the manifest schema of both blocks accepts an annotation given as `obb` alone. The schema requires positive oriented side lengths and accepts a null `obb` only alongside a complete horizontal box. Gemini gets the example images with each rotated outline drawn and a triangle on the front edge of the classes that have a front. OpenAI gets crops cut along the rotation and turned upright, the front on the right, or the long side horizontal for a class without a front. The task's `class_heading` decides which classes have a front, keyed by the labels the model answers with (`output_classes` when set). For this task every annotation of an example needs an `obb`, and a box that crosses the edge of its image is kept whole instead of clipped. The manifest shows the input for the object, keypoint and oriented detection tasks. Without examples the requests are unchanged, and so are object-detection requests with examples. Both new versions refuse an `obb` that is not five finite numbers with a positive width and height, in every task; Gemini v7 and OpenAI v8 still ignore an `obb` on an annotation, as they did.
+
+- Python 3.14 support: `requires-python` is now `>=3.11,<3.15`.
+- `WorkflowImageData.get_height_and_width()` returns `(height, width)`, the same values as `numpy_image.shape[:2]`, without converting between representations. Blocks that only need the size of an image should call it instead of `numpy_image.shape`, which copies a tensor image to host memory. An image that holds only its source (base64 string, file or URL) is still decoded through `numpy_image`.
+
+### Changed
+
+- Dependency ranges are wider, on every Python version: `pydantic>=2.8.0,<2.13.0`, `opencv-python>=4.8.1.78,<4.14.0`, `shapely>=2.0.4,<2.2.0`, `scikit-image>=0.19.0,<0.27.0`, `pybase64>=1.0.0,<2.0.0`. On Python 3.14 `zxing-cpp` is `>=3.0.0,<4.0.0`; older Python versions keep the previous range.
+- Mask Visualization (`roboflow_core/mask_visualization@v1`) and mask-to-polygon serialization work only within the region each mask covers, and polygon-to-mask conversion of model responses fills masks directly; outputs are unchanged. Mask painting and polygon-to-mask conversion take these paths only on Supervision releases verified to match, and otherwise defer to Supervision.
+- `roboflow_core/embedding_model@v1` in remote step execution against the hosted Serverless API, where deployments serve `POST /infer/embeddings` with `SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED`: Inference servers now bill each embedded image as a `model` usage row, except in a call that fails with a server error, and a deployment can cap the images in one request with `SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE` (no cap unless set). No block code changes; the block sends one image per request by default.
+
+### Fixed
+
+- SAM2 Video Tracker (`roboflow_core/segment_anything_2_video@v1`) and the `visual` mode of SAM3 Video Tracker (`roboflow_core/sam3_video@v1`) apply each prompt to the frame it arrives with. The blocks used the stream frame number as the index inside the tracking session, but every prompt starts a session that counts from 0. With `first_frame`, the first frame had no mask and the prompt landed on the second frame. With `every_n_frames` and `every_frame`, prompts after the first one could never take effect.
+- Keypoint Visualization (`roboflow_core/keypoint_visualization@v1`) in `edge` mode without `edges` now draws vertices when the keypoints are known not to be a COCO person skeleton. Previously supervision's built-in skeleton was chosen by keypoint count alone, which drew COCO bones on other 17-keypoint skeletons and nothing for counts without a built-in skeleton.
+- Reading an image's `size`, `height`, `width` or `aspect_ratio` with the `ExtractImageProperty` operation (for example in a Property Definition block) no longer copies the image to host memory when the image is held as a tensor. With `ENABLE_TENSOR_DATA_REPRESENTATION` on, every read used to download the whole frame from the device and copy it a second time to reverse the channels, only to return two integers. The returned values are unchanged.
+- The same copy is gone from the other places that only read an image's size, which now call `WorkflowImageData.get_height_and_width()`: the VLM response parsers (VLM as Classifier, VLM as Detector and the detection decoding built into the OpenAI, Anthropic Claude and OpenAI Decisions blocks), Google Vision OCR, Visual Search Classifier, the response converters of the Segment Anything 2, Segment Anything 3 and Seg Preview blocks, the SAM video blocks' detection assembly, Detections Stitch, GeoTag Detection and `WorkflowImageData.create_crop`. Outputs are unchanged.
+
+### Known limitations on Python 3.14
+
+- The OPC UA Reader (`roboflow_enterprise/opc_reader@v1`) and OPC UA Writer (`roboflow_enterprise/opc_writer_sink@v1`) blocks are not supported. Their client library, `asyncua` 1.x, cannot connect to a server on Python 3.14. A workflow that uses one of them fails at compilation with `WorkflowEnvironmentConfigurationError`. A writer created with sinks disabled still initialises. Python 3.11–3.13 are not affected.
+- A custom Python block whose `run` function uses an undefined name in an annotation is accepted at initialisation. Python 3.14 evaluates annotations lazily, so the error appears only if the annotation is read.
+
+## `0.5.1`
+
+Bundled execution engine: `1.20.0`.
+
+### Fixed
+
+- Oriented Object Detection Model (`roboflow_core/roboflow_oriented_object_detection_model@v1`) runs as a remote step against the hosted API. With `WORKFLOWS_REMOTE_API_TARGET=hosted` it used to raise `ValueError`; it now calls `HOSTED_DETECT_URL` through API v0 (`/{model_id}`), as the other Roboflow model blocks do. The block no longer declares the `oriented_object_detection_hosted_remote_unsupported` restriction. Local execution and remote steps against a self-hosted server (API v1) are unchanged.
+
+## `0.5.0`
+
+Bundled execution engine: `1.20.0`.
+
 ### Execution engine
 
-Engine version: `1.20.0` (was `1.19.0`). It is assigned before the package release
-because the Video Clip Recorder declares it as its minimum engine version.
-
+- Add native `oriented_object_detection_prediction` with original-image float geometry and frozen class heading semantics. Native model, visualization, row filters, combination, crop offsets and serialization retain ordered fronts in NumPy and tensor carriers. Projective transforms retain ordered quadrilaterals instead of silently fitting new rectangle annotations.
 - **`host_manages_block_lifecycle` init parameter.** A host sets
   `workflows_core.host_manages_block_lifecycle=True` to promise that it will call
   `close()` on the engine. The default is `False`. A block that holds a thread, or
@@ -50,19 +98,9 @@ because the Video Clip Recorder declares it as its minimum engine version.
   Collapse), its wildcard, `list_of_values`, `dictionary` and kind-less outputs
   count as anchors. Workflows without a recorder are unaffected.
 
-### Changed
-
-- Dropped Python 3.10 support after interpreter EOL.
-- Security maintenance, no functional change in the package code. Dependency floors move to the first release that fixes each advisory and the lockfile is refreshed to match:
-  - `filelock>=4.2.1,<5.0.0` (was `>=3.20.3,<5.0.0`): GHSA-v4x8-3wr5-3wq8 (`ReadWriteLock` overwrites or unlinks files through a planted symlink or journal file), GHSA-69hj-f68j-2879 (`UnixFileLock` truncates and chmods a file another user links onto the lock path), GHSA-fq56-3cx3-fjxp and GHSA-rfpc-qcw5-3pc4 (`SoftFileLock` admits two holders), GHSA-6627-m3xw-93mp, GHSA-9c4x-gm8v-wgc4 and GHSA-m462-7rxw-wvpg (`StrictSoftFileLock` protocol directories), GHSA-j8f7-rjxc-mr56, GHSA-cwqr-hh33-gh44, GHSA-8mx5-7m5m-r77g, GHSA-9vhv-jxww-xfm5, GHSA-567q-5qvw-pf92 and GHSA-9j6q-wvj5-jgjg. Lockfile: 3.32.7 -> 4.3.2 (major version).
-  - `msgpack>=1.2.3` (was unbounded): GHSA-j586-36cw-2gc2, unbounded memory leak in the C extension when map key validation fails. Lockfile: 1.2.2 -> 1.2.4.
-  - Lockfile only: `hydra-core` 1.3.7 -> 1.3.8 (GHSA-wf6j-7hvr-gr93, unsafe PyYAML loading in `hydra.utils.instantiate()`), a transitive dependency through `inference-models`.
-- **Operator warning: `filelock` 4 fails in two setups where `filelock` 3 worked.** Both raise `PermissionError` (`EACCES`) instead of waiting for the lock. The package locks its font cache, and `inference-models` locks the model cache.
-  - Lock file in a sticky directory (mode `1777`, such as `/tmp`) that is owned by a user other than the current user and the directory owner. This affects a shared cache directory created with mode `1777` and used by containers that run as different users. Use a directory without the sticky bit, or run every writer as the same user.
-  - Cache on a filesystem without `flock` support (`ENOSYS`, for example Lustre mounted with `noflock` or some FUSE daemons) where new files get group or other write bits and atomic rename-exchange is not supported. `filelock` 3 silently switched to a soft lock there. Mount with `flock` support, or make new files in the cache private to the owner.
-
 ### Added
 
+- Oriented Object Detection Model (`roboflow_core/roboflow_oriented_object_detection_model@v1`) runs native oriented-box models and outputs `oriented_object_detection_prediction`; Oriented Box Visualization (`roboflow_core/oriented_box_visualization@v1`) draws their footprints and class fronts. As a remote step the model block needs a self-hosted inference server: with `WORKFLOWS_REMOTE_API_TARGET=hosted` it declares a hard restriction and raises, since no hosted API serves native oriented boxes.
 - Ten new block versions add `on_selected_model_discontinuation`: Anthropic Claude v6 (`roboflow_core/anthropic_claude@v6`), Google Gemini v7 (`roboflow_core/google_gemini@v7`), OpenAI v8 (`roboflow_core/open_ai@v8`), SpaceXAI v4 (`roboflow_core/spacexai@v4`), Kimi v4 (`roboflow_core/kimi_openrouter@v4`), Google Gemma v5 (`roboflow_core/google_gemma@v5`), Meta v4 (`roboflow_core/meta_vlm@v4`), Mistral v2 (`roboflow_core/mistral_vlm@v2`), Z.ai v3 (`roboflow_core/zai_vlm@v3`) and Qwen v5 (`roboflow_core/qwen_vlm@v5`, OpenRouter backend).
   From these versions on, a model the provider retires stays a valid value of the model field. `substitute_with_successor` (default) runs the model that replaced it and adjusts settings that model does not accept; `raise_error` fails the step: at compilation for a fixed value, at input validation for a workflow input, at execution for a value produced by another step.
   Each block keeps its own `DISCONTINUED_MODEL_TRANSITIONS` table; the mechanism is shared in `core_steps/common/model_discontinuation.py`. OpenAI v8 retires `gpt-5`: the block runs it on `gpt-5.1` sends `reasoning_effort` `low` in place of `minimal`, which `gpt-5.1` does not accept, and sends `medium` when the setting is unset, because the default is `medium` on `gpt-5` and `none` on `gpt-5.1`. The other nine tables start empty. To retire a model, remove it from the block's model list and add `"<retired>": ModelTransition(successor="<served model>")` to the table, with `adapt_parameters` when the successor rejects a setting the retired model accepted. The steps are written above each table.
@@ -128,28 +166,17 @@ because the Video Clip Recorder declares it as its minimum engine version.
     it; the encoder queue holds at most 30 frames and one merged progress
     notification between two frames.
 
-### Fixed
-
-- A video clip whose uploader worker thread cannot start completes at once as
-  `upload_failed`. Its admission ticket and capture are released, and the next
-  clip still uploads.
-- Compact segmentation masks stay compact when converting crop predictions to root coordinates. Resizing compact predictions uses the existing nearest-neighbour sampling one instance at a time, preserving mask pixels and serialized outputs without allocating a full dense mask stack. Dense and tensor-native paths are unchanged.
-
-## `0.5.0`
-
-Bundled execution engine: `1.19.0`.
-
-### Execution engine
-
-- Add native `oriented_object_detection_prediction` with original-image float geometry and frozen class heading semantics. Native model, visualization, row filters, combination, crop offsets and serialization retain ordered fronts in NumPy and tensor carriers. Projective transforms retain ordered quadrilaterals instead of silently fitting new rectangle annotations.
-
-### Added
-
-- Oriented Object Detection Model (`roboflow_core/roboflow_oriented_object_detection_model@v1`) runs native oriented-box models and outputs `oriented_object_detection_prediction`; Oriented Box Visualization (`roboflow_core/oriented_box_visualization@v1`) draws their footprints and class fronts. As a remote step the model block needs a self-hosted inference server: with `WORKFLOWS_REMOTE_API_TARGET=hosted` it declares a hard restriction and raises, since no hosted API serves native oriented boxes.
-
 ### Changed
 
 - Native oriented object detection needs `inference-models>=0.41.0` and the `inference-sdk` release that adds it; Supervision `<0.31.0` support is unchanged.
+- Dropped Python 3.10 support after interpreter EOL.
+- Security maintenance, no functional change in the package code. Dependency floors move to the first release that fixes each advisory and the lockfile is refreshed to match:
+  - `filelock>=4.2.1,<5.0.0` (was `>=3.20.3,<5.0.0`): GHSA-v4x8-3wr5-3wq8 (`ReadWriteLock` overwrites or unlinks files through a planted symlink or journal file), GHSA-69hj-f68j-2879 (`UnixFileLock` truncates and chmods a file another user links onto the lock path), GHSA-fq56-3cx3-fjxp and GHSA-rfpc-qcw5-3pc4 (`SoftFileLock` admits two holders), GHSA-6627-m3xw-93mp, GHSA-9c4x-gm8v-wgc4 and GHSA-m462-7rxw-wvpg (`StrictSoftFileLock` protocol directories), GHSA-j8f7-rjxc-mr56, GHSA-cwqr-hh33-gh44, GHSA-8mx5-7m5m-r77g, GHSA-9vhv-jxww-xfm5, GHSA-567q-5qvw-pf92 and GHSA-9j6q-wvj5-jgjg. Lockfile: 3.32.7 -> 4.3.2 (major version).
+  - `msgpack>=1.2.3` (was unbounded): GHSA-j586-36cw-2gc2, unbounded memory leak in the C extension when map key validation fails. Lockfile: 1.2.2 -> 1.2.4.
+  - Lockfile only: `hydra-core` 1.3.7 -> 1.3.8 (GHSA-wf6j-7hvr-gr93, unsafe PyYAML loading in `hydra.utils.instantiate()`), a transitive dependency through `inference-models`.
+- **Operator warning: `filelock` 4 fails in two setups where `filelock` 3 worked.** Both raise `PermissionError` (`EACCES`) instead of waiting for the lock. The package locks its font cache, and `inference-models` locks the model cache.
+  - Lock file in a sticky directory (mode `1777`, such as `/tmp`) that is owned by a user other than the current user and the directory owner. This affects a shared cache directory created with mode `1777` and used by containers that run as different users. Use a directory without the sticky bit, or run every writer as the same user.
+  - Cache on a filesystem without `flock` support (`ENOSYS`, for example Lustre mounted with `noflock` or some FUSE daemons) where new files get group or other write bits and atomic rename-exchange is not supported. `filelock` 3 silently switched to a soft lock there. Mount with `flock` support, or make new files in the cache private to the owner.
 
 ### Fixed
 
@@ -164,6 +191,11 @@ Bundled execution engine: `1.19.0`.
 - Reject native oriented detections in query-language `DetectionsShift`, `DetectionsOffset`, and `DetectionsRename` before mutation; these operations are excluded from native kind compatibility.
 
 - Clip native Dynamic Crop extraction windows to image boundaries while retaining the complete ordered geometry relative to the visible crop.
+
+- A video clip whose uploader worker thread cannot start completes at once as
+  `upload_failed`. Its admission ticket and capture are released, and the next
+  clip still uploads.
+- Compact segmentation masks stay compact when converting crop predictions to root coordinates. Resizing compact predictions uses the existing nearest-neighbour sampling one instance at a time, preserving mask pixels and serialized outputs without allocating a full dense mask stack. Dense and tensor-native paths are unchanged.
 
 ## `0.4.2`
 

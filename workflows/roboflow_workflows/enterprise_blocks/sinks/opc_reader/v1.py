@@ -30,6 +30,7 @@ from typing_extensions import Annotated
 # handlers / filters / propagation still apply when installed, without
 # importing the server logger module.
 logger = logging.getLogger("inference")
+from roboflow_workflows.enterprise_blocks.sinks import opc_compatibility
 from roboflow_workflows.enterprise_blocks.sinks.opc_writer.v1 import (
     SESSION_EXHAUSTION_BACKOFF_JITTER_SECONDS,
     SESSION_EXHAUSTION_BACKOFF_SECONDS,
@@ -992,6 +993,7 @@ class BlockManifest(WorkflowBlockManifest):
 class OPCReaderBlockV1(WorkflowBlock):
 
     def __init__(self):
+        opc_compatibility.ensure_opc_ua_client_supported(block_name="OPC UA Reader")
         self._config: Optional[OPCUAReaderConfig] = None
         self._state: Optional[OPCUAReaderState] = None
         self._worker: Optional[_SubscriptionWorker] = None

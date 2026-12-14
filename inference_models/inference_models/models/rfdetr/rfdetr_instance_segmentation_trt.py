@@ -1,4 +1,5 @@
 import threading
+import warnings
 from typing import List, Optional, Set, Tuple, Union
 
 import numpy as np
@@ -39,6 +40,7 @@ from inference_models.models.common.cuda import (
 )
 from inference_models.models.common.model_packages import get_model_package_contents
 from inference_models.models.common.roboflow.model_packages import (
+    ColorMode,
     InferenceConfig,
     PreProcessingMetadata,
     ResizeMode,
@@ -55,6 +57,8 @@ from inference_models.models.common.trt import (
     infer_from_trt_engine,
     load_trt_model,
 )
+from inference_models.models.optimization.errors import RecoverableStageExecutionError
+from inference_models.models.optimization.triton_jit import warn_triton_jit_fallback
 from inference_models.models.rfdetr.class_remapping import (
     ClassesReMapping,
     prepare_class_remapping,
@@ -64,8 +68,9 @@ from inference_models.models.rfdetr.common import (
     post_process_instance_segmentation_results_to_rle_masks,
 )
 from inference_models.models.rfdetr.pre_processing import pre_process_network_input
-from inference_models.models.rfdetr.triton_preprocess_runtime import (
-    FastPreprocessRuntime,
+from inference_models.models.rfdetr.triton_universal_preprocess_runtime import (
+    UniversalFastPreprocessResult,
+    UniversalFastPreprocessRuntime,
 )
 from inference_models.weights_providers.entities import RecommendedParameters
 
@@ -244,7 +249,10 @@ class RFDetrForInstanceSegmentationTRT(
             self._pre_process_cuda_stream = torch.cuda.Stream(device=self._device)
             self._post_process_cuda_stream = torch.cuda.Stream(device=self._device)
         if self._fast_preprocess_enabled:
-            self._fast_preprocess_runtime = FastPreprocessRuntime(device=self._device)
+            self._fast_preprocess_runtime = UniversalFastPreprocessRuntime(
+                device=self._device
+            )
+            self._fast_preprocess_warned_reasons: Set[str] = set()
 
     @property
     def class_names(self) -> List[str]:
@@ -266,18 +274,18 @@ class RFDetrForInstanceSegmentationTRT(
         pre_processing_overrides: Optional[PreProcessingOverrides] = None,
         **kwargs,
     ) -> Tuple[torch.Tensor, List[PreProcessingMetadata]]:
-        fast = None
-        if self._fast_preprocess_enabled:
-            fast = self._fast_preprocess_runtime.try_preprocess(
+        caller_stream = torch.cuda.current_stream(self._device)
+        self._pre_process_stream.wait_stream(caller_stream)
+        with torch.cuda.stream(self._pre_process_stream):
+            fast = self._try_fast_pre_process(
                 images=images,
                 input_color_format=input_color_format,
                 image_size=image_size,
-                image_pre_processing=self._inference_config.image_pre_processing,
-                network_input=self._inference_config.network_input,
                 stream=self._pre_process_stream,
             )
         if fast is not None:
-            self._fast_preproc_event = fast.ready_event
+            fast.tensor._trt_ready_event = fast.ready_event
+            fast.tensor._pre_processing_meta = fast.metadata
             return fast.tensor, fast.metadata
         with torch.cuda.stream(self._pre_process_stream):
             pre_processed_images, pre_processing_meta = pre_process_network_input(
@@ -298,6 +306,101 @@ class RFDetrForInstanceSegmentationTRT(
             )
         return pre_processed_images, pre_processing_meta
 
+    def _try_fast_pre_process(
+        self,
+        images,
+        input_color_format: Optional[ColorFormat],
+        image_size: Optional[Tuple[int, int]],
+        stream: torch.cuda.Stream,
+    ) -> Optional[UniversalFastPreprocessResult]:
+        if not self._fast_preprocess_enabled:
+            return None
+        reason = self._fast_pre_process_unsupported_reason(
+            images=images,
+            input_color_format=input_color_format,
+            image_size=image_size,
+        )
+        if reason is not None:
+            if reason not in self._fast_preprocess_warned_reasons:
+                self._fast_preprocess_warned_reasons.add(reason)
+                warnings.warn(
+                    f"RF-DETR Triton preprocess path is unsupported: {reason}",
+                    RuntimeWarning,
+                    stacklevel=3,
+                )
+            return None
+        try:
+            return self._fast_preprocess_runtime._preprocess_validated(
+                images=images,
+                input_color_format=input_color_format,
+                network_input=self._inference_config.network_input,
+                stream=stream,
+            )
+        except RecoverableStageExecutionError as error:
+            warn_triton_jit_fallback(
+                path="preprocess",
+                exc=error,
+                warned_reasons=self._fast_preprocess_warned_reasons,
+            )
+            return None
+
+    def _fast_pre_process_unsupported_reason(
+        self,
+        images,
+        input_color_format: Optional[ColorFormat],
+        image_size: Optional[Tuple[int, int]],
+    ) -> Optional[str]:
+        if image_size is not None:
+            return "custom image_size overrides are not supported"
+        image_pre_processing = self._inference_config.image_pre_processing
+        network_input = self._inference_config.network_input
+        if network_input.dataset_version_resize_dimensions is not None:
+            return "dataset-version resize is unsupported"
+        compatibility = self._fast_preprocess_runtime.check_model_compatibility(
+            image_pre_processing=image_pre_processing,
+            network_input=network_input,
+        )
+        if not compatibility.supported:
+            return compatibility.reason
+        if input_color_format is None and network_input.color_mode == ColorMode.BGR:
+            return "implicit color order for a BGR network is unsupported"
+        if isinstance(images, list):
+            if len(images) != 1:
+                return "only batch size 1 is supported"
+            image = images[0]
+        else:
+            image = images
+        if isinstance(image, np.ndarray):
+            if image.dtype != np.uint8 or image.ndim != 3 or image.shape[2] != 3:
+                return "input must be uint8 HWC with 3 channels"
+        elif isinstance(image, torch.Tensor):
+            if image.dtype != torch.uint8:
+                return "tensor input must be uint8"
+            # Layouts the reference path would read differently are excluded.
+            if image.ndim != 3 or not (
+                (image.shape[0] == 3 and image.shape[2] not in (1, 3, 4))
+                or (image.shape[2] == 3 and image.shape[0] != 3)
+            ):
+                return "tensor input must be CHW or HWC with 3 channels"
+        else:
+            return "only numpy ndarray and torch tensor inputs are supported"
+        if 0 in image.shape:
+            return "empty images are unsupported"
+        if isinstance(image, torch.Tensor) and image.device != torch.device(
+            "cuda", self._device.index or 0
+        ):
+            return "tensor input must be on the model's CUDA device"
+        for compatibility in (
+            self._fast_preprocess_runtime.check_request_compatibility(
+                images=images,
+                pre_processing_overrides=None,
+            ),
+            self._fast_preprocess_runtime.check_runtime_compatibility(images=images),
+        ):
+            if not compatibility.supported:
+                return compatibility.reason
+        return None
+
     def forward(
         self,
         pre_processed_images: torch.Tensor,
@@ -305,14 +408,10 @@ class RFDetrForInstanceSegmentationTRT(
         **kwargs,
     ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         cache = self._trt_cuda_graph_cache if not disable_cuda_graphs else None
-        preproc_event = getattr(self, "_fast_preproc_event", None)
-        if preproc_event is not None:
-            # The Triton preprocess fast path runs on a separate CUDA stream.
-            # TensorRT consumes that tensor on `_inference_stream`, so record an
-            # explicit stream dependency instead of synchronizing the host.
-            self._inference_stream.wait_event(preproc_event)
-            self._fast_preproc_event = None
+        ready_event = getattr(pre_processed_images, "_trt_ready_event", None)
         with self._lock:
+            if ready_event is not None:
+                self._inference_stream.wait_event(ready_event)
             with use_cuda_context(context=self._cuda_context):
                 detections, labels, masks = infer_from_trt_engine(
                     pre_processed_images=pre_processed_images,
@@ -339,11 +438,10 @@ class RFDetrForInstanceSegmentationTRT(
                 pre_processed_images, pre_processing_meta, **kwargs
             )
 
-        preproc_event = getattr(self, "_fast_preproc_event", None)
-        if preproc_event is not None:
-            self._inference_stream.wait_event(preproc_event)
-            self._fast_preproc_event = None
+        ready_event = getattr(pre_processed_images, "_trt_ready_event", None)
         with self._lock:
+            if ready_event is not None:
+                self._inference_stream.wait_event(ready_event)
             with use_cuda_context(context=self._cuda_context):
                 raw = infer_from_trt_engine(
                     pre_processed_images=pre_processed_images,

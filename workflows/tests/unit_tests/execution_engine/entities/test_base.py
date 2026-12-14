@@ -1628,6 +1628,137 @@ def test_workflow_image_data_shape_read_fallback_materializes_per_flag() -> None
         assert image._tensor_image is None, "numpy mode must not build the tensor"
 
 
+def test_get_height_and_width_of_numpy_image_does_not_build_tensor() -> None:
+    # given
+    image = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="parent"),
+        numpy_image=np.zeros((7, 11, 3), dtype=np.uint8),
+    )
+
+    # when
+    result = image.get_height_and_width()
+
+    # then
+    assert result == (7, 11)
+    assert result == image.numpy_image.shape[:2]
+    assert image._tensor_image is None
+
+
+def test_get_height_and_width_of_single_channel_numpy_image() -> None:
+    # given
+    image = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="parent"),
+        numpy_image=np.zeros((7, 11), dtype=np.uint8),
+    )
+
+    # when
+    result = image.get_height_and_width()
+
+    # then
+    assert result == (7, 11)
+    assert image._tensor_image is None
+
+
+@pytest.mark.parametrize(
+    "tensor_shape", [(3, 7, 11), (1, 7, 11)], ids=["color", "single_channel"]
+)
+def test_get_height_and_width_of_tensor_image_does_not_materialise_numpy(
+    tensor_shape: tuple,
+) -> None:
+    # given
+    image = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="parent"),
+        tensor_image=torch.zeros(tensor_shape, dtype=torch.uint8),
+    )
+
+    # when
+    result = image.get_height_and_width()
+
+    # then
+    assert result == (7, 11)
+    assert all(type(value) is int for value in result)
+    assert image._numpy_image is None, "reading the size must not copy pixels to host"
+    assert image._base64_image is None
+    assert result == image.numpy_image.shape[:2]
+
+
+def test_get_height_and_width_when_both_representations_are_cached() -> None:
+    # given
+    image = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="parent"),
+        tensor_image=torch.zeros((3, 7, 11), dtype=torch.uint8),
+    )
+    numpy_image = image.numpy_image
+
+    # when
+    result = image.get_height_and_width()
+
+    # then
+    assert result == (7, 11)
+    assert image._numpy_image is numpy_image
+    assert image._tensor_image is not None
+
+
+def test_get_height_and_width_of_base64_image_decodes_through_numpy() -> None:
+    # given - a base64-born image with no in-memory representation yet
+    encoded = base64.b64encode(
+        cv2.imencode(".png", np.zeros((7, 11, 3), dtype=np.uint8))[1]
+    ).decode("ascii")
+    image = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="parent"),
+        base64_image=encoded,
+    )
+
+    # when
+    result = image.get_height_and_width()
+
+    # then - decoded as a `numpy_image.shape` read would, whatever the flag
+    assert result == (7, 11)
+    assert image._numpy_image is not None
+    assert image._tensor_image is None
+
+
+def test_get_height_and_width_of_file_reference_decodes_through_numpy(
+    tmp_path, guarded_image_codec: None
+) -> None:
+    # given
+    path = str(tmp_path / "reference.png")
+    assert cv2.imwrite(path, np.zeros((7, 11, 3), dtype=np.uint8))
+    image = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="parent"),
+        image_reference=path,
+    )
+
+    # when
+    result = image.get_height_and_width()
+
+    # then - decoded as a `numpy_image.shape` read would, whatever the flag
+    assert result == (7, 11)
+    assert image._numpy_image is not None
+    assert image._tensor_image is None
+
+
+@mock.patch.object(base, "load_image_from_url")
+def test_get_height_and_width_of_url_reference_decodes_through_numpy(
+    load_image_from_url_mock: MagicMock,
+) -> None:
+    # given
+    load_image_from_url_mock.return_value = np.zeros((7, 11, 3), dtype=np.uint8)
+    image = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="parent"),
+        image_reference="https://some.com/image.png",
+    )
+
+    # when
+    result = image.get_height_and_width()
+
+    # then
+    assert result == (7, 11)
+    assert image._numpy_image is not None
+    assert image._tensor_image is None
+    load_image_from_url_mock.assert_called_once()
+
+
 def test_workflow_image_data_tensor_from_file_reference_does_not_cache_numpy(
     tmp_path, guarded_image_codec: None
 ) -> None:

@@ -6,15 +6,21 @@ emit the full skeleton; remotely executed model steps, the rollup block and the
 dynamic-block boundary rebuild ``KeyPoints`` through ``build_native_key_points``.
 """
 
+from types import SimpleNamespace
 from typing import Optional
 
 import numpy as np
 from roboflow_workflows.core_steps.common.keypoints import COCO_KEYPOINT_NAMES
+from roboflow_workflows.core_steps.common.tensor_native import (
+    native_detections_from_inference_predictions,
+)
 from roboflow_workflows.core_steps.models.roboflow.keypoint_detection.v1_tensor import (
+    _attach_remote_keypoints_to_bboxes_metadata,
     _native_key_points_from_inference_predictions,
 )
 from roboflow_workflows.core_steps.visualizations.keypoint.v1_tensor import (
     KeypointVisualizationBlockV1,
+    _is_skeleton_known_not_to_be_coco,
 )
 from roboflow_workflows.execution_engine.entities.base import (
     ImageParentMetadata,
@@ -50,18 +56,29 @@ def _render_edges(
     response: list,
     edges: Optional[list] = None,
     block: Optional[KeypointVisualizationBlockV1] = None,
+    annotator_type: str = "edge",
+    with_detections: bool = False,
 ) -> np.ndarray:
+    image = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="some"),
+        numpy_image=np.zeros((500, 500, 3), dtype=np.uint8),
+    )
     key_points = _native_key_points_from_inference_predictions(
         detection_dicts=response, image_metadata={}
     )
+    detections = None
+    if with_detections:
+        detections = native_detections_from_inference_predictions(
+            image=image, predictions=response, prediction_type="keypoint-detection"
+        )
+        _attach_remote_keypoints_to_bboxes_metadata(
+            detections=detections, detection_dicts=response
+        )
     output = (block or KeypointVisualizationBlockV1()).run(
-        image=WorkflowImageData(
-            parent_metadata=ImageParentMetadata(parent_id="some"),
-            numpy_image=np.zeros((500, 500, 3), dtype=np.uint8),
-        ),
-        predictions=(key_points, None),
+        image=image,
+        predictions=(key_points, detections),
         copy_image=True,
-        annotator_type="edge",
+        annotator_type=annotator_type,
         color="#A351FB",
         text_color="black",
         text_scale=0.5,
@@ -138,3 +155,102 @@ def test_tensor_keypoint_visualization_draws_the_edges_given_to_each_run() -> No
     # then
     assert np.array_equal(rendered, _render_edges(response, edges=[(2, 3)]))
     assert not np.array_equal(rendered, _render_edges(response, edges=[(1, 2)]))
+
+
+def _skeleton_response(keypoint_names: list) -> list:
+    response = _remote_pose_response(list(enumerate(keypoint_names)))
+    return response
+
+
+def test_tensor_keypoint_visualization_draws_vertices_for_17_keypoints_other_than_coco() -> (
+    None
+):
+    # given
+    response = _skeleton_response([f"kp_{i}" for i in range(17)])
+
+    # when
+    rendered = _render_edges(response, with_detections=True)
+
+    # then
+    assert rendered.any()
+    assert np.array_equal(
+        rendered,
+        _render_edges(response, annotator_type="vertex", with_detections=True),
+    )
+
+
+def test_tensor_keypoint_visualization_draws_vertices_for_skeleton_without_default_edges() -> (
+    None
+):
+    # given
+    response = _skeleton_response([f"kp_{i}" for i in range(133)])
+
+    # when
+    rendered = _render_edges(response, with_detections=True)
+
+    # then
+    assert rendered.any()
+    assert np.array_equal(
+        rendered,
+        _render_edges(response, annotator_type="vertex", with_detections=True),
+    )
+
+
+def test_tensor_keypoint_visualization_draws_coco_bones_for_coco_skeleton() -> None:
+    # given
+    response = _skeleton_response(list(COCO_KEYPOINT_NAMES))
+
+    # when
+    rendered = _render_edges(response, with_detections=True)
+
+    # then
+    assert rendered.any()
+    assert not np.array_equal(
+        rendered,
+        _render_edges(response, annotator_type="vertex", with_detections=True),
+    )
+
+
+def test_tensor_keypoint_visualization_draws_given_edges_for_skeleton_other_than_coco() -> (
+    None
+):
+    # given
+    response = _skeleton_response([f"kp_{i}" for i in range(17)])
+
+    # when
+    rendered = _render_edges(response, edges=[(1, 2)], with_detections=True)
+
+    # then
+    assert not np.array_equal(
+        rendered,
+        _render_edges(response, annotator_type="vertex", with_detections=True),
+    )
+
+
+def test_tensor_keypoint_visualization_keeps_default_skeleton_without_detections() -> (
+    None
+):
+    # given
+    response = _skeleton_response([f"kp_{i}" for i in range(17)])
+
+    # when
+    rendered = _render_edges(response)
+
+    # then
+    assert rendered.any()
+    assert not np.array_equal(
+        rendered, _render_edges(response, annotator_type="vertex")
+    )
+
+
+def test_tensor_keypoint_visualization_skips_bbox_metadata_entries_that_are_not_dicts() -> (
+    None
+):
+    # given
+    detections = SimpleNamespace(bboxes_metadata=[None])
+
+    # when
+    result = _is_skeleton_known_not_to_be_coco(detections)
+
+    # then
+    assert result is False

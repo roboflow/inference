@@ -39,7 +39,8 @@ def max_decoded_pixels() -> int:
 def header_pixels(data: bytes | memoryview) -> int:
     """Pixel count read from the container header, or 0 when unknown.
 
-    JPEG, PNG, GIF, TIFF, BMP, WebP, JPEG 2000, AVIF and NPY declare their
+    JPEG, PNG, GIF, TIFF, BMP, WebP, JPEG 2000, AVIF, NPY and the formats
+    OpenCV decodes (netpbm, PAM, PFM, Sun raster, Radiance HDR) declare their
     dimensions before their pixel data, so a bomb in those formats is rejected
     without allocating anything. For a GIF this is its largest image. Other
     formats fall back to the post-decode backstop.
@@ -55,6 +56,9 @@ def header_pixels(data: bytes | memoryview) -> int:
         return width * height
     if len(data) >= 4 and data[:3] == b"\xff\xd8\xff":
         return _jpeg_header_pixels(data)
+    opencv_layout = _opencv_layout(data)
+    if opencv_layout is not None:
+        return opencv_layout[0] * opencv_layout[1]
     container_pixels = _container_header_pixels(data)
 
     return container_pixels
@@ -81,8 +85,8 @@ def _container_header_pixels(data: bytes | memoryview) -> int:
 
 
 def _header_bytes(data: bytes | memoryview) -> int:
-    """Bytes the decoder allocates by the header: GIF frames, NPY arrays and
-    TIFF samples; 0 when unknown."""
+    """Bytes the decoder allocates by the header: GIF frames, NPY arrays, TIFF
+    samples and the samples of the formats OpenCV decodes; 0 when unknown."""
     gif_areas = _gif_image_areas(data)
     if gif_areas:
         return sum(gif_areas[1:])
@@ -90,6 +94,9 @@ def _header_bytes(data: bytes | memoryview) -> int:
     if layout is not None:
         shape, itemsize = layout
         return math.prod(shape) * itemsize
+    opencv_layout = _opencv_layout(data)
+    if opencv_layout is not None:
+        return math.prod(opencv_layout)
     if bytes(data[:4]) in _TIFF_MAGICS:
         tags = _tiff_ifd0(
             data,
@@ -135,6 +142,269 @@ def _webp_pixels(data: bytes | memoryview) -> int:
         height = int.from_bytes(data[27:30], "little") + 1
         return width * height
     return 0
+
+
+_OPENCV_HEADER_BYTES = 1 << 16
+_OPENCV_MAX_SIDE = 1 << 20
+_OPENCV_MAX_PIXELS = 1 << 30
+_C_SPACE = b" \t\n\v\f\r"
+_C_SPACES = re.compile(rb"[ \t\n\v\f\r]*")
+_C_INT_MAX = (1 << 31) - 1
+_NUMBER_TOKEN_BYTES = 32
+_DECIMAL = re.compile(rb"[0-9]+")
+_PFM_NUMBER = re.compile(rb"\+?[0-9]+")
+_LINE_BREAK = re.compile(rb"[\n\r]")
+_PNM_SEPARATORS = re.compile(rb"(?:[ \t\n\v\f\r]|#[^\n\r]*[\n\r])*")
+_PAM_IDENTIFIER = re.compile(rb"[^ \t\n\v\f\r]{1,8}")
+_PAM_SIZE_FIELDS = frozenset((b"WIDTH", b"HEIGHT", b"DEPTH", b"MAXVAL"))
+_PAM_VALUE_BYTES = 255
+_SUN_RASTER_MAGIC = b"\x59\xa6\x6a\x95"
+_RADIANCE_SIGNATURES = (b"#?RGBE", b"#?RADIANCE")
+_RADIANCE_FORMAT = b"FORMAT=32-bit_rle_rgbe\n"
+_RADIANCE_LINE_BYTES = 127
+_RADIANCE_SIZE = re.compile(
+    rb"-Y[ \t\v\f\r]*(\+?[0-9]+)[ \t\v\f\r]*\+X[ \t\v\f\r]*(\+?[0-9]+)"
+)
+
+
+def opencv_image_dims(data: bytes | memoryview) -> tuple[int, int] | None:
+    """Size declared by a netpbm, PAM, PFM, Sun raster or Radiance HDR header.
+
+    imagecodecs has no codec for these formats; they are decoded with OpenCV,
+    as the previous server decoded them. The header is read the way OpenCV
+    reads it, so the decode limits apply before OpenCV allocates the image.
+
+    Args:
+        data: Encoded image bytes.
+
+    Returns:
+        ``(width, height)``, or None when ``data`` is in none of these formats.
+
+    Raises:
+        ValueError: When ``data`` has the signature of one of these formats but
+            a header this reader cannot read exactly as OpenCV does.
+    """
+    if _opencv_format(data) is None:
+        return None
+
+    layout = _opencv_layout(data)
+    if layout is None:
+        raise ValueError("image header could not be read")
+    width, height, _ = layout
+
+    return width, height
+
+
+def _opencv_format(data: bytes | memoryview) -> str | None:
+    """The format OpenCV picks by signature, among those imagecodecs lacks."""
+    head = bytes(data[:10])
+    if len(head) >= 3 and head[:1] == b"P" and head[2] in _C_SPACE:
+        if head[1] in b"123456":
+            return "pnm"
+        if head[1:2] == b"7":
+            return "pam"
+        if head[1:2] in (b"f", b"F"):
+            return "pfm"
+    if head[:4] == _SUN_RASTER_MAGIC:
+        return "sun_raster"
+    if head.startswith(_RADIANCE_SIGNATURES):
+        return "radiance"
+    return None
+
+
+def _opencv_layout(data: bytes | memoryview) -> tuple[int, int, int] | None:
+    """(width, height, sample bytes per pixel) OpenCV reads from the header.
+
+    None for other formats, for headers not read exactly as OpenCV does,
+    including headers longer than ``_OPENCV_HEADER_BYTES``, and for sizes
+    OpenCV refuses only after its HDR reader has written a temporary file.
+    """
+    image_format = _opencv_format(data)
+    if image_format is None:
+        return None
+
+    head = bytes(data[:_OPENCV_HEADER_BYTES])
+    layout = _OPENCV_HEADER_READERS[image_format](head)
+    if layout is None:
+        return None
+    width, height, _ = layout
+    if max(width, height) > _OPENCV_MAX_SIDE or width * height > _OPENCV_MAX_PIXELS:
+        return None
+
+    return layout
+
+
+def _c_int(token: bytes) -> int | None:
+    """A numeric header token, refused past ``_NUMBER_TOKEN_BYTES`` or INT_MAX."""
+    value = int(token) if len(token) <= _NUMBER_TOKEN_BYTES else None
+    if value is None or value > _C_INT_MAX:
+        return None
+    return value
+
+
+def _pnm_layout(head: bytes) -> tuple[int, int, int] | None:
+    """PBM, PGM and PPM, plain and raw, read as OpenCV's ReadNumber does."""
+    kind = head[1] - ord("0")
+    numbers = []
+    position = 2
+    for _ in range(2 if kind in (1, 4) else 3):
+        position = _PNM_SEPARATORS.match(head, position).end()
+        number = _DECIMAL.match(head, position)
+        # OpenCV consumes the byte after the digits, whatever it is.
+        if number is None or number.end() >= len(head):
+            return None
+        value = _c_int(number.group())
+        if value is None:
+            return None
+        numbers.append(value)
+        position = number.end() + 1
+
+    width, height = numbers[0], numbers[1]
+    maxval = numbers[2] if len(numbers) == 3 else 1
+    if not width or not height or not 0 < maxval <= 65535:
+        return None
+    channels = 3 if kind in (3, 6) else 1
+    sample_bytes = 2 if maxval > 255 else 1
+
+    return width, height, channels * sample_bytes
+
+
+def _pam_layout(head: bytes) -> tuple[int, int, int] | None:
+    """PAM header lines, read as OpenCV's ReadPAMHeaderLine does."""
+    if head[2:3] not in (b"\n", b"\r"):
+        return None
+
+    fields: dict[bytes, int] = {}
+    position = 3
+    while True:
+        position = _C_SPACES.match(head, position).end()
+        if position >= len(head):
+            return None
+        if head[position : position + 1] == b"#":
+            line_break = _LINE_BREAK.search(head, position)
+            if line_break is None:
+                return None
+            position = line_break.end()
+            continue
+
+        name = _PAM_IDENTIFIER.match(head, position).group()
+        position += len(name)
+        if position >= len(head) or head[position] not in _C_SPACE:
+            return None
+        value = b""
+        if head[position] in b"\n\r":
+            position += 1
+        else:
+            start = _C_SPACES.match(head, position + 1).end()
+            line_break = _LINE_BREAK.search(head, start)
+            if line_break is None or line_break.start() - start > _PAM_VALUE_BYTES:
+                return None
+            value = head[start : line_break.start()].rstrip(_C_SPACE)
+            position = line_break.end()
+
+        if name == b"ENDHDR":
+            break
+        if name == b"TUPLTYPE":
+            continue
+        if name not in _PAM_SIZE_FIELDS or name in fields:
+            return None
+        number = _c_int(value) if _DECIMAL.fullmatch(value) else None
+        if number is None:
+            return None
+        fields[name] = number
+
+    if fields.keys() != _PAM_SIZE_FIELDS:
+        return None
+    width, height = fields[b"WIDTH"], fields[b"HEIGHT"]
+    depth, maxval = fields[b"DEPTH"], fields[b"MAXVAL"]
+    if not width or not height or not depth or not 0 < maxval <= 65535:
+        return None
+    sample_bytes = 2 if maxval > 255 else 1
+
+    return width, height, depth * sample_bytes
+
+
+def _pfm_layout(head: bytes) -> tuple[int, int, int] | None:
+    """PFM width and height; unsigned decimal numbers only, a subset of OpenCV's."""
+    if head[2:3] != b"\n":
+        return None
+
+    numbers = []
+    position = 3
+    for _ in range(2):
+        number = _PFM_NUMBER.match(head, position)
+        if (
+            number is None
+            or number.end() >= len(head)
+            or head[number.end()] not in _C_SPACE
+        ):
+            return None
+        value = _c_int(number.group())
+        if not value:
+            return None
+        numbers.append(value)
+        position = number.end() + 1
+    channels = 3 if head[1:2] == b"F" else 1
+
+    return numbers[0], numbers[1], channels * 4
+
+
+def _sun_raster_layout(head: bytes) -> tuple[int, int, int] | None:
+    if len(head) < 32:
+        return None
+
+    width, height, depth = struct.unpack(">3i", head[4:16])
+    if width <= 0 or height <= 0 or depth not in (1, 8, 24, 32):
+        return None
+
+    return width, height, -(-depth // 8)
+
+
+def _radiance_lines(head: bytes) -> Iterator[bytes]:
+    """Header lines as OpenCV's fgets into a 128-byte buffer and strcmp see them."""
+    position = 0
+    while position < len(head):
+        end = head.find(b"\n", position, position + _RADIANCE_LINE_BYTES)
+        end = position + _RADIANCE_LINE_BYTES if end < 0 else end + 1
+        line = head[position:end]
+        position = end
+        yield line
+
+
+def _radiance_layout(head: bytes) -> tuple[int, int, int] | None:
+    """Radiance HDR, read as OpenCV's RGBE_ReadHeader does; only -Y +X images."""
+    lines = _radiance_lines(head)
+    has_format = False
+    for line in lines:
+        text = line.split(b"\0", 1)[0]
+        if not text:
+            return None
+        if text == b"\n":
+            break
+        has_format = has_format or text == _RADIANCE_FORMAT
+    else:
+        return None
+    size = next(lines, b"")
+    if not has_format or not size.endswith(b"\n"):
+        return None
+
+    match = _RADIANCE_SIZE.match(size.split(b"\0", 1)[0])
+    if match is None:
+        return None
+    height, width = _c_int(match.group(1)), _c_int(match.group(2))
+    if not width or not height:
+        return None
+
+    return width, height, 3 * 4
+
+
+_OPENCV_HEADER_READERS: dict[str, Callable[[bytes], tuple[int, int, int] | None]] = {
+    "pnm": _pnm_layout,
+    "pam": _pam_layout,
+    "pfm": _pfm_layout,
+    "sun_raster": _sun_raster_layout,
+    "radiance": _radiance_layout,
+}
 
 
 def _npy_layout(data: bytes | memoryview) -> tuple[tuple[int, ...], int] | None:
@@ -1042,6 +1312,7 @@ def _decode_ic(data: bytes | memoryview) -> np.ndarray:
     EXIF orientation is applied where cv2.imdecode applies it (JPEG, PNG,
     TIFF), so the result is upright. The result may be a non-contiguous view.
 
+    Netpbm, PAM, PFM, Sun raster and Radiance HDR are decoded with OpenCV.
     Falls back to imagecodecs.imread() probing when the header is unrecognised.
     """
     raw = bytes(data)
@@ -1049,6 +1320,8 @@ def _decode_ic(data: bytes | memoryview) -> np.ndarray:
     if codec is None:
         if raw[:2] == b"PK":
             raise ValueError("ZIP archives (NPZ) are not a supported image format")
+        if _opencv_format(raw) is not None:
+            return _decode_with_opencv(raw)
         decoded = _native_decode(imagecodecs.imread, raw)
         _guard_decoded(decoded, max_decoded_pixels())
         return _converted_rgb_hwc(decoded, codec, raw)
@@ -1070,6 +1343,80 @@ def _decode_ic(data: bytes | memoryview) -> np.ndarray:
     # a rotated phone photo must reach the model upright. exif_orientation
     # returns 1 for the formats OpenCV leaves as is.
     return apply_exif_orientation(image, orientation)
+
+
+def _decode_pam_dropping_alpha(
+    buffer: np.ndarray,
+    *,
+    width: int,
+    height: int,
+    limit: int,
+) -> np.ndarray | None:
+    """RGB for an alpha-carrying PAM, read without uninitialised pixels.
+
+    OpenCV's IMREAD_COLOR leaves part of the image uninitialised for a PAM
+    whose tuple carries alpha (gray+alpha, RGBA), so it is read with
+    IMREAD_UNCHANGED and its alpha dropped. None for a PAM without alpha, which
+    IMREAD_COLOR reads correctly.
+    """
+    try:
+        unchanged = cv2.imdecode(buffer, cv2.IMREAD_UNCHANGED)
+    except cv2.error as error:
+        raise ValueError("image data could not be decoded") from error
+    if unchanged is None or unchanged.ndim != 3 or unchanged.shape[2] not in (2, 4):
+        return None
+
+    if unchanged.shape[:2] != (height, width):
+        raise ValueError("image header could not be read")
+
+    _guard_decoded(unchanged, limit)
+    samples = _to_rgb_hwc(unchanged)
+    if samples.dtype == np.uint16:
+        samples = (samples >> 8).astype(np.uint8)
+    rgb = samples[..., ::-1]
+
+    return rgb
+
+
+def _decode_with_opencv(raw: bytes) -> np.ndarray:
+    """Decode a format imagecodecs lacks the way cv2.imdecode(IMREAD_COLOR) does.
+
+    The decode limits are checked against the header before OpenCV allocates
+    the image, whoever calls this. A grayscale result is expanded to three
+    channels, as the previous server did. Returns an RGB view of the BGR image.
+    A PAM whose tuple carries alpha is read with IMREAD_UNCHANGED instead,
+    because IMREAD_COLOR leaves part of such an image uninitialised.
+    """
+    layout = _opencv_layout(raw)
+    if layout is None:
+        raise ValueError("image header could not be read")
+    width, height, sample_bytes = layout
+    limit = max_decoded_pixels()
+    _reject_oversized(width * height, limit, "header")
+    _reject_overweight(width * height * sample_bytes, limit, "header")
+
+    buffer = np.frombuffer(raw, dtype=np.uint8)
+    if _opencv_format(raw) == "pam":
+        alpha_free = _decode_pam_dropping_alpha(
+            buffer, width=width, height=height, limit=limit
+        )
+        if alpha_free is not None:
+            return alpha_free
+
+    try:
+        bgr = cv2.imdecode(buffer, cv2.IMREAD_COLOR)
+    except cv2.error as error:
+        raise ValueError("image data could not be decoded") from error
+    if bgr is None:
+        raise ValueError("image data could not be decoded")
+    if bgr.shape[:2] != (height, width):
+        raise ValueError("image header could not be read")
+    _guard_decoded(bgr, limit)
+    if bgr.ndim == 2:
+        bgr = cv2.cvtColor(bgr, cv2.COLOR_GRAY2BGR)
+    rgb = bgr[..., ::-1]
+
+    return rgb
 
 
 def _decode_avif_with_pillow(raw: bytes) -> np.ndarray:

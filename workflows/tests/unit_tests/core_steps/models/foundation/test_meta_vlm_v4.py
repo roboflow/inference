@@ -555,16 +555,25 @@ def test_run_decodes_detections_into_pixels_of_the_original_image() -> None:
 # --------------------------------------------------------------------------
 
 
-def test_fixed_model_is_reported_under_its_openrouter_slug() -> None:
+@pytest.mark.parametrize(
+    ("model_version", "model_id"),
+    [
+        ("Muse Ember", "meta/muse-ember"),
+        ("Muse Ember 1.1", "meta/muse-ember-1.1:free"),
+    ],
+)
+def test_fixed_model_is_reported_under_its_openrouter_slug(
+    model_version: str, model_id: str
+) -> None:
     # given
-    manifest = BlockManifest.model_validate(_specification(model_version="Muse Ember"))
+    manifest = BlockManifest.model_validate(_specification(model_version=model_version))
 
     # when
     (resource,) = manifest.discover_dependent_resources()
 
     # then
     assert resource.metadata.provider == "openrouter"
-    assert resource.metadata.model_id == "meta/muse-ember"
+    assert resource.metadata.model_id == model_id
 
 
 # --------------------------------------------------------------------------

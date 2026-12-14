@@ -234,6 +234,8 @@ from inference.core.env import (
     SAM3_FINE_TUNED_MODELS_ENABLED,
     SECURE_GATEWAY_HEALTH_CHECK_TIMEOUT,
     SECURE_GATEWAY_HEALTH_ENDPOINT_ENABLED,
+    SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED,
+    SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE,
     STRUCTURED_API_LOGGING,
     USE_INFERENCE_MODELS,
     WEBRTC_WORKER_ENABLED,
@@ -252,6 +254,7 @@ from inference.core.exceptions import (
     MissingApiKeyError,
     MissingServiceSecretError,
     ModelDeploymentNotSupportedError,
+    PayloadTooLargeError,
     RequestDataContradiction,
     RoboflowAPINotAuthorizedError,
     RoboflowAPINotNotFoundError,
@@ -279,6 +282,7 @@ from inference.core.interfaces.http.dependencies import (
     parse_body_content_for_legacy_request_handler,
 )
 from inference.core.interfaces.http.error_handlers import (
+    model_call_server_error_status,
     with_route_exceptions,
     with_route_exceptions_async,
 )
@@ -360,6 +364,7 @@ from inference.core.managers.metrics import get_container_stats
 from inference.core.managers.model_load_collector import (
     ModelLoadCollector,
     RequestModelIds,
+    body_routed_request_path,
     current_request_path,
     model_load_info,
     request_model_ids,
@@ -432,6 +437,7 @@ from inference.usage_tracking.collector import usage_collector
 from inference.usage_tracking.decorator_helpers import (
     non_billable_intent_is_authenticated,
     request_billing_context_query,
+    usage_failure_status,
 )
 
 if LAMBDA and not OFFLINE_MODE:
@@ -2328,31 +2334,6 @@ class HttpInterface(BaseInterface):
                 )
 
             @app.post(
-                "/infer/embeddings",
-                response_model=ImageEmbeddingResponse,
-                summary="Image embeddings",
-                description="Extract raw features or logits from a ResNet, ConvNeXt, ViT "
-                "or DINOv3 classification model, or raw features from a pretrained "
-                "embedding model (CLIP, DINOv2, SigLIP2)",
-            )
-            @with_route_exceptions
-            @usage_collector("request")
-            def infer_embeddings(
-                inference_request: ImageEmbeddingRequest,
-                api_key: Optional[str] = Query(
-                    default=None, description="Roboflow API key"
-                ),
-                countinference: Optional[bool] = None,
-                service_secret: Optional[str] = None,
-            ):
-                return process_inference_request(
-                    inference_request,
-                    api_key=api_key,
-                    countinference=countinference,
-                    service_secret=service_secret,
-                )
-
-            @app.post(
                 "/infer/oriented_object_detection",
                 response_model=Union[
                     OrientedObjectDetectionInferenceResponse,
@@ -2400,6 +2381,75 @@ class HttpInterface(BaseInterface):
                     countinference=countinference,
                     service_secret=service_secret,
                 )
+
+        # Unlike the /infer/<task> routes above, this one can be enabled on
+        # GCP_SERVERLESS deployments.
+        if not LAMBDA and (
+            not GCP_SERVERLESS or SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED
+        ):
+
+            @app.post(
+                "/infer/embeddings",
+                response_model=ImageEmbeddingResponse,
+                summary="Image embeddings",
+                description="Extract raw features or logits from a ResNet, ConvNeXt, ViT "
+                "or DINOv3 classification model, or raw features from a pretrained "
+                "embedding model (CLIP, DINOv2, SigLIP2)",
+            )
+            @with_route_exceptions
+            @usage_collector("request")
+            def infer_embeddings(
+                inference_request: ImageEmbeddingRequest,
+                api_key: Optional[str] = Query(
+                    default=None, description="Roboflow API key"
+                ),
+                countinference: Optional[bool] = None,
+                service_secret: Optional[str] = None,
+            ):
+                if (
+                    GCP_SERVERLESS
+                    and SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE > 0
+                    and isinstance(inference_request.image, list)
+                    and len(inference_request.image)
+                    > SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE
+                ):
+                    message = (
+                        "The maximum number of images that can be embedded at once "
+                        f"is {SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE}"
+                    )
+                    raise PayloadTooLargeError(message=message, public_message=message)
+
+                request_path = (
+                    body_routed_request_path(
+                        endpoint="/infer/embeddings",
+                        model_id=inference_request.model_id,
+                    )
+                    if GCP_SERVERLESS
+                    else None
+                )
+                token = (
+                    current_request_path.set(request_path)
+                    if request_path is not None
+                    else None
+                )
+                # The model row of a call that fails with a server error
+                # reports its status, so the platform does not bill it.
+                failure_status_token = usage_failure_status.set(
+                    model_call_server_error_status
+                )
+                try:
+                    response = process_inference_request(
+                        inference_request,
+                        api_key=api_key,
+                        countinference=countinference,
+                        service_secret=service_secret,
+                    )
+                finally:
+                    usage_failure_status.reset(failure_status_token)
+                    if token is not None:
+                        current_request_path.reset(token)
+
+                return response
 
         if not LAMBDA and (LMM_ENABLED or MOONDREAM2_ENABLED):
 

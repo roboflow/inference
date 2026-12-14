@@ -4,6 +4,19 @@ This is the canonical changelog for the `streamvision` package.
 
 ## Unreleased
 
+## `0.2.2`
+
+### Added
+
+- Python 3.14 support: `requires-python` is now `>=3.11,<3.15`.
+
+### Changed
+
+- Dependency ranges are wider, on every Python version: `pydantic>=2.8.0,<2.13.0` and `opencv-python>=4.8.1.78,<4.14.0`.
+- The `webrtc` extra installs `meteorjson>=3.13.0,<4.0.0` instead of `orjson`, and the WebRTC worker imports `meteorjson`. `orjson` has [unpatched vulnerabilities](https://blog.trailofbits.com/2026/12/10/unpatched-critical-vulnerabilities-in-orjson/); `meteorjson` is the patched fork with the same API.
+
+## `0.2.1`
+
 ### Added
 
 - A workflow `InferencePipeline` now closes its workflow in two phases. When the
@@ -26,8 +39,6 @@ This is the canonical changelog for the `streamvision` package.
   with a time limit: `max(1, WEBRTC_MODAL_SHUTDOWN_RESERVE - 1)` seconds, capped at
   `WORKFLOWS_BLOCK_CLOSE_DEADLINE_SECONDS`. Sessions without a time limit use the
   default.
-
-## `0.2.1`
 
 ### Changed
 
