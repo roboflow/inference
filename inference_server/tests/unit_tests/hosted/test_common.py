@@ -5,6 +5,7 @@ from inference_server.hosted.common import (
     HostedRequest,
     RequestBodyTooLarge,
     resolve_api_key,
+    service_secret_is_valid,
 )
 
 
@@ -149,3 +150,36 @@ async def test_non_dict_json_body_yields_no_params():
 
     assert await request.json() == {}
     assert await resolve_api_key(request) is None
+
+
+@pytest.mark.parametrize(
+    "primary_secret,secondary_secret,supplied_secret,expected",
+    [
+        ("primary", "secondary", "primary", True),
+        ("primary", "secondary", "secondary", True),
+        ("primary", "secondary", "different", False),
+        ("primary", "secondary", "", False),
+        ("primary", "secondary", None, False),
+        ("primary", "secondary", 1, False),
+        ("primary", None, "primary", True),
+        ("primary", None, "secondary", False),
+        ("primary", "", "primary", True),
+        ("primary", "", "", False),
+        (None, "secondary", "secondary", True),
+        ("", "secondary", "secondary", True),
+        (None, "", "", False),
+        ("", "", "", False),
+        (None, None, None, False),
+        ("sëcret-🔐", "secondary", "sëcret-🔐", True),
+        ("\ud800", "\ud800", "\ud800", False),
+    ],
+)
+def test_service_secret_is_valid_accepts_optional_secondary_secret(
+    monkeypatch, primary_secret, secondary_secret, supplied_secret, expected
+):
+    monkeypatch.setattr(configuration, "ROBOFLOW_SERVICE_SECRET", primary_secret)
+    monkeypatch.setattr(
+        configuration, "ROBOFLOW_SERVICE_SECRET_SECONDARY", secondary_secret
+    )
+
+    assert service_secret_is_valid(supplied_secret) is expected

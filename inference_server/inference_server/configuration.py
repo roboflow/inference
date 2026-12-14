@@ -633,6 +633,10 @@ INFERENCE_HOME = _MODELS_INFERENCE_HOME
 ROBOFLOW_API_EXTRA_HEADERS = os.environ.get("ROBOFLOW_API_EXTRA_HEADERS")
 ROBOFLOW_INTERNAL_SERVICE_NAME = os.environ.get("ROBOFLOW_INTERNAL_SERVICE_NAME")
 ROBOFLOW_INTERNAL_SERVICE_SECRET = os.environ.get("ROBOFLOW_INTERNAL_SERVICE_SECRET")
+# Optional secondary value accepted alongside ROBOFLOW_INTERNAL_SERVICE_SECRET.
+ROBOFLOW_INTERNAL_SERVICE_SECRET_SECONDARY = os.environ.get(
+    "ROBOFLOW_INTERNAL_SERVICE_SECRET_SECONDARY"
+)
 # api_key -> workspace lookups made by the Workflows platform blocks. Same
 # variables and defaults as the legacy server's `get_roboflow_workspace` cache.
 WORKSPACE_CACHE_TTL_S = get_integer_from_env(
@@ -679,6 +683,8 @@ WORKSPACES_WHITELISTED_FOR_LOCAL_DEPLOYMENT = (
     ]
 )
 ROBOFLOW_SERVICE_SECRET = os.environ.get("ROBOFLOW_SERVICE_SECRET")
+# Optional secondary value accepted alongside ROBOFLOW_SERVICE_SECRET.
+ROBOFLOW_SERVICE_SECRET_SECONDARY = os.environ.get("ROBOFLOW_SERVICE_SECRET_SECONDARY")
 TRANSIENT_ROBOFLOW_API_ERRORS = {
     int(entry) for entry in _env_list("TRANSIENT_ROBOFLOW_API_ERRORS")
 }

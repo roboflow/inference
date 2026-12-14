@@ -191,6 +191,50 @@ def test_nothing_is_verified_without_a_configured_secret(monkeypatch, client, se
     assert response.headers[INTERNAL_REMOTE_EXEC_REQ_VERIFIED_HEADER] == "false"
 
 
+@pytest.mark.parametrize(
+    "primary_secret,secondary_secret,supplied_header,expected_verified",
+    [
+        (SECRET, "internal-secret-2", SECRET, True),
+        (SECRET, "internal-secret-2", "internal-secret-2", True),
+        (SECRET, "internal-secret-2", "something-else", False),
+        (SECRET, "internal-secret-2", "", False),
+        (SECRET, "internal-secret-2", None, False),
+        (SECRET, None, SECRET, True),
+        (SECRET, None, "internal-secret-2", False),
+        (SECRET, "", "", False),
+        (None, "internal-secret-2", "internal-secret-2", True),
+        (None, "", "", False),
+        ("", "", "", False),
+    ],
+)
+def test_internal_header_is_verified_against_primary_or_secondary_secret(
+    monkeypatch,
+    client,
+    primary_secret,
+    secondary_secret,
+    supplied_header,
+    expected_verified,
+):
+    monkeypatch.setattr(
+        configuration, "ROBOFLOW_INTERNAL_SERVICE_SECRET", primary_secret
+    )
+    monkeypatch.setattr(
+        configuration, "ROBOFLOW_INTERNAL_SERVICE_SECRET_SECONDARY", secondary_secret
+    )
+    headers = (
+        {}
+        if supplied_header is None
+        else {INTERNAL_REMOTE_EXEC_REQ_HEADER: supplied_header}
+    )
+
+    response = client.get("/probe", headers=headers)
+
+    assert response.json()["apply_duration_minimum"] is not expected_verified
+    assert response.headers[INTERNAL_REMOTE_EXEC_REQ_VERIFIED_HEADER] == (
+        "true" if expected_verified else "false"
+    )
+
+
 def test_processing_time_header_is_numeric(client):
     response = client.get("/probe")
 

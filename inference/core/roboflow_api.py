@@ -60,6 +60,7 @@ from inference.core.env import (
     ROBOFLOW_ASSUME_IDENTITY_SERVICE_ACCESS_TOKEN,
     ROBOFLOW_INTERNAL_SERVICE_SECRET,
     ROBOFLOW_SERVICE_SECRET,
+    ROBOFLOW_SERVICE_SECRET_SECONDARY,
     SINGLE_TENANT_WORKFLOW_CACHE,
     TRANSIENT_ROBOFLOW_API_ERRORS,
     TRANSIENT_ROBOFLOW_API_ERRORS_RETRIES,
@@ -89,6 +90,7 @@ from inference.core.exceptions import (
     WorkspaceLoadError,
 )
 from inference.core.telemetry import record_api_call, record_error, start_span
+from inference.core.utils.credentials import primary_or_secondary_secret_matches
 from inference.core.utils.file_system import sanitize_path_segment
 from inference.core.utils.requests import (
     api_key_safe_raise_for_status,
@@ -135,21 +137,18 @@ assume_identity_authorised_workspace_db_id: contextvars.ContextVar[
 
 
 def service_secret_is_valid(service_secret: object) -> bool:
-    """Return whether a supplied service secret matches a configured secret."""
+    """Return whether a supplied service secret matches a configured secret.
 
-    if (
-        not isinstance(ROBOFLOW_SERVICE_SECRET, str)
-        or not ROBOFLOW_SERVICE_SECRET
-        or not isinstance(service_secret, str)
-        or not service_secret
-    ):
-        return False
-    try:
-        supplied_secret = service_secret.encode("utf-8")
-        configured_secret = ROBOFLOW_SERVICE_SECRET.encode("utf-8")
-    except UnicodeEncodeError:
-        return False
-    return hmac.compare_digest(supplied_secret, configured_secret)
+    Both ``ROBOFLOW_SERVICE_SECRET`` and the optional
+    ``ROBOFLOW_SERVICE_SECRET_SECONDARY`` are accepted.
+    """
+
+    return primary_or_secondary_secret_matches(
+        presented=service_secret,
+        primary=ROBOFLOW_SERVICE_SECRET,
+        secondary=ROBOFLOW_SERVICE_SECRET_SECONDARY,
+        credential_name="ROBOFLOW_SERVICE_SECRET",
+    )
 
 
 def workspace_id_is_valid(workspace_id: object) -> bool:

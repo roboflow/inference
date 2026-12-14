@@ -172,6 +172,40 @@ def test_service_secret_validation_fails_closed(
 
 
 @pytest.mark.parametrize(
+    "primary_secret,secondary_secret,supplied_secret,expected",
+    [
+        ("primary", "secondary", "primary", True),
+        ("primary", "secondary", "secondary", True),
+        ("primary", "secondary", "different", False),
+        ("primary", "secondary", "", False),
+        ("primary", "secondary", None, False),
+        ("primary", None, "primary", True),
+        ("primary", None, "secondary", False),
+        ("primary", "", "primary", True),
+        ("primary", "", "", False),
+        (None, "secondary", "secondary", True),
+        ("", "secondary", "secondary", True),
+        (None, "", "", False),
+        ("", "", "", False),
+        (None, None, None, False),
+    ],
+)
+def test_service_secret_validation_accepts_optional_secondary_secret(
+    primary_secret: Optional[str],
+    secondary_secret: Optional[str],
+    supplied_secret: Optional[str],
+    expected: bool,
+) -> None:
+    with (
+        mock.patch.object(roboflow_api, "ROBOFLOW_SERVICE_SECRET", primary_secret),
+        mock.patch.object(
+            roboflow_api, "ROBOFLOW_SERVICE_SECRET_SECONDARY", secondary_secret
+        ),
+    ):
+        assert service_secret_is_valid(supplied_secret) is expected
+
+
+@pytest.mark.parametrize(
     "configured_secret,supplied_secret",
     [
         (None, None),
