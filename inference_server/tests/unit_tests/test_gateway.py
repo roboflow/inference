@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import threading
+import time
 import weakref
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -2000,3 +2002,209 @@ async def test_stream_pipeline_methods_run_on_model_executor():
     for thread_name, model_id in threads.values():
         assert thread_name.startswith("model-exec")
         assert model_id == "seg/1"
+
+
+class _SlowPinTrackingManager(_PinTrackingManager):
+    def load(self, model_id, api_key, **kwargs):
+        time.sleep(0.6)
+        super().load(model_id, api_key, **kwargs)
+
+
+@pytest.mark.asyncio
+async def test_pinned_load_and_its_reload_after_eviction_share_one_deadline():
+    wrapper = ModelManagerGateway(_SlowPinTrackingManager(evictions_before_pin=1))
+    started = time.monotonic()
+
+    with pytest.raises(asyncio.TimeoutError):
+        await wrapper.load("m", "key", timeout_s=1.0)
+
+    assert time.monotonic() - started < 1.15
+
+
+@pytest.mark.asyncio
+async def test_load_bookkeeping_is_dropped_after_unload():
+    wrapper = ModelManagerGateway(_PinTrackingManager())
+
+    assert (await wrapper.ensure_loaded("m", "", "key"))[0] == "model_ready"
+    assert await wrapper.load("p", "key") == ("ok",)
+    assert await wrapper.unload("m") == ("ok",)
+    assert await wrapper.unload("p") == ("ok",)
+
+    assert wrapper._load_locks == {}
+    assert wrapper._load_context == {}
+
+
+@pytest.mark.asyncio
+async def test_load_bookkeeping_is_dropped_after_a_failed_load():
+    wrapper = ModelManagerGateway(_FailingManager(RuntimeError("boom")))
+
+    assert (await wrapper.ensure_loaded("m", "", "key"))[0] == "error"
+    await asyncio.sleep(0)
+
+    assert wrapper._load_locks == {}
+    assert wrapper._load_context == {}
+
+
+@pytest.mark.asyncio
+async def test_unload_waits_for_an_in_flight_load_of_the_same_model():
+    mgr = _PinTrackingManager()
+    mgr.release = threading.Event()
+    wrapper = ModelManagerGateway(mgr)
+    try:
+        ensure = asyncio.create_task(wrapper.ensure_loaded("m", "", "key"))
+        await asyncio.sleep(0.05)
+        unload = asyncio.create_task(wrapper.unload("m"))
+        await asyncio.sleep(0.05)
+        assert not unload.done()
+    finally:
+        mgr.release.set()
+
+    assert (await ensure)[0] == "model_ready"
+    assert await unload == ("ok",)
+    assert mgr.loaded == set()
+
+
+class _SlowUnloadManager(_PinTrackingManager):
+    def unload(self, model_id):
+        time.sleep(1.0)
+        super().unload(model_id)
+
+
+async def _while_unloading(wrapper, call):
+    assert (await wrapper.ensure_loaded("m", "", "key"))[0] == "model_ready"
+    unload = asyncio.create_task(wrapper.unload("m"))
+    await asyncio.sleep(0.05)
+    started = time.monotonic()
+    try:
+        return await call(), time.monotonic() - started
+    except asyncio.TimeoutError as error:
+        return error, time.monotonic() - started
+    finally:
+        await unload
+
+
+@pytest.mark.asyncio
+async def test_load_waiting_for_an_unload_keeps_to_its_deadline():
+    wrapper = ModelManagerGateway(_SlowUnloadManager())
+
+    outcome, elapsed = await _while_unloading(
+        wrapper, lambda: wrapper.load("m", "key", timeout_s=0.3)
+    )
+
+    assert isinstance(outcome, asyncio.TimeoutError)
+    assert elapsed < 0.45
+
+
+@pytest.mark.asyncio
+async def test_ensure_loaded_waiting_for_an_unload_keeps_to_its_load_wait():
+    wrapper = ModelManagerGateway(_SlowUnloadManager(), load_wait_s=0.3)
+
+    outcome, elapsed = await _while_unloading(
+        wrapper, lambda: wrapper.ensure_loaded("m", "", "key")
+    )
+
+    assert outcome == ("load_timeout", 0)
+    assert elapsed < 0.45
+
+
+class _TwoCallerEvictionManager:
+    def __init__(self):
+        self.loaded: set[str] = set()
+        self.load_calls: list[tuple] = []
+        self.fail_next_load = False
+        self.second_caller_may_proceed = asyncio.Event()
+        self._lost: set[str] = set()
+
+    def __contains__(self, model_id):
+        return model_id in self.loaded
+
+    def load(self, model_id, api_key, **kwargs):
+        self.load_calls.append((api_key, kwargs.get("device")))
+        if self.fail_next_load:
+            self.fail_next_load = False
+            raise RuntimeError("weights unavailable")
+        self.loaded.add(model_id)
+
+    def unload(self, model_id):
+        self.loaded.discard(model_id)
+
+    async def process_async(self, model_id, *, caller, **kwargs):
+        if caller == "second" and caller not in self._lost:
+            await self.second_caller_may_proceed.wait()
+        if caller not in self._lost:
+            self._lost.add(caller)
+            self.loaded.discard(model_id)
+            raise ModelNotLoadedError(model_id)
+        return {"served": caller}
+
+
+@pytest.mark.asyncio
+async def test_admitted_infer_reloads_with_its_load_context_after_another_reload_failed():
+    from inference_server.gateway import ReloadAfterEvictionError
+
+    mgr = _TwoCallerEvictionManager()
+    wrapper = ModelManagerGateway(mgr)
+    loaded = await wrapper.ensure_loaded("m", "", "authorized-key", "cuda:1")
+    assert loaded == ("model_ready",)
+    mgr.fail_next_load = True
+
+    second = asyncio.create_task(
+        wrapper.infer(model_id="m", params={"caller": "second"})
+    )
+    await asyncio.sleep(0)
+    with pytest.raises(ReloadAfterEvictionError):
+        await wrapper.infer(model_id="m", params={"caller": "first"})
+    mgr.second_caller_may_proceed.set()
+
+    assert await second == {"served": "second"}
+    assert mgr.load_calls == [("authorized-key", "cuda:1")] * 3
+
+
+class _SlowPinEvictingManager(_SlowUnloadManager):
+    def pin(self, model_id):
+        if self._evictions_left:
+            time.sleep(0.3)
+        super().pin(model_id)
+
+
+@pytest.mark.asyncio
+async def test_reload_after_eviction_does_not_wait_for_the_lock_once_the_budget_is_spent():
+    wrapper = ModelManagerGateway(_SlowPinEvictingManager(evictions_before_pin=1))
+    assert (await wrapper.ensure_loaded("m", "", "key"))[0] == "model_ready"
+
+    async def _hold_briefly():
+        async with wrapper._model_lock("m"):
+            await asyncio.sleep(0.02)
+
+    holder = asyncio.create_task(_hold_briefly())
+    await asyncio.sleep(0)
+    started = time.monotonic()
+    load = asyncio.create_task(wrapper.load("m", "key", timeout_s=0.3))
+    await asyncio.sleep(0.005)
+    unload = asyncio.create_task(wrapper.unload("m"))
+
+    with pytest.raises(asyncio.TimeoutError):
+        await load
+    elapsed = time.monotonic() - started
+    await holder
+    await unload
+
+    assert elapsed < 0.45
+
+
+@pytest.mark.asyncio
+async def test_admitted_infer_reloads_with_the_latest_load_context():
+    mgr = _TwoCallerEvictionManager()
+    wrapper = ModelManagerGateway(mgr)
+    assert (await wrapper.ensure_loaded("m", "", "key-a", "cuda:0")) == ("model_ready",)
+
+    admitted = asyncio.create_task(
+        wrapper.infer(model_id="m", params={"caller": "second"})
+    )
+    await asyncio.sleep(0)
+    assert await wrapper.unload("m") == ("ok",)
+    assert (await wrapper.ensure_loaded("m", "", "key-b", "cuda:1")) == ("model_ready",)
+    mgr.second_caller_may_proceed.set()
+
+    assert await admitted == {"served": "second"}
+    assert mgr.load_calls[-1] == ("key-b", "cuda:1")

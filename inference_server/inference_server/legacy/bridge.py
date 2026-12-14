@@ -871,9 +871,15 @@ class LegacyModelBridge:
         _record_reported_model(_reported_model_id_for(route.registry_id))
         deadline = time.monotonic() + LEGACY_LOAD_TIMEOUT_S
         while True:
-            result = await self.gateway.ensure_loaded(
-                route.registry_id, "", load_api_key_for(api_key) or "", ""
-            )
+            try:
+                result = await asyncio.wait_for(
+                    self.gateway.ensure_loaded(
+                        route.registry_id, "", load_api_key_for(api_key) or "", ""
+                    ),
+                    timeout=max(0.0, deadline - time.monotonic()),
+                )
+            except asyncio.TimeoutError as error:
+                raise _not_ready_error() from error
             state = result[0] if result else "error"
             if state == "model_ready":
                 return
@@ -884,9 +890,10 @@ class LegacyModelBridge:
                 if code == _ERR_NOT_LOADED:
                     raise _not_ready_error()
                 raise _load_error(result)
-            if time.monotonic() >= deadline:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
                 raise _not_ready_error(REFUSAL_LOAD_TIMEOUT)
-            await asyncio.sleep(LEGACY_LOAD_POLL_INTERVAL_S)
+            await asyncio.sleep(min(LEGACY_LOAD_POLL_INTERVAL_S, remaining))
             failure = self._last_load_failure(route.registry_id)
             if failure is not None:
                 raise _load_error(failure)

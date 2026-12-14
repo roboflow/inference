@@ -11,6 +11,7 @@ Sync ModelManager methods (load / unload / stats) are wrapped via
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import logging
 import re
@@ -268,7 +269,7 @@ class ModelManagerGateway:
         self.n_slots = getattr(self.manager, "n_slots", None)
         # Per-model load dedup — two concurrent first requests must not both
         # call manager.load (2x VRAM / load time).
-        self._load_locks: dict[str, asyncio.Lock] = {}
+        self._load_locks: dict[str, list] = {}
         # In-flight executor loads shared between load() and ensure_loaded()
         # so a timed-out load() keeps loading and later calls await the same
         # future instead of double-loading.
@@ -338,6 +339,7 @@ class ModelManagerGateway:
         api_key: str,
         device: Optional[str] = None,
         pinned: bool = False,
+        lock_deadline: Optional[float] = None,
     ) -> Optional[asyncio.Future]:
         """None when the model is present and healthy; else the shared load.
 
@@ -348,9 +350,31 @@ class ModelManagerGateway:
         unload here means a stale unload can never remove a freshly loaded
         replacement.
         """
-        lock = self._load_locks.setdefault(key, asyncio.Lock())
-        async with lock:
+        async with self._model_lock(key, lock_deadline):
             return self._acquire_load_future_locked(key, api_key, device, pinned)
+
+    @contextlib.asynccontextmanager
+    async def _model_lock(self, key: str, deadline: Optional[float] = None):
+        timeout_s = None if deadline is None else deadline - time.monotonic()
+        if timeout_s is not None and timeout_s <= 0:
+            raise asyncio.TimeoutError()
+        entry = self._load_locks.get(key)
+        if entry is None:
+            entry = self._load_locks[key] = [asyncio.Lock(), 0]
+        entry[1] += 1
+        try:
+            if timeout_s is not None and entry[0].locked():
+                await asyncio.wait_for(entry[0].acquire(), timeout_s)
+            else:
+                await entry[0].acquire()
+            try:
+                yield
+            finally:
+                entry[0].release()
+        finally:
+            entry[1] -= 1
+            if entry[1] == 0:
+                del self._load_locks[key]
 
     def _acquire_load_future_locked(
         self,
@@ -414,6 +438,8 @@ class ModelManagerGateway:
             if self._pending_loads.get(key) is future:
                 del self._pending_loads[key]
                 error = None if _f.cancelled() else _f.exception()
+                if _f.cancelled() or error is not None:
+                    self._load_context.pop(key, None)
                 if error is not None and not isinstance(
                     error, ModelCapacityExhaustedError
                 ):
@@ -559,27 +585,45 @@ class ModelManagerGateway:
             failure tuple of a failed load.
         """
         key = routing_key(model_id, instance)
-        future = await self._acquire_load_future(key, api_key, device or None)
+        deadline = time.monotonic() + self.load_wait_s
+        deadline_result = ("load_timeout", int(self.load_wait_s))
+        try:
+            future = await self._acquire_load_future(
+                key,
+                api_key,
+                device or None,
+                lock_deadline=deadline if self.load_wait_s > 0 else None,
+            )
+        except asyncio.TimeoutError:
+            return deadline_result
         if future is None:
             return ("model_ready",)
 
         failure = await self._await_load(
             future,
-            self.load_wait_s,
-            deadline_result=("load_timeout", int(self.load_wait_s)),
+            max(0.0, deadline - time.monotonic()),
+            deadline_result=deadline_result,
         )
         if failure is not None:
             return failure
         return ("model_ready",)
 
     async def _pinned_load(
-        self, model_id: str, api_key: str, timeout_s: float
+        self,
+        model_id: str,
+        api_key: str,
+        deadline: float,
+        lock_deadline: Optional[float],
     ) -> Optional[tuple]:
         """Run or join a pinned load; None once the model is loaded."""
-        future = await self._acquire_load_future(model_id, api_key, pinned=True)
+        future = await self._acquire_load_future(
+            model_id, api_key, pinned=True, lock_deadline=lock_deadline
+        )
         if future is None:
             return None
-        return await self._await_load(future, timeout_s, deadline_result=None)
+        return await self._await_load(
+            future, max(0.0, deadline - time.monotonic()), deadline_result=None
+        )
 
     async def load(
         self,
@@ -591,17 +635,21 @@ class ModelManagerGateway:
         effective_timeout = (
             timeout_s if timeout_s is not None else _LOAD_DEFAULT_TIMEOUT_S
         )
+        deadline = time.monotonic() + effective_timeout
+        lock_deadline = deadline if effective_timeout > 0 else None
         if not pinned:
-            future = await self._acquire_load_future(model_id, api_key)
+            future = await self._acquire_load_future(
+                model_id, api_key, lock_deadline=lock_deadline
+            )
             if future is None:
                 return ("ok",)
             failure = await self._await_load(
-                future, effective_timeout, deadline_result=None
+                future, max(0.0, deadline - time.monotonic()), deadline_result=None
             )
             return failure or ("ok",)
 
         self._pinned_ids.add(model_id)
-        failure = await self._pinned_load(model_id, api_key, effective_timeout)
+        failure = await self._pinned_load(model_id, api_key, deadline, lock_deadline)
         if failure is not None:
             return failure
         pin = getattr(self.manager, "pin", None)
@@ -617,7 +665,7 @@ class ModelManagerGateway:
             "— reloading once",
             model_id,
         )
-        failure = await self._pinned_load(model_id, api_key, effective_timeout)
+        failure = await self._pinned_load(model_id, api_key, deadline, lock_deadline)
         if failure is not None:
             return failure
         if _try_pin(pin, model_id):
@@ -625,6 +673,14 @@ class ModelManagerGateway:
         return ("error", _ERR_LOAD_FAILED)
 
     async def unload(self, model_id: str) -> tuple:
+        while True:
+            async with self._model_lock(model_id):
+                pending = self._pending_loads.get(model_id)
+                if pending is None or pending.done():
+                    return await self._unload_locked(model_id)
+            await asyncio.wait([pending])
+
+    async def _unload_locked(self, model_id: str) -> tuple:
         self._load_failures.pop(model_id, None)
         self._pinned_ids.discard(model_id)
         try:
@@ -633,10 +689,12 @@ class ModelManagerGateway:
                 lambda: self.manager.unload(model_id, drain=True),
             )
         except KeyError:
+            self._load_context.pop(model_id, None)
             return ("error", _ERR_NOT_LOADED)
         except Exception:
             logger.warning("ModelManagerGateway.unload failed", exc_info=True)
             return ("error", _ERR_LOAD_FAILED)
+        self._load_context.pop(model_id, None)
         return ("ok",)
 
     async def infer(
@@ -728,6 +786,7 @@ class ModelManagerGateway:
         # (process_async runs in executor; cancellation propagates via the
         # asyncio task).
         key = routing_key(model_id, instance)
+        load_context = self._load_context.get(key)
         call_kwargs = dict(params) if params else {}
         # Empty payload = params-only request; the model resolves inputs from
         # params (mirrors the MMP worker contract for zero-byte slots).
@@ -770,7 +829,9 @@ class ModelManagerGateway:
                         "— reloading and retrying once",
                         key,
                     )
-                    api_key, device = self._load_context.get(key, ("", ""))
+                    api_key, device = (
+                        self._load_context.get(key) or load_context or ("", "")
+                    )
                     status = await self.ensure_loaded(
                         model_id, instance, api_key, device
                     )

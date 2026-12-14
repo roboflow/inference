@@ -45,10 +45,10 @@ async def gather_bounded(
     def _record_outcome(task: asyncio.Future) -> None:
         nonlocal remaining
         remaining -= 1
-        if task.cancelled():
-            failure = asyncio.CancelledError()
-        else:
+        try:
             failure = task.exception()
+        except asyncio.CancelledError as cancelled:
+            failure = cancelled
         if failure is not None and not failures:
             failures.append(failure)
         if (failure is not None or remaining == 0) and not first_outcome.done():

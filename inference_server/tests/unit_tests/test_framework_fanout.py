@@ -229,3 +229,18 @@ async def test_gather_bounded_child_cancellation_wins_over_a_later_error(limit):
         await gather_bounded(
             _cancel_itself(), _fail_later(), _fail_later(), limit=limit
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit", [1, 0])
+async def test_gather_bounded_child_cancellation_keeps_the_child_reason(limit):
+    async def _cancel_with_reason() -> int:
+        await asyncio.sleep(0)
+        raise asyncio.CancelledError("child reason")
+
+    with pytest.raises(asyncio.CancelledError) as raised:
+        await gather_bounded(
+            _cancel_with_reason(), asyncio.sleep(0.05, result=1), limit=limit
+        )
+
+    assert raised.value.args == ("child reason",)

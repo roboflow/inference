@@ -14,6 +14,7 @@ from inference_server import configuration
 from inference_server.auth import extract_bearer
 from inference_server.credentials import primary_or_secondary_secret_matches
 from inference_server.errors import error_response as v2_error_response
+from inference_server.framework.dispatch import BODY_TOO_LARGE_MESSAGE
 from inference_server.hosted.assume_identity import enforce_credits_verification
 from inference_server.legacy.errors import PAYLOAD_TOO_LARGE_MESSAGE
 
@@ -207,9 +208,10 @@ def payload_too_large_response(request: HostedRequest) -> Response:
         The v2 error envelope for v2 routes, the legacy body otherwise.
     """
     if _is_v2_request(request):
-        max_bytes = configuration.MAX_BODY_BYTES
         return v2_error_response(
-            413, "PAYLOAD_TOO_LARGE", f"request body exceeds {max_bytes} byte limit"
+            413,
+            "PAYLOAD_TOO_LARGE",
+            BODY_TOO_LARGE_MESSAGE.format(max_bytes=configuration.MAX_BODY_BYTES),
         )
 
     return JSONResponse(status_code=413, content={"message": PAYLOAD_TOO_LARGE_MESSAGE})

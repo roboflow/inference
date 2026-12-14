@@ -99,6 +99,8 @@ _COERCIBLE_QUERY_TYPES: frozenset[str] = frozenset(
 
 _CONFIDENCE_MODES: tuple[str, ...] = ("best", "default")
 
+BODY_TOO_LARGE_MESSAGE = "request body exceeds {max_bytes} byte limit"
+
 _JSON_TYPES: dict[str, type | tuple[type, ...]] = {
     "str": str,
     "int": int,
@@ -242,7 +244,7 @@ def _cap_request_body(request: Request, max_bytes: int) -> Request:
             total += len(message.get("body", b""))
             if total > max_bytes:
                 raise PayloadTooLargeError(
-                    f"request body exceeds {max_bytes} byte limit"
+                    BODY_TOO_LARGE_MESSAGE.format(max_bytes=max_bytes)
                 )
         return message
 
@@ -298,6 +300,8 @@ async def _handle_model_inference_request(
         return error_response(
             400, "INVALID_PARAM", "response_style must be 'compact' or 'rich'"
         )
+    if common.model_package_id is not None:
+        return error_response(400, "INVALID_PARAM", "model_package_id is not supported")
     if has_capability_marker(common.model_id):
         return error_response(404, "MODEL_NOT_FOUND", "unknown model_id")
 
@@ -307,7 +311,7 @@ async def _handle_model_inference_request(
         return error_response(
             413,
             "PAYLOAD_TOO_LARGE",
-            f"request body exceeds {max_body} byte limit",
+            BODY_TOO_LARGE_MESSAGE.format(max_bytes=max_body),
         )
     request = _cap_request_body(request, max_body)
 
@@ -360,7 +364,9 @@ async def _handle_model_inference_request(
         return exc.response
     except PayloadTooLargeError as exc:
         logger.warning("Payload too large: %s", exc)
-        return error_response(413, "PAYLOAD_TOO_LARGE", "payload too large")
+        return error_response(
+            413, "PAYLOAD_TOO_LARGE", BODY_TOO_LARGE_MESSAGE.format(max_bytes=max_body)
+        )
     except ClientDisconnect:
         logger.debug("[dispatch] client disconnected during body read")
         return Response(status_code=499)

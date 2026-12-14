@@ -18,7 +18,7 @@ from inference_models.errors import (
     RetryError,
     UsagePausedModelAccessError,
 )
-from inference_server.errors import ClientDisconnected
+from inference_server.errors import ClientDisconnected, PayloadTooLargeError
 from inference_server.framework import model_stat
 from inference_server.framework.dispatch import (
     decode_common_request_params,
@@ -1793,3 +1793,176 @@ async def test_unexpected_input_parser_error_returns_the_enveloped_500(
         )
 
     _assert_internal_error_envelope(r, "no attribute")
+
+
+async def _real_body_parser(request, common):
+    images, params, err = await extract_images_and_params(request)
+    if err is not None:
+        raise InputParseError(err)
+    return {"images": images, "params": params}
+
+
+def _app_request(content_type: bytes, body: bytes, query: bytes = b"model_id=m"):
+    request = _request(
+        query=query,
+        headers=[(b"authorization", b"Bearer k1"), (b"content-type", content_type)],
+        body=body,
+    )
+    request.scope["app"] = MagicMock()
+    return request
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", [b"[1, 2]", b'"text"', b"5", b"null"])
+async def test_json_body_that_is_not_an_object_returns_400(fake_handler_entry, body):
+    fake_handler_entry["parser"].side_effect = _real_body_parser
+    proxy = _mock_proxy()
+    with _stat_returns(("fake-task", "infer")):
+        r = await handle_model_inference_request(
+            _app_request(b"application/json", body), proxy
+        )
+
+    assert r.status_code == 400
+    assert json.loads(r.body)["error_code"] == "INVALID_JSON"
+    proxy.ensure_loaded.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "content_type,body",
+    [
+        (b"multipart/form-data", b"--x\r\n"),
+        (
+            b"multipart/form-data; boundary=x",
+            b"--x\r\nBad Header: v\r\n\r\nvalue\r\n--x--\r\n",
+        ),
+    ],
+)
+async def test_malformed_multipart_body_returns_400(
+    fake_handler_entry, content_type, body
+):
+    fake_handler_entry["parser"].side_effect = _real_body_parser
+    proxy = _mock_proxy()
+    with _stat_returns(("fake-task", "infer")):
+        r = await handle_model_inference_request(
+            _app_request(content_type, body), proxy
+        )
+
+    assert r.status_code == 400
+    assert json.loads(r.body)["error_code"] == "INVALID_MULTIPART"
+    proxy.ensure_loaded.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("inputs", [b"[1, 2]", b'"ab"', b"5"])
+async def test_multipart_inputs_field_that_is_not_an_object_returns_400(
+    fake_handler_entry, inputs
+):
+    fake_handler_entry["parser"].side_effect = _real_body_parser
+    body = (
+        b"--x\r\n"
+        b'Content-Disposition: form-data; name="inputs"\r\n\r\n'
+        + inputs
+        + b"\r\n--x--\r\n"
+    )
+    proxy = _mock_proxy()
+    with _stat_returns(("fake-task", "infer")):
+        r = await handle_model_inference_request(
+            _app_request(b"multipart/form-data; boundary=x", body), proxy
+        )
+
+    assert r.status_code == 400
+    assert json.loads(r.body)["error_code"] == "INVALID_INPUTS"
+    proxy.ensure_loaded.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_model_package_id_is_refused_before_the_registry_and_the_load(
+    fake_handler_entry,
+):
+    proxy = _mock_proxy()
+    stat = AsyncMock(return_value=ModelStat("fake-task", "infer"))
+    with patch(
+        "inference_server.framework.dispatch.stat_model_details_while_checking_auth",
+        new=stat,
+    ):
+        r = await handle_model_inference_request(
+            _request(query=b"model_id=m&model_package_id=pkg"), proxy
+        )
+
+    assert r.status_code == 400
+    assert json.loads(r.body) == {
+        "error_code": "INVALID_PARAM",
+        "description": "model_package_id is not supported",
+    }
+    stat.assert_not_awaited()
+    proxy.ensure_loaded.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_streamed_body_over_cap_answers_the_hosted_413_text(
+    fake_handler_entry, monkeypatch
+):
+    from inference_server import configuration
+    from inference_server.hosted.common import HostedRequest, payload_too_large_response
+
+    monkeypatch.setattr(configuration, "MAX_BODY_BYTES", 16)
+    fake_handler_entry["parser"].side_effect = _real_body_parser
+    with _stat_returns(("fake-task", "infer")):
+        streamed = await handle_model_inference_request(
+            _request(query=b"model_id=m", body=b"x" * 100), _mock_proxy()
+        )
+    declared = await handle_model_inference_request(
+        _request(
+            query=b"model_id=m",
+            headers=[(b"authorization", b"Bearer k1"), (b"content-length", b"100")],
+        ),
+        _mock_proxy(),
+    )
+    hosted = payload_too_large_response(
+        HostedRequest(
+            {
+                "type": "http",
+                "method": "POST",
+                "path": "/v2/models/infer",
+                "query_string": b"",
+                "headers": [],
+            },
+            None,
+        )
+    )
+
+    assert streamed.status_code == declared.status_code == hosted.status_code == 413
+    assert json.loads(streamed.body) == json.loads(hosted.body)
+    assert json.loads(declared.body) == json.loads(hosted.body)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [OSError(28, "No space left on device"), PayloadTooLargeError("too big")],
+)
+async def test_multipart_form_server_fault_is_not_answered_as_bad_input(error):
+    from inference_server.framework.input_parsers.multipart import extract_multipart
+
+    request = MagicMock()
+    request.form = AsyncMock(side_effect=error)
+
+    with pytest.raises(type(error)):
+        await extract_multipart(request)
+
+
+@pytest.mark.asyncio
+async def test_multipart_parser_error_let_through_by_the_framework_returns_400():
+    from python_multipart.exceptions import MultipartParseError
+
+    from inference_server.framework.input_parsers.multipart import extract_multipart
+
+    request = MagicMock()
+    request.form = AsyncMock(side_effect=MultipartParseError("bad header"))
+
+    images, params, error = await extract_multipart(request)
+
+    assert (images, params) == ([], {})
+    assert error.status_code == 400
+    assert json.loads(error.body)["error_code"] == "INVALID_MULTIPART"
