@@ -386,7 +386,11 @@ def compile_and_register_default_model_trt_variant(
             precision,
         )
         print_to_console(
-            message="Compiled TRT engine locally; platform registration skipped or failed",
+            message=(
+                "Compiled TRT engine locally; platform registration disabled"
+                if platform_registration == PlatformRegistrationPolicy.DISABLED
+                else "Compiled TRT engine locally; platform registration skipped or failed"
+            ),
             console=console,
         )
         return pipeline_result

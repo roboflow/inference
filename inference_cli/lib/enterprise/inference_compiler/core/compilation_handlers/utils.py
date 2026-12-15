@@ -282,16 +282,21 @@ def execute_compilation(
         machine_type=machine_type,
         machine_specs=machine_specs,
     )
-    skip_platform_registration = False
+    skip_platform_registration = (
+        platform_registration == PlatformRegistrationPolicy.DISABLED
+    )
     try:
-        _ = models_service_client.register_model_package(
-            model_id=model_id,
-            package_manifest=package_manifest.model_dump(
-                by_alias=True, mode="json", exclude_none=True
-            ),
-            file_handles=file_handles_to_register,
-            model_features=registered_model_features,
-        )
+        if skip_platform_registration:
+            logger.info("Platform registration disabled for %s", model_id)
+        else:
+            _ = models_service_client.register_model_package(
+                model_id=model_id,
+                package_manifest=package_manifest.model_dump(
+                    by_alias=True, mode="json", exclude_none=True
+                ),
+                file_handles=file_handles_to_register,
+                model_features=registered_model_features,
+            )
     except RequestError as error:
         if error.status_code == 409:
             raise AlreadyCompiledError("Model package already compiled.")
@@ -337,6 +342,7 @@ def execute_compilation(
     cache_manager = TimingCacheManager.init(
         models_service_client=models_service_client,
         compilation_features=compilation_features,
+        read_only=platform_registration == PlatformRegistrationPolicy.DISABLED,
     )
     engine_builder.set_timing_cache_manager(cache_manager=cache_manager)
     engine_path = os.path.join(compilation_directory, "engine.plan")

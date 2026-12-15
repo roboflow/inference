@@ -288,3 +288,37 @@ def test_run_compilation_in_container_fails_when_container_fails(
             run()
     else:
         run()
+
+
+def test_build_container_command_passes_disabled_platform_registration() -> None:
+    # when
+    enabled = cli_core.build_container_command(model_id="project/1")
+    disabled = cli_core.build_container_command(
+        model_id="project/1", platform_registration=False
+    )
+
+    # then
+    assert "--no-platform-registration" not in enabled
+    assert disabled.endswith(" --no-platform-registration")
+
+
+def test_timing_cache_manager_does_not_upload_when_read_only() -> None:
+    # given
+    from unittest import mock
+
+    from inference_cli.lib.enterprise.inference_compiler.core.compilation_handlers.timing_cache_manager import (
+        TimingCacheManager,
+    )
+
+    models_service_client = mock.MagicMock()
+    manager = TimingCacheManager.init(
+        models_service_client=models_service_client,
+        compilation_features={"precision": "fp16"},
+        read_only=True,
+    )
+
+    # when
+    manager.save_cache_for_features(cache=b"cache")
+
+    # then
+    models_service_client.register_private_trt_timing_cache.assert_not_called()

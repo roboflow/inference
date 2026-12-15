@@ -123,6 +123,15 @@ def compile_model(
             "an engine outside the tolerance fails the command and is neither installed nor registered.",
         ),
     ] = None,
+    platform_registration: Annotated[
+        bool,
+        typer.Option(
+            "--platform-registration/--no-platform-registration",
+            help="Register and upload the compiled packages to the Roboflow platform. "
+            "With `--no-platform-registration` nothing is written to the platform: the engines are "
+            "compiled, verified and installed in the local model cache only.",
+        ),
+    ] = True,
 ) -> None:
     console = Console()
     console.print(
@@ -150,6 +159,7 @@ def compile_model(
                 use_local_images=use_local_images,
                 env_file_path=env_file_path,
                 verification_config_path=verification_config,
+                platform_registration=platform_registration,
             )
         else:
             run_compilation_in_python(
@@ -159,6 +169,7 @@ def compile_model(
                 trt_same_cc_compatible=trt_same_cc_compatible,
                 console=console,
                 verification_config_path=verification_config,
+                platform_registration=platform_registration,
             )
 
     except KeyboardInterrupt:
@@ -222,6 +233,7 @@ def run_compilation_in_container(
     use_local_images: bool = False,
     env_file_path: Optional[str] = None,
     verification_config_path: Optional[str] = None,
+    platform_registration: bool = True,
 ) -> None:
     import docker
 
@@ -259,6 +271,7 @@ def run_compilation_in_container(
         trt_forward_compatible=trt_forward_compatible,
         trt_same_cc_compatible=trt_same_cc_compatible,
         verification_config_path=verification_config_path,
+        platform_registration=platform_registration,
     )
     volumes = {"/tmp": {"bind": "/tmp", "mode": "rw"}}
     volumes.update(
@@ -308,6 +321,7 @@ def build_container_command(
     trt_forward_compatible: bool = False,
     trt_same_cc_compatible: bool = False,
     verification_config_path: Optional[str] = None,
+    platform_registration: bool = True,
 ) -> str:
     command = (
         f'inference enterprise inference-compiler compile-model --model-id "{model_id}"'
@@ -324,6 +338,8 @@ def build_container_command(
         )
     if verification_config_path:
         command += f" --verification-config {shlex.quote(os.path.abspath(verification_config_path))}"
+    if not platform_registration:
+        command += " --no-platform-registration"
     return command
 
 
@@ -366,9 +382,13 @@ def run_compilation_in_python(
     trt_same_cc_compatible: bool = False,
     console: Optional[Console] = None,
     verification_config_path: Optional[str] = None,
+    platform_registration: bool = True,
 ) -> None:
     logger.info("Running compilation in-process (Python mode)")
     from inference_cli.lib.enterprise.inference_compiler.core import compiler
+    from inference_cli.lib.enterprise.inference_compiler.core.entities import (
+        PlatformRegistrationPolicy,
+    )
 
     compiler.compile_model(
         model_id=model_id,
@@ -377,4 +397,9 @@ def run_compilation_in_python(
         trt_same_cc_compatible=trt_same_cc_compatible,
         console=console,
         verification_config_path=verification_config_path,
+        platform_registration=(
+            PlatformRegistrationPolicy.REQUIRED
+            if platform_registration
+            else PlatformRegistrationPolicy.DISABLED
+        ),
     )
