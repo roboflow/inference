@@ -10,6 +10,7 @@ from inference_server.handlers.vlm.introspection import (
     get_vlm_document_interface,
     get_vlm_embeddings_image_only_interface,
     get_vlm_keypoints_image_only_interface,
+    get_vlm_segmentation_prompt_interface,
     get_vlm_text_image_only_interface,
     get_vlm_text_prompt_interface,
     get_vlm_text_region_interface,
@@ -49,6 +50,13 @@ _DETECTIONS_PROMPT = ModelHandlerDescription(
     interface_provider=get_vlm_detections_prompt_interface,
 )
 
+_SEGMENTATION_PROMPT = ModelHandlerDescription(
+    input_parser=parse_vlm_input,
+    handler=handle_vlm,
+    output_serializer=serialize_vlm_detections,
+    interface_provider=get_vlm_segmentation_prompt_interface,
+)
+
 _DETECTIONS_IMAGE_ONLY = ModelHandlerDescription(
     input_parser=parse_vlm_input,
     handler=handle_vlm,
@@ -83,7 +91,7 @@ _DESCRIPTION = _TEXT_PROMPT
 
 _register("vlm", "prompt", _TEXT_PROMPT)
 _register("vlm", "query", _TEXT_PROMPT)
-_register("vlm", "segment_phrase", _DETECTIONS_PROMPT)
+_register("vlm", "segment_phrase", _SEGMENTATION_PROMPT)
 _register("vlm", "ground_phrase", _DETECTIONS_PROMPT)
 _register("vlm", "classify_region", _TEXT_REGION)
 _register("vlm", "caption_region", _TEXT_REGION)

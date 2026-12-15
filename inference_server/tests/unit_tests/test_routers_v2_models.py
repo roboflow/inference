@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+import torch
 
 from inference_models.errors import (
     ForbiddenModelAccessError,
@@ -307,3 +309,25 @@ async def test_unloaded_model_of_an_unknown_family_lists_task_type_actions_marke
 
     assert set(body["actions"]) == set(supported_actions_for("vlm"))
     assert body["actions_scope"] == "task_type"
+
+
+@pytest.mark.asyncio
+async def test_loaded_segment_phrase_advertises_the_type_it_serializes():
+    from inference_model_manager.dispatch import discover_actions_by_mro
+    from inference_server.framework.registry import DYNAMIC_MODELS_HANDLERS
+
+    loaded = {"model_id": "acme/1", "actions": discover_actions_by_mro(["Florence2HF"])}
+    body = await _registry_interface("vlm", "florence-2", loaded)
+    prediction = SimpleNamespace(
+        xyxy=torch.tensor([[1.0, 2.0, 3.0, 4.0]]),
+        class_id=torch.tensor([0]),
+        confidence=torch.tensor([0.9]),
+        mask=torch.ones(1, 2, 2, dtype=torch.uint8),
+    )
+    serialized = DYNAMIC_MODELS_HANDLERS[("vlm", "segment_phrase")].output_serializer(
+        [prediction], CommonRequestParams(model_id="acme/1", api_key="")
+    )
+
+    served_type = json.loads(serialized.body)["predictions"][0]["type"]
+    assert body["actions"]["segment_phrase"]["response_type"] == served_type
+    assert body["actions"]["segment_phrase"]["output_schema"]["type"] == served_type

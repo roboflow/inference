@@ -29,9 +29,9 @@ from inference_server.framework.entities import (
 from inference_server.framework.model_proxy import needs_loaded_class_names
 from inference_server.framework.model_stat import (
     ModelStat,
+    model_default_action,
     registry_refusal_status,
     stat_model_details_while_checking_auth,
-    task_default_action,
 )
 from inference_server.framework.registry import (
     DYNAMIC_MODELS_HANDLERS,
@@ -319,8 +319,8 @@ async def handle_model_inference_request(
         )
 
     model_type = stat.task_type
-    task_default = None if common.action else task_default_action(stat)
-    action = common.action or stat.default_action
+    task_default = None if common.action else stat.default_action
+    action = common.action or model_default_action(stat)
     common.action = action
 
     description = DYNAMIC_MODELS_HANDLERS.get((model_type, action))
@@ -351,12 +351,8 @@ async def handle_model_inference_request(
     for name in _NON_MODEL_PARAMS:
         params.pop(name, None)
     task_default_description = DYNAMIC_MODELS_HANDLERS.get((model_type, task_default))
-    if (
-        task_default_description is not None
-        and task_default_description.input_parser is description.input_parser
-        and _carries_required_params(
-            task_default_description.interface_provider().params, params
-        )
+    if task_default_description is not None and _carries_required_params(
+        task_default_description.interface_provider().params, params
     ):
         action = common.action = task_default
         description = task_default_description

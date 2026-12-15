@@ -51,6 +51,16 @@ def get_vlm_detections_prompt_interface() -> ModelInterfaceDescription:
     )
 
 
+def get_vlm_segmentation_prompt_interface() -> ModelInterfaceDescription:
+    return ModelInterfaceDescription(
+        task="vlm",
+        params=_p(_P_IMAGES_PROMPT),
+        output_schema={
+            "type": "roboflow-instance-segmentation-compact-v1",
+        },
+    )
+
+
 def get_vlm_detections_image_only_interface() -> ModelInterfaceDescription:
     return ModelInterfaceDescription(
         task="vlm",

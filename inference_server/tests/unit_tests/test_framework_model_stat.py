@@ -1028,7 +1028,7 @@ async def test_pipeline_stage_lookups_share_the_pipeline_lookup_deadline(monkeyp
         ("embedding", None, "embed_images"),
     ],
 )
-async def test_default_action_is_the_model_family_default_when_dispatch_serves_it(
+async def test_model_default_action_is_the_family_default_when_dispatch_serves_it(
     task_type, architecture, expected
 ):
     with patch(
@@ -1039,4 +1039,18 @@ async def test_default_action_is_the_model_family_default_when_dispatch_serves_i
             CommonRequestParams(model_id="acme/1", api_key="k")
         )
 
-    assert details.default_action == expected
+    assert model_stat.model_default_action(details) == expected
+    assert details.default_action == model_stat._DEFAULT_ACTION_BY_TASK_TYPE.get(
+        task_type, "infer"
+    )
+
+
+def test_family_whose_backends_declare_different_actions_has_no_family_actions():
+    registry = {("fam", "vlm", "hf"): "first", ("fam", "vlm", "onnx"): "second"}
+    declared = {"first": ("caption", "prompt"), "second": ("prompt", "caption")}
+    with patch.object(model_stat, "REGISTERED_MODELS", registry), patch.object(
+        model_stat, "_declared_actions", side_effect=declared.get
+    ):
+        families = model_stat._model_families()
+
+    assert families[("fam", "vlm")] is None

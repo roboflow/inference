@@ -66,7 +66,7 @@ class ModelStat(NamedTuple):
 
     Attributes:
         task_type: Registry task type, such as ``object-detection``.
-        default_action: Action run when a request names none.
+        default_action: The task type's default action.
         model_architecture: Registry ``modelArchitecture``; None when unknown.
         model_variant: Registry ``modelVariant``; None when unknown.
         model_latency_ms: Registry ``modelLatencyMs`` when finite and positive;
@@ -172,31 +172,21 @@ def model_family_actions(
     return actions
 
 
-def _default_action(task_type: str, model_architecture: Optional[str]) -> str:
-    family = model_family_actions(task_type, model_architecture)
-    if family is not None and (task_type, family[0]) in DYNAMIC_MODELS_HANDLERS:
-        return family[0]
-
-    return _DEFAULT_ACTION_BY_TASK_TYPE.get(task_type, "infer")
-
-
-def task_default_action(stat: ModelStat) -> Optional[str]:
-    """The task type's default action, when the model's default differs from it.
-
-    A request that names no action runs it instead of the model's default
-    when it carries every required param of that action.
+def model_default_action(stat: ModelStat) -> str:
+    """The action a v2 request that names none runs on the model.
 
     Args:
         stat: The model as the registry describes it.
 
     Returns:
-        The action, or None when it is already the model's default.
+        The model family's default action when v2 dispatch serves it, else
+        the task type's default action.
     """
-    task_default = _DEFAULT_ACTION_BY_TASK_TYPE.get(stat.task_type, "infer")
-    if task_default == stat.default_action:
-        return None
+    family = model_family_actions(stat.task_type, stat.model_architecture)
+    if family is not None and (stat.task_type, family[0]) in DYNAMIC_MODELS_HANDLERS:
+        return family[0]
 
-    return task_default
+    return stat.default_action
 
 
 _cache: _TtlLruCache[ModelStat] = _TtlLruCache(_CACHE_MAXSIZE, _CACHE_TTL_S)
@@ -483,12 +473,11 @@ async def _fetch_and_map(
             f"Roboflow registry returned empty taskType for model_id={common_params.model_id!r}"
         )
 
-    model_architecture = _reported_label(meta, "model_architecture")
-    default_action = _default_action(task_type, model_architecture)
+    default_action = _DEFAULT_ACTION_BY_TASK_TYPE.get(task_type, "infer")
     return ModelStat(
         task_type,
         default_action,
-        model_architecture=model_architecture,
+        model_architecture=_reported_label(meta, "model_architecture"),
         model_variant=_reported_label(meta, "model_variant"),
         model_latency_ms=_reported_latency_ms(meta),
     )

@@ -12,6 +12,7 @@ from inference_server.handlers.vlm.input_parser import parse_vlm_input
 from inference_server.handlers.vlm.introspection import (
     get_vlm_detections_prompt_interface,
     get_vlm_keypoints_image_only_interface,
+    get_vlm_segmentation_prompt_interface,
 )
 from inference_server.handlers.vlm.output_serializer import serialize_vlm_detections
 
@@ -21,12 +22,15 @@ def _common() -> CommonRequestParams:
 
 
 def test_segment_phrase_and_ground_phrase_bind_prompt_input_and_detections_output():
-    for action in ("segment_phrase", "ground_phrase"):
+    for action, interface_provider in (
+        ("segment_phrase", get_vlm_segmentation_prompt_interface),
+        ("ground_phrase", get_vlm_detections_prompt_interface),
+    ):
         desc = DYNAMIC_MODELS_HANDLERS[("vlm", action)]
         assert desc.input_parser is parse_vlm_input, action
         assert desc.handler is handle_vlm, action
         assert desc.output_serializer is serialize_vlm_detections, action
-        assert desc.interface_provider is get_vlm_detections_prompt_interface, action
+        assert desc.interface_provider is interface_provider, action
 
 
 def test_mask_bearing_prediction_serializes_as_instance_segmentation():
