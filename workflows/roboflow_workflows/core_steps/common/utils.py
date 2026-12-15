@@ -20,6 +20,7 @@ from typing import (
 import cv2
 import numpy as np
 import supervision as sv
+from pycocotools import mask as mask_utils
 from roboflow_workflows.core_steps.common.keypoints import (
     KEYPOINT_PADDING_CLASS_NAME,
     validate_keypoints_padding,
@@ -663,11 +664,6 @@ def dense_masks_to_coco_rle(
     Returns:
         One RLE dictionary per detection, including empty masks.
     """
-    # pycocotools is not a base dependency - it ships with the extras that
-    # produce RLE predictions - so keep the import deferred and only reach it
-    # when RLE masks are actually involved.
-    from pycocotools import mask as mask_utils
-
     rle_masks = []
     for mask in masks:
         rle_mask = mask_utils.encode(np.asfortranarray(mask.astype(np.uint8)))

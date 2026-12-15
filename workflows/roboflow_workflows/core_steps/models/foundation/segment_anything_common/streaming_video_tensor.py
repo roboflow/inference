@@ -106,7 +106,24 @@ def masks_to_instance_detections(
     fallback_class_name: str = "foreground",
     output_format: VideoMaskFormat = "polygons",
 ) -> InstanceDetections:
-    """Convert tracked masks into tensor-native instance detections."""
+    """Convert tracked masks into tensor-native instance detections.
+
+    Args:
+        masks: Binary ``(N, H, W)`` masks, one per tracked object.
+        obj_ids: Tracker object ids aligned with ``masks``.
+        image: Frame the masks belong to.
+        obj_id_metadata: Prompt metadata (class and confidence) by object id.
+        threshold: Minimum prompt confidence; lower tracks are dropped.
+        mask_representation: ``"rle"`` for compact masks or ``"dense"`` for
+            boolean tensors.
+        fallback_class_id: Class id for objects without prompt metadata.
+        fallback_class_name: Class name for objects without prompt metadata.
+        output_format: ``"polygons"`` or ``"rle"``; selects the prediction type
+            that the serializer reads.
+
+    Returns:
+        Instance detections with empty masks dropped.
+    """
     height, width = image._read_shape_without_materialization()
     xyxy: List[List[float]] = []
     confidences: List[float] = []

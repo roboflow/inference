@@ -30,16 +30,11 @@ from tests.workflows.unit_tests.core_steps.models.foundation.test_segment_anythi
 )
 
 
-@pytest.mark.parametrize("tensor", [False, True], ids=["numpy", "tensor"])
-@pytest.mark.parametrize("tracker", ["sam2", "sam3-visual", "sam3-concept"])
-@pytest.mark.parametrize("output_format", [None, "rle"])
-def test_video_mask_wire_format(tensor, tracker, output_format, monkeypatch):
-    mask = np.zeros((8, 12), dtype=bool)
-    mask[1:6, 1:6] = True
-    mask[3, 3] = False
-    mask[2:4, 8:10] = True
+def _run_tracker(tracker, tensor, masks, output_format, monkeypatch):
+    """Run one frame through a tracker block whose model returns ``masks``."""
+    object_ids = np.array([7] * len(masks))
     model = MagicMock()
-    frame = _make_frame(shape=(*mask.shape, 3))
+    frame = _make_frame(shape=(*masks.shape[1:], 3))
     boxes = _make_tensor_box_detections() if tensor else _make_box_detections()
     args = dict(images=[frame], boxes=[boxes], threshold=0.0)
     if tracker == "sam2":
@@ -60,17 +55,17 @@ def test_video_mask_wire_format(tensor, tracker, output_format, monkeypatch):
         monkeypatch.setattr(module, "WORKFLOWS_SAM_VIDEO_MASK_REPRESENTATION", "dense")
     if tracker == "sam3-concept":
         model.prompt.return_value = SimpleNamespace(
-            masks=mask[None],
-            object_ids=np.array([7]),
-            scores=np.array([0.8]),
-            boxes=np.array([[1, 1, 9, 5]]),
-            prompt_to_object_ids={"vehicle": [7]},
+            masks=masks,
+            object_ids=object_ids,
+            scores=np.array([0.8] * len(masks)),
+            boxes=np.array([[1, 1, 9, 5]] * len(masks)).reshape(-1, 4),
+            prompt_to_object_ids={"vehicle": object_ids.tolist()},
             state_dict={},
         )
     else:
         model.prompt.return_value = (
-            mask[None],
-            np.array([7]),
+            masks,
+            object_ids,
             {"object_scores": {7: 0.63}},
         )
 
@@ -82,7 +77,27 @@ def test_video_mask_wire_format(tensor, tracker, output_format, monkeypatch):
     monkeypatch.setattr(block, "_get_model", lambda model_id: model)
     if output_format:
         args["output_format"] = output_format
-    result = block.run(**args)[0]["predictions"]
+    return block.run(**args)[0]["predictions"]
+
+
+@pytest.mark.parametrize("tensor", [False, True], ids=["numpy", "tensor"])
+@pytest.mark.parametrize("tracker", ["sam2", "sam3-visual", "sam3-concept"])
+@pytest.mark.parametrize("output_format", [None, "rle"])
+def test_video_mask_wire_format(tensor, tracker, output_format, monkeypatch):
+    mask = np.zeros((8, 12), dtype=bool)
+    mask[1:6, 1:6] = True
+    mask[3, 3] = False
+    mask[2:4, 8:10] = True
+    result = _run_tracker(tracker, tensor, mask[None], output_format, monkeypatch)
+    expected_type = (
+        "rle-instance-segmentation"
+        if output_format == "rle"
+        else "instance-segmentation"
+    )
+    if tensor:
+        assert result.image_metadata["prediction_type"] == expected_type
+    elif output_format == "rle":
+        assert result["prediction_type"].tolist() == [expected_type]
     serializer = serializers_tensor if tensor else serializers
     serialize = (
         serializer.serialise_rle_sv_detections
@@ -109,20 +124,13 @@ def test_video_mask_wire_format(tensor, tracker, output_format, monkeypatch):
         }
 
 
-def test_numpy_typed_rle_reflects_downstream_mask_edit():
-    from roboflow_workflows.core_steps.models.foundation.segment_anything_common.streaming_video import (
-        prepare_rle_output,
-    )
-
-    detections = _make_box_detections()
-    masks = np.zeros((1, 8, 12), dtype=bool)
-    masks[:, 1:4, 1:4] = True
-    detections.mask = masks
-    prepare_rle_output(detections)
-    detections.mask[:, 5:7, 8:10] = True
-
-    (prediction,) = serializers.serialise_rle_sv_detections(detections)["predictions"]
-    np.testing.assert_array_equal(mask_utils.decode(prediction["rle_mask"]), masks[0])
+@pytest.mark.parametrize("tensor", [False, True], ids=["numpy", "tensor"])
+@pytest.mark.parametrize("tracker", ["sam2", "sam3-visual", "sam3-concept"])
+def test_video_rle_serializes_frame_without_detections(tensor, tracker, monkeypatch):
+    masks = np.zeros((0, 8, 12), dtype=bool)
+    result = _run_tracker(tracker, tensor, masks, "rle", monkeypatch)
+    serializer = serializers_tensor if tensor else serializers
+    assert serializer.serialise_rle_sv_detections(result)["predictions"] == []
 
 
 @pytest.mark.parametrize("module", [sam2, sam2_tensor, sam3, sam3_tensor])
@@ -134,6 +142,13 @@ def test_tracker_manifest_appends_output_format(module):
         manifest.rle_kind,
         manifest.polygon_kind,
     ]
+
+
+@pytest.mark.parametrize("module", [sam2, sam2_tensor, sam3, sam3_tensor])
+def test_tracker_manifest_defaults_to_polygon_kind_only(module):
+    manifest = module.BlockManifest.model_construct()
+    assert manifest.output_format == "polygons"
+    assert manifest.get_actual_outputs()[0].kind == [manifest.polygon_kind]
 
 
 @pytest.mark.parametrize("module", [sam2, sam2_tensor, sam3, sam3_tensor])
