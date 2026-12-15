@@ -16,6 +16,11 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Changed
+
+- Dynamic Crop (`roboflow_core/dynamic_crop@v1` and `@v2`, NumPy and tensor paths) preserves the source image's `video_metadata` with a per-track `video_identifier` suffix (`track:<tracker_id>`) whenever a detection carries a `tracker_id`. Untracked detections keep the previous default behavior.
+- Action Recognition Model (`roboflow_core/roboflow_action_recognition_model@v1` and `@v2`) center-pads frames within a window to a uniform even size when sampled frames differ in dimensions (such as dynamic crops of a moving tracked object), preventing batching and remote clip-encoding failures while leaving fixed-size streams untouched.
+
 ## `0.6.0`
 
 Bundled execution engine: `1.20.0`.
