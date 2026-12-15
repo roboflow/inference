@@ -253,16 +253,6 @@ def _resolve_effective_api_key(
     return api_key
 
 
-def _backend_request_admits_vllm(backend) -> bool:
-    if backend is None:
-        return True
-    requested = backend if isinstance(backend, (list, tuple, set)) else [backend]
-    return any(
-        str(getattr(value, "value", value)).lower() == BackendType.VLLM.value
-        for value in requested
-    )
-
-
 def _restrict_to_requested_package(
     model_metadata: ModelMetadata, model_package_id: Optional[str]
 ) -> Optional[ModelMetadata]:
@@ -1779,7 +1769,8 @@ class AutoModel:
             allow_vllm_proxy: When True and `VLLM_PROXY_ENABLED` is set, models with a
                 registered vLLM proxy are served through it. The auto-resolution cache
                 is consulted first, under a key distinct from non-proxy loads, so a
-                locally loaded model never shadows the proxy. Forwarded to dependency
+                locally loaded model never shadows the proxy; models actually served
+                through the proxy are not written to it. Forwarded to dependency
                 models. Default: False.
 
             **kwargs: Additional model-specific parameters passed to the model's
@@ -1959,11 +1950,7 @@ class AutoModel:
             # that still may end up with ambiguous behavior - probably the solution would be
             # to require prefix like file://... to denote the intent of loading model from local
             # drive?
-            vllm_proxy_requested = (
-                allow_vllm_proxy
-                and configuration.VLLM_PROXY_ENABLED
-                and _backend_request_admits_vllm(backend)
-            )
+            vllm_proxy_requested = allow_vllm_proxy and configuration.VLLM_PROXY_ENABLED
             if vllm_proxy_requested:
                 configuration.validate_vllm_proxy_settings()
             dependency_models_params = dependency_models_params or {}

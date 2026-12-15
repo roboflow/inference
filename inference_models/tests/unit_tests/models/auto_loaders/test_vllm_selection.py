@@ -616,48 +616,6 @@ def test_flag_on_proxy_load_runs_granted_and_loaded_hooks(vllm_pool) -> None:
     ]
 
 
-@pytest.mark.parametrize("backend", ["onnx", BackendType.TORCH, ["onnx", "torch"]])
-def test_flag_on_pinned_non_vllm_backend_skips_the_proxy(vllm_pool, backend) -> None:
-    expected_model = MagicMock()
-
-    with mock.patch.object(
-        core, "get_model_from_provider", return_value=build_metadata()
-    ), mock.patch.object(
-        core, "attempt_loading_model_with_auto_load_cache", return_value=None
-    ), mock.patch.object(
-        core, "negotiate_model_packages", return_value=[]
-    ) as negotiate, mock.patch.object(
-        core, "attempt_loading_matching_model_packages", return_value=expected_model
-    ), mock.patch.object(
-        Qwen35VLLMProxy, "from_model_metadata"
-    ) as from_model_metadata:
-        result = core.AutoModel.from_pretrained(
-            "ws/proj/1",
-            api_key="key",
-            backend=backend,
-            use_auto_resolution_cache=False,
-            allow_vllm_proxy=True,
-        )
-
-    assert result is expected_model
-    from_model_metadata.assert_not_called()
-    negotiate.assert_called_once()
-
-
-@pytest.mark.parametrize("backend", ["vllm", BackendType.VLLM, ["onnx", "vllm"]])
-def test_flag_on_backend_including_vllm_keeps_the_proxy(vllm_pool, backend) -> None:
-    sentinel = object()
-
-    with mock.patch.object(
-        core, "get_model_from_provider", return_value=build_metadata()
-    ), mock.patch.object(Qwen35VLLMProxy, "from_model_metadata", return_value=sentinel):
-        result = core.AutoModel.from_pretrained(
-            "ws/proj/1", api_key="key", backend=backend, allow_vllm_proxy=True
-        )
-
-    assert result is sentinel
-
-
 def test_flag_on_requested_package_id_selects_that_package(vllm_pool) -> None:
     access_manager = RecordingAccessManager()
     sentinel = object()
