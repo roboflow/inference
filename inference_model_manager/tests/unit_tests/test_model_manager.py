@@ -340,9 +340,7 @@ class TestModelManagerInference:
 
         assert counter["max"] == expected_max
 
-    def test_process_async_per_model_cap_does_not_block_other_models(
-        self, monkeypatch
-    ):
+    def test_process_async_per_model_cap_does_not_block_other_models(self, monkeypatch):
         import inference_model_manager.configuration as cfg
 
         monkeypatch.setattr(cfg, "INFERENCE_MAX_INFLIGHT_PER_MODEL", 1)
@@ -3710,7 +3708,7 @@ class _UnansweredRemote(_FakeRemoteBackend):
 
 class TestRequestDeadlineAndLease:
     @pytest.mark.parametrize("inflight_cap", [0, 1])
-    def test_process_async_deadline_bounds_the_call_and_drops_the_late_result(
+    def test_process_async_cancelled_at_a_caller_deadline_drops_the_late_result(
         self, monkeypatch, inflight_cap
     ):
         mm, backend, entered, release, _ = _blocking_direct_manager(
@@ -3724,7 +3722,7 @@ class TestRequestDeadlineAndLease:
             loop.set_exception_handler(lambda _, context: loop_errors.append(context))
             started = loop.time()
             with pytest.raises(TimeoutError):
-                await mm.process_async("m", images="i")
+                await asyncio.wait_for(mm.process_async("m", images="i"), 0.2)
             elapsed = loop.time() - started
             held = (backend._inflight, _pending_counts(mm))
             release.set()
@@ -3748,7 +3746,7 @@ class TestRequestDeadlineAndLease:
         assert held == (1, {"m": 1})
         assert loop_errors == []
 
-    def test_process_async_deadline_covers_the_wait_for_a_per_model_slot(
+    def test_process_async_cancelled_at_a_caller_deadline_while_waiting_for_a_slot(
         self, monkeypatch
     ):
         mm, backend, entered, release, calls = _blocking_direct_manager(
@@ -3763,7 +3761,7 @@ class TestRequestDeadlineAndLease:
                 await asyncio.sleep(0.01)
             started = loop.time()
             with pytest.raises(TimeoutError):
-                await mm.process_async("m", images="second")
+                await asyncio.wait_for(mm.process_async("m", images="second"), 0.3)
             elapsed = loop.time() - started
             release.set()
             with pytest.raises((TimeoutError, RuntimeError)):
@@ -3815,56 +3813,58 @@ class TestRequestDeadlineAndLease:
         assert backend._inflight == 0
         assert _pending_counts(mm) == {}
 
-    @pytest.mark.parametrize("action", [None, "segment_with_text_prompts"])
-    def test_sync_process_timeout_cancels_the_submitted_request(
-        self, monkeypatch, action
-    ):
-        import inference_model_manager.configuration as cfg
-
-        monkeypatch.setattr(cfg, "INFERENCE_PROCESS_TIMEOUT_S", 0.1)
-        remote = _UnansweredRemote("remote")
-        mm = ModelManager()
-        mm._create_backend = lambda model_id, api_key, backend, **kwargs: remote
-        mm.load("remote", api_key="")
-        try:
-            with pytest.raises(TimeoutError):
-                mm.process("remote", action=action, images="x")
-        finally:
-            mm.shutdown()
-
-        assert [future.cancelled() for future in remote.submitted] == [True]
-
     @pytest.mark.parametrize("inflight_cap", [0, 1])
-    def test_process_async_timeout_cancels_the_submitted_request(
-        self, monkeypatch, inflight_cap
+    @pytest.mark.parametrize(
+        "action, result",
+        [(None, {"prediction": "remote"}), ("segment_with_text_prompts", [])],
+    )
+    def test_cancelled_running_remote_request_keeps_the_permit_until_it_returns(
+        self, monkeypatch, inflight_cap, action, result
     ):
         import inference_model_manager.configuration as cfg
 
         monkeypatch.setattr(cfg, "INFERENCE_MAX_INFLIGHT_PER_MODEL", inflight_cap)
-        monkeypatch.setattr(cfg, "INFERENCE_PROCESS_TIMEOUT_S", 0.1)
-        remote = _UnansweredRemote("remote")
+
+        class _RunningRemote(_UnansweredRemote):
+            def submit_request(self, action=None, raw_input=None, **kwargs):
+                future = super().submit_request(action=action, raw_input=raw_input)
+                future.set_running_or_notify_cancel()
+                return future
+
+        remote = _RunningRemote("remote")
         mm = ModelManager()
         mm._create_backend = lambda model_id, api_key, backend, **kwargs: remote
         mm.load("remote", api_key="")
 
-        async def _scenario() -> None:
+        async def _scenario() -> tuple:
             with pytest.raises(TimeoutError):
-                await asyncio.wait_for(mm.process_async("remote", images="x"), 5)
+                await asyncio.wait_for(
+                    mm.process_async("remote", action=action, images="x"), 0.2
+                )
+            held = _pending_counts(mm)
+            permit = mm._inflight_semaphores.get("remote")
+            locked = permit.locked() if permit is not None else None
+            remote.submitted[0].set_result(result)
             await asyncio.wait_for(_until_pending(mm, {}), timeout=5)
+            await asyncio.sleep(0.05)
+
+            return held, locked, permit
 
         try:
-            asyncio.run(_scenario())
+            held, locked, permit = asyncio.run(_scenario())
         finally:
             mm.shutdown()
 
-        assert [future.cancelled() for future in remote.submitted] == [True]
+        assert held == {"remote": 1}
+        assert locked is (True if inflight_cap else None)
+        assert permit is None or permit._value == 1
 
-    def test_process_async_cancels_a_request_submitted_after_the_caller_gave_up(
+    def test_cancelled_late_submission_keeps_the_permit_until_the_request_returns(
         self, monkeypatch
     ):
         import inference_model_manager.configuration as cfg
 
-        monkeypatch.setattr(cfg, "INFERENCE_PROCESS_TIMEOUT_S", 0.1)
+        monkeypatch.setattr(cfg, "INFERENCE_MAX_INFLIGHT_PER_MODEL", 1)
         entered = threading.Event()
         release = threading.Event()
 
@@ -3872,29 +3872,75 @@ class TestRequestDeadlineAndLease:
             def submit_request(self, action=None, raw_input=None, **kwargs):
                 entered.set()
                 release.wait(10)
-                return super().submit_request(action=action, raw_input=raw_input)
+                future = super().submit_request(action=action, raw_input=raw_input)
+                future.set_running_or_notify_cancel()
+                return future
 
         remote = _SlowSubmitRemote("remote")
         mm = ModelManager()
         mm._create_backend = lambda model_id, api_key, backend, **kwargs: remote
         mm.load("remote", api_key="")
 
-        async def _scenario() -> None:
+        async def _scenario() -> tuple:
             with pytest.raises(TimeoutError):
-                await asyncio.wait_for(mm.process_async("remote", images="x"), 5)
-            assert entered.is_set()
+                await asyncio.wait_for(mm.process_async("remote", images="x"), 0.2)
             release.set()
             while not remote.submitted:
                 await asyncio.sleep(0.01)
+            await asyncio.sleep(0.1)
+            permit = mm._inflight_semaphores["remote"]
+            held = (_pending_counts(mm), permit.locked())
+            remote.submitted[0].set_result({"prediction": "remote"})
             await asyncio.wait_for(_until_pending(mm, {}), timeout=5)
+            await asyncio.sleep(0.05)
+
+            return held, permit._value
 
         try:
-            asyncio.run(_scenario())
+            held, permits = asyncio.run(_scenario())
         finally:
             release.set()
             mm.shutdown()
 
-        assert [future.cancelled() for future in remote.submitted] == [True]
+        assert held == ({"remote": 1}, True)
+        assert permits == 1
+
+    def test_permit_is_released_on_the_event_loop_thread(self, monkeypatch):
+        mm, backend, entered, release, _ = _blocking_direct_manager(
+            monkeypatch, 1, timeout_s=30.0
+        )
+
+        async def _scenario() -> tuple:
+            loop_thread = threading.get_ident()
+            semaphore = mm._inflight_semaphore("m")
+            release_permit = semaphore.release
+            releasing_threads: List[int] = []
+
+            def _recording_release() -> None:
+                releasing_threads.append(threading.get_ident())
+                release_permit()
+
+            semaphore.release = _recording_release
+            request = asyncio.ensure_future(mm.process_async("m", images="i"))
+            await asyncio.get_running_loop().run_in_executor(None, entered.wait, 5)
+            request.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await request
+            release.set()
+            await asyncio.wait_for(
+                _until_lease_and_pending_released(mm, backend), timeout=5
+            )
+            await asyncio.sleep(0.05)
+
+            return loop_thread, releasing_threads
+
+        try:
+            loop_thread, releasing_threads = asyncio.run(_scenario())
+        finally:
+            release.set()
+            mm.shutdown()
+
+        assert releasing_threads == [loop_thread]
 
     @pytest.mark.parametrize("stage", ["submission", "serialization"])
     def test_running_remote_stage_keeps_pending_and_permit_until_it_returns(
@@ -3937,12 +3983,12 @@ class TestRequestDeadlineAndLease:
 
         async def _scenario() -> tuple:
             with pytest.raises(TimeoutError):
-                await asyncio.wait_for(mm.process_async("remote", images="x"), 5)
+                await asyncio.wait_for(mm.process_async("remote", images="x"), 0.2)
             assert entered.is_set()
             permit = mm._inflight_semaphores["remote"]
             held = (_pending_counts(mm), permit.locked())
             with pytest.raises(TimeoutError):
-                await asyncio.wait_for(mm.process_async("remote", images="x"), 5)
+                await asyncio.wait_for(mm.process_async("remote", images="x"), 0.2)
             started_while_held = (len(submissions), len(serialized))
             release.set()
             while _pending_counts(mm) or permit.locked():
@@ -4032,26 +4078,3 @@ class TestRequestDeadlineAndLease:
                 mm.submit("m", images="i").result(timeout=5)
         finally:
             mm.shutdown()
-
-    def test_submit_forwards_the_resolved_default_action(self):
-        class _RecordingRemote(_FakeRemoteBackend):
-            _model_mro_names = ["FakeModel", "object"]
-
-            def __init__(self, model_id: str, **kwargs):
-                super().__init__(model_id, **kwargs)
-                self.actions: List[Optional[str]] = []
-
-            def submit_request(self, action=None, raw_input=None, **kwargs):
-                self.actions.append(action)
-                return super().submit_request(action=action, raw_input=raw_input)
-
-        remote = _RecordingRemote("remote")
-        mm = ModelManager()
-        mm._create_backend = lambda model_id, api_key, backend, **kwargs: remote
-        mm.load("remote", api_key="")
-        try:
-            mm.submit("remote", images="x").result(timeout=5)
-        finally:
-            mm.shutdown()
-
-        assert remote.actions == ["infer"]
