@@ -2,6 +2,7 @@ import numpy as np
 import pytest
 import supervision as sv
 from roboflow_workflows.core_steps.transformations.bounding_rect.v1 import (
+    OUTPUT_KEY,
     BoundingRectBlockV1,
     BoundingRectManifest,
     calculate_minimum_bounding_rectangle,
@@ -148,3 +149,17 @@ def test_bounding_box_block_drops_stale_host_mirror_tensor_native() -> None:
     assert output["detections_with_rect"].xyxy[0].tolist() == [10, 10, 100, 100]
     # the caller-shared input dict must not be mutated by the strip
     assert all(key in input_meta for key in HOST_MIRROR_KEYS)
+
+
+def test_bounding_box_block_with_no_detections() -> None:
+    # given: a frame without detections, as produced by `sv.Detections.from_inference`
+    # for a segmentation model (empty and carrying no mask)
+    predictions = sv.Detections.from_inference(
+        {"image": {"width": 100, "height": 100}, "predictions": []}
+    )
+
+    # when
+    result = BoundingRectBlockV1().run(predictions=predictions)
+
+    # then
+    assert len(result[OUTPUT_KEY]) == 0

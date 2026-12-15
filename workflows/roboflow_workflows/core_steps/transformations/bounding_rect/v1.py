@@ -152,6 +152,9 @@ class BoundingRectBlockV1(WorkflowBlock):
         self,
         predictions: sv.Detections,
     ) -> BlockResult:
+        if len(predictions) == 0:
+            # no detections (e.g. an empty frame) carry no mask either
+            return {OUTPUT_KEY: predictions}
         if predictions.mask is None:
             raise ValueError(
                 "Mask missing. This block operates on output from segmentation model."
