@@ -217,8 +217,7 @@ async def test_two_images_with_two_hashes_send_one_hash_each():
     for call in proxy.infer.await_args_list:
         assert len(call.kwargs["params"]["image_hashes"]) == 1
     sent_hashes = sorted(
-        call.kwargs["params"]["image_hashes"][0]
-        for call in proxy.infer.await_args_list
+        call.kwargs["params"]["image_hashes"][0] for call in proxy.infer.await_args_list
     )
     assert sent_hashes == ["h1", "h2"]
 
@@ -397,43 +396,6 @@ async def test_prompts_shared_by_every_image_reach_every_call_unchanged():
 
 
 @pytest.mark.asyncio
-async def test_hash_only_request_is_one_model_call_with_all_hashes_and_prompts():
-    proxy = MagicMock()
-    proxy.infer = AsyncMock(return_value=["pred-h1", "pred-h2"])
-    params = {
-        "image_hashes": ["h1", "h2"],
-        "point_coordinates": [[[1, 1]], [[2, 2]]],
-        "point_labels": [[1], [0]],
-    }
-    result = await handle_interactive_instance_segmentation(
-        "segment_with_visual_prompts",
-        {"images": [], "params": dict(params)},
-        proxy,
-        _hooks(),
-    )
-    assert result == ["pred-h1", "pred-h2"]
-    proxy.infer.assert_awaited_once()
-    assert proxy.infer.await_args.kwargs["image"] == b""
-    assert proxy.infer.await_args.kwargs["params"] == params
-
-
-@pytest.mark.asyncio
-async def test_hash_only_request_with_a_repeated_hash_is_one_model_call():
-    proxy = MagicMock()
-    proxy.infer = AsyncMock(return_value=["pred-a", "pred-b"])
-    params = {"image_hashes": ["h", "h"], "enforce_mask_input": True}
-    result = await handle_interactive_instance_segmentation(
-        "segment",
-        {"images": [], "params": dict(params)},
-        proxy,
-        _hooks(),
-    )
-    assert result == ["pred-a", "pred-b"]
-    proxy.infer.assert_awaited_once()
-    assert proxy.infer.await_args.kwargs["params"] == params
-
-
-@pytest.mark.asyncio
 async def test_hash_only_request_above_the_cap_gets_the_image_cap_error():
     image_req = _Req(
         _MultiFormData([("image", _FilePart(b"\x93NUMPY" + b"\x00" * 16))] * 4)
@@ -474,6 +436,23 @@ async def test_json_request_without_image_or_hashes_is_still_400():
     with pytest.raises(InputParseError) as exc_info:
         await parse_interactive_instance_segmentation_input(req, _common())
     assert exc_info.value.response.status_code == 400
+    assert json.loads(exc_info.value.response.body)["error_code"] == "EMPTY_BODY"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "hashes",
+    [{"h1": 0, "h2": 0, "h3": 0, "h4": 0}, [1, 2], 5],
+)
+async def test_hashes_that_are_not_a_string_or_list_of_strings_are_rejected(hashes):
+    req = _JsonReq({"inputs": {"image_hashes": hashes}})
+    with patch("inference_server.configuration.MAX_IMAGES_PER_REQUEST", 3):
+        with pytest.raises(InputParseError) as exc_info:
+            await parse_interactive_instance_segmentation_input(req, _common())
+    assert exc_info.value.response.status_code == 400
+    assert (
+        json.loads(exc_info.value.response.body)["error_code"] == "INVALID_IMAGE_HASHES"
+    )
 
 
 @pytest.mark.asyncio

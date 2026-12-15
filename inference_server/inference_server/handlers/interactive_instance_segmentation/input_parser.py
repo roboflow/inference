@@ -14,7 +14,6 @@ from inference_server.framework.input_parsers import (
 )
 from inference_server.framework.input_parsers.image_check import looks_like_image
 from inference_server.framework.input_parsers.image_limits import too_many_images
-from inference_server.framework.input_parsers.json_base64 import extract_json_base64
 
 
 async def parse_interactive_instance_segmentation_input(
@@ -32,16 +31,10 @@ async def parse_interactive_instance_segmentation_input(
         if err is not None:
             raise InputParseError(err)
     else:
-        content_type = (
-            (request.headers.get("content-type") or "").lower().split(";")[0].strip()
-        )
         try:
-            if content_type == "application/json":
-                images, body_params, err = await extract_json_base64(
-                    request, require_image=False
-                )
-            else:
-                images, body_params, err = await extract_images_and_params(request)
+            images, body_params, err = await extract_images_and_params(
+                request, require_image=False
+            )
         except ClientDisconnect:
             raise InputParseError(Response(status_code=499))
         if err is not None:
@@ -67,6 +60,20 @@ async def parse_interactive_instance_segmentation_input(
             )
 
     client_hashes = merged.get("image_hashes")
+    if client_hashes is not None and not (
+        isinstance(client_hashes, str)
+        or (
+            isinstance(client_hashes, list)
+            and all(isinstance(h, str) for h in client_hashes)
+        )
+    ):
+        raise InputParseError(
+            error_response(
+                400,
+                "INVALID_IMAGE_HASHES",
+                "'image_hashes' must be a string or a list of strings",
+            )
+        )
     if isinstance(client_hashes, list):
         limit_error = too_many_images(len(client_hashes))
         if limit_error is not None:
