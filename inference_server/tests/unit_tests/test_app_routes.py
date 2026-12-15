@@ -94,6 +94,18 @@ def test_hosted_route_matrix(reloaded_app, lambda_flag, gcp_flag, path):
     assert (_openapi_path(path) in _openapi_paths(module.app)) is visible
 
 
+def test_serverless_embeddings_flag_opens_only_the_embedding_route(reloaded_app):
+    module = reloaded_app(
+        GCP_SERVERLESS=True, SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED=True
+    )
+
+    paths = route_paths(module.app)
+    other_gated_paths = set(HIDDEN_ON_ANY_HOSTED_FLAG) - {"/infer/embeddings"}
+    assert "/infer/embeddings" in paths
+    assert "/infer/embeddings" in _openapi_paths(module.app)
+    assert not other_gated_paths & paths
+
+
 def test_default_configuration_has_no_hosted_middleware(reloaded_app):
     module = reloaded_app()
 

@@ -283,10 +283,10 @@ class TestExifOrientation:
 
 # ---------------------------------------------------------------------------
 # EXIF orientation per format — exactly what cv2.imdecode(IMREAD_COLOR) does:
-# JPEG, PNG and TIFF are oriented, WebP is not.
+# JPEG, PNG and TIFF are oriented, WebP too from OpenCV 4.13.0 on.
 # ---------------------------------------------------------------------------
 
-_ORIENTED_FORMATS = {"JPEG": True, "PNG": True, "TIFF": True, "WEBP": False}
+_ORIENTED_FORMATS = {"JPEG": True, "PNG": True, "TIFF": True, "WEBP": True}
 
 
 def _encode_with_orientation(fmt: str, orientation: int) -> bytes:
@@ -329,6 +329,32 @@ def _png_with_exif_chunk(payload: bytes, *, after_idat: bool = False) -> bytes:
         return png[:iend] + exif_chunk + png[iend:]
     ihdr_end = 8 + 12 + 13
     return png[:ihdr_end] + exif_chunk + png[ihdr_end:]
+
+
+def _riff_chunk(fourcc: bytes, payload: bytes) -> bytes:
+    size = len(payload).to_bytes(4, "little")
+    return fourcc + size + payload + bytes(len(payload) & 1)
+
+
+def _webp_with_exif_chunks(
+    *payloads: bytes, vp8x_flags: int | None = 0x08, before_image: bool = False
+) -> bytes:
+    """WebP with one EXIF chunk per payload; simple format when no flags."""
+    import io
+
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    Image.fromarray(_upright_blocks()).save(buffer, "WEBP", lossless=True)
+    chunks = [buffer.getvalue()[12:]]
+    exif_chunks = [_riff_chunk(b"EXIF", payload) for payload in payloads]
+    chunks = exif_chunks + chunks if before_image else chunks + exif_chunks
+    if vp8x_flags is not None:
+        h, w = _upright_blocks().shape[:2]
+        canvas = (w - 1).to_bytes(3, "little") + (h - 1).to_bytes(3, "little")
+        chunks.insert(0, _riff_chunk(b"VP8X", bytes((vp8x_flags, 0, 0, 0)) + canvas))
+    body = b"WEBP" + b"".join(chunks)
+    return b"RIFF" + len(body).to_bytes(4, "little") + body
 
 
 def _orientation_6_tiff_block() -> bytes:
@@ -380,7 +406,7 @@ class TestExifOrientationMatchesOpenCV:
         )
 
     @pytest.mark.parametrize("orientation", range(1, 9))
-    @pytest.mark.parametrize("fmt", ["PNG", "TIFF"])
+    @pytest.mark.parametrize("fmt", ["PNG", "TIFF", "WEBP"])
     def test_every_orientation_is_pixel_exact(self, fmt, orientation):
         pytest.importorskip("imagecodecs")
         cv2 = pytest.importorskip("cv2")
@@ -407,6 +433,38 @@ class TestExifOrientationMatchesOpenCV:
         decoded = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
         stored_shape = decoded.shape[:2] == _upright_blocks().shape[:2]
         assert stored_shape == (expected == 1)
+
+    @pytest.mark.parametrize(
+        "case,expected",
+        [
+            ("before_image", 6),
+            ("first_of_two", 6),
+            ("flag_cleared", 1),
+            ("simple_format", 1),
+            ("exif_prefix", 1),
+            ("beyond_riff", 1),
+        ],
+    )
+    def test_webp_exif_chunk_placement_and_validity(self, case, expected):
+        """libwebp lists EXIF only in a flagged extended file, inside the RIFF."""
+        pytest.importorskip("imagecodecs")
+        cv2 = pytest.importorskip("cv2")
+        tiff = _orientation_6_tiff_block()
+        if case == "before_image":
+            data = _webp_with_exif_chunks(tiff, before_image=True)
+        elif case == "first_of_two":
+            data = _webp_with_exif_chunks(tiff, _orientation_tiff_block(3, "II"))
+        elif case == "flag_cleared":
+            data = _webp_with_exif_chunks(tiff, vp8x_flags=0)
+        elif case == "simple_format":
+            data = _webp_with_exif_chunks(tiff, vp8x_flags=None)
+        elif case == "exif_prefix":
+            data = _webp_with_exif_chunks(b"Exif\x00\x00" + tiff)
+        else:
+            data = _webp_with_exif_chunks() + _riff_chunk(b"EXIF", tiff)
+        assert exif_orientation(data) == expected
+        decoded = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+        np.testing.assert_array_equal(make_decoder("imagecodecs")(data), decoded)
 
     def test_decoded_dims_ignores_pillow_tiff_swap(self):
         """Pillow reports TIFF size already swapped; the stored size is used."""
@@ -2181,6 +2239,22 @@ class TestResetExifOrientation:
         assert exif_orientation(result) == 1
         assert sum(a != b for a, b in zip(data, result)) == 1
 
+    def test_webp_is_reset_and_decodes_as_stored(self):
+        from inference_model_manager.backends.decode import reset_exif_orientation
+
+        cv2 = pytest.importorskip("cv2")
+        data = _encode_with_orientation("WEBP", 6)
+        assert exif_orientation(data) == 6
+
+        result = reset_exif_orientation(data)
+
+        assert exif_orientation(result) == 1
+        as_stored = cv2.imdecode(
+            np.frombuffer(data, np.uint8),
+            cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION,
+        )
+        np.testing.assert_array_equal(make_decoder("imagecodecs")(result), as_stored)
+
     def test_unoriented_inputs_are_returned_unchanged(self, jpeg_bytes, png_bytes):
         from inference_model_manager.backends.decode import reset_exif_orientation
 
@@ -2193,7 +2267,6 @@ class TestResetExifOrientation:
             png_bytes,
             b"",
             b"not an image",
-            _encode_with_orientation("WEBP", 6),
             _jpeg_with_orientation(_upright_blocks(), 1),
             _png_with_exif_chunk(b"Exif\x00\x00" + tiff),
             bad_crc,

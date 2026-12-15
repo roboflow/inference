@@ -4,6 +4,8 @@ This is the canonical changelog for the `streamvision` package.
 
 ## Unreleased
 
+## `0.2.2`
+
 ### Added
 
 - Python 3.14 support: `requires-python` is now `>=3.11,<3.15`.
