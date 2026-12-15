@@ -1,4 +1,6 @@
 import json
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from unittest.mock import MagicMock, call, patch
 
 import pytest
@@ -167,6 +169,28 @@ def test_generate_s3_key_produces_unique_keys() -> None:
 
     # Timestamps include microseconds so two sequential calls should differ
     assert key1 != key2
+
+
+@patch("roboflow_workflows.core_steps.common.utils._last_unique_timestamp", None)
+@patch("roboflow_workflows.core_steps.sinks.s3.v1.datetime")
+def test_generate_s3_key_produces_unique_keys_when_clock_does_not_advance(
+    datetime_mock: MagicMock,
+) -> None:
+    datetime_mock.now.return_value = datetime(2026, 1, 1, 23, 59, 59, 999999)
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        futures = [
+            executor.submit(
+                generate_s3_key, s3_prefix="", file_name_prefix="run", file_type="csv"
+            )
+            for _ in range(3)
+        ]
+
+    assert sorted(future.result() for future in futures) == [
+        "run_2026_01_01_23_59_59_999999.csv",
+        "run_2026_01_02_00_00_00_000000.csv",
+        "run_2026_01_02_00_00_00_000001.csv",
+    ]
 
 
 # ---------------------------------------------------------------------------
