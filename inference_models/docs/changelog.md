@@ -93,8 +93,7 @@
 
 - SAM image embedding cache keys now include the image shape and dtype, so two
   images with the same bytes but different shapes no longer share cached
-  embeddings. The module-level `hash_function` helper in
-  `inference_models.models.sam.sam_torch` is removed.
+  embeddings.
 
 ## `0.43.0`
 

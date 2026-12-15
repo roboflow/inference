@@ -452,6 +452,10 @@ def compute_image_hash(image: Union[torch.Tensor, np.ndarray]) -> str:
     return digest.hexdigest()
 
 
+def hash_function(value: Union[str, bytes]) -> str:
+    return hashlib.sha1(value).hexdigest()
+
+
 def maybe_wrap_in_list(value: Optional[Union[T, List[T]]]) -> Optional[List[T]]:
     if value is None:
         return None
