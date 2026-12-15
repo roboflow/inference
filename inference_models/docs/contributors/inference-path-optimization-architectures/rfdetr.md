@@ -3,12 +3,12 @@
 Read the shared
 [Inference-Path Optimization Architecture](../inference-path-optimization-architecture.md)
 first. This document maps that reusable architecture to RF-DETR object detection
-on TensorRT, Torch and ONNX. The diagrams below show the TensorRT implementation;
-Torch/ONNX use the same selection and readiness contracts through `backend_path.py`
+on TensorRT, Torch, ONNX and ExecuTorch. The diagrams below show the TensorRT implementation;
+Torch, ONNX and ExecuTorch use the same selection and readiness contracts through `backend_path.py`
 and `backend_stages.py`, preserving their own forward and postprocessing callbacks.
 Instance segmentation is not migrated yet.
 
-All three backend loaders accept the canonical `execution_plan` argument as a
+All four backend loaders accept the canonical `execution_plan` argument as a
 typed `RFDetrExecutionPlan` or its serialized mapping. Torch checkpoint loading
 uses the same contract. The deprecated `rfdetr_execution_plan` alias warns and
 cannot accompany a non-`None` canonical argument; explicit plans override the
@@ -37,7 +37,7 @@ validates every fallback, detects cycles and respects the execution plan's separ
 compatibility and runtime-failure fallback flags. Reasons remain visible in
 runtime selection metadata. Postprocessor resolution is unchanged.
 
-Torch/ONNX register only `base` for the four non-preprocessing stages. In composed
+Torch, ONNX and ExecuTorch register only `base` for the four non-preprocessing stages. In composed
 CUDA execution, preprocessing records readiness for the exact returned tensor;
 the backend consumer stream waits on it and records allocator ownership. Public
 standalone preprocessing synchronizes before returning. CPU paths require no CUDA

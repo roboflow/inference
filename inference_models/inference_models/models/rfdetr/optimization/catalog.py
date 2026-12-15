@@ -87,7 +87,7 @@ def build_rfdetr_implementation_registry(
 
     Args:
         device (torch.device): Target selected for the model.
-        backend (str): Object-detection backend: trt, torch or onnx.
+        backend (str): Object-detection backend: trt, torch, onnx or executorch.
 
     Returns:
         Registry containing every available preprocessing and postprocessing choice.

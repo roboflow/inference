@@ -54,7 +54,7 @@ an explicit `positional_encoding_size`.
 
 ## Supported Backends
 
-For the composable five-stage Torch, ONNX and TensorRT execution-plan architecture, see
+For the composable five-stage Torch, ONNX, TensorRT and ExecuTorch execution-plan architecture, see
 [Current RF-DETR Inference-Path Optimization Integration](../contributors/inference-path-optimization-architectures/rfdetr.md).
 
 | Backend | Extras Required |
@@ -63,6 +63,7 @@ For the composable five-stage Torch, ONNX and TensorRT execution-plan architectu
 | `onnx` | `onnx-cpu`, `onnx-cu12`, `onnx-cu118`, `onnx-jp6-cu126` |
 | `trt` | `trt10` |
 | `coreml` | `coreml` (macOS 13+ on Apple Silicon) |
+| `executorch` | none; see [Backends](../getting-started/backends.md#executorch) |
 
 ## Roboflow Platform Compatibility
 
@@ -85,6 +86,7 @@ Install with one of the following extras depending on your backend:
 - **ONNX**: `onnx-cpu`, `onnx-cu12`
 - **TensorRT**: `trt10` (requires CUDA 12.x)
 - **Core ML**: `coreml` (macOS 13+ on Apple Silicon)
+- **ExecuTorch**: no extra; see [Backends](../getting-started/backends.md#executorch)
 
 ## Usage Example
 
