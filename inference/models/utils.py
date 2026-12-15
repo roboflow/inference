@@ -1562,6 +1562,15 @@ if USE_INFERENCE_MODELS:
 
         ROBOFLOW_MODEL_TYPES[("vlm", "glm-ocr")] = InferenceModelsGLMOCRAdapter
 
+    # FastPlateOCR is inference_models-only (no legacy implementation), so we
+    # add the registry's (taskType, modelArchitecture) entry directly.
+    _FastPlateOCRModelClass = _LazyModelClass(
+        "inference.models.fast_plate_ocr.fast_plate_ocr_inference_models:"
+        "InferenceModelsFastPlateOCRAdapter"
+    )
+
+    ROBOFLOW_MODEL_TYPES[("text-only-ocr", "fast-plate-ocr")] = _FastPlateOCRModelClass
+
     # Pretrained image embedding backbones are inference_models-only (no legacy
     # implementation), so we add entries directly.
     if CORE_MODEL_PRETRAINED_IMAGE_EMBEDDINGS_ENABLED:

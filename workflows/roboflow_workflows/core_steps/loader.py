@@ -580,6 +580,9 @@ else:
         Florence2BlockV2,
     )
 
+from roboflow_workflows.core_steps.models.foundation.fast_plate_ocr.v1 import (
+    FastPlateOCRBlockV1,
+)
 from roboflow_workflows.core_steps.models.foundation.gaze.v1 import GazeBlockV1
 from roboflow_workflows.core_steps.models.foundation.glm_ocr.v1 import GLMOCRBlockV1
 from roboflow_workflows.core_steps.models.foundation.google_gemini.v1 import (
@@ -2184,6 +2187,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         GLMOCRBlockV1,
         EasyOCRBlockV1,
         PPOCRBlockV1,
+        FastPlateOCRBlockV1,
         QRCodeGeneratorBlockV1,
         DetectionsCombineBlockV1,
         MaskAreaMeasurementBlockV1,

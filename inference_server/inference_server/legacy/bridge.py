@@ -40,6 +40,7 @@ from inference_server.framework.model_stat import (
 from inference_server.gateway import (
     ModelManagerGateway,
     ReloadAfterEvictionError,
+    is_loading_model_entry,
     loaded_model_entries,
 )
 from inference_server.hosted.assume_identity import enforce_credits_verification
@@ -433,6 +434,7 @@ _TASK_TYPE_BY_MRO = {
     "PassthroughModel": "passthrough",
     "OpenVocabularyObjectDetectionModel": "open-vocabulary-object-detection",
     "GroundingDinoForObjectDetectionTorch": "open-vocabulary-object-detection",
+    "ObjectDetectionModelWithOrientedBoxes": "oriented-object-detection",
     "InstanceSegmentationModel": "instance-segmentation",
     "YOLOv5ForInstanceSegmentationOnnx": "instance-segmentation",
     "YOLOv5ForInstanceSegmentationTRT": "instance-segmentation",
@@ -499,6 +501,8 @@ _DEFAULT_ACTION_BY_TASK_TYPE = {
     "embedding": "embed_images",
     "interactive-instance-segmentation": "embed",
 }
+
+_REGISTRY_TASK_TYPE_ALIASES = {"obb-detection": "oriented-object-detection"}
 
 
 def is_pretrained_image_embedding_model(model_id: str) -> bool:
@@ -1524,7 +1528,7 @@ def _ensure_model_supported_on_this_deployment(
 def _apply_stat(route: Route, stat: Optional[ModelStat]) -> None:
     if stat is None:
         return
-    route.task_type = stat.task_type
+    route.task_type = _REGISTRY_TASK_TYPE_ALIASES.get(stat.task_type, stat.task_type)
     route.action = stat.default_action or route.action
     route.model_architecture = stat.model_architecture
     route.model_variant = stat.model_variant
@@ -1719,6 +1723,10 @@ def _duration_weights(
 
 
 def _apply_metadata(route: Route, entry: dict) -> None:
+    if is_loading_model_entry(entry):
+        route.metadata_ts = 0.0
+        return
+
     route.actions = set(entry.get("actions") or {})
     route.class_names = entry.get("class_names")
     route.key_points_classes = entry.get("key_points_classes")
