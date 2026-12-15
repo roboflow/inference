@@ -29,6 +29,7 @@ from inference.core.workflows.core_steps.models.foundation.segment_anything3_vid
 from inference.core.workflows.core_steps.models.foundation.segment_anything3_video.v1_tensor import (
     SegmentAnything3VideoBlockV1 as TensorSegmentAnything3VideoBlockV1,
 )
+from inference.core.workflows.errors import RuntimeInputError
 from inference.core.workflows.execution_engine.constants import CLASS_NAMES_KEY
 from inference.core.workflows.execution_engine.entities.base import (
     ImageParentMetadata,
@@ -1308,8 +1309,8 @@ def test_single_object_seeds_require_visual_mode(manifest_type, seed):
         ({"box": [5, 1, 7, 3]}, "box.*pixel"),
         ({"box": [-3, 1, -1, 3]}, "box.*pixel"),
         ({"box": [0, -2, 3, 0.5]}, "box.*pixel"),
-        ({"box": [0.1, 0.1, 0.5, 0.5]}, "box.*pixel"),
-        ({"box": [0, 0, 1, 1]}, "box.*pixel"),
+        ({"box": [0.1, 0.1, 0.5, 0.5]}, "box.*normalized"),
+        ({"box": [0, 0, 1, 1]}, "box.*normalized"),
         ({"mask": {"size": [3, 4], "counts": [12]}}, "mask.*foreground"),
         ({"mask": {"size": [3, 4], "counts": "<"}}, "mask.*foreground"),
     ],
@@ -1321,7 +1322,7 @@ def test_invalid_seed_precedes_model_load(block_factory, seed, error, monkeypatc
         block, "_get_model", lambda **_: pytest.fail("loaded tracker for invalid seed")
     )
 
-    with pytest.raises(ValueError, match=error):
+    with pytest.raises(RuntimeInputError, match=error):
         block.run(
             images=[_make_frame(shape=(3, 4, 3))],
             class_names=None,
@@ -1360,25 +1361,24 @@ def test_partial_box_and_points_reach_tracker_together(block_factory):
     "block_factory",
     [_make_visual_block_with_fake_model, _make_tensor_visual_block_with_fake_model],
 )
-def test_invalid_seed_preserves_active_stream(block_factory, monkeypatch):
+def test_rejected_seed_on_restart_drops_previous_stream(block_factory, monkeypatch):
     block, fake = block_factory()
-    decode = MagicMock(wraps=sv.rle_to_mask)
-    monkeypatch.setattr(sv, "rle_to_mask", decode)
     args = dict(
         class_names=None, model_id="sam3video", threshold=0, tracking_mode="visual"
     )
     seed = {"size": [3, 4], "counts": "435"}
 
     block.run(images=[_make_frame(frame_number=3, shape=(3, 4, 3))], mask=seed, **args)
-    # The bad rewind must leave the running session usable for frame 4.
-    with pytest.raises(ValueError, match="mask.*size.*frame"):
+    # The restarted stream has another resolution, so the seed no longer fits.
+    with pytest.raises(RuntimeInputError, match="mask.*size.*frame"):
         block.run(images=[_make_frame(frame_number=0)], mask=seed, **args)
+    assert "stream-0" not in block._visual_sessions
 
     with monkeypatch.context() as guard:
         guard.setattr(
             block, "_get_model", lambda **_: pytest.fail("invalid seed reached loader")
         )
-        with pytest.raises(ValueError, match="mask.*size.*frame"):
+        with pytest.raises(RuntimeInputError, match="mask.*size.*frame"):
             block.run(
                 images=[_make_frame(frame_number=4)],
                 mask=seed,
@@ -1386,6 +1386,44 @@ def test_invalid_seed_preserves_active_stream(block_factory, monkeypatch):
                 **args,
             )
 
-    block.run(images=[_make_frame(frame_number=4)], mask=seed, **args)
-    assert [name for name, _ in fake.calls] == ["prompt", "track"]
-    decode.assert_called_once()
+    block.run(images=[_make_frame(frame_number=4, shape=(3, 4, 3))], mask=seed, **args)
+    assert [name for name, _ in fake.calls] == ["prompt", "prompt"]
+    assert [inputs["had_prior_state"] for _, inputs in fake.calls] == [False, False]
+
+
+@pytest.mark.parametrize(
+    "block_factory",
+    [_make_visual_block_with_fake_model, _make_tensor_visual_block_with_fake_model],
+    ids=["numpy", "tensor"],
+)
+@pytest.mark.parametrize(
+    "seed",
+    [{"points": [{"x": 10, "y": 12, "positive": True}]}, {"box": [10, 20, 80, 90]}],
+    ids=["points", "box"],
+)
+def test_failed_prompt_on_restart_does_not_track_previous_stream(
+    block_factory, seed, monkeypatch
+):
+    block, fake = block_factory()
+    args = dict(
+        class_names=None,
+        model_id="sam3video",
+        threshold=0,
+        tracking_mode="visual",
+        **seed,
+    )
+    for frame_number in (5, 6):
+        block.run(images=[_make_frame(frame_number=frame_number)], **args)
+
+    with monkeypatch.context() as failing:
+        failing.setattr(
+            fake, "prompt", MagicMock(side_effect=RuntimeError("tracker failed"))
+        )
+        with pytest.raises(RuntimeError, match="tracker failed"):
+            block.run(images=[_make_frame(frame_number=0)], **args)
+
+    # Frame 6 is not a rewind of the old session, so a kept session would track.
+    block.run(images=[_make_frame(frame_number=6)], **args)
+
+    assert [name for name, _ in fake.calls] == ["prompt", "track", "prompt"]
+    assert fake.calls[-1][1]["had_prior_state"] is False

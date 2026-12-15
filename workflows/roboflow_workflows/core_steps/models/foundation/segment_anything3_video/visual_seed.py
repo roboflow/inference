@@ -1,7 +1,8 @@
 """Single-object visual seeds shared by the NumPy and tensor SAM3 video blocks."""
 
 import re
-from typing import Annotated, Any, Optional, Union
+from contextlib import contextmanager
+from typing import Annotated, Any, Iterator, Optional, Union
 
 import supervision as sv
 from pydantic import AfterValidator, Field, StrictFloat, TypeAdapter
@@ -10,6 +11,7 @@ from roboflow_workflows.core_steps.models.foundation.segment_anything_common.str
     VideoSessionBookkeeping,
     decide_prompt_vs_track,
 )
+from roboflow_workflows.errors import RuntimeInputError
 from roboflow_workflows.execution_engine.entities.base import WorkflowImageData
 from roboflow_workflows.execution_engine.entities.types import (
     DICTIONARY_KIND,
@@ -110,27 +112,50 @@ def _prepare_visual_frame(
     session: Optional[VideoSessionBookkeeping],
     prompt_mode: PromptMode,
     prompt_interval: int,
-    has_other_prompts: bool,
-    box: Optional[list[float]],
-    mask: Optional[dict],
-) -> tuple[VideoSessionBookkeeping, Optional[dict]]:
-    """Return the session and prompt kwargs. None means this frame consumes no prompt."""
+    has_prompts: bool,
+) -> tuple[VideoSessionBookkeeping, bool]:
+    """Return the session for this frame and whether the frame consumes a prompt.
+
+    A new session object means the stored one is stale: the caller must drop it
+    before it validates the seed or prompts the tracker.
+    """
     session = session or VideoSessionBookkeeping()
     reset, prompt = decide_prompt_vs_track(
         session=session,
         frame_number=image.video_metadata.frame_number or 0,
         prompt_mode=prompt_mode,
         prompt_interval=prompt_interval,
-        has_prompts=has_other_prompts or box is not None or mask is not None,
+        has_prompts=has_prompts,
     )
-    kwargs = _single_object_prompt(box=box, mask=mask, image=image) if prompt else None
     if reset:
         session = VideoSessionBookkeeping()
 
-    return session, kwargs
+    return session, prompt
+
+
+@contextmanager
+def _seed_input_errors() -> Iterator[None]:
+    """Report a ValueError about a seed the caller supplied as a runtime input error."""
+    try:
+        yield
+    except ValueError as error:
+        # RuntimeInputError passes through the executor unwrapped: servers answer 400.
+        raise RuntimeInputError(
+            public_message=f"Invalid SAM3 video seed: {error}",
+            context="workflow_execution | step_execution",
+            inner_error=error,
+        ) from error
 
 
 def _single_object_prompt(*, box, mask, image: WorkflowImageData) -> dict:
+    """Return the tracker kwargs for a box or mask seed checked against this frame."""
+    with _seed_input_errors():
+        kwargs = _frame_checked_seed(box=box, mask=mask, image=image)
+
+    return kwargs
+
+
+def _frame_checked_seed(*, box, mask, image: WorkflowImageData) -> dict:
     if box is not None:
         box = _BOX_ADAPTER.validate_python(box)
         x1, y1, x2, y2 = box

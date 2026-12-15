@@ -287,7 +287,8 @@ def test_single_mask_conditions_one_object():
         ({"mask": np.zeros((32, 48), dtype=bool)}, "foreground"),
         ({"box": [10, 2, 1, 12]}, "x1 < x2"),
         ({"box": [1, 2, np.inf, 12]}, "finite"),
-        ({"box": [0, 0, 0.5, 1]}, "pixel"),
+        ({"box": [0, 0, 0.5, 1]}, "normalized"),
+        ({"box": [0, 0, 1, 1]}, "normalized"),
         ({"box": [50, 2, 52, 12]}, "pixel"),
         *[
             ({"mask": np.ones((32, 48), dtype=bool), **other}, "mask cannot")

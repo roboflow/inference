@@ -36,6 +36,8 @@ from roboflow_workflows.core_steps.models.foundation.segment_anything3_video.vis
     BoxInput,
     MaskInput,
     _prepare_visual_frame,
+    _seed_input_errors,
+    _single_object_prompt,
     _validate_single_object_seed,
 )
 from roboflow_workflows.core_steps.models.foundation.segment_anything_common.streaming_video import (
@@ -516,14 +518,15 @@ class SegmentAnything3VideoBlockV1(WorkflowBlock):
         if self._step_execution_mode is not StepExecutionMode.LOCAL:
             raise NotImplementedError(self._REMOTE_EXECUTION_NOT_SUPPORTED_MESSAGE)
 
-        _validate_single_object_seed(
-            tracking_mode=tracking_mode,
-            prompt_mode=prompt_mode,
-            box=box,
-            mask=mask,
-            boxes=boxes,
-            points=points,
-        )
+        with _seed_input_errors():
+            _validate_single_object_seed(
+                tracking_mode=tracking_mode,
+                prompt_mode=prompt_mode,
+                box=box,
+                mask=mask,
+                boxes=boxes,
+                points=points,
+            )
         # The observer reads `model_id` off the tracked call, so the
         # dispatch happens out here where the mode-dependent model is picked.
         selected_model_id = model_id if tracking_mode == "concept" else visual_model_id
@@ -701,20 +704,29 @@ class SegmentAnything3VideoBlockV1(WorkflowBlock):
             metadata = single_image.video_metadata
             video_id = metadata.video_identifier
             frame_number = metadata.frame_number or 0
-            session = (
+            stored_session = (
                 self._visual_sessions.get(video_id)
                 if self._current_model_id == model_id
                 else None
             )
-            session, prompt_kwargs = _prepare_visual_frame(
+            session, should_prompt = _prepare_visual_frame(
                 single_image,
-                session=session,
+                session=stored_session,
                 prompt_mode=prompt_mode,
                 prompt_interval=prompt_interval,
-                has_other_prompts=bool(point_prompts)
-                or (boxes_for_image is not None and len(boxes_for_image) > 0),
-                box=box,
-                mask=mask,
+                has_prompts=bool(point_prompts)
+                or (boxes_for_image is not None and len(boxes_for_image) > 0)
+                or box is not None
+                or mask is not None,
+            )
+            if session is not stored_session:
+                # A restart that fails below must not leave the previous
+                # stream's memory for later frames to track from.
+                self._visual_sessions.pop(video_id, None)
+            prompt_kwargs = (
+                _single_object_prompt(box=box, mask=mask, image=single_image)
+                if should_prompt
+                else None
             )
             model = self._get_model(model_id=model_id)
             if prompt_kwargs is not None:
