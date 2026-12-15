@@ -39,6 +39,14 @@ SAMPLING = {
     "mode": "sliding_window",
     "max_frames": None,
 }
+DENSE_CLIPS = {
+    "clip_frames": 16,
+    "stride_frames": 4,
+    "frame_side": 224,
+    "resize": "pil_bilinear",
+    "max_clips": 4096,
+    "clips_per_batch": 2,
+}
 PLANNED_WINDOWS = [(0, 5), (10, 15), (20, 24)]
 IMAGE_ERROR_PREFIX = "Could not load input image. Cause: "
 
@@ -76,11 +84,13 @@ class FakeBridge:
     def __init__(self, segments):
         self._segments = segments
         self.calls = []
+        self.monitoring = []
 
     async def infer_params_only(
         self, route, api_key, action, params, *, model_monitoring=True
     ):
         self.calls.append((action, params))
+        self.monitoring.append(model_monitoring)
         if callable(self._segments):
             return self._segments(action, params)
         return self._segments
@@ -500,3 +510,101 @@ class TestBase64Preparation:
 
         assert set(threads) == {"decode", "write"}
         assert all(thread is not loop_thread for thread in threads.values())
+
+
+@pytest.mark.asyncio
+async def test_dense_clip_detector_sees_all_clips_before_producing_instances(tmp_path):
+    path = write_clip(tmp_path / "dense.mp4")
+    sampling = {**SAMPLING, "mode": "whole_video", "dense_clips": DENSE_CLIPS}
+
+    def predict(action, params):
+        if action == "encode_clips":
+            count = len(params["clips"])
+            assert 1 <= count <= 2
+            return np.zeros((count, 768), dtype=np.float16)
+        assert action == "localize"
+        assert params["features"].shape == (3, 768)
+        assert len(params["edges"]) == 26
+        return [
+            ModelPrediction(3, 12, "wave", 0.9),
+            ModelPrediction(9, 18, "wave", 0.8),
+        ]
+
+    bridge = FakeBridge(predict)
+    response = await classify_video(
+        action_route(sampling),
+        None,
+        bridge,
+        video_type="base64",
+        video_value=clip_base64(path),
+        class_filter=None,
+        model_monitoring=False,
+    )
+    assert not any(bridge.monitoring)
+    assert [action for action, _ in bridge.calls] == [
+        "encode_clips",
+        "encode_clips",
+        "localize",
+    ]
+    assert response.frame_count == 25
+    assert response.windows_classified == 1
+    assert [(s.start_frame_idx, s.end_frame_idx) for s in response.timeline] == [
+        (3, 12),
+        (9, 18),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_dense_clip_video_over_the_clip_limit_is_refused(tmp_path):
+    path = write_clip(tmp_path / "dense.mp4")
+    sampling = {
+        **SAMPLING,
+        "mode": "whole_video",
+        "dense_clips": {**DENSE_CLIPS, "max_clips": 2},
+    }
+    bridge = FakeBridge(lambda action, params: np.zeros((2, 768), dtype=np.float16))
+
+    with pytest.raises(LegacyHTTPError) as raised:
+        await classify_video(
+            action_route(sampling),
+            None,
+            bridge,
+            video_type="base64",
+            video_value=clip_base64(path),
+            class_filter=None,
+        )
+
+    assert raised.value.status_code == 413
+    assert "localize" not in [action for action, _ in bridge.calls]
+
+
+@pytest.mark.parametrize("angle", [-90, 0, 90, 180])
+def test_file_reader_applies_display_rotation_once(angle):
+    import av
+
+    from inference_models.models.base.action_recognition import DenseClipSampling
+    from inference_models.models.common.video_clips import open_dense_clip_video
+
+    assets = (
+        Path(__file__).resolve().parents[4]
+        / "stream_vision/tests/unit_tests/camera/assets/display_rotation"
+    )
+    name = {
+        -90: "rotation_minus_90.mp4",
+        0: "no_rotation.mp4",
+        90: "rotation_90.mp4",
+        180: "rotation_180.mp4",
+    }[angle]
+    # These fixtures have the same encoded frames and timestamps. Only the display matrix differs.
+    with av.open(str(assets / "no_rotation.mp4")) as reference:
+        expected = [
+            (
+                float(f.pts * f.time_base),
+                np.rot90(f.to_ndarray(format="rgb24"), angle // 90),
+            )
+            for f in reference.decode(video=0)
+        ]
+    with open_dense_clip_video(str(assets / name), sampling=DenseClipSampling(**DENSE_CLIPS)) as (_, frames):
+        for (pts, rgb), (reference_pts, upright) in zip(frames, expected, strict=True):
+            assert pts == reference_pts
+            np.testing.assert_array_equal(rgb, upright)

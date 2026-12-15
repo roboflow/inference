@@ -21,6 +21,27 @@ class ActionRecognitionPrediction:
     end_exclusive: bool = False
 
 
+@dataclass(frozen=True)
+class VideoFilePredictions:
+    """What a model that reads a whole file found in it.
+
+    The model decodes the file itself, so it also reports what it decoded:
+    callers have no probe of their own to compare against.
+
+    Attributes:
+        predictions: Spans in source-frame indices, inclusive at both ends.
+        source_fps: Average frame rate the container declares.
+        frame_count: Frames actually decoded.
+        windows_classified: Passes that produced predictions, which is zero
+            for a file too short to hold one clip.
+    """
+
+    predictions: List[ActionRecognitionPrediction]
+    source_fps: float
+    frame_count: int
+    windows_classified: int
+
+
 SLIDING_WINDOW_MODE = "sliding_window"
 WHOLE_VIDEO_MODE = "whole_video"
 _MICROSECONDS = 1_000_000
@@ -43,6 +64,40 @@ UNTRAINED_MAX_FRAMES = 76
 # with the pixels: four times the tokens of 1080p, over every sampled frame.
 # NVIDIA's demo clips are 720p and 1080p and are unchanged by this.
 UNTRAINED_MAX_FRAME_SIDE = 1920
+
+DENSE_CLIP_RESIZE_METHODS = ("tensor_bilinear_noaa", "pil_bilinear")
+
+
+@dataclass(frozen=True)
+class DenseClipSampling:
+    """Overlapping clips cut from a finite video.
+
+    Without ``sample_fps``, the encoder reads every frame in order. With a
+    rate, it reads one frame per sampling time. Window length and spacing
+    count those sampled frames. A trailing partial window is discarded.
+
+    ``frame_side`` is the square side each frame is stretched to and
+    ``resize`` names the interpolation training used, one of
+    ``DENSE_CLIP_RESIZE_METHODS``.
+
+    ``max_clips`` bounds the clips one video may produce and
+    ``clips_per_batch`` the clips one encoder call accepts. Both are the
+    model's limits, so a caller that decodes on the model's behalf honours
+    them without knowing the model.
+    """
+
+    clip_frames: int
+    stride_frames: int
+    frame_side: int
+    resize: str
+    max_clips: int
+    clips_per_batch: int = 1
+    sample_fps: Optional[float] = None
+
+    @property
+    def max_frames(self) -> int:
+        """The most frames the encoder input may hold after sampling."""
+        return self.clip_frames + self.max_clips * self.stride_frames - 1
 
 
 @dataclass(frozen=True)
@@ -84,6 +139,11 @@ class VideoSampling:
     ``sample_fps`` however long it runs. The processor pools frames to its own
     token budget, so an unbounded count costs decode time and host memory
     rather than accelerator memory.
+
+    ``dense_clips`` is set by a model that reads a finite file on its native
+    frame grid rather than sampling it. The window fields above then describe
+    nothing, ``plan_windows`` refuses the contract, and the video goes through
+    ``ActionRecognitionModel.infer_video`` or the dense clip reader instead.
     """
 
     window_seconds: float = 16.0
@@ -97,6 +157,14 @@ class VideoSampling:
     fixed_sample_fps: bool = False
     requires_regular_sampling: bool = False
     max_sample_lateness_seconds: float = 0.0
+    dense_clips: Optional[DenseClipSampling] = None
+
+    def __post_init__(self) -> None:
+        # The contract crosses process boundaries as a plain dict.
+        if isinstance(self.dense_clips, dict):
+            object.__setattr__(
+                self, "dense_clips", DenseClipSampling(**self.dense_clips)
+            )
 
 
 FrameStorageTransform = Callable[
@@ -134,7 +202,6 @@ class ActionRecognitionContract:
 
 
 class ActionRecognitionModel(ABC):
-
     span_semantics = "instances"
     confidence_threshold = None
     supports_confidence: bool = False
@@ -197,6 +264,45 @@ class ActionRecognitionModel(ABC):
     @property
     def video_sampling(self) -> VideoSampling:
         return VideoSampling()
+
+    def infer_video(
+        self,
+        path: str,
+        class_names: Optional[List[str]] = None,
+        confidence: Optional[Confidence] = None,
+        duration_limit_seconds: Optional[float] = None,
+        check_cancelled: Optional[Callable[[], None]] = None,
+        **kwargs,
+    ) -> VideoFilePredictions:
+        """Decode a local video file and return the actions found in all of it.
+
+        Only a model whose ``video_sampling`` declares ``dense_clips`` serves
+        this call. Every other model takes sampled windows through ``infer``.
+
+        Args:
+            path (str): Local video file.
+            class_names (Optional[List[str]]): Requested class filter.
+            confidence (Optional[Confidence]): Threshold, "best", or "default".
+            duration_limit_seconds (Optional[float]): Longest video to decode,
+                or None for no limit.
+            check_cancelled (Optional[Callable]): Raises when request work must stop.
+            **kwargs: Additional model-specific inference options.
+
+        Returns:
+            VideoFilePredictions: Spans in source-frame indices, with the
+            frame rate and frame count the model decoded.
+
+        Raises:
+            ModelImplementationNotFoundError: The model reads sampled windows.
+            VideoLimitError: The video exceeds a model or caller limit.
+        """
+        raise ModelImplementationNotFoundError(
+            message=(
+                f"{type(self).__name__} classifies sampled windows and cannot "
+                f"read a whole video file."
+            ),
+            help_url="https://inference-models.roboflow.com/errors/model-loading/#modelimplementationnotfounderror",
+        )
 
     @classmethod
     @abstractmethod
@@ -297,6 +403,12 @@ def plan_windows(
     spanning it, which is what training does. Under ``whole_video`` the clip is
     one sample.
     """
+    if sampling.dense_clips is not None:
+        raise ValueError(
+            "This model reads every frame of a finite video, so a clip cannot "
+            "be cut into sampled windows for it."
+        )
+
     if frame_count <= 0 or source_fps <= 0 or sampling.sample_fps <= 0:
         return []
     duration_us = int(round(frame_count / source_fps * _MICROSECONDS))

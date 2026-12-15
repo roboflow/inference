@@ -34,6 +34,7 @@ def test_vjepa_registry_respects_enablement(enabled) -> None:
 )
 def test_inference_models_registry_pairs_are_registered_in_outer_lookup() -> None:
     expected_pairs = {
+        ("action-recognition", "tridetplus-videomaev2-vitb"),
         ("classification", "resnet"),
         ("classification", "convnext"),
         ("multi-label-classification", "convnext"),

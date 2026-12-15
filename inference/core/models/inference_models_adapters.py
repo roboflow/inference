@@ -7,7 +7,7 @@ from inspect import Parameter, signature
 from io import BytesIO
 from threading import local
 from time import perf_counter
-from typing import Any, Deque, List, Optional, Tuple, Union
+from typing import Any, Deque, Dict, List, Optional, Tuple, Union
 from uuid import uuid4
 from weakref import finalize
 
@@ -2335,6 +2335,20 @@ class InferenceModelsActionRecognitionAdapter(Model):
             video_type=request.video.type, value=request.video.value
         ) as path, ExitStack() as cleanup:
             control.check()
+            # An inference-models release older than the field has no such model.
+            if getattr(sampling, "dense_clips", None) is not None:
+                return self._infer_from_video_file(
+                    path=path,
+                    request=request,
+                    control=control,
+                    result_budget=result_budget,
+                    started=started,
+                    class_filter=class_filter,
+                    id_vocabulary=id_vocabulary,
+                    threshold=threshold,
+                    per_class_thresholds=per_class_thresholds,
+                )
+
             source_fps, frame_count = probe_video(path=path)
             _ensure_clip_fits_the_duration_cap(
                 frame_count=frame_count, source_fps=source_fps
@@ -2491,6 +2505,122 @@ class InferenceModelsActionRecognitionAdapter(Model):
                 frame_count = decode_state.frame_count
             timeline.sort(key=lambda entry: (entry.start_frame_idx, entry.class_id))
             processing_time = perf_counter() - started
+        return self._build_response(
+            processing_time=processing_time,
+            timeline=timeline,
+            candidates=candidates,
+            source_fps=source_fps,
+            frame_count=frame_count,
+            windows_classified=windows_classified,
+            threshold=threshold,
+            per_class_thresholds=per_class_thresholds,
+            control=control,
+            result_budget=result_budget,
+        )
+
+    def _infer_from_video_file(
+        self,
+        *,
+        path: str,
+        request: ActionRecognitionInferenceRequest,
+        control: VideoProcessingControl,
+        result_budget: ActionRecognitionResultBudget,
+        started: float,
+        class_filter: Optional[List[str]],
+        id_vocabulary: Optional[List[str]],
+        threshold: Optional[float],
+        per_class_thresholds: Optional[Dict[str, float]],
+    ) -> ActionRecognitionInferenceResponse:
+        """Serve a model that reads the whole file rather than sampled windows.
+
+        The model decodes the clip itself, so nothing is probed or windowed
+        here and the model's spans already count the clip's frames. The
+        duration cap is passed down and enforced as the frames are decoded.
+        """
+        from inference_models.errors import VideoLimitError
+
+        try:
+            result = self._model.infer_video(
+                path=path,
+                class_names=class_filter,
+                confidence=(
+                    0.0
+                    if request.include_candidates
+                    else (
+                        "default" if request.confidence is None else request.confidence
+                    )
+                ),
+                duration_limit_seconds=(
+                    MAX_VIDEO_DURATION_SECONDS
+                    if MAX_VIDEO_DURATION_SECONDS >= 0
+                    else None
+                ),
+                check_cancelled=control.check,
+            )
+        except VideoLimitError as error:
+            raise PayloadTooLargeError(
+                message=str(error), public_message=str(error)
+            ) from error
+        control.check()
+        class_ids = (
+            {class_name: index for index, class_name in enumerate(id_vocabulary)}
+            if id_vocabulary is not None
+            else {}
+        )
+        predictions = [
+            ActionRecognitionPrediction(
+                class_id=class_ids.get(segment.class_name, -1),
+                class_name=segment.class_name,
+                confidence=segment.confidence,
+                start_frame_idx=segment.start_frame_idx,
+                end_frame_idx=segment.end_frame_idx,
+            )
+            for segment in result.predictions
+        ]
+        timeline = predictions
+        candidates = None
+        if request.include_candidates:
+            # Candidates were fetched unfiltered; the timeline keeps those at
+            # or above the threshold the request resolved to.
+            candidates = predictions
+            result_budget.add_candidates(candidates)
+            timeline = [
+                prediction
+                for prediction in candidates
+                if prediction.confidence
+                >= (
+                    per_class_thresholds[prediction.class_name]
+                    if per_class_thresholds is not None
+                    else threshold
+                )
+            ]
+        return self._build_response(
+            processing_time=perf_counter() - started,
+            timeline=timeline,
+            candidates=candidates,
+            source_fps=result.source_fps,
+            frame_count=result.frame_count,
+            windows_classified=result.windows_classified,
+            threshold=threshold,
+            per_class_thresholds=per_class_thresholds,
+            control=control,
+            result_budget=result_budget,
+        )
+
+    def _build_response(
+        self,
+        *,
+        processing_time: float,
+        timeline: List[ActionRecognitionPrediction],
+        candidates: Optional[List[ActionRecognitionPrediction]],
+        source_fps: float,
+        frame_count: int,
+        windows_classified: int,
+        threshold: Optional[float],
+        per_class_thresholds: Optional[Dict[str, float]],
+        control: VideoProcessingControl,
+        result_budget: ActionRecognitionResultBudget,
+    ) -> ActionRecognitionInferenceResponse:
         response = ActionRecognitionInferenceResponse(
             time=processing_time,
             timeline=timeline,

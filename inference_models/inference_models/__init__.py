@@ -51,6 +51,8 @@ from inference_models.models.base.action_recognition import (
     ActionRecognitionContract,
     ActionRecognitionModel,
     ActionRecognitionPrediction,
+    DenseClipSampling,
+    VideoFilePredictions,
     VideoSampling,
 )
 from inference_models.models.base.classification import (
