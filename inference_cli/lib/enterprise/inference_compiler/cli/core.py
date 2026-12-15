@@ -9,6 +9,10 @@ import typer
 from rich.console import Console
 
 from inference_cli.lib.container_adapter import get_image, pull_image
+from inference_cli.lib.enterprise.inference_compiler.core.model_checks.entities import (
+    is_image_url,
+    resolve_image_location,
+)
 from inference_cli.lib.enterprise.inference_compiler.errors import (
     InferenceCompilerError,
 )
@@ -348,8 +352,9 @@ def build_verification_volumes(
 ) -> Dict[str, Dict[str, str]]:
     """Mount the verification config and its local images into the container.
 
-    Each file is mounted read-only at its own absolute path, so the paths in
-    the config stay valid inside the container. Files under `/tmp` are skipped:
+    Each file is mounted read-only at its own absolute path. Relative image paths
+    are relative to the directory of the config file, on the host and in the
+    container alike (`resolve_image_location`), so both sides name the same file. Files under `/tmp` are skipped:
     `/tmp` is already mounted.
     """
     if verification_config_path is None:
@@ -358,9 +363,9 @@ def build_verification_volumes(
     with open(config_path) as config_file:
         images = json.load(config_file).get("images", [])
     local_paths = [config_path] + [
-        os.path.abspath(image)
+        resolve_image_location(location=image, config_path=config_path)
         for image in images
-        if isinstance(image, str) and not image.startswith(("http://", "https://"))
+        if isinstance(image, str) and not is_image_url(image)
     ]
     return {
         path: {"bind": path, "mode": "ro"}

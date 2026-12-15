@@ -23,6 +23,8 @@ from pydantic import BaseModel, ValidationError
 from inference_cli.lib.enterprise.inference_compiler.core.model_checks.entities import (
     ResultsVerificationConfig,
     VerificationReport,
+    is_image_url,
+    resolve_image_location,
 )
 from inference_cli.lib.enterprise.inference_compiler.core.model_checks.registry import (
     PredictionsVerifier,
@@ -51,12 +53,25 @@ class ResultsVerification:
 
 
 def load_results_verification_config(path: str) -> ResultsVerificationConfig:
+    """Read the config file. Local image paths come back absolute.
+
+    Relative paths are resolved against the directory of the config file, see
+    `resolve_image_location`.
+    """
     try:
-        return ResultsVerificationConfig.model_validate(read_json(path=path))
+        config = ResultsVerificationConfig.model_validate(read_json(path=path))
     except (OSError, ValueError, ValidationError) as error:
         raise VerificationConfigError(
             f"Could not read verification config '{path}': {error}"
         ) from error
+    return config.model_copy(
+        update={
+            "images": [
+                resolve_image_location(location=image, config_path=path)
+                for image in config.images
+            ]
+        }
+    )
 
 
 def prepare_results_verification(
@@ -97,7 +112,7 @@ def prepare_results_verification(
 def load_image(reference: str) -> np.ndarray:
     """Load an image, in BGR, from a URL or a local path."""
     try:
-        if reference.startswith(("http://", "https://")):
+        if is_image_url(reference):
             response = requests.get(reference, timeout=IMAGE_DOWNLOAD_TIMEOUT_SECONDS)
             response.raise_for_status()
             image = cv2.imdecode(

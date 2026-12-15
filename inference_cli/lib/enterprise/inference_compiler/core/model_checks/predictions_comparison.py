@@ -122,6 +122,11 @@ def compare_key_points(
         distances = np.linalg.norm(
             ref.keypoints_xy[i][visible] - comp.keypoints_xy[j][visible], axis=1
         )
+        if not np.isfinite(distances).all():
+            raise ModelVerificationError(
+                "A model returned key point coordinates that are not finite "
+                "(NaN or infinity) for a key point visible in the ONNX prediction."
+            )
         largest_distance = max(largest_distance, float(distances.max()))
     report.metrics.append(
         at_most(
@@ -140,6 +145,7 @@ def compare_classification(
 ) -> VerificationReport:
     """Compare per-image class confidence vectors of single-label classifiers."""
     _ensure_same_number_of_images(reference, compiled)
+    largest_difference = _largest_difference(reference, compiled)
     same_top_class = [
         int(np.argmax(ref)) == int(np.argmax(comp))
         for ref, comp in zip(reference, compiled)
@@ -153,7 +159,7 @@ def compare_classification(
             ),
             at_most(
                 "largest class confidence difference",
-                _largest_difference(reference, compiled),
+                largest_difference,
                 tolerance.max_confidence_difference,
             ),
         ]
@@ -213,17 +219,24 @@ def _match_all_images(
     """Match predictions of all images in both directions.
 
     Returns:
-        The matched (reference, compiled) pairs found in the reference ->
-        compiled direction, the number of confident predictions of both models
-        and the number of those that have a counterpart.
+        The matched (reference, compiled) pairs found in either direction, each
+        pair once; the number of confident predictions of both models; and the
+        number of those that have a counterpart.
+
+        A pair found only in the compiled -> reference direction is a confident
+        compiled prediction whose reference counterpart is below the confidence
+        margin. It must reach the confidence, mask and key point checks too.
     """
     _ensure_same_number_of_images(reference, compiled)
+    _ensure_finite_detections(reference, model_name="ONNX")
+    _ensure_finite_detections(compiled, model_name="compiled")
     pairs: List[MatchedPair] = []
     confident, matched = 0, 0
     for ref, comp in zip(reference, compiled):
         forward, forward_confident = _match(ref, comp, tolerance)
         backward, backward_confident = _match(comp, ref, tolerance)
-        pairs.extend((ref, comp, i, j) for i, j in forward)
+        image_pairs = dict.fromkeys(forward + [(i, j) for j, i in backward])
+        pairs.extend((ref, comp, i, j) for i, j in image_pairs)
         confident += forward_confident + backward_confident
         matched += len(forward) + len(backward)
     if confident == 0:
@@ -297,6 +310,8 @@ def _largest_difference(
             raise ModelVerificationError(
                 f"Class confidences differ in shape: {ref.shape} vs {comp.shape}"
             )
+        _ensure_finite(ref, what="class confidences", model_name="ONNX")
+        _ensure_finite(comp, what="class confidences", model_name="compiled")
         largest = max(largest, float(np.abs(ref - comp).max()))
     return largest
 
@@ -306,4 +321,30 @@ def _ensure_same_number_of_images(reference: list, compiled: list) -> None:
         raise ModelVerificationError(
             "Models returned predictions for a different number of images: "
             f"{len(reference)} vs {len(compiled)}"
+        )
+
+
+def _ensure_finite_detections(
+    detections: List[ImageDetections], model_name: str
+) -> None:
+    for image_detections in detections:
+        _ensure_finite(image_detections.xyxy, what="boxes", model_name=model_name)
+        _ensure_finite(
+            image_detections.confidence, what="confidences", model_name=model_name
+        )
+        if image_detections.keypoints_confidence is not None:
+            _ensure_finite(
+                image_detections.keypoints_confidence,
+                what="key point confidences",
+                model_name=model_name,
+            )
+
+
+def _ensure_finite(values: np.ndarray, what: str, model_name: str) -> None:
+    """Refuse NaN and infinity: `max()` and `>=` silently drop them, so a broken
+    model would otherwise report a difference of zero."""
+    if not np.isfinite(np.asarray(values, dtype=np.float64)).all():
+        raise ModelVerificationError(
+            f"The {model_name} model returned {what} that are not finite "
+            "(NaN or infinity) on the verification images."
         )

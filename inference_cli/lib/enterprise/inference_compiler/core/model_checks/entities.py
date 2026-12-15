@@ -6,6 +6,7 @@ expressed in the units of those predictions (IoU, confidence, pixels), and none
 of them has a default: the config file must state every one.
 """
 
+import os
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Literal
 
@@ -103,6 +104,25 @@ class SemanticSegmentationTolerance(StrictModel):
     )
 
 
+def is_image_url(location: str) -> bool:
+    return location.startswith(("http://", "https://"))
+
+
+def resolve_image_location(location: str, config_path: str) -> str:
+    """Return the URL unchanged, or the absolute path of a local image.
+
+    A relative path is relative to the directory of the config file, not to the
+    working directory. The host (which mounts the files into the compilation
+    container) and the container (which reads them) then agree on every path.
+    """
+    if is_image_url(location):
+        return location
+    config_directory = os.path.dirname(os.path.abspath(config_path))
+    return os.path.normpath(
+        os.path.join(config_directory, os.path.expanduser(location))
+    )
+
+
 class ResultsVerificationConfig(StrictModel):
     """Content of the JSON file passed with `--verification-config`.
 
@@ -113,7 +133,8 @@ class ResultsVerificationConfig(StrictModel):
 
     images: List[str] = Field(
         min_length=1,
-        description="URLs or local paths of the images to run both models on.",
+        description="URLs or local paths of the images to run both models on. "
+        "A relative path is relative to the directory of the config file.",
     )
     tolerances: Dict[Precision, Dict[str, Any]] = Field(
         description="Tolerance per compiled precision. Both `fp32` and `fp16` are required.",

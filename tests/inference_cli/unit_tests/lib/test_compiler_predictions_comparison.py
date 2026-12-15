@@ -244,3 +244,118 @@ def test_different_number_of_images_is_an_error() -> None:
                 min_top_class_agreement=1.0, max_confidence_difference=0.0
             ),
         )
+
+
+def test_pair_matched_only_from_the_compiled_side_reaches_the_confidence_check() -> (
+    None
+):
+    # given - the reference prediction is inside the margin (0.41 < 0.50), so the
+    # pair is found only when matching starts from the compiled prediction.
+    reference = detections([[0, 0, 100, 100]], [0], [0.41])
+    compiled = detections([[0, 0, 100, 100]], [0], [0.99])
+    tolerance = DetectionsTolerance(**{**TOLERANCE, "max_confidence_difference": 0.01})
+
+    # when
+    report = compare_detections([reference], [compiled], tolerance)
+
+    # then
+    difference = metrics(report)["largest confidence difference of matched predictions"]
+    assert difference.value == pytest.approx(0.58)
+    assert not report.passed
+
+
+def test_pair_matched_only_from_the_compiled_side_reaches_the_mask_check() -> None:
+    # given
+    reference_mask = np.zeros((1, 10, 10), dtype=bool)
+    reference_mask[0, :5] = True
+    compiled_mask = np.zeros((1, 10, 10), dtype=bool)
+    compiled_mask[0, 5:] = True
+    reference = detections([[0, 0, 100, 100]], [0], [0.41], masks=reference_mask)
+    compiled = detections([[0, 0, 100, 100]], [0], [0.99], masks=compiled_mask)
+    tolerance = InstanceSegmentationTolerance(
+        **{**TOLERANCE, "max_confidence_difference": 1.0}, min_mask_iou=0.9
+    )
+
+    # when
+    report = compare_instance_segmentation([reference], [compiled], tolerance)
+
+    # then
+    assert metrics(report)["lowest mask IoU of matched predictions"].value == 0.0
+    assert not report.passed
+
+
+def test_pair_matched_from_both_sides_is_compared_once() -> None:
+    # given
+    prediction = detections([[0, 0, 100, 100]], [0], [0.9])
+
+    # when
+    report = compare_detections(
+        [prediction], [prediction], DetectionsTolerance(**TOLERANCE)
+    )
+
+    # then - 2 confident predictions (one per model), both matched
+    assert metrics(report)["matched fraction of confident predictions"].value == 1.0
+    assert report.passed
+
+
+@pytest.mark.parametrize("bad_value", [np.nan, np.inf])
+def test_non_finite_class_confidence_is_an_error(bad_value: float) -> None:
+    # given - without the check `max(0.0, nan)` keeps 0.0 and hides the 0.49 error
+    reference = [np.array([0.5, 0.5])]
+    compiled = [np.array([bad_value, 0.99])]
+
+    # when / then
+    with pytest.raises(ModelVerificationError):
+        compare_classification(
+            reference,
+            compiled,
+            ClassificationTolerance(
+                min_top_class_agreement=0.0, max_confidence_difference=0.01
+            ),
+        )
+    with pytest.raises(ModelVerificationError):
+        compare_multi_label_classification(
+            reference,
+            compiled,
+            MultiLabelClassificationTolerance(max_confidence_difference=0.01),
+        )
+
+
+def test_non_finite_detection_confidence_is_an_error() -> None:
+    # given
+    reference = detections([[0, 0, 100, 100]], [0], [0.9])
+    compiled = detections([[0, 0, 100, 100]], [0], [np.nan])
+
+    # when / then
+    with pytest.raises(ModelVerificationError):
+        compare_detections([reference], [compiled], DetectionsTolerance(**TOLERANCE))
+
+
+def test_non_finite_key_point_of_a_visible_key_point_is_an_error() -> None:
+    # given
+    reference = detections(
+        [[0, 0, 100, 100]],
+        [0],
+        [0.9],
+        keypoints_xy=np.array([[[10.0, 10.0]]]),
+        keypoints_confidence=np.array([[0.9]]),
+    )
+    compiled = detections(
+        [[0, 0, 100, 100]],
+        [0],
+        [0.9],
+        keypoints_xy=np.array([[[np.nan, 10.0]]]),
+        keypoints_confidence=np.array([[0.9]]),
+    )
+
+    # when / then
+    with pytest.raises(ModelVerificationError):
+        compare_key_points(
+            [reference],
+            [compiled],
+            KeyPointsTolerance(
+                **TOLERANCE,
+                keypoint_confidence_threshold=0.5,
+                max_keypoint_distance_px=5.0,
+            ),
+        )

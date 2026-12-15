@@ -93,12 +93,20 @@ def test_float_casts_of_the_source_graph_produce_fp16(tmp_path) -> None:
     path = write_model_with_float_casts(tmp_path / "model.onnx")
 
     # when
-    converted = onnx.load_from_string(convert_onnx_to_fp16(onnx_path=path))
+    converted_bytes = convert_onnx_to_fp16(onnx_path=path)
 
-    # then - a graph mixing FP32 and FP16 inputs of one node fails the strict check
-    del converted.graph.value_info[:]
-    onnx.checker.check_model(converted, full_check=True)
-    onnx.shape_inference.infer_shapes(converted, strict_mode=True)
+    # then - the bytes handed to TensorRT pass the full check as they are: no node
+    # mixes FP32 and FP16 inputs and the type annotations match the graph
+    onnx.checker.check_model(converted_bytes, full_check=True)
+    converted = onnx.load_from_string(converted_bytes)
+    onnx.shape_inference.infer_shapes(converted, strict_mode=True, check_type=True)
+    annotated_types = {
+        value.name: value.type.tensor_type.elem_type
+        for value in converted.graph.value_info
+    }
+    assert annotated_types["input_float"] == TensorProto.FLOAT16
+    assert annotated_types["offsets_float"] == TensorProto.FLOAT16
+    assert TensorProto.DOUBLE not in annotated_types.values()
     source_casts = [
         node
         for node in converted.graph.node

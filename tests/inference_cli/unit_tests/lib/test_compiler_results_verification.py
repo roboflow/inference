@@ -322,3 +322,35 @@ def test_timing_cache_manager_does_not_upload_when_read_only() -> None:
 
     # then
     models_service_client.register_private_trt_timing_cache.assert_not_called()
+
+
+def test_relative_image_path_is_relative_to_the_config_file(
+    tmp_path, monkeypatch
+) -> None:
+    # given - the command runs from another directory than the config
+    config_directory = tmp_path / "configs"
+    (config_directory / "fixtures").mkdir(parents=True)
+    image = write_image(config_directory / "fixtures" / "cat.png")
+    config = write_config(
+        config_directory,
+        images=["fixtures/cat.png", "https://example.com/b.jpg"],
+        tolerances={"fp32": DETECTION_TOLERANCE, "fp16": DETECTION_TOLERANCE},
+    )
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    monkeypatch.setattr(cli_core, "CONTAINER_SHARED_DIRECTORY", "/no-such-dir/")
+
+    # when
+    volumes = build_verification_volumes(verification_config_path=config)
+    loaded = load_results_verification_config(path=config)
+    verification = prepare_results_verification(
+        config=loaded.model_copy(update={"images": loaded.images[:1]}),
+        model_architecture="yolov8",
+        task_type="object-detection",
+    )
+
+    # then - the host mounts exactly the file the reader opens
+    assert loaded.images == [image, "https://example.com/b.jpg"]
+    assert set(volumes) == {config, image}
+    assert verification.images[0].shape == (8, 8, 3)

@@ -66,6 +66,7 @@ def convert_onnx_to_fp16(onnx_path: str) -> bytes:
             logger.info(
                 "FP16 conversion clamped %d weight values to the FP16 range", clamped
             )
+        _refresh_type_annotations(converted)
         return converted.SerializeToString()
     except Exception as error:
         raise QuantizationNotSupportedError(
@@ -126,3 +127,28 @@ def _expose_float_casts_as_fp16(graph: onnx.GraphProto, names: Set[str]) -> int:
             _cast_target(node).i = onnx.TensorProto.FLOAT16
             exposed += 1
     return exposed
+
+
+def _refresh_type_annotations(model: onnx.ModelProto) -> None:
+    """Replace the type annotations of intermediate tensors (`value_info`).
+
+    The converter rewrites them for the graph it assumes, so the tensors behind
+    the hidden casts are annotated DOUBLE while they hold FP16. Annotations are
+    optional in ONNX: they are dropped and, when shape inference succeeds, written
+    again from the converted graph.
+    """
+    _clear_value_info(model.graph)
+    try:
+        inferred = onnx.shape_inference.infer_shapes(model)
+    except Exception as error:
+        # For example a model above the 2 GB protobuf limit. No annotations is valid.
+        logger.info("Type annotations of the FP16 graph were not rebuilt: %s", error)
+        return
+    model.graph.ClearField("value_info")
+    model.graph.value_info.extend(inferred.graph.value_info)
+
+
+def _clear_value_info(graph: onnx.GraphProto) -> None:
+    graph.ClearField("value_info")
+    for sub_graph in _sub_graphs(graph):
+        _clear_value_info(sub_graph)

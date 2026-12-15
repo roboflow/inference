@@ -103,7 +103,7 @@ Pass `--verification-config <file.json>` to compare every compiled engine with t
 }
 ```
 
-`images` are URLs or local paths. `tolerances` needs one object per compiled precision (`fp32` and `fp16`). No tolerance has a default: every field of the task's schema must be given. The values above are an example, not a recommendation.
+`images` are URLs or local paths. A relative path is relative to the directory of the config file, not to the working directory, so the same file works in Python mode and in container mode. `tolerances` needs one object per compiled precision (`fp32` and `fp16`). No tolerance has a default: every field of the task's schema must be given. The values above are an example, not a recommendation.
 
 | Task type | Tolerance fields |
 |---|---|
