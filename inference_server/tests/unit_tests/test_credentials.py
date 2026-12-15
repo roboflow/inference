@@ -1,11 +1,9 @@
-import logging
 from unittest import mock
 
 import pytest
 
 from inference_server import credentials
 from inference_server.credentials import (
-    any_secret_configured,
     primary_or_secondary_secret_matches,
     secret_matches_any,
 )
@@ -51,57 +49,60 @@ def test_secret_matches_any_stops_at_first_match_and_skips_unusable_candidates()
     assert compare_digest.call_count == 3
 
 
-@pytest.mark.parametrize(
-    "values,expected",
-    [
-        (("primary", "secondary"), True),
-        ((None, "secondary"), True),
-        (("primary", None), True),
-        ((None, ""), False),
-        (("", ""), False),
-        ((None, None), False),
-        ((), False),
-    ],
-)
-def test_any_secret_configured(values, expected):
-    assert any_secret_configured(*values) is expected
+def _warnings(logger):
+    return [call.args[0] % call.args[1:] for call in logger.warning.call_args_list]
 
 
-def test_secondary_match_is_logged_without_value_at_most_once_per_interval(caplog):
+def test_secondary_match_is_logged_without_value_at_most_once_per_interval():
     clock = [1000.0]
     with mock.patch.object(
         credentials.time, "monotonic", side_effect=lambda: clock[0]
-    ), caplog.at_level(logging.INFO, logger=credentials.__name__):
+    ), mock.patch.object(credentials, "logger") as logger:
         for _ in range(3):
             assert primary_or_secondary_secret_matches(
-                presented="secondary-value",
+                "secondary-value",
                 primary="primary-value",
                 secondary="secondary-value",
                 credential_name="SOME_CREDENTIAL",
             )
         clock[0] += credentials.SECONDARY_MATCH_LOG_INTERVAL_S
         assert primary_or_secondary_secret_matches(
-            presented="secondary-value",
+            "secondary-value",
             primary="primary-value",
             secondary="secondary-value",
             credential_name="SOME_CREDENTIAL",
         )
 
-    messages = [record.getMessage() for record in caplog.records]
-    assert len(messages) == 2
-    for message in messages:
-        assert "SOME_CREDENTIAL" in message
-        assert "secondary-value" not in message
-        assert "primary-value" not in message
+    assert (
+        _warnings(logger)
+        == ["Request matched the secondary value of SOME_CREDENTIAL."] * 2
+    )
+    logger.info.assert_not_called()
 
 
-def test_primary_match_is_not_logged(caplog):
-    with caplog.at_level(logging.INFO, logger=credentials.__name__):
+def test_primary_match_is_not_logged():
+    with mock.patch.object(credentials, "logger") as logger:
         assert primary_or_secondary_secret_matches(
-            presented="primary-value",
+            "primary-value",
             primary="primary-value",
             secondary="secondary-value",
             credential_name="SOME_CREDENTIAL",
         )
 
-    assert caplog.records == []
+    assert logger.method_calls == []
+
+
+def test_each_credential_name_has_its_own_log_interval():
+    with mock.patch.object(credentials, "logger") as logger:
+        for credential_name in ("FIRST_CREDENTIAL", "SECOND_CREDENTIAL"):
+            assert primary_or_secondary_secret_matches(
+                "secondary-value",
+                primary="primary-value",
+                secondary="secondary-value",
+                credential_name=credential_name,
+            )
+
+    assert _warnings(logger) == [
+        "Request matched the secondary value of FIRST_CREDENTIAL.",
+        "Request matched the secondary value of SECOND_CREDENTIAL.",
+    ]

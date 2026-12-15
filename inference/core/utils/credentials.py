@@ -35,13 +35,16 @@ def secret_matches_any(
     """
     if not isinstance(presented, str) or not presented:
         return None
+
     try:
         presented_bytes = presented.encode("utf-8")
     except UnicodeEncodeError:
         return None
+
     for index, candidate in enumerate(candidates):
         if not isinstance(candidate, str) or not candidate:
             continue
+
         try:
             candidate_bytes = candidate.encode("utf-8")
         except UnicodeEncodeError:
@@ -53,6 +56,7 @@ def secret_matches_any(
 
 def primary_or_secondary_secret_matches(
     presented: object,
+    *,
     primary: object,
     secondary: object,
     credential_name: str,
@@ -75,7 +79,9 @@ def primary_or_secondary_secret_matches(
     matched_index = secret_matches_any(presented, (primary, secondary))
     if matched_index == 1:
         _log_secondary_match(credential_name)
-    return matched_index is not None
+
+    matched = matched_index is not None
+    return matched
 
 
 def _log_secondary_match(credential_name: str) -> None:
@@ -87,5 +93,6 @@ def _log_secondary_match(credential_name: str) -> None:
             and now - last_logged < SECONDARY_MATCH_LOG_INTERVAL_S
         ):
             return
+
         _last_secondary_match_log[credential_name] = now
     logger.warning(f"Request matched the secondary value of {credential_name}.")

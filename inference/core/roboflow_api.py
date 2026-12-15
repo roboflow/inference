@@ -143,12 +143,13 @@ def service_secret_is_valid(service_secret: object) -> bool:
     ``ROBOFLOW_SERVICE_SECRET_SECONDARY`` are accepted.
     """
 
-    return primary_or_secondary_secret_matches(
-        presented=service_secret,
+    is_valid = primary_or_secondary_secret_matches(
+        service_secret,
         primary=ROBOFLOW_SERVICE_SECRET,
         secondary=ROBOFLOW_SERVICE_SECRET_SECONDARY,
         credential_name="ROBOFLOW_SERVICE_SECRET",
     )
+    return is_valid
 
 
 def workspace_id_is_valid(workspace_id: object) -> bool:

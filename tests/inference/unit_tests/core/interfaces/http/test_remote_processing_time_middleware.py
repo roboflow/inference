@@ -255,7 +255,6 @@ class TestApplyDurationMinimumContextVar:
         ("primary", None, "primary", True),
         ("primary", None, "secondary", False),
         ("primary", "", "", False),
-        (None, "secondary", "secondary", True),
         (None, "", "", False),
         ("", "", "", False),
     ],
@@ -292,3 +291,44 @@ def test_internal_header_is_verified_against_primary_or_secondary_secret(
     assert response.headers[INTERNAL_REMOTE_EXEC_REQ_VERIFIED_HEADER] == (
         "true" if expected_verified else "false"
     )
+
+
+@pytest.mark.parametrize(
+    "supplied_header,expected_warnings",
+    [
+        ("primary", []),
+        (
+            "secondary",
+            [
+                "Request matched the secondary value of ROBOFLOW_INTERNAL_SERVICE_SECRET."
+            ],
+        ),
+    ],
+)
+@patch(
+    f"{REQUEST_METRICS_MODULE}.WORKFLOWS_REMOTE_EXECUTION_TIME_FORWARDING",
+    True,
+)
+def test_internal_header_logs_only_secondary_matches(
+    monkeypatch, supplied_header: str, expected_warnings: list
+) -> None:
+    from inference.core.utils import credentials
+    from inference_sdk.config import INTERNAL_REMOTE_EXEC_REQ_HEADER
+
+    monkeypatch.setattr(credentials, "_last_secondary_match_log", {})
+    with patch(
+        f"{REQUEST_METRICS_MODULE}.ROBOFLOW_INTERNAL_SERVICE_SECRET", "primary"
+    ), patch(
+        f"{REQUEST_METRICS_MODULE}.ROBOFLOW_INTERNAL_SERVICE_SECRET_SECONDARY",
+        "secondary",
+    ), patch.object(
+        credentials, "logger"
+    ) as logger:
+        app = _create_app([Route("/infer", endpoint=_endpoint_read_duration_minimum)])
+        response = TestClient(app).get(
+            "/infer", headers={INTERNAL_REMOTE_EXEC_REQ_HEADER: supplied_header}
+        )
+
+    assert response.text == "False"
+    warnings = [call.args[0] for call in logger.warning.call_args_list]
+    assert warnings == expected_warnings

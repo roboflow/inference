@@ -101,7 +101,7 @@ class GCPServerlessMiddleware(BaseHTTPMiddleware):
         if apply_duration_minimum is not None:
             is_verified_internal = bool(INTERNAL_REMOTE_EXEC_REQ_HEADER) and (
                 primary_or_secondary_secret_matches(
-                    presented=request.headers.get(INTERNAL_REMOTE_EXEC_REQ_HEADER),
+                    request.headers.get(INTERNAL_REMOTE_EXEC_REQ_HEADER),
                     primary=ROBOFLOW_INTERNAL_SERVICE_SECRET,
                     secondary=ROBOFLOW_INTERNAL_SERVICE_SECRET_SECONDARY,
                     credential_name="ROBOFLOW_INTERNAL_SERVICE_SECRET",

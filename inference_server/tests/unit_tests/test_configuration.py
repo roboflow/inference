@@ -714,12 +714,17 @@ def test_secondary_secret_without_primary_stops_the_server(primary_name, primary
     "primary_name",
     ["ROBOFLOW_SERVICE_SECRET", "ROBOFLOW_INTERNAL_SERVICE_SECRET"],
 )
-def test_secondary_secret_with_primary_is_accepted(primary_name):
-    env = {
-        **os.environ,
-        primary_name: "primary-value",
-        f"{primary_name}_SECONDARY": "secondary-value",
-    }
+@pytest.mark.parametrize(
+    "primary_value,secondary_value",
+    [("primary-value", "secondary-value"), (None, ""), ("", "")],
+)
+def test_secondary_secret_with_primary_or_empty_is_accepted(
+    primary_name, primary_value, secondary_value
+):
+    env = {key: value for key, value in os.environ.items() if key != primary_name}
+    if primary_value is not None:
+        env[primary_name] = primary_value
+    env[f"{primary_name}_SECONDARY"] = secondary_value
 
     result = subprocess.run(
         [sys.executable, "-c", "import inference_server.configuration"],

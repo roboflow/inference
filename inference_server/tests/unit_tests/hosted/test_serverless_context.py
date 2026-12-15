@@ -1,6 +1,7 @@
 import importlib
 import json
 import re
+from unittest import mock
 
 import pytest
 from fastapi import FastAPI, HTTPException, Request
@@ -13,7 +14,7 @@ from inference_sdk.config import (
     execution_id,
     remote_processing_times,
 )
-from inference_server import configuration
+from inference_server import configuration, credentials
 from inference_server.hosted import serverless_auth
 from inference_server.hosted.serverless_auth import AuthorizationCacheEntry
 from inference_server.hosted.serverless_context import ServerlessContextMiddleware
@@ -202,7 +203,6 @@ def test_nothing_is_verified_without_a_configured_secret(monkeypatch, client, se
         (SECRET, None, SECRET, True),
         (SECRET, None, "internal-secret-2", False),
         (SECRET, "", "", False),
-        (None, "internal-secret-2", "internal-secret-2", True),
         (None, "", "", False),
         ("", "", "", False),
     ],
@@ -427,3 +427,35 @@ def test_app_under_gcp_serverless_adds_the_headers_to_every_route(
     assert response.headers.get_list(EXECUTION_HEADER) == ["exec-5"]
     assert response.headers.get_list("X-Processing-Time") != []
     assert response.headers[INTERNAL_REMOTE_EXEC_REQ_VERIFIED_HEADER] == "false"
+
+
+@pytest.mark.parametrize(
+    "supplied_header,expected_warnings",
+    [
+        (SECRET, []),
+        (
+            "internal-secret-2",
+            [
+                "Request matched the secondary value of ROBOFLOW_INTERNAL_SERVICE_SECRET."
+            ],
+        ),
+    ],
+)
+def test_internal_header_logs_only_secondary_matches(
+    monkeypatch, client, supplied_header, expected_warnings
+):
+    monkeypatch.setattr(credentials, "_last_secondary_match_log", {})
+    monkeypatch.setattr(configuration, "ROBOFLOW_INTERNAL_SERVICE_SECRET", SECRET)
+    monkeypatch.setattr(
+        configuration, "ROBOFLOW_INTERNAL_SERVICE_SECRET_SECONDARY", "internal-secret-2"
+    )
+
+    with mock.patch.object(credentials, "logger") as logger:
+        response = client.get(
+            "/probe", headers={INTERNAL_REMOTE_EXEC_REQ_HEADER: supplied_header}
+        )
+
+    assert response.json()["apply_duration_minimum"] is False
+    warnings = [call.args[0] % call.args[1:] for call in logger.warning.call_args_list]
+    assert warnings == expected_warnings
+    logger.info.assert_not_called()

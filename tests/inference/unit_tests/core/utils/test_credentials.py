@@ -75,6 +75,7 @@ def test_secondary_match_is_logged_without_value_at_most_once_per_interval() -> 
         )
 
     assert logger.warning.call_count == 2
+    logger.info.assert_not_called()
     for call in logger.warning.call_args_list:
         rendered = " ".join(str(arg) for arg in call.args)
         assert "SOME_CREDENTIAL" in rendered
@@ -92,3 +93,19 @@ def test_primary_match_is_not_logged() -> None:
         )
 
     logger.warning.assert_not_called()
+
+
+def test_each_credential_name_has_its_own_log_interval() -> None:
+    with mock.patch.object(credentials, "logger") as logger:
+        for credential_name in ("FIRST_CREDENTIAL", "SECOND_CREDENTIAL"):
+            assert primary_or_secondary_secret_matches(
+                "secondary-value",
+                primary="primary-value",
+                secondary="secondary-value",
+                credential_name=credential_name,
+            )
+
+    rendered = [str(call.args[0]) for call in logger.warning.call_args_list]
+    assert len(rendered) == 2
+    assert "FIRST_CREDENTIAL" in rendered[0]
+    assert "SECOND_CREDENTIAL" in rendered[1]

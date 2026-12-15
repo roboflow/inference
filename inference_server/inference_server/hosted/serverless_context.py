@@ -35,13 +35,13 @@ def _request_header(headers: List[Tuple[bytes, bytes]], name: str) -> Optional[s
 
 def _is_verified_internal(headers: List[Tuple[bytes, bytes]]) -> bool:
     supplied = _request_header(headers, INTERNAL_REMOTE_EXEC_REQ_HEADER)
-
-    return primary_or_secondary_secret_matches(
-        presented=supplied,
+    verified = primary_or_secondary_secret_matches(
+        supplied,
         primary=configuration.ROBOFLOW_INTERNAL_SERVICE_SECRET,
         secondary=configuration.ROBOFLOW_INTERNAL_SERVICE_SECRET_SECONDARY,
         credential_name="ROBOFLOW_INTERNAL_SERVICE_SECRET",
     )
+    return verified
 
 
 def _with_headers(

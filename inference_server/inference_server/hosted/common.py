@@ -12,10 +12,7 @@ from starlette.routing import Match
 
 from inference_server import configuration
 from inference_server.auth import extract_bearer
-from inference_server.credentials import (
-    any_secret_configured,
-    primary_or_secondary_secret_matches,
-)
+from inference_server.credentials import primary_or_secondary_secret_matches
 from inference_server.errors import error_response as v2_error_response
 from inference_server.hosted.assume_identity import enforce_credits_verification
 from inference_server.legacy.errors import PAYLOAD_TOO_LARGE_MESSAGE
@@ -277,12 +274,13 @@ def service_secret_is_valid(service_secret: object) -> bool:
         True only when ``ROBOFLOW_SERVICE_SECRET`` or the optional
         ``ROBOFLOW_SERVICE_SECRET_SECONDARY`` is set and equal in constant time.
     """
-    return primary_or_secondary_secret_matches(
-        presented=service_secret,
+    is_valid = primary_or_secondary_secret_matches(
+        service_secret,
         primary=configuration.ROBOFLOW_SERVICE_SECRET,
         secondary=configuration.ROBOFLOW_SERVICE_SECRET_SECONDARY,
         credential_name="ROBOFLOW_SERVICE_SECRET",
     )
+    return is_valid
 
 
 def is_non_billable_internal_request(request: HostedRequest) -> bool:
@@ -340,10 +338,7 @@ class BillingIntentMiddleware:
         self.app = app
 
     async def __call__(self, scope, receive, send) -> None:
-        if scope["type"] != "http" or not any_secret_configured(
-            configuration.ROBOFLOW_SERVICE_SECRET,
-            configuration.ROBOFLOW_SERVICE_SECRET_SECONDARY,
-        ):
+        if scope["type"] != "http" or not configuration.ROBOFLOW_SERVICE_SECRET:
             await self.app(scope, receive, send)
             return
 
