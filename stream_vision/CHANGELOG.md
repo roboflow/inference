@@ -4,6 +4,18 @@ This is the canonical changelog for the `streamvision` package.
 
 ## Unreleased
 
+### Changed
+
+- A workflow `InferencePipeline` asks the Execution Engine to run a wave of one step on the
+  pipeline's inference thread (`ExecutionEngine.init(run_single_step_waves_inline=True)`)
+  instead of submitting the step to the engine pool and waiting for it. The engine pool
+  belongs to one pipeline and the pipeline runs one frame, or one batch of frames, at a
+  time, so a linear workflow saves two thread hand-offs per step of every frame. Workflow
+  results are unchanged. A block in a one-step wave runs on the inference thread, so raw
+  `threading.local` state it sets lands there. Waves of two or more steps still run on the
+  engine pool (`execution_engine_thread_pool_workers`). With a `roboflow-workflows` that
+  has no `run_single_step_waves_inline` parameter, nothing changes.
+
 ## `0.2.2`
 
 ### Added
