@@ -590,10 +590,10 @@ def exif_orientation(data: bytes | memoryview) -> int:
     """EXIF Orientation (1-8) the decoder applies to ``data``, 1 when none.
 
     Follows cv2.imdecode(IMREAD_COLOR), the previous server's decoder, format
-    by format: JPEG (APP1 Exif block), PNG (eXIf chunk) and TIFF (IFD0 tag)
-    are oriented; WebP and every other format are not, even when they carry
-    the tag. Only headers and metadata are read. Malformed EXIF is ignored,
-    as OpenCV does.
+    by format: JPEG (APP1 Exif block), PNG (eXIf chunk), TIFF (IFD0 tag) and
+    WebP (EXIF chunk, as OpenCV does from 4.13.0 on) are oriented; every other
+    format is not, even when it carries the tag. Only headers and metadata are
+    read. Malformed EXIF is ignored, as OpenCV does.
     """
     span = _orientation_tiff_span(data)
     if span is None:
@@ -606,7 +606,7 @@ def reset_exif_orientation(data: bytes | memoryview) -> bytes:
     """Rewrite the EXIF Orientation the decoder applies to ``data`` as 1.
 
     Decoding the result yields what cv2.imdecode with IMREAD_IGNORE_ORIENTATION
-    yields from ``data``: JPEG and PNG as stored, TIFF still oriented, because
+    yields from ``data``: JPEG, PNG and WebP as stored, TIFF still oriented, because
     OpenCV's TIFF reader orients regardless of that flag. Only the tag value
     ``exif_orientation`` reads is patched, in its own byte order and width;
     the CRC of a PNG eXIf chunk is recomputed. Everything else is copied.
@@ -656,6 +656,8 @@ def _orientation_tiff_span(data: bytes | memoryview) -> tuple[int, int] | None:
         return _jpeg_exif_span(data)
     if head == b"\x89PNG\r\n\x1a\n":
         return _png_exif_span(data)
+    if head[:4] == b"RIFF" and bytes(data[8:12]) == b"WEBP":
+        return _webp_exif_span(data)
     if head[:4] in _TIFF_MAGICS:
         return 0, len(data)
     return None
@@ -731,6 +733,29 @@ def _png_exif_span(data: bytes | memoryview) -> tuple[int, int] | None:
                 return None
             return offset + 8, payload_end
         offset = payload_end + 4
+    return None
+
+
+def _webp_exif_span(data: bytes | memoryview) -> tuple[int, int] | None:
+    """TIFF block of the first EXIF chunk, None when absent or not listed.
+
+    libwebp (behind cv2.imdecode from OpenCV 4.13.0 on) lists EXIF chunks only
+    in an extended-format file whose VP8X chunk sets the EXIF flag, and only
+    inside the RIFF size. The payload is a bare TIFF block.
+    """
+    if bytes(data[12:16]) != b"VP8X" or len(data) < 21 or not data[20] & 0x08:
+        return None
+
+    size = min(len(data), 8 + int.from_bytes(data[4:8], "little"))
+    offset = 12
+    while offset + 8 <= size:
+        length = int.from_bytes(data[offset + 4 : offset + 8], "little")
+        payload_end = offset + 8 + length
+        if payload_end > size:
+            return None
+        if bytes(data[offset : offset + 4]) == b"EXIF":
+            return offset + 8, payload_end
+        offset = payload_end + (length & 1)
     return None
 
 
@@ -1310,7 +1335,8 @@ def _decode_ic(data: bytes | memoryview) -> np.ndarray:
     """Decode compressed image bytes to RGB HWC uint8 via an explicit codec.
 
     EXIF orientation is applied where cv2.imdecode applies it (JPEG, PNG,
-    TIFF), so the result is upright. The result may be a non-contiguous view.
+    TIFF, WebP from OpenCV 4.13.0 on), so the result is upright. The result
+    may be a non-contiguous view.
 
     Netpbm, PAM, PFM, Sun raster and Radiance HDR are decoded with OpenCV.
     Falls back to imagecodecs.imread() probing when the header is unrecognised.
@@ -1339,9 +1365,9 @@ def _decode_ic(data: bytes | memoryview) -> np.ndarray:
         decoded = _native_decode(decode, raw)
     _guard_decoded(decoded, max_decoded_pixels())
     image = _converted_rgb_hwc(decoded, codec, raw)
-    # cv2.imdecode (the previous server) honours EXIF for JPEG, PNG and TIFF, so
-    # a rotated phone photo must reach the model upright. exif_orientation
-    # returns 1 for the formats OpenCV leaves as is.
+    # cv2.imdecode (the previous server) honours EXIF for JPEG, PNG, TIFF and,
+    # from OpenCV 4.13.0 on, WebP, so a rotated phone photo must reach the model
+    # upright. exif_orientation returns 1 for the formats OpenCV leaves as is.
     return apply_exif_orientation(image, orientation)
 
 
