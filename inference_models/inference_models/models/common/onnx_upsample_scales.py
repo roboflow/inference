@@ -29,6 +29,11 @@ from inference_models.logger import LOGGER
 # shape inference for the nodes behind it, so a chain of N broken nodes needs N passes.
 MAX_REPAIR_PASSES = 16
 
+# From this IR version on, a caller can feed its own value for an initializer that is
+# also listed as a graph input. Older models list every initializer as a graph input,
+# and ONNX Runtime treats all of them as constants.
+FIRST_IR_VERSION_WITH_OVERRIDABLE_INITIALIZERS = 4
+
 
 SHAPE_INFERENCE_ERROR_MARKER = "ShapeInferenceError"
 
@@ -136,6 +141,8 @@ def _set_scales_of_node(model, node, scales: np.ndarray) -> None:
     shifts the sampling positions of the others. The repaired scales therefore go
     to a new initializer that only `node` reads. The tensor the node read before
     stays as it was for its other consumers, and is dropped when it has none left.
+    A tensor that is also a graph input always stays: without its initializer the
+    input would lose its default value and become required.
     """
     from onnx import numpy_helper
 
@@ -160,7 +167,8 @@ def _remove_tensor_when_unused(graph, name: str) -> None:
     still_used = any(name in other.input for other in graph.node) or any(
         name == output.name for output in graph.output
     )
-    if still_used or _has_sub_graphs(graph):
+    is_graph_input = any(name == value.name for value in graph.input)
+    if still_used or is_graph_input or _has_sub_graphs(graph):
         return
     for initializer in list(graph.initializer):
         if initializer.name == name:
@@ -195,8 +203,18 @@ def _static_shapes(model) -> Dict[str, List[Optional[int]]]:
 
 
 def _constant_tensors(model) -> Dict[str, object]:
+    """Return the tensors whose value no caller can change at run time."""
     graph = model.graph
-    tensors = {initializer.name: initializer for initializer in graph.initializer}
+    overridable_names = (
+        {value.name for value in graph.input}
+        if model.ir_version >= FIRST_IR_VERSION_WITH_OVERRIDABLE_INITIALIZERS
+        else set()
+    )
+    tensors = {
+        initializer.name: initializer
+        for initializer in graph.initializer
+        if initializer.name not in overridable_names
+    }
     for node in graph.node:
         if node.op_type != "Constant":
             continue

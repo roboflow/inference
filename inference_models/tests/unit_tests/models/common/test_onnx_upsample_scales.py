@@ -28,7 +28,12 @@ OUTPUT_SIZE = 35
 
 
 def save_upsample_model(
-    directory: Path, *, scale: float, scales_as_initializer: bool = False
+    directory: Path,
+    *,
+    scale: float,
+    scales_as_initializer: bool = False,
+    scales_as_graph_input: bool = False,
+    ir_version: int = 7,
 ) -> str:
     """Opset 9 model: Upsample(input) + lateral, the lateral fixing the expected size."""
     scales = numpy_helper.from_array(
@@ -48,19 +53,22 @@ def save_upsample_model(
         initializers.append(scales)
     else:
         nodes.insert(0, helper.make_node("Constant", [], ["scales"], value=scales))
+    inputs = [
+        helper.make_tensor_value_info(
+            "input", TensorProto.FLOAT, [1, 1, INPUT_SIZE, INPUT_SIZE]
+        )
+    ]
+    if scales_as_graph_input:
+        inputs.append(helper.make_tensor_value_info("scales", TensorProto.FLOAT, [4]))
     graph = helper.make_graph(
         nodes,
         "upsample",
-        [
-            helper.make_tensor_value_info(
-                "input", TensorProto.FLOAT, [1, 1, INPUT_SIZE, INPUT_SIZE]
-            )
-        ],
+        inputs,
         [helper.make_tensor_value_info("output", TensorProto.FLOAT, None)],
         initializer=initializers,
     )
     model = helper.make_model(
-        graph, opset_imports=[helper.make_opsetid("", 9)], ir_version=7
+        graph, opset_imports=[helper.make_opsetid("", 9)], ir_version=ir_version
     )
     model_path = str(directory / "weights.onnx")
     onnx.save(model, model_path)
@@ -228,6 +236,49 @@ def test_repair_of_a_shared_scale_leaves_the_other_node_untouched(
     )
     assert np.array_equal(fine_output, expected_fine_output)
     assert broken_output.shape == (1, 1, 1, OUTPUT_SIZE)
+
+
+def test_repair_keeps_the_default_of_a_scale_listed_as_graph_input(
+    tmp_path: Path,
+) -> None:
+    # given
+    # IR version 3 lists initializers as graph inputs and they are still constants.
+    model_path = save_upsample_model(
+        tmp_path,
+        scale=OUTPUT_SIZE / INPUT_SIZE,
+        scales_as_initializer=True,
+        scales_as_graph_input=True,
+        ir_version=3,
+    )
+    input_tensor = np.ones((1, 1, INPUT_SIZE, INPUT_SIZE), dtype=np.float32)
+
+    # when
+    repaired = repair_upsample_scales(model_path=model_path)
+
+    # then
+    assert repaired is not None
+    onnx.shape_inference.infer_shapes(onnx.load_from_string(repaired), strict_mode=True)
+    # The feed the model accepted before the repair: the image alone.
+    result = run(repaired, input_tensor)
+    assert result.shape == (1, 1, OUTPUT_SIZE, OUTPUT_SIZE)
+
+
+def test_repair_skips_a_scale_the_caller_can_override(tmp_path: Path) -> None:
+    # given
+    # From IR version 4 on, a caller can feed its own value for such a scale.
+    model_path = save_upsample_model(
+        tmp_path,
+        scale=OUTPUT_SIZE / INPUT_SIZE,
+        scales_as_initializer=True,
+        scales_as_graph_input=True,
+        ir_version=7,
+    )
+
+    # when
+    repaired = repair_upsample_scales(model_path=model_path)
+
+    # then
+    assert repaired is None
 
 
 def test_repair_when_scales_need_no_change(tmp_path: Path) -> None:
