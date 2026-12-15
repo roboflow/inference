@@ -1125,9 +1125,11 @@ class StatementGroup(BaseModel):
     operator: StatementsGroupsOperator = StatementsGroupsOperator.OR
 
 
-# These models name each other before they are defined, so pydantic would build their schemas on
-# first use. That build is not thread-safe: two requests that arrive together on a new server can
-# see a half-built schema. Build them here, while the import lock is held.
+# DetectionsFilter, SequenceApply, StaticOperand and DynamicOperand name types that are
+# defined later in this module, and the other three models embed them. pydantic would
+# build these schemas on first use, and that build is not thread-safe: two threads that
+# validate or describe at the same time on a new server can see a half-built class.
+# Build them here, while the import lock is held.
 for _model in (
     DetectionsFilter,
     SequenceApply,
@@ -1136,6 +1138,6 @@ for _model in (
     DynamicOperand,
     BinaryStatement,
     UnaryStatement,
-    StatementGroup,
 ):
     _model.model_rebuild()
+del _model
