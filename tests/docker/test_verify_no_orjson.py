@@ -118,14 +118,27 @@ def test_second_native_module_fails(installation):
     assert any("expected exactly one reviewed native module" in e for e in errors)
 
 
-def test_file_recorded_outside_the_package_fails(installation):
+@pytest.mark.parametrize(
+    "recorded, installed_as",
+    [
+        ("hook.pth", "hook.pth"),
+        ("bin/tool", "bin/tool"),
+        ("meteorjson/../hook.pth", "hook.pth"),
+        ("meteorjson\\hook.pth", "meteorjson\\hook.pth"),
+    ],
+)
+def test_file_recorded_outside_the_package_fails(installation, recorded, installed_as):
+    # Python 3.12+ drops RECORD entries whose file does not exist, so create it.
     _, dist_info = installation
+    installed = dist_info.parent / installed_as
+    installed.parent.mkdir(exist_ok=True)
+    installed.write_bytes(b"")
     with (dist_info / "RECORD").open("a") as record:
-        record.write("../../bin/tool,,\nhook.pth,,\n")
+        record.write(f"{recorded},,\n")
 
     errors = verifier._meteorjson_integrity_errors()
 
-    assert sum("outside its package" in error for error in errors) == 2
+    assert errors == [f"meteorjson installs a file outside its package: {recorded}"]
 
 
 def test_bytecode_compiled_from_the_reviewed_source_passes(installation):

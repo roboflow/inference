@@ -19,17 +19,20 @@ Standalone on purpose: it uses the standard library only, so it runs in every im
 import hashlib
 import importlib.util
 import marshal
+import posixpath
 import re
 import sys
 from importlib import metadata
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 FORBIDDEN = "orjson"
 FORBIDDEN_SHIM = "meteorjson-orjson"
 REQUIRED = "meteorjson"
 
-# meteorjson is a young fork. Images may ship only the exact files reviewed here, so
-# a later upload to PyPI cannot reach an image without a change to this file.
+# meteorjson is a young fork. The check fails the build when the meteorjson files an
+# image ships differ from the files reviewed here. It runs after installation, so it
+# does not stop code that a hostile wheel runs in earlier build steps, for example
+# from a ``.pth`` file that later removes itself.
 #
 # The values are the sha256 of each file under ``meteorjson/`` inside the
 # manylinux wheels of PINNED_VERSION for CPython 3.11-3.14 on x86_64 and aarch64.
@@ -139,7 +142,9 @@ def _distribution_integrity_errors(distribution) -> list:
 
     dist_info = f"{REQUIRED}-{distribution.version}.dist-info"
     for recorded in distribution.files or []:
-        top = PurePosixPath(str(recorded).replace("\\", "/")).parts[0]
+        # Resolve ".." first: "meteorjson/../x.pth" installs at the site root. No
+        # backslash translation: on Linux "meteorjson\x.pth" is one file name.
+        top = posixpath.normpath(str(recorded)).split("/", 1)[0]
         if top not in (REQUIRED, dist_info):
             errors.append(f"{REQUIRED} installs a file outside its package: {recorded}")
 
