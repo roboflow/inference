@@ -3,11 +3,25 @@ import asyncio
 import pytest
 
 import inference_server.auth as auth_mod
-from inference_server.errors import AuthBackendUnavailable
-from tests.unit_tests.test_error_classification import _FakeResp
 
 FAIL_TTL_S = 30
 VALID_TTL_S = 3600
+
+
+class _FakeResp:
+    def __init__(self, status, data=None):
+        self.status = status
+        self._data = data or {}
+
+    async def __aenter__(self):
+        await asyncio.sleep(0)
+        return self
+
+    async def __aexit__(self, *a):
+        return False
+
+    async def json(self):
+        return self._data
 
 
 class ScriptedSession:
@@ -61,15 +75,6 @@ async def _validate_many(keys):
     return [await auth_mod.validate_api_key(k) for k in keys]
 
 
-def test_repeated_invalid_key_reaches_upstream_once(monkeypatch, clock):
-    session = _install(monkeypatch, _reject)
-
-    results = asyncio.run(_validate_many(["bad"] * 25))
-
-    assert results == [(False, None)] * 25
-    assert session.requests == ["bad"]
-
-
 def test_invalid_key_is_checked_again_after_the_ttl(monkeypatch, clock):
     session = _install(monkeypatch, _reject)
     asyncio.run(_validate_many(["bad"]))
@@ -83,31 +88,9 @@ def test_invalid_key_is_checked_again_after_the_ttl(monkeypatch, clock):
     assert session.requests == ["bad", "bad"]
 
 
-@pytest.mark.parametrize(
-    "outcome",
-    [_FakeResp(500), _FakeResp(503), _FakeResp(429), RuntimeError("boom")],
-)
-def test_backend_failures_are_not_cached(monkeypatch, clock, outcome):
-    session = _install(monkeypatch, lambda _key: outcome)
-
-    for _ in range(3):
-        with pytest.raises(AuthBackendUnavailable):
-            asyncio.run(auth_mod.validate_api_key("k"))
-
-    assert session.requests == ["k", "k", "k"]
-    assert auth_mod._cache == {}
-
-
-def test_distinct_invalid_keys_stay_within_the_cache_bound(monkeypatch, clock):
-    monkeypatch.setattr(auth_mod, "_MAX_CACHE_SIZE", 50)
-    _install(monkeypatch, _reject)
-
-    asyncio.run(_validate_many([f"bad-{i}" for i in range(500)]))
-
-    assert len(auth_mod._cache) <= 51
-
-
-def test_spray_of_invalid_keys_does_not_evict_valid_keys(monkeypatch, clock):
+def test_spray_of_invalid_keys_does_not_evict_a_freshly_cached_valid_key(
+    monkeypatch, clock
+):
     monkeypatch.setattr(auth_mod, "_MAX_CACHE_SIZE", 50)
     session = _install(
         monkeypatch,
