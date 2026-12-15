@@ -376,7 +376,7 @@ class RFDetrForInstanceSegmentationTRT(
         elif isinstance(image, torch.Tensor):
             if image.dtype != torch.uint8:
                 return "tensor input must be uint8"
-            # Layouts the reference path would read differently are excluded.
+            # Ambiguous layouts are left to the reference path.
             if image.ndim != 3 or not (
                 (image.shape[0] == 3 and image.shape[2] not in (1, 3, 4))
                 or (image.shape[2] == 3 and image.shape[0] != 3)

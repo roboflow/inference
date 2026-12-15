@@ -562,4 +562,8 @@ ENV VERSION_CHECK_MODE=continuous \
     TRITON_CACHE_DIR=/tmp/triton-cache \
     STREAM_API_PRELOADED_PROCESSES=2
 
+# orjson has unpatched vulnerabilities (meteorjson replaces it); fail the build if anything installed it.
+RUN --mount=type=bind,source=docker/scripts/verify_no_orjson.py,target=/tmp/verify_no_orjson.py,ro \
+    python3 /tmp/verify_no_orjson.py
+
 ENTRYPOINT ["/usr/local/bin/run_uvicorn.sh", "gpu_http:app"]

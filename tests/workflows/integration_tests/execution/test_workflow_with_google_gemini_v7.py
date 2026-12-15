@@ -8,7 +8,6 @@ request goes through `apiproxy/` and is billed to the workspace that owns
 
 import numpy as np
 import pytest
-import supervision as sv
 
 from inference.core.env import WORKFLOWS_MAX_CONCURRENT_STEPS
 from inference.core.interfaces.roboflow_platform_client import (
@@ -119,7 +118,8 @@ def test_object_detection_through_roboflow_proxy(
 
     # when
     result = execution_engine.run(
-        runtime_parameters={"image": dogs_image, "classes": ["dog"]}
+        runtime_parameters={"image": dogs_image, "classes": ["dog"]},
+        serialize_results=True,
     )
 
     # then
@@ -130,10 +130,9 @@ def test_object_detection_through_roboflow_proxy(
         "error_status",
     }, "Expected all outputs to be delivered"
     assert result[0]["error_status"] is False, "Expected the answer to be decoded"
-    predictions = result[0]["predictions"]
-    assert isinstance(predictions, sv.Detections), "Expected decoded detections"
+    predictions = result[0]["predictions"]["predictions"]
     raw_answer = result[0]["result"]
     assert len(predictions) > 0, f"Expected a detection, model answered: {raw_answer}"
     # The label text is the live model's choice: an entry without a label decodes
     # to "unknown". The block's contract is a class name for every decoded box.
-    assert "class_name" in predictions.data, "Expected class names to be decoded"
+    assert all(isinstance(row["class"], str) and row["class"] for row in predictions)

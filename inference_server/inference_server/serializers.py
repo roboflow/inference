@@ -1,6 +1,6 @@
 """JSON serializers for model predictions.
 
-Uses orjson with OPT_SERIALIZE_NUMPY for zero-copy numpy→JSON.
+Uses meteorjson (a patched orjson fork) with OPT_SERIALIZE_NUMPY for zero-copy numpy→JSON.
 Compact format: parallel arrays (no per-object dicts).
 
 Benchmark (bench_serialization.py):
@@ -15,11 +15,11 @@ import base64
 import dataclasses
 from typing import Any
 
+import meteorjson
 import numpy as np
-import orjson
 import torch
 
-_ORJSON_OPTS = orjson.OPT_SERIALIZE_NUMPY
+_ORJSON_OPTS = meteorjson.OPT_SERIALIZE_NUMPY
 
 
 def _to_numpy(t: Any) -> Any:
@@ -44,7 +44,7 @@ def serialize_json(obj: Any) -> bytes:
       - Anything with __dict__ (generic dataclass)
       - Primitives (str, int, float, list, dict)
     """
-    return orjson.dumps(_convert(obj), option=_ORJSON_OPTS)
+    return meteorjson.dumps(_convert(obj), option=_ORJSON_OPTS)
 
 
 def _convert(obj: Any) -> Any:

@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from inference_model_manager.errors import ModelNotLoadedError
 from inference_models.errors import (
     ModelNotFoundError,
     ModelPackageAlternativesExhaustedError,
@@ -1748,7 +1749,7 @@ class _EvictingManager:
 class TestInferRetriesLostModel:
     @pytest.mark.asyncio
     async def test_infer_reloads_and_retries_once_after_key_error(self):
-        mgr = _VanishingManager([KeyError("Model 'm' is not loaded")])
+        mgr = _VanishingManager([ModelNotLoadedError("Model 'm' is not loaded")])
         wrapper = ModelManagerGateway(mgr)
 
         assert await wrapper.infer(model_id="m", image=b"x") == {"served": "m"}
@@ -1770,7 +1771,7 @@ class TestInferRetriesLostModel:
     @pytest.mark.parametrize(
         "second_error",
         [
-            KeyError("gone again"),
+            ModelNotLoadedError("Model 'm' is not loaded"),
             RuntimeError("Backend 'm' not accepting requests (state=unhealthy)"),
         ],
     )
@@ -1779,7 +1780,9 @@ class TestInferRetriesLostModel:
     ):
         from inference_server.errors import ServerBusyError
 
-        mgr = _VanishingManager([KeyError("gone"), second_error])
+        mgr = _VanishingManager(
+            [ModelNotLoadedError("Model 'm' is not loaded"), second_error]
+        )
         wrapper = ModelManagerGateway(mgr)
 
         with pytest.raises(ServerBusyError) as raised:
@@ -1797,7 +1800,7 @@ class TestInferRetriesLostModel:
                 self.load_calls += 1
                 raise ModelCapacityExhaustedError("every loaded model is busy")
 
-        mgr = _RefusingReloadManager([KeyError("gone")])
+        mgr = _RefusingReloadManager([ModelNotLoadedError("Model 'm' is not loaded")])
         wrapper = ModelManagerGateway(mgr)
 
         with pytest.raises(ServerBusyError):
@@ -1808,7 +1811,12 @@ class TestInferRetriesLostModel:
 
     @pytest.mark.asyncio
     async def test_infer_propagates_unrelated_second_failure(self):
-        mgr = _VanishingManager([KeyError("gone"), RuntimeError("model failed")])
+        mgr = _VanishingManager(
+            [
+                ModelNotLoadedError("Model 'm' is not loaded"),
+                RuntimeError("model failed"),
+            ]
+        )
         wrapper = ModelManagerGateway(mgr)
 
         with pytest.raises(RuntimeError, match="model failed"):
@@ -1852,7 +1860,7 @@ class TestInferRetriesLostModel:
 
     @pytest.mark.asyncio
     async def test_infer_reload_reuses_original_load_context(self):
-        mgr = _EvictingManager(KeyError("Model 'm' is not loaded"))
+        mgr = _EvictingManager(ModelNotLoadedError("Model 'm' is not loaded"))
         wrapper = ModelManagerGateway(mgr)
 
         loaded = await wrapper.ensure_loaded("m", "", "authorized-key", "cuda:1")
@@ -1869,7 +1877,7 @@ class TestInferRetriesLostModel:
     async def test_infer_raises_server_busy_when_reload_times_out(self):
         from inference_server.errors import ServerBusyError
 
-        mgr = _VanishingManager([KeyError("Model 'm' is not loaded")])
+        mgr = _VanishingManager([ModelNotLoadedError("Model 'm' is not loaded")])
         wrapper = ModelManagerGateway(mgr)
         wrapper.ensure_loaded = AsyncMock(return_value=("load_timeout", 5))
 
@@ -1881,7 +1889,7 @@ class TestInferRetriesLostModel:
     async def test_infer_raises_server_busy_when_reload_reports_server_full(self):
         from inference_server.errors import ServerBusyError
 
-        mgr = _VanishingManager([KeyError("Model 'm' is not loaded")])
+        mgr = _VanishingManager([ModelNotLoadedError("Model 'm' is not loaded")])
         wrapper = ModelManagerGateway(mgr)
         wrapper.ensure_loaded = AsyncMock(return_value=("server_full", 1))
 
@@ -1891,7 +1899,7 @@ class TestInferRetriesLostModel:
 
     @pytest.mark.asyncio
     async def test_infer_raises_runtime_error_when_reload_fails(self):
-        mgr = _VanishingManager([KeyError("Model 'm' is not loaded")])
+        mgr = _VanishingManager([ModelNotLoadedError("Model 'm' is not loaded")])
         wrapper = ModelManagerGateway(mgr)
         wrapper.ensure_loaded = AsyncMock(return_value=("error", 5))
 
