@@ -404,6 +404,7 @@ class ModelManagerGateway:
         )
         self._load_context[key] = (api_key, device or "")
         self._pending_loads[key] = future
+        self._bump_load_generation(key)
         self._load_failures.pop(key, None)
 
         def _forget(_f: asyncio.Future) -> None:
@@ -495,7 +496,7 @@ class ModelManagerGateway:
         return api_key or None
 
     def load_generation(self, model_id: str, instance: str = "") -> int:
-        """Count the loads of a model that have finished.
+        """Count the loads of a model that started or finished.
 
         A model only serves again after a load, so cached details of a model
         are current while this number stays the same.
@@ -505,8 +506,9 @@ class ModelManagerGateway:
             instance: Instance part of the routing key.
 
         Returns:
-            A number that changes whenever a load of the model finishes,
-            before the callers waiting on that load resume.
+            A number that changes whenever a load of the model is scheduled
+            and again when it finishes, before the callers waiting on that
+            load resume.
         """
         generation = self._load_generations.get(routing_key(model_id, instance), 0)
 

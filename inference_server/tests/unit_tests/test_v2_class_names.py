@@ -1,7 +1,7 @@
 import asyncio
 import json
+import threading
 import time
-from collections import OrderedDict
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -51,10 +51,6 @@ class _Gateway:
         return {"models": {MODEL_ID: {"class_names": class_names}}}
 
 
-class _GatewayWithoutLoadGenerations(_Gateway):
-    load_generation = None
-
-
 class _Manager:
     executor = None
 
@@ -81,8 +77,12 @@ class _Manager:
 
 @pytest.fixture(autouse=True)
 def _empty_metadata_cache(monkeypatch):
-    monkeypatch.setattr(model_calls, "_loaded_models", OrderedDict())
-    monkeypatch.setattr(model_calls, "_refreshes", {})
+    monkeypatch.setattr(model_calls, "_loaded_models", {})
+    monkeypatch.setattr(model_calls, "_loaded_generations", {})
+    monkeypatch.setattr(model_calls, "_asked_generations", {})
+    monkeypatch.setattr(model_calls, "_expires_at", 0.0)
+    monkeypatch.setattr(model_calls, "_retry_at", 0.0)
+    monkeypatch.setattr(model_calls, "_refresh_task", None)
 
 
 def _request(style):
@@ -313,7 +313,7 @@ async def test_cache_miss_with_slow_stats_answers_within_one_wait_bound(
         )
     elapsed = time.perf_counter() - started
     gateway.release.set()
-    refresh = model_calls._refreshes.get(MODEL_ID)
+    refresh = model_calls._refresh_task
     if refresh is not None:
         await asyncio.wait_for(asyncio.shield(refresh), 5)
     later = await _infer(
@@ -382,30 +382,6 @@ async def test_refresh_started_before_a_reload_never_answers_with_its_names(
 
 
 @pytest.mark.asyncio
-async def test_expired_class_names_are_dropped_while_a_failing_refresh_keeps_labels(
-    monkeypatch,
-):
-    now = [100.0]
-    monkeypatch.setattr(model_calls, "_clock", lambda: now[0])
-    monkeypatch.setattr(configuration, "LEGACY_ROUTE_METADATA_TTL_S", 30.0)
-    gateway = _GatewayWithoutLoadGenerations()
-
-    fresh = await _infer(
-        "object-detection", "infer", _detections(), style="compact", gateway=gateway
-    )
-    now[0] += 31.0
-    gateway.error = RuntimeError("manager down")
-    expired = await _infer(
-        "object-detection", "infer", _detections(), style="compact", gateway=gateway
-    )
-
-    assert fresh["class_names"] == CLASS_NAMES
-    assert expired["class_names"] is None
-    assert model_calls.cached_model_metadata(MODEL_ID) == {"class_names": CLASS_NAMES}
-    assert gateway.calls == 2
-
-
-@pytest.mark.asyncio
 async def test_expired_class_names_of_the_same_load_are_served_and_refreshed_later(
     monkeypatch,
 ):
@@ -430,14 +406,14 @@ async def test_expired_class_names_of_the_same_load_are_served_and_refreshed_lat
         ),
         1,
     )
-    refresh = model_calls._refreshes.get(MODEL_ID)
+    refresh = model_calls._refresh_task
     gateway.release.set()
     await asyncio.wait_for(asyncio.shield(refresh), 5)
 
     assert fresh["class_names"] == CLASS_NAMES
     assert expired["class_names"] == CLASS_NAMES
     assert gateway.calls == 2
-    assert model_calls._loaded_models[MODEL_ID].refresh_after == now[0] + 30.0
+    assert model_calls._expires_at == now[0] + 30.0
 
 
 @pytest.mark.asyncio
@@ -484,13 +460,13 @@ async def test_reload_after_the_refresh_stored_its_names_answers_without_them(
     monkeypatch,
 ):
     gateway = _Gateway()
-    store = model_calls._store
+    refresh = model_calls._refresh
 
-    def _store_then_reload(*args):
-        store(*args)
+    async def _refresh_then_reload(*args):
+        await refresh(*args)
         gateway.generation += 1
 
-    monkeypatch.setattr(model_calls, "_store", _store_then_reload)
+    monkeypatch.setattr(model_calls, "_refresh", _refresh_then_reload)
 
     item = await _infer(
         "object-detection", "infer", _detections(), style="compact", gateway=gateway
@@ -505,7 +481,84 @@ async def test_class_names_are_served_only_for_the_generation_they_were_read_fro
     gateway = _Gateway()
     gateway.generation = 1
 
-    await model_calls.loaded_model_metadata(gateway, MODEL_ID, fresh=True)
+    await model_calls.loaded_model_metadata(gateway, MODEL_ID)
 
     assert model_calls.cached_class_names(MODEL_ID, 1) == CLASS_NAMES
     assert model_calls.cached_class_names(MODEL_ID, 0) is None
+
+
+@pytest.mark.asyncio
+async def test_failed_refresh_scheduled_before_a_reload_does_not_relabel_earlier_names(
+    monkeypatch,
+):
+    now = [100.0]
+    monkeypatch.setattr(model_calls, "_clock", lambda: now[0])
+    monkeypatch.setattr(configuration, "LEGACY_ROUTE_METADATA_TTL_S", 30.0)
+    gateway = _Gateway()
+    await model_calls.loaded_model_metadata(gateway, MODEL_ID)
+    now[0] += 31.0
+
+    await model_calls.loaded_model_metadata(gateway, MODEL_ID)
+    gateway.generation += 1
+    gateway.error = RuntimeError("manager down")
+    await asyncio.wait_for(asyncio.shield(model_calls._refresh_task), 5)
+
+    assert model_calls.cached_class_names(MODEL_ID, 1) is None
+
+
+@pytest.mark.asyncio
+async def test_labels_filled_for_another_model_survive_a_failed_refresh():
+    gateway = _Gateway()
+    stats = gateway.stats
+
+    async def _two_models():
+        reply = await stats()
+        reply["models"]["acme/2"] = {"class_names": CLASS_NAMES}
+
+        return reply
+
+    gateway.stats = _two_models
+    await model_calls.loaded_model_metadata(gateway, "acme/2")
+    gateway.error = RuntimeError("manager down")
+
+    labels = await model_calls.loaded_model_metadata(gateway, MODEL_ID)
+
+    assert labels == {"class_names": CLASS_NAMES}
+    assert model_calls.cached_class_names(MODEL_ID, 0) is None
+    assert gateway.calls == 2
+
+
+@pytest.mark.asyncio
+async def test_load_generation_changes_when_a_load_is_scheduled_not_only_when_it_ends():
+    started = threading.Event()
+    release = threading.Event()
+
+    class _PausedManager(_Manager):
+        def load(self, model_id, api_key, **kwargs):
+            self.loaded.add(model_id)
+            started.set()
+            release.wait(5)
+
+    gateway = ModelManagerGateway(_PausedManager())
+    before = gateway.load_generation(MODEL_ID)
+
+    loading = asyncio.ensure_future(gateway.ensure_loaded(MODEL_ID))
+    await asyncio.get_running_loop().run_in_executor(None, started.wait, 5)
+    published = gateway.load_generation(MODEL_ID)
+    release.set()
+    await loading
+
+    assert published != before
+    assert gateway.load_generation(MODEL_ID) != published
+
+
+@pytest.mark.asyncio
+async def test_gateway_without_load_generation_answers_without_class_names():
+    gateway = _Gateway()
+    gateway.load_generation = None
+
+    item = await _infer(
+        "object-detection", "infer", _detections(), style="compact", gateway=gateway
+    )
+
+    assert item["class_names"] is None

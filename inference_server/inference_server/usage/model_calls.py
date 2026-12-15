@@ -157,9 +157,9 @@ async def loaded_model_metadata(gateway: Any, model_id: str) -> Optional[dict]:
     without cached labels waits for the call at most ``METADATA_WAIT_S``. A
     new call starts only when none is running and either ``METADATA_RETRY_S``
     has passed since the last one ended or no call was started yet for the
-    model's current ``load_generation``. Labels not known to be read from the
-    gateway's current load generation are dropped, and a call keeps no labels
-    of a model whose generation changed since a call was started for it.
+    model's current ``load_generation``. A model whose cached class names are
+    not known to belong to that generation also waits for the call at most
+    ``METADATA_WAIT_S``, and is still answered with its cached labels.
 
     Args:
         gateway: Gateway the model is loaded on.
@@ -173,10 +173,10 @@ async def loaded_model_metadata(gateway: Any, model_id: str) -> Optional[dict]:
     now = _clock()
     generation = load_generation(gateway, model_id)
     metadata = _loaded_models.get(model_id)
-    if metadata is not None and _loaded_generations.get(model_id) != generation:
-        del _loaded_models[model_id]
-        metadata = None
-    if metadata is not None and now < _expires_at:
+    names_current = (
+        generation is None or _loaded_generations.get(model_id) == generation
+    )
+    if metadata is not None and names_current and now < _expires_at:
         return metadata
 
     unasked = generation is not None and _asked_generations.get(model_id) != generation
@@ -184,7 +184,7 @@ async def loaded_model_metadata(gateway: Any, model_id: str) -> Optional[dict]:
         for watched in {*_loaded_models, model_id}:
             _asked_generations[watched] = load_generation(gateway, watched)
         _refresh_task = asyncio.ensure_future(_refresh(gateway))
-    if metadata is None and _refresh_task is not None:
+    if (metadata is None or not names_current) and _refresh_task is not None:
         await asyncio.wait([_refresh_task], timeout=METADATA_WAIT_S)
 
     metadata = _loaded_models.get(model_id)
@@ -260,15 +260,15 @@ async def _refresh(gateway: Any) -> None:
         loaded_models = {}
         loaded_generations = {}
         for model_id, entry in entries.items():
-            generation = load_generation(gateway, model_id)
-            asked = _asked_generations.get(model_id, generation)
-            if is_loading_model_entry(entry) or asked != generation:
+            if is_loading_model_entry(entry):
                 continue
             loaded_models[model_id] = {
                 name: entry[name] for name in LOADED_MODEL_FIELDS if name in entry
             }
+            generation = load_generation(gateway, model_id)
             if model_id in _asked_generations:
-                loaded_generations[model_id] = generation
+                if _asked_generations[model_id] == generation:
+                    loaded_generations[model_id] = generation
         _loaded_models = loaded_models
         _loaded_generations = loaded_generations
         _expires_at = _clock() + configuration.LEGACY_ROUTE_METADATA_TTL_S

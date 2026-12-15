@@ -376,7 +376,6 @@ async def handle_model_inference_request(
             proxy,
             server_hooks,
             stat,
-            fresh_metadata=needs_class_names,
         )
     except PayloadTooLargeError as exc:
         logger.warning("Payload too large: %s", exc)
@@ -409,7 +408,7 @@ async def handle_model_inference_request(
     if needs_class_names:
         # Recording the model call already waited for the model's metadata.
         if USAGE_SCOPE.get() is None:
-            await loaded_model_metadata(proxy, common.model_id, fresh=True)
+            await loaded_model_metadata(proxy, common.model_id)
         if load_generation(proxy, common.model_id) == generation:
             common.loaded_class_names = cached_class_names(common.model_id, generation)
 
@@ -423,8 +422,6 @@ async def _run_handler(
     proxy: Any,
     hooks: ServerHooks,
     stat: ModelStat,
-    *,
-    fresh_metadata: bool = False,
 ) -> Any:
     common = hooks.common
     images = input_data.get("images") or []
@@ -446,7 +443,6 @@ async def _run_handler(
         images,
         time.perf_counter() - started,
         None,
-        fresh_metadata=fresh_metadata,
     )
 
     return prediction
@@ -459,8 +455,6 @@ async def _record_model_call(
     images: list,
     duration: float,
     error: BaseException | None,
-    *,
-    fresh_metadata: bool = False,
 ) -> None:
     if USAGE_SCOPE.get() is None:
         return
@@ -469,9 +463,7 @@ async def _record_model_call(
     # A cancelled call is recorded without waiting for the labels.
     if error is None or isinstance(error, Exception):
         try:
-            metadata = await loaded_model_metadata(
-                proxy, common.model_id, fresh=fresh_metadata
-            )
+            metadata = await loaded_model_metadata(proxy, common.model_id)
         except asyncio.CancelledError as cancelled:
             cancellation = cancelled
 
