@@ -17,6 +17,14 @@
   installed after the entry was created. Before, a package compiled after the first
   load stayed unused until the entry expired (24 hours by default). The full
   resolution replaces the entry, so the skip happens once.
+- RF-DETR instance segmentation, keypoint detection and semantic segmentation
+  preprocessing reads a `uint8` image tensor whose first dimension is 3 as
+  channel-first, whatever its last dimension. Channel-first tensors 1, 3 or 4
+  pixels wide were read as channel-last: 1 pixel failed with `TypeError: Cannot
+  handle this data type: (1, 1, 1), |u1`, 4 pixels failed with a `RuntimeError`
+  in normalization, and 3 pixels gave a result computed from wrong pixels. A
+  channel-last `uint8` tensor that is 3 pixels high is now read as channel-first;
+  pass such an image as a numpy array.
 
 ## `0.43.0`
 
