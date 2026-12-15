@@ -255,23 +255,23 @@ def list_actions(model: Any) -> Dict[str, Dict[str, Any]]:
 def list_actions_for_class(model_class: type) -> Dict[str, Dict[str, Any]]:
     """Return human-readable action info for a model class (no instance needed)."""
     registry = _get_registry()
-    actions = _entries_for_class(model_class, registry)
+    actions = registry.entries_for_class(model_class)
     return _entries_to_dict(actions)
 
 
 def _entries_for_model(model: Any, registry) -> Dict[str, ActionEntry]:
     """Collect all registered actions for a model instance, following MRO."""
-    return _entries_for_class(type(model), registry)
+    actions = registry.entries_for_class(type(model))
 
-
-def _entries_for_class(model_class: type, registry) -> Dict[str, ActionEntry]:
-    """Collect all registered actions for a model class, following MRO."""
-    return registry.entries_for_class(model_class)
+    return actions
 
 
 def list_actions_by_mro_names(mro_names: list[str]) -> Dict[str, Dict[str, Any]]:
     """Return action info by MRO class name strings."""
-    return _entries_to_dict(_get_registry().entries_by_mro_names(mro_names))
+    entries = _get_registry().entries_by_mro_names(mro_names)
+    actions = _entries_to_dict(entries)
+
+    return actions
 
 
 def _entries_to_dict(actions: Dict[str, ActionEntry]) -> Dict[str, Dict[str, Any]]:

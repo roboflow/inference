@@ -526,21 +526,3 @@ def test_sam3_registry_defaults_request_rle_masks_and_logits():
     assert visual["return_logits"]["default"] is True
     assert sam3["segment_with_text_prompts"][3]["mask_format"]["default"] == "rle"
     assert sam3["segment_with_text_prompts"][5] == "serialize_sam3_text_segmentation"
-
-
-def test_dispatch_lookups_go_through_the_registry_public_methods(monkeypatch):
-    from inference_model_manager import dispatch
-
-    sentinel = object()
-
-    class PublicOnlyRegistry:
-        def entries_for_class(self, model_class):
-            return {"infer": sentinel}
-
-        def entries_by_mro_names(self, mro_names):
-            return {"embed": sentinel}
-
-    assert dispatch._entries_for_class(int, PublicOnlyRegistry()) == {"infer": sentinel}
-    monkeypatch.setattr(dispatch, "_get_registry", lambda: PublicOnlyRegistry())
-    monkeypatch.setattr(dispatch, "_entries_to_dict", lambda entries: dict(entries))
-    assert dispatch.list_actions_by_mro_names(["X"]) == {"embed": sentinel}

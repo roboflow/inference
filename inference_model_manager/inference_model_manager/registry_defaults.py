@@ -1182,9 +1182,7 @@ def lazy_register_by_names(mro_names: list[str]) -> None:
             config = _ACTION_CONFIGS.get(name)
             if config is None:
                 continue
-            placeholder = _placeholder_classes.get(name)
-            if placeholder is None:
-                placeholder = _placeholder_classes[name] = type(name, (), {})
+            placeholder = type(name, (), {})
             for cfg in config:
                 (
                     action_name,
@@ -1210,7 +1208,6 @@ def lazy_register_by_names(mro_names: list[str]) -> None:
 
 
 _registered_name_keys: set[str] = set()
-_placeholder_classes: dict[str, type] = {}
 
 
 def _register_from_config(cls: type) -> None:

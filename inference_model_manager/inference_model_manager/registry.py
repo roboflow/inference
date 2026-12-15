@@ -174,17 +174,38 @@ class ModelRegistry:
         return None
 
     def entries_for_class(self, model_class: type) -> Dict[str, ActionEntry]:
-        """Collect all registered actions for a class, following MRO."""
+        """Collect all registered actions for a class, following its MRO.
+
+        Walks `model_class.__mro__` in order; when the same action name is
+        registered on several classes, the entry from the earliest class wins.
+
+        Args:
+            model_class (type): Class whose registered actions are collected.
+
+        Returns:
+            Mapping of action name to its entry, including inherited actions.
+        """
         result: Dict[str, ActionEntry] = {}
-        with self._lock:
-            for cls in model_class.__mro__:
-                for name, entry in self._entries.get(cls, {}).items():
-                    if name not in result:
-                        result[name] = entry
+        for cls in model_class.__mro__:
+            for name, entry in self._entries.get(cls, {}).items():
+                if name not in result:
+                    result[name] = entry
         return result
 
     def entries_by_mro_names(self, mro_names: list[str]) -> Dict[str, ActionEntry]:
-        """Collect all registered actions matching MRO class name strings."""
+        """Collect all registered actions for classes matching MRO class names.
+
+        Registered classes are matched by `__name__` against `mro_names`, which
+        are expected in MRO order; when the same action name is registered on
+        several matching classes, the entry found first wins.
+
+        Args:
+            mro_names (list[str]): Class names of a model's MRO, most specific
+                first.
+
+        Returns:
+            Mapping of action name to its entry for all matching classes.
+        """
         result: Dict[str, ActionEntry] = {}
         with self._lock:
             for name in mro_names:

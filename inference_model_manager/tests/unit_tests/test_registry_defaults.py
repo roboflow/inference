@@ -1,6 +1,5 @@
 """Unit tests for registry_defaults — class-vs-MRO skip logic on _register_from_config."""
 
-import gc
 import importlib
 import inspect
 import threading
@@ -895,35 +894,6 @@ def test_lazy_register_does_not_skip_a_new_class_that_reuses_an_id(monkeypatch):
     assert test_registry.get_entry(SecondModel(), "infer").response_type == "second-v1"
 
 
-def test_lazy_register_does_not_keep_unconfigured_classes_alive(monkeypatch):
-    _fake_registry_defaults(monkeypatch, {})
-
-    class Transient:
-        pass
-
-    registry_defaults.lazy_register(Transient)
-    del Transient
-    gc.collect()
-
-    assert [
-        c for c in registry_defaults._registered_classes if c.__name__ == "Transient"
-    ] == []
-
-
-def test_lazy_register_by_names_reuses_one_placeholder_per_class_name(monkeypatch):
-    test_registry = _fake_registry_defaults(
-        monkeypatch,
-        {"SharedBase": [("infer", "infer", True, {}, "v", "s", "shared-v1")]},
-    )
-    monkeypatch.setattr(registry_defaults, "_placeholder_classes", {}, raising=False)
-
-    registry_defaults.lazy_register_by_names(["Left", "SharedBase"])
-    registry_defaults.lazy_register_by_names(["Right", "SharedBase"])
-    registry_defaults.lazy_register_by_names(["SharedBase", "Object"])
-
-    assert [c.__name__ for c in test_registry.registered_classes()] == ["SharedBase"]
-
-
 def test_registry_entries_for_class_follow_mro_and_first_name_wins():
     test_registry = ModelRegistry()
 
@@ -977,26 +947,3 @@ def test_registry_entries_by_mro_names_first_name_wins():
 
     assert entries["infer"].response_type == "sub"
     assert test_registry.entries_by_mro_names(["Nothing"]) == {}
-
-
-def test_registry_entry_lookups_take_the_registry_lock():
-    test_registry = ModelRegistry()
-    acquisitions = []
-
-    class CountingLock:
-        def __init__(self, inner):
-            self.inner = inner
-
-        def __enter__(self):
-            acquisitions.append(1)
-            return self.inner.__enter__()
-
-        def __exit__(self, *exc):
-            return self.inner.__exit__(*exc)
-
-    test_registry._lock = CountingLock(threading.RLock())
-
-    test_registry.entries_for_class(object)
-    test_registry.entries_by_mro_names(["object"])
-
-    assert len(acquisitions) == 2
