@@ -62,10 +62,6 @@ INFERENCE_UNSERVED_MODEL_GRACE_S = _require_finite(
     "INFERENCE_UNSERVED_MODEL_GRACE_S",
     get_float_from_env("INFERENCE_UNSERVED_MODEL_GRACE_S", default=30.0),
 )
-INFERENCE_MODEL_DRAIN_TIMEOUT_S = _require_finite(
-    "INFERENCE_MODEL_DRAIN_TIMEOUT_S",
-    get_float_from_env("INFERENCE_MODEL_DRAIN_TIMEOUT_S", default=30.0),
-)
 
 # ── Model loading (pipelines.py) ───────────────────────────────────────────
 _RFDETR_ONNX_MAX_RESOLUTION_RAW = get_integer_from_env(

@@ -56,7 +56,7 @@ _ERR_NOT_LOADED = 6
 # _lifecycle_req default); direct load() mirrors that.
 _LOAD_DEFAULT_TIMEOUT_S = 30.0
 
-# Backend.inflight_begin / ModelManager.submit refuse a drained backend with
+# DirectBackend.inflight_begin / ModelManager.submit refuse a drained backend with
 # this phrase.
 _NOT_ACCEPTING_MARKER = "not accepting requests"
 
@@ -629,7 +629,8 @@ class ModelManagerGateway:
         self._pinned_ids.discard(model_id)
         try:
             await asyncio.get_running_loop().run_in_executor(
-                self._model_executor, lambda: self.manager.unload(model_id)
+                self._model_executor,
+                lambda: self.manager.unload(model_id, drain=True),
             )
         except KeyError:
             return ("error", _ERR_NOT_LOADED)

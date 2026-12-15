@@ -131,16 +131,29 @@ def _release_permit(
             loop.call_soon_threadsafe(semaphore.release)
 
 
+_DRAIN_TIMEOUT_S = 30.0
+
 _INFLIGHT_FALLBACKS: Dict[str, Any] = {
     "inflight_begin": lambda: None,
     "inflight_end": lambda: None,
     "inflight_count": 0,
-    "inflight_close_if_idle": lambda: True,
 }
 
 
 def _inflight(backend: Any, name: str) -> Any:
     return getattr(backend, name, _INFLIGHT_FALLBACKS[name])
+
+
+def _drain_inline(backend: Any) -> Future:
+    drained: Future = Future()
+    try:
+        backend.drain_and_unload(timeout_s=_DRAIN_TIMEOUT_S)
+    except Exception as error:
+        drained.set_exception(error)
+    else:
+        drained.set_result(None)
+
+    return drained
 
 
 def _serialize_remote_result(
@@ -487,22 +500,16 @@ class ModelManager:
         self,
         model_id: str,
         *,
-        drain: bool = True,
-        drain_timeout_s: Optional[float] = None,
+        drain: bool = False,
+        drain_timeout_s: float = _DRAIN_TIMEOUT_S,
     ) -> None:
         """Unload a model, releasing all GPU and CPU resources.
 
-        The model is removed even if the backend fails to unload; the error
-        is re-raised after its stream pipeline is shut down.
-
         Args:
-            drain: If True (default), wait for in-flight requests to complete
-                before killing the backend. If False, cancel immediately.
-            drain_timeout_s: Max seconds to wait when draining. None uses
-                ``INFERENCE_MODEL_DRAIN_TIMEOUT_S``.
+            drain: If True, wait for in-flight requests to complete before
+                killing the backend. If False (default), cancel immediately.
+            drain_timeout_s: Max seconds to wait when draining.
         """
-        if drain_timeout_s is None:
-            drain_timeout_s = cfg.INFERENCE_MODEL_DRAIN_TIMEOUT_S
         with self._lifecycle_lock:
             backend = self._backends.pop(model_id, None)
             if backend is None:
@@ -510,33 +517,20 @@ class ModelManager:
             self._pinned.discard(model_id)
             pipeline = self._stream_pipelines.pop(model_id, None)
 
-        backend_failed = True
-        try:
-            if drain:
-                logger.info(
-                    "Draining and unloading model '%s' (timeout=%.1fs)",
-                    model_id,
-                    drain_timeout_s,
-                )
-                backend.drain_and_unload(timeout_s=drain_timeout_s)
-            else:
-                logger.info("Unloading model '%s'", model_id)
-                backend.unload()
-            backend_failed = False
-        finally:
-            try:
-                if pipeline is not None:
-                    pipeline.shutdown_pipeline()
-            except Exception:
-                if not backend_failed:
-                    raise
-                logger.warning(
-                    "Shutting down the stream pipeline of '%s' failed",
-                    model_id,
-                    exc_info=True,
-                )
-            finally:
-                _try_release_cuda_memory()
+        if drain:
+            logger.info(
+                "Draining and unloading model '%s' (timeout=%.1fs)",
+                model_id,
+                drain_timeout_s,
+            )
+            backend.drain_and_unload(timeout_s=drain_timeout_s)
+        else:
+            logger.info("Unloading model '%s'", model_id)
+            backend.unload()
+        if pipeline is not None:
+            pipeline.shutdown_pipeline()
+
+        _try_release_cuda_memory()
 
     def pin(self, model_id: str) -> None:
         """Protect a loaded model from LRU eviction."""
@@ -565,30 +559,32 @@ class ModelManager:
                     incoming,
                 )
                 return
-            with ThreadPoolExecutor(
-                max_workers=len(popped), thread_name_prefix="mm-evict"
-            ) as drains:
-                drained = []
-                for victim, backend, _ in popped:
-                    logger.info(
-                        "Evicting '%s' (LRU) to make room for '%s'", victim, incoming
-                    )
-                    drained.append(
+            for victim, _, _ in popped:
+                logger.info(
+                    "Evicting '%s' (LRU) to make room for '%s'", victim, incoming
+                )
+            if len(popped) == 1:
+                drained = [_drain_inline(popped[0][1])]
+            else:
+                with ThreadPoolExecutor(
+                    max_workers=len(popped), thread_name_prefix="mm-evict"
+                ) as drains:
+                    drained = [
                         drains.submit(
-                            backend.drain_and_unload,
-                            timeout_s=cfg.INFERENCE_MODEL_DRAIN_TIMEOUT_S,
+                            backend.drain_and_unload, timeout_s=_DRAIN_TIMEOUT_S
                         )
+                        for _, backend, _ in popped
+                    ]
+            for (victim, _, pipeline), drain in zip(popped, drained):
+                if drain.exception() is not None:
+                    logger.warning(
+                        "Draining '%s' during eviction failed",
+                        victim,
+                        exc_info=drain.exception(),
                     )
-                for (victim, _, pipeline), drain in zip(popped, drained):
-                    if drain.exception() is not None:
-                        logger.warning(
-                            "Draining '%s' during eviction failed",
-                            victim,
-                            exc_info=drain.exception(),
-                        )
-                    if pipeline is not None:
-                        pipeline.shutdown_pipeline()
-                    _try_release_cuda_memory()
+                if pipeline is not None:
+                    pipeline.shutdown_pipeline()
+                _try_release_cuda_memory()
             gc.collect()
 
     def _select_and_pop_victims(
@@ -607,13 +603,10 @@ class ModelManager:
         load's post-registration pass trims back to it. Pinned models are
         never chosen.
 
-        Models with requests in flight (``inflight_count``, 0 when the
-        backend does not report it), or with a pending
+        Models with direct-dispatch requests in flight (``inflight_count``,
+        0 when the backend does not report it), or with a pending
         request younger than the unserved grace period, are busy; victims
-        come from the idle ones. An idle victim stops admitting requests
-        only if it still has none in flight (``inflight_close_if_idle``);
-        one that took a lease after the busy check is kept and the
-        selection is redone. Among idle models, those
+        come from the idle ones. Among idle models, those
         still within their unserved grace period (with queued first requests,
         and the newest unrequested one) are spared while another idle model
         remains. Busy models are taken only under memory pressure with no
@@ -686,24 +679,12 @@ class ModelManager:
             spared = queued.union(unrequested[-1:])
             candidates = [c for c in idle if c[1] not in spared] or idle or pool
             popped: List[Tuple[str, Backend, Optional["StreamPipelinedModel"]]] = []
-            raced = False
-            for _, mid in candidates:
-                if len(popped) == count:
-                    break
-                backend = self._backends[mid]
-                if (
-                    mid in idle_ids
-                    and not _inflight(backend, "inflight_close_if_idle")()
-                ):
-                    raced = True
+            for _, mid in candidates[:count]:
+                backend = self._backends.pop(mid, None)
+                if backend is None:
                     continue
-                del self._backends[mid]
                 self._pinned.discard(mid)
                 popped.append((mid, backend, self._stream_pipelines.pop(mid, None)))
-            if raced and not popped:
-                return self._select_and_pop_victims(
-                    incoming, pressure, count, load_finished=load_finished
-                )
             return popped
 
     # ------------------------------------------------------------------
@@ -1417,7 +1398,7 @@ class ModelManager:
 
         for model_id in model_ids:
             try:
-                self.unload(model_id, drain=False)
+                self.unload(model_id)
             except Exception:
                 logger.warning(
                     "Error unloading '%s' during shutdown", model_id, exc_info=True

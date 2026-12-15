@@ -116,7 +116,6 @@ Settings are also read from a `.env` file in the working directory (in the CPU, 
 | `INFERENCE_MAX_ACTIVE_MODELS` | `8` | Max concurrently loaded models (direct gateway); LRU drain-unload on overflow, `<=0` unbounded |
 | `INFERENCE_MEMORY_FREE_THRESHOLD` | `0` | Free-VRAM fraction below which loads evict LRU models first; `0` off |
 | `INFERENCE_UNSERVED_MODEL_GRACE_S` | `30.0` | Seconds a freshly loaded model is spared from LRU eviction until its first request runs (models with a queued first request, plus the newest model not yet requested); `0` off. Keep it longer than the expected client retry interval |
-| `INFERENCE_MODEL_DRAIN_TIMEOUT_S` | `30.0` | Seconds a model unload or LRU eviction waits for the model's in-flight requests before unloading it anyway |
 | `INFERENCE_MAX_INFLIGHT_PER_MODEL` | `0` | Max concurrent in-flight requests per model (excess waits without holding a worker thread); set e.g. `4` when slow models (e.g. VLMs) share the pool with fast ones; `0` off |
 | `INFERENCE_DIRECT_MAX_WORKERS` | `8` | Threads in the pool shared by all direct-backend models; with the in-flight cap off, slow models (e.g. VLMs) can hold every thread |
 | `PRELOAD_API_KEY` | `ROBOFLOW_API_KEY` | API key for `INFERENCE_PRELOAD_MODELS`, `PINNED_MODELS` and `PRELOAD_HF_IDS` startup loads when an entry carries no key of its own |

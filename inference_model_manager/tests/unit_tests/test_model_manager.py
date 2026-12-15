@@ -19,7 +19,7 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import pytest
 
-from inference_model_manager.backends.base import Backend
+from inference_model_manager.backends.direct import DirectBackend
 from inference_model_manager.errors import ModelNotLoadedError
 from inference_model_manager.model_manager import ModelManager
 from inference_model_manager.registry_defaults import registry as _registry
@@ -59,10 +59,8 @@ _registry.register(
 )
 
 
-class FakeBackend(Backend):
+class FakeBackend:
     """Minimal Backend stand-in for unit tests."""
-
-    last_used_ts = None
 
     def __init__(self, model_id: str, **kwargs):
         self._fake_model = FakeModel(model_id)
@@ -4084,15 +4082,15 @@ class TestRequestDeadlineAndLease:
             mm.shutdown()
 
 
-class _BaseDefaultsBackend(Backend):
+class _BlockingDirectBackend(DirectBackend):
     def __init__(self, model_id: str, events: List[Tuple[str, str]]):
+        model = FakeModel(model_id)
+        self.__dict__.update(_direct_backend(model_id, model).__dict__)
         self.model_id = model_id
         self.events = events
-        self._model = FakeModel(model_id)
-        self._state = "loaded"
         self.running = threading.Event()
         self.release = threading.Event()
-        plain_infer = self._model.infer
+        plain_infer = model.infer
 
         def blocking_infer(images=None, **kwargs) -> Any:
             self.running.set()
@@ -4102,69 +4100,22 @@ class _BaseDefaultsBackend(Backend):
 
             return result
 
-        self._model.infer = blocking_infer
-
-    @property
-    def model(self) -> FakeModel:
-        return self._model
+        model.infer = blocking_infer
 
     def unload(self) -> None:
         self.events.append(("unload", self.model_id))
-        self._state = "unhealthy"
-
-    @property
-    def device(self) -> str:
-        return "cpu"
-
-    @property
-    def state(self) -> str:
-        return self._state
-
-    @property
-    def is_healthy(self) -> bool:
-        return self._state == "loaded"
-
-    @property
-    def is_accepting(self) -> bool:
-        return self._state == "loaded"
-
-    @property
-    def max_batch_size(self) -> Optional[int]:
-        return None
-
-    @property
-    def queue_depth(self) -> int:
-        return 0
-
-    def stats(self) -> Dict[str, Any]:
-        return {"backend_type": "fake", "state": self._state}
-
-    @property
-    def class_names(self) -> Optional[List[str]]:
-        return None
+        super().unload()
 
 
-class _DrainReleasesAfterHalfASecond(_BaseDefaultsBackend):
+class _DrainReleasesAfterHalfASecond(_BlockingDirectBackend):
     def drain_and_unload(self, timeout_s: float = 30.0) -> None:
         threading.Timer(0.5, self.release.set).start()
         super().drain_and_unload(timeout_s=timeout_s)
 
 
-class _FailingUnloadBackend(_BaseDefaultsBackend):
-    def unload(self) -> None:
-        raise RuntimeError("unload failed")
-
-
-def _base_defaults_manager(
-    monkeypatch, backend_class=_BaseDefaultsBackend, drain_timeout_s: float = 5.0
-):
-    import inference_model_manager.configuration as cfg
-
-    monkeypatch.setattr(
-        cfg, "INFERENCE_MODEL_DRAIN_TIMEOUT_S", drain_timeout_s, raising=False
-    )
+def _blocking_manager(backend_class=_BlockingDirectBackend):
     events: List[Tuple[str, str]] = []
-    backends: Dict[str, _BaseDefaultsBackend] = {}
+    backends: Dict[str, _BlockingDirectBackend] = {}
     mm = ModelManager()
 
     def create(model_id, api_key, backend, **kwargs):
@@ -4177,7 +4128,9 @@ def _base_defaults_manager(
     return mm, backends, events
 
 
-def _start_request(mm: ModelManager, backend: _BaseDefaultsBackend) -> threading.Thread:
+def _start_request(
+    mm: ModelManager, backend: _BlockingDirectBackend
+) -> threading.Thread:
     worker = threading.Thread(
         target=mm.process, args=(backend.model_id,), kwargs={"images": "i"}
     )
@@ -4213,7 +4166,7 @@ class TestInFlightRequestsAreDrainedNotDropped:
                 monotonic=lambda: clock[0], perf_counter=real_time.perf_counter
             ),
         )
-        mm, backends, events = _base_defaults_manager(monkeypatch)
+        mm, backends, events = _blocking_manager()
         mm.load("long", api_key="")
         clock[0] += 1.0
         mm.load("idle", api_key="")
@@ -4249,7 +4202,7 @@ class TestInFlightRequestsAreDrainedNotDropped:
         import inference_model_manager.configuration as cfg
 
         monkeypatch.setattr(cfg, "INFERENCE_MAX_ACTIVE_MODELS", 0)
-        mm, backends, events = _base_defaults_manager(monkeypatch)
+        mm, backends, events = _blocking_manager()
         mm.load("busy", api_key="")
         worker = _start_request(mm, backends["busy"])
         _pressure_once(monkeypatch)
@@ -4265,83 +4218,44 @@ class TestInFlightRequestsAreDrainedNotDropped:
         assert waited
         assert events[:2] == [("infer-done", "busy"), ("unload", "busy")]
 
-    def test_unload_drains_by_default(self, monkeypatch):
-        mm, backends, events = _base_defaults_manager(monkeypatch)
+    def test_unload_does_not_drain_by_default(self):
+        mm, backends, events = _blocking_manager()
         mm.load("m", api_key="")
         worker = _start_request(mm, backends["m"])
         unloader = threading.Thread(target=mm.unload, args=("m",))
         unloader.start()
-        unloader.join(timeout=0.3)
-        waited = unloader.is_alive()
+        unloader.join(timeout=2)
+        returned = not unloader.is_alive()
+        unloaded_mid_run = list(events)
         backends["m"].release.set()
         unloader.join(timeout=5)
         worker.join(timeout=5)
         mm.shutdown()
 
-        assert waited
-        assert events == [("infer-done", "m"), ("unload", "m")]
+        assert returned
+        assert unloaded_mid_run == [("unload", "m")]
         assert "m" not in mm
 
-    def test_unload_drain_is_bounded_by_the_timeout_setting(self, monkeypatch):
-        import time as real_time
+    def test_single_victim_drains_on_the_calling_thread(self, monkeypatch):
+        import inference_model_manager.configuration as cfg
 
-        mm, backends, events = _base_defaults_manager(monkeypatch, drain_timeout_s=0.3)
-        mm.load("m", api_key="")
-        worker = _start_request(mm, backends["m"])
-        started = real_time.monotonic()
-        mm.unload("m")
-        elapsed = real_time.monotonic() - started
-        unloaded_mid_run = list(events)
-        backends["m"].release.set()
-        worker.join(timeout=5)
+        monkeypatch.setattr(cfg, "INFERENCE_MAX_ACTIVE_MODELS", 1)
+        threads: List[threading.Thread] = []
+
+        class _RecordsDrainThread(_BlockingDirectBackend):
+            def drain_and_unload(self, timeout_s: float = 30.0) -> None:
+                threads.append(threading.current_thread())
+                super().drain_and_unload(timeout_s=timeout_s)
+
+        mm, _, events = _blocking_manager(backend_class=_RecordsDrainThread)
+        mm.load("old", api_key="")
+        mm.load("new", api_key="")
+        resident = set(mm.loaded_models)
         mm.shutdown()
 
-        assert 0.25 <= elapsed < 3.0
-        assert unloaded_mid_run == [("unload", "m")]
-
-    def test_backend_without_its_own_lease_methods_counts_through_the_base(
-        self, monkeypatch
-    ):
-        mm, backends, _ = _base_defaults_manager(monkeypatch)
-        mm.load("m", api_key="")
-        worker = _start_request(mm, backends["m"])
-        during = backends["m"].inflight_count
-        backends["m"].release.set()
-        worker.join(timeout=5)
-        after = backends["m"].inflight_count
-        mm.shutdown()
-
-        assert (during, after) == (1, 0)
-
-    def test_base_drain_and_unload_waits_for_in_flight_requests(self):
-        import time as real_time
-
-        events: List[Tuple[str, str]] = []
-        backend = _BaseDefaultsBackend("m", events)
-        backend.inflight_begin()
-        threading.Timer(0.2, lambda: events.append(("end", "m"))).start()
-        threading.Timer(0.25, backend.inflight_end).start()
-        started = real_time.monotonic()
-        backend.drain_and_unload(timeout_s=5.0)
-        elapsed = real_time.monotonic() - started
-
-        assert 0.2 <= elapsed < 3.0
-        assert events == [("end", "m"), ("unload", "m")]
-        with pytest.raises(RuntimeError, match="not accepting requests"):
-            backend.inflight_begin()
-
-    def test_base_drain_and_unload_is_bounded_by_its_timeout(self):
-        import time as real_time
-
-        events: List[Tuple[str, str]] = []
-        backend = _BaseDefaultsBackend("m", events)
-        backend.inflight_begin()
-        started = real_time.monotonic()
-        backend.drain_and_unload(timeout_s=0.2)
-        elapsed = real_time.monotonic() - started
-
-        assert 0.15 <= elapsed < 3.0
-        assert events == [("unload", "m")]
+        assert threads == [threading.current_thread()]
+        assert resident == {"new"}
+        assert events[0] == ("unload", "old")
 
     def test_busy_victims_drain_concurrently(self, monkeypatch):
         import time as real_time
@@ -4349,8 +4263,8 @@ class TestInFlightRequestsAreDrainedNotDropped:
         import inference_model_manager.configuration as cfg
 
         monkeypatch.setattr(cfg, "INFERENCE_MAX_ACTIVE_MODELS", 0)
-        mm, backends, events = _base_defaults_manager(
-            monkeypatch, backend_class=_DrainReleasesAfterHalfASecond
+        mm, backends, events = _blocking_manager(
+            backend_class=_DrainReleasesAfterHalfASecond
         )
         mm.load("a", api_key="")
         mm.load("b", api_key="")
@@ -4368,108 +4282,6 @@ class TestInFlightRequestsAreDrainedNotDropped:
         for name in ("a", "b"):
             assert events.index(("infer-done", name)) < events.index(("unload", name))
         assert resident == {"new"}
-
-    def test_unload_with_a_raising_backend_leaves_consistent_state(self, monkeypatch):
-        import inference_model_manager.model_manager as mm_mod
-
-        released = []
-        monkeypatch.setattr(
-            mm_mod, "_try_release_cuda_memory", lambda: released.append(1)
-        )
-        mm, backends, _ = _base_defaults_manager(
-            monkeypatch, backend_class=_FailingUnloadBackend
-        )
-        mm.load("m", api_key="", pinned=True)
-        pipeline = MagicMock()
-        mm._stream_pipelines["m"] = pipeline
-
-        with pytest.raises(RuntimeError, match="unload failed"):
-            mm.unload("m")
-
-        assert "m" not in mm
-        assert "m" not in mm._pinned
-        assert "m" not in mm._stream_pipelines
-        assert "m" not in mm._loaded_ts
-        assert "m" not in mm._awaiting_first_request
-        pipeline.shutdown_pipeline.assert_called_once_with()
-        assert released == [1]
-        mm._create_backend = lambda model_id, api_key, backend, **kwargs: FakeBackend(
-            model_id
-        )
-        mm.load("m", api_key="")
-        assert mm.loaded_models == ["m"]
-        mm.shutdown()
-
-    def test_lease_taken_after_the_busy_check_keeps_the_model_at_plain_capacity(
-        self, monkeypatch
-    ):
-        import inference_model_manager.configuration as cfg
-        from inference_model_manager.backends.direct import DirectBackend
-        from inference_model_manager.model_manager import ModelCapacityExhaustedError
-
-        class _LeaseAfterBusyCheck(DirectBackend):
-            raced = False
-
-            @property
-            def inflight_count(self) -> int:
-                count = self._inflight
-                if not self.raced:
-                    self.raced = True
-                    self.inflight_begin()
-
-                return count
-
-        monkeypatch.setattr(cfg, "INFERENCE_MAX_ACTIVE_MODELS", 1)
-        monkeypatch.setattr(cfg, "INFERENCE_MODEL_DRAIN_TIMEOUT_S", 0.2, raising=False)
-        raced = _direct_backend("raced", FakeModel("raced"))
-        raced.__class__ = _LeaseAfterBusyCheck
-        mm = ModelManager()
-        mm._create_backend = lambda model_id, api_key, **kwargs: (
-            raced if model_id == "raced" else FakeBackend(model_id)
-        )
-        mm.load("raced", api_key="")
-
-        with pytest.raises(ModelCapacityExhaustedError):
-            mm.load("new", api_key="")
-
-        kept = ("raced" in mm, raced.is_accepting, raced.model is not None)
-        raced.inflight_end()
-        mm.load("new", api_key="")
-        resident = set(mm.loaded_models)
-        mm.shutdown()
-
-        assert kept == (True, True, True)
-        assert resident == {"new"}
-
-    def test_unload_keeps_the_backend_error_when_the_pipeline_also_fails(
-        self, monkeypatch, caplog
-    ):
-        import inference_model_manager.model_manager as mm_mod
-
-        released = []
-        monkeypatch.setattr(
-            mm_mod, "_try_release_cuda_memory", lambda: released.append(1)
-        )
-        mm, _, _ = _base_defaults_manager(
-            monkeypatch, backend_class=_FailingUnloadBackend
-        )
-        mm.load("m", api_key="")
-        pipeline = MagicMock()
-        pipeline.shutdown_pipeline.side_effect = RuntimeError("pipeline failed")
-        mm._stream_pipelines["m"] = pipeline
-
-        with caplog.at_level(logging.WARNING, logger=mm_mod.__name__):
-            with pytest.raises(RuntimeError, match="unload failed"):
-                mm.unload("m")
-        mm.shutdown()
-
-        assert released == [1]
-        assert "m" not in mm
-        assert [
-            str(record.exc_info[1])
-            for record in caplog.records
-            if record.exc_info is not None
-        ] == ["pipeline failed"]
 
 
 class _DuckTypedBackend:
