@@ -32,6 +32,7 @@ _MAX_HEADER_LINE_BYTES = 64 * 1024
 _REDIRECT_STATUSES = frozenset((301, 302, 303, 307, 308))
 _CONTROL_OR_SPACE = re.compile(r"[\x00-\x20\x7f]")
 _AUTHORITY = re.compile(r"[^/?#]*")
+_HAS_AUTHORITY = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.-]*:)?//")
 _extract_domain = tldextract.TLDExtract(suffix_list_urls=())
 
 
@@ -184,7 +185,10 @@ def _normalise_host(host: str) -> Optional[str]:
         if host.isascii():
             host = host.encode("idna").decode("ascii")
         else:
-            host = idna.encode(host).decode("ascii")
+            try:
+                host = idna.encode(host).decode("ascii")
+            except idna.IDNAError:
+                host = host.encode("idna").decode("ascii")
     except UnicodeError:
         return None
     if "%" in host or _CONTROL_OR_SPACE.search(host):
@@ -223,7 +227,7 @@ def _has_unsafe_authority(url: str) -> bool:
 
 
 def _redirect_target(current: str, location: str) -> str:
-    if _has_unsafe_authority(location):
+    if _HAS_AUTHORITY.match(location) and _has_unsafe_authority(location):
         raise ValueError("redirect authority contains a control character or space")
     return urljoin(current, location)
 
@@ -234,8 +238,9 @@ def _split_url(url: str) -> tuple[Optional[SplitResult], Optional[str]]:
     try:
         parts = urlsplit(url)
         _ = parts.port  # raises ValueError for a malformed port
+        client_url = URL(url)
         if parts.username is not None:
-            _check_sendable_credentials(URL(url))
+            _check_sendable_credentials(client_url)
     except ValueError:
         return None, None
     return parts, _normalise_host(parts.hostname or "")

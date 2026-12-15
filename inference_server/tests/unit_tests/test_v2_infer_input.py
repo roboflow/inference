@@ -263,7 +263,9 @@ class _FakeContent:
 
 
 class _FakeResp:
-    def __init__(self, chunks: list[bytes], content_length=None, status=200, headers=None):
+    def __init__(
+        self, chunks: list[bytes], content_length=None, status=200, headers=None
+    ):
         self.status = status
         self.reason = None
         self.content_length = content_length
@@ -822,6 +824,7 @@ _MALFORMED_URLS = [
     "https://exa\nmple.com/img.jpg",
     "https://exa mple.com/img.jpg",
     "https://exa\u00a0mple.com/img.jpg",
+    "https://example.com\u00ad/img.jpg",
 ]
 
 
@@ -888,6 +891,34 @@ async def test_fetch_to_sink_refuses_a_malformed_redirect_as_invalid(location):
     assert json.loads(error.body)["error_code"] == "INVALID_URL"
     assert session.requested == ["https://example.com/clip.mp4"]
     assert received == []
+
+
+@pytest.mark.parametrize(
+    "location", ["/a//b c.jpg", "/r?u=//x y", "//example.com/a b.jpg"]
+)
+@pytest.mark.asyncio
+async def test_fetch_image_from_url_follows_a_redirect_with_a_space_after_a_double_slash(
+    location,
+):
+    from inference_server.framework.input_parsers import fetch_image_from_url
+
+    with _patch_http([b"ok"], redirects={"https://example.com/img.jpg": location}):
+        data, err = await fetch_image_from_url("https://example.com/img.jpg")
+
+    assert err is None
+    assert data == b"ok"
+
+
+@pytest.mark.parametrize("host", ["i\u2764.ws", "\u2603.net"])
+@pytest.mark.asyncio
+async def test_fetch_image_from_url_fetches_a_host_only_idna2003_encodes(host):
+    from inference_server.framework.input_parsers import fetch_image_from_url
+
+    with _patch_http([b"ok"]):
+        data, err = await fetch_image_from_url(f"https://{host}/img.jpg")
+
+    assert err is None
+    assert data == b"ok"
 
 
 _EQUIVALENT_HOSTS = [
@@ -1403,9 +1434,7 @@ async def test_ip_literal_url_is_validated_and_bypasses_the_resolver(monkeypatch
     assert data is None
     assert err.status_code == 403
 
-    connector = aiohttp.TCPConnector(
-        resolver=_PinnedResolver({}), use_dns_cache=False
-    )
+    connector = aiohttp.TCPConnector(resolver=_PinnedResolver({}), use_dns_cache=False)
     try:
         hosts = await connector._resolve_host("93.184.216.34", 443)
     finally:

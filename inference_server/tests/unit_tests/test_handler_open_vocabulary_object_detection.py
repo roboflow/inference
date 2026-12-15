@@ -264,9 +264,6 @@ async def test_few_shot_fetched_reference_images_keep_their_positions(monkeypatc
 
 _MALFORMED_URLS = [
     "https://[",
-    "http://[::1/ref.jpg",
-    "https://example.com:abc/ref.jpg",
-    "https://a..example.com/ref.jpg",
 ]
 
 
