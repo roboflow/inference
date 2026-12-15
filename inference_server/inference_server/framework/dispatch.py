@@ -410,19 +410,13 @@ async def _record_model_call(
             metadata = await loaded_model_metadata(proxy, common.model_id)
         except asyncio.CancelledError as cancelled:
             cancellation = cancelled
-            metadata = cached_model_metadata(common.model_id)
-        except Exception:
-            pass
-    try:
-        labels = model_labels(stat, metadata)
-    except Exception:
-        labels = model_labels(stat, {})
 
     record_encoded_images_call(
-        labels,
+        model_labels(stat, metadata),
         common.model_id,
         api_key=common.api_key,
         images=images,
+        labels_known=metadata is not None,
         duration=duration,
         error=error,
     )

@@ -1,6 +1,6 @@
 import asyncio
 import io
-from collections import OrderedDict
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -10,6 +10,7 @@ from inference_server import configuration
 from inference_server.framework import dispatch
 from inference_server.framework.entities import CommonRequestParams, ServerHooks
 from inference_server.framework.model_stat import ModelStat
+from inference_server.legacy import common
 from inference_server.usage import model_calls
 from inference_server.usage.rows import UsageScope, bound_scope
 from tests.unit_tests.usage.conftest import FakeUsageCollector
@@ -39,8 +40,10 @@ class _Gateway:
 
 @pytest.fixture(autouse=True)
 def _empty_cache(monkeypatch):
-    monkeypatch.setattr(model_calls, "_loaded_models", OrderedDict())
-    monkeypatch.setattr(model_calls, "_refreshes", {})
+    monkeypatch.setattr(model_calls, "_loaded_models", {})
+    monkeypatch.setattr(model_calls, "_expires_at", 0.0)
+    monkeypatch.setattr(model_calls, "_retry_at", 0.0)
+    monkeypatch.setattr(model_calls, "_refresh_task", None)
     monkeypatch.setattr(model_calls, "METADATA_WAIT_S", 5.0)
 
 
@@ -53,8 +56,8 @@ def clock(monkeypatch):
     return now
 
 
-async def _refreshed(model_id="ds/1"):
-    refresh = model_calls._refreshes.get(model_id)
+async def _refreshed():
+    refresh = model_calls._refresh_task
     if refresh is not None:
         await asyncio.wait_for(asyncio.shield(refresh), 5)
 
@@ -70,11 +73,15 @@ async def _handler(action, input_data, proxy, hooks):
     return "prediction"
 
 
-async def _infer_and_record(gateway, collector):
+async def _cancelled_handler(action, input_data, proxy, hooks):
+    raise asyncio.CancelledError()
+
+
+async def _infer_and_record(gateway, collector, handler=_handler):
     hooks = ServerHooks(common=CommonRequestParams(model_id="ds/1", api_key="k"))
     with bound_scope(UsageScope(collector=collector, api_key="k")):
         prediction = await dispatch._run_handler(
-            SimpleNamespace(handler=_handler),
+            SimpleNamespace(handler=handler),
             "infer",
             {"images": [_jpeg()], "params": {}},
             gateway,
@@ -124,7 +131,7 @@ async def test_slow_stats_wait_is_bounded_and_fills_the_cache_later(monkeypatch)
     await _refreshed()
     later = await model_calls.loaded_model_metadata(gateway, "ds/1")
 
-    assert first == {}
+    assert first is None
     assert later == METADATA
     assert gateway.calls == 1
 
@@ -151,31 +158,7 @@ async def test_unusable_stats_are_not_asked_again_until_the_cooldown_expires(
     clock[0] += 5.0
     await model_calls.loaded_model_metadata(gateway, "ds/1")
 
-    assert first == within == {}
-    assert calls_within_cooldown == 1
-    assert gateway.calls == 2
-
-
-@pytest.mark.asyncio
-async def test_hung_stats_frees_the_refresh_and_waits_out_the_timeout_cooldown(
-    clock, monkeypatch
-):
-    monkeypatch.setattr(model_calls, "METADATA_REFRESH_TIMEOUT_S", 0.01)
-    gateway = _Gateway(release=asyncio.Event())
-
-    first = await asyncio.wait_for(
-        model_calls.loaded_model_metadata(gateway, "ds/1"), 5
-    )
-    await _refreshed()
-    slot_freed = "ds/1" not in model_calls._refreshes
-    clock[0] += 29.0
-    await model_calls.loaded_model_metadata(gateway, "ds/1")
-    calls_within_cooldown = gateway.calls
-    clock[0] += 2.0
-    await asyncio.wait_for(model_calls.loaded_model_metadata(gateway, "ds/1"), 5)
-
-    assert first == {}
-    assert slot_freed
+    assert first is within is None
     assert calls_within_cooldown == 1
     assert gateway.calls == 2
 
@@ -236,3 +219,134 @@ async def test_cancellation_while_waiting_for_labels_still_records_the_model_cal
     assert [row["category"] for row in collector.rows] == ["model"]
     assert collector.rows[0]["frames"] == 1
     assert collector.rows[0]["error_type"] is None
+
+
+@pytest.mark.asyncio
+async def test_call_cancelled_in_the_handler_is_recorded_without_waiting_for_labels():
+    gateway = _Gateway(release=asyncio.Event())
+    collector = FakeUsageCollector()
+
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(
+            _infer_and_record(gateway, collector, handler=_cancelled_handler), 1
+        )
+
+    assert gateway.calls == 0
+    assert [row["category"] for row in collector.rows] == ["model"]
+    assert collector.rows[0]["megapixel_buckets"].keys() == {"unknown"}
+
+
+@pytest.mark.asyncio
+async def test_unanswered_stats_call_is_never_started_twice(clock, monkeypatch):
+    monkeypatch.setattr(model_calls, "METADATA_WAIT_S", 0.01)
+    gateway = _Gateway(release=asyncio.Event())
+
+    first = await model_calls.loaded_model_metadata(gateway, "ds/1")
+    await asyncio.sleep(0.05)
+    clock[0] += 3600.0
+    later = await model_calls.loaded_model_metadata(gateway, "ds/1")
+
+    assert first is later is None
+    assert gateway.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_stats_blocked_in_an_executor_thread_bounds_waits_and_is_never_duplicated(
+    clock, monkeypatch
+):
+    monkeypatch.setattr(model_calls, "METADATA_WAIT_S", 0.25)
+    release = threading.Event()
+    loop = asyncio.get_running_loop()
+    gateway = _Gateway()
+
+    def _blocking_stats():
+        release.wait(10)
+        return {"models": gateway.models}
+
+    async def _stats():
+        gateway.calls += 1
+        return await loop.run_in_executor(None, _blocking_stats)
+
+    gateway.stats = _stats
+    try:
+        started = loop.time()
+        first = await model_calls.loaded_model_metadata(gateway, "ds/1")
+        waited = loop.time() - started
+        waiter = asyncio.ensure_future(
+            model_calls.loaded_model_metadata(gateway, "ds/1")
+        )
+        await asyncio.sleep(0.05)
+        waiter.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiter
+        clock[0] += 3600.0
+        later = await model_calls.loaded_model_metadata(gateway, "ds/1")
+        calls_while_blocked = gateway.calls
+        refresh_running = not model_calls._refresh_task.done()
+    finally:
+        release.set()
+        await _refreshed()
+
+    assert first is later is None
+    assert 0.2 <= waited < 1.0
+    assert refresh_running
+    assert calls_while_blocked == 1
+    assert await model_calls.loaded_model_metadata(gateway, "ds/1") == METADATA
+    assert gateway.calls == 1
+
+
+def test_metering_reads_image_sizes_without_scanning_for_truncation(monkeypatch):
+    scans = []
+    monkeypatch.setattr(
+        common, "jpeg_is_truncated", lambda data: scans.append(1) or False
+    )
+    collector = FakeUsageCollector()
+
+    with bound_scope(UsageScope(collector=collector, api_key="k")):
+        model_calls.record_encoded_images_call(
+            model_calls.model_labels(STAT, {}),
+            "ds/1",
+            api_key="k",
+            images=[_jpeg(800, 600)],
+            labels_known=True,
+            duration=0.1,
+            error=None,
+        )
+
+    assert collector.rows[0]["megapixel_buckets"].keys() == {"0.25-0.5"}
+    assert scans == []
+
+
+@pytest.mark.asyncio
+async def test_one_stats_call_fills_the_labels_of_every_loaded_model():
+    other = {"input_height": 320, "input_width": 320}
+    gateway = _Gateway(models={"ds/1": ENTRY, "ds/2": other})
+
+    first = await model_calls.loaded_model_metadata(gateway, "ds/1")
+    second = await model_calls.loaded_model_metadata(gateway, "ds/2")
+
+    assert first == METADATA
+    assert second == other
+    assert gateway.calls == 1
+
+
+def test_fixed_input_model_images_are_not_sized(monkeypatch):
+    def _sized(data):
+        raise AssertionError("image was sized")
+
+    monkeypatch.setattr(model_calls, "_encoded_image_size", _sized)
+    collector = FakeUsageCollector()
+
+    with bound_scope(UsageScope(collector=collector, api_key="k")):
+        model_calls.record_encoded_images_call(
+            model_calls.model_labels(STAT, METADATA),
+            "ds/1",
+            api_key="k",
+            images=[_jpeg(4000, 3000), _jpeg(800, 600)],
+            labels_known=True,
+            duration=0.1,
+            error=None,
+        )
+
+    assert collector.rows[0]["frames"] == 2
+    assert collector.rows[0]["megapixel_buckets"].keys() == {"0.25-0.5"}

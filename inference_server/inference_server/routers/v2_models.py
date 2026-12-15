@@ -18,12 +18,14 @@ from inference_server.framework.registry import (
     DYNAMIC_MODELS_HANDLERS,
     supported_actions_for,
 )
+from inference_server.hosted.assume_identity import enforce_credits_verification
 from inference_server.middlewares.model_load import record_model_load
 from inference_server.routing import has_capability_marker
 from inference_server.usage.request_hook import (
     attribute_request_usage,
     report_request_usage,
 )
+from inference_server.usage.rows import USAGE_SCOPE
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +66,9 @@ async def v2_infer(
 ) -> Response:
     """v2 model inference — structured JSON response with typed predictions."""
     attribute_request_usage(request, api_key)
+    scope = USAGE_SCOPE.get()
+    if scope is not None:
+        scope.billable = enforce_credits_verification.get()
     dispatched = await handle_model_inference_request(request, mm)
     if dispatched is not None:
         return dispatched

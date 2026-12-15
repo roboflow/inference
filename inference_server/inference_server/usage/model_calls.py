@@ -9,7 +9,6 @@ route (``task_type``, ``model_class_name``, ``model_mro_names``,
 import asyncio
 import logging
 import time
-from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any, Optional, Sequence, Tuple
 
@@ -78,14 +77,13 @@ LOADED_MODEL_FIELDS = (
     "model_class_name",
     "model_mro_names",
 )
-MAX_LOADED_MODELS = 256
 METADATA_WAIT_S = 0.25
-METADATA_RETRY_COOLDOWN_S = 5.0
-METADATA_REFRESH_TIMEOUT_S = 5.0
-METADATA_TIMEOUT_COOLDOWN_S = 30.0
+METADATA_RETRY_S = 5.0
 
-_loaded_models: "OrderedDict[str, Tuple[float, dict, bool]]" = OrderedDict()
-_refreshes: "dict[str, asyncio.Task]" = {}
+_loaded_models: "dict[str, dict]" = {}
+_expires_at = 0.0
+_retry_at = 0.0
+_refresh_task: "Optional[asyncio.Task]" = None
 
 ImageSize = Optional[Tuple[Any, Any]]
 
@@ -115,16 +113,17 @@ class ModelLabels:
     input_width: Optional[int] = None
 
 
-def model_labels(stat: ModelStat, metadata: dict) -> ModelLabels:
+def model_labels(stat: ModelStat, metadata: Optional[dict]) -> ModelLabels:
     """Label a model from the registry's description and its loaded metadata.
 
     Args:
         stat: Registry description of the model.
-        metadata: ``loaded_model_metadata`` of the model; empty when unknown.
+        metadata: ``loaded_model_metadata`` of the model; None when unknown.
 
     Returns:
         Labels of the model.
     """
+    metadata = metadata or {}
     labels = ModelLabels(
         task_type=REGISTRY_TASK_TYPE_ALIASES.get(stat.task_type, stat.task_type),
         model_class_name=metadata.get("model_class_name"),
@@ -139,99 +138,72 @@ def model_labels(stat: ModelStat, metadata: dict) -> ModelLabels:
     return labels
 
 
-async def loaded_model_metadata(gateway: Any, model_id: str) -> dict:
-    """Usage labels of a loaded model, cached per model like legacy routes.
+async def loaded_model_metadata(gateway: Any, model_id: str) -> Optional[dict]:
+    """Usage labels of a loaded model, cached like legacy routes.
 
-    An entry younger than ``LEGACY_ROUTE_METADATA_TTL_S`` is served from the
-    cache. Otherwise one refresh per model asks the gateway's ``stats()``,
-    shared by every request that misses meanwhile and never cancelled with
-    them. A request with labels already cached, however old, gets them at
-    once; one without waits for the refresh at most ``METADATA_WAIT_S``. A
-    model that is missing or still loading, or a ``stats()`` that fails, keeps
-    its earlier labels and is not asked again for
-    ``METADATA_RETRY_COOLDOWN_S``; a ``stats()`` that does not answer within
-    ``METADATA_REFRESH_TIMEOUT_S`` is not asked again for
-    ``METADATA_TIMEOUT_COOLDOWN_S``. At most ``MAX_LOADED_MODELS`` models are
-    cached or refreshed.
+    One ``stats()`` call, shared by every request, fills the labels of all
+    loaded models for ``LEGACY_ROUTE_METADATA_TTL_S``. Labels already cached,
+    however old, are returned at once while the call renews them. A model
+    without cached labels waits for the call at most ``METADATA_WAIT_S``. A
+    new call starts only when none is running and ``METADATA_RETRY_S`` has
+    passed since the last one ended.
 
     Args:
         gateway: Gateway the model is loaded on.
         model_id: Model id the gateway reports the model under.
 
     Returns:
-        The model's ``LOADED_MODEL_FIELDS`` known when the wait ends, empty
-        when none are known.
+        The model's ``LOADED_MODEL_FIELDS`` known when the wait ends, None
+        when its labels are unknown.
     """
-    cached = _loaded_models.get(model_id)
-    if cached is not None and _clock() < cached[0]:
-        _loaded_models.move_to_end(model_id)
-        return cached[1]
+    global _refresh_task
+    now = _clock()
+    metadata = _loaded_models.get(model_id)
+    if metadata is not None and now < _expires_at:
+        return metadata
 
-    refresh = _refreshes.get(model_id)
-    if refresh is None and len(_refreshes) < MAX_LOADED_MODELS:
-        refresh = asyncio.ensure_future(_refresh(gateway, model_id))
-        _refreshes[model_id] = refresh
-    if refresh is not None and (cached is None or not cached[2]):
-        try:
-            await asyncio.wait_for(asyncio.shield(refresh), METADATA_WAIT_S)
-        except asyncio.TimeoutError:
-            pass
+    if _refresh_task is None and now >= _retry_at:
+        _refresh_task = asyncio.ensure_future(_refresh(gateway))
+    if metadata is None and _refresh_task is not None:
+        await asyncio.wait([_refresh_task], timeout=METADATA_WAIT_S)
 
-    metadata = cached_model_metadata(model_id)
+    metadata = _loaded_models.get(model_id)
 
     return metadata
 
 
-def cached_model_metadata(model_id: str) -> dict:
+def cached_model_metadata(model_id: str) -> Optional[dict]:
     """Usage labels of a loaded model as cached, however old.
 
     Args:
         model_id: Model id the gateway reports the model under.
 
     Returns:
-        The cached ``LOADED_MODEL_FIELDS``, empty when none are cached.
+        The cached ``LOADED_MODEL_FIELDS``, None when none are cached.
     """
-    cached = _loaded_models.get(model_id)
-    if cached is None:
-        return {}
+    metadata = _loaded_models.get(model_id)
 
-    return cached[1]
+    return metadata
 
 
-async def _refresh(gateway: Any, model_id: str) -> None:
+async def _refresh(gateway: Any) -> None:
+    global _loaded_models, _expires_at, _retry_at, _refresh_task
     try:
-        try:
-            stats = await asyncio.wait_for(gateway.stats(), METADATA_REFRESH_TIMEOUT_S)
-            entry = loaded_model_entries(stats.get("models") or {}).get(model_id)
-        except asyncio.TimeoutError:
-            _keep_earlier(model_id, METADATA_TIMEOUT_COOLDOWN_S)
-            return
-        except Exception:
-            entry = None
-        if entry is None or is_loading_model_entry(entry):
-            _keep_earlier(model_id, METADATA_RETRY_COOLDOWN_S)
-            return
-
-        metadata = {name: entry[name] for name in LOADED_MODEL_FIELDS if name in entry}
-        _store(model_id, metadata, configuration.LEGACY_ROUTE_METADATA_TTL_S, True)
+        stats = await gateway.stats()
+        entries = loaded_model_entries(stats.get("models") or {})
+        _loaded_models = {
+            model_id: {
+                name: entry[name] for name in LOADED_MODEL_FIELDS if name in entry
+            }
+            for model_id, entry in entries.items()
+            if not is_loading_model_entry(entry)
+        }
+        _expires_at = _clock() + configuration.LEGACY_ROUTE_METADATA_TTL_S
+    except Exception as error:
+        logger.debug("Model labels were not refreshed: %s", type(error).__name__)
     finally:
-        _refreshes.pop(model_id, None)
-
-
-def _keep_earlier(model_id: str, cooldown_s: float) -> None:
-    cached = _loaded_models.get(model_id)
-    if cached is None:
-        _store(model_id, {}, cooldown_s, False)
-        return
-
-    _store(model_id, cached[1], cooldown_s, cached[2])
-
-
-def _store(model_id: str, metadata: dict, ttl_s: float, known: bool) -> None:
-    _loaded_models[model_id] = (_clock() + ttl_s, metadata, known)
-    _loaded_models.move_to_end(model_id)
-    while len(_loaded_models) > MAX_LOADED_MODELS:
-        _loaded_models.popitem(last=False)
+        _retry_at = _clock() + METADATA_RETRY_S
+        _refresh_task = None
 
 
 def _clock() -> float:
@@ -345,6 +317,7 @@ def record_encoded_images_call(
     *,
     api_key: Optional[str],
     images: Sequence[bytes],
+    labels_known: bool,
     duration: float,
     error: Optional[BaseException],
 ) -> None:
@@ -354,17 +327,27 @@ def record_encoded_images_call(
         labels: Labels of the model.
         model_id: Model id as requested.
         api_key: Key the model is called with.
-        images: Encoded images of the call; an image whose size cannot be
-            read lands in the ``unknown`` bucket.
+        images: Encoded images of the call; their sizes are read only when
+            the model has no fixed input size, and an image whose size cannot
+            be read lands in the ``unknown`` bucket.
+        labels_known: Whether the loaded model's labels are known; when they
+            are not, every image lands in the ``unknown`` bucket.
         duration: Round trip of the call in seconds.
         error: What the call raised, if it failed.
     """
     try:
+        read_sizes = labels_known and (
+            megapixel_bucket(labels.input_height, labels.input_width)
+            == MEGAPIXEL_BUCKET_UNKNOWN
+        )
         record_model_call(
             labels,
             model_id,
             api_key=api_key,
-            image_sizes=[_encoded_image_size(data) for data in images],
+            image_sizes=[
+                _encoded_image_size(data) if read_sizes else (None, None)
+                for data in images
+            ],
             duration=duration,
             model_durations=None,
             error=error,
@@ -375,7 +358,7 @@ def record_encoded_images_call(
 
 def _encoded_image_size(data: bytes) -> Tuple[Optional[int], Optional[int]]:
     try:
-        width, height = image_dims(data)
+        width, height = image_dims(data, check_truncation=False)
     except Exception:
         return None, None
 

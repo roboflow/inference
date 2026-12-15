@@ -5,7 +5,6 @@ import json
 import logging
 import threading
 import time
-from collections import OrderedDict
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from urllib.parse import urlencode
@@ -1574,8 +1573,10 @@ def _v2_client(usage_client, fake_stat, monkeypatch, prediction=None, model_info
     monkeypatch.setattr(
         app_mod, "validate_api_key", AsyncMock(return_value=(True, "ws-1"))
     )
-    monkeypatch.setattr(model_calls, "_loaded_models", OrderedDict())
-    monkeypatch.setattr(model_calls, "_refreshes", {})
+    monkeypatch.setattr(model_calls, "_loaded_models", {})
+    monkeypatch.setattr(model_calls, "_expires_at", 0.0)
+    monkeypatch.setattr(model_calls, "_retry_at", 0.0)
+    monkeypatch.setattr(model_calls, "_refresh_task", None)
     gateway = FakeGateway(
         predictions={
             ("ds/1", None): prediction or _det(),
@@ -1753,7 +1754,7 @@ def test_v2_row_does_not_wait_for_slow_model_metadata(
     released = threading.Event()
     stored = threading.Event()
     stats = gateway.stats
-    store = model_calls._store
+    refresh = model_calls._refresh
     stats_calls = []
 
     async def _slow_stats():
@@ -1761,12 +1762,12 @@ def test_v2_row_does_not_wait_for_slow_model_metadata(
         await asyncio.to_thread(released.wait, 5)
         return await stats()
 
-    def _store(*args):
-        store(*args)
+    async def _refresh(gateway):
+        await refresh(gateway)
         stored.set()
 
     gateway.stats = _slow_stats
-    monkeypatch.setattr(model_calls, "_store", _store)
+    monkeypatch.setattr(model_calls, "_refresh", _refresh)
     monkeypatch.setattr(model_calls, "METADATA_WAIT_S", 0.01)
 
     first = _post_v2(client, images=[_jpeg(4000, 3000)])
@@ -1778,12 +1779,44 @@ def test_v2_row_does_not_wait_for_slow_model_metadata(
 
     assert first.status_code == later.status_code == 200
     assert refreshed
-    assert first_row["megapixel_buckets"].keys() == {"8+"}
+    assert first_row["megapixel_buckets"].keys() == {"unknown"}
     assert "model_input_height" not in first_row["resource_details"]
     later_row = _model_row(usage_collector)
     assert later_row["megapixel_buckets"].keys() == {"0.25-0.5"}
     assert later_row["resource_details"]["model_input_height"] == 640
     assert len(stats_calls) == 1
+
+
+def test_v2_request_with_a_valid_secret_is_not_billable(
+    usage_client, usage_collector, fake_stat, monkeypatch
+):
+    monkeypatch.setattr(configuration, "ROBOFLOW_SERVICE_SECRET", SECRET)
+    client, _ = _v2_client(usage_client, fake_stat, monkeypatch)
+
+    response = _post_v2(
+        client, query=f"model_id=ds/1&countinference=false&service_secret={SECRET}"
+    )
+
+    assert response.status_code == 200, response.text
+    assert _request_row(usage_collector)["billable"] is False
+    assert _model_row(usage_collector)["billable"] is False
+
+
+def test_v2_row_takes_the_task_type_of_the_loaded_model_class(
+    usage_client, usage_collector, fake_stat, monkeypatch
+):
+    client, _ = _v2_client(
+        usage_client,
+        fake_stat,
+        monkeypatch,
+        model_info={"model_class_name": "RFDetrForOrientedObjectDetectionONNX"},
+    )
+
+    response = _post_v2(client)
+
+    assert response.status_code == 200, response.text
+    details = _model_row(usage_collector)["resource_details"]
+    assert details["task_type"] == "oriented-object-detection"
 
 
 def test_v2_request_looks_the_model_up_in_the_registry_once(
