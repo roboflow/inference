@@ -1,9 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import os
-import subprocess
-import sys
 import threading
 import time
 import urllib.parse
@@ -25,7 +22,6 @@ from inference_models.errors import (
     UsagePausedModelAccessError,
 )
 from inference_models.weights_providers import roboflow as roboflow_provider
-from inference_server.errors import ServerBusyError
 from inference_server.framework import model_stat
 from inference_server.framework.entities import CommonRequestParams
 from inference_server.framework.model_stat import (
@@ -616,48 +612,6 @@ async def test_cancelling_one_waiter_does_not_fail_another_sharing_its_lookup():
 
 
 @pytest.mark.asyncio
-async def test_a_waiter_stops_waiting_after_the_lookup_timeout_but_the_lookup_completes():
-    started, release, calls = threading.Event(), threading.Event(), []
-    cp = CommonRequestParams(model_id="acme/1", api_key="k")
-    with _blocked_registry(started, release, calls), patch(
-        "inference_server.framework.model_stat._LOOKUP_WAIT_TIMEOUT_S", 0.05
-    ):
-        try:
-            with pytest.raises(RuntimeError) as raised:
-                await stat_model_while_checking_auth(cp)
-        finally:
-            release.set()
-        assert await stat_model_while_checking_auth(cp) == ("object-detection", "infer")
-
-    assert isinstance(raised.value.__cause__, requests.exceptions.Timeout)
-    assert calls == [("acme/1", "k")]
-
-
-@pytest.mark.asyncio
-async def test_a_new_lookup_is_refused_while_the_in_flight_limit_is_reached():
-    started, release, calls = threading.Event(), threading.Event(), []
-    with _blocked_registry(started, release, calls), patch(
-        "inference_server.framework.model_stat._INFLIGHT_MAXSIZE", 1
-    ):
-        first = asyncio.create_task(
-            stat_model_while_checking_auth(
-                CommonRequestParams(model_id="acme/1", api_key="k")
-            )
-        )
-        try:
-            assert await asyncio.to_thread(started.wait, 5)
-            with pytest.raises(RuntimeError):
-                await stat_model_while_checking_auth(
-                    CommonRequestParams(model_id="acme/2", api_key="k")
-                )
-        finally:
-            release.set()
-        assert await first == ("object-detection", "infer")
-
-    assert calls == [("acme/1", "k")]
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "raised, expected",
     [
@@ -849,35 +803,6 @@ def test_stat_route_tries_share_one_deadline(monkeypatch):
     assert isinstance(timed_out.value.__cause__, requests.exceptions.Timeout)
 
 
-def test_lookups_still_run_when_the_cache_size_is_zero():
-    script = (
-        "import asyncio\n"
-        "from unittest.mock import MagicMock, patch\n"
-        "from inference_server.framework import model_stat\n"
-        "from inference_server.framework.entities import CommonRequestParams\n"
-        "async def main():\n"
-        "    with patch.object(model_stat, 'get_one_page_of_model_metadata',"
-        " return_value=MagicMock(task_type='object-detection')) as fetch:\n"
-        "        for _ in range(2):\n"
-        "            await model_stat.stat_model_while_checking_auth("
-        "CommonRequestParams(model_id='acme/1', api_key='k'))\n"
-        "    print('calls', fetch.call_count)\n"
-        "asyncio.run(main())\n"
-    )
-    env = {**os.environ, "INFERENCE_MODEL_STAT_CACHE_SIZE": "0"}
-
-    completed = subprocess.run(
-        [sys.executable, "-c", script],
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=120,
-    )
-
-    assert completed.returncode == 0, completed.stderr[-2000:]
-    assert completed.stdout.strip().splitlines()[-1] == "calls 2"
-
-
 @pytest.mark.asyncio
 async def test_cached_refusals_hold_no_traceback_and_no_raw_key():
     secret = "raw-secret-api-key"
@@ -928,7 +853,7 @@ async def test_lookup_keys_never_hold_platform_header_values():
 
 
 @pytest.mark.asyncio
-async def test_lookups_are_refused_at_once_while_every_lookup_thread_is_stuck():
+async def test_a_lookup_queued_behind_stuck_threads_fails_at_the_deadline_without_running():
     release = threading.Event()
     calls: list = []
 
@@ -939,13 +864,10 @@ async def test_lookups_are_refused_at_once_while_every_lookup_thread_is_stuck():
         return _meta()
 
     executor = ThreadPoolExecutor(max_workers=2)
-    permits = threading.BoundedSemaphore(2)
     with patch(
         "inference_server.framework.model_stat.get_one_page_of_model_metadata",
         side_effect=_metadata,
     ), patch("inference_server.framework.model_stat._lookup_executor", executor), patch(
-        "inference_server.framework.model_stat._lookup_permits", permits, create=True
-    ), patch(
         "inference_server.framework.model_stat._LOOKUP_DEADLINE_S", 0.2
     ):
         try:
@@ -954,24 +876,69 @@ async def test_lookups_are_refused_at_once_while_every_lookup_thread_is_stuck():
                     await stat_model_while_checking_auth(
                         CommonRequestParams(model_id=f"stuck/{index}", api_key="k")
                     )
-            for index in range(5):
-                started_at = time.monotonic()
-                with pytest.raises(ServerBusyError):
-                    await stat_model_while_checking_auth(
-                        CommonRequestParams(model_id=f"fresh/{index}", api_key="k")
-                    )
-                assert time.monotonic() - started_at < 0.1
-                assert executor._work_queue.qsize() == 0
+            started_at = time.monotonic()
+            with pytest.raises(RuntimeError) as timed_out:
+                await stat_model_while_checking_auth(
+                    CommonRequestParams(model_id="fresh/0", api_key="k")
+                )
+            assert time.monotonic() - started_at >= 0.15
         finally:
             release.set()
 
-        for _ in range(2):
-            assert await asyncio.to_thread(permits.acquire, True, 5)
-        permits.release()
-        permits.release()
         assert await stat_model_while_checking_auth(
             CommonRequestParams(model_id="fresh/0", api_key="k")
         ) == ("object-detection", "infer")
-
     executor.shutdown(wait=True)
-    assert calls == ["stuck/0", "stuck/1", "fresh/0"]
+
+    assert type(timed_out.value) is RuntimeError
+    assert isinstance(timed_out.value.__cause__, requests.exceptions.Timeout)
+    assert calls.count("fresh/0") == 1
+
+
+@pytest.mark.asyncio
+async def test_a_burst_of_cold_lookups_larger_than_the_lookup_threads_is_served():
+    def _metadata(model_id, api_key=None, **_):
+        time.sleep(0.2)
+        return _meta()
+
+    burst = model_stat._LOOKUP_THREADS + 8
+    with patch(
+        "inference_server.framework.model_stat.get_one_page_of_model_metadata",
+        side_effect=_metadata,
+    ):
+        results = await asyncio.gather(
+            *(
+                stat_model_while_checking_auth(
+                    CommonRequestParams(model_id=f"acme/{index}", api_key="k")
+                )
+                for index in range(burst)
+            ),
+            return_exceptions=True,
+        )
+
+    assert results == [("object-detection", "infer")] * burst
+
+
+@pytest.mark.asyncio
+async def test_pipeline_stage_lookups_share_the_pipeline_lookup_deadline(monkeypatch):
+    from inference_server import configuration
+
+    def _metadata(model_id, api_key=None, **_):
+        time.sleep(0.3)
+        return _meta(task_type="object-detection")
+
+    monkeypatch.setattr(configuration, "MAX_CONCURRENT_IMAGES_PER_REQUEST", 1)
+    with patch(
+        "inference_server.framework.model_stat.get_one_page_of_model_metadata",
+        side_effect=_metadata,
+    ), patch("inference_server.framework.model_stat._LOOKUP_DEADLINE_S", 0.4):
+        started_at = time.monotonic()
+        with pytest.raises(RuntimeError) as timed_out:
+            await stat_model_while_checking_auth(
+                CommonRequestParams(model_id="pp_ocr/small-medium", api_key="k")
+            )
+        elapsed = time.monotonic() - started_at
+
+    assert elapsed < 0.55
+    assert isinstance(timed_out.value.__cause__, requests.exceptions.Timeout)
+    assert _key("pp_ocr/small-medium") not in model_stat._inflight

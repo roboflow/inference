@@ -4,7 +4,6 @@ import asyncio
 import contextvars
 import functools
 import math
-import threading
 import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
@@ -36,7 +35,6 @@ from inference_models.weights_providers.roboflow import (
 )
 from inference_server import configuration, platform_http
 from inference_server.auth import _key_hash
-from inference_server.errors import ServerBusyError
 from inference_server.framework.entities import CommonRequestParams
 from inference_server.framework.fanout import gather_bounded
 from inference_server.hosted.assume_identity import (
@@ -48,8 +46,6 @@ from inference_server.hosted.assume_identity import (
 _CACHE_MAXSIZE = configuration.MODEL_STAT_CACHE_SIZE
 _CACHE_TTL_S = configuration.MODEL_STAT_CACHE_TTL_S
 _NEGATIVE_CACHE_TTL_S = 10.0
-_INFLIGHT_MAXSIZE = 1024
-_LOOKUP_WAIT_TIMEOUT_S = platform_http.API_REQUEST_TIMEOUT_S
 _LOOKUP_DEADLINE_S = platform_http.API_REQUEST_TIMEOUT_S
 _LOOKUP_THREADS = 32
 _ACCESS_REFUSALS = (
@@ -130,7 +126,6 @@ _inflight: dict[tuple, asyncio.Task] = {}
 _lookup_executor = ThreadPoolExecutor(
     max_workers=_LOOKUP_THREADS, thread_name_prefix="registry-lookup"
 )
-_lookup_permits = threading.BoundedSemaphore(_LOOKUP_THREADS)
 
 
 async def stat_model_while_checking_auth(
@@ -192,23 +187,13 @@ async def stat_model_details_while_checking_auth(
 
     task = _inflight.get(key)
     if task is None:
-        if len(_inflight) >= _INFLIGHT_MAXSIZE:
-            raise ServerBusyError("Too many Roboflow registry lookups in flight")
-
         task = asyncio.create_task(
             _fetch_cache_and_map(common_params, key, extra_headers, via_stat_route)
         )
         _inflight[key] = task
         task.add_done_callback(functools.partial(_forget_inflight, key))
 
-    try:
-        stat = await asyncio.wait_for(
-            asyncio.shield(task), timeout=_LOOKUP_WAIT_TIMEOUT_S
-        )
-    except asyncio.TimeoutError:
-        raise RuntimeError(
-            "Roboflow registry lookup timed out"
-        ) from requests.exceptions.Timeout()
+    stat = await asyncio.shield(task)
 
     return stat
 
@@ -241,7 +226,14 @@ async def _fetch_cache_and_map(
 ) -> ModelStat:
     cacheable = not is_pipeline_model_id(common_params.model_id)
     try:
-        result = await _fetch_and_map(common_params, extra_headers, via_stat_route)
+        result = await asyncio.wait_for(
+            _fetch_and_map(common_params, extra_headers, via_stat_route),
+            timeout=_LOOKUP_DEADLINE_S,
+        )
+    except asyncio.TimeoutError:
+        raise RuntimeError(
+            "Roboflow registry lookup timed out"
+        ) from requests.exceptions.Timeout()
     except (LookupError, RuntimeError) as error:
         cause = error.__cause__
         if cacheable and isinstance(cause, (ModelNotFoundError, *_ACCESS_REFUSALS)):
@@ -394,13 +386,7 @@ async def _fetch_and_map(
     }
     fetch = _get_model_stat if via_stat_route else get_one_page_of_model_metadata
     try:
-        meta = await asyncio.wait_for(
-            _run_in_lookup_thread(fetch, **fetch_kwargs), timeout=_LOOKUP_DEADLINE_S
-        )
-    except asyncio.TimeoutError:
-        raise RuntimeError(
-            "Roboflow registry lookup timed out"
-        ) from requests.exceptions.Timeout()
+        meta = await _run_in_lookup_thread(fetch, **fetch_kwargs)
     except (RetryError, ModelRetrievalError, OSError) as exc:
         raise _server_error(exc) from exc
 
@@ -421,14 +407,8 @@ async def _fetch_and_map(
 
 
 async def _run_in_lookup_thread(fetch: Callable[..., Any], **kwargs: Any) -> Any:
-    permits = _lookup_permits
-    if not permits.acquire(blocking=False):
-        raise ServerBusyError("Every Roboflow registry lookup thread is busy")
-
     call = functools.partial(contextvars.copy_context().run, fetch, **kwargs)
     job = _lookup_executor.submit(call)
-    # A permit returns when the job ends in its thread or is cancelled unstarted.
-    job.add_done_callback(lambda _job: permits.release())
     result = await asyncio.wrap_future(job)
 
     return result

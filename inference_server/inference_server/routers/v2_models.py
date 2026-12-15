@@ -10,16 +10,10 @@ from fastapi import APIRouter, Depends, Request, Response
 
 from inference_server.auth import extract_bearer
 from inference_server.dependencies import get_model_manager
-from inference_server.errors import (
-    REFUSAL_NO_ROOM,
-    ServerBusyError,
-    error_response,
-    refusal_headers,
-)
+from inference_server.errors import REFUSAL_NO_ROOM, error_response, refusal_headers
 from inference_server.framework.dispatch import (
     handle_model_inference_request,
     model_access_refused_response,
-    registry_unavailable_response,
 )
 from inference_server.framework.entities import CommonRequestParams
 from inference_server.framework.model_stat import stat_model_while_checking_auth
@@ -153,9 +147,6 @@ async def _interface_from_registry(
         return error_response(401, "UNAUTHORIZED", "invalid api key")
     except LookupError:
         model_type = None
-    except ServerBusyError as exc:
-        logger.warning("Registry lookup refused: %s", exc)
-        return registry_unavailable_response()
     except RuntimeError as exc:
         refused = model_access_refused_response(exc)
         if refused is not None:

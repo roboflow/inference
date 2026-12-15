@@ -247,18 +247,6 @@ async def test_registry_refusal_answers_the_status_legacy_routes_answer(
 
 
 @pytest.mark.asyncio
-async def test_registry_lookup_overload_answers_503(fresh_model_stat, monkeypatch):
-    monkeypatch.setattr(model_stat, "_INFLIGHT_MAXSIZE", 0, raising=False)
-    with _registry_raises(AssertionError("the registry must not be asked")):
-        r = await handle_model_inference_request(
-            _request(query=b"model_id=acme/1"), _mock_proxy()
-        )
-
-    assert r.status_code == 503
-    assert b"REGISTRY_UNAVAILABLE" in r.body
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "raised",
     [

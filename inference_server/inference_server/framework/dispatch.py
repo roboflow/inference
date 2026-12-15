@@ -255,18 +255,6 @@ def model_access_refused_response(error: BaseException) -> Response | None:
     return response
 
 
-def registry_unavailable_response() -> Response:
-    """Answer a registry lookup that failed for a reason worth retrying."""
-    response = error_response(
-        503,
-        "REGISTRY_UNAVAILABLE",
-        "model registry unreachable",
-        follow_up="retry shortly",
-    )
-
-    return response
-
-
 async def handle_model_inference_request(
     request: Request, proxy: Any
 ) -> Response | None:
@@ -308,7 +296,12 @@ async def handle_model_inference_request(
         if refused is not None:
             return refused
 
-        return registry_unavailable_response()
+        return error_response(
+            503,
+            "REGISTRY_UNAVAILABLE",
+            "model registry unreachable",
+            follow_up="retry shortly",
+        )
 
     model_type = stat.task_type
     action = common.action or stat.default_action

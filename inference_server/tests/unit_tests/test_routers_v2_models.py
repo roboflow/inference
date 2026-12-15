@@ -11,7 +11,6 @@ from inference_models.errors import (
     PaymentRequiredModelAccessError,
     UsagePausedModelAccessError,
 )
-from inference_server.errors import ServerBusyError
 from inference_server.framework import model_stat
 from inference_server.framework.entities import CommonRequestParams
 from inference_server.routers.v2_models import (
@@ -117,22 +116,6 @@ async def test_loaded_model_advertises_no_action_http_cannot_dispatch(stat, stat
     assert response.status_code == status
     if status == 200:
         assert json.loads(response.body)["actions"] == {}
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("loaded_actions", [None, {"infer": {}}])
-async def test_interface_answers_503_while_registry_lookups_are_overloaded(
-    loaded_actions,
-):
-    response = await _interface(
-        loaded_actions,
-        AsyncMock(side_effect=ServerBusyError("too many lookups")),
-    )
-
-    body = json.loads(response.body)
-    assert response.status_code == 503
-    assert body["error_code"] == "REGISTRY_UNAVAILABLE"
-    assert body["actionable_follow_up"] == "retry shortly"
 
 
 @pytest.mark.asyncio
