@@ -53,9 +53,9 @@ class TimelineEvents:
     """Track which ranges of one stream's timeline are new and which are final.
 
     A range is new on the frame it first appears in the timeline. A range that
-    widens or fuses other ranges is not new again. A range is completed on the
-    frame from which no later window can change it. Each range is completed
-    exactly once, so the completed ranges of a stream add up to its timeline.
+    widens or fuses other ranges is not new again. An open range completes
+    when it leaves the reach of later windows or the block closes it early,
+    for example at the reported end of a file.
     """
 
     def __init__(self) -> None:

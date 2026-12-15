@@ -38,35 +38,34 @@ from inference_models.models.base.action_recognition import (
 )
 
 LONG_DESCRIPTION = V2_LONG_DESCRIPTION + """
-Two more outputs report changes of the timeline, so downstream blocks can act
-once per range instead of once per frame. Both are lists of
-action_recognition_prediction entries, the same entries as the timeline, and
-both are empty on frames where nothing changed.
+Two additional outputs list action_recognition_prediction ranges. Each list
+is empty on frames with no corresponding event.
 
-new_actions holds the ranges that first appear in the timeline on this frame.
-Use it for alerts: a Continue If step that tests its class names fires once per
-new range, not on every frame. The entry shows the range as the first merge
-reported it. Later windows can widen the range or fuse it with a neighbor of
-its class; such changes do not report the range again. Because two new ranges
-can later fuse into one, one action can raise more than one alert. Count
-actions with completed_actions instead.
+Use new_actions for early alerts. It reports a range when it first appears
+in the merged timeline. A later window can extend the range or join it to
+another range of the same class without a new alert. Two ranges reported on
+different frames can therefore trigger two alerts for one final action.
 
-completed_actions holds the ranges that no later window can change. Each range
-of the timeline is completed exactly once, so the completed lists of a video
-add up to its timeline. Use it to count actions or to read their final frames.
-A range is completed when every later window starts after the range end plus
-the merge gap (one sampling stride), which is about one window length after
-the action ends. A failed or skipped window does not delay it. On a video file
-that reports its frame count, the last frame completes every remaining range.
-A live stream completes its last ranges only when its state resets, for example
-when a window input changes. The ranges of the old state are then completed on
-the first frame of the new one. A range that the 5000-range ceiling drops is
-completed on that frame if it was not yet completed. A stream whose state is
-dropped because the block tracks too many videos, or because model_id changes,
-loses its open ranges. A video file that delivers frames past its reported
-frame count can still widen a completed range. The block does not report that
-range again, so counts stay correct, but its completed entry ends earlier than
-the timeline range.
+Use completed_actions to count merged ranges or read their final frames.
+Completion usually comes about one model window after the action ends.
+The buffer and any pending call must both start past the end plus the merge
+gap. A slow background call can add delay. Adjacent actions of the same
+class can merge and count as one.
+
+For a handoff alert, use ActionRecognitionPredictionsPropertyExtract to read
+class_name from new_actions. Continue If can check for "handoff" and run a
+Webhook Sink once per matching frame. One request can contain several ranges.
+Set cooldown_seconds to 0 to allow consecutive requests. The default five
+seconds can suppress a second handoff.
+
+The last reported file frame completes all open ranges if it reaches the
+block. Extra frames can extend or join completed ranges without revising
+earlier events, so the count can differ from the final timeline if the file
+understates its frame count. Stopping a live stream does not flush its tail.
+On a frame rollback or a change to window inputs, the first frame of the new
+state carries the old state's open ranges in completed_actions. The 5000-range
+limit completes open ranges as it drops them. Changing model_id or evicting
+a stream because the block tracks too many videos discards its open ranges.
 """
 
 

@@ -94,6 +94,11 @@ ALERT_ON_NEW_FALL = {
         {"type": "JsonField", "name": "alert", "selector": "$steps.alert.message"},
         {
             "type": "JsonField",
+            "name": "completed",
+            "selector": "$steps.actions.completed_actions",
+        },
+        {
+            "type": "JsonField",
             "name": "predictions",
             "selector": "$steps.actions.predictions",
         },
@@ -134,8 +139,8 @@ COUNT_COMPLETED_ACTIONS = {
 
 
 class _ModelsProvider:
-    def __init__(self):
-        self.model = _FakeActionRecognitionModel(responses=list(MODEL_ANSWERS))
+    def __init__(self, responses):
+        self.model = _FakeActionRecognitionModel(responses=responses)
         self.model.video_sampling = VideoSampling(
             window_seconds=2.0, sample_fps=2.0, min_frames=1
         )
@@ -144,11 +149,14 @@ class _ModelsProvider:
         return self.model
 
 
-def _run_video(workflow_definition: dict) -> list:
+def _run_video(workflow_definition: dict, *, responses=None) -> list:
+    if responses is None:
+        responses = MODEL_ANSWERS
+
     engine = ExecutionEngine.init(
         workflow_definition=workflow_definition,
         init_parameters={
-            "workflows_core.model_manager": _ModelsProvider(),
+            "workflows_core.model_manager": _ModelsProvider(responses),
             "workflows_core.api_key": None,
             "workflows_core.step_execution_mode": StepExecutionMode.LOCAL,
             "workflows_core.background_tasks": None,
@@ -206,7 +214,7 @@ def _capture_webhook_bodies(monkeypatch) -> list:
     return bodies
 
 
-def test_alert_workflow_sends_one_json_request_per_fall(monkeypatch) -> None:
+def test_alert_workflow_sends_json_for_two_separate_falls(monkeypatch) -> None:
     # given
     bodies = _capture_webhook_bodies(monkeypatch)
 
@@ -226,6 +234,34 @@ def test_alert_workflow_sends_one_json_request_per_fall(monkeypatch) -> None:
         assert sent["end_frame_idx"] <= fall["end_frame_idx"]
     sent_messages = [result["alert"] for result in results if result["alert"]]
     assert sent_messages == ["Notification sent successfully"] * len(falls)
+
+
+def test_webhook_groups_new_ranges_by_frame_even_when_they_later_merge(monkeypatch):
+    bodies = _capture_webhook_bodies(monkeypatch)
+    # Frames 3 and 5 trigger separate alerts before frame 7 joins the ranges.
+    # Frame 15 reports two more ranges in a single call.
+    responses = [
+        [_model_segment("fall", 0, 0)],
+        [_model_segment("fall", 2, 2)],
+        [_model_segment("fall", 0, 2)],
+        [],
+        [],
+        [],
+        [_model_segment("fall", 0, 0), _model_segment("fall", 3, 3)],
+    ]
+
+    results = _run_video(ALERT_ON_NEW_FALL, responses=responses)
+
+    assert [i for i, row in enumerate(results, 1) if row["alert"]] == [3, 5, 15]
+    assert [
+        [entry["start_frame_idx"] for entry in json.loads(body)["actions"]]
+        for body in bodies
+    ] == [[1], [5], [9, 15]]
+    assert [
+        (i, entry["start_frame_idx"], entry["end_frame_idx"])
+        for i, row in enumerate(results, 1)
+        for entry in row["completed"]
+    ] == [(15, 1, 5), (19, 9, 9), (25, 15, 15)]
 
 
 def test_aggregator_counts_completed_actions_like_the_final_timeline() -> None:
