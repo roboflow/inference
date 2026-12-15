@@ -157,7 +157,7 @@ are dropped at startup instead of registered.
 | `OTEL_METRICS_ENABLED` | `true` | With tracing enabled, exports the model load, inference, API-call and error metrics over OTLP; forced off under `OFFLINE_MODE` |
 | `OTEL_METRIC_EXPORTER_ENDPOINT` | `OTEL_EXPORTER_ENDPOINT` | OTLP collector `host:port` for metrics when it differs from the span collector |
 | `OTEL_METRIC_EXPORT_INTERVAL_MS` | `10000` | Metric export interval |
-| `HTTP_API_SHARED_WORKFLOWS_THREAD_POOL_WORKERS` | `16` | Size of the shared thread pool that runs workflow waves of two or more steps. A wave of one step runs on the request thread, so this does not bound it |
+| `HTTP_API_SHARED_WORKFLOWS_THREAD_POOL_WORKERS` | `16` | Thread-pool size backing workflow execution |
 | `WORKFLOWS_MAX_CONCURRENT_STEPS` | `8` | Max concurrent steps per workflow run |
 | `LANDING_DIR` | `<checkout>/inference/landing/out` | Directory of the exported legacy landing page served at `/`; the Docker images set it to `/app/landing` |
 | `ENABLE_DASHBOARD` | `false` | Serves `/dashboard.html` instead of 404 |
