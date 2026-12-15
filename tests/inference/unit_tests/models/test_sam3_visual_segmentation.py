@@ -10,7 +10,6 @@ import numpy as np
 import pytest
 import torch
 
-from inference.core.entities.requests.inference import InferenceRequestImage
 from inference.core.entities.requests.sam2 import Box, Point, Sam2Prompt, Sam2PromptSet
 from inference_models.models.sam3.entities import SAM3Prediction
 
@@ -57,12 +56,6 @@ def adapter_module() -> Generator[ModuleType, None, None]:
         yield importlib.import_module(ADAPTER_MODULE)
 
 
-def _image() -> InferenceRequestImage:
-    return InferenceRequestImage(
-        type="numpy", value=np.zeros((8, 8, 3), dtype=np.uint8)
-    )
-
-
 def _build_adapter(adapter_module: ModuleType, prediction):
     adapter = adapter_module.InferenceModelsSAM3InteractiveAdapter.__new__(
         adapter_module.InferenceModelsSAM3InteractiveAdapter
@@ -91,8 +84,8 @@ def test_segment_image_returns_one_prediction_per_prompt(
         image=None,
         prompts=Sam2PromptSet(
             prompts=[
-                Sam2Prompt(points=[Point(x=1, y=1, positive=True)]),
-                Sam2Prompt(points=[Point(x=5, y=5, positive=True)]),
+                Sam2Prompt(points=[Point(x=1, y=3, positive=True)]),
+                Sam2Prompt(points=[Point(x=5, y=7, positive=True)]),
             ]
         ),
     )
@@ -103,7 +96,7 @@ def test_segment_image_returns_one_prediction_per_prompt(
     assert logits.shape == (2, 16, 16)
     np.testing.assert_allclose(scores, [0.9, 0.8], rtol=1e-6)
     call_kwargs = adapter._model.segment_with_visual_prompts.call_args.kwargs
-    np.testing.assert_allclose(call_kwargs["point_coordinates"], [[[1, 1]], [[5, 5]]])
+    np.testing.assert_allclose(call_kwargs["point_coordinates"], [[[1, 3]], [[5, 7]]])
     np.testing.assert_allclose(call_kwargs["point_labels"], [[1], [1]])
 
 
@@ -182,7 +175,7 @@ def test_segment_image_with_cached_image_id_skips_preprocessing(
     adapter_module.record_sam3_visual_segment_embedding_cache_outcome = MagicMock()
 
     # when
-    adapter.segment_image(image=_image(), image_id="abc")
+    adapter.segment_image(image=object(), image_id="abc")
 
     # then
     adapter.preproc_image.assert_not_called()
@@ -204,12 +197,12 @@ def test_segment_image_falls_back_to_preprocessing_on_cache_miss(
         adapter_module.ModelInputError(message=_CACHE_MISS_MESSAGE),
         [_single_prediction()],
     ]
-    loaded_image = np.zeros((8, 8, 3), dtype=np.uint8)
+    loaded_image = object()
     adapter.preproc_image = MagicMock(return_value=loaded_image)
     adapter_module.record_sam3_visual_segment_embedding_cache_outcome = MagicMock()
 
     # when
-    adapter.segment_image(image=_image(), image_id="abc")
+    adapter.segment_image(image=object(), image_id="abc")
 
     # then
     adapter.preproc_image.assert_called_once()
@@ -227,12 +220,12 @@ def test_segment_image_without_image_id_records_cache_not_attempted(
 ) -> None:
     # given
     adapter = _build_adapter(adapter_module, _single_prediction())
-    loaded_image = np.zeros((8, 8, 3), dtype=np.uint8)
+    loaded_image = object()
     adapter.preproc_image = MagicMock(return_value=loaded_image)
     adapter_module.record_sam3_visual_segment_embedding_cache_outcome = MagicMock()
 
     # when
-    adapter.segment_image(image=_image())
+    adapter.segment_image(image=object())
 
     # then
     adapter.preproc_image.assert_called_once()
@@ -257,7 +250,7 @@ def test_segment_image_propagates_non_cache_miss_input_error(
 
     # when / then
     with pytest.raises(adapter_module.ModelInputError):
-        adapter.segment_image(image=_image(), image_id="abc")
+        adapter.segment_image(image=object(), image_id="abc")
     adapter.preproc_image.assert_not_called()
     adapter_module.record_sam3_visual_segment_embedding_cache_outcome.assert_not_called()
 

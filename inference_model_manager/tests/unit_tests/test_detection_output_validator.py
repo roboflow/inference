@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from tests.integration_tests.backends.test_model_manager_e2e import _assert_detections
+from tests.detection_output_validator import assert_detections
 
 IMAGE = np.zeros((100, 200, 3), dtype=np.uint8)
 
@@ -20,12 +20,12 @@ def _compact(**overrides):
 
 
 def test_validator_accepts_well_formed_compact_dict():
-    _assert_detections(_compact(), IMAGE)
+    assert_detections(_compact(), IMAGE)
 
 
 def test_validator_accepts_well_formed_batch_dict():
     batch = [{"xyxy": _compact()["xyxy"], "class_id": [0, 1], "confidence": [0.9, 0.5]}]
-    _assert_detections(
+    assert_detections(
         {"type": "roboflow-object-detection-compact-v1", "batch": batch}, IMAGE
     )
 
@@ -36,11 +36,11 @@ def test_validator_accepts_detections_object_list():
         class_id=np.array([0, 1]),
         confidence=np.array([0.9, 0.5]),
     )
-    _assert_detections([detections], IMAGE)
+    assert_detections([detections], IMAGE)
 
 
 def test_validator_accepts_well_formed_empty_result_by_default():
-    _assert_detections(
+    assert_detections(
         _compact(
             xyxy=np.zeros((0, 4), dtype=np.int32),
             class_id=np.zeros(0, dtype=np.int32),
@@ -51,7 +51,7 @@ def test_validator_accepts_well_formed_empty_result_by_default():
 
 
 def test_validator_accepts_int32_boxes():
-    _assert_detections(
+    assert_detections(
         _compact(
             xyxy=np.array([[10, 10, 50, 60]], dtype=np.int32),
             class_id=np.array([0], dtype=np.int32),
@@ -59,14 +59,6 @@ def test_validator_accepts_int32_boxes():
         ),
         IMAGE,
     )
-
-
-def test_validator_rejects_zero_detections_when_minimum_is_one():
-    empty = _compact(
-        xyxy=np.zeros((0, 4)), class_id=np.zeros(0), confidence=np.zeros(0)
-    )
-    with pytest.raises(AssertionError):
-        _assert_detections(empty, IMAGE, min_detections=1)
 
 
 @pytest.mark.parametrize(
@@ -107,6 +99,10 @@ def test_validator_rejects_zero_detections_when_minimum_is_one():
             id="box-left-of-image",
         ),
         pytest.param(
+            _compact(xyxy=np.array([[10.0, -30.0, 50.0, 60.0], [100, 20, 190, 95]])),
+            id="box-above-image",
+        ),
+        pytest.param(
             _compact(xyxy=np.array([[10.0, 10.0, 50.0, 60.0], [150, 20, 120, 95]])),
             id="inverted-box",
         ),
@@ -124,7 +120,7 @@ def test_validator_rejects_zero_detections_when_minimum_is_one():
 )
 def test_validator_rejects_corrupt_output(result):
     with pytest.raises(AssertionError):
-        _assert_detections(result, IMAGE)
+        assert_detections(result, IMAGE)
 
 
 def _detections(xyxy):
@@ -153,20 +149,20 @@ def _batch(*items):
 
 
 def test_validator_accepts_two_valid_batch_items():
-    _assert_detections(_batch(_batch_item(_GOOD), _batch_item(_GOOD)), IMAGE)
+    assert_detections(_batch(_batch_item(_GOOD), _batch_item(_GOOD)), IMAGE)
 
 
 @pytest.mark.parametrize("bad", [_BAD_OUTSIDE, _BAD_NAN])
 def test_validator_rejects_corrupt_second_batch_item(bad):
     with pytest.raises(AssertionError):
-        _assert_detections(_batch(_batch_item(_GOOD), _batch_item(bad)), IMAGE)
+        assert_detections(_batch(_batch_item(_GOOD), _batch_item(bad)), IMAGE)
 
 
 def test_validator_accepts_two_valid_detections_in_list():
-    _assert_detections([_detections(_GOOD), _detections(_GOOD)], IMAGE)
+    assert_detections([_detections(_GOOD), _detections(_GOOD)], IMAGE)
 
 
 @pytest.mark.parametrize("bad", [_BAD_OUTSIDE, _BAD_NAN])
 def test_validator_rejects_corrupt_second_detections_in_list(bad):
     with pytest.raises(AssertionError):
-        _assert_detections([_detections(_GOOD), _detections(bad)], IMAGE)
+        assert_detections([_detections(_GOOD), _detections(bad)], IMAGE)

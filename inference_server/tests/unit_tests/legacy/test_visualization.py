@@ -28,7 +28,6 @@ JPEG_MAGIC = b"\xff\xd8"
 BLANK = (10, 20, 30)
 DEFAULT_CAT_COLOR = (0x48, 0x92, 0xEA)
 DEFAULT_DOG_COLOR = (0x00, 0xEE, 0xC3)
-FALLBACK_COLOR = (0x48, 0x92, 0xEA)
 
 
 def _jpeg(width=32, height=32):
@@ -307,7 +306,7 @@ def test_render_visualization_multi_label_classification_stacks_labels():
     pixels = _decode(rendered, size=(96, 96))
     _assert_drawn(pixels, 3, 5, DEFAULT_CAT_COLOR)
     _assert_drawn(pixels, 3, 40, DEFAULT_DOG_COLOR)
-    _assert_drawn(pixels, 0, 80, FALLBACK_COLOR)
+    _assert_drawn(pixels, 0, 80, DEFAULT_CAT_COLOR)
     _assert_untouched(pixels, 40, 80)
 
 
