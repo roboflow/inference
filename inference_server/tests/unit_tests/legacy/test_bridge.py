@@ -24,6 +24,9 @@ from inference_models.models.base.image_embeddings import (
     OnnxClassifierEmbeddings,
     TorchClassifierEmbeddings,
 )
+from inference_models.models.base.object_detection import (
+    ObjectDetectionModelWithOrientedBoxes,
+)
 
 from inference_models.models.vllm_proxy.errors import VLLMConnectionError
 from inference_server.framework.model_stat import ModelStat
@@ -2993,6 +2996,19 @@ async def test_disabled_pretrained_embeddings_leave_other_models_alone(
 )
 def test_task_type_from_mro_maps_action_recognition(mro_names):
     assert bridge_mod._task_type_from_mro(mro_names) == "action-recognition"
+
+
+@pytest.mark.parametrize(
+    "class_name",
+    ["RFDetrForOrientedObjectDetectionONNX", "RFDetrForOrientedObjectDetectionTRT"],
+)
+def test_task_type_from_mro_maps_oriented_box_models(class_name):
+    mro_names = [
+        class_name,
+        *(cls.__name__ for cls in ObjectDetectionModelWithOrientedBoxes.__mro__),
+    ]
+
+    assert bridge_mod._task_type_from_mro(mro_names) == "oriented-object-detection"
 
 
 @pytest.mark.asyncio
