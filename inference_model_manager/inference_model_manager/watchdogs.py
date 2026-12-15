@@ -21,6 +21,7 @@ from typing import List, Optional
 from filelock import FileLock
 
 from inference_model_manager import configuration as cfg
+from inference_models.models.common.model_packages import COREML_CACHE_DIR_NAME
 
 logger = logging.getLogger(__name__)
 
@@ -30,8 +31,6 @@ BYTES_IN_MB = 1024 * 1024
 SECONDS_IN_DAY = 60 * 60 * 24
 SECONDS_IN_MIN = 60
 LOCK_POSTFIX = ".lock"
-COREML_BUNDLE_SUFFIXES = (".mlpackage", ".mlmodelc")
-COREML_CACHE_DIR_NAME = "coreml_cache"
 RECENT_THRESHOLD_DAYS = 1
 WARM_THRESHOLD_DAYS = 7
 STALE_THRESHOLD_DAYS = 30
@@ -99,9 +98,6 @@ class _IntervalDaemon(ABC):
             return
         self._stop_event.set()
         self._thread.join(timeout=timeout)
-        if self._thread.is_alive():
-            logger.warning(f"{self._name} daemon did not stop within {timeout}s")
-            return
         self._thread = None
         logger.info(f"{self._name} daemon stopped")
 
@@ -290,7 +286,7 @@ def find_coreml_unit(path: str, roots: List[str]) -> Optional[str]:
         current = os.path.dirname(path)
         while len(current) > len(root):
             name = os.path.basename(current)
-            if name == COREML_CACHE_DIR_NAME or name.endswith(COREML_BUNDLE_SUFFIXES):
+            if name == COREML_CACHE_DIR_NAME:
                 unit = current
             current = os.path.dirname(current)
         return unit
