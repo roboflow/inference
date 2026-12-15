@@ -67,7 +67,12 @@ class KeyPointsTolerance(DetectionsTolerance):
     keypoint_confidence_threshold: float = Field(
         ge=0.0,
         le=1.0,
-        description="Key points below this confidence in the reference prediction are not compared.",
+        description="Key points below this confidence in both predictions are not compared.",
+    )
+    max_keypoint_confidence_difference: float = Field(
+        ge=0.0,
+        le=1.0,
+        description="Highest allowed confidence difference of two matched key points.",
     )
     max_keypoint_distance_px: float = Field(
         ge=0.0,
@@ -101,6 +106,11 @@ class SemanticSegmentationTolerance(StrictModel):
         ge=0.0,
         le=1.0,
         description="Lowest allowed fraction of pixels of an image with the same class.",
+    )
+    min_class_iou: float = Field(
+        ge=0.0,
+        le=1.0,
+        description="Lowest allowed IoU of the pixels of any class, counted over all images.",
     )
 
 

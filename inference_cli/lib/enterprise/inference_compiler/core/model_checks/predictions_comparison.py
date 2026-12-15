@@ -15,7 +15,7 @@ so missing and extra predictions both lower the matched fraction.
 """
 
 from dataclasses import dataclass
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
@@ -55,6 +55,19 @@ class ImageDetections:
     masks: Optional[np.ndarray] = None
     keypoints_xy: Optional[np.ndarray] = None
     keypoints_confidence: Optional[np.ndarray] = None
+
+
+@dataclass
+class SegmentationMap:
+    """Semantic segmentation prediction for one image.
+
+    Attributes:
+        class_id: Class of every pixel, shape (h, w).
+        confidence: Confidence of every pixel, shape (h, w).
+    """
+
+    class_id: np.ndarray
+    confidence: np.ndarray
 
 
 def compare_detections(
@@ -114,26 +127,60 @@ def compare_key_points(
 ) -> VerificationReport:
     report = compare_detections(reference, compiled, tolerance)
     pairs, _, _ = _match_all_images(reference, compiled, tolerance)
-    largest_distance = 0.0
+    largest_distance, largest_confidence_difference, compared = 0.0, 0.0, 0
     for ref, comp, i, j in pairs:
-        visible = ref.keypoints_confidence[i] >= tolerance.keypoint_confidence_threshold
+        ref_confidence, comp_confidence = (
+            ref.keypoints_confidence[i],
+            comp.keypoints_confidence[j],
+        )
+        if ref_confidence.shape != comp_confidence.shape:
+            raise ModelVerificationError(
+                "Matched predictions differ in the number of key points: "
+                f"{ref_confidence.shape[0]} vs {comp_confidence.shape[0]}"
+            )
+        # A key point counts when either model sees it: one that the compiled
+        # model lost, or invented, must reach the checks too.
+        visible = (ref_confidence >= tolerance.keypoint_confidence_threshold) | (
+            comp_confidence >= tolerance.keypoint_confidence_threshold
+        )
         if not visible.any():
             continue
+        compared += int(visible.sum())
         distances = np.linalg.norm(
-            ref.keypoints_xy[i][visible] - comp.keypoints_xy[j][visible], axis=1
+            ref.keypoints_xy[i][visible].astype(np.float64)
+            - comp.keypoints_xy[j][visible].astype(np.float64),
+            axis=1,
         )
         if not np.isfinite(distances).all():
             raise ModelVerificationError(
                 "A model returned key point coordinates that are not finite "
-                "(NaN or infinity) for a key point visible in the ONNX prediction."
+                "(NaN or infinity) for a compared key point."
             )
         largest_distance = max(largest_distance, float(distances.max()))
-    report.metrics.append(
-        at_most(
-            "largest key point distance of matched predictions [px]",
-            largest_distance,
-            tolerance.max_keypoint_distance_px,
+        largest_confidence_difference = max(
+            largest_confidence_difference,
+            float(np.abs(ref_confidence[visible] - comp_confidence[visible]).max()),
         )
+    if compared == 0:
+        raise ModelVerificationError(
+            "No key point of a matched prediction has confidence of at least "
+            f"{tolerance.keypoint_confidence_threshold:.2f} in either model - "
+            "nothing to compare. Provide images with visible key points, or "
+            "lower `keypoint_confidence_threshold`."
+        )
+    report.metrics.extend(
+        [
+            at_most(
+                "largest key point distance of matched predictions [px]",
+                largest_distance,
+                tolerance.max_keypoint_distance_px,
+            ),
+            at_most(
+                "largest key point confidence difference of matched predictions",
+                largest_confidence_difference,
+                tolerance.max_keypoint_confidence_difference,
+            ),
+        ]
     )
     return report
 
@@ -184,25 +231,57 @@ def compare_multi_label_classification(
 
 
 def compare_semantic_segmentation(
-    reference: List[np.ndarray],
-    compiled: List[np.ndarray],
+    reference: List[SegmentationMap],
+    compiled: List[SegmentationMap],
     tolerance: SemanticSegmentationTolerance,
 ) -> VerificationReport:
-    """Compare per-image class maps, shape (h, w)."""
+    """Compare per-image class maps.
+
+    Pixel agreement alone is dominated by the largest class: a compiled model
+    that returns only background still agrees on every background pixel. The
+    class IoU catches it:
+
+        for each class present in either model, over all images:
+            IoU = pixels both models give the class / pixels either model gives it
+    """
     _ensure_same_number_of_images(reference, compiled)
     lowest_agreement = 1.0
+    intersections: Dict[int, int] = {}
+    unions: Dict[int, int] = {}
     for ref, comp in zip(reference, compiled):
-        if ref.shape != comp.shape:
+        if ref.class_id.shape != comp.class_id.shape:
             raise ModelVerificationError(
-                f"Segmentation maps differ in shape: {ref.shape} vs {comp.shape}"
+                "Segmentation maps differ in shape: "
+                f"{ref.class_id.shape} vs {comp.class_id.shape}"
             )
-        lowest_agreement = min(lowest_agreement, float((ref == comp).mean()))
+        _ensure_finite(ref.confidence, what="pixel confidences", model_name="ONNX")
+        _ensure_finite(
+            comp.confidence, what="pixel confidences", model_name="compiled"
+        )
+        same = ref.class_id == comp.class_id
+        lowest_agreement = min(lowest_agreement, float(same.mean()))
+        for class_id in np.union1d(ref.class_id, comp.class_id).tolist():
+            in_ref, in_comp = ref.class_id == class_id, comp.class_id == class_id
+            intersections[class_id] = intersections.get(class_id, 0) + int(
+                np.logical_and(in_ref, in_comp).sum()
+            )
+            unions[class_id] = unions.get(class_id, 0) + int(
+                np.logical_or(in_ref, in_comp).sum()
+            )
+    lowest_class_iou = min(
+        intersections[class_id] / unions[class_id] for class_id in unions
+    )
     return VerificationReport(
         metrics=[
             at_least(
                 "lowest fraction of pixels with the same class",
                 lowest_agreement,
                 tolerance.min_pixel_agreement,
+            ),
+            at_least(
+                "lowest class IoU over all images",
+                lowest_class_iou,
+                tolerance.min_class_iou,
             ),
         ]
     )

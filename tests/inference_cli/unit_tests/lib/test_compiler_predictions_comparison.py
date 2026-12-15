@@ -11,6 +11,7 @@ from inference_cli.lib.enterprise.inference_compiler.core.model_checks.entities 
 )
 from inference_cli.lib.enterprise.inference_compiler.core.model_checks.predictions_comparison import (
     ImageDetections,
+    SegmentationMap,
     compare_classification,
     compare_detections,
     compare_instance_segmentation,
@@ -42,6 +43,33 @@ def detections(boxes, classes, confidences, **extra) -> ImageDetections:
 
 def metrics(report) -> dict:
     return {metric.name: metric for metric in report.metrics}
+
+
+KEY_POINTS_TOLERANCE = dict(
+    **TOLERANCE,
+    keypoint_confidence_threshold=0.5,
+    max_keypoint_distance_px=5.0,
+    max_keypoint_confidence_difference=0.05,
+)
+SEGMENTATION_TOLERANCE = dict(min_pixel_agreement=0.95, min_class_iou=0.5)
+
+
+def key_points(xy, confidence) -> ImageDetections:
+    """One instance with the given key points."""
+    return detections(
+        [[0, 0, 100, 100]],
+        [0],
+        [0.9],
+        keypoints_xy=np.array([xy], dtype=np.float32),
+        keypoints_confidence=np.array([confidence], dtype=np.float32),
+    )
+
+
+def segmentation(class_id: np.ndarray, confidence: float = 0.9) -> SegmentationMap:
+    return SegmentationMap(
+        class_id=class_id,
+        confidence=np.full(class_id.shape, confidence, dtype=np.float32),
+    )
 
 
 def test_identical_detections_pass() -> None:
@@ -182,14 +210,76 @@ def test_key_point_distance_ignores_low_confidence_key_points() -> None:
     report = compare_key_points(
         [reference],
         [compiled],
-        KeyPointsTolerance(
-            **TOLERANCE, keypoint_confidence_threshold=0.5, max_keypoint_distance_px=5.0
-        ),
+        KeyPointsTolerance(**KEY_POINTS_TOLERANCE),
     )
 
     distance = metrics(report)["largest key point distance of matched predictions [px]"]
     assert distance.value == pytest.approx(5.0)
     assert report.passed
+
+
+def test_key_point_confidence_difference_is_compared() -> None:
+    # given
+    reference = key_points(xy=[[10.0, 10.0]], confidence=[0.95])
+    compiled = key_points(xy=[[10.0, 10.0]], confidence=[0.55])
+
+    # when
+    report = compare_key_points(
+        [reference], [compiled], KeyPointsTolerance(**KEY_POINTS_TOLERANCE)
+    )
+
+    # then
+    difference = metrics(report)[
+        "largest key point confidence difference of matched predictions"
+    ]
+    assert difference.value == pytest.approx(0.4)
+    assert not report.passed
+
+
+def test_key_point_seen_only_by_the_compiled_model_is_compared() -> None:
+    # given
+    # The compiled model reports a confident key point far away from the place
+    # the reference model put it with low confidence.
+    reference = key_points(xy=[[10.0, 10.0], [50.0, 50.0]], confidence=[0.9, 0.1])
+    compiled = key_points(xy=[[10.0, 10.0], [90.0, 90.0]], confidence=[0.9, 0.95])
+
+    # when
+    report = compare_key_points(
+        [reference], [compiled], KeyPointsTolerance(**KEY_POINTS_TOLERANCE)
+    )
+
+    # then
+    distance = metrics(report)["largest key point distance of matched predictions [px]"]
+    assert distance.value == pytest.approx(np.hypot(40.0, 40.0))
+    assert not report.passed
+
+
+def test_key_points_without_any_compared_key_point_is_an_error() -> None:
+    # given
+    # A compiled model that lost every key point, next to a reference whose key
+    # points are all below the threshold: there is nothing to judge.
+    reference = key_points(xy=[[10.0, 10.0]], confidence=[0.2])
+    compiled = key_points(xy=[[0.0, 0.0]], confidence=[0.0])
+
+    # when / then
+    with pytest.raises(ModelVerificationError, match="nothing to compare"):
+        compare_key_points(
+            [reference], [compiled], KeyPointsTolerance(**KEY_POINTS_TOLERANCE)
+        )
+
+
+def test_key_points_lost_by_the_compiled_model_fail() -> None:
+    # given
+    reference = key_points(xy=[[10.0, 10.0]], confidence=[0.9])
+    compiled = key_points(xy=[[0.0, 0.0]], confidence=[0.0])
+
+    # when
+    report = compare_key_points(
+        [reference], [compiled], KeyPointsTolerance(**KEY_POINTS_TOLERANCE)
+    )
+
+    # then
+    assert not report.passed
 
 
 def test_classification_top_class_agreement_and_confidence_difference() -> None:
@@ -222,17 +312,86 @@ def test_multi_label_classification_confidence_difference() -> None:
 
 
 def test_semantic_segmentation_reports_the_worst_image() -> None:
-    reference = [np.zeros((10, 10), dtype=np.int64), np.zeros((10, 10), dtype=np.int64)]
+    background = np.zeros((10, 10), dtype=np.int64)
     changed = np.zeros((10, 10), dtype=np.int64)
     changed[0, :] = 1
-    compiled = [reference[0], changed]
+    reference = [segmentation(background), segmentation(background)]
+    compiled = [segmentation(background), segmentation(changed)]
 
     report = compare_semantic_segmentation(
-        reference, compiled, SemanticSegmentationTolerance(min_pixel_agreement=0.95)
+        reference, compiled, SemanticSegmentationTolerance(**SEGMENTATION_TOLERANCE)
     )
 
     assert metrics(report)["lowest fraction of pixels with the same class"].value == 0.9
     assert not report.passed
+
+
+def test_semantic_segmentation_fails_when_the_compiled_model_returns_only_background() -> (
+    None
+):
+    # given
+    # 4% of the pixels are foreground. A model that returns only background
+    # agrees on 96% of the pixels, above the 0.95 limit.
+    reference_map = np.zeros((10, 10), dtype=np.int64)
+    reference_map[0, :4] = 1
+    compiled_map = np.zeros((10, 10), dtype=np.int64)
+
+    # when
+    report = compare_semantic_segmentation(
+        [segmentation(reference_map)],
+        [segmentation(compiled_map)],
+        SemanticSegmentationTolerance(**SEGMENTATION_TOLERANCE),
+    )
+
+    # then
+    assert metrics(report)["lowest fraction of pixels with the same class"].passed
+    class_iou = metrics(report)["lowest class IoU over all images"]
+    assert class_iou.value == 0.0
+    assert not report.passed
+
+
+def test_semantic_segmentation_class_iou_is_counted_over_all_images() -> None:
+    # given
+    first = np.zeros((10, 10), dtype=np.int64)
+    first[0, :] = 1
+    second = np.zeros((10, 10), dtype=np.int64)
+    second[:2, :] = 1
+    second_compiled = np.zeros((10, 10), dtype=np.int64)
+    second_compiled[0, :] = 1
+
+    # when
+    report = compare_semantic_segmentation(
+        [segmentation(first), segmentation(second)],
+        [segmentation(first), segmentation(second_compiled)],
+        SemanticSegmentationTolerance(min_pixel_agreement=0.5, min_class_iou=0.5),
+    )
+
+    # then
+    # Class 1: 10 + 10 common pixels of 10 + 20 in either map.
+    class_iou = metrics(report)["lowest class IoU over all images"]
+    assert class_iou.value == pytest.approx(20 / 30)
+    assert report.passed
+
+
+@pytest.mark.parametrize("broken_model", ["reference", "compiled"])
+def test_semantic_segmentation_with_non_finite_confidence_is_an_error(
+    broken_model: str,
+) -> None:
+    # given
+    # An engine that returns NaN gives every pixel the background class.
+    background = np.zeros((10, 10), dtype=np.int64)
+    healthy = segmentation(background)
+    broken = segmentation(background, confidence=np.nan)
+    reference = broken if broken_model == "reference" else healthy
+    compiled = broken if broken_model == "compiled" else healthy
+
+    # when / then
+    with pytest.raises(ModelVerificationError, match="not finite"):
+        compare_semantic_segmentation(
+            [reference],
+            [compiled],
+            SemanticSegmentationTolerance(**SEGMENTATION_TOLERANCE),
+        )
 
 
 def test_different_number_of_images_is_an_error() -> None:
@@ -353,9 +512,5 @@ def test_non_finite_key_point_of_a_visible_key_point_is_an_error() -> None:
         compare_key_points(
             [reference],
             [compiled],
-            KeyPointsTolerance(
-                **TOLERANCE,
-                keypoint_confidence_threshold=0.5,
-                max_keypoint_distance_px=5.0,
-            ),
+            KeyPointsTolerance(**KEY_POINTS_TOLERANCE),
         )

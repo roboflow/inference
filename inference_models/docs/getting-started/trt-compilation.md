@@ -109,12 +109,18 @@ Pass `--verification-config <file.json>` to compare every compiled engine with t
 |---|---|
 | `object-detection` | `confidence_threshold`, `confidence_margin`, `min_box_iou`, `max_confidence_difference`, `min_matched_fraction` |
 | `instance-segmentation` | object detection fields + `min_mask_iou` |
-| `keypoint-detection` | object detection fields + `keypoint_confidence_threshold`, `max_keypoint_distance_px` |
+| `keypoint-detection` | object detection fields + `keypoint_confidence_threshold`, `max_keypoint_distance_px`, `max_keypoint_confidence_difference` |
 | `classification` | `min_top_class_agreement`, `max_confidence_difference` |
 | `multi-label-classification` | `max_confidence_difference` |
-| `semantic-segmentation` | `min_pixel_agreement` |
+| `semantic-segmentation` | `min_pixel_agreement`, `min_class_iou` |
 
 For detection-like tasks both models run with `confidence_threshold`. A prediction is *confident* when its confidence is at least `confidence_threshold + confidence_margin`; only confident predictions must have a counterpart, because a prediction just above the threshold can fall below it in the other model. Two predictions are the same object when they have the same class and box IoU of at least `min_box_iou`. `min_matched_fraction` is the lowest allowed share of confident predictions, of both models, that have a counterpart. The verification fails when neither model returns a confident prediction, so use images on which the model detects something.
+
+For key point detection both models run with their own key point threshold switched off, so every key point comes back with its real position and confidence. A key point is compared when its confidence is at least `keypoint_confidence_threshold` in either model. Its distance must be at most `max_keypoint_distance_px` and its confidence difference at most `max_keypoint_confidence_difference`. The verification fails when no key point of a matched prediction is compared.
+
+For semantic segmentation `min_pixel_agreement` is the lowest allowed share of pixels with the same class, per image. The largest class dominates that share: a model that returns only background still agrees on every background pixel. `min_class_iou` covers it. For each class that either model predicts, the IoU is the number of pixels both models give the class divided by the number of pixels either model gives it, counted over all images; the lowest class IoU must be at least `min_class_iou`.
+
+Predictions that are not finite (NaN or infinity) fail the verification for every task type.
 
 A model architecture can replace the default verifier of its task, with its own tolerance schema, through `register_predictions_verifier` in `inference_cli/lib/enterprise/inference_compiler/core/model_checks/registry.py`.
 

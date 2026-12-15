@@ -3,7 +3,6 @@ import onnx
 import pytest
 from onnx import TensorProto, helper, numpy_helper
 
-pytest.importorskip("onnxconverter_common")
 
 from inference_cli.lib.enterprise.inference_compiler.core.compilation_handlers.onnx_fp16 import (
     convert_onnx_to_fp16,

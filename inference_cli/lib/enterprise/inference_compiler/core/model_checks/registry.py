@@ -29,6 +29,7 @@ from inference_cli.lib.enterprise.inference_compiler.core.model_checks.predictio
     compare_instance_segmentation,
     compare_key_points,
     compare_multi_label_classification,
+    SegmentationMap,
     compare_semantic_segmentation,
 )
 from inference_cli.lib.enterprise.inference_compiler.errors import (
@@ -69,7 +70,13 @@ def predict_detections(
 def predict_key_points(
     model: Any, image: np.ndarray, tolerance: KeyPointsTolerance
 ) -> ImageDetections:
-    key_points, detections = model(image, confidence=tolerance.confidence_threshold)
+    # The model's own key point threshold zeroes the coordinates and the
+    # confidence of key points below it. Switched off, so that both models return
+    # every key point and `keypoint_confidence_threshold` alone decides which
+    # ones are compared.
+    key_points, detections = model(
+        image, confidence=tolerance.confidence_threshold, key_points_threshold=0.0
+    )
     xy = key_points[0].xy.cpu().numpy()
     keypoints_confidence = key_points[0].confidence.cpu().numpy()
     if detections is not None:
@@ -110,8 +117,12 @@ def predict_multi_label_classification(
 
 def predict_semantic_segmentation(
     model: Any, image: np.ndarray, tolerance: Any
-) -> np.ndarray:
-    return model(image)[0].segmentation_map.cpu().numpy()
+) -> SegmentationMap:
+    result = model(image)[0]
+    return SegmentationMap(
+        class_id=result.segmentation_map.cpu().numpy(),
+        confidence=result.confidence.float().cpu().numpy(),
+    )
 
 
 DEFAULT_VERIFIERS: Dict[str, PredictionsVerifier] = {

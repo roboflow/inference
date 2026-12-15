@@ -10,9 +10,6 @@ from inference_cli.lib.enterprise.inference_compiler.adapters.models_service imp
     ModelsServiceClient,
 )
 from inference_cli.lib.enterprise.inference_compiler.constants import MODEL_CONFIG_FILE
-from inference_cli.lib.enterprise.inference_compiler.core.compilation_handlers.engine_builder import (
-    EngineBuilder,
-)
 from inference_cli.lib.enterprise.inference_compiler.core.compilation_handlers.timing_cache_manager import (
     TimingCacheManager,
 )
@@ -215,6 +212,12 @@ def execute_compilation(
         runtime_xray.l4t_version,
     )
     os.makedirs(compilation_directory, exist_ok=True)
+    # Imported here: the builder needs TensorRT, and the rest of the pipeline
+    # (verification, install, registration) must stay importable without it.
+    from inference_cli.lib.enterprise.inference_compiler.core.compilation_handlers.engine_builder import (
+        EngineBuilder,
+    )
+
     engine_builder = EngineBuilder(workspace=workspace_size_gb)
     engine_builder.create_network(onnx_path=onnx_path, precision=precision)
     dynamic_batch_sizes = None
