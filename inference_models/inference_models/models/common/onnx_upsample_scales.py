@@ -83,16 +83,21 @@ def _repair_in_place(model) -> List[str]:
         inferred = shape_inference.infer_shapes(model)
         shapes = _static_shapes(inferred)
         scale_tensors = _constant_tensors(model)
-        repaired_in_pass = [
-            node.name or node.output[0]
-            for node in model.graph.node
-            if node.op_type == "Upsample"
-            and len(node.input) == 2
-            and node.input[1] in scale_tensors
-            and _repair_scales(
+        repaired_in_pass = []
+        for node in list(model.graph.node):
+            if (
+                node.op_type != "Upsample"
+                or len(node.input) != 2
+                or node.input[1] not in scale_tensors
+            ):
+                continue
+            repaired_scales = _repaired_scales(
                 scale_tensors[node.input[1]], input_shape=shapes.get(node.input[0])
             )
-        ]
+            if repaired_scales is None:
+                continue
+            _set_scales_of_node(model, node, repaired_scales)
+            repaired_in_pass.append(node.name or node.output[0])
         if not repaired_in_pass:
             break
         repaired_nodes.extend(repaired_in_pass)
@@ -100,14 +105,17 @@ def _repair_in_place(model) -> List[str]:
     return repaired_nodes
 
 
-def _repair_scales(scale_tensor, *, input_shape: Optional[List[Optional[int]]]) -> bool:
+def _repaired_scales(
+    scale_tensor, *, input_shape: Optional[List[Optional[int]]]
+) -> Optional[np.ndarray]:
+    """Return the scales the node needs, or None when the stored ones are fine."""
     from onnx import numpy_helper
 
     if input_shape is None:
-        return False
+        return None
     scales = numpy_helper.to_array(scale_tensor)
     if scales.dtype != np.float32 or scales.shape != (len(input_shape),):
-        return False
+        return None
 
     repaired = scales.copy()
     for axis, size in enumerate(input_shape):
@@ -117,10 +125,61 @@ def _repair_scales(scale_tensor, *, input_shape: Optional[List[Optional[int]]]) 
         while math.floor(size * float(repaired[axis])) < kernel_output_size:
             repaired[axis] = np.nextafter(repaired[axis], np.float32(np.inf))
     if np.array_equal(repaired, scales):
-        return False
+        return None
+    return repaired
 
-    scale_tensor.CopyFrom(numpy_helper.from_array(repaired, name=scale_tensor.name))
-    return True
+
+def _set_scales_of_node(model, node, scales: np.ndarray) -> None:
+    """Give `node` its own scale tensor holding `scales`.
+
+    A scale tensor can feed several nodes, and a repair that suits one input size
+    shifts the sampling positions of the others. The repaired scales therefore go
+    to a new initializer that only `node` reads. The tensor the node read before
+    stays as it was for its other consumers, and is dropped when it has none left.
+    """
+    from onnx import numpy_helper
+
+    graph = model.graph
+    previous_name = node.input[1]
+    taken_names = (
+        {initializer.name for initializer in graph.initializer}
+        | {output for other in graph.node for output in other.output}
+        | {value.name for value in graph.input}
+    )
+    name = f"{previous_name}_repaired"
+    suffix = 0
+    while name in taken_names:
+        suffix += 1
+        name = f"{previous_name}_repaired_{suffix}"
+    graph.initializer.append(numpy_helper.from_array(scales, name=name))
+    node.input[1] = name
+    _remove_tensor_when_unused(graph, previous_name)
+
+
+def _remove_tensor_when_unused(graph, name: str) -> None:
+    still_used = any(name in other.input for other in graph.node) or any(
+        name == output.name for output in graph.output
+    )
+    if still_used or _has_sub_graphs(graph):
+        return
+    for initializer in list(graph.initializer):
+        if initializer.name == name:
+            graph.initializer.remove(initializer)
+    for other in list(graph.node):
+        if other.op_type == "Constant" and list(other.output) == [name]:
+            graph.node.remove(other)
+    for value in list(graph.value_info):
+        if value.name == name:
+            graph.value_info.remove(value)
+
+
+def _has_sub_graphs(graph) -> bool:
+    # A sub-graph can read a tensor of the outer graph by name; then nothing is removed.
+    return any(
+        attribute.HasField("g") or len(attribute.graphs) > 0
+        for node in graph.node
+        for attribute in node.attribute
+    )
 
 
 def _static_shapes(model) -> Dict[str, List[Optional[int]]]:
