@@ -87,8 +87,6 @@ def serialize_vlm_document(prediction: Any, common: CommonRequestParams) -> Resp
 
 def _contains_opaque_encoding(prediction: Any) -> bool:
     if isinstance(prediction, (list, tuple)):
-        if prediction and isinstance(prediction[0], (int, float)):
-            return False
         return any(_contains_opaque_encoding(p) for p in prediction)
     return hasattr(prediction, "moondream_encoded_image")
 

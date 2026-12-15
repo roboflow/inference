@@ -199,17 +199,6 @@ def serialize_multilabel_classification_compact(output: Any, model: Any) -> dict
 # ---------------------------------------------------------------------------
 
 
-def _instance_segmentation_compact_body(output: Any) -> dict:
-    body = {}
-    boxes = _boxes_or_none(output)
-    if boxes is not None:
-        body["xyxy"] = _to_list(boxes)
-    body["class_id"] = _to_list(output.class_id)
-    body["confidence"] = _to_list(output.confidence)
-    body["mask"] = _mask_to_json(output.mask)
-    return body
-
-
 def serialize_instance_segmentation_compact(output: Any, model: Any) -> dict:
     """InstanceDetections → roboflow-instance-segmentation-compact-v1
 
@@ -220,12 +209,23 @@ def serialize_instance_segmentation_compact(output: Any, model: Any) -> dict:
         return {
             "type": "roboflow-instance-segmentation-compact-v1",
             "class_names": _class_names(model),
-            "batch": [_instance_segmentation_compact_body(o) for o in output],
+            "batch": [
+                {
+                    "xyxy": _to_list(o.xyxy),
+                    "class_id": _to_list(o.class_id),
+                    "confidence": _to_list(o.confidence),
+                    "mask": _mask_to_json(o.mask),
+                }
+                for o in output
+            ],
         }
     return {
         "type": "roboflow-instance-segmentation-compact-v1",
         "class_names": _class_names(model),
-        **_instance_segmentation_compact_body(output),
+        "xyxy": _to_list(output.xyxy),
+        "class_id": _to_list(output.class_id),
+        "confidence": _to_list(output.confidence),
+        "mask": _mask_to_json(output.mask),
     }
 
 
@@ -530,42 +530,21 @@ def serialize_classification_rich(output: Any, model: Any) -> dict:
     }
 
 
-def _boxes_or_none(output: Any) -> Any:
-    xyxy = getattr(output, "xyxy", None)
-    if xyxy is not None:
-        return xyxy
-    mask = getattr(output, "mask", None)
-    if mask is None or hasattr(mask, "to_coco_rle_masks"):
-        return None
-    dense = mask.detach().cpu().numpy() if hasattr(mask, "detach") else np.asarray(mask)
-    boxes = []
-    for m in dense:
-        ys, xs = np.nonzero(m)
-        if len(xs) == 0:
-            boxes.append([0, 0, 0, 0])
-        else:
-            boxes.append(
-                [int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1]
-            )
-    return boxes
-
-
 def serialize_instance_segmentation_rich(output: Any, model: Any) -> dict:
     """InstanceDetections → roboflow-instance-segmentation-rich-v1"""
     names = _class_names(model)
     masks = None
     if getattr(output, "mask", None) is not None:
         masks = _mask_to_json(output.mask)
-    boxes = _boxes_or_none(output)
     detections = []
-    for i in range(len(output.confidence)):
-        det = {}
-        if boxes is not None:
-            xyxy = boxes[i]
-            det["left_top"] = [_to_py(xyxy[0]), _to_py(xyxy[1])]
-            det["right_bottom"] = [_to_py(xyxy[2]), _to_py(xyxy[3])]
-        det["confidence"] = _to_py(output.confidence[i])
-        det["class_id"] = _to_py(output.class_id[i])
+    for i in range(len(output.xyxy)):
+        xyxy = output.xyxy[i]
+        det = {
+            "left_top": [_to_py(xyxy[0]), _to_py(xyxy[1])],
+            "right_bottom": [_to_py(xyxy[2]), _to_py(xyxy[3])],
+            "confidence": _to_py(output.confidence[i]),
+            "class_id": _to_py(output.class_id[i]),
+        }
         if names and int(det["class_id"]) < len(names):
             det["class_name"] = names[int(det["class_id"])]
         if masks is not None:
