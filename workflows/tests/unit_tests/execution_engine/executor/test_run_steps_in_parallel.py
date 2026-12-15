@@ -1,4 +1,5 @@
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 from typing import List
@@ -103,7 +104,7 @@ def pool_submissions(monkeypatch: pytest.MonkeyPatch) -> List[ThreadPoolExecutor
     return submissions
 
 
-def test_single_step_wave_on_host_executor_runs_in_the_calling_thread(
+def test_single_step_wave_on_host_executor_is_submitted_to_it_by_default(
     pool_submissions: List[ThreadPoolExecutor],
 ) -> None:
     # given
@@ -118,12 +119,81 @@ def test_single_step_wave_on_host_executor_runs_in_the_calling_thread(
             executor=executor,
         )
 
+        # then - the step went through the host pool, like any other
+        assert pool_submissions == [executor]
+    assert results != [threading.get_ident()]
+
+
+def test_host_executor_bounds_single_step_waves_of_concurrent_runs_by_default() -> None:
+    # given - six concurrent runs, each a wave of one step, on a host pool of
+    # two workers: what an HTTP server's shared workflows pool is there for
+    pool_size, concurrent_runs = 2, 6
+    lock = threading.Lock()
+    release = threading.Event()
+    running_now: List[int] = [0]
+    most_running_at_once: List[int] = [0]
+
+    def blocking_step() -> None:
+        with lock:
+            running_now[0] += 1
+            most_running_at_once[0] = max(most_running_at_once[0], running_now[0])
+        release.wait(timeout=10)
+        with lock:
+            running_now[0] -= 1
+
+    def pool_is_full() -> bool:
+        with lock:
+            return running_now[0] >= pool_size
+
+    with ThreadPoolExecutor(max_workers=pool_size) as host_executor:
+        with ThreadPoolExecutor(max_workers=concurrent_runs) as callers:
+            # when
+            runs = [
+                callers.submit(
+                    run_steps_in_parallel,
+                    steps=[blocking_step],
+                    max_workers=1,
+                    executor=host_executor,
+                )
+                for _ in range(concurrent_runs)
+            ]
+            deadline = time.monotonic() + 10
+            while not pool_is_full() and time.monotonic() < deadline:
+                time.sleep(0.005)
+            # time for a step that is not held back by the pool to start
+            time.sleep(0.2)
+            release.set()
+            for run in runs:
+                run.result(timeout=10)
+
+    # then - never more steps at once than the host pool has workers
+    assert most_running_at_once[0] == pool_size
+
+
+def test_single_step_wave_on_host_executor_runs_in_the_calling_thread_when_asked(
+    pool_submissions: List[ThreadPoolExecutor],
+) -> None:
+    # given
+    def thread_of_step() -> int:
+        return threading.get_ident()
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        # when
+        results = run_steps_in_parallel(
+            steps=[thread_of_step],
+            max_workers=2,
+            executor=executor,
+            run_single_step_waves_inline=True,
+        )
+
     # then - nothing was handed to the pool; the step ran right here
     assert results == [threading.get_ident()]
     assert pool_submissions == []
 
 
-def test_multi_step_wave_on_host_executor_is_still_dispatched_to_the_pool(
+@pytest.mark.parametrize("run_single_step_waves_inline", [False, True])
+def test_multi_step_wave_on_host_executor_is_dispatched_to_the_pool(
+    run_single_step_waves_inline: bool,
     pool_submissions: List[ThreadPoolExecutor],
 ) -> None:
     # given
@@ -136,6 +206,7 @@ def test_multi_step_wave_on_host_executor_is_still_dispatched_to_the_pool(
             steps=[thread_of_step, thread_of_step],
             max_workers=2,
             executor=executor,
+            run_single_step_waves_inline=run_single_step_waves_inline,
         )
 
         # then
@@ -143,12 +214,15 @@ def test_multi_step_wave_on_host_executor_is_still_dispatched_to_the_pool(
     assert threading.get_ident() not in results
 
 
+@pytest.mark.parametrize("run_single_step_waves_inline", [False, True])
 def test_single_step_wave_on_run_owned_pool_still_runs_on_a_pool_thread(
+    run_single_step_waves_inline: bool,
     pool_submissions: List[ThreadPoolExecutor],
 ) -> None:
     # given - `flat_dispatch` marks the pool the engine builds for one run.
     # Its threads die with the run, which is what keeps raw thread-local state
-    # a step sets from outliving the run, so one-step waves must stay on it.
+    # a step sets from outliving the run, so one-step waves must stay on it,
+    # also for a host that asked for inline one-step waves.
     def thread_of_step() -> int:
         return threading.get_ident()
 
@@ -159,6 +233,7 @@ def test_single_step_wave_on_run_owned_pool_still_runs_on_a_pool_thread(
             max_workers=2,
             executor=executor,
             flat_dispatch=True,
+            run_single_step_waves_inline=run_single_step_waves_inline,
         )
 
         # then
@@ -166,21 +241,28 @@ def test_single_step_wave_on_run_owned_pool_still_runs_on_a_pool_thread(
     assert results != [threading.get_ident()]
 
 
-def test_single_step_wave_without_executor_still_runs_on_a_fresh_pool_thread() -> None:
+@pytest.mark.parametrize("run_single_step_waves_inline", [False, True])
+def test_single_step_wave_without_executor_still_runs_on_a_fresh_pool_thread(
+    run_single_step_waves_inline: bool,
+) -> None:
     # given
     def thread_of_step() -> int:
         return threading.get_ident()
 
     # when
-    results = run_steps_in_parallel(steps=[thread_of_step], max_workers=2)
+    results = run_steps_in_parallel(
+        steps=[thread_of_step],
+        max_workers=2,
+        run_single_step_waves_inline=run_single_step_waves_inline,
+    )
 
     # then
     assert results != [threading.get_ident()]
 
 
-def test_single_step_wave_run_inline_sees_callers_context_and_cannot_change_it() -> (
-    None
-):
+def test_single_step_wave_run_inline_sees_callers_context_and_cannot_change_it(
+    pool_submissions: List[ThreadPoolExecutor],
+) -> None:
     # given
     token = _test_ctx_var.set(True)
 
@@ -193,10 +275,16 @@ def test_single_step_wave_run_inline_sees_callers_context_and_cannot_change_it()
         with ThreadPoolExecutor(max_workers=1) as executor:
             # when
             first = run_steps_in_parallel(
-                steps=[read_then_poison], max_workers=1, executor=executor
+                steps=[read_then_poison],
+                max_workers=1,
+                executor=executor,
+                run_single_step_waves_inline=True,
             )
             second = run_steps_in_parallel(
-                steps=[read_then_poison], max_workers=1, executor=executor
+                steps=[read_then_poison],
+                max_workers=1,
+                executor=executor,
+                run_single_step_waves_inline=True,
             )
 
         # then - each step saw the caller's value, and what it set stayed in
@@ -204,6 +292,8 @@ def test_single_step_wave_run_inline_sees_callers_context_and_cannot_change_it()
         assert first == [True]
         assert second == [True]
         assert _test_ctx_var.get() is True
+        # and both ran in this thread, not on the pool
+        assert pool_submissions == []
     finally:
         _test_ctx_var.reset(token)
 
@@ -221,7 +311,10 @@ def test_single_step_wave_run_inline_raises_the_steps_own_exception(
         # when
         with pytest.raises(RuntimeError) as raised:
             run_steps_in_parallel(
-                steps=[failing_step], max_workers=1, executor=executor
+                steps=[failing_step],
+                max_workers=1,
+                executor=executor,
+                run_single_step_waves_inline=True,
             )
 
     # then
@@ -229,8 +322,12 @@ def test_single_step_wave_run_inline_raises_the_steps_own_exception(
     assert pool_submissions == []
 
 
+@pytest.mark.parametrize("run_single_step_waves_inline", [False, True])
 @pytest.mark.parametrize("max_workers", [1, 2, 4])
-def test_results_keep_step_order_whatever_the_wave_size(max_workers: int) -> None:
+def test_results_keep_step_order_whatever_the_wave_size(
+    max_workers: int,
+    run_single_step_waves_inline: bool,
+) -> None:
     # given
     steps = [lambda value=value: value for value in range(5)]
 
@@ -238,7 +335,10 @@ def test_results_keep_step_order_whatever_the_wave_size(max_workers: int) -> Non
         # when
         results = [
             run_steps_in_parallel(
-                steps=steps[:size], max_workers=max_workers, executor=executor
+                steps=steps[:size],
+                max_workers=max_workers,
+                executor=executor,
+                run_single_step_waves_inline=run_single_step_waves_inline,
             )
             for size in range(6)
         ]

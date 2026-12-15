@@ -74,10 +74,10 @@ def test_step_context_is_captured_once_in_the_caller_and_entered_per_step(
 
 
 @mock.patch.object(core, "run_step")
-def test_step_context_of_a_one_step_wave_is_entered_in_the_caller(
+def test_step_context_of_a_one_step_wave_is_entered_in_a_worker_by_default(
     run_step_mock,
 ) -> None:
-    # given - a wave of one step on a host pool runs in the calling thread
+    # given
     observer = RecordingObserver()
 
     # when
@@ -90,6 +90,35 @@ def test_step_context_of_a_one_step_wave_is_entered_in_the_caller(
             workflow_execution_id="exec-1",
             executor=executor,
             observer=observer,
+        )
+
+    # then - a wave of one step goes through the host pool like any other
+    assert observer.capture_count == 1
+    assert observer.captured_in == get_ident()
+    [(scope_thread, scope_context, scope_step)] = observer.scopes
+    assert scope_thread != get_ident()
+    assert (scope_context, scope_step) == ({"token": 1}, "only")
+    run_step_mock.assert_called_once()
+
+
+@mock.patch.object(core, "run_step")
+def test_step_context_of_a_one_step_wave_run_inline_is_entered_in_the_caller(
+    run_step_mock,
+) -> None:
+    # given - the host asked for a wave of one step to run in the calling thread
+    observer = RecordingObserver()
+
+    # when
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        core.execute_steps(
+            next_steps=["$steps.only"],
+            workflow=mock.MagicMock(),
+            execution_data_manager=mock.MagicMock(),
+            max_concurrent_steps=2,
+            workflow_execution_id="exec-1",
+            executor=executor,
+            observer=observer,
+            run_single_step_waves_inline=True,
         )
 
     # then - same capture, same scope, same token as on a worker thread

@@ -26,7 +26,8 @@ import contextvars
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
-from typing import Any, List, Literal, Type
+from typing import Any, List, Literal, Optional, Type
+from unittest import mock
 
 import networkx as nx
 import pytest
@@ -34,12 +35,14 @@ from roboflow_workflows.errors import StepExecutionError
 from roboflow_workflows.execution_engine.constants import (
     NODE_COMPILATION_OUTPUT_PROPERTY,
 )
+from roboflow_workflows.execution_engine.core import ExecutionEngine
 from roboflow_workflows.execution_engine.entities.base import (
     JsonField,
     OutputDefinition,
 )
 from roboflow_workflows.execution_engine.entities.types import WILDCARD_KIND
 from roboflow_workflows.execution_engine.profiling.core import NullWorkflowsProfiler
+from roboflow_workflows.execution_engine.v1 import core as engine_v1_core
 from roboflow_workflows.execution_engine.v1.compiler.entities import (
     BlockSpecification,
     CompiledWorkflow,
@@ -279,7 +282,11 @@ def wave_dispatch_sizes(monkeypatch: pytest.MonkeyPatch) -> List[int]:
     return sizes
 
 
-def _run(workflow: CompiledWorkflow, executor: Any = None):
+def _run(
+    workflow: CompiledWorkflow,
+    executor: Any = None,
+    run_single_step_waves_inline: bool = False,
+):
     return _run_workflow(
         workflow=workflow,
         runtime_parameters={},
@@ -288,6 +295,7 @@ def _run(workflow: CompiledWorkflow, executor: Any = None):
         serialize_results=False,
         profiler=NullWorkflowsProfiler.init(),
         executor=executor,
+        run_single_step_waves_inline=run_single_step_waves_inline,
     )
 
 
@@ -327,24 +335,39 @@ def test_multi_wave_run_with_host_executor_builds_no_pool(
         )
 
 
-def test_linear_workflow_on_host_executor_runs_every_step_in_the_calling_thread(
+class ThreadRecordingRelay(RelayBlock):
+    def __init__(self) -> None:
+        self.threads: List[int] = []
+
+    def run(self, predictions: Any) -> BlockResult:
+        self.threads.append(threading.get_ident())
+        return {"consumed": predictions}
+
+
+def test_linear_workflow_on_host_executor_dispatches_every_step_to_it_by_default(
     wave_dispatch_sizes: List[int],
 ) -> None:
-    """Every wave of a linear workflow has one step: nothing to parallelise,
-    so nothing is handed to the host pool, and the result is the same as when
-    each step went through a pool thread."""
-
-    class ThreadRecordingRelay(RelayBlock):
-        def __init__(self) -> None:
-            self.threads: List[int] = []
-
-        def run(self, predictions: Any) -> BlockResult:
-            self.threads.append(threading.get_ident())
-            return {"consumed": predictions}
-
+    """A host's pool sees every step, also when each wave holds a single one:
+    its size is what bounds the steps of concurrent runs."""
     workflow = _three_wave_workflow(second_relay_class=ThreadRecordingRelay)
     with ThreadPoolExecutor(max_workers=3) as host_pool:
         result = _run(workflow, executor=host_pool)
+
+    assert result == [{"result": "seed"}]
+    assert wave_dispatch_sizes == [1, 1, 1], wave_dispatch_sizes
+    step_threads = workflow.steps["relay_2"].step.threads
+    assert len(step_threads) == 1 and step_threads != [threading.get_ident()]
+
+
+def test_linear_workflow_on_host_executor_runs_every_step_in_the_calling_thread_when_asked(
+    wave_dispatch_sizes: List[int],
+) -> None:
+    """Every wave of a linear workflow has one step: nothing to parallelise,
+    so for a host that asks for it nothing is handed to its pool, and the
+    result is the same as when each step went through a pool thread."""
+    workflow = _three_wave_workflow(second_relay_class=ThreadRecordingRelay)
+    with ThreadPoolExecutor(max_workers=3) as host_pool:
+        result = _run(workflow, executor=host_pool, run_single_step_waves_inline=True)
 
     assert result == [{"result": "seed"}]
     assert wave_dispatch_sizes == [], wave_dispatch_sizes
@@ -353,23 +376,158 @@ def test_linear_workflow_on_host_executor_runs_every_step_in_the_calling_thread(
     # run-owned pool (no host executor): still one dispatch per wave
     wave_dispatch_sizes.clear()
     workflow = _three_wave_workflow(second_relay_class=ThreadRecordingRelay)
-    assert _run(workflow, executor=None) == result
+    assert _run(workflow, executor=None, run_single_step_waves_inline=True) == result
     assert wave_dispatch_sizes == [1, 1, 1], wave_dispatch_sizes
     assert workflow.steps["relay_2"].step.threads != [threading.get_ident()]
 
 
-def test_step_error_in_a_one_step_wave_on_host_executor_is_reported_as_before() -> None:
-    workflow = _three_wave_workflow(second_relay_class=ExplodingBlock)
+def test_flush_path_runs_single_step_waves_inline_only_when_asked(
+    wave_dispatch_sizes: List[int],
+) -> None:
+    """The flush path re-runs the steps downstream of a flushed producer, one
+    wave at a time, with the same dispatch rules as a run."""
 
-    with ThreadPoolExecutor(max_workers=3) as host_pool:
-        with pytest.raises(StepExecutionError) as on_host_pool:
-            _run(workflow, executor=host_pool)
+    class FlushingSeedBlock(SeedBlock):
+        def flush_stream_pipeline_outputs(self):
+            return [([], [{"out": "tail"}])]
+
+    def flush(run_single_step_waves_inline: bool) -> Any:
+        workflow = _three_wave_workflow()
+        workflow.steps["seed"] = InitialisedStep(
+            block_specification=BlockSpecification(
+                block_source="test",
+                identifier="test/seed@v1",
+                block_class=FlushingSeedBlock,
+                manifest_class=SeedManifest,
+            ),
+            manifest=workflow.steps["seed"].manifest,
+            step=FlushingSeedBlock(),
+        )
+        with ThreadPoolExecutor(max_workers=3) as host_pool:
+            result = flush_stream_pipeline_workflow(
+                workflow=workflow,
+                runtime_parameters={},
+                max_concurrent_steps=2,
+                kinds_serializers={},
+                serialize_results=False,
+                profiler=NullWorkflowsProfiler.init(),
+                executor=host_pool,
+                run_single_step_waves_inline=run_single_step_waves_inline,
+            )
+
+        return result
+
+    # waves: relay_1, relay_2 - both go to the host pool by default
+    assert flush(run_single_step_waves_inline=False) == [{"result": "tail"}]
+    assert wave_dispatch_sizes == [1, 1], wave_dispatch_sizes
+
+    wave_dispatch_sizes.clear()
+    assert flush(run_single_step_waves_inline=True) == [{"result": "tail"}]
+    assert wave_dispatch_sizes == [], wave_dispatch_sizes
+
+
+# first -> length: two waves of one step each, compiled by the real engine
+LINEAR_WORKFLOW_DEFINITION = {
+    "version": "1.0",
+    "inputs": [{"type": "WorkflowParameter", "name": "value"}],
+    "steps": [
+        {
+            "type": "roboflow_core/first_non_empty_or_default@v1",
+            "name": "first",
+            "data": ["$inputs.value"],
+            "default": "missing",
+        },
+        {
+            "type": "roboflow_core/property_definition@v1",
+            "name": "length",
+            "data": "$steps.first.output",
+            "operations": [{"type": "SequenceLength"}],
+        },
+    ],
+    "outputs": [
+        {"type": "JsonField", "name": "length", "selector": "$steps.length.output"}
+    ],
+}
+
+
+@pytest.mark.parametrize(
+    "run_single_step_waves_inline, expected_dispatch_sizes",
+    [(None, [1, 1]), (False, [1, 1]), (True, [])],
+)
+def test_execution_engine_init_decides_where_single_step_waves_of_its_runs_go(
+    run_single_step_waves_inline: Optional[bool],
+    expected_dispatch_sizes: List[int],
+    wave_dispatch_sizes: List[int],
+) -> None:
+    """`ExecutionEngine.init(run_single_step_waves_inline=...)` is the host's
+    switch; a host that does not pass it keeps every step on its pool."""
+    arguments = (
+        {}
+        if run_single_step_waves_inline is None
+        else {"run_single_step_waves_inline": run_single_step_waves_inline}
+    )
+    with ThreadPoolExecutor(max_workers=2) as host_pool:
+        engine = ExecutionEngine.init(
+            workflow_definition=LINEAR_WORKFLOW_DEFINITION,
+            init_parameters={},
+            max_concurrent_steps=2,
+            executor=host_pool,
+            **arguments,
+        )
+        wave_dispatch_sizes.clear()
+
+        result = engine.run(runtime_parameters={"value": "four"})
+
+    assert result == [{"length": 4}]
+    assert wave_dispatch_sizes == expected_dispatch_sizes, wave_dispatch_sizes
+
+
+@pytest.mark.parametrize("run_single_step_waves_inline", [False, True])
+def test_execution_engine_gives_its_flush_path_the_same_choice_as_its_runs(
+    run_single_step_waves_inline: bool,
+) -> None:
+    with ThreadPoolExecutor(max_workers=2) as host_pool:
+        engine = ExecutionEngine.init(
+            workflow_definition=LINEAR_WORKFLOW_DEFINITION,
+            init_parameters={},
+            executor=host_pool,
+            run_single_step_waves_inline=run_single_step_waves_inline,
+        )
+        with mock.patch.object(
+            engine_v1_core, "flush_stream_pipeline_workflow", return_value=[{}]
+        ) as flush_workflow:
+            engine.flush_stream_pipeline(runtime_parameters={"value": "four"})
+
+    assert flush_workflow.call_args.kwargs["executor"] is host_pool
+    assert (
+        flush_workflow.call_args.kwargs["run_single_step_waves_inline"]
+        is run_single_step_waves_inline
+    )
+
+
+def test_step_error_in_a_one_step_wave_run_inline_is_reported_as_through_a_pool() -> (
+    None
+):
+    with pytest.raises(StepExecutionError) as inline:
+        with ThreadPoolExecutor(max_workers=3) as host_pool:
+            _run(
+                _three_wave_workflow(second_relay_class=ExplodingBlock),
+                executor=host_pool,
+                run_single_step_waves_inline=True,
+            )
+    with pytest.raises(StepExecutionError) as on_host_pool:
+        with ThreadPoolExecutor(max_workers=3) as host_pool:
+            _run(
+                _three_wave_workflow(second_relay_class=ExplodingBlock),
+                executor=host_pool,
+            )
     with pytest.raises(StepExecutionError) as on_owned_pool:
-        _run(workflow, executor=None)
+        _run(_three_wave_workflow(second_relay_class=ExplodingBlock), executor=None)
 
-    assert on_host_pool.value.block_id == on_owned_pool.value.block_id == "relay_2"
-    assert on_host_pool.value.public_message == on_owned_pool.value.public_message
-    assert isinstance(on_host_pool.value.inner_error, RuntimeError)
+    for through_a_pool in (on_host_pool, on_owned_pool):
+        assert inline.value.block_id == through_a_pool.value.block_id == "relay_2"
+        assert inline.value.public_message == through_a_pool.value.public_message
+    assert isinstance(inline.value.inner_error, RuntimeError)
 
 
 def test_results_identical_with_and_without_host_executor(
@@ -553,7 +711,8 @@ def test_owned_pool_dispatches_wide_wave_flat_like_the_old_per_wave_pool(
 
     Host-provided pools keep batched dispatch (server semantics):
     max_concurrent_steps=2 over the 4-wide wave -> chunks of 2. A wave of
-    one step is not dispatched to a host pool at all.
+    one step is dispatched to a host pool too, unless the host asked for
+    such waves to run inline.
     """
     result = _run(_wide_wave_workflow(), executor=None)
     assert result == [{"result": "seed"}]
@@ -564,6 +723,16 @@ def test_owned_pool_dispatches_wide_wave_flat_like_the_old_per_wave_pool(
     wave_dispatch_sizes.clear()
     with ThreadPoolExecutor(max_workers=2) as host_pool:
         result = _run(_wide_wave_workflow(), executor=host_pool)
+    assert result == [{"result": "seed"}]
+    assert wave_dispatch_sizes == [1, 2, 2], wave_dispatch_sizes
+
+    wave_dispatch_sizes.clear()
+    with ThreadPoolExecutor(max_workers=2) as host_pool:
+        result = _run(
+            _wide_wave_workflow(),
+            executor=host_pool,
+            run_single_step_waves_inline=True,
+        )
     assert result == [{"result": "seed"}]
     # the one-step [seed] wave runs in the calling thread, so the host pool
     # only sees the wide wave, in chunks of max_concurrent_steps
