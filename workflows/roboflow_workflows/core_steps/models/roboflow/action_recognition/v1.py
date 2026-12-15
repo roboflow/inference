@@ -629,8 +629,6 @@ class ActionRecognitionModelBlockV1(WorkflowBlock):
                     )
                     bookkeeping.next_sample_frame_number += sampling_stride
 
-        # The buffer only drops samples from its front, so it never slides
-        # back. v3 relies on that to decide which ranges are final.
         while (
             bookkeeping.sampled
             and bookkeeping.sampled[0].intended_frame_number <= cutoff_frame_number
