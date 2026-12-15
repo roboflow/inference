@@ -328,6 +328,7 @@ _CORE_MODEL_TASK_TYPES: dict[str, tuple[str, str]] = {
     "moondream2": ("vlm", "prompt"),
     "smolvlm2": ("vlm", "prompt"),
     "dinov2/small": ("embedding", "embed_images"),
+    "dinov3/vits16": ("embedding", "embed_images"),
     "siglip2/base-patch16-224": ("embedding", "embed_images"),
     "qwen3_5-0.8b": ("vlm", "prompt"),
     "qwen3_5-2b": ("vlm", "prompt"),
@@ -341,6 +342,7 @@ _CORE_MODEL_ARCHITECTURES = {
     "smolvlm2": "smolvlm-2.2b-instruct",
     "sam3/sam3_interactive": "sam3",
     "dinov2/small": "dinov2",
+    "dinov3/vits16": "dinov3",
     "siglip2/base-patch16-224": "siglip2",
 }
 
@@ -373,7 +375,7 @@ _LEGACY_CORE_DATASET_IDS = frozenset(
 # CORE_MODEL_PRETRAINED_IMAGE_EMBEDDINGS_ENABLED is on. Full ids only, as in
 # legacy GENERIC_MODELS.
 _PRETRAINED_IMAGE_EMBEDDING_MODEL_IDS = frozenset(
-    ["dinov2/small", "siglip2/base-patch16-224"]
+    ["dinov2/small", "dinov3/vits16", "siglip2/base-patch16-224"]
 )
 
 _GAZE_DATASET_ID = "gaze"
@@ -515,7 +517,7 @@ def is_pretrained_image_embedding_model(model_id: str) -> bool:
         model_id: Model id as requested, alias included.
 
     Returns:
-        True for `dinov2/small` and `siglip2/base-patch16-224`.
+        True for `dinov2/small`, `dinov3/vits16` and `siglip2/base-patch16-224`.
     """
     registry_id = registry_id_for(model_id)
     is_pretrained = registry_id in _PRETRAINED_IMAGE_EMBEDDING_MODEL_IDS
