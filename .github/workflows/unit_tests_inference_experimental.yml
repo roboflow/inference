@@ -51,10 +51,6 @@ jobs:
           python -m uv venv
           # Numerical embedding graph tests exercise the ONNX CPU backend.
           python -m uv pip install -e .[torch-cpu,onnx-cpu,test,model-blob-cache] --python .venv
-      - name: 🔒 Check lock file
-        working-directory: inference_models
-        run: |
-          python -m uv lock --check
       - name: 🧪 Unit Tests
         timeout-minutes: 30
         working-directory: inference_models

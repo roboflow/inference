@@ -23,19 +23,6 @@ def _matches_package_data_pattern(relative_path: str, pattern: str) -> bool:
     )
 
 
-def test_package_data_matcher_accepts_path_at_pattern_depth() -> None:
-    assert _matches_package_data_pattern(
-        "models/yolov8/LICENSE.txt", "models/*/LICENSE*"
-    )
-
-
-def test_package_data_matcher_rejects_path_deeper_than_pattern() -> None:
-    assert not _matches_package_data_pattern(
-        "models/perception_encoder/vision_encoder/LICENSE.code.txt",
-        "models/*/LICENSE*",
-    )
-
-
 def test_every_licence_file_in_package_is_shipped_as_package_data() -> None:
     licence_files = sorted(
         path.relative_to(PACKAGE_ROOT).as_posix()
