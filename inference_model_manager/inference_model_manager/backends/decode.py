@@ -1266,6 +1266,21 @@ def _avif_depth(data: bytes) -> int:
     return depth
 
 
+def _avif_is_deep_gray(data: bytes) -> bool:
+    """Whether the av1C property declares monochrome samples deeper than 8 bits."""
+    start, end = _avif_properties(data)
+    start, end = _child_box(data, start, end, b"av1C")
+    if end - start < 3:
+        return False
+
+    flags = data[start + 2]
+    high_bitdepth = bool(flags & 0x40)
+    monochrome = bool(flags & 0x10)
+    deep_gray = high_bitdepth and monochrome
+
+    return deep_gray
+
+
 @functools.lru_cache(maxsize=None)
 def _reduction_table(rule: str, bits: int) -> np.ndarray:
     values = np.arange(1 << 16)
@@ -1356,7 +1371,9 @@ def _decode_ic(data: bytes | memoryview) -> np.ndarray:
     if codec == "tiff" and orientation != 1:
         raw = _with_orientation_1(raw)
     if codec == "avif" and not _AVIF_FRAME_INDEX_SAFE:
-        fallback = _decode_avif_with_opencv(raw)
+        fallback = None
+        if _avif_is_deep_gray(raw):
+            fallback = _decode_avif_with_opencv(raw)
         if fallback is None:
             fallback = _decode_avif_with_pillow(raw)
         return fallback
@@ -1472,10 +1489,10 @@ def _decode_avif_with_opencv(raw: bytes) -> np.ndarray | None:
 def _decode_avif_with_pillow(raw: bytes) -> np.ndarray:
     """Decode the first AVIF frame with Pillow.
 
-    Used where imagecodecs cannot decode a single frame of an AVIF sequence and
-    OpenCV cannot read AVIF. Gray samples deeper than 8 bits can differ by one
-    from cv2.imdecode, which rounds where Pillow scales. EXIF orientation is
-    ignored, as on the imagecodecs path.
+    Used where imagecodecs cannot decode a single frame of an AVIF sequence.
+    Gray samples deeper than 8 bits go to OpenCV first, because Pillow scales
+    them where cv2.imdecode rounds; decoded here they can differ from it by
+    one. EXIF orientation is ignored, as on the imagecodecs path.
     """
     from PIL.AvifImagePlugin import AvifImageFile
 

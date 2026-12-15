@@ -1154,7 +1154,7 @@ class TestMultiFrameGate:
 
         monkeypatch.setattr(decode_mod, "_AVIF_FRAME_INDEX_SAFE", False)
         monkeypatch.setattr(decode_mod.imagecodecs, "avif_decode", _explode)
-        monkeypatch.setattr(decode_mod.cv2, "imdecode", _no_image)
+        monkeypatch.setattr(decode_mod.cv2, "imdecode", _explode)
 
         image = decode_mod.make_decoder("imagecodecs")(_animation("AVIF"))
 
@@ -1181,7 +1181,7 @@ class TestMultiFrameGate:
         expected = decode_mod.make_decoder("imagecodecs")(data)
         monkeypatch.setattr(decode_mod, "_AVIF_FRAME_INDEX_SAFE", False)
         monkeypatch.setattr(decode_mod.imagecodecs, "avif_decode", _explode)
-        monkeypatch.setattr(decode_mod.cv2, "imdecode", _no_image)
+        monkeypatch.setattr(decode_mod.cv2, "imdecode", _explode)
 
         image = decode_mod.make_decoder("imagecodecs")(data)
 
@@ -1203,14 +1203,13 @@ class TestMultiFrameGate:
             decode_mod.make_decoder("imagecodecs")(truncated)
 
     @pytest.mark.parametrize("quality", [80, 100])
-    @pytest.mark.parametrize("layout", ["gray", "rgb", "rgba"])
     @pytest.mark.parametrize("bits", [10, 12])
-    def test_avif_fallback_equals_cv2_imdecode_where_opencv_reads_avif(
-        self, bits, layout, quality, monkeypatch
+    def test_deep_gray_avif_fallback_equals_cv2_imdecode(
+        self, bits, quality, monkeypatch
     ):
         import inference_model_manager.backends.decode as decode_mod
 
-        expected, data = _deep_avif(bits, layout, quality=quality)
+        expected, data = _deep_avif(bits, "gray", quality=quality)
         monkeypatch.setattr(decode_mod, "_AVIF_FRAME_INDEX_SAFE", False)
         monkeypatch.setattr(decode_mod.imagecodecs, "avif_decode", _explode)
 
@@ -1218,19 +1217,55 @@ class TestMultiFrameGate:
 
         np.testing.assert_array_equal(image, expected)
 
-    def test_avif_refused_by_opencv_is_an_input_error(self, monkeypatch):
+    def test_deep_gray_avif_fallback_uses_pillow_where_opencv_reads_no_image(
+        self, monkeypatch
+    ):
+        import inference_model_manager.backends.decode as decode_mod
+
+        expected, data = _deep_avif(10, "gray", quality=100)
+        monkeypatch.setattr(decode_mod, "_AVIF_FRAME_INDEX_SAFE", False)
+        monkeypatch.setattr(decode_mod.imagecodecs, "avif_decode", _explode)
+        monkeypatch.setattr(decode_mod.cv2, "imdecode", _no_image)
+
+        image = decode_mod.make_decoder("imagecodecs")(data)
+
+        assert image.shape == expected.shape
+        difference = np.abs(image.astype(np.int16) - expected.astype(np.int16))
+        assert difference.max() <= 1
+
+    @pytest.mark.parametrize(
+        "layout, quality, limit", [("rgb", 100, 0), ("rgba", 100, 0), ("rgb", 80, 8)]
+    )
+    @pytest.mark.parametrize("bits", [10, 12])
+    def test_deep_colour_avif_fallback_is_decoded_without_opencv(
+        self, bits, layout, quality, limit, monkeypatch
+    ):
+        import inference_model_manager.backends.decode as decode_mod
+
+        expected, data = _deep_avif(bits, layout, quality=quality)
+        monkeypatch.setattr(decode_mod, "_AVIF_FRAME_INDEX_SAFE", False)
+        monkeypatch.setattr(decode_mod.imagecodecs, "avif_decode", _explode)
+        monkeypatch.setattr(decode_mod.cv2, "imdecode", _explode)
+
+        image = decode_mod.make_decoder("imagecodecs")(data)
+
+        difference = np.abs(image.astype(np.int16) - expected.astype(np.int16))
+        assert difference.max() <= limit
+
+    def test_deep_gray_avif_refused_by_opencv_is_an_input_error(self, monkeypatch):
         import inference_model_manager.backends.decode as decode_mod
 
         def _refuse(*args, **kwargs):
             raise decode_mod.cv2.error("refused")
 
+        _, data = _deep_avif(10, "gray", quality=100)
         monkeypatch.setattr(decode_mod, "_AVIF_FRAME_INDEX_SAFE", False)
         monkeypatch.setattr(decode_mod.imagecodecs, "avif_decode", _explode)
         monkeypatch.setattr(decode_mod.cv2, "imdecode", _refuse)
         monkeypatch.setattr(decode_mod, "_decode_avif_with_pillow", _explode)
 
         with pytest.raises(ValueError, match="could not be decoded"):
-            decode_mod.make_decoder("imagecodecs")(_animation("AVIF"))
+            decode_mod.make_decoder("imagecodecs")(data)
 
     @pytest.mark.parametrize(
         "version, safe",
