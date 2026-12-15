@@ -2168,7 +2168,7 @@ class TestEvictionFailureSafety:
         mm = ModelManager()
         _patch_create_backend(mm, {})
 
-        def boom(incoming):
+        def boom(incoming, **_):
             raise RuntimeError("eviction blew up")
 
         mm._evict_for_capacity = boom
@@ -2403,7 +2403,7 @@ class TestEvictionConvergenceAndDrainSafety:
 
         pressure = [True, False, False]
         monkeypatch.setattr(
-            mm_mod, "_memory_pressure_detected", lambda: pressure.pop(0)
+            mm_mod, "_memory_pressure_detected", lambda *_: pressure.pop(0)
         )
 
         mm.load("new", api_key="")
@@ -2423,7 +2423,7 @@ class TestMemoryPressureEviction:
         monkeypatch.setattr(cfg, "INFERENCE_MAX_ACTIVE_MODELS", 0)
         pressure = [False] * 8 + [True, False, False]
         monkeypatch.setattr(
-            mm_mod, "_memory_pressure_detected", lambda: pressure.pop(0)
+            mm_mod, "_memory_pressure_detected", lambda *_: pressure.pop(0)
         )
         mm = ModelManager()
         backends: dict = {}
@@ -2537,42 +2537,16 @@ class TestPerDeviceMemoryPressure:
         assert sorted(victim for victim, _, _ in victims) == ["g1a", "g1b"]
         assert set(mm.loaded_models) == {"g0a", "g0b"}
 
-    def test_model_keeps_the_device_resolved_when_it_was_loaded(self, monkeypatch):
+    def test_bare_cuda_resolves_without_reading_the_current_device(self, monkeypatch):
         import torch
 
-        import inference_model_manager.configuration as cfg
+        import inference_model_manager.model_manager as mm_mod
 
-        monkeypatch.setattr(cfg, "INFERENCE_MAX_ACTIVE_MODELS", 0)
-        monkeypatch.setattr(cfg, "INFERENCE_UNSERVED_MODEL_GRACE_S", 0.0)
-        monkeypatch.setattr(cfg, "INFERENCE_MEMORY_FREE_THRESHOLD", 0.0)
-        _fake_cuda(monkeypatch, {"cuda:0": 0.5, "cuda:1": 0.5})
-        current = [0]
-        monkeypatch.setattr(torch.cuda, "current_device", lambda: current[0])
-        mm = ModelManager()
-        backends: dict = {}
-        _patch_device_backends(mm, backends)
-        for i, (name, current_device) in enumerate([("first", 0), ("second", 1)]):
-            current[0] = current_device
-            mm.load(name, api_key="", device="cuda")
-            backends[name].last_used_ts = float(i)
-        current[0] = 1
+        monkeypatch.setattr(torch.cuda, "current_device", lambda: 1)
 
-        victims = mm._select_and_pop_victims(
-            incoming="new", pressure=True, count=3, device="cuda:1"
-        )
-
-        assert [victim for victim, _, _ in victims] == ["second"]
-        assert set(mm.loaded_models) == {"first"}
-
-    def test_unloaded_model_leaves_no_device_record(self):
-        mm = ModelManager()
-        _patch_device_backends(mm, {})
-        mm.load("a", api_key="", device="cuda:1")
-        assert mm._device_keys == {"a": "cuda:1"}
-
-        mm.unload("a")
-
-        assert mm._device_keys == {}
+        assert mm_mod._cuda_device_key("cuda") == "cuda:0"
+        assert mm_mod._cuda_device_key("cuda:1") == "cuda:1"
+        assert mm_mod._cuda_device_key("cpu") is None
 
     def test_load_without_device_checks_the_default_device(self, monkeypatch):
         import inference_model_manager.configuration as cfg
@@ -2635,8 +2609,43 @@ class TestPerDeviceMemoryPressure:
             incoming="new", pressure=True, count=3, device="cuda:1"
         )
 
-        assert victims == []
+        assert victims is None
         assert set(mm.loaded_models) == {"g0a"}
+
+    def test_pressured_device_without_models_does_not_warn_about_pinned_models(
+        self, monkeypatch, caplog
+    ):
+        import inference_model_manager.configuration as cfg
+        import inference_model_manager.model_manager as mm_mod
+
+        monkeypatch.setattr(cfg, "INFERENCE_MAX_ACTIVE_MODELS", 0)
+        monkeypatch.setattr(mm_mod, "_memory_pressure_detected", lambda *_: True)
+        mm = ModelManager()
+        _patch_device_backends(mm, {})
+        mm.load("g0a", api_key="", device="cuda:0")
+        caplog.clear()
+
+        mm._evict_for_capacity(incoming="new", device="cuda:1")
+
+        assert "pinned" not in caplog.text
+
+    def test_pressured_device_with_only_pinned_models_still_warns(
+        self, monkeypatch, caplog
+    ):
+        import inference_model_manager.configuration as cfg
+        import inference_model_manager.model_manager as mm_mod
+
+        monkeypatch.setattr(cfg, "INFERENCE_MAX_ACTIVE_MODELS", 0)
+        monkeypatch.setattr(mm_mod, "_memory_pressure_detected", lambda *_: True)
+        mm = ModelManager()
+        _patch_device_backends(mm, {})
+        mm.load("g1a", api_key="", device="cuda:1", pinned=True)
+        caplog.clear()
+
+        mm._evict_for_capacity(incoming="new", device="cuda:1")
+
+        assert "pinned" in caplog.text
+        assert "g1a" in mm
 
     def test_load_on_a_device_evicts_only_models_of_that_device(self, monkeypatch):
         import inference_model_manager.configuration as cfg
@@ -2684,7 +2693,7 @@ class TestPerDeviceMemoryPressure:
         mm.load("a", api_key="")
         mm.load("b", api_key="", device="cpu")
 
-        assert seen and all(call == ((), {}) for call in seen)
+        assert seen and all(call == ((None,), {}) for call in seen)
 
 
 def _occupy_executor(manager: ModelManager) -> threading.Event:
@@ -2824,7 +2833,7 @@ class TestCapacityChurn:
             await _until_pending(mm, {"busy": 1})
             pressure = [True, False, False]
             monkeypatch.setattr(
-                mm_mod, "_memory_pressure_detected", lambda: pressure.pop(0)
+                mm_mod, "_memory_pressure_detected", lambda *_: pressure.pop(0)
             )
             mm.load("new", api_key="")
             resident = set(mm.loaded_models)
@@ -2907,7 +2916,7 @@ class TestCapacityChurn:
             await _until_pending(mm, {"busy": 1})
             signals = [pressure, False, False]
             monkeypatch.setattr(
-                mm_mod, "_memory_pressure_detected", lambda: signals.pop(0)
+                mm_mod, "_memory_pressure_detected", lambda *_: signals.pop(0)
             )
             mm.load("new", api_key="")
             resident = set(mm.loaded_models)
@@ -4386,7 +4395,7 @@ def _pressure_once(monkeypatch) -> None:
 
     signals = iter([True])
     monkeypatch.setattr(
-        mm_mod, "_memory_pressure_detected", lambda: next(signals, False)
+        mm_mod, "_memory_pressure_detected", lambda *_: next(signals, False)
     )
 
 
