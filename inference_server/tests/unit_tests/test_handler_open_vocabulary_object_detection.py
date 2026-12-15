@@ -20,7 +20,7 @@ from inference_server.handlers.open_vocabulary_object_detection.input_parser imp
 from inference_server.handlers.open_vocabulary_object_detection.output_serializer import (
     serialize_open_vocabulary_object_detection,
 )
-from tests.unit_tests.legacy.test_url_fetch_translation import (
+from tests.unit_tests.url_fetch_support import (
     REDIRECT_CHAIN,
     _configure,
     _jpeg,
@@ -214,3 +214,49 @@ async def test_few_shot_inline_reference_image_reaches_the_model_unchanged(
     assert session.requested == []
     params = proxy.infer.await_args.kwargs["params"]
     assert params["reference_examples"] == [{"image": inline, "boxes": _BOXES}]
+
+
+@pytest.mark.asyncio
+async def test_few_shot_fetched_reference_images_keep_their_positions(monkeypatch):
+    inline = base64.b64encode(_jpeg()).decode()
+
+    async def _fetch(urls, destination_policy=None):
+        return [b"bytes:" + url.encode() for url in urls], None
+
+    monkeypatch.setattr(
+        "inference_server.handlers.open_vocabulary_object_detection.input_parser.fetch_images_from_urls",
+        _fetch,
+    )
+    proxy = _proxy()
+    request = _request(
+        b"model_id=m&action=infer_with_reference_examples",
+        b"application/json",
+        json.dumps(
+            {
+                "inputs": {
+                    "image": {
+                        "type": "base64",
+                        "value": base64.b64encode(_jpeg()).decode(),
+                    },
+                    "reference_examples": [
+                        {"image": "https://example.com/a.jpg", "boxes": _BOXES},
+                        {"image": inline, "boxes": _BOXES},
+                        {"image": "https://example.com/b.jpg", "boxes": _BOXES},
+                    ],
+                }
+            }
+        ).encode(),
+    )
+
+    response = await _dispatch(request, proxy)
+
+    assert response.status_code == 200, response.body
+    images = [
+        example["image"]
+        for example in proxy.infer.await_args.kwargs["params"]["reference_examples"]
+    ]
+    assert images == [
+        b"bytes:https://example.com/a.jpg",
+        inline,
+        b"bytes:https://example.com/b.jpg",
+    ]
