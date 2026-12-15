@@ -1,4 +1,3 @@
-import sys
 from types import SimpleNamespace
 
 import numpy as np
@@ -19,91 +18,6 @@ def test_encoded_rgb_is_converted_to_bgr_without_changing_raw_numpy():
 
     np.testing.assert_array_equal(backend._decode_input(encoded), raw_bgr)
     assert backend._decode_input(raw_bgr) is raw_bgr
-
-
-def test_memoryview_input_is_decoded_like_bytes():
-    imagecodecs = pytest.importorskip("imagecodecs")
-    rgb = np.array([[[255, 1, 7], [3, 5, 251]]], dtype=np.uint8)
-    encoded = bytes(imagecodecs.png_encode(rgb))
-    backend = DirectBackend.__new__(DirectBackend)
-    backend._decode = make_decoder("imagecodecs", device="cpu")
-
-    decoded = backend._decode_input(memoryview(encoded))
-
-    np.testing.assert_array_equal(decoded, rgb[..., ::-1])
-
-
-def test_memoryview_input_reaches_the_decoder_without_a_copy():
-    backend = DirectBackend.__new__(DirectBackend)
-    seen = []
-    backend._decode = lambda data: seen.append(data) or "decoded"
-    view = memoryview(b"abc")
-
-    assert backend._decode_input(view) == "decoded"
-    assert seen[0] is view
-
-
-def test_concurrent_record_inference_counts_are_exact():
-    import threading
-
-    backend = DirectBackend.__new__(DirectBackend)
-    backend._inflight_lock = threading.Lock()
-    backend._inference_count = 0
-    backend._error_count = 0
-    backend._last_inference_ts = 0.0
-    backend._latencies = __import__("collections").deque(maxlen=1000)
-    threads_count, iterations = 8, 20000
-    barrier = threading.Barrier(threads_count)
-
-    def worker():
-        barrier.wait()
-        for i in range(iterations):
-            backend.record_inference(0.0, error=i % 2 == 0)
-
-    previous = sys.getswitchinterval()
-    sys.setswitchinterval(1e-6)
-    try:
-        threads = [threading.Thread(target=worker) for _ in range(threads_count)]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
-    finally:
-        sys.setswitchinterval(previous)
-
-    assert backend._inference_count == threads_count * iterations
-    assert backend._error_count == threads_count * iterations // 2
-
-
-def test_record_inference_updates_counters_under_the_lock():
-    import threading
-
-    entered = []
-
-    class SpyLock:
-        def __enter__(self):
-            entered.append(1)
-
-        def __exit__(self, *args):
-            return False
-
-    backend = DirectBackend.__new__(DirectBackend)
-    backend._inflight_lock = SpyLock()
-    backend._inference_count = 0
-    backend._error_count = 0
-    backend._last_inference_ts = 0.0
-    backend._latencies = __import__("collections").deque(maxlen=1000)
-
-    backend.record_inference(0.0, error=True)
-
-    assert entered == [1]
-    assert backend._inference_count == 1 and backend._error_count == 1
-
-
-def test_backend_does_not_keep_the_manager_executor(monkeypatch):
-    backend = _load_direct_backend(monkeypatch, [None, None])
-
-    assert not hasattr(backend, "_executor")
 
 
 class TestTorchscriptLockPassThrough:

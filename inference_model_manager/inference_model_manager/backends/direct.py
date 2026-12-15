@@ -139,18 +139,17 @@ class DirectBackend(Backend):
         return DEFAULT_DEVICE_STR
 
     def _decode_input(self, raw_input: Any) -> Any:
-        if isinstance(raw_input, (bytes, bytearray, memoryview)):
+        if isinstance(raw_input, (bytes, bytearray)):
             return self._decode(raw_input)
         return raw_input
 
     def record_inference(self, t0: float, error: bool = False) -> None:
         elapsed = time.monotonic() - t0
-        with self._inflight_lock:
-            self._inference_count += 1
-            self._last_inference_ts = t0
-            self._latencies.append(elapsed)
-            if error:
-                self._error_count += 1
+        self._inference_count += 1
+        self._last_inference_ts = t0
+        self._latencies.append(elapsed)
+        if error:
+            self._error_count += 1
 
     # ------------------------------------------------------------------
     # Lifecycle

@@ -55,7 +55,6 @@ as a secondary guard.
 
 from __future__ import annotations
 
-import logging
 import threading
 import time
 from collections import deque
@@ -87,8 +86,6 @@ from inference_models.models.base.instance_segmentation import (
     InstanceSegmentationModel,
 )
 from inference_models.models.base.types import InstancesRLEMasks
-
-logger = logging.getLogger(__name__)
 
 STREAM_PIPELINE_PRODUCER_ID_KWARG = "stream_pipeline_producer_id"
 
@@ -380,7 +377,6 @@ def _resolve_response_future(future: Future, *, context: str) -> Any:
     try:
         return future.result(timeout=cfg.INFERENCE_PROCESS_TIMEOUT_S)
     except TimeoutError as error:
-        logger.warning("Timed out while waiting for %s.", context)
         raise RuntimeError(f"Timed out while waiting for {context}.") from error
 
 

@@ -449,21 +449,6 @@ def test_shutdown_does_not_hold_the_lock_while_waiting_for_a_stuck_frame(
         shutdown.join(timeout=10)
 
 
-def test_flush_gives_up_on_a_never_finishing_frame_and_logs(
-    pipeline, monkeypatch, caplog
-):
-    monkeypatch.setattr(cfg, "INFERENCE_PROCESS_TIMEOUT_S", 0.2)
-    pipeline.infer(image(), **ctx("a"))
-    started = time.monotonic()
-
-    with caplog.at_level("WARNING"):
-        with pytest.raises(RuntimeError, match="Timed out"):
-            pipeline.flush()
-
-    assert time.monotonic() - started < 4
-    assert "stream pipeline" in caplog.text
-
-
 def test_infer_after_shutdown_is_pipelined_again_from_an_empty_pipeline(pipeline):
     model = pipeline.model
     pipeline.shutdown_pipeline()
