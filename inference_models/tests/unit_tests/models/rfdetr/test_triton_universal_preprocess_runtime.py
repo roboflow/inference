@@ -31,6 +31,10 @@ from inference_models.models.rfdetr.optimization.ids import (
     RFDETR_PREPROCESSOR_TRITON_UNIVERSAL_V1,
 )
 from inference_models.models.rfdetr.pre_processing import pre_process_network_input
+from inference_models.models.rfdetr.triton_preprocess import (
+    PRECISION_BITS,
+    ResampleTables,
+)
 from inference_models.models.rfdetr.triton_universal_preprocess_runtime import (
     UniversalFastPreprocessRuntime,
     _build_metadata_batch,
@@ -774,6 +778,243 @@ def test_float_request_reports_missing_triton(monkeypatch) -> None:
 
     assert not compatibility.supported
     assert "Triton is not installed" in compatibility.reasons
+
+
+def _resample_last_axis(
+    pixels: torch.Tensor,
+    *,
+    starts: torch.Tensor,
+    weights: torch.Tensor,
+) -> torch.Tensor:
+    """Run one pass of the fixed-point resize along the last axis of ``pixels``."""
+    taps = starts.long()[:, None] + torch.arange(weights.shape[1])[None, :]
+    taps = taps.clamp(max=pixels.shape[-1] - 1)
+
+    accumulated = (pixels.long()[..., taps] * weights.long()).sum(dim=-1)
+    rounded = (accumulated + (1 << (PRECISION_BITS - 1))) >> PRECISION_BITS
+    resampled = rounded.clamp(0, 255).to(torch.uint8)
+
+    return resampled
+
+
+def _two_pass_kernel_on_cpu(
+    *,
+    src: torch.Tensor,
+    out: torch.Tensor,
+    tmp: torch.Tensor,
+    tables: ResampleTables,
+    target_h: int,
+    target_w: int,
+    means: tuple[float, float, float],
+    stds: tuple[float, float, float],
+    swap_rb: bool,
+    launch_config: tuple[int, int, int, int],
+) -> torch.Tensor:
+    """Compute what the two Triton kernels compute, with plain tensor operations.
+
+    Like the kernels it reads the resample tables of the staging state it is
+    given, leaves the horizontally resized image in that state's scratch buffer
+    and writes the normalized image into ``out``. A state built for another
+    source shape therefore gives other pixels, or does not fit at all.
+    """
+    del launch_config
+    channel_order = [2, 1, 0] if swap_rb else [0, 1, 2]
+    planes = src.permute(2, 0, 1)[channel_order]
+
+    horizontal = _resample_last_axis(
+        planes,
+        starts=tables.xmin_gpu,
+        weights=tables.wx_gpu.view(target_w, tables.ksize_x),
+    )
+    tmp.copy_(horizontal)
+    vertical = _resample_last_axis(
+        tmp.transpose(1, 2),
+        starts=tables.ymin_gpu,
+        weights=tables.wy_gpu.view(target_h, tables.ksize_y),
+    ).transpose(1, 2)
+
+    scale = torch.tensor([1.0 / (255.0 * std) for std in stds]).view(3, 1, 1)
+    offset = torch.tensor([-mean / std for mean, std in zip(means, stds)]).view(3, 1, 1)
+    out.copy_((vertical.float() * scale + offset).unsqueeze(0))
+
+    return out
+
+
+def _runtime_executing_on_cpu(
+    monkeypatch: pytest.MonkeyPatch,
+) -> UniversalFastPreprocessRuntime:
+    """Build a runtime that executes its preprocessing paths without a GPU.
+
+    Only what needs CUDA is replaced: the Triton kernel launch, by the same
+    arithmetic on the CPU, and the stream, event and page-locked memory calls.
+    Batching, staging states, buffers and resample tables are the runtime's own.
+    """
+    runtime = UniversalFastPreprocessRuntime.__new__(UniversalFastPreprocessRuntime)
+    runtime._device = torch.device("cpu")
+    runtime._uint8_states = OrderedDict()
+    runtime._state_lock = threading.Lock()
+    runtime._uint8_jit_failure_reason = None
+    runtime._uint8_jit_failure_lock = threading.Lock()
+
+    monkeypatch.setattr(triton_universal_preprocess_runtime, "TRITON_AVAILABLE", True)
+    monkeypatch.setattr(
+        triton_universal_preprocess_runtime,
+        "triton_preprocess_rfdetr_stretch_two_pass_preallocated",
+        _two_pass_kernel_on_cpu,
+    )
+    monkeypatch.setattr(torch.cuda, "stream", lambda stream: nullcontext())
+    # Every event built by the runtime is a separate recording stand-in.
+    monkeypatch.setattr(torch.cuda, "Event", Mock)
+    monkeypatch.setattr(torch.Tensor, "record_stream", lambda tensor, stream: None)
+    allocate = torch.empty
+
+    # Page-locked host memory needs an accelerator; the staging buffers the
+    # runtime builds are otherwise unchanged.
+    def allocate_without_page_locking(*args, **kwargs):
+        kwargs.pop("pin_memory", None)
+        buffer = allocate(*args, **kwargs)
+
+        return buffer
+
+    monkeypatch.setattr(torch, "empty", allocate_without_page_locking)
+
+    return runtime
+
+
+def _preprocess_on_cpu(
+    images,
+    *,
+    runtime: UniversalFastPreprocessRuntime,
+    stream: object,
+):
+    """Preprocess BGR images for the RGB test network, so channels are swapped."""
+    result = runtime.preprocess(
+        images=images,
+        input_color_format=ColorMode.BGR,
+        image_pre_processing=ImagePreProcessing(),
+        network_input=_network_input(),
+        pre_processing_overrides=None,
+        stream=stream,
+    )
+
+    return result
+
+
+def _reference_preprocess(image):
+    """Preprocess one image with the base CPU preprocessor."""
+    reference = pre_process_network_input(
+        images=image,
+        image_pre_processing=ImagePreProcessing(),
+        network_input=_network_input(),
+        target_device=torch.device("cpu"),
+        input_color_format="bgr",
+    )
+
+    return reference
+
+
+# Two source shapes, interleaved so each staging state is used more than once.
+_INTERLEAVED_SHAPES = [(48, 80), (96, 70), (48, 80), (48, 80), (96, 70)]
+
+
+def _interleaved_uint8_images() -> list[np.ndarray]:
+    generator = np.random.default_rng(11)
+    images = [
+        generator.integers(0, 256, (height, width, 3), dtype=np.uint8)
+        for height, width in _INTERLEAVED_SHAPES
+    ]
+
+    return images
+
+
+@pytest.mark.parametrize("input_kind", ["numpy", "uint8_tensor"])
+def test_mixed_size_uint8_batch_matches_each_image_alone_on_cpu(
+    monkeypatch: pytest.MonkeyPatch,
+    input_kind: str,
+) -> None:
+    """Verify the pixels, metadata and reuse events of an interleaved uint8 batch.
+
+    Args:
+        monkeypatch: Fixture replacing the kernel launch and the CUDA-only calls.
+        input_kind: Decoded NumPy images or CPU uint8 tensors.
+    """
+    images = _interleaved_uint8_images()
+    if input_kind == "uint8_tensor":
+        images = [torch.from_numpy(image).permute(2, 0, 1) for image in images]
+    runtime = _runtime_executing_on_cpu(monkeypatch)
+    stream = object()
+
+    first = _preprocess_on_cpu(images, runtime=runtime, stream=stream)
+    states = list(runtime._uint8_states.values())
+
+    assert [(state.src_h, state.src_w) for state in states] == [(48, 80), (96, 70)]
+    first.ready_event.record.assert_called_once_with(stream)
+    # Every state used by the call waits for that call before it is reused.
+    for state in states:
+        assert state.reuse_event is first.ready_event
+
+    # Again, so this pass runs on the staging buffers kept from the first.
+    second = _preprocess_on_cpu(images, runtime=runtime, stream=stream)
+
+    assert len(runtime._uint8_states) == len(states)
+    assert first.ready_event.synchronize.call_count == len(states)
+    for state in states:
+        assert runtime._uint8_states[state.key] is state
+        assert state.reuse_event is second.ready_event
+
+    alone = [
+        _preprocess_on_cpu(image, runtime=runtime, stream=stream) for image in images
+    ]
+
+    for mixed in (first, second):
+        assert mixed.input_kind == "uint8-triton"
+        assert tuple(mixed.tensor.shape) == (len(images), 3, 64, 64)
+        assert [
+            (item.original_size.height, item.original_size.width)
+            for item in mixed.metadata
+        ] == _INTERLEAVED_SHAPES
+        for index, (image, single) in enumerate(zip(images, alone)):
+            expected, expected_metadata = _reference_preprocess(image)
+            actual = mixed.tensor[index : index + 1]
+            torch.testing.assert_close(actual, single.tensor, rtol=0, atol=0)
+            torch.testing.assert_close(actual, expected, rtol=0, atol=1e-6)
+            assert mixed.metadata[index] == single.metadata[0]
+            assert mixed.metadata[index] == expected_metadata[0]
+
+
+def test_mixed_size_float_batch_with_channel_swap_matches_each_image_alone_on_cpu(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify the float path resizes each size on its own, with the channel swap.
+
+    Args:
+        monkeypatch: Fixture replacing the CUDA-only calls.
+    """
+    images = [
+        torch.from_numpy(image).permute(2, 0, 1).float() / 255
+        for image in _interleaved_uint8_images()
+    ]
+    runtime = _runtime_executing_on_cpu(monkeypatch)
+    stream = object()
+
+    mixed = _preprocess_on_cpu(images, runtime=runtime, stream=stream)
+    alone = [
+        _preprocess_on_cpu(image, runtime=runtime, stream=stream) for image in images
+    ]
+
+    assert mixed.input_kind == "float-torch-cuda"
+    assert tuple(mixed.tensor.shape) == (len(images), 3, 64, 64)
+    mixed.ready_event.record.assert_called_once_with(stream)
+    assert [
+        (item.original_size.height, item.original_size.width) for item in mixed.metadata
+    ] == _INTERLEAVED_SHAPES
+    for index, (image, single) in enumerate(zip(images, alone)):
+        expected, expected_metadata = _reference_preprocess(image)
+        actual = mixed.tensor[index : index + 1]
+        torch.testing.assert_close(actual, single.tensor, rtol=0, atol=0)
+        torch.testing.assert_close(actual, expected, rtol=0, atol=1e-6)
+        assert mixed.metadata[index] == single.metadata[0]
+        assert mixed.metadata[index] == expected_metadata[0]
 
 
 @pytest.mark.gpu_only
