@@ -5,8 +5,6 @@ import sys
 
 import pytest
 
-import pytest
-
 from inference.core import env as env_module
 
 
@@ -224,3 +222,21 @@ def test_api_proxy_request_timeout_is_the_api_request_timeout_unless_set(
         )
         == expected
     )
+
+
+@pytest.mark.parametrize("value, expected", [(None, 0), ("8", 8)], ids=["unset", "set"])
+def test_serverless_image_embeddings_limit_applies_only_when_set(
+    monkeypatch, value, expected
+) -> None:
+    with monkeypatch.context() as env_context:
+        if value is None:
+            env_context.delenv(
+                "SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE", raising=False
+            )
+        else:
+            env_context.setenv("SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE", value)
+        importlib.reload(env_module)
+        result = env_module.SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE
+    importlib.reload(env_module)
+
+    assert result == expected

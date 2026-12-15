@@ -13,6 +13,7 @@ from unittest.mock import MagicMock
 import numpy as np
 import pytest
 import supervision as sv
+import torch
 
 from inference.core.workflows.core_steps.common.entities import StepExecutionMode
 from inference.core.workflows.core_steps.models.foundation.segment_anything2_video import (
@@ -25,11 +26,13 @@ from inference.core.workflows.core_steps.models.foundation.segment_anything2_vid
     BlockManifest,
     SegmentAnything2VideoBlockV1,
 )
+from inference.core.workflows.execution_engine.constants import CLASS_NAMES_KEY
 from inference.core.workflows.execution_engine.entities.base import (
     ImageParentMetadata,
     VideoMetadata,
     WorkflowImageData,
 )
+from inference_models.models.base.object_detection import Detections
 from tests.workflows.unit_tests.prototypes.platform_client_double import (
     RecordingPlatformClient,
 )
@@ -43,6 +46,7 @@ def _make_frame(
     video_id: str = "stream-0",
     frame_number: int = 0,
     shape=(120, 160, 3),
+    as_tensor: bool = False,
 ) -> WorkflowImageData:
     image = np.zeros(shape, dtype=np.uint8)
     metadata = VideoMetadata(
@@ -53,7 +57,8 @@ def _make_frame(
     )
     return WorkflowImageData(
         parent_metadata=ImageParentMetadata(parent_id=f"{video_id}:{frame_number}"),
-        numpy_image=image,
+        numpy_image=None if as_tensor else image,
+        tensor_image=torch.from_numpy(image).permute(2, 0, 1) if as_tensor else None,
         video_metadata=metadata,
     )
 
@@ -83,11 +88,17 @@ class _FakeStreamingModel:
     masks + obj_ids so the block can build ``sv.Detections``.  The
     returned ``state_dict`` is a simple counter so tests can assert that
     state is threaded correctly across frames.
+
+    Like the real session, it numbers its own frames from 0 and emits no mask
+    until it reaches the frame the prompt is attached to.
     """
 
     def __init__(self):
         self.calls = []
+        self.frame_shapes = []
         self._state_counter = 0
+        self._local_frame = 0
+        self._seed_frame = 0
 
     def _next_state(self) -> dict:
         self._state_counter += 1
@@ -106,13 +117,10 @@ class _FakeStreamingModel:
                 },
             )
         )
+        self._local_frame = 0
+        self._seed_frame = frame_idx
         n = max(len(bboxes), 0)
-        obj_ids = np.arange(n, dtype=np.int64)
-        h, w = image.shape[:2]
-        masks = np.zeros((n, h, w), dtype=bool)
-        for i in range(n):
-            masks[i, i, i] = True
-        return masks, obj_ids, self._next_state()
+        return self._masks(image, n), np.arange(n, dtype=np.int64), self._next_state()
 
     def track(self, image, state_dict=None):
         self.calls.append(("track", {"had_prior_state": state_dict is not None}))
@@ -121,12 +129,18 @@ class _FakeStreamingModel:
             (c[1]["num_boxes"] for c in reversed(self.calls) if c[0] == "prompt"),
             0,
         )
+        self._local_frame += 1
         obj_ids = np.arange(last_prompt_n, dtype=np.int64)
-        h, w = image.shape[:2]
-        masks = np.zeros((last_prompt_n, h, w), dtype=bool)
-        for i in range(last_prompt_n):
-            masks[i, i, i] = True
-        return masks, obj_ids, self._next_state()
+        return self._masks(image, last_prompt_n), obj_ids, self._next_state()
+
+    def _masks(self, image, object_count: int) -> np.ndarray:
+        self.frame_shapes.append(image.shape)
+        h, w = image.shape[-2:] if torch.is_tensor(image) else image.shape[:2]
+        masks = np.zeros((object_count, h, w), dtype=bool)
+        if self._local_frame >= self._seed_frame:
+            for i in range(object_count):
+                masks[i, i, i] = True
+        return masks
 
 
 def _make_block_with_fake_model():
@@ -312,6 +326,81 @@ def test_every_n_frames_mode_reprompts_after_interval():
         "track",
         "track",
     ]
+
+
+def _make_tensor_block_with_fake_model():
+    block = sam2_video_tensor_module.SegmentAnything2VideoBlockV1(
+        model_manager=MagicMock(),
+        api_key=None,
+        step_execution_mode=StepExecutionMode.LOCAL,
+    )
+    fake = _FakeStreamingModel()
+    block._model = fake
+    block._current_model_id = "sam2video/small"
+    return block, fake
+
+
+def _make_tensor_box_detections() -> Detections:
+    return Detections(
+        xyxy=torch.tensor([[10, 20, 80, 90]], dtype=torch.float32),
+        class_id=torch.tensor([0], dtype=torch.int64),
+        confidence=torch.tensor([0.95], dtype=torch.float32),
+        image_metadata={CLASS_NAMES_KEY: {0: "person"}},
+        bboxes_metadata=[{"detection_id": "det-0"}],
+    )
+
+
+@pytest.mark.parametrize(
+    ("prompt_mode", "expected_calls"),
+    [
+        ("first_frame", ["prompt", "track", "track", "track", "track", "track"]),
+        ("every_n_frames", ["prompt", "track", "track", "prompt", "track", "track"]),
+        ("every_frame", ["prompt"] * 6),
+    ],
+)
+@pytest.mark.parametrize(
+    ("block_factory", "box_factory", "as_tensor", "frame_shape"),
+    [
+        (_make_block_with_fake_model, _make_box_detections, False, (120, 160, 3)),
+        (
+            _make_tensor_block_with_fake_model,
+            _make_tensor_box_detections,
+            False,
+            (120, 160, 3),
+        ),
+        (
+            _make_tensor_block_with_fake_model,
+            _make_tensor_box_detections,
+            True,
+            (3, 120, 160),
+        ),
+    ],
+    ids=["numpy", "tensor", "tensor-image"],
+)
+def test_prompt_seeds_the_frame_it_arrives_with(
+    block_factory, box_factory, as_tensor, frame_shape, prompt_mode, expected_calls
+):
+    block, fake = block_factory()
+    # Video sources number their frames from 1.
+    frames = [
+        _make_frame(frame_number=number, as_tensor=as_tensor) for number in range(1, 7)
+    ]
+
+    results = [
+        block.run(
+            images=[frame],
+            boxes=[box_factory()],
+            model_id="sam2video/small",
+            prompt_mode=prompt_mode,
+            prompt_interval=2,
+            threshold=0.0,
+        )
+        for frame in frames
+    ]
+
+    assert [call[0] for call in fake.calls] == expected_calls
+    assert [len(result[0]["predictions"]) for result in results] == [1] * 6
+    assert {tuple(shape) for shape in fake.frame_shapes} == {frame_shape}
 
 
 def test_every_frame_mode_reprompts_every_frame():
