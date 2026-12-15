@@ -295,6 +295,20 @@ class ActionRecognitionPredictionsPropertyExtract(OperationDefinition):
     )
 
 
+class ActionRecognitionPredictionsToDictionaries(OperationDefinition):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "description": "Convert action ranges to a list of dictionaries for "
+            "JSON payloads. Each range uses the class key and includes confidence "
+            "only when the model provides a score.",
+            "compound": False,
+            "input_kind": [ACTION_RECOGNITION_PREDICTION_KIND],
+            "output_kind": [LIST_OF_VALUES_KIND],
+        },
+    )
+    type: Literal["ActionRecognitionPredictionsToDictionaries"]
+
+
 class ClassificationPropertyExtract(OperationDefinition):
     model_config = ConfigDict(
         json_schema_extra={
@@ -723,6 +737,7 @@ AllOperationsType = Annotated[
         SortDetections,
         ActionRecognitionPropertyExtract,
         ActionRecognitionPredictionsPropertyExtract,
+        ActionRecognitionPredictionsToDictionaries,
         ClassificationPropertyExtract,
         ConvertImageToJPEG,
         ConvertImageToBase64,

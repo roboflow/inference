@@ -86,6 +86,9 @@ ALERT_ON_NEW_FALL = {
             "url": "https://alerts.example.com/hook",
             "method": "POST",
             "json_payload": {"actions": "$steps.actions.new_actions"},
+            "json_payload_operations": {
+                "actions": [{"type": "ActionRecognitionPredictionsToDictionaries"}]
+            },
             "fire_and_forget": False,
             "cooldown_seconds": 0,
         },

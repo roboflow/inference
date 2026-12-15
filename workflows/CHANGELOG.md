@@ -23,10 +23,7 @@ for contributor and maintainer responsibilities.
   - Use `completed_actions` to count merged ranges. A range normally completes about one model window after it ends, once the buffer and any pending call start beyond its end plus the merge gap. Failed or skipped windows do not have to succeed for the buffer to advance.
   - The last reported file frame must reach the block to close the tail. If a file understates its frame count, extra frames can extend or join completed ranges without revising earlier events. Counts can then differ from the final timeline. A live stop does not flush open ranges. A frame rollback or window input change reports them on the first frame of the new state. The 5000-range limit completes open ranges it evicts. Changing `model_id` or evicting a stream discards its open ranges.
 - The `ActionRecognitionPredictionsPropertyExtract` query language operation reads `class_name`, `class_id`, `start_frame_idx`, `end_frame_idx` or `confidence` from each entry of a list of action ranges, such as a timeline or the new v3 outputs. With it, Continue If can test for a class with `any in (Sequence)`, and Data Aggregator can count actions per class with `values_counts`.
-
-### Fixed
-
-- Webhook Sink (`roboflow_core/webhook_sink@v1`) serializes `json_payload` with the workflow output serializer after `json_payload_operations` run. Action ranges, action recognition results, detections, images and timestamps in the payload used to make the request fail with a JSON encoding error; action ranges now arrive as dictionaries with the `class` key. Payloads of plain JSON values are sent unchanged.
+- Use `ActionRecognitionPredictionsToDictionaries` in the Webhook Sink's `json_payload_operations` to send a list of complete action ranges. Each object uses `class` and includes `confidence` only when the model returns a score.
 
 ## `0.6.0`
 

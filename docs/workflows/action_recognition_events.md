@@ -62,6 +62,9 @@ does not provide enough history.
       "url": "https://alerts.example.com/hook",
       "method": "POST",
       "json_payload": {"actions": "$steps.actions.new_actions"},
+      "json_payload_operations": {
+        "actions": [{"type": "ActionRecognitionPredictionsToDictionaries"}]
+      },
       "cooldown_seconds": 0,
       "fire_and_forget": false
     }
@@ -75,8 +78,10 @@ does not provide enough history.
 
 Continue If checks the whole list once per frame. It does not filter the
 payload. The model's `class_filter` keeps other classes out of this example.
-Read **every entry** in the request's `actions` array. The JSON key for
-`class_name` is `class`.
+In Webhook Sink, apply `ActionRecognitionPredictionsToDictionaries` to the
+`actions` field. It converts the list to JSON objects in order. The receiver
+gets `class` for `class_name` and gets `confidence` only for scored ranges.
+Read **every entry** in the request's `actions` array.
 
 ```json
 {"actions": [{"class": "handoff", "class_id": 0, "start_frame_idx": 10, "end_frame_idx": 25}]}

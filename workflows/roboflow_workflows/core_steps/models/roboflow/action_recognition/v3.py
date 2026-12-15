@@ -54,7 +54,9 @@ class can merge and count as one.
 
 For a handoff alert, use ActionRecognitionPredictionsPropertyExtract to read
 class_name from new_actions. Continue If can check for "handoff" and run a
-Webhook Sink once per matching frame. One request can contain several ranges.
+Webhook Sink once per matching frame. In the sink's json_payload_operations,
+apply ActionRecognitionPredictionsToDictionaries to the actions field.
+One request can contain several ranges.
 Set cooldown_seconds to 0 to allow consecutive requests. The default five
 seconds can suppress a second handoff.
 

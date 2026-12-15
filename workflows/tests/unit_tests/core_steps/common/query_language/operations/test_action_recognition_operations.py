@@ -242,6 +242,24 @@ def test_catalog_offers_range_extraction_after_the_timeline() -> None:
     }
 
 
+def test_action_dictionaries_preserve_order_and_optional_scores() -> None:
+    operations = [{"type": "ActionRecognitionPredictionsToDictionaries"}]
+    expected = [
+        {
+            "class": "fall",
+            "class_id": 2,
+            "start_frame_idx": 10,
+            "end_frame_idx": 14,
+            "confidence": 0.9,
+        },
+        {"class": "walk", "class_id": 0, "start_frame_idx": 15, "end_frame_idx": 30},
+    ]
+
+    assert execute_operations(value=_fall_and_walk(), operations=operations) == expected
+    assert execute_operations(value=expected, operations=operations) == expected
+    assert execute_operations(value=[], operations=operations) == []
+
+
 @pytest.mark.parametrize(
     ("field", "expected"),
     [
@@ -336,9 +354,16 @@ def test_range_extraction_reports_none_confidence_for_an_unscored_range() -> Non
         [{"class": "fall", "class_id": 2, "start_frame_idx": "x", "end_frame_idx": 2}],
     ],
 )
-def test_range_extraction_rejects_values_that_are_not_ranges(value: Any) -> None:
+@pytest.mark.parametrize(
+    "operation",
+    [
+        _extract_each("class_name"),
+        {"type": "ActionRecognitionPredictionsToDictionaries"},
+    ],
+)
+def test_range_operations_reject_invalid_ranges(value: Any, operation: dict) -> None:
     with pytest.raises(InvalidInputTypeError):
-        execute_operations(value=value, operations=[_extract_each("class_name")])
+        execute_operations(value=value, operations=[operation])
 
 
 def test_range_extraction_reads_class_names_from_a_result_timeline() -> None:

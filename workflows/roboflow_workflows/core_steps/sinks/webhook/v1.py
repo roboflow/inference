@@ -21,7 +21,6 @@ from roboflow_workflows.core_steps.common.workload_presets import (
 from roboflow_workflows.core_steps.sinks.noop import disabled_sink_message
 from roboflow_workflows.environment import (
     ALLOW_WEBHOOK_WORKFLOWS_SINK_TO_NON_GLOBAL_ADDRESSES,
-    ENABLE_TENSOR_DATA_REPRESENTATION,
 )
 from roboflow_workflows.execution_engine.entities.base import OutputDefinition
 from roboflow_workflows.execution_engine.entities.types import (
@@ -53,13 +52,6 @@ from roboflow_workflows.prototypes.block import (
     actual_restrictions_of,
 )
 from roboflow_workflows.utils.url_input import SSRFProtectedHTTPAdapter
-
-if ENABLE_TENSOR_DATA_REPRESENTATION:
-    from roboflow_workflows.core_steps.common.serializers_tensor import (
-        serialize_wildcard_kind,
-    )
-else:
-    from roboflow_workflows.core_steps.common.serializers import serialize_wildcard_kind
 
 LONG_DESCRIPTION = """
 The **Webhook Sink** block enables sending a data from Workflow into external APIs 
@@ -496,9 +488,6 @@ class WebhookSinkBlockV1(WorkflowBlock):
             parameters=json_payload,
             operations=json_payload_operations,
         )
-        # requests cannot JSON-encode workflow values such as detections or
-        # action ranges; JSON-native values pass through unchanged.
-        json_payload = serialize_wildcard_kind(json_payload)
         multi_part_encoded_files = execute_operations_on_parameters(
             parameters=multi_part_encoded_files,
             operations=multi_part_encoded_files_operations,
