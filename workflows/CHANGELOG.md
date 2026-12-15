@@ -18,7 +18,7 @@ for contributor and maintainer responsibilities.
 
 ### Fixed
 
-- Trace Visualization (`roboflow_core/trace_visualization@v1`) keeps one trajectory history per video. Before, one step shared a single history across every video it processed, so with several cameras in one pipeline the tracks of one camera were drawn on, and joined to, the frames of another. A step that sees one video draws the same as before.
+- Trace Visualization (`roboflow_core/trace_visualization@v1`) keeps one trajectory history per video. Before, one step shared a single history across every video it processed, so with several cameras in one pipeline the tracks of one camera were drawn on, and joined to, the frames of another. A step that sees one video draws the same as before. Images without video metadata are grouped by their parent id, so each element of an image list, and each dynamic crop, has its own history.
 
 ## `0.6.0`
 
