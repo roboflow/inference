@@ -123,7 +123,6 @@ _SYNC_TIMEOUT_MARGIN_S = 30
 _MAX_PENDING_REQUEST_KEYS = 256
 _MAX_PENDING_VALUES_PER_KEY = 64
 _MAX_ROUTES = 1024
-_ROUTES_CHECKED_PER_INSERT = 2
 
 STUB_VERSION_ID = "0"
 STUB_MODEL_ARCHITECTURE = "stub"
@@ -745,8 +744,7 @@ class LegacyModelBridge:
         if LEGACY_OFFLINE_MODE and stat is None:
             route.task_type = _task_type_from_mro(route.model_mro_names)
             route.action = _DEFAULT_ACTION_BY_TASK_TYPE.get(route.task_type, "infer")
-        self._remember_route(registry_id, route)
-        self._remember_route(routing_key(model_id, instance), route)
+        self._remember_routes((registry_id, routing_key(model_id, instance)), route)
         if route.model_class_name in _NO_HTTP_ROUTE:
             raise LegacyHTTPError(
                 400,
@@ -755,16 +753,19 @@ class LegacyModelBridge:
             )
         return route
 
-    def _remember_route(self, key: str, route: Route) -> None:
-        self._routes.pop(key, None)
-        self._routes[key] = route
-        for _ in range(_ROUTES_CHECKED_PER_INSERT):
+    def _remember_routes(self, keys: tuple[str, ...], route: Route) -> None:
+        for key in keys:
+            self._routes.pop(key, None)
+            self._routes[key] = route
+        for _ in range(len(self._routes)):
             if len(self._routes) <= _MAX_ROUTES:
                 return
 
             oldest_key = next(iter(self._routes))
             oldest = self._routes.pop(oldest_key)
-            if oldest.requested_at and oldest.registry_id in self._loaded_ids:
+            if oldest_key in keys or (
+                oldest.requested_at and oldest.registry_id in self._loaded_ids
+            ):
                 self._routes[oldest_key] = oldest
 
     async def stat_task_type(
@@ -1157,10 +1158,9 @@ class LegacyModelBridge:
         )
         result = await self.gateway.unload(registry_id)
         self._record_unload(registry_id, result)
+        self._forget(registry_id)
         if not _unload_succeeded(result):
             raise LegacyHTTPError(500, INTERNAL_ERROR_MESSAGE)
-
-        self._forget(registry_id)
 
     def _forget(self, registry_id: str) -> None:
         for key in [
@@ -1218,16 +1218,12 @@ class LegacyModelBridge:
         for model_id in list(models):
             result = await self.gateway.unload(model_id)
             self._record_unload(model_id, result)
-            if _unload_succeeded(result):
-                self._forget(model_id)
-            else:
-                failed = True
-        if failed:
-            raise LegacyHTTPError(500, INTERNAL_ERROR_MESSAGE)
-
+            failed = failed or not _unload_succeeded(result)
         self._routes.clear()
         self._loaded_ids.clear()
         self._preloaded_ids.clear()
+        if failed:
+            raise LegacyHTTPError(500, INTERNAL_ERROR_MESSAGE)
 
     async def describe(self) -> list[Route]:
         models = await self._stats_models()

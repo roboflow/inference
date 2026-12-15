@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import pytest
+
 from inference_models import ClassificationModel, MultiLabelClassificationModel
 from inference_models.errors import (
     ForbiddenModelAccessError,
@@ -27,7 +28,6 @@ from inference_models.models.base.image_embeddings import (
 from inference_models.models.base.object_detection import (
     ObjectDetectionModelWithOrientedBoxes,
 )
-
 from inference_models.models.vllm_proxy.errors import VLLMConnectionError
 from inference_server.framework import model_stat
 from inference_server.framework.model_stat import ModelStat
@@ -46,8 +46,8 @@ from inference_server.legacy.load_failures import (
     load_failure_error,
 )
 from inference_server.usage.rows import UsageScope, bound_scope
+from tests.unit_tests.legacy.conftest import FailingUnloadGateway, FakeGateway
 from tests.unit_tests.usage.conftest import FakeUsageCollector
-from tests.unit_tests.legacy.conftest import FakeGateway
 
 
 @pytest.mark.asyncio
@@ -3148,26 +3148,13 @@ def test_sync_bridge_runs_flush_and_shutdown_through_the_loop(fake_stat, server_
     ]
 
 
-class _FailingUnloadGateway(FakeGateway):
-    def __init__(self, failing, **kwargs):
-        super().__init__(**kwargs)
-        self.failing = failing
-
-    async def unload(self, model_id):
-        if model_id not in self.failing:
-            return await super().unload(model_id)
-
-        self.calls.append(("unload", model_id))
-        return ("error", 5)
-
-
 @pytest.mark.asyncio
-async def test_unload_all_unloads_the_rest_and_keeps_the_model_that_failed(
+async def test_unload_all_unloads_the_rest_and_answers_an_error_when_one_fails(
     fake_stat,
 ):
     fake_stat["ds/1"] = ("object-detection", "infer")
     fake_stat["ds/2"] = ("object-detection", "infer")
-    gw = _FailingUnloadGateway({"ds/1"})
+    gw = FailingUnloadGateway({"ds/1"})
     bridge = LegacyModelBridge(gw)
     await bridge.resolve("ds/1", None)
     await bridge.resolve("ds/2", None)
@@ -3180,8 +3167,8 @@ async def test_unload_all_unloads_the_rest_and_keeps_the_model_that_failed(
         ("unload", "ds/1"),
         ("unload", "ds/2"),
     ]
-    assert "ds/1" in bridge and "ds/2" not in bridge
-    assert set(bridge._routes) == {"ds/1"}
+    assert "ds/1" not in bridge and "ds/2" not in bridge
+    assert not bridge._routes
 
 
 def test_loop_bridge_cancels_the_coroutine_when_the_wait_times_out(server_loop):
@@ -3221,6 +3208,87 @@ async def test_routes_keep_only_the_most_recently_resolved_models(
     await bridge.unload("ds/3")
 
     assert set(bridge._routes) == {"ds/1"}
+
+
+@pytest.mark.asyncio
+async def test_routes_evict_an_unrequested_model_behind_protected_ones(
+    fake_stat, monkeypatch
+):
+    monkeypatch.setattr(bridge_mod, "_MAX_ROUTES", 4)
+    for model_id in ("ds/1", "ds/2", "ds/3", "ds/4", "ds/5", "ds/6"):
+        fake_stat[model_id] = ("object-detection", "infer")
+    bridge = LegacyModelBridge(FakeGateway())
+    for model_id in ("ds/1", "ds/2", "ds/3", "ds/4"):
+        await _recorded_resolve(bridge, model_id, "/p")
+
+    await bridge.resolve("ds/5", None)
+    await bridge.resolve("ds/6", None)
+
+    assert set(bridge._routes) == {"ds/1", "ds/2", "ds/3", "ds/4", "ds/6"}
+
+
+@pytest.mark.asyncio
+async def test_route_being_recorded_survives_a_full_cache_of_protected_routes(
+    fake_stat, monkeypatch
+):
+    monkeypatch.setattr(bridge_mod, "_MAX_ROUTES", 3)
+    for model_id in ("ds/1", "ds/2", "ds/3", "ds/4"):
+        fake_stat[model_id] = ("object-detection", "infer")
+    bridge = LegacyModelBridge(FakeGateway())
+    for model_id in ("ds/1", "ds/2", "ds/3", "ds/4"):
+        await _recorded_resolve(bridge, model_id, f"/{model_id}")
+
+    assert _rows(await bridge.describe())["ds/4"] == (["/ds/4"], [])
+
+
+@pytest.mark.asyncio
+async def test_alias_registration_survives_a_full_cache_of_protected_routes(
+    fake_stat, monkeypatch
+):
+    monkeypatch.setattr(bridge_mod, "_MAX_ROUTES", 4)
+    for model_id in ("ds/1", "ds/2", "ds/3", "ds/4", "coco/3"):
+        fake_stat[model_id] = ("object-detection", "infer")
+    bridge = LegacyModelBridge(FakeGateway())
+    for model_id in ("ds/1", "ds/2", "ds/3", "ds/4"):
+        await _recorded_resolve(bridge, model_id, f"/{model_id}")
+
+    await _recorded_resolve(bridge, "yolov8n-640", "/alias")
+
+    assert _rows(await bridge.describe())["yolov8n-640"] == (["/alias"], [])
+
+
+@pytest.mark.asyncio
+async def test_full_cache_evicts_back_to_the_bound_past_protected_routes(
+    fake_stat, monkeypatch
+):
+    monkeypatch.setattr(bridge_mod, "_MAX_ROUTES", 8)
+    ids = [f"ds/{n}" for n in range(1, 10)]
+    for model_id in ids:
+        fake_stat[model_id] = ("object-detection", "infer")
+    bridge = LegacyModelBridge(FakeGateway())
+    for model_id in ids[:4]:
+        await _recorded_resolve(bridge, model_id, f"/{model_id}")
+    for model_id in ids[4:8]:
+        await bridge.resolve(model_id, None)
+
+    await bridge.resolve(ids[8], None)
+
+    assert len(bridge._routes) == 8
+    assert set(ids[:4]) | {ids[8]} <= set(bridge._routes)
+    assert set(_rows(await bridge.describe())) == set(ids[:4])
+
+
+@pytest.mark.asyncio
+async def test_failed_unload_answers_an_error_and_forgets_the_route(fake_stat):
+    fake_stat["ds/1"] = ("object-detection", "infer")
+    bridge = LegacyModelBridge(FailingUnloadGateway({"ds/1"}))
+    await bridge.resolve("ds/1", None)
+
+    with pytest.raises(LegacyHTTPError) as raised:
+        await bridge.unload("ds/1")
+
+    assert raised.value.status_code == 500
+    assert not bridge._routes and "ds/1" not in bridge
 
 
 @pytest.mark.asyncio

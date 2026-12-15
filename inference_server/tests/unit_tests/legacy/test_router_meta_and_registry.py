@@ -4,7 +4,11 @@ import pytest
 
 from inference_server.framework import model_stat
 from inference_server.gateway import ModelManagerGateway
-from tests.unit_tests.legacy.conftest import FakeGateway, route_paths
+from tests.unit_tests.legacy.conftest import (
+    FailingUnloadGateway,
+    FakeGateway,
+    route_paths,
+)
 from tests.unit_tests.legacy.test_router_infer import (
     LOAD_FAILURE_MATRIX,
     FailingLoadManager,
@@ -658,39 +662,21 @@ def test_remove_when_only_aliases_were_requested_unloads_the_model(
     assert _unloads(gw) == [("unload", "coco/3")]
 
 
-class _FailingUnloadGateway(FakeGateway):
-    def __init__(self, failing, **kwargs):
-        super().__init__(**kwargs)
-        self.failing = failing
-
-    async def unload(self, model_id):
-        if model_id not in self.failing:
-            return await super().unload(model_id)
-
-        self.calls.append(("unload", model_id))
-        return ("error", 5)
-
-
-def test_failed_unload_answers_an_error_and_keeps_the_model_listed(
-    legacy_client, fake_stat
-):
+def test_failed_unload_answers_an_error_and_forgets_the_model(legacy_client, fake_stat):
     fake_stat["ds/1"] = ("object-detection", "infer")
     fake_stat["ds/2"] = ("object-detection", "infer")
-    gw = _FailingUnloadGateway({"ds/1"})
+    gw = FailingUnloadGateway({"ds/1"})
     c = legacy_client(gw)
     c.post("/model/add", json={"model_id": "ds/1", "api_key": "k"})
     c.post("/model/add", json={"model_id": "ds/2", "api_key": "k"})
 
     removed = c.post("/model/remove", json={"model_id": "ds/1"})
-    cleared = c.post("/model/clear")
 
     assert removed.status_code == 500
     assert removed.json() == {"message": "Internal error."}
-    assert cleared.status_code == 500
-    assert cleared.json() == {"message": "Internal error."}
-    assert _unloads(gw) == [("unload", "ds/1"), ("unload", "ds/1"), ("unload", "ds/2")]
+    assert _unloads(gw) == [("unload", "ds/1")]
     assert _registry_rows(c.get("/model/registry").json()) == [
-        ("ds/1", [], ["/model/add"])
+        ("ds/2", [], ["/model/add"])
     ]
 
 
