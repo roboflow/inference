@@ -1266,6 +1266,21 @@ def _avif_depth(data: bytes) -> int:
     return depth
 
 
+def _avif_is_deep_gray(data: bytes) -> bool:
+    """Whether the av1C property declares monochrome samples deeper than 8 bits."""
+    start, end = _avif_properties(data)
+    start, end = _child_box(data, start, end, b"av1C")
+    if end - start < 3:
+        return False
+
+    flags = data[start + 2]
+    high_bitdepth = bool(flags & 0x40)
+    monochrome = bool(flags & 0x10)
+    deep_gray = high_bitdepth and monochrome
+
+    return deep_gray
+
+
 @functools.lru_cache(maxsize=None)
 def _reduction_table(rule: str, bits: int) -> np.ndarray:
     values = np.arange(1 << 16)
@@ -1356,7 +1371,12 @@ def _decode_ic(data: bytes | memoryview) -> np.ndarray:
     if codec == "tiff" and orientation != 1:
         raw = _with_orientation_1(raw)
     if codec == "avif" and not _AVIF_FRAME_INDEX_SAFE:
-        return _decode_avif_with_pillow(raw)
+        fallback = None
+        if _avif_is_deep_gray(raw):
+            fallback = _decode_avif_with_opencv(raw)
+        if fallback is None:
+            fallback = _decode_avif_with_pillow(raw)
+        return fallback
     decode = getattr(imagecodecs, f"{codec}_decode")
     # cv2.imdecode returns the first frame of an animation.
     if codec in _MULTI_FRAME_CODECS:
@@ -1445,12 +1465,34 @@ def _decode_with_opencv(raw: bytes) -> np.ndarray:
     return rgb
 
 
+def _decode_avif_with_opencv(raw: bytes) -> np.ndarray | None:
+    """Decode AVIF the way cv2.imdecode(IMREAD_COLOR) does, None if it reads no image.
+
+    An OpenCV build without the AVIF codec returns no image, as it does for
+    data it cannot read; an image it refuses with an error is an input error.
+    Returns an RGB view of the BGR image.
+    """
+    buffer = np.frombuffer(raw, dtype=np.uint8)
+    try:
+        bgr = cv2.imdecode(buffer, cv2.IMREAD_COLOR)
+    except cv2.error as error:
+        raise ValueError("image data could not be decoded") from error
+    if bgr is None:
+        return None
+
+    _guard_decoded(bgr, max_decoded_pixels())
+    rgb = bgr[..., ::-1]
+
+    return rgb
+
+
 def _decode_avif_with_pillow(raw: bytes) -> np.ndarray:
     """Decode the first AVIF frame with Pillow.
 
     Used where imagecodecs cannot decode a single frame of an AVIF sequence.
-    OpenCV is not used: the 4.x wheels the workflows packages pin have no
-    AVIF codec. EXIF orientation is ignored, as on the imagecodecs path.
+    Gray samples deeper than 8 bits go to OpenCV first, because Pillow scales
+    them where cv2.imdecode rounds; decoded here they can differ from it by
+    one. EXIF orientation is ignored, as on the imagecodecs path.
     """
     from PIL.AvifImagePlugin import AvifImageFile
 
