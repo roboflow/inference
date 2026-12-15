@@ -82,14 +82,19 @@ def test_dynamic_crop_numpy_preserves_video_metadata_for_tracked_detections() ->
     for crop_entry, expected_track in zip(crops, (0, 12), strict=True):
         crop = crop_entry["crops"]
         assert crop.has_video_metadata()
-        assert crop.video_metadata.video_identifier == f"camera | crop: track:{expected_track}"
+        assert (
+            crop.video_metadata.video_identifier
+            == f"camera | crop: track:{expected_track}"
+        )
         assert crop.video_metadata.frame_number == 7
         assert crop.video_metadata.fps == 24.0
         assert crop.video_metadata.comes_from_video_file is True
         assert crop.video_metadata.total_frames == 100
 
 
-def test_dynamic_crop_numpy_keeps_default_metadata_when_tracker_id_missing_or_nan() -> None:
+def test_dynamic_crop_numpy_keeps_default_metadata_when_tracker_id_missing_or_nan() -> (
+    None
+):
     pixels = np.full((64, 64, 3), 42, dtype=np.uint8)
     image = _make_video_image(pixels=pixels, frame_number=7, fps=24.0, total_frames=100)
     detections = sv.Detections(
@@ -277,7 +282,9 @@ def test_tracked_dynamic_crop_into_action_recognition_v2_isolates_tracks(
             result = engine.run(
                 runtime_parameters={"image": [image], "boxes": [detections]}
             )[0]
-            for crop, output in zip(result["crops"], result["predictions"], strict=True):
+            for crop, output in zip(
+                result["crops"], result["predictions"], strict=True
+            ):
                 assert crop.has_video_metadata()
                 assert " | crop: track:" in crop.video_metadata.video_identifier
                 assert not output.error_status
