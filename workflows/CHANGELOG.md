@@ -16,6 +16,10 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+## `0.6.0`
+
+Bundled execution engine: `1.20.0`.
+
 ### Added
 
 - FastPlateOCR (`roboflow_core/fast_plate_ocr@v1`) reads plate crops with the XS
