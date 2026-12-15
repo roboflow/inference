@@ -177,7 +177,6 @@ class SQLiteQueue:
             db_file_path = Path(configuration.MODEL_CACHE_DIR) / SQLITE_FILE_NAME
         self._db_file_path = Path(db_file_path)
         self._tbl_name = table_name
-        self._last_read_failure_log = float("-inf")
 
         if sqlite_connection is None:
             self._db_file_path.parent.mkdir(parents=True, exist_ok=True)
@@ -222,12 +221,6 @@ class SQLiteQueue:
             cursor.close()
 
         return result
-
-    def _log_read_failure(self, error: Exception) -> None:
-        now = time.monotonic()
-        if now - self._last_read_failure_log >= configuration.TELEMETRY_FLUSH_INTERVAL:
-            self._last_read_failure_log = now
-            logger.warning(READ_FAILED_LOG_LINE, type(error).__name__)
 
     def _create_table(self, connection: sqlite3.Connection) -> None:
         sql_create_table = (
@@ -355,7 +348,7 @@ class SQLiteQueue:
         try:
             count = self._run(self._count, sqlite_connection)
         except Exception as error:
-            self._log_read_failure(error)
+            logger.warning(READ_FAILED_LOG_LINE, type(error).__name__)
             return 0
 
         return count
@@ -408,7 +401,7 @@ class SQLiteQueue:
                 sqlite_connection,
             )
         except Exception as error:
-            self._log_read_failure(error)
+            logger.warning(READ_FAILED_LOG_LINE, type(error).__name__)
             return []
         if stale:
             logger.warning(
