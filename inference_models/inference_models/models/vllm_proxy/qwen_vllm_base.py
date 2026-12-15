@@ -153,7 +153,6 @@ class QwenVLLMProxyBase:
         weights_provider_extra_headers: Optional[Dict[str, str]] = None,
         allow_untrusted_packages: bool = False,
         model_package_id: Optional[str] = None,
-        weights_provider: str = "roboflow",
         **kwargs,
     ) -> "QwenVLLMProxyBase":
         """Resolves and registers `model_id` with the vLLM sidecar.
@@ -168,8 +167,6 @@ class QwenVLLMProxyBase:
             api_key: Roboflow API key, kept for the request-path self-heal.
             weights_provider_extra_headers: Extra weights-provider headers,
                 kept for the request-path self-heal.
-            weights_provider: Weights provider the metadata came from, kept
-                for the request-path self-heal.
             allow_untrusted_packages: Whether HF packages from an untrusted
                 source may be served, kept for the request-path self-heal.
             **kwargs: Loader init kwargs irrelevant to the proxy (ignored).
@@ -186,7 +183,6 @@ class QwenVLLMProxyBase:
             weights_provider_extra_headers=weights_provider_extra_headers,
             allow_untrusted_packages=allow_untrusted_packages,
             model_package_id=model_package_id,
-            weights_provider=weights_provider,
         )
         return cls(
             model_id=model_id,
@@ -196,7 +192,6 @@ class QwenVLLMProxyBase:
             weights_provider_extra_headers=weights_provider_extra_headers,
             allow_untrusted_packages=allow_untrusted_packages,
             model_package_id=model_package_id,
-            weights_provider=weights_provider,
         )
 
     def __init__(
@@ -208,10 +203,8 @@ class QwenVLLMProxyBase:
         weights_provider_extra_headers: Optional[Dict[str, str]] = None,
         allow_untrusted_packages: bool = False,
         model_package_id: Optional[str] = None,
-        weights_provider: str = "roboflow",
     ):
         self.model_id = model_id
-        self._weights_provider = weights_provider
         self._model_package_id = model_package_id
         self.api_key = api_key
         self._weights_provider_extra_headers = weights_provider_extra_headers
@@ -375,7 +368,6 @@ class QwenVLLMProxyBase:
                 weights_provider_extra_headers=self._weights_provider_extra_headers,
                 allow_untrusted_packages=self._allow_untrusted_packages,
                 model_package_id=self._model_package_id,
-                weights_provider=self._weights_provider,
             )
             response = self._chat_completion(
                 messages=messages,

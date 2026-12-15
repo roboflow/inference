@@ -595,18 +595,6 @@ class TestResolveAndRegister:
         assert "qwen3_5-2b" in str(error.value)
         assert client.load_lora_adapter.call_count == 1
 
-    def test_metadata_fetch_uses_the_given_weights_provider(
-        self, monkeypatch, fake_download, model_cache_dir
-    ) -> None:
-        provider = _install_provider(
-            monkeypatch, {"x/y/1": build_metadata(model_id="x/y/1")}
-        )
-        manager = AdapterManager(client=MagicMock())
-
-        manager.resolve_and_register("x/y/1", weights_provider="custom")
-
-        assert provider.call_args.kwargs["provider"] == "custom"
-
     def test_overflow_past_max_registered_warns_and_never_unloads(
         self, monkeypatch, fake_download, model_cache_dir
     ) -> None:

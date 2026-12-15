@@ -240,24 +240,6 @@ def test_flag_on_forwards_metadata_credentials_and_init_kwargs_to_proxy(
     assert str(call_kwargs["device"]) == "cpu"
 
 
-def test_flag_on_forwards_weights_provider_to_proxy(vllm_pool) -> None:
-    metadata = build_metadata(model_architecture="qwen3vl")
-
-    with mock.patch.object(
-        core, "get_model_from_provider", return_value=metadata
-    ), mock.patch.object(
-        Qwen3VLVLLMProxy, "from_model_metadata", return_value=object()
-    ) as from_model_metadata:
-        core.AutoModel.from_pretrained(
-            "ws/proj/1",
-            api_key="tenant-key",
-            weights_provider="custom",
-            allow_vllm_proxy=True,
-        )
-
-    assert from_model_metadata.call_args.kwargs["weights_provider"] == "custom"
-
-
 def test_flag_on_base_model_id_short_circuits_without_adapter_registration(
     vllm_pool, adapter_downloads, adapter_manager: AdapterManager
 ) -> None:
@@ -488,7 +470,9 @@ def test_flag_on_with_offline_mode_and_without_opt_in_uses_offline_registry_only
 
     assert result is expected_model
     provider.assert_called_once()
-    assert provider.call_args.kwargs["provider"] == ROBOFLOW_OFFLINE_WEIGHTS_PROVIDER
+    assert (
+        provider.call_args.kwargs["provider"] == ROBOFLOW_OFFLINE_WEIGHTS_PROVIDER
+    )
     negotiate.assert_called_once()
     validate.assert_not_called()
     from_model_metadata.assert_not_called()

@@ -172,7 +172,6 @@ class AdapterManager:
         weights_provider_extra_headers: Optional[Dict[str, str]] = None,
         allow_untrusted_packages: bool = False,
         model_package_id: Optional[str] = None,
-        weights_provider: str = "roboflow",
     ) -> str:
         """Resolves `model_id` to the name it is served under in vLLM.
 
@@ -203,7 +202,6 @@ class AdapterManager:
                 source may be selected.
             model_package_id: When set, only the package with this id is
                 considered.
-            weights_provider: Weights provider used for the metadata fetch.
 
         Returns:
             The served model name (base name or adapter slug).
@@ -230,7 +228,7 @@ class AdapterManager:
         if metadata is None:
             metadata = get_model_from_provider(
                 model_id=model_id,
-                provider=weights_provider,
+                provider="roboflow",
                 api_key=api_key,
                 weights_provider_extra_headers=weights_provider_extra_headers,
             )

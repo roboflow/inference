@@ -9,7 +9,10 @@ import torch
 
 from inference_models.models.vllm_proxy import qwen3_5_vllm as qwen3_5_vllm_module
 from inference_models.models.vllm_proxy import qwen_vllm_base as qwen_vllm_base_module
-from inference_models.models.vllm_proxy.errors import VLLMConnectionError, VLLMHTTPError
+from inference_models.models.vllm_proxy.errors import (
+    VLLMConnectionError,
+    VLLMHTTPError,
+)
 from inference_models.models.vllm_proxy.qwen3_5_vllm import (
     MIN_PIXELS,
     Qwen35VLLMProxy,
@@ -470,27 +473,6 @@ class TestInit:
         assert [
             call["allow_untrusted_packages"] for call in fake_manager.resolve_calls
         ] == [True, True]
-
-    def test_self_heal_reuses_the_weights_provider_of_the_original_load(
-        self, fake_manager: _FakeAdapterManager
-    ) -> None:
-        model = Qwen35VLLMProxy.from_model_metadata(
-            model_id="ws/proj/1",
-            metadata=build_metadata(model_id="ws/proj/1"),
-            api_key="secret-key",
-            weights_provider="custom",
-        )
-        fake_manager.client.chat_completion.side_effect = [
-            _unknown_model_error(),
-            _single_choice("a cat"),
-        ]
-
-        model.prompt(np.zeros((64, 64, 3), dtype=np.uint8))
-
-        assert [call["weights_provider"] for call in fake_manager.resolve_calls] == [
-            "custom",
-            "custom",
-        ]
 
     def test_proxy_class_does_not_inherit_from_hf_class(self) -> None:
         assert all("HF" not in base.__name__ for base in Qwen35VLLMProxy.__mro__)
