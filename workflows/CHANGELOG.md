@@ -16,6 +16,11 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Changed
+
+- Background Color now combines aligned boolean masks before restoring
+  foreground pixels, reducing repeated copies on frames with many detections.
+
 ## `0.6.0`
 
 Bundled execution engine: `1.20.0`.

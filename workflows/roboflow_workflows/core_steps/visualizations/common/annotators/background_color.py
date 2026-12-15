@@ -27,32 +27,23 @@ class BackgroundColorAnnotator(BaseAnnotator):
         self.force_box = force_box
 
     def annotate(self, scene: np.ndarray, detections: Detections) -> np.ndarray:
-        """
-        Annotates the given scene with masks based on the provided detections.
-        Args:
-            scene (ImageType): The image where masks will be drawn.
-                `ImageType` is a flexible type, accepting either `numpy.ndarray`
-                or `PIL.Image.Image`.
-            detections (Detections): Object detections to annotate.
-        Returns:
-            The annotated image, matching the type of `scene` (`numpy.ndarray`
-                or `PIL.Image.Image`)
-        Example:
-            ```python
-            import supervision as sv
-            image = ...
-            detections = sv.Detections(...)
-            background_color_annotator = sv.BackgroundColorAnnotator()
-            annotated_frame = background_color_annotator.annotate(
-                scene=image.copy(),
-                detections=detections
-            )
-            ```
-        ![background-color-annotator-example](https://media.roboflow.com/
-        supervision-annotator-examples/background-color-annotator-example-purple.png)
-        """
+        """Tint the background and restore the original foreground pixels.
 
-        colored_mask = np.full_like(scene, self.color.as_bgr(), dtype=np.uint8)
+        Args:
+            scene: BGR image to annotate.
+            detections: Foreground masks or boxes to preserve.
+
+        Returns:
+            A new image with the background color blended into the scene.
+        """
+        colored_mask = np.empty(scene.shape, dtype=np.uint8)
+        cv2.rectangle(
+            colored_mask,
+            (0, 0),
+            (scene.shape[1] - 1, scene.shape[0] - 1),
+            self.color.as_bgr(),
+            cv2.FILLED,
+        )
 
         cv2.addWeighted(
             scene, 1 - self.opacity, colored_mask, self.opacity, 0, dst=colored_mask
@@ -62,6 +53,14 @@ class BackgroundColorAnnotator(BaseAnnotator):
             for detection_idx in range(len(detections)):
                 x1, y1, x2, y2 = detections.xyxy[detection_idx].astype(int)
                 colored_mask[y1:y2, x1:x2] = scene[y1:y2, x1:x2]
+        elif (
+            isinstance(detections.mask, np.ndarray)
+            and detections.mask.dtype == bool
+            and detections.mask.shape[1:] == scene.shape[:2]
+        ):
+            # All masks restore the same source pixels, including at overlaps.
+            covered = detections.mask.any(axis=0)
+            cv2.copyTo(scene, covered.view(np.uint8), colored_mask)
         else:
             for mask in detections.mask:
                 colored_mask[mask] = scene[mask]
