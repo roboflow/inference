@@ -74,8 +74,8 @@ def test_secondary_match_is_logged_without_value_at_most_once_per_interval() -> 
             credential_name="SOME_CREDENTIAL",
         )
 
-    assert logger.info.call_count == 2
-    for call in logger.info.call_args_list:
+    assert logger.warning.call_count == 2
+    for call in logger.warning.call_args_list:
         rendered = " ".join(str(arg) for arg in call.args)
         assert "SOME_CREDENTIAL" in rendered
         assert "secondary-value" not in rendered
@@ -91,4 +91,4 @@ def test_primary_match_is_not_logged() -> None:
             credential_name="SOME_CREDENTIAL",
         )
 
-    logger.info.assert_not_called()
+    logger.warning.assert_not_called()

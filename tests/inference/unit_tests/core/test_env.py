@@ -240,3 +240,53 @@ def test_serverless_image_embeddings_limit_applies_only_when_set(
     importlib.reload(env_module)
 
     assert result == expected
+
+
+@pytest.mark.parametrize(
+    "primary_name",
+    ["ROBOFLOW_SERVICE_SECRET", "ROBOFLOW_INTERNAL_SERVICE_SECRET"],
+)
+@pytest.mark.parametrize("primary_value", [None, ""])
+def test_secondary_secret_without_primary_is_rejected(
+    primary_name: str, primary_value
+) -> None:
+    # given - env.py validates at import time, hence the subprocess
+    env = dict(os.environ)
+    env.pop(primary_name, None)
+    if primary_value is not None:
+        env[primary_name] = primary_value
+    env[f"{primary_name}_SECONDARY"] = "secondary-value"
+
+    # when
+    result = subprocess.run(
+        [sys.executable, "-c", "import inference.core.env"],
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+
+    # then
+    assert result.returncode != 0
+    assert f"{primary_name}_SECONDARY is set but {primary_name} is not" in (
+        result.stderr
+    )
+    assert "secondary-value" not in result.stderr
+
+
+@pytest.mark.parametrize(
+    "primary_name",
+    ["ROBOFLOW_SERVICE_SECRET", "ROBOFLOW_INTERNAL_SERVICE_SECRET"],
+)
+def test_secondary_secret_with_primary_is_accepted(primary_name: str) -> None:
+    env = dict(os.environ)
+    env[primary_name] = "primary-value"
+    env[f"{primary_name}_SECONDARY"] = "secondary-value"
+
+    result = subprocess.run(
+        [sys.executable, "-c", "import inference.core.env"],
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+
+    assert result.returncode == 0, result.stderr

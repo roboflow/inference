@@ -71,15 +71,6 @@ def test_service_secret_accepts_secondary_value(client, monkeypatch):
     assert wrong.json()["enforce"] is True
 
 
-def test_secondary_service_secret_alone_is_accepted(client, monkeypatch):
-    monkeypatch.setattr(configuration, "ROBOFLOW_SERVICE_SECRET", None)
-    monkeypatch.setattr(configuration, "ROBOFLOW_SERVICE_SECRET_SECONDARY", "n3w")
-
-    response = client.get("/x?countinference=false&service_secret=n3w")
-
-    assert response.json()["enforce"] is False
-
-
 def test_valid_non_billable_intent_from_body_and_body_replayed(client, secret):
     payload = {"countinference": False, "service_secret": "s3cret", "v": 1}
 

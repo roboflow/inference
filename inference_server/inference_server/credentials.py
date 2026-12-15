@@ -94,4 +94,4 @@ def _log_secondary_match(credential_name: str) -> None:
         ):
             return
         _last_secondary_match_log[credential_name] = now
-    logger.info("Request matched the secondary value of %s.", credential_name)
+    logger.warning("Request matched the secondary value of %s.", credential_name)
