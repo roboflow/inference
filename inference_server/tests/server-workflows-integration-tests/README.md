@@ -35,27 +35,39 @@ available. The smoke and load tests use `yolov8n-640`, `yolov8n-seg-640`,
 `yolov8n-pose-640` and `dog-breed-xpaq6/1`. The full suite also needs
 `deepfashion2-1000-items/1` for multi-label classification.
 
-| Selection | Checks | Scope |
-| --- | ---: | --- |
-| `v1/test_v1_execution.py` | 85 | V1 graphs with V1 HTTP assertions |
-| `v2/test_v2_execution.py` | 85 | V2 graphs with the same HTTP assertions |
-| `v2/test_contract.py` | 12 | Six direct comparisons and six V2 rejection cases |
-| `v2/test_sdk_compatibility.py` | 1 | Unchanged SDK consuming both versions |
+### Find a workflow
 
-Run the execution files separately to isolate an engine. The full `v2`
-directory also calls V1 for comparisons. The negative cases check missing
-images, invalid selectors, duplicate steps, unknown blocks, explicit model
-packages and profiling. They must return HTTP 422.
+Each test contains its complete workflow dictionary, runtime inputs and assertions.
+Matching V1 and V2 tests have the same function name. To compare one pair, run
+both files with the same pytest selector.
+
+```bash
+python -m pytest -c "$suite/pytest.ini" --confcutdir="$suite" \
+  "$suite/v1/test_v1_crops.py::test_replace_classes" \
+  "$suite/v2/test_v2_crops.py::test_replace_classes"
+```
+
+| Workflows | V1 | V2 | Cases per engine |
+| --- | --- | --- | ---: |
+| Smoke tests | [V1](v1/test_v1_execution.py) | [V2](v2/test_v2_execution.py) | 13 |
+| Preprocessing and classical CV | [V1](v1/test_v1_preprocessing.py) | [V2](v2/test_v2_preprocessing.py) | 16 |
+| Static and dynamic crops, class replacement, stitching | [V1](v1/test_v1_crops.py) | [V2](v2/test_v2_crops.py) | 10 |
+| Filtering, sorting, offsets, merging and consensus | [V1](v1/test_v1_detections.py) | [V2](v2/test_v2_detections.py) | 15 |
+| Overlays and classification labels | [V1](v1/test_v1_visualizations.py) | [V2](v2/test_v2_visualizations.py) | 16 |
+| Switches, properties, templates and runtime parameters | [V1](v1/test_v1_routing.py) | [V2](v2/test_v2_routing.py) | 8 |
+| Multiple inputs, ordered batches and output exclusions | [V1](v1/test_v1_inputs_outputs.py) | [V2](v2/test_v2_inputs_outputs.py) | 7 |
+| Total | | | 85 |
+
+The V2 directory also includes six [direct comparisons](v2/test_contract.py)
+and one [SDK compatibility test](v2/test_sdk_compatibility.py) that run both
+versions. Six [rejection tests](v2/test_rejections.py) check for HTTP 422.
+To run V2 alone, select `"$suite"/v2/test_v2_*.py`.
 
 ### Coverage and compatibility
 
-The graphs in `scenarios.py` and `acceptance.py` adapt cases from
-`tests/workflows/integration_tests/execution` to real HTTP inputs.
-The counts include parameterized variants. The shared assertions cover
-preprocessing, classical CV, overlays, crops and origins, classification,
-detection, pose, segmentation, sorting, filtering, renaming, consensus,
-difference, merging, stitching, switch branches, templates, multi-input
-graphs, ordered batches, empty results, prediction lineage and exclusions.
+The graphs adapt cases from `tests/workflows/integration_tests/execution`
+to real HTTP inputs. [scenarios.py](scenarios.py) provides the HTTP client,
+image fixtures and common response checks.
 
 | Source graph difference | How the suite handles it |
 | --- | --- |
@@ -68,11 +80,12 @@ graphs, ordered batches, empty results, prediction lineage and exclusions.
 The suite exercises the server's selected local blocks. It does not cover
 every execution-engine test. SAHI slicing, nested workflows, custom code,
 external integrations and stateful video sessions are outside this HTTP
-matrix. Keep new functional cases in `Acceptance` so they do not increase
-the load budget.
+matrix.
 
 ### Mixed workflow traffic
 
+The load suite has its own [V1](load/v1_workflows.py) and [V2](load/v2_workflows.py)
+workflow definitions. Adding functional cases leaves the load budget unchanged.
 The mixed load test warms all 26 version/case pairs, then sends eight rounds with
 six synchronous clients. Change `WORKFLOWS_LOAD_ROUNDS` (1–100) or
 `WORKFLOWS_LOAD_CONCURRENCY` (1–16) for a different GPU budget. Every response

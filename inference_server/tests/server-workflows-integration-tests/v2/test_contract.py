@@ -1,69 +1,481 @@
-"""Compare live engines and verify the server rejects invalid V2 graphs."""
+"""Compare equivalent V1 and V2 requests on one server."""
 
+import cv2
 import pytest
-from scenarios import _image, execute, request_workflow, specification
-
-
-@pytest.mark.parametrize(
-    "case", ["segmentation", "pose", "classification", "dog_breeds", "batch", "empty"]
+from scenarios import (
+    ASSETS,
+    assert_breed,
+    assert_detections,
+    assert_rendered,
+    fixture_image,
+    request_workflow,
 )
-def test_parity(case):
-    legacy, native = [execute(case, version=version) for version in ("1.0", "2.0")]
+
+
+def test_parity_segmentation():
+    legacy_definition = {
+        "version": "1.0",
+        "inputs": [{"type": "WorkflowImage", "name": "image"}],
+        "steps": [
+            {
+                "name": "model",
+                "type": "roboflow_core/roboflow_instance_segmentation_model@v4",
+                "image": "$inputs.image",
+                "model_id": "yolov8n-seg-640",
+            }
+        ],
+        "outputs": [
+            {
+                "type": "JsonField",
+                "name": "detections",
+                "selector": "$steps.model.predictions",
+            }
+        ],
+    }
+
+    rows = request_workflow(legacy_definition, inputs={"image": fixture_image("dogs")})
+    (row,) = rows
+
+    assert set(row) == {"detections"}
+    assert assert_detections(row["detections"], masks=True) == [16, 16]
+    legacy = rows
+
+    native_definition = {
+        "version": "2.0",
+        "inputs": [{"type": "WorkflowImage", "name": "image"}],
+        "steps": [
+            {
+                "name": "model",
+                "type": "roboflow_core/roboflow_instance_segmentation_model@v4",
+                "image": "$inputs.image",
+                "model_id": "yolov8n-seg-640",
+            }
+        ],
+        "outputs": [
+            {
+                "type": "JsonField",
+                "name": "detections",
+                "selector": "$steps.model.predictions",
+            }
+        ],
+    }
+
+    rows = request_workflow(native_definition, inputs={"image": fixture_image("dogs")})
+    (row,) = rows
+
+    assert set(row) == {"detections"}
+    assert assert_detections(row["detections"], masks=True) == [16, 16]
+    native = rows
+
     for left, right in zip(legacy, native, strict=True):
         assert left.keys() == right.keys()
-        if case in ("classification", "dog_breeds"):
-            for a, b in zip(
-                left.get("breeds", [left.get("breed")]),
-                right.get("breeds", [right.get("breed")]),
-                strict=True,
-            ):
-                assert a["top"] == b["top"]
-                assert a["confidence"] == pytest.approx(b["confidence"], abs=0.01)
-        key = "pose" if case == "pose" else "detections"
-        if key not in left:
-            continue
-        assert left[key]["image"] == right[key]["image"]
-
-        def ordered(row):
-            return sorted(
-                row[key]["predictions"], key=lambda box: (box["class"], box["x"])
-            )
-
-        for old, new in zip(ordered(left), ordered(right), strict=True):
-            assert old.keys() == new.keys()
-            assert old["class"] == new["class"]
-            for field in ("x", "y", "width", "height"):
-                assert new[field] == pytest.approx(old[field], abs=1.0)
-            if case == "segmentation":
-                assert old["rle_mask"] == new["rle_mask"]
-            if case == "pose":
-                assert len(old["keypoints"]) == len(new["keypoints"])
+        _compare_boxes(left["detections"], right["detections"])
 
 
-@pytest.mark.parametrize(
-    "fault",
-    [
-        "block",
-        "selector",
-        "missing_image",
-        "duplicate_step",
-        "explicit_package",
-        "profiling",
-    ],
-)
-def test_rejected(fault):
-    graph = specification("detection", version="2.0")
-    if fault == "block":
-        graph["steps"][0]["type"] = "roboflow_core/unknown_block@v1"
-    elif fault == "selector":
-        graph["outputs"][0]["selector"] = "$steps.missing.predictions"
-    elif fault == "duplicate_step":
-        graph["steps"].append(graph["steps"][0].copy())
-    elif fault == "explicit_package":
-        graph["steps"][0]["model_package_id"] = "unavailable"
-    request_workflow(
-        graph,
-        inputs={} if fault == "missing_image" else {"image": _image("dogs")},
-        expected=422,
-        enable_profiling=fault == "profiling",
+def test_parity_pose():
+    legacy_definition = {
+        "version": "1.0",
+        "inputs": [{"type": "WorkflowImage", "name": "image"}],
+        "steps": [
+            {
+                "name": "pose",
+                "type": "roboflow_core/roboflow_keypoint_detection_model@v3",
+                "image": "$inputs.image",
+                "model_id": "yolov8n-pose-640",
+            },
+            {
+                "name": "paint",
+                "type": "roboflow_core/keypoint_visualization@v1",
+                "image": "$inputs.image",
+                "predictions": "$steps.pose.predictions",
+            },
+        ],
+        "outputs": [
+            {
+                "type": "JsonField",
+                "name": "pose",
+                "selector": "$steps.pose.predictions",
+            },
+            {"type": "JsonField", "name": "rendered", "selector": "$steps.paint.image"},
+        ],
+    }
+
+    rows = request_workflow(legacy_definition, inputs={"image": fixture_image("crowd")})
+    (row,) = rows
+
+    assert set(row) == {"pose", "rendered"}
+    assert_rendered(row["rendered"], original=cv2.imread(str(ASSETS / "crowd.jpg")))
+    poses = row["pose"]["predictions"]
+    assert poses and poses[0]["keypoints"]
+    assert {"class_id", "class", "confidence", "x", "y"} <= poses[0]["keypoints"][
+        0
+    ].keys()
+    legacy = rows
+
+    native_definition = {
+        "version": "2.0",
+        "inputs": [{"type": "WorkflowImage", "name": "image"}],
+        "steps": [
+            {
+                "name": "pose",
+                "type": "roboflow_core/roboflow_keypoint_detection_model@v3",
+                "image": "$inputs.image",
+                "model_id": "yolov8n-pose-640",
+            },
+            {
+                "name": "paint",
+                "type": "roboflow_core/keypoint_visualization@v1",
+                "image": "$inputs.image",
+                "predictions": "$steps.pose.predictions",
+            },
+        ],
+        "outputs": [
+            {
+                "type": "JsonField",
+                "name": "pose",
+                "selector": "$steps.pose.predictions",
+            },
+            {"type": "JsonField", "name": "rendered", "selector": "$steps.paint.image"},
+        ],
+    }
+
+    rows = request_workflow(native_definition, inputs={"image": fixture_image("crowd")})
+    (row,) = rows
+
+    assert set(row) == {"pose", "rendered"}
+    assert_rendered(row["rendered"], original=cv2.imread(str(ASSETS / "crowd.jpg")))
+    poses = row["pose"]["predictions"]
+    assert poses and poses[0]["keypoints"]
+    assert {"class_id", "class", "confidence", "x", "y"} <= poses[0]["keypoints"][
+        0
+    ].keys()
+    native = rows
+
+    for left, right in zip(legacy, native, strict=True):
+        assert left.keys() == right.keys()
+        _compare_boxes(left["pose"], right["pose"])
+
+
+def test_parity_classification():
+    legacy_definition = {
+        "version": "1.0",
+        "inputs": [{"type": "WorkflowImage", "name": "image"}],
+        "steps": [
+            {
+                "name": "breed",
+                "type": "roboflow_core/roboflow_classification_model@v3",
+                "image": "$inputs.image",
+                "model_id": "dog-breed-xpaq6/1",
+                "confidence_mode": "custom",
+                "custom_confidence": 0.0,
+            }
+        ],
+        "outputs": [
+            {
+                "type": "JsonField",
+                "name": "breed",
+                "selector": "$steps.breed.predictions",
+            }
+        ],
+    }
+
+    rows = request_workflow(legacy_definition, inputs={"image": fixture_image("dogs")})
+    (row,) = rows
+
+    assert set(row) == {"breed"}
+    assert_breed(row["breed"])
+    legacy = rows
+
+    native_definition = {
+        "version": "2.0",
+        "inputs": [{"type": "WorkflowImage", "name": "image"}],
+        "steps": [
+            {
+                "name": "breed",
+                "type": "roboflow_core/roboflow_classification_model@v3",
+                "image": "$inputs.image",
+                "model_id": "dog-breed-xpaq6/1",
+            }
+        ],
+        "outputs": [
+            {
+                "type": "JsonField",
+                "name": "breed",
+                "selector": "$steps.breed.predictions",
+            }
+        ],
+    }
+
+    rows = request_workflow(native_definition, inputs={"image": fixture_image("dogs")})
+    (row,) = rows
+
+    assert set(row) == {"breed"}
+    assert_breed(row["breed"])
+    native = rows
+
+    for left, right in zip(legacy, native, strict=True):
+        assert left.keys() == right.keys()
+        assert left["breed"]["top"] == right["breed"]["top"]
+        assert left["breed"]["confidence"] == pytest.approx(
+            right["breed"]["confidence"], abs=0.01
+        )
+
+
+def test_parity_dog_breeds():
+    legacy_definition = {
+        "version": "1.0",
+        "inputs": [{"type": "WorkflowImage", "name": "image"}],
+        "steps": [
+            {
+                "name": "model",
+                "type": "roboflow_core/roboflow_object_detection_model@v3",
+                "image": "$inputs.image",
+                "model_id": "yolov8n-640",
+                "class_filter": ["dog"],
+            },
+            {
+                "name": "crop",
+                "type": "roboflow_core/dynamic_crop@v1",
+                "image": "$inputs.image",
+                "predictions": "$steps.model.predictions",
+            },
+            {
+                "name": "breed",
+                "type": "roboflow_core/roboflow_classification_model@v3",
+                "image": "$steps.crop.crops",
+                "model_id": "dog-breed-xpaq6/1",
+                "confidence_mode": "custom",
+                "custom_confidence": 0.0,
+            },
+        ],
+        "outputs": [
+            {
+                "type": "JsonField",
+                "name": "detections",
+                "selector": "$steps.model.predictions",
+            },
+            {
+                "type": "JsonField",
+                "name": "breeds",
+                "selector": "$steps.breed.predictions",
+            },
+        ],
+    }
+
+    rows = request_workflow(legacy_definition, inputs={"image": fixture_image("dogs")})
+    (row,) = rows
+
+    assert set(row) == {"detections", "breeds"}
+    assert assert_detections(row["detections"]) == [16, 16]
+    assert len(row["breeds"]) == 2
+    assert [breed["parent_id"] for breed in row["breeds"]] == [
+        item["detection_id"] for item in row["detections"]["predictions"]
+    ]
+    for breed in row["breeds"]:
+        assert_breed(breed)
+    legacy = rows
+
+    native_definition = {
+        "version": "2.0",
+        "inputs": [{"type": "WorkflowImage", "name": "image"}],
+        "steps": [
+            {
+                "name": "model",
+                "type": "roboflow_core/roboflow_object_detection_model@v3",
+                "image": "$inputs.image",
+                "model_id": "yolov8n-640",
+                "class_filter": ["dog"],
+            },
+            {
+                "name": "crop",
+                "type": "roboflow_core/dynamic_crop@v1",
+                "image": "$inputs.image",
+                "predictions": "$steps.model.predictions",
+            },
+            {
+                "name": "breed",
+                "type": "roboflow_core/roboflow_classification_model@v3",
+                "image": "$steps.crop.crops",
+                "model_id": "dog-breed-xpaq6/1",
+            },
+        ],
+        "outputs": [
+            {
+                "type": "JsonField",
+                "name": "detections",
+                "selector": "$steps.model.predictions",
+            },
+            {
+                "type": "JsonField",
+                "name": "breeds",
+                "selector": "$steps.breed.predictions",
+            },
+        ],
+    }
+
+    rows = request_workflow(native_definition, inputs={"image": fixture_image("dogs")})
+    (row,) = rows
+
+    assert set(row) == {"detections", "breeds"}
+    assert assert_detections(row["detections"]) == [16, 16]
+    assert len(row["breeds"]) == 2
+    assert [breed["parent_id"] for breed in row["breeds"]] == [
+        item["detection_id"] for item in row["detections"]["predictions"]
+    ]
+    for breed in row["breeds"]:
+        assert_breed(breed)
+    native = rows
+
+    for left, right in zip(legacy, native, strict=True):
+        assert left.keys() == right.keys()
+        for a, b in zip(left["breeds"], right["breeds"], strict=True):
+            assert a["top"] == b["top"]
+            assert a["confidence"] == pytest.approx(b["confidence"], abs=0.01)
+        _compare_boxes(left["detections"], right["detections"])
+
+
+def test_parity_batch():
+    legacy_definition = {
+        "version": "1.0",
+        "inputs": [{"type": "WorkflowImage", "name": "image"}],
+        "steps": [
+            {
+                "name": "model",
+                "type": "roboflow_core/roboflow_object_detection_model@v3",
+                "image": "$inputs.image",
+                "model_id": "yolov8n-640",
+            }
+        ],
+        "outputs": [
+            {
+                "type": "JsonField",
+                "name": "detections",
+                "selector": "$steps.model.predictions",
+            }
+        ],
+    }
+
+    rows = request_workflow(
+        legacy_definition,
+        inputs={"image": [fixture_image("dogs"), fixture_image("car")]},
     )
+    first, second = rows
+    assert set(first) == set(second) == {"detections"}
+    assert assert_detections(first["detections"]) == [16, 16]
+    car_classes = assert_detections(second["detections"])
+    assert car_classes and car_classes != [16, 16]
+    legacy = rows
+
+    native_definition = {
+        "version": "2.0",
+        "inputs": [{"type": "WorkflowImage", "name": "image"}],
+        "steps": [
+            {
+                "name": "model",
+                "type": "roboflow_core/roboflow_object_detection_model@v3",
+                "image": "$inputs.image",
+                "model_id": "yolov8n-640",
+            }
+        ],
+        "outputs": [
+            {
+                "type": "JsonField",
+                "name": "detections",
+                "selector": "$steps.model.predictions",
+            }
+        ],
+    }
+
+    rows = request_workflow(
+        native_definition,
+        inputs={"image": [fixture_image("dogs"), fixture_image("car")]},
+    )
+    first, second = rows
+    assert set(first) == set(second) == {"detections"}
+    assert assert_detections(first["detections"]) == [16, 16]
+    car_classes = assert_detections(second["detections"])
+    assert car_classes and car_classes != [16, 16]
+    native = rows
+
+    for left, right in zip(legacy, native, strict=True):
+        assert left.keys() == right.keys()
+        _compare_boxes(left["detections"], right["detections"])
+
+
+def test_parity_empty():
+    legacy_definition = {
+        "version": "1.0",
+        "inputs": [{"type": "WorkflowImage", "name": "image"}],
+        "steps": [
+            {
+                "name": "model",
+                "type": "roboflow_core/roboflow_object_detection_model@v3",
+                "image": "$inputs.image",
+                "model_id": "yolov8n-640",
+                "class_filter": ["toaster"],
+            }
+        ],
+        "outputs": [
+            {
+                "type": "JsonField",
+                "name": "detections",
+                "selector": "$steps.model.predictions",
+            }
+        ],
+    }
+
+    rows = request_workflow(legacy_definition, inputs={"image": fixture_image("dogs")})
+    (row,) = rows
+
+    assert set(row) == {"detections"}
+    assert assert_detections(row["detections"]) == []
+    legacy = rows
+
+    native_definition = {
+        "version": "2.0",
+        "inputs": [{"type": "WorkflowImage", "name": "image"}],
+        "steps": [
+            {
+                "name": "model",
+                "type": "roboflow_core/roboflow_object_detection_model@v3",
+                "image": "$inputs.image",
+                "model_id": "yolov8n-640",
+                "class_filter": ["toaster"],
+            }
+        ],
+        "outputs": [
+            {
+                "type": "JsonField",
+                "name": "detections",
+                "selector": "$steps.model.predictions",
+            }
+        ],
+    }
+
+    rows = request_workflow(native_definition, inputs={"image": fixture_image("dogs")})
+    (row,) = rows
+
+    assert set(row) == {"detections"}
+    assert assert_detections(row["detections"]) == []
+    native = rows
+
+    for left, right in zip(legacy, native, strict=True):
+        assert left.keys() == right.keys()
+        _compare_boxes(left["detections"], right["detections"])
+
+
+def _compare_boxes(left, right):
+    assert left["image"] == right["image"]
+
+    def ordered(value):
+        return sorted(value["predictions"], key=lambda box: (box["class"], box["x"]))
+
+    for old, new in zip(ordered(left), ordered(right), strict=True):
+        assert old.keys() == new.keys()
+        assert old["class"] == new["class"]
+        for field in ("x", "y", "width", "height"):
+            assert new[field] == pytest.approx(old[field], abs=1.0)
+        if "rle_mask" in old:
+            assert old["rle_mask"] == new["rle_mask"]
+        if "keypoints" in old:
+            assert len(old["keypoints"]) == len(new["keypoints"])

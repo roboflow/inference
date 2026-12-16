@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 
 import pytest
-from scenarios import ASSETS, specification
+from scenarios import ASSETS
 
 from inference_sdk import InferenceHTTPClient
 
@@ -17,10 +17,63 @@ def test_v1_sdk_prediction_contract():
         .read_text()
         .strip(),
     )
+    v1_definition = {
+        "version": "1.0",
+        "inputs": [{"type": "WorkflowImage", "name": "image"}],
+        "steps": [
+            {
+                "name": "model",
+                "type": "roboflow_core/roboflow_object_detection_model@v3",
+                "image": "$inputs.image",
+                "model_id": "yolov8n-640",
+            },
+            {
+                "name": "paint",
+                "type": "roboflow_core/bounding_box_visualization@v1",
+                "image": "$inputs.image",
+                "predictions": "$steps.model.predictions",
+            },
+        ],
+        "outputs": [
+            {
+                "type": "JsonField",
+                "name": "detections",
+                "selector": "$steps.model.predictions",
+            },
+            {"type": "JsonField", "name": "rendered", "selector": "$steps.paint.image"},
+        ],
+    }
+    v2_definition = {
+        "version": "2.0",
+        "inputs": [{"type": "WorkflowImage", "name": "image"}],
+        "steps": [
+            {
+                "name": "model",
+                "type": "roboflow_core/roboflow_object_detection_model@v3",
+                "image": "$inputs.image",
+                "model_id": "yolov8n-640",
+            },
+            {
+                "name": "paint",
+                "type": "roboflow_core/bounding_box_visualization@v1",
+                "image": "$inputs.image",
+                "predictions": "$steps.model.predictions",
+            },
+        ],
+        "outputs": [
+            {
+                "type": "JsonField",
+                "name": "detections",
+                "selector": "$steps.model.predictions",
+            },
+            {"type": "JsonField", "name": "rendered", "selector": "$steps.paint.image"},
+        ],
+    }
+
     predictions = []
-    for version in ("1.0", "2.0"):
+    for definition in (v1_definition, v2_definition):
         rows = client.run_workflow(
-            specification=specification("boxes", version=version),
+            specification=definition,
             images={"image": str(ASSETS / "dogs.jpg")},
             excluded_fields=["rendered"],
             disable_sinks=True,

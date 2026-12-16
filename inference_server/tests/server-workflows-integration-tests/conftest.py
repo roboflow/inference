@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-pytest.register_assert_rewrite("acceptance", "scenarios")
+pytest.register_assert_rewrite("scenarios", "load.v1_workflows", "load.v2_workflows")
 
 
 def pytest_ignore_collect(collection_path, config):
