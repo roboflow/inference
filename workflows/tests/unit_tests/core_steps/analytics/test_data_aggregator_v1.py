@@ -234,6 +234,13 @@ def test_interval_configuration_and_reset():
     with pytest.raises(ValueError, match="video_reference_image"):
         BlockManifest(**config, interval_unit="cumulative")
 
+    with pytest.raises(ValueError, match="unique output names"):
+        BlockManifest(
+            **{**config, "aggregation_mode": {"events": ["count", "count"]}},
+            interval_unit="cumulative",
+            video_reference_image="$inputs.image",
+        )
+
     block = DataAggregatorBlockV1()
     reports = [
         block.run(

@@ -250,6 +250,10 @@ class BlockManifest(WorkflowBlockManifest):
                 raise ValueError(
                     "Cumulative aggregation requires video_reference_image"
                 )
+
+            names = [output.name for output in self.get_actual_outputs()]
+            if len(names) != len(set(names)):
+                raise ValueError("Cumulative aggregation requires unique output names")
         elif self.interval is None:
             raise ValueError("Periodic aggregation requires interval")
 
@@ -322,6 +326,17 @@ class DataAggregatorBlockV1(WorkflowBlock):
     def get_manifest(cls) -> Type[WorkflowBlockManifest]:
         return BlockManifest
 
+    def _stream_cache(self, image: WorkflowImageData) -> Dict[str, "AggregationState"]:
+        metadata = image.video_metadata
+        stream = metadata.video_identifier
+        frame = metadata.frame_number
+        previous_frame, cache = self._streams.get(stream, (frame, {}))
+        if frame < previous_frame:
+            cache = {}
+
+        self._streams[stream] = (frame, cache)
+        return cache
+
     def run(
         self,
         data: Dict[str, Any],
@@ -350,15 +365,10 @@ class DataAggregatorBlockV1(WorkflowBlock):
             data[variable_name] = operations_chain(
                 data[variable_name], global_parameters={}
             )
+
         cache = self._aggregation_cache
         if interval_unit == "cumulative":
-            metadata = video_reference_image.video_metadata
-            stream = metadata.video_identifier
-            frame = metadata.frame_number
-            previous_frame, cache = self._streams.get(stream, (frame, {}))
-            if frame < previous_frame:
-                cache = {}
-            self._streams[stream] = (frame, cache)
+            cache = self._stream_cache(video_reference_image)
 
         ensure_states_initialised(
             aggregation_cache=cache,
