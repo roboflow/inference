@@ -147,6 +147,9 @@ from inference_models.weights_providers.entities import (
     Quantization,
     RecommendedParameters,
 )
+from inference_models.weights_providers.local_trt_packages import (
+    find_local_trt_packages_installed_after,
+)
 from inference_models.weights_providers.offline_registry import (
     OfflineArtefactVerification,
     OfflineModelStatus,
@@ -2356,6 +2359,28 @@ class AutoModel:
         )
 
 
+def _find_local_trt_packages_newer_than_cache_entry(
+    cache_entry: AutoResolutionCacheEntry,
+) -> List[str]:
+    model_ids = {
+        cache_entry.model_id,
+        cache_entry.canonical_model_id,
+        cache_entry.cache_model_id,
+    }
+    entry_timestamp = cache_entry.created_at.timestamp()
+    results = set()
+    for model_id in model_ids:
+        if not model_id:
+            continue
+        results.update(
+            find_local_trt_packages_installed_after(
+                model_id=model_id,
+                timestamp=entry_timestamp,
+            )
+        )
+    return sorted(results)
+
+
 def _verified_auto_cache_package_dir(
     cache_entry: AutoResolutionCacheEntry,
 ) -> Optional[str]:
@@ -2510,6 +2535,22 @@ def attempt_loading_model_with_auto_load_cache(
     if cache_entry.backend_type is None:
         invalidate_cache_entry("cached package backend is missing")
         return None
+    if allow_untrusted_packages:
+        # Local TRT packages are only discovered during full resolution, so an
+        # entry created before a package was installed would hide that package
+        # until the entry expires. Skip the entry and let the resolution run -
+        # its result replaces the entry.
+        newer_local_trt_packages = _find_local_trt_packages_newer_than_cache_entry(
+            cache_entry=cache_entry
+        )
+        if newer_local_trt_packages:
+            LOGGER.info(
+                "Ignoring auto-load cache entry for model %s - local TRT "
+                "package(s) %s were installed after the entry was created.",
+                model_name_or_path,
+                newer_local_trt_packages,
+            )
+            return None
     if not allow_untrusted_packages and cache_entry.trusted_source is not True:
         verbose_info(
             message=(

@@ -2,6 +2,7 @@ import pytest
 from roboflow_workflows.core_steps.common import (
     inference_response_entities as workflows_responses,
 )
+from roboflow_workflows.core_steps.common import oriented_entities as workflows_oriented
 from roboflow_workflows.core_steps.common import (
     segmentation_entities as workflows_segmentation,
 )
@@ -30,6 +31,10 @@ _SEGMENTATION_CLASSES = [
     "Sam2SegmentationPrediction",
 ]
 _PROMPT_CLASSES = ["Point", "Box", "Sam2Prompt", "Sam2PromptSet", "Sam3Prompt"]
+_ORIENTED_CLASSES = [
+    "OrientedObjectDetectionPrediction",
+    "OrientedObjectDetectionInferenceResponse",
+]
 
 
 @pytest.mark.parametrize("name", _RESPONSE_CLASSES)
@@ -51,6 +56,34 @@ def test_prompt_entities_match_workflows_schema(name):
     copied = getattr(prompts, name)
     source = getattr(workflows_prompts, name)
     assert copied.model_json_schema() == source.model_json_schema()
+
+
+@pytest.mark.parametrize("name", _ORIENTED_CLASSES)
+def test_oriented_entities_match_workflows_schema(name):
+    copied = getattr(entities, name)
+    source = getattr(workflows_oriented, name)
+    assert copied.model_json_schema() == source.model_json_schema()
+
+
+@pytest.mark.parametrize(
+    "obb", [[1.0, 2.0, 0.0, 4.0, 0.5], [1.0, 2.0, 3.0, 4.0, float("nan")]]
+)
+def test_oriented_prediction_refuses_the_geometry_workflows_refuses(obb):
+    fields = {
+        "obb": obb,
+        "confidence": 0.5,
+        "class": "forklift",
+        "class_id": 0,
+        "heading": True,
+        "detection_id": "a",
+    }
+
+    for model in (
+        entities.OrientedObjectDetectionPrediction,
+        workflows_oriented.OrientedObjectDetectionPrediction,
+    ):
+        with pytest.raises(ValueError):
+            model(**fields)
 
 
 def test_prompt_set_round_trip_keeps_positive_and_negative_points():

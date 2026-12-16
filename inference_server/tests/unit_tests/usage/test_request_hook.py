@@ -964,6 +964,32 @@ def test_authenticated_opt_out_forwards_the_service_secret_to_remote_calls(
     assert outbound_service_secret.get() is None
 
 
+def test_opt_out_with_the_secondary_value_forwards_the_primary_value(
+    usage_client, usage_collector, detection_gateway, monkeypatch
+):
+    monkeypatch.setattr(configuration, "ROBOFLOW_SERVICE_SECRET", SECRET)
+    monkeypatch.setattr(configuration, "ROBOFLOW_SERVICE_SECRET_SECONDARY", "n3w")
+    seen = []
+    original = detection_gateway.infer
+
+    async def _infer(**kwargs):
+        seen.append(outbound_service_secret.get())
+        return await original(**kwargs)
+
+    detection_gateway.infer = _infer
+    client = usage_client(detection_gateway)
+
+    response = client.post(
+        "/infer/object_detection?countinference=false&service_secret=n3w",
+        json={"model_id": "ds/1", "api_key": "k", "image": _image()},
+    )
+
+    assert response.status_code == 200, response.text
+    assert _request_row(usage_collector)["billable"] is False
+    assert seen == [SECRET]
+    assert outbound_service_secret.get() is None
+
+
 def _clip_gateway():
     gateway = FakeGateway(
         predictions={

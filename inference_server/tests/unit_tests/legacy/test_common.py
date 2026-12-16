@@ -51,7 +51,7 @@ def test_image_dims_reports_exif_oriented_size(orientation, expected):
 @pytest.mark.parametrize("orientation", [3, 6, 8])
 @pytest.mark.parametrize("fmt", ["JPEG", "PNG", "TIFF", "WEBP"])
 def test_image_dims_match_decoded_pixels_per_format(fmt, orientation):
-    """Reported size follows cv2.imdecode: JPEG/PNG/TIFF oriented, WebP not."""
+    """Reported size follows cv2.imdecode: all oriented, WebP as OpenCV 4.13.0+."""
     from inference_model_manager.backends.decode import make_decoder
 
     exif = Image.Exif()
@@ -64,7 +64,7 @@ def test_image_dims_match_decoded_pixels_per_format(fmt, orientation):
         assert image.getexif().get(0x0112) == orientation
     decoded = make_decoder("imagecodecs")(data)
     assert image_dims(data) == (decoded.shape[1], decoded.shape[0])
-    transposed = fmt != "WEBP" and orientation in (6, 8)
+    transposed = orientation in (6, 8)
     assert image_dims(data) == ((5, 7) if transposed else (7, 5))
 
 
