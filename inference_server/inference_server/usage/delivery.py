@@ -25,7 +25,7 @@ from urllib.parse import urlparse
 import requests
 
 from inference_server import configuration
-from inference_server.platform_http import wrap_url
+from inference_server.platform_http import internal_service_secret_headers, wrap_url
 from inference_server.usage.payload_helpers import (
     APIKey,
     APIKeyHash,
@@ -183,14 +183,38 @@ def ssl_verify_for_endpoint(url: str) -> bool:
     return hostname.lower() not in {"localhost", "127.0.0.1"}
 
 
-def usage_request_headers() -> Dict[str, Any]:
-    """Build the headers sent with every usage request besides authorization.
+def is_api_origin(url: str) -> bool:
+    """Tell whether a usage endpoint is on the origin of ``API_BASE_URL``.
+
+    Args:
+        url: URL that will be requested, after any secure gateway wrapping.
 
     Returns:
-        ``ROBOFLOW_API_EXTRA_HEADERS`` overridden by the server version and
-        chunked-response markers.
+        False for a secure gateway or a custom telemetry endpoint.
+    """
+    try:
+        endpoint, api = urlparse(url), urlparse(configuration.API_BASE_URL)
+    except ValueError:
+        return False
+    same_origin = (endpoint.scheme, endpoint.netloc) == (api.scheme, api.netloc)
+
+    return same_origin
+
+
+def usage_request_headers(
+    secret_headers: Optional[Dict[str, str]] = None,
+) -> Dict[str, Any]:
+    """Build the headers sent with every usage request besides authorization.
+
+    Args:
+        secret_headers: Internal service secret header, when it may be sent.
+
+    Returns:
+        ``ROBOFLOW_API_EXTRA_HEADERS`` overridden by ``secret_headers`` and the
+        server version and chunked-response markers.
     """
     headers = {
+        **(secret_headers or {}),
         INFERENCE_VERSION_HEADER: configuration.SERVER_VERSION,
         ALLOW_CHUNKED_RESPONSE_HEADER: "true",
     }
@@ -202,9 +226,16 @@ def usage_request_headers() -> Dict[str, Any]:
     except ValueError:
         logger.warning("Could not decode ROBOFLOW_API_EXTRA_HEADERS")
         return headers
-    extra_headers.update(headers)
+    # Header names are case-insensitive: drop every spelling these replace.
+    replaced_names = {name.lower() for name in headers}
+    request_headers = {
+        name: value
+        for name, value in extra_headers.items()
+        if name.lower() not in replaced_names
+    }
+    request_headers.update(headers)
 
-    return extra_headers
+    return request_headers
 
 
 def _outbound_row(row: Usage, *, api_key: APIKey) -> Dict[str, Any]:
@@ -224,6 +255,7 @@ def send_usage_payload(
     ssl_verify: bool = False,
     extra_headers: Optional[Dict[str, str]] = None,
     may_post: Optional[Callable[[], bool]] = None,
+    follow_redirects: bool = True,
 ) -> Set[APIKeyHash]:
     """Post the rows of one payload, one request per API key.
 
@@ -242,6 +274,9 @@ def send_usage_payload(
         extra_headers: Headers added to the authorization header.
         may_post: Asked before every request; a request is not started once it
             answers False and the key counts as not accepted.
+        follow_redirects: Whether redirects are followed. False when
+            ``extra_headers`` carry the internal service secret: a redirect
+            would send it to whatever host it names.
 
     Returns:
         API key hashes whose rows were not accepted (anything but HTTP 200, or
@@ -271,6 +306,7 @@ def send_usage_payload(
                 verify=ssl_verify,
                 headers={"Authorization": f"Bearer {api_key}", **extra_headers},
                 timeout=REQUEST_TIMEOUT_S,
+                allow_redirects=follow_redirects,
             )
         except Exception as error:
             logger.debug(REQUEST_FAILED_LOG_LINE, type(error).__name__)
@@ -925,7 +961,10 @@ class Delivery:
         )
         ssl_verify = ssl_verify_for_endpoint(api_usage_endpoint_url)
         hashes_to_api_keys = self._api_keys_by_hash()
-        extra_headers = usage_request_headers()
+        secret_headers = internal_service_secret_headers(
+            direct_to_api=is_api_origin(api_usage_endpoint_url)
+        )
+        extra_headers = usage_request_headers(secret_headers)
 
         accepted = False
         rejected = False
@@ -942,6 +981,7 @@ class Delivery:
                 ssl_verify=ssl_verify,
                 extra_headers=extra_headers,
                 may_post=gate,
+                follow_redirects=not secret_headers,
             )
             accepted = accepted or bool(attempted - api_keys_hashes_failed)
             rejected = rejected or bool(attempted & api_keys_hashes_failed)
