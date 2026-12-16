@@ -44,6 +44,15 @@ class _SegmentationUniversalPreprocessor(TritonUniversalPreprocessor):
             request.images if isinstance(request.images, list) else [request.images]
         )
         for image in images:
+            if 0 in image.shape:
+                return CompatibilityResult.incompatible("empty image dimensions")
+
+            if isinstance(image, torch.Tensor) and image.device.type not in (
+                "cpu",
+                "cuda",
+            ):
+                return CompatibilityResult.incompatible("expected a CPU or CUDA device")
+
             if (
                 not isinstance(image, torch.Tensor) or not image.is_floating_point()
             ) and torch.get_default_dtype() != torch.float32:

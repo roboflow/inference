@@ -110,5 +110,5 @@ setuptools.setup(
         "Typing :: Typed",
         "Operating System :: OS Independent",
     ],
-    python_requires=">=3.11,<3.14",
+    python_requires=">=3.11,<3.15",
 )

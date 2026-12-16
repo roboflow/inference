@@ -869,4 +869,8 @@ LABEL org.opencontainers.image.description="Inference Server - Jetson 6.2.0 (PyT
 
 EXPOSE 9001
 
+# orjson has unpatched vulnerabilities (meteorjson replaces it); fail the build if anything installed it.
+RUN --mount=type=bind,source=docker/scripts/verify_no_orjson.py,target=/tmp/verify_no_orjson.py,ro \
+    python3 /tmp/verify_no_orjson.py
+
 ENTRYPOINT ["/usr/local/bin/run_uvicorn.sh", "gpu_http:app"]

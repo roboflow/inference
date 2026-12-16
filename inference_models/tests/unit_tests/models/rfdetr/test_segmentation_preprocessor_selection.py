@@ -213,6 +213,7 @@ def test_adapter_forwards_overrides_and_publishes_per_call_readiness(
     selector.resolve_request.return_value = selection
     selector.resolve_runtime_fallback.return_value = selection
     model._preprocessor_selector = selector
+    monkeypatch.setattr(torch.cuda, "stream", lambda stream: nullcontext())
     monkeypatch.setattr(torch.cuda, "current_stream", Mock(return_value=object()))
     monkeypatch.setattr(torch.Tensor, "record_stream", Mock())
     if failure is not None:

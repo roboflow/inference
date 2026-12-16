@@ -251,7 +251,7 @@ def _compatible(file, requirements):
     compatible = (
         Version(file["version"]) in specifier
         and extras <= supplied
-        and all(f"3.{minor}.0" in python for minor in range(11, 14))
+        and all(f"3.{minor}.0" in python for minor in range(11, 15))
     )
     return compatible
 

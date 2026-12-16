@@ -41,6 +41,25 @@ def _assert_instance_segmentation_predictions_match(actual, expected) -> None:
         assert intersection / union >= 0.999
 
 
+@pytest.fixture(
+    autouse=True,
+    params=[False, True],
+    ids=["triton-preprocess-off", "triton-preprocess-on"],
+)
+def triton_preprocess_enabled(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> bool:
+    from inference_models.models.rfdetr import rfdetr_instance_segmentation_trt
+
+    monkeypatch.setattr(
+        rfdetr_instance_segmentation_trt,
+        "INFERENCE_MODELS_RFDETR_TRITON_PREPROC_ENABLED",
+        request.param,
+    )
+
+    return request.param
+
+
 @pytest.mark.slow
 @pytest.mark.trt_extras
 def test_trt_package_numpy(
@@ -265,9 +284,13 @@ def test_trt_package_batch_numpy_rle_variant(
 
 @pytest.mark.slow
 @pytest.mark.trt_extras
+@pytest.mark.parametrize("input_device", ["cpu", "cuda"])
 def test_trt_package_torch(
     rfdetr_seg_asl_trt_package: str,
     asl_image_torch: torch.Tensor,
+    input_device: str,
+    triton_preprocess_enabled: bool,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # given
     from inference_models.models.rfdetr.rfdetr_instance_segmentation_trt import (
@@ -278,11 +301,12 @@ def test_trt_package_torch(
         model_name_or_path=rfdetr_seg_asl_trt_package,
         engine_host_code_allowed=True,
     )
+    predictions = model(asl_image_torch.to(input_device))
 
-    # when
-    predictions = model(asl_image_torch)
-
-    # then
+    expected_preprocessor = (
+        "triton-universal-v1" if triton_preprocess_enabled else "base"
+    )
+    assert model.last_preprocessor_selection["effective_id"] == expected_preprocessor
     assert torch.allclose(
         predictions[0].confidence.cpu(),
         torch.tensor([0.9548]).cpu(),
@@ -477,9 +501,18 @@ def test_trt_triton_preprocess_output_matches_reference_preprocess(
     if not torch.cuda.is_available():
         pytest.skip("CUDA is required for Triton preprocessing parity")
 
-    from inference_models.models.rfdetr import triton_preprocess_runtime
+    from inference_models.models.rfdetr import (
+        rfdetr_instance_segmentation_trt,
+        triton_universal_preprocess_runtime,
+    )
     from inference_models.models.rfdetr.rfdetr_instance_segmentation_trt import (
         RFDetrForInstanceSegmentationTRT,
+    )
+
+    monkeypatch.setattr(
+        rfdetr_instance_segmentation_trt,
+        "INFERENCE_MODELS_RFDETR_TRITON_PREPROC_ENABLED",
+        True,
     )
 
     model_package = os.getenv(
@@ -496,17 +529,8 @@ def test_trt_triton_preprocess_output_matches_reference_preprocess(
             pytest.skip("TRT engine package is not compatible with this platform")
         raise
 
-    # This test exercises the runtime fast path directly; initialize the
-    # adapter-level gate/runtime even when the process default leaves it off.
-    model._fast_preprocess_enabled = True
-    model._fast_preprocess_runtime = triton_preprocess_runtime.FastPreprocessRuntime(
-        device=model._device
-    )
-    monkeypatch.setattr(triton_preprocess_runtime, "_FAST_PATH_ENABLED", False)
-    reference_predictions = model(asl_image_numpy)
-
     original_triton_preprocess = (
-        triton_preprocess_runtime.triton_preprocess_rfdetr_stretch_two_pass_preallocated
+        triton_universal_preprocess_runtime.triton_preprocess_rfdetr_stretch_two_pass_preallocated
     )
     triton_calls = {"count": 0}
 
@@ -515,11 +539,18 @@ def test_trt_triton_preprocess_output_matches_reference_preprocess(
         return original_triton_preprocess(*args, **kwargs)
 
     monkeypatch.setattr(
-        triton_preprocess_runtime,
+        triton_universal_preprocess_runtime,
         "triton_preprocess_rfdetr_stretch_two_pass_preallocated",
         counting_triton_preprocess,
     )
-    monkeypatch.setattr(triton_preprocess_runtime, "_FAST_PATH_ENABLED", True)
+    monkeypatch.setenv("INFERENCE_MODELS_RFDETR_PREPROCESSOR", "base")
+    reference_model = RFDetrForInstanceSegmentationTRT.from_pretrained(
+        model_name_or_path=model_package,
+        engine_host_code_allowed=True,
+    )
+    reference_predictions = reference_model(asl_image_numpy)
+
+    assert triton_calls["count"] == 0
     triton_predictions = model(asl_image_numpy)
 
     assert triton_calls["count"] == 1

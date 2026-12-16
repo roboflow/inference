@@ -9,7 +9,7 @@ import struct
 import time
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
-import orjson
+import meteorjson
 import supervision as sv
 from aioice import ice
 from aioice.stun import Method, TransactionFailed
@@ -558,12 +558,11 @@ class VideoFrameProcessor:
         if serialized_outputs:
             webrtc_output.serialized_output_data = serialized_outputs
 
-        # TODO: use orjson
         json_bytes = await asyncio.to_thread(
-            lambda: orjson.dumps(
+            lambda: meteorjson.dumps(
                 webrtc_output.model_dump(),
                 default=default_encoder,
-                option=orjson.OPT_NON_STR_KEYS | orjson.OPT_SERIALIZE_NUMPY,
+                option=meteorjson.OPT_NON_STR_KEYS | meteorjson.OPT_SERIALIZE_NUMPY,
             )
         )
 
@@ -1535,5 +1534,5 @@ async def init_rtc_peer_connection_with_loop(
 def default_encoder(obj: Any) -> Any:
     if isinstance(obj, bytes):
         return base64.b64encode(obj).decode("ascii")
-    # Returning the object unchanged makes orjson call this hook forever.
+    # Returning the object unchanged makes meteorjson call this hook forever.
     raise TypeError(f"Cannot serialize {type(obj).__name__} for WebRTC output")

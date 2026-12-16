@@ -1,7 +1,7 @@
 import logging
 from copy import copy
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Sequence, Union
 
 import cv2
 import numpy as np
@@ -306,9 +306,7 @@ def mask_to_polygon(mask: np.ndarray) -> Optional[np.ndarray]:
     # largest by area. Contour order from findContours is not stable across resolutions —
     # taking contours[0] caused Dataset Upload to persist tiny edge speckles while the
     # bounding box still reflected the real instance (masks cut away at image edges).
-    contours, _ = cv2.findContours(
-        mask.astype(np.uint8), cv2.RETR_TREE, cv2.CHAIN_APPROX_SIMPLE
-    )
+    contours = _find_mask_contours(mask=mask)
     if len(contours) == 0:
         # nothing found - instance should be rejected
         return None
@@ -332,6 +330,27 @@ def mask_to_polygon(mask: np.ndarray) -> Optional[np.ndarray]:
         )
         return np.append(contour, padding, axis=0)
     return contour
+
+
+def _find_mask_contours(mask: np.ndarray) -> Sequence[np.ndarray]:
+    if not isinstance(mask, np.ndarray) or mask.dtype != bool or mask.ndim != 2:
+        contours, _ = cv2.findContours(
+            mask.astype(np.uint8), cv2.RETR_TREE, cv2.CHAIN_APPROX_SIMPLE
+        )
+        return contours
+    rows = np.flatnonzero(mask.any(axis=1))
+    if len(rows) == 0:
+        return ()
+    y1, y2 = int(rows[0]), int(rows[-1]) + 1
+    columns = np.flatnonzero(mask[y1:y2].any(axis=0))
+    x1, x2 = int(columns[0]), int(columns[-1]) + 1
+    contours, _ = cv2.findContours(
+        mask[y1:y2, x1:x2].astype(np.uint8),
+        cv2.RETR_TREE,
+        cv2.CHAIN_APPROX_SIMPLE,
+        offset=(x1, y1),
+    )
+    return contours
 
 
 def serialise_image(image: WorkflowImageData) -> Dict[str, Any]:

@@ -412,9 +412,10 @@ class RFDetrForInstanceSegmentationTRT(
             while True:
                 attempted.add(selection.effective_id)
                 try:
-                    result = selection.implementation.preprocess(
-                        request=request, context=context
-                    )
+                    with torch.cuda.stream(stream):
+                        result = selection.implementation.preprocess(
+                            request=request, context=context
+                        )
                     break
                 except RecoverableStageExecutionError:
                     # Drain any partial submissions before fallback reuses storage.
