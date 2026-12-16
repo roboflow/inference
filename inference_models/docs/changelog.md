@@ -2,10 +2,32 @@
 
 ## Unreleased
 
+### Changed
+
+- RF-DETR `triton-universal-v1` preprocessing accepts a batch whose images have
+  different source dimensions, for example frames from cameras of different
+  resolutions. Such a batch previously used the base CPU preprocessor for every
+  image. The preprocessor keeps one set of staging buffers per source shape, bounded
+  by the new `INFERENCE_MODELS_RFDETR_TRITON_PREPROC_MAX_SOURCE_SHAPES` (default `4`)
+  and by `INFERENCE_MODELS_RFDETR_TRITON_PREPROC_MAX_SOURCE_PIXELS` across the
+  distinct shapes of a batch. Batches beyond either limit use the fallback as before,
+  and each image yields the same tensor as when it is preprocessed alone.
+
 ### Fixed
 
 - RF-DETR Atto, Femto and Pico Torch packages and standalone checkpoints now load
   the learned position grid from the weights when its size differs from the input patch grid.
+- `get_driver_version()` reads the driver version from NVML when
+  `/proc/driver/nvidia/version` is missing on a host that is not a Jetson (WSL2,
+  native Windows). Before, it returned `None` there. The driver version is part of
+  the auto-negotiation hash, so on those hosts each cached auto-resolution misses
+  once after the upgrade. Local TRT packages compiled earlier on such hosts carry
+  `driverVersion: "None"`; they are still skipped and must be recompiled.
+- With `allow_untrusted_packages=True`, `AutoModel.from_pretrained` skips an
+  auto-resolution cache entry when a local TRT package of the same model was
+  installed after the entry was created. Before, a package compiled after the first
+  load stayed unused until the entry expired (24 hours by default). The full
+  resolution replaces the entry, so the skip happens once.
 - RF-DETR instance segmentation, keypoint detection and semantic segmentation
   preprocessing reads a `uint8` image tensor whose first dimension is 3 as
   channel-first, whatever its last dimension. Channel-first tensors 1, 3 or 4
