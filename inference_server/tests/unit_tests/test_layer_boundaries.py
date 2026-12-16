@@ -9,6 +9,7 @@ _PKG_ROOT = Path(__file__).resolve().parents[2] / "inference_server"
 
 
 _L3_INTERNAL_MODULES = {
+    "inference_server.proxies.mmp_client",
     "inference_server.gateway",
 }
 
@@ -16,12 +17,14 @@ _FORBIDDEN_FOR_L1 = {
     "zmq",
     "zmq.asyncio",
     "multiprocessing.shared_memory",
+    "inference_model_manager.model_manager_process",
 } | _L3_INTERNAL_MODULES
 
 _FORBIDDEN_FOR_L2 = {
     "zmq",
     "zmq.asyncio",
     "multiprocessing.shared_memory",
+    "inference_model_manager.model_manager_process",
 } | _L3_INTERNAL_MODULES
 
 _FORBIDDEN_FOR_L3 = {
@@ -102,8 +105,6 @@ _PACKAGE_RULES = [
 
 def _package_cases():
     for root, forbidden in _PACKAGE_RULES:
-        if not root.exists():
-            continue
         for path in _iter_py_files(root):
             yield pytest.param(path, forbidden, id=str(path.relative_to(_REPO_ROOT)))
 

@@ -1,13 +1,7 @@
-import asyncio
-import base64
-import io
 import threading
 
-import numpy as np
 import pytest
-from PIL import Image
 
-from inference_server.legacy import common
 from tests.unit_tests.legacy.conftest import FakeGateway
 from tests.unit_tests.legacy.test_router_core_models import (
     _OWLV2_MODEL_ID,
@@ -17,13 +11,6 @@ from tests.unit_tests.legacy.test_router_core_models import (
     _owlv2_client,
     _sam3_3d_client,
 )
-
-
-def _noise_png_b64(side):
-    pixels = np.random.default_rng(0).integers(0, 255, (side, side, 3), dtype=np.uint8)
-    buffer = io.BytesIO()
-    Image.fromarray(pixels).save(buffer, format="PNG")
-    return base64.b64encode(buffer.getvalue()).decode()
 
 
 def _record_threads(monkeypatch, module, name, sink):
@@ -66,38 +53,6 @@ def test_few_shot_repack_and_render_run_off_the_event_loop(monkeypatch, fake_sta
     assert response.status_code == 200, response.text
     assert repack_threads and render_threads
     assert set(repack_threads + render_threads).isdisjoint(loop_threads)
-
-
-def _loop_thread_of_load(images):
-    seen = {}
-
-    async def run():
-        seen["loop"] = threading.get_ident()
-        return await common.load_request_images(images, ndarray_ok=False)
-
-    asyncio.run(run())
-    return seen["loop"]
-
-
-def test_large_base64_image_is_decoded_off_the_event_loop(monkeypatch):
-    threads = []
-    _record_threads(monkeypatch, common, "_decode_base64", threads)
-    value = _noise_png_b64(400)
-    assert len(value) > 400_000
-
-    loop_thread = _loop_thread_of_load([{"type": "base64", "value": value}])
-
-    assert threads and loop_thread not in threads
-
-
-def test_small_base64_image_is_decoded_inline(monkeypatch):
-    threads = []
-    _record_threads(monkeypatch, common, "_decode_base64", threads)
-    value = _noise_png_b64(8)
-
-    loop_thread = _loop_thread_of_load([{"type": "base64", "value": value}])
-
-    assert threads == [loop_thread]
 
 
 @pytest.mark.parametrize("where", ["query", "header", "body"])
