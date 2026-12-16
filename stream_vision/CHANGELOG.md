@@ -4,6 +4,11 @@ This is the canonical changelog for the `streamvision` package.
 
 ## Unreleased
 
+### Changed
+
+- Video sinks build mosaics directly in a uint8 grid and skip redundant
+  resizing for frames that already fit their tiles.
+
 ## `0.2.2`
 
 ### Added

@@ -1,6 +1,6 @@
 """Image tiling and letterboxing used by the visualisation sinks.
 
-Copy of `inference.core.utils.drawing.create_tiles` and its helpers, and of the
+Adapted from `inference.core.utils.drawing.create_tiles` and the
 `np.ndarray` path of `letterbox_image` / `resize_image_keeping_aspect_ratio`
 from `inference.core.utils.preprocess`. The sinks materialise tensor frames to
 CPU pixels before drawing, so only arrays reach these helpers; any other image
@@ -9,7 +9,6 @@ type is rejected with the same error the legacy helpers raise when
 `inference.core.utils.preprocess`.
 """
 
-import itertools
 import math
 from functools import partial
 from typing import Callable, List, Literal, Optional, Tuple
@@ -29,27 +28,85 @@ def create_tiles(
     tile_margin: int = 15,
     tile_margin_color: Tuple[int, int, int] = (255, 255, 255),
 ) -> np.ndarray:
+    """Arrange video frames in a row-major grid with letterboxed tiles.
+
+    Args:
+        images: Frames in display order.
+        grid_size: Optional row and column counts, inferred when omitted.
+        single_tile_size: Target width and height of each tile.
+        tile_scaling: How to infer tile dimensions from the frames.
+        tile_padding_color: BGR color for letterboxing and unused tiles.
+        tile_margin: Pixel gap between adjacent tiles.
+        tile_margin_color: BGR color of the gaps.
+
+    Returns:
+        A new uint8 image containing the grid.
+
+    Raises:
+        ValueError: If the images are empty or the grid or margin is invalid.
+    """
     if len(images) == 0:
         raise ValueError("Could not create image tiles from empty list of images.")
+
     if single_tile_size is None:
         single_tile_size = _aggregate_images_shape(images=images, mode=tile_scaling)
-    resized_images = [
-        letterbox_image(
-            image=i, desired_size=single_tile_size, color=tile_padding_color
+
+    rows, columns = _establish_grid_size(images=images, grid_size=grid_size)
+    if rows < 1 or columns < 1 or len(images) > rows * columns:
+        raise ValueError(
+            f"Grid of size: {(rows, columns)} cannot fit {len(images)} images."
         )
-        for i in images
-    ]
-    grid_size = _establish_grid_size(images=images, grid_size=grid_size)
-    if len(images) > grid_size[0] * grid_size[1]:
-        raise ValueError(f"Grid of size: {grid_size} cannot fit {len(images)} images.")
-    return _generate_tiles(
-        images=resized_images,
-        grid_size=grid_size,
-        single_tile_size=single_tile_size,
-        tile_padding_color=tile_padding_color,
-        tile_margin=tile_margin,
-        tile_margin_color=tile_margin_color,
+
+    if tile_margin < 0:
+        raise ValueError("Tile margin must be non-negative.")
+
+    width, height = single_tile_size
+    if rows == columns == 1:
+        tile = letterbox_image(
+            images[0], desired_size=single_tile_size, color=tile_padding_color
+        )
+        result = tile.astype(np.uint8)
+        return result
+
+    # Write each region once, avoiding float64 padding and full-row temporaries.
+    # Match the height truncation in resize_image_keeping_aspect_ratio even
+    # when a floating-point round trip would lose one row.
+    exact_fit = int(width / (width / height)) == height
+    row_stride = height + tile_margin
+    col_stride = width + tile_margin
+    grid = np.empty(
+        (rows * row_stride - tile_margin, columns * col_stride - tile_margin, 3),
+        dtype=np.uint8,
     )
+    for row in range(rows):
+        y = row * row_stride
+        if row:
+            grid[y - tile_margin : y] = tile_margin_color
+
+        for col in range(columns):
+            x = col * col_stride
+            if col:
+                grid[y : y + height, x - tile_margin : x] = tile_margin_color
+
+            index = row * columns + col
+            cell = grid[y : y + height, x : x + width]
+            if index >= len(images):
+                cell[:] = tile_padding_color
+                continue
+
+            image = images[index]
+            if (
+                exact_fit
+                and isinstance(image, np.ndarray)
+                and image.shape == cell.shape
+            ):
+                cell[:] = image
+            else:
+                cell[:] = letterbox_image(
+                    image, desired_size=single_tile_size, color=tile_padding_color
+                )
+
+    return grid
 
 
 def _calculate_aggregated_images_shape(
@@ -99,80 +156,6 @@ def _negotiate_grid_size(images: List[np.ndarray]) -> Tuple[int, int]:
     while proposed_columns * (proposed_rows - 1) >= len(images):
         proposed_rows -= 1
     return proposed_rows, proposed_columns
-
-
-def _generate_tiles(
-    images: List[np.ndarray],
-    grid_size: Tuple[int, int],
-    single_tile_size: Tuple[int, int],
-    tile_padding_color: Tuple[int, int, int],
-    tile_margin: int,
-    tile_margin_color: Tuple[int, int, int],
-) -> np.ndarray:
-    rows, columns = grid_size
-    # Same rows as `create_batches(sequence=images, batch_size=columns)`.
-    row_length = max(columns, 1)
-    tiles_elements = [
-        images[start : start + row_length]
-        for start in range(0, len(images), row_length)
-    ]
-    while len(tiles_elements[-1]) < columns:
-        tiles_elements[-1].append(
-            _generate_color_image(shape=single_tile_size, color=tile_padding_color)
-        )
-    while len(tiles_elements) < rows:
-        tiles_elements.append(
-            [_generate_color_image(shape=single_tile_size, color=tile_padding_color)]
-            * columns
-        )
-    return _merge_tiles_elements(
-        tiles_elements=tiles_elements,
-        grid_size=grid_size,
-        single_tile_size=single_tile_size,
-        tile_margin=tile_margin,
-        tile_margin_color=tile_margin_color,
-    )
-
-
-def _merge_tiles_elements(
-    tiles_elements: List[List[np.ndarray]],
-    grid_size: Tuple[int, int],
-    single_tile_size: Tuple[int, int],
-    tile_margin: int,
-    tile_margin_color: Tuple[int, int, int],
-) -> np.ndarray:
-    vertical_padding = (
-        np.ones((single_tile_size[1], tile_margin, 3)) * tile_margin_color
-    )
-    merged_rows = [
-        np.concatenate(
-            list(
-                itertools.chain.from_iterable(
-                    zip(row, [vertical_padding] * grid_size[1])
-                )
-            )[:-1],
-            axis=1,
-        )
-        for row in tiles_elements
-    ]
-    row_width = merged_rows[0].shape[1]
-    horizontal_padding = (
-        np.ones((tile_margin, row_width, 3), dtype=np.uint8) * tile_margin_color
-    )
-    rows_with_paddings = []
-    for row in merged_rows:
-        rows_with_paddings.append(row)
-        rows_with_paddings.append(horizontal_padding)
-    return np.concatenate(
-        rows_with_paddings[:-1],
-        axis=0,
-    ).astype(np.uint8)
-
-
-def _generate_color_image(
-    shape: Tuple[int, int], color: Tuple[int, int, int]
-) -> np.ndarray:
-    return np.ones(shape[::-1] + (3,), dtype=np.uint8) * color
 
 
 def letterbox_image(
