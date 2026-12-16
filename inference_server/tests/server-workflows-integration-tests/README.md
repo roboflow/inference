@@ -26,9 +26,33 @@ crop-to-classifier fan-out, instance masks, pose, visualizations, focus,
 grayscale, blur and contours. They use `yolov8n-640`, `yolov8n-seg-640`,
 `yolov8n-pose-640` and `dog-breed-xpaq6/1`. V2 assertions decode native tensors.
 
-The load test warms all 26 version/case pairs, then sends eight rounds with
+### Mixed workflow traffic
+
+The mixed load test warms all 26 version/case pairs, then sends eight rounds with
 six synchronous clients. Change `WORKFLOWS_LOAD_ROUNDS` (1–100) or
 `WORKFLOWS_LOAD_CONCURRENCY` (1–16) for a different GPU budget. Every response
 must pass the same checks as the functional suite. Measured throughput and
 p50/p95 include client decoding and assertions. They exclude warm-up and
 serve as diagnostics without a hardware-specific performance threshold.
+
+### Concurrent V1 and V2 requests for the same model
+
+The load directory also includes a separate test for shared models. To run
+only that test, use the same environment and suite path as above.
+
+```bash
+python -m pytest -c "$suite/pytest.ini" --confcutdir="$suite" -s "$suite/load/test_shared_models.py"
+```
+
+Each of the four models receives eight synchronized waves of six clients by
+default (192 measured requests total). Each wave targets one model, splits
+clients between engines and requires overlapping V1 and V2 HTTP calls.
+The test validates all responses and reports HTTP p95 separately per engine
+and model. The same rounds and concurrency settings apply. One client skips
+these concurrent cases.
+
+Enable the server's standard `GET /model/registry` endpoint for this test.
+After warming both versions and again after each model's waves, the test
+expects exactly one matching logical registration. This checks the server's
+view of the model. It cannot count physical replicas inside the manager or
+prove simultaneous GPU execution.

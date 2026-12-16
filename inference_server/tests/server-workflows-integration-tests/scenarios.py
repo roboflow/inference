@@ -143,7 +143,7 @@ def _image(name):
     return dict(type="base64", value=value)
 
 
-def execute(case, *, version):
+def execute(case, *, version, post=requests.post):
     """Run one real HTTP request without including credentials in diagnostics."""
     url = os.getenv("WORKFLOWS_TEST_URL", "http://127.0.0.1:19076").rstrip("/")
     key = (
@@ -157,7 +157,7 @@ def execute(case, *, version):
         else _image("crowd" if case == "pose" else "dogs")
     )
     definition = specification(case, version=version)
-    response = requests.post(
+    response = post(
         url + "/workflows/run",
         json=dict(
             api_key=key,
