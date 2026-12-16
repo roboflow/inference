@@ -1,5 +1,6 @@
 """Tests for the meteorjson pin and file-hash check in the image build verifier."""
 
+import csv
 import hashlib
 import importlib.util
 import marshal
@@ -119,26 +120,37 @@ def test_second_native_module_fails(installation):
 
 
 @pytest.mark.parametrize(
-    "recorded, installed_as",
+    "recorded",
     [
-        ("hook.pth", "hook.pth"),
-        ("bin/tool", "bin/tool"),
-        ("meteorjson/../hook.pth", "hook.pth"),
-        ("meteorjson\\hook.pth", "meteorjson\\hook.pth"),
+        "hook.pth",
+        "bin/tool",
+        "meteorjson/../hook.pth",
+        "meteorjson\\hook.pth",
+        # Rows that ``distribution.files`` hides on Python 3.12+: a path through a
+        # directory that does not exist, and names with a line separator.
+        "meteorjson/./x/../../hook.pth",
+        "hook\n.pth",
+        "hook\x0c.pth",
+        "hook\u2028.pth",
     ],
 )
-def test_file_recorded_outside_the_package_fails(installation, recorded, installed_as):
-    # Python 3.12+ drops RECORD entries whose file does not exist, so create it.
+def test_file_recorded_outside_the_package_fails(installation, recorded):
     _, dist_info = installation
-    installed = dist_info.parent / installed_as
-    installed.parent.mkdir(exist_ok=True)
-    installed.write_bytes(b"")
-    with (dist_info / "RECORD").open("a") as record:
-        record.write(f"{recorded},,\n")
+    with (dist_info / "RECORD").open("a", encoding="utf-8", newline="") as record:
+        csv.writer(record, lineterminator="\n").writerow([recorded, "", ""])
 
     errors = verifier._meteorjson_integrity_errors()
 
-    assert errors == [f"meteorjson installs a file outside its package: {recorded}"]
+    assert errors == [f"meteorjson installs a file outside its package: {recorded!r}"]
+
+
+def test_missing_record_fails(installation):
+    _, dist_info = installation
+    (dist_info / "RECORD").unlink()
+
+    errors = verifier._meteorjson_integrity_errors()
+
+    assert len(errors) == 1 and "has no RECORD" in errors[0]
 
 
 def test_bytecode_compiled_from_the_reviewed_source_passes(installation):

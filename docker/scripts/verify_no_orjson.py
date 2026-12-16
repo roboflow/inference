@@ -16,8 +16,10 @@ Run it with the interpreter and environment the image uses at runtime. It fails 
 Standalone on purpose: it uses the standard library only, so it runs in every image.
 """
 
+import csv
 import hashlib
 import importlib.util
+import io
 import marshal
 import posixpath
 import re
@@ -140,13 +142,21 @@ def _distribution_integrity_errors(distribution) -> list:
             f"at {distribution.locate_file('')}, the pinned version is {PINNED_VERSION}"
         )
 
+    # Read RECORD directly. ``distribution.files`` on Python 3.12+ drops rows whose
+    # path does not exist and splits rows on every Unicode line separator, so a
+    # hostile file name can hide its own row.
+    record = distribution.read_text("RECORD")
+    if not record:
+        return errors + [f"{REQUIRED} has no RECORD at {distribution.locate_file('')}"]
     dist_info = f"{REQUIRED}-{distribution.version}.dist-info"
-    for recorded in distribution.files or []:
+    for recorded, *_ in filter(None, csv.reader(io.StringIO(record, newline=""))):
         # Resolve ".." first: "meteorjson/../x.pth" installs at the site root. No
         # backslash translation: on Linux "meteorjson\x.pth" is one file name.
-        top = posixpath.normpath(str(recorded)).split("/", 1)[0]
+        top = posixpath.normpath(recorded).split("/", 1)[0]
         if top not in (REQUIRED, dist_info):
-            errors.append(f"{REQUIRED} installs a file outside its package: {recorded}")
+            errors.append(
+                f"{REQUIRED} installs a file outside its package: {recorded!r}"
+            )
 
     package_dir = Path(str(distribution.locate_file(REQUIRED)))
     if not package_dir.is_dir():
