@@ -2041,9 +2041,9 @@ async def test_unload_waits_for_an_in_flight_load_of_the_same_model():
 
 
 class _SlowUnloadManager(_PinTrackingManager):
-    def unload(self, model_id):
+    def unload(self, model_id, **kwargs):
         time.sleep(1.0)
-        super().unload(model_id)
+        super().unload(model_id, **kwargs)
 
 
 async def _while_unloading(wrapper, call):
