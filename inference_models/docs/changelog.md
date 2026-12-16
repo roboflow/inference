@@ -12,6 +12,8 @@
   and by `INFERENCE_MODELS_RFDETR_TRITON_PREPROC_MAX_SOURCE_PIXELS` across the
   distinct shapes of a batch. Batches beyond either limit use the fallback as before,
   and each image yields the same tensor as when it is preprocessed alone.
+- `torch` is limited to versions below 2.16.0. PyTorch 2.16 removed `torch.jit.load`
+  and `torch.jit.script`, so TorchScript model packages cannot be loaded with it.
 
 ### Fixed
 
