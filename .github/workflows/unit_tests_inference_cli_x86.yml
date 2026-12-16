@@ -39,7 +39,7 @@ jobs:
     timeout-minutes: 10
     strategy:
       matrix:
-        python-version: ["3.11", "3.12", "3.13"]
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
     steps:
       - name: 🛎️ Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -53,6 +53,19 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
           check-latest: true
+      - name: 🌉 Python 3.14 bridge - resolve inference-models and inference-sdk from this checkout
+        # TEMPORARY (Python 3.14 rollout). The requirements files pin
+        # inference-models and inference-sdk releases from PyPI, and no release
+        # there supports Python 3.14 yet. Build both wheels from this checkout
+        # and let pip find them, so the same pins resolve locally. Remove this
+        # step once releases that support Python 3.14 are on PyPI.
+        if: ${{ matrix.python-version == '3.14' }}
+        run: |
+          make create_models_wheel
+          python -m pip install setuptools wheel requests
+          python .release/pypi/inference.sdk.setup.py bdist_wheel
+          rm -rf build/*
+          echo "PIP_FIND_LINKS=${{ github.workspace }}/dist" >> "$GITHUB_ENV"
       - name: 📦 Install dependencies
         run: |
           python -m pip install --upgrade pip

@@ -17,6 +17,7 @@ import pytest
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
+from inference_model_manager.errors import ModelNotLoadedError
 from inference_models.errors import (
     ModelNotFoundError,
     ModelPackageAlternativesExhaustedError,
@@ -150,7 +151,7 @@ class _Manager:
         if self.evict_next:
             self.evict_next = False
             self.loaded.discard(key)
-            raise KeyError(key)
+            raise ModelNotLoadedError(f"Model '{key}' is not loaded")
         return _det()
 
 

@@ -29,6 +29,6 @@ CORS_EXPOSE_HEADERS = [
     WORKSPACE_ID_HEADER,
     TRACE_ID_HEADER,
 ]
-if configuration.EXECUTION_ID_HEADER:
+if configuration.EXECUTION_ID_HEADER is not None:
     CORS_EXPOSE_HEADERS.append(configuration.EXECUTION_ID_HEADER)
 CORS_EXPOSE_HEADERS.extend(["traceparent", "tracestate"])

@@ -33,6 +33,7 @@ from pydantic import ConfigDict, Field
 # importing the server logger module.
 logger = logging.getLogger("inference")
 from roboflow_workflows.core_steps.sinks.noop import disabled_sink_message
+from roboflow_workflows.enterprise_blocks.sinks import opc_compatibility
 
 
 def _positive_float_from_env(variable_name: str, default: float) -> float:
@@ -1215,6 +1216,9 @@ class OPCWriterSinkBlockV1(WorkflowBlock):
         thread_pool_executor: Optional[ThreadPoolExecutor],
         disable_sinks: bool = False,
     ):
+        # A disabled sink never connects, so it stays usable on every interpreter.
+        if not disable_sinks:
+            opc_compatibility.ensure_opc_ua_client_supported(block_name="OPC UA Writer")
         self._background_tasks = background_tasks
         self._thread_pool_executor = thread_pool_executor
         self._disable_sinks = disable_sinks

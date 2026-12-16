@@ -102,6 +102,7 @@ The `inference-models` library supports a wide range of computer vision models a
 | [TrOCR](trocr.md) | `hugging-face` | MIT | N/A | 🔑 | ❌ |
 | [GLM-OCR](glm-ocr.md) | `torch` | MIT | N/A | 🔑 | ❌ |
 | [PP-OCRv6](pp-ocrv6.md) | `onnx` | Apache 2.0 | N/A | 🔑 | ❌ |
+| [FastPlateOCR](fast-plate-ocr.md) | `onnx`, `trt` | MIT | N/A | 🔑 | ❌ |
 
 ### Interactive Segmentation
 

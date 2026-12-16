@@ -32,7 +32,7 @@ def _load_pyproject() -> dict:
 def test_project_metadata() -> None:
     project = _load_pyproject()["project"]
     assert project["name"] == "streamvision"
-    assert project["requires-python"] == ">=3.11,<3.14"
+    assert project["requires-python"] == ">=3.11,<3.15"
 
 
 def test_base_dependencies_keep_gpu_and_workflow_support_optional() -> None:
@@ -63,7 +63,7 @@ def test_workflows_and_webrtc_extras_declare_their_runtime_dependencies() -> Non
     extras = _load_pyproject()["project"]["optional-dependencies"]
     for extra, required in {
         "workflows": {"roboflow-workflows", "torch"},
-        "webrtc": {"aiortc", "av", "orjson", "requests"},
+        "webrtc": {"aiortc", "av", "meteorjson", "requests"},
     }.items():
         unconditional = {
             dependency.name
