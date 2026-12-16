@@ -67,7 +67,7 @@ from inference.core.roboflow_api import (
     wrap_roboflow_api_errors,
     wrap_roboflow_api_errors_async,
 )
-from inference.core.utils import url_utils
+from inference.core.utils import credentials, url_utils
 from inference.core.utils.url_utils import wrap_url
 from inference.core.version import __version__
 
@@ -167,6 +167,38 @@ def test_service_secret_validation_fails_closed(
         roboflow_api,
         "ROBOFLOW_SERVICE_SECRET",
         configured_secret,
+    ):
+        assert service_secret_is_valid(supplied_secret) is expected
+
+
+@pytest.mark.parametrize(
+    "primary_secret,secondary_secret,supplied_secret,expected",
+    [
+        ("primary", "secondary", "primary", True),
+        ("primary", "secondary", "secondary", True),
+        ("primary", "secondary", "different", False),
+        ("primary", "secondary", "", False),
+        ("primary", "secondary", None, False),
+        ("primary", None, "primary", True),
+        ("primary", None, "secondary", False),
+        ("primary", "", "primary", True),
+        ("primary", "", "", False),
+        (None, "", "", False),
+        ("", "", "", False),
+        (None, None, None, False),
+    ],
+)
+def test_service_secret_validation_accepts_optional_secondary_secret(
+    primary_secret: Optional[str],
+    secondary_secret: Optional[str],
+    supplied_secret: Optional[str],
+    expected: bool,
+) -> None:
+    with (
+        mock.patch.object(roboflow_api, "ROBOFLOW_SERVICE_SECRET", primary_secret),
+        mock.patch.object(
+            roboflow_api, "ROBOFLOW_SERVICE_SECRET_SECONDARY", secondary_secret
+        ),
     ):
         assert service_secret_is_valid(supplied_secret) is expected
 
@@ -6113,3 +6145,30 @@ def test_add_custom_metadata_direct_when_no_secure_gateway(
 
     assert requests_mock.called
     assert "proxy" not in requests_mock.last_request.url
+
+
+@pytest.mark.parametrize(
+    "supplied_secret,expected_warnings",
+    [
+        ("primary", []),
+        (
+            "secondary",
+            ["Request matched the secondary value of ROBOFLOW_SERVICE_SECRET."],
+        ),
+    ],
+)
+def test_service_secret_validation_logs_only_secondary_matches(
+    monkeypatch, supplied_secret: str, expected_warnings: List[str]
+) -> None:
+    monkeypatch.setattr(credentials, "_last_secondary_match_log", {})
+    with (
+        mock.patch.object(roboflow_api, "ROBOFLOW_SERVICE_SECRET", "primary"),
+        mock.patch.object(
+            roboflow_api, "ROBOFLOW_SERVICE_SECRET_SECONDARY", "secondary"
+        ),
+        mock.patch.object(credentials, "logger") as logger,
+    ):
+        assert service_secret_is_valid(supplied_secret) is True
+
+    warnings = [call.args[0] for call in logger.warning.call_args_list]
+    assert warnings == expected_warnings
