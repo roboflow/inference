@@ -678,7 +678,7 @@ def _api_key_safe_raise_for_status(response: requests.Response) -> None:
     if response.status_code < 400:
         return None
     response.url = _SERVICE_SECRET_PATTERN.sub(
-        "service_secret=***", _redact_api_key(response.url)
+        "service_secret=***", _redact_api_key(urllib.parse.unquote(response.url))
     )
     response.raise_for_status()
 
@@ -706,12 +706,12 @@ def _translate_platform_api_errors(
         handlers = {**_PLATFORM_API_ERRORS, **(http_error_overrides or {})}
         if status_code in handlers:
             error_class, message = handlers[status_code]
-            raise error_class(message) from None
-        raise _unsuccessful_request_error(status_code) from None
+            raise error_class(message) from error
+        raise _unsuccessful_request_error(status_code) from error
     except (requests.exceptions.InvalidJSONError, ValueError) as error:
         raise MalformedRoboflowAPIResponseError(
             "Could not decode JSON response from Roboflow API."
-        ) from None
+        ) from error
 
 
 def _platform_api_error(status_code: int) -> Exception:

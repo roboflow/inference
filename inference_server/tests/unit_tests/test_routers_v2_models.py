@@ -112,7 +112,6 @@ async def test_fast_plate_ocr_advertises_only_infer_before_and_after_load(loaded
     [
         (AsyncMock(return_value=("task-type-without-handler", "infer")), 200),
         (AsyncMock(side_effect=LookupError("unknown")), 404),
-        (AsyncMock(side_effect=RuntimeError("registry down")), 404),
         (AsyncMock(side_effect=PermissionError("denied")), 401),
     ],
 )
@@ -125,21 +124,16 @@ async def test_loaded_model_advertises_no_action_http_cannot_dispatch(stat, stat
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "stat",
-    [
-        AsyncMock(side_effect=LookupError("unknown")),
-        AsyncMock(side_effect=RuntimeError("registry down")),
-    ],
-)
-async def test_interface_of_a_loaded_model_the_registry_cannot_vouch_for_is_not_loaded(
-    stat,
-):
-    loaded = await _interface({"infer": {}}, stat)
-    unloaded = await _interface(None, stat)
+@pytest.mark.parametrize("loaded_actions", [None, {"infer": {}}])
+async def test_interface_answers_503_while_the_registry_is_unavailable(loaded_actions):
+    response = await _interface(
+        loaded_actions, AsyncMock(side_effect=RuntimeError("registry down"))
+    )
 
-    assert loaded.status_code == unloaded.status_code == 404
-    assert loaded.body == unloaded.body
+    body = json.loads(response.body)
+    assert response.status_code == 503
+    assert body["error_code"] == "REGISTRY_UNAVAILABLE"
+    assert body["actionable_follow_up"] == "retry shortly"
 
 
 @pytest.mark.asyncio

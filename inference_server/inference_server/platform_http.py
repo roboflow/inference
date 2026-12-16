@@ -291,7 +291,7 @@ def tls_verification_options() -> Dict[str, bool]:
 def _without_credentials(
     error: requests.exceptions.RequestException,
 ) -> requests.exceptions.RequestException:
-    return type(error)(redact_text(str(error)))
+    return type(error)(redact_text(urllib.parse.unquote(str(error))))
 
 
 def _platform_request(

@@ -154,8 +154,9 @@ async def _interface_from_registry(
     The model manager also lists in-process actions, such as the Workflow
     bridge's, that have no HTTP handler; dispatch rejects those, so a loaded
     model advertises none of them. When the registry cannot resolve the
-    model, or cannot vouch for the caller's access to it, the loaded
-    metadata is not returned: the answer is the 404 an unloaded model gets.
+    model, the loaded metadata is not returned: the answer is the 404 an
+    unloaded model gets. When the registry is unavailable, loaded and
+    unloaded models alike get the retryable 503 infer answers.
     An unloaded model advertises its family's actions; when the family
     cannot be known without loading, the task type's, marked by
     ``actions_scope``.
@@ -176,8 +177,12 @@ async def _interface_from_registry(
         if refused is not None:
             return refused
 
-        model_type = None
-        loaded = None
+        return error_response(
+            503,
+            "REGISTRY_UNAVAILABLE",
+            "model registry unreachable",
+            follow_up="retry shortly",
+        )
 
     actions = supported_actions_for(model_type) if model_type else []
     if loaded is not None:
