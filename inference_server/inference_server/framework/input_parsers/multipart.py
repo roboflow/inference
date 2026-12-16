@@ -8,9 +8,13 @@ from typing import Optional
 
 from fastapi import Request, Response
 from starlette.exceptions import HTTPException
-from starlette.formparsers import MultiPartException
 
-from inference_server.errors import PayloadTooLargeError, error_response
+try:
+    from python_multipart.exceptions import MultipartParseError
+except ImportError:
+    from multipart.exceptions import MultipartParseError
+
+from inference_server.errors import error_response
 from inference_server.framework.input_parsers.image_limits import too_many_images
 
 logger = logging.getLogger(__name__)
@@ -29,9 +33,7 @@ async def extract_multipart(
     """
     try:
         form = await request.form()
-    except PayloadTooLargeError:
-        raise
-    except (HTTPException, MultiPartException, ValueError):
+    except (HTTPException, MultipartParseError):
         return (
             [],
             {},

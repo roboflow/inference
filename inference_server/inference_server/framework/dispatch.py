@@ -99,8 +99,6 @@ _COERCIBLE_QUERY_TYPES: frozenset[str] = frozenset(
 
 _CONFIDENCE_MODES: tuple[str, ...] = ("best", "default")
 
-BODY_TOO_LARGE_MESSAGE = "request body exceeds {max_bytes} byte limit"
-
 _JSON_TYPES: dict[str, type | tuple[type, ...]] = {
     "str": str,
     "int": int,
@@ -244,7 +242,7 @@ def _cap_request_body(request: Request, max_bytes: int) -> Request:
             total += len(message.get("body", b""))
             if total > max_bytes:
                 raise PayloadTooLargeError(
-                    BODY_TOO_LARGE_MESSAGE.format(max_bytes=max_bytes)
+                    f"request body exceeds {max_bytes} byte limit"
                 )
         return message
 
@@ -311,7 +309,7 @@ async def _handle_model_inference_request(
         return error_response(
             413,
             "PAYLOAD_TOO_LARGE",
-            BODY_TOO_LARGE_MESSAGE.format(max_bytes=max_body),
+            f"request body exceeds {max_body} byte limit",
         )
     request = _cap_request_body(request, max_body)
 
@@ -365,7 +363,7 @@ async def _handle_model_inference_request(
     except PayloadTooLargeError as exc:
         logger.warning("Payload too large: %s", exc)
         return error_response(
-            413, "PAYLOAD_TOO_LARGE", BODY_TOO_LARGE_MESSAGE.format(max_bytes=max_body)
+            413, "PAYLOAD_TOO_LARGE", f"request body exceeds {max_body} byte limit"
         )
     except ClientDisconnect:
         logger.debug("[dispatch] client disconnected during body read")
