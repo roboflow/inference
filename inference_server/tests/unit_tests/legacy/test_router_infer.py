@@ -24,6 +24,7 @@ from inference_models.errors import (
 )
 from PIL import Image
 
+from inference_sdk.http.utils.anomaly_maps import decode_anomaly_map
 from inference_server.gateway import ModelManagerGateway, ReloadAfterEvictionError
 from inference_server.legacy import router as router_module
 from inference_server.legacy.translation import repack_prediction
@@ -221,6 +222,45 @@ def test_infer_classification_forwards_include_anomaly_map(legacy_client, fake_s
     assert r.status_code == 200, r.text
     infer_call = next(c for c in gw.calls if c[0] == "infer")
     assert infer_call[3]["include_anomaly_map"] is True
+
+
+def test_infer_classification_serves_anomaly_map_as_encoded_payload(
+    legacy_client, fake_stat
+):
+    fake_stat["ds/1"] = ("classification", "infer")
+    anomaly_map = np.array([[0.1, 0.2, 0.3], [0.4, 0.5, 0.6]], dtype=np.float32)
+    prediction = SimpleNamespace(
+        class_id=np.array([1]),
+        confidence=np.array([[0.2, 0.8]]),
+        images_metadata=[
+            {
+                "anomaly_score": 1.5,
+                "anomaly_threshold": 1.0,
+                "anomaly_scale": 0.5,
+                "is_anomalous": True,
+                "anomaly_map": anomaly_map,
+            }
+        ],
+    )
+    gw = FakeGateway(
+        predictions={("ds/1", "infer"): prediction},
+        model_info={"ds/1": {"class_names": ["normal", "anomalous"]}},
+    )
+    r = legacy_client(gw).post(
+        "/infer/classification",
+        json={
+            "model_id": "ds/1",
+            "image": {"type": "base64", "value": _jpeg_b64()},
+            "include_anomaly_map": True,
+        },
+    )
+    assert r.status_code == 200, r.text
+    payload = r.json()["anomaly_map"]
+    assert payload["shape"] == [2, 3]
+    assert payload["dtype"] == "float32"
+    decoded = decode_anomaly_map(payload)
+    assert decoded.dtype == np.float32
+    np.testing.assert_array_equal(decoded, anomaly_map)
 
 
 def test_wrong_task_type_is_400(legacy_client, fake_stat):

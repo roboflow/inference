@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import functools
 import importlib
 import io
 import json
@@ -65,7 +66,9 @@ from streamvision.stream_manager.manager_app.errors import (
 
 from inference_server.errors import PayloadTooLargeError, ServerBusyError
 from inference_server.legacy.errors import (
+    MODEL_NOT_READY_MESSAGE,
     LegacyHTTPError,
+    ModelNotReadyError,
     legacy_error_response,
     server_error_status,
     with_legacy_errors,
@@ -676,6 +679,23 @@ def test_handled_error_is_logged_like_legacy(error, level, has_traceback, caplog
     assert (caplog.records[0].exc_info is not None) == has_traceback
 
 
+@pytest.mark.parametrize(
+    "error,reason",
+    [
+        (ServerBusyError("no free slot"), "no free slot"),
+        (ModelNotReadyError(), MODEL_NOT_READY_MESSAGE),
+    ],
+)
+def test_503_answer_is_logged_as_one_warning_with_its_reason(error, reason, caplog):
+    with caplog.at_level(logging.DEBUG, logger="inference_server.legacy.errors"):
+        response = legacy_error_response(error)
+
+    assert response.status_code == 503
+    assert [(record.levelno, record.getMessage()) for record in caplog.records] == [
+        (logging.WARNING, f"503: {reason}")
+    ]
+
+
 _CAUSE_TEXT = "fetch https://h.example/x?api_key=SECRET-ONE failed"
 _ERROR_TEXT = "wrapped api_key=SECRET-TWO"
 _BARE_TEXT = "bare-key-value and short"
@@ -723,6 +743,27 @@ async def test_registered_values_are_removed_from_logged_errors(caplog):
     text = _formatted_records(caplog)
     assert "bare-key-value" not in text
     assert "*** and short" in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "make_error", [ServerBusyError, functools.partial(LegacyHTTPError, 503)]
+)
+async def test_registered_values_are_removed_from_the_logged_reason_of_a_503(
+    make_error, caplog
+):
+    from inference_server.legacy.errors import add_redaction_values
+
+    @with_legacy_errors
+    async def route():
+        add_redaction_values("bare-key-value", "short")
+        raise make_error(_BARE_TEXT)
+
+    with caplog.at_level(logging.DEBUG, logger="inference_server.legacy.errors"):
+        response = await route()
+
+    assert response.status_code == 503
+    assert [record.getMessage() for record in caplog.records] == ["503: *** and short"]
 
 
 def test_unprintable_error_is_still_answered_and_logged(caplog):
