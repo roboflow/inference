@@ -1761,6 +1761,10 @@ class WebSocketModalExecutor:
                     context="modal_executor | validation_authentication",
                 )
 
+    def _ensure_sending_allowed(self) -> None:
+        """Last check before a request goes out. Called holding ``_io_lock``;
+        an error from ``_FATAL_CONNECTION_ERRORS`` stops the request."""
+
     def execute_remote(
         self,
         block_type_name: str,
@@ -1883,6 +1887,7 @@ class WebSocketModalExecutor:
                             "websocket connection was dropped before the frame "
                             "could be sent"
                         )
+                    self._ensure_sending_allowed()
                     container_at_send = self._server.container_id
                     if resend_pending and (
                         container_at_send is None

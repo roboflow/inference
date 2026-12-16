@@ -330,6 +330,12 @@ class _SandboxExecutor(WebSocketModalExecutor):
     def _ensure_execution_allowed(self, workspace: str) -> None:
         self.raise_if_lost()
 
+    def _ensure_sending_allowed(self) -> None:
+        # ``end_run`` takes the same lock after ``_closed`` is set, so no
+        # request can follow it.
+        if self._closed.is_set():
+            raise _create_closed_error()
+
     def _get_ws_url(self, workspace_id: str) -> str:
         return _as_ws_endpoint_url(f"http://{self._claim.address}", workspace_id)
 
@@ -369,6 +375,12 @@ class _SandboxExecutor(WebSocketModalExecutor):
                 raise _create_closed_error()
             try:
                 super()._connect(workspace_id)
+                if self._closed.is_set():
+                    # ``close()`` did not wait for this connection, and the
+                    # sandbox may serve somebody else by now.
+                    self._drop_ws_connection_locked()
+                    self._keepalive_stop.set()
+                    raise _create_closed_error()
                 return
             except (SandboxLostError, DynamicBlockError):
                 raise

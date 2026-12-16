@@ -84,6 +84,12 @@ class _Executor:
         # One entry per execution request: a reply to merge in, or an
         # exception the client gets instead of the reply.
         self.script: List[Any] = []
+        self.sockets: List["_WebSocket"] = []
+        # Called before a connection opens and before an end_run is answered.
+        self.on_connect = lambda: None
+        self.on_end_run = lambda: None
+        # One entry per end_run: a reply instead of the ack.
+        self.end_run_script: List[Any] = []
 
     def open_websocket(self, url: str, headers: Dict[str, str]) -> "_WebSocket":
         self.connections.append((url, headers))
@@ -91,7 +97,10 @@ class _Executor:
             self.failing_connects -= 1
             raise ConnectionRefusedError("refused")
 
-        return _WebSocket(self)
+        self.on_connect()
+        self.sockets.append(_WebSocket(self))
+
+        return self.sockets[-1]
 
     def answer(self, frame: dict) -> Any:
         if frame.get("_kind") == "hello":
@@ -106,6 +115,9 @@ class _Executor:
             }
         self.frames.append(frame)
         if frame.get("_kind") == "end_run":
+            self.on_end_run()
+            if self.end_run_script:
+                return self.end_run_script.pop(0)
             return {"_kind": "end_run_ack"}
         outcome = self.script.pop(0) if self.script else {}
         if isinstance(outcome, Exception):
@@ -599,6 +611,90 @@ class TestClose:
 
         assert not thread.is_alive()
         assert isinstance(errors[0], DynamicBlockError)
+
+
+class TestCloseDuringACall:
+    def _start(self, sandbox) -> Tuple[threading.Thread, List[Any]]:
+        outcome = []
+
+        def run() -> None:
+            try:
+                outcome.append(_run(sandbox))
+            except Exception as error:
+                outcome.append(error)
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+
+        return thread, outcome
+
+    def test_call_queued_while_the_run_ends_is_refused(
+        self, sandbox, executor, monkeypatch
+    ) -> None:
+        # Its frame would open the run again, with a fresh ``self``.
+        _run(sandbox)
+        queued = threading.Event()
+        get_executor = sandbox._get_executor
+        close_executor = sandbox._executor.close
+
+        def get_executor_and_tell():
+            found = get_executor()
+            queued.set()
+            return found
+
+        monkeypatch.setattr(sandbox, "_get_executor", get_executor_and_tell)
+        sandbox._call_lock.acquire()
+        thread, outcome = self._start(sandbox)
+        assert queued.wait(5)
+        # The call goes on while the run ends, and before the socket closes.
+        executor.on_end_run = sandbox._call_lock.release
+
+        def close_after_the_call() -> None:
+            thread.join(timeout=5)
+            close_executor()
+
+        monkeypatch.setattr(sandbox._executor, "close", close_after_the_call)
+
+        sandbox.close()
+
+        assert not thread.is_alive()
+        assert isinstance(outcome[0], DynamicBlockError)
+        assert "closed" in str(outcome[0])
+        assert len(executor.executions) == 1
+        assert executor.frames[-1]["_kind"] == "end_run"
+        assert sandbox.lost is False
+
+    def test_connection_that_opens_after_close_is_dropped(
+        self, controller, sandbox, executor, monkeypatch
+    ) -> None:
+        monkeypatch.setattr(sandbox_module, "_END_RUN_TIMEOUT_SECONDS", 0.05)
+        monkeypatch.setattr(
+            sandbox_module._SandboxExecutor, "_CLOSE_LOCK_TIMEOUT_SECONDS", 0.05
+        )
+        _run(sandbox)
+        connecting, go_on = threading.Event(), threading.Event()
+
+        def wait_in_the_handshake() -> None:
+            connecting.set()
+            go_on.wait(5)
+
+        executor.on_connect = wait_in_the_handshake
+        executor.script = [ConnectionResetError("reset")]
+        thread, outcome = self._start(sandbox)
+        assert connecting.wait(5)
+
+        sandbox.close()
+        assert len(controller.bodies("/v1/release")) == 1
+        go_on.set()
+        thread.join(timeout=5)
+
+        assert isinstance(outcome[0], DynamicBlockError)
+        assert "closed" in str(outcome[0])
+        # The warm-up and the call that lost its connection; nothing after.
+        assert len(executor.executions) == 2
+        assert [websocket.closed for websocket in executor.sockets] == [True, True]
+        assert sandbox._executor._ws is None
+        assert sandbox._executor._keepalive_stop.is_set()
 
 
 def test_claim_token_is_never_logged(controller, sandbox, executor, caplog) -> None:

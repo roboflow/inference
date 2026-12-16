@@ -736,12 +736,58 @@ class TestRunState:
             unknown = _exchange(ws, {"_kind": "end_run", "run_id": "run-1"})
             malformed = _exchange(ws, {"_kind": "end_run", "run_id": {"a": 1}})
             assert set(executor._runs) == {"run-2"}
-            fresh = _exchange(ws, _run_request("r-3", run_id="run-1"))["result"]
-            kept = _exchange(ws, _run_request("r-4", run_id="run-2"))["result"]
+            kept = _exchange(ws, _run_request("r-3", run_id="run-2"))["result"]
 
         assert ack == unknown == malformed == {"_kind": "end_run_ack"}
-        assert (fresh["self"], fresh["module"], fresh["globals"]) == (1, 1, 1)
         assert kept["self"] == 2
+
+    @pytest.mark.parametrize("was_opened", [True, False])
+    def test_late_request_does_not_reopen_an_ended_run(
+        self, run_server, was_opened: bool
+    ) -> None:
+        executor, client = run_server
+
+        with client.websocket_connect("/ws") as ws:
+            if was_opened:
+                _exchange(ws, _run_request("r-1"))
+            _exchange(ws, {"_kind": "end_run", "run_id": "run-1"})
+            refused = [_exchange(ws, _run_request("r-2")) for _ in range(2)]
+            other_run = _exchange(ws, _run_request("r-3", run_id="run-2"))
+
+        for reply in refused:
+            assert reply["success"] is False
+            assert reply["error_type"] == "InvalidRequest"
+            assert reply["server_error"] is True
+            assert reply["request_id"] == "r-2"
+            assert "already ended" in reply["error"]
+        assert set(executor._runs) == {"run-2"}
+        assert other_run["result"]["self"] == 1
+
+    def test_sys_exit_in_the_run_function_fails_the_call_and_keeps_the_run(
+        self, run_server
+    ) -> None:
+        _, client = run_server
+        code = (
+            "import sys\n"
+            "def run(self, leave):\n"
+            "    self.calls = getattr(self, 'calls', 0) + 1\n"
+            "    if leave:\n"
+            "        sys.exit(3)\n"
+            "    return {'calls': self.calls}\n"
+        )
+
+        with client.websocket_connect("/ws") as ws:
+            first, left, last = [
+                _exchange(
+                    ws, _run_request(f"r-{i}", code=code, inputs={"leave": leave})
+                )
+                for i, leave in enumerate([False, True, False])
+            ]
+
+        assert first["result"] == {"calls": 1}
+        assert left["success"] is False
+        assert left["error_type"] == "SystemExit"
+        assert last["result"] == {"calls": 3}
 
     def test_workflow_context_is_the_one_of_the_current_call(self, run_server) -> None:
         _, client = run_server

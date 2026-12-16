@@ -653,6 +653,14 @@ class Executor:
         # State of the open runs. Touched only on the event loop thread; the
         # watchdog thread only checks whether there is any.
         self._runs: Dict[str, _RunState] = {}
+        # Ids of runs that ended. A frame that arrives late must not open its
+        # run again: the block would run with a fresh ``self``.
+        self._ended_runs = _TtlKeySet(
+            ttl_seconds=self._WS_EXECUTED_TTL_SECONDS,
+            max_entries=self._WS_EXECUTED_MAX_ENTRIES,
+            min_retention_seconds=self._WS_EXECUTED_MIN_RETENTION_SECONDS,
+            name="_ended_runs",
+        )
         self._run_watchdog: Optional[threading.Thread] = None
         self._ws_open_connections = 0
         self._ws_unused_since = time.monotonic()
@@ -760,6 +768,7 @@ class Executor:
     def _end_run(self, run_id: Any) -> None:
         if isinstance(run_id, str):
             self._runs.pop(run_id, None)
+            self._ended_runs.add(run_id)
 
     def _has_abandoned_run(self) -> bool:
         if not self._runs or self._ws_open_connections > 0:
@@ -1638,23 +1647,27 @@ from datetime import datetime
                 run_id = request.get("run_id")
                 block_id = request.get("block_id")
                 init_function_name = request.get("init_function_name", "")
+                problem = None
                 if not (
                     _TtlKeySet._valid(run_id)
                     and _TtlKeySet._valid(block_id)
                     and isinstance(init_function_name, str)
                 ):
+                    problem = (
+                        "run_id and block_id must both be non-empty strings "
+                        f"of at most {_TtlKeySet._MAX_KEY_LENGTH} characters, "
+                        "and init_function_name a string"
+                    )
+                elif run_id in executor_self._ended_runs:
+                    problem = "the run has already ended"
+                if problem is not None:
                     # Rejected before the executed marker is set, so the
                     # request id stays resendable.
                     if request_id:
                         executor_self._ws_inflight.pop(request_id, None)
                     return _pack_ws_error(
                         error_type="InvalidRequest",
-                        error=(
-                            "run_id and block_id must both be non-empty strings "
-                            f"of at most {_TtlKeySet._MAX_KEY_LENGTH} characters, "
-                            "and init_function_name a string; the custom Python "
-                            "block was not run."
-                        ),
+                        error=f"{problem}; the custom Python block was not run.",
                         request_id=request_id,
                     )
                 run_arguments = {
