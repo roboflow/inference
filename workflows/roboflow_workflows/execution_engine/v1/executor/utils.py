@@ -32,10 +32,16 @@ def run_steps_in_parallel(
             ``max_workers``.
         run_single_step_waves_inline: Whether a wave of one step runs on the
             calling thread instead of being submitted to a host-provided
-            ``executor``. Off by default: every step of every wave goes
+            ``executor``, which saves two thread hand-offs per step of a
+            linear workflow. Off by default: every step of every wave goes
             through the host's pool, so the pool's size bounds how many steps
-            run at once across concurrent runs. No effect when ``executor``
-            is None or ``flat_dispatch`` is True.
+            run at once across concurrent runs. With it on, raw
+            ``threading.local`` state such a step sets lands on the calling
+            thread, and the pool no longer bounds how many one-step waves
+            run at once, so a host that shares its pool between concurrent
+            runs, like an HTTP server, must leave it off. No effect when
+            ``executor`` is None or ``flat_dispatch`` is True: those pools
+            live for one run or one wave.
 
     Returns:
         The results of the steps, in the order of ``steps``.
@@ -71,31 +77,9 @@ def run_steps_in_parallel(
                 except CancelledError:
                     pass
     if run_single_step_waves_inline and len(steps) == 1:
-        # The host asked for this (`ExecutionEngine.init(
-        # run_single_step_waves_inline=True)`); by default the step is
-        # submitted to the host pool below, like any other.
-        #
-        # A wave of one step has nothing to run in parallel with: the
-        # calling thread would only submit the step and block on its future,
-        # paying one thread hand-off out and one back for every step of a
-        # linear workflow (per frame, on a video stream). Run it here
-        # instead. The step still executes inside its own context snapshot,
-        # so it sees the caller's `contextvars` and nothing it sets reaches
-        # the caller - exactly as on a worker - and a step error propagates
-        # as the same exception object `Future.result()` would re-raise.
-        #
-        # What differs is the thread the step runs on: the caller's, not a
-        # pool worker. Raw `threading.local` state a step sets therefore
-        # lands on the calling thread, and the host pool does not bound how
-        # many one-step waves run at once across concurrent runs (the
-        # host's own request or frame concurrency does). That bound is why
-        # this is opt-in: a host whose pool is shared between concurrent
-        # runs, like an HTTP server, must leave it off.
-        #
-        # The two branches above are deliberately left alone: their pools
-        # are built for one run (or one wave) and destroyed with it, which
-        # is what guarantees that raw thread-local state a step sets cannot
-        # outlive the run.
+        # Nothing to run in parallel with: skip the two thread hand-offs of
+        # submitting to the pool and waiting. See the docstring for what a
+        # host that asks for this takes on.
         result = steps[0]()
 
         return [result]
