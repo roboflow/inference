@@ -1,7 +1,19 @@
+import json
+from datetime import datetime
+from pathlib import Path
+
+import numpy as np
 import pytest
 from roboflow_workflows.core_steps.analytics.data_aggregator.v1 import (
+    BlockManifest,
     DataAggregatorBlockV1,
     ValuesDifferenceState,
+)
+from roboflow_workflows.execution_engine.core import ExecutionEngine
+from roboflow_workflows.execution_engine.entities.base import (
+    ImageParentMetadata,
+    VideoMetadata,
+    WorkflowImageData,
 )
 
 
@@ -153,3 +165,84 @@ def test_values_difference_matches_max_minus_min_end_to_end():
         result["speed_values_difference"] == result["speed_max"] - result["speed_min"]
     )
     assert result["speed_values_difference"] == 9
+
+
+def _frame(stream, number):
+    return WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id=stream),
+        numpy_image=np.zeros((240, 640, 3), dtype=np.uint8),
+        video_metadata=VideoMetadata(
+            video_identifier=stream,
+            frame_number=number,
+            frame_timestamp=datetime.now(),
+        ),
+    )
+
+
+def test_running_count_workflow():
+    example = Path(__file__).parents[4] / "examples" / "running_count.json"
+    engine = ExecutionEngine.init(
+        workflow_definition=json.loads(example.read_text()), init_parameters={}
+    )
+    results = []
+    try:
+        for number, events in enumerate([[], ["A"], [], ["B", "C"], []], start=1):
+            result = engine.run(
+                runtime_parameters={
+                    "image": [_frame("first", number)],
+                    "events": [events],
+                }
+            )
+            results.append(result[0])
+
+        batch = engine.run(
+            runtime_parameters={
+                "image": [_frame("other", 1), _frame("first", 6)],
+                "events": [["A", "A"], []],
+            }
+        )
+        restarted = engine.run(
+            runtime_parameters={"image": [_frame("first", 1)], "events": [[]]}
+        )
+    finally:
+        engine.close()
+
+    assert [r["total"] for r in results] == [0, 1, 1, 3, 3]
+    assert results[0]["classes"] == {}
+    assert results[1]["classes"] == {"A": 1}
+    assert results[-1]["classes"] == {"A": 1, "B": 1, "C": 1}
+    assert batch[0]["classes"] == {"A": 2}
+    assert [r["total"] for r in batch] == [2, 3]
+    assert restarted[0]["total"] == 0
+    images = [r["display"].numpy_image for r in results]
+    assert images[0].any()
+    assert not np.array_equal(images[0], images[1])
+    assert np.array_equal(images[1], images[2])
+    assert not np.array_equal(images[2], images[3])
+
+
+def test_interval_configuration_and_reset():
+    config = dict(
+        type="roboflow_core/data_aggregator@v1",
+        name="stats",
+        data={"events": "$inputs.events"},
+        aggregation_mode={"events": ["count"]},
+    )
+    assert BlockManifest(**config, interval=2).interval_unit == "seconds"
+    with pytest.raises(ValueError, match="requires interval"):
+        BlockManifest(**config)
+    with pytest.raises(ValueError, match="video_reference_image"):
+        BlockManifest(**config, interval_unit="cumulative")
+
+    block = DataAggregatorBlockV1()
+    reports = [
+        block.run(
+            data={"events": events},
+            data_operations={},
+            aggregation_mode=config["aggregation_mode"],
+            interval_unit="runs",
+            interval=2,
+        )
+        for events in [["A", "A"], [], [], ["B"]]
+    ]
+    assert [r["events_count"] for r in reports] == [None, 2, None, 1]

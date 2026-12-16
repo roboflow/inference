@@ -67,3 +67,34 @@ downloaded by `workflows/build_scripts/download_fonts.py` (or
 `make download_fonts` at the repository root) and are gitignored.  They are
 embedded as package-data in the published wheel so that offline environments
 work without a checkout.
+
+## Running event counts on video
+
+[Running count workflow](examples/running_count.json) takes a frame and the
+list of class names emitted **on that frame**. Pass one list per image, e.g.
+`runtime_parameters={"image": [frame], "events": [["A", "A"]]}`.
+Run every frame through the same engine, including frames with an empty list.
+
+| New events | JSON total and Text Display count | JSON classes |
+| --- | --- | --- |
+| [] | 0 | {} |
+| [A] | 1 | {"A": 1} |
+| [] | 1 | {"A": 1} |
+| [B, C] | 3 | {"A": 1, "B": 1, "C": 1} |
+| [] | 3 | {"A": 1, "B": 1, "C": 1} |
+
+For a step emitting a list of completed action instances, replace the
+`events` input with `"data": {"events": "$steps.model.completed_actions"}`
+in Data Aggregator. Use `["count"]` alone and remove the classes output for
+raw objects. To keep both outputs, extract one class name per instance in
+`data_operations` before aggregation. Do not take the list length first or
+feed the full timeline. Every supplied instance counts again.
+
+Set `interval_unit` to `cumulative` and supply `video_reference_image` with
+stable video identifiers and ordered frame numbers. A frame number decrease
+resets just that stream before counting the current frame. Use a new engine
+for independent runs, including restarts with reused identifiers and no
+rewind. A fresh engine starts empty. State stays in memory for the engine's
+lifetime, one counter per stream plus one entry per unique label for
+`values_counts`. Avoid unbounded identifiers and labels. Periodic workflows
+still require a positive interval and default to seconds.

@@ -18,6 +18,8 @@ for contributor and maintainer responsibilities.
 
 ### Added
 
+- Data Aggregator v1 can now report cumulative statistics per video on every frame with `interval_unit="cumulative"` and `video_reference_image`.
+
 - Add GPT-6.3 Astra to the OpenAI block (`roboflow_core/open_ai@v9`).
 
 ### Execution engine
