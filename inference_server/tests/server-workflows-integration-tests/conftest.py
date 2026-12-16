@@ -2,6 +2,10 @@
 
 from pathlib import Path
 
+import pytest
+
+pytest.register_assert_rewrite("acceptance", "scenarios")
+
 
 def pytest_ignore_collect(collection_path, config):
     """Require the dedicated pytest configuration for the live suites."""

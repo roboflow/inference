@@ -11,7 +11,7 @@ ASSETS = (
     Path(__file__).resolve().parents[3]
     / "tests/workflows/integration_tests/execution/assets"
 )
-CASES = (
+SMOKE_CASES = (
     "focus",
     "contours",
     "pose",
@@ -143,34 +143,57 @@ def _image(name):
     return dict(type="base64", value=value)
 
 
-def execute(case, *, version, post=requests.post):
-    """Run one real HTTP request without including credentials in diagnostics."""
+def request_workflow(
+    definition, *, inputs, post=requests.post, expected=200, **options
+):
+    """Submit an inline workflow without logging its request body.
+
+    Args:
+        definition: Workflow graph including its engine version.
+        inputs: Runtime images and parameters.
+        post: HTTP transport, optionally synchronized for load checks.
+        expected: Required HTTP status.
+        **options: Extra API request fields.
+
+    Returns:
+        Output rows for success or None for expected failures.
+
+    Raises:
+        AssertionError: If the server responds with an unexpected status.
+    """
     url = os.getenv("WORKFLOWS_TEST_URL", "http://127.0.0.1:19076").rstrip("/")
     key = (
         Path(os.getenv("WORKFLOWS_TEST_KEY_FILE", "/run/secrets/rf_api_key"))
         .read_text()
         .strip()
     )
+    response = post(
+        url + "/workflows/run",
+        json=dict(
+            api_key=key,
+            specification=definition,
+            inputs=inputs,
+            disable_sinks=True,
+            **options,
+        ),
+        timeout=(5, 180),
+        allow_redirects=False,
+    )
+    if response.status_code != expected:
+        raise AssertionError(f"Expected HTTP {expected}, got {response.status_code}")
+    if expected == 200:
+        return response.json()["outputs"]
+
+
+def execute(case, *, version, post=requests.post):
+    """Run one real HTTP request without including credentials in diagnostics."""
     image = (
         [_image("dogs"), _image("car")]
         if case == "batch"
         else _image("crowd" if case == "pose" else "dogs")
     )
     definition = specification(case, version=version)
-    response = post(
-        url + "/workflows/run",
-        json=dict(
-            api_key=key,
-            specification=definition,
-            inputs=dict(image=image),
-            disable_sinks=True,
-        ),
-        timeout=(5, 180),
-        allow_redirects=False,
-    )
-    if response.status_code != 200:
-        raise AssertionError(f"{version}/{case} HTTP {response.status_code}")
-    rows = response.json()["outputs"]
+    rows = request_workflow(definition, inputs={"image": image}, post=post)
     assert len(rows) == (2 if case == "batch" else 1)
     for index, row in enumerate(rows):
         assert set(row) == {output["name"] for output in definition["outputs"]}

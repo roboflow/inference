@@ -97,3 +97,20 @@ def test_multi_label_uses_v1_class_mapping():
     result = serialize_row({"value": prediction})["value"]
     assert result["predicted_classes"] == ["dog"]
     assert result["predictions"]["cat"] == {"class_id": 1, "confidence": 0.125}
+
+
+def test_static_crop_reports_its_own_identity_and_root_origin():
+    image = ImageData.from_numpy_rgb(
+        np.zeros((40, 50, 3), dtype=np.uint8), image_id="source"
+    )
+    crop = image.crop((3, 5, 23, 25))
+    result = serialize_row({"original": image, "crop": crop})
+    assert "parent_id" not in result["original"]
+    assert result["crop"]["parent_id"] == crop.image_id
+    assert result["crop"]["root_parent_id"] == "source"
+    assert result["crop"]["root_parent_origin"] == {
+        "offset_x": 3,
+        "offset_y": 5,
+        "width": 50,
+        "height": 40,
+    }

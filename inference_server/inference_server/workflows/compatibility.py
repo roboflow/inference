@@ -62,7 +62,7 @@ def _image(value):
         else cv2.cvtColor(pixels, cv2.COLOR_RGB2BGR)
     )
     root = value.root.frame_id
-    parent_id = _identifier(value.parent_row) if value.parent_row else root
+    parent_id = _identifier(value.parent_row) if value.parent_row else value.image_id
     video = value.video_metadata
     if video is not None:
         # Streamvision names set members "source/index". The V1 client
@@ -98,6 +98,9 @@ def _detections(value, *, points=None):
             key_points_classes=metadata["key_points_classes"],
         )
     if isinstance(boxes, InstanceDetections):
+        # BoundingRect returns the V1 polygon kind even for an RLE input.
+        if rows and all("rect" in row for row in rows):
+            return serialise_sv_detections(boxes)
         if isinstance(boxes.mask, torch.Tensor):
             dense = boxes.mask.detach().cpu().numpy()
             rle = InstancesRLEMasks.from_coco_rle_masks(

@@ -6,7 +6,7 @@ from itertools import product
 from statistics import median, quantiles
 from time import perf_counter
 
-from scenarios import CASES, execute
+from scenarios import SMOKE_CASES, execute
 
 
 def _timed(pair):
@@ -21,7 +21,7 @@ def test_mixed_workflows():
     concurrency = int(os.getenv("WORKFLOWS_LOAD_CONCURRENCY", "6"))
     rounds = int(os.getenv("WORKFLOWS_LOAD_ROUNDS", "8"))
     assert 1 <= concurrency <= 16 and 1 <= rounds <= 100
-    pairs = list(product(CASES, ("1.0", "2.0")))
+    pairs = list(product(SMOKE_CASES, ("1.0", "2.0")))
     requests = [(version, case) for case, version in pairs]
     for pair in requests:
         _timed(pair)

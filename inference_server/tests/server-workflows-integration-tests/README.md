@@ -1,6 +1,6 @@
 # server-workflows-integration-tests
 
-These tests exercise a live self-hosted server using the same workflow graphs on
+These tests exercise a live self-hosted server using equivalent workflow graphs on
 both engines. Enable `ENABLE_WORKFLOWS_V2=true` and install the matching Workflows
 checkout on both sides. Use a disposable server with access to Roboflow weights.
 Model downloads and authorization can contact Roboflow. The graphs contain no
@@ -19,14 +19,57 @@ python -m pytest -c "$suite/pytest.ini" --confcutdir="$suite" "$suite/v1" "$suit
 python -m pytest -c "$suite/pytest.ini" --confcutdir="$suite" -s "$suite/load"
 ```
 
-Either version directory can run independently. Keep the public checkout's
-`tests/workflows/integration_tests/execution/assets/{dogs,car,crowd}.jpg` available.
-The cases cover detection, empty results, ordered batches, classification,
-crop-to-classifier fan-out, instance masks, pose, visualizations, focus,
-grayscale, blur and contours. They use `yolov8n-640`, `yolov8n-seg-640`,
-`yolov8n-pose-640` and `dog-breed-xpaq6/1`. Both versions use the same
-V1 response assertions. The V2 suite also runs
-the same detection client against both engines using the existing inference SDK.
+### CI selection
+
+Use the same commands against Community direct, Enterprise direct and
+Enterprise MMP. The functional run includes 183 checks. The load directory
+adds five more and can run on a separate schedule. To run just the original
+13 scenarios per engine, select the smoke marker.
+
+```bash
+python -m pytest -c "$suite/pytest.ini" --confcutdir="$suite" -m smoke "$suite/v1" "$suite/v2"
+```
+
+Keep `tests/workflows/integration_tests/execution/assets/{dogs,car,crowd}.jpg`
+available. The smoke and load tests use `yolov8n-640`, `yolov8n-seg-640`,
+`yolov8n-pose-640` and `dog-breed-xpaq6/1`. The full suite also needs
+`deepfashion2-1000-items/1` for multi-label classification.
+
+| Selection | Checks | Scope |
+| --- | ---: | --- |
+| `v1/test_v1_execution.py` | 85 | V1 graphs with V1 HTTP assertions |
+| `v2/test_v2_execution.py` | 85 | V2 graphs with the same HTTP assertions |
+| `v2/test_contract.py` | 12 | Six direct comparisons and six V2 rejection cases |
+| `v2/test_sdk_compatibility.py` | 1 | Unchanged SDK consuming both versions |
+
+Run the execution files separately to isolate an engine. The full `v2`
+directory also calls V1 for comparisons. The negative cases check missing
+images, invalid selectors, duplicate steps, unknown blocks, explicit model
+packages and profiling. They must return HTTP 422.
+
+### Coverage and compatibility
+
+The graphs in `scenarios.py` and `acceptance.py` adapt cases from
+`tests/workflows/integration_tests/execution` to real HTTP inputs.
+The counts include parameterized variants. The shared assertions cover
+preprocessing, classical CV, overlays, crops and origins, classification,
+detection, pose, segmentation, sorting, filtering, renaming, consensus,
+difference, merging, stitching, switch branches, templates, multi-input
+graphs, ordered batches, empty results, prediction lineage and exclusions.
+
+| Source graph difference | How the suite handles it |
+| --- | --- |
+| Custom model confidence | V1 uses `confidence_mode` and `custom_confidence`. V2 uses `confidence` on detection. |
+| Bounding rectangle selector | V1 selects `detections_with_rect`. V2 selects `predictions`. Both return four corners and an angle. |
+| Contour detection | V1 also accepts the original image as `raw_image`. |
+| Relative crop | Both engines use the published spelling `relative_statoic_crop@v1`. |
+| Execution-specific IDs and timings | Check relationships within a response and compare semantic values across requests. |
+
+The suite exercises the server's selected local blocks. It does not cover
+every execution-engine test. SAHI slicing, nested workflows, custom code,
+external integrations and stateful video sessions are outside this HTTP
+matrix. Keep new functional cases in `Acceptance` so they do not increase
+the load budget.
 
 ### Mixed workflow traffic
 
