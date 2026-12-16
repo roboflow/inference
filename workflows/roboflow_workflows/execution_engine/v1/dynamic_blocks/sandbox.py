@@ -23,7 +23,6 @@ from roboflow_workflows.execution_engine.v1.dynamic_blocks.entities import Pytho
 from roboflow_workflows.execution_engine.v1.dynamic_blocks.modal_executor import (
     WebSocketModalExecutor,
     _as_ws_endpoint_url,
-    _ServerClosingError,
     get_full_block_code,
 )
 from roboflow_workflows.prototypes.block import BlockResult
@@ -86,7 +85,10 @@ class CustomPythonSandbox:
     open, and the sandbox stays reserved for as long as this process lives.
 
     One call may last up to three times ``WEBEXEC_WS_READ_TIMEOUT_SECONDS``, 36
-    minutes by default. A longer one ends in ``SandboxLostError``, even though
+    minutes by default. Code that keeps Python's global interpreter lock (GIL)
+    also keeps the sandbox from answering a reconnect, so its limit is one read
+    timeout plus three times ``WEBEXEC_WS_CONNECT_TIMEOUT_SECONDS``, about 13.5
+    minutes by default. A longer call ends in ``SandboxLostError``, even though
     the sandbox still works.
 
     Attributes:
@@ -153,7 +155,7 @@ class CustomPythonSandbox:
         Raises:
             SandboxUnavailableError: If no sandbox could be reserved.
             SandboxLostError: If the reserved sandbox is gone, or if the call
-                outlasted three read timeouts.
+                took longer than the limits above.
             DynamicBlockCodeError: If the code of the block failed.
             DynamicBlockError: If the sandbox could not run the block.
         """
@@ -326,9 +328,8 @@ class _SandboxExecutor(WebSocketModalExecutor):
     def end_run(self, run_id: str) -> None:
         """Let the executor drop the state of the run, if it is reachable.
 
-        Called once ``_closed`` is set. When the connection is gone, or the
-        server is just closing it, this connects one more time. Every step has
-        a short timeout.
+        Called once ``_closed`` is set. When the connection is gone or fails,
+        this connects one more time. Every step has a short timeout.
         """
         if not self._io_lock.acquire(timeout=_END_RUN_TIMEOUT_SECONDS):
             # A call is still running. Its connection cannot be used now.
@@ -340,7 +341,8 @@ class _SandboxExecutor(WebSocketModalExecutor):
                 try:
                     self._send_end_run(run_id)
                     return
-                except _ServerClosingError:
+                except Exception:
+                    # Closed by the server, or broken without anybody noticing.
                     self._drop_ws_connection_locked()
             # All other connecting is refused by now, so these stay. The base
             # class connects without the retries, and without the refusal.

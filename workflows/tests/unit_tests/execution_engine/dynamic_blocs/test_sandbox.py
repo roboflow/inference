@@ -663,13 +663,16 @@ class TestClose:
 
         assert len(controller.bodies("/v1/release")) == 1
 
-    @pytest.mark.parametrize("problem", ["closing", "no connection"])
+    @pytest.mark.parametrize("problem", ["closing", "broken", "no connection"])
     def test_run_is_ended_over_a_new_connection_when_the_old_one_is_gone(
         self, controller, sandbox, executor, problem: str
     ) -> None:
         _run(sandbox)
         if problem == "closing":
             executor.end_run_script = [{"_kind": "closing"}]
+        elif problem == "broken":
+            # Nobody noticed yet: the last heartbeat was fine.
+            executor.end_run_script = [ConnectionResetError("reset")]
         else:
             sandbox._executor._drop_ws_connection()
 
