@@ -21,10 +21,17 @@
   and by `INFERENCE_MODELS_RFDETR_TRITON_PREPROC_MAX_SOURCE_PIXELS` across the
   distinct shapes of a batch. Batches beyond either limit use the fallback as before,
   and each image yields the same tensor as when it is preprocessed alone.
+- `torch` is limited to versions below 2.16.0. PyTorch 2.16 removed `torch.jit.load`
+  and `torch.jit.script`, so TorchScript model packages cannot be loaded with it.
 
 ### Fixed
 
 - YOLACT ONNX packages load on `onnxruntime` 1.28.0 and newer. These packages come from an opset 9 export whose `Upsample` scales are `float32(output_size / input_size)`. For some sizes that value is slightly below the exact ratio (18 × `float32(35 / 18)` is 34.9999995). The ONNX Runtime kernel multiplies in float32 and gets 35; shape inference in 1.28.0+ gets 34 and failed the load with `ShapeInferenceError` on node `Add_244`. The loader now loads the file as it is and, only when ONNX Runtime refuses it with that error, moves such a scale up by one float32 step in memory and loads the repaired model. Runtimes that load the file (`onnxruntime` below 1.28.0) keep their outputs unchanged; on 1.28.0+ the outputs of the test package differ from 1.27.0 by at most 7e-6. The `onnx-cpu` bound (`<1.28.0`) is not changed here.
+- RF-DETR `triton-universal-v1` preprocessing allocates its output on the
+  preprocessing CUDA stream. Before, a `uint8` batch could be written to memory that
+  had just been freed on the caller's stream and was still in use there. When batches
+  ran in parallel and the images were decoded on the GPU, some of them returned no
+  detections or wrong ones.
 - RF-DETR Atto, Femto and Pico Torch packages and standalone checkpoints now load
   the learned position grid from the weights when its size differs from the input patch grid.
 - `get_driver_version()` reads the driver version from NVML when
