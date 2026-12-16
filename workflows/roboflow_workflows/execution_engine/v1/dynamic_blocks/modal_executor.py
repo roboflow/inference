@@ -1189,6 +1189,9 @@ class WebSocketModalExecutor:
     # trying again.
     _FATAL_CONNECTION_ERRORS: Tuple[type, ...] = ()
 
+    # What error messages call the other side.
+    _PEER_NAME = "Modal endpoint"
+
     def __init__(self, workspace_id: Optional[str] = None):
         self.workspace_id = workspace_id or MODAL_ANONYMOUS_WORKSPACE_NAME
         self._ws: Any = None
@@ -1943,7 +1946,7 @@ class WebSocketModalExecutor:
                 self._drop_ws_connection()
                 raise self._create_delivery_error(
                     public_message=(
-                        "WebSocket connection to Modal endpoint lost after the "
+                        f"WebSocket connection to {self._PEER_NAME} lost after the "
                         "request was sent, and the reconnect did not reach the "
                         "same container. The custom Python block may have "
                         "already executed, so the frame was not retried."
@@ -1966,7 +1969,7 @@ class WebSocketModalExecutor:
                     )
                     raise self._create_delivery_error(
                         public_message=(
-                            "WebSocket connection to Modal endpoint lost after "
+                            f"WebSocket connection to {self._PEER_NAME} lost after "
                             "the request was sent. The custom Python block may "
                             "have already executed, so the frame was not retried."
                         ),
@@ -1991,14 +1994,17 @@ class WebSocketModalExecutor:
             # a request that never left the client and safely re-run it.
             raise self._create_delivery_error(
                 public_message=(
-                    "WebSocket connection to Modal endpoint lost after the "
+                    f"WebSocket connection to {self._PEER_NAME} lost after the "
                     "request was sent, and every retry failed. The custom "
                     f"Python block may have already executed: {last_exc}"
                 ),
                 context="modal_executor | websocket_response",
             )
         raise self._create_delivery_error(
-            public_message=f"WebSocket connection to Modal endpoint failed after retry: {last_exc}",
+            public_message=(
+                f"WebSocket connection to {self._PEER_NAME} failed after retry: "
+                f"{last_exc}"
+            ),
             context="modal_executor | websocket_connection",
         )
 
@@ -2231,7 +2237,7 @@ class WebSocketModalExecutor:
             self._drop_ws_connection()
             raise DynamicBlockError(
                 public_message=(
-                    "WebSocket response from the Modal endpoint could not be "
+                    f"WebSocket response from the {self._PEER_NAME} could not be "
                     f"decoded ({error}); dropping the connection."
                 ),
                 context="modal_executor | websocket_response",
@@ -2240,7 +2246,7 @@ class WebSocketModalExecutor:
             self._drop_ws_connection()
             raise DynamicBlockError(
                 public_message=(
-                    "WebSocket response from the Modal endpoint was not a "
+                    f"WebSocket response from the {self._PEER_NAME} was not a "
                     f"msgpack map (got {type(result).__name__}); dropping the "
                     "connection."
                 ),

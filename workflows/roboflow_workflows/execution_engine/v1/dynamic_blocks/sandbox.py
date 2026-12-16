@@ -79,7 +79,15 @@ class CustomPythonSandbox:
     """One sandbox for all custom Python calls of one run.
 
     The sandbox is reserved on the first call, so a run without custom Python
-    never takes one. Use it as a context manager, or call ``close()``.
+    never takes one.
+
+    Always use it in a ``with`` block, or call ``close()`` when the run is over,
+    also after an error. Otherwise a background thread keeps the connection
+    open, and the sandbox stays reserved for as long as this process lives.
+
+    One call may last up to three times ``WEBEXEC_WS_READ_TIMEOUT_SECONDS``, 36
+    minutes by default. A longer one ends in ``SandboxLostError``, even though
+    the sandbox still works.
 
     Attributes:
         lost (bool): Whether the reserved sandbox is gone. Once it is, every
@@ -144,7 +152,8 @@ class CustomPythonSandbox:
 
         Raises:
             SandboxUnavailableError: If no sandbox could be reserved.
-            SandboxLostError: If the reserved sandbox is gone.
+            SandboxLostError: If the reserved sandbox is gone, or if the call
+                outlasted three read timeouts.
             DynamicBlockCodeError: If the code of the block failed.
             DynamicBlockError: If the sandbox could not run the block.
         """
@@ -286,6 +295,7 @@ class _SandboxExecutor(WebSocketModalExecutor):
     """
 
     _FATAL_CONNECTION_ERRORS = (SandboxLostError, DynamicBlockError)
+    _PEER_NAME = "custom Python sandbox"
 
     def __init__(
         self, claim: _SandboxClaim, workspace_id: str, closed: threading.Event

@@ -127,7 +127,7 @@ class _Executor:
                 return self.end_run_script.pop(0)
             return {"_kind": "end_run_ack"}
         outcome = self.script.pop(0) if self.script else {}
-        if isinstance(outcome, Exception):
+        if isinstance(outcome, (Exception, bytes)):
             return outcome
         if "_kind" in outcome:
             return outcome
@@ -172,6 +172,8 @@ class _WebSocket:
         reply = self._replies.pop(0)
         if isinstance(reply, Exception):
             raise reply
+        if isinstance(reply, bytes):
+            return reply
 
         return msgpack.packb(reply, use_bin_type=True)
 
@@ -526,6 +528,27 @@ class TestReconnect:
 
         assert len(executor.connections) == 2
         assert sandbox.lost is False
+
+    @pytest.mark.parametrize(
+        "script",
+        [
+            [ConnectionResetError("reset")] * 3,
+            [{"_kind": "closing"}] * 3,
+            [b"not msgpack: \xc1"],
+            [b"\x01"],
+        ],
+    )
+    def test_errors_name_the_sandbox_and_not_modal(
+        self, sandbox, executor, script: list
+    ) -> None:
+        _run(sandbox)
+        executor.script = script
+
+        with pytest.raises((SandboxLostError, DynamicBlockError)) as error:
+            _run(sandbox)
+
+        assert "custom Python sandbox" in str(error.value)
+        assert "Modal" not in str(error.value)
 
 
 class TestKeepalive:
