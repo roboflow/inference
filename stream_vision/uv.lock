@@ -4512,7 +4512,7 @@ requires-dist = [
     { name = "aiortc", marker = "extra == 'webrtc'", specifier = ">=1.14.0,<1.17" },
     { name = "av", marker = "extra == 'webrtc'", specifier = "==15.1.0" },
     { name = "cryptography", marker = "extra == 'webrtc'", specifier = "<51" },
-    { name = "meteorjson", marker = "extra == 'webrtc'", specifier = ">=3.13.0,<4.0.0" },
+    { name = "meteorjson", marker = "extra == 'webrtc'", specifier = "==3.13.0" },
     { name = "numpy", specifier = ">=2.0.0,<2.4.0" },
     { name = "opencv-python", specifier = ">=4.8.1.78,<4.14.0" },
     { name = "pillow", specifier = ">=13.0.0,<14.0.0" },
