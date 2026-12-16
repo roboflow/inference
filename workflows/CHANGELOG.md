@@ -16,6 +16,11 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Changed
+
+- SAM2 and SAM3 video blocks now read tensor box prompts in bulk to reduce
+  CUDA synchronization when a frame contains multiple detections.
+
 ## `0.6.0`
 
 Bundled execution engine: `1.20.0`.

@@ -1,6 +1,7 @@
 """Unit tests for tensor-native streaming video tracker adapters."""
 
 import numpy as np
+import pytest
 import torch
 from roboflow_workflows.core_steps.models.foundation.segment_anything_common.streaming_video import (
     BoxPromptMetadata,
@@ -47,11 +48,16 @@ def test_extract_box_prompts_tensor_returns_empty_lists_for_missing_or_empty_inp
     assert extract_box_prompts_tensor(empty) == ([], [])
 
 
-def test_extract_box_prompts_tensor_resolves_class_names_and_parent_ids():
+@pytest.mark.parametrize(
+    "device", ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
+)
+def test_extract_box_prompts_tensor_preserves_box_and_metadata_order(device):
     detections = Detections(
-        xyxy=torch.tensor([[1, 2, 5, 6], [10, 20, 50, 60]], dtype=torch.float32),
-        class_id=torch.tensor([0, 1], dtype=torch.int64),
-        confidence=torch.tensor([0.9, 0.8], dtype=torch.float32),
+        xyxy=torch.tensor(
+            [[1, 2, 5, 6], [10, 20, 50, 60]], dtype=torch.float32, device=device
+        ),
+        class_id=torch.tensor([0, 1], device=device),
+        confidence=torch.tensor([0.875, 0.75], device=device),
         image_metadata={CLASS_NAMES_KEY: {0: "person", 1: "vehicle"}},
         bboxes_metadata=[
             {"detection_id": "person-0"},
@@ -62,10 +68,30 @@ def test_extract_box_prompts_tensor_resolves_class_names_and_parent_ids():
     boxes, metadata = extract_box_prompts_tensor(detections)
 
     assert boxes == [(1.0, 2.0, 5.0, 6.0), (10.0, 20.0, 50.0, 60.0)]
-    assert metadata[0].class_name == "person"
-    assert metadata[0].parent_id == "person-0"
-    assert metadata[1].class_name == "forklift"
-    assert metadata[1].parent_id == "vehicle-0"
+    assert metadata == [
+        BoxPromptMetadata(
+            class_id=0, class_name="person", confidence=0.875, parent_id="person-0"
+        ),
+        BoxPromptMetadata(
+            class_id=1, class_name="forklift", confidence=0.75, parent_id="vehicle-0"
+        ),
+    ]
+
+
+def test_extract_box_prompts_tensor_defaults_missing_metadata_and_confidence():
+    detections = Detections(
+        xyxy=torch.tensor([[1, 2, 5, 6]]),
+        class_id=torch.tensor([7]),
+        confidence=None,
+    )
+
+    _, metadata = extract_box_prompts_tensor(detections)
+
+    assert metadata == [
+        BoxPromptMetadata(
+            class_id=7, class_name="foreground", confidence=1.0, parent_id=None
+        )
+    ]
 
 
 def test_masks_to_instance_detections_builds_dense_predictions():
