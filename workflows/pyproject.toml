@@ -49,6 +49,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+redis = ["redis>=5.0.8,<6"]
 enterprise = [
   # asyncua 1.x does not work on Python 3.14: connecting raises
   # `TypeError: issubclass() arg 1 must be a class`. asyncua 2.x works there, but

@@ -301,25 +301,12 @@ def test_trt_package_torch(
         model_name_or_path=rfdetr_seg_asl_trt_package,
         engine_host_code_allowed=True,
     )
-    fast_pre_process_results = []
-    try_fast_pre_process = model._try_fast_pre_process
-
-    def recording_try_fast_pre_process(**kwargs):
-        result = try_fast_pre_process(**kwargs)
-        fast_pre_process_results.append(result)
-
-        return result
-
-    monkeypatch.setattr(model, "_try_fast_pre_process", recording_try_fast_pre_process)
-
-    # when
     predictions = model(asl_image_torch.to(input_device))
 
-    # then
-    expects_triton_preprocess = triton_preprocess_enabled and input_device == "cuda"
-    assert [result is not None for result in fast_pre_process_results] == [
-        expects_triton_preprocess
-    ]
+    expected_preprocessor = (
+        "triton-universal-v1" if triton_preprocess_enabled else "base"
+    )
+    assert model.last_preprocessor_selection["effective_id"] == expected_preprocessor
     assert torch.allclose(
         predictions[0].confidence.cpu(),
         torch.tensor([0.9548]).cpu(),
@@ -556,11 +543,14 @@ def test_trt_triton_preprocess_output_matches_reference_preprocess(
         "triton_preprocess_rfdetr_stretch_two_pass_preallocated",
         counting_triton_preprocess,
     )
-    model._fast_preprocess_enabled = False
-    reference_predictions = model(asl_image_numpy)
+    monkeypatch.setenv("INFERENCE_MODELS_RFDETR_PREPROCESSOR", "base")
+    reference_model = RFDetrForInstanceSegmentationTRT.from_pretrained(
+        model_name_or_path=model_package,
+        engine_host_code_allowed=True,
+    )
+    reference_predictions = reference_model(asl_image_numpy)
 
     assert triton_calls["count"] == 0
-    model._fast_preprocess_enabled = True
     triton_predictions = model(asl_image_numpy)
 
     assert triton_calls["count"] == 1

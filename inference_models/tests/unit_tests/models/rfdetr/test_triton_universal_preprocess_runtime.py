@@ -849,12 +849,8 @@ def _runtime_executing_on_cpu(
     arithmetic on the CPU, and the stream, event and page-locked memory calls.
     Batching, staging states, buffers and resample tables are the runtime's own.
     """
-    runtime = UniversalFastPreprocessRuntime.__new__(UniversalFastPreprocessRuntime)
+    runtime = UniversalFastPreprocessRuntime(device=torch.device("cuda"))
     runtime._device = torch.device("cpu")
-    runtime._uint8_states = OrderedDict()
-    runtime._state_lock = threading.Lock()
-    runtime._uint8_jit_failure_reason = None
-    runtime._uint8_jit_failure_lock = threading.Lock()
 
     monkeypatch.setattr(triton_universal_preprocess_runtime, "TRITON_AVAILABLE", True)
     monkeypatch.setattr(
