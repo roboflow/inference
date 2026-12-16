@@ -62,7 +62,6 @@ from streamvision.camera.exceptions import (
     StreamOperationNotAllowedError,
 )
 from streamvision.camera.source_reference_sanitizer import (
-    redact_credentials_in_text,
     sanitize_source_reference,
 )
 from streamvision.camera.video_source import (
@@ -288,6 +287,7 @@ class MemberReader:
         decoder: One of ``DECODERS``; ignored with a producer factory.
         buffer_size: VideoSource buffer capacity (B).
         handoff_size: Handoff capacity (S).
+        source_factory: Optional host factory with the VideoSource.init signature.
         producer_factory: Builds the producer instead of ``decoder``; the
             statistics then report ``reference`` (sanitized) and the decoder
             ``FACTORY_DECODER``.
@@ -307,7 +307,9 @@ class MemberReader:
         buffer_size: int = DEFAULT_BUFFER_SIZE,
         handoff_size: int = DEFAULT_HANDOFF_SIZE,
         producer_factory: Optional[Callable[[], Any]] = None,
+        source_factory: Optional[Callable[..., VideoSource]] = None,
     ) -> None:
+        self._source_factory = source_factory or VideoSource.init
         self.member_id = member_id
         self.buffer_size = check_positive_int("buffer_size", buffer_size)
         self.handoff_size = check_positive_int("handoff_size", handoff_size)
@@ -460,7 +462,7 @@ class MemberReader:
 
     def _run(self) -> None:
         try:
-            self._video_source = VideoSource.init(
+            self._video_source = self._source_factory(
                 video_reference=self._video_reference,
                 buffer_size=self.buffer_size,
                 status_update_handlers=[self._on_status_update],

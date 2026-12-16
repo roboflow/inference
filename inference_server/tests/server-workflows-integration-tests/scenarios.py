@@ -178,6 +178,7 @@ def execute(case, *, version, post=requests.post):
             import cv2
             import numpy as np
 
+            assert set(row["rendered"]) == {"type", "value", "video_metadata"}
             data = base64.b64decode(row["rendered"]["value"], validate=True)
             image = cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_COLOR)
             original = cv2.imread(
@@ -192,43 +193,48 @@ def execute(case, *, version, post=requests.post):
         if case == "contours":
             assert row["count"] > 0
         if case == "pose":
-            if version == "2.0":
-                from roboflow_workflows.v2.data.payload_codec import decode_native
-
-                keypoints, boxes = decode_native(row["pose"])
-                assert len(keypoints.class_id) == len(boxes.class_id) > 0
-            else:
-                assert row["pose"]["predictions"]
+            poses = row["pose"]["predictions"]
+            assert poses and poses[0]["keypoints"]
+            assert {"class_id", "class", "confidence", "x", "y"} <= poses[0][
+                "keypoints"
+            ][0].keys()
         if "detections" in row:
             pred = row["detections"]
-            if version == "2.0":
-                from roboflow_workflows.v2.data.payload_codec import decode_native
-
-                native = decode_native(pred)
-                ids = native.class_id.tolist()
-                assert native.xyxy.shape == (len(ids), 4)
+            assert set(pred) == {"image", "predictions"}
+            assert pred["image"]["width"] > 0 and pred["image"]["height"] > 0
+            ids = [item["class_id"] for item in pred["predictions"]]
+            for item in pred["predictions"]:
+                assert {
+                    "x",
+                    "y",
+                    "width",
+                    "height",
+                    "confidence",
+                    "class",
+                    "detection_id",
+                    "parent_id",
+                } <= item.keys()
+                assert item["width"] > 0 and item["height"] > 0
                 if case in ("segmentation", "masks"):
-                    assert native.mask.shape == (2, 427, 640)
-                    assert native.mask.any()
-            else:
-                ids = [item["class_id"] for item in pred["predictions"]]
-                if case in ("segmentation", "masks"):
-                    assert all(
-                        "rle_mask" in item or "points" in item
-                        for item in pred["predictions"]
-                    )
+                    assert item["rle_mask"]["size"] == [427, 640]
+                    assert item["rle_mask"]["counts"]
             if index == 1:
                 assert ids and ids != [16, 16]
             else:
                 assert ids == ([] if case == "empty" else [16, 16])
         if "breeds" in row:
             assert len(row["breeds"]) == 2
+            assert [b["parent_id"] for b in row["breeds"]] == [
+                item["detection_id"] for item in row["detections"]["predictions"]
+            ]
         for breed in row.get("breeds", []) + ([row["breed"]] if "breed" in row else []):
-            if version == "2.0":
-                from roboflow_workflows.v2.data.payload_codec import decode_native
-
-                native = decode_native(breed)
-                assert native.class_id.item() == native.confidence.argmax().item()
-            else:
-                assert breed["top"]
+            assert breed["top"] == breed["predictions"][0]["class"]
+            assert breed["confidence"] == breed["predictions"][0]["confidence"]
+            assert {
+                "image",
+                "prediction_type",
+                "inference_id",
+                "parent_id",
+                "root_parent_id",
+            } <= breed.keys()
     return rows

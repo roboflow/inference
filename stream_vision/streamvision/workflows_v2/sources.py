@@ -165,7 +165,9 @@ class _VideoSourceBase(Source):
         *,
         video_statistics: Optional[VideoStatistics] = None,
         video_producer_factories: Optional[dict] = None,
+        video_source_control: Optional[Any] = None,
     ) -> None:
+        self._control = video_source_control
         self._statistics = video_statistics
         self._factories = video_producer_factories or {}
         self._collector: Optional[FrameCollector] = None
@@ -191,6 +193,9 @@ class _VideoSourceBase(Source):
                 buffer_size=buffer_size,
                 handoff_size=handoff_size,
                 producer_factory=self._factories.get(reference),
+                source_factory=(
+                    self._control.factory(index) if self._control is not None else None
+                ),
             )
             for index, (member_id, reference) in enumerate(zip(member_ids, references))
         ]
@@ -236,7 +241,8 @@ def _member_metadata(
 class VideoStream(_VideoSourceBase):
     """One video file, stream or camera; one ``ImageData`` per pulse.
 
-    Resources (both optional):
+    Optional resources:
+        video_source_control: Optional host camera factory and pacing callbacks.
         video_statistics: ``VideoStatistics`` receiving the final counters.
         video_producer_factories: ``{reference: callable}``, a supported host
             and test hook. A key matches a declared reference by plain
@@ -283,7 +289,11 @@ class VideoStream(_VideoSourceBase):
         )
 
     def read(self) -> Optional[Emission]:
+        if self._control is not None:
+            self._control.before_read(self.stop_event)
         batch = self._collector.collect()
+        if batch and self._control is not None:
+            self._control.on_batch(batch)
         if batch is None:
             return None
 
@@ -381,7 +391,11 @@ class VideoStreamSet(_VideoSourceBase):
         )
 
     def read(self) -> Optional[Emission]:
+        if self._control is not None:
+            self._control.before_read(self.stop_event)
         batch = self._collector.collect()
+        if batch and self._control is not None:
+            self._control.on_batch(batch)
         if batch is None:
             return None
 

@@ -6,8 +6,8 @@ checkout on both sides. Use a disposable server with access to Roboflow weights.
 Model downloads and authorization can contact Roboflow. The graphs contain no
 external API blocks, platform writes or sinks.
 
-Run from the public repo root with pytest, requests, NumPy, OpenCV and the
-Workflows package installed. Mount the Roboflow key read-only **in the client**
+Run from the public repo root with pytest, requests, NumPy, OpenCV, Workflows
+and the inference SDK installed. Mount the Roboflow key read-only **in the client**
 at `/run/secrets/rf_api_key`. Override the mount path with
 `WORKFLOWS_TEST_KEY_FILE`. The client sends the key in the request body.
 Only target a trusted server and use TLS outside loopback.
@@ -24,7 +24,9 @@ Either version directory can run independently. Keep the public checkout's
 The cases cover detection, empty results, ordered batches, classification,
 crop-to-classifier fan-out, instance masks, pose, visualizations, focus,
 grayscale, blur and contours. They use `yolov8n-640`, `yolov8n-seg-640`,
-`yolov8n-pose-640` and `dog-breed-xpaq6/1`. V2 assertions decode native tensors.
+`yolov8n-pose-640` and `dog-breed-xpaq6/1`. Both versions use the same
+V1 response assertions. The V2 suite also runs
+the same detection client against both engines using the existing inference SDK.
 
 ### Mixed workflow traffic
 

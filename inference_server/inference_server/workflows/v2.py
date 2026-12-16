@@ -1,16 +1,16 @@
-"""Opt-in self-hosted Workflows V2 boundary shared by HTTP and active jobs."""
+"""Opt-in self-hosted Workflows V2 boundary shared by HTTP and active sessions."""
 
 from functools import lru_cache
+from time import perf_counter
 from types import SimpleNamespace
+from uuid import uuid4
 
 import cv2
 from fastapi import HTTPException
-from roboflow_workflows.http_contract.describe import (
-    filter_out_unwanted_workflow_outputs,
-)
 from roboflow_workflows.http_contract.entities import WorkflowInferenceResponse
 from roboflow_workflows.v2.blocks import create_catalogue
 from roboflow_workflows.v2.blocks.models.cache import ModelCache
+from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.engine import Catalogue, compile_workflow
 from roboflow_workflows.v2.engine.errors import (
     ContractError,
@@ -22,6 +22,7 @@ from inference_models.errors import BaseInferenceModelsError
 from inference_server.errors import PayloadTooLargeError, ServerBusyError
 from inference_server.legacy.errors import LegacyHTTPError
 from inference_server.usage.observer import request_observer
+from inference_server.workflows.compatibility import serialize_row
 from inference_server.workflows.host import GUARDED_IMAGE_CODEC
 
 # Only stateless, local operations on request data and gateway-backed models.
@@ -30,6 +31,7 @@ _MODELS = {
     "roboflow_object_detection_model@v3",
     "roboflow_instance_segmentation_model@v4",
     "roboflow_classification_model@v3",
+    "roboflow_multi_label_classification_model@v3",
     "roboflow_keypoint_detection_model@v3",
 }
 _ALLOWED = _MODELS | {
@@ -67,7 +69,7 @@ class _GatewayModel:
         self.model_id = request.model_id
         self.class_names = provider.get_class_names(request.model_id)
         task = provider.task_type(request.model_id)
-        self._classification = task == "classification"
+        self._classification = task in ("classification", "multi-label-classification")
         if task == "keypoint-detection":
             self.key_points_classes = provider.get_keypoints_classes(request.model_id)
 
@@ -91,7 +93,8 @@ class _GatewayModel:
         mask_format=None,
         key_points_threshold=None,
     ):
-        return self.provider.run_tensor_native_inference(
+        started = perf_counter() if self._classification else None
+        result = self.provider.run_tensor_native_inference(
             self.model_id,
             images=images,
             input_color_format="rgb",
@@ -102,6 +105,28 @@ class _GatewayModel:
             enforce_dense_masks_in_inference_models=mask_format == "dense",
             key_points_threshold=key_points_threshold,
         )
+
+        if self._classification:
+            elapsed = perf_counter() - started
+            resolved = self.provider.resolved_model(self.model_id)
+
+            def enrich(original):
+                return {
+                    **(original or {}),
+                    "time": elapsed,
+                    "inference_id": str(uuid4()),
+                    "resolved_model": resolved,
+                }
+
+            if isinstance(result, list):
+                for member in result:
+                    member.image_metadata = enrich(member.image_metadata)
+            else:
+                result.images_metadata = [
+                    enrich(item)
+                    for item in (result.images_metadata or [None] * len(images))
+                ]
+        return result
 
 
 @lru_cache(maxsize=2)
@@ -151,9 +176,7 @@ def prepare(definition, *, video=False):
             422, f"Invalid V2 workflow ({type(error).__name__})."
         ) from error
     if plan.is_active != video:
-        raise HTTPException(
-            422, "Use the video jobs endpoint for active workflows only."
-        )
+        raise HTTPException(422, "Active workflows require the inference pipeline API.")
     return plan
 
 
@@ -173,11 +196,11 @@ def resources(provider):
     }
 
 
-def _image(value):
+def _image(value, *, name):
     if isinstance(value, dict) and value.get("type") == "file":
         raise HTTPException(422, "Local image paths are disabled.")
     bgr, _ = GUARDED_IMAGE_CODEC.load_image(value)
-    return cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+    return ImageData.from_numpy_rgb(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB), image_id=name)
 
 
 def execute(definition, *, payload, provider):
@@ -199,7 +222,7 @@ def execute(definition, *, payload, provider):
         if port.declared_type == "WorkflowImage" and name in inputs:
             values = inputs[name]
             inputs[name] = [
-                _image(value)
+                _image(value, name=name)
                 for value in (values if isinstance(values, list) else [values])
             ]
     try:
@@ -210,7 +233,7 @@ def execute(definition, *, payload, provider):
                 workflow_id=payload.workflow_id,
                 fps=0.0,
                 is_preview=getattr(payload, "is_preview", False),
-                run=lambda: session.run(inputs).rows(serialize=True),
+                run=lambda: session.run(inputs).rows(),
             )
     except StepExecutionError as error:
         cause = error.__cause__
@@ -235,9 +258,9 @@ def execute(definition, *, payload, provider):
         ) from error
     except (WorkflowInputError, ContractError) as error:
         raise HTTPException(422, "Invalid V2 input or output contract.") from error
-    outputs = filter_out_unwanted_workflow_outputs(
-        workflow_results=rows, excluded_fields=payload.excluded_fields
-    )
+    outputs = [
+        serialize_row(row, excluded_fields=payload.excluded_fields) for row in rows
+    ]
     return WorkflowInferenceResponse(outputs=outputs)
 
 

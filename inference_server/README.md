@@ -192,14 +192,10 @@ checked with the load key.
 
 A few legacy behaviours are not (yet) available here:
 
-- Inference pipelines (`/inference_pipelines/*`) are served when
-  `ENABLE_STREAM_API=true`: the lifespan starts one `streamvision` stream
-  manager process per uvicorn worker (`STREAM_API_PRELOADED_PROCESSES` idle
-  pipeline processes, reached through `STREAM_MANAGER_HOST` /
-  `STREAM_MANAGER_PORT` / `STREAM_MANAGER_OPERATIONS_TIMEOUT`) and stops it on
-  shutdown; with `NUM_WORKERS` above 1 only the first manager can bind the port.
-  The WebRTC worker routes (`/initialise_webrtc_worker`, `/webrtc/session/*`)
-  are not ported; requests to these paths 404.
+- The server supports the pipeline WebRTC route
+  `/inference_pipelines/initialise_webrtc` with `ENABLE_STREAM_API=true`.
+  The separate WebRTC worker routes `/initialise_webrtc_worker` and
+  `/webrtc/session/*` remain unavailable.
 - Several routes and parameters that legacy accepted now return 501 instead
   of the real behaviour: `/sam3_3d/infer`; `/sam3/embed_image` with
   `SAM3_EXEC_MODE=remote` (concept and visual segmentation are proxied to the
@@ -267,9 +263,13 @@ original behavior.
 
 Inline `POST /workflows/run` and saved `POST /{workspace_name}/workflows/{workflow_id}`
 requests select V2 from the resolved specification's `"version": "2.0"`.
-The corresponding `/infer/workflows` aliases also work. The response retains
-the `outputs` row list. Use `roboflow_workflows.v2.data.payload_codec.decode_native`
-for V2 tensor predictions. Validation and interface discovery accept passive
+The corresponding `/infer/workflows` aliases also work. The existing API returns the same
+`outputs` row structure for both engines. Detection boxes use center coordinates
+and dimensions. Instance masks use COCO RLE. Classifications, keypoints, images
+and crop relationships use V1 fields. The server converts native results only
+for requested fields. Standalone V2 sessions keep their native result objects.
+
+Validation and interface discovery accept passive
 V2 definitions. Workload discovery returns `workflow_introspection_v2` with
 the engine's native report.
 
@@ -282,43 +282,60 @@ submits the whole inference operation once post-processing options are known.
 Tensor transfers across steps may use host memory. The built-in gateway is
 `direct`. An installed enterprise gateway can provide `mmp`.
 
-### V2 video jobs
+### Video with either engine
 
-Install the matching Streamvision package with `streamvision.workflows_v2`.
-V2 active sessions own source startup, scheduling, delivery and shutdown.
-The legacy stream manager can stay disabled. Set the following in addition
-to the V2 flag on a trusted single-worker server.
+Install matching server, Workflows and Streamvision sources including the
+`webrtc` and `workflows` extras. For an enterprise server, also use the matching
+`rf-serving` launcher. On a trusted, access-controlled server set
 
 ```bash
-export NUM_WORKERS=1 ENABLE_WORKFLOWS_V2_VIDEO=true
-export WORKFLOWS_V2_VIDEO_GATEWAY=direct
-export WORKFLOWS_V2_VIDEO_TOKEN_FILE=/run/secrets/video_access
-export WORKFLOWS_V2_VIDEO_SOURCES='{"entrance":"rtsp://relay:8554/entrance"}'
+export ENABLE_WORKFLOWS_V2=true ENABLE_STREAM_API=true
+export ENABLE_WORKFLOWS_V2_VIDEO=true WORKFLOWS_V2_VIDEO_GATEWAY=direct
 ```
 
-The token file holds a separate operator secret. Grant it only to clients
-trusted to access **all** configured cameras. Send it as `X-Workflows-Video-Token`
-and supply a Roboflow key as `Authorization: Bearer …` on every job request.
-The key scopes job access and authorizes models. Keep header authentication
-enabled. Only the server defines camera locations. Source declarations use
-aliases in `reference` for `video/stream@v1` or `references` for
-`video/stream_set@v1`. The host controls buffering and stop timeouts.
+Use the existing SDK with an image-based V2 definition or a saved workflow.
 
-* POST `/workflows/video/jobs` with `specification` and optional static
-  `inputs`, or supply `workspace_name`, `workflow_id` and optionally
-  `workflow_version_id` for a saved definition. Include an active output group.
-  A 202 response provides the job ID. Check status for asynchronous failures.
-* GET the collection or `/workflows/video/jobs/{id}` for status and counters.
-* GET `/workflows/video/jobs/{id}/outputs?after=0` for the latest delivery per
-  group. Advance to the largest cursor seen. Slow readers can skip frames.
-* DELETE `/workflows/video/jobs/{id}` to stop, or add `?cancel=true` for
-  cooperative cancellation. Poll until `done` and check source closure.
+```python
+response = client.start_inference_pipeline_with_workflow(
+    video_reference="rtsp://relay:8554/entrance",
+    workflow_specification=specification,
+    image_input_name="image",
+    results_buffer_size=2,
+    max_fps=5,
+)
+pipeline_id = response["context"]["pipeline_id"]
+try:
+    result = client.consume_inference_pipeline_result(pipeline_id=pipeline_id)
+    # A poll before the first frame returns empty outputs and frame metadata.
+finally:
+    client.terminate_inference_pipeline(pipeline_id=pipeline_id)
+```
 
-Each process holds up to eight jobs with up to 16 cameras per job and two
-in-flight pulses per run. Completed jobs expire on access after 60 seconds
-or earlier under capacity pressure. Jobs have no persistence across restarts.
-Using the same gateway as HTTP shares the manager. Selecting direct video
-on an MMP server allocates a separate manager and may duplicate model weights.
-Selecting MMP video requires a running MMP service and its gateway plugin.
+The `/inference_pipelines` routes retain their list, initialise,
+initialise_webrtc, status, pause, resume, consume and terminate commands.
+Keep the manager socket private. Pipeline control uses the existing pipeline
+ID and access policy. Configure access to the API accordingly.
+
+V1 runs on InferencePipeline. V2 maps the configured image input to a native
+source and groups outputs by frame. A list of camera references creates a
+stream set. A definition that already has one video source and one output
+group may also run. The request's validated references and camera settings
+take precedence over source settings in the definition. A WebRTC session
+uses its incoming track. Reserve the output name `manager_frame` for the
+adapter. Per-frame metadata travels on the image. Use static parameters for
+other inputs. Separate metadata selectors, per-frame parameter lists and
+multiple independent output groups are outside this preview.
+
+The V2 session controls acquisition, frame scheduling and shutdown. Pause
+mutes capture while preserving the session. The bounded result buffer retains
+native outputs. Choose a small `results_buffer_size` for dense masks or large
+images. The consume endpoint converts requested fields on demand. WebRTC also
+materializes the selected preview and data outputs during delivery.
+
+Use `python -m inference_server.app` or the integrated enterprise launcher.
+With multiple HTTP workers the launcher owns a single stream manager. Each
+pipeline has its own process. Direct video loads models in that process.
+Use `WORKFLOWS_V2_VIDEO_GATEWAY=mmp` with a running enterprise manager for
+shared model placement. HTTP and video gateway selection are independent.
 
 See the [live HTTP and load suites](tests/server-workflows-integration-tests/README.md).

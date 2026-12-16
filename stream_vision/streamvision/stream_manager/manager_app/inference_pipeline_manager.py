@@ -9,7 +9,6 @@ from dataclasses import asdict
 from functools import partial
 from multiprocessing import Process, Queue
 from queue import Empty
-from threading import Event
 from types import FrameType
 from typing import Any, Dict, Optional, Tuple
 
@@ -111,6 +110,7 @@ class InferencePipelineManager(Process):
         self._host: Optional[PipelineHost] = None
         self._inference_pipeline: Optional[InferencePipeline] = None
         self._watchdog: Optional[PipelineWatchDog] = None
+        self._serialize_result = serialise_single_workflow_result_element
         self._stop = False
         self._buffer_sink: Optional[InMemoryBufferSink] = None
         self._last_consume_time = (
@@ -219,7 +219,7 @@ class InferencePipelineManager(Process):
                 api_key=parsed_payload.api_key,
                 workflow_version_id=parsed_payload.processing_configuration.workflow_version_id,
             )
-            self._inference_pipeline = InferencePipeline.init_with_workflow(
+            self._inference_pipeline = self._build_pipeline(
                 video_reference=parsed_payload.video_configuration.video_reference,
                 **workflow_arguments,
                 workflow_id=parsed_payload.processing_configuration.workflow_id,
@@ -405,14 +405,14 @@ class InferencePipelineManager(Process):
                                     workflow_output
                                 )
                                 serialized_data = json.dumps(parsed_detections)
-                            except Exception as error:
+                            except Exception:
                                 errors.append(
                                     f"Failed to serialise output: {peer_connection.data_output}"
                                 )
                         elif isinstance(workflow_output, dict):
                             try:
                                 serialized_data = json.dumps(workflow_output)
-                            except Exception as error:
+                            except Exception:
                                 errors.append(
                                     f"Failed to serialise output: {peer_connection.data_output}"
                                 )
@@ -479,10 +479,20 @@ class InferencePipelineManager(Process):
             workflow_arguments = self._prepare_workflow(
                 processing_configuration=parsed_payload.processing_configuration,
                 api_key=parsed_payload.api_key,
-                workflow_version_id=None,
+                workflow_version_id=parsed_payload.processing_configuration.workflow_version_id,
             )
-            self._inference_pipeline = InferencePipeline.init_with_workflow(
+            self._inference_pipeline = self._build_pipeline(
                 video_reference=webrtc_producer,
+                preview=webrtc_sink,
+                preview_fields=lambda: (
+                    peer_connection.stream_output,
+                    (
+                        peer_connection.data_output
+                        if peer_connection.data_channel
+                        and peer_connection.data_channel.readyState == "open"
+                        else None
+                    ),
+                ),
                 **workflow_arguments,
                 workflow_id=parsed_payload.processing_configuration.workflow_id,
                 image_input_name=parsed_payload.processing_configuration.image_input_name,
@@ -545,6 +555,22 @@ class InferencePipelineManager(Process):
         finally:
             if not started:
                 self._release_failed_initialisation()
+
+    def _build_pipeline(self, *, preview=None, preview_fields=None, **options):
+        # A host may own a different execution runtime while reusing the
+        # manager's command loop, watchdog, WebRTC transport and result buffer.
+        self._serialize_result = serialise_single_workflow_result_element
+        if (options["workflow_specification"] or {}).get("version") == "2.0":
+            factory = getattr(self._host, "build_active_pipeline", None)
+            if factory is not None:
+                options["on_prediction"] = self._buffer_sink.on_prediction
+                pipeline = factory(
+                    preview=preview, preview_fields=preview_fields, **options
+                )
+                self._serialize_result = pipeline.serialize_result
+                return pipeline
+
+        return InferencePipeline.init_with_workflow(**options)
 
     def _prepare_workflow(
         self,
@@ -741,7 +767,7 @@ class InferencePipelineManager(Process):
             self._last_consume_time = time.monotonic()
             predictions = [
                 (
-                    serialise_single_workflow_result_element(
+                    self._serialize_result(
                         result_element=result_element,
                         excluded_fields=excluded_fields,
                     )

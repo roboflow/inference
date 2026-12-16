@@ -6,7 +6,7 @@ gateway stack: a gateway resolved in the pipeline process and driven on a
 private event loop, the legacy model bridge over it and the gateway-backed
 models provider the Workflow routes use. The loop thread, the gateway, the
 usage collector of the process and the image codec binding start on first use
-and live until `close()`. Every workflow run of a pipeline records its
+and live until `close()`. The V1 execution observer records the
 `workflows` row and the `model` and `workflow_block` rows of its steps through
 the collector, the way a request does on the HTTP server.
 """
@@ -74,6 +74,7 @@ class ServerPipelineHost:
 
     def __init__(self, *, gateway_kind: str) -> None:
         self._gateway_kind = gateway_kind
+        self._video_gateway = None
         self._lock = threading.Lock()
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._thread: Optional[threading.Thread] = None
@@ -118,6 +119,7 @@ class ServerPipelineHost:
             RoboflowAPITimeoutError: The platform request timed out.
             RoboflowAPIConnectionError: The platform could not be reached.
             RuntimeError: The host was already closed.
+            NotImplementedError: V2 video is disabled or its gateway is unsupported.
         """
         if api_key is None:
             api_key = configuration.DEFAULT_API_KEY
@@ -148,6 +150,13 @@ class ServerPipelineHost:
                         raise
                     raise platform_error(str(error)) from error
 
+        if workflow_specification.get("version") == "2.0":
+            if not configuration.ENABLE_WORKFLOWS_V2_VIDEO:
+                raise NotImplementedError("Workflows V2 video is disabled.")
+            self._video_gateway = os.getenv("WORKFLOWS_V2_VIDEO_GATEWAY", "direct")
+            if self._video_gateway not in ("direct", "mmp"):
+                raise NotImplementedError("Unsupported video gateway.")
+
         bridge, loop_bridge, collector = self._ensure_started()
         observer, scope_binding = NULL_EXECUTION_OBSERVER, nullcontext()
         if collector is not None:
@@ -170,6 +179,20 @@ class ServerPipelineHost:
             init_parameters,
             workflows_host.step_error_handler,
         )
+
+    def build_active_pipeline(self, **options):
+        """Adapt manager requests to a V2 session in the pipeline process.
+
+        Args:
+            **options: Resolved workflow, camera settings and manager callbacks.
+
+        Returns:
+            A pipeline with native V2 lifecycle and V1 result serialization.
+        """
+        from inference_server.workflows.video import ActivePipeline
+
+        pipeline = ActivePipeline(**options)
+        return pipeline
 
     def close(self) -> None:
         """Flush and stop the collector, shut the gateway down, stop the loop thread.
@@ -222,7 +245,11 @@ class ServerPipelineHost:
         gateway = None
         collector = None
         try:
-            gateway = gateway_resolver.resolve_gateway()
+            gateway = (
+                gateway_resolver.resolve_gateway(name=self._video_gateway)
+                if self._video_gateway
+                else gateway_resolver.resolve_gateway()
+            )
             asyncio.run_coroutine_threadsafe(gateway.start(), loop).result()
             collector = _build_usage_collector()
             if collector is not None:

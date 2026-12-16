@@ -1110,6 +1110,18 @@ class GatewayModelsProvider:
 
         return model
 
+    def resolved_model(self, model_id: str) -> dict:
+        """Return model provenance for the V1 response.
+
+        Args:
+            model_id: Authorized model identifier.
+
+        Returns:
+            Public model and package details for this route.
+        """
+        model = resolved_model_for(self._route_for(model_id))
+        return model.model_dump(exclude_none=True)
+
     def task_type(self, model_id: str) -> str:
         """Resolve the model task used to assemble native workflow batches.
 

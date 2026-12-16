@@ -462,9 +462,13 @@ async def init_rtc_peer_connection(
                 logger.error("Failed to decode webrtc data payload: %s", message)
                 return
             if message.stream_output is not None:
-                peer_connection.stream_output = message.stream_output or None
+                peer_connection.stream_output = (
+                    message.stream_output[0] if message.stream_output else None
+                )
             if message.data_output is not None:
-                peer_connection.data_output = message.data_output or None
+                peer_connection.data_output = (
+                    message.data_output[0] if message.data_output else None
+                )
 
         peer_connection.data_channel = channel
 

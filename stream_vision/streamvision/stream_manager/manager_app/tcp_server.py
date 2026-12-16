@@ -4,6 +4,9 @@ from typing import Any, Optional, Tuple, Type
 
 
 class RoboflowTCPServer(TCPServer):
+    # Permit immediate restart while connections from the old manager drain.
+    allow_reuse_address = True
+
     def __init__(
         self,
         server_address: Tuple[str, int],
