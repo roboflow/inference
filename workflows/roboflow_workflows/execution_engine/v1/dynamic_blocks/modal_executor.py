@@ -26,7 +26,7 @@ import threading
 import time as _time
 import uuid
 from datetime import datetime
-from typing import Any, Callable, Dict, NamedTuple, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, NamedTuple, Optional, Tuple
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import numpy as np
@@ -67,6 +67,11 @@ from roboflow_workflows.execution_engine.v1.dynamic_blocks.error_utils import (
 )
 from roboflow_workflows.prototypes.block import BlockResult
 from roboflow_workflows.utils.images import encode_image_to_jpeg_bytes
+
+if TYPE_CHECKING:
+    from roboflow_workflows.execution_engine.v1.dynamic_blocks.sandbox import (
+        CustomPythonSandbox,
+    )
 
 logger = get_logger(__name__)
 
@@ -789,9 +794,31 @@ def _create_code_validation_cache(
 
 CODE_VALIDATION_CACHE = _create_code_validation_cache()
 
+# Block id of the code check in a reserved sandbox. Ids of real blocks are
+# generated, so the check never shares their state.
+_VALIDATION_BLOCK_ID = "code-validation"
+
+
+def get_full_block_code(python_code: PythonCode) -> str:
+    """Return the run code and the init code of a block as one source.
+
+    Args:
+        python_code: The Python code of the block.
+
+    Returns:
+        The run code, followed by the init code when there is one.
+    """
+    full_code = python_code.run_function_code
+    if python_code.init_function_code:
+        full_code += "\n\n" + python_code.init_function_code
+
+    return full_code
+
 
 def validate_code_in_modal(
-    python_code: PythonCode, workspace_id: Optional[str] = None
+    python_code: PythonCode,
+    workspace_id: Optional[str] = None,
+    sandbox: Optional["CustomPythonSandbox"] = None,
 ) -> bool:
     """Validate Python code syntax in a Modal sandbox via web endpoint.
 
@@ -807,18 +834,25 @@ def validate_code_in_modal(
     Anonymous workspaces always run the check, so the anonymous-execution gate
     still applies.
 
+    With a ``sandbox`` the check always runs there, also because it is what
+    reserves the sandbox and opens the run in it. Modal credentials, the
+    workspace and the shared cache are not used then.
+
     Args:
         python_code: The Python code to validate
         workspace_id: The workspace ID for Modal App
+        sandbox: The sandbox reserved for this run, if there is one
 
     Returns:
         True if code is valid, raises otherwise
 
     Raises:
         DynamicBlockError: If code validation fails
+        SandboxUnavailableError: If no sandbox could be reserved
+        SandboxLostError: If the reserved sandbox is gone
     """
     # Check if Modal is available
-    if not MODAL_AVAILABLE:
+    if sandbox is None and not MODAL_AVAILABLE:
         raise DynamicBlockError(
             public_message="Modal credentials not configured. Please set MODAL_TOKEN_ID and MODAL_TOKEN_SECRET environment variables.",
             context="modal_executor | credentials_check",
@@ -827,12 +861,10 @@ def validate_code_in_modal(
     workspace = workspace_id or MODAL_ANONYMOUS_WORKSPACE_NAME
 
     # Construct the full code to validate (same as in create_dynamic_module)
-    full_code = python_code.run_function_code
-    if python_code.init_function_code:
-        full_code += "\n\n" + python_code.init_function_code
+    full_code = get_full_block_code(python_code)
 
     # The anonymous-execution gate lives in execute_remote, so a hit must not skip it.
-    use_cache = not _is_anonymous_modal_workspace(workspace)
+    use_cache = sandbox is None and not _is_anonymous_modal_workspace(workspace)
     cache_key = CODE_VALIDATION_CACHE.get_hash_key(workspace=workspace, code=full_code)
     if use_cache and CODE_VALIDATION_CACHE.get(key=cache_key):
         return True
@@ -866,18 +898,31 @@ def validate_syntax():
         init_function_name="init",
     )
 
-    # Keep validation on HTTP. It is a control-plane check, while websocket is
-    # only the execution fast path.
-    executor = ModalExecutor(workspace_id=workspace)
+    # Imported here because the sandbox client builds on this module.
+    from roboflow_workflows.execution_engine.v1.dynamic_blocks.sandbox import (
+        SandboxLostError,
+        SandboxUnavailableError,
+    )
 
     try:
         # For validation, we don't need complex inputs, just pass empty JSON
-        result = executor.execute_remote(
-            block_type_name="validation",
-            python_code=validation_code,
-            inputs={},
-            workspace_id=workspace,
-        )
+        if sandbox is not None:
+            result = sandbox.execute_remote(
+                block_type_name="validation",
+                python_code=validation_code,
+                inputs={},
+                block_id=_VALIDATION_BLOCK_ID,
+            )
+        else:
+            # Keep validation on HTTP. It is a control-plane check, while
+            # websocket is only the execution fast path.
+            executor = ModalExecutor(workspace_id=workspace)
+            result = executor.execute_remote(
+                block_type_name="validation",
+                python_code=validation_code,
+                inputs={},
+                workspace_id=workspace,
+            )
 
         if result.get("valid") is False:
             error_msg = result.get("error", "Unknown syntax error")
@@ -898,6 +943,8 @@ def validate_syntax():
 
         return True
 
+    except (SandboxLostError, SandboxUnavailableError):
+        raise
     except Exception as e:
         if isinstance(e, DynamicBlockError):
             raise
@@ -1079,6 +1126,8 @@ class _ServerInfo(NamedTuple):
     proto: int = 1
     idle_timeout: Optional[float] = None
     container_id: Optional[str] = None
+    # Whether the server keeps custom Python state per run.
+    runs: bool = False
 
 
 class _ResendUnsafeError(Exception):
@@ -1135,6 +1184,10 @@ class WebSocketModalExecutor:
     # Slack on top of the keepalive's worst-case socket hold, to cover
     # websocket-client's own close timeout and scheduling.
     _CLOSE_JOIN_SLACK_SECONDS = 5.0
+
+    # Errors of connecting that ``_send_recv_with_retry`` passes on instead of
+    # trying again.
+    _FATAL_CONNECTION_ERRORS: Tuple[type, ...] = ()
 
     def __init__(self, workspace_id: Optional[str] = None):
         self.workspace_id = workspace_id or MODAL_ANONYMOUS_WORKSPACE_NAME
@@ -1228,22 +1281,34 @@ class WebSocketModalExecutor:
         self._ws_url = _as_ws_endpoint_url(base, workspace_id)
         return self._ws_url
 
-    def _connect(self, workspace_id: str) -> None:
-        import websocket as ws_lib
-
-        url = self._get_ws_url(workspace_id)
-        headers = {
+    def _get_connection_headers(self) -> Dict[str, str]:
+        return {
             "Modal-Key": MODAL_TOKEN_ID,
             "Modal-Secret": MODAL_TOKEN_SECRET,
         }
-        logger.info("[webexec-ws] Connecting to %s", url)
-        self._ws = ws_lib.create_connection(
+
+    def _open_websocket(self, url: str, headers: Dict[str, str]) -> Any:
+        import websocket as ws_lib
+
+        websocket = ws_lib.create_connection(
             url,
             header=[f"{k}: {v}" for k, v in headers.items()],
             timeout=WEBEXEC_WS_CONNECT_TIMEOUT_SECONDS,
             # A followed redirect would resend the Modal credentials to its host.
             redirect_limit=0,
         )
+
+        return websocket
+
+    def _close_websocket(self, websocket: Any) -> None:
+        websocket.close()
+
+    def _connect(self, workspace_id: str) -> None:
+        import websocket as ws_lib
+
+        url = self._get_ws_url(workspace_id)
+        logger.info("[webexec-ws] Connecting to %s", url)
+        self._ws = self._open_websocket(url, self._get_connection_headers())
         # New container -> no compiled namespaces cached yet.
         self._hashes_sent_on_ws = set()
         try:
@@ -1264,7 +1329,7 @@ class WebSocketModalExecutor:
         except Exception:
             # Never leave a half-negotiated socket cached.
             try:
-                self._ws.close()
+                self._close_websocket(self._ws)
             except Exception:
                 pass
             self._ws = None
@@ -1323,12 +1388,13 @@ class WebSocketModalExecutor:
             # it would prevent, especially as most blocks are stateless.
             # Protocol v2 is what makes the guarantee affordable.
             logger.info("[webexec-ws] server speaks protocol v1")
-            proto, idle_timeout, container_id = 1, None, None
+            proto, idle_timeout, container_id, runs = 1, None, None, False
         else:
             session_lost = self._had_success and not reply.get("session_known", False)
             proto = 2
             idle_timeout = _coerce_idle_timeout(reply.get("idle_timeout_s"))
             container_id = reply.get("container_id") or None
+            runs = reply.get("runs") is True
             if session_lost and not WEBEXEC_WS_FAIL_ON_SESSION_LOSS:
                 logger.warning(
                     "[webexec-ws] session %s is unknown to the container this "
@@ -1350,6 +1416,7 @@ class WebSocketModalExecutor:
                     proto=proto,
                     idle_timeout=idle_timeout,
                     container_id=container_id,
+                    runs=runs,
                 )
                 raise WebexecSessionLostError(
                     "The Modal container holding this custom Python session "
@@ -1367,7 +1434,10 @@ class WebSocketModalExecutor:
         # timeout falls back to the 25s v1 interval — long enough for a v2
         # server to close the connection under it.
         self._server = _ServerInfo(
-            proto=proto, idle_timeout=idle_timeout, container_id=container_id
+            proto=proto,
+            idle_timeout=idle_timeout,
+            container_id=container_id,
+            runs=runs,
         )
 
     def _ensure_connection(self, workspace_id: str) -> None:
@@ -1412,6 +1482,15 @@ class WebSocketModalExecutor:
         if self._keepalive_thread is threading.current_thread():
             self._keepalive_thread = None
 
+    def _get_idle_release_seconds(self) -> float:
+        """Idle time after which the connection is released; 0 means never."""
+        return WEBEXEC_WS_IDLE_RELEASE_SECONDS
+
+    def _on_keepalive_connection_dropped(self) -> None:
+        """Called by the keepalive thread, holding ``_io_lock``, after it
+        dropped a connection that the server closed or that failed. The next
+        request reconnects, so there is nothing to do here."""
+
     def _keepalive_loop(self, stop_event: threading.Event) -> None:
         """Ping the WS when the connection has been idle long enough.
 
@@ -1453,10 +1532,8 @@ class WebSocketModalExecutor:
                 idle = _time.monotonic() - self._last_activity
                 if idle < self._heartbeat_interval():
                     continue
-                if (
-                    WEBEXEC_WS_IDLE_RELEASE_SECONDS > 0
-                    and idle >= WEBEXEC_WS_IDLE_RELEASE_SECONDS
-                ):
+                idle_release_seconds = self._get_idle_release_seconds()
+                if idle_release_seconds > 0 and idle >= idle_release_seconds:
                     logger.info(
                         "[webexec-ws] connection idle for %.0fs; releasing it "
                         "(and its custom Python session) so the container "
@@ -1488,6 +1565,7 @@ class WebSocketModalExecutor:
                     self._drop_ws_connection_locked()
                     self._rotate_session("server closed gracefully")
                     self._clear_keepalive_handle()
+                    self._on_keepalive_connection_dropped()
                     return
                 except Exception as e:
                     logger.debug(
@@ -1496,6 +1574,7 @@ class WebSocketModalExecutor:
                     )
                     self._drop_ws_connection_locked()
                     self._clear_keepalive_handle()
+                    self._on_keepalive_connection_dropped()
                     return
             finally:
                 self._io_lock.release()
@@ -1656,7 +1735,7 @@ class WebSocketModalExecutor:
         """``_drop_ws_connection`` body. Caller must hold ``_io_lock``."""
         try:
             if self._ws is not None:
-                self._ws.close()
+                self._close_websocket(self._ws)
         except Exception:
             pass
         self._ws = None
@@ -1666,21 +1745,13 @@ class WebSocketModalExecutor:
         # executor is no longer talking to.
         self._server = self._server._replace(container_id=None)
 
-    def execute_remote(
-        self,
-        block_type_name: str,
-        python_code: PythonCode,
-        inputs: Dict[str, Any],
-        workspace_id: Optional[str] = None,
-        workflow_context: Optional[Dict[str, Any]] = None,
-    ) -> BlockResult:
+    def _ensure_execution_allowed(self, workspace: str) -> None:
         if not MODAL_AVAILABLE:
             raise DynamicBlockError(
                 public_message="Modal credentials not configured. Please set MODAL_TOKEN_ID and MODAL_TOKEN_SECRET environment variables.",
                 context="modal_executor | credentials_check",
             )
 
-        workspace = workspace_id or self.workspace_id
         if _is_anonymous_modal_workspace(workspace):
             from roboflow_workflows.environment import MODAL_ALLOW_ANONYMOUS_EXECUTION
 
@@ -1689,6 +1760,18 @@ class WebSocketModalExecutor:
                     public_message="Modal validation requires an API key when anonymous execution is disabled.",
                     context="modal_executor | validation_authentication",
                 )
+
+    def execute_remote(
+        self,
+        block_type_name: str,
+        python_code: PythonCode,
+        inputs: Dict[str, Any],
+        workspace_id: Optional[str] = None,
+        workflow_context: Optional[Dict[str, Any]] = None,
+        extra_fields: Optional[Dict[str, Any]] = None,
+    ) -> BlockResult:
+        workspace = workspace_id or self.workspace_id
+        self._ensure_execution_allowed(workspace)
 
         try:
             import msgpack
@@ -1716,6 +1799,7 @@ class WebSocketModalExecutor:
                 workspace,
                 msgpack,
                 workflow_context or {},
+                extra_fields=extra_fields,
             )
         except WebexecSessionLostError as error:
             raise DynamicBlockError(
@@ -1727,6 +1811,10 @@ class WebSocketModalExecutor:
                 ),
                 context="modal_executor | websocket_session_lost",
             ) from error
+
+    def _create_delivery_error(self, public_message: str, context: str) -> Exception:
+        """The error for a request that got no response in any attempt."""
+        return DynamicBlockError(public_message=public_message, context=context)
 
     def _send_recv_with_retry(
         self,
@@ -1808,6 +1896,8 @@ class WebSocketModalExecutor:
                     resp_bytes = self._recv_reassembled(msgpack)
                     self._last_activity = _time.monotonic()
                 return resp_bytes
+            except self._FATAL_CONNECTION_ERRORS:
+                raise
             except _ServerClosingError as e:
                 # Proof of non-delivery for THIS attempt's write: the server
                 # decided to close at the top of its receive loop and never
@@ -1846,7 +1936,7 @@ class WebSocketModalExecutor:
                 continue
             except _ResendUnsafeError:
                 self._drop_ws_connection()
-                raise DynamicBlockError(
+                raise self._create_delivery_error(
                     public_message=(
                         "WebSocket connection to Modal endpoint lost after the "
                         "request was sent, and the reconnect did not reach the "
@@ -1869,7 +1959,7 @@ class WebSocketModalExecutor:
                         "sent; not retrying to avoid duplicate execution: %s",
                         e,
                     )
-                    raise DynamicBlockError(
+                    raise self._create_delivery_error(
                         public_message=(
                             "WebSocket connection to Modal endpoint lost after "
                             "the request was sent. The custom Python block may "
@@ -1894,7 +1984,7 @@ class WebSocketModalExecutor:
             # already have run. Reported with the same message/context as the
             # other delivered-frame exits, so a caller cannot mistake this for
             # a request that never left the client and safely re-run it.
-            raise DynamicBlockError(
+            raise self._create_delivery_error(
                 public_message=(
                     "WebSocket connection to Modal endpoint lost after the "
                     "request was sent, and every retry failed. The custom "
@@ -1902,7 +1992,7 @@ class WebSocketModalExecutor:
                 ),
                 context="modal_executor | websocket_response",
             )
-        raise DynamicBlockError(
+        raise self._create_delivery_error(
             public_message=f"WebSocket connection to Modal endpoint failed after retry: {last_exc}",
             context="modal_executor | websocket_connection",
         )
@@ -2006,6 +2096,7 @@ class WebSocketModalExecutor:
         workspace: str,
         msgpack: Any,
         workflow_context: Dict[str, Any],
+        extra_fields: Optional[Dict[str, Any]] = None,
     ) -> BlockResult:
         t0 = _time.monotonic()
 
@@ -2032,6 +2123,7 @@ class WebSocketModalExecutor:
             msgpack=msgpack,
             workflow_context=workflow_context,
             request_id=request_id,
+            extra_fields=extra_fields,
         )
         t_pack = _time.monotonic()
 
@@ -2068,6 +2160,7 @@ class WebSocketModalExecutor:
                 msgpack=msgpack,
                 workflow_context=workflow_context,
                 request_id=retry_request_id,
+                extra_fields=extra_fields,
             )
             resp_bytes = self._send_recv_with_retry(
                 retry_frame, workspace, request_id=retry_request_id
@@ -2231,6 +2324,7 @@ class WebSocketModalExecutor:
         msgpack: Any,
         workflow_context: Dict[str, Any],
         request_id: Optional[str] = None,
+        extra_fields: Optional[Dict[str, Any]] = None,
     ) -> bytes:
         """Pack a msgpack frame, optionally omitting ``code_str``/``imports``.
 
@@ -2248,6 +2342,8 @@ class WebSocketModalExecutor:
         if send_full_code:
             payload["code_str"] = python_code.run_function_code
             payload["imports"] = python_code.imports or []
+        if extra_fields:
+            payload.update(extra_fields)
         return msgpack.packb(payload, use_bin_type=True)
 
     @staticmethod
