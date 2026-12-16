@@ -16,6 +16,10 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Changed
+
+- `WorkflowImageData.numpy_image` is much faster for an image held as a tensor with more than one channel, which is what every block that reads pixels pays once per frame when `ENABLE_TENSOR_DATA_REPRESENTATION` is on. The tensor is now copied to host memory as it is and OpenCV interleaves the colour planes; before, numpy reversed the channels three bytes at a time. In a local measurement with a CPU tensor, a 1920x1920 frame converts in 0.2 ms instead of 7.3 ms. The returned array holds the same bytes as before and is still contiguous, writeable and independent of the tensor. Single-channel images already took a fast path and are unchanged.
+
 ### Fixed
 
 - Trace Visualization (`roboflow_core/trace_visualization@v1`) keeps one trajectory history per video. Before, one step shared a single history across every video it processed, so with several cameras in one pipeline the tracks of one camera were drawn on, and joined to, the frames of another. A step that sees one video draws the same as before. Images without video metadata are grouped by their parent id, so each element of an image list, and each dynamic crop, has its own history.
