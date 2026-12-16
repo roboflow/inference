@@ -75,8 +75,17 @@ def _reset_entry_point_cache_for_tests() -> None:
     _EPS_LOADED = False
 
 
-def resolve_gateway() -> Any:
-    name = os.environ.get(cfg.INFERENCE_GATEWAY_ENV, cfg.INFERENCE_GATEWAY_DEFAULT)
+def resolve_gateway(*, name: str | None = None) -> Any:
+    """Create the selected gateway without changing process-wide routing.
+
+    Args:
+        name: Explicit host choice. Defaults to the HTTP gateway setting.
+
+    Returns:
+        An unstarted gateway owned by the caller.
+    """
+    if name is None:
+        name = os.environ.get(cfg.INFERENCE_GATEWAY_ENV, cfg.INFERENCE_GATEWAY_DEFAULT)
     factory = GATEWAY_FACTORIES.get(name)
     if factory is None:
         global _EPS_LOADED

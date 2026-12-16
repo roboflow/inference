@@ -256,3 +256,69 @@ make stop_test_docker
 ```
 
 The nine key variables are the ones the CI workflows pass (`tests/inference/integration_tests/README.md` explains the `<project_slug>_API_KEY` convention). `USE_INFERENCE_MODELS=true` on the client side selects the `*_inference_models.json` expectation files. `test_video_processing_endpoints.py` targets `/inference_pipelines/*`, which this server serves only with `ENABLE_STREAM_API=true`. Failures elsewhere are parity findings; do not regenerate the expectation files from this server.
+
+## Self-hosted Workflows V2 preview
+
+Use matching source checkouts of the server and `roboflow-workflows` with
+`roboflow_workflows.v2` available. Enable `ENABLE_WORKFLOWS_V2=true` before
+starting the server. Keep workflow routes enabled. Lambda and GCP serverless
+deployments exclude this preview. With the flag off, existing routes keep their
+original behavior.
+
+Inline `POST /workflows/run` and saved `POST /{workspace_name}/workflows/{workflow_id}`
+requests select V2 from the resolved specification's `"version": "2.0"`.
+The corresponding `/infer/workflows` aliases also work. The response retains
+the `outputs` row list. Use `roboflow_workflows.v2.data.payload_codec.decode_native`
+for V2 tensor predictions. Validation and interface discovery accept passive
+V2 definitions. Workload discovery returns `workflow_introspection_v2` with
+the engine's native report.
+
+The preview supports a selected set of local vision blocks listed in
+`inference_server/workflows/v2.py`. Unsupported blocks, dynamic code, sinks,
+nested workflows, explicit model packages and V2 debug/profiling requests
+are outside this scope. A request or video session owns its model adapters.
+The configured gateway owns model weights, authorization and eviction. V2
+submits the whole inference operation once post-processing options are known.
+Tensor transfers across steps may use host memory. The built-in gateway is
+`direct`. An installed enterprise gateway can provide `mmp`.
+
+### V2 video jobs
+
+Install the matching Streamvision package with `streamvision.workflows_v2`.
+V2 active sessions own source startup, scheduling, delivery and shutdown.
+The legacy stream manager can stay disabled. Set the following in addition
+to the V2 flag on a trusted single-worker server.
+
+```bash
+export NUM_WORKERS=1 ENABLE_WORKFLOWS_V2_VIDEO=true
+export WORKFLOWS_V2_VIDEO_GATEWAY=direct
+export WORKFLOWS_V2_VIDEO_TOKEN_FILE=/run/secrets/video_access
+export WORKFLOWS_V2_VIDEO_SOURCES='{"entrance":"rtsp://relay:8554/entrance"}'
+```
+
+The token file holds a separate operator secret. Grant it only to clients
+trusted to access **all** configured cameras. Send it as `X-Workflows-Video-Token`
+and supply a Roboflow key as `Authorization: Bearer …` on every job request.
+The key scopes job access and authorizes models. Keep header authentication
+enabled. Only the server defines camera locations. Source declarations use
+aliases in `reference` for `video/stream@v1` or `references` for
+`video/stream_set@v1`. The host controls buffering and stop timeouts.
+
+* POST `/workflows/video/jobs` with `specification` and optional static
+  `inputs`, or supply `workspace_name`, `workflow_id` and optionally
+  `workflow_version_id` for a saved definition. Include an active output group.
+  A 202 response provides the job ID. Check status for asynchronous failures.
+* GET the collection or `/workflows/video/jobs/{id}` for status and counters.
+* GET `/workflows/video/jobs/{id}/outputs?after=0` for the latest delivery per
+  group. Advance to the largest cursor seen. Slow readers can skip frames.
+* DELETE `/workflows/video/jobs/{id}` to stop, or add `?cancel=true` for
+  cooperative cancellation. Poll until `done` and check source closure.
+
+Each process holds up to eight jobs with up to 16 cameras per job and two
+in-flight pulses per run. Completed jobs expire on access after 60 seconds
+or earlier under capacity pressure. Jobs have no persistence across restarts.
+Using the same gateway as HTTP shares the manager. Selecting direct video
+on an MMP server allocates a separate manager and may duplicate model weights.
+Selecting MMP video requires a running MMP service and its gateway plugin.
+
+See the [live HTTP and load suites](tests/server-workflows-integration-tests/README.md).

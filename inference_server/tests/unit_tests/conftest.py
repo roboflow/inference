@@ -1,3 +1,5 @@
+import logging
+
 import pytest
 
 from tests.unit_tests.legacy.conftest import (  # noqa: F401
@@ -40,3 +42,12 @@ def _usage_reporting_off(monkeypatch):
     monkeypatch.setattr(
         "inference_server.usage.collector.UsageCollector", _InertUsageCollector
     )
+
+
+@pytest.fixture
+def caplog(caplog, monkeypatch):
+    """Capture application records when server logging bypasses the root logger."""
+    logger = logging.getLogger("inference_server")
+    if not logger.propagate:
+        monkeypatch.setattr(logger, "handlers", [*logger.handlers, caplog.handler])
+    return caplog

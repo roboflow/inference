@@ -9,11 +9,11 @@ from roboflow_workflows.execution_engine.core import (
     get_available_versions,
 )
 from roboflow_workflows.execution_engine.entities.base import OutputDefinition
-from roboflow_workflows.execution_engine.introspection.workload_entities import (
-    WorkflowIntrospection,
-)
 from roboflow_workflows.execution_engine.introspection.blocks_loader import (
     load_workflow_blocks,
+)
+from roboflow_workflows.execution_engine.introspection.workload_entities import (
+    WorkflowIntrospection,
 )
 from roboflow_workflows.execution_engine.v1.compiler.syntactic_parser import (
     get_workflow_schema,
@@ -79,6 +79,14 @@ def _gzip_if_requested(
     return response
 
 
+def _interface(definition: dict) -> DescribeInterfaceResponse:
+    if configuration.ENABLE_WORKFLOWS_V2 and definition.get("version") == "2.0":
+        from inference_server.workflows import v2
+
+        return v2.describe_interface(definition)
+    return describe_workflow_interface(definition=definition)
+
+
 async def _run_workflow(
     request: Request,
     workflow_request,
@@ -89,6 +97,17 @@ async def _run_workflow(
 ) -> Response:
     if workflow_request.workflow_id:
         REQUEST_WORKFLOW_ID.set(workflow_request.workflow_id)
+    if configuration.ENABLE_WORKFLOWS_V2 and specification.get("version") == "2.0":
+        from inference_server.workflows import v2
+
+        result = await run_in_threadpool(
+            v2.execute,
+            specification,
+            payload=workflow_request,
+            provider=_models_provider(request, api_key),
+        )
+        return orjson_response(result)
+
     sink_background_tasks = (
         None
         if configuration.LAMBDA or configuration.GCP_SERVERLESS
@@ -140,9 +159,7 @@ async def describe_predefined_workflow_interface(
         use_cache=workflow_request.use_cache,
         workflow_version_id=workflow_request.workflow_version_id,
     )
-    return await run_in_threadpool(
-        describe_workflow_interface, definition=specification
-    )
+    return await run_in_threadpool(_interface, definition=specification)
 
 
 @router.post(
@@ -160,7 +177,7 @@ async def describe_workflow_specification_interface(
     if api_key is None:
         raise LegacyHTTPError(400, MISSING_API_KEY_MESSAGE)
     return await run_in_threadpool(
-        describe_workflow_interface, definition=workflow_request.specification
+        _interface, definition=workflow_request.specification
     )
 
 
@@ -168,7 +185,7 @@ if not configuration.DISABLE_WORKFLOW_WORKLOAD_ENDPOINTS:
 
     @router.post(
         "/{workspace_name}/workflows/{workflow_id}/describe_workload",
-        response_model=WorkflowIntrospection,
+        response_model=Union[WorkflowIntrospection, workload.V2Workload],
         summary="[EXPERIMENTAL] Endpoint to describe compile-time workload of predefined workflow",
         description="[EXPERIMENTAL] Checks Roboflow API for workflow definition, once acquired - inspects it structurally "
         "and describes the graph, per-step work operations, restrictions, dependent resources and model "
@@ -181,7 +198,7 @@ if not configuration.DISABLE_WORKFLOW_WORKLOAD_ENDPOINTS:
         workspace_name: str,
         workflow_id: str,
         workflow_request: workload.PredefinedWorkflowDescribeWorkloadRequest,
-    ) -> WorkflowIntrospection:
+    ) -> Union[WorkflowIntrospection, workload.V2Workload]:
         api_key = resolve_api_key(request, None, workflow_request.api_key)
         if api_key is None:
             raise LegacyHTTPError(400, MISSING_API_KEY_MESSAGE)
@@ -199,7 +216,7 @@ if not configuration.DISABLE_WORKFLOW_WORKLOAD_ENDPOINTS:
 
     @router.post(
         "/workflows/describe_workload",
-        response_model=WorkflowIntrospection,
+        response_model=Union[WorkflowIntrospection, workload.V2Workload],
         summary="[EXPERIMENTAL] Endpoint to describe compile-time workload of workflow given in request",
         description="[EXPERIMENTAL] Parses and structurally inspects the workflow definition, describing the graph, "
         "per-step work operations, restrictions, dependent resources and model inventory. Nothing is "
@@ -209,7 +226,7 @@ if not configuration.DISABLE_WORKFLOW_WORKLOAD_ENDPOINTS:
     async def describe_workflow_specification_workload(
         request: Request,
         workflow_request: workload.WorkflowSpecificationDescribeWorkloadRequest,
-    ) -> WorkflowIntrospection:
+    ) -> Union[WorkflowIntrospection, workload.V2Workload]:
         # Same key contract as `describe_interface`: body or Bearer header, one
         # of the two is required. The key is also the credential the optional
         # model metadata lookup runs under.
@@ -314,7 +331,10 @@ async def infer_from_workflow(
 )
 @with_workflow_errors
 async def get_execution_engine_versions() -> ExecutionEngineVersions:
-    return ExecutionEngineVersions(versions=get_available_versions())
+    versions = get_available_versions()
+    if configuration.ENABLE_WORKFLOWS_V2:
+        versions = [*versions, "2.0"]
+    return ExecutionEngineVersions(versions=versions)
 
 
 def _enrich_with_air_gapped_info(
@@ -480,6 +500,12 @@ async def validate_workflow(
         description="Roboflow API Key that will be passed to the model during initialization for artifact retrieval",
     ),
 ) -> WorkflowValidationStatus:
+    if configuration.ENABLE_WORKFLOWS_V2 and specification.get("version") == "2.0":
+        from inference_server.workflows import v2
+
+        await run_in_threadpool(v2.prepare, specification)
+        return WorkflowValidationStatus(status="ok")
+
     resolved_key = resolve_api_key(request, api_key, None)
     init_parameters = execution.build_init_parameters(
         provider=_models_provider(request, resolved_key),

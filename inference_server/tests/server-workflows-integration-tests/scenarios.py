@@ -1,0 +1,234 @@
+"""Paired HTTP cases derived from tests/workflows/integration_tests/execution."""
+
+import base64
+import os
+from functools import lru_cache
+from pathlib import Path
+
+import requests
+
+ASSETS = (
+    Path(__file__).resolve().parents[3]
+    / "tests/workflows/integration_tests/execution/assets"
+)
+CASES = (
+    "focus",
+    "contours",
+    "pose",
+    "grayscale",
+    "detection",
+    "boxes",
+    "labels",
+    "segmentation",
+    "masks",
+    "classification",
+    "dog_breeds",
+    "empty",
+    "batch",
+)
+
+
+def specification(case, *, version):
+    """Build the same logical graph for the requested engine."""
+    image = "$inputs.image"
+    classification = (
+        dict(confidence_mode="custom", custom_confidence=0.0)
+        if version == "1.0"
+        else {}
+    )
+    steps = []
+    fields = {}
+
+    def add(name, kind, **params):
+        steps.append(dict(name=name, type=f"roboflow_core/{kind}", **params))
+
+    if case == "focus":
+        add("focus", "camera_focus@v2", image=image)
+        fields["focus"] = "$steps.focus.focus_measure"
+    elif case == "pose":
+        add(
+            "pose",
+            "roboflow_keypoint_detection_model@v3",
+            image=image,
+            model_id="yolov8n-pose-640",
+        )
+        add(
+            "paint",
+            "keypoint_visualization@v1",
+            image=image,
+            predictions="$steps.pose.predictions",
+        )
+        fields["pose"] = "$steps.pose.predictions"
+        fields["rendered"] = "$steps.paint.image"
+    elif case in ("grayscale", "contours"):
+        add("gray", "convert_grayscale@v1", image=image)
+        add("blur", "image_blur@v1", image="$steps.gray.image")
+        fields["rendered"] = "$steps.blur.image"
+        if case == "contours":
+            add(
+                "threshold",
+                "threshold@v1",
+                image="$steps.blur.image",
+                thresh_value=200,
+                threshold_type="binary_inv",
+            )
+            extra = {"raw_image": image} if version == "1.0" else {}
+            add(
+                "contours",
+                "contours_detection@v1",
+                image="$steps.threshold.image",
+                line_thickness=5,
+                **extra,
+            )
+            fields["count"] = "$steps.contours.number_contours"
+    elif case == "classification":
+        add(
+            "breed",
+            "roboflow_classification_model@v3",
+            image=image,
+            model_id="dog-breed-xpaq6/1",
+            **classification,
+        )
+        fields["breed"] = "$steps.breed.predictions"
+    else:
+        segment = case in ("segmentation", "masks")
+        options = {}
+        if case in ("dog_breeds", "empty"):
+            options["class_filter"] = ["dog" if case == "dog_breeds" else "toaster"]
+        add(
+            "model",
+            (
+                "roboflow_instance_segmentation_model@v4"
+                if segment
+                else "roboflow_object_detection_model@v3"
+            ),
+            image=image,
+            model_id="yolov8n-seg-640" if segment else "yolov8n-640",
+            **options,
+        )
+        predictions = "$steps.model.predictions"
+        fields["detections"] = predictions
+        if case in ("boxes", "labels", "masks"):
+            painter = {
+                "boxes": "bounding_box_visualization@v1",
+                "labels": "label_visualization@v2",
+                "masks": "mask_visualization@v1",
+            }[case]
+            add("paint", painter, image=image, predictions=predictions)
+            fields["rendered"] = "$steps.paint.image"
+        if case == "dog_breeds":
+            add("crop", "dynamic_crop@v1", image=image, predictions=predictions)
+            add(
+                "breed",
+                "roboflow_classification_model@v3",
+                image="$steps.crop.crops",
+                model_id="dog-breed-xpaq6/1",
+                **classification,
+            )
+            fields["breeds"] = "$steps.breed.predictions"
+    return dict(
+        version=version,
+        inputs=[dict(type="WorkflowImage", name="image")],
+        steps=steps,
+        outputs=[
+            dict(type="JsonField", name=name, selector=selector)
+            for name, selector in fields.items()
+        ],
+    )
+
+
+@lru_cache
+def _image(name):
+    value = base64.b64encode((ASSETS / f"{name}.jpg").read_bytes()).decode()
+    return dict(type="base64", value=value)
+
+
+def execute(case, *, version):
+    """Run one real HTTP request without including credentials in diagnostics."""
+    url = os.getenv("WORKFLOWS_TEST_URL", "http://127.0.0.1:19076").rstrip("/")
+    key = (
+        Path(os.getenv("WORKFLOWS_TEST_KEY_FILE", "/run/secrets/rf_api_key"))
+        .read_text()
+        .strip()
+    )
+    image = (
+        [_image("dogs"), _image("car")]
+        if case == "batch"
+        else _image("crowd" if case == "pose" else "dogs")
+    )
+    definition = specification(case, version=version)
+    response = requests.post(
+        url + "/workflows/run",
+        json=dict(
+            api_key=key,
+            specification=definition,
+            inputs=dict(image=image),
+            disable_sinks=True,
+        ),
+        timeout=(5, 180),
+        allow_redirects=False,
+    )
+    if response.status_code != 200:
+        raise AssertionError(f"{version}/{case} HTTP {response.status_code}")
+    rows = response.json()["outputs"]
+    assert len(rows) == (2 if case == "batch" else 1)
+    for index, row in enumerate(rows):
+        assert set(row) == {output["name"] for output in definition["outputs"]}
+        if "rendered" in row:
+            import cv2
+            import numpy as np
+
+            data = base64.b64decode(row["rendered"]["value"], validate=True)
+            image = cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_COLOR)
+            original = cv2.imread(
+                str(ASSETS / ("crowd.jpg" if case == "pose" else "dogs.jpg"))
+            )
+            assert image.shape == original.shape
+            assert not np.array_equal(image, original)
+            if case == "grayscale":
+                assert np.array_equal(image[:, :, 0], image[:, :, 1])
+        if case == "focus":
+            assert row["focus"] > 0
+        if case == "contours":
+            assert row["count"] > 0
+        if case == "pose":
+            if version == "2.0":
+                from roboflow_workflows.v2.data.payload_codec import decode_native
+
+                keypoints, boxes = decode_native(row["pose"])
+                assert len(keypoints.class_id) == len(boxes.class_id) > 0
+            else:
+                assert row["pose"]["predictions"]
+        if "detections" in row:
+            pred = row["detections"]
+            if version == "2.0":
+                from roboflow_workflows.v2.data.payload_codec import decode_native
+
+                native = decode_native(pred)
+                ids = native.class_id.tolist()
+                assert native.xyxy.shape == (len(ids), 4)
+                if case in ("segmentation", "masks"):
+                    assert native.mask.shape == (2, 427, 640)
+                    assert native.mask.any()
+            else:
+                ids = [item["class_id"] for item in pred["predictions"]]
+                if case in ("segmentation", "masks"):
+                    assert all(
+                        "rle_mask" in item or "points" in item
+                        for item in pred["predictions"]
+                    )
+            if index == 1:
+                assert ids and ids != [16, 16]
+            else:
+                assert ids == ([] if case == "empty" else [16, 16])
+        if "breeds" in row:
+            assert len(row["breeds"]) == 2
+        for breed in row.get("breeds", []) + ([row["breed"]] if "breed" in row else []):
+            if version == "2.0":
+                from roboflow_workflows.v2.data.payload_codec import decode_native
+
+                native = decode_native(breed)
+                assert native.class_id.item() == native.confidence.argmax().item()
+            else:
+                assert breed["top"]
+    return rows

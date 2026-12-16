@@ -1110,6 +1110,17 @@ class GatewayModelsProvider:
 
         return model
 
+    def task_type(self, model_id: str) -> str:
+        """Resolve the model task used to assemble native workflow batches.
+
+        Args:
+            model_id: Model identifier in the caller's credential scope.
+
+        Returns:
+            Task type of the resolved server route.
+        """
+        return self._route_for(model_id).task_type
+
     def get_class_names(self, model_id: str) -> List[str]:
         return list(self._route_for(model_id).class_names or [])
 

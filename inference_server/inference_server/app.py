@@ -263,6 +263,7 @@ async def _lifespan(app: FastAPI):
     hf_preload_task = None
     watchdog_daemons = []
     pingback_sender = None
+    video_jobs = None
     stream_manager_process = None
     stream_manager_watch = None
     if _cfg.HTTP_API_THREADPOOL_WORKERS is not None:
@@ -307,6 +308,12 @@ async def _lifespan(app: FastAPI):
         app.state.loop = asyncio.get_running_loop()
         app.state.loop_bridge = LoopBridge(app.state.loop)
         app.state.legacy_bridge = LegacyModelBridge(proxy)
+        if _WORKFLOWS_ROUTES_ENABLED and _cfg.ENABLE_WORKFLOWS_V2_VIDEO:
+            from inference_server.workflows.video import VideoJobs
+
+            video_jobs = VideoJobs()
+            await video_jobs.start(app.state)
+            app.state.video_jobs = video_jobs
         pingback_sender = pingback.start_sender()
         active_learning_registration.start()
         app.state.usage_collector = _start_usage_collector()
@@ -367,6 +374,8 @@ async def _lifespan(app: FastAPI):
             if not task.done():
                 task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+        if video_jobs is not None:
+            await video_jobs.close()
         if pingback_sender is not None:
             pingback_sender.stop()
         active_learning_registration.stop()
@@ -708,6 +717,10 @@ if _WORKFLOWS_ROUTES_ENABLED:
     from inference_server.workflows import router as workflows_router
 
     app.include_router(workflows_router.router)
+    if _cfg.ENABLE_WORKFLOWS_V2_VIDEO:
+        from inference_server.workflows import video
+
+        app.include_router(video.router)
 
 if _cfg.ENABLE_BUILDER:
     from inference_server.builder.routes import router as builder_router

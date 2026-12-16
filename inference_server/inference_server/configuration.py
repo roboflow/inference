@@ -763,3 +763,10 @@ REDIS_HOST = os.environ.get("REDIS_HOST")
 REDIS_PORT = get_integer_from_env("REDIS_PORT", default=6379)
 REDIS_SSL = get_boolean_from_env("REDIS_SSL", default=False)
 REDIS_TIMEOUT = get_float_from_env("REDIS_TIMEOUT", default=2.0)
+
+ENABLE_WORKFLOWS_V2 = get_boolean_from_env(
+    "ENABLE_WORKFLOWS_V2", default=False
+) and not (LAMBDA or GCP_SERVERLESS)
+ENABLE_WORKFLOWS_V2_VIDEO = ENABLE_WORKFLOWS_V2 and get_boolean_from_env(
+    "ENABLE_WORKFLOWS_V2_VIDEO", default=False
+)

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Literal, Optional, Tuple, Union
 
 from pydantic import BaseModel, Field
 from roboflow_workflows.execution_engine.entities.workload import (
@@ -40,6 +40,20 @@ logger = logging.getLogger(__name__)
 # Everything else (an explicit third-party model reference) is reported as
 # `unavailable` WITHOUT a call - the inventory entry itself is kept.
 ROBOFLOW_PROVIDER = "roboflow"
+
+
+class V2Workload(BaseModel):
+    """Versioned V2 native discovery report for the workload routes."""
+
+    type: Literal["workflow_introspection_v2"] = Field(
+        default="workflow_introspection_v2", description="Native V2 workload schema."
+    )
+    execution_engine_version: str = Field(
+        default="2.0", description="Workflow definition version."
+    )
+    report: dict = Field(
+        description="Discovered V2 resources, operations, restrictions and steps."
+    )
 
 
 class DescribeWorkloadRequest(BaseModel):
@@ -143,13 +157,21 @@ class RegistryModelMetadataProvider:
 
 def describe_workload(
     definition: dict, api_key: Optional[str]
-) -> WorkflowIntrospection:
+) -> Union[WorkflowIntrospection, V2Workload]:
     """Compile-time workload facts for `definition`.
 
     The api key is used for two things only: the `workflows_core.*` platform
     bindings the compiler needs to inline saved inner workflows, and the
     optional model metadata lookup.
     """
+    if configuration.ENABLE_WORKFLOWS_V2 and definition.get("version") == "2.0":
+        from roboflow_workflows.v2.engine.introspection import discover_workload
+
+        from inference_server.workflows import v2
+
+        plan = v2.prepare(definition)
+        return V2Workload(report=discover_workload(plan).describe())
+
     init_parameters: Dict[str, Any] = {
         "workflows_core.api_key": api_key,
         **host.workflows_platform_bindings(),
