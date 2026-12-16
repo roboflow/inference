@@ -6,6 +6,7 @@ This is the canonical changelog for the `streamvision` package.
 
 ### Changed
 
+- The `webrtc` extra pins `meteorjson==3.13.0` instead of the range `>=3.13.0,<4.0.0`, so a later version of the fork is not installed without a reviewed version bump.
 - A workflow `InferencePipeline` asks the Execution Engine to run a wave of one step on the
   pipeline's inference thread (`ExecutionEngine.init(run_single_step_waves_inline=True)`)
   instead of submitting the step to the engine pool and waiting for it. The engine pool
