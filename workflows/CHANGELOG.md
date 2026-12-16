@@ -18,6 +18,8 @@ for contributor and maintainer responsibilities.
 
 ### Added
 
+- Property Definition v1 accepts an ordered list of selectors in `data` for sequence operations per batch item. Single selectors still pass their values unchanged.
+
 - Add GPT-6.3 Astra to the OpenAI block (`roboflow_core/open_ai@v9`).
 
 ### Execution engine

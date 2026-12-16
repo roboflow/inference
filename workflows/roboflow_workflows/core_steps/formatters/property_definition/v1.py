@@ -1,4 +1,4 @@
-from typing import Any, List, Literal, Optional, Type, Union
+from typing import Annotated, Any, List, Literal, Optional, Type, Union
 
 from pydantic import ConfigDict, Field
 from roboflow_workflows.core_steps.common.query_language.entities.operations import (
@@ -63,6 +63,23 @@ This block extracts specific properties from data by applying a chain of operati
 
 The block uses a flexible operation system that allows extracting virtually any property from workflow data. Operations can be simple (extract a single property) or compound (filter, transform, then extract). This makes the block highly versatile for accessing specific fields from complex data structures without needing custom code.
 
+## Combining step outputs
+
+This step adds a cached total to a count from Data Aggregator.
+
+```json
+{
+    "type": "roboflow_core/property_definition@v1",
+    "name": "total",
+    "data": ["$steps.previous.output", "$steps.frame_count.punches_count"],
+    "operations": [{"type": "NumericSequenceAggregate", "function": "sum"}]
+}
+```
+
+Each batch item has its own ordered list. Use a single selector for a value
+that is already a list. Wrapping that selector in brackets creates a nested
+list. Choose operations compatible with the resolved values.
+
 ## Common Use Cases
 
 - **Property Extraction**: Extract specific fields from model predictions (e.g., extract class names from detections, get confidence scores, extract OCR text, get detection counts), enabling property extraction workflows
@@ -123,12 +140,13 @@ class BlockManifest(WorkflowBlockManifest):
         "PropertyDefinition",
         "PropertyExtraction",
     ]
-    data: Selector() = Field(
-        description="Input data from any workflow step to extract properties from. Can be detections, classifications, OCR results, images, or any other workflow output. The data type determines which operations are applicable. Examples: detection predictions for extracting class names, classification results for extracting predicted class, OCR results for extracting text.",
+    data: Union[Selector(), Annotated[List[Selector()], Field(min_length=1)]] = Field(
+        description="One selector or a non-empty list of selectors. A single selector passes its value unchanged. A list supplies one ordered sequence per batch item, preserving nested values. Choose operations that accept the resulting data type.",
         examples=[
             "$steps.object_detection_model.predictions",
             "$steps.classification_model.top",
             "$steps.ocr_model.text",
+            ["$steps.previous.output", "$steps.frame_count.punches_count"],
         ],
     )
     operations: List[AllOperationsType] = Field(
