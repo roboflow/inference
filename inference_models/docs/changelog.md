@@ -15,6 +15,11 @@
 
 ### Fixed
 
+- RF-DETR `triton-universal-v1` preprocessing allocates its output on the
+  preprocessing CUDA stream. Before, a `uint8` batch could be written to memory that
+  had just been freed on the caller's stream and was still in use there. When batches
+  ran in parallel and the images were decoded on the GPU, some of them returned no
+  detections or wrong ones.
 - RF-DETR Atto, Femto and Pico Torch packages and standalone checkpoints now load
   the learned position grid from the weights when its size differs from the input patch grid.
 - `get_driver_version()` reads the driver version from NVML when
