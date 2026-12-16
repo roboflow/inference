@@ -16,6 +16,10 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Added
+
+- `roboflow_core/decision_model@v1` answers a yes/no, multiple-choice or scoring question with GPT-6 Luna or Gemini Decision 2. A threshold turns the probability of yes into a boolean for Continue If and Expression. Gemini Decision 2 can also evaluate the preceding video from a Video Clip Recorder anchor.
+
 ### Changed
 
 - `WorkflowImageData.numpy_image` is much faster for an image held as a tensor with more than one channel, which is what every block that reads pixels pays once per frame when `ENABLE_TENSOR_DATA_REPRESENTATION` is on. The tensor is now copied to host memory as it is and OpenCV interleaves the colour planes; before, numpy reversed the channels three bytes at a time. In a local measurement with a CPU tensor, a 1920x1920 frame converts in 0.2 ms instead of 7.3 ms. The returned array holds the same bytes as before and is still contiguous, writeable and independent of the tensor. Single-channel images already took a fast path and are unchanged.
