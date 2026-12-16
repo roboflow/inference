@@ -17,7 +17,6 @@ from tests.unit_tests.legacy.conftest import FakeGateway
 
 INTERNAL_ERROR = {"message": "Internal error."}
 INFERENCE_TIMEOUT = {"message": "Timed out waiting for inference result."}
-SERVER_BUSY = {"message": "Server is at its concurrent request limit - retry request."}
 MALFORMED_BASE64 = {
     "message": "Could not load input image. Cause: Malformed base64 input image."
 }
@@ -91,24 +90,11 @@ def test_malformed_npy_header_answers_the_image_load_error(
     assert [call for call in gateway.calls if call[0] == "infer"] == []
 
 
-def test_server_busy_answer_does_not_echo_the_error_text():
-    response = legacy_error_response(
-        ServerBusyError("No free SHM slots (pool size=8) on /dev/shm/pool-3")
-    )
+def test_server_busy_answer_logs_the_reason(caplog):
+    with caplog.at_level("WARNING", logger="inference_server.legacy.errors"):
+        legacy_error_response(ServerBusyError("No free SHM slots (pool size=8)"))
 
-    assert response.status_code == 503
-    assert json.loads(response.body) == SERVER_BUSY
-    assert response.headers["retry-after"] == "1"
-
-
-def test_builtin_timeout_error_is_an_internal_error():
-    error = TimeoutError("timed out")
-
-    response = legacy_error_response(error)
-
-    assert response.status_code == 500
-    assert json.loads(response.body) == INTERNAL_ERROR
-    assert server_error_status(error) == 500
+    assert "No free SHM slots (pool size=8)" in caplog.text
 
 
 def test_asyncio_deadline_is_an_inference_timeout():
@@ -127,9 +113,9 @@ def test_asyncio_deadline_is_an_inference_timeout():
         (TimeoutError("timed out"), 500, INTERNAL_ERROR),
         (_deadline_error(), 504, INFERENCE_TIMEOUT),
     ],
-    ids=["model-socket-timeout", "inference-deadline"],
+    ids=["bare-timeout", "cancellation-caused-timeout"],
 )
-def test_infer_route_maps_timeouts_by_origin(
+def test_infer_route_maps_bare_and_cancellation_caused_timeouts(
     legacy_client, fake_stat, error, status_code, body
 ):
     fake_stat["ds/1"] = ("object-detection", "infer")

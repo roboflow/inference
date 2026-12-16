@@ -204,7 +204,7 @@ def image_dims(
                 shape, _, _ = np.lib.format.read_array_header_2_0(buffer)
         except (ValueError, TypeError, tokenize.TokenError) as error:
             raise image_load_error(not_image_message) from error
-        if len(shape) < 2:
+        if len(shape) < 2 or min(shape[:2]) <= 0:
             raise image_load_error(not_image_message)
         return int(shape[1]), int(shape[0])
     try:
