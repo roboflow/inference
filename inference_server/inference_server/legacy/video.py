@@ -16,6 +16,7 @@ import json
 import os
 import tempfile
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import (
@@ -35,7 +36,6 @@ from typing import (
 import cv2
 import numpy as np
 from fastapi import Response
-from PIL import Image
 
 from inference_server import configuration
 from inference_server.configuration import ALLOW_URL_INPUT, LEGACY_OFFLINE_MODE
@@ -44,7 +44,11 @@ from inference_server.framework.input_parsers.url_fetch import (
     fetch_to_sink,
 )
 from inference_server.legacy.common import _check_url, image_load_error
-from inference_server.legacy.errors import InvalidImageTypeDeclared, LegacyHTTPError
+from inference_server.legacy.errors import (
+    DeadlineExceededError,
+    InvalidImageTypeDeclared,
+    LegacyHTTPError,
+)
 
 T = TypeVar("T")
 
@@ -94,28 +98,39 @@ async def run_video_work(
     function: Callable[..., T],
     *arguments: Any,
     on_cancel: Optional[Callable[[], None]] = None,
+    deadline: Optional[float] = None,
 ) -> T:
     """Run a blocking video call on the video pool and wait for it.
 
     A cancelled caller does not return while the call still runs, because the
     call may hold a file descriptor or a decoder the caller is about to close.
     ``on_cancel`` runs first, so a call that checks for cancellation can stop.
+    A call still queued at ``deadline`` is withdrawn and never runs; one
+    already running is awaited.
 
     Args:
         function: The blocking call.
         *arguments: Its arguments.
         on_cancel: Called once when the caller is cancelled, before waiting.
+        deadline: ``time.monotonic()`` value to stop waiting for a free
+            thread at; ``None`` waits as long as it takes.
 
     Returns:
         What the call returned.
 
     Raises:
         asyncio.CancelledError: The caller was cancelled; the call has ended.
+        DeadlineExceededError: The call was still queued at ``deadline``.
     """
-    work = asyncio.get_running_loop().run_in_executor(
-        video_executor(), function, *arguments
-    )
+    queued = video_executor().submit(function, *arguments)
+    work = asyncio.wrap_future(queued)
     try:
+        if deadline is not None:
+            done, _ = await asyncio.wait(
+                {work}, timeout=max(0.0, deadline - time.monotonic())
+            )
+            if not done and queued.cancel():
+                raise DeadlineExceededError()
         return await asyncio.shield(work)
     except asyncio.CancelledError:
         if on_cancel is not None:
@@ -129,7 +144,9 @@ async def run_video_work(
 
 
 @contextlib.asynccontextmanager
-async def video_source_path(video_type: str, value: str) -> AsyncIterator[str]:
+async def video_source_path(
+    video_type: str, value: str, deadline: Optional[float] = None
+) -> AsyncIterator[str]:
     """Put the clip on disk and yield its path for the length of the request.
 
     A URL runs the address rules of image input and streams into the file
@@ -139,6 +156,8 @@ async def video_source_path(video_type: str, value: str) -> AsyncIterator[str]:
     Args:
         video_type: ``url`` or ``base64``.
         value: The URL, or the base64 text of the clip.
+        deadline: ``time.monotonic()`` value past which a queued decode or
+            write is withdrawn; ``None`` waits as long as it takes.
 
     Yields:
         Path of the temporary file holding the clip.
@@ -162,24 +181,16 @@ async def video_source_path(video_type: str, value: str) -> AsyncIterator[str]:
         if refusal is not None:
             raise _video_fetch_error(refusal)
     else:
-        payload = await run_video_work(_decode_base64_video, value)
+        payload = await run_video_work(_decode_base64_video, value, deadline=deadline)
 
     handle, path = tempfile.mkstemp(suffix=".video")
     try:
-        try:
-            file = os.fdopen(handle, "wb")
-        except BaseException:
-            os.close(handle)
-            raise
-        try:
+        with os.fdopen(handle, "wb") as file:
             if video_type == VIDEO_TYPE_URL:
                 await _stream_url_into(prepared_url, sink=file.write)
             else:
-                await run_video_work(_write_payload, file, payload)
-            file.close()
-            yield path
-        finally:
-            file.close()
+                await run_video_work(_write_payload, file, payload, deadline=deadline)
+        yield path
     finally:
         with contextlib.suppress(OSError):
             Path(path).unlink()
@@ -333,7 +344,6 @@ def read_frame_windows(
     path: str,
     windows: Sequence[Sequence[int]],
     max_frame_side: Optional[int] = None,
-    frame_size: Optional[Tuple[int, int]] = None,
     decode_state: Optional[VideoDecodeState] = None,
     window_end_frames: Optional[Sequence[int]] = None,
     check_cancelled: Optional[Callable[[], None]] = None,
@@ -351,8 +361,6 @@ def read_frame_windows(
         windows: Frame indices of each window, in clip order.
         max_frame_side: Longest side to downscale frames to; ``None`` keeps
             their own size.
-        frame_size: ``(height, width)`` to resize every kept frame to, which
-            replaces ``max_frame_side``; ``None`` leaves the size to it.
         decode_state: Filled with the frames decoded and whether the clip ran
             out of frames.
         window_end_frames: Exclusive source frame each window reaches, which
@@ -397,9 +405,7 @@ def read_frame_windows(
                 break
             state.frame_count = position + 1
             if position in needed:
-                by_index[position] = _to_rgb(
-                    frame=frame, max_side=max_frame_side, size=frame_size
-                )
+                by_index[position] = _to_rgb(frame=frame, max_side=max_frame_side)
             while emitted < len(windows) and last_of[emitted] <= position:
                 if check_cancelled is not None:
                     check_cancelled()
@@ -415,19 +421,7 @@ def read_frame_windows(
         emitted += 1
 
 
-def _to_rgb(
-    frame: np.ndarray,
-    max_side: Optional[int],
-    size: Optional[Tuple[int, int]] = None,
-) -> np.ndarray:
-    if size is not None:
-        rgb = np.ascontiguousarray(frame[:, :, ::-1])
-        if rgb.shape[:2] == tuple(size):
-            return rgb
-        resized = Image.fromarray(rgb).resize(
-            (size[1], size[0]), Image.Resampling.BILINEAR
-        )
-        return np.array(resized)
+def _to_rgb(frame: np.ndarray, max_side: Optional[int]) -> np.ndarray:
     height, width = frame.shape[:2]
     scale = max_side / max(height, width) if max_side and max_side > 0 else 1.0
     if scale < 1.0:

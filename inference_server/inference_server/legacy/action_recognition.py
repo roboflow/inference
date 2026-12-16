@@ -12,7 +12,9 @@ import json
 import math
 import threading
 import time
-from typing import Any, Awaitable, Callable, List, Optional, Sequence, Tuple
+from typing import Any, Awaitable, Callable, List, Optional, Sequence
+
+import numpy as np
 
 from inference_models.models.base.action_recognition import (
     VideoSampling,
@@ -55,9 +57,8 @@ _DISCONNECTED_MESSAGE = "Action-recognition caller disconnected."
 
 
 class _CandidateBudget:
-    def __init__(self, max_candidates: int, max_bytes: int) -> None:
+    def __init__(self, max_candidates: int) -> None:
         self._max_candidates = max_candidates
-        self._max_bytes = max_bytes
         self._count = 0
         self._bytes = 2
 
@@ -73,18 +74,31 @@ class _CandidateBudget:
 
     def add(self, candidates: Sequence[ActionRecognitionPrediction]) -> None:
         for candidate in candidates:
-            self.check_count(1)
             self._count += 1
             self._bytes += len(json.dumps(candidate.model_dump(mode="json"))) + 2
-            if self._bytes > self._max_bytes:
-                raise LegacyHTTPError(
-                    413,
-                    f"Action-recognition response exceeds the limit of "
-                    f"{self._max_bytes} bytes. Use fewer classes or disable "
-                    "include_candidates. The server administrator can raise "
-                    "MAX_ACTION_RECOGNITION_RESPONSE_BYTES. No partial results "
-                    "were returned.",
-                )
+            ensure_action_recognition_response_fits(self._bytes)
+
+
+def ensure_action_recognition_response_fits(size: int) -> None:
+    """Refuse an action-recognition response over the configured byte limit.
+
+    Args:
+        size: Bytes of the serialized response, or of the part counted so far.
+
+    Raises:
+        LegacyHTTPError: 413 when ``size`` exceeds
+            ``MAX_ACTION_RECOGNITION_RESPONSE_BYTES``.
+    """
+    if size <= MAX_ACTION_RECOGNITION_RESPONSE_BYTES:
+        return
+
+    raise LegacyHTTPError(
+        413,
+        f"Action-recognition response exceeds the limit of "
+        f"{MAX_ACTION_RECOGNITION_RESPONSE_BYTES} bytes. Use fewer classes or "
+        "disable include_candidates. The server administrator can raise "
+        "MAX_ACTION_RECOGNITION_RESPONSE_BYTES. No partial results were returned.",
+    )
 
 
 class _WorkStopped(Exception):
@@ -99,7 +113,7 @@ class _ProcessingControl:
     ) -> None:
         if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
             raise ValueError("Video processing timeout must be positive and finite")
-        self._deadline = time.monotonic() + timeout_seconds
+        self.deadline = time.monotonic() + timeout_seconds
         self._is_disconnected = is_disconnected
         self._stopped = threading.Event()
         self._disconnected = threading.Event()
@@ -119,7 +133,7 @@ class _ProcessingControl:
             self._raise_if_over()
 
     def _raise_if_over(self) -> None:
-        if time.monotonic() >= self._deadline:
+        if time.monotonic() >= self.deadline:
             raise DeadlineExceededError()
         if self._disconnected.is_set():
             raise LegacyHTTPError(499, _DISCONNECTED_MESSAGE)
@@ -212,7 +226,8 @@ async def classify_video(
         include_candidates: Also return every scored span before the
             threshold. A numeric ``confidence`` is applied locally to the same
             call; otherwise this route cannot resolve the model's default
-            thresholds, so each window costs a second model call.
+            thresholds, so each window costs a second model call; only
+            the first is recorded as usage.
         model_monitoring: False when the request opted out of model monitoring.
         is_disconnected: Reports whether the caller has gone away.
 
@@ -224,8 +239,7 @@ async def classify_video(
     Raises:
         LegacyHTTPError: 400 for a clip that cannot be fetched or decoded, 413
             for one over the size or duration cap or candidates over the
-            configured limits, 499 when the caller disconnected, 500 for a
-            model confidence outside 0 to 1.
+            configured limits, 499 when the caller disconnected.
         DeadlineExceededError: The processing time budget ran out.
     """
     sampling = (
@@ -241,13 +255,15 @@ async def classify_video(
     candidates: Optional[List[ActionRecognitionPrediction]] = (
         [] if include_candidates and route.supports_confidence else None
     )
-    budget = _CandidateBudget(
-        MAX_ACTION_RECOGNITION_CANDIDATES, MAX_ACTION_RECOGNITION_RESPONSE_BYTES
-    )
+    budget = _CandidateBudget(MAX_ACTION_RECOGNITION_CANDIDATES)
     windows_classified = 0
-    async with control.watching(), video_source_path(video_type, video_value) as path:
+    async with control.watching(), video_source_path(
+        video_type, video_value, deadline=control.deadline
+    ) as path:
         await control.check()
-        source_fps, frame_count = await run_video_work(probe_video, path)
+        source_fps, frame_count = await run_video_work(
+            probe_video, path, deadline=control.deadline
+        )
         ensure_clip_fits_the_duration_cap(frame_count=frame_count, fps=source_fps)
         windows = plan_windows(
             frame_count=frame_count, source_fps=source_fps, sampling=sampling
@@ -272,7 +288,6 @@ async def classify_video(
             path,
             windows=[window.frame_indices for window in windows],
             max_frame_side=effective_max_frame_side(sampling),
-            frame_size=_frame_size(route, sampling),
             decode_state=decode_state,
             window_end_frames=window_limits,
             check_cancelled=control.check_in_thread,
@@ -281,8 +296,12 @@ async def classify_video(
             for window, planned_limit in zip(windows, window_limits):
                 await control.check()
                 frames = await run_video_work(
-                    next, window_frames, on_cancel=control.stop
+                    next,
+                    window_frames,
+                    on_cancel=control.stop,
+                    deadline=control.deadline,
                 )
+                await control.check()
                 if len(frames) < max(1, sampling.min_frames):
                     continue
 
@@ -320,9 +339,9 @@ async def classify_video(
                     )
                     await control.check()
                     budget.check_count(len(every_segment))
-                    first = len(candidates)
                     await asyncio.to_thread(
-                        merge_window_segments,
+                        _collect_candidates,
+                        budget,
                         timeline=candidates,
                         frame_numbers=frame_numbers,
                         segments=every_segment,
@@ -330,24 +349,26 @@ async def classify_video(
                         stride=sample_stride,
                         frame_limit=window_frame_limit,
                         sample_stride=sample_stride,
-                        merge=False,
                     )
-                    budget.add(candidates[first:])
                 if candidates is not None and _is_numeric(confidence):
+                    threshold = np.float32(confidence)
                     segments = [
                         segment
                         for segment in every_segment
-                        if (getattr(segment, "confidence", None) or 0.0) >= confidence
+                        if np.float32(getattr(segment, "confidence", None) or 0.0)
+                        >= threshold
                     ]
                 else:
                     if confidence is not None:
                         params["confidence"] = confidence
+                    await control.check()
                     segments = await bridge.infer_params_only(
                         route,
                         api_key,
                         ACTION_RECOGNITION_ACTION,
                         params,
                         model_monitoring=model_monitoring,
+                        record=candidates is None,
                     )
                     await control.check()
                 # Off the event loop: a low confidence threshold can return one
@@ -391,15 +412,12 @@ def _span_semantics(route: Route) -> str:
     return "class_union" if names & _CLASS_UNION_MODEL_CLASSES else "instances"
 
 
-def _frame_size(route: Route, sampling: VideoSampling) -> Optional[Tuple[int, int]]:
-    if (
-        sampling.max_frame_side is None
-        and sampling.max_frames is not None
-        and route.input_height
-        and route.input_width
-    ):
-        return route.input_height, route.input_width
-    return None
+def _collect_candidates(
+    budget: _CandidateBudget, timeline: List[ActionRecognitionPrediction], **arguments
+) -> None:
+    first = len(timeline)
+    merge_window_segments(timeline=timeline, merge=False, **arguments)
+    budget.add(timeline[first:])
 
 
 def merge_window_segments(
@@ -434,9 +452,6 @@ def merge_window_segments(
         sample_stride: Source frames one sample stands for, which maps
             half-open spans; ``stride`` when ``None``.
         merge: Union overlapping ranges instead of appending each segment.
-
-    Raises:
-        LegacyHTTPError: 500 when a segment carries a confidence outside 0 to 1.
     """
     sample_count = len(frame_numbers)
     if sample_count == 0:
@@ -483,18 +498,9 @@ def merge_window_segments(
             end_frame_idx=end_frame,
             class_name=class_name,
             class_id=class_ids.get(class_name, -1),
-            confidence=_checked_confidence(getattr(segment, "confidence", None)),
+            confidence=getattr(segment, "confidence", None),
         )
         if merge:
             merge_segment(timeline=timeline, segment=prediction, stride=merge_stride)
         else:
             timeline.append(prediction)
-
-
-def _checked_confidence(confidence: Optional[float]) -> Optional[float]:
-    if confidence is None or 0.0 <= confidence <= 1.0:
-        return confidence
-
-    raise LegacyHTTPError(
-        500, f"Model returned a confidence of {confidence}, outside the range 0 to 1."
-    )

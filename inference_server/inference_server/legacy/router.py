@@ -37,6 +37,7 @@ from inference_server.hosted.common import service_secret_is_valid
 from inference_server.legacy.action_recognition import (
     ACTION_RECOGNITION_TASK,
     classify_video,
+    ensure_action_recognition_response_fits,
     ensure_action_recognition_route,
 )
 from inference_server.legacy.active_learning_registration import (
@@ -1158,7 +1159,8 @@ async def _classify_and_repack(
     response.inference_id = inference_request.id
     response.resolved_model = resolved_model_for(route)
     pingback.record_inference(route.registry_id, inference_request, response)
-    http_response = orjson_response(response)
+    http_response = await asyncio.to_thread(orjson_response, response)
+    ensure_action_recognition_response_fits(len(http_response.body))
 
     return http_response
 
@@ -1298,6 +1300,10 @@ async def legacy_infer_from_request(
             "fine-tuned model's classes to report."
         ),
     ),
+    include_candidates: bool = Query(
+        False,
+        description="Action recognition only: return raw scored candidates",
+    ),
     labels: Optional[bool] = Query(
         False,
         description="If true, labels will be include in any inference visualization.",
@@ -1404,6 +1410,7 @@ async def legacy_infer_from_request(
                 ),
                 class_filter=_parse_legacy_class_filter(class_filter),
                 confidence=confidence if "confidence" in request.query_params else None,
+                include_candidates=include_candidates,
             )
         except ValidationError as error:
             raise LegacyHTTPError(400, str(error)) from error

@@ -76,11 +76,13 @@ class FakeBridge:
     def __init__(self, segments):
         self._segments = segments
         self.calls = []
+        self.records = []
 
     async def infer_params_only(
-        self, route, api_key, action, params, *, model_monitoring=True
+        self, route, api_key, action, params, *, model_monitoring=True, record=True
     ):
         self.calls.append((action, params))
+        self.records.append(record)
         if callable(self._segments):
             return self._segments(action, params)
         return self._segments

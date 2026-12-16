@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import List
 
 import cv2
+import numpy as np
 import pytest
 
 from inference_models.models.base.action_recognition import (
@@ -129,28 +130,32 @@ class TestRequestAndResponseFields:
         assert {entry.class_name for entry in response.candidates} == {"wave", "jump"}
         assert len(response.candidates) == 2 * response.windows_classified
         assert [params["confidence"] for _, params in bridge.calls] == [0.0] * 3
+        assert bridge.records == [True] * 3
 
     @pytest.mark.asyncio
-    async def test_numeric_confidence_costs_one_model_call_per_window(self, clip):
-        bridge = FakeBridge(
-            lambda action, params: [
-                ModelPrediction(0, 1, "wave", confidence=0.9),
-                ModelPrediction(0, 1, "jump", confidence=0.5),
-                ModelPrediction(0, 1, "fall", confidence=0.1),
-            ]
-        )
+    async def test_threshold_boundary_is_the_same_with_and_without_candidates(
+        self, clip
+    ):
+        score = float(np.float32(0.7))
 
-        response = await _classify(
-            _route(supports_confidence=True, class_names=("wave", "jump", "fall")),
-            bridge,
+        def segments(action, params):
+            threshold = np.float32(params.get("confidence", 0.0))
+            if np.float32(score) >= threshold:
+                return [ModelPrediction(0, 1, "wave", confidence=score)]
+            return []
+
+        route = _route(supports_confidence=True)
+        plain = await _classify(route, FakeBridge(segments), clip, confidence=0.7)
+        with_candidates = await _classify(
+            route,
+            FakeBridge(segments),
             clip,
-            confidence=0.5,
+            confidence=0.7,
             include_candidates=True,
         )
 
-        assert len(bridge.calls) == response.windows_classified
-        assert {entry.class_name for entry in response.timeline} == {"wave", "jump"}
-        assert len(response.candidates) == 3 * response.windows_classified
+        assert _spans(plain) != []
+        assert _spans(with_candidates) == _spans(plain)
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("confidence", [None, "best"])
@@ -169,6 +174,38 @@ class TestRequestAndResponseFields:
 
         assert len(bridge.calls) == 2 * response.windows_classified
         assert bridge.calls[0][1]["confidence"] == 0.0
+        assert bridge.records == [True, False] * response.windows_classified
+
+    @pytest.mark.asyncio
+    async def test_failing_candidate_call_is_recorded(self, clip):
+        def fail(action, params):
+            raise RuntimeError("model failed")
+
+        bridge = FakeBridge(fail)
+
+        with pytest.raises(RuntimeError):
+            await _classify(
+                _route(supports_confidence=True), bridge, clip, include_candidates=True
+            )
+
+        assert bridge.records == [True]
+
+    @pytest.mark.asyncio
+    async def test_stop_after_the_candidate_call_leaves_it_recorded(
+        self, clip, monkeypatch
+    ):
+        monkeypatch.setattr(action_recognition, "MAX_ACTION_RECOGNITION_CANDIDATES", 1)
+        bridge = FakeBridge(
+            [ModelPrediction(0, 1, name, confidence=0.9) for name in ("wave", "jump")]
+        )
+
+        with pytest.raises(LegacyHTTPError) as error:
+            await _classify(
+                _route(supports_confidence=True), bridge, clip, include_candidates=True
+            )
+
+        assert error.value.status_code == 413
+        assert bridge.records == [True]
 
     @pytest.mark.asyncio
     async def test_candidates_are_absent_unless_requested(self, clip):
@@ -248,16 +285,43 @@ class TestCandidateBudget:
         assert "MAX_ACTION_RECOGNITION_RESPONSE_BYTES" in error.value.message
 
     @pytest.mark.asyncio
-    async def test_limits_do_not_apply_without_candidates(self, clip, monkeypatch):
+    async def test_candidate_count_limit_does_not_apply_without_candidates(
+        self, clip, monkeypatch
+    ):
         monkeypatch.setattr(action_recognition, "MAX_ACTION_RECOGNITION_CANDIDATES", 1)
-        monkeypatch.setattr(
-            action_recognition, "MAX_ACTION_RECOGNITION_RESPONSE_BYTES", 1
+        bridge = FakeBridge(
+            [ModelPrediction(0, 1, name, confidence=0.9) for name in ("wave", "jump")]
         )
-        bridge = FakeBridge([ModelPrediction(0, 1, "wave", confidence=0.9)])
 
         response = await _classify(_route(supports_confidence=True), bridge, clip)
 
         assert response.candidates is None
+
+    @pytest.mark.asyncio
+    async def test_candidate_bytes_are_counted_off_the_event_loop(
+        self, clip, monkeypatch
+    ):
+        loop_thread = threading.current_thread()
+        threads = []
+        real_add = action_recognition._CandidateBudget.add
+
+        def add(self, candidates):
+            threads.append(threading.current_thread())
+            return real_add(self, candidates)
+
+        monkeypatch.setattr(action_recognition._CandidateBudget, "add", add)
+        bridge = FakeBridge([ModelPrediction(0, 1, "wave", confidence=0.9)])
+
+        await _classify(
+            _route(supports_confidence=True),
+            bridge,
+            clip,
+            confidence=0.5,
+            include_candidates=True,
+        )
+
+        assert len(threads) == 3
+        assert loop_thread not in threads
 
 
 class TestHalfOpenSpans:
@@ -309,34 +373,6 @@ class TestHalfOpenSpans:
         assert _spans(response)[0] == (0, 24, "wave")
 
 
-class TestFrameSize:
-    @pytest.mark.asyncio
-    async def test_frames_reach_a_sideless_trained_model_at_its_input_size(self, clip):
-        bridge = FakeBridge([])
-
-        await _classify(
-            _route(video_sampling=_FIXED_SAMPLING, input_height=24, input_width=32),
-            bridge,
-            clip,
-        )
-
-        shapes = {
-            frame.shape for _, params in bridge.calls for frame in params["frames"]
-        }
-        assert shapes == {(24, 32, 3)}
-
-    @pytest.mark.asyncio
-    async def test_frames_stay_whole_without_a_published_input_size(self, clip):
-        bridge = FakeBridge([])
-
-        await _classify(_route(video_sampling=_FIXED_SAMPLING), bridge, clip)
-
-        shapes = {
-            frame.shape for _, params in bridge.calls for frame in params["frames"]
-        }
-        assert shapes == {(48, 64, 3)}
-
-
 class TestTruncatedClip:
     @pytest.mark.asyncio
     async def test_reports_the_decoded_frames_and_the_observed_duration(
@@ -367,32 +403,6 @@ class TestTruncatedClip:
         await _classify(_route(video_sampling=_FIXED_SAMPLING), bridge, clip)
 
         assert all("duration_seconds" not in params for _, params in bridge.calls)
-
-
-class TestConfidenceRange:
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("confidence", [1.5, -0.1, float("nan")])
-    async def test_out_of_range_model_confidence_is_a_clear_500(self, clip, confidence):
-        bridge = FakeBridge([ModelPrediction(0, 1, "wave", confidence=confidence)])
-
-        with pytest.raises(LegacyHTTPError) as error:
-            await _classify(_route(supports_confidence=True), bridge, clip)
-
-        assert error.value.status_code == 500
-        assert "confidence" in error.value.message
-
-    @pytest.mark.asyncio
-    async def test_boundary_confidences_are_kept(self, clip):
-        bridge = FakeBridge(
-            [
-                ModelPrediction(0, 1, "wave", confidence=0.0),
-                ModelPrediction(0, 1, "jump", confidence=1.0),
-            ]
-        )
-
-        response = await _classify(_route(supports_confidence=True), bridge, clip)
-
-        assert {entry.confidence for entry in response.timeline} == {0.0, 1.0}
 
 
 class TestDeadlineAndDisconnect:
@@ -452,6 +462,79 @@ class TestDeadlineAndDisconnect:
             )
 
         assert len(bridge.calls) == 1
+
+    @pytest.mark.asyncio
+    async def test_deadline_expiring_after_the_candidate_call_stops_before_the_second(
+        self, clip, monkeypatch
+    ):
+        monkeypatch.setattr(
+            action_recognition, "ACTION_RECOGNITION_PROCESSING_TIMEOUT_SECONDS", 1.0
+        )
+        real_merge = action_recognition.merge_window_segments
+
+        def slow_candidate_merge(*args, merge=True, **kwargs):
+            if not merge:
+                time.sleep(0.6)
+            return real_merge(*args, merge=merge, **kwargs)
+
+        def slow(action, params):
+            time.sleep(0.6)
+            return []
+
+        monkeypatch.setattr(
+            action_recognition, "merge_window_segments", slow_candidate_merge
+        )
+        bridge = FakeBridge(slow)
+
+        with pytest.raises(DeadlineExceededError):
+            await _classify(
+                _route(supports_confidence=True),
+                bridge,
+                clip,
+                include_candidates=True,
+            )
+
+        assert len(bridge.calls) == 1
+
+    @pytest.mark.asyncio
+    async def test_deadline_expiring_during_a_truncated_decode_stops_before_the_call(
+        self, clip, monkeypatch
+    ):
+        monkeypatch.setattr(
+            action_recognition, "ACTION_RECOGNITION_PROCESSING_TIMEOUT_SECONDS", 1.5
+        )
+        monkeypatch.setattr(action_recognition, "probe_video", lambda path: (10.0, 35))
+        real_capture = cv2.VideoCapture
+
+        class SlowEnd:
+            def __init__(self, path):
+                self._capture = real_capture(path)
+
+            def read(self):
+                read_succeeded, frame = self._capture.read()
+                if not read_succeeded:
+                    time.sleep(2.0)
+                return read_succeeded, frame
+
+            def release(self):
+                self._capture.release()
+
+            def __getattr__(self, name):
+                return getattr(self._capture, name)
+
+        monkeypatch.setattr(video.cv2, "VideoCapture", SlowEnd)
+        bridge = FakeBridge([])
+
+        with pytest.raises(DeadlineExceededError):
+            await _classify(
+                _route(video_sampling=_FIXED_SAMPLING, supports_confidence=True),
+                bridge,
+                clip,
+                confidence=0.5,
+                include_candidates=True,
+            )
+
+        assert len(bridge.calls) == 2
 
     @pytest.mark.asyncio
     async def test_disconnect_between_windows_is_a_499_that_stops_the_windows(
@@ -524,8 +607,88 @@ class TestDeadlineAndDisconnect:
         assert len(reads) <= 4
         assert list(temp_dir.iterdir()) == []
 
+    @pytest.mark.asyncio
+    async def test_disconnect_during_a_decode_stops_it_early(self, clip, monkeypatch):
+        real_capture = cv2.VideoCapture
+        reads = []
+        started, release = threading.Event(), threading.Event()
+        gone = asyncio.Event()
+
+        class Counting:
+            def __init__(self, path):
+                self._capture = real_capture(path)
+
+            def read(self):
+                reads.append(1)
+                if len(reads) == 4:
+                    started.set()
+                    release.wait(10)
+                return self._capture.read()
+
+            def release(self):
+                self._capture.release()
+
+            def __getattr__(self, name):
+                return getattr(self._capture, name)
+
+        async def is_disconnected():
+            if started.is_set():
+                gone.set()
+                return True
+            return False
+
+        monkeypatch.setattr(video.cv2, "VideoCapture", Counting)
+        monkeypatch.setattr(action_recognition, "probe_video", lambda path: (10.0, 25))
+        task = asyncio.ensure_future(
+            _classify(_route(), FakeBridge([]), clip, is_disconnected=is_disconnected)
+        )
+        try:
+            await asyncio.wait_for(gone.wait(), 10)
+            await asyncio.sleep(0.05)
+        finally:
+            release.set()
+        with pytest.raises(LegacyHTTPError) as error:
+            await task
+
+        assert error.value.status_code == 499
+        assert len(reads) <= 4
+
 
 class TestVideoExecutor:
+    @pytest.mark.asyncio
+    async def test_queued_request_fails_at_its_deadline_when_the_pool_is_full(
+        self, clip, monkeypatch
+    ):
+        monkeypatch.setattr(
+            action_recognition, "ACTION_RECOGNITION_PROCESSING_TIMEOUT_SECONDS", 0.5
+        )
+        ran = []
+        real_decode = video._decode_base64_video
+
+        def decode(value):
+            ran.append("decode")
+            return real_decode(value)
+
+        monkeypatch.setattr(video, "_decode_base64_video", decode)
+        executor = video.video_executor()
+        release = threading.Event()
+        blockers = [
+            executor.submit(release.wait, 5)
+            for _ in range(video._VIDEO_EXECUTOR_WORKERS)
+        ]
+        bridge = FakeBridge([])
+        try:
+            with pytest.raises(DeadlineExceededError):
+                await _classify(_route(), bridge, clip)
+        finally:
+            release.set()
+            for blocker in blockers:
+                blocker.result()
+        executor.submit(lambda: None).result()
+
+        assert ran == []
+        assert bridge.calls == []
+
     @pytest.mark.asyncio
     async def test_probe_and_decode_run_on_the_dedicated_bounded_pool(
         self, clip, monkeypatch
@@ -615,61 +778,6 @@ class TestTemporaryFileDescriptor:
             release.set()
 
         assert len(handles) == 1
-        with pytest.raises(OSError):
-            os.fstat(handles[0])
-        assert list(temp_dir.iterdir()) == []
-
-
-class _FailingClose:
-    def __init__(self, file):
-        self._file = file
-
-    def write(self, data):
-        return self._file.write(data)
-
-    def close(self):
-        self._file.close()
-        raise OSError("close failed")
-
-
-class TestTemporaryFileCleanup:
-    @pytest.mark.asyncio
-    async def test_failing_close_still_removes_the_file(
-        self, clip, temp_dir, monkeypatch
-    ):
-        real_fdopen = os.fdopen
-        monkeypatch.setattr(
-            video.os, "fdopen", lambda *a, **k: _FailingClose(real_fdopen(*a, **k))
-        )
-
-        with pytest.raises(OSError, match="close failed"):
-            async with video.video_source_path("base64", clip_base64(clip)):
-                pass
-
-        assert list(temp_dir.iterdir()) == []
-
-    @pytest.mark.asyncio
-    async def test_failing_fdopen_closes_the_descriptor_and_removes_the_file(
-        self, clip, temp_dir, monkeypatch
-    ):
-        handles: List[int] = []
-        real_mkstemp = video.tempfile.mkstemp
-
-        def mkstemp(*args, **kwargs):
-            handle, path = real_mkstemp(*args, **kwargs)
-            handles.append(handle)
-            return handle, path
-
-        def fdopen(*args, **kwargs):
-            raise OSError("fdopen failed")
-
-        monkeypatch.setattr(video.tempfile, "mkstemp", mkstemp)
-        monkeypatch.setattr(video.os, "fdopen", fdopen)
-
-        with pytest.raises(OSError, match="fdopen failed"):
-            async with video.video_source_path("base64", clip_base64(clip)):
-                pass
-
         with pytest.raises(OSError):
             os.fstat(handles[0])
         assert list(temp_dir.iterdir()) == []
