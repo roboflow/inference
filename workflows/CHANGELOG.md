@@ -16,6 +16,10 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+## `0.7.0`
+
+Bundled execution engine: `1.21.0`.
+
 ### Added
 
 - Add GPT-6.3 Astra to the OpenAI block (`roboflow_core/open_ai@v9`).
