@@ -3,6 +3,7 @@
 import base64
 import io
 import json
+from contextlib import closing
 from datetime import datetime, timedelta
 from unittest.mock import Mock, patch
 
@@ -44,26 +45,19 @@ def _engine(
     after=(),
     **init,
 ):
-    return ExecutionEngine.init(
+    fields = {name: f"$steps.check.{name}" for name in outputs}
+    if after:
+        fields["routed"] = "$steps.route.output"
+
+    engine = ExecutionEngine.init(
         workflow_definition={
             "version": "1.0",
             "inputs": [{"type": "WorkflowImage", "name": "image"}],
             "steps": [*before, step, *after],
             "outputs": [
-                {"type": "JsonField", "name": name, "selector": f"$steps.check.{name}"}
-                for name in outputs
-            ]
-            + (
-                [
-                    {
-                        "type": "JsonField",
-                        "name": "routed",
-                        "selector": "$steps.route.output",
-                    }
-                ]
-                if after
-                else []
-            ),
+                {"type": "JsonField", "name": name, "selector": selector}
+                for name, selector in fields.items()
+            ],
         },
         init_parameters={
             "workflows_core.api_key": "rf-test",
@@ -71,6 +65,8 @@ def _engine(
             **init,
         },
     )
+
+    return closing(engine)
 
 
 @pytest.mark.parametrize("model", ["gpt-6-luna", GEMINI])
@@ -106,7 +102,7 @@ def test_predicate_controls_branch_per_image_at_threshold(model):
         }
 
     client.post_mock.side_effect = respond
-    engine = _engine(
+    with _engine(
         client,
         step={**STEP, "model_version": model, "threshold": 0.8, "context": {"line": 5}},
         outputs=("decision", "probability", "input_tokens", "output_tokens"),
@@ -137,11 +133,8 @@ def test_predicate_controls_branch_per_image_at_threshold(model):
                 "operations": [],
             },
         ],
-    )
-    try:
+    ) as engine:
         results = engine.run(runtime_parameters={"image": [IMAGE, 255 - IMAGE]})
-    finally:
-        engine.close()
 
     assert results == [
         {
@@ -192,7 +185,7 @@ def test_choice_and_score_share_outputs_across_models(model, kind):
     expected.update(
         {"choice": "severe", "probability": 0.8} if kind == "choice" else {"score": 0.8}
     )
-    engine = _engine(
+    with _engine(
         client,
         step={
             **STEP,
@@ -201,11 +194,8 @@ def test_choice_and_score_share_outputs_across_models(model, kind):
             "options": options,
         },
         outputs=tuple(expected),
-    )
-    try:
+    ) as engine:
         assert engine.run(runtime_parameters={"image": [IMAGE]}) == [expected]
-    finally:
-        engine.close()
     questions = client.posts[0]["payload"]["questions"]
     if model == GEMINI:
         assert questions["result"]["criteria"] == (
@@ -232,7 +222,7 @@ def test_choice_routes_to_the_matching_switch_case(choice):
             }
         }
     )
-    engine = _engine(
+    with _engine(
         client,
         step={
             **STEP,
@@ -255,13 +245,10 @@ def test_choice_routes_to_the_matching_switch_case(choice):
                 "operations": [],
             },
         ],
-    )
-    try:
+    ) as engine:
         assert engine.run(runtime_parameters={"image": [IMAGE]}) == [
             {"choice": choice, "routed": "severe" if choice == "severe" else None}
         ]
-    finally:
-        engine.close()
 
 
 @pytest.mark.parametrize(
@@ -275,13 +262,15 @@ def test_choice_routes_to_the_matching_switch_case(choice):
     ],
 )
 def test_refusal_or_invalid_probability_is_not_false(answer):
-    engine = _engine(RecordingPlatformClient(post_response={"answers": [answer]}))
-    try:
+    client = RecordingPlatformClient(
+        post_response={"answers": [answer], "usage": {"input_tokens": 23}}
+    )
+    with _engine(
+        client, outputs=("decision", "error_status", "input_tokens")
+    ) as engine:
         assert engine.run(runtime_parameters={"image": [IMAGE]}) == [
-            {"decision": None, "error_status": True}
+            {"decision": None, "error_status": True, "input_tokens": 23}
         ]
-    finally:
-        engine.close()
 
 
 @pytest.mark.parametrize(
@@ -296,7 +285,7 @@ def test_refusal_or_invalid_probability_is_not_false(answer):
 def test_incomplete_or_invalid_distribution_is_an_error(answer):
     client = RecordingPlatformClient(post_response={"answers": {"result": answer}})
     kind = answer["type"]
-    engine = _engine(
+    with _engine(
         client,
         step={
             **STEP,
@@ -305,13 +294,10 @@ def test_incomplete_or_invalid_distribution_is_an_error(answer):
             "options": ["a", "b"],
         },
         outputs=(kind, "probabilities", "error_status"),
-    )
-    try:
+    ) as engine:
         assert engine.run(runtime_parameters={"image": [IMAGE]}) == [
             {kind: None, "probabilities": None, "error_status": True}
         ]
-    finally:
-        engine.close()
 
 
 @patch(
@@ -323,13 +309,10 @@ def test_direct_openai_uses_decisions_sdk_without_managed_proxy(get_client):
         "answers": [{"type": "predicate", "probability": 0.5}]
     }
     client = RecordingPlatformClient()
-    engine = _engine(client, step={**STEP, "api_key": "sk-test"})
-    try:
+    with _engine(client, step={**STEP, "api_key": "sk-test"}) as engine:
         assert engine.run(runtime_parameters={"image": [IMAGE]}) == [
             {"decision": True, "error_status": False}
         ]
-    finally:
-        engine.close()
 
     get_client.assert_called_once_with("sk-test")
     assert sdk.decisions.create.call_args.kwargs["model"] == "gpt-6-luna"
@@ -348,15 +331,12 @@ def test_gemini_direct_key_stays_out_of_url_and_payload(requests_mock):
         "https://generativelanguage.googleapis.com/v1beta/decisions",
         json={"answers": {"result": {"type": "noul", "noul": 0.99}}},
     )
-    engine = _engine(
+    with _engine(
         client, step={**STEP, "model_version": GEMINI, "api_key": "direct-test-key"}
-    )
-    try:
+    ) as engine:
         assert engine.run(runtime_parameters={"image": [IMAGE]}) == [
             {"decision": True, "error_status": False}
         ]
-    finally:
-        engine.close()
     assert not client.posts
     assert upstream.last_request.headers["x-goog-api-key"] == "direct-test-key"
     assert (
@@ -412,7 +392,7 @@ def test_recorded_mp4_reaches_gemini_without_waiting_for_a_future_frame(
     client = RecordingPlatformClient(
         post_response={"answers": {"result": {"type": "noul", "noul": 0.9}}}
     )
-    engine = _engine(
+    with _engine(
         client,
         step={**STEP, "model_version": GEMINI, "media": "$steps.recorder.anchor"},
         before=[
@@ -431,9 +411,8 @@ def test_recorded_mp4_reaches_gemini_without_waiting_for_a_future_frame(
             },
         ],
         **{"workflows_core.host_manages_block_lifecycle": True},
-    )
-    start = datetime.now()
-    try:
+    ) as engine:
+        start = datetime.now()
         for index in range(3):
             result = engine.run(
                 runtime_parameters={
@@ -461,8 +440,6 @@ def test_recorded_mp4_reaches_gemini_without_waiting_for_a_future_frame(
             elif index == 1:
                 assert result == [{"decision": None, "error_status": None}]
                 assert not client.posts
-    finally:
-        engine.close()
 
     if not enabled:
         assert not client.posts

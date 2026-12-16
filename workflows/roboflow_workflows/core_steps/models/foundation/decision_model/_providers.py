@@ -1,7 +1,6 @@
 """Translate a single Workflow question to provider requests and typed answers."""
 
 import base64
-import math
 from dataclasses import dataclass, field
 from typing import Any, Callable, Literal
 
@@ -44,7 +43,13 @@ class _Request:
     platform_client: RoboflowPlatformClient
 
 
-def _openai(media: Media, *, request: _Request, context: str | None) -> Any:
+@dataclass(frozen=True)
+class _Response:
+    answer: dict | None = None
+    usage: tuple[int | None, int | None] = (None, None)
+
+
+def _openai(media: Media, *, request: _Request, context: str | None) -> _Response:
     if isinstance(media, ClipAnchor):
         raise ValueError(
             "Video clips require a video decision model such as Gemini Decision 2."
@@ -69,14 +74,49 @@ def _openai(media: Media, *, request: _Request, context: str | None) -> Any:
         model_version=request.model,
     )
 
-    return response
+    if not isinstance(response, dict):
+        return _Response()
+
+    return _Response(
+        answer=_openai_answer(response.get("answers")),
+        usage=parse_responses_api_usage(response.get("usage")),
+    )
 
 
-def _gemini(media: Media, *, request: _Request, context: str | None) -> Any:
+def _openai_answer(answers: Any) -> dict | None:
+    if (
+        not isinstance(answers, list)
+        or len(answers) != 1
+        or not isinstance(answers[0], dict)
+    ):
+        return None
+
+    answer = answers[0]
+    if answer.get("type") not in ("choice", "score"):
+        return answer
+
+    key = "value" if answer["type"] == "choice" else "label"
+    entries = answer.get("probabilities")
+    if not isinstance(entries, list):
+        return None
+
+    probabilities = {}
+    for entry in entries:
+        label = entry.get(key) if isinstance(entry, dict) else None
+        if not isinstance(label, str) or label in probabilities:
+            return None
+
+        probabilities[label] = entry.get("probability")
+
+    return {**answer, "probabilities": probabilities}
+
+
+# https://aistudio.google.com/docs/decisions-api
+def _gemini(media: Media, *, request: _Request, context: str | None) -> _Response:
     if isinstance(media, ClipAnchor):
         data = _read_clip(media)
         if data is None:
-            return None
+            return _Response()
 
         kind, mime = "video", "video/mp4"
     else:
@@ -132,92 +172,63 @@ def _gemini(media: Media, *, request: _Request, context: str | None) -> Any:
         result.raise_for_status()
         response = result.json()
 
-    return response
+    if not isinstance(response, dict):
+        return _Response()
+
+    usage = response.get("usage")
+    if not isinstance(usage, dict):
+        usage = {}
+
+    return _Response(
+        answer=_gemini_answer(response.get("answers"), request.options),
+        usage=(
+            as_optional_int(usage.get("total_input_tokens")),
+            as_optional_int(usage.get("total_output_tokens")),
+        ),
+    )
 
 
-def _openai_answer(answers: Any, _options: list[str]) -> dict:
-    if (
-        not isinstance(answers, list)
-        or len(answers) != 1
-        or not isinstance(answers[0], dict)
-    ):
-        raise ValueError("Expected one answer.")
-
-    answer = answers[0]
-    if answer.get("type") in ("choice", "score"):
-        key = "value" if answer["type"] == "choice" else "label"
-        entries = answer["probabilities"]
-        probabilities = {entry[key]: entry["probability"] for entry in entries}
-        if len(entries) != len(probabilities):
-            raise ValueError("Duplicate probability.")
-
-        answer = {**answer, "probabilities": probabilities}
-
-    return answer
-
-
-def _gemini_answer(answers: Any, options: list[str]) -> dict:
-    if (
-        not isinstance(answers, dict)
-        or set(answers) != {"result"}
-        or not isinstance(answers["result"], dict)
-    ):
-        raise ValueError("Expected one named answer.")
+def _gemini_answer(answers: Any, options: list[str]) -> dict | None:
+    if not isinstance(answers, dict) or set(answers) != {"result"}:
+        return None
 
     answer = answers["result"]
+    if not isinstance(answer, dict):
+        return None
+
     if answer.get("type") == "noul":
-        return {"type": "predicate", "probability": answer["noul"]}
+        return {"type": "predicate", "probability": answer.get("noul")}
 
     if answer.get("type") == "score":
-        levels = answer["probabilities"]
+        levels = answer.get("probabilities")
         if not isinstance(levels, dict) or len(levels) != len(options):
-            raise ValueError("Unexpected levels.")
+            return None
 
         return {
             **answer,
-            "probabilities": {label: levels[str(i)] for i, label in enumerate(options)},
+            "probabilities": {
+                label: levels.get(str(i)) for i, label in enumerate(options)
+            },
         }
 
-    if answer.get("type") != "choice":
-        raise ValueError("Unexpected answer type.")
-
-    return answer
-
-
-def _gemini_usage(usage: Any) -> tuple[int | None, int | None]:
-    if not isinstance(usage, dict):
-        return None, None
-
-    return as_optional_int(usage.get("total_input_tokens")), as_optional_int(
-        usage.get("total_output_tokens")
-    )
+    return answer if answer.get("type") == "choice" else None
 
 
 @dataclass(frozen=True)
 class _Model:
     name: str
     provider: str
-    send: Callable[..., Any]
-    read_answer: Callable[[Any, list[str]], dict]
-    read_usage: Callable[[Any], tuple[int | None, int | None]]
+    run: Callable[..., _Response]
 
 
 MODELS = {
-    "gpt-6-luna": _Model(
-        "GPT-6 Luna", "openai", _openai, _openai_answer, parse_responses_api_usage
-    ),
-    "gemini-decision-2": _Model(
-        "Gemini Decision 2", "google", _gemini, _gemini_answer, _gemini_usage
-    ),
+    "gpt-6-luna": _Model("GPT-6 Luna", "openai", _openai),
+    "gemini-decision-2": _Model("Gemini Decision 2", "google", _gemini),
 }
 
 
 def _number(value: Any, *, maximum: int = 1) -> float:
-    if (
-        type(value) not in (int, float)
-        or not 0 <= value <= maximum
-        or not math.isfinite(value)
-    ):
+    if type(value) not in (int, float) or not 0 <= value <= maximum:
         raise ValueError("Invalid decision value.")
 
     number = float(value)
@@ -225,8 +236,8 @@ def _number(value: Any, *, maximum: int = 1) -> float:
     return number
 
 
-def _outputs(answer: dict, *, request: _Request) -> dict:
-    if answer["type"] != request.question_type:
+def _outputs(answer: dict | None, *, request: _Request) -> dict:
+    if answer is None or answer.get("type") != request.question_type:
         raise ValueError("Refusal or wrong answer type.")
 
     if request.question_type == "predicate":
@@ -258,21 +269,19 @@ def _outputs(answer: dict, *, request: _Request) -> dict:
 
 
 def _decide(media: Media, *, request: _Request, context: str | None) -> dict:
-    model = MODELS[request.model]
-    response = model.send(media, request=request, context=context)
-    body = response if isinstance(response, dict) else {}
-    input_tokens, output_tokens = model.read_usage(body.get("usage"))
-    result = {
-        **dict.fromkeys(ANSWER_OUTPUTS[request.question_type]),
-        "input_tokens": input_tokens,
-        "output_tokens": output_tokens,
-        "error_status": False,
-    }
+    response = MODELS[request.model].run(media, request=request, context=context)
     try:
-        answer = model.read_answer(body.get("answers"), request.options)
-        result.update(_outputs(answer, request=request))
+        outputs = _outputs(response.answer, request=request)
+        error_status = False
     except (ValueError, KeyError, TypeError):
         # A refusal, unreadable response or unavailable clip is never a negative answer.
-        result["error_status"] = True
+        outputs = dict.fromkeys(ANSWER_OUTPUTS[request.question_type])
+        error_status = True
 
-    return result
+    input_tokens, output_tokens = response.usage
+    return {
+        **outputs,
+        "error_status": error_status,
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+    }
