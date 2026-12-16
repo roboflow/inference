@@ -6,7 +6,7 @@ readme = "README.md"
 requires-python = ">=3.11,<3.15"
 dependencies = [
   "numpy",
-  "torch>=2.0.0,<3.0.0",
+  "torch>=2.0.0,<2.16.0",
   "torchvision",
   "opencv-python>=4.8.1.78",
   "requests>=2.33.0,<3.0.0",
@@ -64,12 +64,12 @@ dependencies = [
 
 [project.optional-dependencies]
 model-blob-cache = ["boto3>=1.40.0,<=1.41.5", "botocore>=1.40.0,<=1.41.5"]
-torch-cpu = ["torch>=2.0.0,<3.0.0", "torchvision"]
+torch-cpu = ["torch>=2.0.0,<2.16.0", "torchvision"]
 # pycuda 2025.x builds against numpy<2.3, which has no Python 3.14 wheels, so the
 # build would compile numpy from source. pycuda 2026.1 drops that build cap.
 torch-cu118 = [
   "sam3==0.1.4; sys_platform != 'darwin'",
-  "torch>=2.0.0,<3.0.0",
+  "torch>=2.0.0,<2.16.0",
   "torchvision",
   "pycuda>=2025.0.0,<2026.0.0; platform_system != 'darwin' and python_version < '3.14'",
   "pycuda>=2026.1,<2027.0.0; platform_system != 'darwin' and python_version >= '3.14'",
@@ -77,7 +77,7 @@ torch-cu118 = [
 ]
 torch-cu124 = [
   "sam3==0.1.4; sys_platform != 'darwin'",
-  "torch>=2.0.0,<3.0.0",
+  "torch>=2.0.0,<2.16.0",
   "torchvision",
   "pycuda>=2025.0.0,<2026.0.0; platform_system != 'darwin' and python_version < '3.14'",
   "pycuda>=2026.1,<2027.0.0; platform_system != 'darwin' and python_version >= '3.14'",
@@ -85,14 +85,14 @@ torch-cu124 = [
 ]
 torch-cu126 = [
   "sam3==0.1.4; sys_platform != 'darwin'",
-  "torch>=2.0.0,<3.0.0",
+  "torch>=2.0.0,<2.16.0",
   "torchvision",
   "pycuda>=2025.0.0,<2026.0.0; platform_system != 'darwin' and python_version < '3.14'",
   "pycuda>=2026.1,<2027.0.0; platform_system != 'darwin' and python_version >= '3.14'",
 ]
 torch-cu128 = [
   "sam3==0.1.4; sys_platform != 'darwin'",
-  "torch>=2.0.0,<3.0.0",
+  "torch>=2.0.0,<2.16.0",
   "torchvision",
   "pycuda>=2025.0.0,<2026.0.0; platform_system != 'darwin' and python_version < '3.14'",
   "pycuda>=2026.1,<2027.0.0; platform_system != 'darwin' and python_version >= '3.14'",
@@ -100,7 +100,7 @@ torch-cu128 = [
 ]
 torch-cu130 = [
   "sam3==0.1.4; sys_platform != 'darwin'",
-  "torch>=2.0.0,<3.0.0",
+  "torch>=2.0.0,<2.16.0",
   "torchvision",
   "pycuda>=2025.0.0,<=2026.1.0; platform_system != 'darwin' and python_version < '3.14'",
   "pycuda>=2026.1,<2027.0.0; platform_system != 'darwin' and python_version >= '3.14'",
@@ -109,7 +109,7 @@ torch-cu130 = [
 torch-jp6-cu126 = [
   "sam3==0.1.4; sys_platform != 'darwin'",
   "numpy>=2.1.0,<2.4.0",
-  "torch>=2.0.0,<3.0.0",
+  "torch>=2.0.0,<2.16.0",
   "torchvision",
   "pycuda>=2025.0.0,<2026.0.0; python_version < '3.14'",
   "pycuda>=2026.1,<2027.0.0; python_version >= '3.14'",
