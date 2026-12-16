@@ -21,7 +21,6 @@ from roboflow_workflows.core_steps.models.foundation.decision_model._clips impor
 from roboflow_workflows.core_steps.models.foundation.decision_model.v1 import (
     BlockManifest,
 )
-from roboflow_workflows.errors import StepExecutionError
 from roboflow_workflows.execution_engine.core import ExecutionEngine
 
 from tests.unit_tests.prototypes.platform_client_double import RecordingPlatformClient
@@ -263,27 +262,6 @@ def test_choice_routes_to_the_matching_switch_case(choice):
         ]
     finally:
         engine.close()
-
-
-@pytest.mark.parametrize(
-    "model,key", [("gpt-6-luna", "AIza-test"), (GEMINI, "sk-test")]
-)
-@patch(
-    "roboflow_workflows.core_steps.models.foundation.openai_decisions.v1._get_openai_client"
-)
-def test_switching_model_does_not_send_known_key_to_another_provider(
-    get_client, model, key, requests_mock
-):
-    client = RecordingPlatformClient()
-    engine = _engine(client, step={**STEP, "model_version": model, "api_key": key})
-    try:
-        with pytest.raises(StepExecutionError):
-            engine.run(runtime_parameters={"image": [IMAGE]})
-    finally:
-        engine.close()
-    get_client.assert_not_called()
-    assert not requests_mock.called
-    assert not client.posts
 
 
 @pytest.mark.parametrize(

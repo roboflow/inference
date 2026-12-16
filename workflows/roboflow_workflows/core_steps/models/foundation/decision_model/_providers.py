@@ -49,8 +49,6 @@ def _openai(media: Media, *, request: _Request, context: str | None) -> Any:
         raise ValueError(
             "Video clips require a video decision model such as Gemini Decision 2."
         )
-    if request.api_key.startswith(("AIza", "AQ.")):
-        raise ValueError("Use an OpenAI key with GPT-6 Luna.")
 
     question: dict[str, Any] = {
         "type": request.question_type,
@@ -75,9 +73,6 @@ def _openai(media: Media, *, request: _Request, context: str | None) -> Any:
 
 
 def _gemini(media: Media, *, request: _Request, context: str | None) -> Any:
-    if request.api_key.startswith("sk-"):
-        raise ValueError("Use a Gemini key with Gemini Decision 2.")
-
     if isinstance(media, ClipAnchor):
         data = _read_clip(media)
         if data is None:
