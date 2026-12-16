@@ -4,13 +4,17 @@ The controller is a real HTTP server. The executor side is replaced where the
 websocket is opened; the end-to-end test in the root suite runs the real one.
 """
 
+import base64
+import hashlib
 import json
 import logging
+import re
 import socket
 import threading
 import time
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 import msgpack
 import pytest
@@ -25,6 +29,9 @@ from roboflow_workflows.execution_engine.v1.dynamic_blocks.sandbox import (
     SandboxLostError,
     SandboxUnavailableError,
 )
+
+# What modal_app.py announces. The contract test in the root suite checks it.
+SERVER_IDLE_TIMEOUT_SECONDS = 10.0
 
 CLAIM = {
     "pod": "pod-1",
@@ -204,6 +211,48 @@ def sandbox(controller, executor):
         controller_url=controller.url, workspace_id="workspace-a", max_wait_seconds=5
     ) as sandbox:
         yield sandbox
+
+
+# The real ones; the ``executor`` fixture replaces them.
+RECONNECT_PAUSE_SECONDS = sandbox_module._RECONNECT_PAUSE_SECONDS
+OPEN_WEBSOCKET = sandbox_module._SandboxExecutor._open_websocket
+
+
+@contextmanager
+def _silent_websocket_server(upgrades: bool) -> Iterator[str]:
+    """Accepts connections, at most upgrades them, and never says more."""
+    connections = []
+
+    def serve() -> None:
+        try:
+            connection, _ = server.accept()
+        except OSError:
+            return
+        connections.append(connection)
+        request = b""
+        while b"\r\n\r\n" not in request:
+            received = connection.recv(4096)
+            if not received:
+                return
+            request += received
+        if upgrades:
+            key = re.search(rb"Sec-WebSocket-Key: (\S+)", request).group(1)
+            accept = hashlib.sha1(key + b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
+            connection.sendall(
+                b"HTTP/1.1 101 Switching Protocols\r\n"
+                b"Upgrade: websocket\r\nConnection: Upgrade\r\n"
+                b"Sec-WebSocket-Accept: "
+                + base64.b64encode(accept.digest())
+                + b"\r\n\r\n"
+            )
+
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        threading.Thread(target=serve, daemon=True).start()
+        try:
+            yield f"127.0.0.1:{server.getsockname()[1]}"
+        finally:
+            for connection in connections:
+                connection.close()
 
 
 def _code(init: Optional[str] = None) -> PythonCode:
@@ -734,7 +783,7 @@ class TestTcpSocket:
                     ("TCP_KEEPIDLE", 10),
                     ("TCP_KEEPINTVL", 5),
                     ("TCP_KEEPCNT", 2),
-                    ("TCP_USER_TIMEOUT", 20000),
+                    ("TCP_USER_TIMEOUT", 15000),
                 ):
                     option = getattr(socket, name, None)
                     if option is not None:
@@ -758,21 +807,37 @@ class TestTcpSocket:
 
         with socket.create_server(("127.0.0.1", 0)) as server:
             with sandbox_module._open_tcp_socket(*server.getsockname()) as connection:
-                assert timeouts == [2.0]
+                assert timeouts == [1.5]
                 assert (
                     connection.gettimeout()
                     == modal_executor.WEBEXEC_WS_CONNECT_TIMEOUT_SECONDS
                 )
 
-    def test_time_to_notice_a_killed_sandbox_stays_under_30_seconds(self) -> None:
-        noticed = 10 + 5 * 2
+    def test_time_to_notice_a_killed_sandbox_stays_under_30_seconds(
+        self, controller, executor
+    ) -> None:
+        options = sandbox_module._TCP_KEEPALIVE_OPTIONS
+        # Killed during a call: nothing is waiting for an acknowledgement, so
+        # the keepalive probes find out.
+        probes = (
+            options["TCP_KEEPIDLE"] + options["TCP_KEEPINTVL"] * options["TCP_KEEPCNT"]
+        )
+        # Killed between calls: the clock only starts at the next frame, which
+        # is a heartbeat at the latest. The loop may skip one tick.
+        executor.idle_timeout = SERVER_IDLE_TIMEOUT_SECONDS
+        with CustomPythonSandbox(controller.url, "workspace-a", 1) as sandbox:
+            _run(sandbox)
+            heartbeat_gap = 2 * sandbox._executor._heartbeat_interval()
+        unacknowledged = heartbeat_gap + options["TCP_USER_TIMEOUT"] / 1000
+        assert 6 < heartbeat_gap < 7
+
         attempts = sandbox_module._CONNECT_ATTEMPTS
         reconnects = (
             attempts * sandbox_module._TCP_CONNECT_TIMEOUT_SECONDS
-            + (attempts - 1) * sandbox_module._RECONNECT_PAUSE_SECONDS
+            + (attempts - 1) * RECONNECT_PAUSE_SECONDS
         )
 
-        assert noticed + reconnects < 30
+        assert max(probes, unacknowledged) + reconnects < 28
 
 
 def _wait_until(condition, timeout: float = 5.0) -> bool:

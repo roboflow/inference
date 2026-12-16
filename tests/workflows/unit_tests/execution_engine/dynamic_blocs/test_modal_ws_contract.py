@@ -587,6 +587,13 @@ class TestRunContract:
 
         assert executor._server.runs is True
 
+    def test_server_idle_timeout_keeps_a_killed_sandbox_noticed_in_time(
+        self, modal_app
+    ) -> None:
+        # The client's heartbeat interval derives from it, and the time limit
+        # checked in the package's test_sandbox.py assumes 10 seconds.
+        assert modal_app.WEBEXEC_WS_IDLE_TIMEOUT_SECONDS <= 10
+
     def test_server_reads_the_run_fields_the_client_sends(self, modal_app) -> None:
         from fastapi.testclient import TestClient
 

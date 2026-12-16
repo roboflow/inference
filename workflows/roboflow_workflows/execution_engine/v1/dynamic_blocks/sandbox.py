@@ -38,18 +38,20 @@ _RELEASE_TIMEOUT_SECONDS = (5.0, 30.0)
 _RELEASE_ATTEMPTS = 3
 _RELEASE_RETRY_PAUSE_SECONDS = 1.0
 
-# A sandbox that died is noticed through TCP keepalive, after about 20s without
-# an answer from its kernel. A sandbox that is merely busy keeps answering.
+# A sandbox that died is noticed because its kernel stops answering; the kernel
+# of one that is merely busy still does. During a call nothing is left to
+# acknowledge, and the keepalive probes notice it within 20s. Between calls,
+# TCP_USER_TIMEOUT counts from the next frame: a heartbeat, 6.7s later at most.
 # Options the operating system lacks are skipped.
 _TCP_KEEPALIVE_OPTIONS = {
     "TCP_KEEPIDLE": 10,
     "TCP_KEEPINTVL": 5,
     "TCP_KEEPCNT": 2,
-    "TCP_USER_TIMEOUT": 20_000,
+    "TCP_USER_TIMEOUT": 15_000,
 }
-# These 20s plus all reconnects must stay below 30s, the limit for reporting a
-# dead sandbox.
-_TCP_CONNECT_TIMEOUT_SECONDS = 2.0
+# Those 6.7s + 15s plus all reconnects (5.5s) make about 27.2s. The limit for
+# reporting a dead sandbox is 30s.
+_TCP_CONNECT_TIMEOUT_SECONDS = 1.5
 _CONNECT_ATTEMPTS = 3
 _RECONNECT_PAUSE_SECONDS = 0.5
 
