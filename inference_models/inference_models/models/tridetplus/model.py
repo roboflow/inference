@@ -157,7 +157,7 @@ def _contract(directory: str) -> Tuple[dict, ActionRecognitionContract]:
         "pre_nms_topk": (1, 8000),
         "max_segments": (1, 8000),
     }
-    scalars = {"k", "sigma", "min_score", "pre_nms_threshold", "min_duration"}
+    scalars = {"sigma", "min_score", "pre_nms_threshold", "min_duration"}
     if not isinstance(detector, dict) or set(detector) != limits.keys() | scalars:
         raise ValueError(
             "Unexpected or missing fields in the TriDet+ detector configuration."
@@ -169,7 +169,6 @@ def _contract(directory: str) -> Tuple[dict, ActionRecognitionContract]:
         raise ValueError("Invalid TriDet+ detector dimensions or candidate limits.")
     if (
         detector["pad_to"] % (2 ** (detector["levels"] - 1))
-        or not 0.5 <= detector["k"] <= 5
         or not 0 < detector["sigma"] <= 2
         or not 0 < detector["min_score"] <= 1
         or not 0 <= detector["pre_nms_threshold"] <= 1

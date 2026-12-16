@@ -59,7 +59,7 @@ reads the same contract, so both paths cut identical clips.
   "pooling": "mean_then_norm",
   "confidence": 0.5,
   "detector": {
-    "levels": 6, "head_layers": 4, "bins": 16, "k": 1.5, "pad_to": 2304,
+    "levels": 6, "head_layers": 4, "bins": 16, "pad_to": 2304,
     "pre_nms_threshold": 0.001, "pre_nms_topk": 8000, "min_duration": 0.05,
     "sigma": 0.5, "min_score": 0.001, "max_segments": 8000
   }
@@ -91,8 +91,12 @@ For files, the reader gets playback times from the video and treats the first
 frame as time zero. For an RGB frame iterator, it calculates each frame time
 from its index and the constant FPS supplied by the caller.
 
-The detector predicts action boundaries as positions in the sequence of clip
-embeddings. Each embedding represents the midpoint in time of its clip. If two
+The detector keeps 768 channels at every level of its temporal pyramid.
+Each coarser level doubles the time between positions. At each candidate position,
+the model predicts a distance and a spread for each boundary of the action.
+It combines these Gaussian scores with the nearby start and end scores for that class.
+The weighted mean gives the location of each boundary in the sequence of clip embeddings.
+Each embedding represents the midpoint in time of its clip. If two
 adjacent clip centers are at 0.32 and 0.48 seconds, a boundary halfway between
 their embeddings maps to 0.40 seconds.
 
@@ -114,8 +118,8 @@ The reader buffers one window of resized frames. The encoder handles up to two
 clips per call through 1,568 tokens per clip, and one clip per call above that.
 The detector runs once after the last frame. Shorter sequences are padded to
 the recorded `pad_to` length for the detector; longer sequences round up to the
-coarsest pyramid stride. This padding matters because the detector uses global
-temporal statistics. Videos shorter than one clip yield an empty timeline.
+coarsest pyramid stride. GroupNorm excludes padded positions from its statistics.
+Videos shorter than one clip yield an empty timeline.
 A final incomplete encoder window is discarded. Detections are mapped back
 to the full decoded timeline, including the trailing frames.
 

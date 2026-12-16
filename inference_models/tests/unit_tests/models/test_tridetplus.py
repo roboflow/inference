@@ -157,7 +157,6 @@ def package_config():
             "head_layers": 4,
             "bins": 16,
             "pad_to": 2304,
-            "k": 1.5,
             "pre_nms_topk": 8000,
             "max_segments": 8000,
             "pre_nms_threshold": 0.001,
@@ -166,6 +165,33 @@ def package_config():
             "min_score": 0.001,
         },
     }
+
+
+@torch.no_grad()
+def test_detector_uses_class_specific_gaussians_in_both_directions(package_config):
+    from inference_models.models.tridetplus.detector import TemporalDetector
+
+    config = dict(package_config["detector"], levels=1, pad_to=8, head_layers=2, bins=4)
+    model = TemporalDetector(2, config).eval()
+    for head in (model.cls_head, model.start_head, model.end_head):
+        head.cls_head.conv.weight.zero_()
+        head.cls_head.conv.bias.zero_()
+
+    # Each class has a different start and end. High precision concentrates
+    # both distributions on one bin, even when the boundary evidence is flat.
+    model.reg_head.projection.weight.zero_()
+    centers = torch.tensor([1.0, 3.0, 4.0, 1.0])
+    model.reg_head.projection.bias.copy_(
+        torch.cat((centers.expm1().log(), torch.full((4,), 40.0)))
+    )
+    bounds, scores, labels = model(torch.zeros(5, 768))
+    for label, width in enumerate((5, 4)):
+        spans = bounds[labels == label]
+        np.testing.assert_allclose(spans[:, 1] - spans[:, 0], width)
+        np.testing.assert_allclose(
+            np.sort(spans[:, 0]), np.arange(5) - centers[label].item(), atol=1e-5
+        )
+    np.testing.assert_allclose(scores, 0.5)
 
 
 def test_metadata_contract_is_whole_video_and_limits_architecture(
