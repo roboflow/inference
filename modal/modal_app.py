@@ -79,6 +79,12 @@ WEBEXEC_WS_MAX_CHUNKS = 1024
 WEBEXEC_WS_MAX_REQUEST_BYTES = int(
     os.getenv("WEBEXEC_WS_MAX_REQUEST_BYTES", str(64 * 1024 * 1024))
 )
+# A process that holds an open run while no client has been connected for this
+# long exits. Runs are only opened by clients that reserved this sandbox for
+# themselves, and the controller deletes a sandbox that exits, so a crashed
+# client does not keep one. Modal requests never open a run.
+WEBEXEC_RUN_ABANDONED_SECONDS = 600
+_RUN_WATCHDOG_INTERVAL_SECONDS = 5.0
 
 
 def _safe_unpackb(raw: bytes) -> Any:
@@ -109,6 +115,134 @@ class _InputsDecodeError(Exception):
     failure is still reported as never-executed and the request id stays
     resendable — the same contract as when decoding ran on the loop.
     """
+
+
+class _RunBlock:
+    """One custom Python block within a run: its ``self`` and its init result."""
+
+    def __init__(self):
+        # Calls of one block run one at a time, so ``workflow_context`` always
+        # belongs to the call that is running.
+        self.lock = threading.Lock()
+        self.workflow_context: Dict[str, Any] = {}
+        self.initialised = False
+        self.init_error: Optional[Dict[str, Any]] = None
+        self.block_self = self._create_block_self()
+
+    def _create_block_self(self) -> Any:
+        block = self
+
+        class BlockSelf:
+            def get_workflow_context(self) -> Dict[str, Any]:
+                return dict(block.workflow_context)
+
+        return BlockSelf()
+
+    def initialise(self, init_function: Any) -> Tuple[str, str]:
+        """Run the init function, once. Returns its stdout and stderr.
+
+        A failure is kept in ``init_error`` and answers every later call, so a
+        failing init never runs twice either.
+        """
+        self.initialised = True
+        with capture_output() as (stdout_buf, stderr_buf):
+            try:
+                self.block_self._init_results = init_function()
+            except BaseException as error:
+                # BaseException: user code may call ``sys.exit()``.
+                self.init_error = _describe_user_code_error(error)
+
+        stdout, stderr = stdout_buf.getvalue(), stderr_buf.getvalue()
+        if self.init_error is not None:
+            self.init_error["stdout"] = stdout or None
+            self.init_error["stderr"] = stderr or None
+
+        return stdout, stderr
+
+
+class _RunState:
+    """Everything custom Python blocks keep between the calls of one run."""
+
+    def __init__(self):
+        self.namespaces: Dict[str, dict] = {}
+        self.shared_globals: Dict[str, Any] = {}
+        self.namespace_lock = threading.RLock()
+        self._blocks: Dict[str, _RunBlock] = {}
+        self._blocks_lock = threading.Lock()
+
+    def get_block(self, block_id: str) -> _RunBlock:
+        with self._blocks_lock:
+            block = self._blocks.get(block_id)
+            if block is None:
+                block = _RunBlock()
+                self._blocks[block_id] = block
+
+        return block
+
+
+def _describe_user_code_error(error: BaseException) -> Dict[str, Any]:
+    try:
+        message = str(error)
+    except Exception:
+        message = "<error message not available>"
+    description: Dict[str, Any] = {
+        "success": False,
+        "error": message,
+        "error_type": type(error).__name__,
+    }
+    frames = traceback.extract_tb(error.__traceback__)
+    if frames:
+        description["line_number"] = frames[-1].lineno
+        description["function_name"] = frames[-1].name
+
+    return description
+
+
+def _call_user_function(
+    user_function: Any, block_self: Any, inputs: dict
+) -> Dict[str, Any]:
+    sig = inspect.signature(user_function)
+    params = list(sig.parameters.keys())
+
+    # Measured around the user function only: the client bills this instead
+    # of its own wall clock, which also covers serialization and the
+    # network round trip.
+    execution_time_seconds = None
+    started_at = time.perf_counter()
+    try:
+        with capture_output() as (stdout_buf, stderr_buf):
+            if params and params[0] == "self":
+                result = user_function(block_self, **inputs)
+            else:
+                result = user_function(**inputs)
+            execution_time_seconds = time.perf_counter() - started_at
+
+        return {
+            "success": True,
+            "result": result,
+            "stdout": stdout_buf.getvalue() or None,
+            "stderr": stderr_buf.getvalue() or None,
+            "execution_time_seconds": execution_time_seconds,
+        }
+    except Exception as e:
+        # See the HTTP path: taken first, and only when the user function
+        # did not already report, so both branches measure the same span.
+        if execution_time_seconds is None:
+            execution_time_seconds = time.perf_counter() - started_at
+        resp: Dict[str, Any] = {
+            "success": False,
+            "error": str(e),
+            "error_type": type(e).__name__,
+            "stdout": stdout_buf.getvalue() or None,
+            "stderr": stderr_buf.getvalue() or None,
+            "execution_time_seconds": execution_time_seconds,
+        }
+        tb = traceback.extract_tb(e.__traceback__)
+        if tb:
+            frame = tb[-1]
+            resp["line_number"] = frame.lineno
+            resp["function_name"] = frame.name
+        return resp
 
 
 class _TtlKeySet:
@@ -516,6 +650,12 @@ class Executor:
         )
         self._ws_response_cache = _WsResponseCache()
         self._ws_inflight: Dict[str, "asyncio.Task"] = {}
+        # State of the open runs. Touched only on the event loop thread; the
+        # watchdog thread only checks whether there is any.
+        self._runs: Dict[str, _RunState] = {}
+        self._run_watchdog: Optional[threading.Thread] = None
+        self._ws_open_connections = 0
+        self._ws_unused_since = time.monotonic()
 
     @modal.enter()
     def preload_legacy_workflows_modules(self):
@@ -593,28 +733,84 @@ class Executor:
     def _ws_register_session(self, session_id: str) -> None:
         self._ws_sessions.add(session_id)
 
-    def _get_cached_namespace(self, code_hash: str) -> Optional[dict]:
-        namespace = self._code_namespaces.get(code_hash)
+    def _ws_connection_opened(self) -> None:
+        self._ws_open_connections += 1
+
+    def _ws_connection_closed(self) -> None:
+        # Stamped before the count drops: the watchdog reads the count first,
+        # so it can never pair "no client" with an old timestamp.
+        self._ws_unused_since = time.monotonic()
+        self._ws_open_connections -= 1
+
+    def _get_or_open_run(self, run_id: str) -> _RunState:
+        run = self._runs.get(run_id)
+        if run is None:
+            run = _RunState()
+            self._runs[run_id] = run
+        if self._run_watchdog is None:
+            self._run_watchdog = threading.Thread(
+                target=self._exit_when_run_is_abandoned,
+                name="webexec-run-watchdog",
+                daemon=True,
+            )
+            self._run_watchdog.start()
+
+        return run
+
+    def _end_run(self, run_id: Any) -> None:
+        if isinstance(run_id, str):
+            self._runs.pop(run_id, None)
+
+    def _has_abandoned_run(self) -> bool:
+        if not self._runs or self._ws_open_connections > 0:
+            return False
+
+        return time.monotonic() - self._ws_unused_since >= WEBEXEC_RUN_ABANDONED_SECONDS
+
+    def _exit_when_run_is_abandoned(self) -> None:
+        while not self._has_abandoned_run():
+            time.sleep(_RUN_WATCHDOG_INTERVAL_SECONDS)
+        print(
+            "[webexec] a run is open but no client has been connected for "
+            f"{WEBEXEC_RUN_ABANDONED_SECONDS}s; exiting",
+            flush=True,
+        )
+        os._exit(1)
+
+    def _get_cached_namespace(
+        self, code_hash: str, run: Optional[_RunState] = None
+    ) -> Optional[dict]:
+        namespaces = self._code_namespaces if run is None else run.namespaces
+        namespace = namespaces.get(code_hash)
         if namespace is not None:
             return namespace
-        with self._get_namespace_lock():
-            return self._code_namespaces.get(code_hash)
+        lock = self._get_namespace_lock() if run is None else run.namespace_lock
+        with lock:
+            return namespaces.get(code_hash)
 
     def _get_or_initialize_namespace(
-        self, code_hash: str, code_str: str, imports: list
+        self,
+        code_hash: str,
+        code_str: str,
+        imports: list,
+        run: Optional[_RunState] = None,
     ) -> Tuple[Optional[dict], Optional[Dict[str, Any]]]:
-        namespace = self._code_namespaces.get(code_hash)
+        namespaces = self._code_namespaces if run is None else run.namespaces
+        namespace = namespaces.get(code_hash)
         if namespace is not None:
             return namespace, None
 
-        with self._get_namespace_lock():
-            namespace = self._code_namespaces.get(code_hash)
+        lock = self._get_namespace_lock() if run is None else run.namespace_lock
+        with lock:
+            namespace = namespaces.get(code_hash)
             if namespace is not None:
                 return namespace, None
 
             namespace = {
                 "__name__": "__main__",
-                "globals": self._shared_globals,
+                "globals": (
+                    self._shared_globals if run is None else run.shared_globals
+                ),
                 # Mirror local execution, where block_scaffolding injects
                 # `debug_traces` via IMPORTS_LINES. Here it is a no-op because
                 # the debug trace ContextVar is not propagated into the sandbox.
@@ -675,7 +871,7 @@ from datetime import datetime
                     "error_type": type(e).__name__,
                 }
 
-            self._code_namespaces[code_hash] = namespace
+            namespaces[code_hash] = namespace
             return namespace, None
 
     @modal.fastapi_endpoint(method="POST", requires_proxy_auth=True)
@@ -1042,12 +1238,19 @@ from datetime import datetime
         inputs: dict,
         client_code_hash: str = "",
         workflow_context: Optional[Dict[str, Any]] = None,
+        run: Optional[_RunState] = None,
+        block_id: str = "",
+        init_function_name: str = "",
     ) -> Dict[str, Any]:
         """Execute user code for the WebSocket transport.
 
         When ``code_str`` is empty but ``client_code_hash`` is provided, look up
         a previously cached namespace on this container. On cache miss we return
         ``UnknownCodeHash`` so the client resends the full code once.
+
+        With a ``run``, module variables, the shared ``globals`` and the
+        block's ``self`` are the ones kept for that run, and the init function
+        runs before the first call of each block.
         """
         if code_str:
             code_hash = executor._get_code_hash(code_str, imports)
@@ -1055,12 +1258,13 @@ from datetime import datetime
                 code_hash=code_hash,
                 code_str=code_str,
                 imports=imports,
+                run=run,
             )
             if error_response is not None:
                 return error_response
         elif client_code_hash:
             code_hash = client_code_hash
-            namespace = executor._get_cached_namespace(code_hash)
+            namespace = executor._get_cached_namespace(code_hash, run=run)
             if namespace is None:
                 return {
                     "success": False,
@@ -1092,56 +1296,34 @@ from datetime import datetime
             }
 
         user_function = namespace[run_function_name]
-        sig = inspect.signature(user_function)
-        params = list(sig.parameters.keys())
+        if run is None:
+            _workflow_context = workflow_context or {}
 
-        _workflow_context = workflow_context or {}
+            class BlockSelf:
+                def get_workflow_context(self) -> Dict[str, Any]:
+                    return dict(_workflow_context)
 
-        # Measured around the user function only: the client bills this instead
-        # of its own wall clock, which also covers serialization and the
-        # network round trip.
-        execution_time_seconds = None
-        started_at = time.perf_counter()
-        try:
-            with capture_output() as (stdout_buf, stderr_buf):
-                if params and params[0] == "self":
+            return _call_user_function(user_function, BlockSelf(), inputs)
 
-                    class BlockSelf:
-                        def get_workflow_context(self) -> Dict[str, Any]:
-                            return dict(_workflow_context)
+        block = run.get_block(block_id)
+        with block.lock:
+            block.workflow_context = workflow_context or {}
+            init_stdout, init_stderr = "", ""
+            if not block.initialised:
+                # Same lookup as local mode: a block without an init function
+                # gets an empty dict.
+                init_stdout, init_stderr = block.initialise(
+                    namespace.get(init_function_name, dict)
+                )
+            if block.init_error is not None:
+                return dict(block.init_error)
 
-                    block_self = BlockSelf()
-                    result = user_function(block_self, **inputs)
-                else:
-                    result = user_function(**inputs)
-                execution_time_seconds = time.perf_counter() - started_at
+            resp = _call_user_function(user_function, block.block_self, inputs)
 
-            return {
-                "success": True,
-                "result": result,
-                "stdout": stdout_buf.getvalue() or None,
-                "stderr": stderr_buf.getvalue() or None,
-                "execution_time_seconds": execution_time_seconds,
-            }
-        except Exception as e:
-            # See the HTTP path: taken first, and only when the user function
-            # did not already report, so both branches measure the same span.
-            if execution_time_seconds is None:
-                execution_time_seconds = time.perf_counter() - started_at
-            resp: Dict[str, Any] = {
-                "success": False,
-                "error": str(e),
-                "error_type": type(e).__name__,
-                "stdout": stdout_buf.getvalue() or None,
-                "stderr": stderr_buf.getvalue() or None,
-                "execution_time_seconds": execution_time_seconds,
-            }
-            tb = traceback.extract_tb(e.__traceback__)
-            if tb:
-                frame = tb[-1]
-                resp["line_number"] = frame.lineno
-                resp["function_name"] = frame.name
-            return resp
+        resp["stdout"] = (init_stdout + (resp["stdout"] or "")) or None
+        resp["stderr"] = (init_stderr + (resp["stderr"] or "")) or None
+
+        return resp
 
     @staticmethod
     def _deserialize_msgpack_inputs(inputs_raw: dict) -> dict:
@@ -1450,6 +1632,37 @@ from datetime import datetime
             client_code_hash = request.get("code_hash", "")
             workflow_context = request.get("workflow_context") or {}
 
+            # Passed on only when the request belongs to a run.
+            run_arguments: Dict[str, Any] = {}
+            if "run_id" in request or "block_id" in request:
+                run_id = request.get("run_id")
+                block_id = request.get("block_id")
+                init_function_name = request.get("init_function_name", "")
+                if not (
+                    _TtlKeySet._valid(run_id)
+                    and _TtlKeySet._valid(block_id)
+                    and isinstance(init_function_name, str)
+                ):
+                    # Rejected before the executed marker is set, so the
+                    # request id stays resendable.
+                    if request_id:
+                        executor_self._ws_inflight.pop(request_id, None)
+                    return _pack_ws_error(
+                        error_type="InvalidRequest",
+                        error=(
+                            "run_id and block_id must both be non-empty strings "
+                            f"of at most {_TtlKeySet._MAX_KEY_LENGTH} characters, "
+                            "and init_function_name a string; the custom Python "
+                            "block was not run."
+                        ),
+                        request_id=request_id,
+                    )
+                run_arguments = {
+                    "run": executor_self._get_or_open_run(run_id),
+                    "block_id": block_id,
+                    "init_function_name": init_function_name,
+                }
+
             # ``decode_failed`` is ONE of two positive proofs that the user's
             # code did not run (the other is ``never_ran``, set for control
             # responses returned before the function is looked up). What it is
@@ -1498,6 +1711,7 @@ from datetime import datetime
                     inputs,
                     client_code_hash,
                     workflow_context,
+                    **run_arguments,
                 )
                 # Control responses returned BEFORE the user's function is
                 # looked up: the block provably did not run, so its executed
@@ -1598,6 +1812,13 @@ from datetime import datetime
 
         @ws_app.websocket("/ws")
         async def ws_execute(websocket: WebSocket):
+            executor_self._ws_connection_opened()
+            try:
+                await serve_connection(websocket)
+            finally:
+                executor_self._ws_connection_closed()
+
+        async def serve_connection(websocket: WebSocket) -> None:
             await websocket.accept()
             connected_at = time.monotonic()
             conn_session_id = ""
@@ -1744,9 +1965,18 @@ from datetime import datetime
                                     # (whose dedup cache it may rely on) or
                                     # a different one.
                                     "container_id": executor_self._container_id,
+                                    # This server keeps state per run. A client
+                                    # that needs it refuses a server without it.
+                                    "runs": True,
                                 },
                                 use_bin_type=True,
                             )
+                        )
+                        continue
+                    if kind == "end_run":
+                        executor_self._end_run(request.get("run_id"))
+                        await websocket.send_bytes(
+                            msgpack.packb({"_kind": "end_run_ack"}, use_bin_type=True)
                         )
                         continue
                     if kind == "heartbeat":

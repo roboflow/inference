@@ -561,3 +561,436 @@ class TestContainerIdentity:
             ids.add(executor._container_id)
 
         assert len(ids) == 2
+
+
+_COUNTER_CODE = """
+module_calls = 0
+
+def run(self, **inputs):
+    global module_calls
+    module_calls += 1
+    self.calls = getattr(self, "calls", 0) + 1
+    globals["calls"] = globals.get("calls", 0) + 1
+    return {
+        "self": self.calls,
+        "module": module_calls,
+        "globals": globals["calls"],
+        "context": self.get_workflow_context(),
+        "init": self._init_results if hasattr(self, "_init_results") else None,
+    }
+"""
+
+_INIT_CODE = """
+init_calls = 0
+
+def init():
+    global init_calls
+    init_calls += 1
+    print("init output")
+    return {"init_calls": init_calls}
+"""
+
+
+def _pack(message: dict) -> bytes:
+    return msgpack.packb(message, use_bin_type=True)
+
+
+def _exchange(ws, message: dict) -> dict:
+    ws.send_bytes(_pack(message))
+    return msgpack.unpackb(ws.receive_bytes(), raw=False)
+
+
+def _run_request(request_id: str, code: str = _COUNTER_CODE, **overrides) -> dict:
+    request = {
+        "request_id": request_id,
+        "code_str": code,
+        "imports": [],
+        "run_function_name": "run",
+        "init_function_name": "init",
+        "inputs": {},
+        "run_id": "run-1",
+        "block_id": "block-1",
+    }
+    request.update(overrides)
+
+    return {key: value for key, value in request.items() if value is not _ABSENT}
+
+
+_ABSENT = object()
+
+
+@pytest.fixture()
+def run_server(modal_app):
+    """The real server, user code execution included."""
+    from fastapi.testclient import TestClient
+
+    executor, app = _ws_app(modal_app, modal_app.Executor._run_user_code_ws)
+    with TestClient(app) as client:
+        yield executor, client
+
+
+class TestRunState:
+    def test_hello_announces_run_support(self, run_server) -> None:
+        _, client = run_server
+
+        with client.websocket_connect("/ws") as ws:
+            reply = _exchange(ws, {"_kind": "hello", "proto": 2, "session_id": "s"})
+
+        assert reply["runs"] is True
+
+    def test_self_module_and_globals_survive_calls_and_reconnects(
+        self, run_server
+    ) -> None:
+        _, client = run_server
+        results = []
+
+        for connection in range(2):
+            with client.websocket_connect("/ws") as ws:
+                for call in range(2):
+                    # Full code every time, as a client does after a reconnect:
+                    # the namespace must be reused, not executed again.
+                    reply = _exchange(ws, _run_request(f"r-{connection}-{call}"))
+                    results.append(reply["result"])
+
+        assert [r["self"] for r in results] == [1, 2, 3, 4]
+        assert [r["module"] for r in results] == [1, 2, 3, 4]
+        assert [r["globals"] for r in results] == [1, 2, 3, 4]
+
+    def test_hash_only_request_finds_the_namespace_of_its_run(self, run_server) -> None:
+        executor, client = run_server
+        code_hash = executor._get_code_hash(_COUNTER_CODE, [])
+
+        with client.websocket_connect("/ws") as ws:
+            _exchange(ws, _run_request("r-1"))
+            same_run = _exchange(
+                ws, _run_request("r-2", code_str=_ABSENT, code_hash=code_hash)
+            )
+            other_run = _exchange(
+                ws,
+                _run_request(
+                    "r-3", code_str=_ABSENT, code_hash=code_hash, run_id="run-2"
+                ),
+            )
+            no_run = _exchange(
+                ws,
+                _run_request(
+                    "r-4",
+                    code_str=_ABSENT,
+                    code_hash=code_hash,
+                    run_id=_ABSENT,
+                    block_id=_ABSENT,
+                ),
+            )
+
+        assert same_run["result"]["self"] == 2
+        assert other_run["error_type"] == "UnknownCodeHash"
+        assert no_run["error_type"] == "UnknownCodeHash"
+
+    def test_each_block_has_its_own_self_and_shares_the_run_globals(
+        self, run_server
+    ) -> None:
+        _, client = run_server
+
+        with client.websocket_connect("/ws") as ws:
+            _exchange(ws, _run_request("r-1", block_id="block-1"))
+            second = _exchange(ws, _run_request("r-2", block_id="block-2"))["result"]
+
+        assert second["self"] == 1
+        assert second["globals"] == 2
+
+    def test_open_runs_do_not_see_each_other(self, run_server) -> None:
+        _, client = run_server
+
+        with client.websocket_connect("/ws") as ws:
+            _exchange(ws, _run_request("r-1", run_id="run-1"))
+            other = _exchange(ws, _run_request("r-2", run_id="run-2"))["result"]
+
+        assert (other["self"], other["module"], other["globals"]) == (1, 1, 1)
+
+    def test_request_without_a_run_keeps_the_container_wide_state(
+        self, run_server
+    ) -> None:
+        executor, client = run_server
+
+        with client.websocket_connect("/ws") as ws:
+            _exchange(ws, _run_request("r-1"))
+            results = [
+                _exchange(
+                    ws, _run_request(f"plain-{i}", run_id=_ABSENT, block_id=_ABSENT)
+                )["result"]
+                for i in range(2)
+            ]
+
+        assert [r["self"] for r in results] == [1, 1]
+        assert [r["globals"] for r in results] == [1, 2]
+        assert [r["init"] for r in results] == [None, None]
+        assert executor._shared_globals == {"calls": 2}
+
+    def test_end_run_drops_only_that_run(self, run_server) -> None:
+        executor, client = run_server
+
+        with client.websocket_connect("/ws") as ws:
+            _exchange(ws, _run_request("r-1", run_id="run-1"))
+            _exchange(ws, _run_request("r-2", run_id="run-2"))
+            ack = _exchange(ws, {"_kind": "end_run", "run_id": "run-1"})
+            unknown = _exchange(ws, {"_kind": "end_run", "run_id": "run-1"})
+            malformed = _exchange(ws, {"_kind": "end_run", "run_id": {"a": 1}})
+            assert set(executor._runs) == {"run-2"}
+            fresh = _exchange(ws, _run_request("r-3", run_id="run-1"))["result"]
+            kept = _exchange(ws, _run_request("r-4", run_id="run-2"))["result"]
+
+        assert ack == unknown == malformed == {"_kind": "end_run_ack"}
+        assert (fresh["self"], fresh["module"], fresh["globals"]) == (1, 1, 1)
+        assert kept["self"] == 2
+
+    def test_workflow_context_is_the_one_of_the_current_call(self, run_server) -> None:
+        _, client = run_server
+        contexts = [{"workflow_execution_id": "frame-1"}, {}, {"step_name": "other"}]
+
+        with client.websocket_connect("/ws") as ws:
+            seen = [
+                _exchange(ws, _run_request(f"r-{i}", workflow_context=context))[
+                    "result"
+                ]["context"]
+                for i, context in enumerate(contexts)
+            ]
+
+        assert seen == contexts
+
+    def test_state_is_real_attributes(self, run_server) -> None:
+        _, client = run_server
+        code = (
+            "def run(self):\n"
+            "    self.tracker = getattr(self, 'tracker', 0) + 1\n"
+            "    return {'names': sorted(vars(self)), 'value': self.tracker}\n"
+        )
+
+        with client.websocket_connect("/ws") as ws:
+            result = _exchange(ws, _run_request("r-1", code=code))["result"]
+
+        assert result == {"names": ["_init_results", "tracker"], "value": 1}
+
+    @pytest.mark.parametrize(
+        "ids",
+        [
+            {"run_id": _ABSENT},
+            {"block_id": _ABSENT},
+            {"run_id": None, "block_id": None},
+            {"run_id": 1},
+            {"run_id": {"a": 1}},
+            {"block_id": ["b"]},
+            {"run_id": ""},
+            {"block_id": "b" * 129},
+            {"init_function_name": ["init"]},
+        ],
+    )
+    def test_bad_ids_are_rejected_without_running_and_stay_resendable(
+        self, run_server, ids: dict
+    ) -> None:
+        executor, client = run_server
+
+        with client.websocket_connect("/ws") as ws:
+            rejected = _exchange(ws, _run_request("r-1", **ids))
+            assert executor._runs == {}
+            assert executor._shared_globals == {}
+            retried = _exchange(ws, _run_request("r-1"))
+
+        assert rejected["success"] is False
+        assert rejected["error_type"] == "InvalidRequest"
+        assert rejected["server_error"] is True
+        assert rejected["request_id"] == "r-1"
+        assert retried["result"]["self"] == 1
+
+
+class TestRunInit:
+    def test_init_runs_once_per_block_and_its_result_is_kept(self, run_server) -> None:
+        _, client = run_server
+        code = _COUNTER_CODE + "\n\n" + _INIT_CODE
+
+        with client.websocket_connect("/ws") as ws:
+            replies = [_exchange(ws, _run_request(f"r-{i}", code=code)) for i in (1, 2)]
+            other_block = _exchange(
+                ws, _run_request("r-3", code=code, block_id="block-2")
+            )
+
+        assert [r["result"]["init"] for r in replies] == [{"init_calls": 1}] * 2
+        assert other_block["result"]["init"] == {"init_calls": 2}
+
+    def test_block_without_init_gets_an_empty_result(self, run_server) -> None:
+        _, client = run_server
+
+        with client.websocket_connect("/ws") as ws:
+            reply = _exchange(ws, _run_request("r-1"))
+
+        assert reply["result"]["init"] == {}
+
+    def test_init_output_is_reported_with_the_first_call_only(self, run_server) -> None:
+        _, client = run_server
+        code = "def run(self):\n    print('run output')\n    return {}\n" + _INIT_CODE
+
+        with client.websocket_connect("/ws") as ws:
+            first = _exchange(ws, _run_request("r-1", code=code))
+            second = _exchange(ws, _run_request("r-2", code=code))
+
+        assert first["stdout"] == "init output\nrun output\n"
+        assert second["stdout"] == "run output\n"
+
+    def test_init_time_is_not_part_of_the_execution_time(self, run_server) -> None:
+        _, client = run_server
+        code = (
+            "def run(self):\n    return {}\n\n"
+            "def init():\n    time.sleep(0.5)\n    return {}\n"
+        )
+
+        with client.websocket_connect("/ws") as ws:
+            reply = _exchange(ws, _run_request("r-1", code=code))
+
+        assert reply["success"] is True
+        assert reply["execution_time_seconds"] < 0.4
+
+    @pytest.mark.parametrize(
+        "statement,error_type",
+        [("raise ValueError('bad init')", "ValueError"), ("sys.exit(3)", "SystemExit")],
+    )
+    def test_failed_init_is_not_repeated(
+        self, run_server, statement: str, error_type: str
+    ) -> None:
+        executor, client = run_server
+        code = (
+            "import sys\n"
+            "def run(self):\n"
+            "    globals['ran'] = True\n"
+            "def init():\n"
+            "    globals['inits'] = globals.get('inits', 0) + 1\n"
+            f"    {statement}\n"
+        )
+
+        with client.websocket_connect("/ws") as ws:
+            replies = [_exchange(ws, _run_request(f"r-{i}", code=code)) for i in (1, 2)]
+
+        for reply in replies:
+            assert reply["success"] is False
+            assert reply["error_type"] == error_type
+            assert reply["line_number"] == 6
+            assert reply["function_name"] == "init"
+            assert "server_error" not in reply
+        assert executor._runs["run-1"].shared_globals == {"inits": 1}
+
+
+class TestAbandonedRunWatchdog:
+    def _clock(self, modal_app, monkeypatch) -> list:
+        now = [1000.0]
+        monkeypatch.setattr(
+            modal_app,
+            "time",
+            SimpleNamespace(
+                monotonic=lambda: now[0], perf_counter=time.perf_counter, sleep=None
+            ),
+        )
+
+        return now
+
+    def test_fires_only_with_an_open_run_and_no_client_for_the_whole_limit(
+        self, modal_app, monkeypatch
+    ) -> None:
+        now = self._clock(modal_app, monkeypatch)
+        executor, _ = _ws_app(modal_app, modal_app.Executor._run_user_code_ws)
+        limit = modal_app.WEBEXEC_RUN_ABANDONED_SECONDS
+        executor._ws_connection_opened()
+        now[0] += 10 * limit
+        executor._runs["run-1"] = modal_app._RunState()
+
+        # A client is connected, however long its block runs.
+        assert executor._has_abandoned_run() is False
+
+        executor._ws_connection_closed()
+        now[0] += limit - 1
+        assert executor._has_abandoned_run() is False
+
+        now[0] += 1
+        assert executor._has_abandoned_run() is True
+
+        executor._ws_connection_opened()
+        assert executor._has_abandoned_run() is False
+
+        executor._ws_connection_closed()
+        executor._runs.clear()
+        now[0] += 10 * limit
+        assert executor._has_abandoned_run() is False
+
+    def test_one_of_two_clients_leaving_does_not_count_as_abandoned(
+        self, modal_app, monkeypatch
+    ) -> None:
+        now = self._clock(modal_app, monkeypatch)
+        executor, _ = _ws_app(modal_app, modal_app.Executor._run_user_code_ws)
+        executor._runs["run-1"] = modal_app._RunState()
+        executor._ws_connection_opened()
+        executor._ws_connection_opened()
+        executor._ws_connection_closed()
+        now[0] += 10 * modal_app.WEBEXEC_RUN_ABANDONED_SECONDS
+
+        assert executor._has_abandoned_run() is False
+
+    def test_every_way_out_of_a_connection_is_counted(
+        self, run_server, modal_app
+    ) -> None:
+        from starlette.websockets import WebSocketDisconnect
+
+        executor, client = run_server
+
+        # The client leaves.
+        with client.websocket_connect("/ws") as ws:
+            _exchange(ws, _run_request("r-1"))
+            assert executor._ws_open_connections == 1
+        assert executor._ws_open_connections == 0
+
+        # The handler fails.
+        with client.websocket_connect("/ws") as ws:
+            assert _exchange(ws, {"_chunked": 0})["success"] is False
+            with pytest.raises(WebSocketDisconnect):
+                ws.receive_bytes()
+        assert executor._ws_open_connections == 0
+
+        # The server closes.
+        modal_app.WEBEXEC_WS_MAX_CONNECTION_SECONDS = 0
+        with client.websocket_connect("/ws") as ws:
+            with pytest.raises(WebSocketDisconnect):
+                ws.receive_bytes()
+        assert executor._ws_open_connections == 0
+
+    def test_thread_starts_with_the_first_run_and_exits_the_process(
+        self, modal_app, monkeypatch
+    ) -> None:
+        import threading
+
+        from fastapi.testclient import TestClient
+
+        exits = []
+        exited = threading.Event()
+
+        def fake_exit(code: int) -> None:
+            exits.append(code)
+            exited.set()
+            raise SystemExit(code)
+
+        monkeypatch.setattr(modal_app.os, "_exit", fake_exit)
+        monkeypatch.setattr(modal_app, "WEBEXEC_RUN_ABANDONED_SECONDS", 0.2)
+        monkeypatch.setattr(modal_app, "_RUN_WATCHDOG_INTERVAL_SECONDS", 0.02)
+        executor, app = _ws_app(modal_app, modal_app.Executor._run_user_code_ws)
+
+        with TestClient(app) as client:
+            with client.websocket_connect("/ws") as ws:
+                _exchange(ws, _run_request("r-0", run_id=_ABSENT, block_id=_ABSENT))
+                assert executor._run_watchdog is None
+
+                _exchange(ws, _run_request("r-1"))
+                watchdog = executor._run_watchdog
+                assert watchdog.daemon
+                _exchange(ws, _run_request("r-2", run_id="run-2"))
+                assert executor._run_watchdog is watchdog
+                # Connected for longer than the limit: still alive.
+                assert not exited.wait(0.5)
+
+            assert exited.wait(5)
+
+        assert exits == [1]
