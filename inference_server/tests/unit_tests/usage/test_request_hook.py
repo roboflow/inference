@@ -324,7 +324,7 @@ def test_object_detection_request_records_one_billable_row(
             }
         },
     }
-    assert model["execution_duration"] >= 0.02
+    assert model["execution_duration"] == pytest.approx(0.02)
     assert row["execution_duration"] >= model["execution_duration"]
 
 

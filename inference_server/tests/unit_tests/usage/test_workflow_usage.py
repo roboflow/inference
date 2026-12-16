@@ -705,7 +705,7 @@ def test_observe_block_run_falls_back_to_its_own_clock(perf_clock):
         )
 
     (row,) = collector.rows
-    assert row["execution_duration"] >= 0.02
+    assert row["execution_duration"] == pytest.approx(0.02)
     assert row["resource_details"]["duration_source"] == "decorator_wall_clock"
     assert "execution_mode" not in row["resource_details"]
 

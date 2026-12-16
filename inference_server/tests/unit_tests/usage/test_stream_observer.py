@@ -141,7 +141,7 @@ def test_run_records_one_workflows_row(usage_collector, session, perf_clock):
     assert row["frames"] == 1
     assert row["fps"] == 25.0
     assert row["source_duration"] == 1 / 25.0
-    assert row["execution_duration"] >= 0.01
+    assert row["execution_duration"] == pytest.approx(0.01)
     assert row["billable"] is True
     assert row["is_preview"] is False
     assert row["error_type"] is None
