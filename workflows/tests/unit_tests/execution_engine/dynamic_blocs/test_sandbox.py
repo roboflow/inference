@@ -640,6 +640,84 @@ class TestClose:
 
         assert len(controller.bodies("/v1/release")) == 1
 
+    @pytest.mark.parametrize("problem", ["closing", "no connection"])
+    def test_run_is_ended_over_a_new_connection_when_the_old_one_is_gone(
+        self, controller, sandbox, executor, problem: str
+    ) -> None:
+        _run(sandbox)
+        if problem == "closing":
+            executor.end_run_script = [{"_kind": "closing"}]
+        else:
+            sandbox._executor._drop_ws_connection()
+
+        sandbox.close()
+
+        assert len(executor.connections) == 2
+        assert executor.frames[-1] == {
+            "_kind": "end_run",
+            "run_id": executor.executions[0]["run_id"],
+        }
+        assert executor.end_run_script == []
+        assert [websocket.closed for websocket in executor.sockets] == [True, True]
+        assert sandbox._executor._ws is None
+        assert sandbox._executor._keepalive_stop.is_set()
+        assert len(controller.bodies("/v1/release")) == 1
+
+    def test_run_is_resent_only_once(self, controller, sandbox, executor) -> None:
+        _run(sandbox)
+        executor.end_run_script = [{"_kind": "closing"}] * 3
+
+        sandbox.close()
+
+        assert len(executor.connections) == 2
+        assert len(executor.end_run_script) == 1
+        assert len(controller.bodies("/v1/release")) == 1
+
+    def test_ending_the_run_tries_to_connect_only_once(
+        self, controller, sandbox, executor
+    ) -> None:
+        _run(sandbox)
+        sandbox._executor._drop_ws_connection()
+        executor.failing_connects = 1
+
+        sandbox.close()
+
+        assert len(executor.connections) == 2
+        assert len(controller.bodies("/v1/release")) == 1
+
+    def test_run_is_not_ended_on_another_container(
+        self, controller, sandbox, executor
+    ) -> None:
+        _run(sandbox)
+        sandbox._executor._drop_ws_connection()
+        executor.container_id = "container-2"
+
+        sandbox.close()
+
+        assert len(executor.connections) == 2
+        assert len(executor.frames) == 1
+        assert executor.sockets[-1].closed
+        assert len(controller.bodies("/v1/release")) == 1
+
+    @pytest.mark.parametrize("upgrades", [True, False])
+    def test_server_that_does_not_answer_holds_up_close_only_briefly(
+        self, controller, sandbox, executor, monkeypatch, upgrades: bool
+    ) -> None:
+        monkeypatch.setattr(sandbox_module, "_END_RUN_TIMEOUT_SECONDS", 0.2)
+        with _silent_websocket_server(upgrades) as address:
+            controller.replies["/v1/claim"] = [(200, {**CLAIM, "address": address})]
+            _run(sandbox)
+            sandbox._executor._drop_ws_connection()
+            monkeypatch.setattr(
+                sandbox_module._SandboxExecutor, "_open_websocket", OPEN_WEBSOCKET
+            )
+
+            started_at = time.monotonic()
+            sandbox.close()
+
+        assert 0.2 <= time.monotonic() - started_at < 3
+        assert len(controller.bodies("/v1/release")) == 1
+
     def test_close_stops_waiting_for_a_sandbox(self, controller, executor) -> None:
         controller.replies["/v1/claim"] = [(429, None)]
         sandbox = CustomPythonSandbox(controller.url, "workspace-a", 60)

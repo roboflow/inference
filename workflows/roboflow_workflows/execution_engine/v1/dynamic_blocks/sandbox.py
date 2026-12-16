@@ -23,6 +23,7 @@ from roboflow_workflows.execution_engine.v1.dynamic_blocks.entities import Pytho
 from roboflow_workflows.execution_engine.v1.dynamic_blocks.modal_executor import (
     WebSocketModalExecutor,
     _as_ws_endpoint_url,
+    _ServerClosingError,
     get_full_block_code,
 )
 from roboflow_workflows.prototypes.block import BlockResult
@@ -295,6 +296,7 @@ class _SandboxExecutor(WebSocketModalExecutor):
         self._claim = claim
         self._closed = closed
         self._container_id: Optional[str] = None
+        self._connect_timeout_seconds: float = WEBEXEC_WS_CONNECT_TIMEOUT_SECONDS
 
     def raise_if_lost(self) -> None:
         if self.lost_reason is not None:
@@ -312,22 +314,41 @@ class _SandboxExecutor(WebSocketModalExecutor):
                     self._restore_connection()
 
     def end_run(self, run_id: str) -> None:
-        """Let the executor drop the state of the run, if it is reachable."""
-        import msgpack
+        """Let the executor drop the state of the run, if it is reachable.
 
+        Called once ``_closed`` is set. When the connection is gone, or the
+        server is just closing it, this connects one more time. Every step has
+        a short timeout.
+        """
         if not self._io_lock.acquire(timeout=_END_RUN_TIMEOUT_SECONDS):
             # A call is still running. Its connection cannot be used now.
             return
         try:
-            if self._ws is None:
+            if self._container_id is None or self.lost_reason is not None:
                 return
-            self._ws.settimeout(_END_RUN_TIMEOUT_SECONDS)
-            self._ws.send_binary(
-                msgpack.packb({"_kind": "end_run", "run_id": run_id}, use_bin_type=True)
-            )
-            self._recv_reassembled(msgpack)
+            if self._ws is not None:
+                try:
+                    self._send_end_run(run_id)
+                    return
+                except _ServerClosingError:
+                    self._drop_ws_connection_locked()
+            # All other connecting is refused by now, so these stay. The base
+            # class connects without the retries, and without the refusal.
+            self._connect_timeout_seconds = _END_RUN_TIMEOUT_SECONDS
+            self._HANDSHAKE_REPLY_TIMEOUT_SECONDS = _END_RUN_TIMEOUT_SECONDS
+            super()._connect(self.workspace_id)
+            self._send_end_run(run_id)
         finally:
             self._io_lock.release()
+
+    def _send_end_run(self, run_id: str) -> None:
+        import msgpack
+
+        self._ws.settimeout(_END_RUN_TIMEOUT_SECONDS)
+        self._ws.send_binary(
+            msgpack.packb({"_kind": "end_run", "run_id": run_id}, use_bin_type=True)
+        )
+        self._recv_reassembled(msgpack)
 
     def _ensure_execution_allowed(self, workspace: str) -> None:
         self.raise_if_lost()
@@ -348,12 +369,14 @@ class _SandboxExecutor(WebSocketModalExecutor):
         import websocket as ws_lib
 
         address = urlsplit(url)
-        connection = _open_tcp_socket(address.hostname, address.port)
+        connection = _open_tcp_socket(
+            address.hostname, address.port, reply_timeout=self._connect_timeout_seconds
+        )
         try:
             websocket = ws_lib.create_connection(
                 url,
                 header=[f"{k}: {v}" for k, v in headers.items()],
-                timeout=WEBEXEC_WS_CONNECT_TIMEOUT_SECONDS,
+                timeout=self._connect_timeout_seconds,
                 redirect_limit=0,
                 socket=connection,
             )
@@ -476,7 +499,9 @@ def _parse_claim(response: requests.Response) -> _SandboxClaim:
     return claim
 
 
-def _open_tcp_socket(host: str, port: int) -> socket.socket:
+def _open_tcp_socket(
+    host: str, port: int, reply_timeout: float = WEBEXEC_WS_CONNECT_TIMEOUT_SECONDS
+) -> socket.socket:
     connection = socket.create_connection(
         (host, port), timeout=_TCP_CONNECT_TIMEOUT_SECONDS
     )
@@ -489,7 +514,7 @@ def _open_tcp_socket(host: str, port: int) -> socket.socket:
                 connection.setsockopt(socket.IPPROTO_TCP, option, value)
         # Connecting is quick or fails, but a busy sandbox may take a while to
         # answer the handshake.
-        connection.settimeout(WEBEXEC_WS_CONNECT_TIMEOUT_SECONDS)
+        connection.settimeout(reply_timeout)
     except BaseException:
         connection.close()
         raise
