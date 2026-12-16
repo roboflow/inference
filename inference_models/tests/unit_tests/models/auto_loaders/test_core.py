@@ -2,6 +2,7 @@ import hashlib
 import inspect
 import json
 import os.path
+import weakref
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
@@ -20,6 +21,7 @@ from inference_models.errors import (
     InsecureModelIdentifierError,
     InvalidParameterError,
     ModelLoadingError,
+    ModelPackageAlternativesExhaustedError,
     ModelRetrievalError,
     RetryError,
     UnauthorizedModelAccessError,
@@ -4386,6 +4388,56 @@ def test_matching_package_loader_forwards_artifact_cache() -> None:
         initialize.call_args.kwargs["content_addressed_artifact_cache"]
         is artifact_cache
     )
+
+
+class _PartlyBuiltModel:
+    pass
+
+
+def test_matching_package_loader_does_not_keep_the_frames_of_a_failed_load() -> None:
+    package = ModelPackageMetadata(
+        package_id="package",
+        backend=BackendType.TORCH,
+        package_artefacts=[],
+        trusted_source=True,
+    )
+    model_references = []
+
+    def build_model() -> None:
+        model = _PartlyBuiltModel()
+        model_references.append(weakref.ref(model))
+        raise RuntimeError("CUDA out of memory")
+
+    def fail_initialization(**kwargs):
+        try:
+            build_model()
+        except RuntimeError as error:
+            raise RuntimeError("could not load the weights") from error
+
+    with mock.patch.object(
+        core,
+        "initialize_model",
+        side_effect=fail_initialization,
+    ):
+        with pytest.raises(ModelPackageAlternativesExhaustedError) as error:
+            attempt_loading_matching_model_packages(
+                model_id="model/1",
+                model_architecture="yolov8",
+                task_type="object-detection",
+                matching_model_packages=[package],
+                model_init_kwargs={},
+                model_access_manager=MagicMock(),
+                auto_resolution_cache=MagicMock(),
+                auto_negotiation_hash="a" * 64,
+                api_key=None,
+                model_dependencies=[],
+                model_dependencies_instances={},
+                model_dependencies_directories={},
+            )
+
+    assert model_references[0]() is None
+    assert [type(e) for e in error.value.alternatives_errors] == [RuntimeError]
+    assert "could not load the weights" in str(error.value)
 
 
 def _runtime_x_ray(coremltools_version=None) -> RuntimeXRayResult:

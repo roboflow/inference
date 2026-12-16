@@ -1,3 +1,4 @@
+import gc
 import time
 from contextlib import contextmanager
 from threading import Lock
@@ -184,6 +185,7 @@ class ModelManager:
                     f"ModelManager - model with model_id={resolved_identifier} is already loaded."
                 )
                 return
+            model_build_started = False
             try:
                 with start_span("model.load", {"model.id": resolved_identifier}):
                     logger.debug("ModelManager - model initialisation...")
@@ -218,6 +220,7 @@ class ModelManager:
                         extra_init_kwargs["content_addressed_artifact_cache"] = (
                             self.content_addressed_artifact_cache
                         )
+                    model_build_started = True
                     model = model_class(
                         model_id=model_id,
                         api_key=api_key,
@@ -276,6 +279,15 @@ class ModelManager:
             except Exception as error:
                 record_error(error)
                 self._dispose_model_lock(model_id=resolved_identifier)
+                if model_build_started:
+                    # A failed model build never reaches remove_model(), so
+                    # free what it left behind here: objects in reference
+                    # cycles, then the blocks that the CUDA caching allocator
+                    # keeps. A failure before the build (an unknown model id,
+                    # a refused key) allocated nothing, so it pays for no
+                    # full collection.
+                    gc.collect()
+                    try_releasing_cuda_memory()
                 raise error
 
     def load_action_recognition_model(

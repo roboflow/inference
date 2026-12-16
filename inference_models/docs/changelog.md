@@ -4,6 +4,12 @@
 
 ### Fixed
 
+- When every model package fails to load, `ModelPackageAlternativesExhaustedError`
+  still lists the error of each package in `alternatives_errors`, but those errors
+  (and their causes) no longer carry tracebacks. Before, the frames of a failed load
+  stayed alive with the error and held the partly built model; a failed load of a
+  model that did not fit the GPU left its GPU memory in use, and later loads failed
+  until the process restarted.
 - RF-DETR Atto, Femto and Pico Torch packages and standalone checkpoints now load
   the learned position grid from the weights when its size differs from the input patch grid.
 - `get_driver_version()` reads the driver version from NVML when
