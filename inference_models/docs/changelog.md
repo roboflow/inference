@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Changed
+
+- Loading a newly downloaded package no longer reads each shared blob a second
+  time when its MD5 was already checked during the download. A blob found on disk
+  is still read and checked. `download_files_to_directory` and
+  `safe_download_file` take a new optional `on_file_verified` callback, called with
+  the final path of each file whose MD5 was checked while it was downloaded.
+
 ### Fixed
 
 - RF-DETR Atto, Femto and Pico Torch packages and standalone checkpoints now load
