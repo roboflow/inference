@@ -21,7 +21,10 @@ from roboflow_workflows.execution_engine.profiling.core import (
     NullWorkflowsProfiler,
     WorkflowsProfiler,
 )
-from roboflow_workflows.execution_engine.v1.compiler.core import compile_workflow
+from roboflow_workflows.execution_engine.v1.compiler.core import (
+    compile_workflow,
+    get_effective_custom_python_sandbox,
+)
 from roboflow_workflows.execution_engine.v1.compiler.entities import CompiledWorkflow
 from roboflow_workflows.execution_engine.v1.compiler.utils import (
     deduce_blocks_dependencies,
@@ -98,9 +101,8 @@ OMITTED_STEP_ERROR_HANDLER = _OmittedStepErrorHandler()
 # `dynamic_workflows_blocks.configuration` - is a supported, pre-existing path
 # (`steps_initialiser.py:124-133`; a plugin picks its BLOCKS_SOURCE freely,
 # `blocks_loader.py:297`) and must pass through untouched. Generated dynamic
-# blocks request only `api_key`, `workspace_resolver` and `execution_observer`
-# (`block_scaffolding.py:481`), so no dynamic-block key is reserved either
-# (round-2 defect 1, round-3 defect 4).
+# blocks request only `block_scaffolding.DYNAMIC_BLOCK_INIT_PARAMETERS`, so no
+# dynamic-block key is reserved either (round-2 defect 1, round-3 defect 4).
 CONFIGURATION_INIT_PARAMETER_KEY = "workflows_core.configuration"
 
 PRE_INIT_SUPPORTED_DEPENDENCIES = {DependentResourceType.ROBOFLOW_PLATFORM_MODEL}
@@ -389,6 +391,9 @@ def _mirror_dynamic_block_parameters(
                 "workflows_core.workspace_resolver", NULL_WORKSPACE_RESOLVER
             ),
         )
+    )
+    init_parameters["dynamic_workflows_blocks.custom_python_sandbox"] = (
+        get_effective_custom_python_sandbox(init_parameters)
     )
 
 
