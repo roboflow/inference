@@ -113,7 +113,6 @@ def execute_datapoint_registration(
     )
     prediction = adjust_prediction_to_client_scaling_factor(
         prediction=prediction,
-        scaling_factor=prepared_image.scaling_factor,
         prediction_type=prediction_type,
         scale_x=prepared_image.scale_x,
         scale_y=prepared_image.scale_y,

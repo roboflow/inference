@@ -629,7 +629,6 @@ def test_execute_datapoint_registration_when_no_spare_credit_found(
 
     adjust_prediction_to_client_scaling_factor_mock.assert_called_once_with(
         prediction={"some": "prediction"},
-        scaling_factor=1.0,
         prediction_type="object-detection",
         scale_x=1.0,
         scale_y=1.0,
@@ -686,7 +685,6 @@ def test_execute_datapoint_registration_when_spare_credit_found(
 
     adjust_prediction_to_client_scaling_factor_mock.assert_called_once_with(
         prediction={"some": "prediction"},
-        scaling_factor=1.0,
         prediction_type="object-detection",
         scale_x=1.0,
         scale_y=1.0,

@@ -111,6 +111,19 @@ def test_image_upload_retries_a_timeout_only_when_the_setting_is_on(
     assert mocker.call_count == calls
 
 
+def test_image_upload_cut_short_is_not_retried(sleeps):
+    with requests_mock.Mocker() as mocker:
+        mocker.post(
+            UPLOAD_URL, [{"exc": requests.exceptions.ChunkedEncodingError}, UPLOADED]
+        )
+
+        with pytest.raises(requests.exceptions.ChunkedEncodingError):
+            _register()
+
+    assert mocker.call_count == 1
+    assert sleeps == []
+
+
 @pytest.mark.parametrize(
     "first_attempt_fails, annotation_follows, expect_error",
     [(True, True, True), (True, False, False), (False, True, False)],

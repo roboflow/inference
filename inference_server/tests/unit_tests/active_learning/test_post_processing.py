@@ -89,7 +89,8 @@ def test_adjust_points_coordinates_to_client_scaling_factor() -> None:
 
     result = adjust_points_coordinates_to_client_scaling_factor(
         points=points,
-        scaling_factor=0.5,
+        scale_x=0.5,
+        scale_y=0.5,
     )
 
     assert result == [{"x": 25.0, "y": 50.0}, {"x": 40.0, "y": 60.0}]
@@ -107,7 +108,8 @@ def test_adjust_bbox_coordinates_to_client_scaling_factor() -> None:
 
     result = adjust_bbox_coordinates_to_client_scaling_factor(
         bbox=bbox,
-        scaling_factor=0.5,
+        scale_x=0.5,
+        scale_y=0.5,
     )
 
     assert result == {
@@ -135,7 +137,8 @@ def test_adjust_prediction_with_bbox_and_points_to_client_scaling_factor() -> No
 
     result = adjust_prediction_with_bbox_and_points_to_client_scaling_factor(
         predictions=predictions,
-        scaling_factor=0.5,
+        scale_x=0.5,
+        scale_y=0.5,
         points_key="points",
     )
 
@@ -166,7 +169,8 @@ def test_adjust_object_detection_predictions_to_client_scaling_factor() -> None:
 
     result = adjust_object_detection_predictions_to_client_scaling_factor(
         predictions=predictions,
-        scaling_factor=0.5,
+        scale_x=0.5,
+        scale_y=0.5,
     )
 
     assert result == [
@@ -197,7 +201,11 @@ def test_adjust_prediction_to_client_scaling_factor_when_scaling_factor_is_not_e
         "confidence": 0.4329,
     }
     result = adjust_prediction_to_client_scaling_factor(
-        prediction=prediction, scaling_factor=1.0, prediction_type="classification"
+        prediction=prediction,
+        prediction_type="classification",
+        scale_x=1.0,
+        scale_y=1.0,
+        final_size_wh=(224, 150),
     )
 
     assert result is prediction
@@ -219,7 +227,11 @@ def test_adjust_prediction_to_client_scaling_factor_when_scaling_is_enabled_agai
         "confidence": 0.4329,
     }
     result = adjust_prediction_to_client_scaling_factor(
-        prediction=prediction, scaling_factor=0.5, prediction_type="classification"
+        prediction=prediction,
+        prediction_type="classification",
+        scale_x=0.5,
+        scale_y=0.5,
+        final_size_wh=(112, 75),
     )
 
     assert result["image"] == {"width": 112, "height": 75}
@@ -254,8 +266,10 @@ def test_adjust_prediction_to_client_scaling_factor_when_scaling_is_enabled_agai
     }
     result = adjust_prediction_to_client_scaling_factor(
         prediction=prediction,
-        scaling_factor=0.5,
         prediction_type="object-detection",
+        scale_x=0.5,
+        scale_y=0.5,
+        final_size_wh=(112, 75),
     )
 
     assert result["image"] == {"width": 112, "height": 75}
@@ -294,8 +308,10 @@ def test_adjust_prediction_to_client_scaling_factor_when_scaling_is_enabled_agai
     }
     result = adjust_prediction_to_client_scaling_factor(
         prediction=prediction,
-        scaling_factor=0.5,
         prediction_type="instance-segmentation",
+        scale_x=0.5,
+        scale_y=0.5,
+        final_size_wh=(112, 75),
     )
 
     assert result["image"] == {"width": 112, "height": 75}
@@ -323,7 +339,11 @@ def test_adjust_prediction_to_client_scaling_factor_when_scaling_is_enabled_agai
     }
 
     result = adjust_prediction_to_client_scaling_factor(
-        prediction=prediction, scaling_factor=0.5, prediction_type="classification"
+        prediction=prediction,
+        prediction_type="classification",
+        scale_x=0.5,
+        scale_y=0.5,
+        final_size_wh=(112, 112),
     )
 
     assert result["image"] == {"width": 112, "height": 112}
@@ -343,7 +363,11 @@ def test_adjust_prediction_to_client_scaling_factor_when_scaling_is_enabled_agai
     }
 
     result = adjust_prediction_to_client_scaling_factor(
-        prediction=prediction, scaling_factor=0.5, prediction_type="object-detection"
+        prediction=prediction,
+        prediction_type="object-detection",
+        scale_x=0.5,
+        scale_y=0.5,
+        final_size_wh=(112, 75),
     )
 
     assert result == prediction
@@ -378,8 +402,10 @@ def test_adjust_prediction_to_client_scaling_factor_rescales_keypoints_with_the_
 
     result = adjust_prediction_to_client_scaling_factor(
         prediction=prediction,
-        scaling_factor=0.5,
         prediction_type="keypoint-detection",
+        scale_x=0.5,
+        scale_y=0.5,
+        final_size_wh=(112, 75),
     )
 
     assert result["image"] == {"width": 112, "height": 75}
@@ -428,7 +454,6 @@ def test_annotations_land_on_the_resized_image(original_wh) -> None:
     ]:
         result = adjust_prediction_to_client_scaling_factor(
             prediction=copy.deepcopy(prediction),
-            scaling_factor=prepared.scaling_factor,
             prediction_type=task,
             scale_x=prepared.scale_x,
             scale_y=prepared.scale_y,
@@ -458,7 +483,6 @@ def test_object_detection_box_lands_on_the_resized_image() -> None:
 
     result = adjust_prediction_to_client_scaling_factor(
         prediction=prediction,
-        scaling_factor=0.5,
         prediction_type="object-detection",
         scale_x=0.5,
         scale_y=0.5,

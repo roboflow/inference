@@ -53,8 +53,10 @@ def test_rle_prediction_is_registered_unchanged_when_nothing_is_resized():
     prediction = registration._registered_prediction(response)
     result = adjust_prediction_to_client_scaling_factor(
         prediction=prediction,
-        scaling_factor=1.0,
         prediction_type="instance-segmentation",
+        scale_x=1.0,
+        scale_y=1.0,
+        final_size_wh=(40, 20),
     )
 
     assert result["predictions"][0]["rle"] == dump["predictions"][0]["rle"]
@@ -70,7 +72,6 @@ def test_downscaled_rle_prediction_keeps_holes_and_parts():
 
     result = adjust_prediction_to_client_scaling_factor(
         prediction=prediction,
-        scaling_factor=0.5,
         prediction_type="instance-segmentation",
         scale_x=0.5,
         scale_y=0.5,

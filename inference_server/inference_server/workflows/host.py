@@ -9,7 +9,6 @@ import json
 import logging
 import os
 import platform
-import random
 import re
 import socket
 import stat
@@ -949,32 +948,21 @@ class ServerRoboflowPlatformClient:
         headers: Optional[Dict[str, Any]] = None,
         **kwargs: Any,
     ) -> requests.Response:
-        attempts = max(configuration.TRANSIENT_ROBOFLOW_API_ERRORS_RETRIES, 1)
-        for attempt in range(1, attempts + 1):
+        def send() -> requests.Response:
             try:
                 return self._post_to_api(url, headers=headers, **kwargs)
-            except (
-                requests.exceptions.ConnectionError,
-                requests.exceptions.Timeout,
-                ConnectionError,
-            ) as error:
-                retried = configuration.RETRY_CONNECTION_ERRORS_TO_ROBOFLOW_API
-                failure = error
             except requests.exceptions.HTTPError as error:
-                retried = (
-                    error.response is not None
-                    and error.response.status_code
-                    in configuration.TRANSIENT_ROBOFLOW_API_ERRORS
-                )
-                failure = error
-            if not retried or attempt == attempts:
-                raise failure
-            failed_attempts.append(failure)
-            _sleep(
-                random.uniform(
-                    0, configuration.TRANSIENT_ROBOFLOW_API_ERRORS_RETRY_INTERVAL
-                )
-            )
+                failed_attempts.append(error)
+                return error.response
+            except Exception as error:
+                failed_attempts.append(error)
+                raise
+
+        response = platform_http.retry_transient_platform_failures(
+            send, sleep=_sleep, retry_cut_short_bodies=False
+        )
+        _api_key_safe_raise_for_status(response=response)
+        return response
 
     def get_roboflow_workspace(self, api_key: str) -> str:
         if not api_key:
