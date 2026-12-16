@@ -25,7 +25,11 @@ from urllib.parse import urlparse
 import requests
 
 from inference_server import configuration
-from inference_server.platform_http import internal_service_secret_headers, wrap_url
+from inference_server.platform_http import (
+    INTERNAL_SERVICE_SECRET_HEADER,
+    internal_service_secret_headers,
+    wrap_url,
+)
 from inference_server.usage.payload_helpers import (
     APIKey,
     APIKeyHash,
@@ -255,9 +259,11 @@ def send_usage_payload(
     ssl_verify: bool = False,
     extra_headers: Optional[Dict[str, str]] = None,
     may_post: Optional[Callable[[], bool]] = None,
-    follow_redirects: bool = True,
 ) -> Set[APIKeyHash]:
     """Post the rows of one payload, one request per API key.
+
+    As in the API key checks, redirects are not followed when the internal
+    service secret header is sent.
 
     The payload is left untouched; the posted rows are copies carrying the API
     key instead of its hash.
@@ -274,9 +280,6 @@ def send_usage_payload(
         extra_headers: Headers added to the authorization header.
         may_post: Asked before every request; a request is not started once it
             answers False and the key counts as not accepted.
-        follow_redirects: Whether redirects are followed. False when
-            ``extra_headers`` carry the internal service secret: a redirect
-            would send it to whatever host it names.
 
     Returns:
         API key hashes whose rows were not accepted (anything but HTTP 200, or
@@ -306,7 +309,7 @@ def send_usage_payload(
                 verify=ssl_verify,
                 headers={"Authorization": f"Bearer {api_key}", **extra_headers},
                 timeout=REQUEST_TIMEOUT_S,
-                allow_redirects=follow_redirects,
+                allow_redirects=INTERNAL_SERVICE_SECRET_HEADER not in extra_headers,
             )
         except Exception as error:
             logger.debug(REQUEST_FAILED_LOG_LINE, type(error).__name__)
@@ -981,7 +984,6 @@ class Delivery:
                 ssl_verify=ssl_verify,
                 extra_headers=extra_headers,
                 may_post=gate,
-                follow_redirects=not secret_headers,
             )
             accepted = accepted or bool(attempted - api_keys_hashes_failed)
             rejected = rejected or bool(attempted & api_keys_hashes_failed)

@@ -29,6 +29,8 @@ else:
     )
 os.environ[_OFFLINE_MODE_PROCESS_LATCH_ENV] = str(OFFLINE_MODE)
 
+INTERNAL_SERVICE_SECRET_HEADER = "X-Roboflow-Internal-Service-Secret"
+
 
 ResourceID = str
 Usage = Union[DefaultDict[str, Any], Dict[str, Any]]
@@ -218,23 +220,11 @@ def send_usage_payload(
     hashes_to_api_keys: Optional[Dict[APIKeyHash, APIKey]] = None,
     ssl_verify: bool = False,
     extra_headers: Optional[Dict[str, str]] = None,
-    follow_redirects: bool = True,
 ) -> Set[APIKeyHash]:
-    """Post the rows of one payload, one request per API key.
+    """Post usage rows, one request per API key.
 
-    Args:
-        payload: Rows keyed by API key hash, then by usage key.
-        api_usage_endpoint_url: URL the rows are posted to.
-        hashes_to_api_keys: API keys by their hash. When empty, the payload
-            keys are used as the API keys.
-        ssl_verify: Whether TLS certificates are verified.
-        extra_headers: Headers added to the authorization header.
-        follow_redirects: Whether redirects are followed. False when
-            ``extra_headers`` carry a service credential: a redirect would send
-            it to whatever host it names.
-
-    Returns:
-        API key hashes whose rows were not accepted (anything but HTTP 200).
+    As in the API key checks of ``roboflow_api.py``, redirects are not followed
+    when the internal service secret header is sent.
     """
     if OFFLINE_MODE:
         # Report every hash as failed so callers that delete on "no failures"
@@ -270,7 +260,7 @@ def send_usage_payload(
                 verify=ssl_verify,
                 headers={"Authorization": f"Bearer {api_key}", **extra_headers},
                 timeout=1,
-                allow_redirects=follow_redirects,
+                allow_redirects=INTERNAL_SERVICE_SECRET_HEADER not in extra_headers,
             )
         except Exception:
             api_keys_hashes_failed.add(api_key_hash)

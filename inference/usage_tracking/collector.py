@@ -837,7 +837,6 @@ class UsageCollector:
                 extra_headers=build_roboflow_api_headers(
                     explicit_headers=secret_headers
                 ),
-                follow_redirects=not secret_headers,
             )
             if api_keys_hashes_failed:
                 logger.debug(

@@ -109,7 +109,8 @@ def test_redirect_answer_keeps_the_rows(post_mock):
         payload={"fake_hash": {"model:m/1": {"processed_frames": 1}}},
         api_usage_endpoint_url=USAGE_URL,
         hashes_to_api_keys={"fake_hash": "fake-api-key"},
-        follow_redirects=False,
+        extra_headers={SECRET_HEADER: "s3cret"},
     )
 
+    assert post_mock.call_args.kwargs["allow_redirects"] is False
     assert failed_hashes == {"fake_hash"}
