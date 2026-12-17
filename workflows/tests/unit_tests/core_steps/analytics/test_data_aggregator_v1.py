@@ -9,6 +9,7 @@ from roboflow_workflows.core_steps.analytics.data_aggregator.v1 import (
     DataAggregatorBlockV1,
     ValuesDifferenceState,
 )
+from roboflow_workflows.errors import StepExecutionError
 from roboflow_workflows.execution_engine.core import ExecutionEngine
 from roboflow_workflows.execution_engine.entities.base import (
     ImageParentMetadata,
@@ -179,33 +180,39 @@ def _frame(stream, number):
     )
 
 
-def test_running_count_workflow():
+@pytest.fixture
+def running_count_engine():
     example = Path(__file__).parents[4] / "examples" / "running_count.json"
     engine = ExecutionEngine.init(
         workflow_definition=json.loads(example.read_text()), init_parameters={}
     )
-    results = []
     try:
-        for number, events in enumerate([[], ["A"], [], ["B", "C"], []], start=1):
-            result = engine.run(
-                runtime_parameters={
-                    "image": [_frame("first", number)],
-                    "events": [events],
-                }
-            )
-            results.append(result[0])
-
-        batch = engine.run(
-            runtime_parameters={
-                "image": [_frame("other", 1), _frame("first", 6)],
-                "events": [["A", "A"], []],
-            }
-        )
-        restarted = engine.run(
-            runtime_parameters={"image": [_frame("first", 1)], "events": [[]]}
-        )
+        yield engine
     finally:
         engine.close()
+
+
+def test_running_count_workflow(running_count_engine):
+    engine = running_count_engine
+    results = []
+    for number, events in enumerate([[], ["A"], [], ["B", "C"], []], start=1):
+        result = engine.run(
+            runtime_parameters={
+                "image": [_frame("first", number)],
+                "events": [events],
+            }
+        )
+        results.append(result[0])
+
+    batch = engine.run(
+        runtime_parameters={
+            "image": [_frame("other", 1), _frame("first", 6)],
+            "events": [["A", "A"], []],
+        }
+    )
+    restarted = engine.run(
+        runtime_parameters={"image": [_frame("first", 1)], "events": [[]]}
+    )
 
     assert [r["total"] for r in results] == [0, 1, 1, 3, 3]
     assert results[0]["classes"] == {}
@@ -219,6 +226,61 @@ def test_running_count_workflow():
     assert not np.array_equal(images[0], images[1])
     assert np.array_equal(images[1], images[2])
     assert not np.array_equal(images[2], images[3])
+
+
+@pytest.mark.parametrize("failed_frame", [1, 3, 10])
+def test_failed_frame_preserves_running_count(running_count_engine, failed_frame):
+    def run(number, events):
+        result = running_count_engine.run(
+            runtime_parameters={"image": [_frame("video", number)], "events": [events]}
+        )
+        return result[0]
+
+    run(2, ["A"])
+    with pytest.raises(StepExecutionError, match="unhashable"):
+        run(failed_frame, ["B", {"label": "C"}])
+
+    unchanged = run(3, [])
+    assert unchanged["total"] == 1
+    assert unchanged["classes"] == {"A": 1}
+
+    corrected = run(3, ["B", "C"])
+    assert corrected["total"] == 3
+    assert corrected["classes"] == {"A": 1, "B": 1, "C": 1}
+
+
+@pytest.mark.parametrize(
+    "mode, failed_frame, expected",
+    [("sum", 3, 3), ("values_difference", 1, 1)],
+)
+def test_late_numeric_failure_does_not_commit_class_updates(
+    mode, failed_frame, expected
+):
+    block = DataAggregatorBlockV1()
+
+    def run(frame, labels, amount):
+        result = block.run(
+            data={"labels": labels, "amount": amount},
+            data_operations={},
+            aggregation_mode={
+                "labels": ["values_counts", "distinct", "count_distinct"],
+                "amount": [mode],
+            },
+            interval_unit="cumulative",
+            video_reference_image=_frame("video", frame),
+        )
+        return result
+
+    run(2, ["A"], 1)
+    with pytest.raises(TypeError):
+        run(failed_frame, ["B"], "invalid")
+
+    assert run(3, ["A"], 2) == {
+        "labels_values_counts": {"A": 2},
+        "labels_distinct": ["A"],
+        "labels_count_distinct": 1,
+        f"amount_{mode}": expected,
+    }
 
 
 def test_interval_configuration_and_reset():

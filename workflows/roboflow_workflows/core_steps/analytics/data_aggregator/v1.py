@@ -1,8 +1,8 @@
 from abc import ABC, abstractmethod
-from collections import defaultdict
+from collections import Counter
 from copy import copy
 from datetime import datetime
-from typing import Any, Dict, Iterable, List, Literal, Optional, Type, Union
+from typing import Any, Callable, Dict, Iterable, List, Literal, Optional, Type, Union
 
 from pydantic import ConfigDict, Field, model_validator
 from roboflow_workflows.core_steps.common.query_language.entities.operations import (
@@ -326,7 +326,13 @@ class DataAggregatorBlockV1(WorkflowBlock):
     def get_manifest(cls) -> Type[WorkflowBlockManifest]:
         return BlockManifest
 
-    def _stream_cache(self, image: WorkflowImageData) -> Dict[str, "AggregationState"]:
+    def _run_cumulative(
+        self,
+        image: WorkflowImageData,
+        *,
+        data: Dict[str, Any],
+        aggregation_mode: Dict[str, List[AggregationType]],
+    ) -> BlockResult:
         metadata = image.video_metadata
         stream = metadata.video_identifier
         frame = metadata.frame_number
@@ -334,8 +340,17 @@ class DataAggregatorBlockV1(WorkflowBlock):
         if frame < previous_frame:
             cache = {}
 
-        self._streams[stream] = (frame, cache)
-        return cache
+        # Validate every reducer before committing any part of the frame.
+        pending = {}
+        for name, value in data.items():
+            for mode in aggregation_mode.get(name, []):
+                key = generate_state_key(field_name=name, aggregation_mode=mode)
+                state = cache.get(key) or STATE_INITIALIZERS[mode]()
+                pending[key] = state._stage_update(value)
+
+        updated = {key: commit() for key, commit in pending.items()}
+        self._streams[stream] = (frame, updated)
+        return {key: state.get_result() for key, state in updated.items()}
 
     def run(
         self,
@@ -366,12 +381,14 @@ class DataAggregatorBlockV1(WorkflowBlock):
                 data[variable_name], global_parameters={}
             )
 
-        cache = self._aggregation_cache
         if interval_unit == "cumulative":
-            cache = self._stream_cache(video_reference_image)
+            result = self._run_cumulative(
+                video_reference_image, data=data, aggregation_mode=aggregation_mode
+            )
+            return result
 
         ensure_states_initialised(
-            aggregation_cache=cache,
+            aggregation_cache=self._aggregation_cache,
             data_names=data.keys(),
             aggregation_mode=aggregation_mode,
         )
@@ -380,10 +397,7 @@ class DataAggregatorBlockV1(WorkflowBlock):
                 state_key = generate_state_key(
                     field_name=variable_name, aggregation_mode=mode
                 )
-                cache[state_key].on_data(value=value)
-
-        if interval_unit == "cumulative":
-            return {key: state.get_result() for key, state in cache.items()}
+                self._aggregation_cache[state_key].on_data(value=value)
 
         self._runs += 1
         seconds_since_last_dump = (
@@ -405,6 +419,14 @@ class DataAggregatorBlockV1(WorkflowBlock):
 
 class AggregationState(ABC):
 
+    def _stage_update(self, value: Any) -> Callable[[], "AggregationState"]:
+        # Scalar reducers can work on a copy. Collection reducers stage only new items.
+        updated = copy(self)
+        updated.on_data(value=value)
+        # Some scalar operations (division, subtraction) run only on read.
+        updated.get_result()
+        return lambda: updated
+
     @abstractmethod
     def on_data(self, value: Any) -> None:
         pass
@@ -420,7 +442,7 @@ class SumState(AggregationState):
         self._sum = 0
 
     def on_data(self, value: Any) -> None:
-        self._sum += value
+        self._sum = self._sum + value
 
     def get_result(self) -> Any:
         return self._sum
@@ -433,7 +455,7 @@ class AVGState(AggregationState):
         self._n_items = 0
 
     def on_data(self, value: Any) -> None:
-        self._sum += value
+        self._sum = self._sum + value
         self._n_items += 1
 
     def get_result(self) -> Any:
@@ -493,35 +515,27 @@ class DistinctState(AggregationState):
         self._distinct = set()
 
     def on_data(self, value: Any) -> None:
-        if (
-            isinstance(value, list)
-            or isinstance(value, set)
-            or isinstance(value, tuple)
-        ):
-            for v in value:
-                self._distinct.add(v)
-            return None
+        if isinstance(value, (list, set, tuple)):
+            self._distinct.update(value)
+            return
+
         self._distinct.add(value)
+
+    def _stage_update(self, value: Any) -> Callable[[], AggregationState]:
+        delta = DistinctState()
+        delta.on_data(value=value)
+
+        def commit():
+            self._distinct.update(delta._distinct)
+            return self
+
+        return commit
 
     def get_result(self) -> Any:
         return list(self._distinct)
 
 
-class CountDistinctState(AggregationState):
-
-    def __init__(self):
-        self._distinct = set()
-
-    def on_data(self, value: Any) -> None:
-        if (
-            isinstance(value, list)
-            or isinstance(value, set)
-            or isinstance(value, tuple)
-        ):
-            for v in value:
-                self._distinct.add(v)
-            return None
-        self._distinct.add(value)
+class CountDistinctState(DistinctState):
 
     def get_result(self) -> Any:
         return len(self._distinct)
@@ -530,14 +544,20 @@ class CountDistinctState(AggregationState):
 class ValuesCountState(AggregationState):
 
     def __init__(self):
-        self._counts = defaultdict(int)
+        self._counts = Counter()
 
     def on_data(self, value: Any) -> None:
-        if isinstance(value, list):
-            for v in value:
-                self._counts[v] += 1
-            return None
-        self._counts[value] += 1
+        self._counts.update(value if isinstance(value, list) else [value])
+
+    def _stage_update(self, value: Any) -> Callable[[], AggregationState]:
+        delta = ValuesCountState()
+        delta.on_data(value=value)
+
+        def commit():
+            self._counts.update(delta._counts)
+            return self
+
+        return commit
 
     def get_result(self) -> Any:
         return dict(self._counts)
