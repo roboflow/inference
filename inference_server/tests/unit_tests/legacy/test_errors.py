@@ -660,6 +660,43 @@ def test_server_busy_answer_carries_retry_after():
     assert response.status_code == 503
     assert json.loads(response.body) == {"message": "busy"}
     assert response.headers["retry-after"] == "1"
+    assert "x-inference-refusal" not in response.headers
+
+
+@pytest.mark.parametrize("refusal", ["no_room", "load_timeout"])
+def test_server_busy_answer_carries_the_refusal_reason(refusal):
+    response = legacy_error_response(ServerBusyError("busy", refusal=refusal))
+
+    assert response.status_code == 503
+    assert json.loads(response.body) == {"message": "busy"}
+    assert response.headers["retry-after"] == "1"
+    assert response.headers["x-inference-refusal"] == refusal
+
+
+def test_model_not_ready_answer_without_a_reason_has_only_retry_after():
+    response = legacy_error_response(ModelNotReadyError())
+
+    assert response.status_code == 503
+    assert json.loads(response.body) == {
+        "message": "Model is temporarily not ready - retry request."
+    }
+    assert {
+        name: value
+        for name, value in response.headers.items()
+        if name in ("retry-after", "x-inference-refusal")
+    } == {"retry-after": "1"}
+
+
+@pytest.mark.parametrize("refusal", ["no_room", "load_timeout"])
+def test_model_not_ready_answer_carries_the_refusal_reason(refusal):
+    response = legacy_error_response(ModelNotReadyError(refusal))
+
+    assert response.status_code == 503
+    assert json.loads(response.body) == {
+        "message": "Model is temporarily not ready - retry request."
+    }
+    assert response.headers["retry-after"] == "1"
+    assert response.headers["x-inference-refusal"] == refusal
 
 
 @pytest.mark.parametrize(
