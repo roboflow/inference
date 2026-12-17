@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 
 import pytest
+from inference_models.weights_providers import roboflow as roboflow_provider
 
 from inference_server import configuration
 from inference_server.usage import delivery
@@ -18,6 +19,7 @@ def posts(monkeypatch):
         return SimpleNamespace(status_code=200)
 
     monkeypatch.setattr(delivery.requests, "post", _post)
+    monkeypatch.setattr(roboflow_provider, "SECURE_GATEWAY", None)
     monkeypatch.setattr(configuration, "API_BASE_URL", API_BASE_URL)
     monkeypatch.setattr(configuration, "ROBOFLOW_API_EXTRA_HEADERS", None)
     monkeypatch.setattr(configuration, "ROBOFLOW_INTERNAL_SERVICE_SECRET", "s3cret")
@@ -50,6 +52,8 @@ def test_usage_post_sends_secret_and_does_not_follow_redirects(posts, monkeypatc
         "https://telemetry.example/usage/inference",
         f"https://gateway.example/proxy?url={API_BASE_URL}/usage/inference",
         f"{API_BASE_URL}.evil.example/usage/inference",
+        f"{API_BASE_URL}:8443/usage/inference",
+        "http://api.example.com/usage/inference",
     ],
 )
 def test_usage_post_to_another_origin_sends_no_secret(posts, monkeypatch, url):
@@ -58,6 +62,16 @@ def test_usage_post_to_another_origin_sends_no_secret(posts, monkeypatch, url):
     ((_, kwargs),) = posts
     assert SECRET_HEADER not in kwargs["headers"]
     assert kwargs["allow_redirects"] is True
+
+
+def test_usage_post_through_secure_gateway_sends_no_secret(posts, monkeypatch):
+    monkeypatch.setattr(roboflow_provider, "SECURE_GATEWAY", "https://gateway.example")
+
+    _post_usage(monkeypatch, f"{API_BASE_URL}/usage/inference")
+
+    ((url, kwargs),) = posts
+    assert url.startswith("https://gateway.example/proxy?")
+    assert SECRET_HEADER not in kwargs["headers"]
 
 
 def test_usage_post_without_secret_is_unchanged(posts, monkeypatch):

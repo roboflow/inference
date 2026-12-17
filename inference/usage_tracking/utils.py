@@ -60,10 +60,10 @@ def internal_service_secret_headers(url: str) -> Dict[str, str]:
     """Return the internal service secret header for a usage endpoint.
 
     The header is returned only when a secret is configured and ``url`` is on
-    the origin of ``API_BASE_URL``, so the secret is never sent through
-    ``SECURE_GATEWAY`` or to a custom telemetry endpoint. Callers must not
-    follow redirects when they send it: a redirect would carry the secret to
-    whatever host it names.
+    the origin of ``API_BASE_URL``, so the header is never sent through
+    ``SECURE_GATEWAY`` or to a custom telemetry endpoint. This covers only the
+    header, not the request body. Callers must not follow redirects when they
+    send it: a redirect would carry the header to whatever host it names.
 
     Args:
         url: URL that will be requested, after any secure gateway wrapping.

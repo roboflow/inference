@@ -3,8 +3,10 @@ from unittest import mock
 import pytest
 
 from inference.core.env import API_BASE_URL
+from inference.core.utils import url_utils
 from inference.usage_tracking import collector as collector_module
 from inference.usage_tracking import utils
+from inference.usage_tracking.config import TelemetrySettings
 from inference.usage_tracking.payload_helpers import send_usage_payload, sha256_hash
 from inference.usage_tracking.plan_details import PlanDetails
 from inference.usage_tracking.utils import internal_service_secret_headers
@@ -16,6 +18,8 @@ OTHER_URLS = [
     f"https://gateway.example/proxy?url={API_BASE_URL}/usage/inference",
     "https://telemetry.example/usage/inference",
     f"{API_BASE_URL}.example.com/usage/inference",
+    f"{API_BASE_URL}:8443/usage/inference",
+    f"{API_BASE_URL}/usage/inference".replace("https://", "http://"),
     "http://[invalid/usage/inference",
 ]
 
@@ -90,6 +94,26 @@ def test_request_to_another_origin_sends_no_secret(secret, send):
     kwargs = request_mock.call_args.kwargs
     assert SECRET_HEADER not in kwargs["headers"]
     assert kwargs["allow_redirects"] is True
+
+
+@pytest.mark.parametrize(
+    "send,setting",
+    [
+        (_refresh_plan, "api_plan_endpoint_url"),
+        (_offload, "api_usage_endpoint_url"),
+    ],
+)
+def test_request_through_secure_gateway_sends_no_secret(
+    secret, monkeypatch, send, setting
+):
+    monkeypatch.setattr(url_utils, "SECURE_GATEWAY", "https://gateway.example")
+    url = getattr(TelemetrySettings(), setting)
+
+    request_mock = send(url)
+
+    request_mock.assert_called_once()
+    assert request_mock.call_args.args[0].startswith("https://gateway.example/proxy?")
+    assert SECRET_HEADER not in request_mock.call_args.kwargs["headers"]
 
 
 @pytest.mark.parametrize("send,url", [(_refresh_plan, PLAN_URL), (_offload, USAGE_URL)])
