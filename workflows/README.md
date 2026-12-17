@@ -75,26 +75,28 @@ list of class names emitted **on that frame**. Pass one list per image, e.g.
 `runtime_parameters={"image": [frame], "events": [["A", "A"]]}`.
 Run every frame through the same engine, including frames with an empty list.
 
-| New events | JSON total and Text Display count | JSON classes |
-| --- | --- | --- |
-| [] | 0 | {} |
-| [A] | 1 | {"A": 1} |
-| [] | 1 | {"A": 1} |
-| [B, C] | 3 | {"A": 1, "B": 1, "C": 1} |
-| [] | 3 | {"A": 1, "B": 1, "C": 1} |
+| New events | JSON total and Text Display count |
+| --- | --- |
+| [] | 0 |
+| [A] | 1 |
+| [] | 1 |
+| [B, C] | 3 |
+| [] | 3 |
 
-For a step emitting a list of completed action instances, replace the
-`events` input with `"data": {"events": "$steps.model.completed_actions"}`
-in Data Aggregator. Use `["count"]` alone and remove the classes output for
-raw objects. To keep both outputs, extract one class name per instance in
-`data_operations` before aggregation. Do not take the list length first or
-feed the full timeline. Every supplied instance counts again.
+For a step emitting completed action instances, remove the `events` workflow
+input and set `"data": {"events": "$steps.model.completed_actions"}` in Data
+Aggregator. Supply the list directly. Taking its length first turns the list
+into a single number. Feeding the full timeline counts old events again.
 
-Set `interval_unit` to `cumulative` and supply `video_reference_image` with
-stable video identifiers and ordered frame numbers. A frame number decrease
-resets just that stream before counting the current frame. Use a new engine
-for independent runs, including restarts with reused identifiers and no
-rewind. A fresh engine starts empty. State stays in memory for the engine's
-lifetime, one counter per stream plus one entry per unique label for
-`values_counts`. Avoid unbounded identifiers and labels. Periodic workflows
-still require a positive interval and default to seconds.
+Choose **Cumulative** under **Interval Unit** and connect the stream image
+to **Video Reference Image**. The builder hides **Interval** in this mode.
+Use `count` for events, or `sum`, `avg`, `min`, `max` and `values_difference`
+for numeric inputs. Each statistic keeps a fixed number of values per stream.
+Use a periodic interval for `distinct`, `count_distinct` and `values_counts`
+because they retain unique values. Periodic reporting defaults to seconds
+and requires a positive interval.
+
+Use stable video identifiers and ordered frame numbers. A lower frame number
+resets just that stream before counting the current frame. A failed cumulative
+update preserves the previous totals and frame number. Start a fresh engine
+for independent runs. Each identifier retains state for the engine's lifetime.

@@ -1,8 +1,8 @@
 from abc import ABC, abstractmethod
-from collections import Counter
+from collections import defaultdict
 from copy import copy
 from datetime import datetime
-from typing import Any, Callable, Dict, Iterable, List, Literal, Optional, Type, Union
+from typing import Any, Dict, Iterable, List, Literal, Optional, Type, Union
 
 from pydantic import ConfigDict, Field, model_validator
 from roboflow_workflows.core_steps.common.query_language.entities.operations import (
@@ -49,13 +49,15 @@ Aggregate workflow data periodically or display running totals on every video fr
 Set `interval_unit` to `cumulative` and `video_reference_image` to the stream image.
 Use `count` on a list of new events per frame. An empty list keeps the previous
 total (initially zero). Two events add two, even when their labels match.
-Use `values_counts` on a list of class names for a breakdown. Pass deltas only.
+Pass only the events emitted on this frame.
 A growing timeline repeats old events and a sequence length is a single number.
 
 Each video identifier has its own state. A lower frame number starts a new
 sequence. Start a fresh workflow engine for a new run when reusing identifiers.
-There is no periodic reset. Memory scales with stream identifiers and, for
-frequency or distinct statistics, unique values. Use a finite label vocabulary.
+There is no periodic reset. Use stable stream identifiers because each one
+retains its own statistics. Cumulative mode supports `count`, `sum`, `avg`,
+`min`, `max` and `values_difference`. Use an interval for `distinct`,
+`count_distinct` and `values_counts` because they retain every unique value.
 
 ## Interval mode (default)
 
@@ -107,6 +109,18 @@ AggregationType = Literal[
 ]
 
 
+def _validate_cumulative_modes(
+    aggregation_mode: Dict[str, List[AggregationType]],
+) -> None:
+    for name, modes in aggregation_mode.items():
+        for mode in modes:
+            if mode in {"distinct", "count_distinct", "values_counts"}:
+                raise ValueError(
+                    f"'{mode}' for '{name}' requires a periodic interval. "
+                    "Choose seconds, minutes, hours or runs."
+                )
+
+
 class BlockManifest(WorkflowBlockManifest):
     model_config = ConfigDict(
         json_schema_extra={
@@ -150,8 +164,13 @@ class BlockManifest(WorkflowBlockManifest):
         },
     )
     aggregation_mode: Dict[str, List[AggregationType]] = Field(
-        description="Dictionary mapping variable names (from data) to lists of aggregation operations to compute. Each aggregation produces an output field named '{variable_name}_{aggregation_mode}'. Supported operations: 'sum' (sum of numeric values), 'avg' (average of numeric values), 'max'/'min' (maximum/minimum numeric values), 'count' (count values, adds list length for lists), 'distinct' (list of unique values), 'count_distinct' (number of unique values), 'values_counts' (dictionary of value occurrence counts), 'values_difference' (difference between max and min numeric values). For lists, operations process each element. Multiple aggregations per variable are supported. Example: {'predictions': ['distinct', 'count_distinct', 'avg']}.",
-        examples=[{"predictions": ["distinct", "count_distinct"]}],
+        description=(
+            "Map each variable to statistics. Each output is named "
+            "'{variable_name}_{aggregation_mode}'. Use count for list items, or "
+            "sum, avg, min, max and values_difference for numeric inputs. "
+            "Only periodic reports support distinct, count_distinct and values_counts."
+        ),
+        examples=[{"predictions": ["count"]}],
         json_schema_extra={
             "keys_bound_in": "data",
             "values_metadata": {
@@ -236,11 +255,24 @@ class BlockManifest(WorkflowBlockManifest):
         description="Positive number of time units or runs between reports. Required except in cumulative mode, where it is ignored.",
         examples=[10, 100],
         gt=0,
+        json_schema_extra={
+            "relevant_for": {
+                "interval_unit": {
+                    "values": ["seconds", "minutes", "hours", "runs"],
+                    "required": True,
+                }
+            }
+        },
     )
     video_reference_image: Optional[Selector(kind=[IMAGE_KIND])] = Field(
         default=None,
         description="Image carrying the video identifier and frame number. Required for cumulative mode.",
         examples=["$inputs.image"],
+        json_schema_extra={
+            "relevant_for": {
+                "interval_unit": {"values": ["cumulative"], "required": True}
+            }
+        },
     )
 
     @model_validator(mode="after")
@@ -251,6 +283,7 @@ class BlockManifest(WorkflowBlockManifest):
                     "Cumulative aggregation requires video_reference_image"
                 )
 
+            _validate_cumulative_modes(self.aggregation_mode)
             names = [output.name for output in self.get_actual_outputs()]
             if len(names) != len(set(names)):
                 raise ValueError("Cumulative aggregation requires unique output names")
@@ -340,17 +373,20 @@ class DataAggregatorBlockV1(WorkflowBlock):
         if frame < previous_frame:
             cache = {}
 
-        # Validate every reducer before committing any part of the frame.
-        pending = {}
+        # Only scalar reducers are allowed. Commit their copies after every result succeeds.
+        _validate_cumulative_modes(aggregation_mode)
+        updated = {}
+        result = {}
         for name, value in data.items():
             for mode in aggregation_mode.get(name, []):
                 key = generate_state_key(field_name=name, aggregation_mode=mode)
-                state = cache.get(key) or STATE_INITIALIZERS[mode]()
-                pending[key] = state._stage_update(value)
+                state = copy(cache[key]) if key in cache else STATE_INITIALIZERS[mode]()
+                state.on_data(value=value)
+                result[key] = state.get_result()
+                updated[key] = state
 
-        updated = {key: commit() for key, commit in pending.items()}
         self._streams[stream] = (frame, updated)
-        return {key: state.get_result() for key, state in updated.items()}
+        return result
 
     def run(
         self,
@@ -420,14 +456,6 @@ class DataAggregatorBlockV1(WorkflowBlock):
 
 
 class AggregationState(ABC):
-
-    def _stage_update(self, value: Any) -> Callable[[], "AggregationState"]:
-        # Scalar reducers can work on a copy. Collection reducers stage only new items.
-        updated = copy(self)
-        updated.on_data(value=value)
-        # Some scalar operations (division, subtraction) run only on read.
-        updated.get_result()
-        return lambda: updated
 
     @abstractmethod
     def on_data(self, value: Any) -> None:
@@ -517,27 +545,35 @@ class DistinctState(AggregationState):
         self._distinct = set()
 
     def on_data(self, value: Any) -> None:
-        if isinstance(value, (list, set, tuple)):
-            self._distinct.update(value)
-            return
-
+        if (
+            isinstance(value, list)
+            or isinstance(value, set)
+            or isinstance(value, tuple)
+        ):
+            for v in value:
+                self._distinct.add(v)
+            return None
         self._distinct.add(value)
-
-    def _stage_update(self, value: Any) -> Callable[[], AggregationState]:
-        delta = DistinctState()
-        delta.on_data(value=value)
-
-        def commit():
-            self._distinct.update(delta._distinct)
-            return self
-
-        return commit
 
     def get_result(self) -> Any:
         return list(self._distinct)
 
 
-class CountDistinctState(DistinctState):
+class CountDistinctState(AggregationState):
+
+    def __init__(self):
+        self._distinct = set()
+
+    def on_data(self, value: Any) -> None:
+        if (
+            isinstance(value, list)
+            or isinstance(value, set)
+            or isinstance(value, tuple)
+        ):
+            for v in value:
+                self._distinct.add(v)
+            return None
+        self._distinct.add(value)
 
     def get_result(self) -> Any:
         return len(self._distinct)
@@ -546,20 +582,14 @@ class CountDistinctState(DistinctState):
 class ValuesCountState(AggregationState):
 
     def __init__(self):
-        self._counts = Counter()
+        self._counts = defaultdict(int)
 
     def on_data(self, value: Any) -> None:
-        self._counts.update(value if isinstance(value, list) else [value])
-
-    def _stage_update(self, value: Any) -> Callable[[], AggregationState]:
-        delta = ValuesCountState()
-        delta.on_data(value=value)
-
-        def commit():
-            self._counts.update(delta._counts)
-            return self
-
-        return commit
+        if isinstance(value, list):
+            for v in value:
+                self._counts[v] += 1
+            return None
+        self._counts[value] += 1
 
     def get_result(self) -> Any:
         return dict(self._counts)

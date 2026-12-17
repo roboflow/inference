@@ -9,7 +9,6 @@ from roboflow_workflows.core_steps.analytics.data_aggregator.v1 import (
     DataAggregatorBlockV1,
     ValuesDifferenceState,
 )
-from roboflow_workflows.errors import StepExecutionError
 from roboflow_workflows.execution_engine.core import ExecutionEngine
 from roboflow_workflows.execution_engine.entities.base import (
     ImageParentMetadata,
@@ -215,10 +214,6 @@ def test_running_count_workflow(running_count_engine):
     )
 
     assert [r["total"] for r in results] == [0, 1, 1, 3, 3]
-    assert results[0]["classes"] == {}
-    assert results[1]["classes"] == {"A": 1}
-    assert results[-1]["classes"] == {"A": 1, "B": 1, "C": 1}
-    assert batch[0]["classes"] == {"A": 2}
     assert [r["total"] for r in batch] == [2, 3]
     assert restarted[0]["total"] == 0
     images = [r["display"].numpy_image for r in results]
@@ -229,43 +224,15 @@ def test_running_count_workflow(running_count_engine):
 
 
 @pytest.mark.parametrize("failed_frame", [1, 3, 10])
-def test_failed_frame_preserves_running_count(running_count_engine, failed_frame):
-    def run(number, events):
-        result = running_count_engine.run(
-            runtime_parameters={"image": [_frame("video", number)], "events": [events]}
-        )
-        return result[0]
-
-    run(2, ["A"])
-    with pytest.raises(StepExecutionError, match="unhashable"):
-        run(failed_frame, ["B", {"label": "C"}])
-
-    unchanged = run(3, [])
-    assert unchanged["total"] == 1
-    assert unchanged["classes"] == {"A": 1}
-
-    corrected = run(3, ["B", "C"])
-    assert corrected["total"] == 3
-    assert corrected["classes"] == {"A": 1, "B": 1, "C": 1}
-
-
-@pytest.mark.parametrize(
-    "mode, failed_frame, expected",
-    [("sum", 3, 3), ("values_difference", 1, 1)],
-)
-def test_late_numeric_failure_does_not_commit_class_updates(
-    mode, failed_frame, expected
-):
+@pytest.mark.parametrize("mode, expected", [("sum", 3), ("values_difference", 1)])
+def test_failed_frame_preserves_running_count(mode, expected, failed_frame):
     block = DataAggregatorBlockV1()
 
-    def run(frame, labels, amount):
+    def run(frame, events, amount):
         result = block.run(
-            data={"labels": labels, "amount": amount},
+            data={"events": events, "amount": amount},
             data_operations={},
-            aggregation_mode={
-                "labels": ["values_counts", "distinct", "count_distinct"],
-                "amount": [mode],
-            },
+            aggregation_mode={"events": ["count"], "amount": [mode]},
             interval_unit="cumulative",
             video_reference_image=_frame("video", frame),
         )
@@ -273,13 +240,58 @@ def test_late_numeric_failure_does_not_commit_class_updates(
 
     run(2, ["A"], 1)
     with pytest.raises(TypeError):
-        run(failed_frame, ["B"], "invalid")
+        run(failed_frame, ["B", "C"], "invalid")
 
-    assert run(3, ["A"], 2) == {
-        "labels_values_counts": {"A": 2},
-        "labels_distinct": ["A"],
-        "labels_count_distinct": 1,
-        f"amount_{mode}": expected,
+    assert run(3, ["B", "C"], 2) == {"events_count": 3, f"amount_{mode}": expected}
+
+
+@pytest.mark.parametrize("mode", ["distinct", "count_distinct", "values_counts"])
+def test_collection_modes_require_an_interval(mode):
+    config = dict(
+        type="roboflow_core/data_aggregator@v1",
+        name="stats",
+        data={"events": "$inputs.events"},
+        aggregation_mode={"events": ["count", mode]},
+    )
+    with pytest.raises(ValueError, match=f"'{mode}'.*requires a periodic interval"):
+        BlockManifest(
+            **config, interval_unit="cumulative", video_reference_image="$inputs.image"
+        )
+
+    manifest = BlockManifest(**config, interval_unit="runs", interval=2)
+    block = DataAggregatorBlockV1()
+    reports = [
+        block.run(
+            data={"events": events},
+            data_operations={},
+            aggregation_mode=manifest.aggregation_mode,
+            interval_unit=manifest.interval_unit,
+            interval=manifest.interval,
+        )
+        for events in [["A"], ["A", "B"], [], ["B"]]
+    ]
+    key = f"events_{mode}"
+    assert reports[0][key] is None
+    if mode == "distinct":
+        assert sorted(reports[1][key]) == ["A", "B"]
+        assert reports[3][key] == ["B"]
+    elif mode == "count_distinct":
+        assert reports[1][key] == 2
+        assert reports[3][key] == 1
+    else:
+        assert reports[1][key] == {"A": 2, "B": 1}
+        assert reports[3][key] == {"B": 1}
+
+
+def test_builder_shows_only_the_required_field_for_each_interval_unit():
+    fields = BlockManifest.model_json_schema()["properties"]
+    assert fields["interval"]["relevant_for"]["interval_unit"] == {
+        "values": ["seconds", "minutes", "hours", "runs"],
+        "required": True,
+    }
+    assert fields["video_reference_image"]["relevant_for"]["interval_unit"] == {
+        "values": ["cumulative"],
+        "required": True,
     }
 
 

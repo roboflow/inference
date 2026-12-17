@@ -11,7 +11,7 @@
       "interval_unit": "cumulative",
       "video_reference_image": "$inputs.image",
       "data": {"events": "$inputs.events"},
-      "aggregation_mode": {"events": ["count", "values_counts"]}
+      "aggregation_mode": {"events": ["count"]}
     },
     {
       "type": "roboflow_core/text_display@v1",
@@ -23,7 +23,6 @@
   ],
   "outputs": [
     {"type": "JsonField", "name": "total", "selector": "$steps.totals.events_count"},
-    {"type": "JsonField", "name": "classes", "selector": "$steps.totals.events_values_counts"},
     {"type": "JsonField", "name": "display", "selector": "$steps.display.image"}
   ]
 }

@@ -18,7 +18,7 @@ for contributor and maintainer responsibilities.
 
 ### Added
 
-- Data Aggregator v1 can now report cumulative statistics per video on every frame with `interval_unit="cumulative"` and `video_reference_image`. If a reducer rejects a frame, the block keeps the last successful totals and frame number.
+- Data Aggregator v1 can now report cumulative counts and numeric statistics per video on every frame with `interval_unit="cumulative"` and `video_reference_image`. Distinct values, distinct counts and value frequencies remain interval-only.
 
 ## `0.7.0`
 
