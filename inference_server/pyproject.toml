@@ -37,7 +37,7 @@ workflows = ["roboflow-workflows>=0.7.0"]
 streams = ["streamvision[webrtc,workflows]>=0.2.3"]
 enterprise = ["roboflow-workflows[enterprise]>=0.7.0"]
 databricks = ["roboflow-workflows[databricks]>=0.7.0"]
-redis = ["redis~=5.0.0"]
+redis = ["redis==5.0.8"]
 otel = [
   "opentelemetry-api~=1.45.2",
   "opentelemetry-sdk~=1.45.2",
