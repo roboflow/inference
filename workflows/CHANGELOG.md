@@ -16,6 +16,10 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Added
+
+- Add Qwen4-35B-A3B via OpenRouter to the Qwen VLM block (`roboflow_core/qwen_vlm@v5`) with `none`, `low`, `high` and `xhigh` reasoning levels.
+
 ## `0.7.0`
 
 Bundled execution engine: `1.21.0`.

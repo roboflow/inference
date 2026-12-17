@@ -63,7 +63,7 @@ OPENROUTER_MODEL = "Qwen 3.7 Plus"
 OPENROUTER_MODEL_SLUG = "qwen/qwen3.7-plus"
 # Rejects disabled reasoning.
 MODEL_REQUIRING_REASONING = "Qwen 3.8 Max"
-# The only model with the `xhigh` reasoning level; it has no `medium`.
+# Supports xhigh but not medium.
 MODEL_WITH_XHIGH_REASONING = "Qwen 4 Max"
 
 # Two models the OpenRouter backend offers. The discontinuation tests pretend
@@ -355,6 +355,7 @@ def test_manifest_resets_a_stale_fine_tuned_label_on_the_openrouter_backend() ->
     [
         (OPENROUTER_MODEL, "xhigh"),
         (MODEL_WITH_XHIGH_REASONING, "medium"),
+        ("Qwen 4 35B A3B", "medium"),
     ],
 )
 def test_manifest_rejects_a_reasoning_level_the_openrouter_model_lacks(
@@ -680,6 +681,23 @@ def test_run_posts_the_openrouter_slug_of_the_selected_model_to_the_proxy() -> N
     }
     assert message["role"] == "user"
     assert [part["type"] for part in message["content"]] == ["image_url", "text"]
+
+
+def test_qwen4_35b_a3b_forwards_reasoning_precision_and_privacy() -> None:
+    client = RecordingPlatformClient(post_response=PROXY_RESPONSE)
+
+    _run_block(
+        client,
+        openrouter_model_version="Qwen 4 35B A3B",
+        reasoning_effort="xhigh",
+        privacy_level="zdr",
+    )
+
+    payload = client.posts[0]["payload"]
+    assert payload["model"] == "qwen/qwen4-35b-a3b"
+    assert payload["reasoning"] == {"effort": "xhigh"}
+    assert payload["quantizations"] == ["fp8", "bf16", "fp32"]
+    assert payload["privacy_level"] == "zdr"
 
 
 def test_run_forwards_max_tokens_temperature_and_privacy_level() -> None:

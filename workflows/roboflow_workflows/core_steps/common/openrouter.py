@@ -157,6 +157,7 @@ MODEL_NATIVE_QUANTIZATIONS: Dict[str, Tuple[str, ...]] = {
     "qwen/qwen3.6-27b": BF16_NATIVE_FP8_FLOOR,
     "qwen/qwen3.6-35b-a3b": BF16_NATIVE_FP8_FLOOR,
     "qwen/qwen3.8-27b": BF16_NATIVE_FP8_FLOOR,
+    "qwen/qwen4-35b-a3b": FP8_NATIVE,
     "qwen/qwen3-vl-8b-instruct": BF16_NATIVE,
     "qwen/qwen3-vl-30b-a3b-instruct": BF16_NATIVE,
     "qwen/qwen3-vl-30b-a3b-thinking": BF16_NATIVE_FP8_FLOOR,
