@@ -90,13 +90,9 @@ into a single number. Feeding the full timeline counts old events again.
 
 Choose **Cumulative** under **Interval Unit** and connect the stream image
 to **Video Reference Image**. The builder hides **Interval** in this mode.
-Use `count` for events, or `sum`, `avg`, `min`, `max` and `values_difference`
-for numeric inputs. Each statistic keeps a fixed number of values per stream.
 Use a periodic interval for `distinct`, `count_distinct` and `values_counts`
-because they retain unique values. Periodic reporting defaults to seconds
-and requires a positive interval.
+because they retain unique values.
 
 Use stable video identifiers and ordered frame numbers. A lower frame number
-resets just that stream before counting the current frame. A failed cumulative
-update preserves the previous totals and frame number. Start a fresh engine
-for independent runs. Each identifier retains state for the engine's lifetime.
+resets only that stream before counting the current frame. Each identifier
+retains state until the engine closes. Start a fresh engine for independent runs.
