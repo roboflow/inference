@@ -1,7 +1,9 @@
+import math
 import os.path
 from collections import defaultdict
 from copy import copy
 from functools import partial
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
 import cv2
@@ -11,17 +13,66 @@ import supervision as sv
 from rich.progress import Progress, TaskID
 
 from inference import InferencePipeline
+from inference.core.env import API_KEY
 from inference.core.interfaces.camera.entities import (
     StatusUpdate,
     UpdateSeverity,
     VideoFrame,
 )
+from inference.core.interfaces.camera.video_source import (
+    StreamState,
+    calculate_video_file_stride,
+)
 from inference.core.interfaces.stream.entities import SinkHandler
 from inference.core.interfaces.stream.sinks import multi_sink
+from inference.core.roboflow_api import get_workflow_specification
 from inference.core.utils.image_utils import load_image_bgr
 from inference_cli.lib.utils import dump_jsonl
-from inference_cli.lib.workflows.common import deduct_images, dump_objects_to_json
+from inference_cli.lib.workflows.common import (
+    deduct_images,
+    dump_objects_to_json,
+    is_image_output,
+)
 from inference_cli.lib.workflows.entities import OutputFileType, VideoProcessingDetails
+
+
+class _VideoReportPipeline(InferencePipeline):
+    """Sample a single local file only after its frames reach the adapter."""
+
+    sample_fps: Optional[float] = None
+
+    def _generate_frames(self):
+        next_sample = 1
+        last = None
+        for index, (frame,) in enumerate(super()._generate_frames(), 1):
+            if (
+                not frame.comes_from_video_file
+                or not frame.total_frames
+                or frame.frame_id != index
+                or index > frame.total_frames
+                or last is not None
+            ):
+                raise ValueError(
+                    "Video reports require an ordered file with an accurate frame count"
+                )
+
+            # Hold the reported final frame until the decoder confirms exhaustion.
+            if index == frame.total_frames:
+                last = frame
+            elif index == next_sample:
+                yield [frame]
+                next_sample += calculate_video_file_stride(
+                    actual_fps=frame.fps, desired_fps=self.sample_fps
+                )
+
+        if (
+            self._stop
+            or self._video_sources[0].get_state() is StreamState.ERROR
+            or last is None
+        ):
+            raise ValueError("Video ended before its final frame could be confirmed")
+
+        yield [last]
 
 
 def process_video_with_workflow(
@@ -38,11 +89,62 @@ def process_video_with_workflow(
     save_image_outputs_as_video: bool = True,
     api_key: Optional[str] = None,
     on_prediction: Optional[SinkHandler] = None,
+    *,
+    skip_empty_rows: bool = False,
 ) -> VideoProcessingDetails:
+    """Process one file and save the selected workflow outputs.
+
+    Args:
+        input_video_path (str): Source video file.
+        output_directory (str): Destination for artifacts.
+        output_file_type (OutputFileType): Structured result format.
+        workflow_specification (dict, optional): Inline workflow definition.
+        workspace_name (str, optional): Owner of a saved workflow.
+        workflow_id (str, optional): Saved workflow identifier.
+        workflow_version_id (str, optional): Saved workflow version.
+        workflow_parameters (dict, optional): Additional workflow inputs.
+        image_input_name (str): Input receiving each video frame.
+        max_fps (float, optional): Frame sampling cap.
+        save_image_outputs_as_video (bool): Write image outputs to video files.
+        api_key (str, optional): Roboflow credential.
+        on_prediction (SinkHandler, optional): Callback for every processed frame.
+        skip_empty_rows (bool): Omit JSONL rows with only nulls and images.
+
+    Returns:
+        Output paths and processing errors.
+
+    Raises:
+        ValueError: If filtering is requested for CSV.
+    """
+    if (
+        workflow_specification is None
+        and workspace_name is not None
+        and workflow_id is not None
+    ):
+        key = API_KEY if api_key is None else api_key
+        if key is not None:
+            workflow_specification = get_workflow_specification(
+                api_key=key,
+                workspace_id=workspace_name,
+                workflow_id=workflow_id,
+                workflow_version_id=workflow_version_id,
+            )
+
+    report = any(
+        step.get("type") == "roboflow_core/data_aggregator@v2"
+        and step.get("interval_unit") == "end_of_video"
+        for step in (workflow_specification or {}).get("steps", [])
+    )
+    if report and not Path(input_video_path).is_file():
+        raise ValueError("end_of_video requires a local video file")
+    if report and max_fps is not None and (max_fps <= 0 or not math.isfinite(max_fps)):
+        raise ValueError("max_fps must be positive and finite")
+
     structured_sink = WorkflowsStructuredDataSink(
         output_directory=output_directory,
         output_file_type=output_file_type,
         numbers_of_streams=1,
+        skip_empty_rows=skip_empty_rows,
     )
     progress_sink = ProgressSink.init(input_video_path=input_video_path)
     sinks = [structured_sink.on_prediction, progress_sink.on_prediction]
@@ -56,7 +158,8 @@ def process_video_with_workflow(
         )
         sinks.append(video_sink.on_prediction)
     errors_interceptor = ErrorsInterceptor()
-    pipeline = InferencePipeline.init_with_workflow(
+    pipeline_class = _VideoReportPipeline if report else InferencePipeline
+    pipeline = pipeline_class.init_with_workflow(
         video_reference=[input_video_path],
         workflow_specification=workflow_specification,
         workspace_name=workspace_name,
@@ -67,18 +170,28 @@ def process_video_with_workflow(
         workflows_parameters=workflow_parameters,
         serialize_results=True,
         image_input_name=image_input_name,
-        max_fps=max_fps,
+        max_fps=None if report else max_fps,
         status_update_handlers=[errors_interceptor.status_handler],
     )
+    if report:
+        pipeline.sample_fps = max_fps
+
     progress_sink.start()
     pipeline.start(use_main_thread=True)
     pipeline.join()
     pipeline.terminate()
     progress_sink.stop()
-    structured_results_file = structured_sink.flush()[0]
     video_outputs = None
     if video_sink is not None:
         video_outputs = video_sink.release()
+    structured_results_file = structured_sink.flush()[0]
+    if (
+        (report or skip_empty_rows)
+        and not errors_interceptor.errors_detected
+        and structured_results_file is None
+    ):
+        raise RuntimeError("No workflow predictions were received for the video")
+
     return VideoProcessingDetails(
         structured_results_file=structured_results_file,
         video_outputs=video_outputs,
@@ -112,22 +225,43 @@ class WorkflowsStructuredDataSink:
         output_directory: str,
         output_file_type: OutputFileType,
         numbers_of_streams: int = 1,
+        *,
+        skip_empty_rows: bool = False,
     ):
         self._output_directory = output_directory
         self._structured_results_buffer = defaultdict(list)
         self._output_file_type = output_file_type
         self._numbers_of_streams = numbers_of_streams
+        if skip_empty_rows and output_file_type is not OutputFileType.JSONL:
+            raise ValueError("skip_empty_rows requires JSONL output")
+
+        self._skip_empty_rows = skip_empty_rows
 
     def on_prediction(
         self,
         predictions: Union[Optional[dict], List[Optional[dict]]],
         video_frames: Union[Optional[VideoFrame], List[Optional[VideoFrame]]],
     ) -> None:
+        """Buffer structured values without mutating other sinks' inputs.
+
+        Args:
+            predictions (dict or list): Serialized results by source.
+            video_frames (VideoFrame or list): Corresponding frames.
+        """
         if not isinstance(predictions, list):
             predictions = [predictions]
         for stream_idx, prediction in enumerate(predictions):
             if prediction is None:
                 continue
+            if self._skip_empty_rows:
+                # A processed stream with no records still produces an empty file.
+                self._structured_results_buffer.setdefault(stream_idx, [])
+                if not any(
+                    value is not None and not is_image_output(value)
+                    for value in prediction.values()
+                ):
+                    continue
+
             prediction = deduct_images(result=prediction)
             if self._output_file_type is OutputFileType.CSV:
                 prediction = {
@@ -136,8 +270,13 @@ class WorkflowsStructuredDataSink:
             self._structured_results_buffer[stream_idx].append(prediction)
 
     def flush(self) -> List[Optional[str]]:
+        """Write the buffered streams once.
+
+        Returns:
+            File paths in source order, or None for missing streams.
+        """
         stream_idx2file_path = {}
-        for stream_idx, buffer in self._structured_results_buffer.items():
+        for stream_idx in list(self._structured_results_buffer):
             file_path = self._flush_stream_buffer(stream_idx=stream_idx)
             stream_idx2file_path[stream_idx] = file_path
         return [
@@ -146,8 +285,8 @@ class WorkflowsStructuredDataSink:
         ]
 
     def _flush_stream_buffer(self, stream_idx: int) -> Optional[str]:
-        content = self._structured_results_buffer[stream_idx]
-        if len(content) == 0:
+        content = self._structured_results_buffer.pop(stream_idx)
+        if not content and not self._skip_empty_rows:
             return None
         file_path = generate_results_file_name(
             output_directory=self._output_directory,
@@ -160,7 +299,6 @@ class WorkflowsStructuredDataSink:
             data_frame.to_csv(file_path, index=False)
         else:
             dump_jsonl(path=file_path, content=content)
-        self._structured_results_buffer[stream_idx] = []
         return file_path
 
     def __del__(self):

@@ -2,6 +2,7 @@
 
 import json
 from collections import Counter
+from pathlib import Path
 
 from roboflow_workflows.core_steps.sinks.webhook import v1 as webhook_v1
 
@@ -304,3 +305,31 @@ def test_v3_predictions_match_the_v2_workflow() -> None:
         v2_predictions.pop("stream_generation")
         v3_predictions.pop("stream_generation")
         assert v3_predictions == v2_predictions
+
+
+def test_video_summary_includes_last_completion_once_and_serializes_times() -> None:
+
+    example = (
+        Path(__file__).resolve().parents[4] / "workflows/examples/action_summary.json"
+    )
+    workflow = json.loads(example.read_text())
+    workflow["steps"][0]["stride_seconds"] = 0.5
+    # The last range is still open when the file ends.
+    results = _run_video(
+        workflow, responses=MODEL_ANSWERS + [[]] * 13 + [[_model_segment("tail", 2, 3)]]
+    )
+
+    assert all(all(value is None for value in row.values()) for row in results[:-1])
+    summary = results[-1]
+    assert summary["count"] == {"fall": 2, "walk": 2, "tail": 1}
+    assert summary["frames_with_errors"] == 0
+    assert len(summary["highlights"]) == 5
+    assert summary["analyzed_until_frame"] is not None
+    for label, count in summary["count"].items():
+        entries = [r for r in summary["highlights"] if r["class"] == label]
+        assert len(entries) == count
+        duration = sum(
+            (r["end_frame_idx"] - r["start_frame_idx"] + 1) / 4 for r in entries
+        )
+        assert summary["total_s"][label] == duration
+        assert summary["mean_s"][label] == duration / count

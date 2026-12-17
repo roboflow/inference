@@ -114,18 +114,28 @@ def construct_image_output_dir_path(image_path: str, output_directory: str) -> s
     return os.path.abspath(os.path.join(output_directory, image_file_name))
 
 
+def is_image_output(value: Any) -> bool:
+    """Identify a workflow image before replacing it in structured output.
+
+    Args:
+        value (Any): A single workflow output value.
+
+    Returns:
+        Whether the value is an array or a serialized image.
+    """
+    return isinstance(value, np.ndarray) or (
+        isinstance(value, dict)
+        and value.get(TYPE_KEY) == BASE_64_TYPE
+        and VALUE_KEY in value
+    )
+
+
 def deduct_images(result: Any) -> Any:
     if isinstance(result, list):
         return [deduct_images(result=e) for e in result]
     if isinstance(result, set):
         return {deduct_images(result=e) for e in result}
-    if (
-        isinstance(result, dict)
-        and result.get(TYPE_KEY) == BASE_64_TYPE
-        and VALUE_KEY in result
-    ):
-        return DEDUCTED_IMAGE
-    if isinstance(result, np.ndarray):
+    if is_image_output(result):
         return DEDUCTED_IMAGE
     if isinstance(result, dict):
         return {k: deduct_images(result=v) for k, v in result.items()}

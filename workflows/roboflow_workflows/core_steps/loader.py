@@ -5,6 +5,9 @@ from roboflow_workflows.configuration import get_configuration
 from roboflow_workflows.core_steps.analytics.data_aggregator.v1 import (
     DataAggregatorBlockV1,
 )
+from roboflow_workflows.core_steps.analytics.data_aggregator.v2 import (
+    DataAggregatorBlockV2,
+)
 from roboflow_workflows.core_steps.common.oriented import (
     deserialize_native_obb,
     serialise_native_obb,
@@ -2107,6 +2110,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         OwlV2ModelBlockV1,
         KeypointVisualizationBlockV1,
         DataAggregatorBlockV1,
+        DataAggregatorBlockV2,
         DetectionEventLogBlockV1,
         CSVFormatterBlockV1,
         EmailNotificationBlockV1,

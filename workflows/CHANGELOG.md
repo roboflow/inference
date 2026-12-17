@@ -18,6 +18,7 @@ for contributor and maintainer responsibilities.
 
 ### Added
 
+- **Data Aggregator v2** (`roboflow_core/data_aggregator@v2`) reports per-file statistics with `end_of_video`, groups records by a field and supports `collect` and `last`. The [action summary example](examples/action_summary.json) reports completed action counts, durations and highlights. Existing v1 workflows are unchanged.
 - **Action Recognition Model v3** (`roboflow_core/roboflow_action_recognition_model@v3`) keeps v2 `predictions` and adds two lists of kind `action_recognition_prediction` in local, tensor and REMOTE execution. Existing v1 and v2 workflows keep their behavior.
   - Use `new_actions` for early alerts. Each range appears when it first enters the merged timeline. Two alerts can refer to one action if their ranges later merge. Continue If runs the webhook once per matching frame, so a single request can contain several ranges.
   - Use `completed_actions` to count merged ranges. A range normally completes about one model window after it ends, once the buffer and any pending call start beyond its end plus the merge gap. Failed or skipped windows do not have to succeed for the buffer to advance.
