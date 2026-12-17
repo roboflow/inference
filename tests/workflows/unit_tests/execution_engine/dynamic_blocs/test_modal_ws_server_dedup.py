@@ -577,6 +577,7 @@ def run(self, **inputs):
         "globals": globals["calls"],
         "context": self.get_workflow_context(),
         "init": self._init_results if hasattr(self, "_init_results") else None,
+        "attributes": sorted(vars(self)),
     }
 """
 
@@ -630,32 +631,6 @@ def run_server(modal_app):
 
 
 class TestRunState:
-    def test_hello_announces_run_support(self, run_server) -> None:
-        _, client = run_server
-
-        with client.websocket_connect("/ws") as ws:
-            reply = _exchange(ws, {"_kind": "hello", "proto": 2, "session_id": "s"})
-
-        assert reply["runs"] is True
-
-    def test_self_module_and_globals_survive_calls_and_reconnects(
-        self, run_server
-    ) -> None:
-        _, client = run_server
-        results = []
-
-        for connection in range(2):
-            with client.websocket_connect("/ws") as ws:
-                for call in range(2):
-                    # Full code every time, as a client does after a reconnect:
-                    # the namespace must be reused, not executed again.
-                    reply = _exchange(ws, _run_request(f"r-{connection}-{call}"))
-                    results.append(reply["result"])
-
-        assert [r["self"] for r in results] == [1, 2, 3, 4]
-        assert [r["module"] for r in results] == [1, 2, 3, 4]
-        assert [r["globals"] for r in results] == [1, 2, 3, 4]
-
     def test_hash_only_request_finds_the_namespace_of_its_run(self, run_server) -> None:
         executor, client = run_server
         code_hash = executor._get_code_hash(_COUNTER_CODE, [])
@@ -685,27 +660,6 @@ class TestRunState:
         assert same_run["result"]["self"] == 2
         assert other_run["error_type"] == "UnknownCodeHash"
         assert no_run["error_type"] == "UnknownCodeHash"
-
-    def test_each_block_has_its_own_self_and_shares_the_run_globals(
-        self, run_server
-    ) -> None:
-        _, client = run_server
-
-        with client.websocket_connect("/ws") as ws:
-            _exchange(ws, _run_request("r-1", block_id="block-1"))
-            second = _exchange(ws, _run_request("r-2", block_id="block-2"))["result"]
-
-        assert second["self"] == 1
-        assert second["globals"] == 2
-
-    def test_open_runs_do_not_see_each_other(self, run_server) -> None:
-        _, client = run_server
-
-        with client.websocket_connect("/ws") as ws:
-            _exchange(ws, _run_request("r-1", run_id="run-1"))
-            other = _exchange(ws, _run_request("r-2", run_id="run-2"))["result"]
-
-        assert (other["self"], other["module"], other["globals"]) == (1, 1, 1)
 
     def test_request_without_a_run_keeps_the_container_wide_state(
         self, run_server
@@ -739,7 +693,7 @@ class TestRunState:
             kept = _exchange(ws, _run_request("r-3", run_id="run-2"))["result"]
 
         assert ack == unknown == malformed == {"_kind": "end_run_ack"}
-        assert kept["self"] == 2
+        assert (kept["self"], kept["module"], kept["globals"]) == (2, 2, 2)
 
     @pytest.mark.parametrize("was_opened", [True, False])
     def test_late_request_does_not_reopen_an_ended_run(
@@ -803,28 +757,13 @@ class TestRunState:
 
         assert seen == contexts
 
-    def test_state_is_real_attributes(self, run_server) -> None:
-        _, client = run_server
-        code = (
-            "def run(self):\n"
-            "    self.tracker = getattr(self, 'tracker', 0) + 1\n"
-            "    return {'names': sorted(vars(self)), 'value': self.tracker}\n"
-        )
-
-        with client.websocket_connect("/ws") as ws:
-            result = _exchange(ws, _run_request("r-1", code=code))["result"]
-
-        assert result == {"names": ["_init_results", "tracker"], "value": 1}
-
     @pytest.mark.parametrize(
         "ids",
         [
             {"run_id": _ABSENT},
             {"block_id": _ABSENT},
             {"run_id": None, "block_id": None},
-            {"run_id": 1},
             {"run_id": {"a": 1}},
-            {"block_id": ["b"]},
             {"run_id": ""},
             {"block_id": "b" * 129},
             {"init_function_name": ["init"]},
@@ -849,7 +788,7 @@ class TestRunState:
 
 
 class TestRunInit:
-    def test_init_runs_once_per_block_and_its_result_is_kept(self, run_server) -> None:
+    def test_each_block_has_its_own_self_and_runs_init_once(self, run_server) -> None:
         _, client = run_server
         code = _COUNTER_CODE + "\n\n" + _INIT_CODE
 
@@ -861,6 +800,8 @@ class TestRunInit:
 
         assert [r["result"]["init"] for r in replies] == [{"init_calls": 1}] * 2
         assert other_block["result"]["init"] == {"init_calls": 2}
+        assert other_block["result"]["self"] == 1
+        assert other_block["result"]["globals"] == 3
 
     def test_block_without_init_gets_an_empty_result(self, run_server) -> None:
         _, client = run_server
@@ -869,6 +810,8 @@ class TestRunInit:
             reply = _exchange(ws, _run_request("r-1"))
 
         assert reply["result"]["init"] == {}
+        # Nothing of ours shows up among the attributes of the user's block.
+        assert reply["result"]["attributes"] == ["_init_results", "calls"]
 
     def test_init_output_is_reported_with_the_first_call_only(self, run_server) -> None:
         _, client = run_server

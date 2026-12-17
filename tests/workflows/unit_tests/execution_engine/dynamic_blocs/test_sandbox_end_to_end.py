@@ -14,7 +14,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Iterator, List, Optional, Tuple
+from typing import Iterator
 from unittest import mock
 
 import pytest
@@ -64,7 +64,7 @@ def run(self, delay):
 INIT_CODE = """
 init_calls = 0
 
-def init():
+def start():
     global init_calls
     init_calls += 1
     return {"init_calls": init_calls}
@@ -102,6 +102,7 @@ WORKFLOW = {
                 "type": "PythonCode",
                 "run_function_code": RUN_CODE,
                 "init_function_code": INIT_CODE,
+                "init_function_name": "start",
             },
         }
     ],

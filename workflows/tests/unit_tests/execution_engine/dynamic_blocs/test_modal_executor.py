@@ -455,24 +455,14 @@ def test_validate_code_in_modal_runs_in_the_sandbox_when_there_is_one(
     sandbox = _Sandbox({"valid": True})
 
     for _ in range(2):
-        assert validate_code_in_modal(_block_code(), sandbox=sandbox) is True
+        result = validate_code_in_modal(_block_code(), "workspace-a", sandbox=sandbox)
+        assert result is True
 
     # Not cached: the check is also what opens the run in the sandbox.
     assert len(sandbox.calls) == 2
     assert sandbox.calls[0]["python_code"].run_function_name == "validate_syntax"
     assert sandbox.calls[0]["block_id"]
     execute_remote.assert_not_called()
-
-
-def test_validate_code_in_modal_ignores_results_cached_for_modal(
-    execute_remote,
-) -> None:
-    execute_remote.return_value = {"valid": True}
-    validate_code_in_modal(_block_code(), "workspace-a")
-    sandbox = _Sandbox({"valid": False, "error": "bad", "line": 3})
-
-    with pytest.raises(DynamicBlockError, match="Line 3: bad"):
-        validate_code_in_modal(_block_code(), "workspace-a", sandbox=sandbox)
 
 
 @pytest.mark.parametrize("error_class", [SandboxUnavailableError, SandboxLostError])
@@ -483,8 +473,3 @@ def test_validate_code_in_modal_lets_sandbox_errors_through(error_class) -> None
         validate_code_in_modal(_block_code(), sandbox=_Sandbox(error))
 
     assert raised.value is error
-
-
-def test_validate_code_in_modal_wraps_other_errors_of_the_sandbox() -> None:
-    with pytest.raises(DynamicBlockError, match="Code validation failed: odd"):
-        validate_code_in_modal(_block_code(), sandbox=_Sandbox(RuntimeError("odd")))

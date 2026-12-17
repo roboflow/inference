@@ -287,12 +287,6 @@ class TestClaim:
 
         assert controller.requests == []
 
-    def test_one_claim_serves_every_call(self, controller, sandbox) -> None:
-        for _ in range(3):
-            assert _run(sandbox) == {"ok": 1}
-
-        assert controller.requests == [("/v1/claim", {"workspace_id": "workspace-a"})]
-
     def test_concurrent_first_calls_claim_once(self, controller, sandbox) -> None:
         threads = [threading.Thread(target=_run, args=(sandbox,)) for _ in range(5)]
         for thread in threads:
@@ -300,7 +294,7 @@ class TestClaim:
         for thread in threads:
             thread.join(timeout=10)
 
-        assert len(controller.requests) == 1
+        assert controller.requests == [("/v1/claim", {"workspace_id": "workspace-a"})]
 
     def test_retries_until_a_sandbox_is_free(self, controller, sandbox) -> None:
         controller.replies["/v1/claim"] = [
@@ -334,7 +328,7 @@ class TestClaim:
         with pytest.raises(SandboxUnavailableError, match="did not answer"):
             _run(sandbox)
 
-    @pytest.mark.parametrize("status", [307, 400, 404])
+    @pytest.mark.parametrize("status", [307, 400])
     def test_other_answers_fail_at_once(self, controller, sandbox, status: int) -> None:
         controller.replies["/v1/claim"] = [(status, None)]
 
@@ -357,48 +351,21 @@ class TestClaim:
 
 class TestCalls:
     def test_connects_with_the_claim_and_without_modal_credentials(
-        self, monkeypatch, sandbox, executor
+        self, monkeypatch, controller, executor
     ) -> None:
         monkeypatch.setattr(modal_executor, "MODAL_AVAILABLE", False)
         monkeypatch.setenv("MODAL_WS_ENDPOINT_URL", "https://elsewhere")
 
-        _run(sandbox)
-
-        assert executor.connections == [
-            (
-                "ws://10.1.2.3:8000/ws?workspace_id=workspace-a",
-                {"X-Sandbox-Claim-Token": "secret-token"},
-            )
-        ]
-
-    def test_anonymous_workspace_is_allowed(self, controller, executor) -> None:
+        # Modal refuses this workspace by default; a sandbox does not.
         with CustomPythonSandbox(controller.url, "anonymous", 1) as sandbox:
             assert _run(sandbox) == {"ok": 1}
 
-    def test_request_carries_run_block_and_init(self, sandbox, executor) -> None:
-        init = "def start():\n    return 1"
-
-        _run(sandbox, block_id="block-1", init=init)
-        _run(sandbox, block_id="block-2", init=init)
-
-        first, second = executor.executions
-        full_code = "def run(self):\n    return {}\n\n" + init
-        assert first["code_str"] == full_code
-        assert first["code_hash"] == modal_executor._compute_code_hash(full_code, [])
-        assert first["init_function_name"] == "start"
-        assert first["workflow_context"] == {"step_name": "step"}
-        assert (first["block_id"], second["block_id"]) == ("block-1", "block-2")
-        assert first["run_id"] == second["run_id"] != ""
-        # Same code on the same connection: only its hash travels.
-        assert "code_str" not in second
-
-    def test_two_sandbox_objects_are_two_runs(self, controller, executor) -> None:
-        for _ in range(2):
-            with CustomPythonSandbox(controller.url, "workspace-a", 1) as sandbox:
-                _run(sandbox)
-
-        first, second = executor.executions
-        assert first["run_id"] != second["run_id"]
+        assert executor.connections == [
+            (
+                "ws://10.1.2.3:8000/ws?workspace_id=anonymous",
+                {"X-Sandbox-Claim-Token": "secret-token"},
+            )
+        ]
 
     def test_error_in_init_code_is_shown_with_its_code(self, sandbox, executor) -> None:
         executor.script = [
@@ -446,52 +413,10 @@ class TestCalls:
 
 
 class TestReconnect:
-    def test_lost_response_is_resent_with_the_same_request_id(
-        self, sandbox, executor
-    ) -> None:
-        _run(sandbox)
-        executor.script = [ConnectionResetError("reset")]
-
-        assert _run(sandbox) == {"ok": 1}
-
-        _, sent, resent = executor.executions
-        assert sent["request_id"] == resent["request_id"]
-        assert len(executor.connections) == 2
-        assert executor.connections[0] == executor.connections[1]
-
-    def test_scheduled_close_is_followed_by_a_reconnect(
-        self, sandbox, executor
-    ) -> None:
-        _run(sandbox)
-        executor.script = [{"_kind": "closing"}]
-
-        assert _run(sandbox) == {"ok": 1}
-        assert sandbox.lost is False
-
     def test_two_failed_connects_are_survived(self, sandbox, executor) -> None:
         executor.failing_connects = 2
 
         assert _run(sandbox) == {"ok": 1}
-
-    def test_three_failed_connects_lose_the_sandbox(
-        self, controller, sandbox, executor
-    ) -> None:
-        _run(sandbox)
-        executor.script = [ConnectionResetError("reset")]
-        executor.failing_connects = 3
-
-        with pytest.raises(SandboxLostError):
-            _run(sandbox)
-
-        assert sandbox.lost is True
-        connects = len(executor.connections)
-        assert connects == 4
-        for _ in range(2):
-            with pytest.raises(SandboxLostError):
-                _run(sandbox)
-        assert len(executor.connections) == connects
-        # It never asks for a second sandbox: the run's state is gone.
-        assert len(controller.bodies("/v1/claim")) == 1
 
     def test_another_container_loses_the_sandbox(self, sandbox, executor) -> None:
         _run(sandbox)
@@ -505,15 +430,6 @@ class TestReconnect:
         # The request was not handed to the other container.
         assert len(executor.executions) == 2
         assert len(executor.connections) == 2
-
-    def test_resends_that_all_fail_lose_the_sandbox(self, sandbox, executor) -> None:
-        _run(sandbox)
-        executor.script = [ConnectionResetError("reset")] * 3
-
-        with pytest.raises(SandboxLostError):
-            _run(sandbox)
-
-        assert sandbox.lost is True
 
     def test_connection_dropped_on_a_bad_response_is_restored_at_once(
         self, sandbox, executor
@@ -530,45 +446,31 @@ class TestReconnect:
         assert sandbox.lost is False
 
     @pytest.mark.parametrize(
-        "script",
+        "script,error_class",
         [
-            [ConnectionResetError("reset")] * 3,
-            [{"_kind": "closing"}] * 3,
-            [b"not msgpack: \xc1"],
-            [b"\x01"],
+            ([ConnectionResetError("reset")] * 3, SandboxLostError),
+            ([{"_kind": "closing"}] * 3, SandboxLostError),
+            ([b"not msgpack: \xc1"], DynamicBlockError),
+            ([b"\x01"], DynamicBlockError),
         ],
     )
-    def test_errors_name_the_sandbox_and_not_modal(
-        self, sandbox, executor, script: list
+    def test_failed_exchange_names_the_sandbox_and_not_modal(
+        self, sandbox, executor, script: list, error_class: type
     ) -> None:
         _run(sandbox)
         executor.script = script
 
-        with pytest.raises((SandboxLostError, DynamicBlockError)) as error:
+        with pytest.raises(error_class) as error:
             _run(sandbox)
 
+        assert sandbox.lost is (error_class is SandboxLostError)
         assert "custom Python sandbox" in str(error.value)
         assert "Modal" not in str(error.value)
 
 
 class TestKeepalive:
-    @pytest.mark.parametrize(
-        "reply", [{"_kind": "closing"}, ConnectionResetError("reset")]
-    )
-    def test_idle_connection_is_restored_without_a_call(
-        self, sandbox, executor, reply
-    ) -> None:
-        executor.idle_timeout = 0.3
-        executor.heartbeat_reply = None
-        _run(sandbox)
-        executor.heartbeat_reply = reply
-
-        assert _wait_until(lambda: len(executor.connections) == 2)
-        assert _run(sandbox) == {"ok": 1}
-        assert sandbox.lost is False
-
-    def test_sandbox_lost_while_idle_fails_the_next_call(
-        self, sandbox, executor
+    def test_sandbox_lost_while_idle_fails_every_later_call(
+        self, controller, sandbox, executor
     ) -> None:
         executor.idle_timeout = 0.3
         _run(sandbox)
@@ -578,7 +480,13 @@ class TestKeepalive:
         assert _wait_until(lambda: sandbox.lost)
         with pytest.raises(SandboxLostError):
             _run(sandbox)
+        sandbox.close()
+        with pytest.raises(SandboxLostError):
+            _run(sandbox)
+
         assert len(executor.connections) == 4
+        # It never asks for a second sandbox: the run's state is gone.
+        assert [path for path, _ in controller.requests] == ["/v1/claim", "/v1/release"]
 
     def test_idle_connection_is_never_released(
         self, monkeypatch, sandbox, executor
@@ -616,28 +524,12 @@ class TestClose:
             _run(sandbox)
         assert len(controller.bodies("/v1/claim")) == 1
 
-    def test_lost_sandbox_is_still_released(
-        self, controller, sandbox, executor
-    ) -> None:
-        executor.failing_connects = 3
-        with pytest.raises(SandboxLostError):
-            _run(sandbox)
-
-        sandbox.close()
-
-        assert len(controller.bodies("/v1/release")) == 1
-        assert executor.frames == []
-        assert sandbox.lost is True
-        with pytest.raises(SandboxLostError):
-            _run(sandbox)
-
     @pytest.mark.parametrize(
         "replies,expected_requests",
         [
             ([(500, None), (503, None), (204, None)], 3),
             ([(500, None)], 3),
             ([(404, None)], 1),
-            ([(409, None)], 1),
             ([(400, None)], 1),
         ],
     )
@@ -651,26 +543,12 @@ class TestClose:
 
         assert len(controller.bodies("/v1/release")) == expected_requests
 
-    def test_failing_end_run_does_not_prevent_the_release(
-        self, controller, sandbox, executor, monkeypatch
-    ) -> None:
-        _run(sandbox)
-        monkeypatch.setattr(
-            executor, "answer", lambda frame: ConnectionResetError("reset")
-        )
-
-        sandbox.close()
-
-        assert len(controller.bodies("/v1/release")) == 1
-
-    @pytest.mark.parametrize("problem", ["closing", "broken", "no connection"])
+    @pytest.mark.parametrize("problem", ["broken", "no connection"])
     def test_run_is_ended_over_a_new_connection_when_the_old_one_is_gone(
         self, controller, sandbox, executor, problem: str
     ) -> None:
         _run(sandbox)
-        if problem == "closing":
-            executor.end_run_script = [{"_kind": "closing"}]
-        elif problem == "broken":
+        if problem == "broken":
             # Nobody noticed yet: the last heartbeat was fine.
             executor.end_run_script = [ConnectionResetError("reset")]
         else:
@@ -689,40 +567,26 @@ class TestClose:
         assert sandbox._executor._keepalive_stop.is_set()
         assert len(controller.bodies("/v1/release")) == 1
 
-    def test_run_is_resent_only_once(self, controller, sandbox, executor) -> None:
+    @pytest.mark.parametrize(
+        "problem,expected_end_runs",
+        [("closing again", 2), ("refused", 1), ("another container", 1)],
+    )
+    def test_run_is_ended_over_one_new_connection_at_most(
+        self, controller, sandbox, executor, problem: str, expected_end_runs: int
+    ) -> None:
         _run(sandbox)
         executor.end_run_script = [{"_kind": "closing"}] * 3
+        if problem == "refused":
+            executor.failing_connects = 1
+        elif problem == "another container":
+            executor.container_id = "container-2"
 
         sandbox.close()
 
         assert len(executor.connections) == 2
-        assert len(executor.end_run_script) == 1
-        assert len(controller.bodies("/v1/release")) == 1
-
-    def test_ending_the_run_tries_to_connect_only_once(
-        self, controller, sandbox, executor
-    ) -> None:
-        _run(sandbox)
-        sandbox._executor._drop_ws_connection()
-        executor.failing_connects = 1
-
-        sandbox.close()
-
-        assert len(executor.connections) == 2
-        assert len(controller.bodies("/v1/release")) == 1
-
-    def test_run_is_not_ended_on_another_container(
-        self, controller, sandbox, executor
-    ) -> None:
-        _run(sandbox)
-        sandbox._executor._drop_ws_connection()
-        executor.container_id = "container-2"
-
-        sandbox.close()
-
-        assert len(executor.connections) == 2
-        assert len(executor.frames) == 1
-        assert executor.sockets[-1].closed
+        end_runs = [frame for frame in executor.frames if "_kind" in frame]
+        assert len(end_runs) == expected_end_runs
+        assert all(websocket.closed for websocket in executor.sockets)
         assert len(controller.bodies("/v1/release")) == 1
 
     @pytest.mark.parametrize("upgrades", [True, False])

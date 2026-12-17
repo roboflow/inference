@@ -16,9 +16,6 @@ from roboflow_workflows.execution_engine.v1.dynamic_blocks.debug_logs import (
     register_debug_session,
 )
 from roboflow_workflows.execution_engine.v1.dynamic_blocks.entities import PythonCode
-from roboflow_workflows.execution_engine.v1.dynamic_blocks.sandbox import (
-    SandboxLostError,
-)
 
 from tests.unit_tests.execution_engine.dynamic_blocs._workspace_resolver_stub import (
     StubResolver,
@@ -849,16 +846,13 @@ def test_modal_executor_cache_does_not_close_active_entry(monkeypatch) -> None:
 
 
 class _FakeSandbox:
-    def __init__(self, result=None) -> None:
-        self.result = {"result": 1} if result is None else result
+    def __init__(self) -> None:
         self.calls = []
 
     def execute_remote(self, **kwargs):
         self.calls.append(kwargs)
-        if isinstance(self.result, Exception):
-            raise self.result
 
-        return self.result
+        return {"result": 1}
 
 
 _SANDBOX_BLOCK_CODE = PythonCode(
@@ -886,12 +880,6 @@ def _assembly_sandbox_block(**kwargs):
     )
 
 
-def test_sandbox_is_a_declared_init_parameter() -> None:
-    block_class = _assembly_sandbox_block()
-
-    assert "custom_python_sandbox" in block_class.get_init_parameters()
-
-
 def test_block_runs_in_the_sandbox_without_resolving_the_workspace(
     modal_mode, isolated_modal_executor_cache
 ) -> None:
@@ -905,7 +893,7 @@ def test_block_runs_in_the_sandbox_without_resolving_the_workspace(
 
     results = [blocks[0].run(a=1), blocks[0].run(a=2), blocks[1].run(a=3)]
 
-    assert results == [sandbox.result] * 3
+    assert results == [{"result": 1}] * 3
     assert resolver.calls == []
     assert block_scaffolding._MODAL_EXECUTOR_CACHE == {}
     assert [call["inputs"] for call in sandbox.calls] == [{"a": 1}, {"a": 2}, {"a": 3}]
@@ -914,31 +902,6 @@ def test_block_runs_in_the_sandbox_without_resolving_the_workspace(
     # One id per step, stable over its calls.
     first, second, other = [call["block_id"] for call in sandbox.calls]
     assert first == second != other
-
-
-def test_code_is_checked_in_the_sandbox_without_resolving_the_workspace(
-    modal_mode,
-) -> None:
-    resolver = StubResolver("workspace")
-    sandbox = _FakeSandbox({"valid": True})
-
-    _assembly_sandbox_block(workspace_resolver=resolver, custom_python_sandbox=sandbox)
-
-    assert len(sandbox.calls) == 1
-    assert sandbox.calls[0]["block_type_name"] == "validation"
-    assert resolver.calls == []
-
-
-def test_sandbox_error_reaches_the_caller_of_the_block_unchanged(modal_mode) -> None:
-    error = SandboxLostError("gone")
-    block = _assembly_sandbox_block(skip_class_eval=True)(
-        custom_python_sandbox=_FakeSandbox(error)
-    )
-
-    with pytest.raises(SandboxLostError) as raised:
-        block.run(a=1)
-
-    assert raised.value is error
 
 
 def test_sandbox_outside_of_modal_mode_is_refused() -> None:

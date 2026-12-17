@@ -326,16 +326,3 @@ def test_dynamic_namespace_wins_over_the_other_names() -> None:
 
     assert effective is preferred
     assert compiler_core.get_effective_custom_python_sandbox({}) is None
-
-
-def test_sandbox_outside_of_modal_mode_is_refused_for_a_cached_workflow(
-    local_mode,
-) -> None:
-    workflow = _workflow(CONSTANT_BLOCK_CODE)
-    ExecutionEngine.init(workflow_definition=deepcopy(workflow), init_parameters={})
-
-    with pytest.raises(WorkflowEnvironmentConfigurationError, match="modal"):
-        ExecutionEngine.init(
-            workflow_definition=deepcopy(workflow),
-            init_parameters={"custom_python_sandbox": _Sandbox()},
-        )

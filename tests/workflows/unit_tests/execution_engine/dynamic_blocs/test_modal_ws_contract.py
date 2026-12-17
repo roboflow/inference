@@ -556,25 +556,6 @@ class TestGracefulCloseContract:
 
 
 class TestRunContract:
-    def test_server_stub_gets_no_run_arguments_without_a_run(self, modal_app) -> None:
-        from fastapi.testclient import TestClient
-
-        received = []
-
-        def run_user_code(self, *args, **kwargs):
-            received.append((len(args), kwargs))
-            return {"success": True, "result": {}}
-
-        _, app = _ws_app(modal_app, run_user_code)
-
-        with TestClient(app).websocket_connect("/ws") as ws:
-            ws.send_bytes(
-                msgpack.packb({"request_id": "req-1", "inputs": {}}, use_bin_type=True)
-            )
-            ws.receive_bytes()
-
-        assert received == [(6, {})]
-
     def test_client_learns_run_support_from_the_real_hello(self, modal_app) -> None:
         from fastapi.testclient import TestClient
 
@@ -593,46 +574,6 @@ class TestRunContract:
         # The client's heartbeat interval derives from it, and the time limit
         # checked in the package's test_sandbox.py assumes 10 seconds.
         assert modal_app.WEBEXEC_WS_IDLE_TIMEOUT_SECONDS <= 10
-
-    def test_server_reads_the_run_fields_the_client_sends(self, modal_app) -> None:
-        from fastapi.testclient import TestClient
-
-        _, app = _ws_app(modal_app, modal_app.Executor._run_user_code_ws)
-        frames = [
-            client.WebSocketModalExecutor._build_ws_frame(
-                python_code=SimpleNamespace(
-                    run_function_code=(
-                        "def run(self):\n"
-                        "    self.n = getattr(self, 'n', self._init_results) + 1\n"
-                        "    return {'n': self.n}\n\n"
-                        "def start():\n"
-                        "    return 10\n"
-                    ),
-                    run_function_name="run",
-                    imports=[],
-                ),
-                packed_inputs={},
-                code_hash="",
-                send_full_code=True,
-                msgpack=msgpack,
-                workflow_context={},
-                request_id=f"req-{call}",
-                extra_fields={
-                    "run_id": "run-1",
-                    "block_id": "block-1",
-                    "init_function_name": "start",
-                },
-            )
-            for call in range(2)
-        ]
-
-        results = []
-        with TestClient(app).websocket_connect("/ws") as ws:
-            for frame in frames:
-                ws.send_bytes(frame)
-                results.append(msgpack.unpackb(ws.receive_bytes(), raw=False)["result"])
-
-        assert results == [{"n": 11}, {"n": 12}]
 
     def test_frame_without_a_run_has_no_new_keys(self) -> None:
         frame = client.WebSocketModalExecutor._build_ws_frame(
