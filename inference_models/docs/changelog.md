@@ -1,6 +1,15 @@
 # Changelog
 
-## Unreleased
+## `0.44.0`
+
+### Added
+
+- TRT compiler (`inference enterprise inference-compiler compile-model`):
+  - FP16 engines on TensorRT 11. TensorRT 11 has no FP16 builder flag, so the compiler converts the ONNX graph to FP16 with `onnxconverter-common` before parsing it. Inputs and outputs stay FP32. On TensorRT 10 the builder flag is used as before.
+  - `--verification-config <file.json>` runs the ONNX model and every compiled engine on the images from the file and compares their predictions with the tolerances from the file. An engine outside the tolerance fails the command and is neither installed nor uploaded. See [TRT compilation](getting-started/trt-compilation.md).
+  - `--no-platform-registration` compiles, verifies and installs locally without writing anything to the Roboflow platform.
+  - A failed compilation inside the container now fails the host command. Before, the host command exited with code 0.
+- CUDA 13 extras for Python 3.14: `onnx-cu13` (`onnxruntime-gpu>=1.27.0,<1.30.0`, the CUDA 13 builds on PyPI), `trt11-cu13` and `trt11-cu13-runtime` (`tensorrt-cu13` packages, `>=11.1.0,<12.0.0`). Use them with `torch-cu130`. On Python 3.11-3.13 they install no ONNX Runtime and no TensorRT. Do not combine `trt11-cu13` with `trt11`: both ship the `tensorrt` module. Registry TensorRT engines are built by TensorRT 10 for CUDA 12; only forward-compatible ones are eligible, and loading them under CUDA 13 is not validated yet.
 
 ### Changed
 
@@ -17,6 +26,7 @@
 
 ### Fixed
 
+- YOLACT ONNX packages load on `onnxruntime` 1.28.0 and newer. These packages come from an opset 9 export whose `Upsample` scales are `float32(output_size / input_size)`. For some sizes that value is slightly below the exact ratio (18 × `float32(35 / 18)` is 34.9999995). The ONNX Runtime kernel multiplies in float32 and gets 35; shape inference in 1.28.0+ gets 34 and failed the load with `ShapeInferenceError` on node `Add_244`. The loader now loads the file as it is and, only when ONNX Runtime refuses it with that error, moves such a scale up by one float32 step in memory and loads the repaired model. Runtimes that load the file (`onnxruntime` below 1.28.0) keep their outputs unchanged; on 1.28.0+ the outputs of the test package differ from 1.27.0 by at most 7e-6. The `onnx-cpu` bound (`<1.28.0`) is not changed here.
 - RF-DETR `triton-universal-v1` preprocessing allocates its output on the
   preprocessing CUDA stream. Before, a `uint8` batch could be written to memory that
   had just been freed on the caller's stream and was still in use there. When batches

@@ -65,7 +65,7 @@ from roboflow_workflows.prototypes.workspace_resolver import NULL_WORKSPACE_RESO
 
 logger = get_logger(__name__)
 
-EXECUTION_ENGINE_V1_VERSION = Version("1.20.0")
+EXECUTION_ENGINE_V1_VERSION = Version("1.21.0")
 
 DEFAULT_WORKFLOWS_STEP_ERROR_HANDLER = os.getenv(
     "DEFAULT_WORKFLOWS_STEP_ERROR_HANDLER", "legacy"
@@ -446,6 +446,7 @@ class ExecutionEngineV1(BaseExecutionEngine):
             Union[str, Callable[[str, Exception], None], _OmittedStepErrorHandler]
         ] = OMITTED_STEP_ERROR_HANDLER,
         dependencies_pre_init: Optional[List[str]] = None,
+        run_single_step_waves_inline: bool = False,
     ) -> "ExecutionEngineV1":
         # The engine mutates this dict (dynamic-block mirrors below) and the
         # compiled workflow retains it. Work on a private copy so a caller that
@@ -574,6 +575,7 @@ class ExecutionEngineV1(BaseExecutionEngine):
             pre_init_api_key=pre_init_api_key,
             pre_init_step_execution_mode=pre_init_step_execution_mode,
             execution_observer=execution_observer,
+            run_single_step_waves_inline=run_single_step_waves_inline,
         )
 
     def __init__(
@@ -591,6 +593,7 @@ class ExecutionEngineV1(BaseExecutionEngine):
         pre_init_api_key: Optional[str] = None,
         pre_init_step_execution_mode: Optional[StepExecutionMode] = None,
         execution_observer: Optional[ExecutionObserver] = None,
+        run_single_step_waves_inline: bool = False,
     ):
         self._compiled_workflow = compiled_workflow
         self._max_concurrent_steps = max_concurrent_steps
@@ -599,6 +602,7 @@ class ExecutionEngineV1(BaseExecutionEngine):
         self._profiler = profiler
         self._internal_id = internal_id
         self._executor = executor
+        self._run_single_step_waves_inline = run_single_step_waves_inline
         self._step_error_handler = step_error_handler
         self._pending_runtime_dependencies = pending_runtime_dependencies or []
         self._pre_init_model_manager = pre_init_model_manager
@@ -676,6 +680,7 @@ class ExecutionEngineV1(BaseExecutionEngine):
                 defer_stream_pipeline_flush=defer_stream_pipeline_flush,
                 resolve_output_futures=resolve_output_futures,
                 observer=self._execution_observer,
+                run_single_step_waves_inline=self._run_single_step_waves_inline,
             ),
         )
         self._profiler.end_workflow_run()
@@ -742,6 +747,7 @@ class ExecutionEngineV1(BaseExecutionEngine):
             executor=self._executor,
             step_error_handler=self._step_error_handler,
             observer=self._execution_observer,
+            run_single_step_waves_inline=self._run_single_step_waves_inline,
         )
         self._profiler.end_workflow_run()
         return result
