@@ -60,6 +60,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked,id=apt-cache-jp72-on
 
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked,id=apt-cache-jp72-onnx-builder-${TARGETARCH} \
     --mount=type=cache,target=/var/lib/apt,sharing=locked,id=apt-lib-jp72-onnx-builder-${TARGETARCH} \
+    printf 'Package: tensorrt tensorrt-* libnvinfer* libnvonnxparsers* python3-libnvinfer*\nPin: version %s\nPin-Priority: 1001\n' "${TENSORRT_VERSION}" > /etc/apt/preferences.d/tensorrt && \
     apt-get install -y --no-install-recommends \
     cuda-toolkit-13-2 \
     libcudnn9-cuda-13 \

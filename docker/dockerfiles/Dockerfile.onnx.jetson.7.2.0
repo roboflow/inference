@@ -24,7 +24,7 @@ ARG DEBIAN_FRONTEND=noninteractive
 ARG L4T_REPOSITORY=r39.2
 # The prebuilt ONNX Runtime wheel links libnvinfer.so.10, so the runtime TensorRT
 # must stay on the 10.x line (r39.2 also ships 11.x, which would win unpinned).
-# Keep in sync with Dockerfile.wheels.jetson.7.2.0.
+# Keep in sync with Dockerfile.wheels.jetson.7.2.0. The apt preference pins the dependency closure (-dev, plugin, parser).
 ARG TENSORRT_VERSION=10.16.2.10-1+cuda13.2
 ARG TARGETARCH
 
@@ -38,6 +38,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked,id=apt-cache-jp72-se
     --mount=type=cache,target=/var/lib/apt,sharing=locked,id=apt-lib-jp72-server-runtime-${TARGETARCH} \
     echo "deb [signed-by=/usr/share/keyrings/nvidia-jetson.asc] https://repo.download.nvidia.com/jetson/common ${L4T_REPOSITORY} main" > /etc/apt/sources.list.d/nvidia-jetson.list && \
     echo "deb [signed-by=/usr/share/keyrings/nvidia-jetson.asc] https://repo.download.nvidia.com/jetson/som ${L4T_REPOSITORY} main" >> /etc/apt/sources.list.d/nvidia-jetson.list && \
+    printf 'Package: tensorrt tensorrt-* libnvinfer* libnvonnxparsers* python3-libnvinfer*\nPin: version %s\nPin-Priority: 1001\n' "${TENSORRT_VERSION}" > /etc/apt/preferences.d/tensorrt && \
     apt-get update -y && \
     apt-get install -y --no-install-recommends \
         ca-certificates \
@@ -118,6 +119,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked,id=apt-cache-jp72-on
 
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked,id=apt-cache-jp72-onnx-builder-${TARGETARCH} \
     --mount=type=cache,target=/var/lib/apt,sharing=locked,id=apt-lib-jp72-onnx-builder-${TARGETARCH} \
+    printf 'Package: tensorrt tensorrt-* libnvinfer* libnvonnxparsers* python3-libnvinfer*\nPin: version %s\nPin-Priority: 1001\n' "${TENSORRT_VERSION}" > /etc/apt/preferences.d/tensorrt && \
     apt-get install -y --no-install-recommends \
     cuda-toolkit-13-2 \
     libcudnn9-cuda-13 \
