@@ -1,6 +1,6 @@
 # MediaPipe Hands - Hand Landmarks
 
-MediaPipe Hands finds hands and returns 21 landmarks per hand (wrist, and four joints for each finger), plus handedness. This is Google's hand landmarker, with its two models converted to ONNX and the steps between them re-implemented in `inference-models`, so it runs without the `mediapipe` library. The models are plain ONNX graphs and should run on any ONNX Runtime execution provider, CUDA and TensorRT on Jetson included, but so far only the CPU provider has been tested.
+MediaPipe Hands finds hands and returns 21 landmarks per hand (wrist, and four joints for each finger), plus handedness. This is Google's hand landmarker, with its two models converted to ONNX and the steps between them re-implemented in `inference-models`, so it runs without the `mediapipe` library. The palm-to-hand rotation and landmark crop sampling follow the MediaPipe Tasks CPU implementation. The ONNX models have been tested with the CPU execution provider and with CUDA on an NVIDIA T4.
 
 ## Overview
 

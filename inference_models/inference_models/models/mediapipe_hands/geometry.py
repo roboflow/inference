@@ -39,9 +39,12 @@ _ANCHOR_OFFSET = 0.5
 _SCORE_CLIPPING_THRESHOLD = 100.0
 DEFAULT_PALM_NMS_IOU_THRESHOLD = 0.3
 
-# Palm detection -> hand region: wrist centre to middle finger base, pointing up.
+# Palm detection -> hand region: wrist centre to middle finger base.
 _PALM_ROTATION_START_KEY_POINT = 0
 _PALM_ROTATION_END_KEY_POINT = 2
+# MediaPipe Tasks' HandDetectorGraph sets rotation_vector_target_angle(90),
+# the radians field of DetectionsToRectsCalculator.
+_PALM_TARGET_ANGLE_RADIANS = 90.0
 _PALM_RECT_SCALE = 2.6
 _PALM_RECT_SHIFT_Y = -0.5
 
@@ -54,7 +57,7 @@ _RING_FINGER_MCP = 13
 _LANDMARKS_RECT_SCALE = 2.0
 _LANDMARKS_RECT_SHIFT_Y = -0.1
 
-_TARGET_ANGLE = math.pi / 2
+_LANDMARKS_TARGET_ANGLE_RADIANS = math.pi / 2
 
 
 @dataclass(frozen=True)
@@ -222,7 +225,9 @@ def palm_to_hand_rect(palm: PalmDetection) -> RotatedRect:
     """The region the landmark model should see for a detected palm."""
     start = palm.key_points[_PALM_ROTATION_START_KEY_POINT]
     end = palm.key_points[_PALM_ROTATION_END_KEY_POINT]
-    rotation = _rotation_towards(start=start, end=end)
+    rotation = _rotation_towards(
+        start=start, end=end, target_angle=_PALM_TARGET_ANGLE_RADIANS
+    )
     x_min, y_min, x_max, y_max = (float(v) for v in palm.xyxy)
     return transform_rect(
         RotatedRect(
@@ -249,7 +254,9 @@ def landmarks_to_hand_rect(landmarks_xy: np.ndarray) -> RotatedRect:
         (landmarks_xy[_INDEX_FINGER_MCP] + landmarks_xy[_RING_FINGER_MCP]) / 2
         + landmarks_xy[_MIDDLE_FINGER_MCP]
     ) / 2
-    rotation = _rotation_towards(start=wrist, end=knuckles)
+    rotation = _rotation_towards(
+        start=wrist, end=knuckles, target_angle=_LANDMARKS_TARGET_ANGLE_RADIANS
+    )
     subset = landmarks_xy[list(_LANDMARKS_RECT_SUBSET)].astype(np.float64)
     axis_aligned_centre = (subset.min(axis=0) + subset.max(axis=0)) / 2
     upright = _rotate(subset - axis_aligned_centre, -rotation)
@@ -336,16 +343,38 @@ def crop_to_image_matrix(rect: RotatedRect, crop_size: int) -> np.ndarray:
 
 
 def crop_rect(image: np.ndarray, rect: RotatedRect, crop_size: int) -> np.ndarray:
-    """Cut the rotated rect out of the image as a square crop, zero outside the image."""
-    image_to_crop = cv2.invertAffineTransform(crop_to_image_matrix(rect, crop_size))
-    return cv2.warpAffine(
+    """Sample a landmark crop using MediaPipe Tasks' OpenCV image-to-tensor path.
+
+    Args:
+        image (np.ndarray): Source image in HWC layout.
+        rect (RotatedRect): Hand region in image pixels.
+        crop_size (int): Side length of the output crop in pixels.
+
+    Returns:
+        np.ndarray: Bilinearly sampled crop with replicated image edges.
+    """
+    source = cv2.boxPoints(
+        (
+            (rect.center_x, rect.center_y),
+            (rect.width, rect.height),
+            math.degrees(rect.rotation),
+        )
+    )
+    # boxPoints order for the unrotated crop: bottom-left, top-left,
+    # top-right, bottom-right. Tasks maps the outer edges to the full extent.
+    destination = np.array(
+        [(0, crop_size), (0, 0), (crop_size, 0), (crop_size, crop_size)],
+        dtype=np.float32,
+    )
+    image_to_crop = cv2.getPerspectiveTransform(source, destination)
+    crop = cv2.warpPerspective(
         image,
         image_to_crop,
         (crop_size, crop_size),
         flags=cv2.INTER_LINEAR,
-        borderMode=cv2.BORDER_CONSTANT,
-        borderValue=0,
+        borderMode=cv2.BORDER_REPLICATE,
     )
+    return crop
 
 
 def project_landmarks(
@@ -375,9 +404,11 @@ def landmarks_box(landmarks_xy: np.ndarray) -> np.ndarray:
     )
 
 
-def _rotation_towards(start: np.ndarray, end: np.ndarray) -> float:
-    """Rotation that turns the start->end vector to point straight up in the image."""
-    angle = _TARGET_ANGLE - math.atan2(
+def _rotation_towards(
+    start: np.ndarray, end: np.ndarray, *, target_angle: float
+) -> float:
+    """Rotation from the start->end vector to the target angle in radians."""
+    angle = target_angle - math.atan2(
         -(float(end[1]) - float(start[1])), float(end[0]) - float(start[0])
     )
     return _normalize_radians(angle)
