@@ -24,6 +24,13 @@ for contributor and maintainer responsibilities.
   - The last reported file frame must reach the block to close the tail. If a file understates its frame count, extra frames can extend or join completed ranges without revising earlier events. Counts can then differ from the final timeline. A live stop does not flush open ranges. A frame rollback or window input change reports them on the first frame of the new state. The 5000-range limit completes open ranges it evicts. Changing `model_id` or evicting a stream discards its open ranges.
 - The `ActionRecognitionPredictionsPropertyExtract` query language operation reads `class_name`, `class_id`, `start_frame_idx`, `end_frame_idx` or `confidence` from each entry of a list of action ranges, such as a timeline or the new v3 outputs. With it, Continue If can test for a class with `any in (Sequence)`, and Data Aggregator can count actions per class with `values_counts`.
 - Use `ActionRecognitionPredictionsToDictionaries` in the Webhook Sink's `json_payload_operations` to send a list of complete action ranges. Each object uses `class` and includes `confidence` only when the model returns a score.
+
+## `0.7.0`
+
+Bundled execution engine: `1.21.0`.
+
+### Added
+
 - Add GPT-6.3 Astra to the OpenAI block (`roboflow_core/open_ai@v9`).
 
 ### Execution engine
