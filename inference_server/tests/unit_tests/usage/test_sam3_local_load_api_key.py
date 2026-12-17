@@ -31,14 +31,12 @@ def _text_prediction():
 def _embed_call():
     gateway = FakeGateway(
         predictions={
-            (INTERACTIVE_MODEL_ID, "embed_images"): [
-                SimpleNamespace(image_hash="server-hash")
-            ]
+            (CORE_MODEL_ID, "embed_images"): [SimpleNamespace(image_hash="server-hash")]
         },
-        model_info={INTERACTIVE_MODEL_ID: {"actions": {"embed_images": {}}}},
+        model_info={CORE_MODEL_ID: {"actions": {"embed_images": {}}}},
     )
 
-    return gateway, "/sam3/embed_image", {"image": _image()}, INTERACTIVE_MODEL_ID
+    return gateway, "/sam3/embed_image", {"image": _image()}, CORE_MODEL_ID
 
 
 def _visual_call():
@@ -48,16 +46,12 @@ def _visual_call():
         logits=np.zeros((1, 1, 256, 256), dtype=np.float32),
     )
     gateway = FakeGateway(
-        predictions={
-            (INTERACTIVE_MODEL_ID, "segment_with_visual_prompts"): [prediction]
-        },
-        model_info={
-            INTERACTIVE_MODEL_ID: {"actions": {"segment_with_visual_prompts": {}}}
-        },
+        predictions={(CORE_MODEL_ID, "segment_with_visual_prompts"): [prediction]},
+        model_info={CORE_MODEL_ID: {"actions": {"segment_with_visual_prompts": {}}}},
     )
     body = {"image": _image(), "format": "binary"}
 
-    return gateway, "/sam3/visual_segment", body, INTERACTIVE_MODEL_ID
+    return gateway, "/sam3/visual_segment", body, CORE_MODEL_ID
 
 
 def _concept_call(model_id):
@@ -374,3 +368,45 @@ def test_cold_fine_tuned_model_without_cache_auth_refuses_anonymous_body_only_ke
     assert response.status_code == 401, response.text
     assert [key for _, key in stat_gate.calls] == [None]
     assert [call for call in gateway.calls if call[0] == "ensure_loaded"] == []
+
+
+@pytest.mark.parametrize(
+    "call_names",
+    [("concept_segment", "visual_segment"), ("visual_segment", "concept_segment")],
+)
+def test_text_and_interactive_requests_share_one_model_and_bill_their_own_id(
+    usage_client, usage_collector, stat_gate, call_names
+):
+    calls = {name: CALLS[name]() for name in call_names}
+    gateway = FakeGateway(
+        predictions={
+            key: value
+            for fake, *_ in calls.values()
+            for key, value in fake.predictions.items()
+        },
+        model_info={
+            CORE_MODEL_ID: {
+                "actions": {
+                    "segment_with_text_prompts": {},
+                    "segment_with_visual_prompts": {},
+                }
+            }
+        },
+    )
+    client = usage_client(gateway)
+
+    for _, path, body, _ in calls.values():
+        response = client.post(path, json=body)
+        assert response.status_code == 200, response.text
+
+    assert list(gateway.loaded) == [CORE_MODEL_ID]
+    billed = {
+        "concept_segment": CORE_MODEL_ID,
+        "visual_segment": INTERACTIVE_MODEL_ID,
+    }
+    assert [
+        row["resource_id"] for row in usage_collector.rows if row["category"] == "model"
+    ] == [billed[name] for name in call_names]
+    assert {
+        row["model_id"] for row in client.get("/model/registry").json()["models"]
+    } == {CORE_MODEL_ID, INTERACTIVE_MODEL_ID}
