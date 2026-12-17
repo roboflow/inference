@@ -2,6 +2,12 @@ from typing import Dict, List, Type
 
 from roboflow_workflows._compat_names import to_historic_plugin_module, to_legacy_module
 from roboflow_workflows.configuration import get_configuration
+from roboflow_workflows.core_steps.analytics.action_events.for_each import (
+    ForEachActionBlockV1,
+)
+from roboflow_workflows.core_steps.analytics.action_events.sequence import (
+    ActionSequenceValidatorBlockV1,
+)
 from roboflow_workflows.core_steps.analytics.data_aggregator.v1 import (
     DataAggregatorBlockV1,
 )
@@ -2107,6 +2113,8 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         OwlV2ModelBlockV1,
         KeypointVisualizationBlockV1,
         DataAggregatorBlockV1,
+        ForEachActionBlockV1,
+        ActionSequenceValidatorBlockV1,
         DetectionEventLogBlockV1,
         CSVFormatterBlockV1,
         EmailNotificationBlockV1,

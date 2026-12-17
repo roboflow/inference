@@ -18,6 +18,8 @@ for contributor and maintainer responsibilities.
 
 ### Added
 
+- **For Each Action** routes individual Action Recognition v3 ranges to sinks. **Action Sequence Validator** checks completed steps per video and flags confirmed violations once per cycle.
+
 - **Action Recognition Model v3** (`roboflow_core/roboflow_action_recognition_model@v3`) keeps v2 `predictions` and adds two lists of kind `action_recognition_prediction` in local, tensor and REMOTE execution. Existing v1 and v2 workflows keep their behavior.
   - Use `new_actions` for early alerts. Each range appears when it first enters the merged timeline. Two alerts can refer to one action if their ranges later merge. Continue If runs the webhook once per matching frame, so a single request can contain several ranges.
   - Use `completed_actions` to count merged ranges. A range normally completes about one model window after it ends, once the buffer and any pending call start beyond its end plus the merge gap. Failed or skipped windows do not have to succeed for the buffer to advance.

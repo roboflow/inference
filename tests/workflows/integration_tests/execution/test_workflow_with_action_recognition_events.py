@@ -304,3 +304,49 @@ def test_v3_predictions_match_the_v2_workflow() -> None:
         v2_predictions.pop("stream_generation")
         v3_predictions.pop("stream_generation")
         assert v3_predictions == v2_predictions
+
+
+def test_completed_actions_route_to_individual_webhooks_and_cycle_checks(monkeypatch):
+    bodies = _capture_webhook_bodies(monkeypatch)
+    inputs = dict(image="$inputs.image", predictions="$steps.actions.predictions")
+    workflow = {
+        "version": "1.0",
+        "inputs": COUNT_COMPLETED_ACTIONS["inputs"],
+        "steps": [
+            _action_step("v3"),
+            dict(
+                type="roboflow_core/for_each_action@v1",
+                name="each",
+                actions="$steps.actions.completed_actions",
+                class_filter=["walk"],
+                **inputs,
+            ),
+            dict(
+                type="roboflow_core/action_sequence_validator@v1",
+                name="sop",
+                completed_actions="$steps.actions.completed_actions",
+                expected_sequence=["fall", "inspect", "walk"],
+                **inputs,
+            ),
+            dict(
+                ALERT_ON_NEW_FALL["steps"][-1],
+                json_payload={"event": "$steps.each.event_key"},
+                json_payload_operations={},
+            ),
+        ],
+        "outputs": [
+            dict(type="JsonField", name=name, selector=f"$steps.{selector}")
+            for name, selector in [
+                ("records", "sop.cycle_record"),
+                ("events", "each.event_key"),
+                ("alert", "alert.message"),
+            ]
+        ],
+    }
+    results = _run_video(workflow)
+    events = [key for result in results for key in result["events"]]
+    records = [record for result in results for record in result["records"] if record]
+    assert len(set(events)) == 2
+    assert [json.loads(body)["event"] for body in bodies] == events
+    assert [r["status"] for r in records] == ["violation", "review"]
+    assert records[0]["missing_steps"] == ["inspect"]

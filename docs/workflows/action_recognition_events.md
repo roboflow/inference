@@ -113,3 +113,57 @@ stay unchanged, so counts and frame bounds can differ from the final timeline.
 Stopping a live stream does not flush pending ranges. A frame rollback or a
 change of window inputs reports the previous state's open ranges on the first
 frame of the new state. Changing the model or evicting a stream discards them.
+
+## Send one request per matching range
+
+Add **For Each Action** after Action Recognition Model v3. Connect the original
+image, `predictions` and either `completed_actions` or `new_actions` from the
+same model. Set **Class filter** to `["handoff"]` to ignore other labels.
+Connect the webhook directly to the block's `event_key` and `class_name`.
+Set cooldown to zero. Two matching ranges in one frame make two attempts.
+The key combines video, generation, label and source bounds. It identifies
+a range within that run and does not guarantee delivery.
+
+For evidence, run **Video Clip Recorder** on every original frame and connect
+its anchor to For Each Action. Connect the expanded anchor to Vision Events.
+Allow enough pre-roll for the action, completion delay and pipeline lag.
+The host must already support recording. An anchor stays in the process.
+
+## Check a procedure
+
+Add **Action Sequence Validator** directly after the model. Keep it running on
+every frame so it can see resets and the end of a file. For example, add this
+step to a workflow with a model named `ar`.
+
+```json
+{
+  "type": "roboflow_core/action_sequence_validator@v1",
+  "name": "procedure",
+  "image": "$inputs.image",
+  "predictions": "$steps.ar.predictions",
+  "completed_actions": "$steps.ar.completed_actions",
+  "expected_sequence": ["pick", "insert", "inspect", "seal"],
+  "strict_order": true,
+  "max_cycle_duration_seconds": 45
+}
+```
+
+Pick opens the cycle and seal closes it. Use distinct markers that occur
+once in the procedure. Use independent arrival and departure markers to
+audit the first or last task itself. Steps are ordered by completion.
+Retries are allowed. Turn off strict order to check counts alone.
+
+- Gate a webhook with Continue If on `has_violation`. It fires once for
+  a confirmed fault. Send `summary`, `missing_steps` and `out_of_order_steps`.
+- Use `cycle_completed` to log each `cycle_record`, including reviews. One
+  frame can close several cycles. A quiet frame returns one neutral row.
+- A gap in analyzed coverage, ambiguous order, another start, an unfinished
+  file tail or a timeout sends the cycle to review. Timeouts advance with
+  completed actions. An abrupt stop can lose the last cycle.
+- Set `reset` to true to discard the current cycle silently. Late actions
+  starting at or before that frame are ignored.
+
+Both blocks keep up to 256 recent video identifiers per instance. Use one
+station per stream. A rewind or generation change can mix old and new
+ranges in the same frame. Both blocks skip those ranges and the validator
+sends any open cycle to review. Keep the original stream connected throughout.
