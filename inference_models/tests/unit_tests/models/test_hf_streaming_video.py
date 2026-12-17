@@ -1,4 +1,4 @@
-"""Tests for the session state kept by ``HFStreamingVideoBase`` trackers.
+"""Tests for the session state and the masks of ``HFStreamingVideoBase`` trackers.
 
 They run the real transformers trackers at a tiny size with random weights. The
 masks mean nothing, but every read of the session goes through the real code.
@@ -27,6 +27,7 @@ from transformers.models.sam2_video.configuration_sam2_video import (
 from inference_models.models.common.hf_streaming_video import (
     SESSION_KEY,
     HFStreamingVideoBase,
+    _drop_specks,
 )
 from inference_models.models.sam2_video.sam2_video_hf import SAM2Video
 from inference_models.models.sam3_tracker_video.sam3_tracker_video_hf import (
@@ -283,3 +284,64 @@ def test_state_is_released_when_mask_post_processing_fails(
         assert set(outputs["non_cond_frame_outputs"]) == recent_frames
     for tracked_frames in session.frames_tracked_per_obj.values():
         assert set(tracked_frames) == recent_frames
+
+
+def _object_mask() -> np.ndarray:
+    """A 20 x 20 object, so a part of 4 pixels is exactly 1% of it."""
+    mask = np.zeros((48, 64), dtype=bool)
+    mask[20:40, 30:50] = True
+    return mask
+
+
+def test_trackers_return_masks_without_specks(
+    tracker: HFStreamingVideoBase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with_speck = _object_mask()
+    with_speck[2, 0:3] = True
+    monkeypatch.setattr(
+        tracker._processor,
+        "post_process_masks",
+        lambda *_args, **_kwargs: [torch.from_numpy(with_speck)[None, None]],
+    )
+    first_frame, second_frame, *_ = _make_frames()
+
+    prompted, _, state = tracker.prompt(image=first_frame, **_POINT)
+    tracked, _, _ = tracker.track(image=second_frame, state_dict=state)
+
+    assert np.array_equal(prompted, _object_mask()[None])
+    assert np.array_equal(tracked, _object_mask()[None])
+
+
+def test_drop_specks_measures_each_mask_against_its_own_largest_part() -> None:
+    small_object = np.zeros((48, 64), dtype=bool)
+    small_object[5:10, 5:10] = True
+    small_object[30, 40:43] = True
+    with_speck = _object_mask()
+    with_speck[30, 4:7] = True
+    masks = np.stack([small_object, with_speck, np.zeros((48, 64), dtype=bool)])
+    original = masks.copy()
+
+    cleaned = _drop_specks(masks)
+
+    assert np.array_equal(cleaned[0], small_object)
+    assert np.array_equal(cleaned[1], _object_mask())
+    assert not cleaned[2].any()
+    assert np.array_equal(masks, original)
+
+
+def test_drop_specks_keeps_everything_that_is_not_a_speck() -> None:
+    mask = _object_mask()
+    # A part of 1% of the object, a hole, and pixels that touch it by a corner.
+    mask[2, 0:4] = True
+    mask[25:28, 35:38] = False
+    mask[19, 29] = True
+    mask[18, 28] = True
+    masks = mask[None]
+
+    assert _drop_specks(masks) is masks
+
+
+def test_drop_specks_accepts_a_frame_without_objects() -> None:
+    masks = np.zeros((0, 48, 64), dtype=bool)
+
+    assert _drop_specks(masks) is masks
