@@ -374,6 +374,14 @@ class DataAggregatorBlockV1(WorkflowBlock):
         Returns:
             Output values by statistic, or null fields between periodic reports.
         """
+        if interval_unit != "cumulative":
+            ensure_states_initialised(
+                aggregation_cache=self._aggregation_cache,
+                data_names=data.keys(),
+                aggregation_mode=aggregation_mode,
+            )
+            self._runs += 1
+
         data = copy(data)
         for variable_name, operations in data_operations.items():
             operations_chain = build_operations_chain(operations=operations)
@@ -387,11 +395,6 @@ class DataAggregatorBlockV1(WorkflowBlock):
             )
             return result
 
-        ensure_states_initialised(
-            aggregation_cache=self._aggregation_cache,
-            data_names=data.keys(),
-            aggregation_mode=aggregation_mode,
-        )
         for variable_name, value in data.items():
             for mode in aggregation_mode.get(variable_name, []):
                 state_key = generate_state_key(
@@ -399,7 +402,6 @@ class DataAggregatorBlockV1(WorkflowBlock):
                 )
                 self._aggregation_cache[state_key].on_data(value=value)
 
-        self._runs += 1
         seconds_since_last_dump = (
             datetime.now() - self._aggregation_start_timestamp
         ).total_seconds()

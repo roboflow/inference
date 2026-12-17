@@ -315,3 +315,24 @@ def test_interval_configuration_and_reset():
         for events in [["A", "A"], [], [], ["B"]]
     ]
     assert [r["events_count"] for r in reports] == [None, 2, None, 1]
+
+
+def test_periodic_window_still_counts_failed_runs():
+    block = DataAggregatorBlockV1()
+
+    def run(value):
+        result = block.run(
+            data={"amount": value},
+            data_operations={},
+            aggregation_mode={"amount": ["sum"]},
+            interval_unit="runs",
+            interval=3,
+        )
+        return result["amount_sum"]
+
+    assert run(1) is None
+    with pytest.raises(TypeError):
+        run("invalid")
+
+    assert run(2) == 3
+    assert run(4) is None
