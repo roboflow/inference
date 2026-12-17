@@ -696,7 +696,7 @@ def test_qwen4_35b_a3b_forwards_reasoning_precision_and_privacy() -> None:
     payload = client.posts[0]["payload"]
     assert payload["model"] == "qwen/qwen4-35b-a3b"
     assert payload["reasoning"] == {"effort": "xhigh"}
-    assert payload["quantizations"] == ["fp8", "bf16", "fp32"]
+    assert payload["quantizations"] == ["fp8"]
     assert payload["privacy_level"] == "zdr"
 
 

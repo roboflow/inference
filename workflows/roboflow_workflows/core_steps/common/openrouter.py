@@ -157,7 +157,8 @@ MODEL_NATIVE_QUANTIZATIONS: Dict[str, Tuple[str, ...]] = {
     "qwen/qwen3.6-27b": BF16_NATIVE_FP8_FLOOR,
     "qwen/qwen3.6-35b-a3b": BF16_NATIVE_FP8_FLOOR,
     "qwen/qwen3.8-27b": BF16_NATIVE_FP8_FLOOR,
-    "qwen/qwen4-35b-a3b": FP8_NATIVE,
+    # Match the FP8 precision used for this model in VLM Exam.
+    "qwen/qwen4-35b-a3b": ("fp8",),
     "qwen/qwen3-vl-8b-instruct": BF16_NATIVE,
     "qwen/qwen3-vl-30b-a3b-instruct": BF16_NATIVE,
     "qwen/qwen3-vl-30b-a3b-thinking": BF16_NATIVE_FP8_FLOOR,
@@ -347,7 +348,7 @@ class OpenRouterWorkflowBlockBase(WorkflowBlock):
 
         Models registered in :data:`MODEL_NATIVE_QUANTIZATIONS` get a
         provider ``quantizations`` allowlist on every request, restricting
-        routing to native precision or higher. On the proxied path the
+        routing to the listed precisions. On the proxied path the
         Roboflow proxy must forward the field upstream.
         """
         quantizations = get_native_quantizations(model=model)
