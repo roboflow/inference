@@ -388,7 +388,7 @@ definition; the last column is the new reader.
 | `ALLOW_WORKFLOW_BLOCKS_ACCESSING_LOCAL_STORAGE` | `env.py:1318` | `host.py:161` | `True` |
 | `ALLOW_WORKFLOW_BLOCKS_ACCESSING_ENVIRONMENTAL_VARIABLES` | `env.py:1321` | `host.py:164` | `True` |
 | `WORKFLOW_BLOCKS_WRITE_DIRECTORY` | `env.py:1332` | `host.py:167` | unset |
-| `ROBOFLOW_API_REQUEST_TIMEOUT` | `env.py:1420-1422` | `host.py:420-421` | `120` |
+| `ROBOFLOW_API_REQUEST_TIMEOUT` | `env.py:1420-1422` | `platform_http.py:31-33`: timeout of one request to the platform; `framework/model_stat.py`: also the longest a request waits for one registry lookup of a model, its retries and the stage checks of a pipeline included | `120` |
 | `ROBOFLOW_API_PROXY_REQUEST_TIMEOUT` | `env.py:1428-1433` | `platform_http.py:28-32`; `workflows/host.py`: timeout of the platform POSTs whose endpoint is under `apiproxy/` or `api-proxy/` | `ROBOFLOW_API_REQUEST_TIMEOUT` (also when empty) |
 | `WORKFLOWS_ASYNC_FUTURE_RESULT_TIMEOUT` | `env.py:1478` | `host.py:148` | `60.0` |
 | `OPENAI_COMPATIBLE_ALLOWED_BASE_URLS` | `env.py:1670-1675` | `host.py:268-277` | `*` |

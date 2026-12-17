@@ -796,11 +796,80 @@ def test_stat_route_tries_share_one_deadline(monkeypatch):
 
     with pytest.raises(RetryError) as timed_out:
         model_stat._get_model_stat(
-            "acme/1", api_key="k", proxy_url_builder=lambda url, query: url
+            "acme/1",
+            api_key="k",
+            proxy_url_builder=lambda url, query: url,
+            deadline=220.0,
         )
 
     assert timeouts == [120.0, 50.0]
     assert isinstance(timed_out.value.__cause__, requests.exceptions.Timeout)
+
+
+@pytest.mark.asyncio
+async def test_a_queued_stat_route_lookup_tries_only_for_what_is_left_of_its_deadline(
+    monkeypatch,
+):
+    from inference_server import platform_http
+
+    class _CountingExecutor(ThreadPoolExecutor):
+        submitted = 0
+
+        def submit(self, *args, **kwargs):
+            self.submitted += 1
+            return super().submit(*args, **kwargs)
+
+    now = [100.0]
+    release = threading.Event()
+    timeouts: list = []
+
+    def _blocked(model_id, api_key=None, **_):
+        release.wait(10)
+        return _meta()
+
+    def _get(url, *, headers, timeout):
+        timeouts.append(timeout)
+        response = requests.Response()
+        response.status_code = 200
+        response._content = (
+            b'{"modelMetadata": {"taskType": "object-detection",'
+            b' "modelArchitecture": "yolov8"}}'
+        )
+        return response
+
+    executor = _CountingExecutor(max_workers=1)
+    monkeypatch.setattr(model_stat, "_lookup_executor", executor)
+    monkeypatch.setattr(model_stat, "_LOOKUP_DEADLINE_S", 5.0)
+    monkeypatch.setattr(model_stat, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(model_stat, "get_one_page_of_model_metadata", _blocked)
+    monkeypatch.setattr(platform_http, "API_REQUEST_TIMEOUT_S", 120.0)
+    monkeypatch.setattr(platform_http, "get_keeping_secrets_on_origin", _get)
+
+    blocking = asyncio.ensure_future(
+        stat_model_while_checking_auth(
+            CommonRequestParams(model_id="blocking/1", api_key="k")
+        )
+    )
+    queued = asyncio.ensure_future(
+        model_stat.stat_model_details_while_checking_auth(
+            CommonRequestParams(model_id="acme/1", api_key="k"), via_stat_route=True
+        )
+    )
+    try:
+        for _ in range(500):
+            if executor.submitted == 2:
+                break
+            await asyncio.sleep(0.01)
+        now[0] = 103.0
+        release.set()
+        stat = await asyncio.wait_for(queued, 5)
+        await asyncio.wait_for(blocking, 5)
+    finally:
+        release.set()
+        executor.shutdown(wait=True)
+
+    assert stat.task_type == "object-detection"
+    assert timeouts == [2.0]
 
 
 @pytest.mark.asyncio

@@ -225,9 +225,10 @@ async def _fetch_cache_and_map(
     via_stat_route: bool,
 ) -> ModelStat:
     cacheable = not is_pipeline_model_id(common_params.model_id)
+    deadline = time.monotonic() + _LOOKUP_DEADLINE_S
     try:
         result = await asyncio.wait_for(
-            _fetch_and_map(common_params, extra_headers, via_stat_route),
+            _fetch_and_map(common_params, extra_headers, via_stat_route, deadline),
             timeout=_LOOKUP_DEADLINE_S,
         )
     except asyncio.TimeoutError:
@@ -292,6 +293,8 @@ def _get_model_stat(
     api_key: Optional[str] = None,
     extra_headers: Optional[dict[str, str]] = None,
     proxy_url_builder: Any = None,
+    *,
+    deadline: float,
 ) -> _RegistryStat:
     headers = dict(extra_headers or {})
     if api_key and api_key != LOCAL_API_KEY:
@@ -299,7 +302,6 @@ def _get_model_stat(
     url = proxy_url_builder(
         f"{ROBOFLOW_API_HOST}/models/v1/external/stat", {"modelId": model_id}
     )
-    deadline = time.monotonic() + _LOOKUP_DEADLINE_S
 
     def send() -> requests.Response:
         remaining_s = deadline - time.monotonic()
@@ -362,6 +364,7 @@ async def _fetch_and_map(
     common_params: CommonRequestParams,
     extra_headers: dict[str, str],
     via_stat_route: bool,
+    deadline: float,
 ) -> ModelStat:
     pipeline_request = _pipeline_request(common_params.model_id)
     if pipeline_request is not None:
@@ -384,7 +387,10 @@ async def _fetch_and_map(
             explicit_headers=extra_headers
         ),
     }
-    fetch = _get_model_stat if via_stat_route else get_one_page_of_model_metadata
+    fetch = get_one_page_of_model_metadata
+    if via_stat_route:
+        fetch = _get_model_stat
+        fetch_kwargs["deadline"] = deadline
     try:
         meta = await _run_in_lookup_thread(fetch, **fetch_kwargs)
     except (RetryError, ModelRetrievalError, OSError) as exc:
