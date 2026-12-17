@@ -118,6 +118,11 @@ def check_model_input(
 ) -> None:
     """Check the declared preprocessing against the model's own square input size.
 
+    Args:
+        package: Loaded oriented detection package with its preprocessing settings.
+        resolution: Side length of the model input in pixels.
+        max_input_resolution: Optional upper bound on the model input size.
+
     Raises:
         ValueError: When the declared preprocessing is not the training one (RGB, /255, ImageNet normalization, a
             letterbox padding value in [0, 255]) or the Fill crop dimensions are invalid or exceed the pixel limit.

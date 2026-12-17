@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- RF-DETR oriented object detection now crops or pads to the dataset version dimensions before resizing to the model input when using Fill. This preserves the training field of view when the two sizes differ.
+
 ## `0.44.0`
 
 ### Added

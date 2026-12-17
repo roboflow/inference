@@ -764,8 +764,8 @@ def test_letterbox_pads_with_the_declared_value(tmp_path, padding):
     assert rgb[0, 0].tolist() == [padding] * 3 and rgb[32, 32].tolist() == [77] * 3
 
 
-def test_center_crop_crops_and_pads_without_scaling(tmp_path):
-    """Fill (with center crop) in: the 80 x 48 image keeps its scale, 8 px are cut left and right, 8 px padded black."""
+def test_center_crop_without_version_dimensions_uses_model_size(tmp_path):
+    """Without version dimensions, Fill crops and pads directly to the model size."""
     model = package(
         tmp_path, network_input={"resize_mode": "center-crop", "padding_value": None}
     )
@@ -814,14 +814,14 @@ def test_center_crop_uses_version_size_before_model_resize(tmp_path):
     )
 
 
-@pytest.mark.parametrize("width", [0, 10**9])
-def test_invalid_fill_dimensions_fail_at_load(tmp_path, width):
+@pytest.mark.parametrize("width,height", [(0, 64), (64, 0), (10**9, 64)])
+def test_invalid_fill_dimensions_fail_at_load(tmp_path, width, height):
     with pytest.raises(ValueError, match="Fill"):
         package(
             tmp_path,
             network_input={
                 "resize_mode": "center-crop",
-                "dataset_version_resize_dimensions": {"width": width, "height": 64},
+                "dataset_version_resize_dimensions": {"width": width, "height": height},
             },
         )
 
