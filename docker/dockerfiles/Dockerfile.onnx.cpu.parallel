@@ -108,7 +108,7 @@ ENV CORE_MODEL_SAM3_ENABLED=False
 RUN --mount=type=bind,source=docker/scripts/verify_no_orjson.py,target=/tmp/verify_no_orjson.py,ro \
     python3 /tmp/verify_no_orjson.py
 
-ENTRYPOINT redis-server --io-threads 3 --save --port $REDIS_PORT & \
+ENTRYPOINT redis-server --io-threads 3 --save "" --port $REDIS_PORT & \
     celery -A inference.enterprise.parallel.tasks worker --prefetch-multiplier 2 --concurrency $NUM_CELERY_WORKERS -Q pre --loglevel=WARNING & \
     celery -A inference.enterprise.parallel.tasks worker --prefetch-multiplier 8 --concurrency $NUM_CELERY_WORKERS -Q post --loglevel=WARNING & \
     python3 inference/enterprise/parallel/infer.py & \
