@@ -126,8 +126,7 @@ class RFDetrForOrientedObjectDetectionONNX(
         self._class_names = class_names
         self._output_indices = output_indices
         self._image_pre_processing = image_pre_processing
-        self._resize_mode = network_input.resize_mode
-        self._padding_value = network_input.padding_value
+        self._network_input = network_input
         self.resolution = shape[2]
         self._session = session
         self._input_name = inputs[0].name
@@ -163,8 +162,7 @@ class RFDetrForOrientedObjectDetectionONNX(
         return pre_process_images(
             images=images,
             image_pre_processing=self._image_pre_processing,
-            resize_mode=self._resize_mode,
-            padding_value=self._padding_value,
+            network_input=self._network_input,
             resolution=self.resolution,
             input_color_format=kwargs.get("input_color_format"),
             pre_processing_overrides=kwargs.get("pre_processing_overrides"),

@@ -787,6 +787,31 @@ def test_center_crop_crops_and_pads_without_scaling(tmp_path):
     ]
 
 
+def test_center_crop_uses_version_size_before_model_resize(tmp_path):
+    model = package(
+        tmp_path,
+        box=(0.25, 0.5, 0.25, 0.125, 0.3),
+        network_input={
+            "resize_mode": "center-crop",
+            "padding_value": None,
+            "dataset_version_resize_dimensions": {"width": 70, "height": 70},
+        },
+    )
+    # The version crops five columns and pads eleven rows on each side.
+    image = np.zeros((48, 80, 3), np.uint8)
+    image[:, 5] = 255
+    version = np.zeros((70, 70, 3), np.uint8)
+    version[11:59] = image[:, 5:75]
+
+    rgb, _ = model_input_pixels(model, image)
+    result = model(image)[0]
+
+    np.testing.assert_array_equal(rgb, producer_letterbox(version, 64))
+    assert result.obb[0].tolist() == pytest.approx(
+        [22.5, 24.0, 17.5, 8.75, 0.3], abs=1e-5
+    )
+
+
 def test_center_crop_maps_boxes_back_to_the_image(tmp_path):
     model = package(
         tmp_path,
