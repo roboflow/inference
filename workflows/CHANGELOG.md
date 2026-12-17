@@ -16,6 +16,10 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Added
+
+- `roboflow_core/decision_model@v1` answers a yes/no, multiple-choice or scoring question with GPT-6 Luna or Gemini Decision 2. A threshold turns the probability of yes into a boolean for Continue If and Expression. Gemini Decision 2 can also evaluate the preceding video from a Video Clip Recorder anchor.
+
 ## `0.7.0`
 
 Bundled execution engine: `1.21.0`.
