@@ -67,6 +67,7 @@ from streamvision.stream_manager.manager_app.errors import (
 from inference_server.errors import PayloadTooLargeError, ServerBusyError
 from inference_server.legacy.errors import (
     MODEL_NOT_READY_MESSAGE,
+    InputImageLoadError,
     LegacyHTTPError,
     ModelNotReadyError,
     legacy_error_response,
@@ -694,6 +695,43 @@ def test_503_answer_is_logged_as_one_warning_with_its_reason(error, reason, capl
     assert [(record.levelno, record.getMessage()) for record in caplog.records] == [
         (logging.WARNING, f"503: {reason}")
     ]
+
+
+@pytest.mark.parametrize(
+    "error,reason",
+    [
+        (LegacyHTTPError(400, "missing field"), "missing field"),
+        (InputImageLoadError("could not decode image"), "could not decode image"),
+    ],
+)
+def test_400_answer_is_logged_as_one_warning_with_its_reason(error, reason, caplog):
+    with caplog.at_level(logging.DEBUG, logger="inference_server.legacy.errors"):
+        response = legacy_error_response(error)
+
+    assert response.status_code == 400
+    assert [(record.levelno, record.getMessage()) for record in caplog.records] == [
+        (logging.WARNING, f"400: {reason}")
+    ]
+
+
+def test_credentials_are_removed_from_the_logged_reason_of_a_400(caplog):
+    error = LegacyHTTPError(400, "cannot load https://h.example/x?api_key=SECRET-ONE")
+
+    with caplog.at_level(logging.DEBUG, logger="inference_server.legacy.errors"):
+        legacy_error_response(error)
+
+    assert len(caplog.records) == 1
+    assert "SECRET-ONE" not in _formatted_records(caplog)
+
+
+def test_long_reason_of_a_400_is_cut_in_the_log_but_not_in_the_answer(caplog):
+    reason = "x" * 5000
+
+    with caplog.at_level(logging.DEBUG, logger="inference_server.legacy.errors"):
+        response = legacy_error_response(LegacyHTTPError(400, reason))
+
+    assert caplog.records[0].getMessage() == f"400: {reason[:512]}"
+    assert json.loads(response.body) == {"message": reason}
 
 
 _CAUSE_TEXT = "fetch https://h.example/x?api_key=SECRET-ONE failed"

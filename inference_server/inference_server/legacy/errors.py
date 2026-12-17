@@ -85,6 +85,7 @@ MIN_REDACTED_VALUE_LENGTH = 6
 REDACTED_VALUE = "***"
 UNPRINTABLE_ERROR_MESSAGE = "<unprintable>"
 MAX_REDACTED_CHAIN_LENGTH = 8
+MAX_LOGGED_REASON_LENGTH = 512
 
 REDACTION_VALUES: contextvars.ContextVar[Optional[List[str]]] = contextvars.ContextVar(
     "legacy_redaction_values", default=None
@@ -231,8 +232,12 @@ def legacy_error_response(error: BaseException) -> JSONResponse:
     if isinstance(error, LegacyHTTPError):
         if error.status_code in (500, 502):
             logger.error("%s: %s", error.status_code, _redacted_message(error))
-        elif error.status_code == 503:
-            logger.warning("%s: %s", error.status_code, _redacted_message(error))
+        elif error.status_code in (400, 503):
+            logger.warning(
+                "%s: %s",
+                error.status_code,
+                _redacted_message(error)[:MAX_LOGGED_REASON_LENGTH],
+            )
 
         return JSONResponse(
             status_code=error.status_code,
