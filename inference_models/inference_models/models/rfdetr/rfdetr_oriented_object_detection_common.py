@@ -120,7 +120,7 @@ def check_model_input(
 
     Raises:
         ValueError: When the declared preprocessing is not the training one (RGB, /255, ImageNet normalization, a
-            letterbox padding value in [0, 255]).
+            letterbox padding value in [0, 255]) or the Fill crop dimensions are invalid or exceed the pixel limit.
     """
     config = align_training_input_size_with_model(
         package.inference_config,
@@ -134,9 +134,13 @@ def check_model_input(
     dims = network.dataset_version_resize_dimensions
     if network.resize_mode == ResizeMode.CENTER_CROP and dims is not None:
         if dims.width <= 0 or dims.height <= 0:
-            raise ValueError("Fill requires positive dataset version dimensions")
+            raise ValueError(
+                f"Fill requires positive dimensions, got {dims.width}x{dims.height}"
+            )
         if Image.MAX_IMAGE_PIXELS and dims.width * dims.height > Image.MAX_IMAGE_PIXELS:
-            raise ValueError("Fill crop exceeds the image pixel limit")
+            raise ValueError(
+                f"Fill crop {dims.width}x{dims.height} exceeds the {Image.MAX_IMAGE_PIXELS} pixel limit"
+            )
     if (
         network.color_mode != ColorMode.RGB
         or network.input_channels != 3

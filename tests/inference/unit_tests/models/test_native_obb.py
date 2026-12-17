@@ -794,21 +794,23 @@ def test_center_crop_uses_version_size_before_model_resize(tmp_path):
         network_input={
             "resize_mode": "center-crop",
             "padding_value": None,
-            "dataset_version_resize_dimensions": {"width": 80, "height": 60},
+            "dataset_version_resize_dimensions": {"width": 80, "height": 61},
         },
     )
     # Odd differences crop 5 columns on the left and pad 7 rows at the top.
-    image = np.zeros((45, 91, 3), np.uint8)
+    image = np.zeros((46, 91, 3), np.uint8)
     image[:, 5] = 255
-    version = np.zeros((60, 80, 3), np.uint8)
-    version[7:52] = image[:, 5:85]
+    version = np.zeros((61, 80, 3), np.uint8)
+    version[7:53] = image[:, 5:85]
 
     rgb, _ = model_input_pixels(model, image)
     result = model(image)[0]
 
     np.testing.assert_array_equal(rgb, producer_letterbox(version, 64))
+    # The 80x61 crop rounds to 64x49 with 7 rows above it. Sides use the mean scale.
+    mean_scale = (64 / 80 + 49 / 61) / 2
     assert result.obb[0].tolist() == pytest.approx(
-        [25.0, 23.0, 20.0, 10.0, 0.3], abs=1e-5
+        [25.0, (32 - 7) * 61 / 49 - 7, 16 / mean_scale, 8 / mean_scale, 0.3], abs=1e-5
     )
 
 
