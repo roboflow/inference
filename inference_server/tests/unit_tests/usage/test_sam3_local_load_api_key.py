@@ -394,19 +394,20 @@ def test_text_and_interactive_requests_share_one_model_and_bill_their_own_id(
         },
     )
     client = usage_client(gateway)
-
-    for _, path, body, _ in calls.values():
-        response = client.post(path, json=body)
-        assert response.status_code == 200, response.text
-
-    assert list(gateway.loaded) == [CORE_MODEL_ID]
-    billed = {
+    requested = {
         "concept_segment": CORE_MODEL_ID,
         "visual_segment": INTERACTIVE_MODEL_ID,
     }
+
+    for name, (_, path, body, _) in calls.items():
+        response = client.post(path, json=body)
+        assert response.status_code == 200, response.text
+        assert response.headers["X-Model-Id"] == requested[name]
+
+    assert list(gateway.loaded) == [CORE_MODEL_ID]
     assert [
         row["resource_id"] for row in usage_collector.rows if row["category"] == "model"
-    ] == [billed[name] for name in call_names]
+    ] == [requested[name] for name in call_names]
     assert {
         row["model_id"] for row in client.get("/model/registry").json()["models"]
     } == {CORE_MODEL_ID, INTERACTIVE_MODEL_ID}
