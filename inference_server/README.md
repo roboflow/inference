@@ -230,6 +230,15 @@ A few legacy behaviours are not (yet) available here:
   generic `embedding` task, including `embed_text`, which they lack. A loaded
   CLIP model also lists `embed_images_with_info`, the model-manager action
   `/infer/embeddings` uses; `/v2/models/infer` does not serve it.
+- With `SAM3_EXEC_MODE=local`, the default, the legacy and Workflows routes
+  serve `sam3/sam3_interactive` and `sam3/sam3_final` from one loaded model,
+  `sam3/sam3_final`; legacy loads each id on its own. Usage rows, `X-Model-Id`
+  and `/model/registry` keep the requested id. With `OFFLINE_MODE`, a cache
+  that holds only `sam3/sam3_interactive` is not used: `/sam3/embed_image` and
+  `/sam3/visual_segment` answer 500 until `sam3/sam3_final` is cached. A
+  `MODELS_AUTO_NEGOTIATION_OVERRIDES` entry for either id applies to both, and
+  different parameters for the two stop startup. The `/v2` routes still load
+  `sam3/sam3_interactive` separately.
 - Native oriented object detection is not served here: `POST
   /infer/oriented_object_detection` is not ported (it is listed in
   `scripts/openapi_allowlist.txt`), `oriented-object-detection` models are not
