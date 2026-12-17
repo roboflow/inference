@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import functools
 import importlib
 import io
 import json
@@ -65,8 +66,11 @@ from streamvision.stream_manager.manager_app.errors import (
 
 from inference_server.errors import PayloadTooLargeError, ServerBusyError
 from inference_server.legacy.errors import (
+    MODEL_NOT_READY_MESSAGE,
     LegacyHTTPError,
+    ModelNotReadyError,
     legacy_error_response,
+    server_error_status,
     with_legacy_errors,
 )
 
@@ -675,6 +679,23 @@ def test_handled_error_is_logged_like_legacy(error, level, has_traceback, caplog
     assert (caplog.records[0].exc_info is not None) == has_traceback
 
 
+@pytest.mark.parametrize(
+    "error,reason",
+    [
+        (ServerBusyError("no free slot"), "no free slot"),
+        (ModelNotReadyError(), MODEL_NOT_READY_MESSAGE),
+    ],
+)
+def test_503_answer_is_logged_as_one_warning_with_its_reason(error, reason, caplog):
+    with caplog.at_level(logging.DEBUG, logger="inference_server.legacy.errors"):
+        response = legacy_error_response(error)
+
+    assert response.status_code == 503
+    assert [(record.levelno, record.getMessage()) for record in caplog.records] == [
+        (logging.WARNING, f"503: {reason}")
+    ]
+
+
 _CAUSE_TEXT = "fetch https://h.example/x?api_key=SECRET-ONE failed"
 _ERROR_TEXT = "wrapped api_key=SECRET-TWO"
 _BARE_TEXT = "bare-key-value and short"
@@ -722,6 +743,27 @@ async def test_registered_values_are_removed_from_logged_errors(caplog):
     text = _formatted_records(caplog)
     assert "bare-key-value" not in text
     assert "*** and short" in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "make_error", [ServerBusyError, functools.partial(LegacyHTTPError, 503)]
+)
+async def test_registered_values_are_removed_from_the_logged_reason_of_a_503(
+    make_error, caplog
+):
+    from inference_server.legacy.errors import add_redaction_values
+
+    @with_legacy_errors
+    async def route():
+        add_redaction_values("bare-key-value", "short")
+        raise make_error(_BARE_TEXT)
+
+    with caplog.at_level(logging.DEBUG, logger="inference_server.legacy.errors"):
+        response = await route()
+
+    assert response.status_code == 503
+    assert [record.getMessage() for record in caplog.records] == ["503: *** and short"]
 
 
 def test_unprintable_error_is_still_answered_and_logged(caplog):
@@ -811,12 +853,12 @@ def test_registry_failure_on_a_legacy_route(
 ):
     from tests.unit_tests.legacy.conftest import FakeGateway
 
-    fake_stat["ws/model/1"] = outcome
+    fake_stat["model/1"] = outcome
     client = legacy_client(FakeGateway())
 
     response = client.post(
         "/infer/object_detection",
-        json={"model_id": "ws/model/1", "image": {"type": "base64", "value": "AA=="}},
+        json={"model_id": "model/1", "image": {"type": "base64", "value": "AA=="}},
     )
 
     assert response.status_code == status
@@ -831,14 +873,14 @@ def test_value_error_from_the_gateway_on_a_legacy_route_is_a_model_input_error(
     def _reject(image, params):
         raise ValueError("bad shape")
 
-    fake_stat["ws/model/1"] = ("object-detection", "infer")
-    client = legacy_client(FakeGateway(predictions={("ws/model/1", "infer"): _reject}))
+    fake_stat["model/1"] = ("object-detection", "infer")
+    client = legacy_client(FakeGateway(predictions={("model/1", "infer"): _reject}))
 
     with caplog.at_level(logging.DEBUG, logger="inference_server.legacy.errors"):
         response = client.post(
             "/infer/object_detection",
             json={
-                "model_id": "ws/model/1",
+                "model_id": "model/1",
                 "image": {"type": "base64", "value": _jpeg_b64()},
             },
         )
@@ -858,12 +900,12 @@ def test_value_error_raised_by_the_route_before_inference_is_an_internal_error(
 ):
     from tests.unit_tests.legacy.conftest import FakeGateway
 
-    fake_stat["ws/model/1"] = ValueError("bad id")
+    fake_stat["model/1"] = ValueError("bad id")
     client = legacy_client(FakeGateway())
 
     response = client.post(
         "/infer/object_detection",
-        json={"model_id": "ws/model/1", "image": {"type": "base64", "value": "AA=="}},
+        json={"model_id": "model/1", "image": {"type": "base64", "value": "AA=="}},
     )
 
     assert response.status_code == 500
@@ -964,3 +1006,39 @@ async def test_body_limit_middleware_rejects_streamed_typed_body(monkeypatch):
     assert sent[0]["status"] == 413
     assert json.loads(sent[1]["body"]) == {"message": "Request payload too large."}
     assert not chunks
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        RuntimeError("CUDA out of memory"),
+        ModelRuntimeError("forward pass failed"),
+        ServerBusyError("busy"),
+        asyncio.TimeoutError(),
+        LegacyHTTPError(503, "not ready"),
+        ModelInputError("bad shape"),
+        PayloadTooLargeError("big"),
+        UnauthorizedModelAccessError("no access"),
+        ModelNotFoundError("missing"),
+        LegacyHTTPError(400, "bad request"),
+    ],
+    ids=[
+        "out_of_memory",
+        "model_runtime_error",
+        "server_busy",
+        "timeout",
+        "legacy_server_error",
+        "model_input_error",
+        "payload_too_large",
+        "unauthorized",
+        "model_not_found",
+        "legacy_client_error",
+    ],
+)
+def test_server_error_status_is_the_status_of_a_server_error_answer(error):
+    response = legacy_error_response(error)
+
+    status_code = server_error_status(error)
+
+    expected_status_code = response.status_code if response.status_code >= 500 else None
+    assert status_code == expected_status_code

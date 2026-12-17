@@ -39,7 +39,7 @@ def _sdk_wheel(
         "inference_sdk/__init__.py": b"class InferenceHTTPClient: pass\n",
         f"{DIST_INFO}/METADATA": (
             f"Metadata-Version: 2.4\nName: inference-sdk\nVersion: {VERSION}\n"
-            "Requires-Dist: requests>=2\nRequires-Python: >=3.11,<3.14\n\nREADME\n"
+            "Requires-Dist: requests>=2\nRequires-Python: >=3.11,<3.15\n\nREADME\n"
         ).encode(),
         f"{DIST_INFO}/WHEEL": b"Wheel-Version: 1.0\nGenerator: setuptools (83.0.0)\nTag: py3-none-any\n",
         f"{DIST_INFO}/RECORD": b"fixture record\n",

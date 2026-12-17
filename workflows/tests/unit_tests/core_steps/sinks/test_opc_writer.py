@@ -8,11 +8,22 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from asyncua.ua.uaerrors import BadMaxConnectionsReached, BadTooManySessions
+from roboflow_workflows.enterprise_blocks.sinks import opc_compatibility
 from roboflow_workflows.enterprise_blocks.sinks.opc_writer import v1
 from roboflow_workflows.enterprise_blocks.sinks.opc_writer.v1 import (
     OPCUAConnectionManager,
     SessionExhaustedError,
 )
+
+
+@pytest.fixture(autouse=True)
+def _treat_opc_ua_client_as_supported(monkeypatch: pytest.MonkeyPatch) -> None:
+    # These tests replace the OPC UA client, so they also run on Python 3.14, where
+    # the blocks otherwise refuse to initialise (see test_opc_compatibility.py).
+    monkeypatch.setattr(
+        opc_compatibility, "opc_ua_client_supported", lambda *args, **kwargs: True
+    )
+
 
 V1 = "roboflow_workflows.enterprise_blocks.sinks.opc_writer.v1"
 URL = "opc.tcp://localhost:4840/freeopcua/server/"
