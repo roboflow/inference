@@ -709,11 +709,13 @@ class LegacyModelBridge:
             load_api_key = api_key
         model_registry_id = _plain_registry_id(model_id)
         registry_id = routing_key(model_registry_id, instance)
-        reported_model_id = registration_key(
-            model_registry_id if report_canonical_model_id else model_id, instance
+        requested_model_id = (
+            resolve_roboflow_model_alias(model_id)
+            if report_canonical_model_id
+            else model_id
         )
-        if not report_canonical_model_id:
-            set_requested_model_id(model_registry_id, requested_model_id=model_id)
+        reported_model_id = registration_key(requested_model_id, instance)
+        set_requested_model_id(model_registry_id, requested_model_id=requested_model_id)
         if not _cache_auth_applies():
             _record_reported_model(reported_model_id)
         if _cache_auth_applies() or registry_id not in self:

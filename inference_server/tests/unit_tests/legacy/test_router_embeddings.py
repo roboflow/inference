@@ -881,6 +881,16 @@ def test_model_add_reports_the_canonical_model_id(legacy_client, fake_stat):
     assert r.headers["X-Model-Id"] == "coco/3"
 
 
+def test_model_add_reports_the_interactive_sam3_id(legacy_client, fake_stat):
+    r = legacy_client(FakeGateway()).post(
+        "/model/add", json={"model_id": "sam3/sam3_interactive", "api_key": "k"}
+    )
+
+    assert r.status_code == 200, r.text
+    assert r.headers["X-Model-Id"] == "sam3/sam3_interactive"
+    assert [m["model_id"] for m in r.json()["models"]] == ["sam3/sam3_interactive"]
+
+
 PRETRAINED_PREPROCESSING = {
     "image_processor_type": "BitImageProcessor",
     "do_convert_rgb": True,
