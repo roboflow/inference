@@ -118,6 +118,19 @@ Settings are also read from a `.env` file in the working directory (in the CPU, 
 | `ENABLE_CUDA_MEMORY_RECLAMATION_WATCHDOG` | `false` | Periodic CUDA cache reclamation daemon |
 | `CUDA_MEMORY_RECLAMATION_WATCHDOG_INTERVAL_SECONDS` | `300` | Reclamation interval |
 
+## Refused model requests
+
+A 503 that refuses a model request can carry an `X-Inference-Refusal` header
+with the reason. The status, body and `Retry-After` do not depend on it.
+
+| Value | Meaning | What to do |
+|-------|---------|------------|
+| `no_room` | No room for the model: every loaded model that could be evicted is busy | Retry later, or send the request to another server |
+| `load_timeout` | The server stopped waiting for the model to load; the load keeps running | Retry on the same server |
+
+A 503 without the header has no reason code; its body may still explain it, as
+it does when the server is at its concurrent request limit.
+
 ## Legacy and Workflows routes
 
 `inference-server` also serves the legacy `roboflow-inference-server` HTTP
