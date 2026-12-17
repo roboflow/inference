@@ -51,6 +51,8 @@ from inference_models.models.base.object_detection import Detections as TensorDe
 
 
 class BlockManifest(WorkflowBlockManifest):
+    """Define how native oriented predictions vote in a shared image frame."""
+
     model_config = ConfigDict(
         json_schema_extra={
             "name": "Oriented Detections Consensus",
@@ -58,7 +60,9 @@ class BlockManifest(WorkflowBlockManifest):
             "short_description": "Keep native oriented detections that multiple sources agree on.",
             "long_description": (
                 "Compare native oriented detections on the same image using their "
-                "rotated overlap. Each source contributes at most one vote per object. "
+                "rotated overlap. Each selected output contributes at most one vote per "
+                "object. Select independent outputs, since a model and a filtered copy "
+                "of its predictions count as two sources. "
                 "The output keeps the exact ordered corners, front direction and "
                 "identity of the highest-confidence contributor of the selected class. "
                 "With multiple sources, class IDs follow the sorted combined class names."
@@ -131,6 +135,11 @@ class BlockManifest(WorkflowBlockManifest):
 
     @classmethod
     def describe_outputs(cls) -> List[OutputDefinition]:
+        """Describe the results emitted for each image.
+
+        Returns:
+            Native oriented predictions, object presence and aggregated confidence.
+        """
         return [
             OutputDefinition(
                 name="predictions", kind=[ORIENTED_OBJECT_DETECTION_PREDICTION_KIND]
@@ -141,29 +150,64 @@ class BlockManifest(WorkflowBlockManifest):
 
     @classmethod
     def get_parameters_accepting_batches(cls) -> List[str]:
+        """Identify inputs that accept batches.
+
+        Returns:
+            The input carrying one prediction batch per source.
+        """
         return ["predictions_batches"]
 
     @classmethod
     def get_execution_engine_compatibility(cls) -> Optional[str]:
+        """Declare which execution engines can load this block.
+
+        Returns:
+            The supported engine version range.
+        """
         return ">=1.20.0,<2.0.0"
 
     def discover_work_operations(self) -> List[WorkOperation]:
+        """Describe the work performed during consensus.
+
+        Returns:
+            Detection processing without model inference.
+        """
         return [WorkOperation.DETECTION_PROCESSING]
 
     def get_actual_restrictions(
         self, *, ignore_environment_restrictions: bool = False
     ) -> Discovery[RuntimeRestriction]:
+        """Report runtime restrictions for this block.
+
+        Args:
+            ignore_environment_restrictions (bool): Has no effect for this block.
+
+        Returns:
+            A complete discovery result with no restrictions.
+        """
         return Discovery[RuntimeRestriction](
             items=[], complete=True, unknown_reasons=[]
         )
 
     def discover_dependent_resources(self) -> List[DependentResource]:
+        """List resources required beyond the supplied detections.
+
+        Returns:
+            An empty list because voting runs locally.
+        """
         return []
 
 
 class OrientedDetectionsConsensusBlockV1(WorkflowBlock):
+    """Combine votes by rotated overlap while retaining a contributor's geometry."""
+
     @classmethod
     def get_manifest(cls) -> type[WorkflowBlockManifest]:
+        """Look up the schema for this block.
+
+        Returns:
+            The oriented consensus manifest class.
+        """
         return BlockManifest
 
     def run(
