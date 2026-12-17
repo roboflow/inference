@@ -372,10 +372,13 @@ def attach_parents_coordinates_to_sv_detections(
 ) -> sv.Detections:
     if detections.metadata.get(NATIVE_OBB):
         copy_native_source_projection(detections.metadata, image)
+        root = image.projected_root_metadata
+    else:
+        root = image.workflow_root_ancestor_metadata
 
     detections = attach_parent_coordinates_to_detections(
         detections=detections,
-        parent_metadata=image.workflow_root_ancestor_metadata,
+        parent_metadata=root,
         parent_id_key=ROOT_PARENT_ID_KEY,
         coordinates_key=ROOT_PARENT_COORDINATES_KEY,
         dimensions_key=ROOT_PARENT_DIMENSIONS_KEY,

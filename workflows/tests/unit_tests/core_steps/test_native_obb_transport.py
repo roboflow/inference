@@ -1213,7 +1213,9 @@ def test_native_camera_calibration_preserves_local_boxes_without_a_source_mappin
     if not isinstance(local, sv.Detections):
         other = native_obb_to_tensor(other)
     # Equal parent IDs and dimensions do not make two unprojectable carriers the same frame.
-    with pytest.raises(ValueError, match="share the same image frame"):
+    from roboflow_workflows.errors import RuntimeInputError
+
+    with pytest.raises(RuntimeInputError, match="share the same image frame"):
         merge_native_semantics(local, other)
 
 

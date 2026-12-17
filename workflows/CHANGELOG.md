@@ -24,7 +24,8 @@ for contributor and maintainer responsibilities.
   support when connecting the native prediction.
 - Report when native oriented detections cannot be mapped to the original image
   after Camera Calibration. Those detections can still be drawn on the calibrated
-  image. Combining multiple native predictions requires a known shared frame.
+  image. Combining native predictions from different projections now reports
+  a workflow input error. Ordinary segmentation masks keep their output canvas.
 
 ### Fixed
 
@@ -43,7 +44,8 @@ for contributor and maintainer responsibilities.
 
 - Add Oriented Detections Consensus. Compare native footprints by rotated IoU
   and preserve the ordered corners, front and identity of the selected contributor.
-  Each prediction source votes once in a shared image frame.
+  Each selected output votes once in a shared image frame. Select independent
+  outputs because a filtered copy can vote separately from its source.
 
 ## `0.7.0`
 

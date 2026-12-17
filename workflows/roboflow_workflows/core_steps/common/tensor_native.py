@@ -752,7 +752,11 @@ def build_native_image_metadata(
     """
     height, width = image._read_shape_without_materialization()
     parent = image.parent_metadata
-    root = image.workflow_root_ancestor_metadata
+    root = (
+        image.projected_root_metadata
+        if prediction_type == "oriented-object-detection"
+        else image.workflow_root_ancestor_metadata
+    )
     parent_coordinates = parent.origin_coordinates
     root_coordinates = root.origin_coordinates
     metadata = {

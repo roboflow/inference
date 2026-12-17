@@ -12,6 +12,7 @@ from dataclasses import replace
 import cv2
 import numpy as np
 import supervision as sv
+from roboflow_workflows.errors import RuntimeInputError
 from roboflow_workflows.execution_engine.constants import (
     PERSPECTIVE_TRANSFORM_KEY,
     ROOT_PARENT_COORDINATES_KEY,
@@ -502,8 +503,8 @@ def merge_native_semantics(first, second):
         Combined frozen class map for native inputs, otherwise None.
 
     Raises:
-        ValueError: For mixed tasks, incompatible image frames,
-            or conflicting frozen class capabilities.
+        ValueError: For mixed tasks or conflicting frozen class capabilities.
+        RuntimeInputError: For incompatible image frames.
     """
     maps = []
     native = []
@@ -533,8 +534,9 @@ def merge_native_semantics(first, second):
         and local_frames[0] is not None
         and local_frames[0] == local_frames[1]
     ):
-        raise ValueError(
-            "Native OBB inputs must share the same image frame. Their source mapping is unavailable."
+        raise RuntimeInputError(
+            public_message="Native OBB inputs must share the same image frame. Their source mapping is unavailable.",
+            context="workflow_execution | native_obb",
         )
 
     first_projection, second_projection = projections
@@ -546,7 +548,10 @@ def merge_native_semantics(first, second):
             rtol=1e-9,
             atol=1e-12,
         ):
-            raise ValueError("Native OBB inputs must share the same image frame")
+            raise RuntimeInputError(
+                public_message="Native OBB inputs must share the same image frame",
+                context="workflow_execution | native_obb",
+            )
 
     combined = dict(maps[0])
     for name, heading in maps[1].items():

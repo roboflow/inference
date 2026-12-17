@@ -1,5 +1,6 @@
 import numpy as np
 import pytest
+import supervision as sv
 from pydantic import ValidationError
 from roboflow_workflows.core_steps.classical_cv.image_preprocessing.v1 import (
     ImagePreprocessingBlockV1,
@@ -90,6 +91,21 @@ def test_image_preprocessing_resize_to_exact_dimensions() -> None:
     # then
     assert result.numpy_image.shape == (24, 32, 3)
     assert result.numpy_image.dtype == np.uint8
+
+
+def test_resize_keeps_segmentation_mask_in_the_resized_frame():
+    image = _numpy_born_image(np.zeros((48, 64, 3), dtype=np.uint8))
+    resized = _run_v1(image, task_type="resize", width=128, height=96)
+    detections = sv.Detections(
+        xyxy=np.array([[0.0, 0.0, 128.0, 96.0]]),
+        mask=np.ones((1, 96, 128), dtype=bool),
+    )
+
+    attached = attach_parents_coordinates_to_sv_detections(detections, resized)
+    output = sv_detections_to_root_coordinates(attached)
+
+    np.testing.assert_array_equal(output.mask, detections.mask)
+    assert output["image_dimensions"].tolist() == [[96, 128]]
 
 
 def test_image_preprocessing_rotate_by_right_angle() -> None:
