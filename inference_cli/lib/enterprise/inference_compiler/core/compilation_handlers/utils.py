@@ -10,9 +10,6 @@ from inference_cli.lib.enterprise.inference_compiler.adapters.models_service imp
     ModelsServiceClient,
 )
 from inference_cli.lib.enterprise.inference_compiler.constants import MODEL_CONFIG_FILE
-from inference_cli.lib.enterprise.inference_compiler.core.compilation_handlers.engine_builder import (
-    EngineBuilder,
-)
 from inference_cli.lib.enterprise.inference_compiler.core.compilation_handlers.timing_cache_manager import (
     TimingCacheManager,
 )
@@ -215,8 +212,14 @@ def execute_compilation(
         runtime_xray.l4t_version,
     )
     os.makedirs(compilation_directory, exist_ok=True)
+    # Imported here: the builder needs TensorRT, and the rest of the pipeline
+    # (verification, install, registration) must stay importable without it.
+    from inference_cli.lib.enterprise.inference_compiler.core.compilation_handlers.engine_builder import (
+        EngineBuilder,
+    )
+
     engine_builder = EngineBuilder(workspace=workspace_size_gb)
-    engine_builder.create_network(onnx_path=onnx_path)
+    engine_builder.create_network(onnx_path=onnx_path, precision=precision)
     dynamic_batch_sizes = None
     dynamic_dimensions_in_use = all(
         e is not None for e in [min_batch_size, opt_batch_size, max_batch_size]
@@ -243,6 +246,10 @@ def execute_compilation(
         )
         trt_config = TRTConfig(
             static_batch_size=static_batch_size,
+        )
+    if runtime_xray.driver_version is None:
+        raise CompiledPackageRegistrationError(
+            "Could not establish GPU driver version for environment."
         )
     if runtime_xray.l4t_version is not None:
         machine_type = TRTMachineType.JETSON
@@ -282,16 +289,21 @@ def execute_compilation(
         machine_type=machine_type,
         machine_specs=machine_specs,
     )
-    skip_platform_registration = False
+    skip_platform_registration = (
+        platform_registration == PlatformRegistrationPolicy.DISABLED
+    )
     try:
-        _ = models_service_client.register_model_package(
-            model_id=model_id,
-            package_manifest=package_manifest.model_dump(
-                by_alias=True, mode="json", exclude_none=True
-            ),
-            file_handles=file_handles_to_register,
-            model_features=registered_model_features,
-        )
+        if skip_platform_registration:
+            logger.info("Platform registration disabled for %s", model_id)
+        else:
+            _ = models_service_client.register_model_package(
+                model_id=model_id,
+                package_manifest=package_manifest.model_dump(
+                    by_alias=True, mode="json", exclude_none=True
+                ),
+                file_handles=file_handles_to_register,
+                model_features=registered_model_features,
+            )
     except RequestError as error:
         if error.status_code == 409:
             raise AlreadyCompiledError("Model package already compiled.")
@@ -337,6 +349,7 @@ def execute_compilation(
     cache_manager = TimingCacheManager.init(
         models_service_client=models_service_client,
         compilation_features=compilation_features,
+        read_only=platform_registration == PlatformRegistrationPolicy.DISABLED,
     )
     engine_builder.set_timing_cache_manager(cache_manager=cache_manager)
     engine_path = os.path.join(compilation_directory, "engine.plan")
