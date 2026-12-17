@@ -20,6 +20,12 @@ for contributor and maintainer responsibilities.
 
 - Data Aggregator v1 can now report cumulative statistics per video on every frame with `interval_unit="cumulative"` and `video_reference_image`. If a reducer rejects a frame, the block keeps the last successful totals and frame number.
 
+## `0.7.0`
+
+Bundled execution engine: `1.21.0`.
+
+### Added
+
 - Add GPT-6.3 Astra to the OpenAI block (`roboflow_core/open_ai@v9`).
 
 ### Execution engine
