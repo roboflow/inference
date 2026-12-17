@@ -26,7 +26,9 @@ session-wide concepts rather than per-frame visual seeds.
 from threading import RLock
 from typing import Any, List, Optional, Tuple, Union
 
+import cv2
 import numpy as np
+import supervision as sv
 import torch
 
 from inference_models.configuration import DEFAULT_DEVICE
@@ -36,6 +38,10 @@ from inference_models.models.common.torch import torch_default_dtype_lock
 #: Key under which the HF ``inference_session`` lives inside the
 #: opaque ``state_dict`` callers pass back on subsequent frames.
 SESSION_KEY = "_video_inference_session"
+
+#: A part of a mask is a speck when its area is below this share of the area of
+#: the mask's largest part.
+MIN_PART_AREA_RATIO = 0.01
 
 
 class HFVideoModelBase:
@@ -343,7 +349,7 @@ class HFStreamingVideoBase(HFVideoModelBase):
             )
             masks, object_ids = _unpack_processed_outputs(processed)
             if masks is not None:
-                return masks, object_ids
+                return _drop_specks(masks), object_ids
 
         pred_masks = getattr(model_outputs, "pred_masks", None)
         if pred_masks is None:
@@ -353,7 +359,7 @@ class HFStreamingVideoBase(HFVideoModelBase):
             original_sizes=original_sizes,
             binarize=True,
         )[0]
-        masks_np = _to_numpy_binary_masks(masks)
+        masks_np = _drop_specks(_to_numpy_binary_masks(masks))
         object_ids = _extract_object_ids(model_outputs, n=masks_np.shape[0])
         return masks_np, object_ids
 
@@ -421,6 +427,34 @@ def _to_numpy_binary_masks(masks: Any) -> np.ndarray:
     if arr.ndim == 2:
         arr = arr[None, ...]
     return arr.astype(bool)
+
+
+def _drop_specks(masks: np.ndarray) -> np.ndarray:
+    """Leave the specks beside the largest part of each ``(N, H, W)`` mask out of it.
+
+    For a frame or two a tracker can mark a few pixels far from the object. They add
+    almost nothing to the mask, but a box measured around it covers them too. Parts
+    are 8-connected and holes stay holes. Returns ``masks`` itself when no mask has
+    specks.
+    """
+    cleaned = masks
+    for index, (x_min, y_min, x_max, y_max) in enumerate(sv.mask_to_xyxy(masks)):
+        # Labelling the parts of the window around the object is several times faster
+        # than labelling the whole frame.
+        window = np.s_[index, y_min : y_max + 1, x_min : x_max + 1]
+        _, labels, stats, _ = cv2.connectedComponentsWithStats(
+            masks[window].astype(np.uint8), connectivity=8
+        )
+        areas = stats[1:, cv2.CC_STAT_AREA]
+        is_kept = areas >= areas.max(initial=0) * MIN_PART_AREA_RATIO
+        if is_kept.all():
+            continue
+
+        if cleaned is masks:
+            cleaned = masks.copy()
+        cleaned[window] = np.append(False, is_kept)[labels]
+
+    return cleaned
 
 
 def _extract_object_ids(model_outputs: Any, n: int) -> np.ndarray:
