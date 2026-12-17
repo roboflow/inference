@@ -22,6 +22,10 @@ FROM ${JETSON_MEDIA_IMAGE} AS jetson-runtime-base
 
 ARG DEBIAN_FRONTEND=noninteractive
 ARG L4T_REPOSITORY=r39.2
+# The prebuilt ONNX Runtime wheel links libnvinfer.so.10, so the runtime TensorRT
+# must stay on the 10.x line (r39.2 also ships 11.x, which would win unpinned).
+# Keep in sync with Dockerfile.wheels.jetson.7.2.0.
+ARG TENSORRT_VERSION=10.16.2.10-1+cuda13.2
 ARG TARGETARCH
 
 WORKDIR /app
@@ -61,10 +65,10 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked,id=apt-cache-jp72-se
         libsqlite3-0 \
         libvips42 \
         python3.12-dev \
-        python3-libnvinfer \
-        python3-libnvinfer-dispatch \
-        python3-libnvinfer-lean \
-        tensorrt-libs && \
+        python3-libnvinfer=${TENSORRT_VERSION} \
+        python3-libnvinfer-dispatch=${TENSORRT_VERSION} \
+        python3-libnvinfer-lean=${TENSORRT_VERSION} \
+        tensorrt-libs=${TENSORRT_VERSION} && \
     dpkg --compare-versions "$(dpkg-query -W -f='${Version}' ca-certificates)" ge 20260816 && \
     rm -f \
         /etc/apt/sources.list.d/nvidia-jetson.list \
@@ -81,6 +85,7 @@ ARG TRITON_VERSION=3.7.1
 ARG TRITON_WHEEL_SHA256=9497f2e696ee368862a181a90b2dcc03ca978cc4f602abd67c7d81022a6988e1
 ARG BITSANDBYTES_VERSION=0.48.2
 ARG ONNXRUNTIME_VERSION=1.26.0
+ARG TENSORRT_VERSION=10.16.2.10-1+cuda13.2
 ARG PYTORCH_MAX_JOBS=12
 ARG ORT_BUILD_PARALLEL=8
 ARG FLASH_ATTN_MAX_JOBS=8
@@ -117,11 +122,11 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked,id=apt-cache-jp72-on
     cuda-toolkit-13-2 \
     libcudnn9-cuda-13 \
     libcudnn9-dev-cuda-13 \
-    tensorrt \
-    python3-libnvinfer \
-    python3-libnvinfer-dev \
-    python3-libnvinfer-dispatch \
-    python3-libnvinfer-lean \
+    tensorrt=${TENSORRT_VERSION} \
+    python3-libnvinfer=${TENSORRT_VERSION} \
+    python3-libnvinfer-dev=${TENSORRT_VERSION} \
+    python3-libnvinfer-dispatch=${TENSORRT_VERSION} \
+    python3-libnvinfer-lean=${TENSORRT_VERSION} \
     build-essential \
     cmake \
     ninja-build \

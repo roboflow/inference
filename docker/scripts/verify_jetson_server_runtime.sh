@@ -146,6 +146,17 @@ for module in (
     assert importlib.util.find_spec(module) is None, module
 PY
 
+# get_available_providers() only reports what ONNX Runtime was compiled with, so
+# it still lists TensorrtExecutionProvider when the TensorRT libraries the
+# provider links are missing, and sessions then fall back to CUDA silently.
+trt_provider="$(find /usr/local/lib/python3.12/dist-packages -type f \
+    -name libonnxruntime_providers_tensorrt.so -print -quit)"
+test -n "${trt_provider}" || { echo "ONNX Runtime TensorRT provider missing" >&2; exit 1; }
+if ldd "${trt_provider}" | grep -E 'libnv(infer|onnxparser)[^ ]* => not found'; then
+    echo "ONNX Runtime TensorRT provider cannot resolve its TensorRT libraries" >&2
+    exit 1
+fi
+
 extension_directory="$(mktemp -d)"
 trap 'rm -rf "${extension_directory}"' EXIT
 cat > "${extension_directory}/runtime_probe.c" <<'C'
