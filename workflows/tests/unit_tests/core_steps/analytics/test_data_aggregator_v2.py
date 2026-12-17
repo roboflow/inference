@@ -18,6 +18,7 @@ from roboflow_workflows.execution_engine.entities.base import (
     VideoMetadata,
     WorkflowImageData,
 )
+from roboflow_workflows.execution_engine.entities.types import WILDCARD_KIND
 
 
 def _frame(index, *, source="a", total=2, fps=4, file=True):
@@ -91,6 +92,29 @@ def test_interleaved_sources_keep_final_frame_and_order_completed_ranges():
     }
     with pytest.raises(ValueError, match="ended or failed"):
         _report(block, _frame(2, source="b"), [])
+
+
+def test_last_field_can_project_a_list_of_records():
+    manifest = BlockManifest(
+        name="summary",
+        type="roboflow_core/data_aggregator@v2",
+        data={"status": "$inputs.results"},
+        aggregation_mode={"status": ["last"]},
+        value_field={"status": "analyzed_until_frame"},
+        interval_unit="runs",
+        interval=1,
+    )
+    assert manifest.get_actual_outputs()[0].kind == [WILDCARD_KIND]
+    result = DataAggregatorBlockV2().run(
+        data={"status": [{"analyzed_until_frame": 2}, {"analyzed_until_frame": 9}]},
+        data_operations={},
+        aggregation_mode=manifest.aggregation_mode,
+        group_by={},
+        value_field=manifest.value_field,
+        interval_unit=manifest.interval_unit,
+        interval=manifest.interval,
+    )
+    assert result == {"status_last": [2, 9]}
 
 
 def test_runs_report_resets_and_keeps_latest_snapshot():

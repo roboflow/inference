@@ -176,13 +176,8 @@ class BlockManifest(v1.BlockManifest):
                     kind = [DICTIONARY_KIND]
                 elif mode in {"collect", "distinct"}:
                     kind = [LIST_OF_VALUES_KIND]
-                elif mode == "last" and self.value_field.get(name) in {
-                    "analyzed_until_frame",
-                    "analyzed_from_frame",
-                    "has_error",
-                }:
-                    kind = [INTEGER_KIND]
                 elif mode == "last":
+                    # A field projection preserves the shape of the input.
                     kind = [WILDCARD_KIND]
                 else:
                     kind = [FLOAT_KIND, INTEGER_KIND]
