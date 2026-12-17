@@ -230,6 +230,17 @@ def _encode_action(value: Any) -> dict:
     raise TypeError("Expected a JSON value or an action recognition result")
 
 
+def _validate_scalar(value: Any, *, mode: _Mode) -> None:
+    if mode in {"distinct", "count_distinct", "values_counts"}:
+        if not isinstance(value, (str, int, float)):
+            raise ValueError(f"{mode} requires scalar values")
+    elif not isinstance(value, (int, float)):
+        raise ValueError(f"{mode} requires numeric values")
+
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError(f"{mode} requires finite values")
+
+
 def _snapshot(value: Any) -> tuple[Any, int]:
     try:
         encoded = json.dumps(value, allow_nan=False, default=_encode_action)
@@ -301,16 +312,31 @@ class _Window:
         modes: List[_Mode],
         group_by: Optional[str],
         value_field: Optional[str],
+        operations: List[AllOperationsType],
     ) -> None:
-        if isinstance(value, ActionRecognitionResult) and value.stream_generation:
-            previous = self.generations.setdefault(name, value.stream_generation)
-            if previous != value.stream_generation:
+        # A projection can discard the generation along with the rest of the result.
+        generation = None
+        if isinstance(value, ActionRecognitionResult):
+            generation = value.stream_generation
+        elif isinstance(value, dict) and "timeline" in value:
+            generation = value.get("stream_generation")
+        if generation:
+            if self.generations.setdefault(name, generation) != generation:
                 raise ValueError("Action recognition restarted during the report")
+
+        if value is not None and operations:
+            transform = build_operations_chain(operations=operations)
+            value = transform(value, global_parameters={})
 
         if "last" in modes:
             latest = value
             if value_field and value is not None:
-                latest = _record_field(value, value_field, fps=self.fps)
+                if isinstance(value, (list, tuple)):
+                    latest = [
+                        _record_field(item, value_field, fps=self.fps) for item in value
+                    ]
+                else:
+                    latest = _record_field(value, value_field, fps=self.fps)
             state = self.states.setdefault(f"{name}_last", _Last())
             if latest is not None:
                 state.value, _ = _snapshot(latest)
@@ -354,9 +380,12 @@ class _Window:
                 state = reducer[group] if group_by else reducer
                 if mode == "collect":
                     state.append(item, fps=self.fps)
-                else:
+                elif mode == "count":
                     # Count records once, including dictionaries and strings.
-                    state.on_data(value=1 if mode == "count" else item)
+                    state.on_data(value=1)
+                else:
+                    _validate_scalar(item, mode=mode)
+                    state.on_data(value=item)
 
     def report(self) -> dict:
         result = {}
@@ -430,7 +459,7 @@ class DataAggregatorBlockV2(WorkflowBlock):
                 )
             if (
                 not metadata.total_frames
-                or metadata.frame_number > metadata.total_frames
+                or not 1 <= metadata.frame_number <= metadata.total_frames
             ):
                 raise ValueError("end_of_video requires an accurate frame count")
 
@@ -453,16 +482,13 @@ class DataAggregatorBlockV2(WorkflowBlock):
             window.frame = metadata.frame_number
 
         for name, modes in aggregation_mode.items():
-            value = data.get(name)
-            if value is not None and name in data_operations:
-                operations = build_operations_chain(operations=data_operations[name])
-                value = operations(value, global_parameters={})
             window.update(
-                value,
+                data.get(name),
                 name=name,
                 modes=modes,
                 group_by=group_by.get(name),
                 value_field=value_field.get(name),
+                operations=data_operations.get(name, []),
             )
 
         window.runs += 1

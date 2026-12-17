@@ -74,6 +74,26 @@ class _VideoReportPipeline(InferencePipeline):
         yield [last]
 
 
+def _required_report_outputs(steps: List[dict], outputs: List[dict]) -> set[str]:
+    # Some statistics, such as last, can legitimately stay null on a quiet file.
+    non_nullable = {
+        "count",
+        "sum",
+        "collect",
+        "distinct",
+        "count_distinct",
+        "values_counts",
+    }
+    required = {
+        f"$steps.{step['name']}.{name}_{mode}"
+        for step in steps
+        for name, modes in step.get("aggregation_mode", {}).items()
+        for mode in modes
+        if name in step.get("group_by", {}) or mode in non_nullable
+    }
+    return {output["name"] for output in outputs if output.get("selector") in required}
+
+
 def process_video_with_workflow(
     input_video_path: str,
     output_directory: str,
@@ -129,10 +149,15 @@ def process_video_with_workflow(
                 workflow_version_id=workflow_version_id,
             )
 
-    report = any(
-        step.get("type") == "roboflow_core/data_aggregator@v2"
-        and step.get("interval_unit") == "end_of_video"
+    reports = [
+        step
         for step in (workflow_specification or {}).get("steps", [])
+        if step.get("type") == "roboflow_core/data_aggregator@v2"
+        and step.get("interval_unit") == "end_of_video"
+    ]
+    report = bool(reports)
+    required = _required_report_outputs(
+        reports, (workflow_specification or {}).get("outputs", [])
     )
     if report and not Path(input_video_path).is_file():
         raise ValueError("end_of_video requires a local video file")
@@ -170,8 +195,8 @@ def process_video_with_workflow(
         try:
             structured_sink.on_prediction(predictions, frame)
             if report and frame.frame_id == frame.total_frames:
-                terminal_received = predictions is not None and _has_structured_value(
-                    predictions
+                terminal_received = predictions is not None and all(
+                    predictions.get(name) is not None for name in required
                 )
         finally:
             multi_sink(predictions, frame, sinks=sinks)
@@ -206,9 +231,7 @@ def process_video_with_workflow(
     structured_results_file = structured_sink.flush()[0]
     if not errors_interceptor.errors_detected:
         if report and not terminal_received:
-            raise RuntimeError(
-                "The final video report is missing. Select a summary output such as count."
-            )
+            raise RuntimeError("The final video report is missing.")
         if skip_empty_rows and structured_results_file is None:
             raise RuntimeError("No workflow predictions were received for the video")
 

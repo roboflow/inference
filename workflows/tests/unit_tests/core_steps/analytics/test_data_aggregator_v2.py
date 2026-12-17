@@ -8,6 +8,9 @@ from roboflow_workflows.core_steps.analytics.data_aggregator.v2 import (
     BlockManifest,
     DataAggregatorBlockV2,
 )
+from roboflow_workflows.core_steps.common.query_language.entities.operations import (
+    ActionRecognitionPropertyExtract,
+)
 from roboflow_workflows.execution_engine.entities.base import (
     ActionRecognitionPrediction,
     ActionRecognitionResult,
@@ -134,21 +137,68 @@ def test_invalid_source_fails_instead_of_reporting_invented_times(frame, reason)
         )
 
 
-def test_rejects_reset_before_the_end_of_a_video():
+@pytest.mark.parametrize("extract", [False, True])
+def test_rejects_reset_before_the_end_of_a_video(extract):
     block = DataAggregatorBlockV2()
-    _report(
-        block,
-        _frame(1),
-        [],
-        latest=ActionRecognitionResult(timeline=[], stream_generation="a"),
+    operations = (
+        [
+            ActionRecognitionPropertyExtract(
+                type="ActionRecognitionPropertyExtract",
+                property_name="analyzed_until_frame",
+            )
+        ]
+        if extract
+        else []
     )
-    with pytest.raises(ValueError, match="restarted"):
-        _report(
-            block,
-            _frame(2),
-            [],
-            latest=ActionRecognitionResult(timeline=[], stream_generation="b"),
+
+    def feed(index, generation):
+        block.run(
+            data={
+                "status": ActionRecognitionResult(
+                    timeline=[],
+                    stream_generation=generation,
+                    analyzed_from_frame=1,
+                    analyzed_until_frame=index,
+                )
+            },
+            data_operations={"status": operations},
+            aggregation_mode={"status": ["last"]},
+            group_by={},
+            value_field={},
+            interval_unit="end_of_video",
+            interval=None,
+            video_reference_image=_frame(index),
         )
+
+    feed(1, "a")
+    with pytest.raises(ValueError, match="restarted"):
+        feed(2, "b")
+
+
+@pytest.mark.parametrize(
+    "mode,item",
+    [
+        ("max", "jump"),
+        ("min", _frame(1)),
+        ("distinct", _frame(1)),
+        ("sum", float("inf")),
+    ],
+)
+def test_invalid_first_observation_never_enters_a_numeric_or_scalar_result(mode, item):
+    def reduce_value(value):
+        return DataAggregatorBlockV2().run(
+            data={"measurement": value},
+            data_operations={},
+            aggregation_mode={"measurement": [mode]},
+            group_by={},
+            value_field={},
+            interval_unit="runs",
+            interval=1,
+        )
+
+    with pytest.raises(ValueError, match="requires"):
+        reduce_value(item)
+    assert reduce_value(0) == {f"measurement_{mode}": [0] if mode == "distinct" else 0}
 
 
 @pytest.mark.parametrize("data", [[0] * 10001, ["x" * (8 * 1024 * 1024)]])

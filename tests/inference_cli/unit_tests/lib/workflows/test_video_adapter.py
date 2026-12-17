@@ -3,10 +3,15 @@
 import json
 from pathlib import Path
 
+import cv2
+import numpy as np
 import pytest
 
 from inference_cli.lib.workflows.entities import OutputFileType
-from inference_cli.lib.workflows.video_adapter import WorkflowsStructuredDataSink
+from inference_cli.lib.workflows.video_adapter import (
+    WorkflowsStructuredDataSink,
+    process_video_with_workflow,
+)
 
 
 def test_sparse_jsonl_keeps_explicit_values_and_preserves_image_outputs(tmp_path):
@@ -54,17 +59,7 @@ def test_sparse_csv_is_rejected(tmp_path):
         )
 
 
-@pytest.mark.parametrize(
-    "frames,expected", [(1, [1]), (12, [1, 7, 12]), (13, [1, 7, 13])]
-)
-def test_sampled_file_includes_last_frame_once_in_the_report(
-    tmp_path, frames, expected
-):
-    import cv2
-    import numpy as np
-
-    from inference_cli.lib.workflows.video_adapter import process_video_with_workflow
-
+def _video_and_workflow(tmp_path, frames):
     path = tmp_path / "file.avi"
     writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"MJPG"), 30, (64, 64))
     assert writer.isOpened()
@@ -101,6 +96,37 @@ def test_sampled_file_includes_last_frame_once_in_the_report(
             },
         ],
     }
+    return path, workflow
+
+
+@pytest.mark.parametrize("selector", ["$inputs.image", "$steps.summary.events_last"])
+def test_terminal_callback_allows_image_only_and_null_last_outputs(tmp_path, selector):
+    path, workflow = _video_and_workflow(tmp_path, 2)
+    workflow["inputs"][1]["default_value"] = None
+    workflow["steps"][0]["aggregation_mode"] = {"events": ["last"]}
+    workflow["outputs"] = [
+        {"type": "JsonField", "name": "output", "selector": selector}
+    ]
+    result = process_video_with_workflow(
+        str(path),
+        str(tmp_path),
+        OutputFileType.JSONL,
+        workflow_specification=workflow,
+        skip_empty_rows=True,
+        save_image_outputs_as_video=False,
+        workflow_parameters={"event": None},
+    )
+    assert not result.processing_errors
+    assert Path(result.structured_results_file).read_bytes() == b""
+
+
+@pytest.mark.parametrize(
+    "frames,expected", [(1, [1]), (12, [1, 7, 12]), (13, [1, 7, 13])]
+)
+def test_sampled_file_includes_last_frame_once_in_the_report(
+    tmp_path, frames, expected
+):
+    path, workflow = _video_and_workflow(tmp_path, frames)
     seen = []
     result = process_video_with_workflow(
         str(path),
