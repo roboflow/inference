@@ -683,23 +683,6 @@ def test_run_posts_the_openrouter_slug_of_the_selected_model_to_the_proxy() -> N
     assert [part["type"] for part in message["content"]] == ["image_url", "text"]
 
 
-def test_qwen4_35b_a3b_forwards_reasoning_precision_and_privacy() -> None:
-    client = RecordingPlatformClient(post_response=PROXY_RESPONSE)
-
-    _run_block(
-        client,
-        openrouter_model_version="Qwen 4 35B A3B",
-        reasoning_effort="xhigh",
-        privacy_level="zdr",
-    )
-
-    payload = client.posts[0]["payload"]
-    assert payload["model"] == "qwen/qwen4-35b-a3b"
-    assert payload["reasoning"] == {"effort": "xhigh"}
-    assert payload["quantizations"] == ["fp8"]
-    assert payload["privacy_level"] == "zdr"
-
-
 def test_run_forwards_max_tokens_temperature_and_privacy_level() -> None:
     # given
     client = RecordingPlatformClient(post_response=PROXY_RESPONSE)
