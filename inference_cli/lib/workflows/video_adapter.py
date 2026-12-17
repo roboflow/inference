@@ -2,7 +2,6 @@ import math
 import os.path
 from collections import defaultdict
 from copy import copy
-from functools import partial
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
@@ -146,17 +145,37 @@ def process_video_with_workflow(
         numbers_of_streams=1,
         skip_empty_rows=skip_empty_rows,
     )
-    progress_sink = ProgressSink.init(input_video_path=input_video_path)
-    sinks = [structured_sink.on_prediction, progress_sink.on_prediction]
+    source = sv.VideoInfo.from_video_path(video_path=input_video_path)
+    if report and (source.total_frames is None or source.total_frames <= 0):
+        # A source with no count can otherwise be opened as a reconnecting stream.
+        raise ValueError("end_of_video requires a known file frame count")
+
+    progress_sink = ProgressSink(total_frames=source.total_frames)
+    sinks = [progress_sink.on_prediction]
     if on_prediction:
         sinks.append(on_prediction)
     video_sink: Optional[WorkflowsVideoSink] = None
     if save_image_outputs_as_video:
-        video_sink = WorkflowsVideoSink.init(
-            input_video_path=input_video_path,
+        video_sink = WorkflowsVideoSink(
+            source_video_info=source,
             output_directory=output_directory,
         )
         sinks.append(video_sink.on_prediction)
+
+    terminal_received = False
+
+    def dispatch(predictions: Optional[dict], frame: VideoFrame) -> None:
+        nonlocal terminal_received
+        # The pipeline records dispatch failures. multi_sink only logs them.
+        try:
+            structured_sink.on_prediction(predictions, frame)
+            if report and frame.frame_id == frame.total_frames:
+                terminal_received = predictions is not None and _has_structured_value(
+                    predictions
+                )
+        finally:
+            multi_sink(predictions, frame, sinks=sinks)
+
     errors_interceptor = ErrorsInterceptor()
     pipeline_class = _VideoReportPipeline if report else InferencePipeline
     pipeline = pipeline_class.init_with_workflow(
@@ -166,7 +185,7 @@ def process_video_with_workflow(
         workflow_id=workflow_id,
         workflow_version_id=workflow_version_id,
         api_key=api_key,
-        on_prediction=partial(multi_sink, sinks=sinks),
+        on_prediction=dispatch,
         workflows_parameters=workflow_parameters,
         serialize_results=True,
         image_input_name=image_input_name,
@@ -185,12 +204,13 @@ def process_video_with_workflow(
     if video_sink is not None:
         video_outputs = video_sink.release()
     structured_results_file = structured_sink.flush()[0]
-    if (
-        (report or skip_empty_rows)
-        and not errors_interceptor.errors_detected
-        and structured_results_file is None
-    ):
-        raise RuntimeError("No workflow predictions were received for the video")
+    if not errors_interceptor.errors_detected:
+        if report and not terminal_received:
+            raise RuntimeError(
+                "The final video report is missing. Select a summary output such as count."
+            )
+        if skip_empty_rows and structured_results_file is None:
+            raise RuntimeError("No workflow predictions were received for the video")
 
     return VideoProcessingDetails(
         structured_results_file=structured_results_file,
@@ -216,6 +236,13 @@ class ErrorsInterceptor:
     @property
     def error_update_payloads(self) -> List[dict]:
         return copy(self._error_update_payloads)
+
+
+def _has_structured_value(prediction: dict) -> bool:
+    return any(
+        value is not None and not is_image_output(value)
+        for value in prediction.values()
+    )
 
 
 class WorkflowsStructuredDataSink:
@@ -256,10 +283,7 @@ class WorkflowsStructuredDataSink:
             if self._skip_empty_rows:
                 # A processed stream with no records still produces an empty file.
                 self._structured_results_buffer.setdefault(stream_idx, [])
-                if not any(
-                    value is not None and not is_image_output(value)
-                    for value in prediction.values()
-                ):
+                if not _has_structured_value(prediction):
                     continue
 
             prediction = deduct_images(result=prediction)

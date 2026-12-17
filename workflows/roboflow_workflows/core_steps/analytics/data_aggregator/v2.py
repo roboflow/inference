@@ -2,6 +2,7 @@
 
 import json
 import math
+from collections import defaultdict
 from dataclasses import dataclass, field
 from time import monotonic
 from typing import Any, Dict, List, Literal, Optional, Type
@@ -191,7 +192,7 @@ class BlockManifest(v1.BlockManifest):
 
 
 def _is_action(record: Any) -> bool:
-    return isinstance(record, ActionRecognitionPrediction) or (
+    return (
         isinstance(record, dict)
         and {"start_frame_idx", "end_frame_idx", "class"} <= record.keys()
     )
@@ -258,8 +259,6 @@ class _Collection:
 
     def append(self, record: Any, *, fps: Optional[float]) -> None:
         if _is_action(record):
-            if isinstance(record, ActionRecognitionPrediction):
-                record = record.model_dump(by_alias=True)
             record = {
                 **record,
                 **{key: _record_field(record, key, fps=fps) for key in _TIME_FIELDS},
@@ -290,7 +289,7 @@ class _Window:
     fps: Optional[float]
     started: float = field(default_factory=monotonic)
     runs: int = 0
-    frame: int = 0
+    frame: int = -1
     generations: Dict[str, str] = field(default_factory=dict)
     states: dict = field(default_factory=dict)
 
@@ -303,53 +302,61 @@ class _Window:
         group_by: Optional[str],
         value_field: Optional[str],
     ) -> None:
-        records = value if isinstance(value, (list, tuple)) else [value]
+        if isinstance(value, ActionRecognitionResult) and value.stream_generation:
+            previous = self.generations.setdefault(name, value.stream_generation)
+            if previous != value.stream_generation:
+                raise ValueError("Action recognition restarted during the report")
+
+        if "last" in modes:
+            latest = value
+            if value_field and value is not None:
+                latest = _record_field(value, value_field, fps=self.fps)
+            state = self.states.setdefault(f"{name}_last", _Last())
+            if latest is not None:
+                state.value, _ = _snapshot(latest)
+
+        reducers = {}
         for mode in modes:
-            key = f"{name}_{mode}"
             if mode == "last":
-                state = self.states.setdefault(key, _Last())
-                if value is not None:
-                    latest = value
-                    if value_field is not None:
-                        latest = _record_field(value, value_field, fps=self.fps)
-                    if latest is not None:
-                        state.value, _ = _snapshot(latest)
                 continue
 
+            key = f"{name}_{mode}"
             if key not in self.states:
-                if mode == "collect":
+                if group_by:
+                    self.states[key] = defaultdict(v1.STATE_INITIALIZERS[mode])
+                elif mode == "collect":
                     self.states[key] = _Collection()
-                elif group_by:
-                    self.states[key] = {}
                 else:
                     self.states[key] = v1.STATE_INITIALIZERS[mode]()
+            reducers[mode] = self.states[key]
 
-            for record in records:
-                if record is None:
-                    continue
-                state = self.states[key]
-                if group_by:
-                    group = _record_field(record, group_by, fps=self.fps)
-                    if not isinstance(group, str):
-                        raise ValueError("Group names must be strings")
-                    if group not in state:
-                        state[group] = v1.STATE_INITIALIZERS[mode]()
-                    state = state[group]
+        if not reducers:
+            return
 
-                if mode == "count":
-                    # v1 treats any sized object as a list. A record counts once.
-                    state.on_data(value=1)
-                    continue
+        records = value if isinstance(value, (list, tuple)) else [value]
+        for record in records:
+            if record is None:
+                continue
 
-                item = (
-                    record
-                    if value_field is None
-                    else _record_field(record, value_field, fps=self.fps)
-                )
+            if isinstance(record, ActionRecognitionPrediction):
+                record = record.model_dump(by_alias=True)
+
+            if group_by:
+                group = _record_field(record, group_by, fps=self.fps)
+                if not isinstance(group, str):
+                    raise ValueError("Group names must be strings")
+
+            item = record
+            if value_field:
+                item = _record_field(record, value_field, fps=self.fps)
+
+            for mode, reducer in reducers.items():
+                state = reducer[group] if group_by else reducer
                 if mode == "collect":
                     state.append(item, fps=self.fps)
                 else:
-                    state.on_data(value=item)
+                    # Count records once, including dictionaries and strings.
+                    state.on_data(value=1 if mode == "count" else item)
 
     def report(self) -> dict:
         result = {}
@@ -366,8 +373,7 @@ class DataAggregatorBlockV2(WorkflowBlock):
     """Aggregate records independently for each source."""
 
     def __init__(self):
-        self._windows: Dict[Optional[str], _Window] = {}
-        self._finished: set[str] = set()
+        self._windows: Dict[Optional[str], Optional[_Window]] = {}
 
     @classmethod
     def get_manifest(cls) -> Type[WorkflowBlockManifest]:
@@ -381,7 +387,6 @@ class DataAggregatorBlockV2(WorkflowBlock):
     def close(self) -> None:
         """Discard incomplete reports when the workflow stops."""
         self._windows.clear()
-        self._finished.clear()
 
     def run(
         self,
@@ -428,14 +433,18 @@ class DataAggregatorBlockV2(WorkflowBlock):
                 or metadata.frame_number > metadata.total_frames
             ):
                 raise ValueError("end_of_video requires an accurate frame count")
-            if stream in self._finished:
-                raise ValueError(
-                    "This video already ended. Use a fresh workflow or video identifier."
-                )
-        if stream not in self._windows:
-            self._windows[stream] = _Window(fps=metadata.fps if metadata else None)
 
-        window = self._windows[stream]
+        if stream in self._windows:
+            window = self._windows[stream]
+            if window is None:
+                raise ValueError(
+                    "This report ended or failed. Use a fresh workflow or video identifier."
+                )
+        else:
+            window = _Window(fps=metadata.fps if metadata else None)
+
+        # A failed frame must not leave a partial report that can be emitted later.
+        self._windows[stream] = None
         if metadata is not None:
             if metadata.frame_number <= window.frame:
                 raise ValueError(
@@ -445,12 +454,6 @@ class DataAggregatorBlockV2(WorkflowBlock):
 
         for name, modes in aggregation_mode.items():
             value = data.get(name)
-            if isinstance(value, ActionRecognitionResult) and value.stream_generation:
-                if (
-                    window.generations.setdefault(name, value.stream_generation)
-                    != value.stream_generation
-                ):
-                    raise ValueError("Action recognition restarted during the report")
             if value is not None and name in data_operations:
                 operations = build_operations_chain(operations=data_operations[name])
                 value = operations(value, global_parameters={})
@@ -474,10 +477,11 @@ class DataAggregatorBlockV2(WorkflowBlock):
             )
 
         if not due:
+            self._windows[stream] = window
             return {key: None for key in window.states}
 
-        del self._windows[stream]
-        if interval_unit == "end_of_video":
-            self._finished.add(stream)
+        result = window.report()
+        if interval_unit != "end_of_video":
+            del self._windows[stream]
 
-        return window.report()
+        return result

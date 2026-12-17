@@ -86,7 +86,7 @@ def test_interleaved_sources_keep_final_frame_and_order_completed_ranges():
         "index_collect": [],
         "latest_last": 0,
     }
-    with pytest.raises(ValueError, match="already ended"):
+    with pytest.raises(ValueError, match="ended or failed"):
         _report(block, _frame(2, source="b"), [])
 
 
@@ -187,3 +187,16 @@ def test_invalid_reports_are_rejected_at_compilation(changes):
     }
     with pytest.raises(ValueError):
         BlockManifest(**{**settings, **changes})
+
+
+def test_failed_frame_cannot_leave_a_partial_report_for_the_next_call():
+    block = DataAggregatorBlockV2()
+    good = {"class": "jump", "start_frame_idx": 1, "end_frame_idx": 1}
+    with pytest.raises(ValueError, match="Missing aggregation field"):
+        _report(block, _frame(1), [good, {"class": "broken"}])
+
+    with pytest.raises(ValueError, match="failed"):
+        _report(block, _frame(2), [])
+    assert _report(block, _frame(1, source="ok", total=1), [good])["actions_count"] == {
+        "jump": 1
+    }
