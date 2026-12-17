@@ -445,8 +445,14 @@ async def _record_model_call(
         except asyncio.CancelledError as cancelled:
             cancellation = cancelled
 
+    try:
+        labels = model_labels(stat, metadata)
+    except Exception as failure:
+        logger.debug("Model labels were not read: %s", type(failure).__name__)
+        metadata = None
+        labels = model_labels(stat, None)
     record_encoded_images_call(
-        model_labels(stat, metadata),
+        labels,
         common.model_id,
         api_key=common.api_key,
         images=images,

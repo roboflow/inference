@@ -237,6 +237,18 @@ async def test_call_cancelled_in_the_handler_is_recorded_without_waiting_for_lab
 
 
 @pytest.mark.asyncio
+async def test_unreadable_labels_do_not_fail_the_call_and_land_in_the_unknown_bucket():
+    gateway = _Gateway(models={"ds/1": {**ENTRY, "model_mro_names": 5}})
+    collector = FakeUsageCollector()
+
+    prediction = await _infer_and_record(gateway, collector)
+
+    assert prediction == "prediction"
+    assert [row["category"] for row in collector.rows] == ["model"]
+    assert collector.rows[0]["megapixel_buckets"].keys() == {"unknown"}
+
+
+@pytest.mark.asyncio
 async def test_unanswered_stats_call_is_never_started_twice(clock, monkeypatch):
     monkeypatch.setattr(model_calls, "METADATA_WAIT_S", 0.01)
     gateway = _Gateway(release=asyncio.Event())
