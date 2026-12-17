@@ -8,10 +8,8 @@ from typing import List, Literal, Type, Union
 from pydantic import Field, model_validator
 from roboflow_workflows.core_steps.analytics.action_events.common import (
     _ActionConsumer,
+    _remember,
     _schema,
-)
-from roboflow_workflows.core_steps.common.workload_presets import (
-    STATEFUL_VIDEO_TEMPORAL_RESTRICTIONS,
 )
 from roboflow_workflows.execution_engine.entities.base import OutputDefinition
 from roboflow_workflows.execution_engine.entities.types import (
@@ -22,17 +20,10 @@ from roboflow_workflows.execution_engine.entities.types import (
     STRING_KIND,
     Selector,
 )
-from roboflow_workflows.execution_engine.entities.workload import (
-    Discovery,
-    RuntimeRestriction,
-    WorkOperation,
-)
 from roboflow_workflows.prototypes.block import (
     BlockResult,
-    DependentResource,
     WorkflowBlock,
     WorkflowBlockManifest,
-    actual_restrictions_of,
 )
 
 
@@ -106,31 +97,10 @@ class BlockManifest(_ActionConsumer):
             )
         ]
 
-    def discover_work_operations(self) -> List[WorkOperation]:
-        """Return the work performed across frames."""
-        return [WorkOperation.DATA_AGGREGATION, WorkOperation.TEMPORAL_BUFFERING]
-
-    def get_actual_restrictions(
-        self, *, ignore_environment_restrictions: bool = False
-    ) -> Discovery[RuntimeRestriction]:
-        """Describe the restrictions at this workflow step.
-
-        Args:
-            ignore_environment_restrictions (bool): Ignore host-specific restrictions.
-
-        Returns:
-            Restrictions for this step.
-        """
-        restrictions = actual_restrictions_of(
-            declared=list(STATEFUL_VIDEO_TEMPORAL_RESTRICTIONS),
-            node_id=f"$steps.{self.name}",
-            ignore_environment_restrictions=ignore_environment_restrictions,
-        )
-        return restrictions
-
-    def discover_dependent_resources(self) -> List[DependentResource]:
-        """Return an empty list since the model runs upstream."""
-        return []
+    # The registry checks each concrete manifest for these declarations.
+    discover_work_operations = _ActionConsumer.discover_work_operations
+    get_actual_restrictions = _ActionConsumer.get_actual_restrictions
+    discover_dependent_resources = _ActionConsumer.discover_dependent_resources
 
 
 def _diagnose(expected, observed, *, strict):
@@ -307,6 +277,10 @@ class ActionSequenceValidatorBlockV1(WorkflowBlock):
     def __init__(self):
         self._streams = OrderedDict()
 
+    def close(self) -> None:
+        """Release per-video state when the workflow closes."""
+        self._streams.clear()
+
     @classmethod
     def get_manifest(cls) -> Type[WorkflowBlockManifest]:
         """Return the validator configuration."""
@@ -343,7 +317,7 @@ class ActionSequenceValidatorBlockV1(WorkflowBlock):
         ):
             meta = frame.video_metadata
             video = meta.video_identifier
-            state = self._streams.pop(video, None)
+            state = self._streams.get(video)
             changed = state is not None and (
                 state.generation != context.stream_generation
                 or meta.frame_number < state.frame
@@ -356,7 +330,7 @@ class ActionSequenceValidatorBlockV1(WorkflowBlock):
                     )
                 )
 
-            if state is None or changed or clear:
+            if state is None or changed:
                 state = _Stream(
                     video,
                     context.stream_generation,
@@ -364,11 +338,11 @@ class ActionSequenceValidatorBlockV1(WorkflowBlock):
                     meta.frame_number,
                 )
             state.frame = meta.frame_number
-            self._streams[video] = state
-            if len(self._streams) > 256:
-                self._streams.popitem(last=False)
+            _remember(self._streams, video, state)
 
             if clear:
+                state.steps.clear()
+                state.issue = ""
                 state.cutoff = state.frame
             elif not changed:
                 final = getattr(meta, "is_last_frame", None)

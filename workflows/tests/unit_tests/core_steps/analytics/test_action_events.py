@@ -158,3 +158,28 @@ def test_invalid_sources_or_boundaries(selector, labels):
             completed_actions=selector,
             expected_sequence=list(labels),
         )
+
+
+def test_reset_discards_partial_cycle_without_reusing_closed_cycle_id():
+    block = ActionSequenceValidatorBlockV1()
+    assert _run(block, "ABCDA", number=6)[0]["cycle_record"]["cycle_id"] == 1
+    assert not _run(block, number=7, reset=True)[0]["cycle_completed"]
+    (second,) = _run(block, "ADABCD", start=7)
+    assert second["cycle_record"]["cycle_id"] == 2
+    assert second["cycle_record"]["status"] == "pass"
+
+
+def test_simultaneous_steps_require_review_even_with_complete_coverage():
+    events = _events("ABCD")
+    events[2].start_frame_idx = events[2].end_frame_idx = 2
+    (rows,) = ActionSequenceValidatorBlockV1().run(
+        image=[_frame(5)],
+        predictions=[_context()],
+        completed_actions=[events],
+        expected_sequence=list("ABCD"),
+        strict_order=True,
+        max_cycle_duration_seconds=45,
+        reset=False,
+    )
+    assert rows[0]["cycle_record"]["reason"] == "ambiguous order"
+    assert not rows[0]["has_violation"]

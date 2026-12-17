@@ -315,8 +315,14 @@ def test_completed_actions_route_to_individual_webhooks_and_cycle_checks(monkeyp
         "steps": [
             _action_step("v3"),
             dict(
+                type="roboflow_core/video_clip_recorder@v1",
+                name="recorder",
+                image="$inputs.image",
+            ),
+            dict(
                 type="roboflow_core/for_each_action@v1",
                 name="each",
+                anchor="$steps.recorder.anchor",
                 actions="$steps.actions.completed_actions",
                 class_filter=["walk"],
                 **inputs,
@@ -333,6 +339,31 @@ def test_completed_actions_route_to_individual_webhooks_and_cycle_checks(monkeyp
                 json_payload={"event": "$steps.each.event_key"},
                 json_payload_operations={},
             ),
+            dict(
+                type="roboflow_core/continue_if@v1",
+                name="on_violation",
+                evaluation_parameters={"failed": "$steps.sop.has_violation"},
+                condition_statement={
+                    "type": "StatementGroup",
+                    "statements": [
+                        {
+                            "type": "UnaryStatement",
+                            "operand": {
+                                "type": "DynamicOperand",
+                                "operand_name": "failed",
+                            },
+                            "operator": {"type": "(Boolean) is True"},
+                        }
+                    ],
+                },
+                next_steps=["$steps.report"],
+            ),
+            dict(
+                ALERT_ON_NEW_FALL["steps"][-1],
+                name="report",
+                json_payload={"cycle": "$steps.sop.cycle_record"},
+                json_payload_operations={},
+            ),
         ],
         "outputs": [
             dict(type="JsonField", name=name, selector=f"$steps.{selector}")
@@ -340,6 +371,7 @@ def test_completed_actions_route_to_individual_webhooks_and_cycle_checks(monkeyp
                 ("records", "sop.cycle_record"),
                 ("events", "each.event_key"),
                 ("alert", "alert.message"),
+                ("report", "report.message"),
             ]
         ],
     }
@@ -347,6 +379,8 @@ def test_completed_actions_route_to_individual_webhooks_and_cycle_checks(monkeyp
     events = [key for result in results for key in result["events"]]
     records = [record for result in results for record in result["records"] if record]
     assert len(set(events)) == 2
-    assert [json.loads(body)["event"] for body in bodies] == events
+    payloads = [json.loads(body) for body in bodies]
+    assert [p["event"] for p in payloads if "event" in p] == events
+    assert [p["cycle"] for p in payloads if "cycle" in p] == records[:1]
     assert [r["status"] for r in records] == ["violation", "review"]
     assert records[0]["missing_steps"] == ["inspect"]
