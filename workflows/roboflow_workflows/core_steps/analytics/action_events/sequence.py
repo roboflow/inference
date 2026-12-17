@@ -201,7 +201,8 @@ class _Stream:
         rows = []
         budget = max(1, int(seconds * self.fps))
         ordered = sorted(
-            actions, key=lambda a: (a.end_frame_idx, a.start_frame_idx, a.class_name)
+            (a for a in actions if a.start_frame_idx > self.cutoff),
+            key=lambda a: (a.end_frame_idx, a.start_frame_idx, a.class_name),
         )
         for end, group in groupby(ordered, key=lambda a: a.end_frame_idx):
             if self.steps and end >= self.steps[0].start_frame_idx + budget:
@@ -213,11 +214,7 @@ class _Stream:
                     )
                 )
 
-            relevant = [
-                a
-                for a in group
-                if a.class_name in expected and a.start_frame_idx > self.cutoff
-            ]
+            relevant = [a for a in group if a.class_name in expected]
             if not relevant:
                 continue
 

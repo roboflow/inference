@@ -183,3 +183,23 @@ def test_simultaneous_steps_require_review_even_with_complete_coverage():
     )
     assert rows[0]["cycle_record"]["reason"] == "ambiguous order"
     assert not rows[0]["has_violation"]
+
+
+def test_pre_reset_completion_cannot_time_out_a_fresh_cycle():
+    block = ActionSequenceValidatorBlockV1()
+    _run(block, number=5, reset=True)
+    _run(block, "A", start=6, number=7, seconds=2)
+    stale = _events("D", start=5)
+    stale[0].end_frame_idx = 10
+    (rows,) = block.run(
+        image=[_frame(10)],
+        predictions=[_context()],
+        completed_actions=[stale],
+        expected_sequence=list("ABCD"),
+        strict_order=True,
+        max_cycle_duration_seconds=2,
+        reset=False,
+    )
+    assert not rows[0]["cycle_completed"]
+    (row,) = _run(block, "BCD", start=7, number=11, seconds=2)
+    assert row["cycle_record"]["status"] == "pass"
