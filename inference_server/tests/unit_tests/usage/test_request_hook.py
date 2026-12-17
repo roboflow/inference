@@ -1840,17 +1840,29 @@ def test_v2_request_looks_the_model_up_in_the_registry_once(
     assert lookups == ["ds/1"]
 
 
-def test_v2_request_is_billed_to_the_bearer_key_not_the_query_key(
+def test_v2_request_with_a_query_key_equal_to_the_bearer_is_billed_to_that_key(
+    usage_client, usage_collector, fake_stat, monkeypatch
+):
+    client, gateway = _v2_client(usage_client, fake_stat, monkeypatch)
+
+    response = _post_v2(client, query="model_id=ds/1&api_key=k", bearer="k")
+
+    assert response.status_code == 200, response.text
+    assert ("ensure_loaded", "ds/1", "k") in gateway.calls
+    assert _request_row(usage_collector)["api_key"] == "k"
+    assert _model_row(usage_collector)["api_key"] == "k"
+
+
+def test_v2_request_with_a_query_key_differing_from_the_bearer_is_refused_unbilled(
     usage_client, usage_collector, fake_stat, monkeypatch
 ):
     client, gateway = _v2_client(usage_client, fake_stat, monkeypatch)
 
     response = _post_v2(client, query="model_id=ds/1&api_key=other", bearer="k")
 
-    assert response.status_code == 200, response.text
-    assert ("ensure_loaded", "ds/1", "k") in gateway.calls
-    assert _request_row(usage_collector)["api_key"] == "k"
-    assert _model_row(usage_collector)["api_key"] == "k"
+    assert response.status_code == 400, response.text
+    assert gateway.calls == []
+    assert _categories(usage_collector) == []
 
 
 def test_v2_model_failure_response_is_an_error_row(
