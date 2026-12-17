@@ -612,8 +612,10 @@ RUN cd /opt/venv/lib/python3.12/site-packages && \
     # Strip symbol tables from ELF .so files, EXCLUDING auditwheel-vendored *.libs
     # dirs: stripping patchelf-rewritten libs corrupts them ("ELF load command
     # address/offset not page-aligned"). Verified on-device incl. CUDA paths.
+    # meteorjson is also excluded: verify_no_orjson.py compares its files with the
+    # sha256 of the PyPI wheel, and stripping rewrites the native module.
     find /opt/venv/lib/python3.12/site-packages \
-        -name '*.so*' -type f | grep -vE '/[^/]+\.libs/' | xargs -r -n32 -P4 strip --strip-unneeded 2>/dev/null || true
+        -name '*.so*' -type f | grep -vE '/[^/]+\.libs/|/site-packages/meteorjson/' | xargs -r -n32 -P4 strip --strip-unneeded 2>/dev/null || true
 # ---- end image-slim cleanup ----
 
 # CUDA runtime library donor stage: pinned to the exact image the runtime
@@ -868,5 +870,9 @@ ENV VERSION_CHECK_MODE=once \
 LABEL org.opencontainers.image.description="Inference Server - Jetson 6.2.0 (PyTorch from source, numpy 2.x)"
 
 EXPOSE 9001
+
+# orjson has unpatched vulnerabilities (meteorjson replaces it); fail the build if anything installed it.
+RUN --mount=type=bind,source=docker/scripts/verify_no_orjson.py,target=/tmp/verify_no_orjson.py,ro \
+    python3 /tmp/verify_no_orjson.py
 
 ENTRYPOINT ["/usr/local/bin/run_uvicorn.sh", "gpu_http:app"]

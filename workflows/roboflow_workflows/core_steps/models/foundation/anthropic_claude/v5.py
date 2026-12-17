@@ -657,7 +657,7 @@ def detection_upload_dimensions(
     """
     if task_type != "object-detection":
         return None, None
-    height, width = image.numpy_image.shape[:2]
+    height, width = image.get_height_and_width()
     return compute_anthropic_upload_dimensions(width, height)
 
 

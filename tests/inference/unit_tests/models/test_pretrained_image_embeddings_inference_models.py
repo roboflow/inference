@@ -17,8 +17,41 @@ from inference.models.pretrained_image_embeddings import (
 from inference.models.pretrained_image_embeddings.pretrained_image_embeddings_inference_models import (
     InferenceModelsPretrainedImageEmbeddingAdapter,
 )
+from inference.usage_tracking.megapixel_buckets import get_fixed_model_input_hw
 from inference_models.errors import ModelInputError
+from inference_models.models.pretrained_image_embeddings.preprocessing import (
+    image_processor_config_from_dict,
+)
 
+# Hugging Face `preprocessor_config.json` of DINOv2 small and SigLIP2 base
+# (patch16-224): a center crop and a plain resize, both to 224 x 224.
+DINOV2_SMALL_PREPROCESSOR_CONFIG = {
+    "crop_size": {"height": 224, "width": 224},
+    "do_center_crop": True,
+    "do_convert_rgb": True,
+    "do_normalize": True,
+    "do_rescale": True,
+    "do_resize": True,
+    "image_mean": [0.485, 0.456, 0.406],
+    "image_processor_type": "BitImageProcessor",
+    "image_std": [0.229, 0.224, 0.225],
+    "resample": 3,
+    "rescale_factor": 0.00392156862745098,
+    "size": {"shortest_edge": 256},
+}
+SIGLIP2_BASE_PREPROCESSOR_CONFIG = {
+    "do_convert_rgb": None,
+    "do_normalize": True,
+    "do_rescale": True,
+    "do_resize": True,
+    "image_mean": [0.5, 0.5, 0.5],
+    "image_processor_type": "SiglipImageProcessor",
+    "image_std": [0.5, 0.5, 0.5],
+    "processor_class": "SiglipProcessor",
+    "resample": 2,
+    "rescale_factor": 0.00392156862745098,
+    "size": {"height": 224, "width": 224},
+}
 DINOV2_PREPROCESSING = {
     "image_processor_type": "BitImageProcessor",
     "do_resize": True,
@@ -61,6 +94,40 @@ def load_adapter(monkeypatch, model_id="dinov2/small", preprocessing=None, **kwa
         model_id=model_id, api_key="key", **kwargs
     )
     return adapter, backend, load_model
+
+
+@pytest.mark.parametrize(
+    "raw_config, expected_hw",
+    [
+        (DINOV2_SMALL_PREPROCESSOR_CONFIG, (224, 224)),
+        (SIGLIP2_BASE_PREPROCESSOR_CONFIG, (224, 224)),
+        (
+            {
+                **DINOV2_SMALL_PREPROCESSOR_CONFIG,
+                "crop_size": {"height": 224, "width": 160},
+            },
+            (224, 160),
+        ),
+    ],
+    ids=["dinov2", "siglip2", "non_square_crop"],
+)
+def test_usage_telemetry_reads_the_size_the_preprocessing_produces(
+    monkeypatch, raw_config, expected_hw
+) -> None:
+    preprocessing = image_processor_config_from_dict(raw_config=raw_config)
+
+    adapter, _, _ = load_adapter(monkeypatch, preprocessing=preprocessing)
+
+    assert get_fixed_model_input_hw(adapter) == expected_hw
+
+
+def test_usage_telemetry_has_no_size_without_the_package_preprocessing(
+    monkeypatch,
+) -> None:
+    adapter, _, _ = load_adapter(monkeypatch)
+
+    assert adapter.image_size is None
+    assert get_fixed_model_input_hw(adapter) is None
 
 
 def embedding_request(images, is_batch=True, **kwargs):

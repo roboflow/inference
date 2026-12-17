@@ -377,6 +377,10 @@ CONFIDENCE_LOWER_BOUND_OOM_PREVENTION = get_float_from_env(
     "CONFIDENCE_LOWER_BOUND_OOM_PREVENTION", default=0.01
 )
 CLIP_MAX_BATCH_SIZE = get_integer_from_env("CLIP_MAX_BATCH_SIZE", default=8)
+# Max images in one POST /infer/embeddings request on GCP Serverless, 0 for no limit.
+SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE = get_integer_from_env(
+    "SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE", default=0
+)
 CLIP_VERSION_ID = os.environ.get("CLIP_VERSION_ID", "ViT-B-16")
 PERCEPTION_ENCODER_VERSION_ID = os.environ.get(
     "PERCEPTION_ENCODER_VERSION_ID", "PE-Core-L14-336"
@@ -394,7 +398,8 @@ DEFAULT_CONFIDENCE = 0.4
 DEFAULT_IOU_THRESHOLD = 0.3
 DEFAULT_MAX_CANDIDATES = 3000
 DEFAULT_MAX_DETECTIONS = 300
-ALLOW_ORIGINS = [o for o in os.environ.get("ALLOW_ORIGINS", "*").split(",") if o]
+MAX_DETECTIONS = get_integer_from_env("MAX_DETECTIONS", default=300)
+ALLOW_ORIGINS = os.environ.get("ALLOW_ORIGINS", "*").split(",")
 DEFAULT_API_KEY = (
     os.environ.get("ROBOFLOW_API_KEY") or os.environ.get("API_KEY") or None
 )
@@ -533,13 +538,17 @@ STREAM_API_PRELOADED_PROCESSES = get_integer_from_env(
     "STREAM_API_PRELOADED_PROCESSES", default=0
 )
 STREAM_MANAGER_HOST = os.environ.get("STREAM_MANAGER_HOST", "127.0.0.1")
-STREAM_MANAGER_PORT = get_integer_from_env("STREAM_MANAGER_PORT", default=7070)
-STREAM_MANAGER_SOCKET_TIMEOUT = get_float_from_env(
-    "STREAM_MANAGER_SOCKET_TIMEOUT", default=5.0
-)
-STREAM_MANAGER_OPERATIONS_TIMEOUT = _optional_float_from_env(
-    "STREAM_MANAGER_OPERATIONS_TIMEOUT"
-)
+STREAM_MANAGER_PORT = 7070
+STREAM_MANAGER_SOCKET_TIMEOUT = 5.0
+STREAM_MANAGER_OPERATIONS_TIMEOUT = None
+if ENABLE_STREAM_API:
+    STREAM_MANAGER_PORT = get_integer_from_env("STREAM_MANAGER_PORT", default=7070)
+    STREAM_MANAGER_SOCKET_TIMEOUT = get_float_from_env(
+        "STREAM_MANAGER_SOCKET_TIMEOUT", default=5.0
+    )
+    STREAM_MANAGER_OPERATIONS_TIMEOUT = _optional_float_from_env(
+        "STREAM_MANAGER_OPERATIONS_TIMEOUT"
+    )
 STREAM_MANAGER_MAX_ACTIVE_PIPELINES = max(
     get_integer_from_env("STREAM_MANAGER_MAX_ACTIVE_PIPELINES", default=8),
     STREAM_API_PRELOADED_PROCESSES,
@@ -624,6 +633,10 @@ INFERENCE_HOME = _MODELS_INFERENCE_HOME
 ROBOFLOW_API_EXTRA_HEADERS = os.environ.get("ROBOFLOW_API_EXTRA_HEADERS")
 ROBOFLOW_INTERNAL_SERVICE_NAME = os.environ.get("ROBOFLOW_INTERNAL_SERVICE_NAME")
 ROBOFLOW_INTERNAL_SERVICE_SECRET = os.environ.get("ROBOFLOW_INTERNAL_SERVICE_SECRET")
+# Optional secondary value accepted alongside ROBOFLOW_INTERNAL_SERVICE_SECRET.
+ROBOFLOW_INTERNAL_SERVICE_SECRET_SECONDARY = os.environ.get(
+    "ROBOFLOW_INTERNAL_SERVICE_SECRET_SECONDARY"
+)
 # api_key -> workspace lookups made by the Workflows platform blocks. Same
 # variables and defaults as the legacy server's `get_roboflow_workspace` cache.
 WORKSPACE_CACHE_TTL_S = get_integer_from_env(
@@ -641,6 +654,11 @@ SERVER_ID = uuid.uuid4().hex
 # ── Hosted deployments (hosted/, app.py, legacy/router.py) ────────────────
 LAMBDA = get_boolean_from_env("LAMBDA", default=False)
 GCP_SERVERLESS = get_boolean_from_env("GCP_SERVERLESS", default=False)
+# Serve POST /infer/embeddings on GCP_SERVERLESS deployments, where the other
+# /infer/<task> routes stay off.
+SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED = get_boolean_from_env(
+    "SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED", default=False
+)
 WORKFLOWS_REMOTE_EXECUTION_TIME_FORWARDING = get_boolean_from_env(
     "WORKFLOWS_REMOTE_EXECUTION_TIME_FORWARDING", default=True
 )
@@ -665,6 +683,17 @@ WORKSPACES_WHITELISTED_FOR_LOCAL_DEPLOYMENT = (
     ]
 )
 ROBOFLOW_SERVICE_SECRET = os.environ.get("ROBOFLOW_SERVICE_SECRET")
+# Optional secondary value accepted alongside ROBOFLOW_SERVICE_SECRET.
+ROBOFLOW_SERVICE_SECRET_SECONDARY = os.environ.get("ROBOFLOW_SERVICE_SECRET_SECONDARY")
+if ROBOFLOW_SERVICE_SECRET_SECONDARY and not ROBOFLOW_SERVICE_SECRET:
+    raise ValueError(
+        "ROBOFLOW_SERVICE_SECRET_SECONDARY is set but ROBOFLOW_SERVICE_SECRET is not"
+    )
+if ROBOFLOW_INTERNAL_SERVICE_SECRET_SECONDARY and not ROBOFLOW_INTERNAL_SERVICE_SECRET:
+    raise ValueError(
+        "ROBOFLOW_INTERNAL_SERVICE_SECRET_SECONDARY is set but "
+        "ROBOFLOW_INTERNAL_SERVICE_SECRET is not"
+    )
 TRANSIENT_ROBOFLOW_API_ERRORS = {
     int(entry) for entry in _env_list("TRANSIENT_ROBOFLOW_API_ERRORS")
 }
