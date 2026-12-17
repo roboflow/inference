@@ -794,22 +794,34 @@ def test_center_crop_uses_version_size_before_model_resize(tmp_path):
         network_input={
             "resize_mode": "center-crop",
             "padding_value": None,
-            "dataset_version_resize_dimensions": {"width": 70, "height": 70},
+            "dataset_version_resize_dimensions": {"width": 80, "height": 60},
         },
     )
-    # The version crops five columns and pads eleven rows on each side.
-    image = np.zeros((48, 80, 3), np.uint8)
+    # Odd differences crop 5 columns on the left and pad 7 rows at the top.
+    image = np.zeros((45, 91, 3), np.uint8)
     image[:, 5] = 255
-    version = np.zeros((70, 70, 3), np.uint8)
-    version[11:59] = image[:, 5:75]
+    version = np.zeros((60, 80, 3), np.uint8)
+    version[7:52] = image[:, 5:85]
 
     rgb, _ = model_input_pixels(model, image)
     result = model(image)[0]
 
     np.testing.assert_array_equal(rgb, producer_letterbox(version, 64))
     assert result.obb[0].tolist() == pytest.approx(
-        [22.5, 24.0, 17.5, 8.75, 0.3], abs=1e-5
+        [25.0, 23.0, 20.0, 10.0, 0.3], abs=1e-5
     )
+
+
+@pytest.mark.parametrize("width", [0, 10**9])
+def test_invalid_fill_dimensions_fail_at_load(tmp_path, width):
+    with pytest.raises(ValueError, match="Fill"):
+        package(
+            tmp_path,
+            network_input={
+                "resize_mode": "center-crop",
+                "dataset_version_resize_dimensions": {"width": width, "height": 64},
+            },
+        )
 
 
 def test_center_crop_maps_boxes_back_to_the_image(tmp_path):

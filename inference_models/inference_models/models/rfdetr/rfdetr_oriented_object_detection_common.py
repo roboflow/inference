@@ -31,6 +31,7 @@ from inference_models.models.common.roboflow.pre_processing import (
 )
 from inference_models.models.rfdetr.class_remapping import prepare_class_remapping
 
+TRAINING_LETTERBOX_PADDING = 114
 OUTPUT_NAMES = ("dets", "labels", "heading")
 
 
@@ -130,6 +131,12 @@ def check_model_input(
         inference_config=config, max_allowed_input_size=max_input_resolution
     )
     network = config.network_input
+    dims = network.dataset_version_resize_dimensions
+    if network.resize_mode == ResizeMode.CENTER_CROP and dims is not None:
+        if dims.width <= 0 or dims.height <= 0:
+            raise ValueError("Fill requires positive dataset version dimensions")
+        if Image.MAX_IMAGE_PIXELS and dims.width * dims.height > Image.MAX_IMAGE_PIXELS:
+            raise ValueError("Fill crop exceeds the image pixel limit")
     if (
         network.color_mode != ColorMode.RGB
         or network.input_channels != 3
@@ -217,15 +224,13 @@ def pre_process_images(
             width, height = (
                 (dims.width, dims.height) if dims else (resolution, resolution)
             )
-            if width <= 0 or height <= 0:
-                raise ValueError("Fill requires positive dataset version dimensions")
             # Truncate towards zero so the odd pixel falls on the right or bottom.
             offset_x = int((width - source.width) / 2)
             offset_y = int((height - source.height) / 2)
             source = source.crop(
                 (-offset_x, -offset_y, width - offset_x, height - offset_y)
             )
-            padding_value = 114
+            padding_value = TRAINING_LETTERBOX_PADDING
 
         w, h = source.size
         scale = resolution / max(h, w)
