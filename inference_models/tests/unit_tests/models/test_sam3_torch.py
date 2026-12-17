@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 import torch
 
+from inference_models.errors import ModelInputError
 from inference_models.models.sam3.entities import SAM3ImageEmbeddings
 
 # Meta's `sam3` package ships only with the CUDA extras (torch-cu*), so it is
@@ -296,6 +297,43 @@ def test_segment_with_text_prompts_honours_the_input_colour_order(
 
     pil_image = image_datapoint.call_args.kwargs["data"]
     assert np.asarray(pil_image)[0, 0, 0] == expected_red
+
+
+@pytest.mark.parametrize(
+    "labels", [{}, {"box_labels": None}, {"box_labels": []}, {"box_labels": [1, 0]}]
+)
+def test_segment_with_text_prompts_rejects_boxes_without_one_label_each(
+    sam3_torch_module: ModuleType, labels: dict
+) -> None:
+    model = sam3_torch_module.SAM3Torch.__new__(sam3_torch_module.SAM3Torch)
+    model._model = MagicMock()
+    model._transform = MagicMock()
+    model._device = "cpu"
+
+    with pytest.raises(ModelInputError, match="one label per box"):
+        model.segment_with_text_prompts(
+            images=_bgr_image(), prompts=[{"boxes": [[0, 0, 2, 2]], **labels}]
+        )
+
+    model._model.assert_not_called()
+
+
+def test_segment_with_text_prompts_accepts_boxes_with_one_label_each(
+    sam3_torch_module: ModuleType,
+) -> None:
+    model = sam3_torch_module.SAM3Torch.__new__(sam3_torch_module.SAM3Torch)
+    model._model = MagicMock()
+    model._transform = MagicMock()
+    model._device = "cpu"
+
+    model.segment_with_text_prompts(
+        images=_bgr_image(),
+        prompts=[{"boxes": [[0, 0, 2, 2], [1, 1, 3, 3]], "box_labels": [1, 0]}],
+    )
+
+    query = sam3_torch_module.FindQueryLoaded.call_args.kwargs
+    assert query["input_bbox"].tolist() == [[0, 0, 2, 2], [1, 1, 3, 3]]
+    assert query["input_bbox_label"].tolist() == [True, False]
 
 
 @pytest.mark.parametrize(
