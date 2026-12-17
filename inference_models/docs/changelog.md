@@ -15,6 +15,12 @@
   `AutoModel` loads the registered package only with onnxruntime 1.17 to 1.22,
   the versions its opset table lists.
 
+### Fixed
+
+- SAM3 `segment_with_text_prompts` raises `ModelInputError` when a box prompt does not
+  have exactly one label per box. Before, boxes without labels failed with an
+  `AssertionError`, which the server answered with 500 instead of 400.
+
 ## `0.44.0`
 
 ### Added
