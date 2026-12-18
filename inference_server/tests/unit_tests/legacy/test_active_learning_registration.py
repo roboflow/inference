@@ -25,6 +25,7 @@ from inference_server.framework.entities import (
     ModelHandlerDescription,
     ModelInterfaceDescription,
 )
+from inference_server.framework.model_stat import ModelStat
 from inference_server.framework.registry import _HANDLERS
 from inference_server.legacy import active_learning_registration as registration
 from inference_server.legacy import entities as entities_module
@@ -460,8 +461,8 @@ async def test_v2_inference_does_not_register(active_learning):
     _HANDLERS[("active-learning-pin", "infer")] = description
     try:
         with patch(
-            "inference_server.framework.dispatch.stat_model_while_checking_auth",
-            new=AsyncMock(return_value=("active-learning-pin", "infer")),
+            "inference_server.framework.dispatch.stat_model_details_while_checking_auth",
+            new=AsyncMock(return_value=ModelStat("active-learning-pin", "infer")),
         ):
             response = await handle_model_inference_request(
                 Request(scope, receive), proxy

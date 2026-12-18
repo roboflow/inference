@@ -564,7 +564,7 @@ def test_remembered_load_failures_bound_is_256():
 @pytest.mark.asyncio
 async def test_unload_drops_the_remembered_load_failure():
     class _Manager(_FailingManager):
-        def unload(self, model_id):
+        def unload(self, model_id, **kwargs):
             raise KeyError(model_id)
 
     wrapper = ModelManagerGateway(_Manager(RuntimeError("boom")))
@@ -734,11 +734,25 @@ async def test_last_load_failure_is_dropped_when_a_new_load_starts():
 @pytest.mark.asyncio
 async def test_unload_missing_model_maps_to_not_loaded_code():
     class _Manager:
-        def unload(self, model_id):
+        def unload(self, model_id, **kwargs):
             raise KeyError(model_id)
 
     wrapper = ModelManagerGateway(_Manager())
     assert await wrapper.unload("ghost") == ("error", 6)
+
+
+@pytest.mark.asyncio
+async def test_unload_drains_the_model():
+    class _Manager:
+        calls: list = []
+
+        def unload(self, model_id, **kwargs):
+            self.calls.append((model_id, kwargs))
+
+    manager = _Manager()
+
+    assert await ModelManagerGateway(manager).unload("m") == ("ok",)
+    assert manager.calls == [("m", {"drain": True})]
 
 
 @pytest.mark.asyncio
@@ -1527,7 +1541,7 @@ class _PinTrackingManager:
         if kwargs.get("pinned"):
             self.pinned.add(model_id)
 
-    def unload(self, model_id):
+    def unload(self, model_id, **kwargs):
         self.loaded.discard(model_id)
         self.pinned.discard(model_id)
 

@@ -262,7 +262,12 @@ class Backend(ABC):
       ``ModelManager`` dispatches actions against it through the action registry.
     - Implement ``submit_request(*, action, raw_input, validate, **kwargs) ->
       concurrent.futures.Future`` — ``ModelManager.process()`` /
-      ``submit()`` route through it instead.
+      ``submit()`` route through it instead. The returned future must settle
+      on every path: result, failure, worker death and unload. In
+      ``process_async()`` a caller that timed out or was cancelled leaves its
+      pending-request entry and any per-model in-flight permit held until
+      the future settles; a future that never settles keeps them across an
+      unload and reload of the model.
 
     Optionally set ``_model_mro_names: list[str]`` (the loaded model's MRO
     class names) so the registry can validate inputs and serialize results

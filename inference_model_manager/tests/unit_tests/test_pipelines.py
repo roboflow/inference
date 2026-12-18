@@ -564,3 +564,44 @@ def test_load_model_passes_vllm_proxy_opt_in_to_auto_model(monkeypatch):
         load_model("m/1", api_key="k")
 
     assert from_pretrained.call_args.kwargs["allow_vllm_proxy"] is True
+
+
+def test_load_model_serves_a_qwen_model_through_the_vllm_proxy(monkeypatch, tmp_path):
+    from unittest import mock
+
+    from inference_models.models.auto_loaders import core
+    from inference_models.models.auto_loaders.entities import BackendType
+    from inference_models.models.auto_loaders.models_registry import VLM_TASK
+    from inference_models.models.vllm_proxy.qwen3_5_vllm import Qwen35VLLMProxy
+    from inference_models.weights_providers.entities import (
+        ModelMetadata,
+        ModelPackageMetadata,
+    )
+
+    monkeypatch.setattr(models_configuration, "VLLM_PROXY_ENABLED", True)
+    monkeypatch.setattr(models_configuration, "INFERENCE_HOME", str(tmp_path))
+    metadata = ModelMetadata(
+        model_id="ws/proj/1",
+        model_architecture="qwen3_5",
+        model_packages=[
+            ModelPackageMetadata(
+                package_id="pkg1",
+                backend=BackendType.HF,
+                package_artefacts=[],
+                trusted_source=True,
+            )
+        ],
+        task_type=VLM_TASK,
+        model_variant="qwen3_5-0.8b",
+    )
+    sentinel = object()
+
+    with mock.patch.object(
+        core, "get_model_from_provider", return_value=metadata
+    ), mock.patch.object(
+        Qwen35VLLMProxy, "from_model_metadata", return_value=sentinel
+    ) as from_model_metadata:
+        result = load_model("ws/proj/1", api_key="k")
+
+    assert result is sentinel
+    from_model_metadata.assert_called_once()
