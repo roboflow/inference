@@ -25,6 +25,24 @@
   selection. For the served base model itself the proxy selects no package, so a
   pin to one of its packages changes nothing.
 
+- `Qwen25VLHF.prompt` now applies `pre_processing_overrides`; they were previously
+  passed under a wrong keyword and ignored.
+
+- SAM image embedding cache keys now include the image shape and dtype, so two
+  images with the same bytes but different shapes no longer share cached
+  embeddings.
+
+- SAM2, SAM3 and OWLv2 image cache keys now include the image shape and dtype as
+  well, so equal bytes with a different shape or dtype no longer share cached
+  embeddings or reference features.
+
+- SAM and SAM2 raise `ModelInputError` when a prompt given as a nested list cannot
+  be converted into an array because its rows differ in length; SAM also when a
+  `mask_input` list contains values that cannot be converted to `float32`. Before,
+  numpy's `ValueError` or `TypeError` escaped. `ModelInputError` is not a
+  `ValueError`: code that caught `ValueError` for such a prompt must catch
+  `ModelInputError`.
+
 ### Changed
 
 - `AutoModel.from_pretrained(..., allow_vllm_proxy=True)` with `VLLM_PROXY_ENABLED`
@@ -87,17 +105,6 @@
   in normalization, and 3 pixels gave a result computed from wrong pixels. A
   channel-last `uint8` tensor that is 3 pixels high is now read as channel-first;
   pass such an image as a numpy array.
-
-- `Qwen25VLHF.prompt` now applies `pre_processing_overrides`; they were previously
-  passed under a wrong keyword and ignored.
-
-- SAM image embedding cache keys now include the image shape and dtype, so two
-  images with the same bytes but different shapes no longer share cached
-  embeddings.
-
-- SAM2, SAM3 and OWLv2 image cache keys now include the image shape and dtype as
-  well, so equal bytes with a different shape or dtype no longer share cached
-  embeddings or reference features.
 
 ## `0.43.0`
 

@@ -373,6 +373,9 @@ class ModelManagerGateway:
     ) -> None:
         async with self._model_lock(key):
             _, pinned = self._deferred_load_starts.pop(key)
+            if self._shutting_down:
+                return
+
             self._acquire_load_future_locked(key, api_key, device, pinned)
 
     @contextlib.asynccontextmanager
@@ -678,7 +681,10 @@ class ModelManagerGateway:
         """Unload a model once no load of it is in flight.
 
         Waits without a bound for an in-flight load of the same model to
-        finish before unloading.
+        finish before unloading. A load start left behind by a caller whose
+        wait for the model lock timed out is dropped when it is still queued
+        as this unload takes the lock, so it cannot load the model again
+        afterwards; one left behind while the unload runs starts after it.
 
         Args:
             model_id: Model to unload.
@@ -691,6 +697,10 @@ class ModelManagerGateway:
             async with self._model_lock(model_id):
                 pending = self._pending_loads.get(model_id)
                 if pending is None or pending.done():
+                    deferred = self._deferred_load_starts.pop(model_id, None)
+                    if deferred is not None:
+                        deferred[0].cancel()
+
                     return await self._unload_locked(model_id)
             await asyncio.wait([pending])
 

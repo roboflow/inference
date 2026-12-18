@@ -2176,3 +2176,56 @@ async def test_repeated_timeouts_behind_one_unload_leave_a_single_deferred_start
 
     assert deferred == 1
     assert mgr.load_calls == 2
+
+
+async def _hold_the_model_lock(wrapper, release):
+    async with wrapper._model_lock("m"):
+        await release.wait()
+
+
+@pytest.mark.asyncio
+async def test_unload_queued_before_a_load_timed_out_is_not_undone_by_its_deferred_start():
+    mgr = _PinTrackingManager()
+    wrapper = ModelManagerGateway(mgr)
+    assert (await wrapper.ensure_loaded("m", "", "key"))[0] == "model_ready"
+    release = asyncio.Event()
+    holder = asyncio.create_task(_hold_the_model_lock(wrapper, release))
+    await asyncio.sleep(0)
+    load = asyncio.create_task(wrapper.load("m", "other-key", timeout_s=0.1))
+    await asyncio.sleep(0)
+    unload = asyncio.create_task(wrapper.unload("m"))
+    await asyncio.sleep(0)
+    with pytest.raises(asyncio.TimeoutError):
+        await load
+    deferred_start, _ = wrapper._deferred_load_starts["m"]
+    release.set()
+    await holder
+
+    assert await unload == ("ok",)
+    await asyncio.wait([deferred_start])
+    await asyncio.gather(*wrapper._pending_loads.values())
+    assert "m" not in mgr
+    assert mgr.load_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_deferred_load_start_loads_nothing_once_shutdown_has_begun():
+    class _Manager(_PinTrackingManager):
+        def shutdown(self):
+            pass
+
+    mgr = _Manager()
+    wrapper = ModelManagerGateway(mgr)
+    release = asyncio.Event()
+    holder = asyncio.create_task(_hold_the_model_lock(wrapper, release))
+    await asyncio.sleep(0)
+    with pytest.raises(asyncio.TimeoutError):
+        await wrapper.load("m", "key", timeout_s=0)
+    deferred_start, _ = wrapper._deferred_load_starts["m"]
+    await wrapper.shutdown()
+    release.set()
+    await holder
+
+    await deferred_start
+    await asyncio.gather(*wrapper._pending_loads.values())
+    assert mgr.load_calls == 0
