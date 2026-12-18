@@ -13,6 +13,7 @@ from pydantic import (
     StrictStr,
     model_validator,
 )
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.engine.declaration import (
     Block,
     BlockParams,
@@ -48,6 +49,7 @@ class SwitchCaseBlock(Block):
     """
 
     type = "roboflow_core/switch_case@v1"
+    workload = work.CONDITIONAL_CONTROL
     metadata = {
         "name": "Switch Case",
         "port_of": "roboflow_core/switch_case@v1",

@@ -6,6 +6,7 @@ Canonical type: ``roboflow_core/line_counter_visualization@v1``.
 from typing import Any, Dict
 import cv2
 from pydantic import Field, StrictInt, model_validator
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.visualization.annotations._shared.zones import (
     DEFAULT_ZONE_COLOR,
     add_tint,
@@ -54,6 +55,7 @@ class LineCounterVisualizationBlock(Block):
     """
 
     type = "roboflow_core/line_counter_visualization@v1"
+    workload = work.VISUALIZATION
     prunable = True
     metadata = {
         "name": "Line Counter Visualization",

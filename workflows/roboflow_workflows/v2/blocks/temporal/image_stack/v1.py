@@ -4,6 +4,7 @@ from typing import Any, Dict, Tuple
 import cv2
 from pydantic import Field, StrictBool, StrictInt, field_validator
 from roboflow_workflows.utils.image_encoding import encode_image_to_jpeg_bytes
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
 from roboflow_workflows.v2.data.kinds import (
@@ -58,6 +59,7 @@ class ImageStackBlock(Block):
     """
 
     type = "roboflow_core/image_stack@v1"
+    workload = work.FRAME_STACK
     metadata = {
         "name": "Image Stack",
         "port_of": "roboflow_core/image_stack@v1",

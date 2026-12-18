@@ -38,6 +38,7 @@ from pydantic import (
     field_validator,
 )
 from pydantic_core import PydanticCustomError
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.models.common import one_per_call, prediction_metadata
 from roboflow_workflows.v2.data.batch import Batch
 from roboflow_workflows.v2.data.image import ImageData
@@ -164,6 +165,7 @@ class GoogleVisionOCRBlock(Block):
     """
 
     type = "roboflow_core/google_vision_ocr@v1"
+    workload = work.REMOTE_IMAGE_MODEL
     metadata = {
         "name": "Google Vision OCR",
         "port_of": "roboflow_core/google_vision_ocr@v1",
@@ -183,6 +185,18 @@ class GoogleVisionOCRBlock(Block):
             description="One native detection per text block, with its recognized text.",
         ),
     }
+
+    @classmethod
+    def discover_dependent_resources(cls, params: BlockParams):
+        """Leave the vendor-selected model identity unresolved.
+
+        Args:
+            params: OCR feature configuration without an explicit model ID.
+
+        Returns:
+            None because Google selects the model behind the feature.
+        """
+        return None
 
     class Params(BlockParams):
         """Image batch and literal or selected OCR request settings."""

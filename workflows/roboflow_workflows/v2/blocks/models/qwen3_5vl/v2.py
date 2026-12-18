@@ -11,6 +11,7 @@ import uuid
 from typing import Any, Dict, List, Mapping, Optional, Union
 
 from pydantic import Field, StrictInt, StrictStr, field_validator
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.models._local_vlm import per_row
 from roboflow_workflows.v2.blocks.models._shared.vlm import (
     DEFAULT_PROMPT,
@@ -45,6 +46,7 @@ class Qwen35VLBlock(Block):
     """Ask Qwen3.5 a question about each image, with thinking mode off."""
 
     type = "roboflow_core/qwen3_5vl@v2"
+    workload = work.MODEL_INFERENCE
     metadata = {"name": "Qwen3.5", "port_of": "roboflow_core/qwen3_5vl@v2"}
     default_system_prompt = DEFAULT_SYSTEM_PROMPT
     outputs = {

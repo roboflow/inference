@@ -29,6 +29,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Literal, Optional, Tuple
 from pydantic import Field, StrictInt, StrictStr
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.formatters._shared.values import WallClock
 from roboflow_workflows.v2.blocks.sinks.runtime import (
     ERROR_STATUS_OUTPUT,
@@ -62,6 +63,7 @@ class LocalFileSinkBlock(Block):
     """
 
     type = BLOCK_TYPE
+    workload = work.LOCAL_FILE_STORAGE_WRITE
     metadata = {
         "name": "Local File Sink",
         "port_of": "roboflow_core/local_file_sink@v1",

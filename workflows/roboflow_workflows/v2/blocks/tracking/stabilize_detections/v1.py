@@ -57,6 +57,7 @@ from typing import Any, Deque, Dict, List, Optional, Tuple, Union
 import numpy as np
 import torch
 from pydantic import Field, StrictFloat, StrictInt
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.query.detections import without_host_mirror
 from roboflow_workflows.v2.blocks.tracking.base import (
     DEFAULT_MAX_SOURCES,
@@ -131,6 +132,7 @@ class StabilizeDetectionsBlock(Block):
     """
 
     type = "roboflow_core/stabilize_detections@v1"
+    workload = work.TEMPORAL_DETECTIONS
     metadata = {
         "name": "Detections Stabilizer",
         "port_of": "roboflow_core/stabilize_detections@v1",

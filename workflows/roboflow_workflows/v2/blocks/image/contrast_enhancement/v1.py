@@ -28,6 +28,7 @@ from typing import Any, Dict, Optional, Tuple
 import numpy as np
 import torch
 from pydantic import Field, StrictBool, StrictFloat, StrictInt
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
 from roboflow_workflows.v2.engine.declaration import Block, BlockParams, Output, Ref
@@ -45,6 +46,7 @@ class ContrastEnhancementBlock(Block):
     """
 
     type = "roboflow_core/contrast_enhancement@v1"
+    workload = work.IMAGE_FILTERING
     outputs = {
         "image": Output(
             IMAGE_KIND,

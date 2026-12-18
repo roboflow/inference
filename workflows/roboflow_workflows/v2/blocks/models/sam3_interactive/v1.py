@@ -79,6 +79,7 @@ import torch
 from inference_models.models.base.instance_segmentation import InstanceDetections
 from inference_models.models.base.object_detection import Detections
 from pydantic import Field, StrictBool, StrictFloat, StrictStr, model_validator
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.geometry._rows import without_host_mirrors
 from roboflow_workflows.v2.blocks.models._shared.segment_anything import (
     FOREGROUND,
@@ -154,6 +155,7 @@ class SegmentAnything3InteractiveBlock(Block):
     """
 
     type = BLOCK_TYPE
+    workload = work.MODEL_INFERENCE
     metadata = {
         "name": "SAM 3 Interactive",
         "port_of": "roboflow_core/sam3_interactive@v1",

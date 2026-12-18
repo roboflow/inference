@@ -22,6 +22,7 @@ import torch
 import torch.nn.functional as F
 from inference_models.models.base.classification import ClassificationPrediction
 from pydantic import Field, StrictStr, field_validator
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.models._shared.embeddings import (
     TextEmbeddingCache,
     checked_embeddings,
@@ -70,6 +71,7 @@ class ClipComparisonBlock(Block):
     """
 
     type = "roboflow_core/clip_comparison@v2"
+    workload = work.MODEL_INFERENCE
     metadata = {
         "name": "Clip Comparison",
         "port_of": "roboflow_core/clip_comparison@v2",

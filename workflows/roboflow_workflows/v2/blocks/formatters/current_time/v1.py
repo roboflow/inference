@@ -9,6 +9,7 @@ from typing import Any, Dict, Literal
 from zoneinfo import ZoneInfo
 from pydantic import Field, field_validator
 from roboflow_workflows.core_steps.formatters.current_time.v1 import TIMEZONE_OPTIONS
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.formatters._shared.values import (
     TIMESTAMP_KIND,
     WallClock,
@@ -37,6 +38,7 @@ class CurrentTimeBlock(Block):
     """
 
     type = "roboflow_core/current_time@v1"
+    workload = work.DATA_TRANSFORMATION
     metadata = {
         "name": "Current Time",
         "port_of": "roboflow_core/current_time@v1",

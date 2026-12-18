@@ -67,6 +67,7 @@ from typing import Any, Dict, Hashable, List, Literal, Optional, Sequence, Tuple
 import numpy as np
 import torch
 from pydantic import AliasChoices, Field, StrictBool, StrictFloat, StrictInt
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.fusion.pairwise import box_iou_between
 from roboflow_workflows.v2.blocks.geometry._rows import without_host_mirrors
 from roboflow_workflows.v2.data.errors import ContractError
@@ -141,6 +142,7 @@ class DetectionsConsensusBlock(Block):
     """
 
     type = BLOCK_TYPE
+    workload = work.DETECTION_MATCHING
     metadata = {
         "name": "Detections Consensus",
         "port_of": "roboflow_core/detections_consensus@v1",

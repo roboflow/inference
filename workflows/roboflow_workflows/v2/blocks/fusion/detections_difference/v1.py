@@ -31,6 +31,7 @@ import math
 from typing import Annotated, Any, Dict, List, Tuple, Union
 import torch
 from pydantic import Field
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.fusion.pairwise import box_iou_between
 from roboflow_workflows.v2.data.kinds import BOOLEAN_KIND, FLOAT_KIND, INTEGER_KIND
 from roboflow_workflows.v2.data.prediction_ops import (
@@ -78,6 +79,7 @@ class DetectionsDifferenceBlock(Block):
     """
 
     type = "roboflow_core/detections_difference@v1"
+    workload = work.DETECTION_MATCHING
     aliases = ("DetectionsDifference",)
     prunable = True
     metadata = {

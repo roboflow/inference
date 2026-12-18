@@ -7,6 +7,7 @@ The model returns one ``MultiLabelClassificationPrediction`` per image; its
 from typing import Annotated, Any, Dict, List, Literal, Mapping, Optional, Union
 
 from pydantic import Field, StrictFloat, StrictStr, field_validator
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.models._shared.classification import (
     PREDICTION_TYPE,
     classification_result,
@@ -49,6 +50,7 @@ class MultiLabelClassificationBlock(Block):
     """
 
     type = "roboflow_core/roboflow_multi_label_classification_model@v3"
+    workload = work.MODEL_INFERENCE
     outputs = {
         "predictions": Output(
             CLASSIFICATION_PREDICTION_KIND,

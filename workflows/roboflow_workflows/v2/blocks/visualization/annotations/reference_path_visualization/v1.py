@@ -6,6 +6,7 @@ Canonical type: ``roboflow_core/reference_path_visualization@v1``.
 from typing import Any, Dict
 import cv2
 from pydantic import Field, StrictInt, model_validator
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.visualization.annotations._shared.zones import (
     DEFAULT_ZONE_COLOR,
     path_points,
@@ -43,6 +44,7 @@ class ReferencePathVisualizationBlock(Block):
     """
 
     type = "roboflow_core/reference_path_visualization@v1"
+    workload = work.VISUALIZATION
     prunable = True
     metadata = {
         "name": "Reference Path Visualization",

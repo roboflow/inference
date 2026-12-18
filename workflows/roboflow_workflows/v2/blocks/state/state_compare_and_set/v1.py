@@ -12,6 +12,7 @@ block sees ordinary stored values (a deleted key stays missing).
 
 from typing import Any, Dict, Literal
 from pydantic import Field, StrictBool, StrictStr, model_validator
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.data.kinds import BOOLEAN_KIND, STRING_KIND
 from roboflow_workflows.v2.engine.declaration import Block, BlockParams, Output, Ref
 from roboflow_workflows.v2.engine.state import MISSING, ManagedState
@@ -32,6 +33,7 @@ class StateCompareAndSetBlock(Block):
     """
 
     type = "roboflow_core/state_compare_and_set@v1"
+    workload = work.CACHE_READ_AND_CACHE_WRITE
     outputs = {
         "applied": Output(
             BOOLEAN_KIND, description="Whether the value matched and was replaced."

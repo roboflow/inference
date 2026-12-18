@@ -5,6 +5,7 @@ Canonical type: ``roboflow_core/absolute_static_crop@v1``.
 
 from typing import Any, Dict
 from pydantic import Field, StrictInt
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.image._shared.static_crops import centered_rectangle
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
@@ -21,6 +22,7 @@ class AbsoluteStaticCropBlock(Block):
     """
 
     type = "roboflow_core/absolute_static_crop@v1"
+    workload = work.IMAGE_CROP
     outputs = {
         "crops": Output(
             IMAGE_KIND,

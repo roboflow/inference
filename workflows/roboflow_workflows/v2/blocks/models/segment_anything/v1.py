@@ -34,6 +34,7 @@ import torch
 from inference_models.models.base.instance_segmentation import InstanceDetections
 from inference_models.models.base.object_detection import Detections
 from pydantic import Field, StrictBool, StrictFloat, StrictStr
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.geometry._rows import without_host_mirrors
 from roboflow_workflows.v2.blocks.models._shared.segment_anything import (
     FOREGROUND,
@@ -95,6 +96,7 @@ class SegmentAnything2Block(Block):
     """
 
     type = "roboflow_core/segment_anything@v1"
+    workload = work.MODEL_INFERENCE
     metadata = {
         "name": "Segment Anything 2 Model",
         "port_of": "roboflow_core/segment_anything@v1",

@@ -9,6 +9,7 @@ from is released::
 
 from typing import Any, Dict, Literal
 from pydantic import Field
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
 from roboflow_workflows.v2.engine.declaration import Block, BlockParams, Output, Ref
@@ -25,6 +26,7 @@ class ImageCopyBlock(Block):
     """
 
     type = "roboflow_core/image_copy@v1"
+    workload = work.IMAGE_TRANSFORM
     outputs = {
         "image": Output(
             IMAGE_KIND, source="image", description="The owned copy of the image."

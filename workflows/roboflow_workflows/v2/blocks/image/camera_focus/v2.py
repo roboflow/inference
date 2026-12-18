@@ -29,6 +29,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 from pydantic import Field
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.image._resample import require_same_image
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
@@ -80,6 +81,7 @@ class CameraFocusBlock(Block):
     """
 
     type = "roboflow_core/camera_focus@v2"
+    workload = work.FOCUS_ANALYSIS
     outputs = {
         "image": Output(
             IMAGE_KIND,

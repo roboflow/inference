@@ -50,6 +50,7 @@ from pydantic import (
     ValidationInfo,
     field_validator,
 )
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.platform import (
     OFFLINE_PLATFORM_CLIENT,
     PlatformClient,
@@ -195,6 +196,7 @@ class EmailNotificationBlock(Block):
     """
 
     type = BLOCK_TYPE
+    workload = work.EXTERNAL_REQUEST
     metadata = {
         "name": "Email Notification",
         "port_of": "roboflow_core/email_notification@v2",
@@ -207,6 +209,19 @@ class EmailNotificationBlock(Block):
         ),
         "message": MESSAGE_OUTPUT,
     }
+
+    @classmethod
+    def discover_restrictions(cls, params: BlockParams):
+        """Describe session-dependent behavior.
+
+        Args:
+            params: Validated sink configuration.
+
+        Returns:
+            Restrictions for the configured delivery mode.
+        """
+        restrictions = work.cooldown_restrictions(params.cooldown_seconds)
+        return restrictions
 
     class Params(BlockParams):
         email_provider: Literal["Roboflow Managed API Key", "Custom SMTP"] = Field(

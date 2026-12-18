@@ -36,6 +36,7 @@ import time
 from collections import Counter
 from typing import Any, Callable, Dict, List, Literal, Mapping, Optional, Tuple
 from pydantic import Field, StrictInt, ValidationInfo, field_validator
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.query import (
     CompiledOperations,
     Operation,
@@ -100,6 +101,7 @@ class DataAggregatorBlock(Block):
     """
 
     type = BLOCK_TYPE
+    workload = work.TEMPORAL_DATA_AGGREGATION
     metadata = {
         "name": "Data Aggregator",
         "port_of": "roboflow_core/data_aggregator@v1",

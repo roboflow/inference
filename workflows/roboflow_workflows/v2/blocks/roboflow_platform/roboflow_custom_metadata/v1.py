@@ -31,6 +31,7 @@ Differences from V1:
 import logging
 from typing import Any, Dict, List, Optional, Union
 from pydantic import Field, StrictBool
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.platform import PlatformUnavailableError
 from roboflow_workflows.v2.blocks.roboflow_platform.ports import (
     OFFLINE_CUSTOM_METADATA_PORT,
@@ -99,6 +100,7 @@ class RoboflowCustomMetadataBlock(Block):
     """
 
     type = "roboflow_core/roboflow_custom_metadata@v1"
+    workload = work.EXTERNAL_REQUEST
     aliases = ("RoboflowCustomMetadata",)
     metadata = {
         "name": "Roboflow Custom Metadata",

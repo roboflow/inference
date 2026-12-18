@@ -29,6 +29,7 @@ Differences from V1:
 from typing import Any, Dict, List, Sequence, Tuple, Union
 import torch
 from pydantic import Field
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
 from roboflow_workflows.v2.data.kinds import (
@@ -51,6 +52,7 @@ class PixelColorCountBlock(Block):
     """
 
     type = "roboflow_core/pixel_color_count@v1"
+    workload = work.IMAGE_ANALYSIS
     prunable = True
     metadata = {
         "name": "Pixel Color Count",

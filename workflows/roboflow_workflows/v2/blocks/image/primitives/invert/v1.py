@@ -5,6 +5,7 @@ Canonical type: ``roboflow_core/invert@v1``.
 
 from typing import Any, Dict
 from pydantic import Field
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
 from roboflow_workflows.v2.engine.declaration import Block, BlockParams, Output, Ref
@@ -20,6 +21,7 @@ class InvertBlock(Block):
     """
 
     type = "roboflow_core/invert@v1"
+    workload = work.IMAGE_TRANSFORM
     outputs = {"image": Output(IMAGE_KIND, source="image")}
 
     class Params(BlockParams):

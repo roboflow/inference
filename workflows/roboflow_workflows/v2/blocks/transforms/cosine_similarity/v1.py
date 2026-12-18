@@ -13,6 +13,7 @@ of returning V1's NaN.
 from typing import Any, Dict
 import torch
 from pydantic import Field
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.data.kinds import FLOAT_KIND
 from roboflow_workflows.v2.data.predictions import EMBEDDING_KIND
 from roboflow_workflows.v2.engine.declaration import Block, BlockParams, Output, Ref
@@ -26,6 +27,7 @@ class CosineSimilarityBlock(Block):
     """
 
     type = "roboflow_core/cosine_similarity@v1"
+    workload = work.NUMERICAL_COMPUTATION
     metadata = {
         "name": "Cosine Similarity",
         "port_of": "roboflow_core/cosine_similarity@v1",

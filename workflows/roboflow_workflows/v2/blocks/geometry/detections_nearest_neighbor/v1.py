@@ -39,6 +39,7 @@ from typing import Any, Dict, Literal, Mapping, Optional, Tuple
 import torch
 from pydantic import Field, StrictInt, model_validator
 from roboflow_workflows.execution_engine.constants import NEAREST_TARGET_DISTANCE_KEY
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.data.errors import ContractError
 from roboflow_workflows.v2.data.frames import (
     FRAME_RECORD_KEY,
@@ -108,6 +109,7 @@ class DetectionsNearestNeighborBlock(Block):
     """
 
     type = "roboflow_core/detections_nearest_neighbor@v1"
+    workload = work.DETECTION_MATCHING
     outputs = {
         "query_predictions": Output(
             *PREDICTION_KINDS,

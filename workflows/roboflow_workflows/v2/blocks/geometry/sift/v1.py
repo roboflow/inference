@@ -32,6 +32,7 @@ import cv2
 import numpy as np
 import torch
 from pydantic import Field
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
 from roboflow_workflows.v2.data.predictions import TENSOR_KIND
@@ -66,6 +67,7 @@ class SiftBlock(Block):
     """
 
     type = "roboflow_core/sift@v1"
+    workload = work.IMAGE_ANALYSIS
     outputs = {
         "image": Output(
             IMAGE_KIND,

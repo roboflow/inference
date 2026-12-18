@@ -9,6 +9,7 @@ may choose a different time position.
 from typing import Any, Dict
 import torch
 from pydantic import Field
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.data.batch import Batch
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
@@ -39,6 +40,7 @@ class BestFrameBlock(Block):
     """
 
     type = "roboflow_core/best_frame@v1"
+    workload = work.FRAME_SELECTION
     outputs = {
         "frame": Output(
             IMAGE_KIND,

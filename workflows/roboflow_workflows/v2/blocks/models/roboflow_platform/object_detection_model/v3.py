@@ -17,6 +17,7 @@ the block holds only the cache, so overlapping phases share no call state.
 from typing import Annotated, Any, Dict, List, Literal, Mapping, Optional, Union
 
 from pydantic import Field, StrictBool, StrictFloat, StrictInt, StrictStr, field_validator
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.models.cache import ModelCache
 from roboflow_workflows.v2.blocks.models.common import (
     DEFAULT_IOU_THRESHOLD,
@@ -78,6 +79,7 @@ class ObjectDetectionBlock(Block):
     """
 
     type = "roboflow_core/roboflow_object_detection_model@v3"
+    workload = work.MODEL_INFERENCE
     outputs = {
         "predictions": Output(
             OBJECT_DETECTION_PREDICTION_KIND,

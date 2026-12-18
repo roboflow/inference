@@ -16,6 +16,7 @@ input's device with no host read of tensor values.
 from typing import Any, Dict
 import torch
 from pydantic import Field
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.query.detections import (
     CLASS_NAMES_KEY,
     boxes_of,
@@ -57,6 +58,7 @@ class DetectionsMergeBlock(Block):
     """
 
     type = "roboflow_core/detections_merge@v1"
+    workload = work.DETECTION_PROCESSING
     metadata = {
         "name": "Detections Merge",
         "port_of": "roboflow_core/detections_merge@v1",

@@ -12,6 +12,7 @@ import uuid
 from typing import Annotated, Any, Dict, List, Literal, Mapping, Optional, Union
 
 from pydantic import Field, StrictFloat, StrictStr, field_validator
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.models.cache import ModelCache
 from roboflow_workflows.v2.blocks.models.common import (
     ModelInput,
@@ -52,6 +53,7 @@ class SemanticSegmentationBlock(Block):
     """
 
     type = "roboflow_core/roboflow_semantic_segmentation_model@v2"
+    workload = work.MODEL_INFERENCE
     outputs = {
         "predictions": Output(
             NATIVE_SEMANTIC_SEGMENTATION_KIND,

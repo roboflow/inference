@@ -10,6 +10,7 @@ from numbers import Real
 from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Tuple, Union
 import torch
 from pydantic import Field, StrictFloat, StrictInt, StrictStr
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.models.cache import ModelCache, ModelRequest
 from roboflow_workflows.v2.blocks.models.common import models_cache
 from roboflow_workflows.v2.data.batch import Batch, Timestamp
@@ -386,6 +387,7 @@ class ActionRecognitionBlock(Block):
     """
 
     type = "roboflow_core/roboflow_action_recognition_model@v1"
+    workload = work.ACTION_RECOGNITION
     outputs = {
         "predictions": Output(
             DICTIONARY_KIND,

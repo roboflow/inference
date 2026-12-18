@@ -63,6 +63,7 @@ from roboflow_workflows.core_steps.visualizations.common.fonts.schema import (
     get_default_font_family_display_name,
     get_font_family_identifiers,
 )
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.visualization.annotations.anchors import (
     CENTER_OF_MASS,
     box_anchors,
@@ -138,6 +139,7 @@ class RichLabelVisualizationBlock(Block):
     """
 
     type = "roboflow_core/rich_label_visualization@v1"
+    workload = work.VISUALIZATION
     prunable = True
     metadata = {
         "name": "Rich Label Visualization",

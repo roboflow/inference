@@ -60,6 +60,7 @@ import cv2
 import numpy as np
 import torch
 from pydantic import Field
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.geometry.mask_inputs import (
     INSTANCE_SEGMENTATION_VIEW_KIND,
     boxes_of_view,
@@ -103,6 +104,7 @@ class SizeMeasurementBlock(Block):
     """
 
     type = "roboflow_core/size_measurement@v1"
+    workload = work.MEASUREMENTS
     prunable = True
     metadata = {
         "name": "Size Measurement",

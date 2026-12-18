@@ -14,6 +14,7 @@ from pydantic import (
     StrictStr,
     model_validator,
 )
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.models._shared.sam_video import (
     VideoTracker,
     _concept_names,
@@ -61,6 +62,7 @@ class SegmentAnything3VideoBlock(Block):
     """Track concepts continuously, or visual prompts, with local SAM3 video."""
 
     type = "roboflow_core/sam3_video@v1"
+    workload = work.VIDEO_MODEL
     metadata = {
         "name": "SAM3 Video Tracker",
         "port_of": "roboflow_core/sam3_video@v1",

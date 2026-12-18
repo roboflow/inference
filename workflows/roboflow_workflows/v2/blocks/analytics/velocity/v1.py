@@ -63,6 +63,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Dict, List, Optional
 import torch
 from pydantic import Field, StrictFloat, StrictInt
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.query.detections import replace_boxes
 from roboflow_workflows.v2.blocks.tracking.base import (
     DEFAULT_MAX_SOURCES,
@@ -125,6 +126,7 @@ class VelocityBlock(Block):
     """
 
     type = "roboflow_core/velocity@v1"
+    workload = work.TEMPORAL_DETECTIONS
     metadata = {
         "name": "Velocity",
         "port_of": "roboflow_core/velocity@v1",

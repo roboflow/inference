@@ -47,6 +47,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 from pydantic import Field, StrictInt, StrictStr
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.formatters._shared.values import WallClock
 from roboflow_workflows.v2.blocks.sinks.local_file_sink.v1 import FILE_TIMESTAMP_FORMAT, FileType, with_line_end, without_header
 from roboflow_workflows.v2.blocks.sinks.runtime import (
@@ -136,12 +137,26 @@ class S3SinkBlock(Block):
     """
 
     type = BLOCK_TYPE
+    workload = work.EXTERNAL_REQUEST_AND_STORAGE_WRITE
     metadata = {
         "name": "S3 Sink",
         "port_of": "roboflow_core/s3_sink@v1",
         "section": "data_storage",
     }
     outputs = {"error_status": ERROR_STATUS_OUTPUT, "message": MESSAGE_OUTPUT}
+
+    @classmethod
+    def discover_restrictions(cls, params: BlockParams):
+        """Describe session-dependent behavior.
+
+        Args:
+            params: Validated sink configuration.
+
+        Returns:
+            Restrictions for the configured delivery mode.
+        """
+        restrictions = work.append_restrictions(params.output_mode)
+        return restrictions
 
     class Params(BlockParams):
         content: Ref(STRING_KIND) = Field(

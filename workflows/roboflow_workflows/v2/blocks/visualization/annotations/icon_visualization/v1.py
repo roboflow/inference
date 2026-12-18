@@ -40,6 +40,7 @@ from typing import Any, Dict, List, Literal, Optional, Tuple
 
 import torch
 from pydantic import Field, StrictInt, model_validator
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.visualization.annotations.anchors import (
     CENTER_OF_MASS,
     box_anchors,
@@ -86,6 +87,7 @@ class IconVisualizationBlock(Block):
     """
 
     type = "roboflow_core/icon_visualization@v1"
+    workload = work.VISUALIZATION
     prunable = True
     metadata = {
         "name": "Icon Visualization",

@@ -29,6 +29,7 @@ Differences from V1:
 from typing import Any, Dict, Tuple
 import torch
 from pydantic import Field, StrictInt
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
 from roboflow_workflows.v2.data.kinds import INTEGER_KIND, STRING_KIND, Kind
@@ -60,6 +61,7 @@ class DominantColorBlock(Block):
     """
 
     type = "roboflow_core/dominant_color@v1"
+    workload = work.IMAGE_ANALYSIS
     metadata = {
         "name": "Dominant Color",
         "port_of": "roboflow_core/dominant_color@v1",

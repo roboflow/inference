@@ -40,6 +40,7 @@ import cv2
 import numpy as np
 import torch
 from pydantic import Field, StrictInt, field_validator
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.geometry.sift.v1 import DESCRIPTOR_SIZE, SiftFeatures, detect_sift, draw_keypoints
 from roboflow_workflows.v2.data.errors import ContractError
 from roboflow_workflows.v2.data.image import CompositeSource, ImageData
@@ -83,6 +84,7 @@ class SiftComparisonBlock(Block):
     """
 
     type = "roboflow_core/sift_comparison@v2"
+    workload = work.IMAGE_ANALYSIS_AND_DETECTION_MATCHING
     outputs = {
         "images_match": Output(
             BOOLEAN_KIND, description="good_matches_count >= good_matches_threshold."

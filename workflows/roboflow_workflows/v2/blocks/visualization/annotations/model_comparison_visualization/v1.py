@@ -32,6 +32,7 @@ from typing import Any, Dict, Literal
 
 import torch
 from pydantic import Field, model_validator
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.visualization.annotations.base import (
     annotated,
     canvas_of,
@@ -80,6 +81,7 @@ class ModelComparisonVisualizationBlock(Block):
     """
 
     type = "roboflow_core/model_comparison_visualization@v1"
+    workload = work.VISUALIZATION
     prunable = True
     metadata = {
         "name": "Model Comparison Visualization",

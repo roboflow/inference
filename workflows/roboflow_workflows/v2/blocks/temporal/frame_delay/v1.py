@@ -34,6 +34,7 @@ from pydantic import (
     StrictStr,
     field_validator,
 )
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
 from roboflow_workflows.v2.data.kinds import BOOLEAN_KIND, INTEGER_KIND
@@ -133,6 +134,7 @@ class FrameDelayBlock(Block):
     """
 
     type = "roboflow_core/frame_delay@v1"
+    workload = work.FRAME_DELAY
     metadata = {
         "name": "Frame Delay",
         "port_of": "roboflow_core/frame_delay@v1",

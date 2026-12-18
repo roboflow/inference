@@ -66,6 +66,7 @@ import numpy as np
 import torch
 from pydantic import AfterValidator, Field, StrictFloat, StrictInt
 from roboflow_workflows.execution_engine.constants import PARENT_ID_KEY
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.geometry.frames import translate_prediction
 from roboflow_workflows.v2.blocks.geometry.mask_inputs import (
     INSTANCE_SEGMENTATION_VIEW_KIND,
@@ -167,6 +168,7 @@ class DynamicCropBlock(Block):
     """
 
     type = "roboflow_core/dynamic_crop@v1"
+    workload = work.IMAGE_CROP
     outputs = {
         "crops": Output(
             IMAGE_KIND,

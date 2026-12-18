@@ -17,6 +17,7 @@ Example::
 
 from typing import Any, Dict, Literal
 from pydantic import Field, StrictInt, StrictStr
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.data.kinds import INTEGER_KIND, STRING_KIND
 from roboflow_workflows.v2.engine.declaration import Block, BlockParams, Output, Ref
 from roboflow_workflows.v2.engine.state import ManagedState
@@ -26,6 +27,7 @@ class StateIncrementBlock(Block):
     """Atomically add to a managed integer; a missing key counts as 0."""
 
     type = "roboflow_core/state_increment@v1"
+    workload = work.CACHE_READ_AND_CACHE_WRITE
     outputs = {
         "value": Output(INTEGER_KIND, description="Value after the increment."),
     }

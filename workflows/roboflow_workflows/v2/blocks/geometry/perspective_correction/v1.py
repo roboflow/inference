@@ -56,6 +56,7 @@ from pydantic import AliasChoices, Field, StrictBool, StrictInt
 from roboflow_workflows.execution_engine.constants import (
     KEYPOINTS_XY_KEY_IN_SV_DETECTIONS,
 )
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.geometry._rows import without_host_mirrors
 from roboflow_workflows.v2.blocks.image._resample import (
     compute_dtype,
@@ -157,6 +158,7 @@ class PerspectiveCorrectionBlock(Block):
     """
 
     type = "roboflow_core/perspective_correction@v1"
+    workload = work.IMAGE_TRANSFORM
     outputs = {
         "corrected_coordinates": Output(
             *PREDICTION_KINDS,

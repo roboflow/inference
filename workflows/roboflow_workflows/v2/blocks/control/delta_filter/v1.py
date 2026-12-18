@@ -6,6 +6,7 @@ Canonical type: ``roboflow_core/delta_filter@v1``.
 import threading
 from typing import Any, Dict, List
 from pydantic import Field, StrictInt
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.control._shared.routing import (
     DEFAULT_MAX_SOURCES,
     Lane,
@@ -47,6 +48,7 @@ class DeltaFilterBlock(Block):
     """
 
     type = "roboflow_core/delta_filter@v1"
+    workload = work.TEMPORAL_FLOW_CONTROL
     metadata = {
         "name": "Delta Filter",
         "port_of": "roboflow_core/delta_filter@v1",

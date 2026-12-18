@@ -18,6 +18,7 @@ the device in one copy per call.
 from typing import Any, Dict, Optional, Tuple
 import torch
 from pydantic import Field, StrictInt, model_validator
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.visualization.annotations.base import (
     annotated,
     canvas_of,
@@ -57,6 +58,7 @@ class PixelateVisualizationBlock(Block):
     """
 
     type = "roboflow_core/pixelate_visualization@v1"
+    workload = work.VISUALIZATION
     prunable = True
     metadata = {
         "name": "Pixelate Visualization",

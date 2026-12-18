@@ -28,6 +28,7 @@ import torch
 from inference_models.models.base.object_detection import Detections
 from inference_models.models.pp_ocrv6.pp_ocrv6_pipeline import PPOCRv6Pipeline
 from pydantic import Field, StrictStr, ValidationInfo, field_validator, model_validator
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.models._shared.ocr import (
     PREDICTION_TYPE,
     TEXT_KEY,
@@ -77,6 +78,7 @@ class PPOCRBlock(Block):
     """
 
     type = "roboflow_core/pp_ocr@v1"
+    workload = work.MODEL_INFERENCE
     metadata = {
         "name": "PP-OCR",
         "port_of": "roboflow_core/pp_ocr@v1",

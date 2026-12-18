@@ -21,6 +21,7 @@ class legend or class-name labels yet.
 from typing import Any, Dict, List, Literal, Mapping, Set
 import torch
 from pydantic import Field, StrictBool, StrictInt, model_validator
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.visualization.annotations.base import (
     annotated,
     canvas_of,
@@ -68,6 +69,7 @@ class SemanticSegmentationVisualizationBlock(Block):
     """
 
     type = "roboflow_core/semantic_segmentation_visualization@v1"
+    workload = work.VISUALIZATION
     prunable = True
     metadata = {
         "name": "Semantic Segmentation Visualization",

@@ -7,6 +7,7 @@ Canonical type: ``roboflow_core/ocr_model@v1``. A DocTR row is a ``block``,
 from typing import Any, Dict, List, Mapping, Optional, Union
 
 from pydantic import Field, StrictStr, field_validator
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.models._shared.ocr import (
     PREDICTION_TYPE,
     _structured_results,
@@ -45,6 +46,7 @@ class OCRModelBlock(Block):
     """
 
     type = "roboflow_core/ocr_model@v1"
+    workload = work.MODEL_INFERENCE
     metadata = {
         "name": "OCR Model",
         "port_of": "roboflow_core/ocr_model@v1",

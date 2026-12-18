@@ -29,6 +29,7 @@ import numpy as np
 import qrcode
 from PIL import ImageColor
 from pydantic import Field
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.visualization.annotations.colors import parse_color
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
@@ -71,6 +72,7 @@ class QRCodeGeneratorBlock(Block):
     """
 
     type = "roboflow_core/qr_code_generator@v1"
+    workload = work.IMAGE_COMPOSITION
     prunable = True
     metadata = {
         "name": "QR Code Generator",

@@ -12,6 +12,7 @@ block sees ordinary stored values (a deleted key stays missing).
 
 from typing import Any, Dict, Literal
 from pydantic import Field, StrictStr
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.data.kinds import STRING_KIND
 from roboflow_workflows.v2.engine.declaration import Block, BlockParams, Output, Ref
 from roboflow_workflows.v2.engine.state import ManagedState
@@ -21,6 +22,7 @@ class StateGetBlock(Block):
     """Read one managed state value; ``default`` when the key is missing."""
 
     type = "roboflow_core/state_get@v1"
+    workload = work.CACHE_READ
     outputs = {
         "value": Output(description="Stored value, or default when missing."),
     }

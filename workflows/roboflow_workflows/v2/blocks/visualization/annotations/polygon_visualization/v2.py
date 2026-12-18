@@ -19,6 +19,7 @@ import cv2
 import numpy as np
 import torch
 from pydantic import Field, StrictInt, model_validator
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.visualization.annotations.base import (
     annotated,
     canvas_of,
@@ -67,6 +68,7 @@ class PolygonVisualizationBlock(Block):
     """
 
     type = "roboflow_core/polygon_visualization@v2"
+    workload = work.VISUALIZATION
     prunable = True
     metadata = {
         "name": "Polygon Visualization",

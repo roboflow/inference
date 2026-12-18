@@ -15,6 +15,7 @@ from pydantic import (
     StrictStr,
     model_validator,
 )
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.models._shared.sam_video import (
     VideoTracker,
     _is_selector,
@@ -64,6 +65,7 @@ class SegmentAnything2VideoBlock(Block):
     """
 
     type = "roboflow_core/segment_anything_2_video@v1"
+    workload = work.VIDEO_MODEL
     metadata = {
         "name": "SAM2 Video Tracker",
         "port_of": "roboflow_core/segment_anything_2_video@v1",

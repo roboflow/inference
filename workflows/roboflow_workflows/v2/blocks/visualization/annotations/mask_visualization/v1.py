@@ -17,6 +17,7 @@ RLE masks are decoded on the host, as their provider does.
 from typing import Any, Dict, List, Literal
 
 from pydantic import Field, StrictInt, model_validator
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.visualization.annotations.base import (
     annotated,
     canvas_of,
@@ -66,6 +67,7 @@ class MaskVisualizationBlock(Block):
     """
 
     type = "roboflow_core/mask_visualization@v1"
+    workload = work.VISUALIZATION
     prunable = True
     metadata = {
         "name": "Mask Visualization",

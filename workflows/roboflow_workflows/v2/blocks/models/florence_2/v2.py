@@ -25,6 +25,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.models._local_vlm import image_row, per_row
 from roboflow_workflows.v2.blocks.models.cache import ModelCache
 from roboflow_workflows.v2.blocks.models.common import (
@@ -186,6 +187,7 @@ class Florence2Block(Block):
     """Run any Florence-2 task using a host-owned local model."""
 
     type = "roboflow_core/florence_2@v2"
+    workload = work.MODEL_INFERENCE
     metadata = {"name": "Florence-2", "port_of": "roboflow_core/florence_2@v2"}
     outputs = {
         # Temporary Q3 text convention pending the shared language-kind rebind.

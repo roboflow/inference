@@ -2,6 +2,7 @@
 
 from typing import Any, Dict, List, Optional, Protocol, Sequence, Union
 from pydantic import Field, StrictBool
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.platform import PlatformUnavailableError
 from roboflow_workflows.v2.blocks.roboflow_platform.ports import (
     WorkspacePort,
@@ -88,6 +89,7 @@ class AssetLibraryAttributesBlock(Block):
     """
 
     type = "roboflow_core/asset_library_attributes@v1"
+    workload = work.EXTERNAL_REQUEST
     aliases = ("RoboflowAssetLibraryAttributes",)
     metadata = {
         "name": "Roboflow Asset Library Attributes",

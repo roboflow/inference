@@ -5,6 +5,7 @@ Canonical type: ``roboflow_core/property_definition@v1``.
 
 from typing import Any, Dict, List, Optional, Tuple
 from pydantic import Field, field_validator
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.formatters._shared.properties import (
     PROPERTY_OPERATIONS_EXAMPLE,
     compile_property_operations,
@@ -22,6 +23,7 @@ class PropertyDefinitionBlock(Block):
     """
 
     type = "roboflow_core/property_definition@v1"
+    workload = work.EXPRESSION_EVALUATION
     metadata = {
         "name": "Property Definition",
         "port_of": "roboflow_core/property_definition@v1",

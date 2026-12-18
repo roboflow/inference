@@ -19,6 +19,7 @@ from math import isnan
 from threading import Lock
 from typing import Any, Callable, Dict, List, Optional, Protocol, Union
 from pydantic import Field, StrictBool, StrictInt
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.platform import PlatformUnavailableError
 from roboflow_workflows.v2.blocks.roboflow_platform.ports import (
     WorkspacePort,
@@ -257,6 +258,7 @@ class ModelMonitoringInferenceAggregatorBlock(Block):
     """
 
     type = "roboflow_core/model_monitoring_inference_aggregator@v1"
+    workload = work.REPORTING
     aliases = ("ModelMonitoringInferenceAggregator",)
     accepts_empty = True
     metadata = {

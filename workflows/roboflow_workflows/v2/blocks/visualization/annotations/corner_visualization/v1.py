@@ -26,6 +26,7 @@ Boxes are read from any box carrier; masks are never read.
 from typing import Any, Dict, List, Literal, Tuple
 import cv2
 from pydantic import Field, StrictInt, model_validator
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.visualization.annotations.base import (
     annotated,
     canvas_of,
@@ -72,6 +73,7 @@ class CornerVisualizationBlock(Block):
     """
 
     type = "roboflow_core/corner_visualization@v1"
+    workload = work.VISUALIZATION
     prunable = True
     metadata = {
         "name": "Corner Visualization",

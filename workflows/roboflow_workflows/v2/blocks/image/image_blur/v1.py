@@ -38,6 +38,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 from pydantic import Field, StrictInt
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.image.host import call_on_host
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
@@ -73,6 +74,7 @@ class ImageBlurBlock(Block):
     """
 
     type = "roboflow_core/image_blur@v1"
+    workload = work.IMAGE_FILTERING
     outputs = {
         "image": Output(
             IMAGE_KIND,

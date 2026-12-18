@@ -25,6 +25,7 @@ import cv2
 import numpy as np
 import torch
 from pydantic import Field
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.geometry.overlap import non_max_suppression
 from roboflow_workflows.v2.blocks.geometry.sift.v1 import host_gray
 from roboflow_workflows.v2.data.errors import ContractError
@@ -47,6 +48,7 @@ class TemplateMatchingBlock(Block):
     """
 
     type = "roboflow_core/template_matching@v1"
+    workload = work.IMAGE_ANALYSIS
     outputs = {
         "predictions": Output(
             OBJECT_DETECTION_PREDICTION_KIND,

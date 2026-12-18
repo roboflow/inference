@@ -50,6 +50,7 @@ import numpy as np
 import torch
 from pycocotools import mask as mask_utils
 from pydantic import Field, StrictInt
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.geometry._rows import without_host_mirrors
 from roboflow_workflows.v2.data.frames import require_compatible_frame
 from roboflow_workflows.v2.data.image import ImageData
@@ -86,6 +87,7 @@ class MaskEdgeSnapBlock(Block):
     """
 
     type = "roboflow_core/mask_edge_snap@v1"
+    workload = work.MASK_REFINEMENT
     outputs = {
         "refined_segmentation": Output(
             INSTANCE_SEGMENTATION_PREDICTION_KIND,

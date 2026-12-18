@@ -49,6 +49,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.query import (
     CompiledOperations,
     Operation,
@@ -112,6 +113,7 @@ class TextDisplayBlock(Block):
     """
 
     type = BLOCK_TYPE
+    workload = work.VISUALIZATION
     prunable = True
     metadata = {
         "name": "Text Display",

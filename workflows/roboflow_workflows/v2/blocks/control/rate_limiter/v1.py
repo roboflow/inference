@@ -7,6 +7,7 @@ import threading
 from fractions import Fraction
 from typing import Any, Dict, List, Literal, Optional, Tuple
 from pydantic import Field, StrictFloat, StrictInt
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.control._shared.routing import (
     DEFAULT_MAX_SOURCES,
     Lane,
@@ -52,6 +53,7 @@ class RateLimiterBlock(Block):
     """
 
     type = "roboflow_core/rate_limiter@v1"
+    workload = work.COOLDOWN_FLOW_CONTROL
     metadata = {
         "name": "Rate Limiter",
         "port_of": "roboflow_core/rate_limiter@v1",

@@ -5,6 +5,7 @@ Canonical type: ``roboflow_core/roboflow_vision_events@v1``.
 
 from typing import Any, Dict, Literal, Optional, Union
 from pydantic import Field, StrictBool
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.roboflow_platform.ports import api_key_for_dispatch
 from roboflow_workflows.v2.blocks.sinks.runtime import (
     BACKGROUND_MESSAGE,
@@ -55,6 +56,7 @@ class RoboflowVisionEventsBlock(Block):
     """
 
     type = "roboflow_core/roboflow_vision_events@v1"
+    workload = work.IMAGE_REQUEST
     aliases = ("RoboflowVisionEvents",)
     outputs = {
         "error_status": Output(

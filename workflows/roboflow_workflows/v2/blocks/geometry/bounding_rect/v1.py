@@ -33,6 +33,7 @@ import cv2
 import numpy as np
 import torch
 from pydantic import Field
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.geometry._masks import (
     Window,
     mask_windows,
@@ -61,6 +62,7 @@ class BoundingRectBlock(Block):
     """
 
     type = "roboflow_core/bounding_rect@v1"
+    workload = work.DETECTION_PROCESSING
     outputs = {
         "predictions": Output(
             INSTANCE_SEGMENTATION_PREDICTION_KIND,

@@ -8,6 +8,7 @@ cached per step (``TextEmbeddingCache``): fixed labels run the text encoder once
 from typing import Any, Dict, List, Mapping, Optional, Union
 
 from pydantic import Field, StrictStr, field_validator
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.models._shared.embeddings import (
     DEFAULT_PERCEPTION_ENCODER_MODEL_ID,
     TASK_TYPE,
@@ -42,6 +43,7 @@ class PerceptionEncoderEmbeddingBlock(Block):
     """
 
     type = "roboflow_core/perception_encoder@v1"
+    workload = work.MODEL_INFERENCE
     metadata = {
         "name": "Perception Encoder Embedding Model",
         "port_of": "roboflow_core/perception_encoder@v1",

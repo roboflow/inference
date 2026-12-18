@@ -19,6 +19,7 @@ from typing import Any, Dict
 
 import torch
 from pydantic import Field, StrictInt, model_validator
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.visualization.annotations.bounding_box_visualization.v1 import (
     _CHECKS as _BOX_CHECKS,
 )
@@ -204,6 +205,7 @@ class DetectionVisualizationBlock(Block):
     """
 
     type = BLOCK_TYPE
+    workload = work.VISUALIZATION
     implementations = (AccurateDetections, FastDetections)
     prunable = True
     metadata = {

@@ -46,6 +46,7 @@ import math
 from typing import Any, Dict, List, Literal, Optional
 import torch
 from pydantic import Field, StrictInt
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.sampling._state import (
     DEFAULT_MAX_SOURCES,
     Scope,
@@ -186,6 +187,7 @@ class IdentifyChangesBlock(Block):
     """
 
     type = "roboflow_core/identify_changes@v1"
+    workload = work.TEMPORAL_STATISTICS
     metadata = {
         "name": "Identify Changes",
         "port_of": "roboflow_core/identify_changes@v1",

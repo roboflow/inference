@@ -43,6 +43,7 @@ import math
 from typing import Any, Dict, List, Tuple
 import torch
 from pydantic import Field
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.data.errors import ContractError
 from roboflow_workflows.v2.data.frames import FrameRef, frame_of
 from roboflow_workflows.v2.data.image import ImageData
@@ -77,6 +78,7 @@ class GeotagDetectionBlock(Block):
     """
 
     type = "roboflow_core/geotag_detection@v1"
+    workload = work.DETECTION_PROCESSING
     outputs = {
         "geo_detections": Output(
             LIST_OF_VALUES_KIND,

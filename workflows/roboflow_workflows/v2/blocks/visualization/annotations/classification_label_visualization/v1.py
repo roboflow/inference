@@ -25,6 +25,7 @@ from typing import Any, Dict, List, Literal, Tuple
 import numpy as np
 import torch
 from pydantic import Field, StrictInt, model_validator
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.visualization.annotations.anchors import (
     box_anchors,
 )
@@ -86,6 +87,7 @@ class ClassificationLabelVisualizationBlock(Block):
     """
 
     type = "roboflow_core/classification_label_visualization@v1"
+    workload = work.VISUALIZATION
     prunable = True
     metadata = {
         "name": "Classification Label Visualization",

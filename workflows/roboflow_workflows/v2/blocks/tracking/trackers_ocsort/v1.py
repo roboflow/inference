@@ -27,6 +27,7 @@ for every source.
 
 from typing import Any, Dict, Optional
 from pydantic import Field, StrictFloat, StrictInt
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.tracking.base import (
     DEFAULT_INSTANCES_CACHE_SIZE,
     DEFAULT_MAX_SOURCES,
@@ -85,6 +86,7 @@ class OCSORTTrackerBlock(Block):
     """
 
     type = "roboflow_core/trackers_ocsort@v1"
+    workload = work.TEMPORAL_TRACKING
     outputs = TRACKER_OUTPUTS
 
     class Params(BlockParams):

@@ -51,6 +51,7 @@ import numpy as np
 import torch
 from pydantic import Field, StrictBool, StrictInt, ValidationError, model_validator
 from pydantic_core import PydanticCustomError
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.visualization.annotations.anchors import box_anchors
 from roboflow_workflows.v2.blocks.visualization.annotations.base import (
     annotated,
@@ -181,6 +182,7 @@ class HeatmapVisualizationBlock(Block):
     """
 
     type = "roboflow_core/heatmap_visualization@v1"
+    workload = work.TEMPORAL_VISUALIZATION
     prunable = False
     metadata = {
         "name": "Heatmap Visualization",

@@ -60,6 +60,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple
 import numpy as np
 from pydantic import Field, StrictInt
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.query.detections import boxes_of, replace_boxes
 from roboflow_workflows.v2.blocks.tracking.byte_tracker.v3 import TrackerCapacityError
 from roboflow_workflows.v2.data.image import ImageData
@@ -133,6 +134,7 @@ class PathDeviationBlock(Block):
     """
 
     type = "roboflow_core/path_deviation_analytics@v2"
+    workload = work.TEMPORAL_DETECTIONS
     metadata = {
         "name": "Path Deviation",
         "port_of": "roboflow_core/path_deviation_analytics@v2",

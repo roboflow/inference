@@ -58,6 +58,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Dict, List, Optional, Set, Tuple
 import numpy as np
 from pydantic import Field, StrictFloat, StrictInt, model_validator
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.query.detections import (
     replace_boxes,
     without_host_mirror,
@@ -154,6 +155,7 @@ class TrackClassLockBlock(Block):
     """
 
     type = "roboflow_core/track_class_lock@v1"
+    workload = work.TEMPORAL_DETECTIONS
     metadata = {
         "name": "Track Class Lock",
         "port_of": "roboflow_core/track_class_lock@v1",

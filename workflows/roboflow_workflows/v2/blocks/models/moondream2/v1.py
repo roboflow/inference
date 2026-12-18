@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Mapping, Optional, Union
 
 import torch
 from pydantic import Field, StrictInt, StrictStr, field_validator
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.models._local_vlm import (
     check_backend_call,
     checked_text,
@@ -47,6 +48,7 @@ class Moondream2Block(Block):
     """Detect the object named by the prompt in each input image."""
 
     type = "roboflow_core/moondream2@v1"
+    workload = work.MODEL_INFERENCE
     metadata = {"name": "Moondream2", "port_of": "roboflow_core/moondream2@v1"}
     outputs = {
         "predictions": Output(

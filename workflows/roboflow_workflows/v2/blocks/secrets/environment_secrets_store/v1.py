@@ -23,6 +23,7 @@ the last of colliding names).
 import os
 from typing import Dict, List, Mapping, Optional, Protocol
 from pydantic import Field, field_validator
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.data.secrets import SECRET_KIND, Secret
 from roboflow_workflows.v2.engine.declaration import (
     Block,
@@ -125,6 +126,7 @@ class EnvironmentSecretsStoreBlock(Block):
     """
 
     type = BLOCK_TYPE
+    workload = work.ENVIRONMENT_READ
     metadata = {
         "name": "Environment Secrets Store",
         "port_of": "roboflow_core/environment_secrets_store@v1",

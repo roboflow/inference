@@ -68,6 +68,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Literal, Optional, Tuple
 import torch
 from pydantic import Field, StrictInt, field_validator
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.analytics import zones
 from roboflow_workflows.v2.blocks.query.detections import boxes_of, select_rows
 from roboflow_workflows.v2.data.image import ImageData
@@ -143,6 +144,7 @@ class LineCounterBlock(Block):
     """
 
     type = "roboflow_core/line_counter@v2"
+    workload = work.TEMPORAL_DETECTIONS
     metadata = {
         "name": "Line Counter",
         "port_of": "roboflow_core/line_counter@v2",

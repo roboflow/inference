@@ -27,6 +27,7 @@ from typing import Any, Dict, List, Literal, Optional, Sequence
 import numpy as np
 import torch
 from pydantic import Field, StrictInt, model_validator
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.visualization.annotations.anchors import (
     CENTER_OF_MASS,
     box_anchors,
@@ -259,6 +260,7 @@ class LabelVisualizationBlock(Block):
     """
 
     type = BLOCK_TYPE
+    workload = work.VISUALIZATION
     implementations = (AccurateLabels, FastLabels)
     prunable = True
     metadata = {

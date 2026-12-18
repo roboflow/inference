@@ -24,6 +24,7 @@ from typing import Any, Dict, List, Literal
 import cv2
 import numpy as np
 from pydantic import Field, StrictInt, model_validator
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.visualization.annotations.base import (
     annotated,
     canvas_of,
@@ -73,6 +74,7 @@ class EllipseVisualizationBlock(Block):
     """
 
     type = "roboflow_core/ellipse_visualization@v1"
+    workload = work.VISUALIZATION
     prunable = True
     metadata = {
         "name": "Ellipse Visualization",

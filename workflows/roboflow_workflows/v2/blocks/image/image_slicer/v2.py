@@ -18,6 +18,7 @@ predictions on slices map back (see ``roboflow_core/detections_stitch@v1``).
 
 from typing import Any, Dict, List, Sequence, Tuple
 from pydantic import Field, StrictFloat, StrictInt
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.data.batch import Batch
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
@@ -37,6 +38,7 @@ class ImageSlicerBlock(Block):
     """
 
     type = "roboflow_core/image_slicer@v2"
+    workload = work.IMAGE_CROP
     outputs = {
         "slices": Output(
             IMAGE_KIND,

@@ -28,6 +28,7 @@ import cv2
 import numpy as np
 import torch
 from pydantic import Field, StrictInt
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
 from roboflow_workflows.v2.data.kinds import INTEGER_KIND, Kind
@@ -69,6 +70,7 @@ class ContoursDetectionBlock(Block):
     """
 
     type = "roboflow_core/contours_detection@v1"
+    workload = work.IMAGE_ANALYSIS
     metadata = {
         "name": "Image Contours",
         "port_of": "roboflow_core/contours_detection@v1",

@@ -43,6 +43,7 @@ from typing import Any, Dict, Literal, Optional
 import torch
 import torch.nn.functional as F
 from pydantic import Field, StrictInt
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
 from roboflow_workflows.v2.data.kinds import INTEGER_KIND, STRING_KIND
@@ -62,6 +63,7 @@ class ImagePreprocessingBlock(Block):
     """
 
     type = "roboflow_core/image_preprocessing@v1"
+    workload = work.IMAGE_PREPROCESSING
     outputs = {"image": Output(IMAGE_KIND, source="image")}
 
     class Params(BlockParams):

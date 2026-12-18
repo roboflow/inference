@@ -2,6 +2,7 @@
 
 from typing import Any, List, Mapping
 from pydantic import Field, StrictBool, model_validator
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.data.kinds import BOOLEAN_KIND
 from roboflow_workflows.v2.engine.declaration import (
     Block,
@@ -24,6 +25,7 @@ class ContinueIfBlock(Block):
     """
 
     type = "roboflow_core/continue_if_boolean@v1"
+    workload = work.FLOW_CONTROL
 
     class Params(BlockParams):
         @model_validator(mode="before")

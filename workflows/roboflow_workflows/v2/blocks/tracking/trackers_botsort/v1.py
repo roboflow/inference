@@ -41,6 +41,7 @@ from typing import Any, Dict, Literal, Optional
 import cv2
 import numpy as np
 from pydantic import Field, StrictBool, StrictFloat, StrictInt
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.tracking.base import (
     DEFAULT_INSTANCES_CACHE_SIZE,
     DEFAULT_MAX_SOURCES,
@@ -118,6 +119,7 @@ class BoTSORTTrackerBlock(Block):
     """
 
     type = "roboflow_core/trackers_botsort@v1"
+    workload = work.TEMPORAL_TRACKING
     outputs = TRACKER_OUTPUTS
 
     class Params(BlockParams):

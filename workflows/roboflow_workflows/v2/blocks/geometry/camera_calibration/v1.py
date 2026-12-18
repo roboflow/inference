@@ -40,6 +40,7 @@ import cv2
 import numpy as np
 import torch
 from pydantic import Field, StrictBool
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.image._resample import (
     compute_dtype,
     new_root_image,
@@ -62,6 +63,7 @@ class CameraCalibrationBlock(Block):
     """
 
     type = "roboflow_core/camera-calibration@v1"
+    workload = work.IMAGE_TRANSFORM
     outputs = {
         "calibrated_image": Output(
             IMAGE_KIND,

@@ -68,6 +68,7 @@ import cv2
 import numpy as np
 import torch
 from pydantic import Field, StrictBool, StrictInt, field_validator
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.analytics.background_subtraction.v1 import DEFAULT_HISTORY, DEFAULT_MAX_SOURCES, DEFAULT_THRESHOLD, PositiveInt, SourceModels, check_positive_int, source_key
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
@@ -117,6 +118,7 @@ class MotionDetectionBlock(Block):
     """
 
     type = "roboflow_core/motion_detection@v1"
+    workload = work.MOTION_ANALYSIS
     metadata = {
         "name": "Motion Detection",
         "port_of": "roboflow_core/motion_detection@v1",

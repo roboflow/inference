@@ -45,6 +45,7 @@ Differences from V1:
 import math
 from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple
 from pydantic import Field
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.geometry.mask_inputs import (
     INSTANCE_SEGMENTATION_VIEW_KIND,
     boxes_of_view,
@@ -85,6 +86,7 @@ class DistanceMeasurementBlock(Block):
     """
 
     type = "roboflow_core/distance_measurement@v1"
+    workload = work.MEASUREMENTS
     prunable = True
     metadata = {
         "name": "Distance Measurement",

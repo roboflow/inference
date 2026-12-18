@@ -10,6 +10,7 @@ import uuid
 from typing import Any, Dict, List, Mapping, Optional, Union
 
 from pydantic import Field, StrictInt, StrictStr, field_validator
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.models._local_vlm import (
     check_backend_call,
     checked_text,
@@ -66,6 +67,7 @@ class Cosmos3EdgeBlock(Block):
     """Ask Cosmos 3 Edge about each image's physical scene."""
 
     type = "roboflow_core/cosmos3_edge@v1"
+    workload = work.MODEL_INFERENCE
     metadata = {"name": "Cosmos 3", "port_of": "roboflow_core/cosmos3_edge@v1"}
     outputs = {
         # Temporary STRING_KIND convention, matching pinned Q3 c2.

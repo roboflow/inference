@@ -42,6 +42,7 @@ warmup one more for the rank.
 from typing import Any, Dict, List
 import torch
 from pydantic import Field, StrictInt
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.sampling._state import (
     DEFAULT_MAX_SOURCES,
     Scope,
@@ -72,6 +73,7 @@ class IdentifyOutliersBlock(Block):
     """Flag an embedding whose direction ranks at either end of its source's window."""
 
     type = "roboflow_core/identify_outliers@v1"
+    workload = work.TEMPORAL_STATISTICS
     metadata = {
         "name": "Identify Outliers",
         "port_of": "roboflow_core/identify_outliers@v1",

@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Literal, Mapping, Optional, Union
 import torch
 from inference_models.models.base.object_detection import Detections
 from pydantic import Field, StrictStr, field_validator
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.models._shared.ocr import (
     PREDICTION_TYPE,
     TEXT_KEY,
@@ -66,6 +67,7 @@ class EasyOCRBlock(Block):
     """
 
     type = "roboflow_core/easy_ocr@v1"
+    workload = work.MODEL_INFERENCE
     metadata = {
         "name": "EasyOCR",
         "port_of": "roboflow_core/easy_ocr@v1",

@@ -51,6 +51,7 @@ import cv2 as cv
 import numpy as np
 import torch
 from pydantic import Field, StrictInt
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.data.image import CompositeSource, ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
 from roboflow_workflows.v2.data.kinds import FLOAT_KIND, INTEGER_KIND
@@ -83,6 +84,7 @@ class StitchImagesBlock(Block):
     """
 
     type = "roboflow_core/stitch_images@v1"
+    workload = work.STITCH_IMAGES
     prunable = True
     metadata = {
         "name": "Stitch Images",

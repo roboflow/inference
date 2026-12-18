@@ -19,6 +19,7 @@ from pydantic import Field, StrictInt, model_validator
 from roboflow_workflows.core_steps.visualizations.bounding_box.v1_tensor import (
     gpu_draw_boxes,
 )
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.visualization.annotations.base import (
     annotated,
     canvas_of,
@@ -184,6 +185,7 @@ class BoundingBoxVisualizationBlock(Block):
     """
 
     type = BLOCK_TYPE
+    workload = work.VISUALIZATION
     implementations = (AccurateBoundingBoxes, FastBoundingBoxes)
     prunable = True
     metadata = {

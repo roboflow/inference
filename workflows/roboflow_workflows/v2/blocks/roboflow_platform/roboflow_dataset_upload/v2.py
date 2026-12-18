@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from functools import partial
 from typing import Any, Dict, List, Literal, Optional, Protocol, Tuple, Union
 from pydantic import AliasChoices, Field, StrictBool
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.platform import PlatformUnavailableError
 from roboflow_workflows.v2.blocks.roboflow_platform.asset_library_attributes.v1 import _per_row
 from roboflow_workflows.v2.blocks.roboflow_platform.ports import api_key_for_dispatch
@@ -130,6 +131,7 @@ class DatasetUploadBlock(Block):
     """
 
     type = "roboflow_core/roboflow_dataset_upload@v2"
+    workload = work.IMAGE_REQUEST
     aliases = ("RoboflowDatasetUpload",)
     metadata = {
         "name": "Roboflow Dataset Upload",
@@ -243,17 +245,14 @@ class DatasetUploadBlock(Block):
     def discover_dependent_resources(
         cls, params: BlockParams
     ) -> List[DependentResource]:
-        """Declare the literal target project.
+        """Declare the target project, preserving unresolved selectors.
 
         Args:
             params: Validated step parameters.
 
         Returns:
-            A Roboflow project dependency, or none for a dynamic selector.
+            A Roboflow project dependency.
         """
-        if params.target_project.startswith("$"):
-            return []
-
         return [
             DependentResource(
                 resource_type="roboflow_platform_project",

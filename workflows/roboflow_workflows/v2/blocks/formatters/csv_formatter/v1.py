@@ -34,6 +34,7 @@ from pydantic import (
     ValidationInfo,
     field_validator,
 )
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.formatters._shared.values import WallClock
 from roboflow_workflows.v2.blocks.query import (
     CompiledOperations,
@@ -69,6 +70,7 @@ class CsvFormatterBlock(Block):
     """
 
     type = BLOCK_TYPE
+    workload = work.DATA_TRANSFORMATION
     metadata = {
         "name": "CSV Formatter",
         "port_of": "roboflow_core/csv_formatter@v1",

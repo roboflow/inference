@@ -215,6 +215,7 @@ def test_unions_keep_every_reason_and_inventory_only_literal_resources(
     assert set(report.operations.items) == {
         WorkOperation.MODEL_INFERENCE,
         WorkOperation.CUSTOM_PYTHON,
+        WorkOperation.FLOW_CONTROL,
     }
     assert report.operations.complete is False
     assert report.restrictions.complete is False

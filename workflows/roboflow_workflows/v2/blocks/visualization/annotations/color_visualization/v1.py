@@ -21,6 +21,7 @@ not upscaled.
 from typing import Any, Dict, List, Literal
 import torch
 from pydantic import Field, StrictInt, model_validator
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.visualization.annotations.base import (
     annotated,
     canvas_of,
@@ -67,6 +68,7 @@ class ColorVisualizationBlock(Block):
     """
 
     type = "roboflow_core/color_visualization@v1"
+    workload = work.VISUALIZATION
     prunable = True
     metadata = {
         "name": "Color Visualization",

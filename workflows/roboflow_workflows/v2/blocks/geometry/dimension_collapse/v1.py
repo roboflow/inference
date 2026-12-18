@@ -17,6 +17,7 @@ padded; ``roboflow_core/dynamic_crop@v1`` therefore emits a ``None`` slot per em
 
 from typing import Any, Dict, Optional
 from pydantic import Field
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.data.batch import Batch
 from roboflow_workflows.v2.data.kinds import LIST_OF_VALUES_KIND
 from roboflow_workflows.v2.engine.declaration import (
@@ -37,6 +38,7 @@ class DimensionCollapseBlock(Block):
     """
 
     type = "roboflow_core/dimension_collapse@v1"
+    workload = work.DATA_TRANSFORMATION
     accepts_empty = True
     outputs = {
         "output": Output(

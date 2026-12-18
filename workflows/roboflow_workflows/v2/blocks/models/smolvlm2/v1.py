@@ -10,6 +10,7 @@ import uuid
 from typing import Any, Dict, List, Mapping, Optional, Union
 
 from pydantic import Field, StrictInt, StrictStr, field_validator
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.models._local_vlm import per_row
 from roboflow_workflows.v2.blocks.models._shared.vlm import (
     DEFAULT_PROMPT,
@@ -40,6 +41,7 @@ class SmolVLM2Block(Block):
     """Ask SmolVLM2 a question about each image; it has no system prompt."""
 
     type = "roboflow_core/smolvlm2@v1"
+    workload = work.MODEL_INFERENCE
     metadata = {"name": "SmolVLM2", "port_of": "roboflow_core/smolvlm2@v1"}
     outputs = {
         "parsed_output": Output(

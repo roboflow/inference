@@ -50,6 +50,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import cv2
 import numpy as np
 from pydantic import Field, StrictBool, StrictFloat, StrictInt
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.geometry._masks import (
     Window,
     mask_windows,
@@ -88,6 +89,7 @@ class DynamicZoneBlock(Block):
     """
 
     type = "roboflow_core/dynamic_zone@v1"
+    workload = work.DETECTION_PROCESSING
     metadata = {
         "name": "Dynamic Zone",
         "port_of": "roboflow_core/dynamic_zone@v1",

@@ -45,6 +45,7 @@ from roboflow_workflows.execution_engine.entities.workload import (
     Severity,
     WorkOperation,
 )
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.query.detections import boxes_of, select_rows
 from roboflow_workflows.v2.data.frames import root_placement_from_metadata
 from roboflow_workflows.v2.data.kinds import (
@@ -995,6 +996,7 @@ class OnvifTrackingBlock(Block):
     """
 
     type = "roboflow_core/onvif_sink@v1"
+    workload = work.EXTERNAL_REQUEST
     metadata = {
         "name": "PTZ Tracking (ONVIF)",
         "section": "industrial",

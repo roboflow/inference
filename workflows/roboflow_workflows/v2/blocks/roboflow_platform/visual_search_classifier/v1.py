@@ -6,6 +6,7 @@ Canonical type: ``roboflow_core/visual_search_classifier@v1``.
 import uuid
 from typing import Annotated, Any, Dict, List, Optional, Union
 from pydantic import Field
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.platform import PlatformUnavailableError
 from roboflow_workflows.v2.blocks.roboflow_platform.ports import (
     OFFLINE_VISUAL_SEARCH_PORT,
@@ -59,6 +60,7 @@ class VisualSearchClassifierBlock(Block):
     """
 
     type = "roboflow_core/visual_search_classifier@v1"
+    workload = work.IMAGE_REQUEST
     metadata = {
         "name": "Roboflow Visual Search Classifier",
         "port_of": "roboflow_core/visual_search_classifier@v1",

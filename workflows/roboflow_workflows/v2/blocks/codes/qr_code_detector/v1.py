@@ -6,6 +6,7 @@ Canonical type: ``roboflow_core/qr_code_detector@v1``.
 from typing import Any, Dict
 import zxingcpp
 from pydantic import Field
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.codes._shared.detectors import (
     _zxing_corners,
     code_detections,
@@ -24,6 +25,7 @@ class QRCodeDetectorBlock(Block):
     """
 
     type = "roboflow_core/qr_code_detector@v1"
+    workload = work.IMAGE_ANALYSIS
     prunable = True
     metadata = {
         "name": "QR Code Detection",

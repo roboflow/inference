@@ -26,6 +26,7 @@ from roboflow_workflows.execution_engine.constants import (
     DETECTION_ID_KEY,
     PARENT_ID_KEY,
 )
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.geometry._rows import without_host_mirrors
 from roboflow_workflows.v2.data.errors import ContractError
 from roboflow_workflows.v2.data.frames import frame_of
@@ -54,6 +55,7 @@ class DetectionOffsetBlock(Block):
     """
 
     type = "roboflow_core/detection_offset@v1"
+    workload = work.DETECTION_PROCESSING
     outputs = {
         "predictions": Output(
             *PREDICTION_KINDS,

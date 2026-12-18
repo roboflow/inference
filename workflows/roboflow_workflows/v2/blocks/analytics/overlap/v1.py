@@ -39,6 +39,7 @@ Differences from V1:
 from typing import Any, Dict, List, Literal
 import torch
 from pydantic import Field, StrictStr
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.query.detections import boxes_of, select_rows
 from roboflow_workflows.v2.data.kinds import STRING_KIND
 from roboflow_workflows.v2.data.masks import INSTANCE_SEGMENTATION_VIEW_KIND
@@ -83,6 +84,7 @@ class OverlapFilterBlock(Block):
     """
 
     type = "roboflow_core/overlap@v1"
+    workload = work.DETECTION_MATCHING
     prunable = True
     metadata = {
         "name": "Overlap Filter",

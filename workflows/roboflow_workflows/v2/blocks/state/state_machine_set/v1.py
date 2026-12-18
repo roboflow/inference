@@ -15,6 +15,7 @@ not a ``from`` state) are normal results with ``applied=False``.
 
 from typing import Any, Dict
 from pydantic import Field, StrictStr
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.data.kinds import BOOLEAN_KIND, STRING_KIND
 from roboflow_workflows.v2.engine.context import get_execution_context
 from roboflow_workflows.v2.engine.declaration import (
@@ -31,6 +32,7 @@ class StateMachineSetBlock(Block):
     """Move a state machine to a handler-selected state."""
 
     type = "roboflow_core/state_machine_set@v1"
+    workload = work.FLOW_CONTROL_AND_CACHE_WRITE
     outputs = {
         "state": Output(STRING_KIND, description="Machine state after the attempt."),
         "applied": Output(

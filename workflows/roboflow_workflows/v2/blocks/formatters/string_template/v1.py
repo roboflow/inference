@@ -27,6 +27,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.query import (
     CompiledOperations,
     Operation,
@@ -57,6 +58,7 @@ class StringTemplateBlock(Block):
     """
 
     type = BLOCK_TYPE
+    workload = work.DATA_TRANSFORMATION
     metadata = {
         "name": "String Template",
         "port_of": "roboflow_core/string_template@v1",

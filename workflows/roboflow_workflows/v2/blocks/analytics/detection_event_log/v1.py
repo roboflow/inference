@@ -60,6 +60,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 from pydantic import Field, StrictFloat, StrictInt
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.query.detections import boxes_of
 from roboflow_workflows.v2.blocks.tracking.byte_tracker.v3 import TrackerCapacityError
 from roboflow_workflows.v2.data.image import ImageData
@@ -129,6 +130,7 @@ class DetectionEventLogBlock(Block):
     """
 
     type = "roboflow_core/detection_event_log@v1"
+    workload = work.TEMPORAL_DETECTIONS
     metadata = {
         "name": "Detection Event Log",
         "port_of": "roboflow_core/detection_event_log@v1",

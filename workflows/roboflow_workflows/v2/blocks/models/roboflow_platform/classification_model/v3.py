@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Mapping, Optional, Union
 
 from inference_models.models.base.classification import ClassificationPrediction
 from pydantic import Field, StrictStr, field_validator
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.models._shared.classification import (
     PREDICTION_TYPE,
     classification_result,
@@ -47,6 +48,7 @@ class ClassificationBlock(Block):
     """
 
     type = "roboflow_core/roboflow_classification_model@v3"
+    workload = work.MODEL_INFERENCE
     outputs = {
         "predictions": Output(
             CLASSIFICATION_PREDICTION_KIND,

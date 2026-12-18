@@ -48,6 +48,7 @@ without per-row names, and mixed masks are encoded to RLE on the host.
 from typing import Any, Dict, List, Optional, Tuple
 import torch
 from pydantic import Field
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.query.detections import (
     CLASS_NAME_KEY,
     CLASS_NAMES_KEY,
@@ -100,6 +101,7 @@ class DetectionsCombineBlock(Block):
     """
 
     type = BLOCK_TYPE
+    workload = work.DETECTION_PROCESSING
     metadata = {
         "name": "Detections Combine",
         "port_of": "roboflow_core/detections_combine@v1",

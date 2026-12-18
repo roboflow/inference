@@ -38,6 +38,7 @@ import numpy as np
 import torch
 from pycocotools import mask as mask_utils
 from pydantic import Field, StrictFloat, StrictInt
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.geometry.frames import (
     offset_between,
     translate_prediction,
@@ -96,6 +97,7 @@ class DetectionsStitchBlock(Block):
     """
 
     type = "roboflow_core/detections_stitch@v1"
+    workload = work.DETECTION_PROCESSING
     accepts_empty = True
     outputs = {
         "predictions": Output(

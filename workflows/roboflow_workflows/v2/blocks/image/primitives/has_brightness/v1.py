@@ -6,6 +6,7 @@ Canonical type: ``roboflow_core/has_brightness@v1``.
 from typing import Any, Dict
 import torch
 from pydantic import Field, StrictFloat
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
 from roboflow_workflows.v2.data.kinds import BOOLEAN_KIND, FLOAT_KIND
@@ -21,6 +22,7 @@ class HasBrightnessBlock(Block):
     """
 
     type = "roboflow_core/has_brightness@v1"
+    workload = work.IMAGE_ANALYSIS
     outputs = {"keep": Output(BOOLEAN_KIND, source="image")}
 
     class Params(BlockParams):

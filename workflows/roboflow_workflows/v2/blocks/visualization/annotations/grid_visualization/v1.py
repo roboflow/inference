@@ -29,6 +29,7 @@ import math
 from typing import Any, Dict, List, Optional
 import torch
 from pydantic import Field, StrictInt, field_validator, model_validator
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.visualization.annotations.params import (
     check_literals,
     checked_int,
@@ -48,6 +49,7 @@ class GridVisualizationBlock(Block):
     """
 
     type = "roboflow_core/grid_visualization@v1"
+    workload = work.COMPOSITE_VISUALIZATION
     prunable = True
     metadata = {
         "name": "Grid Visualization",

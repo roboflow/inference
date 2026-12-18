@@ -37,6 +37,7 @@ import cv2
 import numpy as np
 import torch
 from pydantic import AliasChoices, Field, StrictInt
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.image._resample import (
     compute_dtype,
     new_root_image,
@@ -73,6 +74,7 @@ class AutoRotateOnEdgesBlock(Block):
     """
 
     type = "roboflow_core/auto_rotate_on_edges@v1"
+    workload = work.IMAGE_ANALYSIS_AND_IMAGE_TRANSFORM
     outputs = {
         "image": Output(
             IMAGE_KIND,

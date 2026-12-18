@@ -43,6 +43,7 @@ import cv2
 import numpy as np
 import torch
 from pydantic import Field, StrictInt
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
 from roboflow_workflows.v2.data.kinds import INTEGER_KIND
@@ -170,6 +171,7 @@ class BackgroundSubtractionBlock(Block):
     """
 
     type = "roboflow_core/background_subtraction@v1"
+    workload = work.MOTION_ANALYSIS
     metadata = {
         "name": "Background Subtraction",
         "port_of": "roboflow_core/background_subtraction@v1",

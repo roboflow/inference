@@ -94,6 +94,8 @@ from pydantic import (
 from pydantic.fields import FieldInfo
 from roboflow_workflows.execution_engine.entities.workload import (
     Discovery,
+    RuntimeRestriction,
+    WorkOperation,
     declaration_failed_problem,
     declaration_unavailable_problem,
     normalize_declaration,
@@ -594,6 +596,22 @@ class DependentResource(BaseModel):
         default_factory=dict,
         description="Additional JSON-friendly facts about the resource.",
     )
+
+
+@dataclass(frozen=True)
+class StaticWorkload:
+    """Explicit defaults for blocks with known work and no other dependencies.
+
+    Args:
+        operations: Categories of work the block can perform.
+        restrictions: Portable runtime caveats for the block.
+
+    A parameter-dependent hook overrides only its own domain. Blocks without
+    a declaration or hook continue to report that domain as unknown.
+    """
+
+    operations: Tuple[WorkOperation, ...]
+    restrictions: Tuple[RuntimeRestriction, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1272,6 +1290,7 @@ class Block(ExecutionContextReader):
             ``mutates`` or ``retains_inputs`` or (outside control blocks) no
             outputs cannot be prunable.
         engine_compatibility: PEP 440 specifier, e.g. ``">=2.0,<3"``.
+        workload: Optional static declaration, overridden by discovery hooks.
         metadata: Free-form UI and catalogue metadata.
         implementations: ``Implementation`` classes in preference order. A
             block listing them is only the logical contract: it declares no
@@ -1319,6 +1338,7 @@ class Block(ExecutionContextReader):
     """
 
     type: ClassVar[str]
+    workload: ClassVar[Optional[StaticWorkload]] = None
     aliases: ClassVar[Tuple[str, ...]] = ()
     Params: ClassVar[Type[BlockParams]] = BlockParams
     outputs: ClassVar[Mapping[str, Output]] = MappingProxyType({})
@@ -1377,6 +1397,9 @@ class Block(ExecutionContextReader):
         Returns:
             ``None``, a complete list or a ``Discovery``.
         """
+        if cls.workload is not None:
+            return []
+
         return None
 
     @classmethod
@@ -1391,6 +1414,9 @@ class Block(ExecutionContextReader):
         Returns:
             ``None``, a complete list of ``WorkOperation`` or a ``Discovery``.
         """
+        if cls.workload is not None:
+            return list(cls.workload.operations)
+
         return None
 
     @classmethod
@@ -1403,6 +1429,9 @@ class Block(ExecutionContextReader):
         Returns:
             ``None``, a complete list of ``RuntimeRestriction`` or a ``Discovery``.
         """
+        if cls.workload is not None:
+            return list(cls.workload.restrictions)
+
         return None
 
     def run(self, **kwargs: Any) -> Any:

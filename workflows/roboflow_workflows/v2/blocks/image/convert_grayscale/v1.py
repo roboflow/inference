@@ -19,6 +19,7 @@ unchanged, and this port does that: it returns the input image itself.
 from typing import Any, Dict
 import torch
 from pydantic import Field
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
 from roboflow_workflows.v2.engine.declaration import Block, BlockParams, Output, Ref
@@ -42,6 +43,7 @@ class ConvertGrayscaleBlock(Block):
     """
 
     type = "roboflow_core/convert_grayscale@v1"
+    workload = work.IMAGE_FILTERING
     outputs = {
         "image": Output(
             IMAGE_KIND,

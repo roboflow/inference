@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Tuple, Union
 
 import torch
 from pydantic import Field, StrictStr, field_validator
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.models.cache import ModelCache, ModelRequest
 from roboflow_workflows.v2.blocks.models.common import (
     model_request,
@@ -173,6 +174,7 @@ class DepthEstimationBlock(Block):
     """
 
     type = "roboflow_core/depth_estimation@v1"
+    workload = work.MODEL_INFERENCE
     outputs = {
         "normalized_depth": Output(
             TENSOR_KIND,

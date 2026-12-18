@@ -5,6 +5,7 @@ Canonical type: ``roboflow_core/detections_transformation@v1``.
 
 from typing import Any, Dict, List, Optional, Tuple
 from pydantic import Field, model_validator
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.query import CompiledOperations, Operation
 from roboflow_workflows.v2.blocks.transforms._shared.operations_chain import (
     OPERATIONS_EXAMPLE,
@@ -26,6 +27,7 @@ class DetectionsTransformationBlock(Block):
     """
 
     type = "roboflow_core/detections_transformation@v1"
+    workload = work.DETECTION_QUERY
     metadata = {
         "name": "Detections Transformation",
         "port_of": "roboflow_core/detections_transformation@v1",

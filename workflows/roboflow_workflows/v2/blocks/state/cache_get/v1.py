@@ -5,6 +5,7 @@ Canonical type: ``roboflow_core/cache_get@v1``.
 
 from typing import Any, Dict, Literal
 from pydantic import Field, StrictStr
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.state._shared.object_cache import (
     DEFAULT_SOURCE,
     GLOBAL_NAMESPACE,
@@ -27,6 +28,7 @@ class CacheGetBlock(Block):
     """
 
     type = "roboflow_core/cache_get@v1"
+    workload = work.CACHE_READ
     metadata = {
         "name": "Cache Get",
         "port_of": "roboflow_core/cache_get@v1",

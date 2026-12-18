@@ -26,6 +26,7 @@ from pydantic import (
     StrictStr,
     field_validator,
 )
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.models.cache import ModelCache, ModelRequest
 from roboflow_workflows.v2.blocks.models.common import (
     DEFAULT_IOU_THRESHOLD,
@@ -293,6 +294,7 @@ class InstanceSegmentationBlock(Block):
     """
 
     type = BLOCK_TYPE
+    workload = work.MODEL_INFERENCE
     implementations = (CompactMasks, DenseMasks)
 
     outputs = {

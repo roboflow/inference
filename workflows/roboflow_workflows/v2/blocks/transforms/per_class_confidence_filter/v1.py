@@ -17,6 +17,7 @@ import math
 from typing import Any, Dict, Mapping
 import torch
 from pydantic import Field, StrictFloat, StrictInt, field_validator
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.query.detections import (
     DetectionTable,
     boxes_of,
@@ -42,6 +43,7 @@ class PerClassConfidenceFilterBlock(Block):
     """
 
     type = "roboflow_core/per_class_confidence_filter@v1"
+    workload = work.DETECTION_PROCESSING
     metadata = {
         "name": "Per-Class Confidence Filter",
         "port_of": "roboflow_core/per_class_confidence_filter@v1",

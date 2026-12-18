@@ -60,6 +60,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import torch
 from pydantic import Field, StrictInt
 from roboflow_workflows.execution_engine.constants import DETECTION_ID_KEY
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.geometry._rows import without_host_mirrors
 from roboflow_workflows.v2.data.batch import Batch
 from roboflow_workflows.v2.data.errors import ContractError
@@ -120,6 +121,7 @@ class DetectionsClassesReplacementBlock(Block):
     """
 
     type = "roboflow_core/detections_classes_replacement@v1"
+    workload = work.DETECTION_PROCESSING
     accepts_empty = True
     outputs = {
         "predictions": Output(

@@ -7,6 +7,7 @@ Port of V1 ``roboflow_core/clip@v1``. Text embeddings are cached per step
 from typing import Any, Dict, List, Mapping, Optional, Union
 
 from pydantic import Field, StrictStr, field_validator
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.models._shared.embeddings import (
     DEFAULT_CLIP_MODEL_ID,
     TASK_TYPE,
@@ -42,6 +43,7 @@ class ClipEmbeddingBlock(Block):
     """
 
     type = "roboflow_core/clip@v1"
+    workload = work.MODEL_INFERENCE
     metadata = {
         "name": "CLIP Embedding Model",
         "port_of": "roboflow_core/clip@v1",

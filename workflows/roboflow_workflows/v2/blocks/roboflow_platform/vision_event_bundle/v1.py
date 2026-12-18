@@ -5,6 +5,7 @@ Canonical type: ``roboflow_core/vision_event_bundle@v1``.
 
 from typing import Any, Dict, Literal, Optional, Union
 from pydantic import Field, StrictBool
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.roboflow_platform._shared import vision_events
 from roboflow_workflows.v2.blocks.roboflow_platform._shared.vision_events import (
     EventBundle,
@@ -56,6 +57,7 @@ class VisionEventBundleBlock(Block):
     """
 
     type = "roboflow_core/vision_event_bundle@v1"
+    workload = work.EVENT_BUNDLE
     aliases = ("VisionEventBundle",)
     outputs = {
         "error_status": Output(

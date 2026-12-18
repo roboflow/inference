@@ -5,6 +5,7 @@ Canonical type: ``roboflow_core/expression@v1``.
 
 from typing import Any, Dict, List, Optional, Tuple
 from pydantic import Field, ValidationInfo, field_validator
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.formatters._shared.properties import (
     PROPERTY_OPERATIONS_EXAMPLE,
     CasesDefinition,
@@ -53,6 +54,7 @@ class ExpressionBlock(Block):
     """
 
     type = "roboflow_core/expression@v1"
+    workload = work.EXPRESSION_EVALUATION
     metadata = {
         "name": "Expression",
         "port_of": "roboflow_core/expression@v1",

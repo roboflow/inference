@@ -49,6 +49,7 @@ some row lacks its own text, the ``N`` class ids. Inputs are never modified.
 from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple
 import numpy as np
 from pydantic import Field, StrictInt
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.data.kinds import FLOAT_KIND, INTEGER_KIND, STRING_KIND
 from roboflow_workflows.v2.data.prediction_ops import class_names_by_id, row_class_name
 from roboflow_workflows.v2.data.predictions import OBJECT_DETECTION_PREDICTION_KIND
@@ -87,6 +88,7 @@ class StitchOCRDetectionsBlock(Block):
     """
 
     type = "roboflow_core/stitch_ocr_detections@v2"
+    workload = work.STITCH_TEXT
     prunable = True
     metadata = {
         "name": "Stitch OCR Detections",

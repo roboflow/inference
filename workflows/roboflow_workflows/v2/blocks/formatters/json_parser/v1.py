@@ -23,6 +23,7 @@ import json
 import re
 from typing import Any, Dict, List, Mapping, Tuple, Union
 from pydantic import Field, field_validator
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.data.kinds import BOOLEAN_KIND, STRING_KIND
 from roboflow_workflows.v2.engine.declaration import (
     Block,
@@ -50,6 +51,7 @@ class JsonParserBlock(Block):
     """
 
     type = "roboflow_core/json_parser@v1"
+    workload = work.DATA_TRANSFORMATION
     metadata = {
         "name": "JSON Parser",
         "port_of": "roboflow_core/json_parser@v1",

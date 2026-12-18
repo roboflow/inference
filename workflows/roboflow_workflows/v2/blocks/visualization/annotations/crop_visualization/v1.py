@@ -26,6 +26,7 @@ from typing import Any, Dict, List, Literal, NamedTuple, Optional, Tuple
 import cv2
 import torch
 from pydantic import Field, StrictInt, model_validator
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.visualization.annotations.anchors import (
     CENTER_OF_MASS,
     box_anchors,
@@ -100,6 +101,7 @@ class CropVisualizationBlock(Block):
     """
 
     type = "roboflow_core/crop_visualization@v1"
+    workload = work.COMPOSITE_VISUALIZATION
     prunable = True
     metadata = {
         "name": "Crop Visualization",

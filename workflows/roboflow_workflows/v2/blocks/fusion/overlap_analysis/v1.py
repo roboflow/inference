@@ -17,6 +17,7 @@ import supervision as sv
 import torch
 from inference_models.models.base.instance_segmentation import InstanceDetections
 from pydantic import Field
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.fusion.pairwise import box_iou_between
 from roboflow_workflows.v2.data.kinds import FLOAT_KIND, Kind
 from roboflow_workflows.v2.data.masks.grid import (
@@ -101,6 +102,7 @@ class OverlapAnalysisBlock(Block):
     """
 
     type = "roboflow_core/overlap_analysis@v1"
+    workload = work.DETECTION_MATCHING
     aliases = ("OverlapAnalysis",)
     prunable = True
     metadata = {

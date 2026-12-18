@@ -69,6 +69,7 @@ import numpy as np
 import torch
 from pycocotools import mask as mask_utils
 from pydantic import Field
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.fusion.pairwise import box_iou_between
 from roboflow_workflows.v2.blocks.geometry._rows import without_host_mirrors
 from roboflow_workflows.v2.blocks.geometry.mask_inputs import (
@@ -197,6 +198,7 @@ class DetectionsListRollUpBlock(Block):
     """
 
     type = "roboflow_core/detections_list_rollup@v1"
+    workload = work.DETECTION_PROCESSING
     aliases = ("DetectionsListRollUp",)
     prunable = True
     metadata = {

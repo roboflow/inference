@@ -71,6 +71,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.query import (
     CompiledCondition,
     StatementGroup,
@@ -132,6 +133,7 @@ class ContinueIfQueryBlock(Block):
     """
 
     type = "roboflow_core/continue_if@v1"
+    workload = work.CONDITIONAL_CONTROL
     metadata = {
         "name": "Continue If (condition)",
         "port_of": "roboflow_core/continue_if@v1",

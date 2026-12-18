@@ -30,6 +30,7 @@ import uuid
 from typing import Any, Dict, List, Literal, Mapping, Optional, Union
 
 from pydantic import Field, StrictInt, StrictStr, field_validator, model_validator
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.models._local_vlm import per_row
 from roboflow_workflows.v2.blocks.models._shared.vlm import single_text_answer
 from roboflow_workflows.v2.blocks.models.cache import ModelCache
@@ -75,6 +76,7 @@ class GlmOcrBlock(Block):
     """Recognize text, a table or a formula in each image with GLM-OCR."""
 
     type = "roboflow_core/glm_ocr@v1"
+    workload = work.MODEL_INFERENCE
     metadata = {"name": "GLM-OCR", "port_of": "roboflow_core/glm_ocr@v1"}
     outputs = {
         "parsed_output": Output(

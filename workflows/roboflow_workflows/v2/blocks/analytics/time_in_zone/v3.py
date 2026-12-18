@@ -74,6 +74,7 @@ from dataclasses import replace
 from typing import Any, Dict, List, Literal
 import torch
 from pydantic import Field, StrictBool, StrictInt, field_validator
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.analytics import zones
 from roboflow_workflows.v2.blocks.query.detections import (
     boxes_of,
@@ -144,6 +145,7 @@ class TimeInZoneBlock(Block):
     """
 
     type = "roboflow_core/time_in_zone@v3"
+    workload = work.TEMPORAL_DETECTIONS
     metadata = {
         "name": "Time in Zone",
         "port_of": "roboflow_core/time_in_zone@v3",

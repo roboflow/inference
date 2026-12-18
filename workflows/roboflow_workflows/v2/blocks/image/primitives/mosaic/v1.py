@@ -7,6 +7,7 @@ import math
 from typing import Any, Dict, Optional
 import torch
 from pydantic import Field, StrictInt
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.data.batch import Batch
 from roboflow_workflows.v2.data.image import CompositeSource, ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
@@ -60,6 +61,7 @@ class MosaicBlock(Block):
     """
 
     type = "roboflow_core/mosaic@v1"
+    workload = work.IMAGE_COMPOSITION
     outputs = {
         "image": Output(
             IMAGE_KIND,

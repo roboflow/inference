@@ -44,6 +44,7 @@ import torch
 from inference_models.models.base.instance_segmentation import InstanceDetections
 from pycocotools import mask as mask_utils
 from pydantic import Field, StrictBool, StrictFloat, StrictStr, model_validator
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.models._shared.segment_anything import (
     FOREGROUND,
     PREDICTION_TYPE,
@@ -105,6 +106,7 @@ class SegmentAnything3Block(Block):
     """
 
     type = "roboflow_core/sam3@v3"
+    workload = work.MODEL_INFERENCE
     metadata = {
         "name": "SAM 3",
         "port_of": "roboflow_core/sam3@v3",

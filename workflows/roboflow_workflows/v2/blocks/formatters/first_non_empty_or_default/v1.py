@@ -5,6 +5,7 @@ Canonical type: ``roboflow_core/first_non_empty_or_default@v1``.
 
 from typing import Any, Dict, List, Literal
 from pydantic import Field
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.engine.declaration import Block, BlockParams, Output, Ref
 
 import roboflow_workflows.v2.blocks.formatters._shared.values as _helpers
@@ -18,6 +19,7 @@ class FirstNonEmptyOrDefaultBlock(Block):
     """
 
     type = "roboflow_core/first_non_empty_or_default@v1"
+    workload = work.DATA_TRANSFORMATION
     metadata = {
         "name": "First Non Empty Or Default",
         "port_of": "roboflow_core/first_non_empty_or_default@v1",
