@@ -1,10 +1,9 @@
 """v2 model endpoints — /v2/models/*"""
 
-from __future__ import annotations
-
 import asyncio
 import json
 import logging
+from types import SimpleNamespace
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request, Response
@@ -12,15 +11,24 @@ from fastapi import APIRouter, Depends, Request, Response
 from inference_server.auth import extract_bearer
 from inference_server.dependencies import get_model_manager
 from inference_server.errors import REFUSAL_NO_ROOM, error_response, refusal_headers
-from inference_server.framework.dispatch import handle_model_inference_request
+from inference_server.framework.dispatch import (
+    handle_model_inference_request,
+    model_access_refused_response,
+)
 from inference_server.framework.entities import CommonRequestParams
 from inference_server.framework.model_stat import stat_model_while_checking_auth
 from inference_server.framework.registry import (
     DYNAMIC_MODELS_HANDLERS,
     supported_actions_for,
 )
+from inference_server.hosted.assume_identity import enforce_credits_verification
 from inference_server.middlewares.model_load import record_model_load
 from inference_server.routing import has_capability_marker
+from inference_server.usage.request_hook import (
+    attribute_request_usage,
+    report_request_usage,
+)
+from inference_server.usage.rows import USAGE_SCOPE
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +45,10 @@ def _bearer_token(request: Request) -> str:
     return extract_bearer(request.headers.get("authorization", ""))
 
 
+def _usage_subject(request: Request) -> SimpleNamespace:
+    return SimpleNamespace(model_id=request.query_params.get("model_id") or None)
+
+
 def _unknown_model_response() -> Response:
     return error_response(404, "MODEL_NOT_FOUND", "unknown model_id")
 
@@ -47,12 +59,19 @@ def _unknown_model_response() -> Response:
 
 
 @router.post("/infer")
+@report_request_usage
 async def v2_infer(
     request: Request,
     api_key: str = Depends(_bearer_token),
     mm: Any = Depends(get_model_manager),
+    # The usage hook attributes the row to this and never reads the body.
+    inference_request: SimpleNamespace = Depends(_usage_subject),
 ) -> Response:
     """v2 model inference — structured JSON response with typed predictions."""
+    attribute_request_usage(request, api_key)
+    scope = USAGE_SCOPE.get()
+    if scope is not None:
+        scope.billable = enforce_credits_verification.get()
     dispatched = await handle_model_inference_request(request, mm)
     if dispatched is not None:
         return dispatched
@@ -126,7 +145,13 @@ async def _interface_from_registry(
     except PermissionError as exc:
         logger.warning("Permission error: %s", exc)
         return error_response(401, "UNAUTHORIZED", "invalid api key")
-    except (LookupError, RuntimeError):
+    except LookupError:
+        model_type = None
+    except RuntimeError as exc:
+        refused = model_access_refused_response(exc)
+        if refused is not None:
+            return refused
+
         model_type = None
 
     actions = supported_actions_for(model_type) if model_type else []

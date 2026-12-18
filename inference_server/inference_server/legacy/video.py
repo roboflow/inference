@@ -36,6 +36,7 @@ _VIDEO_OFFLINE_ERROR = "Cannot load a video from URL while OFFLINE_MODE is enabl
 _URL_INPUT_DISABLED_ERROR = (
     "Providing images via URL is not supported in this configuration of `inference`."
 )
+_URL_INVALID_ERROR = "Provided image URL is invalid"
 _URL_DESTINATION_ERROR = "URL points to a network destination that is not allowed."
 _VIDEO_FETCH_ERROR = "Video could not be fetched from the URL."
 _URL_CONTENT_TOO_LARGE_ERROR = "Content is larger than this server accepts."
@@ -140,6 +141,8 @@ def _video_fetch_error(response: Response) -> LegacyHTTPError:
         return image_load_error(_URL_INPUT_DISABLED_ERROR, InvalidImageTypeDeclared)
     if error_code == "URL_DESTINATION_FORBIDDEN":
         return image_load_error(_URL_DESTINATION_ERROR)
+    if error_code == "INVALID_URL":
+        return image_load_error(_URL_INVALID_ERROR)
     if error_code in _URL_FETCH_FAILED_CODES:
         return image_load_error(_VIDEO_FETCH_ERROR)
     if error_code == "URL_CONTENT_TOO_LARGE":
