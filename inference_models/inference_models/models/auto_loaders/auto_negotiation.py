@@ -824,6 +824,11 @@ def onnx_package_matches_runtime_environment(
     onnx_runtime_simple_version = Version(
         f"{runtime_x_ray.onnxruntime_version.major}.{runtime_x_ray.onnxruntime_version.minor}"
     )
+    newest_known_onnx_runtime_version = max(ONNX_RUNTIME_OPSET_COMPATIBILITY)
+    if onnx_runtime_simple_version > newest_known_onnx_runtime_version:
+        # onnxruntime keeps backward compatibility for opsets, so a release newer than the
+        # newest entry of the table supports at least the opset of that entry.
+        onnx_runtime_simple_version = newest_known_onnx_runtime_version
     if onnx_runtime_simple_version not in ONNX_RUNTIME_OPSET_COMPATIBILITY:
         if package_opset <= ONNX_RUNTIME_OPSET_COMPATIBILITY[Version("1.15")]:
             return True, None
