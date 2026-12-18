@@ -1007,12 +1007,18 @@ if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.models.roboflow.action_recognition.v2 import (
         ActionRecognitionModelBlockV2,
     )
+    from roboflow_workflows.core_steps.models.roboflow.action_recognition.v3 import (
+        ActionRecognitionModelBlockV3,
+    )
 else:
     from roboflow_workflows.core_steps.models.roboflow.action_recognition.v1_tensor import (
         ActionRecognitionModelBlockV1,
     )
     from roboflow_workflows.core_steps.models.roboflow.action_recognition.v2_tensor import (
         ActionRecognitionModelBlockV2,
+    )
+    from roboflow_workflows.core_steps.models.roboflow.action_recognition.v3_tensor import (
+        ActionRecognitionModelBlockV3,
     )
 if ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.models.roboflow.object_detection.v1_tensor import (
@@ -1311,6 +1317,15 @@ if not ENABLE_TENSOR_DATA_REPRESENTATION:
 else:
     from roboflow_workflows.core_steps.transformations.dynamic_crop.v2_tensor import (
         DynamicCropBlockV2,
+    )
+
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.transformations.dynamic_crop.v3 import (
+        DynamicCropBlockV3,
+    )
+else:
+    from roboflow_workflows.core_steps.transformations.dynamic_crop.v3_tensor import (
+        DynamicCropBlockV3,
     )
 
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
@@ -1920,6 +1935,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         AbsoluteStaticCropBlockV1,
         DynamicCropBlockV1,
         DynamicCropBlockV2,
+        DynamicCropBlockV3,
         DetectionsFilterBlockV1,
         DetectionOffsetBlockV1,
         PerClassConfidenceFilterBlockV1,
@@ -2130,6 +2146,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         RoboflowMultiLabelClassificationModelBlockV3,
         ActionRecognitionModelBlockV1,
         ActionRecognitionModelBlockV2,
+        ActionRecognitionModelBlockV3,
         RoboflowObjectDetectionModelBlockV2,
         RoboflowObjectDetectionModelBlockV3,
         VLMAsClassifierBlockV2,

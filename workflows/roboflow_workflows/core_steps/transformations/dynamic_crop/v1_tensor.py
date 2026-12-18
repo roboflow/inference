@@ -228,6 +228,7 @@ class BlockManifest(WorkflowBlockManifest):
 
 class DynamicCropBlockV1(WorkflowBlock):
     include_source = False
+    preserve_track_metadata = False
 
     @classmethod
     def get_manifest(cls) -> Type[WorkflowBlockManifest]:
@@ -247,6 +248,7 @@ class DynamicCropBlockV1(WorkflowBlock):
                 mask_opacity=mask_opacity,
                 background_color=background_color,
                 include_source=self.include_source,
+                preserve_track_metadata=self.preserve_track_metadata,
             )
             for image, detections in zip(images, predictions)
         ]
@@ -259,7 +261,26 @@ def crop_image(
     background_color: Union[str, Tuple[int, int, int]],
     detection_id_key: str = DETECTION_ID_KEY,
     include_source: bool = False,
+    *,
+    preserve_track_metadata: bool = False,
 ) -> List[Dict[str, Any]]:
+    """Crop native predictions and translate their geometry into each crop.
+
+    Args:
+        image: Source image and its coordinate lineage.
+        predictions: Native predictions with a box for each requested crop.
+        mask_opacity: Background-removal strength when masks are available.
+        background_color: RGB color used for background removal.
+        detection_id_key: Per-detection identifier used to identify each crop.
+        include_source: Include the source image and original prediction (v2+).
+        preserve_track_metadata: Keep the source video clock per track (v3+).
+
+    Returns:
+        One result per box, with empty outputs for non-intersecting boxes.
+
+    Raises:
+        ValueError: If nonempty detections have no detection identifiers.
+    """
     bbox_detections = _bbox_carrier(predictions)
     if bbox_detections is None or len(bbox_detections) == 0:
         return []
@@ -298,8 +319,13 @@ def crop_image(
         x_max = max(0, min(x_max, image_width))
         y_max = max(0, min(y_max, image_height))
         detection_id = bboxes_metadata[idx][detection_id_key]
-        tracker_id = (bboxes_metadata[idx] or {}).get("tracker_id")
-        video_crop_identifier = _resolve_video_crop_identifier(tracker_id=tracker_id)
+
+        video_crop_identifier = None
+        if preserve_track_metadata:
+            video_crop_identifier = _resolve_video_crop_identifier(
+                bboxes_metadata[idx].get("tracker_id")
+            )
+
         cropped = _crop_region(
             image=image,
             use_tensor=use_tensor,

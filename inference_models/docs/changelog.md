@@ -4,6 +4,9 @@
 
 ### Added
 
+- V-JEPA 2.1 exposes its direct square resize parameters so workflow proxies
+  can prepare frames before buffering with the same transform as local inference.
+
 - The Hugging Face streaming video tracker accepts a single pixel-space XYXY `box` with optional labeled points for the same object, or an exclusive binary `mask` matching the frame.
 - DINOv3 ViT-S/16 (`dinov3/vits16`) pretrained image embedding ONNX packages,
   registered as `("dinov3", "embedding", "onnx")` and served by
