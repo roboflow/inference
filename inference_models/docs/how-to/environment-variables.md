@@ -745,13 +745,28 @@ Default: `35389440` (`8192 * 4320`, full 8K DCI)
 **`INFERENCE_MODELS_RFDETR_TRITON_PREPROC_MAX_SOURCE_DIMENSION`**
 Default: `8192`
 
+**`INFERENCE_MODELS_RFDETR_TRITON_PREPROC_MAX_SOURCE_SHAPES`**
+Default: `4`
+
 These limits bound the pinned-host and CUDA staging buffers used by
-`triton-universal-v1`. A uint8 source exceeding either limit is routed through the
-declared base-preprocessor fallback before shape-sized GPU buffers are allocated.
+`triton-universal-v1`. A uint8 source exceeding the pixel or dimension limit is
+routed through the declared base-preprocessor fallback before shape-sized GPU
+buffers are allocated.
+
+Images in one batch may have different source dimensions, for example frames from
+cameras of different resolutions. The preprocessor keeps one set of staging buffers
+per source shape and reuses it across requests. A uint8 batch stays on
+`triton-universal-v1` while it has at most
+`INFERENCE_MODELS_RFDETR_TRITON_PREPROC_MAX_SOURCE_SHAPES` distinct shapes and those
+shapes together hold at most
+`INFERENCE_MODELS_RFDETR_TRITON_PREPROC_MAX_SOURCE_PIXELS` pixels. Other batches use
+the declared fallback. Setting the shape limit to `1` requires equal source
+dimensions within a batch again.
 
 ```bash
 export INFERENCE_MODELS_RFDETR_TRITON_PREPROC_MAX_SOURCE_PIXELS="35389440"
 export INFERENCE_MODELS_RFDETR_TRITON_PREPROC_MAX_SOURCE_DIMENSION="8192"
+export INFERENCE_MODELS_RFDETR_TRITON_PREPROC_MAX_SOURCE_SHAPES="4"
 ```
 
 **`INFERENCE_MODELS_RFDETR_POSTPROCESSOR`**

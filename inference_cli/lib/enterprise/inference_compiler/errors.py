@@ -81,3 +81,11 @@ class ModelLoadingError(ModelVerificationError):
 
 class ModelInferenceError(ModelVerificationError):
     pass
+
+
+class VerificationConfigError(CLIError):
+    pass
+
+
+class CompilationResultsMismatchError(ModelVerificationError):
+    pass

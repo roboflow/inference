@@ -510,10 +510,7 @@ def _roboflow_api_unavailable() -> WorkflowEnvironmentConfigurationError:
 
 # One shared instance. Stateless; it is what
 # `REGISTERED_INITIALIZERS["platform_client"]` binds and the `__init__` default
-# of every block that takes the port, so a block constructed directly (as 69
-# existing unit-test call sites do: 47 for the Task 9.4 classes, 22 for the
-# Task 9.5 ones) still works while the engine always passes
-# the resolved value explicitly.
+# of every block that takes the port, so a block constructed directly still works.
 OFFLINE_PLATFORM_CLIENT = OfflineRoboflowPlatformClient()
 
 _PLATFORM_BLOCKS_OPERATIONS = (

@@ -37,10 +37,11 @@ concurrently.
 """
 
 import hashlib
+import json
 import os
 import re
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -57,6 +58,7 @@ from inference_models.models.vllm_proxy.adapter_patch import (
     BASE_MODEL_CHECK_MATCH,
     PATCH_REPORT_FILE,
     patch_adapter,
+    patched_report_is_servable,
 )
 from inference_models.models.vllm_proxy.errors import (
     AdapterNotServableError,
@@ -169,17 +171,19 @@ class AdapterManager:
         api_key: Optional[str] = None,
         weights_provider_extra_headers: Optional[Dict[str, str]] = None,
         allow_untrusted_packages: bool = False,
+        model_package_id: Optional[str] = None,
     ) -> str:
         """Resolves `model_id` to the name it is served under in vLLM.
 
         Base model ids return the served base name without registration.
         Fine-tunes are downloaded, patched and registered. Idempotent, with
         a multi-process twist: when the slug is already in the local map and
-        its patched dir is still on disk, the expensive download/patch work
-        is skipped but the cheap `load_lora_adapter` call is ALWAYS
-        re-issued - the per-process map may be stale relative to the shared
-        vLLM engine (another worker's actions, vLLM restarts), and vLLM
-        treats re-registration as success.
+        its patched dir is still on disk with a patch report that matches the
+        current settings, the expensive download/patch work is skipped but
+        the cheap `load_lora_adapter` call is ALWAYS re-issued - the
+        per-process map may be stale relative to the shared vLLM engine
+        (another worker's actions, vLLM restarts), and vLLM treats
+        re-registration as success.
 
         Registry `modelArchitecture` gates pre-download (unsupported families
         are rejected before any artifact download); registry `modelVariant`
@@ -197,6 +201,8 @@ class AdapterManager:
                 fetch.
             allow_untrusted_packages: Whether HF packages from an untrusted
                 source may be selected.
+            model_package_id: When set, only the package with this id is
+                considered.
 
         Returns:
             The served model name (base name or adapter slug).
@@ -226,6 +232,15 @@ class AdapterManager:
                 provider="roboflow",
                 api_key=api_key,
                 weights_provider_extra_headers=weights_provider_extra_headers,
+            )
+        if model_package_id is not None:
+            metadata = replace(
+                metadata,
+                model_packages=[
+                    package
+                    for package in metadata.model_packages
+                    if package.package_id == model_package_id
+                ],
             )
         if (
             not (metadata.model_architecture or "")
@@ -491,10 +506,16 @@ class AdapterManager:
 
     @staticmethod
     def _patched_adapter_ready(patched_dir: Path) -> bool:
-        return patched_dir.is_dir() and all(
+        if not patched_dir.is_dir() or not all(
             (patched_dir / file_name).is_file()
             for file_name in PATCHED_ADAPTER_REQUIRED_FILES
-        )
+        ):
+            return False
+        try:
+            report = json.loads((patched_dir / PATCH_REPORT_FILE).read_text())
+        except (OSError, ValueError):
+            return False
+        return isinstance(report, dict) and patched_report_is_servable(report)
 
     def _load_adapter_into_vllm(
         self, slug: str, model_id: str, patched_dir: str

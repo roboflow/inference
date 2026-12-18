@@ -27,6 +27,7 @@ from inference.core.env import (
     OFFLINE_MODE,
     PRELOAD_API_KEY,
     ROBOFLOW_INTERNAL_SERVICE_SECRET,
+    ROBOFLOW_INTERNAL_SERVICE_SECRET_SECONDARY,
 )
 from inference.core.utils.requests import _redact_credentials
 
@@ -106,7 +107,11 @@ def record_error(error: Exception) -> None:
         return
     span = trace.get_current_span()
     if span and span.is_recording():
-        credentials = (PRELOAD_API_KEY, ROBOFLOW_INTERNAL_SERVICE_SECRET)
+        credentials = (
+            PRELOAD_API_KEY,
+            ROBOFLOW_INTERNAL_SERVICE_SECRET,
+            ROBOFLOW_INTERNAL_SERVICE_SECRET_SECONDARY,
+        )
         reason = _redact_credentials(str(error), credentials=credentials)
         stacktrace = _redact_credentials(
             "".join(

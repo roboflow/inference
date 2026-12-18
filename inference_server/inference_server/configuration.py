@@ -136,8 +136,8 @@ MAX_CONCURRENT_IMAGES_PER_REQUEST = get_integer_from_env(
 # ── URL image inputs (framework/input_parsers/url_fetch.py) ───────────────
 # Destination guarding for ?image=<url>. Env names match the legacy inference
 # package so one deployment configures both the same way.
-# When set, only these hosts may be fetched — and they are trusted, so the
-# non-global address check does not apply to them.
+# When set, only these hosts may be fetched; on the v2 routes they are also
+# trusted, so the non-global address check does not apply to them there.
 WHITELISTED_DESTINATIONS_FOR_URL_INPUT = _host_set(
     os.environ.get("WHITELISTED_DESTINATIONS_FOR_URL_INPUT")
 )
@@ -633,6 +633,10 @@ INFERENCE_HOME = _MODELS_INFERENCE_HOME
 ROBOFLOW_API_EXTRA_HEADERS = os.environ.get("ROBOFLOW_API_EXTRA_HEADERS")
 ROBOFLOW_INTERNAL_SERVICE_NAME = os.environ.get("ROBOFLOW_INTERNAL_SERVICE_NAME")
 ROBOFLOW_INTERNAL_SERVICE_SECRET = os.environ.get("ROBOFLOW_INTERNAL_SERVICE_SECRET")
+# Optional secondary value accepted alongside ROBOFLOW_INTERNAL_SERVICE_SECRET.
+ROBOFLOW_INTERNAL_SERVICE_SECRET_SECONDARY = os.environ.get(
+    "ROBOFLOW_INTERNAL_SERVICE_SECRET_SECONDARY"
+)
 # api_key -> workspace lookups made by the Workflows platform blocks. Same
 # variables and defaults as the legacy server's `get_roboflow_workspace` cache.
 WORKSPACE_CACHE_TTL_S = get_integer_from_env(
@@ -679,6 +683,17 @@ WORKSPACES_WHITELISTED_FOR_LOCAL_DEPLOYMENT = (
     ]
 )
 ROBOFLOW_SERVICE_SECRET = os.environ.get("ROBOFLOW_SERVICE_SECRET")
+# Optional secondary value accepted alongside ROBOFLOW_SERVICE_SECRET.
+ROBOFLOW_SERVICE_SECRET_SECONDARY = os.environ.get("ROBOFLOW_SERVICE_SECRET_SECONDARY")
+if ROBOFLOW_SERVICE_SECRET_SECONDARY and not ROBOFLOW_SERVICE_SECRET:
+    raise ValueError(
+        "ROBOFLOW_SERVICE_SECRET_SECONDARY is set but ROBOFLOW_SERVICE_SECRET is not"
+    )
+if ROBOFLOW_INTERNAL_SERVICE_SECRET_SECONDARY and not ROBOFLOW_INTERNAL_SERVICE_SECRET:
+    raise ValueError(
+        "ROBOFLOW_INTERNAL_SERVICE_SECRET_SECONDARY is set but "
+        "ROBOFLOW_INTERNAL_SERVICE_SECRET is not"
+    )
 TRANSIENT_ROBOFLOW_API_ERRORS = {
     int(entry) for entry in _env_list("TRANSIENT_ROBOFLOW_API_ERRORS")
 }

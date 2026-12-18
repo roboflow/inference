@@ -147,6 +147,9 @@ from inference_models.weights_providers.entities import (
     Quantization,
     RecommendedParameters,
 )
+from inference_models.weights_providers.local_trt_packages import (
+    find_local_trt_packages_installed_after,
+)
 from inference_models.weights_providers.offline_registry import (
     OfflineArtefactVerification,
     OfflineModelStatus,
@@ -248,6 +251,34 @@ def _resolve_effective_api_key(
     ):
         return ROBOFLOW_API_KEY
     return api_key
+
+
+def _restrict_to_requested_package(
+    model_metadata: ModelMetadata, model_package_id: Optional[str]
+) -> Optional[ModelMetadata]:
+    if model_package_id is None:
+        return model_metadata
+    packages = [
+        package
+        for package in model_metadata.model_packages
+        if package.package_id == model_package_id
+    ]
+    if not packages:
+        return None
+    return replace(model_metadata, model_packages=packages)
+
+
+def _vllm_served_package_id(
+    model_metadata: ModelMetadata, allow_untrusted_packages: bool
+) -> str:
+    hf_packages = [
+        package
+        for package in model_metadata.model_packages
+        if package.backend is BackendType.HF
+        and (allow_untrusted_packages or package.trusted_source)
+    ]
+    selected = hf_packages or model_metadata.model_packages
+    return selected[0].package_id if selected else ""
 
 
 def _resolve_vllm_proxy_class(model_metadata: ModelMetadata) -> Optional[type]:
@@ -1736,9 +1767,11 @@ class AutoModel:
                 to honour the `DISABLED_INFERENCE_MODELS_BACKENDS` environment variable.
 
             allow_vllm_proxy: When True and `VLLM_PROXY_ENABLED` is set, models with a
-                registered vLLM proxy are served through it. The model metadata is then
-                fetched before the auto-resolution cache is consulted. Forwarded to
-                dependency models. Default: False.
+                registered vLLM proxy are served through it. The auto-resolution cache
+                is consulted first, under a key distinct from non-proxy loads, so a
+                locally loaded model never shadows the proxy; models actually served
+                through the proxy are not written to it. Forwarded to dependency
+                models. Default: False.
 
             **kwargs: Additional model-specific parameters passed to the model's
                 `from_pretrained()` method. Varies by model type. For image embeddings,
@@ -1917,37 +1950,9 @@ class AutoModel:
             # that still may end up with ambiguous behavior - probably the solution would be
             # to require prefix like file://... to denote the intent of loading model from local
             # drive?
-            prefetched_model_metadata: Optional[ModelMetadata] = None
-            if allow_vllm_proxy and configuration.VLLM_PROXY_ENABLED:
+            vllm_proxy_requested = allow_vllm_proxy and configuration.VLLM_PROXY_ENABLED
+            if vllm_proxy_requested:
                 configuration.validate_vllm_proxy_settings()
-                try:
-                    prefetched_model_metadata = get_model_from_provider(
-                        provider=weights_provider,
-                        model_id=model_id_or_path,
-                        api_key=api_key,
-                        weights_provider_extra_query_params=weights_provider_extra_query_params,
-                        weights_provider_extra_headers=weights_provider_extra_headers,
-                    )
-                except (
-                    UnauthorizedModelAccessError,
-                    ForbiddenModelAccessError,
-                ) as error:
-                    model_access_manager.on_model_access_forbidden(
-                        model_id=model_id_or_path, api_key=api_key
-                    )
-                    raise error
-                vllm_proxy_class = _resolve_vllm_proxy_class(
-                    model_metadata=prefetched_model_metadata
-                )
-                if vllm_proxy_class is not None:
-                    return vllm_proxy_class.from_model_metadata(
-                        model_id=model_id_or_path,
-                        metadata=prefetched_model_metadata,
-                        api_key=api_key,
-                        weights_provider_extra_headers=weights_provider_extra_headers,
-                        allow_untrusted_packages=allow_untrusted_packages,
-                        **model_init_kwargs,
-                    )
             dependency_models_params = dependency_models_params or {}
             if forwarded_kwargs is None:
                 forwarded_kwargs = (
@@ -2012,6 +2017,7 @@ class AutoModel:
                     "weights_provider_extra_query_params": weights_provider_extra_query_params,
                     "weights_provider_extra_headers": weights_provider_extra_headers,
                     "api_key": api_key,
+                    **({"vllm_proxy_requested": True} if vllm_proxy_requested else {}),
                 }
             )
             model_from_access_manager = model_access_manager.retrieve_model_instance(
@@ -2065,16 +2071,13 @@ class AutoModel:
             warm_up_metadata: Optional[ModelMetadata] = None
             if OFFLINE_MODE_WARM_UP and weights_provider == "roboflow":
                 try:
-                    if prefetched_model_metadata is not None:
-                        warm_up_metadata = prefetched_model_metadata
-                    else:
-                        warm_up_metadata = get_model_from_provider(
-                            provider=weights_provider,
-                            model_id=model_id_or_path,
-                            api_key=api_key,
-                            weights_provider_extra_query_params=weights_provider_extra_query_params,
-                            weights_provider_extra_headers=weights_provider_extra_headers,
-                        )
+                    warm_up_metadata = get_model_from_provider(
+                        provider=weights_provider,
+                        model_id=model_id_or_path,
+                        api_key=api_key,
+                        weights_provider_extra_query_params=weights_provider_extra_query_params,
+                        weights_provider_extra_headers=weights_provider_extra_headers,
+                    )
                 except Exception as error:
                     LOGGER.warning(
                         "Warm-up metadata pre-fetch failed for %s (%s); the "
@@ -2103,8 +2106,6 @@ class AutoModel:
             try:
                 if warm_up_metadata is not None:
                     model_metadata = warm_up_metadata
-                elif prefetched_model_metadata is not None:
-                    model_metadata = prefetched_model_metadata
                 else:
                     model_metadata = get_model_from_provider(
                         provider=weights_provider,
@@ -2192,6 +2193,37 @@ class AutoModel:
                     required_capabilities,
                     output_type=model_init_kwargs.get("output_type", "feature_vector"),
                 )
+            if vllm_proxy_requested:
+                vllm_proxy_class = _resolve_vllm_proxy_class(
+                    model_metadata=model_metadata
+                )
+                vllm_metadata = _restrict_to_requested_package(
+                    model_metadata=model_metadata,
+                    model_package_id=model_package_id,
+                )
+                if vllm_proxy_class is not None and vllm_metadata is not None:
+                    vllm_proxy = vllm_proxy_class.from_model_metadata(
+                        model_id=model_id_or_path,
+                        metadata=vllm_metadata,
+                        api_key=api_key,
+                        weights_provider_extra_headers=weights_provider_extra_headers,
+                        allow_untrusted_packages=allow_untrusted_packages,
+                        model_package_id=model_package_id,
+                        **model_init_kwargs,
+                    )
+                    model_access_manager.on_model_loaded(
+                        model=vllm_proxy,
+                        access_identifiers=AccessIdentifiers(
+                            model_id=model_metadata.model_id,
+                            package_id=_vllm_served_package_id(
+                                model_metadata=vllm_metadata,
+                                allow_untrusted_packages=allow_untrusted_packages,
+                            ),
+                            api_key=api_key,
+                        ),
+                        model_storage_path="",
+                    )
+                    return vllm_proxy
             matching_model_packages = negotiate_model_packages(
                 model_architecture=model_metadata.model_architecture,
                 task_type=model_metadata.task_type,
@@ -2356,6 +2388,28 @@ class AutoModel:
         )
 
 
+def _find_local_trt_packages_newer_than_cache_entry(
+    cache_entry: AutoResolutionCacheEntry,
+) -> List[str]:
+    model_ids = {
+        cache_entry.model_id,
+        cache_entry.canonical_model_id,
+        cache_entry.cache_model_id,
+    }
+    entry_timestamp = cache_entry.created_at.timestamp()
+    results = set()
+    for model_id in model_ids:
+        if not model_id:
+            continue
+        results.update(
+            find_local_trt_packages_installed_after(
+                model_id=model_id,
+                timestamp=entry_timestamp,
+            )
+        )
+    return sorted(results)
+
+
 def _verified_auto_cache_package_dir(
     cache_entry: AutoResolutionCacheEntry,
 ) -> Optional[str]:
@@ -2510,6 +2564,22 @@ def attempt_loading_model_with_auto_load_cache(
     if cache_entry.backend_type is None:
         invalidate_cache_entry("cached package backend is missing")
         return None
+    if allow_untrusted_packages:
+        # Local TRT packages are only discovered during full resolution, so an
+        # entry created before a package was installed would hide that package
+        # until the entry expires. Skip the entry and let the resolution run -
+        # its result replaces the entry.
+        newer_local_trt_packages = _find_local_trt_packages_newer_than_cache_entry(
+            cache_entry=cache_entry
+        )
+        if newer_local_trt_packages:
+            LOGGER.info(
+                "Ignoring auto-load cache entry for model %s - local TRT "
+                "package(s) %s were installed after the entry was created.",
+                model_name_or_path,
+                newer_local_trt_packages,
+            )
+            return None
     if not allow_untrusted_packages and cache_entry.trusted_source is not True:
         verbose_info(
             message=(
@@ -2538,16 +2608,15 @@ def attempt_loading_model_with_auto_load_cache(
         return None
     try:
         model_dependencies = cache_entry.model_dependencies or []
-        if model_dependencies and not allow_loading_dependency_models:
+        if (
+            _has_unsupplied_dependency(model_dependencies, preloaded_model_dependencies)
+            and not allow_loading_dependency_models
+        ):
             LOGGER.warning(
                 "Ignoring auto-load cache entry for %s because dependency "
                 "loading is disabled for this request.",
                 model_name_or_path,
             )
-        if (
-            _has_unsupplied_dependency(model_dependencies, preloaded_model_dependencies)
-            and not allow_loading_dependency_models
-        ):
             return None
         package_config = parse_model_config(
             config_path=os.path.join(

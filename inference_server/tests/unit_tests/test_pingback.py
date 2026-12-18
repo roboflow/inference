@@ -24,6 +24,7 @@ from inference_server.framework.entities import (
     ModelHandlerDescription,
     ModelInterfaceDescription,
 )
+from inference_server.framework.model_stat import ModelStat
 from inference_server.framework.registry import _HANDLERS
 from inference_server.legacy.bridge import (
     LegacyModelBridge,
@@ -52,6 +53,11 @@ from tests.unit_tests.legacy.conftest import FakeGateway
 PLANTED_KEY = "planted-secret-key-123"
 PLANTED_URL = "https://gateway.example.test/proxy"
 NOW = 1_700_000_000.0
+
+
+@pytest.fixture(autouse=True)
+def _pingback_off():
+    yield
 
 
 @pytest.fixture(autouse=True)
@@ -762,8 +768,8 @@ async def test_v2_inference_is_not_recorded(clock):
     )
     try:
         with patch(
-            "inference_server.framework.dispatch.stat_model_while_checking_auth",
-            new=AsyncMock(return_value=("pingback-task", "infer")),
+            "inference_server.framework.dispatch.stat_model_details_while_checking_auth",
+            new=AsyncMock(return_value=ModelStat("pingback-task", "infer")),
         ):
             response = await handle_model_inference_request(
                 Request(scope, receive), proxy

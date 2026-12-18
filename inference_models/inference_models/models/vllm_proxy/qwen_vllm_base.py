@@ -152,6 +152,7 @@ class QwenVLLMProxyBase:
         api_key: Optional[str] = None,
         weights_provider_extra_headers: Optional[Dict[str, str]] = None,
         allow_untrusted_packages: bool = False,
+        model_package_id: Optional[str] = None,
         **kwargs,
     ) -> "QwenVLLMProxyBase":
         """Resolves and registers `model_id` with the vLLM sidecar.
@@ -181,6 +182,7 @@ class QwenVLLMProxyBase:
             api_key=api_key,
             weights_provider_extra_headers=weights_provider_extra_headers,
             allow_untrusted_packages=allow_untrusted_packages,
+            model_package_id=model_package_id,
         )
         return cls(
             model_id=model_id,
@@ -189,6 +191,7 @@ class QwenVLLMProxyBase:
             api_key=api_key,
             weights_provider_extra_headers=weights_provider_extra_headers,
             allow_untrusted_packages=allow_untrusted_packages,
+            model_package_id=model_package_id,
         )
 
     def __init__(
@@ -199,8 +202,10 @@ class QwenVLLMProxyBase:
         api_key: Optional[str] = None,
         weights_provider_extra_headers: Optional[Dict[str, str]] = None,
         allow_untrusted_packages: bool = False,
+        model_package_id: Optional[str] = None,
     ):
         self.model_id = model_id
+        self._model_package_id = model_package_id
         self.api_key = api_key
         self._weights_provider_extra_headers = weights_provider_extra_headers
         self._allow_untrusted_packages = allow_untrusted_packages
@@ -362,6 +367,7 @@ class QwenVLLMProxyBase:
                 api_key=self.api_key,
                 weights_provider_extra_headers=self._weights_provider_extra_headers,
                 allow_untrusted_packages=self._allow_untrusted_packages,
+                model_package_id=self._model_package_id,
             )
             response = self._chat_completion(
                 messages=messages,
