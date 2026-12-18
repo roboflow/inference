@@ -4,6 +4,7 @@
 
 ### Added
 
+- The Hugging Face streaming video tracker accepts a single pixel-space XYXY `box` with optional labeled points for the same object, or an exclusive binary `mask` matching the frame.
 - DINOv3 ViT-S/16 (`dinov3/vits16`) pretrained image embedding ONNX packages,
   registered as `("dinov3", "embedding", "onnx")` and served by
   `PretrainedImageEmbeddingOnnx`. The vector is the CLS token of
