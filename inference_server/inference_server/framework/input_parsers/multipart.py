@@ -27,9 +27,15 @@ async def extract_multipart(
 
     Recognized fields:
       - `image` (file part, repeated for batch) — collected into images list
-      - `inputs` (string, JSON object) — merged into extra_params
+      - `inputs` (string, JSON object) — merged into extra_params; text that
+        is not valid JSON is logged and ignored, valid JSON that is not an
+        object returns a 400
       - any other string field — added to extra_params; a repeated field
         becomes a list of its values
+
+    A body that is not valid multipart form data returns a 400, and more
+    `image` parts than the image limit returns the limit error. A body over
+    the size limit raises `PayloadTooLargeError`.
     """
     try:
         form = await request.form()
