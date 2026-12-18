@@ -42,6 +42,8 @@ from inference_server.framework.input_parsers.image_limits import too_many_image
 from inference_server.framework.input_parsers.url_fetch import (
     URL_FETCH_MAX_BYTES,
     DestinationPolicy,
+    _normalise_host,
+    _normalised_hosts,
     fetch_images_from_urls,
 )
 from inference_server.legacy.errors import (
@@ -676,11 +678,14 @@ def _check_url(url: str) -> tuple[Optional[str], Optional[Response]]:
     destination = ".".join(chunk for chunk in chunks if chunk)
     if destination.startswith("[") and destination.endswith("]"):
         destination = destination[1:-1]
+    destination = _normalise_host(destination)
+    if destination is None:
+        return None, _url_refusal(400, _URL_INVALID_ERROR)
     allowed = configuration.WHITELISTED_DESTINATIONS_FOR_URL_INPUT
-    if allowed is not None and destination not in allowed:
+    if allowed is not None and destination not in _normalised_hosts(allowed):
         return None, _url_refusal(403, _URL_WHITELIST_ERROR)
     blocked = configuration.BLACKLISTED_DESTINATIONS_FOR_URL_INPUT
-    if blocked is not None and destination in blocked:
+    if blocked is not None and destination in _normalised_hosts(blocked):
         return None, _url_refusal(403, _URL_BLACKLIST_ERROR)
 
     return prepared_url, None
@@ -702,6 +707,8 @@ def _url_fetch_error(response: Response) -> LegacyHTTPError:
         return _url_input_refused_error()
     if error_code == "URL_DESTINATION_FORBIDDEN":
         return image_load_error(_URL_DESTINATION_ERROR)
+    if error_code == "INVALID_URL":
+        return image_load_error(_URL_INVALID_ERROR)
     if error_code in ("URL_FETCH_FAILED", "URL_FETCH_TIMEOUT"):
         return image_load_error(_URL_FETCH_ERROR)
     return _error_from_response(response)

@@ -24,6 +24,7 @@ from inference_server.framework.entities import (
     ModelHandlerDescription,
     ModelInterfaceDescription,
 )
+from inference_server.framework.model_stat import ModelStat
 from inference_server.framework.registry import _HANDLERS
 from inference_server.hosted import serverless_auth
 from inference_server.hosted.serverless_auth import ServerlessAuthMiddleware
@@ -802,8 +803,8 @@ def _v2_infer(client, model):
     _HANDLERS[("telemetry-task", "infer")] = _v2_handler(model)
     try:
         with patch(
-            "inference_server.framework.dispatch.stat_model_while_checking_auth",
-            new=AsyncMock(return_value=("telemetry-task", "infer")),
+            "inference_server.framework.dispatch.stat_model_details_while_checking_auth",
+            new=AsyncMock(return_value=ModelStat("telemetry-task", "infer")),
         ):
             response = client.post(
                 "/v2/models/infer?model_id=ds/1",
