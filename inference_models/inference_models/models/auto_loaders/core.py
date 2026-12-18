@@ -841,8 +841,13 @@ def _md5_file(path: str) -> str:
 def _materialize_package_artifact_identities(
     package_dir: str,
     declarations: List[dict],
+    verified_blob_paths: Optional[Set[str]] = None,
 ) -> List[dict]:
+    """`verified_blob_paths` are shared blobs this process just downloaded and checked
+    against their MD5 hash; their second MD5 read is skipped, every other check stays.
+    """
     identities = []
+    verified_blobs = {os.path.realpath(path) for path in verified_blob_paths or ()}
     shared_blobs_dir = os.path.abspath(generate_shared_blobs_path())
     if any(
         declaration["storage"] == "shared_blob" for declaration in declarations
@@ -861,7 +866,10 @@ def _materialize_package_artifact_identities(
                 or os.path.islink(expected_blob)
                 or not os.path.isfile(expected_blob)
                 or os.path.realpath(package_path) != os.path.realpath(expected_blob)
-                or _md5_file(path=expected_blob) != md5_hash
+                or (
+                    os.path.realpath(expected_blob) not in verified_blobs
+                    and _md5_file(path=expected_blob) != md5_hash
+                )
             ):
                 raise CorruptedModelPackageError(
                     message=(
@@ -3560,6 +3568,7 @@ def initialize_model(
                 f"us to solve the problem.",
                 help_url="https://inference-models.roboflow.com/errors/model-loading/#corruptedmodelpackageerror",
             )
+    verified_shared_blobs: Set[str] = set()
     if model_package.package_source == PackageSourceType.LOCAL_CACHE:
         model_package_cache_dir = resolve_existing_model_package_cache_path(
             model_id=cache_model_id,
@@ -3637,6 +3646,7 @@ def initialize_model(
                     name_after="md5_hash",
                     on_file_created=on_file_created,
                     on_file_renamed=on_file_renamed,
+                    on_file_verified=verified_shared_blobs.add,
                 )
                 model_specific_files_mapping = download_files_to_directory(
                     target_dir=model_package_cache_dir,
@@ -3674,6 +3684,7 @@ def initialize_model(
         package_artifact_identities = _materialize_package_artifact_identities(
             package_dir=model_package_cache_dir,
             declarations=package_artifact_declarations,
+            verified_blob_paths=verified_shared_blobs,
         )
     config_path = os.path.join(model_package_cache_dir, MODEL_CONFIG_FILE_NAME)
     resolved_files = set(shared_files_mapping.values())
