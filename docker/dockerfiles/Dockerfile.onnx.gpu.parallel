@@ -1,3 +1,24 @@
+# Redis is built from a hash-pinned source tarball, not installed from packages.redis.io:
+# that repo's APT signing key was exposed in Redis's 2026-12-14 CI compromise. The SHA256
+# comes from the official image's pre-incident commit (redis/docker-library-redis ae96fe2,
+# 2026-12-08). `make -C src` builds only the core server; the modules bundled in
+# redis-full are skipped (the entrypoint loads no config, so they were never loaded).
+# Built on the runtime base image so the binaries match its glibc.
+FROM nvcr.io/nvidia/cuda:12.4.1-cudnn-devel-ubuntu22.04 AS redis-build
+ARG REDIS_VERSION=8.12.2
+ARG REDIS_DOWNLOAD_SHA=29541480b7c953f555e18f0405fa3444a4df60e0140fcbfb7064d151b528d29a
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl make gcc libc6-dev \
+    && rm -rf /var/lib/apt/lists/* \
+    && curl -fsSL -o /tmp/redis.tar.gz \
+        "https://github.com/redis/redis/releases/download/${REDIS_VERSION}/redis-full-${REDIS_VERSION}.tar.gz" \
+    && echo "${REDIS_DOWNLOAD_SHA}  /tmp/redis.tar.gz" | sha256sum -c - \
+    && mkdir -p /usr/src/redis \
+    && tar -xzf /tmp/redis.tar.gz -C /usr/src/redis --strip-components=1 \
+    && make -C /usr/src/redis/src -j"$(nproc)" USE_SYSTEMD=no BUILD_TLS=no redis-server redis-cli \
+    && install -m 0755 /usr/src/redis/src/redis-server /usr/src/redis/src/redis-cli /usr/local/bin/ \
+    && redis-server --version
+
 FROM nvcr.io/nvidia/cuda:12.4.1-cudnn-devel-ubuntu22.04 AS base
 
 WORKDIR /app
@@ -55,10 +76,8 @@ RUN pip3 install \
     "setuptools~=84.2.1" \
     && rm -rf ~/.cache/pip
 
-RUN apt-get update && apt-get install -y lsb-release curl gpg
-RUN curl -fsSL https://packages.redis.io/gpg | gpg --dearmor -o /usr/share/keyrings/redis-archive-keyring.gpg
-RUN echo "deb [signed-by=/usr/share/keyrings/redis-archive-keyring.gpg] https://packages.redis.io/deb $(lsb_release -cs) main" | tee /etc/apt/sources.list.d/redis.list
-RUN apt-get update && apt-get install -y redis
+RUN apt-get update && apt-get install -y curl && rm -rf /var/lib/apt/lists/*
+COPY --from=redis-build /usr/local/bin/redis-server /usr/local/bin/redis-cli /usr/local/bin/
 RUN echo net.core.somaxconn=1024 > /etc/sysctl.conf
 
 FROM base

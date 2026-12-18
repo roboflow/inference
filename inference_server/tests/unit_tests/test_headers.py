@@ -1265,6 +1265,7 @@ def test_cors_exposes_legacy_response_headers():
         "X-Workflow-Id",
         "X-Workspace-Id",
         "X-Trace-Id",
+        "X-Inference-Refusal",
         "execution_id",
         "traceparent",
         "tracestate",
