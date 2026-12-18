@@ -16,6 +16,10 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Fixed
+
+- Muse Ember 1.1 in the Meta VLM block (`roboflow_core/meta_vlm@v4`) now calls `meta/muse-ember-1.1`. OpenRouter withdrew the `meta/muse-ember-1.1:free` endpoint on 2026-12-16, so every run of that model failed with a 404, or was refused by the Roboflow managed proxy. The model is now billed at OpenRouter's paid rate.
+
 ## `0.7.0`
 
 Bundled execution engine: `1.21.0`.
