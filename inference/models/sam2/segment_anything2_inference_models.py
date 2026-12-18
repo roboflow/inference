@@ -225,7 +225,9 @@ class InferenceModelsSAM2Adapter(Model):
         """
         loaded_image = self.preproc_image(image)
         if loaded_image is None:
-            raise ValueError("Image must be provided to handle this request.")
+            raise ModelInputError(
+                message="Image must be provided to handle this request."
+            )
         embeddings = self._model.embed_images(
             images=loaded_image, image_hashes=image_id, **kwargs
         )[0]
