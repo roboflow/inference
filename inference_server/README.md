@@ -118,6 +118,19 @@ Settings are also read from a `.env` file in the working directory (in the CPU, 
 | `ENABLE_CUDA_MEMORY_RECLAMATION_WATCHDOG` | `false` | Periodic CUDA cache reclamation daemon |
 | `CUDA_MEMORY_RECLAMATION_WATCHDOG_INTERVAL_SECONDS` | `300` | Reclamation interval |
 
+## Refused model requests
+
+A 503 that refuses a model request can carry an `X-Inference-Refusal` header
+with the reason. The status, body and `Retry-After` do not depend on it.
+
+| Value | Meaning | What to do |
+|-------|---------|------------|
+| `no_room` | No room for the model: every loaded model that could be evicted is busy | Retry later, or send the request to another server |
+| `load_timeout` | The server stopped waiting for the model to load; the load keeps running | Retry on the same server |
+
+A 503 without the header has no reason code; its body may still explain it, as
+it does when the server is at its concurrent request limit.
+
 ## Legacy and Workflows routes
 
 `inference-server` also serves the legacy `roboflow-inference-server` HTTP
@@ -177,7 +190,9 @@ models present in the `inference_models` cache (`INFERENCE_HOME/models-cache`),
 and cached foundation models.
 
 Authentication differs by surface: the `/v2/models` and `/v2/server` routes keep
-Bearer-token auth plus `ENABLE_CONTROL_PLANE_ROUTES` gating; other paths under
+Bearer-token auth plus `ENABLE_CONTROL_PLANE_ROUTES` gating, and their Bearer check
+answers 400 when the request also carries an `api_key` query parameter with a
+different value; other paths under
 `/v2/`, such as those of a project or workspace named `v2`, are legacy routes.
 Legacy routes instead take an API key
 from, in order, the `api_key` query parameter, the `Authorization: Bearer`
@@ -217,6 +232,15 @@ A few legacy behaviours are not (yet) available here:
   generic `embedding` task, including `embed_text`, which they lack. A loaded
   CLIP model also lists `embed_images_with_info`, the model-manager action
   `/infer/embeddings` uses; `/v2/models/infer` does not serve it.
+- With `SAM3_EXEC_MODE=local`, the default, the legacy and Workflows routes
+  serve `sam3/sam3_interactive` and `sam3/sam3_final` from one loaded model,
+  `sam3/sam3_final`; legacy loads each id on its own. Usage rows, `X-Model-Id`
+  and `/model/registry` keep the requested id. With `OFFLINE_MODE`, a cache
+  that holds only `sam3/sam3_interactive` is not used: `/sam3/embed_image` and
+  `/sam3/visual_segment` answer 500 until `sam3/sam3_final` is cached. A
+  `MODELS_AUTO_NEGOTIATION_OVERRIDES` entry for either id applies to both, and
+  different parameters for the two stop startup. The `/v2` routes still load
+  `sam3/sam3_interactive` separately.
 - Native oriented object detection is not served here: `POST
   /infer/oriented_object_detection` is not ported (it is listed in
   `scripts/openapi_allowlist.txt`), `oriented-object-detection` models are not
