@@ -1609,3 +1609,71 @@ def test_fixed_thinking_level_is_adapted_for_the_successor(
     assert post["payload"]["generationConfig"]["thinking_config"] == {
         "thinking_level": "low"
     }
+
+
+HELIUM_MODEL = "gemini-4-helium"
+
+
+def test_helium_is_the_first_listed_model() -> None:
+    assert v8.MODEL_VERSION_IDS[0] == HELIUM_MODEL
+    assert v8.MODEL_VERSION_IDS[1] == "gemini-4-hydrogen"
+    assert v8.MODEL_VERSION_METADATA[HELIUM_MODEL]["name"] == "Gemini 4 Helium"
+    assert HELIUM_MODEL in v8.SELECTABLE_MODEL_VERSIONS
+    assert HELIUM_MODEL in v8.MODELS_SUPPORTING_THINKING_LEVEL
+    assert HELIUM_MODEL not in v8.MODELS_SUPPORTING_NATIVE_CODE_EXECUTION
+
+
+@pytest.mark.parametrize("level", ["low", "medium", "high", "xhigh", "max"])
+def test_helium_accepts_its_thinking_levels(level: str) -> None:
+    manifest = BlockManifest.model_validate(
+        _specification(model_version=HELIUM_MODEL, thinking_level=level)
+    )
+
+    assert manifest.thinking_level == level
+
+
+def test_helium_rejects_minimal_thinking_level() -> None:
+    with pytest.raises(ValidationError):
+        BlockManifest.model_validate(
+            _specification(model_version=HELIUM_MODEL, thinking_level="minimal")
+        )
+
+
+def test_helium_supports_instance_segmentation() -> None:
+    manifest = BlockManifest.model_validate(
+        _specification(
+            task_type="instance-segmentation",
+            prompt=None,
+            classes=["cat"],
+            model_version=HELIUM_MODEL,
+        )
+    )
+    outputs = {output.name: output.kind for output in manifest.get_actual_outputs()}
+    assert outputs["predictions"] == [
+        RLE_INSTANCE_SEGMENTATION_PREDICTION_KIND,
+        INSTANCE_SEGMENTATION_PREDICTION_KIND,
+    ]
+    image = _workflow_image(width=2400, height=1200)
+    with patch(
+        "roboflow_workflows.core_steps.models.foundation.google_gemini.v8"
+        ".execute_gemini_requests",
+        return_value=[],
+    ) as execute:
+        run_gemini_prompting(
+            roboflow_api_key=None,
+            platform_client=None,
+            images=[image.to_inference_format()],
+            task_type="instance-segmentation",
+            prompt=None,
+            output_structure=None,
+            classes=["cat"],
+            google_api_key="key",
+            model_version=HELIUM_MODEL,
+            max_tokens=32768,
+            temperature=0,
+            thinking_level="low",
+            google_code_execution=False,
+            max_concurrent_requests=1,
+        )
+    (prompt,) = execute.call_args.kwargs["gemini_prompts"]
+    assert "response_schema" in prompt["generationConfig"]

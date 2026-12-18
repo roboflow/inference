@@ -16,6 +16,14 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+## `0.8.2`
+
+Bundled execution engine: `1.21.0`.
+
+### Added
+
+- Add Gemini 4 Helium (`gemini-4-helium`) to the Google Gemini blocks (`roboflow_core/google_gemini@v6`, `@v7` and `@v8`) with `low`, `medium`, `high`, `xhigh` and `max` thinking levels and instance segmentation.
+
 ## `0.8.1`
 
 Bundled execution engine: `1.21.0`.
