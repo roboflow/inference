@@ -873,6 +873,11 @@ classification head. Set <code>model_id</code> to one of:</p>
 <td><code>dinov2-cls-token@v1</code></td>
 </tr>
 <tr>
+<td><code>dinov3/vits16</code></td>
+<td>384</td>
+<td><code>dinov3-cls-token@v1</code></td>
+</tr>
+<tr>
 <td><code>siglip2/base-patch16-224</code></td>
 <td>768</td>
 <td><code>siglip2-pooler-output@v1</code></td>
@@ -885,13 +890,14 @@ classification head. Set <code>model_id</code> to one of:</p>
 </tbody>
 </table>
 <p>They need <code>USE_INFERENCE_MODELS=True</code>; set
-<code>CORE_MODEL_PRETRAINED_IMAGE_EMBEDDINGS_ENABLED=False</code> to turn off DINOv2 and
-SigLIP2, and <code>CORE_MODEL_CLIP_ENABLED=False</code> for CLIP. CLIP returns its
+<code>CORE_MODEL_PRETRAINED_IMAGE_EMBEDDINGS_ENABLED=False</code> to turn off DINOv2, DINOv3
+and SigLIP2, and <code>CORE_MODEL_CLIP_ENABLED=False</code> for CLIP. CLIP returns its
 projected image embedding. Vectors are raw model output, not normalised:
 L2-normalise them before cosine similarity. Only <code>feature_vector</code> exists for
 these models; <code>logits</code> returns HTTP 400. Request preprocessing overrides other
 than auto-orientation do not apply, because the model's own preprocessing is
-fixed.</p>
+fixed. DINOv3 is under Meta's <a href="https://github.com/facebookresearch/dinov3/blob/main/LICENSE.md">DINOv3 License</a>,
+which restricts some uses and requires redistributing it under the same terms.</p>
 <p><code>embedding_info.preprocessing</code> reports that preprocessing, and
 <code>embedding_info.space_id</code> identifies the space: it changes whenever the model,
 feature definition, dimension, normalization or preprocessing changes. Compare
