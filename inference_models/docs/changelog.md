@@ -5,6 +5,16 @@
 ### Added
 
 - The Hugging Face streaming video tracker accepts a single pixel-space XYXY `box` with optional labeled points for the same object, or an exclusive binary `mask` matching the frame.
+- DINOv3 ViT-S/16 (`dinov3/vits16`) pretrained image embedding ONNX packages,
+  registered as `("dinov3", "embedding", "onnx")` and served by
+  `PretrainedImageEmbeddingOnnx`. The vector is the CLS token of
+  `last_hidden_state` (`dinov3-cls-token@v1`, 384 values). Preprocessing reads
+  `DINOv3ViTImageProcessor` configs, with or without the `Fast` suffix, and
+  rescales before resizing as that processor does. DINOv3 is under the
+  [DINOv3 License](https://github.com/facebookresearch/dinov3/blob/main/LICENSE.md);
+  a copy ships as `LICENSE.DINOv3.txt`. The graph uses ONNX opset 20, so
+  `AutoModel` loads the registered package only with onnxruntime 1.17 to 1.22,
+  the versions its opset table lists.
 
 ### Fixed
 
