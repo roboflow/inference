@@ -1,6 +1,6 @@
 [project]
 name = "inference-server"
-version = "0.4.4"
+version = "0.5.0"
 description = "FastAPI inference server — direct client for inference-model-manager"
 readme = "README.md"
 requires-python = ">=3.11,<3.15"
