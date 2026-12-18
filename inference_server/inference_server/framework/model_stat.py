@@ -11,6 +11,7 @@ from typing import Any, Callable, Generic, NamedTuple, Optional, TypeVar
 
 import requests
 
+from inference_model_manager.dispatch import discover_actions_by_mro
 from inference_model_manager.pipelines import (
     InvalidPipelineIdError,
     PipelineRequest,
@@ -27,6 +28,10 @@ from inference_models.errors import (
     UnauthorizedModelAccessError,
     UsagePausedModelAccessError,
 )
+from inference_models.models.auto_loaders.models_registry import (
+    REGISTERED_MODELS,
+    RegistryEntry,
+)
 from inference_models.weights_providers.roboflow import (
     LOCAL_API_KEY,
     get_one_page_of_model_metadata,
@@ -37,6 +42,7 @@ from inference_server import configuration, platform_http
 from inference_server.auth import _key_hash
 from inference_server.framework.entities import CommonRequestParams
 from inference_server.framework.fanout import gather_bounded
+from inference_server.framework.registry import DYNAMIC_MODELS_HANDLERS
 from inference_server.hosted.assume_identity import (
     ENFORCE_CREDITS_VERIFICATION_HEADER,
     add_assume_identity_headers,
@@ -60,7 +66,7 @@ class ModelStat(NamedTuple):
 
     Attributes:
         task_type: Registry task type, such as ``object-detection``.
-        default_action: Action run when a request names none.
+        default_action: The task type's default action.
         model_architecture: Registry ``modelArchitecture``; None when unknown.
         model_variant: Registry ``modelVariant``; None when unknown.
         model_latency_ms: Registry ``modelLatencyMs`` when finite and positive;
@@ -116,6 +122,71 @@ _DEFAULT_ACTION_BY_TASK_TYPE: dict[str, str] = {
     "embedding": "embed_images",
     "interactive-instance-segmentation": "embed",
 }
+
+
+def _declared_actions(registered: Any) -> Optional[tuple[str, ...]]:
+    lazy_class = (
+        registered.model_class if isinstance(registered, RegistryEntry) else registered
+    )
+    # Only the class's own config is read: walking its MRO would import the model.
+    declared = discover_actions_by_mro([lazy_class._class_name])
+    defaults = [name for name, spec in declared.items() if spec["default"]]
+    if len(defaults) != 1:
+        return None
+
+    actions = (defaults[0], *(name for name in declared if name != defaults[0]))
+
+    return actions
+
+
+def _model_families() -> dict[tuple[str, str], Optional[tuple[str, ...]]]:
+    families: dict[tuple[str, str], Optional[tuple[str, ...]]] = {}
+    for (architecture, task_type, _backend), registered in REGISTERED_MODELS.items():
+        key = (architecture, task_type)
+        actions = _declared_actions(registered)
+        if key in families and families[key] != actions:
+            actions = None
+        families[key] = actions
+
+    return families
+
+
+_MODEL_FAMILIES = _model_families()
+
+
+def model_family_actions(
+    task_type: str, model_architecture: Optional[str]
+) -> Optional[tuple[str, ...]]:
+    """Actions a model family declares, before any model of it is loaded.
+
+    Args:
+        task_type: Registry task type, such as ``vlm``.
+        model_architecture: Registry ``modelArchitecture``, such as ``florence-2``.
+
+    Returns:
+        The family's actions with its default action first, or None when they
+        cannot be known without loading the model.
+    """
+    actions = _MODEL_FAMILIES.get((model_architecture, task_type))
+
+    return actions
+
+
+def model_default_action(stat: ModelStat) -> str:
+    """The action a v2 request that names none runs on the model.
+
+    Args:
+        stat: The model as the registry describes it.
+
+    Returns:
+        The model family's default action when v2 dispatch serves it, else
+        the task type's default action.
+    """
+    family = model_family_actions(stat.task_type, stat.model_architecture)
+    if family is not None and (stat.task_type, family[0]) in DYNAMIC_MODELS_HANDLERS:
+        return family[0]
+
+    return stat.default_action
 
 
 _cache: _TtlLruCache[ModelStat] = _TtlLruCache(_CACHE_MAXSIZE, _CACHE_TTL_S)

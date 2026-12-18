@@ -56,7 +56,7 @@ _ERR_NOT_LOADED = 6
 # _lifecycle_req default); direct load() mirrors that.
 _LOAD_DEFAULT_TIMEOUT_S = 30.0
 
-# Backend.inflight_begin / ModelManager.submit refuse a drained backend with
+# DirectBackend.inflight_begin / ModelManager.submit refuse a drained backend with
 # this phrase.
 _NOT_ACCEPTING_MARKER = "not accepting requests"
 
@@ -277,6 +277,7 @@ class ModelManagerGateway:
         # reload to reuse instead of falling back to anonymous defaults.
         self._load_context: dict[str, tuple[str, str]] = {}
         self._load_failures: dict[str, tuple] = {}
+        self._scheduled_loads: dict[str, int] = {}
         self._pinned_ids: set[str] = set()
         self._shutting_down = False
 
@@ -403,6 +404,7 @@ class ModelManagerGateway:
         )
         self._load_context[key] = (api_key, device or "")
         self._pending_loads[key] = future
+        self._scheduled_loads[key] = self._scheduled_loads.get(key, 0) + 1
         self._load_failures.pop(key, None)
 
         def _forget(_f: asyncio.Future) -> None:
@@ -491,6 +493,31 @@ class ModelManagerGateway:
         api_key, _ = self._load_context.get(key, ("", ""))
 
         return api_key or None
+
+    def load_generation(self, model_id: str, instance: str = "") -> int:
+        """Count the loads of a model that started or finished.
+
+        A model only serves again after a load, so cached details of a model
+        are current while this number stays the same.
+
+        Args:
+            model_id: Model the count is asked for.
+            instance: Instance part of the routing key.
+
+        Returns:
+            A number that changes whenever a load of the model is scheduled
+            and again once that load has finished. It is read from the load
+            itself, so it is final as soon as the load is: before the callers
+            waiting on the load resume and before any later caller finds the
+            model ready.
+        """
+        key = routing_key(model_id, instance)
+        generation = 2 * self._scheduled_loads.get(key, 0)
+        load = self._pending_loads.get(key)
+        if load is not None and not load.done():
+            generation -= 1
+
+        return generation
 
     def last_load_failure(self, model_id: str, instance: str = "") -> Optional[tuple]:
         """Report the failure of the latest load of a model.
@@ -602,7 +629,8 @@ class ModelManagerGateway:
         self._pinned_ids.discard(model_id)
         try:
             await asyncio.get_running_loop().run_in_executor(
-                self._model_executor, lambda: self.manager.unload(model_id)
+                self._model_executor,
+                lambda: self.manager.unload(model_id, drain=True),
             )
         except KeyError:
             return ("error", _ERR_NOT_LOADED)

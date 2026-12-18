@@ -70,6 +70,12 @@ accepts `confidence=best` or `confidence=default`, those pass through; any other
 confidence must be a number. A value that does
 not match its declared type is answered with 400 `INVALID_PARAM`.
 
+`GET /v2/models/interface?model_id=...` lists the actions `/v2/models/infer`
+serves for the model. When the model's family cannot be known without loading
+it, the list is every action of its task type and the response carries
+`"actions_scope": "task_type"`; loading the model narrows the list to its own
+actions. The field is omitted when the list is already the model's own.
+
 ## Extension points
 
 `inference-server` and `inference-model-manager` resolve additional
@@ -228,8 +234,8 @@ A few legacy behaviours are not (yet) available here:
   refused like any model of another task, not with legacy's 501 pointing to
   `/infer/embeddings`. On `/v2/models/infer` their `embed_images` answers
   `roboflow-image-embeddings-v1`, the vectors with the manager's
-  `embedding_info`. Until one is loaded, `/v2/models/interface` describes the
-  generic `embedding` task, including `embed_text`, which they lack. A loaded
+  `embedding_info`. `/v2/models/interface` lists only `embed_images` for
+  them, loaded or not. A loaded
   CLIP model also lists `embed_images_with_info`, the model-manager action
   `/infer/embeddings` uses; `/v2/models/infer` does not serve it.
 - With `SAM3_EXEC_MODE=local`, the default, the legacy and Workflows routes
