@@ -212,10 +212,12 @@ def get_keeping_secrets_on_origin(
     return response
 
 
-def _is_retried_transport_failure(failure: BaseException) -> bool:
+def _is_retried_transport_failure(
+    failure: BaseException, retry_cut_short_bodies: bool
+) -> bool:
     cause = failure.__cause__ if isinstance(failure, LegacyHTTPError) else failure
     if isinstance(cause, requests.exceptions.ChunkedEncodingError):
-        return True
+        return retry_cut_short_bodies
 
     return configuration.RETRY_CONNECTION_ERRORS_TO_ROBOFLOW_API and isinstance(
         cause, PLATFORM_UNREACHABLE_CAUSES
@@ -226,12 +228,14 @@ def retry_transient_platform_failures(
     send: Callable[[], requests.Response],
     *,
     sleep: Optional[Callable[[float], Any]] = None,
+    retry_cut_short_bodies: bool = True,
 ) -> requests.Response:
-    """Repeat a platform GET on the failures the legacy server retries.
+    """Repeat a platform request on the failures the legacy server retries.
 
     A try is repeated, up to ``TRANSIENT_ROBOFLOW_API_ERRORS_RETRIES`` tries,
     when it answers a status listed in ``TRANSIENT_ROBOFLOW_API_ERRORS``, when
-    its body is cut short, and on connection failures and timeouts when
+    its body is cut short and ``retry_cut_short_bodies`` is set, and on
+    connection failures and timeouts when
     ``RETRY_CONNECTION_ERRORS_TO_ROBOFLOW_API`` is set. Tries are separated by
     a random pause of up to ``TRANSIENT_ROBOFLOW_API_ERRORS_RETRY_INTERVAL``
     seconds.
@@ -240,6 +244,8 @@ def retry_transient_platform_failures(
         send: Makes one try; it raises a ``requests`` failure, or a
             ``LegacyHTTPError`` caused by one.
         sleep: Pause function; the module's own when None.
+        retry_cut_short_bodies: Whether a try whose body is cut short is
+            repeated.
 
     Returns:
         The answer of the last try.
@@ -253,7 +259,9 @@ def retry_transient_platform_failures(
         try:
             response = send()
         except Exception as error:
-            if attempt == attempts or not _is_retried_transport_failure(error):
+            if attempt == attempts or not _is_retried_transport_failure(
+                error, retry_cut_short_bodies
+            ):
                 raise
         else:
             if (

@@ -379,8 +379,8 @@ async def test_interface_returns_proxy_data_when_model_loaded(
         "actions": {"infer": {"params": {}}},
     }
     with patch(
-        "inference_server.routers.v2_models.stat_model_while_checking_auth",
-        new=AsyncMock(return_value=("object-detection", "infer")),
+        "inference_server.routers.v2_models.stat_model_details_while_checking_auth",
+        new=AsyncMock(return_value=ModelStat("object-detection", "infer")),
     ):
         resp = await client.get(
             "/v2/models/interface?model_id=acme/1",
@@ -388,7 +388,14 @@ async def test_interface_returns_proxy_data_when_model_loaded(
         )
     assert resp.status_code == 200
     body = resp.json()
-    assert body["actions"] == {"infer": {"params": {}}}
+    detections = {"type": "roboflow-object-detection-compact-v1"}
+    assert body["actions"] == {
+        "infer": {
+            "params": {},
+            "response_type": detections["type"],
+            "output_schema": detections,
+        }
+    }
 
 
 @pytest.mark.asyncio
@@ -398,8 +405,8 @@ async def test_interface_falls_back_to_registry_when_model_unloaded(
     _, proxy = app_with_fake_proxy
     proxy.interface.side_effect = RuntimeError("not loaded")
     with patch(
-        "inference_server.routers.v2_models.stat_model_while_checking_auth",
-        new=AsyncMock(return_value=("object-detection", "infer")),
+        "inference_server.routers.v2_models.stat_model_details_while_checking_auth",
+        new=AsyncMock(return_value=ModelStat("object-detection", "infer")),
     ):
         resp = await client.get(
             "/v2/models/interface?model_id=acme/1",
@@ -420,8 +427,8 @@ async def test_interface_falls_back_to_registry_lists_all_vlm_actions(
     _, proxy = app_with_fake_proxy
     proxy.interface.side_effect = RuntimeError("not loaded")
     with patch(
-        "inference_server.routers.v2_models.stat_model_while_checking_auth",
-        new=AsyncMock(return_value=("vlm", "prompt")),
+        "inference_server.routers.v2_models.stat_model_details_while_checking_auth",
+        new=AsyncMock(return_value=ModelStat("vlm", "prompt")),
     ):
         resp = await client.get(
             "/v2/models/interface?model_id=acme/1",
@@ -442,7 +449,7 @@ async def test_interface_unauthorized_in_registry_path_returns_401(
     _, proxy = app_with_fake_proxy
     proxy.interface.side_effect = RuntimeError("not loaded")
     with patch(
-        "inference_server.routers.v2_models.stat_model_while_checking_auth",
+        "inference_server.routers.v2_models.stat_model_details_while_checking_auth",
         new=AsyncMock(side_effect=PermissionError("bad key")),
     ):
         resp = await client.get(
@@ -459,7 +466,7 @@ async def test_interface_unloaded_unknown_taskType_returns_404(
     _, proxy = app_with_fake_proxy
     proxy.interface.side_effect = RuntimeError("not loaded")
     with patch(
-        "inference_server.routers.v2_models.stat_model_while_checking_auth",
+        "inference_server.routers.v2_models.stat_model_details_while_checking_auth",
         new=AsyncMock(side_effect=LookupError("no such model")),
     ):
         resp = await client.get(
