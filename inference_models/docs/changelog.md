@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## `0.45.0`
+
 ### Added
 
 - The Hugging Face streaming video tracker accepts a single pixel-space XYXY `box` with optional labeled points for the same object, or an exclusive binary `mask` matching the frame.
