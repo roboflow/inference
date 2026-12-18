@@ -1,7 +1,8 @@
 import gc
 from collections import deque
 from threading import Lock
-from typing import Any, List, Optional
+from time import monotonic
+from typing import Any, Dict, List, Optional
 
 from inference.core import logger
 from inference.core.entities.requests.inference import InferenceRequest
@@ -11,6 +12,7 @@ from inference.core.env import (
     HOT_MODELS_QUEUE_LOCK_ACQUIRE_TIMEOUT,
     MEMORY_FREE_THRESHOLD,
     MODELS_CACHE_AUTH_ENABLED,
+    NEW_MODEL_EVICTION_GRACE_SECONDS,
     OFFLINE_MODE,
     USE_INFERENCE_MODELS,
 )
@@ -42,6 +44,11 @@ class WithFixedSizeCache(ModelManagerDecorator):
         self._key_queue = deque(self.model_manager.keys())
         self._queue_lock = Lock()
         self._pinned_models: set = set()
+        # A model that a request loads, or loaded and did not use yet, is not evicted
+        # (see _protected_from_eviction): its id is in the queue before its load ends.
+        self._protection_lock = Lock()
+        self._loading_models: Dict[str, int] = {}
+        self._unused_until: Dict[str, float] = {}
 
     def pin_model(self, model_id: str) -> None:
         """Mark a model as pinned so it won't be evicted by the LRU cache.
@@ -94,6 +101,7 @@ class WithFixedSizeCache(ModelManagerDecorator):
                 f"Detected {queue_id} in WithFixedSizeCache models queue -> marking as most recently used."
             )
             self._refresh_model_position_in_a_queue(model_id=queue_id)
+            self._keep_until_first_use(queue_id)
             self.model_manager.record_request_metadata(
                 model_id=queue_id,
                 original_model_id=model_id,
@@ -127,7 +135,10 @@ class WithFixedSizeCache(ModelManagerDecorator):
                 skipped_pinned = []
                 while evicted_count < 3 and self._key_queue:
                     to_remove_model_id = self._key_queue.popleft()
-                    if to_remove_model_id in self._pinned_models:
+                    if (
+                        to_remove_model_id in self._pinned_models
+                        or self._protected_from_eviction(to_remove_model_id)
+                    ):
                         skipped_pinned.append(to_remove_model_id)
                         continue
                     super().remove(
@@ -150,8 +161,8 @@ class WithFixedSizeCache(ModelManagerDecorator):
                     self._key_queue.appendleft(mid)
                 if evicted_count == 0:
                     logger.warning(
-                        "Cannot free model cache space — all remaining models are pinned (preloaded). "
-                        "Proceeding with cache exceeding max_size."
+                        "Cannot free model cache space — all remaining models are pinned (preloaded), "
+                        "loading or not used yet. Proceeding with cache exceeding max_size."
                     )
                     break
                 gc.collect()
@@ -161,8 +172,10 @@ class WithFixedSizeCache(ModelManagerDecorator):
                 )
             logger.debug(f"Marking new model {queue_id} as most recently used.")
             self._key_queue.append(queue_id)
+            self._mark_loading(queue_id)
+        loaded = False
         try:
-            return super().add_model(
+            result = super().add_model(
                 model_id,
                 api_key,
                 model_id_alias=model_id_alias,
@@ -178,6 +191,8 @@ class WithFixedSizeCache(ModelManagerDecorator):
                     else {}
                 ),
             )
+            loaded = True
+            return result
         except Exception as error:
             logger.debug(
                 f"Could not initialise model {queue_id}. Removing from WithFixedSizeCache models queue."
@@ -191,6 +206,8 @@ class WithFixedSizeCache(ModelManagerDecorator):
                     )
                 self._safe_remove_model_from_queue(queue_id)
             raise error
+        finally:
+            self._end_loading(queue_id, loaded=loaded)
 
     def clear(self) -> None:
         """Removes all models from the manager.
@@ -210,6 +227,8 @@ class WithFixedSizeCache(ModelManagerDecorator):
                     "Could not acquire lock on Model Manager state to remove model from active models queue."
                 )
             self._safe_remove_model_from_queue(model_id=model_id)
+        with self._protection_lock:
+            self._unused_until.pop(model_id, None)
         return super().remove(model_id, delete_from_disk=delete_from_disk)
 
     async def infer_from_request(
@@ -305,6 +324,54 @@ class WithFixedSizeCache(ModelManagerDecorator):
                 )
             self._safe_remove_model_from_queue(model_id=model_id)
             self._key_queue.append(model_id)
+        with self._protection_lock:
+            self._unused_until.pop(model_id, None)
+
+    def _mark_loading(self, model_id: str) -> None:
+        if NEW_MODEL_EVICTION_GRACE_SECONDS <= 0:
+            return None
+        with self._protection_lock:
+            self._loading_models[model_id] = self._loading_models.get(model_id, 0) + 1
+
+    def _end_loading(self, model_id: str, loaded: bool) -> None:
+        with self._protection_lock:
+            count = self._loading_models.get(model_id, 0) - 1
+            if count > 0:
+                self._loading_models[model_id] = count
+            else:
+                self._loading_models.pop(model_id, None)
+            if loaded and NEW_MODEL_EVICTION_GRACE_SECONDS > 0:
+                self._unused_until[model_id] = (
+                    monotonic() + NEW_MODEL_EVICTION_GRACE_SECONDS
+                )
+
+    def _keep_until_first_use(self, model_id: str) -> None:
+        if NEW_MODEL_EVICTION_GRACE_SECONDS <= 0:
+            return None
+        with self._protection_lock:
+            self._unused_until[model_id] = (
+                monotonic() + NEW_MODEL_EVICTION_GRACE_SECONDS
+            )
+
+    def _protected_from_eviction(self, model_id: str) -> bool:
+        """True while a request loads the model, and after the load until its first use.
+
+        The id of a new model enters the queue before its load ends, so the eviction of another
+        request's add_model could pick it. Its removal then waits for the model lock and drops
+        the model just after the load, and the request that loaded it gets InferenceModelNotFound.
+        The time after the load is bounded by NEW_MODEL_EVICTION_GRACE_SECONDS, so a model that
+        is never used does not stay protected.
+        """
+        with self._protection_lock:
+            if self._loading_models.get(model_id, 0) > 0:
+                return True
+            until = self._unused_until.get(model_id)
+            if until is None:
+                return False
+            if monotonic() < until:
+                return True
+            del self._unused_until[model_id]
+            return False
 
     def _safe_remove_model_from_queue(self, model_id: str) -> None:
         try:
