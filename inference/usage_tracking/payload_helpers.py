@@ -29,6 +29,8 @@ else:
     )
 os.environ[_OFFLINE_MODE_PROCESS_LATCH_ENV] = str(OFFLINE_MODE)
 
+INTERNAL_SERVICE_SECRET_HEADER = "X-Roboflow-Internal-Service-Secret"
+
 
 ResourceID = str
 Usage = Union[DefaultDict[str, Any], Dict[str, Any]]
@@ -219,6 +221,11 @@ def send_usage_payload(
     ssl_verify: bool = False,
     extra_headers: Optional[Dict[str, str]] = None,
 ) -> Set[APIKeyHash]:
+    """Post usage rows, one request per API key.
+
+    As in the API key checks of ``roboflow_api.py``, redirects are not followed
+    when the internal service secret header is sent.
+    """
     if OFFLINE_MODE:
         # Report every hash as failed so callers that delete on "no failures"
         # (including the Redis usage offloader) retain the payload instead of
@@ -253,6 +260,7 @@ def send_usage_payload(
                 verify=ssl_verify,
                 headers={"Authorization": f"Bearer {api_key}", **extra_headers},
                 timeout=1,
+                allow_redirects=INTERNAL_SERVICE_SECRET_HEADER not in extra_headers,
             )
         except Exception:
             api_keys_hashes_failed.add(api_key_hash)
