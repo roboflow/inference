@@ -321,6 +321,8 @@ class Route:
     model_latency_ms: Optional[float] = None
     is_stub: bool = False
     stream_pipeline_depth: int = 1
+    end_exclusive_spans: bool = False
+    direct_square_resize: Optional[dict] = None
 
 
 _CORE_MODEL_TASK_TYPES: dict[str, tuple[str, str]] = {
@@ -1638,6 +1640,8 @@ def _apply_metadata(route: Route, entry: dict) -> None:
     route.video_sampling = entry.get("video_sampling")
     route.supports_confidence = bool(entry.get("supports_confidence"))
     route.supports_observed_duration = bool(entry.get("supports_observed_duration"))
+    route.end_exclusive_spans = bool(entry.get("end_exclusive_spans"))
+    route.direct_square_resize = entry.get("direct_square_resize")
     route.model_class_name = entry.get("model_class_name")
     route.model_mro_names = list(entry.get("model_mro_names") or [])
     route.class_colors = entry.get("class_colors")

@@ -30,7 +30,10 @@ from inference_model_manager.registry_defaults import (
 )
 from inference_model_manager.stream_pipeline import STREAM_PIPELINE_PRODUCER_ID_KWARG
 from inference_models.errors import BaseInferenceModelsError
-from inference_models.models.base.action_recognition import VideoSampling
+from inference_models.models.base.action_recognition import (
+    ActionRecognitionContract,
+    VideoSampling,
+)
 from inference_models.models.base.async_handoff import (
     STREAM_PIPELINE_CONTEXT_ID_KWARG,
     attach_async_response_future,
@@ -179,6 +182,8 @@ class _ActionRecognitionModelProxy:
         self._bridge = bridge
         self._route = route
         self._api_key = api_key
+        self._contract: Optional[ActionRecognitionContract] = None
+        self._contract_metadata_ts: Optional[float] = None
 
     @property
     def class_names(self) -> Optional[List[str]]:
@@ -197,6 +202,42 @@ class _ActionRecognitionModelProxy:
     @property
     def supports_observed_duration(self) -> bool:
         return self._route.supports_observed_duration
+
+    @property
+    def action_recognition_contract(self) -> ActionRecognitionContract:
+        """Return the model contract for blocks opting into pre-buffer resizing.
+
+        Returns:
+            The model's storage and temporal conventions. Earlier block versions
+            read the proxy's individual properties and keep their original inputs.
+        """
+        # A long-lived workflow can outlive a route metadata refresh. Keep
+        # the resize for repeated samples only while the same metadata applies.
+        metadata_ts = self._route.metadata_ts
+        if self._contract is not None and self._contract_metadata_ts == metadata_ts:
+            return self._contract
+
+        transform = None
+        if self._route.direct_square_resize is not None:
+            from inference_models.models.common.action_recognition import (
+                DirectSquareResize,
+            )
+
+            transform = DirectSquareResize(**self._route.direct_square_resize)
+
+        contract = ActionRecognitionContract(
+            class_names=self.class_names,
+            video_sampling=self.video_sampling,
+            supports_confidence=self.supports_confidence,
+            supports_observed_duration=self.supports_observed_duration,
+            end_exclusive_spans=self._route.end_exclusive_spans,
+            frame_storage_transform=transform,
+        )
+
+        self._contract = contract
+        self._contract_metadata_ts = metadata_ts
+
+        return contract
 
     def infer(
         self,

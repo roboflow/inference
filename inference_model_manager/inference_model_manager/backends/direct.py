@@ -314,5 +314,17 @@ class DirectBackend(Backend):
         return bool(getattr(self._model, "supports_observed_duration", False))
 
     @property
+    def end_exclusive_spans(self) -> bool:
+        return bool(getattr(self._model, "end_exclusive_spans", False))
+
+    @property
+    def direct_square_resize(self) -> Optional[Dict[str, Any]]:
+        resize = getattr(self._model, "direct_square_resize", None)
+        if not dataclasses.is_dataclass(resize):
+            return None
+
+        return dataclasses.asdict(resize)
+
+    @property
     def last_used_ts(self) -> Optional[float]:
         return self._last_inference_ts or self._start_ts

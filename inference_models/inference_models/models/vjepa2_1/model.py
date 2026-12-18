@@ -24,6 +24,7 @@ from inference_models.models.base.action_recognition import (
     ActionRecognitionPrediction,
     VideoSampling,
 )
+from inference_models.models.common.action_recognition import DirectSquareResize
 from inference_models.models.common.model_packages import get_model_package_contents
 from inference_models.models.common.roboflow.post_processing import ConfidenceFilter
 from inference_models.weights_providers.entities import RecommendedParameters
@@ -216,27 +217,13 @@ def _video_sampling(config: dict) -> VideoSampling:
     return sampling
 
 
-class _SquareFrameResize:
-    """The direct-square resize shared by inference and frame storage."""
+def _frame_resize(network_input: dict) -> DirectSquareResize:
+    # validate_config checks that height and width are equal.
+    resize = DirectSquareResize(
+        side=network_input["height"], antialias=network_input["antialias"]
+    )
 
-    def __init__(self, network_input: dict):
-        self.frame_size = (network_input["height"], network_input["width"])
-        self._resize = v2.Resize(self.frame_size, antialias=network_input["antialias"])
-
-    def __call__(self, frame: Union[np.ndarray, torch.Tensor]) -> np.ndarray:
-        if isinstance(frame, torch.Tensor):
-            if frame.dtype != torch.uint8 or frame.ndim != 3 or frame.shape[0] != 3:
-                raise ModelInputError("V-JEPA expects RGB uint8 frames")
-            frame = frame.detach().cpu().permute(1, 2, 0).numpy()
-        if frame.dtype != np.uint8 or frame.ndim != 3 or frame.shape[-1] != 3:
-            raise ModelInputError("V-JEPA expects RGB uint8 frames")
-
-        if frame.shape[:2] == self.frame_size:
-            prepared = frame
-        else:
-            prepared = np.array(self._resize(Image.fromarray(frame)))
-
-        return prepared
+    return resize
 
 
 class VJepaActionRecognition(ActionRecognitionModel):
@@ -268,7 +255,7 @@ class VJepaActionRecognition(ActionRecognitionModel):
             supports_confidence=cls.supports_confidence,
             supports_observed_duration=cls.supports_observed_duration,
             end_exclusive_spans=cls.end_exclusive_spans,
-            frame_storage_transform=_SquareFrameResize(config["network_input"]),
+            frame_storage_transform=_frame_resize(config["network_input"]),
         )
 
         return contract
@@ -326,7 +313,7 @@ class VJepaActionRecognition(ActionRecognitionModel):
         self.recommended_parameters = recommended_parameters
         inputs = config["network_input"]
         self._dtype = getattr(torch, inputs["autocast"])
-        self._prepare_frame = _SquareFrameResize(inputs)
+        self.direct_square_resize = _frame_resize(inputs)
         self._transform = v2.Compose(
             [
                 v2.ToImage(),
@@ -361,7 +348,7 @@ class VJepaActionRecognition(ActionRecognitionModel):
         Raises:
             ModelInputError: If the frame is not RGB uint8.
         """
-        prepared = self._prepare_frame(frame)
+        prepared = self.direct_square_resize(frame)
 
         return prepared
 

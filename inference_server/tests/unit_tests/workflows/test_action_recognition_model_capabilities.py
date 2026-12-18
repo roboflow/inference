@@ -1,12 +1,15 @@
 import base64
 import io
+from dataclasses import asdict
 
 import numpy as np
 import pytest
+import torch
 from PIL import Image
 
 from inference_models.models.base.action_recognition import ActionRecognitionPrediction
-from inference_server.legacy.bridge import Route
+from inference_models.models.vjepa2_1.model import VJepaActionRecognition
+from inference_server.legacy.bridge import Route, _apply_metadata
 from inference_server.workflows.models_provider import GatewayModelsProvider
 from tests.unit_tests.legacy.conftest import FakeGateway
 from tests.unit_tests.workflows.test_models_provider import FakeSyncBridge
@@ -65,9 +68,13 @@ def _workflow(block_type):
     }
 
 
-def _frame(frame_number):
+def _frame(frame_number, pixels=None):
     buffer = io.BytesIO()
-    Image.new("RGB", (8, 8)).save(buffer, format="JPEG")
+    if pixels is None:
+        Image.new("RGB", (8, 8)).save(buffer, format="JPEG")
+    else:
+        Image.fromarray(pixels).save(buffer, format="PNG")
+
     frame = {
         "type": "base64",
         "value": base64.b64encode(buffer.getvalue()).decode(),
@@ -83,7 +90,7 @@ def _frame(frame_number):
     return frame
 
 
-def _run(legacy_client, fake_stat, block_type, model_info):
+def _run(legacy_client, fake_stat, block_type, model_info, *, frames=None):
     fake_stat[MODEL_ID] = ("action-recognition",)
     gateway = FakeGateway(
         predictions={(MODEL_ID, "infer"): SEGMENTS},
@@ -91,7 +98,9 @@ def _run(legacy_client, fake_stat, block_type, model_info):
     )
     payload = {
         "specification": _workflow(block_type),
-        "inputs": {"image": [_frame(frame_number) for frame_number in range(3)]},
+        "inputs": {
+            "image": frames if frames is not None else [_frame(n) for n in range(3)]
+        },
         "api_key": "k",
     }
 
@@ -148,6 +157,54 @@ def test_model_with_confidence_and_duration_receives_both(
     assert params["duration_seconds"] == pytest.approx(1.5)
 
 
+@pytest.mark.parametrize("block_type", BLOCK_TYPES)
+def test_v3_resizes_each_crop_like_local_vjepa_before_padding(
+    legacy_client, fake_stat, block_type
+):
+    config = {
+        "network_input": {
+            "height": 112,
+            "width": 112,
+            "antialias": True,
+            "autocast": "float32",
+            "normalization": [[0.5] * 3, [0.5] * 3],
+            "frames": 4,
+            "fps": 2,
+        },
+        "post_processing": {"overlap_frames": 2},
+    }
+    local = VJepaActionRecognition(None, config, ["wave"], torch.device("cpu"))
+    info = {
+        **_model_info(True, True),
+        "end_exclusive_spans": local.end_exclusive_spans,
+        "direct_square_resize": asdict(local.direct_square_resize),
+        "video_sampling": asdict(local.video_sampling),
+    }
+    rng = np.random.default_rng(42)
+    crops = [
+        rng.integers(0, 256, (height, width, 3), dtype=np.uint8)
+        for height, width in [(32, 16), (64, 32), (48, 24)]
+    ]
+
+    response, gateway = _run(
+        legacy_client,
+        fake_stat,
+        block_type,
+        info,
+        frames=[_frame(n, crop) for n, crop in enumerate(crops)],
+    )
+
+    assert response.status_code == 200, response.text
+    (params,) = _window_params(gateway)
+    for frame, crop in zip(params["frames"], crops, strict=True):
+        if block_type.endswith("@v3"):
+            np.testing.assert_array_equal(frame, local.frame_storage_transform(crop))
+        else:
+            if isinstance(frame, torch.Tensor):
+                frame = frame.cpu().permute(1, 2, 0).numpy()
+            np.testing.assert_array_equal(frame, crop)
+
+
 def _provider(route_fields):
     bridge = FakeSyncBridge()
     bridge.routes[MODEL_ID] = Route(
@@ -188,9 +245,31 @@ def test_model_proxy_forwards_confidence_and_duration_when_supported():
     }
 
 
-def test_model_proxy_reports_no_flags_when_the_stats_entry_lacks_them():
-    from inference_server.legacy.bridge import _apply_metadata
+def test_model_proxy_reuses_the_contract_until_route_metadata_changes():
+    provider, bridge = _provider({})
+    route = bridge.routes[MODEL_ID]
+    model = provider.load_action_recognition_model(MODEL_ID)
+    _apply_metadata(
+        route,
+        {
+            **_model_info(True, True),
+            "end_exclusive_spans": True,
+            "direct_square_resize": {"side": 112, "antialias": True},
+        },
+    )
+    initial = model.action_recognition_contract
+    assert model.action_recognition_contract is initial
+    assert initial.end_exclusive_spans is True
+    assert initial.frame_storage_transform is not None
 
+    _apply_metadata(route, _model_info(False, False))
+
+    refreshed = model.action_recognition_contract
+    assert refreshed.end_exclusive_spans is False
+    assert refreshed.frame_storage_transform is None
+
+
+def test_model_proxy_reports_no_flags_when_the_stats_entry_lacks_them():
     route = Route(
         model_id=MODEL_ID,
         registry_id=MODEL_ID,
@@ -211,5 +290,7 @@ def test_model_proxy_reports_no_flags_when_the_stats_entry_lacks_them():
         False,
         False,
     )
+    assert model.action_recognition_contract.end_exclusive_spans is False
+    assert model.action_recognition_contract.frame_storage_transform is None
     assert "confidence" not in bridge.calls[0][2]
     assert "duration_seconds" not in bridge.calls[0][2]
