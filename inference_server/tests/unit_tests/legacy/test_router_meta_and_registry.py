@@ -2,6 +2,7 @@ import asyncio
 
 import pytest
 
+from inference_server.framework import model_stat
 from inference_server.gateway import ModelManagerGateway
 from tests.unit_tests.legacy.conftest import FakeGateway, route_paths
 from tests.unit_tests.legacy.test_router_infer import (
@@ -1602,6 +1603,7 @@ def test_registry_row_lists_the_path_of_a_request_that_failed_the_model_lookup(
     assert c.get("/model/registry").json()["models"] == []
 
     fake_stat["coco/3"] = ("object-detection", "infer")
+    model_stat._negative_cache.clear()
     assert c.get("/start/coco/3?api_key=k").status_code == 200
 
     assert _registry_rows(c.get("/model/registry").json()) == [

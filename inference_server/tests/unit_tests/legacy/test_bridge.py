@@ -29,6 +29,7 @@ from inference_models.models.base.object_detection import (
 )
 
 from inference_models.models.vllm_proxy.errors import VLLMConnectionError
+from inference_server.framework import model_stat
 from inference_server.framework.model_stat import ModelStat
 from inference_server.gateway import ModelManagerGateway, ReloadAfterEvictionError
 from inference_server.legacy import bridge as bridge_mod
@@ -1144,6 +1145,7 @@ async def test_request_failing_the_model_lookup_keeps_the_request(fake_stat):
     assert await bridge.describe() == []
 
     fake_stat["coco/3"] = ("object-detection", "infer")
+    model_stat._negative_cache.clear()
     await _recorded_resolve(bridge, "coco/3", "/p2")
 
     assert _rows(await bridge.describe()) == {"coco/3": (["/p1", "/p2"], [])}
