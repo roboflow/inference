@@ -4,7 +4,7 @@ from copy import copy
 from datetime import datetime
 from typing import Any, Dict, Iterable, List, Literal, Optional, Type, Union
 
-from pydantic import ConfigDict, Field
+from pydantic import ConfigDict, Field, model_validator
 from roboflow_workflows.core_steps.common.query_language.entities.operations import (
     AllOperationsType,
 )
@@ -14,10 +14,14 @@ from roboflow_workflows.core_steps.common.query_language.operations.core import 
 from roboflow_workflows.core_steps.common.workload_presets import (
     STATEFUL_VIDEO_TEMPORAL_RESTRICTIONS,
 )
-from roboflow_workflows.execution_engine.entities.base import OutputDefinition
+from roboflow_workflows.execution_engine.entities.base import (
+    OutputDefinition,
+    WorkflowImageData,
+)
 from roboflow_workflows.execution_engine.entities.types import (
     DICTIONARY_KIND,
     FLOAT_KIND,
+    IMAGE_KIND,
     INTEGER_KIND,
     LIST_OF_VALUES_KIND,
     Selector,
@@ -38,11 +42,24 @@ from roboflow_workflows.prototypes.block import (
 )
 
 LONG_DESCRIPTION = """
-Collect and process data from workflow steps over configurable time-based or run-based intervals to generate statistical summaries and analytics reports, supporting multiple aggregation operations (sum, average, max, min, count, distinct values, value counts) with optional UQL-based data transformations for comprehensive data stream analytics.
+Aggregate workflow data periodically or display running totals on every video frame.
 
-## How This Block Works
+## Cumulative mode
 
-This block collects and aggregates data from workflow steps over specified intervals to produce statistical summaries. Unlike most blocks that output data for every input, this block maintains internal state and outputs aggregated results only when the configured interval is reached. The block:
+Set `interval_unit` to `cumulative` and `video_reference_image` to the stream image.
+Use `count` on a list of new events per frame. An empty list keeps the previous
+total (initially zero). Two events add two, even when their labels match.
+Pass only the events emitted on this frame.
+A growing timeline repeats old events and a sequence length is a single number.
+
+Each video identifier has its own state. A lower frame number starts a new
+sequence. Start a fresh workflow engine for a new run when reusing identifiers.
+There is no periodic reset. Use stable stream identifiers because each one
+retains its own statistics. Cumulative mode supports `count`, `sum`, `avg`,
+`min`, `max` and `values_difference`. Use an interval for `distinct`,
+`count_distinct` and `values_counts` because they retain every unique value.
+
+## Interval mode (default)
 
 1. Receives data inputs from other workflow steps (via `data` field mapping variable names to workflow step outputs)
 2. Optionally applies UQL (Query Language) operations to transform the data before aggregation (e.g., extract class names from detections, calculate sequence lengths, filter or transform values) using `data_operations` for each input variable
@@ -77,6 +94,8 @@ This block receives data from workflow steps and outputs aggregated statistics p
 """
 
 
+IntervalUnit = Literal["seconds", "minutes", "hours", "runs", "cumulative"]
+
 AggregationType = Literal[
     "sum",
     "avg",
@@ -90,12 +109,24 @@ AggregationType = Literal[
 ]
 
 
+def _validate_cumulative_modes(
+    aggregation_mode: Dict[str, List[AggregationType]],
+) -> None:
+    for name, modes in aggregation_mode.items():
+        for mode in modes:
+            if mode in {"distinct", "count_distinct", "values_counts"}:
+                raise ValueError(
+                    f"'{mode}' for '{name}' requires a periodic interval. "
+                    "Choose seconds, minutes, hours or runs."
+                )
+
+
 class BlockManifest(WorkflowBlockManifest):
     model_config = ConfigDict(
         json_schema_extra={
             "name": "Data Aggregator",
             "version": "v1",
-            "short_description": "Aggregate workflow data to produce time-based statistics.",
+            "short_description": "Report periodic statistics or running video totals.",
             "long_description": LONG_DESCRIPTION,
             "license": "Apache-2.0",
             "block_type": "analytics",
@@ -133,8 +164,13 @@ class BlockManifest(WorkflowBlockManifest):
         },
     )
     aggregation_mode: Dict[str, List[AggregationType]] = Field(
-        description="Dictionary mapping variable names (from data) to lists of aggregation operations to compute. Each aggregation produces an output field named '{variable_name}_{aggregation_mode}'. Supported operations: 'sum' (sum of numeric values), 'avg' (average of numeric values), 'max'/'min' (maximum/minimum numeric values), 'count' (count values, adds list length for lists), 'distinct' (list of unique values), 'count_distinct' (number of unique values), 'values_counts' (dictionary of value occurrence counts), 'values_difference' (difference between max and min numeric values). For lists, operations process each element. Multiple aggregations per variable are supported. Example: {'predictions': ['distinct', 'count_distinct', 'avg']}.",
-        examples=[{"predictions": ["distinct", "count_distinct"]}],
+        description=(
+            "Map each variable to statistics. Each output is named "
+            "'{variable_name}_{aggregation_mode}'. Use count for list items, or "
+            "sum, avg, min, max and values_difference for numeric inputs. "
+            "Only periodic reports support distinct, count_distinct and values_counts."
+        ),
+        examples=[{"predictions": ["count"]}],
         json_schema_extra={
             "keys_bound_in": "data",
             "values_metadata": {
@@ -183,13 +219,17 @@ class BlockManifest(WorkflowBlockManifest):
             },
         },
     )
-    interval_unit: Literal["seconds", "minutes", "hours", "runs"] = Field(
+    interval_unit: IntervalUnit = Field(
         default="seconds",
-        description="Unit for measuring the aggregation interval: 'seconds', 'minutes', 'hours' (time-based, uses wall-clock time elapsed since last output - useful for video streams), or 'runs' (run-based, counts number of workflow executions - useful for video file processing where frame count matters more than time). Time-based intervals track elapsed time between aggregated outputs. Run-based intervals count the number of times the block receives data. The block outputs aggregated results and flushes state when the interval threshold is reached.",
+        description="Emit and reset after a time interval or number of runs, or use cumulative to emit every frame without clearing.",
         examples=["seconds", "hours"],
         json_schema_extra={
             "always_visible": True,
             "values_metadata": {
+                "cumulative": {
+                    "name": "Cumulative",
+                    "description": "Report running statistics for each video on every frame.",
+                },
                 "seconds": {
                     "name": "Seconds",
                     "description": "Interval based on number of seconds elapsed",
@@ -210,11 +250,47 @@ class BlockManifest(WorkflowBlockManifest):
             },
         },
     )
-    interval: int = Field(
-        description="Length of the aggregation interval in the units specified by interval_unit. Must be greater than 0. The block accumulates data internally and outputs aggregated results when this interval threshold is reached. For time-based units (seconds, minutes, hours), this is the duration elapsed since the last output. For 'runs', this is the number of workflow executions (e.g., frames processed) since the last output. After outputting results, the block resets its internal state and starts a new aggregation window. Most of the time, the block returns empty outputs while collecting data.",
+    interval: Optional[int] = Field(
+        default=None,
+        description="Positive number of time units or runs between reports. Required except in cumulative mode, where it is ignored.",
         examples=[10, 100],
         gt=0,
+        json_schema_extra={
+            "relevant_for": {
+                "interval_unit": {
+                    "values": ["seconds", "minutes", "hours", "runs"],
+                    "required": True,
+                }
+            }
+        },
     )
+    video_reference_image: Optional[Selector(kind=[IMAGE_KIND])] = Field(
+        default=None,
+        description="Image carrying the video identifier and frame number. Required for cumulative mode.",
+        examples=["$inputs.image"],
+        json_schema_extra={
+            "relevant_for": {
+                "interval_unit": {"values": ["cumulative"], "required": True}
+            }
+        },
+    )
+
+    @model_validator(mode="after")
+    def _validate_interval(self):
+        if self.interval_unit == "cumulative":
+            if self.video_reference_image is None:
+                raise ValueError(
+                    "Cumulative aggregation requires video_reference_image"
+                )
+
+            _validate_cumulative_modes(self.aggregation_mode)
+            names = [output.name for output in self.get_actual_outputs()]
+            if len(names) != len(set(names)):
+                raise ValueError("Cumulative aggregation requires unique output names")
+        elif self.interval is None:
+            raise ValueError("Periodic aggregation requires interval")
+
+        return self
 
     @classmethod
     def describe_outputs(cls) -> List[OutputDefinition]:
@@ -277,37 +353,91 @@ class DataAggregatorBlockV1(WorkflowBlock):
         self._aggregation_cache: Dict[str, AggregationState] = {}
         self._aggregation_start_timestamp = datetime.now()
         self._runs = 0
+        self._streams: Dict[str, tuple[int, Dict[str, AggregationState]]] = {}
 
     @classmethod
     def get_manifest(cls) -> Type[WorkflowBlockManifest]:
         return BlockManifest
+
+    def _run_cumulative(
+        self,
+        image: WorkflowImageData,
+        *,
+        data: Dict[str, Any],
+        aggregation_mode: Dict[str, List[AggregationType]],
+    ) -> BlockResult:
+        metadata = image.video_metadata
+        stream = metadata.video_identifier
+        frame = metadata.frame_number
+        previous_frame, cache = self._streams.get(stream, (frame, {}))
+        if frame < previous_frame:
+            cache = {}
+
+        # Only scalar reducers are allowed. Commit their copies after every result succeeds.
+        _validate_cumulative_modes(aggregation_mode)
+        updated = {}
+        result = {}
+        for name, value in data.items():
+            for mode in aggregation_mode.get(name, []):
+                key = generate_state_key(field_name=name, aggregation_mode=mode)
+                state = copy(cache[key]) if key in cache else STATE_INITIALIZERS[mode]()
+                state.on_data(value=value)
+                result[key] = state.get_result()
+                updated[key] = state
+
+        self._streams[stream] = (frame, updated)
+        return result
 
     def run(
         self,
         data: Dict[str, Any],
         data_operations: Dict[str, List[AllOperationsType]],
         aggregation_mode: Dict[str, List[AggregationType]],
-        interval_unit: Literal["seconds", "minutes", "hours", "runs"],
-        interval: int,
+        interval_unit: IntervalUnit,
+        interval: Optional[int] = None,
+        video_reference_image: Optional[WorkflowImageData] = None,
     ) -> BlockResult:
-        self._aggregation_cache = ensure_states_initialised(
-            aggregation_cache=self._aggregation_cache,
-            data_names=data.keys(),
-            aggregation_mode=aggregation_mode,
-        )
-        self._runs += 1
+        """Update statistics and emit the current report when due.
+
+        Args:
+            data (dict): Current observations by variable.
+            data_operations (dict): Transformations to apply before aggregation.
+            aggregation_mode (dict): Statistics requested for each variable.
+            interval_unit (str): Periodic unit or cumulative reporting.
+            interval (int, optional): Period length for periodic reports.
+            video_reference_image (WorkflowImageData, optional): Stream and frame reference.
+
+        Returns:
+            Output values by statistic, or null fields between periodic reports.
+        """
+        if interval_unit != "cumulative":
+            ensure_states_initialised(
+                aggregation_cache=self._aggregation_cache,
+                data_names=data.keys(),
+                aggregation_mode=aggregation_mode,
+            )
+            self._runs += 1
+
         data = copy(data)
         for variable_name, operations in data_operations.items():
             operations_chain = build_operations_chain(operations=operations)
             data[variable_name] = operations_chain(
                 data[variable_name], global_parameters={}
             )
+
+        if interval_unit == "cumulative":
+            result = self._run_cumulative(
+                video_reference_image, data=data, aggregation_mode=aggregation_mode
+            )
+            return result
+
         for variable_name, value in data.items():
             for mode in aggregation_mode.get(variable_name, []):
                 state_key = generate_state_key(
                     field_name=variable_name, aggregation_mode=mode
                 )
                 self._aggregation_cache[state_key].on_data(value=value)
+
         seconds_since_last_dump = (
             datetime.now() - self._aggregation_start_timestamp
         ).total_seconds()
@@ -342,7 +472,7 @@ class SumState(AggregationState):
         self._sum = 0
 
     def on_data(self, value: Any) -> None:
-        self._sum += value
+        self._sum = self._sum + value
 
     def get_result(self) -> Any:
         return self._sum
@@ -355,7 +485,7 @@ class AVGState(AggregationState):
         self._n_items = 0
 
     def on_data(self, value: Any) -> None:
-        self._sum += value
+        self._sum = self._sum + value
         self._n_items += 1
 
     def get_result(self) -> Any:

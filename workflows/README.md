@@ -67,3 +67,32 @@ downloaded by `workflows/build_scripts/download_fonts.py` (or
 `make download_fonts` at the repository root) and are gitignored.  They are
 embedded as package-data in the published wheel so that offline environments
 work without a checkout.
+
+## Running event counts on video
+
+[Running count workflow](examples/running_count.json) takes a frame and the
+list of class names emitted **on that frame**. Pass one list per image, e.g.
+`runtime_parameters={"image": [frame], "events": [["A", "A"]]}`.
+Run every frame through the same engine, including frames with an empty list.
+
+| New events | JSON total and Text Display count |
+| --- | --- |
+| [] | 0 |
+| [A] | 1 |
+| [] | 1 |
+| [B, C] | 3 |
+| [] | 3 |
+
+For a step emitting completed action instances, remove the `events` workflow
+input and set `"data": {"events": "$steps.model.completed_actions"}` in Data
+Aggregator. Supply the list directly. Taking its length first turns the list
+into a single number. Feeding the full timeline counts old events again.
+
+Choose **Cumulative** under **Interval Unit** and connect the stream image
+to **Video Reference Image**. The builder hides **Interval** in this mode.
+Use a periodic interval for `distinct`, `count_distinct` and `values_counts`
+because they retain unique values.
+
+Use stable video identifiers and ordered frame numbers. A lower frame number
+resets only that stream before counting the current frame. Each identifier
+retains state until the engine closes. Start a fresh engine for independent runs.

@@ -1,7 +1,20 @@
+import json
+from contextlib import closing
+from datetime import datetime
+from pathlib import Path
+
+import numpy as np
 import pytest
 from roboflow_workflows.core_steps.analytics.data_aggregator.v1 import (
+    BlockManifest,
     DataAggregatorBlockV1,
     ValuesDifferenceState,
+)
+from roboflow_workflows.execution_engine.core import ExecutionEngine
+from roboflow_workflows.execution_engine.entities.base import (
+    ImageParentMetadata,
+    VideoMetadata,
+    WorkflowImageData,
 )
 
 
@@ -153,3 +166,175 @@ def test_values_difference_matches_max_minus_min_end_to_end():
         result["speed_values_difference"] == result["speed_max"] - result["speed_min"]
     )
     assert result["speed_values_difference"] == 9
+
+
+def _frame(stream, number):
+    return WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id=stream),
+        numpy_image=np.zeros((240, 640, 3), dtype=np.uint8),
+        video_metadata=VideoMetadata(
+            video_identifier=stream,
+            frame_number=number,
+            frame_timestamp=datetime.now(),
+        ),
+    )
+
+
+def test_running_count_workflow():
+    example = Path(__file__).parents[4] / "examples" / "running_count.json"
+    engine = ExecutionEngine.init(
+        workflow_definition=json.loads(example.read_text()), init_parameters={}
+    )
+    with closing(engine):
+        results = []
+        for number, events in enumerate([[], ["A"], [], ["B", "C"], []], start=1):
+            inputs = {"image": [_frame("first", number)], "events": [events]}
+            results.append(engine.run(runtime_parameters=inputs)[0])
+
+        batch = engine.run(
+            runtime_parameters={
+                "image": [_frame("other", 1), _frame("first", 6)],
+                "events": [["A", "A"], []],
+            }
+        )
+        restarted = engine.run(
+            runtime_parameters={"image": [_frame("first", 1)], "events": [[]]}
+        )
+
+    assert [r["total"] for r in results] == [0, 1, 1, 3, 3]
+    assert [r["total"] for r in batch] == [2, 3]
+    assert restarted[0]["total"] == 0
+    images = [r["display"].numpy_image for r in results]
+    assert images[0].any()
+    assert not np.array_equal(images[0], images[1])
+    assert np.array_equal(images[1], images[2])
+    assert not np.array_equal(images[2], images[3])
+
+
+@pytest.mark.parametrize("failed_frame", [1, 3, 10])
+@pytest.mark.parametrize("mode, outlier", [("sum", -100), ("values_difference", 100)])
+def test_failed_frame_preserves_cumulative_statistics(mode, outlier, failed_frame):
+    block = DataAggregatorBlockV1()
+
+    def run(frame, sample, amount):
+        result = block.run(
+            data={"sample": sample, "amount": amount},
+            data_operations={},
+            aggregation_mode={
+                "sample": ["count", "sum", "avg", "min", "max", "values_difference"],
+                "amount": [mode],
+            },
+            interval_unit="cumulative",
+            video_reference_image=_frame("video", frame),
+        )
+        return result
+
+    run(2, 1, 1)
+    with pytest.raises(TypeError):
+        run(failed_frame, outlier, "invalid")
+
+    assert run(3, 3, 2) == {
+        "sample_count": 2,
+        "sample_sum": 4,
+        "sample_avg": 2,
+        "sample_min": 1,
+        "sample_max": 3,
+        "sample_values_difference": 2,
+        f"amount_{mode}": 3 if mode == "sum" else 1,
+    }
+
+
+def _manifest(modes, **kwargs):
+    manifest = BlockManifest(
+        type="roboflow_core/data_aggregator@v1",
+        name="stats",
+        data={"events": "$inputs.events"},
+        aggregation_mode={"events": modes},
+        **kwargs,
+    )
+    return manifest
+
+
+@pytest.mark.parametrize(
+    "mode, error",
+    [
+        ("distinct", "'distinct'.*requires a periodic interval"),
+        ("count_distinct", "'count_distinct'.*requires a periodic interval"),
+        ("values_counts", "'values_counts'.*requires a periodic interval"),
+        ("count", "unique output names"),
+    ],
+)
+def test_invalid_cumulative_modes(mode, error):
+    with pytest.raises(ValueError, match=error):
+        _manifest(
+            ["count", mode],
+            interval_unit="cumulative",
+            video_reference_image="$inputs.image",
+        )
+
+
+def test_periodic_counts_and_collections_reset_together():
+    modes = ["count", "distinct", "count_distinct", "values_counts"]
+    manifest = _manifest(modes, interval_unit="runs", interval=2)
+    block = DataAggregatorBlockV1()
+    reports = [
+        block.run(
+            data={"events": events},
+            data_operations={},
+            aggregation_mode=manifest.aggregation_mode,
+            interval_unit=manifest.interval_unit,
+            interval=manifest.interval,
+        )
+        for events in [["A"], ["A", "B"], [], ["B"]]
+    ]
+    for pending in (reports[0], reports[2]):
+        assert all(value is None for value in pending.values())
+
+    first, second = reports[1], reports[3]
+    assert (first["events_count"], second["events_count"]) == (3, 1)
+    assert (first["events_count_distinct"], second["events_count_distinct"]) == (2, 1)
+    assert sorted(first["events_distinct"]) == ["A", "B"]
+    assert second["events_distinct"] == ["B"]
+    assert first["events_values_counts"] == {"A": 2, "B": 1}
+    assert second["events_values_counts"] == {"B": 1}
+
+
+def test_builder_shows_only_the_required_field_for_each_interval_unit():
+    fields = BlockManifest.model_json_schema()["properties"]
+    assert fields["interval"]["relevant_for"]["interval_unit"] == {
+        "values": ["seconds", "minutes", "hours", "runs"],
+        "required": True,
+    }
+    assert fields["video_reference_image"]["relevant_for"]["interval_unit"] == {
+        "values": ["cumulative"],
+        "required": True,
+    }
+
+
+def test_interval_configuration():
+    assert _manifest(["count"], interval=2).interval_unit == "seconds"
+    with pytest.raises(ValueError, match="requires interval"):
+        _manifest(["count"])
+    with pytest.raises(ValueError, match="video_reference_image"):
+        _manifest(["count"], interval_unit="cumulative")
+
+
+def test_periodic_window_still_counts_failed_runs():
+    block = DataAggregatorBlockV1()
+
+    def run(value):
+        result = block.run(
+            data={"amount": value},
+            data_operations={},
+            aggregation_mode={"amount": ["sum"]},
+            interval_unit="runs",
+            interval=3,
+        )
+        return result["amount_sum"]
+
+    assert run(1) is None
+    with pytest.raises(TypeError):
+        run("invalid")
+
+    assert run(2) == 3
+    assert run(4) is None
