@@ -262,7 +262,11 @@ async def classify_video(
     ) as path:
         await control.check()
         source_fps, frame_count = await run_video_work(
-            probe_video, path, deadline=control.deadline
+            probe_video,
+            path,
+            control.check_in_thread,
+            on_cancel=control.stop,
+            deadline=control.deadline,
         )
         ensure_clip_fits_the_duration_cap(frame_count=frame_count, fps=source_fps)
         windows = plan_windows(

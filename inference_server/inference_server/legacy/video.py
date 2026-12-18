@@ -105,13 +105,14 @@ async def run_video_work(
     A cancelled caller does not return while the call still runs, because the
     call may hold a file descriptor or a decoder the caller is about to close.
     ``on_cancel`` runs first, so a call that checks for cancellation can stop.
-    A call still queued at ``deadline`` is withdrawn and never runs; one
-    already running is awaited.
+    A call still queued when the caller is cancelled, or at ``deadline``, is
+    withdrawn and never runs; one already running is awaited.
 
     Args:
         function: The blocking call.
         *arguments: Its arguments.
-        on_cancel: Called once when the caller is cancelled, before waiting.
+        on_cancel: Called once when the caller is cancelled while the call
+            runs, before waiting for it.
         deadline: ``time.monotonic()`` value to stop waiting for a free
             thread at; ``None`` waits as long as it takes.
 
@@ -119,7 +120,8 @@ async def run_video_work(
         What the call returned.
 
     Raises:
-        asyncio.CancelledError: The caller was cancelled; the call has ended.
+        asyncio.CancelledError: The caller was cancelled; the call has ended
+            or never ran.
         DeadlineExceededError: The call was still queued at ``deadline``.
     """
     queued = video_executor().submit(function, *arguments)
@@ -133,6 +135,9 @@ async def run_video_work(
                 raise DeadlineExceededError()
         return await asyncio.shield(work)
     except asyncio.CancelledError:
+        if queued.cancel():
+            raise
+
         if on_cancel is not None:
             on_cancel()
         while not work.done():
@@ -302,7 +307,9 @@ class VideoDecodeState:
     reached_end: bool = False
 
 
-def probe_video(path: str) -> Tuple[float, int]:
+def probe_video(
+    path: str, check_cancelled: Optional[Callable[[], None]] = None
+) -> Tuple[float, int]:
     """Report the clip's frame rate and frame count without decoding it.
 
     The frame count comes from the container header, which nothing verifies.
@@ -311,6 +318,8 @@ def probe_video(path: str) -> Tuple[float, int]:
 
     Args:
         path: File holding the clip.
+        check_cancelled: Called before each frame of a recount is read; it
+            raises to stop the recount.
 
     Returns:
         ``(fps, frame_count)`` as the container declares them.
@@ -330,7 +339,7 @@ def probe_video(path: str) -> Tuple[float, int]:
     if source_fps <= 0 or not np.isfinite(source_fps):
         raise image_load_error(_NO_FRAME_RATE_ERROR)
     if frame_count <= 0 or frame_count > Path(path).stat().st_size:
-        frame_count = _count_frames(path=path)
+        frame_count = _count_frames(path=path, check_cancelled=check_cancelled)
     if frame_count < 2:
         raise image_load_error(
             f"Video holds {frame_count} frame(s). A clip needs at least two frames "
@@ -433,11 +442,17 @@ def _to_rgb(frame: np.ndarray, max_side: Optional[int]) -> np.ndarray:
     return np.ascontiguousarray(frame[:, :, ::-1])
 
 
-def _count_frames(path: str) -> int:
+def _count_frames(
+    path: str, check_cancelled: Optional[Callable[[], None]] = None
+) -> int:
     capture = cv2.VideoCapture(path)
     try:
         count = 0
-        while capture.read()[0]:
+        while True:
+            if check_cancelled is not None:
+                check_cancelled()
+            if not capture.read()[0]:
+                break
             count += 1
     finally:
         capture.release()

@@ -91,6 +91,46 @@ def _spans(response):
     ]
 
 
+def _recounted_capture(reads: List[int], started, release):
+    real_capture = cv2.VideoCapture
+
+    class Recounted:
+        def __init__(self, path):
+            self._capture = real_capture(path)
+
+        def get(self, prop):
+            if prop == cv2.CAP_PROP_FRAME_COUNT:
+                return 0.0
+            return self._capture.get(prop)
+
+        def read(self):
+            reads.append(1)
+            if len(reads) == 4:
+                started.set()
+                release.wait(10)
+            return self._capture.read()
+
+        def release(self):
+            self._capture.release()
+
+        def __getattr__(self, name):
+            return getattr(self._capture, name)
+
+    return Recounted
+
+
+def _remember_controls(monkeypatch) -> list:
+    controls = []
+    real_control = action_recognition._ProcessingControl
+
+    def remembered_control(*args, **kwargs):
+        controls.append(real_control(*args, **kwargs))
+        return controls[-1]
+
+    monkeypatch.setattr(action_recognition, "_ProcessingControl", remembered_control)
+    return controls
+
+
 class TestRequestAndResponseFields:
     def test_request_defines_include_candidates_off_by_default(self):
         assert (
@@ -378,7 +418,11 @@ class TestTruncatedClip:
     async def test_reports_the_decoded_frames_and_the_observed_duration(
         self, clip, monkeypatch
     ):
-        monkeypatch.setattr(action_recognition, "probe_video", lambda path: (10.0, 35))
+        monkeypatch.setattr(
+            action_recognition,
+            "probe_video",
+            lambda path, check_cancelled=None: (10.0, 35),
+        )
         bridge = FakeBridge([])
 
         response = await _classify(
@@ -397,7 +441,11 @@ class TestTruncatedClip:
     async def test_sends_no_duration_to_a_model_that_does_not_use_it(
         self, clip, monkeypatch
     ):
-        monkeypatch.setattr(action_recognition, "probe_video", lambda path: (10.0, 35))
+        monkeypatch.setattr(
+            action_recognition,
+            "probe_video",
+            lambda path, check_cancelled=None: (10.0, 35),
+        )
         bridge = FakeBridge([])
 
         await _classify(_route(video_sampling=_FIXED_SAMPLING), bridge, clip)
@@ -503,7 +551,11 @@ class TestDeadlineAndDisconnect:
         monkeypatch.setattr(
             action_recognition, "ACTION_RECOGNITION_PROCESSING_TIMEOUT_SECONDS", 1.5
         )
-        monkeypatch.setattr(action_recognition, "probe_video", lambda path: (10.0, 35))
+        monkeypatch.setattr(
+            action_recognition,
+            "probe_video",
+            lambda path, check_cancelled=None: (10.0, 35),
+        )
         real_capture = cv2.VideoCapture
 
         class SlowEnd:
@@ -589,7 +641,11 @@ class TestDeadlineAndDisconnect:
                 return getattr(self._capture, name)
 
         monkeypatch.setattr(video.cv2, "VideoCapture", Counting)
-        monkeypatch.setattr(action_recognition, "probe_video", lambda path: (10.0, 25))
+        monkeypatch.setattr(
+            action_recognition,
+            "probe_video",
+            lambda path, check_cancelled=None: (10.0, 25),
+        )
         task = asyncio.ensure_future(_classify(_route(), FakeBridge([]), clip))
         try:
             while not started.is_set() and not task.done():
@@ -638,7 +694,11 @@ class TestDeadlineAndDisconnect:
             return False
 
         monkeypatch.setattr(video.cv2, "VideoCapture", Counting)
-        monkeypatch.setattr(action_recognition, "probe_video", lambda path: (10.0, 25))
+        monkeypatch.setattr(
+            action_recognition,
+            "probe_video",
+            lambda path, check_cancelled=None: (10.0, 25),
+        )
         task = asyncio.ensure_future(
             _classify(_route(), FakeBridge([]), clip, is_disconnected=is_disconnected)
         )
@@ -652,6 +712,54 @@ class TestDeadlineAndDisconnect:
 
         assert error.value.status_code == 499
         assert len(reads) <= 4
+
+    @pytest.mark.asyncio
+    async def test_cancellation_stops_a_probe_recount_early(self, clip, monkeypatch):
+        reads: List[int] = []
+        started, release = threading.Event(), threading.Event()
+        controls = _remember_controls(monkeypatch)
+        monkeypatch.setattr(
+            video.cv2, "VideoCapture", _recounted_capture(reads, started, release)
+        )
+        task = asyncio.ensure_future(_classify(_route(), FakeBridge([]), clip))
+        try:
+            while not started.is_set() and not task.done():
+                await asyncio.sleep(0.01)
+            task.cancel()
+            while not controls[0]._stopped.is_set() and not task.done():
+                await asyncio.sleep(0)
+            waited_for_the_read = not task.done()
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert waited_for_the_read
+        assert len(reads) == 4
+
+    @pytest.mark.asyncio
+    async def test_deadline_passing_during_a_probe_recount_stops_it(
+        self, clip, monkeypatch
+    ):
+        reads: List[int] = []
+        started, release = threading.Event(), threading.Event()
+        controls = _remember_controls(monkeypatch)
+        monkeypatch.setattr(
+            video.cv2, "VideoCapture", _recounted_capture(reads, started, release)
+        )
+        bridge = FakeBridge([])
+        task = asyncio.ensure_future(_classify(_route(), bridge, clip))
+        try:
+            while not started.is_set() and not task.done():
+                await asyncio.sleep(0.01)
+            controls[0].deadline = time.monotonic()
+        finally:
+            release.set()
+        with pytest.raises(DeadlineExceededError):
+            await task
+
+        assert len(reads) == 4
+        assert bridge.calls == []
 
 
 class TestVideoExecutor:
@@ -697,9 +805,9 @@ class TestVideoExecutor:
         real_read = video.read_frame_windows
         names = {"probe": None, "reads": set(), "base64": None, "write": None}
 
-        def probe(path):
+        def probe(path, check_cancelled=None):
             names["probe"] = threading.current_thread().name
-            return real_probe(path)
+            return real_probe(path, check_cancelled)
 
         def read(*args, **kwargs):
             generator = real_read(*args, **kwargs)
@@ -737,6 +845,29 @@ class TestVideoExecutor:
             name.startswith(video.VIDEO_THREAD_PREFIX) for name in names["reads"]
         )
         assert names["reads"]
+
+    @pytest.mark.asyncio
+    async def test_cancelled_caller_withdraws_its_queued_call(self):
+        ran: List[str] = []
+        executor = video.video_executor()
+        release = threading.Event()
+        blockers = [
+            executor.submit(release.wait, 5)
+            for _ in range(video._VIDEO_EXECUTOR_WORKERS)
+        ]
+        task = asyncio.ensure_future(video.run_video_work(ran.append, "ran"))
+        try:
+            await asyncio.sleep(0)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        finally:
+            release.set()
+            for blocker in blockers:
+                blocker.result()
+        executor.submit(lambda: None).result()
+
+        assert ran == []
 
 
 class TestTemporaryFileDescriptor:

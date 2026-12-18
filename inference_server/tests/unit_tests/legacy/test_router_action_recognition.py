@@ -266,7 +266,9 @@ def test_route_sends_no_class_filter_as_none(legacy_client, fake_stat, clip):
 def test_route_skips_a_short_trailing_window(
     legacy_client, fake_stat, clip, monkeypatch
 ):
-    monkeypatch.setattr(action_recognition, "probe_video", lambda path: (10.0, 35))
+    monkeypatch.setattr(
+        action_recognition, "probe_video", lambda path, check_cancelled=None: (10.0, 35)
+    )
     gateway = _gateway(fake_stat)
 
     response = legacy_client(gateway).post(

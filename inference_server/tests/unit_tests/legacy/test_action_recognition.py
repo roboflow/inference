@@ -281,7 +281,9 @@ class TestClassifyVideo:
     @pytest.mark.asyncio
     async def test_short_trailing_window_is_skipped(self, clip, monkeypatch):
         monkeypatch.setattr(
-            action_recognition, "probe_video", lambda path: (_FPS, _FRAME_COUNT + 10)
+            action_recognition,
+            "probe_video",
+            lambda path, check_cancelled=None: (_FPS, _FRAME_COUNT + 10),
         )
         calls, segments = segments_per_window(["wave"])
         bridge = FakeBridge(segments)

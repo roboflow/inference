@@ -258,6 +258,8 @@ A few legacy behaviours are not (yet) available here:
   `scripts/openapi_allowlist.txt`), `oriented-object-detection` models are not
   supported on `/{dataset_id}/{version_id}`, and the Oriented Object Detection
   workflow block (`run_oriented_object_detection`) answers 501.
+- `/infer/action_recognition` answers without `confidence_threshold` and
+  `per_class_confidence_thresholds`, which the legacy response carries.
 - Prediction visualization (`format=image`, `visualize_predictions`) uses the
   class colours the model manager reports, else the legacy default palette; the
   per-model colour mapping is not fetched from the Roboflow API.
