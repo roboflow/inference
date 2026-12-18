@@ -30,6 +30,7 @@ from roboflow_workflows.execution_engine.entities.types import (
 from inference_models import (
     ActionRecognitionPrediction as ModelActionRecognitionPrediction,
 )
+from inference_models.models.base.action_recognition import ActionRecognitionContract
 
 from .helpers import (
     _FakeActionRecognitionModel,
@@ -168,6 +169,84 @@ def test_a_range_completes_when_every_later_window_starts_past_its_merge_gap():
     assert _events_by_frame(frame_numbers, outputs, "completed_actions") == {
         13: [("walk", 1, 3)]
     }
+
+
+@pytest.mark.parametrize(
+    "start, end, half_open, declared, bounds, completion_frame",
+    [
+        pytest.param(0.5, 1.5, True, True, (5, 14), 50, id="continuous"),
+        pytest.param(0.5, 2.0, True, True, (5, 19), 60, id="still-adjacent"),
+        pytest.param(1, 2, False, False, (10, 20), 70, id="discrete"),
+        pytest.param(0.5, 1.5, True, False, (5, 14), 60, id="undeclared"),
+    ],
+)
+@pytest.mark.parametrize("proxy", [False, True])
+def test_completion_uses_the_model_span_contract(
+    start, end, half_open, declared, bounds, completion_frame, proxy
+):
+    # At 30 FPS sampled at 3 FPS, the first available sample advances to
+    # 20 on frame 50. It can still extend 5–19, but cannot extend 5–14
+    # unless the model may return discrete indices ten frames apart.
+    segment = ModelActionRecognitionPrediction(
+        start_frame_idx=start,
+        end_frame_idx=end,
+        class_name="walk",
+        end_exclusive=half_open,
+    )
+    block, model = _make_block(responses=[[segment]])
+    model.supports_observed_duration = half_open
+    if proxy:
+        model.action_recognition_contract = ActionRecognitionContract(
+            class_names=None,
+            video_sampling=model.video_sampling,
+            supports_observed_duration=half_open,
+            end_exclusive_spans=declared,
+        )
+    else:
+        model.end_exclusive_spans = declared
+
+    numbers = range(81)
+    outputs = _drive(
+        block, numbers, fps=30, sample_fps=3, window_seconds=4 / 3, stride_seconds=2 / 3
+    )
+
+    expected = [("walk", *bounds)]
+    assert _ranges(outputs[-1]["predictions"].timeline) == expected
+    assert _events_by_frame(numbers, outputs, "completed_actions") == {
+        completion_frame: expected
+    }
+
+
+@pytest.mark.parametrize("change", ["span_convention", "resize"])
+def test_proxy_contract_change_starts_a_generation_even_with_the_same_model_id(change):
+    segment = ModelActionRecognitionPrediction(0.5, 1.5, "walk", end_exclusive=True)
+    block, model = _make_block(responses=[[segment]])
+    settings = dict(
+        class_names=None,
+        video_sampling=model.video_sampling,
+        end_exclusive_spans=True,
+    )
+    model.action_recognition_contract = ActionRecognitionContract(**settings)
+    (first,) = _drive(block, [1])
+
+    # The proxy regularly refreshes route metadata. Equal values must
+    # preserve the window and allow its first call to run.
+    model.action_recognition_contract = ActionRecognitionContract(**settings)
+    _, opened = _drive(block, [2, 3])
+    assert opened["new_actions"]
+    generation = first["predictions"].stream_generation
+    assert opened["predictions"].stream_generation == generation
+
+    if change == "span_convention":
+        settings["end_exclusive_spans"] = False
+    else:
+        settings["frame_storage_transform"] = lambda frame: frame[:1, :1]
+    model.action_recognition_contract = ActionRecognitionContract(**settings)
+    (reset,) = _drive(block, [4])
+
+    assert reset["predictions"].stream_generation != generation
+    assert reset["predictions"].timeline == []
+    assert reset["completed_actions"] == []
 
 
 def test_a_later_window_can_still_extend_a_range_until_it_completes():
@@ -487,6 +566,7 @@ def test_completed_ranges_of_a_file_add_up_to_its_final_timeline(
         tensor=tensor,
     )
     model.supports_observed_duration = settings["continuous"]
+    model.end_exclusive_spans = settings["continuous"]
     frame_numbers = list(range(1, 101))
 
     outputs = _drive(

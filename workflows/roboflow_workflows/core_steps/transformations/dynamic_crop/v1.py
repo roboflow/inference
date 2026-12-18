@@ -199,6 +199,7 @@ class BlockManifest(WorkflowBlockManifest):
 
 class DynamicCropBlockV1(WorkflowBlock):
     include_source = False
+    preserve_track_metadata = False
 
     @classmethod
     def get_manifest(cls) -> Type[WorkflowBlockManifest]:
@@ -218,6 +219,7 @@ class DynamicCropBlockV1(WorkflowBlock):
                 mask_opacity=mask_opacity,
                 background_color=background_color,
                 include_source=self.include_source,
+                preserve_track_metadata=self.preserve_track_metadata,
             )
             for image, detections in zip(images, predictions)
         ]
@@ -230,6 +232,8 @@ def crop_image(
     background_color: Union[str, Tuple[int, int, int]],
     detection_id_key: str = DETECTION_ID_KEY,
     include_source: bool = False,
+    *,
+    preserve_track_metadata: bool = False,
 ) -> List[Dict[str, any]]:
     """Extract each box's intersection with the image and translate its prediction.
 
@@ -239,15 +243,14 @@ def crop_image(
         mask_opacity: Background-removal strength when masks are available.
         background_color: RGB color used for background removal.
         detection_id_key: Per-detection identifier used to identify each crop.
+        include_source: Include the source image and original prediction (v2+).
+        preserve_track_metadata: Keep the source video clock per track (v3+).
 
     Returns:
         One result per detection, in input order. Non-intersecting or empty
         regions contain ``None`` for both outputs. Image pixels and masks use
         the clipped region; prediction geometry is translated by that region's
         origin, without clipping the original boxes, keypoints or polygons.
-        When a detection carries a ``tracker_id``, the crop preserves the
-        origin's video metadata under a per-track video identifier
-        (``track:<tracker_id>``).
 
     Raises:
         ValueError: If nonempty detections have no detection identifiers.
@@ -262,7 +265,7 @@ def crop_image(
 
     source_image = image.numpy_image
     image_height, image_width = source_image.shape[:2]
-    tracker_ids = detections.tracker_id
+    tracker_ids = detections.tracker_id if preserve_track_metadata else None
     crops = []
     for idx, ((x_min, y_min, x_max, y_max), detection_id) in enumerate(
         zip(detections.xyxy.round().astype(dtype=int), detections[detection_id_key])
@@ -291,8 +294,11 @@ def crop_image(
                 mask_opacity=mask_opacity,
                 background_color=background_color,
             )
-        tracker_id = tracker_ids[idx] if tracker_ids is not None else None
-        video_crop_identifier = _resolve_video_crop_identifier(tracker_id=tracker_id)
+
+        video_crop_identifier = None
+        if tracker_ids is not None:
+            video_crop_identifier = _resolve_video_crop_identifier(tracker_ids[idx])
+
         result = WorkflowImageData.create_crop(
             origin_image_data=image,
             crop_identifier=detection_id,
@@ -356,14 +362,18 @@ def crop_image(
 
 
 def _resolve_video_crop_identifier(tracker_id: Any) -> Optional[str]:
-    if tracker_id is None:
+    # Unmatched detections can share a sentinel. Grouping them would feed
+    # several unrelated objects into one downstream video stream.
+    if tracker_id is None or tracker_id == -1:
         return None
 
-    if isinstance(tracker_id, (float, np.floating)) and math.isnan(tracker_id):
-        return None
+    if isinstance(tracker_id, (float, np.floating)):
+        if not math.isfinite(tracker_id):
+            return None
 
-    if isinstance(tracker_id, np.integer):
-        tracker_id = int(tracker_id)
+        # A NaN elsewhere in the batch can promote integer IDs to floats.
+        if tracker_id.is_integer():
+            tracker_id = int(tracker_id)
 
     identifier = f"track:{tracker_id}"
 

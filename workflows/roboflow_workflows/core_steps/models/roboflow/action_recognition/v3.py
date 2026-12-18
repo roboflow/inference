@@ -2,9 +2,12 @@
 
 import math
 from dataclasses import dataclass, field
-from typing import List, Literal, Optional, Type
+from typing import Any, List, Literal, Optional, Tuple, Type
 
 from pydantic import ConfigDict
+from roboflow_workflows.core_steps.models.roboflow.action_recognition.frame_padding import (
+    _pad_frames_to_uniform_size,
+)
 from roboflow_workflows.core_steps.models.roboflow.action_recognition.timeline_events import (
     TimelineEvents,
 )
@@ -32,7 +35,9 @@ from roboflow_workflows.execution_engine.entities.types import (
     ACTION_RECOGNITION_PREDICTION_KIND,
 )
 from roboflow_workflows.prototypes.block import WorkflowBlockManifest
+from roboflow_workflows.utils.action_recognition import CONTINUOUS_MERGE_GAP
 
+from inference_models.models.base.action_recognition import ActionRecognitionContract
 from inference_models.models.base.action_recognition import (
     ActionRecognitionPrediction as ModelActionRecognitionPrediction,
 )
@@ -49,8 +54,16 @@ different frames can therefore trigger two alerts for one final action.
 Use completed_actions to count merged ranges or read their final frames.
 Completion usually comes about one model window after the action ends.
 The buffer and any pending call must both start past the end plus the merge
-gap. A slow background call can add delay. Adjacent actions of the same
-class can merge and count as one.
+gap. For continuous, half-open spans the gap is one source frame. For discrete
+spans it is the sampling interval rounded up to a whole source frame. A slow
+background call can add delay. Adjacent actions of the same class can merge
+and count as one.
+
+Use Dynamic Crop v3 after a tracker to classify each track independently.
+The model's own resize runs before buffering. If sampled sizes still vary,
+the block centers the frames on black canvases using the window's maximum
+height and width rounded up to even dimensions. A disappearing track sends
+no final frame, so its last window or completion may never arrive.
 
 For a handoff alert, use ActionRecognitionPredictionsPropertyExtract to read
 class_name from new_actions. Continue If can check for "handoff" and run a
@@ -65,7 +78,8 @@ block. Extra frames can extend or join completed ranges without revising
 earlier events, so the count can differ from the final timeline if the file
 understates its frame count. Stopping a live stream does not flush its tail.
 Rewinding a stream or changing the class filter, stride, confidence, window
-length or model starts a new stream generation. Both event lists belong to
+length or model starts a new stream generation. A changed server model
+contract also starts a new generation. Both event lists belong to
 the current generation. A reset or stream eviction discards open ranges.
 The 5000-range timeline limit completes open ranges as it drops them.
 """
@@ -130,6 +144,9 @@ class BlockManifest(V2Manifest):
 class ActionRecognitionModelBlockV3(ActionRecognitionModelBlockV2):
     """Report the v2 result plus the action ranges that start or complete per frame."""
 
+    _gateway_contract: Optional[ActionRecognitionContract] = None
+    _end_exclusive_spans = False
+
     @classmethod
     def get_manifest(cls) -> Type[WorkflowBlockManifest]:
         return BlockManifest
@@ -138,6 +155,35 @@ class ActionRecognitionModelBlockV3(ActionRecognitionModelBlockV2):
         self, *, signature: tuple, background: bool
     ) -> _ActionRecognitionBookkeeping:
         return _ActionRecognitionBookkeeping(signature=signature, background=background)
+
+    def _get_model(self, model_id: str):
+        model = super()._get_model(model_id=model_id)
+        # A proxy can refresh its metadata under the same model ID. Never
+        # combine samples or pending results from different contracts.
+        contract = getattr(model, "action_recognition_contract", None)
+        half_open = getattr(contract or model, "end_exclusive_spans", False) is True
+        if contract != self._gateway_contract or half_open != self._end_exclusive_spans:
+            self._clear_streams()
+            self._gateway_contract = contract
+            self._end_exclusive_spans = half_open
+
+        return model
+
+    def _sample_frame(self, *, model, **kwargs) -> Tuple[float, float, int]:
+        # Only v3 opts in to the proxy's pre-buffer transform. Local and
+        # REMOTE models already expose it directly.
+        sampling = super()._sample_frame(
+            model=self._gateway_contract or model, **kwargs
+        )
+
+        return sampling
+
+    @classmethod
+    def _prepare_frames_for_model(cls, frames: List[Any]) -> List[Any]:
+        normalized = super()._prepare_frames_for_model(frames)
+        padded = _pad_frames_to_uniform_size(normalized)
+
+        return padded
 
     def _apply_call_result(
         self,
@@ -152,10 +198,16 @@ class ActionRecognitionModelBlockV3(ActionRecognitionModelBlockV2):
         super()._apply_call_result(
             bookkeeping=bookkeeping, call=call, segments=segments
         )
+        # Only a declared half-open contract guarantees that *future*
+        # segments can join a range by at most one source frame. A single
+        # continuous result is insufficient evidence for an unknown model.
+        merge_gap = (
+            CONTINUOUS_MERGE_GAP if self._end_exclusive_spans else call.merge_stride()
+        )
         bookkeeping.events.record_merge(
             before,
             bookkeeping.timeline,
-            merge_gap=call.merge_stride(),
+            merge_gap=merge_gap,
         )
 
     def _process_frame(self, model, image: WorkflowImageData, **kwargs) -> dict:

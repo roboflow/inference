@@ -20,6 +20,10 @@ from roboflow_workflows.execution_engine.entities.base import (
 
 from inference_models.models.base.action_recognition import merge_segment
 
+# Converted spans use inclusive source indices, so a distance of one
+# permits adjacent ranges but no uncovered source frames.
+CONTINUOUS_MERGE_GAP = 1
+
 
 def merge_window_segments(
     timeline: List[ActionRecognitionPrediction],
@@ -92,7 +96,7 @@ def merge_window_segments(
             end_frame = min(limit - 1, math.ceil(origin + end * step) - 1)
             if end <= start or end_frame < start_frame:
                 continue
-            merge_stride = 1
+            merge_stride = CONTINUOUS_MERGE_GAP
         else:
             start_index = min(sample_count - 1, max(0, int(segment.start_frame_idx)))
             end_index = min(sample_count - 1, max(0, int(segment.end_frame_idx)))

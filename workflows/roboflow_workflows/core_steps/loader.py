@@ -1320,6 +1320,15 @@ else:
     )
 
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.transformations.dynamic_crop.v3 import (
+        DynamicCropBlockV3,
+    )
+else:
+    from roboflow_workflows.core_steps.transformations.dynamic_crop.v3_tensor import (
+        DynamicCropBlockV3,
+    )
+
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.transformations.dynamic_zones.v1 import (
         DynamicZonesBlockV1,
     )
@@ -1926,6 +1935,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         AbsoluteStaticCropBlockV1,
         DynamicCropBlockV1,
         DynamicCropBlockV2,
+        DynamicCropBlockV3,
         DetectionsFilterBlockV1,
         DetectionOffsetBlockV1,
         PerClassConfidenceFilterBlockV1,
