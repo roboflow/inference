@@ -7,6 +7,7 @@ from uuid import uuid4
 
 import cv2
 from fastapi import HTTPException
+from inference_models.errors import BaseInferenceModelsError
 from roboflow_workflows.http_contract.entities import WorkflowInferenceResponse
 from roboflow_workflows.v2.blocks import create_catalogue
 from roboflow_workflows.v2.blocks.models.cache import ModelCache
@@ -15,11 +16,15 @@ from roboflow_workflows.v2.engine import Catalogue, compile_workflow
 from roboflow_workflows.v2.engine.errors import (
     ContractError,
     StepExecutionError,
+    WorkflowCompileError,
     WorkflowInputError,
 )
-from roboflow_workflows.v2.engine.introspection import describe_catalogue
+from roboflow_workflows.v2.engine.introspection import (
+    describe_catalogue,
+    discover_connections,
+)
 
-from inference_models.errors import BaseInferenceModelsError
+from inference_server import configuration
 from inference_server.errors import PayloadTooLargeError, ServerBusyError
 from inference_server.legacy.errors import LegacyHTTPError
 from inference_server.usage.observer import request_observer
@@ -112,17 +117,112 @@ def _catalogue(video):
     return Catalogue.merge(base, Catalogue.from_modules(["streamvision.workflows_v2"]))
 
 
-def definition_schema(*, video: bool) -> dict:
-    """Describe the same catalogue used for V2 compilation.
+def _missing(resources, *, available):
+    return sorted(
+        item["name"]
+        for item in resources
+        if item["required"] and item["name"] not in available
+    )
+
+
+def catalogue_description(*, video: bool) -> dict:
+    """Describe installed declarations and resource bindings without opening a session.
 
     Args:
-        video: Include the installed video source declarations.
+        video: Include active source declarations and video resources.
 
     Returns:
-        Block schemas, kinds, selector grammar and connection metadata.
+        Versioned catalogue with per-implementation resource diagnostics.
     """
-    schema = describe_catalogue(_catalogue(video))
-    return schema
+    catalogue = _catalogue(video)
+    document = describe_catalogue(catalogue)
+    bindings = {"models", "disable_sinks", "managed_state"}
+    if video:
+        bindings.add("video_source_control")
+    document["catalogue_version"] = "1.0"
+    document["deployment"] = {"video": video, "resources": sorted(bindings)}
+    for entry in [*document["blocks"], *document["sources"]]:
+        available = bindings.union(catalogue.providers.get(entry["namespace"], {}))
+        implementations = entry.get("implementations", [entry])
+        for impl in implementations:
+            impl["missing_required_resources"] = _missing(
+                impl["resources"], available=available
+            )
+        entry["resources_satisfied"] = any(
+            not impl["missing_required_resources"] for impl in implementations
+        )
+    return document
+
+
+def dynamic_outputs(manifest: dict) -> dict:
+    """Resolve configured output ports for one step without compiling its upstream graph.
+
+    Args:
+        manifest: Block identity and parameters, optionally including a step name.
+
+    Returns:
+        Port descriptions keyed by configured output name.
+
+    Raises:
+        HTTPException: The block or configuration is invalid.
+    """
+    params = dict(manifest)
+    identity = params.pop("type", None)
+    name = params.pop("name", "step")
+    entry = _catalogue(False).find(identity) if isinstance(identity, str) else None
+    if (
+        entry is None
+        or not isinstance(name, str)
+        or params.get("model_package_id") is not None
+    ):
+        raise HTTPException(422, "Invalid V2 step.")
+    try:
+        values = entry.spec.validate_params(params, step_path=(name,))
+        outputs = entry.spec.resolve_outputs(values)
+    except (ValueError, TypeError, ContractError) as error:
+        raise HTTPException(422, "Invalid V2 block configuration.") from error
+    return {key: value.describe() for key, value in outputs.items()}
+
+
+def inspect_plan(definition: dict):
+    """Compile a submitted graph for discovery without connecting to any source.
+
+    Args:
+        definition: Workflow JSON with optional pipeline-bound video references.
+
+    Returns:
+        A passive or active plan.
+
+    Raises:
+        HTTPException: Video is disabled or the graph cannot be served.
+    """
+    sources = definition.get("sources")
+    if not sources:
+        return prepare(definition)
+
+    if not (
+        configuration.ENABLE_STREAM_API and configuration.ENABLE_WORKFLOWS_V2_VIDEO
+    ):
+        raise HTTPException(422, "V2 video is disabled.")
+    groups = definition.get("outputs")
+    if not (
+        isinstance(sources, list)
+        and len(sources) == 1
+        and isinstance(sources[0], dict)
+        and isinstance(groups, list)
+        and len(groups) == 1
+        and isinstance(groups[0], dict)
+        and groups[0].get("type") == "OutputGroup"
+    ):
+        raise HTTPException(422, "Expected one video source and one output group.")
+
+    source = dict(sources[0])
+    if source.get("type") == "video/stream@v1":
+        source.setdefault("reference", 0)
+    elif source.get("type") == "video/stream_set@v1":
+        source.setdefault("references", [0])
+    plan = prepare(dict(definition, sources=[source]), video=True)
+    return plan
 
 
 def prepare(definition, *, video=False):
@@ -151,6 +251,15 @@ def prepare(definition, *, video=False):
             )
     try:
         plan = compile_workflow(definition, catalogue=_catalogue(video))
+    except WorkflowCompileError as error:
+        raise HTTPException(
+            422,
+            {
+                "error": type(error).__name__,
+                "step_path": list(error.step_path),
+                "field_path": list(error.field_path),
+            },
+        ) from error
     except (ValueError, ContractError, TypeError) as error:
         raise HTTPException(
             422, f"Invalid V2 workflow ({type(error).__name__})."
@@ -248,35 +357,63 @@ def execute(definition, *, payload, provider):
     return WorkflowInferenceResponse(outputs=outputs)
 
 
+def _output_kinds(port, *, plan):
+    from roboflow_workflows.v2.engine.plan import InputPort, SourcePort, StepPort
+
+    origin = plan.origin(port)
+    if isinstance(origin, InputPort):
+        return list(plan.inputs[origin.name].kinds)
+    if isinstance(origin, SourcePort):
+        return list(plan.source_port(origin).kinds)
+    if isinstance(origin, StepPort):
+        fields = plan.step(origin.step).outputs
+        if origin.output == "*":
+            return {k: list(v.kinds) for k, v in fields.items()}
+        return list(fields[origin.output].kinds)
+    return ["*"]
+
+
 def describe_interface(definition):
-    """Describe passive inputs and outputs without loading models.
+    """Describe resolved ports and connectivity without echoing configured literals.
 
     Args:
         definition: A resolved V2 definition.
 
     Returns:
-        Kind names grouped by input and output.
+        The V1 wire interface enriched with V2 graph metadata.
     """
-    from roboflow_workflows.http_contract.entities import DescribeInterfaceResponse
-    from roboflow_workflows.v2.engine.plan import InputPort, StepPort
-
-    plan = prepare(definition)
-    outputs = {}
-    for output in plan.outputs:
-        port = output.source
-        if isinstance(port, InputPort):
-            outputs[output.name] = list(plan.inputs[port.name].kinds)
-        elif isinstance(port, StepPort):
-            fields = plan.step(port.step).outputs
-            if port.output == "*":
-                outputs[output.name] = {k: list(v.kinds) for k, v in fields.items()}
-            else:
-                outputs[output.name] = list(fields[port.output].kinds)
-        else:
-            raise HTTPException(422, "Unsupported output selector.")
-    return DescribeInterfaceResponse(
-        inputs={k: list(v.kinds) for k, v in plan.inputs.items()},
-        outputs=outputs,
-        typing_hints={},
-        kinds_schemas={},
+    from roboflow_workflows.execution_engine.v1.introspection.types_discovery import (
+        discover_kinds_schemas,
+        discover_kinds_typing_hints,
     )
+
+    from inference_server.workflows.discovery import V2Interface
+
+    plan = inspect_plan(definition)
+    inputs = {k: list(v.kinds) for k, v in plan.inputs.items()}
+    outputs = {out.name: _output_kinds(out.source, plan=plan) for out in plan.outputs}
+    groups = {
+        group.name: {
+            out.name: _output_kinds(out.source, plan=plan) for out in group.outputs
+        }
+        for group in plan.output_groups
+    }
+    kinds = {kind for names in inputs.values() for kind in names}
+    for fields in [outputs, *groups.values()]:
+        for value in fields.values():
+            for names in (value.values() if isinstance(value, dict) else [value]):
+                kinds.update(names)
+    result = V2Interface(
+        inputs=inputs,
+        outputs=outputs,
+        typing_hints=discover_kinds_typing_hints(kinds_names=kinds),
+        kinds_schemas=discover_kinds_schemas(kinds_names=kinds),
+        output_groups=groups,
+        step_outputs={
+            "/".join(step.path): {k: v.describe() for k, v in step.outputs.items()}
+            for step in plan.steps
+        },
+        connections=[edge.describe() for edge in discover_connections(plan)],
+        warnings=list(plan.warnings),
+    )
+    return result

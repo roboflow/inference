@@ -269,23 +269,42 @@ and dimensions. Instance masks use COCO RLE. Classifications, keypoints, images
 and crop relationships use V1 fields. The server converts native results only
 for requested fields. Standalone V2 sessions keep their native result objects.
 
-Validation and interface discovery accept passive
-V2 definitions. Workload discovery returns `workflow_introspection_v2` with
-the engine's native report.
+Validation and interface discovery compile passive graphs and active video
+graphs without opening a camera or loading model weights. Workload discovery
+returns `workflow_introspection_v2` for passive graphs.
 
-Fetch the catalogue for the installed V2 engine with the version selector.
-The unversioned endpoint continues to return the V1 JSON Schema.
+### Discover Workflows V2
+
+The HTTP API defaults to V1. Select engine `2.0` or `2.0.0` for discovery
+and use `"version": "2.0"` in the workflow itself.
 
 ```bash
-curl -fsS --compressed 'http://localhost:9001/workflows/definition/schema?execution_engine_version=2.0' \
+url=http://localhost:9001/workflows
+curl -fsS --compressed "$url/definition/schema?execution_engine_version=2.0" \
   | python -c 'import json, sys; json.dump(json.load(sys.stdin)["schema"], sys.stdout, indent=2)' \
-  > workflows_v2.json
+  > workflows_v2.schema.json
+curl -fsS --compressed "$url/blocks/describe" -H 'Content-Type: application/json' \
+  -d '{"execution_engine_version":"2.0"}' > workflows_v2.catalogue.json
 ```
 
-The V2 `schema` field contains the native catalogue, including parameter schemas,
-kinds, selector grammar and connection metadata. Streamvision sources appear
-when both the stream API and V2 video are enabled. A disabled V2 engine or
-unknown version returns HTTP 422.
+The GET endpoint returns a self-contained Draft 2020-12 JSON Schema in
+`schema`. The native catalogue previously in this field is now returned
+directly by POST. Its `catalogue_version` evolves independently of
+`engine_version`. It includes selector grammar, kinds, aliases, parameter
+schemas, metadata, sources, operators and candidate connections. Each block's
+`resources_satisfied` indicates whether at least one implementation has all
+required bindings. Inspect `missing_required_resources` on each implementation
+to identify missing bindings. Video sources require both the stream API and
+V2 video. The pipeline binds camera references from its video configuration.
+
+For a configured step, POST its manifest to
+`/workflows/blocks/dynamic_outputs?execution_engine_version=2.0` to resolve
+ports by name. POST the whole graph to `/workflows/validate` to check selector
+references, kind compatibility and batch lineage. A successful response is
+`{"status":"ok"}`. POST the graph under `specification` with the usual API key
+to `/workflows/describe_interface` for resolved `step_outputs`, `connections`,
+`output_groups` and compiler warnings alongside the V1 interface fields.
+Wire hints and schemas are included for kinds known to the V1 registry.
 
 The compiler resolves block types directly from this catalogue. A declaration
 does not guarantee that the host provides all required resources, optional

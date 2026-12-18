@@ -22,7 +22,7 @@ python -m pytest -c "$suite/pytest.ini" --confcutdir="$suite" -s "$suite/load"
 ### CI selection
 
 Use the same commands against Community direct, Enterprise direct and
-Enterprise MMP. The functional run includes 219 checks. The load directory
+Enterprise MMP. The functional run includes 221 checks. The load directory
 adds five more and can run on a separate schedule. To run just the original
 13 scenarios per engine, select the smoke marker.
 
@@ -61,7 +61,7 @@ python -m pytest -c "$suite/pytest.ini" --confcutdir="$suite" \
 
 The V2 directory also includes six [direct comparisons](v2/test_contract.py)
 and one [SDK compatibility test](v2/test_sdk_compatibility.py) that run both
-versions. The [schema test](v2/test_definition_schema.py) checks catalogue discovery.
+versions. The [schema test](v2/test_definition_schema.py) checks structural schema, catalogue, configured outputs, validation and interface discovery.
 Six [rejection tests](v2/test_rejections.py) check for HTTP 422.
 To run V2 alone, select `"$suite"/v2/test_v2_*.py`.
 

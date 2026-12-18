@@ -121,15 +121,25 @@ def test_v2_definition_catalogue(client, monkeypatch):
     assert response.status_code == 200
     assert "content-encoding" not in response.headers
     schema = response.json()["schema"]
-    assert schema["engine_version"].startswith("2.")
-    blocks = {block["type"]: block for block in schema["blocks"]}
+    assert schema["properties"]["version"] == {"const": "2.0"}
+    assert schema["properties"]["sources"]["items"] is False
+    catalogue = client.post(
+        "/workflows/blocks/describe", json={"execution_engine_version": "2.0.0"}
+    ).json()
+    assert catalogue["catalogue_version"] == "1.0"
+    assert catalogue["engine_version"].startswith("2.")
+    blocks = {block["type"]: block for block in catalogue["blocks"]}
     assert set(blocks) == set(v2._catalogue(video=False).block_types)
     assert "roboflow_core/webhook_sink@v1" in blocks
     invert = "roboflow_core/invert@v1"
     assert "image" in blocks[invert]["params_schema"]["properties"]
-    assert invert in schema["connections"]
-    assert schema["kinds"]
-    assert not schema["sources"]
+    assert invert in catalogue["connections"]
+    assert catalogue["kinds"]
+    assert not catalogue["sources"]
+    assert blocks["roboflow_core/webhook_sink@v1"]["implementations"][0][
+        "missing_required_resources"
+    ] == ["webhook_client"]
+    assert blocks[invert]["resources_satisfied"]
     compressed = client.get(path, headers={"Accept-Encoding": "gzip"})
     assert compressed.headers["content-encoding"] == "gzip"
     assert compressed.json() == response.json()
@@ -182,3 +192,100 @@ def test_v2_disabled_sink(client):
     assert response.json()["outputs"] == [
         {"message": "Sink was disabled by workflow execution policy"}
     ]
+
+
+def test_v2_schema_validation(client):
+    from jsonschema import Draft202012Validator
+
+    schema = client.get(
+        "/workflows/definition/schema?execution_engine_version=2.0"
+    ).json()["schema"]
+    Draft202012Validator.check_schema(schema)
+    validator = Draft202012Validator(schema)
+    validator.validate(GRAPH)
+    validator.validate(
+        {
+            "version": "2.0",
+            "steps": [
+                {
+                    "type": "inner_workflow",
+                    "name": "nested",
+                    "workflow_definition": {
+                        "version": "2.0",
+                        "inputs": [{"type": "WorkflowImage", "name": "image"}],
+                        "steps": [
+                            {
+                                "type": "roboflow_core/invert@v1",
+                                "name": "invert",
+                                "image": "$inputs.image",
+                            }
+                        ],
+                    },
+                }
+            ],
+        }
+    )
+    for invalid in [
+        {"version": "1.0"},
+        {"version": "2.0", "bad": True},
+        {
+            "version": "2.0",
+            "inputs": [{"type": "WorkflowImage", "name": "x", "axes": []}],
+        },
+        {"version": "2.0", "steps": [{"name": "x", "type": "roboflow_core/invert@v1"}]},
+        {"version": "2.0", "steps": [{"name": "x", "type": "unknown"}]},
+        {
+            "version": "2.0",
+            "outputs": [
+                *GRAPH["outputs"],
+                {
+                    "type": "OutputGroup",
+                    "name": "frames",
+                    "anchor": "$sources.camera.image",
+                    "outputs": [],
+                },
+            ],
+        },
+    ]:
+        assert not validator.is_valid(invalid)
+
+
+def test_discovery_video_gate(client, monkeypatch):
+    graph = {
+        "version": "2.0",
+        "sources": [{"name": "camera", "type": "video/stream@v1"}],
+        "outputs": [
+            {
+                "name": "frames",
+                "type": "OutputGroup",
+                "anchor": "$sources.camera.image",
+                "outputs": [{"name": "frame", "selector": "$sources.camera.image"}],
+            }
+        ],
+    }
+    monkeypatch.setattr(configuration, "ENABLE_STREAM_API", True)
+    monkeypatch.setattr(configuration, "ENABLE_WORKFLOWS_V2_VIDEO", False)
+    assert client.post("/workflows/validate", json=graph).status_code == 422
+    monkeypatch.setattr(configuration, "ENABLE_WORKFLOWS_V2_VIDEO", True)
+    assert client.post("/workflows/validate", json=graph).status_code == 200
+    response = client.post(
+        "/workflows/describe_interface",
+        json={"api_key": "test", "specification": graph},
+    )
+    assert response.json()["output_groups"] == {"frames": {"frame": ["image"]}}
+
+
+def test_disabled_v2_discovery(client, monkeypatch):
+    monkeypatch.setattr(configuration, "ENABLE_WORKFLOWS_V2", False)
+    assert (
+        client.post(
+            "/workflows/blocks/describe", json={"execution_engine_version": "2.0"}
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            "/workflows/blocks/dynamic_outputs?execution_engine_version=2.0", json={}
+        ).status_code
+        == 422
+    )

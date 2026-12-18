@@ -1,5 +1,6 @@
 import copy
 import gzip
+import json
 from functools import lru_cache
 from typing import Any, Dict, List, Optional, Union
 
@@ -49,6 +50,7 @@ from inference_server.middlewares.model_load import REQUEST_WORKFLOW_ID
 from inference_server.usage.observer import request_observer
 from inference_server.usage.request_hook import report_request_usage
 from inference_server.workflows import execution, host, workload
+from inference_server.workflows.discovery import V2Interface
 from inference_server.workflows.errors import with_workflow_errors
 from inference_server.workflows.models_provider import GatewayModelsProvider
 
@@ -138,7 +140,7 @@ async def _run_workflow(
 
 @router.post(
     "/{workspace_name}/workflows/{workflow_id}/describe_interface",
-    response_model=DescribeInterfaceResponse,
+    response_model=Union[V2Interface, DescribeInterfaceResponse],
     summary="Endpoint to describe interface of predefined workflow",
     description="Checks Roboflow API for workflow definition, once acquired - describes workflow inputs and outputs",
 )
@@ -165,7 +167,7 @@ async def describe_predefined_workflow_interface(
 
 @router.post(
     "/workflows/describe_interface",
-    response_model=DescribeInterfaceResponse,
+    response_model=Union[V2Interface, DescribeInterfaceResponse],
     summary="Endpoint to describe interface of workflow given in request",
     description="Parses workflow definition and retrieves describes inputs and outputs",
 )
@@ -407,13 +409,14 @@ async def describe_blocks(
 
 @router.post(
     "/workflows/blocks/describe",
-    response_model=WorkflowsBlocksDescription,
+    response_model=Union[WorkflowsBlocksDescription, dict],
     summary="[EXPERIMENTAL] Endpoint to get definition of workflows blocks that are accessible",
     description="Endpoint provides detailed information about workflows building blocks that are "
     "accessible in the inference server. This information could be used to programmatically "
     "build / display workflows. Additionally - in request body one can specify list of "
     "dynamic blocks definitions which will be transformed into blocks and used to generate "
-    "schemas and definitions of connections",
+    "schemas and definitions of connections. Select execution_engine_version 2.0 "
+    "for the installed V2 catalogue and resource diagnostics.",
 )
 @with_workflow_errors
 async def describe_blocks_with_dynamic_definitions(
@@ -431,6 +434,10 @@ async def describe_blocks_with_dynamic_definitions(
     api_key = resolve_api_key(
         request, request.query_params.get("api_key"), body_api_key
     )
+    if requested_execution_engine_version in ("2.0", "2.0.0"):
+        if dynamic_blocks_definitions:
+            raise HTTPException(422, "V2 dynamic definitions are disabled.")
+        return await _v2_document(request, catalogue=True)
     result = await run_in_threadpool(
         describe_workflows_blocks,
         dynamic_blocks_definitions=dynamic_blocks_definitions,
@@ -443,25 +450,39 @@ async def describe_blocks_with_dynamic_definitions(
     return _gzip_if_requested(request, result)
 
 
-@lru_cache(maxsize=2)
-def _v2_schema_payloads(*, video: bool) -> tuple[bytes, bytes]:
-    # The catalogue is fixed at startup. Serialize this multi-MB document once
-    # per worker and cache immutable payloads, never a shared response object.
+@lru_cache(maxsize=4)
+def _v2_payloads(*, video: bool, catalogue: bool) -> tuple[bytes, bytes]:
     from inference_server.workflows import v2
+    from inference_server.workflows.schema import definition_schema
 
-    document = WorkflowsBlocksSchemaDescription(
-        schema=v2.definition_schema(video=video)
-    )
-    raw = document.model_dump_json().encode()
+    document = v2.catalogue_description(video=video)
+    if not catalogue:
+        document = {"schema": definition_schema(document)}
+    raw = json.dumps(document, separators=(",", ":"), allow_nan=False).encode()
     return raw, gzip.compress(raw, compresslevel=4)
+
+
+async def _v2_document(request: Request, *, catalogue: bool) -> Response:
+    if not configuration.ENABLE_WORKFLOWS_V2:
+        raise HTTPException(422, "Workflows V2 is disabled.")
+    raw, compressed = await run_in_threadpool(
+        _v2_payloads,
+        video=configuration.ENABLE_STREAM_API
+        and configuration.ENABLE_WORKFLOWS_V2_VIDEO,
+        catalogue=catalogue,
+    )
+    headers = {"Vary": "Accept-Encoding"}
+    if "gzip" in request.headers.get("Accept-Encoding", ""):
+        headers["Content-Encoding"] = "gzip"
+        raw = compressed
+    return Response(content=raw, media_type="application/json", headers=headers)
 
 
 @router.get(
     "/workflows/definition/schema",
     response_model=WorkflowsBlocksSchemaDescription,
     summary="Fetch the workflow definition schema for an execution engine",
-    description="Defaults to the V1 JSON Schema. Select 2.0 for the V2 catalogue "
-    "with block parameter schemas, kinds, selectors and connections.",
+    description="Defaults to the V1 JSON Schema. Select 2.0 for V2 JSON Schema.",
 )
 @with_workflow_errors
 async def get_workflow_definition_schema(
@@ -471,18 +492,7 @@ async def get_workflow_definition_schema(
     ),
 ) -> Union[WorkflowsBlocksSchemaDescription, Response]:
     if execution_engine_version in ("2.0", "2.0.0"):
-        if not configuration.ENABLE_WORKFLOWS_V2:
-            raise HTTPException(422, "Workflows V2 is disabled.")
-        raw, compressed = await run_in_threadpool(
-            _v2_schema_payloads,
-            video=configuration.ENABLE_STREAM_API
-            and configuration.ENABLE_WORKFLOWS_V2_VIDEO,
-        )
-        headers = {"Vary": "Accept-Encoding"}
-        if "gzip" in request.headers.get("Accept-Encoding", ""):
-            headers["Content-Encoding"] = "gzip"
-            raw = compressed
-        return Response(content=raw, media_type="application/json", headers=headers)
+        return await _v2_document(request, catalogue=False)
 
     if execution_engine_version not in (None, "1.0", *get_available_versions()):
         raise HTTPException(422, "Unknown workflow execution engine version.")
@@ -492,7 +502,7 @@ async def get_workflow_definition_schema(
 
 @router.post(
     "/workflows/blocks/dynamic_outputs",
-    response_model=List[OutputDefinition],
+    response_model=Union[List[OutputDefinition], dict],
     summary="[EXPERIMENTAL] Endpoint to get definition of dynamic output for workflow step",
     description="Endpoint to be used when step outputs can be discovered only after "
     "filling manifest with data.",
@@ -500,7 +510,19 @@ async def get_workflow_definition_schema(
 @with_workflow_errors
 async def get_dynamic_block_outputs(
     step_manifest: Dict[str, Any],
-) -> List[OutputDefinition]:
+    execution_engine_version: Optional[str] = Query(
+        None, description="Select 2.0 for V2 output ports."
+    ),
+) -> Union[List[OutputDefinition], dict]:
+    if execution_engine_version in ("2.0", "2.0.0"):
+        if not configuration.ENABLE_WORKFLOWS_V2:
+            raise HTTPException(422, "Workflows V2 is disabled.")
+        from inference_server.workflows import v2
+
+        return await run_in_threadpool(v2.dynamic_outputs, step_manifest)
+    if execution_engine_version not in (None, "1.0", *get_available_versions()):
+        raise HTTPException(422, "Unknown workflow execution engine version.")
+
     return await run_in_threadpool(_dynamic_block_outputs, step_manifest)
 
 
@@ -536,7 +558,7 @@ async def validate_workflow(
     if configuration.ENABLE_WORKFLOWS_V2 and specification.get("version") == "2.0":
         from inference_server.workflows import v2
 
-        await run_in_threadpool(v2.prepare, specification)
+        await run_in_threadpool(v2.inspect_plan, specification)
         return WorkflowValidationStatus(status="ok")
 
     resolved_key = resolve_api_key(request, api_key, None)
