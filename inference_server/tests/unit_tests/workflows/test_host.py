@@ -65,12 +65,13 @@ def test_native_obb_model_is_only_advertised_for_remote_steps(monkeypatch, mode)
     monkeypatch.setattr("inference_server.configuration.SECURE_GATEWAY", None)
     monkeypatch.setenv("WORKFLOWS_STEP_EXECUTION_MODE", mode)
     monkeypatch.setenv("WORKFLOW_DISABLED_BLOCK_PATTERNS", "example_disabled")
-    import inference_server.workflows.host as host
     from roboflow_workflows.core_steps import loader
     from roboflow_workflows.core_steps.models.roboflow.oriented_object_detection.v1 import (
         NativeOBBVisualizationBlockV1,
         RoboflowOrientedObjectDetectionModelBlockV1,
     )
+
+    import inference_server.workflows.host as host
 
     disabled = host.build_workflows_configuration().engine.disabled_block_patterns
     assert "example_disabled" in disabled
