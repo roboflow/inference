@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Fixed
+
+- SAM3 `segment_with_text_prompts` raises `ModelInputError` when a box prompt does not
+  have exactly one label per box. Before, boxes without labels failed with an
+  `AssertionError`, which the server answered with 500 instead of 400.
+
+## `0.44.0`
+
 ### Added
 
 - The Hugging Face streaming video tracker accepts a single pixel-space XYXY `box` with optional labeled points for the same object, or an exclusive binary `mask` matching the frame.

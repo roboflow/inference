@@ -42,7 +42,7 @@ def _embedding(image_hash):
     "path,model_id,action",
     [
         ("/sam2/embed_image", "sam2/hiera_large", "embed"),
-        ("/sam3/embed_image", "sam3/sam3_interactive", "embed_images"),
+        ("/sam3/embed_image", "sam3/sam3_final", "embed_images"),
     ],
 )
 def test_embed_with_empty_image_id_uses_it_as_the_cache_key_and_echoes_it(
@@ -132,7 +132,7 @@ def test_sam_segment_with_injected_embeddings_keeps_empty_image_id_as_hash(
         ("/sam2/segment_image", "sam2/hiera_large", "segment_with_visual_prompts"),
         (
             "/sam3/visual_segment",
-            "sam3/sam3_interactive",
+            "sam3/sam3_final",
             "segment_with_visual_prompts",
         ),
     ],

@@ -37,7 +37,11 @@ from inference_models.models.vllm_proxy.errors import (
     VLLMConnectionError,
 )
 from inference_server import configuration
-from inference_server.errors import PayloadTooLargeError, ServerBusyError
+from inference_server.errors import (
+    PayloadTooLargeError,
+    ServerBusyError,
+    refusal_headers,
+)
 from inference_server.gateway import _redact_secrets
 from inference_server.legacy.telemetry_recording import (
     record_route_error,
@@ -85,6 +89,8 @@ MIN_REDACTED_VALUE_LENGTH = 6
 REDACTED_VALUE = "***"
 UNPRINTABLE_ERROR_MESSAGE = "<unprintable>"
 MAX_REDACTED_CHAIN_LENGTH = 8
+MAX_LOGGED_REASON_LENGTH = 512
+MAX_REDACTED_REASON_LENGTH = 65536
 
 REDACTION_VALUES: contextvars.ContextVar[Optional[List[str]]] = contextvars.ContextVar(
     "legacy_redaction_values", default=None
@@ -120,8 +126,12 @@ class LegacyHTTPError(Exception):
 
 
 class ModelNotReadyError(LegacyHTTPError):
-    def __init__(self) -> None:
-        super().__init__(503, MODEL_NOT_READY_MESSAGE, headers={"Retry-After": "1"})
+    def __init__(self, refusal: Optional[str] = None) -> None:
+        super().__init__(
+            503,
+            MODEL_NOT_READY_MESSAGE,
+            headers=refusal_headers(1, refusal=refusal),
+        )
 
 
 class ImageFetchError(LegacyHTTPError):
@@ -203,6 +213,20 @@ def _redacted_message(error: BaseException) -> str:
         return UNPRINTABLE_ERROR_MESSAGE
 
 
+def _logged_reason(error: LegacyHTTPError) -> str:
+    message = error.message
+    if isinstance(message, str) and len(message) > MAX_REDACTED_REASON_LENGTH:
+        oversized_reason = f"<reason of {len(message)} characters>"
+
+        return oversized_reason
+
+    redacted = _redacted_message(error)
+    one_line = redacted.replace("\r", "\\r").replace("\n", "\\n")
+    logged_reason = one_line[:MAX_LOGGED_REASON_LENGTH]
+
+    return logged_reason
+
+
 def _redacted_copy(error: BaseException, depth: int = 0) -> BaseException:
     error_type = type(
         type(error).__name__,
@@ -231,8 +255,8 @@ def legacy_error_response(error: BaseException) -> JSONResponse:
     if isinstance(error, LegacyHTTPError):
         if error.status_code in (500, 502):
             logger.error("%s: %s", error.status_code, _redacted_message(error))
-        elif error.status_code == 503:
-            logger.warning("%s: %s", error.status_code, _redacted_message(error))
+        elif error.status_code in (400, 503):
+            logger.warning("%s: %s", error.status_code, _logged_reason(error))
 
         return JSONResponse(
             status_code=error.status_code,
@@ -248,7 +272,7 @@ def legacy_error_response(error: BaseException) -> JSONResponse:
         return JSONResponse(
             status_code=503,
             content={"message": str(error)},
-            headers={"Retry-After": "1"},
+            headers=refusal_headers(1, refusal=error.refusal),
         )
     if isinstance(error, asyncio.TimeoutError):
         return JSONResponse(
