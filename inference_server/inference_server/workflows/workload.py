@@ -23,7 +23,10 @@ from roboflow_workflows.execution_engine.introspection.workload import (
     describe_workflow_workload,
 )
 from roboflow_workflows.execution_engine.introspection.workload_entities import (
+    GraphEdge,
+    StepMetadata,
     WorkflowIntrospection,
+    WorkflowSummary,
 )
 
 from inference_models.weights_providers.roboflow import (
@@ -42,6 +45,24 @@ logger = logging.getLogger(__name__)
 ROBOFLOW_PROVIDER = "roboflow"
 
 
+class V2GraphNode(BaseModel):
+    """Graph vertex including V2 pulse domains and nested workflow boundaries."""
+
+    type: Literal["graph_node_v1"] = "graph_node_v1"
+    id: str = Field(description="Canonical selector or scoped port identifier.")
+    kind: Literal[
+        "input",
+        "step",
+        "output",
+        "source",
+        "operator",
+        "boundary",
+        "handler",
+        "event",
+        "output_group",
+    ] = Field(description="Role of the vertex in the compiled graph.")
+
+
 class V2Workload(BaseModel):
     """Versioned V2 native discovery report for the workload routes."""
 
@@ -51,6 +72,12 @@ class V2Workload(BaseModel):
     execution_engine_version: str = Field(
         default="2.0", description="Workflow definition version."
     )
+    nodes: list[V2GraphNode] = Field(description="Compiled graph vertices.")
+    edges: list[GraphEdge] = Field(description="Distinct data and control connections.")
+    steps: list[StepMetadata] = Field(
+        description="Per-step workload and dimensionality."
+    )
+    summary: WorkflowSummary = Field(description="Model inventory and batch depths.")
     report: dict = Field(
         description="Discovered V2 resources, operations, restrictions and steps."
     )
@@ -165,12 +192,14 @@ def describe_workload(
     optional model metadata lookup.
     """
     if configuration.ENABLE_WORKFLOWS_V2 and definition.get("version") == "2.0":
-        from roboflow_workflows.v2.engine.introspection import discover_workload
-
         from inference_server.workflows import v2
+        from inference_server.workflows.v2_workload import describe_plan
 
-        plan = v2.prepare(definition)
-        return V2Workload(report=discover_workload(plan).describe())
+        result = describe_plan(
+            v2.inspect_plan(definition),
+            provider=RegistryModelMetadataProvider(api_key=api_key),
+        )
+        return result
 
     init_parameters: Dict[str, Any] = {
         "workflows_core.api_key": api_key,

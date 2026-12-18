@@ -270,8 +270,38 @@ and crop relationships use V1 fields. The server converts native results only
 for requested fields. Standalone V2 sessions keep their native result objects.
 
 Validation and interface discovery compile passive graphs and active video
-graphs without opening a camera or loading model weights. Workload discovery
-returns `workflow_introspection_v2` for passive graphs.
+graphs without opening a camera or loading model weights.
+
+### Inspect workload before execution
+
+POST a workflow in `specification` to `/workflows/describe_workload` or use
+`/{workspace_name}/workflows/{workflow_id}/describe_workload` for a saved
+definition. Both routes require a key in the body or Bearer header. They
+dispatch by definition version. Fetching the saved definition and resolving
+Roboflow model metadata can contact Roboflow. Discovery never runs a block,
+loads weights, starts a camera or sends a sink request.
+
+Both engines return `nodes`, `edges`, `steps` and `summary`. Read
+`summary.models.items` for unique model references, referring steps,
+dimensionality counts and metadata status. An unavailable metadata lookup
+retains the reference. Runtime selectors remain in step resources. Check
+`complete` and `unknown_reasons` before using any inventory for planning.
+For example, Google Vision OCR selects a vendor feature whose underlying
+model identity is unknown.
+
+V2 keeps the `workflow_introspection_v2` discriminator and native `report`.
+The report identifies the selected implementation, constructor resources,
+operations, restrictions and source dependencies. Handler plans have separate
+reports under `report.handlers`. The top-level steps and model inventory
+include handlers with scoped identifiers. V2 also represents source,
+operator, nested boundary, event, handler and output group vertices. Graph
+edges describe connectivity. Conditional work may never run.
+
+For V2, input dimensionality is the greatest depth among the invocation
+and its data bindings. Output dimensionality is the greatest output depth,
+falling back to the invocation depth for steps without ports. Use
+`describe_interface` for individual port axes. These counts describe the
+graph and cannot predict the number of model calls.
 
 ### Discover Workflows V2
 
