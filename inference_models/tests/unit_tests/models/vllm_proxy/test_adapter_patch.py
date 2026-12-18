@@ -15,6 +15,7 @@ from inference_models.models.vllm_proxy.adapter_patch import (
     _dora_merged_weight,
     normalize_base_model_reference,
     patch_adapter,
+    patched_report_is_servable,
     remap_adapter_weight_key,
     svd_convert,
 )
@@ -562,3 +563,61 @@ def test_base_weight_lookup_handles_layers_naming_quirk(tmp_path) -> None:
 
     assert torch.equal(resolved, base_weight)
     assert BASE_WEIGHT_KEY.startswith("model.language_model.layers.")
+
+
+def _servable_report(**overrides) -> dict:
+    report = {
+        "policy": configuration.VLLM_DORA_POLICY,
+        "source_use_dora": False,
+        "lora_rank": LORA_RANK,
+        "key_template": configuration.VLLM_ADAPTER_KEY_TEMPLATE,
+        "base_model_name_or_path": None,
+    }
+    report.update(overrides)
+    return report
+
+
+class TestPatchedReportIsServable:
+    def test_report_matching_the_deployment_is_servable(self) -> None:
+        assert patched_report_is_servable(_servable_report()) is True
+
+    @pytest.mark.parametrize(
+        "overrides",
+        [
+            {"lora_rank": True},
+            {"lora_rank": 4.9},
+            {"lora_rank": "4"},
+            {"base_model_name_or_path": 42},
+            {"base_model_name_or_path": ["qwen3_5-0.8b"]},
+            {"key_template": "other.{suffix}"},
+            {"key_template": None},
+            {"source_use_dora": None, "policy": "strip"},
+            {"source_use_dora": 0, "policy": "strip"},
+            {"source_use_dora": 1},
+            {"source_use_dora": "false"},
+            {"policy": None},
+            {"policy": "unknown"},
+            {"policy": 3},
+        ],
+    )
+    def test_malformed_or_stale_report_is_not_servable(self, overrides) -> None:
+        assert patched_report_is_servable(_servable_report(**overrides)) is False
+
+    @pytest.mark.parametrize("key", ["key_template", "policy", "source_use_dora"])
+    def test_missing_key_is_not_servable(self, key) -> None:
+        report = _servable_report()
+        del report[key]
+
+        assert patched_report_is_servable(report) is False
+
+    def test_policy_change_refuses_a_dora_source(self, monkeypatch) -> None:
+        report = _servable_report(policy="strip", source_use_dora=True)
+        monkeypatch.setattr(configuration, "VLLM_DORA_POLICY", "reject")
+
+        assert patched_report_is_servable(report) is False
+
+    def test_policy_change_keeps_a_non_dora_source(self, monkeypatch) -> None:
+        report = _servable_report(policy="strip", source_use_dora=False)
+        monkeypatch.setattr(configuration, "VLLM_DORA_POLICY", "reject")
+
+        assert patched_report_is_servable(report) is True

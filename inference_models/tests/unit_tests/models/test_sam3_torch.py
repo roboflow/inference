@@ -272,6 +272,7 @@ def _model_for_embedding(sam3_torch_module: ModuleType):
     model._sam3_allow_client_generated_hash_ids = False
     model._max_batch_size = 1
     model._model = MagicMock()
+    model._predict_inst_lock = RLock()
     return model
 
 
@@ -400,3 +401,27 @@ def test_bgr_embedding_normalizes_the_image_once(
     assert tuple(chw_image.shape) == (3, 3, 5)
     assert chw_image[2, 0, 0].item() == 1
     assert chw_image[0, 0, 0].item() == 0
+
+
+def test_segment_with_visual_prompts_rejects_embeddings_without_features(
+    sam3_torch_module: ModuleType,
+) -> None:
+    model = _model_for_embedding(sam3_torch_module)
+    stripped = SAM3ImageEmbeddings(
+        image_hash="image-hash", image_size_hw=(8, 8), embeddings=None
+    )
+
+    with pytest.raises(ModelInputError, match="embeddings.embeddings"):
+        model.segment_with_visual_prompts(embeddings=stripped)
+
+
+def test_segment_with_visual_prompts_rejects_any_stripped_embeddings_in_a_list(
+    sam3_torch_module: ModuleType,
+) -> None:
+    model = _model_for_embedding(sam3_torch_module)
+    stripped = SAM3ImageEmbeddings(
+        image_hash="other-hash", image_size_hw=(8, 8), embeddings=None
+    )
+
+    with pytest.raises(ModelInputError, match="embeddings.embeddings"):
+        model.segment_with_visual_prompts(embeddings=[_example_embeddings(), stripped])

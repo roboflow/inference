@@ -183,9 +183,7 @@ def draw_labels(image: np.ndarray, box: Any, color: Tuple[int, ...]) -> np.ndarr
         text, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1
     )
     button_size = (text_width + 20, text_height + 20)
-    button_img = np.full(
-        (button_size[1], button_size[0], 3), color[::-1], dtype=np.uint8
-    )
+    button_img = np.full((button_size[1], button_size[0], 3), color, dtype=np.uint8)
     cv2.putText(
         button_img,
         text,

@@ -690,7 +690,9 @@ def test_server_busy_inference_without_a_reason_answers_without_the_header(
     response = _infer_request(legacy_client(gateway))
 
     assert response.status_code == 503
-    assert response.json() == {"message": "busy"}
+    assert response.json() == {
+        "message": "Server is at its concurrent request limit - retry request."
+    }
     assert response.headers["retry-after"] == "1"
     assert "x-inference-refusal" not in response.headers
 
@@ -704,7 +706,9 @@ def test_server_busy_inference_with_a_reason_answers_with_the_header(
     response = _infer_request(legacy_client(gateway))
 
     assert response.status_code == 503
-    assert response.json() == {"message": "busy"}
+    assert response.json() == {
+        "message": "Server is at its concurrent request limit - retry request."
+    }
     assert response.headers["retry-after"] == "1"
     assert response.headers["x-inference-refusal"] == "no_room"
 
