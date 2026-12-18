@@ -409,6 +409,8 @@ class ActionRecognitionInferenceRequest(BaseRequest):
         model_id (str): The model to classify with.
         video (InferenceRequestVideo): The clip to classify.
         confidence: Threshold for scored predictions before merging windows.
+        include_candidates (bool): Return the unmerged scored candidates the
+            threshold was applied to.
         class_filter (Optional[List[str]]): The subset of a fine-tuned
             model's classes to report. A zero-shot model answers in its own
             words and ignores this.
@@ -429,6 +431,10 @@ class ActionRecognitionInferenceRequest(BaseRequest):
             'from 0 to 1, "best" for model-evaluation thresholds, or "default" '
             "for the model's built-in threshold."
         ),
+    )
+    include_candidates: bool = Field(
+        default=False,
+        description="Return unmerged scored candidates for threshold evaluation",
     )
     class_filter: Optional[List[str]] = Field(
         None,
@@ -1905,6 +1911,10 @@ class ActionRecognitionInferenceResponse(InferenceResponse):
         source_fps (float): Frames per second of the clip.
         frame_count (int): Frames the clip holds.
         windows_classified (int): Model calls the clip was cut into.
+        span_semantics (Literal["instances", "class_union"]): Whether the
+            timeline holds separate instances or one union of ranges per class.
+        candidates (Optional[List[ActionRecognitionPrediction]]): Unmerged
+            scored candidates, present when the request asked for them.
     """
 
     timeline: List[ActionRecognitionPrediction] = Field(
@@ -1913,6 +1923,17 @@ class ActionRecognitionInferenceResponse(InferenceResponse):
     source_fps: float = Field(description="Frames per second of the clip")
     frame_count: int = Field(description="Frames the clip holds")
     windows_classified: int = Field(description="Model calls the clip was cut into")
+    span_semantics: Literal["instances", "class_union"] = Field(
+        default="instances",
+        description=(
+            "Whether the timeline holds separate instances or one union of "
+            "ranges per class"
+        ),
+    )
+    candidates: Optional[List[ActionRecognitionPrediction]] = Field(
+        default=None,
+        description="Unmerged scored candidates, present when the request asked for them",
+    )
 
 
 class ClipEmbeddingResponse(InferenceResponse):

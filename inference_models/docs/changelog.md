@@ -57,6 +57,17 @@
   `ValueError`: code that caught `ValueError` for such a prompt must catch
   `ModelInputError`.
 
+- The vLLM proxy reuses a patched LoRA adapter from its cache only when the
+  adapter's `patch_report.json` still matches the deployment: the LoRA rank is
+  within `VLLM_MAX_LORA_RANK`, the key template equals `VLLM_ADAPTER_KEY_TEMPLATE`,
+  a declared base model matches the served base, and a DoRA source was patched
+  under the current `VLLM_DORA_POLICY`. Otherwise, and when the report is missing
+  or malformed, the adapter goes through preparation again: source files are
+  downloaded as needed and patched, or the adapter is refused when the current
+  settings forbid it. Before, a patched adapter was reused whenever its files
+  were present. An adapter that a running vLLM engine already holds under the
+  same name is not replaced.
+
 ### Changed
 
 - `AutoModel.from_pretrained(..., allow_vllm_proxy=True)` with `VLLM_PROXY_ENABLED`

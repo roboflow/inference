@@ -141,6 +141,38 @@ class TestProbeVideo:
 
         assert video.probe_video(str(clip)) == (_FPS, _FRAME_COUNT)
 
+    def test_recount_asks_the_check_before_each_frame_and_stops_when_it_raises(
+        self, clip, monkeypatch
+    ):
+        real_capture = cv2.VideoCapture
+        reads = []
+        checks = []
+
+        class _Capture(_DelegatingCapture):
+            def get(self, prop):
+                if prop == cv2.CAP_PROP_FRAME_COUNT:
+                    return 0.0
+                return self._inner.get(prop)
+
+            def read(self):
+                reads.append(1)
+                return self._inner.read()
+
+        def check():
+            checks.append(len(reads))
+            if len(checks) == 3:
+                raise RuntimeError("stopped")
+
+        monkeypatch.setattr(
+            video.cv2, "VideoCapture", lambda path: _Capture(real_capture(path))
+        )
+
+        with pytest.raises(RuntimeError, match="stopped"):
+            video.probe_video(str(clip), check)
+
+        assert checks == [0, 1, 2]
+        assert len(reads) == 2
+
 
 class TestReadFrameWindows:
     def test_yields_rgb_frames_per_window_with_a_short_trailing_window(self, clip):
