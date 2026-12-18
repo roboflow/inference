@@ -25,6 +25,8 @@ from inference_server.framework.input_parsers.image_limits import too_many_image
 
 async def extract_json_base64(
     request: Request,
+    *,
+    require_image: bool = True,
 ) -> tuple[list[bytes], dict, Optional[Response]]:
     """Parse JSON body, decode base64 image(s), return (images, extra_params, err)."""
     try:
@@ -47,6 +49,8 @@ async def extract_json_base64(
         )
 
     image_spec = inputs.pop("image", None)
+    if image_spec is None and not require_image:
+        return [], inputs, None
     if image_spec is None:
         return (
             [],

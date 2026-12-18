@@ -3,6 +3,6 @@
   "private": true,
   "dependencies": {
     "@actions/expressions": "0.3.61",
-    "yaml": "2.8.1"
+    "yaml": "2.8.3"
   }
 }

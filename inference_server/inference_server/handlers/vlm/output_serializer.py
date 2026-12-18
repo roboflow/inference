@@ -12,6 +12,7 @@ from inference_model_manager.serializers_typed import (
     serialize_keypoints_compact,
     serialize_text,
 )
+from inference_server.errors import error_response
 from inference_server.framework.entities import CommonRequestParams
 from inference_server.framework.model_proxy import NO_CLASS_NAMES
 from inference_server.serializers import serialize_json
@@ -84,7 +85,19 @@ def serialize_vlm_document(prediction: Any, common: CommonRequestParams) -> Resp
     return _envelope(typed, common)
 
 
+def _contains_opaque_encoding(prediction: Any) -> bool:
+    if isinstance(prediction, (list, tuple)):
+        return any(_contains_opaque_encoding(p) for p in prediction)
+    return hasattr(prediction, "moondream_encoded_image")
+
+
 def serialize_vlm_embeddings(prediction: Any, common: CommonRequestParams) -> Response:
+    if _contains_opaque_encoding(prediction):
+        return error_response(
+            501,
+            "NOT_IMPLEMENTED",
+            "image encodings of this model are internal state and cannot be returned over HTTP",
+        )
     items = prediction if isinstance(prediction, list) else [prediction]
     proxy = NO_CLASS_NAMES
     typed = [serialize_embeddings(p, proxy) for p in items]

@@ -502,6 +502,14 @@ class SAM3Torch:
                 embeddings_list.append(cache_content.to(device=self._device))
         else:
             embeddings_list = maybe_wrap_in_list(embeddings)
+            if any(e.embeddings is None for e in embeddings_list):
+                raise ModelInputError(
+                    message="Attempted to use SAM3 model segment_with_visual_prompts(...) method providing "
+                    "`embeddings` without image features (`embeddings.embeddings` is None). Embeddings "
+                    "returned with `return_embeddings=False` cannot be used as input - pass `images` or "
+                    "`image_hashes` instead.",
+                    help_url="https://inference-models.roboflow.com/errors/input-validation/#modelinputerror",
+                )
 
         image_hashes = [e.image_hash for e in embeddings_list]
         original_image_sizes = [e.image_size_hw for e in embeddings_list]
