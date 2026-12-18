@@ -4,7 +4,11 @@ import pytest
 
 from inference_server.framework import model_stat
 from inference_server.gateway import ModelManagerGateway
-from tests.unit_tests.legacy.conftest import FakeGateway, route_paths
+from tests.unit_tests.legacy.conftest import (
+    FailingUnloadGateway,
+    FakeGateway,
+    route_paths,
+)
 from tests.unit_tests.legacy.test_router_infer import (
     LOAD_FAILURE_MATRIX,
     FailingLoadManager,
@@ -644,7 +648,7 @@ def test_model_kept_after_canonical_row_removal_serves_alias_and_canonical(
     assert gw.fresh_loads == ["coco/3"]
 
 
-def test_remove_when_only_aliases_were_requested_changes_nothing(
+def test_remove_when_only_aliases_were_requested_unloads_the_model(
     legacy_client, fake_stat
 ):
     fake_stat["coco/3"] = ("object-detection", "infer")
@@ -654,10 +658,26 @@ def test_remove_when_only_aliases_were_requested_changes_nothing(
 
     body = c.post("/model/remove", json={"model_id": "yolov8n-640"}).json()
 
-    assert _registry_rows(body) == [
-        ("yolov8n-640", ["coco/3"], ["/infer/object_detection"])
+    assert _registry_rows(body) == []
+    assert _unloads(gw) == [("unload", "coco/3")]
+
+
+def test_failed_unload_answers_an_error_and_forgets_the_model(legacy_client, fake_stat):
+    fake_stat["ds/1"] = ("object-detection", "infer")
+    fake_stat["ds/2"] = ("object-detection", "infer")
+    gw = FailingUnloadGateway({"ds/1"})
+    c = legacy_client(gw)
+    c.post("/model/add", json={"model_id": "ds/1", "api_key": "k"})
+    c.post("/model/add", json={"model_id": "ds/2", "api_key": "k"})
+
+    removed = c.post("/model/remove", json={"model_id": "ds/1"})
+
+    assert removed.status_code == 500
+    assert removed.json() == {"message": "Internal error."}
+    assert _unloads(gw) == [("unload", "ds/1")]
+    assert _registry_rows(c.get("/model/registry").json()) == [
+        ("ds/2", [], ["/model/add"])
     ]
-    assert _unloads(gw) == []
 
 
 def test_remove_by_canonical_unloads_a_model_requested_only_canonically(

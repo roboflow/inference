@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import contextvars
 import logging
 import re
@@ -58,6 +59,7 @@ from inference_server.legacy.common import (
 from inference_server.legacy.entities import ResolvedModel
 from inference_server.legacy.errors import (
     FINE_TUNED_SAM3_DEPLOYMENT_ERROR,
+    INTERNAL_ERROR_MESSAGE,
     INVALID_MODEL_ID_MESSAGE,
     MODEL_ACCESS_ERROR_MESSAGES,
     MODEL_PACKAGE_BROKEN_MESSAGE,
@@ -66,6 +68,7 @@ from inference_server.legacy.errors import (
     REGISTRY_UNREACHABLE_MESSAGE,
     SERVICE_MISCONFIGURATION_MESSAGE,
     UNAUTHORIZED_MESSAGE,
+    DeadlineExceededError,
     InputImageLoadError,
     LegacyHTTPError,
     ModelNotReadyError,
@@ -121,6 +124,7 @@ _USAGE_CALL: contextvars.ContextVar[Optional["_UsageCall"]] = contextvars.Contex
 _SYNC_TIMEOUT_MARGIN_S = 30
 _MAX_PENDING_REQUEST_KEYS = 256
 _MAX_PENDING_VALUES_PER_KEY = 64
+_MAX_ROUTES = 1024
 
 STUB_VERSION_ID = "0"
 STUB_MODEL_ARCHITECTURE = "stub"
@@ -644,7 +648,17 @@ class LoopBridge:
         if running_loop is self._loop:
             coro.close()
             raise RuntimeError("LoopBridge used on the event loop thread")
-        return asyncio.run_coroutine_threadsafe(coro, self._loop).result(timeout)
+        future = asyncio.run_coroutine_threadsafe(coro, self._loop)
+        try:
+            done, _ = concurrent.futures.wait([future], timeout)
+        except BaseException:
+            future.cancel()
+            raise
+        if not done:
+            future.cancel()
+            raise DeadlineExceededError()
+
+        return future.result()
 
 
 class LegacyModelBridge:
@@ -737,8 +751,7 @@ class LegacyModelBridge:
         if LEGACY_OFFLINE_MODE and stat is None:
             route.task_type = _task_type_from_mro(route.model_mro_names)
             route.action = _DEFAULT_ACTION_BY_TASK_TYPE.get(route.task_type, "infer")
-        self._routes[registry_id] = route
-        self._routes[routing_key(model_id, instance)] = route
+        self._remember_routes((registry_id, routing_key(model_id, instance)), route)
         if route.model_class_name in _NO_HTTP_ROUTE:
             raise LegacyHTTPError(
                 400,
@@ -746,6 +759,21 @@ class LegacyModelBridge:
                 "inference route.",
             )
         return route
+
+    def _remember_routes(self, keys: tuple[str, ...], route: Route) -> None:
+        for key in keys:
+            self._routes.pop(key, None)
+            self._routes[key] = route
+        for _ in range(len(self._routes)):
+            if len(self._routes) <= _MAX_ROUTES:
+                return
+
+            oldest_key = next(iter(self._routes))
+            oldest = self._routes.pop(oldest_key)
+            if oldest_key in keys or (
+                oldest.requested_at and oldest.registry_id in self._loaded_ids
+            ):
+                self._routes[oldest_key] = oldest
 
     async def stat_task_type(
         self, model_id: str, api_key: Optional[str], instance: str = ""
@@ -843,9 +871,15 @@ class LegacyModelBridge:
         _record_reported_model(_reported_model_id_for(route.registry_id))
         deadline = time.monotonic() + LEGACY_LOAD_TIMEOUT_S
         while True:
-            result = await self.gateway.ensure_loaded(
-                route.registry_id, "", load_api_key_for(api_key) or "", ""
-            )
+            try:
+                result = await asyncio.wait_for(
+                    self.gateway.ensure_loaded(
+                        route.registry_id, "", load_api_key_for(api_key) or "", ""
+                    ),
+                    timeout=max(0.0, deadline - time.monotonic()),
+                )
+            except asyncio.TimeoutError as error:
+                raise _not_ready_error(REFUSAL_LOAD_TIMEOUT) from error
             state = result[0] if result else "error"
             if state == "model_ready":
                 return
@@ -856,9 +890,10 @@ class LegacyModelBridge:
                 if code == _ERR_NOT_LOADED:
                     raise _not_ready_error()
                 raise _load_error(result)
-            if time.monotonic() >= deadline:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
                 raise _not_ready_error(REFUSAL_LOAD_TIMEOUT)
-            await asyncio.sleep(LEGACY_LOAD_POLL_INTERVAL_S)
+            await asyncio.sleep(min(LEGACY_LOAD_POLL_INTERVAL_S, remaining))
             failure = self._last_load_failure(route.registry_id)
             if failure is not None:
                 raise _load_error(failure)
@@ -1137,6 +1172,11 @@ class LegacyModelBridge:
         )
         result = await self.gateway.unload(registry_id)
         self._record_unload(registry_id, result)
+        self._forget(registry_id)
+        if not _unload_succeeded(result):
+            raise LegacyHTTPError(500, INTERNAL_ERROR_MESSAGE)
+
+    def _forget(self, registry_id: str) -> None:
         for key in [
             key
             for key, cached in self._routes.items()
@@ -1163,12 +1203,15 @@ class LegacyModelBridge:
             return
 
         if route.requested_at:
-            if legacy_model_id not in route.requested_at:
+            row_id = (
+                legacy_model_id if legacy_model_id in route.requested_at else model_id
+            )
+            if row_id not in route.requested_at:
                 return
-            del route.requested_at[legacy_model_id]
-            route.request_paths_by_id.pop(legacy_model_id, None)
-            self._preloaded_ids.get(registry_id, {}).pop(legacy_model_id, None)
-            if route.requested_at:
+            if len(route.requested_at) > 1:
+                del route.requested_at[row_id]
+                route.request_paths_by_id.pop(row_id, None)
+                self._preloaded_ids.get(registry_id, {}).pop(row_id, None)
                 return
 
         await self.unload(registry_id)
@@ -1185,12 +1228,16 @@ class LegacyModelBridge:
 
     async def unload_all(self) -> None:
         models = await self._stats_models()
+        failed = False
         for model_id in list(models):
             result = await self.gateway.unload(model_id)
             self._record_unload(model_id, result)
+            failed = failed or not _unload_succeeded(result)
         self._routes.clear()
         self._loaded_ids.clear()
         self._preloaded_ids.clear()
+        if failed:
+            raise LegacyHTTPError(500, INTERNAL_ERROR_MESSAGE)
 
     async def describe(self) -> list[Route]:
         models = await self._stats_models()
@@ -1344,6 +1391,16 @@ class LegacyModelBridge:
         if entry is None:
             return
         _apply_metadata(route, entry)
+
+
+def _unload_succeeded(result: Any) -> bool:
+    if not result:
+        return False
+
+    state = result[0]
+    code = result[1] if len(result) > 1 else None
+
+    return state == "ok" or (state == "error" and code == _ERR_NOT_LOADED)
 
 
 def _reported_model_id_for(registry_id: str) -> str:
