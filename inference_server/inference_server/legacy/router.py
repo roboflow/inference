@@ -131,7 +131,6 @@ from inference_server.legacy.errors import (
     LegacyHTTPError,
     MissingServiceSecretError,
     redact_text,
-    server_error_status,
     with_legacy_errors,
 )
 from inference_server.legacy.telemetry_recording import record_telemetry
@@ -184,7 +183,6 @@ from inference_server.usage.request_hook import (
     attribute_request_usage,
     report_request_usage,
 )
-from inference_server.usage.rows import failure_status_reported_by
 
 logger = logging.getLogger(__name__)
 
@@ -923,12 +921,9 @@ async def infer_embeddings(
     if route.is_stub or (text_image is not None and action not in route.actions):
         raise LegacyHTTPError(501, _IMAGE_EMBEDDINGS_UNSUPPORTED_MESSAGE)
 
-    # The model row of a call that fails with a server error reports its status,
-    # so the platform does not bill it.
-    with failure_status_reported_by(server_error_status):
-        response = await _embed_images(
-            inference_request, bridge, route, api_key, action=action
-        )
+    response = await _embed_images(
+        inference_request, bridge, route, api_key, action=action
+    )
 
     return orjson_response(response)
 

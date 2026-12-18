@@ -189,6 +189,16 @@ def _manager(model: Any, *, model_id: str) -> ModelManager:
 def _hosted_client(
     monkeypatch: pytest.MonkeyPatch, model: Any, *, model_id: str = MODEL_ID
 ) -> TestClient:
+    manager = _manager(model, model_id=model_id)
+    client = _serverless_client(monkeypatch, manager)
+
+    return client
+
+
+def _serverless_client(
+    monkeypatch: pytest.MonkeyPatch, model_manager: ModelManager
+) -> TestClient:
+    """The HTTP interface hosted Inference serves, on `model_manager`."""
     import inference.core.interfaces.http.http_api as http_api
 
     monkeypatch.setattr(http_api, "LAMBDA", False)
@@ -208,8 +218,7 @@ def _hosted_client(
     monkeypatch.setattr(
         http_api, "get_roboflow_workspace_async", AsyncMock(return_value="workspace")
     )
-    manager = _manager(model, model_id=model_id)
-    client = _build_test_client(monkeypatch, model_manager=manager)
+    client = _build_test_client(monkeypatch, model_manager=model_manager)
 
     return client
 
