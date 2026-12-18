@@ -16,13 +16,16 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Added
+
+- SAM2 and SAM3 Video Tracker blocks accept `output_format="rle"` to preserve holes and disconnected regions in serialized masks. The default `"polygons"` emits the largest contour. Both formats connect to blocks that accept instance segmentation predictions.
+
 ## `0.7.0`
 
 Bundled execution engine: `1.21.0`.
 
 ### Added
 
-- SAM2 and SAM3 Video Tracker blocks accept `output_format="rle"` to preserve holes and disconnected regions in serialized masks. The default `"polygons"` emits the largest contour. Both formats connect to blocks that accept instance segmentation predictions.
 - Add GPT-6.3 Astra to the OpenAI block (`roboflow_core/open_ai@v9`).
 
 ### Execution engine
