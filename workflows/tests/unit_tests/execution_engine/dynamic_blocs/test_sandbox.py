@@ -452,6 +452,22 @@ class TestReconnect:
             ([{"_kind": "closing"}] * 3, SandboxLostError),
             ([b"not msgpack: \xc1"], DynamicBlockError),
             ([b"\x01"], DynamicBlockError),
+            # Refused by the server, for this request and without an address.
+            (
+                [{"success": False, "error_type": "Refused", "server_error": True}],
+                DynamicBlockError,
+            ),
+            (
+                [
+                    {
+                        "success": False,
+                        "error_type": "Refused",
+                        "server_error": True,
+                        "request_id": None,
+                    }
+                ],
+                DynamicBlockError,
+            ),
         ],
     )
     def test_failed_exchange_names_the_sandbox_and_not_modal(
@@ -608,6 +624,35 @@ class TestClose:
         assert 0.2 <= time.monotonic() - started_at < 3
         assert len(controller.bodies("/v1/release")) == 1
 
+    def test_run_that_cannot_be_ended_is_logged(
+        self, controller, sandbox, executor, monkeypatch, caplog
+    ) -> None:
+        monkeypatch.setattr(sandbox_module, "_END_RUN_TIMEOUT_SECONDS", 0.05)
+        monkeypatch.setattr(
+            sandbox_module._SandboxExecutor, "_CLOSE_LOCK_TIMEOUT_SECONDS", 0.05
+        )
+        _run(sandbox)
+        io_lock = sandbox._executor._io_lock
+        held, done = threading.Event(), threading.Event()
+
+        def hold_the_connection() -> None:
+            # Like a call that is still running, or a reconnect.
+            with io_lock:
+                held.set()
+                done.wait(5)
+
+        threading.Thread(target=hold_the_connection, daemon=True).start()
+        assert held.wait(5)
+        with _captured_warnings(caplog):
+            sandbox.close()
+        done.set()
+
+        assert all(frame.get("_kind") != "end_run" for frame in executor.frames)
+        assert len(controller.bodies("/v1/release")) == 1
+        assert "did not end the run" in caplog.text
+        assert "pod-1" in caplog.text
+        assert "secret-token" not in caplog.text
+
     def test_close_stops_waiting_for_a_sandbox(self, controller, executor) -> None:
         controller.replies["/v1/claim"] = [(429, None)]
         sandbox = CustomPythonSandbox(controller.url, "workspace-a", 60)
@@ -714,6 +759,17 @@ class TestCloseDuringACall:
         assert sandbox._executor._keepalive_stop.is_set()
 
 
+@contextmanager
+def _captured_warnings(caplog) -> Iterator[None]:
+    caplog.set_level(logging.WARNING)
+    logger = sandbox_module.logger
+    logger.addHandler(caplog.handler)
+    try:
+        yield
+    finally:
+        logger.removeHandler(caplog.handler)
+
+
 def test_claim_token_is_never_logged(controller, sandbox, executor, caplog) -> None:
     caplog.set_level(logging.DEBUG)
     logger = modal_executor.logger
@@ -758,6 +814,41 @@ class TestTcpSocket:
                         assert (
                             connection.getsockopt(socket.IPPROTO_TCP, option) == value
                         )
+
+    @pytest.mark.parametrize("failing_option", ["SO_KEEPALIVE", "TCP_KEEPINTVL"])
+    def test_refused_keepalive_option_keeps_the_connection(
+        self, monkeypatch, caplog, failing_option: str
+    ) -> None:
+        failing = getattr(socket, failing_option, None)
+        if failing is None:
+            pytest.skip(f"{failing_option} is not available here")
+        real_create_connection = socket.create_connection
+
+        class _RefusingSocket(socket.socket):
+            def setsockopt(self, level, option, value) -> None:
+                if option == failing:
+                    raise OSError(92, "Protocol not available")
+                super().setsockopt(level, option, value)
+
+        def create_connection(address, timeout):
+            plain = real_create_connection(address, timeout=timeout)
+            refusing = _RefusingSocket(fileno=plain.detach())
+            refusing.settimeout(timeout)
+            return refusing
+
+        monkeypatch.setattr(
+            sandbox_module.socket, "create_connection", create_connection
+        )
+
+        with socket.create_server(("127.0.0.1", 0)) as server:
+            with _captured_warnings(caplog):
+                connection = sandbox_module._open_tcp_socket(*server.getsockname())
+            with connection:
+                assert connection.fileno() != -1
+                assert connection.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY)
+
+        assert failing_option in caplog.text
+        assert "slower" in caplog.text
 
     def test_connect_is_short_and_replies_keep_the_long_timeout(
         self, monkeypatch

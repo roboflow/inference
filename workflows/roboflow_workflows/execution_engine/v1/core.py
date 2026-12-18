@@ -21,10 +21,7 @@ from roboflow_workflows.execution_engine.profiling.core import (
     NullWorkflowsProfiler,
     WorkflowsProfiler,
 )
-from roboflow_workflows.execution_engine.v1.compiler.core import (
-    compile_workflow,
-    get_effective_custom_python_sandbox,
-)
+from roboflow_workflows.execution_engine.v1.compiler.core import compile_workflow
 from roboflow_workflows.execution_engine.v1.compiler.entities import CompiledWorkflow
 from roboflow_workflows.execution_engine.v1.compiler.utils import (
     deduce_blocks_dependencies,
@@ -377,8 +374,10 @@ def _mirror_dynamic_block_parameters(
     to `workflows_core.*` - `load_core_blocks_initializers` registers the core
     defaults only under `workflows_core.`. Anything a dynamic block declares in
     `get_init_parameters()` has to be mirrored here, which is why `api_key`
-    already was. Operates on the engine's PRIVATE copy of init_parameters (see
-    `init`), never on a caller's dictionary.
+    already was. `custom_python_sandbox` is the exception: `compile_workflow`
+    sets it, also for callers that compile without the engine. Operates on the
+    engine's PRIVATE copy of init_parameters (see `init`), never on a caller's
+    dictionary.
     """
     init_parameters["dynamic_workflows_blocks.api_key"] = init_parameters.get(
         "dynamic_workflows_blocks.api_key",
@@ -391,9 +390,6 @@ def _mirror_dynamic_block_parameters(
                 "workflows_core.workspace_resolver", NULL_WORKSPACE_RESOLVER
             ),
         )
-    )
-    init_parameters["dynamic_workflows_blocks.custom_python_sandbox"] = (
-        get_effective_custom_python_sandbox(init_parameters)
     )
 
 

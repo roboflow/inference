@@ -473,3 +473,20 @@ def test_validate_code_in_modal_lets_sandbox_errors_through(error_class) -> None
         validate_code_in_modal(_block_code(), sandbox=_Sandbox(error))
 
     assert raised.value is error
+
+
+def test_modal_server_errors_keep_naming_the_modal_webexec_server() -> None:
+    executor = modal_executor.WebSocketModalExecutor(workspace_id="workspace")
+    refused = {"success": False, "error_type": "Refused", "server_error": True}
+
+    with pytest.raises(DynamicBlockError) as for_this_request:
+        executor._raise_server_error_if_infrastructure(refused, "MyBlock")
+    with pytest.raises(DynamicBlockError) as without_an_address:
+        executor._check_response_id(refused, "request-1")
+
+    assert str(for_this_request.value).startswith(
+        "The Modal webexec server could not complete the request for block "
+    )
+    assert str(without_an_address.value).startswith(
+        "The Modal webexec server rejected the request "
+    )

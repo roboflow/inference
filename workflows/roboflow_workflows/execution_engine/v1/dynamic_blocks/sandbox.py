@@ -42,7 +42,7 @@ _RELEASE_RETRY_PAUSE_SECONDS = 1.0
 # of one that is merely busy still does. During a call nothing is left to
 # acknowledge, and the keepalive probes notice it within 20s. Between calls,
 # TCP_USER_TIMEOUT counts from the next frame: a heartbeat, 6.7s later at most.
-# Options the operating system lacks are skipped.
+# Options the operating system lacks are skipped; one it refuses is logged.
 _TCP_KEEPALIVE_OPTIONS = {
     "TCP_KEEPIDLE": 10,
     "TCP_KEEPINTVL": 5,
@@ -298,6 +298,7 @@ class _SandboxExecutor(WebSocketModalExecutor):
 
     _FATAL_CONNECTION_ERRORS = (SandboxLostError, DynamicBlockError)
     _PEER_NAME = "custom Python sandbox"
+    _SERVER_NAME = "custom Python sandbox"
 
     def __init__(
         self, claim: _SandboxClaim, workspace_id: str, closed: threading.Event
@@ -332,7 +333,13 @@ class _SandboxExecutor(WebSocketModalExecutor):
         this connects one more time. Every step has a short timeout.
         """
         if not self._io_lock.acquire(timeout=_END_RUN_TIMEOUT_SECONDS):
-            # A call is still running. Its connection cannot be used now.
+            # A call, a heartbeat or a reconnect still uses the connection.
+            logger.warning(
+                "Custom Python sandbox %s did not end the run: its connection "
+                "was still in use after %.1fs.",
+                self._claim.pod,
+                _END_RUN_TIMEOUT_SECONDS,
+            )
             return
         try:
             if self._container_id is None or self.lost_reason is not None:
@@ -519,11 +526,7 @@ def _open_tcp_socket(
     )
     try:
         connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        connection.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
-        for name, value in _TCP_KEEPALIVE_OPTIONS.items():
-            option = getattr(socket, name, None)
-            if option is not None:
-                connection.setsockopt(socket.IPPROTO_TCP, option, value)
+        _enable_keepalive(connection)
         # Connecting is quick or fails, but a busy sandbox may take a while to
         # answer the handshake.
         connection.settimeout(reply_timeout)
@@ -532,6 +535,28 @@ def _open_tcp_socket(
         raise
 
     return connection
+
+
+def _enable_keepalive(connection: socket.socket) -> None:
+    options = [(socket.SOL_SOCKET, "SO_KEEPALIVE", 1)] + [
+        (socket.IPPROTO_TCP, name, value)
+        for name, value in _TCP_KEEPALIVE_OPTIONS.items()
+    ]
+    for level, name, value in options:
+        option = getattr(socket, name, None)
+        if option is None:
+            continue
+
+        try:
+            connection.setsockopt(level, option, value)
+        except OSError as error:
+            # The connection works without it.
+            logger.warning(
+                "Could not set %s on the connection to the custom Python "
+                "sandbox (%s); noticing a dead sandbox may be slower.",
+                name,
+                error,
+            )
 
 
 def _create_closed_error() -> DynamicBlockError:

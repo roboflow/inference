@@ -44,16 +44,15 @@ WEBEXEC_MODAL_ROUTING_REGION = os.environ.get("WEBEXEC_MODAL_ROUTING_REGION")
 # executions cancelled mid-run. Closing ourselves first turns that into an
 # orderly reconnect. Raise this only together with the Modal timeout.
 #
-# NOTE: this cap and the protocol v2 session guarantee interact. Sessions are
-# container-local and reconnects are not routed with any affinity, so every
-# forced close of a STATEFUL run is likely to land on another container and
-# surface as a (correct, but scheduled) session-lost failure. Clients that
-# cannot tolerate that can disable the check with
-# WEBEXEC_WS_FAIL_ON_SESSION_LOSS=False.
+# NOTE: on Modal, this cap and the protocol v2 session check interact.
+# Sessions are container-local and Modal routes reconnects without any
+# affinity, so a forced close of a STATEFUL run is likely to land on another
+# container and surface as a (correct, but scheduled) session-lost failure.
+# The check is off unless WEBEXEC_WS_FAIL_ON_SESSION_LOSS=True.
 #
-# Making long stateful runs survive needs session-affine reconnect routing,
-# externalized session state, or a drain/handoff before the cap — none of
-# which exist yet.
+# A run with a reserved sandbox (``run_id`` and ``block_id`` on its requests)
+# does not have this problem: its client reconnects to the same sandbox, which
+# keeps the state of the run until ``end_run``.
 WEBEXEC_WS_MAX_CONNECTION_SECONDS = int(
     os.getenv("WEBEXEC_WS_MAX_CONNECTION_SECONDS", "600")
 )
@@ -248,10 +247,10 @@ def _call_user_function(
 class _TtlKeySet:
     """TTL'd, size-capped set of ids with refreshable timestamps.
 
-    Backs the two container-local registries protocol v2 needs — which
-    sessions this container holds runtime state for, and which request ids
-    it has already started executing. Entries are kept in age order so
-    pruning is an early-exit scan from the front.
+    Backs the container-local registries: which sessions this container
+    holds runtime state for and which request ids it has already started
+    executing (both for protocol v2), and which runs have ended. Entries are
+    kept in age order so pruning is an early-exit scan from the front.
 
     All access happens on the event loop thread, so no locking is needed.
     """
@@ -1504,10 +1503,16 @@ from datetime import datetime
 
     @modal.asgi_app(requires_proxy_auth=True)
     def wsapp(self):
-        """Expose a FastAPI sub-application with a WebSocket route.
+        """Expose a FastAPI sub-application with a WebSocket route at ``/ws``.
 
-        Each binary frame is a msgpack dict with the same fields as the HTTP
-        request (``code_str``, ``imports``, ``run_function_name``, ``inputs``).
+        Each binary frame is a msgpack dict. An execution request has the same
+        fields as the HTTP request (``code_str``, ``imports``,
+        ``run_function_name``, ``inputs``), plus ``request_id`` and
+        ``code_hash`` on protocol v2. A request that belongs to a run also
+        carries ``run_id``, ``block_id`` and ``init_function_name``; the state
+        of the run is kept until ``end_run``. Control frames carry ``_kind``:
+        ``hello``, ``heartbeat`` and ``end_run``. Frames above
+        ``WEBEXEC_WS_MAX_FRAME_BYTES`` are sent in chunks.
 
         Images arrive as raw JPEG ``bytes`` (no base64), keyed under
         ``_jpeg_bytes`` inside image dicts.  The response is also msgpack.

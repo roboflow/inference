@@ -1133,8 +1133,10 @@ class _ServerInfo(NamedTuple):
 class _ResendUnsafeError(Exception):
     """Internal: a resend cannot be proven duplicate-free, so it is refused.
 
-    Never escapes ``_send_recv_with_retry`` — it is translated there into a
-    ``DynamicBlockError`` explaining that the block may already have run.
+    Never escapes ``_send_recv_with_retry`` — it is translated there, by
+    ``_create_delivery_error``, into an error explaining that the block may
+    already have run: a ``DynamicBlockError``, or ``SandboxLostError`` for a
+    reserved sandbox.
     """
 
 
@@ -1191,6 +1193,8 @@ class WebSocketModalExecutor:
 
     # What error messages call the other side.
     _PEER_NAME = "Modal endpoint"
+    # What the errors that the server reports itself call it.
+    _SERVER_NAME = "Modal webexec server"
 
     def __init__(self, workspace_id: Optional[str] = None):
         self.workspace_id = workspace_id or MODAL_ANONYMOUS_WORKSPACE_NAME
@@ -1216,7 +1220,10 @@ class WebSocketModalExecutor:
         reset runtime state — the exact bug the session check exists to
         prevent.
 
-        KNOWN LIMITS — read these before relying on the check.
+        KNOWN LIMITS — read these before relying on the check. They apply to
+        Modal. A reserved sandbox (``CustomPythonSandbox``) keeps the state of
+        each run apart under its own ``run_id`` and reconnects only to the
+        same container, so its runs do not depend on this check.
 
         1. It is per-EXECUTOR, not per-run. Executors are cached per workspace,
            so every concurrent workflow run in this process shares one session
@@ -1228,21 +1235,21 @@ class WebSocketModalExecutor:
            ``workflow_execution_id`` (already on every frame via
            ``workflow_context``) is minted fresh per ``run_workflow`` call —
            i.e. per video FRAME — so using it here would report a lost session
-           on every frame.
+           on every frame. Only a reserved sandbox sends a ``run_id``.
 
         2. A positive answer proves less than it reads. ``session_known=True``
            means "this container still holds a namespace for this session's
-           code hash" — NOT "your run's state is intact". Server-side
-           namespaces are keyed by code hash and never by session, and every
-           namespace shares one ``_shared_globals`` dict, so two concurrent
-           runs of the same block on one container already read and overwrite
-           each other's state. That cross-run corruption predates this check
-           and is unaffected by it.
+           code hash" — NOT "your run's state is intact". Without a
+           ``run_id``, server-side namespaces are keyed by code hash and never
+           by session, and every namespace shares one ``_shared_globals`` dict,
+           so two concurrent runs of the same block on one container read and
+           overwrite each other's state. That cross-run corruption predates
+           this check and is unaffected by it.
 
         3. Container-local state cannot survive a long run by construction: a
            websocket connection is a single Modal input capped at 700s, the
            server closes at ``WEBEXEC_WS_MAX_CONNECTION_SECONDS`` before that,
-           and reconnects have no container affinity.
+           and Modal routes reconnects without container affinity.
 
         Several paths disarm the latch without an error, by design: a graceful
         server close (the scheduled connection cap), idle release
@@ -2271,7 +2278,7 @@ class WebSocketModalExecutor:
             return
         raise DynamicBlockError(
             public_message=(
-                f"The Modal webexec server could not complete the request for "
+                f"The {self._SERVER_NAME} could not complete the request for "
                 f"block `{block_type_name}` ({error_type}): "
                 f"{result.get('error', 'Unknown error')}"
             ),
@@ -2300,7 +2307,7 @@ class WebSocketModalExecutor:
             self._drop_ws_connection()
             raise DynamicBlockError(
                 public_message=(
-                    "The Modal webexec server rejected the request "
+                    f"The {self._SERVER_NAME} rejected the request "
                     f"({result.get('error_type') or 'ServerError'}): "
                     f"{result.get('error', 'Unknown error')}"
                 ),
