@@ -37,7 +37,6 @@ from roboflow_workflows.execution_engine.entities.base import (
     ActionRecognitionResult,
     Batch,
     OutputDefinition,
-    VideoMetadata,
     WorkflowImageData,
 )
 from roboflow_workflows.execution_engine.entities.types import (
@@ -138,16 +137,6 @@ inference. Source frames intentionally skipped by sampling are not missing.
 """
 
 
-def _is_last_file_frame(metadata: VideoMetadata) -> bool:
-    is_last = bool(
-        metadata.comes_from_video_file
-        and metadata.total_frames is not None
-        and metadata.frame_number >= metadata.total_frames
-    )
-
-    return is_last
-
-
 def _first_covered_frame(
     sample: _SampledFrame,
     *,
@@ -187,14 +176,6 @@ class _WindowCall:
             return self.frame_limit - 1
 
         return self.sampled[-1].source_frame_number
-
-    def merge_stride(self) -> int:
-        # Same-class ranges merge only when no sampled frame lies in the
-        # gap. ceil(stride) is that rule exactly: consecutive samples sit
-        # floor/ceil(stride) apart; the next sampled gap is ~2x the stride.
-        stride = max(1, math.ceil(self.sampling_stride))
-
-        return stride
 
 
 _WindowResult = List[ModelActionRecognitionPrediction]
@@ -379,11 +360,6 @@ class ActionRecognitionModelBlockV2(ActionRecognitionModelBlockV1):
             self._discard_pending_call(bookkeeping)
         super()._clear_streams()
 
-    def _create_bookkeeping(
-        self, *, signature: tuple, background: bool
-    ) -> _ActionRecognitionBookkeeping:
-        return _ActionRecognitionBookkeeping(signature=signature, background=background)
-
     def _discard_pending_call(self, bookkeeping: _ActionRecognitionBookkeeping) -> None:
         if bookkeeping.pending is not None and self._worker is not None:
             self._worker.discard(bookkeeping.pending.future)
@@ -489,7 +465,7 @@ class ActionRecognitionModelBlockV2(ActionRecognitionModelBlockV1):
             # The mode holds for the stream's life, so a call left running by
             # one mode never meets the other. A file is not paced by the clock,
             # so a worker would fall behind it and leave most windows unclassified.
-            bookkeeping = self._create_bookkeeping(
+            bookkeeping = _ActionRecognitionBookkeeping(
                 signature=signature,
                 background=background_inference and not metadata.comes_from_video_file,
             )
@@ -523,7 +499,11 @@ class ActionRecognitionModelBlockV2(ActionRecognitionModelBlockV1):
         # The model declares the fewest frames worth classifying; a fire
         # waits until the buffer reaches it.
         next_fire_frame_number = bookkeeping.last_fire_frame_number + stride_frames
-        is_last_file_frame = _is_last_file_frame(metadata)
+        is_last_file_frame = bool(
+            metadata.comes_from_video_file
+            and metadata.total_frames is not None
+            and frame_number >= metadata.total_frames
+        )
         # A file ends between two scheduled calls, so its tail gets one call
         # of its own. The flag holds it to one when the count is too low.
         flushes_tail = (
@@ -692,13 +672,15 @@ class ActionRecognitionModelBlockV2(ActionRecognitionModelBlockV1):
         call: _WindowCall,
         segments: List[ModelActionRecognitionPrediction],
     ) -> None:
-        # v3 diffs the timeline around this call: keep every timeline change here.
+        # Same-class ranges merge only when no sampled frame lies in the
+        # gap. ceil(stride) is that rule exactly: consecutive samples sit
+        # floor/ceil(stride) apart; the next sampled gap is ~2x the stride.
         self._merge_segments(
             sampled=call.sampled,
             bookkeeping=bookkeeping,
             segments=segments,
             id_vocabulary=call.id_vocabulary,
-            stride=call.merge_stride(),
+            stride=max(1, math.ceil(call.sampling_stride)),
             block_filter=call.block_filter,
             sample_stride=call.sampling_stride,
             frame_limit=call.frame_limit,
