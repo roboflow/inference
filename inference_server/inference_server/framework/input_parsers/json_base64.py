@@ -39,6 +39,12 @@ async def extract_json_base64(
             {},
             error_response(400, "INVALID_JSON", "request body is not valid JSON"),
         )
+    if not isinstance(body, dict):
+        return (
+            [],
+            {},
+            error_response(400, "INVALID_JSON", "request body must be a JSON object"),
+        )
 
     inputs = body.get("inputs", {})
     if not isinstance(inputs, dict):

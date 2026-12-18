@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from inference_model_manager.registry_defaults import (
+    _K_PREPROC,
     _P_FLORENCE2_REGION,
     _P_IMAGES,
     _P_IMAGES_CLASSES_GEN,
@@ -14,7 +15,7 @@ from inference_server.framework.entities import ModelInterfaceDescription
 def get_vlm_text_prompt_interface() -> ModelInterfaceDescription:
     return ModelInterfaceDescription(
         task="vlm",
-        params=_p(_P_IMAGES_PROMPT),
+        params=_p(_P_IMAGES_PROMPT, _K_PREPROC),
         output_schema={
             "type": "roboflow-text-v1",
         },

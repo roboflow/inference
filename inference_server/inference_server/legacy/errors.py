@@ -72,6 +72,7 @@ REGISTRY_REQUEST_FAILED_MESSAGE = "Internal error. Request to Roboflow API faile
 REGISTRY_TIMEOUT_MESSAGE = "Timeout when attempting to connect to Roboflow API."
 SERVICE_MISCONFIGURATION_MESSAGE = "Service misconfiguration."
 INFERENCE_TIMEOUT_MESSAGE = "Timed out waiting for inference result."
+SERVER_BUSY_MESSAGE = "Server is at its concurrent request limit - retry request."
 INTERNAL_ERROR_MESSAGE = "Internal error."
 FINE_TUNED_SAM3_DEPLOYMENT_ERROR = (
     "Fine-tuned SAM 3 models are not supported on Serverless. "
@@ -154,6 +155,10 @@ class InvalidNumpyInput(InputImageLoadError):
 class MissingServiceSecretError(LegacyHTTPError):
     def __init__(self) -> None:
         super().__init__(500, SERVICE_MISCONFIGURATION_MESSAGE)
+
+
+class DeadlineExceededError(TimeoutError):
+    pass
 
 
 def add_redaction_values(*values: Any) -> None:
@@ -271,10 +276,10 @@ def legacy_error_response(error: BaseException) -> JSONResponse:
         logger.warning("503: %s", _redacted_message(error))
         return JSONResponse(
             status_code=503,
-            content={"message": str(error)},
+            content={"message": SERVER_BUSY_MESSAGE},
             headers=refusal_headers(1, refusal=error.refusal),
         )
-    if isinstance(error, asyncio.TimeoutError):
+    if _is_server_deadline(error):
         return JSONResponse(
             status_code=504, content={"message": INFERENCE_TIMEOUT_MESSAGE}
         )
@@ -315,13 +320,20 @@ def server_error_status(error: BaseException) -> Optional[int]:
         status_code = 413
     elif isinstance(error, ServerBusyError):
         status_code = 503
-    elif isinstance(error, asyncio.TimeoutError):
+    elif _is_server_deadline(error):
         status_code = 504
     else:
         answer = _mapped_answer(error)
         status_code = 500 if answer is None else answer[0]
 
     return status_code if status_code >= 500 else None
+
+
+def _is_server_deadline(error: BaseException) -> bool:
+    return isinstance(error, DeadlineExceededError) or (
+        isinstance(error, TimeoutError)
+        and isinstance(error.__cause__, asyncio.CancelledError)
+    )
 
 
 def _mapped_answer(error: BaseException) -> Optional[Tuple[int, dict]]:
