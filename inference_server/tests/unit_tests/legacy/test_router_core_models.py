@@ -196,6 +196,38 @@ def test_other_ocr_routes_pass_no_params(legacy_client, fake_stat):
         assert _infer_params(gw) == {}, path
 
 
+def test_fast_plate_ocr_returns_one_structured_read_per_crop(legacy_client, fake_stat):
+    model_id = "fast-plate-ocr/s-v2-global"
+    fake_stat[model_id] = ("text-only-ocr", "infer")
+    reads = [
+        {"result": text, "region": "Italy", "region_prob": 0.97, "char_probs": [0.9]}
+        for text in "AB"
+    ]
+    predictions = iter(reads)
+    gateway = FakeGateway(
+        predictions={(model_id, "recognize_plates"): lambda *_: next(predictions)},
+        model_info={model_id: {"actions": {"infer": {}, "recognize_plates": {}}}},
+    )
+    response = legacy_client(gateway).post(
+        "/ocr/fast-plate-ocr",
+        json={
+            "model_id": model_id,
+            "image": [_image(), _image()],
+            "return_region": True,
+            "return_confidence": True,
+            "remove_pad_char": False,
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert response.json() == reads
+    assert _infer_params(gateway) == {
+        "input_color_format": "bgr",
+        "return_region": True,
+        "return_confidence": True,
+        "remove_pad_char": False,
+    }
+
+
 def test_trocr_returns_text_only_response(legacy_client, fake_stat):
     gw = FakeGateway(
         predictions={("trocr/trocr-base-printed", "infer"): ["abc"]},
@@ -706,10 +738,9 @@ def _sam3_3d_client(monkeypatch):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
+    from inference_server.legacy.bridge import LegacyModelBridge
     from inference_server.legacy.router import include_legacy_routers
     from inference_server.middlewares.model_load import ModelLoadHeadersMiddleware
-
-    from inference_server.legacy.bridge import LegacyModelBridge
 
     monkeypatch.setattr("inference_server.configuration.SAM3_3D_OBJECTS_ENABLED", True)
     app = FastAPI()
