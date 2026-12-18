@@ -8,6 +8,7 @@ from inference_models.models.mediapipe_hands.geometry import (
     LANDMARKS_INPUT_SIZE,
     PalmDetection,
     RotatedRect,
+    crop_rect,
     crop_to_image_matrix,
     decode_palm_detections,
     generate_palm_anchors,
@@ -113,7 +114,7 @@ def test_weighted_nms_stops_at_the_maximum_number_of_palms() -> None:
     ("finger_direction", "expected_degrees"),
     [((0.0, -1.0), 0.0), ((1.0, 0.0), 90.0), ((0.0, 1.0), 180.0), ((-1.0, 0.0), -90.0)],
 )
-def test_hand_region_turns_the_wrist_to_knuckles_vector_upright(
+def test_palm_region_uses_the_tasks_detector_target_angle(
     finger_direction, expected_degrees
 ) -> None:
     direction = np.asarray(finger_direction)
@@ -126,17 +127,37 @@ def test_hand_region_turns_the_wrist_to_knuckles_vector_upright(
 
     rect = palm_to_hand_rect(palm)
 
-    expected = math.radians(expected_degrees)
+    # Tasks rotates the palm crop 26.620156 degrees beyond the upright angle.
+    expected = math.radians(expected_degrees + 26.620156)
     np.testing.assert_allclose(
         [math.cos(rect.rotation), math.sin(rect.rotation)],
         [math.cos(expected), math.sin(expected)],
         atol=1e-6,
     )
-    # 2.6x the palm, and moved half a palm towards the fingers.
+    # The half-palm shift follows the rotated crop's negative y axis.
     assert rect.width == pytest.approx(104.0)
     np.testing.assert_allclose(
-        [rect.center_x, rect.center_y], [100.0, 100.0] + 20.0 * direction, atol=1e-4
+        [rect.center_x, rect.center_y],
+        [100.0 + 20.0 * math.sin(expected), 100.0 - 20.0 * math.cos(expected)],
+        atol=1e-4,
     )
+
+
+def test_landmark_crop_matches_tasks_sampling_at_image_edges() -> None:
+    stripes = (32 + 150 * (np.arange(6) % 2) + 12 * np.arange(5)[:, None]).astype(
+        np.uint8
+    )
+    image = np.repeat(stripes[:, :, None], 3, axis=2)
+    rect = RotatedRect(1.2535, 1.75, 5.0, 4.0, math.radians(30))
+
+    crop = crop_rect(image, rect=rect, crop_size=4)
+
+    # Reference pixels from the Tasks OpenCV converter for this rotated ROI.
+    expected = np.array(
+        [[46, 159, 70, 138], [32, 133, 80, 177], [38, 69, 166, 112], [49, 56, 176, 94]],
+        dtype=np.uint8,
+    )
+    np.testing.assert_array_equal(crop, np.repeat(expected[:, :, None], 3, axis=2))
 
 
 def test_crop_and_projection_are_inverse_for_a_rotated_region() -> None:
