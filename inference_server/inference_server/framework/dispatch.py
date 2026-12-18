@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 import uuid
 from typing import Any
 
@@ -12,25 +13,40 @@ from inference_models.errors import ModelInputError
 from inference_server import configuration
 from inference_server.auth import extract_bearer
 from inference_server.errors import (
+    REFUSAL_LOAD_TIMEOUT,
+    REFUSAL_NO_ROOM,
     ClientDisconnected,
     PayloadTooLargeError,
     ServerBusyError,
     error_response,
+    refusal_headers,
 )
 from inference_server.framework.entities import (
     CommonRequestParams,
     InputParseError,
     ServerHooks,
 )
-from inference_server.framework.model_stat import stat_model_while_checking_auth
+from inference_server.framework.model_stat import (
+    ModelStat,
+    registry_refusal_status,
+    stat_model_details_while_checking_auth,
+)
 from inference_server.framework.registry import (
     DYNAMIC_MODELS_HANDLERS,
     has_handler_for_model_type,
     supported_actions_for,
 )
+from inference_server.legacy.errors import MODEL_ACCESS_ERROR_MESSAGES
 from inference_server.middlewares.model_load import record_model_load
 from inference_server.prometheus import measure_inference
 from inference_server.routing import has_capability_marker, routing_key
+from inference_server.usage.model_calls import (
+    cached_model_metadata,
+    loaded_model_metadata,
+    model_labels,
+    record_encoded_images_call,
+)
+from inference_server.usage.rows import USAGE_SCOPE
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +81,12 @@ _NON_MODEL_PARAMS: frozenset[str] = frozenset(
         "stream_pipeline_producer_id",
     }
 )
+
+_MODEL_ACCESS_ERROR_CODES: dict[int, str] = {
+    402: "PAYMENT_REQUIRED",
+    403: "FORBIDDEN",
+    423: "USAGE_PAUSED",
+}
 
 _COERCIBLE_QUERY_TYPES: frozenset[str] = frozenset(
     {"str", "int", "float", "bool", "list", "list[str]", "confidence"}
@@ -211,6 +233,28 @@ def _cap_request_body(request: Request, max_bytes: int) -> Request:
     return Request(request.scope, receive)
 
 
+def model_access_refused_response(error: BaseException) -> Response | None:
+    """Answer a registry refusal with the status the legacy routes answer.
+
+    Args:
+        error: What the registry lookup raised.
+
+    Returns:
+        The answer, or None when the error is no registry refusal.
+    """
+    status_code = registry_refusal_status(error)
+    if status_code is None:
+        return None
+
+    response = error_response(
+        status_code,
+        _MODEL_ACCESS_ERROR_CODES[status_code],
+        MODEL_ACCESS_ERROR_MESSAGES[status_code],
+    )
+
+    return response
+
+
 async def handle_model_inference_request(
     request: Request, proxy: Any
 ) -> Response | None:
@@ -235,7 +279,7 @@ async def handle_model_inference_request(
     request = _cap_request_body(request, max_body)
 
     try:
-        model_type, action_default = await stat_model_while_checking_auth(common)
+        stat = await stat_model_details_while_checking_auth(common)
     except PermissionError as exc:
         # The registry's wording can carry request details, so it is logged
         # rather than returned.
@@ -245,7 +289,13 @@ async def handle_model_inference_request(
         logger.warning("Model not found: %s", exc)
         return error_response(404, "MODEL_NOT_FOUND", "unknown model_id")
     except RuntimeError as exc:
-        logger.warning("Runtime error when calling stat_model_while_checking_auth: %s", exc)
+        logger.warning(
+            "Runtime error when calling stat_model_details_while_checking_auth: %s", exc
+        )
+        refused = model_access_refused_response(exc)
+        if refused is not None:
+            return refused
+
         return error_response(
             503,
             "REGISTRY_UNAVAILABLE",
@@ -253,7 +303,8 @@ async def handle_model_inference_request(
             follow_up="retry shortly",
         )
 
-    action = common.action or action_default
+    model_type = stat.task_type
+    action = common.action or stat.default_action
     common.action = action
 
     description = DYNAMIC_MODELS_HANDLERS.get((model_type, action))
@@ -299,7 +350,7 @@ async def handle_model_inference_request(
             "MODEL_LOADING",
             "model loading, try again shortly",
             follow_up="retry after Retry-After seconds",
-            headers={"Retry-After": str(status[1])},
+            headers=refusal_headers(status[1], refusal=REFUSAL_LOAD_TIMEOUT),
         )
     if status[0] == "server_full":
         return error_response(
@@ -307,29 +358,25 @@ async def handle_model_inference_request(
             "SERVER_BUSY",
             "no capacity, try again",
             follow_up="retry after Retry-After seconds",
-            headers={"Retry-After": str(status[1])},
+            headers=refusal_headers(status[1], refusal=REFUSAL_NO_ROOM),
         )
     if status[0] == "error":
         return error_response(500, "LOAD_FAILED", "model load failed")
 
     try:
-        with measure_inference(
-            routing_key(common.model_id),
-            responses=max(len(input_data.get("images") or ()), 1),
-        ):
-            prediction = await description.handler(
-                action, input_data, proxy, server_hooks
-            )
+        prediction = await _run_handler(
+            description, action, input_data, proxy, server_hooks, stat
+        )
     except PayloadTooLargeError as exc:
         logger.warning("Payload too large: %s", exc)
         return error_response(413, "PAYLOAD_TOO_LARGE", "payload too large")
-    except ServerBusyError:
+    except ServerBusyError as exc:
         return error_response(
             503,
             "SERVER_BUSY",
             "no capacity, try again",
             follow_up="retry in 1s",
-            headers={"Retry-After": "1"},
+            headers=refusal_headers(1, refusal=exc.refusal),
         )
     except ValueError as exc:
         logger.warning("Invalid param: %s", exc)
@@ -349,3 +396,69 @@ async def handle_model_inference_request(
         return error_response(500, "INFERENCE_FAILED", f"inference failed (ref {ref})")
 
     return description.output_serializer(prediction, common)
+
+
+async def _run_handler(
+    description: Any,
+    action: str,
+    input_data: dict,
+    proxy: Any,
+    hooks: ServerHooks,
+    stat: ModelStat,
+) -> Any:
+    common = hooks.common
+    images = input_data.get("images") or []
+    started = time.perf_counter()
+    try:
+        with measure_inference(
+            routing_key(common.model_id), responses=max(len(images), 1)
+        ):
+            prediction = await description.handler(action, input_data, proxy, hooks)
+    except BaseException as error:
+        await _record_model_call(
+            stat, proxy, common, images, time.perf_counter() - started, error
+        )
+        raise
+    await _record_model_call(
+        stat, proxy, common, images, time.perf_counter() - started, None
+    )
+
+    return prediction
+
+
+async def _record_model_call(
+    stat: ModelStat,
+    proxy: Any,
+    common: CommonRequestParams,
+    images: list,
+    duration: float,
+    error: BaseException | None,
+) -> None:
+    if USAGE_SCOPE.get() is None:
+        return
+    metadata = cached_model_metadata(common.model_id)
+    cancellation = None
+    # A cancelled call is recorded without waiting for the labels.
+    if error is None or isinstance(error, Exception):
+        try:
+            metadata = await loaded_model_metadata(proxy, common.model_id)
+        except asyncio.CancelledError as cancelled:
+            cancellation = cancelled
+
+    try:
+        labels = model_labels(stat, metadata)
+    except Exception as failure:
+        logger.debug("Model labels were not read: %s", type(failure).__name__)
+        metadata = None
+        labels = model_labels(stat, None)
+    record_encoded_images_call(
+        labels,
+        common.model_id,
+        api_key=common.api_key,
+        images=images,
+        labels_known=metadata is not None,
+        duration=duration,
+        error=error,
+    )
+    if cancellation is not None:
+        raise cancellation
