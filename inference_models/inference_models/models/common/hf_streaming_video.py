@@ -23,8 +23,10 @@ per-frame API on the plumbing layer instead, because its prompts are
 session-wide concepts rather than per-frame visual seeds.
 """
 
+from math import isfinite
+from numbers import Real
 from threading import RLock
-from typing import Any, List, Optional, Tuple, Union
+from typing import Any, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import torch
@@ -150,7 +152,7 @@ class HFVideoModelBase:
 class HFStreamingVideoBase(HFVideoModelBase):
     """SAM2-shaped visually prompted streaming tracker contract.
 
-    ``prompt`` seeds a session with box, point, or supported text prompts
+    ``prompt`` seeds a session with box, point, mask, or supported text prompts
     attached to a specific frame. ``track`` propagates the resulting tracks.
     Both return ``(masks, obj_ids, state_dict)``.
     """
@@ -176,18 +178,35 @@ class HFStreamingVideoBase(HFVideoModelBase):
         clear_old_prompts: bool = True,
         frame_idx: int = 0,
         points: Optional[List[Tuple[float, float, bool]]] = None,
+        *,
+        box: Optional[Sequence[float]] = None,
+        mask: Optional[np.ndarray] = None,
     ) -> Tuple[np.ndarray, np.ndarray, dict]:
         """Seed a session and run one streaming step.
 
-        ``clear_old_prompts=True`` starts a fresh session (discarding
-        any prior state).  Pass ``False`` along with ``state_dict`` to
-        append prompts to an ongoing session.
+        Args:
+            image: RGB frame to process.
+            bboxes: XYXY boxes, each prompting a separate object.
+            text: Text prompt for trackers that support it.
+            state_dict: State returned by the preceding streaming step.
+            clear_old_prompts: Start a new session instead of appending prompts.
+            frame_idx: Session frame index at which to register the prompts.
+            points: Labeled pixel coordinates for one object.
+            box: Single XYXY box for the same object as any points.
+            mask: Binary (height, width) seed for a single object.
+
+        Returns:
+            Binary masks, object IDs and session state for the next frame.
+
+        Raises:
+            ValueError: If single-object prompts conflict or have invalid shapes.
+            ModelRuntimeError: If the tracker does not support text prompts.
         """
         if text is not None and not self._supports_text_prompts:
             raise ModelRuntimeError(
                 message=(
                     f"{type(self).__name__} does not support text prompts; "
-                    "use `bboxes=` or `points=` instead."
+                    "use a visual prompt instead."
                 ),
                 help_url=(
                     "https://inference-models.roboflow.com/errors/"
@@ -196,6 +215,22 @@ class HFStreamingVideoBase(HFVideoModelBase):
             )
         with self._lock:
             image_np = _ensure_numpy_image(image)
+            box_list = _normalise_bboxes(bboxes)
+            point_list = _normalise_points(points)
+            if mask is not None:
+                if box is not None or box_list or point_list:
+                    raise ValueError(
+                        "mask cannot be combined with box, bboxes or points."
+                    )
+                if mask.shape != image_np.shape[:2]:
+                    raise ValueError("mask size must match the frame height and width.")
+                if not mask.any():
+                    raise ValueError("mask must contain at least one foreground pixel.")
+            if box is not None:
+                if box_list:
+                    raise ValueError("box cannot be combined with bboxes.")
+                box = _normalise_single_box(box, frame_shape=image_np.shape[:2])
+
             session = self._resolve_session(
                 state_dict=state_dict, reset=clear_old_prompts
             )
@@ -211,9 +246,15 @@ class HFStreamingVideoBase(HFVideoModelBase):
                     text=text,
                 )
 
-            box_list = _normalise_bboxes(bboxes)
-            point_list = _normalise_points(points)
-            if box_list and point_list:
+            if mask is not None:
+                self._processor.add_inputs_to_inference_session(
+                    inference_session=session,
+                    frame_idx=frame_idx,
+                    obj_ids=[0],
+                    input_masks=mask,
+                    original_size=original_sizes[0],
+                )
+            elif box_list and point_list:
                 # The processor replaces ``obj_with_new_inputs`` on each call.
                 # Send mixed prompts in one call so all objects are conditioned
                 # before the model processes the frame. Box labels 2 and 3 are
@@ -238,15 +279,22 @@ class HFStreamingVideoBase(HFVideoModelBase):
                     original_size=original_sizes[0],
                 )
 
-            elif point_list:
+            elif box is not None or point_list:
                 self._processor.add_inputs_to_inference_session(
                     inference_session=session,
                     frame_idx=frame_idx,
                     obj_ids=[0],
-                    input_points=[[[[x, y] for x, y, _positive in point_list]]],
-                    input_labels=[
-                        [[1 if positive else 0 for _x, _y, positive in point_list]]
-                    ],
+                    input_boxes=[[box]] if box is not None else None,
+                    input_points=(
+                        [[[[x, y] for x, y, _positive in point_list]]]
+                        if point_list
+                        else None
+                    ),
+                    input_labels=(
+                        [[[int(positive) for _x, _y, positive in point_list]]]
+                        if point_list
+                        else None
+                    ),
                     original_size=original_sizes[0],
                 )
 
@@ -372,6 +420,33 @@ def _ensure_numpy_image(image: Union[np.ndarray, torch.Tensor]) -> np.ndarray:
             image = image.permute(1, 2, 0)
         return image.detach().cpu().numpy()
     return image
+
+
+def _normalise_single_box(
+    box: Sequence[float], *, frame_shape: Tuple[int, int]
+) -> List[float]:
+    if len(box) != 4:
+        raise ValueError("box requires four XYXY pixel coordinates.")
+    if not all(
+        isinstance(v, Real) and not isinstance(v, bool) and isfinite(v) for v in box
+    ):
+        raise ValueError("box coordinates must be finite numbers.")
+
+    coords = [float(v) for v in box]
+    x1, y1, x2, y2 = coords
+    height, width = frame_shape
+    if not (x1 < x2 and y1 < y2):
+        raise ValueError("box requires x1 < x2 and y1 < y2.")
+    if frame_shape != (1, 1) and min(x1, y1) >= 0 and max(x2, y2) <= 1:
+        raise ValueError(
+            "box requires pixel coordinates; normalized coordinates are unsupported."
+        )
+    if min(x2, width) - max(x1, 0) < 1 or min(y2, height) - max(y1, 0) < 1:
+        raise ValueError(
+            "box must overlap the frame by at least one pixel on each axis."
+        )
+
+    return coords
 
 
 def _normalise_bboxes(
