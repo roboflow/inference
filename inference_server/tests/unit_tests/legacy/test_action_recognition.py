@@ -76,11 +76,13 @@ class FakeBridge:
     def __init__(self, segments):
         self._segments = segments
         self.calls = []
+        self.records = []
 
     async def infer_params_only(
-        self, route, api_key, action, params, *, model_monitoring=True
+        self, route, api_key, action, params, *, model_monitoring=True, record=True
     ):
         self.calls.append((action, params))
+        self.records.append(record)
         if callable(self._segments):
             return self._segments(action, params)
         return self._segments
@@ -279,7 +281,9 @@ class TestClassifyVideo:
     @pytest.mark.asyncio
     async def test_short_trailing_window_is_skipped(self, clip, monkeypatch):
         monkeypatch.setattr(
-            action_recognition, "probe_video", lambda path: (_FPS, _FRAME_COUNT + 10)
+            action_recognition,
+            "probe_video",
+            lambda path, check_cancelled=None: (_FPS, _FRAME_COUNT + 10),
         )
         calls, segments = segments_per_window(["wave"])
         bridge = FakeBridge(segments)
@@ -295,7 +299,7 @@ class TestClassifyVideo:
 
         assert [len(params["frames"]) for _, params in bridge.calls] == [2, 2]
         assert response.windows_classified == 2
-        assert response.frame_count == _FRAME_COUNT + 10
+        assert response.frame_count == _FRAME_COUNT
 
     @pytest.mark.asyncio
     async def test_timeline_is_sorted_by_start_then_class_id(self, clip):

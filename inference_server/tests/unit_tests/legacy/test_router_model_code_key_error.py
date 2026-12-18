@@ -88,7 +88,9 @@ def test_key_error_for_a_model_that_is_not_loaded_is_retried_once_then_answers_b
 
     assert response.status_code == 503
     assert response.headers["retry-after"] == "1"
-    assert response.json() == {"message": "'ds/1' went away again after reload"}
+    assert response.json() == {
+        "message": "Server is at its concurrent request limit - retry request."
+    }
     assert manager.process_calls == 2
     assert manager.load_calls == 1
 

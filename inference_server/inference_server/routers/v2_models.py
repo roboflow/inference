@@ -1,26 +1,37 @@
 """v2 model endpoints — /v2/models/*"""
 
-from __future__ import annotations
-
 import asyncio
 import json
 import logging
+from types import SimpleNamespace
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request, Response
 
 from inference_server.auth import extract_bearer
 from inference_server.dependencies import get_model_manager
-from inference_server.errors import error_response
-from inference_server.framework.dispatch import handle_model_inference_request
+from inference_server.errors import REFUSAL_NO_ROOM, error_response, refusal_headers
+from inference_server.framework.dispatch import (
+    handle_model_inference_request,
+    model_access_refused_response,
+)
 from inference_server.framework.entities import CommonRequestParams
-from inference_server.framework.model_stat import stat_model_while_checking_auth
+from inference_server.framework.model_stat import (
+    model_family_actions,
+    stat_model_details_while_checking_auth,
+)
 from inference_server.framework.registry import (
     DYNAMIC_MODELS_HANDLERS,
     supported_actions_for,
 )
+from inference_server.hosted.assume_identity import enforce_credits_verification
 from inference_server.middlewares.model_load import record_model_load
 from inference_server.routing import has_capability_marker
+from inference_server.usage.request_hook import (
+    attribute_request_usage,
+    report_request_usage,
+)
+from inference_server.usage.rows import USAGE_SCOPE
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +48,10 @@ def _bearer_token(request: Request) -> str:
     return extract_bearer(request.headers.get("authorization", ""))
 
 
+def _usage_subject(request: Request) -> SimpleNamespace:
+    return SimpleNamespace(model_id=request.query_params.get("model_id") or None)
+
+
 def _unknown_model_response() -> Response:
     return error_response(404, "MODEL_NOT_FOUND", "unknown model_id")
 
@@ -47,12 +62,19 @@ def _unknown_model_response() -> Response:
 
 
 @router.post("/infer")
+@report_request_usage
 async def v2_infer(
     request: Request,
     api_key: str = Depends(_bearer_token),
     mm: Any = Depends(get_model_manager),
+    # The usage hook attributes the row to this and never reads the body.
+    inference_request: SimpleNamespace = Depends(_usage_subject),
 ) -> Response:
     """v2 model inference — structured JSON response with typed predictions."""
+    attribute_request_usage(request, api_key)
+    scope = USAGE_SCOPE.get()
+    if scope is not None:
+        scope.billable = enforce_credits_verification.get()
     dispatched = await handle_model_inference_request(request, mm)
     if dispatched is not None:
         return dispatched
@@ -110,6 +132,19 @@ async def v2_model_interface(
     )
 
 
+def _with_http_output_schema(model_type: str, action: str, spec: dict) -> dict:
+    output_schema = (
+        DYNAMIC_MODELS_HANDLERS[(model_type, action)].interface_provider().output_schema
+    )
+    described = {
+        **spec,
+        "response_type": output_schema.get("type"),
+        "output_schema": output_schema,
+    }
+
+    return described
+
+
 async def _interface_from_registry(
     common: CommonRequestParams,
     loaded: dict | None = None,
@@ -120,13 +155,25 @@ async def _interface_from_registry(
     bridge's, that have no HTTP handler; dispatch rejects those, so a loaded
     model advertises none of them. When the registry cannot resolve the
     model, dispatch serves nothing, so a loaded model advertises no actions.
+    An unloaded model advertises its family's actions; when the family
+    cannot be known without loading, the task type's, marked by
+    ``actions_scope``.
     """
+    family = None
     try:
-        model_type, _action_default = await stat_model_while_checking_auth(common)
+        stat = await stat_model_details_while_checking_auth(common)
+        model_type = stat.task_type
+        family = model_family_actions(model_type, stat.model_architecture)
     except PermissionError as exc:
         logger.warning("Permission error: %s", exc)
         return error_response(401, "UNAUTHORIZED", "invalid api key")
-    except (LookupError, RuntimeError):
+    except LookupError:
+        model_type = None
+    except RuntimeError as exc:
+        refused = model_access_refused_response(exc)
+        if refused is not None:
+            return refused
+
         model_type = None
 
     actions = supported_actions_for(model_type) if model_type else []
@@ -135,12 +182,14 @@ async def _interface_from_registry(
         body = {
             **loaded,
             "actions": {
-                action: spec
+                action: _with_http_output_schema(model_type, action, spec)
                 for action, spec in loaded_actions.items()
                 if action in actions
             },
         }
     elif actions:
+        if family is not None:
+            actions = [action for action in actions if action in family]
         actions_payload: dict[str, dict] = {}
         for action in actions:
             desc = DYNAMIC_MODELS_HANDLERS.get((model_type, action))
@@ -157,6 +206,8 @@ async def _interface_from_registry(
             "model_type": model_type,
             "actions": actions_payload,
         }
+        if family is None:
+            body["actions_scope"] = "task_type"
     else:
         return None
 
@@ -235,7 +286,7 @@ async def v2_load_model(
             "SERVER_BUSY",
             "no capacity, try again",
             follow_up="retry after Retry-After seconds",
-            headers={"Retry-After": str(result[1])},
+            headers=refusal_headers(result[1], refusal=REFUSAL_NO_ROOM),
         )
     if result[0] != "ok":
         return error_response(500, "LOAD_FAILED", "model load failed")

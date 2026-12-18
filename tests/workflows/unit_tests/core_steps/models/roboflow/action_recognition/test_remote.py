@@ -26,6 +26,9 @@ from roboflow_workflows.core_steps.models.roboflow.action_recognition.v1_tensor 
 from roboflow_workflows.core_steps.models.roboflow.action_recognition.v2 import (
     ActionRecognitionModelBlockV2,
 )
+from roboflow_workflows.core_steps.models.roboflow.action_recognition.v3 import (
+    ActionRecognitionModelBlockV3,
+)
 
 import inference_models
 from inference.core.utils.video_utils import probe_video, read_frame_windows
@@ -399,7 +402,12 @@ def _remote_block(
 
 
 @pytest.mark.parametrize(
-    "block_type", [ActionRecognitionModelBlockV1, ActionRecognitionModelBlockV2]
+    "block_type",
+    [
+        ActionRecognitionModelBlockV1,
+        ActionRecognitionModelBlockV2,
+        ActionRecognitionModelBlockV3,
+    ],
 )
 def test_block_keeps_its_state_and_sends_only_window_calls_in_remote_mode(
     monkeypatch,
@@ -428,7 +436,7 @@ def test_block_keeps_its_state_and_sends_only_window_calls_in_remote_mode(
     assert request["json"]["api_key"] == "key"
     assert request["json"]["class_filter"] == ["punch"]
     assert "confidence" not in request["json"]
-    if block_type is ActionRecognitionModelBlockV2:
+    if block_type is not ActionRecognitionModelBlockV1:
         predictions = [result["predictions"] for result in results]
         assert all(result.error_status == "" for result in predictions)
         assert predictions[-1].covered_frame_ranges == ((2, 8), (10, 16))
@@ -442,6 +450,17 @@ def test_block_keeps_its_state_and_sends_only_window_calls_in_remote_mode(
         (entry.start_frame_idx, entry.end_frame_idx, entry.class_name, entry.class_id)
         for entry in timeline
     ] == [(4, 6, "punch", 0), (12, 14, "punch", 0)]
+    if block_type is ActionRecognitionModelBlockV3:
+        # Events come from the merged remote windows, like a local call's.
+        new_actions = [entry for result in results for entry in result["new_actions"]]
+        assert new_actions == list(timeline)
+        completed = {
+            number: [(entry.start_frame_idx, entry.end_frame_idx) for entry in found]
+            for number, result in enumerate(results)
+            if (found := result["completed_actions"])
+        }
+        # On frame 16 the buffer starts at 10, past 6 plus the two-frame gap.
+        assert completed == {16: [(4, 6)]}
 
 
 @pytest.mark.parametrize("source_fps", [30000 / 1001, 24000 / 1001])

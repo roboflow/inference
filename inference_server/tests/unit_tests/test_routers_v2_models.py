@@ -1,11 +1,18 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+import torch
 
-from inference_models.errors import ModelNotFoundError
+from inference_models.errors import (
+    ForbiddenModelAccessError,
+    ModelNotFoundError,
+    PaymentRequiredModelAccessError,
+    UsagePausedModelAccessError,
+)
 from inference_server.framework import model_stat
 from inference_server.framework.entities import CommonRequestParams
 from inference_server.routers.v2_models import (
@@ -52,6 +59,7 @@ async def test_load_answers_503_server_busy_when_server_is_full():
     assert response.status_code == 503
     assert b"SERVER_BUSY" in response.body
     assert response.headers["Retry-After"] == "1"
+    assert response.headers["X-Inference-Refusal"] == "no_room"
 
 
 async def _interface(loaded_actions, stat):
@@ -62,9 +70,13 @@ async def _interface(loaded_actions, stat):
         mm.interface = AsyncMock(
             return_value={"model_id": "acme/1", "actions": loaded_actions}
         )
+
+    async def _details(common):
+        return model_stat.ModelStat(*await stat(common))
+
     with patch(
-        "inference_server.routers.v2_models.stat_model_while_checking_auth",
-        new=stat,
+        "inference_server.routers.v2_models.stat_model_details_while_checking_auth",
+        new=_details,
     ):
         response = await v2_model_interface(
             request=MagicMock(query_params={"model_id": "acme/1"}),
@@ -128,6 +140,33 @@ async def test_interface_of_a_pipeline_id_resolves_without_statting_it():
         ("pp-ocrv6-det/small", "key-1"),
         ("pp-ocrv6-rec/medium", "key-1"),
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "raised, status, error_code",
+    [
+        (PaymentRequiredModelAccessError, 402, "PAYMENT_REQUIRED"),
+        (ForbiddenModelAccessError, 403, "FORBIDDEN"),
+        (UsagePausedModelAccessError, 423, "USAGE_PAUSED"),
+    ],
+)
+@pytest.mark.parametrize("loaded", [False, True])
+async def test_interface_answers_a_registry_refusal_with_the_legacy_status(
+    raised, status, error_code, loaded
+):
+    with patch(
+        "inference_server.framework.model_stat.get_one_page_of_model_metadata",
+        side_effect=raised(message="refused", help_url=""),
+    ):
+        response = await _interface_from_registry(
+            CommonRequestParams(model_id="acme/1", api_key="key-1"),
+            {"model_id": "acme/1", "actions": {"infer": {}}} if loaded else None,
+        )
+
+    assert response is not None
+    assert response.status_code == status
+    assert json.loads(response.body)["error_code"] == error_code
 
 
 @pytest.mark.asyncio
@@ -217,3 +256,78 @@ async def test_confidence_type_is_the_same_before_and_after_load(
     after_load = discover_actions_by_mro(mro_names)[action]["params"]
 
     assert before_load["confidence"]["type"] == after_load["confidence"]["type"]
+
+
+async def _registry_interface(task_type, architecture, loaded=None):
+    with patch(
+        "inference_server.framework.model_stat.get_one_page_of_model_metadata",
+        return_value=MagicMock(task_type=task_type, model_architecture=architecture),
+    ):
+        response = await _interface_from_registry(
+            CommonRequestParams(model_id="acme/1", api_key="key-1"), loaded
+        )
+
+    body = json.loads(response.body)
+
+    return body
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "task_type, architecture, mro_names",
+    [
+        ("interactive-instance-segmentation", "sam3", ["SAM3Torch"]),
+        ("interactive-instance-segmentation", "sam", ["SAMTorch"]),
+        ("vlm", "florence-2", ["Florence2HF"]),
+        ("vlm", "moondream2", ["MoonDream2HF"]),
+        ("vlm", "paligemma", ["PaliGemmaHF"]),
+    ],
+)
+async def test_loaded_and_unloaded_model_advertise_the_same_actions(
+    task_type, architecture, mro_names
+):
+    from inference_model_manager.dispatch import discover_actions_by_mro
+
+    loaded = {"model_id": "acme/1", "actions": discover_actions_by_mro(mro_names)}
+    before_load = await _registry_interface(task_type, architecture)
+    model_stat._reset_cache_for_tests()
+    after_load = await _registry_interface(task_type, architecture, loaded)
+
+    assert set(before_load["actions"]) == set(after_load["actions"])
+    assert "actions_scope" not in before_load
+    for action, before in before_load["actions"].items():
+        after = after_load["actions"][action]
+        assert before["output_schema"] == after["output_schema"], action
+        assert after["response_type"] == after["output_schema"]["type"], action
+
+
+@pytest.mark.asyncio
+async def test_unloaded_model_of_an_unknown_family_lists_task_type_actions_marked_so():
+    from inference_server.framework.registry import supported_actions_for
+
+    body = await _registry_interface("vlm", "unknown-architecture")
+
+    assert set(body["actions"]) == set(supported_actions_for("vlm"))
+    assert body["actions_scope"] == "task_type"
+
+
+@pytest.mark.asyncio
+async def test_loaded_segment_phrase_advertises_the_type_it_serializes():
+    from inference_model_manager.dispatch import discover_actions_by_mro
+    from inference_server.framework.registry import DYNAMIC_MODELS_HANDLERS
+
+    loaded = {"model_id": "acme/1", "actions": discover_actions_by_mro(["Florence2HF"])}
+    body = await _registry_interface("vlm", "florence-2", loaded)
+    prediction = SimpleNamespace(
+        xyxy=torch.tensor([[1.0, 2.0, 3.0, 4.0]]),
+        class_id=torch.tensor([0]),
+        confidence=torch.tensor([0.9]),
+        mask=torch.ones(1, 2, 2, dtype=torch.uint8),
+    )
+    serialized = DYNAMIC_MODELS_HANDLERS[("vlm", "segment_phrase")].output_serializer(
+        [prediction], CommonRequestParams(model_id="acme/1", api_key="")
+    )
+
+    served_type = json.loads(serialized.body)["predictions"][0]["type"]
+    assert body["actions"]["segment_phrase"]["response_type"] == served_type
+    assert body["actions"]["segment_phrase"]["output_schema"]["type"] == served_type
