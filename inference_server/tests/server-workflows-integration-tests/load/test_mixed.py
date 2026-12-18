@@ -35,6 +35,14 @@ WORKFLOWS = (
     v2.empty,
     v1.batch,
     v2.batch,
+    v1.slice_overlapping_images,
+    v2.slice_overlapping_images,
+    v1.sahi_detection_and_stitch,
+    v2.sahi_detection_and_stitch,
+    v1.area_in_calibrated_units,
+    v2.area_in_calibrated_units,
+    v1.json_selects_detector,
+    v2.json_selects_detector,
 )
 
 

@@ -110,3 +110,75 @@ def test_invalid_v2_never_falls_back_to_v1(client, change):
         ).status_code
         == 422
     )
+
+
+def test_v2_definition_catalogue(client, monkeypatch):
+    from inference_server.workflows import v2
+
+    monkeypatch.setattr(configuration, "ENABLE_STREAM_API", False)
+    path = "/workflows/definition/schema?execution_engine_version=2.0"
+    response = client.get(path, headers={"Accept-Encoding": "identity"})
+    assert response.status_code == 200
+    assert "content-encoding" not in response.headers
+    schema = response.json()["schema"]
+    assert schema["engine_version"].startswith("2.")
+    blocks = {block["type"]: block for block in schema["blocks"]}
+    assert set(blocks) == set(v2._catalogue(video=False).block_types)
+    assert "roboflow_core/webhook_sink@v1" in blocks
+    invert = "roboflow_core/invert@v1"
+    assert "image" in blocks[invert]["params_schema"]["properties"]
+    assert invert in schema["connections"]
+    assert schema["kinds"]
+    assert not schema["sources"]
+    compressed = client.get(path, headers={"Accept-Encoding": "gzip"})
+    assert compressed.headers["content-encoding"] == "gzip"
+    assert compressed.json() == response.json()
+
+
+def test_v2_schema_versions(client, monkeypatch):
+    from inference_server.workflows import router
+
+    monkeypatch.setattr(router, "get_workflow_schema", lambda: {"legacy": True})
+    path = "/workflows/definition/schema"
+    for version in [None, "1.0", *router.get_available_versions()]:
+        params = {"execution_engine_version": version} if version else {}
+        assert client.get(path, params=params).json() == {"schema": {"legacy": True}}
+
+    assert (
+        client.get(path, params={"execution_engine_version": "3.0"}).status_code == 422
+    )
+    monkeypatch.setattr(configuration, "ENABLE_WORKFLOWS_V2", False)
+    assert (
+        client.get(path, params={"execution_engine_version": "2.0"}).status_code == 422
+    )
+
+
+def test_v2_disabled_sink(client):
+    definition = {
+        "version": "2.0",
+        "inputs": [{"type": "WorkflowParameter", "name": "text"}],
+        "steps": [
+            {
+                "name": "save",
+                "type": "roboflow_core/local_file_sink@v1",
+                "content": "$inputs.text",
+                "output_mode": "separate_files",
+                "target_directory": "unused",
+            }
+        ],
+        "outputs": [
+            {"type": "JsonField", "name": "message", "selector": "$steps.save.message"}
+        ],
+    }
+    response = client.post(
+        "/workflows/run",
+        json={
+            "specification": definition,
+            "inputs": {"text": "test"},
+            "disable_sinks": True,
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["outputs"] == [
+        {"message": "Sink was disabled by workflow execution policy"}
+    ]

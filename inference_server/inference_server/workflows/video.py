@@ -212,7 +212,8 @@ class ActivePipeline:
     def __init__(self, **options):
         reference = options["video_reference"]
         resources = v2.resources(
-            options["workflow_init_parameters"]["workflows_core.model_manager"]
+            options["workflow_init_parameters"]["workflows_core.model_manager"],
+            disable_sinks=options["disable_sinks"],
         )
         if callable(reference):
             resources["video_producer_factories"] = {"webrtc": reference}

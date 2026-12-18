@@ -2,11 +2,14 @@
 
 import cv2
 import numpy as np
+import pytest
 import requests
 from scenarios import (
     ASSETS,
+    DOGS,
     assert_breed,
     assert_detections,
+    assert_image_matches,
     assert_rendered,
     fixture_image,
     request_workflow,
@@ -484,3 +487,166 @@ def batch(*, post=requests.post):
     assert assert_detections(first["detections"]) == [16, 16]
     car_classes = assert_detections(second["detections"])
     assert car_classes and car_classes != [16, 16]
+
+
+def slice_overlapping_images(*, post=requests.post):
+    definition = {
+        "version": "2.0",
+        "inputs": [{"type": "WorkflowImage", "name": "image"}],
+        "steps": [
+            {
+                "name": "slice",
+                "type": "roboflow_core/image_slicer@v2",
+                "image": "$inputs.image",
+                "slice_width": 384,
+                "slice_height": 427,
+                "overlap_ratio_width": 0.25,
+                "overlap_ratio_height": 0.0,
+            }
+        ],
+        "outputs": [
+            {"type": "JsonField", "name": "tiles", "selector": "$steps.slice.slices"}
+        ],
+    }
+
+    (row,) = request_workflow(
+        definition, post=post, inputs={"image": fixture_image("dogs")}
+    )
+
+    assert set(row) == {"tiles"}
+    left, right = row["tiles"]
+    assert_image_matches(left, DOGS[:, :384])
+    assert_image_matches(right, DOGS[:, -384:])
+
+
+def sahi_detection_and_stitch(*, post=requests.post):
+    definition = {
+        "version": "2.0",
+        "inputs": [{"type": "WorkflowImage", "name": "image"}],
+        "steps": [
+            {
+                "name": "slice",
+                "type": "roboflow_core/image_slicer@v2",
+                "image": "$inputs.image",
+                "slice_width": 384,
+                "slice_height": 427,
+                "overlap_ratio_width": 0.25,
+                "overlap_ratio_height": 0.0,
+            },
+            {
+                "name": "detect",
+                "type": "roboflow_core/roboflow_object_detection_model@v3",
+                "image": "$steps.slice.slices",
+                "model_id": "yolov8n-640",
+            },
+            {
+                "name": "join",
+                "type": "roboflow_core/detections_stitch@v1",
+                "reference_image": "$inputs.image",
+                "predictions": "$steps.detect.predictions",
+                "overlap_filtering_strategy": "nms",
+            },
+        ],
+        "outputs": [
+            {
+                "type": "JsonField",
+                "name": "stitched",
+                "selector": "$steps.join.predictions",
+            }
+        ],
+    }
+
+    (row,) = request_workflow(
+        definition, post=post, inputs={"image": fixture_image("dogs")}
+    )
+
+    assert set(row) == {"stitched"}
+    assert row["stitched"]["image"] == {"width": 640, "height": 427}
+    dogs = [box for box in row["stitched"]["predictions"] if box["class"] == "dog"]
+    assert len(dogs) == 2
+    assert min(box["x"] for box in dogs) < 320 < max(box["x"] for box in dogs)
+
+
+def area_in_calibrated_units(*, post=requests.post):
+    definition = {
+        "version": "2.0",
+        "inputs": [{"type": "WorkflowImage", "name": "image"}],
+        "steps": [
+            {
+                "name": "detect",
+                "type": "roboflow_core/roboflow_instance_segmentation_model@v4",
+                "image": "$inputs.image",
+                "model_id": "yolov8n-seg-640",
+            },
+            {
+                "name": "measure",
+                "type": "roboflow_core/mask_area_measurement@v1",
+                "predictions": "$steps.detect.predictions",
+                "pixels_per_unit": 2.0,
+            },
+        ],
+        "outputs": [
+            {
+                "type": "JsonField",
+                "name": "measured",
+                "selector": "$steps.measure.predictions",
+            }
+        ],
+    }
+
+    (row,) = request_workflow(
+        definition, post=post, inputs={"image": fixture_image("dogs")}
+    )
+
+    assert set(row) == {"measured"}
+    items = row["measured"]["predictions"]
+    assert len(items) == 2
+    for item in items:
+        assert item["area_px"] > 0
+        assert item["area_converted"] == pytest.approx(item["area_px"] / 4, abs=0.1)
+
+
+def json_selects_detector(*, post=requests.post):
+    definition = {
+        "version": "2.0",
+        "inputs": [
+            {"type": "WorkflowImage", "name": "image"},
+            {"type": "WorkflowParameter", "name": "config"},
+        ],
+        "steps": [
+            {
+                "name": "config",
+                "type": "roboflow_core/json_parser@v1",
+                "raw_json": "$inputs.config",
+                "expected_fields": ["model_id"],
+            },
+            {
+                "name": "detect",
+                "type": "roboflow_core/roboflow_object_detection_model@v3",
+                "image": "$inputs.image",
+                "model_id": "$steps.config.model_id",
+            },
+        ],
+        "outputs": [
+            {
+                "type": "JsonField",
+                "name": "model",
+                "selector": "$steps.config.model_id",
+            },
+            {
+                "type": "JsonField",
+                "name": "boxes",
+                "selector": "$steps.detect.predictions",
+            },
+        ],
+    }
+
+    (row,) = request_workflow(
+        definition,
+        post=post,
+        inputs={"image": fixture_image("dogs"), "config": '{"model_id":"yolov8n-640"}'},
+    )
+
+    assert set(row) == {"model", "boxes"}
+    assert row["model"] == "yolov8n-640"
+    assert [box["class"] for box in row["boxes"]["predictions"]] == ["dog", "dog"]

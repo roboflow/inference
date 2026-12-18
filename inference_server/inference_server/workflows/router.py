@@ -1,8 +1,9 @@
 import copy
 import gzip
+from functools import lru_cache
 from typing import Any, Dict, List, Optional, Union
 
-from fastapi import APIRouter, BackgroundTasks, Query, Request, Response
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request, Response
 from pydantic import BaseModel
 from roboflow_workflows.execution_engine.core import (
     ExecutionEngine,
@@ -442,17 +443,49 @@ async def describe_blocks_with_dynamic_definitions(
     return _gzip_if_requested(request, result)
 
 
+@lru_cache(maxsize=2)
+def _v2_schema_payloads(*, video: bool) -> tuple[bytes, bytes]:
+    # The catalogue is fixed at startup. Serialize this multi-MB document once
+    # per worker and cache immutable payloads, never a shared response object.
+    from inference_server.workflows import v2
+
+    document = WorkflowsBlocksSchemaDescription(
+        schema=v2.definition_schema(video=video)
+    )
+    raw = document.model_dump_json().encode()
+    return raw, gzip.compress(raw, compresslevel=4)
+
+
 @router.get(
     "/workflows/definition/schema",
     response_model=WorkflowsBlocksSchemaDescription,
-    summary="Endpoint to fetch the workflows block schema",
-    description="Endpoint to fetch the schema of all available blocks. This information can be "
-    "used to validate workflow definitions and suggest syntax in the JSON editor.",
+    summary="Fetch the workflow definition schema for an execution engine",
+    description="Defaults to the V1 JSON Schema. Select 2.0 for the V2 catalogue "
+    "with block parameter schemas, kinds, selectors and connections.",
 )
 @with_workflow_errors
 async def get_workflow_definition_schema(
     request: Request,
+    execution_engine_version: Optional[str] = Query(
+        None, description="Execution engine version, for example 2.0."
+    ),
 ) -> Union[WorkflowsBlocksSchemaDescription, Response]:
+    if execution_engine_version in ("2.0", "2.0.0"):
+        if not configuration.ENABLE_WORKFLOWS_V2:
+            raise HTTPException(422, "Workflows V2 is disabled.")
+        raw, compressed = await run_in_threadpool(
+            _v2_schema_payloads,
+            video=configuration.ENABLE_STREAM_API
+            and configuration.ENABLE_WORKFLOWS_V2_VIDEO,
+        )
+        headers = {"Vary": "Accept-Encoding"}
+        if "gzip" in request.headers.get("Accept-Encoding", ""):
+            headers["Content-Encoding"] = "gzip"
+            raw = compressed
+        return Response(content=raw, media_type="application/json", headers=headers)
+
+    if execution_engine_version not in (None, "1.0", *get_available_versions()):
+        raise HTTPException(422, "Unknown workflow execution engine version.")
     schema = await run_in_threadpool(get_workflow_schema)
     return _gzip_if_requested(request, WorkflowsBlocksSchemaDescription(schema=schema))
 

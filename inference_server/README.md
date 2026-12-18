@@ -273,10 +273,27 @@ Validation and interface discovery accept passive
 V2 definitions. Workload discovery returns `workflow_introspection_v2` with
 the engine's native report.
 
-The preview supports a selected set of local vision blocks listed in
-`inference_server/workflows/v2.py`. Unsupported blocks, dynamic code, sinks,
-nested workflows, explicit model packages and V2 debug/profiling requests
-are outside this scope. A request or video session owns its model adapters.
+Fetch the catalogue for the installed V2 engine with the version selector.
+The unversioned endpoint continues to return the V1 JSON Schema.
+
+```bash
+curl -fsS --compressed 'http://localhost:9001/workflows/definition/schema?execution_engine_version=2.0' \
+  | python -c 'import json, sys; json.dump(json.load(sys.stdin)["schema"], sys.stdout, indent=2)' \
+  > workflows_v2.json
+```
+
+The V2 `schema` field contains the native catalogue, including parameter schemas,
+kinds, selector grammar and connection metadata. Streamvision sources appear
+when both the stream API and V2 video are enabled. A disabled V2 engine or
+unknown version returns HTTP 422.
+
+The compiler resolves block types directly from this catalogue. A declaration
+does not guarantee that the host provides all required resources, optional
+dependencies, credentials or model actions. The HTTP API can serialize only
+results supported by the existing wire format. Requests can disable sink
+effects with `disable_sinks`. Submitted dynamic code, recording, retrospective
+execution, explicit model packages and V2 debug/profiling remain unsupported.
+A request or video session owns its model adapters.
 The configured gateway owns model weights, authorization and eviction. V2
 submits the whole inference operation once post-processing options are known.
 Tensor transfers across steps may use host memory. The built-in gateway is

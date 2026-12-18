@@ -22,7 +22,7 @@ python -m pytest -c "$suite/pytest.ini" --confcutdir="$suite" -s "$suite/load"
 ### CI selection
 
 Use the same commands against Community direct, Enterprise direct and
-Enterprise MMP. The functional run includes 183 checks. The load directory
+Enterprise MMP. The functional run includes 219 checks. The load directory
 adds five more and can run on a separate schedule. To run just the original
 13 scenarios per engine, select the smoke marker.
 
@@ -56,11 +56,13 @@ python -m pytest -c "$suite/pytest.ini" --confcutdir="$suite" \
 | Overlays and classification labels | [V1](v1/test_v1_visualizations.py) | [V2](v2/test_v2_visualizations.py) | 16 |
 | Switches, properties, templates and runtime parameters | [V1](v1/test_v1_routing.py) | [V2](v2/test_v2_routing.py) | 8 |
 | Multiple inputs, ordered batches and output exclusions | [V1](v1/test_v1_inputs_outputs.py) | [V2](v2/test_v2_inputs_outputs.py) | 7 |
-| Total | | | 85 |
+| Slicing, SAHI, measurements, matching, formatters and more | [V1](v1/test_v1_catalogue.py) | [V2](v2/test_v2_catalogue.py) | 15 paired, 5 additional V2 |
+| Total | 100 | 105 | 205 combined |
 
 The V2 directory also includes six [direct comparisons](v2/test_contract.py)
 and one [SDK compatibility test](v2/test_sdk_compatibility.py) that run both
-versions. Six [rejection tests](v2/test_rejections.py) check for HTTP 422.
+versions. The [schema test](v2/test_definition_schema.py) checks catalogue discovery.
+Six [rejection tests](v2/test_rejections.py) check for HTTP 422.
 To run V2 alone, select `"$suite"/v2/test_v2_*.py`.
 
 ### Coverage and compatibility
@@ -77,16 +79,15 @@ image fixtures and common response checks.
 | Relative crop | Both engines use the published spelling `relative_statoic_crop@v1`. |
 | Execution-specific IDs and timings | Check relationships within a response and compare semantic values across requests. |
 
-The suite exercises the server's selected local blocks. It does not cover
-every execution-engine test. SAHI slicing, nested workflows, custom code,
-external integrations and stateful video sessions are outside this HTTP
-matrix.
+The V2-only graphs cover brightness gates, inversion, resizing, mosaics,
+an inline child workflow and a disabled file sink. The suite does not contact
+external integrations, enable file writes or run stateful video sessions.
 
 ### Mixed workflow traffic
 
 The load suite has its own [V1](load/v1_workflows.py) and [V2](load/v2_workflows.py)
 workflow definitions. Adding functional cases leaves the load budget unchanged.
-The mixed load test warms all 26 version/case pairs, then sends eight rounds with
+The mixed load test warms all 34 version/case pairs, then sends eight rounds with
 six synchronous clients. Change `WORKFLOWS_LOAD_ROUNDS` (1–100) or
 `WORKFLOWS_LOAD_CONCURRENCY` (1–16) for a different GPU budget. Every response
 must pass the same checks as the functional suite. Measured throughput and

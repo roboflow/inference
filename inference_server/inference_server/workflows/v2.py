@@ -17,6 +17,7 @@ from roboflow_workflows.v2.engine.errors import (
     StepExecutionError,
     WorkflowInputError,
 )
+from roboflow_workflows.v2.engine.introspection import describe_catalogue
 
 from inference_models.errors import BaseInferenceModelsError
 from inference_server.errors import PayloadTooLargeError, ServerBusyError
@@ -24,68 +25,6 @@ from inference_server.legacy.errors import LegacyHTTPError
 from inference_server.usage.observer import request_observer
 from inference_server.workflows.compatibility import serialize_row
 from inference_server.workflows.host import GUARDED_IMAGE_CODEC
-
-# Only stateless, local operations on request data and gateway-backed models.
-# Never import caller-provided modules or enable local code/recording via JSON.
-_MODELS = {
-    "roboflow_object_detection_model@v3",
-    "roboflow_instance_segmentation_model@v4",
-    "roboflow_classification_model@v3",
-    "roboflow_multi_label_classification_model@v3",
-    "roboflow_keypoint_detection_model@v3",
-}
-_ALLOWED = _MODELS | {
-    "absolute_static_crop@v1",
-    "auto_rotate_on_edges@v1",
-    "background_color_visualization@v1",
-    "blur_visualization@v1",
-    "bounding_box_visualization@v1",
-    "bounding_rect@v1",
-    "camera_focus@v2",
-    "circle_visualization@v1",
-    "classification_label_visualization@v1",
-    "color_visualization@v1",
-    "contours_detection@v1",
-    "contrast_enhancement@v1",
-    "contrast_equalization@v1",
-    "convert_grayscale@v1",
-    "corner_visualization@v1",
-    "crop_visualization@v1",
-    "detection_offset@v1",
-    "detection_visualization@v1",
-    "detections_classes_replacement@v1",
-    "detections_combine@v1",
-    "detections_consensus@v1",
-    "detections_difference@v1",
-    "detections_merge@v1",
-    "detections_stitch@v1",
-    "detections_transformation@v1",
-    "dominant_color@v1",
-    "dot_visualization@v1",
-    "dynamic_crop@v1",
-    "ellipse_visualization@v1",
-    "image_blur@v1",
-    "image_copy@v1",
-    "image_preprocessing@v1",
-    "keypoint_visualization@v1",
-    "label_visualization@v2",
-    "mask_visualization@v1",
-    "model_comparison_visualization@v1",
-    "morphological_transformation@v2",
-    "per_class_confidence_filter@v1",
-    "pixel_color_count@v1",
-    "pixelate_visualization@v1",
-    "polygon_visualization@v2",
-    "polygon_zone_visualization@v1",
-    "property_definition@v1",
-    "reference_path_visualization@v1",
-    "relative_statoic_crop@v1",
-    "string_template@v1",
-    "switch_case@v1",
-    "threshold@v1",
-    "trackers_bytetrack@v1",
-    "triangle_visualization@v1",
-}
 
 
 class _GatewayModel:
@@ -173,6 +112,19 @@ def _catalogue(video):
     return Catalogue.merge(base, Catalogue.from_modules(["streamvision.workflows_v2"]))
 
 
+def definition_schema(*, video: bool) -> dict:
+    """Describe the same catalogue used for V2 compilation.
+
+    Args:
+        video: Include the installed video source declarations.
+
+    Returns:
+        Block schemas, kinds, selector grammar and connection metadata.
+    """
+    schema = describe_catalogue(_catalogue(video))
+    return schema
+
+
 def prepare(definition, *, video=False):
     """Compile a supported graph without constructing blocks or loading models.
 
@@ -185,23 +137,15 @@ def prepare(definition, *, video=False):
     """
     if definition.get("version") != "2.0":
         raise HTTPException(422, "Expected workflow version 2.0.")
-    allowed = {"version", "inputs", "steps", "outputs", "dynamic_blocks_definitions"}
-    if video:
-        allowed.update(("sources", "operators"))
-    if set(definition) - allowed or definition.get("dynamic_blocks_definitions"):
-        raise HTTPException(422, "Unsupported V2 workflow features for this endpoint.")
+    if definition.get("dynamic_blocks_definitions") or any(
+        field in definition for field in ("recording", "retrospective")
+    ):
+        raise HTTPException(422, "Dynamic code and recording are unavailable.")
     steps = definition.get("steps", [])
     if not isinstance(steps, list):
         raise HTTPException(422, "Expected a list of steps.")
     for step in steps:
-        kind = step.get("type") if isinstance(step, dict) else None
-        if (
-            not isinstance(kind, str)
-            or not kind.startswith("roboflow_core/")
-            or kind.split("/", 1)[1] not in _ALLOWED
-        ):
-            raise HTTPException(422, "Unsupported V2 server block.")
-        if step.get("model_package_id") is not None:
+        if isinstance(step, dict) and step.get("model_package_id") is not None:
             raise HTTPException(
                 422, "Explicit model packages are unavailable through the gateway."
             )
@@ -216,19 +160,21 @@ def prepare(definition, *, video=False):
     return plan
 
 
-def resources(provider):
+def resources(provider, *, disable_sinks: bool):
     """Bind a fresh model cache to the caller's gateway and credential scope.
 
     Args:
         provider: Server gateway provider for this session.
+        disable_sinks: Apply the request policy to V2 sink blocks.
 
     Returns:
         Session resources without ownership of loaded model weights.
     """
     return {
+        "disable_sinks": disable_sinks,
         "models": ModelCache(
             load=lambda request: _GatewayModel(request, provider=provider)
-        )
+        ),
     }
 
 
@@ -262,7 +208,9 @@ def execute(definition, *, payload, provider):
                 for value in (values if isinstance(values, list) else [values])
             ]
     try:
-        with plan.create_session(resources=resources(provider)) as session:
+        with plan.create_session(
+            resources=resources(provider, disable_sinks=payload.disable_sinks)
+        ) as session:
             rows = request_observer().observe_workflow_run(
                 workflow=SimpleNamespace(workflow_json=definition),
                 runtime_parameters=inputs,
