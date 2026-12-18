@@ -36,6 +36,7 @@ nav:
   - "Get Started": "https://docs.roboflow.com/deployment/self-hosted/self-hosted"
   - "Models": "https://docs.roboflow.com/models/supported-models"
   - "Workflows": "https://docs.roboflow.com/workflows"
+  - "Action Recognition Alerts and Counts": workflows/action_recognition_events.md
   - "Classifier Embeddings": workflows/classifier_embeddings.md
   - "Databricks SQL Image Source": workflows/databricks_sql_image_source.md
   - "Reference": "https://docs.roboflow.com/reference/inference/choosing-the-right-tool"
