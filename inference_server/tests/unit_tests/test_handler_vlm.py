@@ -1,12 +1,20 @@
 from __future__ import annotations
 
+import base64
+import io
 import json
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import numpy as np
+import pytest
 import torch
+from fastapi import Request
+from PIL import Image
 
+from inference_server.framework.dispatch import handle_model_inference_request
 from inference_server.framework.entities import CommonRequestParams
+from inference_server.framework.model_stat import ModelStat
 from inference_server.framework.registry import DYNAMIC_MODELS_HANDLERS
 from inference_server.handlers.vlm.handler import handle_vlm
 from inference_server.handlers.vlm.input_parser import parse_vlm_input
@@ -195,3 +203,98 @@ def test_large_embedding_array_is_not_scanned_element_wise():
     vector = np.zeros(100_000, dtype=np.float32).view(_NoIterArray)
     resp = serialize_vlm_embeddings([vector], _common())
     assert resp.status_code == 200
+
+
+def _jpeg() -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", (8, 6)).save(buffer, format="JPEG")
+    return buffer.getvalue()
+
+
+def _v2_request(query: bytes, body: bytes, content_type: bytes) -> Request:
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/v2/models/infer",
+        "query_string": query,
+        "headers": [
+            (b"authorization", b"Bearer k1"),
+            (b"content-type", content_type),
+        ],
+    }
+    sent = {"done": False}
+
+    async def receive():
+        if sent["done"]:
+            return {"type": "http.disconnect"}
+        sent["done"] = True
+        return {"type": "http.request", "body": body, "more_body": False}
+
+    return Request(scope, receive)
+
+
+async def _prompt_with(query: bytes, body: bytes, content_type: bytes):
+    proxy = MagicMock()
+    proxy.ensure_loaded = AsyncMock(return_value=("model_ready",))
+    proxy.infer = AsyncMock(return_value=["a cat"])
+    with patch(
+        "inference_server.framework.dispatch.stat_model_details_while_checking_auth",
+        new=AsyncMock(return_value=ModelStat("vlm", "prompt")),
+    ):
+        response = await handle_model_inference_request(
+            _v2_request(
+                b"model_id=acme/1&action=prompt&prompt=hi&" + query, body, content_type
+            ),
+            proxy,
+        )
+    return response, proxy
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "value, expected", [(b"false", False), (b"0", False), (b"true", True)]
+)
+async def test_prompt_query_preprocessing_flags_are_booleans(value, expected):
+    response, proxy = await _prompt_with(
+        b"disable_preproc_grayscale=" + value, _jpeg(), b"image/jpeg"
+    )
+
+    assert response.status_code == 200, response.body
+    assert (
+        proxy.infer.await_args.kwargs["params"]["disable_preproc_grayscale"] is expected
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value, expected", [(False, False), (True, True)])
+async def test_prompt_json_preprocessing_flags_are_booleans(value, expected):
+    body = json.dumps(
+        {
+            "inputs": {
+                "image": {
+                    "type": "base64",
+                    "value": base64.b64encode(_jpeg()).decode(),
+                },
+                "disable_preproc_static_crop": value,
+            }
+        }
+    ).encode()
+
+    response, proxy = await _prompt_with(b"", body, b"application/json")
+
+    assert response.status_code == 200, response.body
+    assert (
+        proxy.infer.await_args.kwargs["params"]["disable_preproc_static_crop"]
+        is expected
+    )
+
+
+@pytest.mark.asyncio
+async def test_prompt_rejects_an_invalid_preprocessing_flag():
+    response, proxy = await _prompt_with(
+        b"disable_preproc_contrast=maybe", _jpeg(), b"image/jpeg"
+    )
+
+    assert response.status_code == 400
+    assert b"INVALID_PARAM" in response.body
+    proxy.infer.assert_not_awaited()

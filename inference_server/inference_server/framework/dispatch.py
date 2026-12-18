@@ -7,6 +7,7 @@ import uuid
 from typing import Any
 
 from fastapi import Request, Response
+from starlette.exceptions import HTTPException
 from starlette.requests import ClientDisconnect
 
 from inference_models.errors import ModelInputError
@@ -273,6 +274,23 @@ def model_access_refused_response(error: BaseException) -> Response | None:
 async def handle_model_inference_request(
     request: Request, proxy: Any
 ) -> Response | None:
+    try:
+        response = await _handle_model_inference_request(request, proxy)
+    except HTTPException:
+        raise
+    except Exception:
+        ref = uuid.uuid4().hex[:8]
+        logger.exception("[dispatch] request failed (ref %s)", ref)
+        response = error_response(
+            500, "INTERNAL_ERROR", f"internal server error (ref {ref})"
+        )
+
+    return response
+
+
+async def _handle_model_inference_request(
+    request: Request, proxy: Any
+) -> Response | None:
     common = decode_common_request_params(request)
     if not common.model_id:
         return error_response(400, "MISSING_PARAM", "model_id query param required")
@@ -280,6 +298,8 @@ async def handle_model_inference_request(
         return error_response(
             400, "INVALID_PARAM", "response_style must be 'compact' or 'rich'"
         )
+    if common.model_package_id is not None:
+        return error_response(400, "INVALID_PARAM", "model_package_id is not supported")
     if has_capability_marker(common.model_id):
         return error_response(404, "MODEL_NOT_FOUND", "unknown model_id")
 
@@ -342,7 +362,9 @@ async def handle_model_inference_request(
         return exc.response
     except PayloadTooLargeError as exc:
         logger.warning("Payload too large: %s", exc)
-        return error_response(413, "PAYLOAD_TOO_LARGE", "payload too large")
+        return error_response(
+            413, "PAYLOAD_TOO_LARGE", f"request body exceeds {max_body} byte limit"
+        )
     except ClientDisconnect:
         logger.debug("[dispatch] client disconnected during body read")
         return Response(status_code=499)
