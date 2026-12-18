@@ -273,7 +273,7 @@ _ROBOFLOW_INSTANT_MODEL_CLASS = "RoboflowInstantHF"
 _IMAGE_EMBEDDINGS_UNSUPPORTED_MESSAGE = (
     "Image embeddings require a ResNet, ConvNeXt, ViT or DINOv3 "
     "classifier, or a pretrained embedding model (CLIP, "
-    "DINOv2, SigLIP2)."
+    "DINOv2, DINOv3, SigLIP2)."
 )
 # Model IDs that legacy's body_routed_request_path accepts in a request path.
 _BODY_ROUTED_MODEL_ID_MAX_LENGTH = 200
@@ -894,7 +894,7 @@ async def infer_classification(
     summary="Image embeddings",
     description="Extract raw features or logits from a ResNet, ConvNeXt, ViT or "
     "DINOv3 classification model, or raw features from a pretrained embedding "
-    "model (CLIP, DINOv2, SigLIP2)",
+    "model (CLIP, DINOv2, DINOv3, SigLIP2)",
     response_model_exclude_none=True,
 )
 @with_legacy_errors
