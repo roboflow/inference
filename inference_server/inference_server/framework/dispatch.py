@@ -26,8 +26,10 @@ from inference_server.framework.entities import (
     InputParseError,
     ServerHooks,
 )
+from inference_server.framework.model_proxy import needs_loaded_class_names
 from inference_server.framework.model_stat import (
     ModelStat,
+    model_default_action,
     registry_refusal_status,
     stat_model_details_while_checking_auth,
 )
@@ -41,7 +43,9 @@ from inference_server.middlewares.model_load import record_model_load
 from inference_server.prometheus import measure_inference
 from inference_server.routing import has_capability_marker, routing_key
 from inference_server.usage.model_calls import (
+    cached_class_names,
     cached_model_metadata,
+    load_generation,
     loaded_model_metadata,
     model_labels,
     record_encoded_images_call,
@@ -132,6 +136,17 @@ def _apply_param_defaults(params_spec: dict, params: dict) -> None:
     for name, spec in params_spec.items():
         if name not in params and "default" in spec:
             params[name] = spec["default"]
+
+
+def _carries_required_params(params_spec: dict, params: dict) -> bool:
+    required = [
+        name
+        for name, spec in params_spec.items()
+        if spec.get("required") and spec.get("type", "str") != "image"
+    ]
+    carried = bool(required) and all(name in params for name in required)
+
+    return carried
 
 
 def _validate_action_params(params_spec: dict, params: dict) -> Response | None:
@@ -304,7 +319,8 @@ async def handle_model_inference_request(
         )
 
     model_type = stat.task_type
-    action = common.action or stat.default_action
+    task_default = None if common.action else stat.default_action
+    action = common.action or model_default_action(stat)
     common.action = action
 
     description = DYNAMIC_MODELS_HANDLERS.get((model_type, action))
@@ -334,6 +350,12 @@ async def handle_model_inference_request(
     params = input_data.setdefault("params", {})
     for name in _NON_MODEL_PARAMS:
         params.pop(name, None)
+    task_default_description = DYNAMIC_MODELS_HANDLERS.get((model_type, task_default))
+    if task_default_description is not None and _carries_required_params(
+        task_default_description.interface_provider().params, params
+    ):
+        action = common.action = task_default
+        description = task_default_description
     params_spec = description.interface_provider().params
     err = _validate_action_params(params_spec, params)
     if err is not None:
@@ -363,9 +385,16 @@ async def handle_model_inference_request(
     if status[0] == "error":
         return error_response(500, "LOAD_FAILED", "model load failed")
 
+    needs_class_names = needs_loaded_class_names(description.output_serializer)
+    generation = load_generation(proxy, common.model_id)
     try:
         prediction = await _run_handler(
-            description, action, input_data, proxy, server_hooks, stat
+            description,
+            action,
+            input_data,
+            proxy,
+            server_hooks,
+            stat,
         )
     except PayloadTooLargeError as exc:
         logger.warning("Payload too large: %s", exc)
@@ -395,6 +424,13 @@ async def handle_model_inference_request(
         logger.error("[dispatch] inference failed (ref %s): %s", ref, exc)
         return error_response(500, "INFERENCE_FAILED", f"inference failed (ref {ref})")
 
+    if needs_class_names:
+        # Recording the model call already waited for the model's metadata.
+        if USAGE_SCOPE.get() is None:
+            await loaded_model_metadata(proxy, common.model_id)
+        if load_generation(proxy, common.model_id) == generation:
+            common.loaded_class_names = cached_class_names(common.model_id, generation)
+
     return description.output_serializer(prediction, common)
 
 
@@ -420,7 +456,12 @@ async def _run_handler(
         )
         raise
     await _record_model_call(
-        stat, proxy, common, images, time.perf_counter() - started, None
+        stat,
+        proxy,
+        common,
+        images,
+        time.perf_counter() - started,
+        None,
     )
 
     return prediction

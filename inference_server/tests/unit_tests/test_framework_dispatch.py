@@ -1632,3 +1632,101 @@ async def test_json_integer_too_large_for_a_float_is_a_400(
 
     assert r.status_code == 400
     assert json.loads(r.body)["error_code"] == "INVALID_PARAM"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "task_type, architecture, query, prediction, expected_action",
+    [
+        ("interactive-instance-segmentation", "sam3", b"", [0.1], "embed_images"),
+        ("interactive-instance-segmentation", "sam", b"", [0.1], "embed"),
+        ("vlm", "florence-2", b"", "a caption", "caption"),
+        ("vlm", "florence-2", b"&prompt=hi", "an answer", "prompt"),
+        ("vlm", "glm-ocr", b"", "text", "recognize_text"),
+        ("vlm", "glm-ocr", b"&prompt=hi", "an answer", "prompt"),
+        ("vlm", "moondream2", b"", "a caption", "caption"),
+        ("vlm", "paligemma", b"&prompt=hi", "an answer", "prompt"),
+    ],
+)
+async def test_request_without_action_runs_the_model_default_action(
+    fresh_model_stat, task_type, architecture, query, prediction, expected_action
+):
+    proxy = _mock_proxy()
+    proxy.infer = AsyncMock(return_value=prediction)
+    request = _request(
+        query=b"model_id=acme/1" + query,
+        headers=[
+            (b"authorization", b"Bearer k1"),
+            (b"content-type", b"image/jpeg"),
+        ],
+        body=_JPEG,
+    )
+    with patch(
+        "inference_server.framework.model_stat.get_one_page_of_model_metadata",
+        return_value=MagicMock(task_type=task_type, model_architecture=architecture),
+    ):
+        r = await handle_model_inference_request(request, proxy)
+
+    assert r.status_code == 200
+    assert proxy.infer.await_args.kwargs["action"] == expected_action
+
+
+@pytest.mark.asyncio
+async def test_prompt_in_the_body_without_action_runs_the_task_default(
+    fresh_model_stat,
+):
+    proxy = _mock_proxy()
+    proxy.infer = AsyncMock(return_value="an answer")
+    body = json.dumps(
+        {
+            "inputs": {
+                "image": {
+                    "type": "base64",
+                    "value": base64.b64encode(_JPEG).decode(),
+                },
+                "prompt": "hi",
+            }
+        }
+    ).encode()
+    request = _request(
+        query=b"model_id=acme/1",
+        headers=[
+            (b"authorization", b"Bearer k1"),
+            (b"content-type", b"application/json"),
+        ],
+        body=body,
+    )
+    with patch(
+        "inference_server.framework.model_stat.get_one_page_of_model_metadata",
+        return_value=MagicMock(task_type="vlm", model_architecture="florence-2"),
+    ):
+        r = await handle_model_inference_request(request, proxy)
+
+    assert r.status_code == 200
+    assert proxy.infer.await_args.kwargs["action"] == "prompt"
+
+
+@pytest.mark.asyncio
+async def test_prompt_without_action_on_a_model_without_prompt_is_a_400(
+    fresh_model_stat,
+):
+    proxy = _mock_proxy()
+    proxy.infer = AsyncMock(
+        side_effect=ValueError("Action 'prompt' not registered for MoonDream2HF")
+    )
+    request = _request(
+        query=b"model_id=acme/1&prompt=hi",
+        headers=[
+            (b"authorization", b"Bearer k1"),
+            (b"content-type", b"image/jpeg"),
+        ],
+        body=_JPEG,
+    )
+    with patch(
+        "inference_server.framework.model_stat.get_one_page_of_model_metadata",
+        return_value=MagicMock(task_type="vlm", model_architecture="moondream2"),
+    ):
+        r = await handle_model_inference_request(request, proxy)
+
+    assert r.status_code == 400
+    assert proxy.infer.await_args.kwargs["action"] == "prompt"

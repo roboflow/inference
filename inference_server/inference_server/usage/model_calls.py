@@ -79,6 +79,7 @@ _LEGACY_TASK_TYPE_BY_MODEL_CLASS = {
 REGISTRY_TASK_TYPE_ALIASES = {"obb-detection": "oriented-object-detection"}
 
 LOADED_MODEL_FIELDS = (
+    "class_names",
     "input_height",
     "input_width",
     "model_class_name",
@@ -88,6 +89,8 @@ METADATA_WAIT_S = 0.25
 METADATA_RETRY_S = 5.0
 
 _loaded_models: "dict[str, dict]" = {}
+_loaded_generations: "dict[str, Any]" = {}
+_asked_generations: "dict[str, Any]" = {}
 _expires_at = 0.0
 _retry_at = 0.0
 _refresh_task: "Optional[asyncio.Task]" = None
@@ -152,8 +155,11 @@ async def loaded_model_metadata(gateway: Any, model_id: str) -> Optional[dict]:
     loaded models for ``LEGACY_ROUTE_METADATA_TTL_S``. Labels already cached,
     however old, are returned at once while the call renews them. A model
     without cached labels waits for the call at most ``METADATA_WAIT_S``. A
-    new call starts only when none is running and ``METADATA_RETRY_S`` has
-    passed since the last one ended.
+    new call starts only when none is running and either ``METADATA_RETRY_S``
+    has passed since the last one ended or no call was started yet for the
+    model's current ``load_generation``. A model whose cached class names are
+    not known to belong to that generation also waits for the call at most
+    ``METADATA_WAIT_S``, and is still answered with its cached labels.
 
     Args:
         gateway: Gateway the model is loaded on.
@@ -165,13 +171,20 @@ async def loaded_model_metadata(gateway: Any, model_id: str) -> Optional[dict]:
     """
     global _refresh_task
     now = _clock()
+    generation = load_generation(gateway, model_id)
     metadata = _loaded_models.get(model_id)
-    if metadata is not None and now < _expires_at:
+    names_current = (
+        generation is None or _loaded_generations.get(model_id) == generation
+    )
+    if metadata is not None and names_current and now < _expires_at:
         return metadata
 
-    if _refresh_task is None and now >= _retry_at:
+    unasked = generation is not None and _asked_generations.get(model_id) != generation
+    if _refresh_task is None and (now >= _retry_at or unasked):
+        for watched in {*_loaded_models, model_id}:
+            _asked_generations[watched] = load_generation(gateway, watched)
         _refresh_task = asyncio.ensure_future(_refresh(gateway))
-    if metadata is None and _refresh_task is not None:
+    if (metadata is None or not names_current) and _refresh_task is not None:
         await asyncio.wait([_refresh_task], timeout=METADATA_WAIT_S)
 
     metadata = _loaded_models.get(model_id)
@@ -193,18 +206,71 @@ def cached_model_metadata(model_id: str) -> Optional[dict]:
     return metadata
 
 
+def cached_class_names(model_id: str, generation: Any) -> Optional[list]:
+    """Class names cached for one load generation of a model.
+
+    Names are served for as long as they were read from that generation.
+
+    Args:
+        model_id: Model id the gateway reports the model under.
+        generation: ``load_generation`` the names must belong to.
+
+    Returns:
+        The cached class names, None when none are cached for that
+        generation or the gateway reports no generation.
+    """
+    metadata = _loaded_models.get(model_id)
+    if (
+        metadata is None
+        or generation is None
+        or _loaded_generations.get(model_id) != generation
+    ):
+        return None
+
+    class_names = metadata.get("class_names")
+
+    return class_names
+
+
+def load_generation(gateway: Any, model_id: str) -> Any:
+    """Load generation of a model as the gateway reports it.
+
+    Args:
+        gateway: Gateway the model is loaded on.
+        model_id: Model id the gateway reports the model under.
+
+    Returns:
+        The gateway's ``load_generation`` of the model, None when the gateway
+        reports none.
+    """
+    gateway_load_generation = getattr(gateway, "load_generation", None)
+    if gateway_load_generation is None:
+        return None
+
+    generation = gateway_load_generation(model_id)
+
+    return generation
+
+
 async def _refresh(gateway: Any) -> None:
-    global _loaded_models, _expires_at, _retry_at, _refresh_task
+    global _loaded_models, _loaded_generations, _expires_at, _retry_at, _refresh_task
     try:
         stats = await gateway.stats()
         entries = loaded_model_entries(stats.get("models") or {})
-        _loaded_models = {
-            model_id: {
+        loaded_models = {}
+        loaded_generations = {}
+        for model_id, entry in entries.items():
+            if is_loading_model_entry(entry):
+                continue
+            loaded_models[model_id] = {
                 name: entry[name] for name in LOADED_MODEL_FIELDS if name in entry
             }
-            for model_id, entry in entries.items()
-            if not is_loading_model_entry(entry)
-        }
+            generation = load_generation(gateway, model_id)
+            if model_id in _asked_generations:
+                if _asked_generations[model_id] == generation:
+                    loaded_generations[model_id] = generation
+        _loaded_models = loaded_models
+        _loaded_generations = loaded_generations
         _expires_at = _clock() + configuration.LEGACY_ROUTE_METADATA_TTL_S
     except Exception as error:
         logger.debug("Model labels were not refreshed: %s", type(error).__name__)
