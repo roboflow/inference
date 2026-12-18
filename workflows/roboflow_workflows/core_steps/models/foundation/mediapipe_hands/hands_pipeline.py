@@ -94,6 +94,8 @@ class ProviderHandModels:
             input_color_format="bgr",
             hand_rects=[list(rects)],
             hand_presence_threshold=0.0,
+            # Compare projected landmarks before rounding them for output.
+            round_keypoints=False,
             image_is_mirrored=image_is_mirrored,
         )
         hands = key_points[0]
@@ -189,8 +191,7 @@ def run_hands_on_frame(
         if prediction["hand_presence"] >= hand_presence_threshold
     ]
     kept_indices = deduplicate_hands(
-        np.asarray([prediction["xyxy"] for _, prediction in present]),
-        [prediction["hand_presence"] for _, prediction in present],
+        [prediction["key_points_xy"] for _, prediction in present]
     )
     kept = [present[index] for index in kept_indices]
     if session is not None:
@@ -262,7 +263,7 @@ def _to_hand_result(seed_score: float, prediction: dict) -> HandResult:
     presence = float(prediction["hand_presence"])
     return HandResult(
         xyxy=prediction["xyxy"],
-        key_points_xy=prediction["key_points_xy"],
+        key_points_xy=np.rint(prediction["key_points_xy"]),
         class_id=prediction["class_id"],
         score=seed_score * presence,
         hand_presence=presence,

@@ -1,4 +1,5 @@
 import math
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -173,7 +174,7 @@ def test_crop_and_projection_are_inverse_for_a_rotated_region() -> None:
     np.testing.assert_allclose(projected[0, :2], [300.0, 200.0], atol=1e-4)
     np.testing.assert_allclose(projected[1, :2], [300.0, 256.0], atol=1e-4)
     np.testing.assert_allclose(projected[2, :2], [356.0, 200.0], atol=1e-4)
-    assert projected[1, 2] == pytest.approx(5.0)
+    assert projected[1, 2] == pytest.approx(12.5)
     matrix = crop_to_image_matrix(rect, LANDMARKS_INPUT_SIZE)
     np.testing.assert_allclose(abs(np.linalg.det(matrix[:, :2])), 0.25)
 
@@ -264,14 +265,119 @@ def test_tracked_region_wins_over_a_detection_of_the_same_hand() -> None:
     assert merged == [tracked, other_hand]
 
 
-def test_duplicate_hands_keep_the_one_with_higher_presence() -> None:
-    boxes = np.asarray(
-        [[0.0, 0.0, 100.0, 100.0], [5.0, 0.0, 105.0, 100.0], [300.0, 0.0, 400.0, 100.0]]
+def _hand_with_100px_palm() -> np.ndarray:
+    # Wrist, index MCP and pinky MCP form a 60-80-100 triangle.
+    hand = np.full((21, 2), 30.0, dtype=np.float32)
+    hand[[0, 5, 17]] = [[0, 60], [0, 0], [80, 0]]
+    return hand
+
+
+@pytest.mark.parametrize("matches, expected", [(9, [0, 1]), (10, [0])])
+def test_duplicate_hands_require_ten_close_corresponding_landmarks(
+    matches, expected
+) -> None:
+    hand = _hand_with_100px_palm()
+    other = hand.copy()
+    # The boxes are identical. Points exactly 20 pixels away do not match.
+    movable = [i for i in range(21) if i not in (0, 5, 17)]
+    other[movable[: 21 - matches]] += [12, 16]
+
+    assert deduplicate_hands([hand, other]) == expected
+
+
+@pytest.mark.parametrize("right_edge, expected", [(400, [0, 1]), (399, [0])])
+def test_duplicate_hands_require_iou_strictly_above_one_fifth(
+    right_edge, expected
+) -> None:
+    hand = _hand_with_100px_palm()
+    other = hand.copy()
+    other[20, 0] = right_edge  # IoU = 80 / right_edge with 20 coincident points.
+
+    assert deduplicate_hands([hand, other]) == expected
+
+
+def test_duplicate_distance_uses_the_larger_palm_in_either_order() -> None:
+    small = _hand_with_100px_palm()
+    large = small + [25, 0]
+    large[17] = [175, 0]  # 150 pixels between index and pinky knuckles.
+
+    assert deduplicate_hands([small, large]) == [0]
+    assert deduplicate_hands([large, small]) == [0]
+
+
+def test_only_retained_hands_can_suppress_later_candidates() -> None:
+    hand = _hand_with_100px_palm()
+
+    assert deduplicate_hands([hand, hand + [15, 0], hand + [30, 0]]) == [0, 2]
+
+
+@requires_onnxruntime
+def test_composite_filters_presence_then_keeps_first_match_per_image() -> None:
+    from inference_models.models.mediapipe_hands.hand_landmarks_onnx import (
+        HandPrediction,
+    )
+    from inference_models.models.mediapipe_hands.mediapipe_hands_onnx import (
+        MediaPipeHandsONNX,
     )
 
-    kept = deduplicate_hands(boxes, presences=[0.7, 0.95, 0.6])
+    def prediction(presence: float) -> HandPrediction:
+        return HandPrediction(
+            landmarks=np.column_stack(
+                (_synthetic_landmarks(), np.full(21, 100 * presence))
+            ),
+            world_landmarks=np.full((21, 3), presence),
+            presence=presence,
+            right_hand_score=0.1 if presence < 0.8 else 0.9,
+            rect=RotatedRect(100, 100, 200, 200, 0),
+        )
 
-    assert kept == [1, 2]
+    model = MediaPipeHandsONNX(landmarks=Mock(device=torch.device("cpu")))
+    first = (prediction(0.6), 0.8)
+    stronger = (prediction(0.95), 0.9)
+    keypoints, boxes = model.post_process(
+        [[(prediction(0.1), 0.7), first, stronger], [stronger], []],
+        pre_processing_meta=[],
+    )
+
+    assert [len(points) for points in keypoints] == [1, 1, 0]
+    assert boxes[0].confidence.tolist() == pytest.approx([0.48])
+    assert boxes[1].confidence.tolist() == pytest.approx([0.855])
+    assert keypoints[0].key_points_metadata[0]["hand_presence"] == 0.6
+    assert keypoints[0].class_id.tolist() != keypoints[1].class_id.tolist()
+    np.testing.assert_allclose(keypoints[0].key_points_metadata[0]["landmarks_z"], 60)
+    np.testing.assert_allclose(boxes[0].bboxes_metadata[0]["world_landmarks"], 0.6)
+
+
+@requires_onnxruntime
+def test_landmark_stage_normalizes_relative_depth_only_and_preserves_regions() -> None:
+    from inference_models.models.mediapipe_hands.hand_landmarks_onnx import (
+        MediaPipeHandLandmarksONNX,
+    )
+
+    graph = Mock(device=torch.device("cpu"))
+    raw = np.zeros((2, 21, 3), dtype=np.float32)
+    raw[:, :, :2] = _synthetic_landmarks()
+    raw[:, :3, 2] = [0, -8, 12]
+    world = np.zeros_like(raw)
+    world[:, :, 2] = -0.02
+    graph.run.return_value = [raw, np.ones((2, 1)), np.ones((2, 1)), world]
+    model = MediaPipeHandLandmarksONNX(graph=graph)
+    rects = [RotatedRect(320.25, 200, side, side, math.pi / 2) for side in (112, 224)]
+    image = np.zeros((480, 640, 3), dtype=np.uint8)
+
+    [points], [boxes] = model(image, hand_rects=[rects])
+    [unrounded], _ = model(image, hand_rects=[rects], round_keypoints=False)
+
+    # A per-region model must keep rows aligned with the supplied crops.
+    assert len(points) == 2
+    assert unrounded.xy[0, 0, 0].item() == pytest.approx(296.25)
+    torch.testing.assert_close(points.xy, unrounded.xy.round().int())
+    for metadata, expected_z in zip(
+        points.key_points_metadata, ([0, -10, 15], [0, -20, 30])
+    ):
+        np.testing.assert_allclose(metadata["landmarks_z"][:3], expected_z)
+        np.testing.assert_allclose(np.asarray(metadata["world_landmarks"])[:, 2], -0.02)
+    assert boxes.bboxes_metadata == points.key_points_metadata
 
 
 @requires_onnxruntime

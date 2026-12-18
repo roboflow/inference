@@ -73,6 +73,7 @@ class FakeHandModels:
             scores=[hand.presence for hand in hands],
             image_is_mirrored=kwargs["image_is_mirrored"],
             device=torch.device("cpu"),
+            round_keypoints=kwargs.get("round_keypoints", True),
         )
         return [key_points], [detections]
 
@@ -260,6 +261,55 @@ def test_video_reuses_hand_regions_and_skips_the_palm_detector() -> None:
 
     assert models.calls[PALM_ID] == 1
     assert [len(hands) for hands in results] == [2, 2, 2, 2]
+
+
+@pytest.mark.parametrize("tensor", [False, True], ids=["numpy", "tensor"])
+@pytest.mark.parametrize(
+    ("offset", "first_presence", "kept"),
+    [
+        pytest.param(9.9, 0.6, [0], id="first-duplicate-wins"),
+        pytest.param(10.1, 0.6, [0, 1], id="distinct-overlapping-hands"),
+        pytest.param(9.9, 0.4, [1], id="filter-presence-before-deduplication"),
+    ],
+)
+def test_video_reuses_only_hands_kept_by_landmark_deduplication(
+    tensor, offset, first_presence, kept
+) -> None:
+    from roboflow_workflows.core_steps.models.foundation.mediapipe_hands import (
+        v1_tensor,
+    )
+
+    # Separate palm crops pass region association. The predicted hands have a
+    # 50 px palm baseline, so both offsets round to the 10 px matching cutoff.
+    hands = [LEFT_HAND_AT, (200.0 + offset, 200.0)]
+    presences = [first_presence, 0.9]
+    models = FakeHandModels(
+        hands=hands,
+        palms=[(170.0, 200.0), (240.0, 200.0)],
+        presence=lambda x, y: presences[hands.index((x, y))],
+    )
+    block_cls = (
+        v1_tensor.MediaPipeHandLandmarksBlockV1
+        if tensor
+        else MediaPipeHandLandmarksBlockV1
+    )
+    block = block_cls(
+        model_manager=models, api_key=None, step_execution_mode=StepExecutionMode.LOCAL
+    )
+
+    [result] = _run(block, [_frame(0)])
+    detections = result[1] if tensor else result
+    assert detections.confidence.tolist() == pytest.approx(
+        [0.8 * presences[i] for i in kept]
+    )
+    xy = result[0].xy if tensor else detections["keypoints_xy"]
+    assert xy[:, 0, 0].tolist() == [round(hands[i][0]) for i in kept]
+
+    models.palms = []
+    _run(block, [_frame(1)])
+    assert [r.center_x for r in models.landmark_regions[1]] == pytest.approx(
+        [hands[i][0] for i in kept]
+    )
 
 
 def test_palm_detector_keeps_running_while_fewer_hands_are_tracked_than_asked_for() -> (

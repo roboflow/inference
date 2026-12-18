@@ -47,6 +47,7 @@ from inference_models.models.mediapipe_hands.palm_detector_onnx import (
     DEFAULT_PALM_CONFIDENCE,
     MediaPipePalmDetectorONNX,
 )
+from inference_models.models.mediapipe_hands.tracking import deduplicate_hands
 from inference_models.models.rfdetr_two_stage.rfdetr_key_points_stage2_onnx import (
     ImagesInput,
     identity_pre_processing_metadata,
@@ -186,18 +187,20 @@ class MediaPipeHandsONNX(
         image_is_mirrored: bool = False,
         **kwargs,
     ) -> Tuple[List[KeyPoints], List[Detections]]:
-        """Drops regions the landmark model says hold no hand.
+        """Filter absent hands and duplicate landmark predictions per image.
 
         The reported score is the detection score times hand presence, the
         same fusion the RF-DETR two-stage keypoint model reports.
         """
         all_key_points, all_detections = [], []
         for image_hands in model_results:
-            kept = [
+            present = [
                 (hand, score)
                 for hand, score in image_hands
                 if hand.presence >= hand_presence_threshold
             ]
+            indices = deduplicate_hands([hand.landmarks for hand, _ in present])
+            kept = [present[index] for index in indices]
             key_points, detections = hands_to_results(
                 hands=[hand for hand, _ in kept],
                 scores=[score * hand.presence for hand, score in kept],
