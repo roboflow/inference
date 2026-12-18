@@ -182,7 +182,13 @@ def test_v2_model_route_with_valid_bearer_reaches_the_route(
     )
 
     assert response.status_code == 200, response.text
-    assert response.json() == {"model_id": "ds/1", "actions": {"infer": {}}}
+    detections = {"type": "roboflow-object-detection-compact-v1"}
+    assert response.json() == {
+        "model_id": "ds/1",
+        "actions": {
+            "infer": {"response_type": detections["type"], "output_schema": detections}
+        },
+    }
     validate_api_key.assert_awaited_once_with("k")
 
 
@@ -219,7 +225,13 @@ def test_v2_model_route_with_query_key_equal_to_bearer_reaches_the_route(
     )
 
     assert response.status_code == 200, response.text
-    assert response.json() == {"model_id": "ds/1", "actions": {"infer": {}}}
+    detections = {"type": "roboflow-object-detection-compact-v1"}
+    assert response.json() == {
+        "model_id": "ds/1",
+        "actions": {
+            "infer": {"response_type": detections["type"], "output_schema": detections}
+        },
+    }
     validate_api_key.assert_awaited_once_with("k")
 
 
