@@ -12,7 +12,12 @@ from inference_server.framework.entities import CommonRequestParams, ServerHooks
 from inference_server.framework.model_stat import ModelStat
 from inference_server.legacy import common
 from inference_server.usage import model_calls
-from inference_server.usage.rows import UsageScope, bound_scope
+from inference_server.usage.rows import (
+    MEGAPIXEL_BUCKET_UNKNOWN,
+    UsageScope,
+    bound_scope,
+    megapixel_bucket,
+)
 from tests.unit_tests.usage.conftest import FakeUsageCollector
 
 ENTRY = {"input_height": 640, "input_width": 640, "class_names": ["cat"]}
@@ -77,13 +82,13 @@ async def _cancelled_handler(action, input_data, proxy, hooks):
     raise asyncio.CancelledError()
 
 
-async def _infer_and_record(gateway, collector, handler=_handler):
+async def _infer_and_record(gateway, collector, handler=_handler, images=None):
     hooks = ServerHooks(common=CommonRequestParams(model_id="ds/1", api_key="k"))
     with bound_scope(UsageScope(collector=collector, api_key="k")):
         prediction = await dispatch._run_handler(
             SimpleNamespace(handler=handler),
             "infer",
-            {"images": [_jpeg()], "params": {}},
+            {"images": images or [_jpeg()], "params": {}},
             gateway,
             hooks,
             STAT,
@@ -327,6 +332,21 @@ def test_metering_reads_image_sizes_without_scanning_for_truncation(monkeypatch)
 
     assert collector.rows[0]["megapixel_buckets"].keys() == {"0.25-0.5"}
     assert scans == []
+
+
+@pytest.mark.asyncio
+async def test_model_without_a_fixed_input_size_is_bucketed_by_image_headers():
+    gateway = _Gateway(models={"ds/1": {"class_names": ["cat"]}})
+    collector = FakeUsageCollector()
+    plain = _jpeg(4000, 3000)
+    crafted = plain[:2] + b"\xff\xfe\x00\x02" * 100_000 + plain[2:]
+
+    await _infer_and_record(gateway, collector, images=[plain, crafted])
+
+    assert collector.rows[0]["megapixel_buckets"].keys() == {
+        megapixel_bucket(3000, 4000),
+        MEGAPIXEL_BUCKET_UNKNOWN,
+    }
 
 
 @pytest.mark.asyncio

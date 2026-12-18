@@ -12,6 +12,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Optional, Sequence, Tuple
 
+from inference_model_manager.backends.decode import header_pixels
 from inference_sdk.http.utils.aliases import resolve_roboflow_model_alias
 from inference_server import configuration
 from inference_server.framework.model_stat import ModelStat
@@ -27,6 +28,12 @@ from inference_server.usage.rows import (
 )
 
 logger = logging.getLogger(__name__)
+
+_HEADER_BYTES = 4096
+_JPEG_HEADER_STEPS = 256
+_JPEG_SIGNATURE = b"\xff\xd8\xff"
+_NPY_SIGNATURE = b"\x93NUMPY"
+_NPY_HEADER_BYTES = 256
 
 _LEGACY_CORE_MODEL_DESCRIPTORS: dict[str, tuple[str, str]] = {
     "clip": ("clip", "embedding"),
@@ -327,9 +334,10 @@ def record_encoded_images_call(
         labels: Labels of the model.
         model_id: Model id as requested.
         api_key: Key the model is called with.
-        images: Encoded images of the call; their sizes are read only when
-            the model has no fixed input size, and an image whose size cannot
-            be read lands in the ``unknown`` bucket.
+        images: Encoded images of the call; their pixel counts are read only
+            when the model has no fixed input size, from the header and in
+            work that does not grow with the image. An image whose pixel
+            count is not found that way lands in the ``unknown`` bucket.
         labels_known: Whether the loaded model's labels are known; when they
             are not, every image lands in the ``unknown`` bucket.
         duration: Round trip of the call in seconds.
@@ -358,11 +366,51 @@ def record_encoded_images_call(
 
 def _encoded_image_size(data: bytes) -> Tuple[Optional[int], Optional[int]]:
     try:
-        width, height = image_dims(data, check_truncation=False)
+        if data[:3] == _JPEG_SIGNATURE:
+            pixels = _jpeg_frame_pixels(data)
+        elif data[:6] == _NPY_SIGNATURE:
+            width, height = image_dims(data[:_NPY_HEADER_BYTES])
+            pixels = width * height
+        else:
+            pixels = header_pixels(data[:_HEADER_BYTES])
     except Exception:
         return None, None
 
-    return height, width
+    if not pixels:
+        return None, None
+
+    # Only the pixel count is read; the bucket depends on nothing else.
+    return pixels, 1
+
+
+def _jpeg_frame_pixels(data: bytes) -> int:
+    """Pixel count from a JPEG frame header found within the step limit, else 0."""
+    size = len(data)
+    offset = 2
+    for _ in range(_JPEG_HEADER_STEPS):
+        if offset + 4 > size:
+            break
+
+        marker = data[offset + 1]
+        if data[offset] != 0xFF or marker == 0xFF:
+            offset += 1
+        elif marker in (0x01, 0xD8, 0xD9) or 0xD0 <= marker <= 0xD7:
+            offset += 2
+        elif 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+            if offset + 9 > size:
+                break
+
+            height = int.from_bytes(data[offset + 5 : offset + 7], "big")
+            width = int.from_bytes(data[offset + 7 : offset + 9], "big")
+            return width * height
+        else:
+            length = int.from_bytes(data[offset + 2 : offset + 4], "big")
+            if length < 2:
+                break
+
+            offset += 2 + length
+
+    return 0
 
 
 def _model_duration(

@@ -191,10 +191,7 @@ def image_load_error(
 
 
 def image_dims(
-    data: bytes,
-    *,
-    not_image_message: str = _URL_NOT_IMAGE_ERROR,
-    check_truncation: bool = True,
+    data: bytes, *, not_image_message: str = _URL_NOT_IMAGE_ERROR
 ) -> tuple[int, int]:
     if data[:6] == _NPY_MAGIC:
         buffer = io.BytesIO(data)
@@ -220,7 +217,7 @@ def image_dims(
             width, height = image.size
     except Exception as error:
         raise image_load_error(not_image_message) from error
-    if check_truncation and jpeg_is_truncated(data):
+    if jpeg_is_truncated(data):
         raise image_load_error(not_image_message)
 
     # The decoder applies EXIF orientation; report the size of what it yields.
