@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 
+import numpy as np
 import torch
 
 from inference_server.framework.entities import CommonRequestParams
@@ -14,7 +15,10 @@ from inference_server.handlers.vlm.introspection import (
     get_vlm_keypoints_image_only_interface,
     get_vlm_segmentation_prompt_interface,
 )
-from inference_server.handlers.vlm.output_serializer import serialize_vlm_detections
+from inference_server.handlers.vlm.output_serializer import (
+    serialize_vlm_detections,
+    serialize_vlm_embeddings,
+)
 
 
 def _common() -> CommonRequestParams:
@@ -151,3 +155,43 @@ def test_parse_document_rich_response_names_each_box_text():
 
     detections = body["predictions"][0]["detections"]
     assert [d["text"] for d in detections] == ["INVOICE", "Total: 42"]
+
+
+class _EncodedImage:
+    def __init__(self) -> None:
+        self.moondream_encoded_image = torch.zeros(4)
+        self.image_dimensions = SimpleNamespace(height=2, width=2)
+
+
+def test_encode_actions_bind_the_embeddings_serializer():
+    for action in ("encode", "encode_images"):
+        desc = DYNAMIC_MODELS_HANDLERS[("vlm", action)]
+        assert desc.output_serializer is serialize_vlm_embeddings, action
+
+
+def test_opaque_encoded_image_is_refused_not_dumped():
+    for prediction in ([_EncodedImage()], [[_EncodedImage()], [_EncodedImage()]]):
+        resp = serialize_vlm_embeddings(prediction, _common())
+        assert resp.status_code == 501
+        body = json.loads(resp.body)
+        assert body["error_code"] == "NOT_IMPLEMENTED"
+        assert "moondream_encoded_image" not in resp.body.decode()
+
+
+def test_vlm_embedding_vectors_still_serialize():
+    resp = serialize_vlm_embeddings([torch.tensor([0.5, 1.5])], _common())
+    assert resp.status_code == 200
+    body = json.loads(resp.body)
+    assert body["predictions"][0]["type"] == "roboflow-embeddings-compact-v1"
+    assert body["predictions"][0]["embeddings"] == [0.5, 1.5]
+
+
+class _NoIterArray(np.ndarray):
+    def __iter__(self):
+        raise AssertionError("embedding array was iterated")
+
+
+def test_large_embedding_array_is_not_scanned_element_wise():
+    vector = np.zeros(100_000, dtype=np.float32).view(_NoIterArray)
+    resp = serialize_vlm_embeddings([vector], _common())
+    assert resp.status_code == 200

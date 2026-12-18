@@ -87,6 +87,18 @@ class FakeGateway:
         return None
 
 
+class FailingUnloadGateway(FakeGateway):
+    """Gateway whose unload of the listed models fails after dropping them."""
+
+    def __init__(self, failing, **kwargs):
+        super().__init__(**kwargs)
+        self.failing = failing
+
+    async def unload(self, model_id):
+        result = await super().unload(model_id)
+        return ("error", 5) if model_id in self.failing else result
+
+
 class EvictedModelManager:
     def __init__(self, reload_error: Optional[BaseException] = None):
         self.reload_error = reload_error

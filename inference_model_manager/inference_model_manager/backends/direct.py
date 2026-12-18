@@ -65,7 +65,6 @@ class DirectBackend(Backend):
         self._model_id = model_id
         self._device_str = device
         self._decoder_name = decoder
-        self._executor = executor
         self._state_value: str = BackendState.LOADING
 
         self._decode: Callable[[bytes], Any] = make_decoder(
