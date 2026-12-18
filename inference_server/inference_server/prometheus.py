@@ -15,6 +15,9 @@ existing scrape configs keep working:
   ``*_total`` roll-ups, computed over a short time window.
 - Stream pipeline gauges with the legacy names (``inference_pipeline_*``),
   read from ``app.state.stream_manager_client`` when the app sets one.
+- ``inference_model_cold`` and ``inference_model_idle_seconds`` per loaded
+  model, from the optional ``is_cold`` and ``idle_s`` keys of the ``stats()``
+  entries; entries without them produce no sample.
 - Concurrency limit metrics (``inference_concurrency_limit``,
   ``inference_requests_in_flight``, ``inference_requests_queued``,
   ``inference_request_queue_wait_seconds``, ``inference_requests_rejected_total``)
@@ -39,6 +42,7 @@ left as is.
 from __future__ import annotations
 
 import logging
+import math
 import os
 import re
 import threading
@@ -81,7 +85,11 @@ from prometheus_fastapi_instrumentator.routing import _get_route_name
 from starlette.routing import Match, Mount
 
 from inference_server import configuration
-from inference_server.gateway import is_loaded_model_entry, loaded_model_entries
+from inference_server.gateway import (
+    is_loaded_model_entry,
+    is_loading_model_entry,
+    loaded_model_entries,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -559,6 +567,77 @@ class StreamMetricsCollector(Collector):
         )
 
 
+def _idle_seconds(entry: dict) -> Optional[float]:
+    idle_s = entry.get("idle_s")
+    if isinstance(idle_s, bool) or not isinstance(idle_s, (int, float)):
+        return None
+
+    if not math.isfinite(idle_s):
+        return None
+
+    return idle_s
+
+
+class ModelStateCollector(Collector):
+    """Per-model cold flag and idle time of the loaded models.
+
+    Always yields both families; they are empty when nothing was observed.
+    A model whose entries lack a usable value gets no sample for it.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self._lock = threading.Lock()
+        self._cold: Dict[str, bool] = {}
+        self._idle_seconds: Dict[str, float] = {}
+
+    def observe(self, entries: Iterable[Tuple[str, dict]]) -> None:
+        """Replace the observed models.
+
+        Args:
+            entries: ``(model_id, entry)`` pairs of the loaded models, with
+                ``model_id`` resolved to the display id and ``entry`` the
+                ``stats()`` entry. Entries sharing an id are merged: the model
+                is cold only when each of them is, and its idle time is the
+                shortest one. An entry still loading says nothing about cold.
+        """
+        cold: Dict[str, bool] = {}
+        idle_seconds: Dict[str, float] = {}
+        for model_id, entry in entries:
+            is_cold = entry.get("is_cold")
+            if isinstance(is_cold, bool) and not is_loading_model_entry(entry):
+                cold[model_id] = is_cold and cold.get(model_id, True)
+            idle_s = _idle_seconds(entry)
+            if idle_s is not None:
+                idle_seconds[model_id] = min(idle_s, idle_seconds.get(model_id, idle_s))
+        with self._lock:
+            self._cold = cold
+            self._idle_seconds = idle_seconds
+
+    def collect(self) -> Iterable[GaugeMetricFamily]:
+        with self._lock:
+            cold_by_model = self._cold
+            idle_seconds_by_model = self._idle_seconds
+
+        cold = GaugeMetricFamily(
+            "inference_model_cold",
+            "1 when the loaded model has been idle longer than the idle "
+            "timeout, 0 when it is warm",
+            labels=["model_id"],
+        )
+        idle = GaugeMetricFamily(
+            "inference_model_idle_seconds",
+            "Seconds since the loaded model last served a request",
+            labels=["model_id"],
+        )
+        for model_id, is_cold in cold_by_model.items():
+            cold.add_metric([model_id], 1 if is_cold else 0)
+        for model_id, idle_s in idle_seconds_by_model.items():
+            idle.add_metric([model_id], idle_s)
+        yield cold
+        yield idle
+
+
 def get_multiprocess_dir() -> Optional[Path]:
     """Return the Prometheus multiprocess folder, creating it when it is missing.
 
@@ -742,28 +821,37 @@ def install_prometheus_metrics(
     registry.register(MODEL_METRICS)
     stream_collector = StreamMetricsCollector()
     registry.register(stream_collector)
+    model_state_collector = ModelStateCollector()
+    registry.register(model_state_collector)
 
     @app.get(endpoint, include_in_schema=False)
     async def prometheus_metrics(request: Request) -> Response:
         model_manager = getattr(request.app.state, "model_manager", None)
         if model_manager is None:
             MODEL_METRICS.observe_loaded([])
+            model_state_collector.observe([])
         else:
             try:
                 stats: Dict[str, Any] = await model_manager.stats()
             except Exception:
                 logger.debug("Model stats unavailable for /metrics", exc_info=True)
+                model_state_collector.observe([])
             else:
                 models = stats.get("models") or {}
                 if isinstance(models, list):
-                    models = [
-                        m.get("model_id")
+                    entries = [
+                        (m["model_id"], m)
                         for m in models
                         if m.get("model_id") and is_loaded_model_entry(m)
                     ]
                 else:
-                    models = list(loaded_model_entries(models))
-                MODEL_METRICS.observe_loaded(models, resolve_model_id)
+                    entries = list(loaded_model_entries(models).items())
+                MODEL_METRICS.observe_loaded(
+                    [model_id for model_id, _ in entries], resolve_model_id
+                )
+                model_state_collector.observe(
+                    (resolve_model_id(model_id), entry) for model_id, entry in entries
+                )
         stream_manager_client = getattr(
             request.app.state, "stream_manager_client", None
         )
