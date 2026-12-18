@@ -160,9 +160,16 @@ class ActionRecognitionModelBlockV3(ActionRecognitionModelBlockV2):
         # Diff the merged timeline, not the raw segments: overlapping windows
         # repeat and split one action.
         before = list(bookkeeping.timeline)
-        super()._apply_call_result(
-            bookkeeping=bookkeeping, call=call, segments=segments
-        )
+        try:
+            super()._apply_call_result(
+                bookkeeping=bookkeeping, call=call, segments=segments
+            )
+        except Exception:
+            # A later invalid segment can leave an earlier segment applied.
+            # Keep the timeline aligned with the last recorded IDs.
+            bookkeeping.timeline = before
+            raise
+
         bookkeeping.events.record_merge(
             before,
             bookkeeping.timeline,

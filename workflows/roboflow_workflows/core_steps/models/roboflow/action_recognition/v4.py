@@ -2,7 +2,7 @@
 
 from typing import List, Literal, Type
 
-from pydantic import ConfigDict
+from pydantic import ConfigDict, Field
 from roboflow_workflows.core_steps.models.roboflow.action_recognition.v3 import (
     LONG_DESCRIPTION as V3_LONG_DESCRIPTION,
 )
@@ -25,6 +25,7 @@ redirects through later merges. A completed record gives the surviving ID and
 the final frame bounds. Each record includes the class, class_id and inclusive
 frame bounds, with confidence when available. Merge bounds describe the joined
 range. IDs belong to the original stream generation, including on reset.
+Extra frames past the reported file end can merge already completed IDs.
 The list is empty on frames without changes. Delivery and completion have
 the same limits as the other event outputs.
 """
@@ -44,7 +45,9 @@ class BlockManifest(V3Manifest):
             "long_description": LONG_DESCRIPTION,
         }
     )
-    type: Literal["roboflow_core/roboflow_action_recognition_model@v4"]
+    type: Literal["roboflow_core/roboflow_action_recognition_model@v4"] = Field(
+        description="Action Recognition Model version with stable action event IDs."
+    )
 
     @classmethod
     def describe_outputs(cls) -> List[OutputDefinition]:

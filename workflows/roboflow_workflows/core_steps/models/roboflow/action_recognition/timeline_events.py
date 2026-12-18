@@ -126,10 +126,10 @@ class TimelineEvents:
                 # moves the start earlier than the first observation.
                 number, *retired = sorted(self._numbers.pop(key) for key in absorbed)
                 for other in retired:
-                    if self._open.pop(other, None) is not None:
-                        self._emit(
-                            entry, number=other, event_type="merged", merged_into=number
-                        )
+                    self._open.pop(other, None)
+                    self._emit(
+                        entry, number=other, event_type="merged", merged_into=number
+                    )
                 if number in self._open:
                     self._open[number] = entry
 

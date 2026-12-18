@@ -99,7 +99,8 @@ def test_concurrent_streams_and_a_rollback_keep_original_ids():
     assert (other["type"], other["event_id"]) == ("completed", ids[1])
 
 
-def test_corrected_file_length_redirects_a_new_alert_to_a_completed_range():
+@pytest.mark.parametrize("corrected", [True, False])
+def test_extra_frames_can_redirect_ids_after_an_early_file_end(corrected):
     block, _ = make_block(
         ActionRecognitionModelBlockV4,
         responses=[
@@ -111,15 +112,44 @@ def test_corrected_file_length_redirects_a_new_alert_to_a_completed_range():
     events = []
     for number in range(1, 14):
         frame = _make_frame(
-            number, comes_from_video_file=True, total_frames=3 if number <= 3 else 13
+            number,
+            comes_from_video_file=True,
+            total_frames=13 if corrected and number > 3 else 3,
         )
         events.extend(_run(block, frame, window_seconds=2.0)["action_events"])
 
-    first, completed, second, merge = events
+    first, completed, second, *later, merge = events
     assert completed == {**first, "type": "completed"}
+    assert later == ([] if corrected else [{**second, "type": "completed"}])
     assert merge == {
         **second,
         "type": "merged",
         "merged_into": first["event_id"],
         "start_frame_idx": 1,
     }
+
+
+def test_rejected_window_cannot_partially_change_an_open_range():
+    block, _ = make_block(
+        ActionRecognitionModelBlockV4,
+        responses=[
+            [_model_segment("walk")],
+            [
+                _model_segment("walk", 0, 2),
+                ActionRecognitionPrediction(2, 2, "walk", confidence=1.1),
+            ],
+            [_model_segment("walk", 0, 3)],
+        ],
+    )
+    events = []
+    for number in range(1, 8):
+        frame = _make_frame(number, comes_from_video_file=True, total_frames=7)
+        if number == 5:
+            with pytest.raises(ValueError, match="confidence"):
+                _run(block, frame, window_seconds=2.0)
+            continue
+
+        events.extend(_run(block, frame, window_seconds=2.0)["action_events"])
+
+    first, final = events
+    assert final == {**first, "type": "completed", "end_frame_idx": 7}
