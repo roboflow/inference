@@ -18,6 +18,8 @@ for contributor and maintainer responsibilities.
 
 ### Added
 
+- Add Qwen4-35B-A3B via FP8-only OpenRouter routing to the Qwen VLM block (`roboflow_core/qwen_vlm@v5`) with `none`, `low`, `high` and `xhigh` reasoning levels.
+- SAM2 and SAM3 Video Tracker blocks accept `output_format="rle"` to preserve holes and disconnected regions in serialized masks. The default `"polygons"` emits the largest contour. Both formats connect to blocks that accept instance segmentation predictions.
 - SAM3 Video Tracker (`roboflow_core/sam3_video@v1`) can start visual tracking from a single XYXY pixel box or a COCO RLE mask in the workflow JSON or a workflow parameter. Labeled points can refine the single box. Both literal and parameter-supplied single-object seeds require `first_frame`. A box must overlap the frame by at least one pixel on each axis. A mask must match the frame size, include foreground pixels and be used on its own. For each video, the block checks the seed against the frame that consumes it before it loads weights; a bad seed is a runtime input error (HTTP 400). When a restarted stream rejects the seed or fails to prompt, the block drops that video's previous session, so later frames prompt again instead of tracking from the previous stream. These inputs require the corresponding `inference-models` update (`0.44.0` and earlier lack both arguments).
 - **Action Recognition Model v3** (`roboflow_core/roboflow_action_recognition_model@v3`) keeps v2 `predictions` and adds two lists of kind `action_recognition_prediction` in local, tensor and REMOTE execution. Existing v1 and v2 workflows keep their behavior.
   - Use `new_actions` for early alerts. Each range appears when it first enters the merged timeline. Two alerts can refer to one action if their ranges later merge. Continue If runs the webhook once per matching frame, so a single request can contain several ranges.
@@ -29,6 +31,7 @@ for contributor and maintainer responsibilities.
 ### Fixed
 
 - The default in-memory workflows cache now sweeps expired entries periodically on writes, so entries that are never read again no longer accumulate.
+- Muse Ember 1.1 in the Meta VLM block (`roboflow_core/meta_vlm@v4`) now calls `meta/muse-ember-1.1`. OpenRouter withdrew the `meta/muse-ember-1.1:free` endpoint on 2026-12-16, so every run of that model failed with a 404, or was refused by the Roboflow managed proxy. The model is now billed at OpenRouter's paid rate.
 
 ## `0.7.0`
 
