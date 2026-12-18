@@ -477,6 +477,53 @@ def cross_check_base_model(
     )
 
 
+def patched_report_is_servable(report: dict) -> bool:
+    """Checks that a persisted patch report still matches the current deployment.
+
+    A patched adapter on disk is reusable only if it was produced under the
+    current adapter key template, its LoRA rank is within `VLLM_MAX_LORA_RANK`,
+    and its declared base model matches the served base; a DoRA source must also
+    have been patched under the current DoRA policy. A report without a declared
+    base skips the base check. `VLLM_VISION_LORA_NORM_THRESHOLD` is not recorded
+    in the report and is not checked.
+
+    Args:
+        report (dict): Parsed `patch_report.json` written by `patch_adapter`.
+
+    Returns:
+        True when the patched adapter can be loaded as is; False when the
+        report is incomplete or malformed, or violates the policy, the rank
+        limit or the served base, in which case the adapter must be re-patched.
+    """
+    try:
+        source_use_dora = report["source_use_dora"]
+        policy = report["policy"]
+        if not isinstance(source_use_dora, bool) or policy not in DORA_POLICIES:
+            return False
+        if source_use_dora and policy != configuration.VLLM_DORA_POLICY:
+            return False
+        if report["key_template"] != configuration.VLLM_ADAPTER_KEY_TEMPLATE:
+            return False
+        lora_rank = report["lora_rank"]
+        if (
+            not isinstance(lora_rank, int)
+            or isinstance(lora_rank, bool)
+            or lora_rank > configuration.VLLM_MAX_LORA_RANK
+        ):
+            return False
+        declared_base = report.get("base_model_name_or_path")
+        if declared_base is None or declared_base == "":
+            return True
+        if not isinstance(declared_base, str):
+            return False
+        return normalize_base_model_reference(declared_base) in {
+            normalize_base_model_reference(configuration.VLLM_SERVED_BASE_VARIANT),
+            normalize_base_model_reference(configuration.VLLM_SERVED_BASE_NAME),
+        }
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
 def extract_module_path(key: str) -> Optional[str]:
     """Returns the module path of a LoRA tensor key, or None for other keys.
 

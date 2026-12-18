@@ -692,6 +692,10 @@ def _api_key_safe_raise_for_status(response: requests.Response) -> None:
     response.raise_for_status()
 
 
+class RoboflowAPIImageUploadUncertainError(RoboflowAPIRequestError):
+    pass
+
+
 def _translate_platform_api_errors(
     call: Callable[[], Any],
     http_error_overrides: Optional[Dict[int, Tuple[type, str]]] = None,
@@ -937,6 +941,29 @@ class ServerRoboflowPlatformClient:
         _api_key_safe_raise_for_status(response=response)
         return response
 
+    def _post_to_api_with_retries(
+        self,
+        url: str,
+        failed_attempts: List[Exception],
+        headers: Optional[Dict[str, Any]] = None,
+        **kwargs: Any,
+    ) -> requests.Response:
+        def send() -> requests.Response:
+            try:
+                return self._post_to_api(url, headers=headers, **kwargs)
+            except requests.exceptions.HTTPError as error:
+                failed_attempts.append(error)
+                return error.response
+            except Exception as error:
+                failed_attempts.append(error)
+                raise
+
+        response = platform_http.retry_transient_platform_failures(
+            send, sleep=_sleep, retry_cut_short_bodies=False
+        )
+        _api_key_safe_raise_for_status(response=response)
+        return response
+
     def get_roboflow_workspace(self, api_key: str) -> str:
         if not api_key:
             raise WorkspaceLoadError("Empty workspace encountered, check your API key.")
@@ -1163,12 +1190,22 @@ class ServerRoboflowPlatformClient:
         if metadata is not None:
             data["metadata"] = json.dumps(metadata)
         files = {"file": ("imageToUpload", image_bytes, "image/jpeg")}
+        failed_attempts: List[Exception] = []
         parsed_response = _translate_platform_api_errors(
-            lambda: self._post_to_api(url, data=data, files=files).json()
+            lambda: self._post_to_api_with_retries(
+                url, failed_attempts=failed_attempts, data=data, files=files
+            ).json()
         )
         if not parsed_response.get("duplicate") and not parsed_response.get("success"):
             raise RoboflowAPIUnsuccessfulRequestError(
                 f"Server rejected image: {parsed_response}"
+            )
+        if parsed_response.get("duplicate") and failed_attempts and annotation_follows:
+            raise RoboflowAPIImageUploadUncertainError(
+                f"Image {local_image_id} may already have been uploaded by an "
+                f"earlier attempt that failed with "
+                f"{type(failed_attempts[-1]).__name__}, but its annotation was "
+                f"not uploaded. Server response to the retry: {parsed_response}"
             )
         return parsed_response
 
@@ -1196,8 +1233,8 @@ class ServerRoboflowPlatformClient:
             explicit_headers={"Content-Type": "text/plain"}
         )
         parsed_response = _translate_platform_api_errors(
-            lambda: self._post_to_api(
-                url, headers=headers, data=annotation_content
+            lambda: self._post_to_api_with_retries(
+                url, failed_attempts=[], headers=headers, data=annotation_content
             ).json(),
             http_error_overrides={
                 409: (
