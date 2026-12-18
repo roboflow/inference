@@ -3928,6 +3928,96 @@ def test_online_dependency_load_does_not_mutate_input_params() -> None:
     }
 
 
+def _cache_entry_with_dependency() -> AutoResolutionCacheEntry:
+    return AutoResolutionCacheEntry(
+        model_id="workspace/model/1",
+        cache_model_id="workspace/model/1",
+        canonical_model_id="workspace/model/1",
+        cache_attribution_version=core.CACHE_ATTRIBUTION_VERSION,
+        model_package_id="package",
+        resolved_files=[],
+        model_architecture="yolov8",
+        task_type="object-detection",
+        backend_type=BackendType.ONNX,
+        created_at=datetime.now(),
+        trusted_source=True,
+        package_manifest_hash=TEST_PACKAGE_MANIFEST_HASH,
+        model_dependencies=[
+            ModelDependency(
+                name="encoder",
+                model_id="dependency/1",
+                model_package_id="dependencyPackage",
+            )
+        ],
+    )
+
+
+def _load_from_cache_entry_with_disabled_dependency_loading(preloaded):
+    auto_resolution_cache = MagicMock()
+    auto_resolution_cache.retrieve.return_value = _cache_entry_with_dependency()
+    model_access_manager = MagicMock()
+    model_access_manager.is_model_package_access_granted.return_value = True
+    package_config = InferenceModelConfig(
+        model_architecture="yolov8",
+        task_type="object-detection",
+        backend_type=BackendType.ONNX,
+        model_module=None,
+        model_class=None,
+        dependency_package_paths=[],
+    )
+    with mock.patch.object(
+        core, "_verified_auto_cache_package_dir", return_value="/cached/model"
+    ), mock.patch.object(
+        core, "parse_model_config", return_value=package_config
+    ), mock.patch.object(
+        core, "resolve_model_class"
+    ), mock.patch.object(
+        core, "load_model_with_capabilities"
+    ):
+        return attempt_loading_model_with_auto_load_cache(
+            use_auto_resolution_cache=True,
+            auto_resolution_cache=auto_resolution_cache,
+            auto_negotiation_hash="a" * 64,
+            model_access_manager=model_access_manager,
+            model_name_or_path="workspace/model/1",
+            model_init_kwargs={},
+            api_key="api-key",
+            allow_loading_dependency_models=False,
+            forwarded_kwargs_values={},
+            preloaded_model_dependencies=preloaded,
+        )
+
+
+def _disabled_dependency_warnings(warning_mock) -> list:
+    return [
+        c for c in warning_mock.call_args_list if "loading is disabled" in c.args[0]
+    ]
+
+
+def test_auto_load_cache_does_not_warn_when_every_dependency_is_preloaded() -> None:
+    preloaded = {
+        "encoder": SuppliedDependency(
+            model_id="dependency/1",
+            model_package_id="dependencyPackage",
+            instance=MagicMock(),
+        )
+    }
+
+    with mock.patch.object(core.LOGGER, "warning") as warning:
+        result = _load_from_cache_entry_with_disabled_dependency_loading(preloaded)
+
+    assert result is not None
+    assert _disabled_dependency_warnings(warning) == []
+
+
+def test_auto_load_cache_warns_when_it_rejects_an_unsupplied_dependency() -> None:
+    with mock.patch.object(core.LOGGER, "warning") as warning:
+        result = _load_from_cache_entry_with_disabled_dependency_loading(None)
+
+    assert result is None
+    assert len(_disabled_dependency_warnings(warning)) == 1
+
+
 def test_online_env_api_key_propagates_to_dependency_load() -> None:
     model_id = "workspace/model/1"
     effective_api_key = "configured-env-key"

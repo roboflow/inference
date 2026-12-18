@@ -7,34 +7,11 @@ lifecycle, and observability.
 
 from __future__ import annotations
 
-from typing import Any
-
 import numpy as np
 import pytest
 
 from inference_model_manager.model_manager import ModelManager
-
-
-def _assert_detections(result: Any) -> None:
-    """Validate result is Detections (or list of Detections) with correct shape."""
-    # process() returns typed dict from registry serializer
-    if isinstance(result, dict):
-        assert "type" in result
-        assert "roboflow-" in result["type"]
-        if "xyxy" in result:
-            assert result["xyxy"].ndim == 2
-            assert result["xyxy"].shape[1] == 4
-        return
-    # submit() / subprocess may return raw Detections (not serialized)
-    if isinstance(result, list):
-        assert len(result) > 0
-        det = result[0]
-    else:
-        det = result
-    assert hasattr(det, "xyxy")
-    assert hasattr(det, "confidence")
-    assert det.xyxy.ndim == 2
-    assert det.xyxy.shape[1] == 4
+from tests.detection_output_validator import assert_detections
 
 
 @pytest.mark.slow
@@ -50,7 +27,7 @@ class TestModelManagerDirectE2E:
 
         result = mm.process(yolov8n_model_path, images=dog_image_numpy)
 
-        _assert_detections(result)
+        assert_detections(result, dog_image_numpy)
 
         mm.shutdown()
 
@@ -70,7 +47,7 @@ class TestModelManagerDirectE2E:
         decoded = imagecodecs.imread(jpeg_bytes)
         result = mm.process(yolov8n_model_path, images=decoded)
 
-        _assert_detections(result)
+        assert_detections(result, dog_image_numpy)
 
         mm.shutdown()
 
@@ -83,7 +60,7 @@ class TestModelManagerDirectE2E:
         future = mm.submit(yolov8n_model_path, images=dog_image_numpy)
         result = future.result(timeout=30)
 
-        _assert_detections(result)
+        assert_detections(result, dog_image_numpy)
 
         mm.shutdown()
 
@@ -99,7 +76,7 @@ class TestModelManagerDirectE2E:
             mm.process_async(yolov8n_model_path, images=dog_image_numpy)
         )
 
-        _assert_detections(result)
+        assert_detections(result, dog_image_numpy)
 
         mm.shutdown()
 
@@ -161,8 +138,8 @@ class TestModelManagerMultiInstance:
         r0 = mm.process("yolov8n:0", images=dog_image_numpy)
         r1 = mm.process("yolov8n:1", images=dog_image_numpy)
 
-        _assert_detections(r0)
-        _assert_detections(r1)
+        assert_detections(r0, dog_image_numpy)
+        assert_detections(r1, dog_image_numpy)
 
         mm.shutdown()
 
@@ -189,7 +166,7 @@ class TestModelManagerMultiInstance:
         assert "yolov8n:1" in mm
 
         result = mm.process("yolov8n:1", images=dog_image_numpy)
-        _assert_detections(result)
+        assert_detections(result, dog_image_numpy)
 
         mm.shutdown()
 

@@ -12,6 +12,9 @@ from tests.unit_tests.legacy.conftest import FakeGateway
 
 IMAGE_URL = "https://example.com/a.jpg"
 BEARER_REQUIRED = "Authorization: Bearer <api_key> header required"
+QUERY_KEY_DIFFERS = (
+    "api_key query parameter differs from the Authorization Bearer token"
+)
 MISSING_API_KEY = (
     "Required Roboflow API key is missing. Visit "
     "https://docs.roboflow.com/api-reference/authentication#retrieve-an-api-key "
@@ -179,8 +182,73 @@ def test_v2_model_route_with_valid_bearer_reaches_the_route(
     )
 
     assert response.status_code == 200, response.text
-    assert response.json() == {"model_id": "ds/1", "actions": {"infer": {}}}
+    detections = {"type": "roboflow-object-detection-compact-v1"}
+    assert response.json() == {
+        "model_id": "ds/1",
+        "actions": {
+            "infer": {"response_type": detections["type"], "output_schema": detections}
+        },
+    }
     validate_api_key.assert_awaited_once_with("k")
+
+
+@pytest.mark.parametrize(
+    "query_keys",
+    ["api_key=other", "api_key=", "api_key=k&api_key=other", "api_key=other&api_key=k"],
+)
+def test_v2_model_route_with_query_key_differing_from_bearer_is_refused(
+    legacy_client, validate_api_key, query_keys
+):
+    gateway = FakeGateway()
+
+    response = legacy_client(gateway).post(
+        f"/v2/models/infer?model_id=ds/1&{query_keys}",
+        headers={"Authorization": "Bearer k"},
+    )
+
+    assert response.status_code == 400
+    assert response.text == QUERY_KEY_DIFFERS
+    validate_api_key.assert_not_awaited()
+    assert gateway.calls == []
+
+
+def test_v2_model_route_with_query_key_equal_to_bearer_reaches_the_route(
+    legacy_client, fake_stat, validate_api_key
+):
+    fake_stat["ds/1"] = ("object-detection", "infer")
+    gateway = FakeGateway()
+    gateway.loaded["ds/1"] = {"actions": {"infer": {}}}
+
+    response = legacy_client(gateway).get(
+        "/v2/models/interface?model_id=ds/1&api_key=k",
+        headers={"Authorization": "Bearer k"},
+    )
+
+    assert response.status_code == 200, response.text
+    detections = {"type": "roboflow-object-detection-compact-v1"}
+    assert response.json() == {
+        "model_id": "ds/1",
+        "actions": {
+            "infer": {"response_type": detections["type"], "output_schema": detections}
+        },
+    }
+    validate_api_key.assert_awaited_once_with("k")
+
+
+def test_legacy_route_with_query_key_differing_from_bearer_is_still_served(
+    legacy_client, fake_stat, validate_api_key, fetched_urls
+):
+    fake_stat["v2/1"] = ("object-detection", "infer")
+    gateway = _gateway("v2/1")
+
+    response = legacy_client(gateway).post(
+        f"/v2/1?api_key=k&image={IMAGE_URL}",
+        headers={"Authorization": "Bearer other"},
+    )
+
+    assert response.status_code == 200, response.text
+    assert [call[1] for call in gateway.calls if call[0] == "infer"] == ["v2/1"]
+    validate_api_key.assert_not_awaited()
 
 
 def test_project_named_v2_under_root_path_is_served_by_the_legacy_route(

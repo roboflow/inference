@@ -2,12 +2,71 @@
 
 ## Unreleased
 
+### Added
+
+- The Hugging Face streaming video tracker accepts a single pixel-space XYXY `box` with optional labeled points for the same object, or an exclusive binary `mask` matching the frame.
+
 ### Fixed
 
 - RF-DETR oriented object detection now crops or pads to the dataset version dimensions before resizing to the model input when using Fill. This preserves the training field of view when the two sizes differ.
 - SAM3 `segment_with_text_prompts` raises `ModelInputError` when a box prompt does not
   have exactly one label per box. Before, boxes without labels failed with an
   `AssertionError`, which the server answered with 500 instead of 400.
+
+- SAM3 `segment_with_visual_prompts` raises `ModelInputError` when it is given
+  `embeddings` without image features (`embeddings.embeddings` is `None`, as returned
+  with `return_embeddings=False`). Before, the call failed inside the model.
+
+- `AutoModel.from_pretrained(..., allow_vllm_proxy=True)` with `VLLM_PROXY_ENABLED`
+  set runs the same model access hooks as a regular load when the model is served
+  through the vLLM proxy (alias and dependency discovery, package access granted,
+  model loaded; access forbidden on an authorisation failure).
+
+- The vLLM proxy honours `model_package_id`; before, the pin was ignored on the
+  proxy path. Only the requested package is considered, also when the proxy
+  registers an adapter again after vLLM lost it. A pin to a package that the proxy
+  cannot serve (not a Hugging Face package) raises `NotServableOnVLLMError`. A pin
+  to a package id the model does not have goes through the regular package
+  selection. For the served base model itself the proxy selects no package, so a
+  pin to one of its packages changes nothing.
+
+- `Qwen25VLHF.prompt` now applies `pre_processing_overrides`; they were previously
+  passed under a wrong keyword and ignored.
+
+- SAM image embedding cache keys now include the image shape and dtype, so two
+  images with the same bytes but different shapes no longer share cached
+  embeddings.
+
+- SAM2, SAM3 and OWLv2 image cache keys now include the image shape and dtype as
+  well, so equal bytes with a different shape or dtype no longer share cached
+  embeddings or reference features.
+
+- SAM and SAM2 raise `ModelInputError` when a prompt given as a nested list cannot
+  be converted into an array because its rows differ in length; SAM also when a
+  `mask_input` list contains values that cannot be converted to `float32`. Before,
+  numpy's `ValueError` or `TypeError` escaped. `ModelInputError` is not a
+  `ValueError`: code that caught `ValueError` for such a prompt must catch
+  `ModelInputError`.
+
+- The vLLM proxy reuses a patched LoRA adapter from its cache only when the
+  adapter's `patch_report.json` still matches the deployment: the LoRA rank is
+  within `VLLM_MAX_LORA_RANK`, the key template equals `VLLM_ADAPTER_KEY_TEMPLATE`,
+  a declared base model matches the served base, and a DoRA source was patched
+  under the current `VLLM_DORA_POLICY`. Otherwise, and when the report is missing
+  or malformed, the adapter goes through preparation again: source files are
+  downloaded as needed and patched, or the adapter is refused when the current
+  settings forbid it. Before, a patched adapter was reused whenever its files
+  were present. An adapter that a running vLLM engine already holds under the
+  same name is not replaced.
+
+### Changed
+
+- `AutoModel.from_pretrained(..., allow_vllm_proxy=True)` with `VLLM_PROXY_ENABLED`
+  set consults the auto-resolution cache before it fetches the model metadata (the
+  offline warm-up pre-fetch still comes first), under a cache key of its own.
+  Resolution-cache entries written without the proxy do not match these requests: a
+  regular load that succeeds writes an entry under the new key, and the old entry
+  stays. Models served through the proxy are not written to the cache.
 
 ## `0.44.0`
 
