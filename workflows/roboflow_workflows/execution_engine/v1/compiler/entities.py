@@ -241,6 +241,7 @@ class AutoBatchCastingConfig:
 class StepNode(ExecutionGraphNode):
     step_manifest: WorkflowBlockManifest
     input_data: StepInputData = field(default_factory=dict)
+    inputs_requiring_native_obb_check: Set[str] = field(default_factory=set)
     dimensionality_reference_property: Optional[str] = None
     child_execution_branches: Dict[str, str] = field(default_factory=dict)
     execution_branches_impacting_inputs: Set[str] = field(default_factory=set)

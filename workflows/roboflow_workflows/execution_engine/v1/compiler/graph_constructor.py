@@ -65,6 +65,7 @@ from roboflow_workflows.execution_engine.v1.compiler.graph_traversal import (
     traverse_graph_ensuring_parents_are_reached_first,
 )
 from roboflow_workflows.execution_engine.v1.compiler.reference_type_checker import (
+    requires_native_obb_input_check,
     validate_reference_kinds,
 )
 from roboflow_workflows.execution_engine.v1.compiler.utils import (
@@ -322,6 +323,15 @@ def add_edge_for_step(
         actual=actual_input_kind,
         error_message=error_message,
     )
+    if requires_native_obb_input_check(expected_input_kind, actual_input_kind):
+        source_step = node_as(
+            execution_graph=execution_graph,
+            node=source_step_selector,
+            expected_type=StepNode,
+        )
+        source_step.inputs_requiring_native_obb_check.add(
+            target_step_parsed_selector.definition.property_name
+        )
     if execution_graph.has_edge(target_step_selector, source_step_selector):
         edge_data = execution_graph.edges[(target_step_selector, source_step_selector)]
         if STEP_INPUT_SELECTORS_PROPERTY not in edge_data:

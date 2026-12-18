@@ -61,6 +61,13 @@ class BlockManifest(WorkflowBlockManifest):
             "block_type": "model",
             "short_description": "Predict native rectangles and class-specific fronts.",
             "license": "Apache-2.0",
+            "search_keywords": ["obb", "rfdetr", "rotated bounding boxes"],
+            "ui_manifest": {
+                "section": "model",
+                "icon": "far fa-chart-network",
+                "blockPriority": 0,
+                "inference": True,
+            },
         }
     )
     type: Literal["roboflow_core/roboflow_oriented_object_detection_model@v1"]
@@ -220,6 +227,12 @@ class NativeOBBVisualizationManifest(WorkflowBlockManifest):
             "block_type": "visualization",
             "short_description": "Draw oriented footprints and class-specific front edges.",
             "license": "Apache-2.0",
+            "search_keywords": ["obb", "annotator", "rotated bounding boxes"],
+            "ui_manifest": {
+                "section": "visualization",
+                "icon": "far fa-object-group",
+                "blockPriority": 0,
+            },
         }
     )
     type: Literal["roboflow_core/oriented_box_visualization@v1"]

@@ -26,10 +26,35 @@ for contributor and maintainer responsibilities.
   - The last reported file frame must reach the block to close the tail. If a file understates its frame count, extra frames can extend or join completed ranges without revising earlier events. Counts can then differ from the final timeline. A live stop does not flush open ranges. A frame rollback or window input change reports them on the first frame of the new state. The 5000-range limit completes open ranges it evicts. Changing `model_id` or evicting a stream discards its open ranges.
 - The `ActionRecognitionPredictionsPropertyExtract` query language operation reads `class_name`, `class_id`, `start_frame_idx`, `end_frame_idx` or `confidence` from each entry of a list of action ranges, such as a timeline or the new v3 outputs. With it, Continue If can test for a class with `any in (Sequence)`, and Data Aggregator can count actions per class with `values_counts`.
 - Use `ActionRecognitionPredictionsToDictionaries` in the Webhook Sink's `json_payload_operations` to send a list of complete action ranges. Each object uses `class` and includes `confidence` only when the model returns a score.
+- Add Oriented Detections Consensus. Compare native footprints by rotated IoU
+  and preserve the ordered corners, front and identity of the selected contributor.
+  Each selected output votes once in a shared image frame. Select independent
+  outputs because a filtered copy can vote separately from its source.
 
 ### Fixed
 
 - The default in-memory workflows cache now sweeps expired entries periodically on writes, so entries that are never read again no longer accumulate.
+- Include the OBB model and visualization blocks in their Workflow Builder
+  categories using the block catalog metadata.
+- Preserve the perspective transform of native oriented detections across
+  Workflow JSON, aligned with the exported coordinates, so consensus can reject
+  inputs in different image frames.
+- Preserve the source coordinate mapping for native oriented detections after
+  resize, rotation, flip, and deskew, including when they follow a crop.
+- In legacy local tensor execution, direct an oriented model to the Oriented
+  Object Detection Model block when an ordinary Object Detection Model block
+  would drop its angles.
+
+### Execution engine
+
+- Report an incompatible input when native oriented detections or their
+  serialized responses reach a block that only accepts other kinds through a
+  mixed-kind or wildcard reference. Use a block that declares oriented detection
+  support when connecting the native prediction.
+- Report when native oriented detections cannot be mapped to the original image
+  after Camera Calibration. Those detections can still be drawn on the calibrated
+  image. Combining native predictions from different projections now reports
+  a workflow input error. Ordinary segmentation masks keep their output canvas.
 
 ## `0.7.0`
 

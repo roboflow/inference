@@ -1,0 +1,330 @@
+import json
+import math
+
+import numpy as np
+import pytest
+from roboflow_workflows.core_steps.common.oriented import (
+    native_obb_from_inference,
+    serialise_native_obb,
+)
+from roboflow_workflows.core_steps.transformations.perspective_correction.v1 import (
+    correct_detections,
+)
+from roboflow_workflows.errors import (
+    ReferenceTypeError,
+    RuntimeInputError,
+    WorkflowDefinitionError,
+)
+from roboflow_workflows.execution_engine.core import ExecutionEngine
+
+
+def native(*rows, heading=True, width=128, parent="frame"):
+    return {
+        "task_type": "oriented-object-detection",
+        "image": {"height": 128, "width": width},
+        "class_heading": {"object": heading},
+        "predictions": [
+            {
+                "obb": [64.25, 64.5, 50.5, 4.25, angle],
+                "confidence": confidence,
+                "class": "object",
+                "class_id": 1,
+                "heading": heading,
+                "detection_id": identity,
+                "parent_id": parent,
+                "root_parent_id": parent,
+            }
+            for angle, confidence, identity in rows
+        ],
+    }
+
+
+def run_consensus(left, right, output_step=None, *, prediction_sources=None):
+    block = {
+        "name": "votes",
+        "type": "roboflow_core/oriented_detections_consensus@v1",
+        "predictions_batches": prediction_sources or ["$inputs.left", "$inputs.right"],
+        "required_votes": 2,
+        "iou_threshold": 0.5,
+    }
+    steps = [block]
+    if output_step:
+        steps.append(output_step)
+    specification = {
+        "version": "1.0",
+        "inputs": [
+            {
+                "type": "WorkflowBatchInput",
+                "name": name,
+                "kind": ["oriented_object_detection_prediction"],
+            }
+            for name in ("left", "right")
+        ]
+        + [{"type": "WorkflowImage", "name": "image"}],
+        "steps": steps,
+        "outputs": [
+            {
+                "type": "JsonField",
+                "name": "prediction",
+                "selector": "$steps.votes.predictions",
+                "coordinates_system": "own",
+            },
+            {
+                "type": "JsonField",
+                "name": "present",
+                "selector": "$steps.votes.object_present",
+            },
+        ],
+    }
+    engine = ExecutionEngine.init(workflow_definition=specification)
+    try:
+        return engine.run(
+            runtime_parameters={
+                "left": [left],
+                "right": [right],
+                "image": np.zeros((128, 128, 3), dtype=np.uint8),
+            },
+            serialize_results=True,
+        )[0]
+    finally:
+        engine.close()
+
+
+def test_equal_envelopes_with_crossing_oriented_boxes_do_not_vote():
+    result = run_consensus(
+        native((math.pi / 4, 0.8, "first")),
+        native((-math.pi / 4, 0.9, "second")),
+    )
+    assert result["prediction"]["predictions"] == []
+    assert result["prediction"]["class_heading"] == {"object": True}
+    assert result["prediction"]["image"] == {"height": 128, "width": 128}
+    assert result["present"] is False
+
+
+def test_opposing_fronts_vote_without_refitting_or_relabeling_the_winner():
+    angle = -3 * math.pi / 4
+    result = run_consensus(
+        native((math.pi / 4, 0.6, "first")),
+        native((angle, 1.0, "second")),
+    )
+    assert result["present"] is True
+    [prediction] = result["prediction"]["predictions"]
+    assert prediction == {
+        "class": "object",
+        "class_id": 0,
+        "confidence": pytest.approx(0.8),
+        "detection_id": "second",
+        "heading": True,
+        "obb": pytest.approx([64.25, 64.5, 50.5, 4.25, angle]),
+        "parent_id": "frame",
+    }
+
+
+def test_conflicting_frozen_heading_raises_even_when_a_source_is_empty():
+    with pytest.raises(
+        RuntimeInputError, match="Conflicting native class heading semantics"
+    ):
+        run_consensus(native((0, 0.8, "first")), native(heading=False))
+
+
+def test_native_output_cannot_connect_to_ordinary_box_visualizer():
+    with pytest.raises(
+        ReferenceTypeError, match="oriented_object_detection_prediction"
+    ):
+        run_consensus(
+            native((0, 0.8, "first")),
+            native((0, 0.8, "second")),
+            output_step={
+                "type": "roboflow_core/bounding_box_visualization@v1",
+                "name": "legacy",
+                "image": "$inputs.image",
+                "predictions": "$steps.votes.predictions",
+            },
+        )
+
+
+def test_source_positions_are_distinct_even_if_ids_repeat_across_models():
+    result = run_consensus(
+        native((0, 0.6, "same-query")),
+        native((0, 1.0, "same-query")),
+    )
+    [prediction] = result["prediction"]["predictions"]
+    assert prediction["detection_id"] == "same-query"
+    assert prediction["confidence"] == pytest.approx(0.8)
+
+
+def test_repeating_a_prediction_source_cannot_count_as_two_votes():
+    with pytest.raises(WorkflowDefinitionError) as error:
+        run_consensus(
+            native((0, 0.8, "first")),
+            native((0, 0.8, "second")),
+            prediction_sources=["$inputs.left", "$inputs.left"],
+        )
+    assert "distinct prediction sources" in str(error.value.inner_error)
+
+
+@pytest.mark.parametrize("include_parent", [False, True])
+def test_serialized_inputs_use_available_frame_metadata(include_parent):
+    left = native((0, 0.8, "first"))
+    right = native((0, 0.9, "second"))
+    for response in (left, right):
+        [row] = response["predictions"]
+        del row["root_parent_id"]
+        if not include_parent:
+            del row["parent_id"]
+
+    result = run_consensus(left, right)
+
+    assert result["present"] is True
+    [prediction] = result["prediction"]["predictions"]
+    assert prediction.get("parent_id") == ("frame" if include_parent else None)
+
+
+def test_near_collinear_edges_use_actual_overlap():
+    angle = math.radians(10)
+    left = native((angle, 0.8, "first"), width=400)
+    right = native((angle, 0.9, "second"), width=400)
+    left["predictions"][0]["obb"] = [200, 64, 100, 40, angle]
+    right["predictions"][0]["obb"] = [
+        200 + 50 * math.cos(angle),
+        64 + 50 * math.sin(angle),
+        100,
+        40,
+        angle,
+    ]
+
+    result = run_consensus(left, right)
+
+    # Shifting by half a box length along its long axis gives IoU 1/3.
+    assert result["present"] is False
+
+
+def test_winners_from_different_sources_can_have_extra_input_columns():
+    left = native((0, 0.95, "left-forklift"), (0, 0.7, "left-pallet"))
+    right = native((0, 0.7, "right-forklift"), (0, 0.95, "right-pallet"))
+    for response, class_ids in ((left, (0, 1)), (right, (1, 0))):
+        response["class_heading"] = {"forklift": True, "pallet": True}
+        for row, class_name, class_id, x in zip(
+            response["predictions"], ("forklift", "pallet"), class_ids, (30, 96)
+        ):
+            row["class"] = class_name
+            row["class_id"] = class_id
+            row["obb"][0] = x
+    left = native_obb_from_inference(left)
+    left.data["source_metadata"] = np.array(["left", "left"])
+
+    result = run_consensus(left, right)
+
+    assert [
+        (row["class"], row["class_id"], row["detection_id"])
+        for row in result["prediction"]["predictions"]
+    ] == [
+        ("forklift", 0, "left-forklift"),
+        ("pallet", 1, "right-pallet"),
+    ]
+
+
+def test_inputs_in_different_frames_cannot_vote():
+    with pytest.raises(RuntimeInputError, match="share the same image frame"):
+        run_consensus(
+            native((0, 0.8, "first")),
+            native((0, 0.8, "second"), parent="another-frame"),
+        )
+
+
+@pytest.mark.parametrize("wire_format", [False, True])
+def test_different_perspective_frames_of_the_same_size_cannot_vote(wire_format):
+    left = native((0, 0.8, "first"))
+    right = native((0, 0.8, "second"))
+    right["predictions"][0]["obb"][0] += 40
+    transform = np.eye(3)
+    transform[0, 2] = -40
+
+    first = correct_detections(native_obb_from_inference(left), np.eye(3), 128, 128)
+    second = correct_detections(native_obb_from_inference(right), transform, 128, 128)
+    if wire_format:
+        first = json.loads(json.dumps(serialise_native_obb(first)))
+        second = json.loads(json.dumps(serialise_native_obb(second)))
+
+    # Two different source objects now occupy the same rectified coordinates.
+    with pytest.raises(RuntimeInputError, match="share the same image frame"):
+        run_consensus(first, second)
+
+
+def test_parent_coordinate_exports_of_warped_and_cropped_predictions_can_vote():
+    specification = {
+        "version": "1.0",
+        "inputs": [
+            {"type": "WorkflowImage", "name": "image"},
+            {
+                "type": "WorkflowBatchInput",
+                "name": "source",
+                "kind": ["oriented_object_detection_prediction"],
+            },
+        ],
+        "steps": [
+            {
+                "type": "roboflow_core/perspective_correction@v2",
+                "name": "warp",
+                "images": "$inputs.image",
+                "predictions": "$inputs.source",
+                "perspective_polygons": [[[10, 10], [117, 10], [117, 117], [10, 117]]],
+                "transformed_rect_width": 128,
+                "transformed_rect_height": 128,
+                "warp_image": True,
+            },
+            {
+                "type": "roboflow_core/dynamic_crop@v1",
+                "name": "crop",
+                "images": "$steps.warp.warped_image",
+                "predictions": "$steps.warp.corrected_coordinates",
+            },
+        ],
+        "outputs": [
+            {
+                "type": "JsonField",
+                "name": "warped",
+                "selector": "$steps.warp.corrected_coordinates",
+            },
+            {
+                "type": "JsonField",
+                "name": "cropped",
+                "selector": "$steps.crop.predictions",
+            },
+        ],
+    }
+    source = native((0, 0.9, "object"))
+    [row] = source["predictions"]
+    origin = {"offset_x": 0, "offset_y": 0, "width": 128, "height": 128}
+    row.update(parent_origin=origin, root_parent_origin=origin)
+    engine = ExecutionEngine.init(workflow_definition=specification)
+    try:
+        [exported] = engine.run(
+            runtime_parameters={
+                "image": {
+                    "value": np.zeros((128, 128, 3), dtype=np.uint8),
+                    "parent_id": "frame",
+                },
+                "source": [source],
+            },
+            serialize_results=True,
+        )
+    finally:
+        engine.close()
+
+    wire = json.loads(json.dumps(exported))
+    [cropped] = wire["cropped"]
+    result = run_consensus(wire["warped"], cropped)
+
+    assert result["present"] is True
+
+
+def test_empty_one_pixel_perspective_output_can_round_trip():
+    corrected = correct_detections(
+        native_obb_from_inference(native()), np.diag([0.0, 1.0, 1.0]), 1, 128
+    )
+    wire = json.loads(json.dumps(serialise_native_obb(corrected)))
+    result = run_consensus(wire, wire)
+
+    assert result["prediction"] == wire
+    assert result["present"] is False
