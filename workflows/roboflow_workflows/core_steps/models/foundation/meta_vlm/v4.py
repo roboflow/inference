@@ -92,7 +92,7 @@ from roboflow_workflows.utils.images import encode_image_to_jpeg_bytes
 # mandatory for this endpoint"), `minimal` through `xhigh` accepted.
 MODEL_VARIANTS: Dict[str, Dict[str, Any]] = {
     "Muse Ember 1.1": {
-        "model_id": "meta/muse-ember-1.1:free",
+        "model_id": "meta/muse-ember-1.1",
         "reasoning_levels": ["minimal", "low", "medium", "high", "xhigh"],
     },
     "Muse Ember": {

@@ -46,6 +46,23 @@ def test_clip_embed_text_is_params_only_call(legacy_client, fake_stat):
     assert call[4] is None
 
 
+def test_clip_embed_text_is_not_capped_by_the_batch_size(
+    legacy_client, fake_stat, monkeypatch
+):
+    monkeypatch.setattr("inference_server.configuration.CLIP_MAX_BATCH_SIZE", 1)
+    gw = FakeGateway(
+        predictions={
+            ("clip/ViT-B-16", "embed_text"): np.array([[1.0, 2.0], [3.0, 4.0]])
+        },
+        model_info={"clip/ViT-B-16": {"actions": {"embed_text": {}}}},
+    )
+    r = legacy_client(gw).post(
+        "/clip/embed_text", json={"text": ["a", "b"], "api_key": "k"}
+    )
+    assert r.status_code == 200, r.text
+    assert [c[3] for c in gw.calls if c[0] == "infer"] == [{"texts": ["a", "b"]}]
+
+
 def test_clip_embed_image_sends_decoded_image(legacy_client, fake_stat):
     gw = FakeGateway(
         predictions={("clip/ViT-B-16", "embed_images"): np.array([[0.5, 0.5]])},
@@ -1094,6 +1111,38 @@ def test_lmm_florence2_prompt_carries_the_task_token(legacy_client, fake_stat):
     )
     assert r.status_code == 200, r.text
     assert _infer_params(gw) == {"prompt": "<OD>", "task": "<OD>"}
+
+
+def test_lmm_forwards_disabled_preprocessing_steps(legacy_client, fake_stat):
+    fake_stat["florence-2/x"] = ("vlm", "prompt")
+    gw = FakeGateway(
+        predictions={("florence-2/x", "prompt"): [{"<OD>": {"bboxes": []}}]},
+        model_info={
+            "florence-2/x": {
+                "actions": {"prompt": {}},
+                "model_class_name": "Florence2HF",
+            }
+        },
+    )
+    r = legacy_client(gw).post(
+        "/infer/lmm",
+        json={
+            "model_id": "florence-2/x",
+            "image": _image(),
+            "prompt": "<OD>",
+            "disable_preproc_contrast": True,
+            "disable_preproc_grayscale": True,
+            "disable_preproc_static_crop": True,
+        },
+    )
+    assert r.status_code == 200, r.text
+    assert _infer_params(gw) == {
+        "prompt": "<OD>",
+        "task": "<OD>",
+        "disable_preproc_contrast": True,
+        "disable_preproc_grayscale": True,
+        "disable_preproc_static_crop": True,
+    }
 
 
 def test_sam3_concept_segment_rejects_fine_tuned_model_id(

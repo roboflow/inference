@@ -70,6 +70,12 @@ accepts `confidence=best` or `confidence=default`, those pass through; any other
 confidence must be a number. A value that does
 not match its declared type is answered with 400 `INVALID_PARAM`.
 
+`GET /v2/models/interface?model_id=...` lists the actions `/v2/models/infer`
+serves for the model. When the model's family cannot be known without loading
+it, the list is every action of its task type and the response carries
+`"actions_scope": "task_type"`; loading the model narrows the list to its own
+actions. The field is omitted when the list is already the model's own.
+
 ## Extension points
 
 `inference-server` and `inference-model-manager` resolve additional
@@ -105,7 +111,13 @@ Settings are also read from a `.env` file in the working directory (in the CPU, 
 | `INFERENCE_INFER_TIMEOUT_S` | `30.0` (with `VLLM_PROXY_ENABLED`: `max(30.0, VLLM_REQUEST_TIMEOUT_S)`) | Per-request inference timeout |
 | `INFERENCE_MAX_BODY_BYTES` | `100MB` | Max request body / aggregate URL-image size |
 | `INFERENCE_MAX_IMAGES_PER_REQUEST` | `32` | Max images per request (body, multipart, or `?image=<url>` params) |
+| `INFERENCE_MAX_CONCURRENT_IMAGES_PER_REQUEST` | `8` | Max images of one request processed concurrently; `0` unbounded |
+| `WHITELISTED_DESTINATIONS_FOR_URL_INPUT` | unset | Comma-separated hosts; when set, `?image=<url>` and URL image inputs may fetch only these hosts. On the v2 routes the non-global address check does not apply to them; the legacy routes keep that check unless `ALLOW_URL_TO_NON_GLOBAL_ADDRESSES` is set |
+| `INFERENCE_DECODE_MAX_MEGAPIXELS` | `512.0` | Decompression-bomb ceiling: images above this many megapixels are refused before or after decode; `0` disables this ceiling. The legacy routes also apply Pillow's own pixel limit (`Image.MAX_IMAGE_PIXELS`) when they read an encoded image, and `0` does not lift it |
 | `API_BASE_URL` | `https://api.roboflow.com` | Roboflow API for auth |
+| `AUTH_CACHE_TTL_S` | `3600` | Seconds a key the Roboflow API accepted stays cached per server process; a revoked key keeps working on a server for up to this long. It governs the shared validation cache only: the hosted serverless middleware adds its own cache of accepted keys, keyed by the key itself with a fixed 3600 s lifetime, so a revoked key can keep working there for up to this long plus 3600 s |
+| `AUTH_CACHE_FAIL_TTL_S` | `60` | Seconds a key the Roboflow API rejected stays cached, so repeated requests with an invalid key do not call the API again; API outages and 5xx/429 answers are never cached |
+| `AUTH_CACHE_MAX_SIZE` | `10000` | Max cached keys in the shared validation cache (stored as hashes; the limit is applied before an insert, so it can hold one additional entry); on overflow expired entries go first, then those expiring soonest, whether the key is valid or not |
 | `ENABLE_CONTROL_PLANE_ROUTES` | `false` | Enables model list/load/unload and server info/metrics routes; they accept any valid key without workspace scoping |
 | `INFERENCE_MAX_ACTIVE_MODELS` | `8` | Max concurrently loaded models (direct gateway); LRU drain-unload on overflow, `<=0` unbounded |
 | `INFERENCE_MEMORY_FREE_THRESHOLD` | `0` | Free-VRAM fraction below which loads evict LRU models first; `0` off |
@@ -190,7 +202,9 @@ models present in the `inference_models` cache (`INFERENCE_HOME/models-cache`),
 and cached foundation models.
 
 Authentication differs by surface: the `/v2/models` and `/v2/server` routes keep
-Bearer-token auth plus `ENABLE_CONTROL_PLANE_ROUTES` gating; other paths under
+Bearer-token auth plus `ENABLE_CONTROL_PLANE_ROUTES` gating, and their Bearer check
+answers 400 when the request also carries an `api_key` query parameter with a
+different value; other paths under
 `/v2/`, such as those of a project or workspace named `v2`, are legacy routes.
 Legacy routes instead take an API key
 from, in order, the `api_key` query parameter, the `Authorization: Bearer`
@@ -221,13 +235,13 @@ A few legacy behaviours are not (yet) available here:
   use, so `X-Model-Id` and the `/model/registry` row read `clip/<version>`;
   legacy loads a separate `clip/<version>:capabilities=image_embeddings`
   instance. The `roboflow_core/embedding_model@v1` Workflow block embeds
-  classifiers and the pretrained embedding models (DINOv2, SigLIP2), but
+  classifiers and the pretrained embedding models (DINOv2, DINOv3, SigLIP2), but
   not CLIP. Pretrained embedding models sent to another inference route are
   refused like any model of another task, not with legacy's 501 pointing to
   `/infer/embeddings`. On `/v2/models/infer` their `embed_images` answers
   `roboflow-image-embeddings-v1`, the vectors with the manager's
-  `embedding_info`. Until one is loaded, `/v2/models/interface` describes the
-  generic `embedding` task, including `embed_text`, which they lack. A loaded
+  `embedding_info`. `/v2/models/interface` lists only `embed_images` for
+  them, loaded or not. A loaded
   CLIP model also lists `embed_images_with_info`, the model-manager action
   `/infer/embeddings` uses; `/v2/models/infer` does not serve it.
 - With `SAM3_EXEC_MODE=local`, the default, the legacy and Workflows routes
@@ -244,6 +258,8 @@ A few legacy behaviours are not (yet) available here:
   `scripts/openapi_allowlist.txt`), `oriented-object-detection` models are not
   supported on `/{dataset_id}/{version_id}`, and the Oriented Object Detection
   workflow block (`run_oriented_object_detection`) answers 501.
+- `/infer/action_recognition` answers without `confidence_threshold` and
+  `per_class_confidence_thresholds`, which the legacy response carries.
 - Prediction visualization (`format=image`, `visualize_predictions`) uses the
   class colours the model manager reports, else the legacy default palette; the
   per-model colour mapping is not fetched from the Roboflow API.
