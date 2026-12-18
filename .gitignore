@@ -20,7 +20,6 @@ build/
 develop-eggs/
 dist/
 downloads/
-docker/vendor/tensorrt/
 eggs/
 .eggs/
 lib64/

@@ -12,14 +12,23 @@ from unittest import mock
 
 import numpy as np
 import pytest
+import requests
 
+from inference.core import roboflow_api
 from inference.core.env import LAMBDA
 from inference.core.version import __version__ as inference_version
-from inference.core.workflows.errors import ClientCausedStepExecutionError
+from inference.core.workflows.errors import (
+    ClientCausedStepExecutionError,
+    StepExecutionError,
+)
+from inference.models.vllm_proxy.errors import VLLMConnectionError, VLLMHTTPError
+from inference.models.vllm_proxy.vllm_client import VLLMClient
 from inference.usage_tracking import payload_helpers
+from inference.usage_tracking.collector import UsageCollector
 from inference.usage_tracking.decorator_helpers import (
     record_fixed_model_input_for_request,
     usage_billing_suppressed,
+    usage_failure_status,
 )
 from inference.usage_tracking.megapixel_buckets import (
     clear_measured_model_input,
@@ -1585,6 +1594,31 @@ def test_authenticated_opt_out_marks_request_workflow_and_model_rows_non_billabl
     assert outbound_service_secret.get() is None
 
 
+def test_opt_out_with_the_secondary_value_forwards_the_primary_value(
+    usage_collector_with_mocked_threads,
+    configured_service_secret,
+    monkeypatch,
+):
+    monkeypatch.setattr(roboflow_api, "ROBOFLOW_SERVICE_SECRET_SECONDARY", "n3w")
+    usage_collector = usage_collector_with_mocked_threads
+    seen = {}
+
+    @usage_collector(category="request")
+    def handler(
+        inference_request,
+        countinference=None,
+        service_secret=None,
+        api_key="test_key",
+    ):
+        seen["outbound_inside"] = outbound_service_secret.get()
+        return "ok"
+
+    handler(_FakeRequest(), countinference=False, service_secret="n3w")
+
+    assert seen["outbound_inside"] == configured_service_secret
+    assert outbound_service_secret.get() is None
+
+
 def test_async_authenticated_opt_out_marks_nested_call_non_billable_and_forwards_outbound_authority(
     usage_collector_with_mocked_threads,
     configured_service_secret,
@@ -2050,6 +2084,132 @@ def test_wrapped_remote_http_errors_are_partitioned_by_status_code(
     )
     assert (
         json.loads(usage[forbidden_key]["resource_details"])["error_status_code"] == 403
+    )
+
+
+def _vllm_client_with_mocked_session() -> VLLMClient:
+    client = VLLMClient(base_url="http://vllm-test:8000", request_timeout_s=5)
+    client._session = mock.MagicMock()
+    return client
+
+
+@pytest.mark.parametrize(
+    "transport_error, expected_status_code",
+    [
+        (requests.exceptions.ReadTimeout("read timed out"), 504),
+        (requests.exceptions.ConnectTimeout("connect timed out"), 504),
+        (requests.exceptions.ConnectionError("connection refused"), 503),
+    ],
+)
+def test_vllm_sidecar_connectivity_failure_records_error_status_code(
+    usage_collector_with_mocked_threads,
+    transport_error,
+    expected_status_code,
+):
+    usage_collector = usage_collector_with_mocked_threads
+    client = _vllm_client_with_mocked_session()
+    client._session.request.side_effect = transport_error
+
+    @usage_collector(category="model")
+    def test_func(api_key="test_key"):
+        return client.chat_completion(model="served-model", messages=[])
+
+    with pytest.raises(VLLMConnectionError):
+        test_func()
+
+    key = usage_key(
+        "model",
+        "unknown",
+        billable=True,
+        outcome="error",
+        error_type="VLLMConnectionError",
+        error_status_code=expected_status_code,
+    )
+    assert set(usage_collector._usage["test_key"]) == {key}
+    details = json.loads(usage_collector._usage["test_key"][key]["resource_details"])
+    assert details["error_type"] == "VLLMConnectionError"
+    assert details["error_status_code"] == expected_status_code
+    assert details["error"].startswith(
+        "VLLMConnectionError: Could not reach vLLM sidecar at "
+    )
+
+
+@pytest.mark.parametrize(
+    "transport_error, expected_status_code",
+    [
+        (requests.exceptions.ReadTimeout("read timed out"), 504),
+        (requests.exceptions.ConnectionError("connection refused"), 503),
+    ],
+)
+def test_vllm_sidecar_connectivity_failure_in_workflow_step_records_error_status_code(
+    usage_collector_with_mocked_threads,
+    transport_error,
+    expected_status_code,
+):
+    usage_collector = usage_collector_with_mocked_threads
+    client = _vllm_client_with_mocked_session()
+    client._session.request.side_effect = transport_error
+
+    @usage_collector(category="workflows")
+    def test_func(api_key="test_key"):
+        try:
+            return client.chat_completion(model="served-model", messages=[])
+        except VLLMConnectionError as error:
+            raise StepExecutionError(
+                block_id="vlm",
+                block_type="roboflow_core/qwen3_5vl@v1",
+                public_message="Error during execution of step: vlm.",
+                context="workflow_execution | step_execution",
+                inner_error=error,
+            ) from error
+
+    with pytest.raises(StepExecutionError):
+        test_func()
+
+    key = usage_key(
+        "workflows",
+        "unknown",
+        billable=True,
+        outcome="error",
+        error_type="VLLMConnectionError",
+        error_status_code=expected_status_code,
+    )
+    assert set(usage_collector._usage["test_key"]) == {key}
+    details = json.loads(usage_collector._usage["test_key"][key]["resource_details"])
+    assert details["error_type"] == "VLLMConnectionError"
+    assert details["error_status_code"] == expected_status_code
+
+
+def test_vllm_sidecar_http_error_keeps_recording_sidecar_status_code(
+    usage_collector_with_mocked_threads,
+):
+    usage_collector = usage_collector_with_mocked_threads
+    client = _vllm_client_with_mocked_session()
+    client._session.request.return_value = mock.MagicMock(
+        status_code=500, text="engine failure"
+    )
+
+    @usage_collector(category="model")
+    def test_func(api_key="test_key"):
+        return client.chat_completion(model="served-model", messages=[])
+
+    with pytest.raises(VLLMHTTPError):
+        test_func()
+
+    key = usage_key(
+        "model",
+        "unknown",
+        billable=True,
+        outcome="error",
+        error_type="VLLMHTTPError",
+        error_status_code=500,
+    )
+    assert set(usage_collector._usage["test_key"]) == {key}
+    details = json.loads(usage_collector._usage["test_key"][key]["resource_details"])
+    assert details["error_type"] == "VLLMHTTPError"
+    assert details["error_status_code"] == 500
+    assert details["error"] == (
+        "VLLMHTTPError: vLLM sidecar returned HTTP 500 for POST /v1/chat/completions"
     )
 
 
@@ -3118,3 +3278,38 @@ def test_push_usage_payloads_waits_for_payload_being_persisted(
     # then
     assert not pushed_early
     assert "fake" in offload_to_api.call_args.kwargs["payloads"][0]
+
+
+class _UpstreamUnavailableError(Exception):
+    status_code = 503
+
+
+def _server_error_status(error):
+    return None if isinstance(error, ValueError) else 500
+
+
+@pytest.mark.parametrize(
+    "error, expected_status_code",
+    [
+        (RuntimeError("out of memory"), 500),
+        (ValueError("bad input"), None),
+        (_UpstreamUnavailableError("down"), 503),
+    ],
+    ids=["server_error", "client_error", "own_status"],
+)
+def test_a_bound_failure_status_fills_in_only_a_missing_status(
+    error, expected_status_code
+):
+    token = usage_failure_status.set(_server_error_status)
+    try:
+        details = UsageCollector._exception_error_details(error)
+    finally:
+        usage_failure_status.reset(token)
+
+    assert details.get("error_status_code") == expected_status_code
+
+
+def test_an_error_without_a_status_has_none_unless_a_route_binds_one():
+    details = UsageCollector._exception_error_details(RuntimeError("out of memory"))
+
+    assert "error_status_code" not in details

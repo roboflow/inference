@@ -312,7 +312,7 @@ RUN /bin/make create_wheels_for_gpu_notebook && \
     python3 -m pip install --break-system-packages --no-cache-dir --no-deps \
         dist/inference_gpu*.whl && \
     python3 -m pip install --break-system-packages --no-cache-dir --find-links dist/ \
-        dist/roboflow_workflows*.whl \
+        "$(ls dist/roboflow_workflows*.whl)[databricks]" \
         dist/streamvision*.whl \
         dist/inference_cli*.whl \
         dist/inference_core*.whl \
@@ -498,5 +498,9 @@ ENV VERSION_CHECK_MODE=continuous \
     ENABLE_PROMETHEUS=True \
     TRITON_CACHE_DIR=/tmp/triton-cache \
     STREAM_API_PRELOADED_PROCESSES=2
+
+# orjson has unpatched vulnerabilities (meteorjson replaces it); fail the build if anything installed it.
+RUN --mount=type=bind,source=docker/scripts/verify_no_orjson.py,target=/tmp/verify_no_orjson.py,ro \
+    python3 /tmp/verify_no_orjson.py
 
 ENTRYPOINT ["/usr/local/bin/run_uvicorn.sh", "gpu_http:app"]

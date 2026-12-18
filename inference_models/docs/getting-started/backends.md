@@ -47,9 +47,6 @@ See [Understand Core Concepts](../how-to/understand-core-concepts.md) for more d
     
     # GPU with CUDA 11.8
     uv pip install "inference-models[torch-cu118]"
-    
-    # Jetson (JetPack 6, CUDA 12.6)
-    uv pip install "inference-models[torch-jp6-cu126]"
     ```
 
 === "pip"
@@ -68,9 +65,6 @@ See [Understand Core Concepts](../how-to/understand-core-concepts.md) for more d
     
     # GPU with CUDA 11.8
     pip install "inference-models[torch-cu118]"
-    
-    # Jetson (JetPack 6, CUDA 12.6)
-    pip install "inference-models[torch-jp6-cu126]"
     ```
 
 **Supported Models**: All PyTorch-based models (YOLOv8, RFDetr, SAM, Florence-2, etc.)
@@ -296,11 +290,7 @@ All GPU backends for maximum flexibility and performance.
 
 ### Edge/Embedded (Jetson)
 
-```bash
-uv pip install "inference-models[torch-jp6-cu126,onnx-cu12]"
-```
-
-Optimized for NVIDIA Jetson devices with JetPack 6.
+Use the [JetPack 6.2 installation instructions](installation.md#jetpack-62-on-orin-cuda-126) to select the CUDA wheels for Orin.
 
 ## Backend Selection Priority
 

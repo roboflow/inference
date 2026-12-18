@@ -6,27 +6,30 @@ import json
 import os
 import re
 import stat
+import tokenize
 from dataclasses import dataclass
 from typing import Any, Optional, Union
 from urllib.parse import urlparse
 
 import cv2
+import meteorjson
 import numpy as np
-import orjson
+import pybase64
 import requests
 import tldextract
 from fastapi import Request, Response
+from PIL import Image
+from pydantic import BaseModel
+
 from inference_model_manager.backends.decode import (
     decoded_dims,
     guard_decoder,
     jpeg_is_truncated,
     max_decoded_pixels,
+    opencv_image_dims,
     reset_exif_orientation,
 )
 from inference_models.errors import ModelInputError
-from PIL import Image
-from pydantic import BaseModel
-
 from inference_server import configuration
 from inference_server.auth import extract_bearer
 from inference_server.configuration import (
@@ -40,6 +43,8 @@ from inference_server.framework.input_parsers.image_limits import too_many_image
 from inference_server.framework.input_parsers.url_fetch import (
     URL_FETCH_MAX_BYTES,
     DestinationPolicy,
+    _normalise_host,
+    _normalised_hosts,
     fetch_images_from_urls,
 )
 from inference_server.legacy.errors import (
@@ -51,7 +56,7 @@ from inference_server.legacy.errors import (
 
 _NPY_MAGIC = b"\x93NUMPY"
 _FILE_CHUNK_BYTES = 64 * 1024
-_BASE64_DATA_TYPE_PATTERN = re.compile(rb"^data:image/[a-zA-Z]+;base64,")
+_BASE64_DATA_TYPE_PATTERN = re.compile(rb"^data:image/[a-z]+;base64,")
 _IMAGE_ERROR = "Could not load valid image from request."
 _IMAGE_LOAD_ERROR_PREFIX = "Could not load input image. Cause: "
 _UNKNOWN_IMAGE_TYPE_ERROR = "Image declaration contains not recognised image type."
@@ -110,15 +115,73 @@ class ImagePayload:
 def resolve_api_key(
     request: Request, query_value: Optional[str], body_value: Optional[str]
 ) -> Optional[str]:
-    if query_value:
+    if query_value is not None:
         return query_value
     if configuration.ALLOW_API_KEY_FROM_HEADERS:
         header_value = extract_bearer(request.headers.get("authorization", ""))
         if header_value:
             return header_value
-    if body_value:
+    if body_value is not None:
         return body_value
     return DEFAULT_API_KEY
+
+
+def resolve_core_model_api_key(
+    request: Request, body_value: Optional[str]
+) -> Optional[str]:
+    """Resolve the API key of a core model route like the legacy server.
+
+    An empty ``api_key`` query parameter leaves the body value as it is, None
+    included, without consulting the ``Authorization`` header or the server's
+    key; any other query value resolves like ``resolve_api_key``.
+
+    Args:
+        request: Request of the core model route.
+        body_value: ``api_key`` of the request body.
+
+    Returns:
+        The key the request looks the model up and runs with.
+    """
+    query_value = request.query_params.get("api_key")
+    if query_value == "":
+        return body_value
+
+    api_key = resolve_api_key(request, query_value, body_value)
+
+    return api_key
+
+
+def load_api_key_for(api_key: Optional[str]) -> Optional[str]:
+    """Name the key a model is loaded with like the legacy model adapters.
+
+    Args:
+        api_key: Key the request looks the model up with.
+
+    Returns:
+        ``api_key``, or the server's key when ``api_key`` is empty or None.
+    """
+    load_api_key = api_key or DEFAULT_API_KEY
+
+    return load_api_key
+
+
+def usage_api_key_for(request: Request, api_key: Optional[str]) -> Optional[str]:
+    """Name the key a request's usage is attributed to like the legacy server.
+
+    Args:
+        request: Request the usage belongs to.
+        api_key: Key the request runs with.
+
+    Returns:
+        ``api_key`` when it is not empty, otherwise the ``Authorization``
+        header key when headers may carry keys, otherwise ``api_key``.
+    """
+    if api_key or not configuration.ALLOW_API_KEY_FROM_HEADERS:
+        return api_key
+
+    header_value = extract_bearer(request.headers.get("authorization", ""))
+
+    return header_value or api_key
 
 
 def image_load_error(
@@ -133,14 +196,26 @@ def image_dims(
 ) -> tuple[int, int]:
     if data[:6] == _NPY_MAGIC:
         buffer = io.BytesIO(data)
-        version = np.lib.format.read_magic(buffer)
-        if version == (1, 0):
-            shape, _, _ = np.lib.format.read_array_header_1_0(buffer)
-        else:
-            shape, _, _ = np.lib.format.read_array_header_2_0(buffer)
-        if len(shape) < 2:
+        try:
+            version = np.lib.format.read_magic(buffer)
+            if version == (1, 0):
+                shape, _, _ = np.lib.format.read_array_header_1_0(buffer)
+            else:
+                shape, _, _ = np.lib.format.read_array_header_2_0(buffer)
+        except (ValueError, TypeError, tokenize.TokenError) as error:
+            raise image_load_error(not_image_message) from error
+        if len(shape) < 2 or min(shape[:2]) <= 0:
             raise image_load_error(not_image_message)
         return int(shape[1]), int(shape[0])
+    try:
+        opencv_dims = opencv_image_dims(data)
+    except ValueError as error:
+        raise image_load_error(not_image_message) from error
+    if opencv_dims is not None:
+        width, height = opencv_dims
+        if Image.MAX_IMAGE_PIXELS and width * height > 2 * Image.MAX_IMAGE_PIXELS:
+            raise image_load_error(not_image_message)
+        return width, height
     try:
         with Image.open(io.BytesIO(data)) as image:
             width, height = image.size
@@ -306,10 +381,10 @@ def orjson_response(
     else:
         content = _dump_model(obj, keep_parent_id)
     return Response(
-        content=orjson.dumps(
+        content=meteorjson.dumps(
             content,
             default=_orjson_default,
-            option=orjson.OPT_NON_STR_KEYS | orjson.OPT_SERIALIZE_NUMPY,
+            option=meteorjson.OPT_NON_STR_KEYS | meteorjson.OPT_SERIALIZE_NUMPY,
         ),
         media_type="application/json",
     )
@@ -387,6 +462,11 @@ def _imdecode_as_stored(data: bytes) -> np.ndarray:
     )
     if image is None:
         raise image_load_error(_MALFORMED_BASE64_ERROR)
+    opencv_dims = opencv_image_dims(data)
+    if opencv_dims is not None and image.shape[1::-1] != opencv_dims:
+        raise image_load_error(_MALFORMED_BASE64_ERROR)
+    if image.ndim == 2:
+        image = cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
     return image
 
 
@@ -404,9 +484,28 @@ def _numpy_object_payload(value: Any, *, ndarray_ok: bool) -> ImagePayload:
     width, height = int(value.shape[1]), int(value.shape[0])
     if ndarray_ok:
         return ImagePayload(value, width, height)
-    buffer = io.BytesIO()
-    np.save(buffer, np.ascontiguousarray(value), allow_pickle=False)
-    return ImagePayload(buffer.getvalue(), width, height)
+    if value.dtype != np.uint8 or value.flags.c_contiguous:
+        buffer = io.BytesIO()
+        np.save(buffer, np.ascontiguousarray(value), allow_pickle=False)
+        return ImagePayload(buffer.getvalue(), width, height)
+    return ImagePayload(_npy_bytes(value), width, height)
+
+
+def _npy_bytes(value: np.ndarray) -> bytes:
+    header = io.BytesIO()
+    np.lib.format.write_array_header_1_0(
+        header,
+        {
+            "descr": np.lib.format.dtype_to_descr(value.dtype),
+            "fortran_order": False,
+            "shape": value.shape,
+        },
+    )
+    header_size = header.tell()
+    out = np.empty(header_size + value.nbytes, dtype=np.uint8)
+    out[:header_size] = np.frombuffer(header.getbuffer(), dtype=np.uint8)
+    out[header_size:].view(value.dtype).reshape(value.shape)[...] = value
+    return out.tobytes()
 
 
 def _local_file_payload(value: Any, *, budget: dict) -> ImagePayload:
@@ -457,6 +556,14 @@ def _decoded_image_payload(data: bytes) -> ImagePayload:
     ceilings = [
         ceiling for ceiling in (max_decoded_pixels(), Image.MAX_IMAGE_PIXELS) if ceiling
     ]
+    opencv_dims = opencv_image_dims(data)
+    if opencv_dims is not None:
+        width, height = opencv_dims
+        if ceilings and width * height > min(ceilings):
+            raise ValueError("image exceeds the decoded pixel ceiling")
+        _decode_as_stored(data)
+
+        return ImagePayload(data, width, height)
     with Image.open(io.BytesIO(data)) as image:
         if ceilings and image.width * image.height > min(ceilings):
             raise ValueError("image exceeds the decoded pixel ceiling")
@@ -500,6 +607,30 @@ def _buffer_bytes(value: Any) -> bytes:
     return data
 
 
+def _b64decode_lenient(encoded: bytes | memoryview) -> bytes:
+    """Decode base64 exactly as ``base64.b64decode(validate=False)`` does.
+
+    Well-formed input takes the strict pybase64 fast path. Anything it
+    rejects (whitespace, stray characters, padding inside the payload) is
+    decoded by the standard library, because pybase64's lenient mode treats
+    padding inside the payload differently from it, and the result depends on
+    the Python and pybase64 versions.
+
+    Raises:
+        InputImageLoadError: When the payload is not valid base64.
+    """
+    try:
+        return pybase64.b64decode(encoded, validate=True)
+    except ValueError:
+        pass
+    try:
+        data = base64.b64decode(encoded, validate=False)
+    except Exception as error:
+        raise image_load_error(_MALFORMED_BASE64_ERROR) from error
+
+    return data
+
+
 def _decode_base64(value: Any) -> bytes:
     if isinstance(value, (bytes, bytearray, memoryview)):
         encoded = bytes(value)
@@ -511,11 +642,13 @@ def _decode_base64(value: Any) -> bytes:
         encoded = value.encode("utf-8")
     else:
         raise image_load_error(_MALFORMED_BASE64_ERROR)
-    encoded = _BASE64_DATA_TYPE_PATTERN.sub(b"", encoded)
-    try:
-        data = base64.b64decode(encoded, validate=False)
-    except Exception as error:
-        raise image_load_error(_MALFORMED_BASE64_ERROR) from error
+    if not encoded.isascii():
+        raise image_load_error(_MALFORMED_BASE64_ERROR)
+
+    prefix = _BASE64_DATA_TYPE_PATTERN.match(encoded)
+    if prefix is not None:
+        encoded = memoryview(encoded)[prefix.end() :]
+    data = _b64decode_lenient(encoded)
     if not data:
         raise image_load_error(_EMPTY_PAYLOAD_ERROR)
     return data
@@ -549,11 +682,14 @@ def _check_url(url: str) -> tuple[Optional[str], Optional[Response]]:
     destination = ".".join(chunk for chunk in chunks if chunk)
     if destination.startswith("[") and destination.endswith("]"):
         destination = destination[1:-1]
+    destination = _normalise_host(destination)
+    if destination is None:
+        return None, _url_refusal(400, _URL_INVALID_ERROR)
     allowed = configuration.WHITELISTED_DESTINATIONS_FOR_URL_INPUT
-    if allowed is not None and destination not in allowed:
+    if allowed is not None and destination not in _normalised_hosts(allowed):
         return None, _url_refusal(403, _URL_WHITELIST_ERROR)
     blocked = configuration.BLACKLISTED_DESTINATIONS_FOR_URL_INPUT
-    if blocked is not None and destination in blocked:
+    if blocked is not None and destination in _normalised_hosts(blocked):
         return None, _url_refusal(403, _URL_BLACKLIST_ERROR)
 
     return prepared_url, None
@@ -575,6 +711,8 @@ def _url_fetch_error(response: Response) -> LegacyHTTPError:
         return _url_input_refused_error()
     if error_code == "URL_DESTINATION_FORBIDDEN":
         return image_load_error(_URL_DESTINATION_ERROR)
+    if error_code == "INVALID_URL":
+        return image_load_error(_URL_INVALID_ERROR)
     if error_code in ("URL_FETCH_FAILED", "URL_FETCH_TIMEOUT"):
         return image_load_error(_URL_FETCH_ERROR)
     return _error_from_response(response)

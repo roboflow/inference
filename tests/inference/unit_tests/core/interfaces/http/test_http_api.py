@@ -239,6 +239,43 @@ def _build_dedicated_deployment_interface(
     return interface, model_manager, workspace_lookup_mock
 
 
+def test_owlv2_text_request_loads_the_workspace_model(monkeypatch):
+    from inference.models.owlv2.owlv2_inference_models import (
+        InferenceModelsOwlV2Adapter,
+    )
+
+    monkeypatch.setattr(http_api, "CORE_MODELS_ENABLED", True)
+    monkeypatch.setattr(http_api, "CORE_MODEL_OWLV2_ENABLED", True)
+    monkeypatch.setattr(http_api, "USE_INFERENCE_MODELS", True)
+    interface, manager, _, _ = _build_serverless_interface(
+        monkeypatch,
+        ServerlessUsageCheckResponse(
+            status_code=200, workspace_id="workspace", under_cap=True
+        ),
+    )
+    manager.__getitem__.return_value = MagicMock(spec=InferenceModelsOwlV2Adapter)
+    manager.infer_from_request_sync.return_value = {
+        "image": {"width": 3, "height": 2},
+        "predictions": [],
+    }
+    model_id = "workspace/uploaded-detector"
+    with TestClient(interface.app) as client:
+        response = client.post(
+            "/owlv2/infer?api_key=workspace-key",
+            json={
+                "model_id": model_id,
+                "text": ["bus"],
+                "image": {"type": "url", "value": "https://example.com/street.jpg"},
+            },
+        )
+
+    assert response.status_code == 200, response.text
+    assert manager.add_model.call_args.args == (model_id, "workspace-key")
+    loaded_id, request = manager.infer_from_request_sync.call_args.args
+    assert loaded_id == model_id
+    assert request.text == ["bus"]
+
+
 def test_serverless_registers_sam3_routes_when_model_flags_are_enabled(
     monkeypatch,
 ) -> None:
@@ -258,6 +295,212 @@ def test_serverless_registers_sam3_routes_when_model_flags_are_enabled(
     paths = _route_paths(interface)
     assert "/sam3/embed_image" in paths
     assert "/sam3_3d/infer" in paths
+
+
+def _make_embedding_request() -> dict:
+    return {
+        "model_id": "resnet18",
+        "image": {"type": "url", "value": "https://example.com/test.jpg"},
+    }
+
+
+def _build_serverless_embeddings_interface(monkeypatch, usage_check_result):
+    import inference.core.interfaces.http.http_api as http_api
+
+    monkeypatch.setattr(http_api, "SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED", True)
+    built = _build_serverless_interface(
+        monkeypatch=monkeypatch, usage_check_result=usage_check_result
+    )
+
+    return built
+
+
+def test_serverless_embeddings_flag_opens_no_other_gated_infer_route(
+    monkeypatch,
+) -> None:
+    interface, _, _, _ = _build_serverless_embeddings_interface(
+        monkeypatch=monkeypatch,
+        usage_check_result=ServerlessUsageCheckResponse(
+            status_code=200,
+            workspace_id="rf-inference-benchmark",
+            under_cap=True,
+        ),
+    )
+
+    paths = _route_paths(interface)
+    assert "/infer/embeddings" in paths
+    assert (
+        not {
+            "/infer/object_detection",
+            "/infer/instance_segmentation",
+            "/infer/semantic_segmentation",
+            "/infer/classification",
+            "/infer/keypoints_detection",
+        }
+        & paths
+    )
+
+
+def test_lambda_does_not_register_the_embeddings_route(monkeypatch) -> None:
+    import inference.core.interfaces.http.http_api as http_api
+
+    monkeypatch.setattr(http_api, "InferenceInstrumentator", _DummyInstrumentator)
+    monkeypatch.setattr(http_api, "LAMBDA", True)
+    monkeypatch.setattr(http_api, "GCP_SERVERLESS", False)
+    monkeypatch.setattr(http_api, "SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED", True)
+    model_manager = MagicMock()
+    model_manager.pingback = None
+    model_manager.num_errors = 0
+
+    interface = http_api.HttpInterface(model_manager=model_manager)
+
+    assert "/infer/embeddings" not in _route_paths(interface)
+
+
+def test_serverless_embeddings_route_beats_the_legacy_model_route(monkeypatch) -> None:
+    interface, model_manager, usage_check_mock, _ = (
+        _build_serverless_embeddings_interface(
+            monkeypatch=monkeypatch,
+            usage_check_result=ServerlessUsageCheckResponse(
+                status_code=200,
+                workspace_id="rf-inference-benchmark",
+                under_cap=True,
+            ),
+        )
+    )
+    assert "/{dataset_id}/{version_id:str}" in _route_paths(interface)
+
+    with TestClient(interface.app) as client:
+        response = client.post(
+            "/infer/embeddings",
+            params={"api_key": "query-api-key"},
+            json=_make_embedding_request(),
+        )
+
+    assert response.status_code == 200, response.text
+    usage_check_mock.assert_awaited_once()
+    model_manager.add_model.assert_called_once()
+    assert model_manager.add_model.call_args.kwargs["required_capabilities"] == [
+        "image_embeddings"
+    ]
+    assert (
+        model_manager.infer_from_request_sync.call_args.args[0]
+        == "resnet18:capabilities=image_embeddings"
+    )
+
+
+def test_serverless_embeddings_route_rejects_an_empty_image_list(monkeypatch) -> None:
+    interface, model_manager, _, _ = _build_serverless_embeddings_interface(
+        monkeypatch=monkeypatch,
+        usage_check_result=ServerlessUsageCheckResponse(
+            status_code=200,
+            workspace_id="rf-inference-benchmark",
+            under_cap=True,
+        ),
+    )
+
+    with TestClient(interface.app) as client:
+        response = client.post(
+            "/infer/embeddings",
+            params={"api_key": "query-api-key"},
+            json={"model_id": "resnet18", "image": []},
+        )
+
+    assert response.status_code == 422
+    assert "At least one image is required" in response.text
+    model_manager.add_model.assert_not_called()
+
+
+def test_serverless_embeddings_route_refuses_a_list_above_the_limit(
+    monkeypatch,
+) -> None:
+    import inference.core.interfaces.http.http_api as http_api
+
+    interface, model_manager, _, _ = _build_serverless_embeddings_interface(
+        monkeypatch=monkeypatch,
+        usage_check_result=ServerlessUsageCheckResponse(
+            status_code=200,
+            workspace_id="rf-inference-benchmark",
+            under_cap=True,
+        ),
+    )
+    monkeypatch.setattr(http_api, "SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE", 2)
+    image = _make_embedding_request()["image"]
+
+    with TestClient(interface.app) as client:
+        response = client.post(
+            "/infer/embeddings",
+            params={"api_key": "query-api-key"},
+            json={"model_id": "resnet18", "image": [image] * 3},
+        )
+
+    assert response.status_code == 413
+    assert response.json() == {
+        "message": "The maximum number of images that can be embedded at once is 2"
+    }
+    model_manager.add_model.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "gcp_serverless, max_batch_size, image_count",
+    [(True, 2, 2), (False, 2, 3), (True, 0, 9)],
+    ids=["at_the_limit", "above_the_limit_off_serverless", "no_limit_set"],
+)
+def test_embeddings_route_runs_a_list_no_limit_refuses(
+    monkeypatch, gcp_serverless, max_batch_size, image_count
+) -> None:
+    import inference.core.interfaces.http.http_api as http_api
+
+    interface, model_manager, _, _ = _build_serverless_embeddings_interface(
+        monkeypatch=monkeypatch,
+        usage_check_result=ServerlessUsageCheckResponse(
+            status_code=200,
+            workspace_id="rf-inference-benchmark",
+            under_cap=True,
+        ),
+    )
+    monkeypatch.setattr(http_api, "GCP_SERVERLESS", gcp_serverless)
+    monkeypatch.setattr(
+        http_api, "SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE", max_batch_size
+    )
+    image = _make_embedding_request()["image"]
+
+    with TestClient(interface.app) as client:
+        response = client.post(
+            "/infer/embeddings",
+            params={"api_key": "query-api-key"},
+            json={"model_id": "resnet18", "image": [image] * image_count},
+        )
+
+    assert response.status_code == 200, response.text
+    model_manager.infer_from_request_sync.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "request_kwargs",
+    [
+        {},
+        {"params": {"api_key": "query-api-key"}},
+        {"headers": {"Authorization": "Bearer header-api-key"}},
+    ],
+    ids=["no_key", "query_key", "header_key"],
+)
+def test_serverless_embeddings_route_refuses_a_key_without_serverless_access(
+    monkeypatch, request_kwargs
+) -> None:
+    interface, model_manager, _, _ = _build_serverless_embeddings_interface(
+        monkeypatch=monkeypatch,
+        usage_check_result=ServerlessUsageCheckResponse(status_code=401),
+    )
+
+    with TestClient(interface.app) as client:
+        response = client.post(
+            "/infer/embeddings", json=_make_embedding_request(), **request_kwargs
+        )
+
+    assert response.status_code == 401
+    model_manager.add_model.assert_not_called()
+    model_manager.infer_from_request_sync.assert_not_called()
 
 
 def test_serverless_sam3_3d_route_only_depends_on_sam3_3d_flag(
@@ -2467,3 +2710,58 @@ def test_instance_segmentation_routes_forward_mask_resolution_opt_in(
     assert request.allow_reduced_mask_resolution is (opt_in is True)
     assert request.mask_decode_mode == "tradeoff"
     assert request.tradeoff_factor == 0.25
+
+
+@pytest.mark.parametrize("failure_site", ["add_model", "pin_model"])
+@pytest.mark.parametrize(
+    "reason_template",
+    [
+        "API key {key} does not have access to model florence-2-base",
+        'weights request failed: {{"Authorization": "Bearer {key}"}}',
+    ],
+)
+def test_preload_errors_redact_credentials_from_logs_and_state(
+    monkeypatch, failure_site, reason_template
+) -> None:
+    key = "sentinel-private-preload-key"
+    monkeypatch.setattr(http_api, "InferenceInstrumentator", _DummyInstrumentator)
+    monkeypatch.setattr(
+        http_api.usage_collector, "async_push_usage_payloads", AsyncMock()
+    )
+    monkeypatch.setattr(http_api, "DEDICATED_DEPLOYMENT_WORKSPACE_URL", None)
+    monkeypatch.setattr(http_api, "GCP_SERVERLESS", False)
+    monkeypatch.setattr(http_api, "PRELOAD_MODELS", ["florence-2-base"])
+    monkeypatch.setattr(http_api, "PINNED_MODELS", ["florence-2-base"])
+    monkeypatch.setattr(http_api, "PRELOAD_API_KEY", key)
+    log = MagicMock()
+    monkeypatch.setattr(http_api.logger, "error", log)
+    states = []
+
+    class ImmediateThread:
+        def __init__(self, target, args, daemon):
+            self.target = target
+            self.args = args
+            states.append(args[0])
+
+        def start(self):
+            self.target(*self.args)
+
+    monkeypatch.setattr(http_api, "Thread", ImmediateThread)
+    manager = MagicMock()
+    manager.pingback = None
+    manager.num_errors = 0
+    getattr(manager, failure_site).side_effect = RuntimeError(
+        reason_template.format(key=key)
+    )
+    interface = http_api.HttpInterface(model_manager=manager)
+
+    with TestClient(interface.app) as client:
+        assert client.get("/readiness").status_code == 200
+
+    assert log.call_count == 1
+    assert key not in str(log.call_args_list)
+    assert "[REDACTED]" in str(log.call_args_list)
+    assert "florence-2-base" in str(log.call_args_list)
+    assert states[0].initialization_errors == [
+        ("florence-2-base", reason_template.format(key="[REDACTED]"))
+    ]

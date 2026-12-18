@@ -154,7 +154,7 @@ class ModelManager:
                 service_secret=service_secret,
             ):
                 raise RoboflowAPINotAuthorizedError(
-                    f"API key {api_key} does not have access to model {model_id}"
+                    f"API key does not have access to model {model_id}"
                 )
 
         logger.debug(
@@ -184,6 +184,7 @@ class ModelManager:
                     f"ModelManager - model with model_id={resolved_identifier} is already loaded."
                 )
                 return
+            model_build_started = False
             try:
                 with start_span("model.load", {"model.id": resolved_identifier}):
                     logger.debug("ModelManager - model initialisation...")
@@ -199,7 +200,9 @@ class ModelManager:
                         model_class, "infer_embeddings_from_request"
                     ):
                         raise ModelDeploymentNotSupportedError(
-                            "Image embeddings require a ResNet, ViT or DINOv3 classifier."
+                            "Image embeddings require a ResNet, ConvNeXt, ViT or "
+                            "DINOv3 classifier, or a pretrained embedding model "
+                            "(CLIP, DINOv2, DINOv3, SigLIP2)."
                         )
 
                     extra_init_kwargs = {}
@@ -216,6 +219,7 @@ class ModelManager:
                         extra_init_kwargs["content_addressed_artifact_cache"] = (
                             self.content_addressed_artifact_cache
                         )
+                    model_build_started = True
                     model = model_class(
                         model_id=model_id,
                         api_key=api_key,
@@ -223,6 +227,9 @@ class ModelManager:
                         service_secret=service_secret,
                         **extra_init_kwargs,
                     )
+                    # Legacy HF loaders do not hold the shared dtype lock. A
+                    # manager-wide reset could overwrite another load's active
+                    # dtype; keep the reset in the AutoModel loading path.
                     bind_usage_model_descriptor(
                         model, model_id, resolved_identifier, model_id_alias
                     )
@@ -271,6 +278,14 @@ class ModelManager:
             except Exception as error:
                 record_error(error)
                 self._dispose_model_lock(model_id=resolved_identifier)
+                if model_build_started:
+                    # A failed model build never reaches remove_model(), so
+                    # hand the blocks that the CUDA caching allocator keeps
+                    # back to the driver here. The loader has already dropped
+                    # the failed model, so no garbage collection is needed.
+                    # Skipped when the failure came before model_class(...)
+                    # was called. A no-op unless USE_INFERENCE_MODELS is set.
+                    try_releasing_cuda_memory()
                 raise error
 
     def load_action_recognition_model(

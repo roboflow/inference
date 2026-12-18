@@ -3,7 +3,14 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Annotated, Dict, List, Literal, Optional, Set, Tuple, Union
 
-from pydantic import BaseModel, BeforeValidator, Field, ValidationError, model_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    Field,
+    StrictBool,
+    ValidationError,
+    model_validator,
+)
 
 from inference_models.errors import (
     CorruptedModelPackageError,
@@ -346,6 +353,12 @@ class ClassNameRemoval(BaseModel):
     class_name: str
 
 
+class OrientedBoxesConfig(BaseModel):
+    """Oriented-box semantics frozen with the package at training time."""
+
+    class_heading: Dict[str, StrictBool]
+
+
 class InferenceConfig(BaseModel):
     image_pre_processing: Annotated[ImagePreProcessing, ImagePreProcessingValidator] = (
         Field(default_factory=lambda: ImagePreProcessing())
@@ -361,6 +374,7 @@ class InferenceConfig(BaseModel):
     class_names_operations: Optional[
         List[Annotated[Union[ClassNameRemoval], Field(discriminator="type")]]
     ] = Field(default=None)
+    oriented_boxes: Optional[OrientedBoxesConfig] = Field(default=None)
 
 
 def parse_inference_config(

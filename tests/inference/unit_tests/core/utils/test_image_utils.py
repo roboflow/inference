@@ -1,3 +1,4 @@
+import base64
 import io
 import pickle
 import socket
@@ -439,6 +440,14 @@ def test_load_image_from_numpy_str_when_string_given() -> None:
 
 
 @mock.patch.object(image_utils, "ALLOW_NUMPY_INPUT", True)
+def test_load_image_with_inferred_non_ascii_input_when_numpy_allowed() -> None:
+    with pytest.raises(InputFormatInferenceFailed) as error:
+        load_image(value="invalid-猫")
+
+    assert "invalid-猫" not in error.value.get_public_error_details()
+
+
+@mock.patch.object(image_utils, "ALLOW_NUMPY_INPUT", True)
 def test_load_image_from_numpy_str_when_non_object_bytes_given() -> None:
     # when
     with pytest.raises(InvalidNumpyInput):
@@ -568,6 +577,48 @@ def test_load_image_base64_when_invalid_bytes_given() -> None:
     # when
     with pytest.raises(InputImageLoadError):
         _ = load_image_base64(value=b"some")
+
+
+@pytest.mark.parametrize("payload", ["invalid-猫", "invalid-猫".encode("utf-8")])
+def test_load_image_base64_rejects_non_ascii_payload(payload) -> None:
+    with pytest.raises(InputImageLoadError) as error:
+        load_image_base64(value=payload)
+
+    assert error.value.get_public_error_details() == "Malformed base64 input image."
+
+
+@pytest.mark.parametrize(
+    "depth, tuple_type", [(2, b"GRAYSCALE_ALPHA"), (4, b"RGB_ALPHA")]
+)
+def test_load_image_base64_reads_alpha_pam_without_uninitialised_pixels(
+    depth: int, tuple_type: bytes
+) -> None:
+    """An alpha-channel PAM decodes to every pixel of the image.
+
+    OpenCV's IMREAD_COLOR leaves part of such an image uninitialised, which
+    would hand arbitrary process memory to the model; the loader reads it with
+    IMREAD_UNCHANGED, so the result is the same image without its alpha channel.
+    """
+    rng = np.random.default_rng(7)
+    colour = rng.integers(0, 256, (10, 20, depth - 1), dtype=np.uint8)
+    alpha = rng.integers(0, 256, (10, 20, 1), dtype=np.uint8)
+    header = b"P7\nWIDTH 20\nHEIGHT 10\nDEPTH %d\nMAXVAL 255\nTUPLTYPE %s\nENDHDR\n"
+    with_alpha = header % (depth, tuple_type) + np.dstack((colour, alpha)).tobytes()
+    without_alpha = (
+        header
+        % (
+            depth - 1,
+            b"GRAYSCALE" if depth == 2 else b"RGB",
+        )
+        + np.ascontiguousarray(colour).tobytes()
+    )
+    expected = cv2.imdecode(np.frombuffer(without_alpha, np.uint8), cv2.IMREAD_COLOR)
+
+    result = load_image_base64(value=base64.b64encode(with_alpha).decode())
+
+    assert result.shape == (10, 20, 3)
+    assert result.dtype == np.uint8
+    assert np.array_equal(result, expected)
 
 
 def test_load_image_with_inferred_type_when_value_is_np_array(

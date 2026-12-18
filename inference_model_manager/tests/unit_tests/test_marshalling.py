@@ -1,4 +1,7 @@
+import dataclasses
+
 import numpy as np
+import torch
 
 from inference_model_manager.errors import INPUT_ERROR_PREFIX
 from inference_model_manager.marshalling import (
@@ -165,3 +168,32 @@ def test_wire_marshal_result_mismatched_result_uses_retry():
 
     assert calls == [0, 1]
     assert results == ["single-0", "single-1"]
+
+
+@dataclasses.dataclass(frozen=True)
+class _FrozenEmbeddings:
+    image_hash: str
+    state: object
+
+
+def test_tensors_to_numpy_does_not_mutate_a_frozen_dataclass_input():
+    original_state = {"feature": torch.arange(4, dtype=torch.float32)}
+    source = _FrozenEmbeddings(image_hash="h", state=original_state)
+
+    converted = tensors_to_numpy(source)
+
+    assert converted is not source
+    assert source.state is original_state
+    assert isinstance(source.state["feature"], torch.Tensor)
+    assert isinstance(converted.state["feature"], np.ndarray)
+    assert converted.state["feature"].tolist() == [0.0, 1.0, 2.0, 3.0]
+    assert converted.image_hash == "h"
+
+
+def test_tensors_to_numpy_does_not_mutate_a_nested_dataclass_in_a_list():
+    source = _FrozenEmbeddings(image_hash="h", state=torch.ones(2))
+
+    converted = tensors_to_numpy([source])
+
+    assert isinstance(source.state, torch.Tensor)
+    assert isinstance(converted[0].state, np.ndarray)

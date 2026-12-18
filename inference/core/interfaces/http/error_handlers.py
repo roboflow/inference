@@ -1,4 +1,5 @@
 from functools import wraps
+from typing import Optional
 
 from fastapi import HTTPException
 from starlette.responses import JSONResponse
@@ -83,6 +84,10 @@ from inference.core.workflows.execution_engine.v1.inner_workflow.errors import (
     InnerWorkflowParameterBindingsError,
     InnerWorkflowTotalCountError,
 )
+from inference.models.vllm_proxy.errors import (
+    VLLM_TIMEOUT_STATUS_CODE,
+    VLLMConnectionError,
+)
 from inference_models.errors import (
     EnvironmentConfigurationError,
     FileHashSumMissmatch,
@@ -128,6 +133,24 @@ def _build_model_retrieval_error_response(
     )
 
 
+VLLM_TIMEOUT_MESSAGE = "Timed out waiting for the model serving backend."
+VLLM_UNAVAILABLE_MESSAGE = (
+    "Model serving backend is temporarily unavailable - retry request."
+)
+
+
+def _build_vllm_connection_error_response(
+    error: VLLMConnectionError,
+) -> JSONResponse:
+    """Answer with the status the error carries, as usage tracking records it."""
+    message = (
+        VLLM_TIMEOUT_MESSAGE
+        if error.status_code == VLLM_TIMEOUT_STATUS_CODE
+        else VLLM_UNAVAILABLE_MESSAGE
+    )
+    return JSONResponse(status_code=error.status_code, content={"message": message})
+
+
 def _build_execution_error_response(
     error: "DynamicBlockCodeError | StepExecutionError",
 ) -> "WorkflowErrorResponse":
@@ -167,6 +190,26 @@ def _build_execution_error_response(
         ),
         python_blocks_debug_traces=getattr(error, "python_blocks_debug_traces", None),
     )
+
+
+def model_call_server_error_status(error: BaseException) -> Optional[int]:
+    """Status of the server error a route answers a failed model call with.
+
+    A model call fails on its input when an image cannot be loaded or is too
+    large, or when the model rejects it, and ``with_route_exceptions`` answers
+    those with a 4xx. It answers any other error of a model call with a 5xx,
+    reported here as 500.
+
+    Args:
+        error: What the model call raised.
+
+    Returns:
+        500 for a server error, or None for an error of the caller's input.
+    """
+    if isinstance(error, (InputImageLoadError, ModelInputError, PayloadTooLargeError)):
+        return None
+
+    return 500
 
 
 def with_route_exceptions(route):
@@ -639,6 +682,9 @@ def with_route_exceptions(route):
                     **error.get_structured_public_error_details(),
                 },
             )
+        except VLLMConnectionError as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = _build_vllm_connection_error_response(error)
         except HTTPException:
             raise
         except Exception as error:
@@ -1119,6 +1165,9 @@ def with_route_exceptions_async(route):
                     **error.get_structured_public_error_details(),
                 },
             )
+        except VLLMConnectionError as error:
+            logger.exception("%s: %s", type(error).__name__, error)
+            resp = _build_vllm_connection_error_response(error)
         except HTTPException:
             raise
         except Exception as error:

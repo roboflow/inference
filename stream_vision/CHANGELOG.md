@@ -4,6 +4,131 @@ This is the canonical changelog for the `streamvision` package.
 
 ## Unreleased
 
+## `0.2.4`
+
+### Changed
+
+- The `workflows` extra requires `roboflow-workflows>=0.8.1`. No code change since `0.2.3`.
+
+## `0.2.3`
+
+### Changed
+
+- The `webrtc` extra pins `meteorjson==3.13.0` instead of the range `>=3.13.0,<4.0.0`, so a later version of the fork is not installed without a reviewed version bump.
+- A workflow `InferencePipeline` asks the Execution Engine to run a wave of one step on the
+  pipeline's inference thread (`ExecutionEngine.init(run_single_step_waves_inline=True)`)
+  instead of submitting the step to the engine pool and waiting for it. The engine pool
+  belongs to one pipeline and the pipeline runs one frame, or one batch of frames, at a
+  time, so a linear workflow saves two thread hand-offs per step of every frame. Workflow
+  results are unchanged. A block in a one-step wave runs on the inference thread, so raw
+  `threading.local` state it sets lands there. Waves of two or more steps still run on the
+  engine pool (`execution_engine_thread_pool_workers`). With a `roboflow-workflows` that
+  has no `run_single_step_waves_inline` parameter, nothing changes.
+
+## `0.2.2`
+
+### Added
+
+- Python 3.14 support: `requires-python` is now `>=3.11,<3.15`.
+
+### Changed
+
+- Dependency ranges are wider, on every Python version: `pydantic>=2.8.0,<2.13.0` and `opencv-python>=4.8.1.78,<4.14.0`.
+- The `webrtc` extra installs `meteorjson>=3.13.0,<4.0.0` instead of `orjson`, and the WebRTC worker imports `meteorjson`. `orjson` has [unpatched vulnerabilities](https://blog.trailofbits.com/2026/12/10/unpatched-critical-vulnerabilities-in-orjson/); `meteorjson` is the patched fork with the same API.
+
+## `0.2.1`
+
+### Added
+
+- A workflow `InferencePipeline` now closes its workflow in two phases. When the
+  pipeline ends, `on_pipeline_end` calls the Execution Engine's
+  `prepare_close(deadline_seconds)` before shutting down the thread pools, then
+  `close()` after them as before, so blocks such as the Video Clip Recorder start
+  muxing and uploading pending clips while sink tasks drain. A failing
+  `prepare_close` is logged. With a `roboflow-workflows` that has no
+  `prepare_close()`, nothing changes.
+- `InferencePipeline.init_with_workflow` sets the Execution Engine init parameter
+  `workflows_core.host_manages_block_lifecycle` to `True`, because the pipeline
+  closes the engine when it ends. Blocks that hold threads between frames (the
+  Video Clip Recorder) run only for hosts that declare this.
+- `WORKFLOWS_BLOCK_CLOSE_DEADLINE_SECONDS` (default 30) sets the deadline passed to
+  `prepare_close`, and `InferencePipeline.set_block_close_deadline(deadline_seconds)`
+  overrides it per pipeline (call it before `join()`; `None` restores the setting).
+  It applies to pipelines built by `init_with_workflow` and does nothing for custom
+  logic.
+- The WebRTC worker passes a deadline that fits the shutdown reserve for sessions
+  with a time limit: `max(1, WEBRTC_MODAL_SHUTDOWN_RESERVE - 1)` seconds, capped at
+  `WORKFLOWS_BLOCK_CLOSE_DEADLINE_SECONDS`. Sessions without a time limit use the
+  default.
+
+### Changed
+
+- Pin the `webrtc` extra to PyAV 15.1.0 to meet upcoming Supervision requirements. Decoded pixels and timestamps match in the tested cases; H.264 encoder identification metadata changes. PyAV 15 binary wheels need macOS 13 or newer and no longer bundle libxml2 (FFmpeg DASH demuxer) and xz.
+- The `webrtc` extra now requires `aiortc>=1.14.0`; older aiortc releases do not accept PyAV 15.
+- Require Python 3.11–3.13 and Pillow 13 on all supported interpreters.
+- Security maintenance, no functional change. The lockfile is refreshed for advisories in transitive dependencies: `dnspython` 2.8.0 -> 2.9.2 (GHSA-45c3-73f7-pv4m, excessive CPU use in `dns.name.from_wire_parser()`, and GHSA-vvf4-9x63-8xvv, excessive memory and CPU use when parsing a WKS record), `filelock` 3.32.7 -> 4.3.2 (GHSA-v4x8-3wr5-3wq8, GHSA-69hj-f68j-2879 and 11 further advisories fixed by 4.2.1), `hydra-core` 1.3.7 -> 1.3.8 (GHSA-wf6j-7hvr-gr93, unsafe PyYAML loading in `hydra.utils.instantiate()`) and `msgpack` 1.2.2 -> 1.2.4 (GHSA-j586-36cw-2gc2, unbounded memory leak in the C extension). Declared dependency ranges are unchanged.
+- **Operator warning: `filelock` 4 (pulled by the `workflows` and torch extras) fails in two setups where `filelock` 3 worked.** Both raise `PermissionError` (`EACCES`) instead of waiting for the lock: a lock file in a sticky directory (mode `1777`, such as `/tmp`) owned by a user other than the current user and the directory owner, and a cache on a filesystem without `flock` support where new files get group or other write bits. See the `inference-models` changelog for details.
+
+### Fixed
+
+- The NVDEC file producer (`PyNvVideoCodecFrameProducer`) applies a video's
+  display-matrix rotation, as the cv2 file decoder already does. Portrait phone
+  videos used to reach the Workflow sideways on dGPU hosts. The producer reads the
+  rotation once with OpenCV and turns each frame on the GPU; width and height in
+  the source properties follow the upright frame.
+
+## `0.2.0`
+
+### Added
+
+- `StreamsConfiguration.workflows_profiling_directory` (default
+  `./inference_profiling`) sets where `InferencePipeline` writes Workflow profiler
+  traces. The `inference` and `inference_server` hosts fill it from
+  `WORKFLOWS_PROFILING_DIRECTORY`.
+
+### Changed
+
+- The `workflows` extra now requires `roboflow-workflows>=0.3.0`.
+
+### Fixed
+
+- Workflow profiler traces are written as
+  `inference_pipeline_workflow_execution_track_<timestamp>.json`; the file name used
+  to say `tack`.
+
+- Cap the WebRTC extra's aiortc dependency below 1.17 while retaining PyAV 14.2.0.
+  aiortc 1.17 accesses `VideoFrame.duration`, which is unavailable in that PyAV
+  version, causing video decoding workers to crash.
+
+## `0.1.7`
+
+### Added
+
+- The GStreamer CUDA producer supports VP8 over RTSP with
+  `ROBOFLOW_RTSP_VIDEO_CODEC=vp8` on GPUs with a VP8 decoder.
+
+### Changed
+
+- The `workflows` extra now requires `roboflow-workflows>=0.2.17`.
+
+### Fixed
+
+- Preserve declared and measured FPS on replacement frames with `DROP_OLDEST`
+  and `ADAPTIVE_DROP_OLDEST`.
+
+## `0.1.6`
+
+### Changed
+
+- Pillow 13 is required on Python 3.11 and newer (`pillow>=13.0.0,<14.0.0`), so
+  installs pick up its security fixes. Python 3.10 keeps `pillow>=12.3.0,<13.0.0`,
+  because Pillow 13 does not support it.
+- The `workflows` extra requires `roboflow-workflows>=0.2.16` instead of
+  `>=0.2.15`.
+- Python 3.10 is deprecated and planned for removal in inference 1.10.0. It stays
+  on Pillow 12.3, which lacks the Pillow 13 security fixes; move to Python 3.11 or
+  newer.
+
 ## `0.1.5`
 
 ### Changed

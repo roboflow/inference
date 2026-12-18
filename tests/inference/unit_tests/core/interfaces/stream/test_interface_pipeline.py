@@ -1,12 +1,12 @@
 from collections import defaultdict
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime
 from functools import partial
 from inspect import signature
 from queue import Queue
 from threading import Event, Lock, Thread
 from typing import Any, List, Optional, Tuple, Union
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, create_autospec
 
 import numpy as np
 import pytest
@@ -1123,6 +1123,130 @@ def test_init_with_workflow_gives_execution_engine_a_separate_thread_pool(
     assert execution_engine_executor is not blocks_executor
     assert blocks_executor._max_workers == 3
     assert execution_engine_executor._max_workers == 5
+
+
+def test_init_with_workflow_asks_the_execution_engine_for_inline_single_step_waves(
+    monkeypatch,
+) -> None:
+    # The engine pool belongs to the pipeline and the pipeline runs one frame at
+    # a time, so it asks for a wave of one step to run on the inference thread.
+    from inference.core.workflows.execution_engine.core import ExecutionEngine
+
+    # autospec: the stub accepts exactly what the real `ExecutionEngine.init` does
+    execution_engine_init = create_autospec(
+        ExecutionEngine.init, return_value=MagicMock()
+    )
+    monkeypatch.setattr(ExecutionEngine, "init", execution_engine_init)
+    monkeypatch.setattr(
+        InferencePipeline,
+        "init_with_custom_logic",
+        MagicMock(return_value=MagicMock()),
+    )
+
+    InferencePipeline.init_with_workflow(
+        video_reference="video.mp4",
+        workflow_specification={"version": "1.0"},
+        model_manager=MagicMock(),
+    )
+
+    engine_arguments = execution_engine_init.call_args.kwargs
+    assert engine_arguments["run_single_step_waves_inline"] is True
+    assert isinstance(engine_arguments["executor"], ThreadPoolExecutor)
+
+
+def test_init_with_workflow_builds_on_an_engine_without_the_inline_parameter(
+    monkeypatch,
+) -> None:
+    # streamvision's `workflows` extra allows a roboflow-workflows whose
+    # `ExecutionEngine.init` has no `run_single_step_waves_inline`.
+    from inference.core.workflows.execution_engine.core import ExecutionEngine
+
+    engine_executors = []
+
+    def older_execution_engine_init(
+        workflow_definition,
+        init_parameters=None,
+        max_concurrent_steps=1,
+        prevent_local_images_loading=False,
+        workflow_id=None,
+        profiler=None,
+        executor=None,
+        step_error_handler=None,
+        dependencies_pre_init=None,
+    ):
+        engine_executors.append(executor)
+        return MagicMock()
+
+    pipeline = MagicMock()
+    monkeypatch.setattr(ExecutionEngine, "init", older_execution_engine_init)
+    monkeypatch.setattr(
+        InferencePipeline,
+        "init_with_custom_logic",
+        MagicMock(return_value=pipeline),
+    )
+
+    result = InferencePipeline.init_with_workflow(
+        video_reference="video.mp4",
+        workflow_specification={"version": "1.0"},
+        model_manager=MagicMock(),
+    )
+
+    assert result is pipeline
+    assert len(engine_executors) == 1
+    assert isinstance(engine_executors[0], ThreadPoolExecutor)
+
+
+def test_workflow_pipeline_runs_a_single_step_wave_on_the_thread_that_runs_the_frame(
+    monkeypatch,
+) -> None:
+    # given - a real engine, built by the pipeline, for a workflow of one step
+    workflow_specification = {
+        "version": "1.0",
+        "inputs": [{"type": "WorkflowImage", "name": "image"}],
+        "steps": [
+            {
+                "type": "roboflow_core/image_blur@v1",
+                "name": "blur",
+                "image": "$inputs.image",
+                "blur_type": "gaussian",
+                "kernel_size": 5,
+            }
+        ],
+        "outputs": [
+            {"type": "JsonField", "name": "blurred", "selector": "$steps.blur.image"}
+        ],
+    }
+    init_with_custom_logic = MagicMock(return_value=MagicMock())
+    monkeypatch.setattr(
+        InferencePipeline, "init_with_custom_logic", init_with_custom_logic
+    )
+    InferencePipeline.init_with_workflow(
+        video_reference="video.mp4",
+        workflow_specification=workflow_specification,
+        model_manager=MagicMock(),
+        image_input_name="image",
+    )
+    on_video_frame = init_with_custom_logic.call_args.kwargs["on_video_frame"]
+    frame = VideoFrame(
+        image=np.zeros((16, 24, 3), dtype=np.uint8),
+        frame_id=1,
+        frame_timestamp=datetime.now(),
+    )
+    pool_submissions = []
+    original_submit = ThreadPoolExecutor.submit
+
+    def recording_submit(self, fn, *args, **kwargs):
+        pool_submissions.append(fn)
+        return original_submit(self, fn, *args, **kwargs)
+
+    monkeypatch.setattr(ThreadPoolExecutor, "submit", recording_submit)
+
+    # when
+    results = on_video_frame([frame])
+
+    # then - the step ran here: nothing was handed to the engine pool
+    assert results[0]["blurred"].numpy_image.shape == (16, 24, 3)
+    assert pool_submissions == []
 
 
 def test_execute_inference_tags_thread_with_pipeline_stream_session_id() -> None:

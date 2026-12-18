@@ -615,11 +615,11 @@ def test_app_adds_the_access_log_middleware_outside_every_other_middleware(
         module = importlib.reload(app_mod)
         classes = [entry.cls for entry in module.app.user_middleware]
 
-        assert classes[:3] == [
-            logging_config.StructuredAccessLogMiddleware,
-            CorrelationIdMiddleware,
-            ModelLoadHeadersMiddleware,
-        ]
+        assert classes[0] is logging_config.StructuredAccessLogMiddleware
+        # Prometheus metrics next, so the responses auth and the limiter send
+        # are counted.
+        assert classes[1].__name__ == "_RouteTemplateMiddleware"
+        assert classes[2:4] == [CorrelationIdMiddleware, ModelLoadHeadersMiddleware]
         assert _handlers("uvicorn.access") == []
     finally:
         monkeypatch.undo()

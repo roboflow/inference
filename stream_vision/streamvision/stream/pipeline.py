@@ -14,6 +14,7 @@ Settings come from the installed `StreamsConfiguration`
 except `RFDETR_PIPELINE_DEPTH`, which is deliberately read when it is used.
 """
 
+import inspect
 import logging
 import os
 from concurrent.futures import ThreadPoolExecutor
@@ -71,6 +72,7 @@ from streamvision.stream.environment import (
     PREDICTIONS_QUEUE_SIZE,
     PREDICTIONS_QUEUE_SIZE_EXPLICIT,
     WORKFLOWS_PROFILER_BUFFER_SIZE,
+    WORKFLOWS_PROFILING_DIRECTORY,
 )
 from streamvision.stream.exceptions import CannotInitialiseModelError
 from streamvision.stream.session import mint_stream_session_id, stream_session_id
@@ -126,6 +128,30 @@ def build_workflows_profiler(
     return NullWorkflowsProfiler.init()
 
 
+def _single_step_waves_inline_arguments(
+    engine_init: Callable[..., Any],
+) -> Dict[str, bool]:
+    """Return the `ExecutionEngine.init` arguments asking for inline one-step waves.
+
+    Empty when the installed roboflow-workflows has no
+    `run_single_step_waves_inline` parameter: every step then goes through the
+    engine pool, as it did before the parameter existed.
+    """
+    try:
+        parameters = inspect.signature(engine_init).parameters
+    except (TypeError, ValueError):
+        return {}
+
+    accepts_argument = "run_single_step_waves_inline" in parameters or any(
+        parameter.kind is inspect.Parameter.VAR_KEYWORD
+        for parameter in parameters.values()
+    )
+    if not accepts_argument:
+        return {}
+
+    return {"run_single_step_waves_inline": True}
+
+
 class SinkMode(Enum):
     ADAPTIVE = "adaptive"
     BATCH = "batch"
@@ -159,7 +185,7 @@ class InferencePipeline:
         batch_collection_timeout: Optional[float] = None,
         video_processing_mode: Optional[Union[str, VideoProcessingMode]] = None,
         max_staleness: Optional[float] = None,
-        profiling_directory: str = "./inference_profiling",
+        profiling_directory: str = WORKFLOWS_PROFILING_DIRECTORY,
         serialize_results: bool = False,
         predictions_queue_size: int = PREDICTIONS_QUEUE_SIZE,
         decoding_buffer_size: int = DEFAULT_BUFFER_SIZE,
@@ -183,8 +209,10 @@ class InferencePipeline:
             video_reference: Reference of the source or sources to process.
             workflow_specification: The resolved workflow definition.
             workflow_init_parameters: Execution Engine init parameters built by
-                the host. The pipeline sets `workflows_core.thread_pool_executor`
-                and `workflows_core.disable_sinks` in this same dict and passes
+                the host. The pipeline sets `workflows_core.thread_pool_executor`,
+                `workflows_core.disable_sinks` and
+                `workflows_core.host_manages_block_lifecycle` (always True: the
+                pipeline closes the engine when it ends) in this same dict and passes
                 it, together with every value the host placed in it (the models
                 provider object included), to `ExecutionEngine.init` unchanged.
             step_error_handler: The effective step error handler, passed to
@@ -208,7 +236,11 @@ class InferencePipeline:
             workflows_thread_pool_workers: Workers of the pool the workflow
                 blocks and sinks use for background tasks.
             execution_engine_thread_pool_workers: Workers of the separate pool
-                the Execution Engine runs workflow steps in.
+                the Execution Engine runs workflow steps in. The pool belongs
+                to this pipeline, which runs one frame (or one batch of
+                frames) at a time, so the pipeline asks the engine to run a
+                wave of one step on the inference thread instead; the pool
+                runs waves of two or more steps.
             cancel_thread_pool_tasks_on_exit: Whether to cancel background
                 tasks that have not started when the pipeline ends.
             video_metadata_input_name: Workflow input receiving frame metadata.
@@ -258,6 +290,11 @@ class InferencePipeline:
                 thread_pool_executor
             )
             workflow_init_parameters["workflows_core.disable_sinks"] = disable_sinks
+            # The pipeline closes the engine in `on_pipeline_end` (prepare_close,
+            # pool shutdown, close), so blocks may hold threads between frames.
+            workflow_init_parameters["workflows_core.host_manages_block_lifecycle"] = (
+                True
+            )
             execution_engine = ExecutionEngine.init(
                 workflow_definition=workflow_specification,
                 init_parameters=workflow_init_parameters,
@@ -266,6 +303,11 @@ class InferencePipeline:
                 executor=execution_engine_thread_pool_executor,
                 dependencies_pre_init=workflows_dependencies_pre_init,
                 step_error_handler=step_error_handler,
+                # The engine pool is this pipeline's own and the pipeline runs
+                # one frame at a time: sending a wave of one step to the pool
+                # only adds two thread hand-offs, so the engine is asked to
+                # run it on the thread that runs the frame.
+                **_single_step_waves_inline_arguments(ExecutionEngine.init),
             )
             workflow_runner = WorkflowRunner(
                 workflows_parameters=workflows_parameters,
@@ -300,6 +342,8 @@ class InferencePipeline:
             profiling_directory=profiling_directory,
             execution_engine_thread_pool_executor=execution_engine_thread_pool_executor,
             execution_engine=execution_engine,
+            # `None`: WORKFLOWS_BLOCK_CLOSE_DEADLINE_SECONDS; see `set_block_close_deadline`.
+            block_close_deadline_seconds=None,
         )
         return cls.init_with_custom_logic(
             video_reference=video_reference,
@@ -655,6 +699,28 @@ class InferencePipeline:
         for video_source in self._video_sources:
             if video_source.source_id == source_id or source_id is None:
                 video_source.resume()
+
+    def set_block_close_deadline(self, deadline_seconds: Optional[float]) -> None:
+        """Set how long the workflow's blocks get to finish when the pipeline ends.
+
+        `join()` passes the deadline to the Execution Engine's `prepare_close()`,
+        for example so a video clip recorder knows how long it has to mux pending
+        clips. Applies only to a pipeline built by `init_with_workflow`; for one
+        built with custom logic it does nothing. Call it before `join()`.
+
+        Args:
+            deadline_seconds: Seconds from the start of the close; `None` restores
+                `WORKFLOWS_BLOCK_CLOSE_DEADLINE_SECONDS`.
+        """
+        on_pipeline_end = self._on_pipeline_end
+        if not isinstance(on_pipeline_end, partial):
+            return None
+        if "block_close_deadline_seconds" not in on_pipeline_end.keywords:
+            return None
+
+        self._on_pipeline_end = partial(
+            on_pipeline_end, block_close_deadline_seconds=deadline_seconds
+        )
 
     def join(self) -> None:
         if self._inference_thread is not None:
