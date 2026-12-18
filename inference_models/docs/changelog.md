@@ -70,6 +70,13 @@
 
 - The wheel now ships the licence files of every bundled model, and the `torch-cu126` extra pins `Mako>=1.4.2`.
 
+- When every model package fails to load, `ModelPackageAlternativesExhaustedError`
+  still lists the error of each package in `alternatives_errors`, but those errors
+  (and their causes) no longer carry tracebacks. Before, the frames of a failed load
+  stayed alive with the error and held the partly built model; a failed load of a
+  model that did not fit the GPU left its GPU memory in use, and later loads failed
+  until the process restarted.
+
 ### Changed
 
 - `AutoModel.from_pretrained(..., allow_vllm_proxy=True)` with `VLLM_PROXY_ENABLED`
@@ -78,6 +85,14 @@
   Resolution-cache entries written without the proxy do not match these requests: a
   regular load that succeeds writes an entry under the new key, and the old entry
   stays. Models served through the proxy are not written to the cache.
+  
+ 
+- Loading a newly downloaded package no longer reads each shared blob a second
+  time when its MD5 was already checked during the download. A blob found on disk
+  is still read and checked. `download_files_to_directory` and
+  `safe_download_file` take a new optional `on_file_verified` callback, called with
+  the final path of each file whose MD5 was checked while it was downloaded.
+  
 
 ## `0.44.0`
 

@@ -7,6 +7,7 @@ from requests import Response, Timeout
 
 from inference_cli.lib.enterprise.inference_compiler.constants import (
     HTTP_CODES_TO_RETRY,
+    HTTP_TIMEOUT,
 )
 from inference_cli.lib.enterprise.inference_compiler.errors import (
     RequestError,
@@ -38,7 +39,7 @@ def upload_file_to_cloud(
     """
     try:
         with open(file_path, "rb") as f:
-            response = requests.put(url, headers=headers, data=f, timeout=(10, 60))
+            response = requests.put(url, headers=headers, data=f, timeout=HTTP_TIMEOUT)
     except (ConnectionError, Timeout, requests.exceptions.ConnectionError):
         raise RetryError("Connectivity error")
     handle_response_errors(response=response)
