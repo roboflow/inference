@@ -665,7 +665,9 @@ def test_server_busy_answer_carries_the_refusal_reason(refusal):
     response = legacy_error_response(ServerBusyError("busy", refusal=refusal))
 
     assert response.status_code == 503
-    assert json.loads(response.body) == {"message": "busy"}
+    assert json.loads(response.body) == {
+        "message": "Server is at its concurrent request limit - retry request."
+    }
     assert response.headers["retry-after"] == "1"
     assert response.headers["x-inference-refusal"] == refusal
 

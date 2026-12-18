@@ -3328,5 +3328,5 @@ async def test_load_poll_ends_within_its_deadline(monkeypatch):
     with pytest.raises(LegacyHTTPError) as exc:
         await LegacyModelBridge(gateway).ensure_loaded(_route(), None)
 
-    _assert_not_ready(exc.value)
+    _assert_not_ready(exc.value, "load_timeout")
     assert time.monotonic() - started < 1.15

@@ -879,7 +879,7 @@ class LegacyModelBridge:
                     timeout=max(0.0, deadline - time.monotonic()),
                 )
             except asyncio.TimeoutError as error:
-                raise _not_ready_error() from error
+                raise _not_ready_error(REFUSAL_LOAD_TIMEOUT) from error
             state = result[0] if result else "error"
             if state == "model_ready":
                 return
