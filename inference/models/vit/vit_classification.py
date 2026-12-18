@@ -18,6 +18,8 @@ class VitClassification(ClassificationBaseOnnxRoboflowInferenceModel):
 
     preprocess_means = [0.5, 0.5, 0.5]
     preprocess_stds = [0.5, 0.5, 0.5]
+    # The trainer resizes with the transformers ViT image processor: PIL bilinear.
+    antialias_stretch_shrink = True
 
     def __init__(self, *args, **kwargs):
         """Initializes the VitClassification instance.
