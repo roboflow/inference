@@ -501,6 +501,40 @@ def test_cancellation_after_one_window_closes_decoder_and_source(monkeypatch):
     capture.release.assert_called_once()
 
 
+def test_time_covers_fetch_and_inference_and_excludes_cleanup():
+    from inference.core.models import inference_models_adapters as adapters
+
+    clock = {"now": 0.0}
+
+    @contextlib.contextmanager
+    def source(**kwargs):
+        clock["now"] += 100.0
+        try:
+            yield "/tmp/clip"
+        finally:
+            clock["now"] += 1000.0
+
+    class TimedModel(_FakeModel):
+        def infer(self, frames, **kwargs):
+            clock["now"] += 2.0
+            return super().infer(frames, **kwargs)
+
+    model = TimedModel(
+        responses=[[ActionRecognitionPrediction(0, 3, "walk")]] * 2,
+        class_names=["walk"],
+        sampling=VideoSampling(window_seconds=4.0, sample_fps=2.0, min_frames=1),
+    )
+    with _clip(frame_count=80, source_fps=10.0):
+        with patch.object(adapters, "video_source_path", source), patch.object(
+            adapters, "perf_counter", lambda: clock["now"]
+        ):
+            response = _adapter(model).infer_from_request(_request())
+
+    assert len(model.calls) == 2
+    assert response.time == 104.0
+    assert response.model_dump(exclude_none=True)["time"] == 104.0
+
+
 def test_an_untrained_model_is_read_at_the_1080p_ceiling() -> None:
     model = _FakeModel(responses=[], sampling=VideoSampling())
 

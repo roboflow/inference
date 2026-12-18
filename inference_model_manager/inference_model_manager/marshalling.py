@@ -1,3 +1,4 @@
+import copy
 import dataclasses
 import functools
 import inspect
@@ -33,10 +34,12 @@ def to_bytes(raw_input: Any) -> bytes:
 
 # Resolved once on first use; avoids importing torch when it's never needed.
 _torch = None
+# Larger copies stay pageable: cached pinned host blocks are rounded to powers of two.
+_PINNED_TRANSFER_MAX_BYTES = 1 << 20
 
 
 def tensors_to_numpy(result: Any) -> Any:
-    """Convert every torch.Tensor in a result to CPU numpy, in place.
+    """Convert every torch.Tensor in a result to CPU numpy.
 
     Pickling numpy is ~10x faster than pickling torch tensors, and keeps CUDA
     tensors off the wire so the receiver needs no GPU. Walks any result shape:
@@ -48,19 +51,28 @@ def tensors_to_numpy(result: Any) -> Any:
 
         _torch = torch
     Tensor = _torch.Tensor
+    pending_devices = set()
+    pending_sources = []
+    copies = {}
 
     def _walk(obj: Any) -> Any:
         if isinstance(obj, Tensor):
             t = obj.detach()
             if t.dtype == _torch.bfloat16:
                 t = t.float()
+            if t.is_cuda and t.numel() * t.element_size() <= _PINNED_TRANSFER_MAX_BYTES:
+                pending_devices.add(t.device)
+                pending_sources.append(t)
+                return t.to("cpu", non_blocking=True).numpy()
             return t.cpu().numpy()
         if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
-            # object.__setattr__ so frozen dataclasses (SAM predictions,
-            # embeddings) convert too instead of raising FrozenInstanceError
+            if id(obj) in copies:
+                return copies[id(obj)]
+            converted = copy.copy(obj)
+            copies[id(obj)] = converted
             for f in dataclasses.fields(obj):
-                object.__setattr__(obj, f.name, _walk(getattr(obj, f.name)))
-            return obj
+                object.__setattr__(converted, f.name, _walk(getattr(obj, f.name)))
+            return converted
         if isinstance(obj, list):
             return [_walk(x) for x in obj]
         if isinstance(obj, tuple):
@@ -69,7 +81,12 @@ def tensors_to_numpy(result: Any) -> Any:
             return {k: _walk(v) for k, v in obj.items()}
         return obj
 
-    return _walk(result)
+    try:
+        return _walk(result)
+    finally:
+        for device in pending_devices:
+            _torch.cuda.current_stream(device).synchronize()
+        pending_sources.clear()
 
 
 def with_decoded_color_format(model: Any, method_name: str, kwargs: dict) -> dict:

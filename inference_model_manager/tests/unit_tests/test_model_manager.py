@@ -8,8 +8,10 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import gc
+import logging
 import threading
-from concurrent.futures import Future
+import weakref
+from concurrent.futures import Future, ThreadPoolExecutor
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Tuple
 from unittest.mock import MagicMock, patch
@@ -17,6 +19,8 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import pytest
 
+from inference_model_manager.backends.direct import DirectBackend
+from inference_model_manager.errors import ModelNotLoadedError
 from inference_model_manager.model_manager import ModelManager
 from inference_model_manager.registry_defaults import registry as _registry
 from inference_model_manager.serializers_typed import serialize_passthrough
@@ -26,6 +30,13 @@ from inference_model_manager.validators import validate_passthrough
 
 
 REQUEST_ID: contextvars.ContextVar = contextvars.ContextVar("request_id", default=None)
+
+
+@pytest.fixture(autouse=True)
+def _default_device_is_cpu(monkeypatch):
+    import inference_models.configuration as models_cfg
+
+    monkeypatch.setattr(models_cfg, "DEFAULT_DEVICE_STR", "cpu")
 
 
 class FakeModel:
@@ -165,6 +176,25 @@ class TestModelManagerLifecycle:
         assert len(mm) == 0
         assert backends["model-a"]._unloaded is True
 
+    @pytest.mark.parametrize(
+        "call",
+        [
+            lambda mm: mm.unload("nonexistent"),
+            lambda mm: mm.pin("nonexistent"),
+            lambda mm: mm.process("nonexistent", images="image"),
+            lambda mm: mm.model_stats("nonexistent"),
+        ],
+        ids=["unload", "pin", "process", "model_stats"],
+    )
+    def test_missing_model_raises_model_not_loaded_error(self, call):
+        mm = ModelManager()
+
+        with pytest.raises(ModelNotLoadedError) as raised:
+            call(mm)
+
+        assert isinstance(raised.value, KeyError)
+        assert raised.value.args == ("Model 'nonexistent' is not loaded",)
+
     def test_unload_missing_raises(self):
         mm = ModelManager()
         with pytest.raises(KeyError, match="not loaded"):
@@ -282,6 +312,211 @@ class TestModelManagerInference:
         asyncio.run(_call())
 
         assert backends["model-a"].model.seen_request_ids == ["req-1"]
+
+    @pytest.mark.parametrize("cap, expected_max", [(1, 1), (0, 2)])
+    def test_process_async_per_model_cap_limits_overlap(
+        self, monkeypatch, cap, expected_max
+    ):
+        import inference_model_manager.configuration as cfg
+
+        monkeypatch.setattr(cfg, "INFERENCE_MAX_INFLIGHT_PER_MODEL", cap)
+        mm = ModelManager()
+        backends = {}
+        _patch_create_backend(mm, backends)
+        mm.load("model-a", api_key="")
+        counter = {"now": 0, "max": 0}
+        lock = threading.Lock()
+
+        def slow_infer(images=None, **kwargs):
+            with lock:
+                counter["now"] += 1
+                counter["max"] = max(counter["max"], counter["now"])
+            threading.Event().wait(0.2)
+            with lock:
+                counter["now"] -= 1
+            return {"prediction": "fake"}
+
+        backends["model-a"].model.infer = slow_infer
+
+        async def _run():
+            await asyncio.gather(
+                mm.process_async("model-a", images="i"),
+                mm.process_async("model-a", images="i"),
+            )
+
+        asyncio.run(_run())
+
+        assert counter["max"] == expected_max
+
+    def test_process_async_per_model_cap_does_not_block_other_models(self, monkeypatch):
+        import inference_model_manager.configuration as cfg
+
+        monkeypatch.setattr(cfg, "INFERENCE_MAX_INFLIGHT_PER_MODEL", 1)
+        monkeypatch.setattr(cfg, "INFERENCE_DIRECT_MAX_WORKERS", 2)
+        mm = ModelManager()
+        backends = {}
+        _patch_create_backend(mm, backends)
+        mm.load("model-a", api_key="")
+        mm.load("model-b", api_key="")
+        release = threading.Event()
+        entered = threading.Event()
+
+        def blocking_infer(images=None, **kwargs):
+            entered.set()
+            release.wait(5)
+            return {"prediction": "fake"}
+
+        backends["model-a"].model.infer = blocking_infer
+
+        async def _run():
+            slow = asyncio.create_task(mm.process_async("model-a", images="i"))
+            queued = asyncio.create_task(mm.process_async("model-a", images="i"))
+            while not entered.is_set():
+                await asyncio.sleep(0.01)
+            other = await asyncio.wait_for(
+                mm.process_async("model-b", images="i"), timeout=2
+            )
+            release.set()
+            await asyncio.gather(slow, queued)
+            return other
+
+        other = asyncio.run(_run())
+
+        assert other["data"]["model_id"] == "model-b"
+
+    def test_process_async_per_model_cap_survives_successive_event_loops(
+        self, monkeypatch
+    ):
+        import inference_model_manager.configuration as cfg
+
+        monkeypatch.setattr(cfg, "INFERENCE_MAX_INFLIGHT_PER_MODEL", 1)
+        mm = ModelManager()
+        _patch_create_backend(mm, {})
+        mm.load("model-a", api_key="")
+
+        async def _run():
+            await asyncio.gather(
+                mm.process_async("model-a", images="i"),
+                mm.process_async("model-a", images="i"),
+            )
+
+        asyncio.run(_run())
+        asyncio.run(_run())
+
+    def test_process_async_per_model_cap_holds_permit_after_caller_cancellation(
+        self, monkeypatch
+    ):
+        import inference_model_manager.configuration as cfg
+
+        monkeypatch.setattr(cfg, "INFERENCE_MAX_INFLIGHT_PER_MODEL", 1)
+        monkeypatch.setattr(cfg, "INFERENCE_DIRECT_MAX_WORKERS", 2)
+        mm = ModelManager()
+        backends = {}
+        _patch_create_backend(mm, backends)
+        mm.load("model-a", api_key="")
+        release = threading.Event()
+        first_entered = threading.Event()
+        second_entered = threading.Event()
+        calls = []
+
+        def blocking_infer(images=None, **kwargs):
+            calls.append(images)
+            if images == "first":
+                first_entered.set()
+                release.wait(5)
+            else:
+                second_entered.set()
+            return {"prediction": "fake"}
+
+        backends["model-a"].model.infer = blocking_infer
+
+        async def _run():
+            first = asyncio.create_task(mm.process_async("model-a", images="first"))
+            while not first_entered.is_set():
+                await asyncio.sleep(0.005)
+            first.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await first
+            second = asyncio.create_task(mm.process_async("model-a", images="second"))
+            await asyncio.sleep(0.2)
+            started_while_blocked = second_entered.is_set()
+            release.set()
+            result = await asyncio.wait_for(second, timeout=5)
+            return started_while_blocked, result
+
+        started_while_blocked, result = asyncio.run(_run())
+
+        assert started_while_blocked is False
+        assert result["data"]["prediction"] == "fake"
+        assert calls == ["first", "second"]
+
+    def test_process_async_per_model_cap_drops_a_queued_job_on_caller_cancellation(
+        self, monkeypatch
+    ):
+        import inference_model_manager.configuration as cfg
+
+        monkeypatch.setattr(cfg, "INFERENCE_MAX_INFLIGHT_PER_MODEL", 1)
+        mm = ModelManager()
+        backends = {}
+        _patch_create_backend(mm, backends)
+        mm.load("model-a", api_key="")
+        mm._executor.shutdown(wait=False)
+        mm._executor = ThreadPoolExecutor(max_workers=1)
+        gate = threading.Event()
+        mm._executor.submit(gate.wait)
+        calls = []
+
+        def recording_infer(images=None, **kwargs):
+            calls.append(images)
+            return {"prediction": "fake"}
+
+        backends["model-a"].model.infer = recording_infer
+
+        async def _run():
+            first = asyncio.create_task(mm.process_async("model-a", images="first"))
+            for _ in range(5):
+                await asyncio.sleep(0)
+            first.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await first
+            permit_free = not mm._inflight_semaphores["model-a"].locked()
+            second = asyncio.create_task(mm.process_async("model-a", images="second"))
+            gate.set()
+            await asyncio.wait_for(second, timeout=5)
+            return permit_free
+
+        try:
+            permit_free = asyncio.run(_run())
+        finally:
+            gate.set()
+            mm._executor.shutdown(wait=True)
+
+        assert permit_free is True
+        assert calls == ["second"]
+
+    def test_process_async_per_model_cap_does_not_retain_finished_event_loops(
+        self, monkeypatch
+    ):
+        import inference_model_manager.configuration as cfg
+
+        monkeypatch.setattr(cfg, "INFERENCE_MAX_INFLIGHT_PER_MODEL", 1)
+        mm = ModelManager()
+        _patch_create_backend(mm, {})
+        mm.load("model-a", api_key="")
+        loops = []
+
+        async def _run():
+            loops.append(weakref.ref(asyncio.get_running_loop()))
+            await asyncio.gather(
+                mm.process_async("model-a", images="i"),
+                mm.process_async("model-a", images="i"),
+            )
+
+        asyncio.run(_run())
+        asyncio.run(_run())
+        gc.collect()
+
+        assert loops[0]() is None
 
     def test_infer_routes_to_correct_model(self):
         mm = ModelManager()
@@ -531,6 +766,93 @@ class TestActionRecognitionDispatch:
         entry = next(m for m in mm.stats()["models"] if m["model_id"] == "plain/1")
 
         assert entry["video_sampling"] is None
+
+
+class TestOrientedObjectDetectionDispatch:
+
+    def test_infer_returns_the_raw_detections_with_numpy_fields(self):
+        import torch
+
+        from inference_models.models.auto_loaders.entities import PreProcessingOverrides
+        from inference_models.models.base.object_detection import (
+            ObjectDetectionModelWithOrientedBoxes,
+            OrientedDetections,
+        )
+
+        received = []
+
+        class FakeOrientedBoxes(ObjectDetectionModelWithOrientedBoxes):
+            _inference_count = 0
+
+            @classmethod
+            def from_pretrained(cls, model_name_or_path, **kwargs):
+                return cls()
+
+            @property
+            def class_names(self):
+                return ["forklift", "scissor-lift"]
+
+            def pre_process(self, images, **kwargs):
+                return images, None
+
+            def forward(self, pre_processed_images, **kwargs):
+                return pre_processed_images
+
+            def post_process(self, model_results, pre_processing_meta, **kwargs):
+                received.append(kwargs)
+                return [
+                    OrientedDetections(
+                        obb=torch.tensor([[10.0, 20.0, 4.0, 2.0, 0.5]]),
+                        class_id=torch.tensor([1], dtype=torch.int32),
+                        confidence=torch.tensor([0.75]),
+                        heading=torch.tensor([True]),
+                        image_metadata={"class_heading": {"forklift": True}},
+                    )
+                ]
+
+        mm = ModelManager()
+        backends = {}
+        _patch_create_backend(mm, backends)
+        mm.load("obb/1", api_key="")
+        backends["obb/1"]._fake_model = FakeOrientedBoxes()
+
+        result = mm.process(
+            "obb/1",
+            action="infer",
+            serialize=False,
+            wire_marshalling=True,
+            images=np.zeros((4, 4, 3), dtype=np.uint8),
+            confidence=0.5,
+            max_detections=10,
+            disable_preproc_static_crop=True,
+        )
+
+        assert isinstance(result, OrientedDetections)
+        assert all(
+            isinstance(field, np.ndarray)
+            for field in (
+                result.obb,
+                result.class_id,
+                result.confidence,
+                result.heading,
+            )
+        )
+        assert result.obb.tolist() == [[10.0, 20.0, 4.0, 2.0, 0.5]]
+        assert result.class_id.tolist() == [1]
+        assert result.confidence.tolist() == [0.75]
+        assert result.heading.tolist() == [True]
+        assert result.image_metadata == {"class_heading": {"forklift": True}}
+        assert received == [
+            {
+                "confidence": 0.5,
+                "max_detections": 10,
+                "pre_processing_overrides": PreProcessingOverrides(
+                    disable_contrast_enhancement=False,
+                    disable_grayscale=False,
+                    disable_static_crop=True,
+                ),
+            }
+        ]
 
 
 class TestAnomalyClassificationDefaultProcess:
@@ -1177,12 +1499,676 @@ class TestCapacityEviction:
         assert len(mm) == 12
 
 
+class _RejectingModel(FakeModel):
+    pass
+
+
+def _reject_invalid_images(kwargs: dict) -> dict:
+    if kwargs.get("images") == "INVALID":
+        raise ValueError("invalid input")
+
+    return kwargs
+
+
+_registry.register(
+    _RejectingModel,
+    "infer",
+    method="infer",
+    default=True,
+    params=["images"],
+    validator=_reject_invalid_images,
+    serializer=serialize_passthrough,
+    response_type="roboflow-generic-v1",
+)
+
+
+class _RecordingBackend(FakeBackend):
+    def __init__(self, model_id: str, **kwargs):
+        super().__init__(model_id, **kwargs)
+        self._fake_model = _RejectingModel(model_id)
+
+    def record_inference(self, t0: float, error: bool = False) -> None:
+        self.last_used_ts = t0
+
+
+class _ParkingExecutor:
+    def __init__(self):
+        self.jobs = []
+
+    def submit(self, fn):
+        future = Future()
+        self.jobs.append((fn, future))
+        return future
+
+    def shutdown(self, *args, **kwargs):
+        pass
+
+
+class TestUnservedModelProtection:
+    def _mm(self, monkeypatch, cap, grace_s=30.0):
+        import time as real_time
+
+        import inference_model_manager.configuration as cfg
+        import inference_model_manager.model_manager as mm_mod
+
+        monkeypatch.setattr(cfg, "INFERENCE_MAX_ACTIVE_MODELS", cap)
+        monkeypatch.setattr(
+            cfg, "INFERENCE_UNSERVED_MODEL_GRACE_S", grace_s, raising=False
+        )
+        clock = [100.0]
+        monkeypatch.setattr(
+            mm_mod,
+            "time",
+            SimpleNamespace(
+                monotonic=lambda: clock[0], perf_counter=real_time.perf_counter
+            ),
+        )
+        mm = ModelManager()
+        backends: dict = {}
+
+        def create_loaded_now(model_id, api_key, backend, **kwargs):
+            fb = _RecordingBackend(model_id)
+            fb.last_used_ts = clock[0]
+            backends[model_id] = fb
+            return fb
+
+        mm._create_backend = create_loaded_now
+        return mm, backends, clock
+
+    @staticmethod
+    def _load(mm, clock, model_id, **kwargs):
+        clock[0] += 1.0
+        mm.load(model_id, api_key="", **kwargs)
+
+    @staticmethod
+    def _serve(mm, clock, model_id):
+        clock[0] += 1.0
+        mm.process(model_id, images="image")
+
+    def test_served_model_evicted_instead_of_unserved_within_grace(self, monkeypatch):
+        mm, backends, clock = self._mm(monkeypatch, 3)
+        for model_id in ("a", "b", "c"):
+            self._load(mm, clock, model_id)
+        self._serve(mm, clock, "a")
+        self._serve(mm, clock, "b")
+        self._load(mm, clock, "d")
+        assert set(mm.loaded_models) == {"b", "c", "d"}
+
+    def test_repeated_unserved_loads_do_not_displace_hot_models(self, monkeypatch):
+        mm, backends, clock = self._mm(monkeypatch, 5)
+        hot = ("h1", "h2", "h3")
+        for model_id in hot:
+            self._load(mm, clock, model_id)
+            self._serve(mm, clock, model_id)
+        for i in range(5):
+            self._load(mm, clock, f"cold{i}")
+            for model_id in hot:
+                self._serve(mm, clock, model_id)
+            assert set(hot) <= set(mm.loaded_models)
+
+    def test_only_newest_unserved_model_is_protected(self, monkeypatch):
+        mm, backends, clock = self._mm(monkeypatch, 3)
+        for model_id in ("hot", "old", "new"):
+            self._load(mm, clock, model_id)
+        self._serve(mm, clock, "hot")
+        self._load(mm, clock, "incoming")
+        assert set(mm.loaded_models) == {"hot", "new", "incoming"}
+
+    def test_unserved_model_evicted_in_lru_order_after_grace(self, monkeypatch):
+        mm, backends, clock = self._mm(monkeypatch, 3)
+        for model_id in ("a", "b", "c"):
+            self._load(mm, clock, model_id)
+        clock[0] += 30.0
+        self._serve(mm, clock, "a")
+        self._serve(mm, clock, "b")
+        self._load(mm, clock, "d")
+        assert set(mm.loaded_models) == {"a", "b", "d"}
+
+    def test_never_served_models_stop_displacing_served_models_after_grace(
+        self, monkeypatch
+    ):
+        mm, backends, clock = self._mm(monkeypatch, 3)
+        for model_id in ("junk0", "junk1", "junk2", "junk3"):
+            self._load(mm, clock, model_id)
+        clock[0] += 30.0
+        cold_loads = 0
+        for i in range(60):
+            model_id = "ab"[i % 2]
+            if model_id not in mm:
+                self._load(mm, clock, model_id)
+                cold_loads += 1
+            self._serve(mm, clock, model_id)
+        assert cold_loads == 2
+
+    def test_all_unserved_within_grace_evicts_oldest_loaded(self, monkeypatch):
+        mm, backends, clock = self._mm(monkeypatch, 2)
+        for model_id in ("y", "x", "z"):
+            self._load(mm, clock, model_id)
+        assert set(mm.loaded_models) == {"x", "z"}
+        assert backends["y"]._unloaded is True
+
+    def test_model_without_timestamp_is_protected(self, monkeypatch):
+        mm, backends, clock = self._mm(monkeypatch, 2)
+        create_loaded_now = mm._create_backend
+        _patch_create_backend(mm, backends)
+        self._load(mm, clock, "unknown")
+        mm._create_backend = create_loaded_now
+        self._load(mm, clock, "served")
+        self._serve(mm, clock, "served")
+        self._load(mm, clock, "new")
+        assert set(mm.loaded_models) == {"unknown", "new"}
+
+    def test_memory_pressure_takes_served_first_then_unserved(self, monkeypatch):
+        mm, backends, clock = self._mm(monkeypatch, 0)
+        for model_id in ("a", "b", "x", "y"):
+            self._load(mm, clock, model_id)
+        self._serve(mm, clock, "a")
+        self._serve(mm, clock, "b")
+        first = mm._select_and_pop_victims(incoming="new", pressure=True, count=3)
+        second = mm._select_and_pop_victims(incoming="new", pressure=True, count=3)
+        assert [victim for victim, _, _ in first] == ["x", "a", "b"]
+        assert [victim for victim, _, _ in second] == ["y"]
+
+    def test_unserved_model_evicted_when_no_other_candidate(self, monkeypatch):
+        mm, backends, clock = self._mm(monkeypatch, 2)
+        self._load(mm, clock, "keep", pinned=True)
+        self._load(mm, clock, "fresh")
+        self._load(mm, clock, "new")
+        assert set(mm.loaded_models) == {"keep", "new"}
+
+    def test_zero_grace_restores_plain_lru(self, monkeypatch):
+        mm, backends, clock = self._mm(monkeypatch, 3, grace_s=0.0)
+        for model_id in ("a", "b", "c"):
+            self._load(mm, clock, model_id)
+        self._serve(mm, clock, "a")
+        self._serve(mm, clock, "b")
+        self._load(mm, clock, "d")
+        assert set(mm.loaded_models) == {"a", "b", "d"}
+
+    def test_load_time_dropped_on_eviction_and_unload(self, monkeypatch):
+        mm, backends, clock = self._mm(monkeypatch, 2)
+        for model_id in ("a", "b", "c"):
+            self._load(mm, clock, model_id)
+        assert set(mm._loaded_ts) == {"b", "c"}
+        mm.unload("b")
+        assert set(mm._loaded_ts) == {"c"}
+
+    def test_direct_backend_counts_as_served_after_first_inference(self, monkeypatch):
+        import inference_model_manager.configuration as cfg
+
+        monkeypatch.setattr(cfg, "INFERENCE_MAX_ACTIVE_MODELS", 3)
+        mm = ModelManager()
+        mm._create_backend = lambda model_id, api_key, backend, **kwargs: (
+            _direct_backend(model_id, FakeModel(model_id))
+        )
+        for model_id in ("a", "b", "c"):
+            mm.load(model_id, api_key="")
+        mm.process("a", images="image")
+        mm.process("b", images="image")
+        mm.load("d", api_key="")
+        assert set(mm.loaded_models) == {"b", "c", "d"}
+
+    @pytest.mark.parametrize(
+        ("offset", "expected_victim"), [(-0.5, "served"), (0.0, "fresh")]
+    )
+    def test_unserved_protection_ends_exactly_at_grace_deadline(
+        self, monkeypatch, offset, expected_victim
+    ):
+        mm, backends, clock = self._mm(monkeypatch, 0)
+        self._load(mm, clock, "fresh")
+        registered = clock[0]
+        self._load(mm, clock, "served")
+        self._serve(mm, clock, "served")
+        clock[0] = registered + 30.0 + offset
+        victims = mm._select_and_pop_victims("other", True, 1)
+        assert [mid for mid, _, _ in victims] == [expected_victim]
+
+    def test_failed_first_request_ends_protection(self, monkeypatch):
+        mm, _, clock = self._mm(monkeypatch, 3)
+        for model_id in ("a", "b", "c"):
+            self._load(mm, clock, model_id)
+        clock[0] += 1.0
+        with pytest.raises(ValueError):
+            mm.process("c", images="INVALID")
+        self._serve(mm, clock, "a")
+        self._serve(mm, clock, "b")
+        self._load(mm, clock, "d")
+        assert set(mm.loaded_models) == {"a", "b", "d"}
+
+    def test_first_request_for_unknown_action_ends_protection(self, monkeypatch):
+        mm, _, clock = self._mm(monkeypatch, 3)
+        for model_id in ("a", "b", "c"):
+            self._load(mm, clock, model_id)
+        with pytest.raises(ValueError):
+            mm.process("c", action="no_such_action", images="image")
+        self._serve(mm, clock, "a")
+        self._serve(mm, clock, "b")
+        self._load(mm, clock, "d")
+        assert set(mm.loaded_models) == {"a", "b", "d"}
+
+    def test_submit_counts_as_first_request(self, monkeypatch):
+        mm, _, clock = self._mm(monkeypatch, 3)
+        for model_id in ("a", "b", "c"):
+            self._load(mm, clock, model_id)
+        clock[0] += 1.0
+        mm.submit("c", images="image").result(timeout=5)
+        self._serve(mm, clock, "a")
+        self._serve(mm, clock, "b")
+        self._load(mm, clock, "d")
+        assert set(mm.loaded_models) == {"a", "b", "d"}
+
+    def test_request_waiting_for_a_worker_keeps_protection(self, monkeypatch):
+        mm, _, clock = self._mm(monkeypatch, 3)
+        for model_id in ("a", "b", "c"):
+            self._load(mm, clock, model_id)
+        self._serve(mm, clock, "a")
+        self._serve(mm, clock, "b")
+        mm._executor.shutdown(wait=False)
+        mm._executor = _ParkingExecutor()
+
+        async def scenario():
+            task = asyncio.ensure_future(mm.process_async("c", images="image"))
+            for _ in range(5):
+                await asyncio.sleep(0)
+            assert len(mm._executor.jobs) == 1
+            self._load(mm, clock, "d")
+            loaded = set(mm.loaded_models)
+            fn, future = mm._executor.jobs.pop()
+            try:
+                future.set_result(fn())
+            except Exception as error:
+                future.set_exception(error)
+            result = await task
+            return loaded, result
+
+        loaded, result = asyncio.run(scenario())
+        assert loaded == {"b", "c", "d"}
+        assert result is not None
+
+    def test_abandoned_loads_cost_the_hot_set_at_most_one_reload_each(
+        self, monkeypatch
+    ):
+        mm, _, clock = self._mm(monkeypatch, 8)
+        hot = [f"hot{i}" for i in range(7)]
+        for model_id in hot:
+            self._load(mm, clock, model_id)
+            self._serve(mm, clock, model_id)
+        reloads = 0
+        for i in range(12):
+            clock[0] += 10.0
+            mm.load(f"abandoned{i}", api_key="")
+            for model_id in hot:
+                if model_id not in mm:
+                    mm.load(model_id, api_key="")
+                    reloads += 1
+                self._serve(mm, clock, model_id)
+        assert reloads <= 12
+        clock[0] += 30.0
+        for _ in range(3):
+            for model_id in hot:
+                assert model_id in mm
+                self._serve(mm, clock, model_id)
+
+    def test_backend_without_timestamp_is_spared_only_until_its_first_request(
+        self, monkeypatch
+    ):
+        mm, backends, clock = self._mm(monkeypatch, 2)
+        _patch_create_backend(mm, backends)
+        self._load(mm, clock, "a")
+        self._load(mm, clock, "b")
+        self._serve(mm, clock, "b")
+        self._load(mm, clock, "c")
+        assert set(mm.loaded_models) == {"a", "c"}
+        self._serve(mm, clock, "a")
+        self._load(mm, clock, "d")
+        assert set(mm.loaded_models) == {"c", "d"}
+
+    def test_first_request_at_the_registration_clock_reading_ends_protection(
+        self, monkeypatch
+    ):
+        mm, _, clock = self._mm(monkeypatch, 2)
+        self._load(mm, clock, "b")
+        self._load(mm, clock, "a")
+        mm.process("a", images="image")
+        self._serve(mm, clock, "b")
+        self._load(mm, clock, "c")
+        assert set(mm.loaded_models) == {"b", "c"}
+
+    def test_pinned_model_does_not_use_up_the_spared_slot(self, monkeypatch):
+        mm, _, clock = self._mm(monkeypatch, 3)
+        self._load(mm, clock, "a")
+        self._load(mm, clock, "fresh")
+        self._load(mm, clock, "pinned", pinned=True)
+        self._serve(mm, clock, "a")
+        self._load(mm, clock, "d")
+        assert set(mm.loaded_models) == {"fresh", "pinned", "d"}
+
+    def test_direct_registration_awaits_first_request_and_removal_forgets_it(
+        self, monkeypatch
+    ):
+        mm, _, clock = self._mm(monkeypatch, 0)
+        with mm._lifecycle_lock:
+            mm._backends["z"] = _RecordingBackend("z")
+        assert set(mm._awaiting_first_request) == {"z"}
+        mm.process("z", images="image")
+        assert not mm._awaiting_first_request
+        for remove in (
+            lambda: mm._backends.pop("z"),
+            lambda: mm._backends.__delitem__("z"),
+            lambda: mm._backends.popitem(),
+            lambda: mm._backends.clear(),
+        ):
+            with mm._lifecycle_lock:
+                mm._backends["z"] = _RecordingBackend("z")
+                assert set(mm._awaiting_first_request) == {"z"}
+                remove()
+            assert not mm._awaiting_first_request
+        self._load(mm, clock, "a")
+        mm.unload("a")
+        assert not mm._awaiting_first_request
+
+    @staticmethod
+    async def _park_first_requests(mm, model_ids):
+        mm._executor.shutdown(wait=False)
+        mm._executor = _ParkingExecutor()
+        tasks = [
+            asyncio.ensure_future(mm.process_async(model_id, images="image"))
+            for model_id in model_ids
+        ]
+        for _ in range(5):
+            await asyncio.sleep(0)
+        return tasks
+
+    @staticmethod
+    async def _cancel(tasks):
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    def test_every_model_with_a_first_request_waiting_for_a_worker_is_spared(
+        self, monkeypatch
+    ):
+        mm, _, clock = self._mm(monkeypatch, 5)
+        for model_id in ("a", "b", "x", "y", "z"):
+            self._load(mm, clock, model_id)
+        self._serve(mm, clock, "a")
+        self._serve(mm, clock, "b")
+
+        async def scenario():
+            tasks = await self._park_first_requests(mm, ["x", "y", "z"])
+            self._load(mm, clock, "c")
+            self._load(mm, clock, "d")
+            loaded = set(mm.loaded_models)
+            await self._cancel(tasks)
+            return loaded
+
+        assert asyncio.run(scenario()) == {"x", "y", "z", "c", "d"}
+
+    def test_first_request_that_never_runs_stops_sparing_after_grace(self, monkeypatch):
+        mm, _, clock = self._mm(monkeypatch, 3)
+        for model_id in ("a", "x", "y"):
+            self._load(mm, clock, model_id)
+
+        async def scenario():
+            tasks = await self._park_first_requests(mm, ["x", "y"])
+            clock[0] += 30.0
+            self._serve(mm, clock, "a")
+            self._load(mm, clock, "c")
+            loaded = set(mm.loaded_models)
+            await self._cancel(tasks)
+            return loaded
+
+        assert asyncio.run(scenario()) == {"a", "y", "c"}
+
+    def test_cancelled_first_requests_stop_sparing(self, monkeypatch):
+        mm, _, clock = self._mm(monkeypatch, 8, grace_s=300.0)
+        hot = [f"hot{i}" for i in range(6)]
+        for model_id in hot:
+            self._load(mm, clock, model_id)
+            self._serve(mm, clock, model_id)
+        self._load(mm, clock, "x")
+        self._load(mm, clock, "y")
+
+        async def scenario():
+            tasks = await self._park_first_requests(mm, ["x", "y"])
+            await self._cancel(tasks)
+
+        asyncio.run(scenario())
+        for model_id in hot:
+            self._serve(mm, clock, model_id)
+        for i in range(5):
+            self._load(mm, clock, f"cold{i}")
+            assert set(hot) <= set(mm.loaded_models)
+            for model_id in hot:
+                self._serve(mm, clock, model_id)
+        assert "x" not in mm and "y" not in mm
+
+    def test_first_request_timing_out_in_the_worker_queue_stops_sparing(
+        self, monkeypatch
+    ):
+        mm, _, clock = self._mm(monkeypatch, 3)
+        for model_id in ("a", "x", "b"):
+            self._load(mm, clock, model_id)
+        mm._executor.shutdown(wait=False)
+        mm._executor = ThreadPoolExecutor(max_workers=1)
+        gate = threading.Event()
+        mm._executor.submit(gate.wait)
+
+        async def scenario():
+            with pytest.raises(asyncio.TimeoutError):
+                await asyncio.wait_for(
+                    mm.process_async("x", images="image"), timeout=0.05
+                )
+
+        try:
+            asyncio.run(scenario())
+        finally:
+            gate.set()
+            mm._executor.shutdown(wait=True)
+        self._serve(mm, clock, "a")
+        self._load(mm, clock, "d")
+        assert set(mm.loaded_models) == {"a", "b", "d"}
+
+    def test_model_stays_spared_until_its_last_queued_first_request_is_cancelled(
+        self, monkeypatch
+    ):
+        mm, _, clock = self._mm(monkeypatch, 3)
+        for model_id in ("a", "x", "b"):
+            self._load(mm, clock, model_id)
+
+        async def scenario():
+            first, second = await self._park_first_requests(mm, ["x", "x"])
+            await self._cancel([first])
+            self._serve(mm, clock, "a")
+            self._load(mm, clock, "d")
+            one_cancelled = set(mm.loaded_models)
+            await self._cancel([second])
+            self._load(mm, clock, "e")
+            both_cancelled = set(mm.loaded_models)
+            return one_cancelled, both_cancelled
+
+        one_cancelled, both_cancelled = asyncio.run(scenario())
+        assert one_cancelled == {"x", "b", "d"}
+        assert both_cancelled == {"b", "d", "e"}
+
+    def test_cancelled_request_leaves_a_reloaded_model_claim_alone(self, monkeypatch):
+        mm, _, clock = self._mm(monkeypatch, 0)
+        self._load(mm, clock, "x")
+
+        async def scenario():
+            (stale,) = await self._park_first_requests(mm, ["x"])
+            mm.unload("x")
+            self._load(mm, clock, "x")
+            (live,) = await self._park_first_requests(mm, ["x"])
+            await self._cancel([stale])
+            after_stale = mm._awaiting_first_request["x"]
+            await self._cancel([live])
+            after_live = mm._awaiting_first_request["x"]
+            return after_stale, after_live
+
+        assert asyncio.run(scenario()) == (1, 0)
+
+
+class TestUnservedGraceConfiguration:
+    @pytest.mark.parametrize("value", [float("inf"), float("nan")])
+    def test_non_finite_value_rejected(self, value):
+        from inference_model_manager.configuration import _require_finite
+
+        with pytest.raises(ValueError, match="INFERENCE_UNSERVED_MODEL_GRACE_S"):
+            _require_finite("INFERENCE_UNSERVED_MODEL_GRACE_S", value)
+
+    def test_finite_value_returned(self):
+        from inference_model_manager.configuration import _require_finite
+
+        assert _require_finite("INFERENCE_UNSERVED_MODEL_GRACE_S", 0.0) == 0.0
+
+
+class TestFreshLoadEvictionRank:
+    def _mm_at_cap(self, monkeypatch, cap):
+        import inference_model_manager.configuration as cfg
+
+        monkeypatch.setattr(cfg, "INFERENCE_MAX_ACTIVE_MODELS", cap)
+        monkeypatch.setattr(cfg, "INFERENCE_UNSERVED_MODEL_GRACE_S", 0.0)
+        mm = ModelManager()
+        backends: dict = {}
+        _patch_create_backend(mm, backends)
+        return mm, backends
+
+    def test_never_used_models_evicted_in_load_order(self, monkeypatch):
+        mm, _ = self._mm_at_cap(monkeypatch, 2)
+        mm.load("z", api_key="")
+        mm.load("y", api_key="")
+        mm.load("x", api_key="")
+        assert set(mm.loaded_models) == {"y", "x"}
+
+    def test_just_loaded_model_outranks_older_use(self, monkeypatch):
+        mm, backends = self._mm_at_cap(monkeypatch, 0)
+        mm.load("b", api_key="")
+        backends["b"].last_used_ts = 1.0
+        mm.load("a", api_key="")
+        victims = mm._select_and_pop_victims("other", True, 1)
+        assert [mid for mid, _, _ in victims] == ["b"]
+
+    def test_use_after_load_outranks_later_load(self, monkeypatch):
+        import inference_model_manager.model_manager as mm_module
+
+        clock = [10.0]
+        monkeypatch.setattr(mm_module.time, "monotonic", lambda: clock[0])
+        mm, backends = self._mm_at_cap(monkeypatch, 0)
+        mm.load("a", api_key="")
+        clock[0] = 20.0
+        mm.load("b", api_key="")
+        backends["a"].last_used_ts = 25.0
+        victims = mm._select_and_pop_victims("other", True, 1)
+        assert [mid for mid, _, _ in victims] == ["b"]
+
+    def test_recorded_load_time_dropped_on_eviction_and_unload(self, monkeypatch):
+        mm, _ = self._mm_at_cap(monkeypatch, 2)
+        mm.load("a", api_key="")
+        mm.load("b", api_key="")
+        mm.load("c", api_key="")
+        assert set(mm._loaded_ts) == {"b", "c"}
+        mm.unload("b")
+        assert set(mm._loaded_ts) == {"c"}
+
+    def test_subclass_registered_head_survives_older_ordinary_model(self, monkeypatch):
+        import inference_model_manager.model_manager as mm_module
+
+        clock = [10.0]
+        monkeypatch.setattr(mm_module.time, "monotonic", lambda: clock[0])
+        mm, _ = self._mm_at_cap(monkeypatch, 2)
+        mm.load("a", api_key="")
+
+        # ServingModelManager.load_shared_head registers directly under this lock.
+        clock[0] = 20.0
+        with mm._lifecycle_lock:
+            mm._backends["z"] = FakeBackend("z")
+
+        clock[0] = 30.0
+        mm.load("m", api_key="")
+        assert set(mm.loaded_models) == {"z", "m"}
+        assert mm._loaded_ts == {"z": 20.0, "m": 30.0}
+
+    def test_direct_removal_and_reload_reset_timestamp(self, monkeypatch):
+        import inference_model_manager.model_manager as mm_module
+
+        clock = [10.0]
+        monkeypatch.setattr(mm_module.time, "monotonic", lambda: clock[0])
+        mm, _ = self._mm_at_cap(monkeypatch, 0)
+        with mm._lifecycle_lock:
+            mm._backends["z"] = FakeBackend("z")
+            mm._backends.pop("z")
+            assert mm._loaded_ts == {}
+            clock[0] = 20.0
+            mm._backends["a"] = FakeBackend("a")
+            clock[0] = 30.0
+            mm._backends["z"] = FakeBackend("z")
+
+        victims = mm._select_and_pop_victims("other", True, 1)
+        assert [mid for mid, _, _ in victims] == ["a"]
+        assert mm._loaded_ts == {"z": 30.0}
+        with mm._lifecycle_lock:
+            mm._backends.clear()
+        assert mm._loaded_ts == {}
+
+    def test_unlocked_pop_serializes_with_unload(self, monkeypatch):
+        mm, backends = self._mm_at_cap(monkeypatch, 0)
+        mm.load("z", api_key="")
+        read = threading.Event()
+        release = threading.Event()
+        checked = threading.Event()
+        acquired = []
+        cleanup_thread = []
+        getitem = type(mm._backends).__getitem__
+
+        def pause_cleanup(registry, model_id):
+            backend = getitem(registry, model_id)
+            if threading.get_ident() in cleanup_thread:
+                read.set()
+                assert release.wait(5)
+            return backend
+
+        monkeypatch.setattr(type(mm._backends), "__getitem__", pause_cleanup)
+
+        def cleanup():
+            cleanup_thread.append(threading.get_ident())
+            return mm._backends.pop("z", None)
+
+        def unload():
+            locked = mm._lifecycle_lock.acquire(blocking=False)
+            acquired.append(locked)
+            if locked:
+                mm._lifecycle_lock.release()
+            checked.set()
+            try:
+                mm.unload("z")
+            except KeyError:
+                pass  # Cleanup may have already removed the model.
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            cleanup_result = pool.submit(cleanup)
+            try:
+                assert read.wait(5)
+                unload_result = pool.submit(unload)
+                assert checked.wait(5)
+                if acquired == [True]:
+                    unload_result.result(timeout=5)
+            finally:
+                release.set()
+            assert cleanup_result.result(timeout=5) is backends["z"]
+            unload_result.result(timeout=5)
+
+        assert acquired == [False]
+        assert not mm._backends
+        assert not mm._loaded_ts
+
+
 class TestEvictionFailureSafety:
     def test_eviction_failure_does_not_leak_loading_id(self):
         mm = ModelManager()
         _patch_create_backend(mm, {})
 
-        def boom(incoming):
+        def boom(incoming, **_):
             raise RuntimeError("eviction blew up")
 
         mm._evict_for_capacity = boom
@@ -1240,6 +2226,64 @@ class TestEvictionConcurrencySafety:
 
         assert len(errors) == 0
         assert len(mm) <= cap
+
+    def test_concurrent_cold_loads_keep_the_cap_filled(self, monkeypatch):
+        import inference_model_manager.configuration as cfg
+
+        monkeypatch.setattr(cfg, "INFERENCE_MAX_ACTIVE_MODELS", 2)
+        mm = ModelManager()
+        _patch_create_backend(mm, {})
+        all_registered = threading.Barrier(3)
+
+        def gated_wire(model_id, backend):
+            all_registered.wait(timeout=5)
+
+        mm._wire_stream_pipeline = gated_wire
+        errors: list = []
+
+        def load_model(name):
+            try:
+                mm.load(name, api_key="")
+            except Exception as exc:
+                errors.append(exc)
+
+        threads = [
+            threading.Thread(target=load_model, args=(f"m{i}",)) for i in range(3)
+        ]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=10)
+
+        assert errors == []
+        assert not any(t.is_alive() for t in threads)
+        assert len(mm) == 2
+
+    def test_finished_load_reserves_no_slot_and_is_never_refused(self, monkeypatch):
+        import inference_model_manager.configuration as cfg
+
+        monkeypatch.setattr(cfg, "INFERENCE_MAX_ACTIVE_MODELS", 2)
+        mm = ModelManager()
+        _patch_create_backend(mm, {})
+        mm.load("a", api_key="")
+        mm.load("b", api_key="")
+
+        def trim(incoming: str) -> Optional[list]:
+            victims = mm._select_and_pop_victims(
+                incoming=incoming, pressure=False, count=1, load_finished=True
+            )
+
+            return victims
+
+        evicted_meanwhile = trim("gone")
+        mm._loading_ids.add("b")
+        reloading = trim("b")
+        with mm._pending_request("a"), mm._pending_request("b"):
+            monkeypatch.setattr(cfg, "INFERENCE_MAX_ACTIVE_MODELS", 1)
+            over_cap_busy = trim("gone")
+
+        assert (evicted_meanwhile, reloading, over_cap_busy) == (None, None, None)
+        assert set(mm.loaded_models) == {"a", "b"}
 
     def test_pin_race_during_eviction_selection(self, monkeypatch):
         import time as _time
@@ -1340,6 +2384,7 @@ class TestEvictionConvergenceAndDrainSafety:
         import inference_model_manager.model_manager as mm_mod
 
         monkeypatch.setattr(cfg, "INFERENCE_MAX_ACTIVE_MODELS", 0)
+        monkeypatch.setattr(cfg, "INFERENCE_UNSERVED_MODEL_GRACE_S", 0.0)
         mm = ModelManager()
         backends: dict = {}
         _patch_create_backend(mm, backends)
@@ -1358,7 +2403,7 @@ class TestEvictionConvergenceAndDrainSafety:
 
         pressure = [True, False, False]
         monkeypatch.setattr(
-            mm_mod, "_memory_pressure_detected", lambda: pressure.pop(0)
+            mm_mod, "_memory_pressure_detected", lambda *_: pressure.pop(0)
         )
 
         mm.load("new", api_key="")
@@ -1378,7 +2423,7 @@ class TestMemoryPressureEviction:
         monkeypatch.setattr(cfg, "INFERENCE_MAX_ACTIVE_MODELS", 0)
         pressure = [False] * 8 + [True, False, False]
         monkeypatch.setattr(
-            mm_mod, "_memory_pressure_detected", lambda: pressure.pop(0)
+            mm_mod, "_memory_pressure_detected", lambda *_: pressure.pop(0)
         )
         mm = ModelManager()
         backends: dict = {}
@@ -1406,6 +2451,636 @@ class TestMemoryPressureEviction:
 
         monkeypatch.setattr(cfg, "INFERENCE_MEMORY_FREE_THRESHOLD", 0.0)
         assert mm_mod._memory_pressure_detected() is False
+
+
+class _DeviceBackend(FakeBackend):
+    def __init__(self, model_id: str, device: str = "cpu", **kwargs):
+        super().__init__(model_id, **kwargs)
+        self._device = device
+
+    @property
+    def device(self) -> str:
+        return self._device
+
+
+def _patch_device_backends(manager: ModelManager, backends: Dict[str, Any]):
+    def fake_create(model_id, api_key, backend, device=None, **kwargs):
+        import inference_models.configuration as models_cfg
+
+        fb = _DeviceBackend(model_id, device=device or models_cfg.DEFAULT_DEVICE_STR)
+        backends[model_id] = fb
+        return fb
+
+    manager._create_backend = fake_create
+
+
+def _fake_cuda(monkeypatch, free_ratio_by_device: Dict[str, float]):
+    import torch
+
+    calls: List[Any] = []
+
+    def mem_get_info(device=None):
+        calls.append(device)
+        key = "cuda:0" if device is None else str(device)
+        return int(free_ratio_by_device[key] * 1000), 1000
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", mem_get_info)
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    return calls
+
+
+class TestPerDeviceMemoryPressure:
+    def test_pressure_is_read_on_the_requested_device(self, monkeypatch):
+        import inference_model_manager.configuration as cfg
+        import inference_model_manager.model_manager as mm_mod
+
+        monkeypatch.setattr(cfg, "INFERENCE_MEMORY_FREE_THRESHOLD", 0.1)
+        calls = _fake_cuda(monkeypatch, {"cuda:0": 0.5, "cuda:1": 0.01})
+
+        assert mm_mod._memory_pressure_detected("cuda:1") is True
+        assert calls and all(str(c) == "cuda:1" for c in calls)
+
+        calls.clear()
+        assert mm_mod._memory_pressure_detected("cuda:0") is False
+        assert calls and all(str(c) == "cuda:0" for c in calls)
+
+    def test_pressure_without_device_reads_the_current_device(self, monkeypatch):
+        import inference_model_manager.configuration as cfg
+        import inference_model_manager.model_manager as mm_mod
+
+        monkeypatch.setattr(cfg, "INFERENCE_MEMORY_FREE_THRESHOLD", 0.1)
+        calls = _fake_cuda(monkeypatch, {"cuda:0": 0.5, "cuda:1": 0.01})
+
+        assert mm_mod._memory_pressure_detected() is False
+        assert calls == [None]
+
+    def test_victims_are_taken_only_from_the_pressured_device(self, monkeypatch):
+        import inference_model_manager.configuration as cfg
+
+        monkeypatch.setattr(cfg, "INFERENCE_MAX_ACTIVE_MODELS", 0)
+        monkeypatch.setattr(cfg, "INFERENCE_UNSERVED_MODEL_GRACE_S", 0.0)
+        mm = ModelManager()
+        backends: dict = {}
+        _patch_device_backends(mm, backends)
+        for i, (name, device) in enumerate(
+            [("g0a", "cuda:0"), ("g1a", "cuda:1"), ("g0b", "cuda:0"), ("g1b", "cuda:1")]
+        ):
+            mm.load(name, api_key="", device=device)
+            backends[name].last_used_ts = float(i)
+
+        victims = mm._select_and_pop_victims(
+            incoming="new", pressure=True, count=3, device="cuda:1"
+        )
+
+        assert sorted(victim for victim, _, _ in victims) == ["g1a", "g1b"]
+        assert set(mm.loaded_models) == {"g0a", "g0b"}
+
+    def test_bare_cuda_resolves_without_reading_the_current_device(self, monkeypatch):
+        import torch
+
+        import inference_model_manager.model_manager as mm_mod
+
+        monkeypatch.setattr(torch.cuda, "current_device", lambda: 1)
+
+        assert mm_mod._cuda_device_key("cuda") == "cuda:0"
+        assert mm_mod._cuda_device_key("cuda:1") == "cuda:1"
+        assert mm_mod._cuda_device_key("cpu") is None
+
+    def test_load_without_device_checks_the_default_device(self, monkeypatch):
+        import inference_model_manager.configuration as cfg
+        import inference_models.configuration as models_cfg
+
+        monkeypatch.setattr(models_cfg, "DEFAULT_DEVICE_STR", "cuda:1")
+        monkeypatch.setattr(cfg, "INFERENCE_MAX_ACTIVE_MODELS", 0)
+        monkeypatch.setattr(cfg, "INFERENCE_UNSERVED_MODEL_GRACE_S", 0.0)
+        monkeypatch.setattr(cfg, "INFERENCE_MEMORY_FREE_THRESHOLD", 0.0)
+        calls = _fake_cuda(monkeypatch, {"cuda:0": 0.5, "cuda:1": 0.01})
+        mm = ModelManager()
+        backends: dict = {}
+        _patch_device_backends(mm, backends)
+        mm.load("g0a", api_key="", device="cuda:0")
+        mm.load("g1a", api_key="", device="cuda:1")
+        backends["g0a"].last_used_ts = 2.0
+        backends["g1a"].last_used_ts = 1.0
+        monkeypatch.setattr(cfg, "INFERENCE_MEMORY_FREE_THRESHOLD", 0.1)
+        calls.clear()
+
+        mm.load("new", api_key="")
+
+        assert backends["g1a"]._unloaded is True
+        assert backends["g0a"]._unloaded is False
+        assert {str(c) for c in calls} == {"cuda:1"}
+
+    def test_pressured_device_without_models_still_trims_the_global_cap(
+        self, monkeypatch
+    ):
+        import inference_model_manager.configuration as cfg
+
+        monkeypatch.setattr(cfg, "INFERENCE_MAX_ACTIVE_MODELS", 2)
+        monkeypatch.setattr(cfg, "INFERENCE_UNSERVED_MODEL_GRACE_S", 0.0)
+        mm = ModelManager()
+        backends: dict = {}
+        _patch_device_backends(mm, backends)
+        for i, name in enumerate(["g0a", "g0b"]):
+            mm.load(name, api_key="", device="cuda:0")
+            backends[name].last_used_ts = float(i)
+
+        victims = mm._select_and_pop_victims(
+            incoming="new", pressure=True, count=3, device="cuda:1"
+        )
+
+        assert [victim for victim, _, _ in victims] == ["g0a"]
+        assert set(mm.loaded_models) == {"g0b"}
+
+    def test_pressured_device_without_models_and_no_cap_evicts_nothing(
+        self, monkeypatch
+    ):
+        import inference_model_manager.configuration as cfg
+
+        monkeypatch.setattr(cfg, "INFERENCE_MAX_ACTIVE_MODELS", 0)
+        mm = ModelManager()
+        backends: dict = {}
+        _patch_device_backends(mm, backends)
+        mm.load("g0a", api_key="", device="cuda:0")
+
+        victims = mm._select_and_pop_victims(
+            incoming="new", pressure=True, count=3, device="cuda:1"
+        )
+
+        assert victims is None
+        assert set(mm.loaded_models) == {"g0a"}
+
+    def test_pressured_device_without_models_does_not_warn_about_pinned_models(
+        self, monkeypatch, caplog
+    ):
+        import inference_model_manager.configuration as cfg
+        import inference_model_manager.model_manager as mm_mod
+
+        monkeypatch.setattr(cfg, "INFERENCE_MAX_ACTIVE_MODELS", 0)
+        monkeypatch.setattr(mm_mod, "_memory_pressure_detected", lambda *_: True)
+        mm = ModelManager()
+        _patch_device_backends(mm, {})
+        mm.load("g0a", api_key="", device="cuda:0")
+        caplog.clear()
+
+        mm._evict_for_capacity(incoming="new", device="cuda:1")
+
+        assert "pinned" not in caplog.text
+
+    def test_pressured_device_with_only_pinned_models_still_warns(
+        self, monkeypatch, caplog
+    ):
+        import inference_model_manager.configuration as cfg
+        import inference_model_manager.model_manager as mm_mod
+
+        monkeypatch.setattr(cfg, "INFERENCE_MAX_ACTIVE_MODELS", 0)
+        monkeypatch.setattr(mm_mod, "_memory_pressure_detected", lambda *_: True)
+        mm = ModelManager()
+        _patch_device_backends(mm, {})
+        mm.load("g1a", api_key="", device="cuda:1", pinned=True)
+        caplog.clear()
+
+        mm._evict_for_capacity(incoming="new", device="cuda:1")
+
+        assert "pinned" in caplog.text
+        assert "g1a" in mm
+
+    def test_load_on_a_device_evicts_only_models_of_that_device(self, monkeypatch):
+        import inference_model_manager.configuration as cfg
+
+        monkeypatch.setattr(cfg, "INFERENCE_MAX_ACTIVE_MODELS", 0)
+        monkeypatch.setattr(cfg, "INFERENCE_MEMORY_FREE_THRESHOLD", 0.1)
+        calls = _fake_cuda(monkeypatch, {"cuda:0": 0.5, "cuda:1": 0.01})
+        mm = ModelManager()
+        backends: dict = {}
+        _patch_device_backends(mm, backends)
+        for name, device in [
+            ("g0a", "cuda:0"),
+            ("g1a", "cuda:1"),
+            ("g0b", "cuda:0"),
+        ]:
+            monkeypatch.setattr(cfg, "INFERENCE_MEMORY_FREE_THRESHOLD", 0.0)
+            mm.load(name, api_key="", device=device)
+        monkeypatch.setattr(cfg, "INFERENCE_MEMORY_FREE_THRESHOLD", 0.1)
+        calls.clear()
+        backends["g1a"].last_used_ts = 1.0
+        backends["g0a"].last_used_ts = 2.0
+        backends["g0b"].last_used_ts = 3.0
+
+        mm.load("new", api_key="", device="cuda:1")
+
+        assert backends["g1a"]._unloaded is True
+        assert backends["g0a"]._unloaded is False
+        assert backends["g0b"]._unloaded is False
+        assert {"g0a", "g0b", "new"} <= set(mm.loaded_models)
+        assert {str(c) for c in calls} == {"cuda:1"}
+
+    def test_cpu_only_load_reads_pressure_without_device(self, monkeypatch):
+        import inference_model_manager.model_manager as mm_mod
+
+        seen: list = []
+
+        def detect(*args, **kwargs):
+            seen.append((args, kwargs))
+            return False
+
+        monkeypatch.setattr(mm_mod, "_memory_pressure_detected", detect)
+        mm = ModelManager()
+        _patch_device_backends(mm, {})
+
+        mm.load("a", api_key="")
+        mm.load("b", api_key="", device="cpu")
+
+        assert seen and all(call == ((None,), {}) for call in seen)
+
+
+def _occupy_executor(manager: ModelManager) -> threading.Event:
+    started = threading.Event()
+    release = threading.Event()
+
+    def _block() -> None:
+        started.set()
+        release.wait()
+
+    manager.executor.submit(_block)
+    assert started.wait(timeout=5)
+
+    return release
+
+
+def _pending_counts(manager: ModelManager) -> Dict[str, int]:
+    counts = {
+        model_id: len(started)
+        for model_id, started in manager._pending_requests.items()
+    }
+
+    return counts
+
+
+async def _until_pending(manager: ModelManager, expected: Dict[str, int]) -> None:
+    while _pending_counts(manager) != expected:
+        await asyncio.sleep(0)
+
+
+class TestCapacityChurn:
+    def test_concurrent_loads_evict_only_for_themselves(self, monkeypatch):
+        import inference_model_manager.configuration as cfg
+
+        monkeypatch.setattr(cfg, "INFERENCE_MAX_ACTIVE_MODELS", 2)
+        mm = ModelManager()
+        backends: dict = {}
+        _patch_create_backend(mm, backends)
+        mm.load("r0", api_key="")
+        mm.load("r1", api_key="")
+        backends["r0"].last_used_ts = 1.0
+        backends["r1"].last_used_ts = 2.0
+        resident_sizes: list = []
+        evicted: list = []
+
+        def _record_drain(name):
+            def _drain(timeout_s=30.0):
+                resident_sizes.append(len(mm._backends))
+                evicted.append(name)
+                backends[name].unload()
+
+            return _drain
+
+        for name in ("r0", "r1"):
+            backends[name].drain_and_unload = _record_drain(name)
+        both_building = threading.Barrier(2)
+
+        def slow_create(model_id, api_key, backend, **kwargs):
+            both_building.wait(timeout=5)
+            resident_sizes.append(len(mm._backends))
+            fb = FakeBackend(model_id)
+            fb.drain_and_unload = _record_drain(model_id)
+            backends[model_id] = fb
+            return fb
+
+        mm._create_backend = slow_create
+        errors: list = []
+
+        def load_model(name):
+            try:
+                mm.load(name, api_key="")
+            except Exception as exc:
+                errors.append(exc)
+
+        threads = [
+            threading.Thread(target=load_model, args=(name,)) for name in ("n0", "n1")
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=10)
+
+        assert errors == []
+        assert len(evicted) <= 2
+        assert min(resident_sizes) >= 1
+        assert len(mm) == 2
+
+    def test_model_with_pending_request_is_not_evicted(self, monkeypatch):
+        import inference_model_manager.configuration as cfg
+
+        monkeypatch.setattr(cfg, "INFERENCE_MAX_ACTIVE_MODELS", 2)
+        monkeypatch.setattr(cfg, "INFERENCE_DIRECT_MAX_WORKERS", 1)
+        mm = ModelManager()
+        backends: dict = {}
+        _patch_create_backend(mm, backends)
+        mm.load("busy", api_key="")
+        mm.load("idle", api_key="")
+        backends["busy"].last_used_ts = 1.0
+        backends["idle"].last_used_ts = 2.0
+        release = _occupy_executor(mm)
+
+        async def _scenario() -> Any:
+            request = asyncio.ensure_future(mm.process_async("busy", images="i"))
+            await _until_pending(mm, {"busy": 1})
+            mm.load("new", api_key="")
+            resident = set(mm.loaded_models)
+            release.set()
+            result = await request
+
+            return resident, result
+
+        try:
+            resident, result = asyncio.run(_scenario())
+        finally:
+            release.set()
+            mm.shutdown()
+
+        assert resident == {"busy", "new"}
+        assert result["data"]["model_id"] == "busy"
+
+    def test_memory_pressure_evicts_a_busy_model_when_no_idle_one_is_left(
+        self, monkeypatch
+    ):
+        import inference_model_manager.configuration as cfg
+        import inference_model_manager.model_manager as mm_mod
+
+        monkeypatch.setattr(cfg, "INFERENCE_MAX_ACTIVE_MODELS", 0)
+        monkeypatch.setattr(cfg, "INFERENCE_DIRECT_MAX_WORKERS", 1)
+        mm = ModelManager()
+        backends: dict = {}
+        _patch_create_backend(mm, backends)
+        mm.load("busy", api_key="")
+        release = _occupy_executor(mm)
+
+        async def _scenario() -> set:
+            request = asyncio.ensure_future(mm.process_async("busy", images="i"))
+            await _until_pending(mm, {"busy": 1})
+            pressure = [True, False, False]
+            monkeypatch.setattr(
+                mm_mod, "_memory_pressure_detected", lambda *_: pressure.pop(0)
+            )
+            mm.load("new", api_key="")
+            resident = set(mm.loaded_models)
+            release.set()
+            with pytest.raises(KeyError):
+                await request
+
+            return resident
+
+        try:
+            resident = asyncio.run(_scenario())
+        finally:
+            release.set()
+            mm.shutdown()
+
+        assert resident == {"new"}
+        assert backends["busy"]._unloaded is True
+
+    def test_load_is_refused_while_every_resident_is_busy(self, monkeypatch):
+        import inference_model_manager.configuration as cfg
+        from inference_model_manager.model_manager import ModelCapacityExhaustedError
+
+        monkeypatch.setattr(cfg, "INFERENCE_MAX_ACTIVE_MODELS", 2)
+        monkeypatch.setattr(cfg, "INFERENCE_DIRECT_MAX_WORKERS", 1)
+        mm = ModelManager()
+        backends: dict = {}
+        _patch_create_backend(mm, backends)
+        mm.load("a", api_key="")
+        mm.load("b", api_key="")
+        release = _occupy_executor(mm)
+
+        async def _scenario() -> Tuple[List[set], set]:
+            requests = [
+                asyncio.ensure_future(mm.process_async(name, images="i"))
+                for name in ("a", "b")
+            ]
+            await _until_pending(mm, {"a": 1, "b": 1})
+            refused = []
+            for name in ("c", "d", "e", "f"):
+                with pytest.raises(ModelCapacityExhaustedError):
+                    mm.load(name, api_key="")
+                assert name not in mm._loading_ids
+                refused.append(set(mm.loaded_models))
+            release.set()
+            await asyncio.gather(*requests)
+            mm.load("c", api_key="")
+            after = set(mm.loaded_models)
+
+            return refused, after
+
+        try:
+            refused, after = asyncio.run(_scenario())
+        finally:
+            release.set()
+            mm.shutdown()
+
+        assert refused == [{"a", "b"}] * 4
+        assert len(after) == 2
+        assert "c" in after
+
+    @pytest.mark.parametrize("pressure", [False, True])
+    def test_idle_unserved_model_is_evicted_before_a_busy_one(
+        self, monkeypatch, pressure
+    ):
+        import inference_model_manager.configuration as cfg
+        import inference_model_manager.model_manager as mm_mod
+
+        monkeypatch.setattr(cfg, "INFERENCE_MAX_ACTIVE_MODELS", 0 if pressure else 2)
+        monkeypatch.setattr(cfg, "INFERENCE_DIRECT_MAX_WORKERS", 1)
+        mm = ModelManager()
+        backends: dict = {}
+        _patch_create_backend(mm, backends)
+        mm.load("busy", api_key="")
+        mm.process("busy", images="i")
+        mm.load("fresh", api_key="")
+        release = _occupy_executor(mm)
+
+        async def _scenario() -> set:
+            request = asyncio.ensure_future(mm.process_async("busy", images="i"))
+            await _until_pending(mm, {"busy": 1})
+            signals = [pressure, False, False]
+            monkeypatch.setattr(
+                mm_mod, "_memory_pressure_detected", lambda *_: signals.pop(0)
+            )
+            mm.load("new", api_key="")
+            resident = set(mm.loaded_models)
+            release.set()
+            result = await request
+            assert result["data"]["model_id"] == "busy"
+
+            return resident
+
+        try:
+            resident = asyncio.run(_scenario())
+        finally:
+            release.set()
+            mm.shutdown()
+
+        assert resident == {"busy", "new"}
+
+    def test_cancelled_caller_keeps_protection_while_its_work_runs(self, monkeypatch):
+        import inference_model_manager.configuration as cfg
+
+        monkeypatch.setattr(cfg, "INFERENCE_MAX_ACTIVE_MODELS", 2)
+        monkeypatch.setattr(cfg, "INFERENCE_MAX_INFLIGHT_PER_MODEL", 1)
+        monkeypatch.setattr(cfg, "INFERENCE_DIRECT_MAX_WORKERS", 1)
+        mm = ModelManager()
+        backends: dict = {}
+        _patch_create_backend(mm, backends)
+        mm.load("busy", api_key="")
+        mm.load("idle", api_key="")
+        mm.process("busy", images="i")
+        mm.process("idle", images="i")
+        backends["busy"].last_used_ts = 1.0
+        backends["idle"].last_used_ts = 2.0
+        started = threading.Event()
+        release = threading.Event()
+        plain_infer = backends["busy"].model.infer
+
+        def blocking_infer(images=None, **kwargs) -> Any:
+            started.set()
+            release.wait()
+            result = plain_infer(images=images, **kwargs)
+
+            return result
+
+        backends["busy"].model.infer = blocking_infer
+
+        async def _scenario() -> set:
+            request = asyncio.ensure_future(mm.process_async("busy", images="i"))
+            await _until_pending(mm, {"busy": 1})
+            running = await asyncio.get_running_loop().run_in_executor(
+                None, started.wait, 5
+            )
+            assert running
+            request.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await request
+            mm.load("new", api_key="")
+            resident = set(mm.loaded_models)
+            release.set()
+            await asyncio.wait_for(_until_pending(mm, {}), timeout=5)
+
+            return resident
+
+        try:
+            resident = asyncio.run(_scenario())
+        finally:
+            release.set()
+            mm.shutdown()
+
+        assert resident == {"busy", "new"}
+        assert backends["busy"].model._inference_count == 2
+
+    def test_pending_request_older_than_grace_stops_protecting(self, monkeypatch):
+        import time as real_time
+
+        import inference_model_manager.configuration as cfg
+        import inference_model_manager.model_manager as mm_mod
+
+        monkeypatch.setattr(cfg, "INFERENCE_MAX_ACTIVE_MODELS", 2)
+        monkeypatch.setattr(cfg, "INFERENCE_DIRECT_MAX_WORKERS", 1)
+        monkeypatch.setattr(cfg, "INFERENCE_UNSERVED_MODEL_GRACE_S", 30.0)
+        clock = [100.0]
+        monkeypatch.setattr(
+            mm_mod,
+            "time",
+            SimpleNamespace(
+                monotonic=lambda: clock[0], perf_counter=real_time.perf_counter
+            ),
+        )
+        mm = ModelManager()
+        backends: dict = {}
+        _patch_create_backend(mm, backends)
+        mm.load("stuck", api_key="")
+        clock[0] += 1.0
+        mm.load("idle", api_key="")
+        backends["stuck"].last_used_ts = 1.0
+        backends["idle"].last_used_ts = 2.0
+        release = _occupy_executor(mm)
+
+        async def _scenario() -> set:
+            request = asyncio.ensure_future(mm.process_async("stuck", images="i"))
+            await _until_pending(mm, {"stuck": 1})
+            clock[0] += 31.0
+            mm.load("new", api_key="")
+            resident = set(mm.loaded_models)
+            release.set()
+            with pytest.raises(KeyError):
+                await request
+
+            return resident
+
+        try:
+            resident = asyncio.run(_scenario())
+        finally:
+            release.set()
+            mm.shutdown()
+
+        assert resident == {"idle", "new"}
+
+    @pytest.mark.parametrize("inflight_cap", [0, 1])
+    def test_pending_count_is_released_after_success_error_and_cancel(
+        self, monkeypatch, inflight_cap
+    ):
+        import inference_model_manager.configuration as cfg
+
+        monkeypatch.setattr(cfg, "INFERENCE_MAX_INFLIGHT_PER_MODEL", inflight_cap)
+        monkeypatch.setattr(cfg, "INFERENCE_DIRECT_MAX_WORKERS", 1)
+        mm = ModelManager()
+        backends: dict = {}
+        _patch_create_backend(mm, backends)
+        mm.load("m", api_key="")
+        releases: List[threading.Event] = []
+
+        def failing_infer(images=None, **kwargs):
+            raise RuntimeError("model failed")
+
+        async def _scenario() -> List[Dict[str, int]]:
+            observed = []
+            await mm.process_async("m", images="i")
+            observed.append(_pending_counts(mm))
+            backends["m"].model.infer = failing_infer
+            with pytest.raises(RuntimeError, match="model failed"):
+                await mm.process_async("m", images="i")
+            observed.append(_pending_counts(mm))
+            releases.append(_occupy_executor(mm))
+            request = asyncio.ensure_future(mm.process_async("m", images="i"))
+            await _until_pending(mm, {"m": 1})
+            observed.append(_pending_counts(mm))
+            request.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await request
+            releases[0].set()
+            await asyncio.wait_for(_until_pending(mm, {}), timeout=5)
+            observed.append(_pending_counts(mm))
+
+            return observed
+
+        try:
+            observed = asyncio.run(_scenario())
+        finally:
+            for release in releases:
+                release.set()
+            mm.shutdown()
+
+        assert observed == [{}, {}, {"m": 1}, {}]
 
 
 class _FakeRemoteBackend(FakeBackend):
@@ -1867,6 +3542,7 @@ class TestStreamPipeline:
 
         def remove():
             if evict:
+                _pressure_once(monkeypatch)
                 mm.load("seg/2", api_key="")
             else:
                 mm.unload("seg/1", drain=True, drain_timeout_s=5.0)
@@ -2139,6 +3815,7 @@ class TestRemoteProcessAsyncDoesNotHoldAWorker:
 
         class _NeverAnsweringRemote(_FakeRemoteBackend):
             def submit_request(self, action=None, raw_input=None, **kwargs):
+                pending.set_running_or_notify_cancel()
                 return pending
 
         backends = {
@@ -2170,6 +3847,7 @@ class TestRemoteProcessAsyncDoesNotHoldAWorker:
 
         class _LateFailingRemote(_FakeRemoteBackend):
             def submit_request(self, action=None, raw_input=None, **kwargs):
+                pending["future"].set_running_or_notify_cancel()
                 return pending["future"]
 
         mm = ModelManager()
@@ -2237,3 +3915,667 @@ class TestRemoteProcessAsyncDoesNotHoldAWorker:
             mm.shutdown()
 
         assert raw == {"prediction": "remote"}
+
+
+def _blocking_direct_manager(monkeypatch, inflight_cap: int, timeout_s: float):
+    import inference_model_manager.configuration as cfg
+
+    monkeypatch.setattr(cfg, "INFERENCE_MAX_INFLIGHT_PER_MODEL", inflight_cap)
+    monkeypatch.setattr(cfg, "INFERENCE_PROCESS_TIMEOUT_S", timeout_s)
+    model = FakeModel("m")
+    backend = _direct_backend("m", model)
+    entered = threading.Event()
+    release = threading.Event()
+    calls: List[Any] = []
+
+    def blocking_infer(images=None, **kwargs):
+        calls.append(images)
+        entered.set()
+        release.wait(10)
+        raise RuntimeError("late failure")
+
+    model.infer = blocking_infer
+    mm = ModelManager()
+    mm._create_backend = lambda model_id, api_key, **kwargs: backend
+    mm.load("m", api_key="")
+
+    return mm, backend, entered, release, calls
+
+
+async def _until_lease_and_pending_released(manager: ModelManager, backend) -> None:
+    while backend._inflight or _pending_counts(manager):
+        await asyncio.sleep(0.01)
+
+
+class _UnansweredRemote(_FakeRemoteBackend):
+    def __init__(self, model_id: str, **kwargs):
+        super().__init__(model_id, **kwargs)
+        self.submitted: List[Future] = []
+
+    def submit_request(self, action=None, raw_input=None, **kwargs):
+        future: Future = Future()
+        self.submitted.append(future)
+        return future
+
+
+class TestRequestDeadlineAndLease:
+    @pytest.mark.parametrize("inflight_cap", [0, 1])
+    def test_process_async_cancelled_at_a_caller_deadline_drops_the_late_result(
+        self, monkeypatch, inflight_cap
+    ):
+        mm, backend, entered, release, _ = _blocking_direct_manager(
+            monkeypatch, inflight_cap, timeout_s=0.2
+        )
+        threading.Timer(3.0, release.set).start()
+        loop_errors: List[dict] = []
+
+        async def _scenario() -> Tuple[float, int, Dict[str, int]]:
+            loop = asyncio.get_running_loop()
+            loop.set_exception_handler(lambda _, context: loop_errors.append(context))
+            started = loop.time()
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(mm.process_async("m", images="i"), 0.2)
+            elapsed = loop.time() - started
+            held = (backend._inflight, _pending_counts(mm))
+            release.set()
+            await asyncio.wait_for(
+                _until_lease_and_pending_released(mm, backend), timeout=5
+            )
+            await asyncio.sleep(0.05)
+            gc.collect()
+            await asyncio.sleep(0)
+
+            return elapsed, held
+
+        try:
+            elapsed, held = asyncio.run(_scenario())
+        finally:
+            release.set()
+            mm.shutdown()
+
+        assert entered.is_set()
+        assert elapsed < 2.0
+        assert held == (1, {"m": 1})
+        assert loop_errors == []
+
+    def test_process_async_cancelled_at_a_caller_deadline_while_waiting_for_a_slot(
+        self, monkeypatch
+    ):
+        mm, backend, entered, release, calls = _blocking_direct_manager(
+            monkeypatch, inflight_cap=1, timeout_s=0.3
+        )
+        threading.Timer(3.0, release.set).start()
+
+        async def _scenario() -> float:
+            loop = asyncio.get_running_loop()
+            first = asyncio.ensure_future(mm.process_async("m", images="first"))
+            while not entered.is_set():
+                await asyncio.sleep(0.01)
+            started = loop.time()
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(mm.process_async("m", images="second"), 0.3)
+            elapsed = loop.time() - started
+            release.set()
+            with pytest.raises((TimeoutError, RuntimeError)):
+                await first
+
+            return elapsed
+
+        try:
+            elapsed = asyncio.run(_scenario())
+        finally:
+            release.set()
+            mm.shutdown()
+
+        assert elapsed < 2.0
+        assert calls == ["first"]
+
+    @pytest.mark.parametrize("inflight_cap", [0, 1])
+    def test_cancelled_caller_releases_the_lease_when_the_work_finishes(
+        self, monkeypatch, inflight_cap
+    ):
+        mm, backend, entered, release, _ = _blocking_direct_manager(
+            monkeypatch, inflight_cap, timeout_s=30.0
+        )
+
+        async def _scenario() -> Tuple[int, Dict[str, int]]:
+            request = asyncio.ensure_future(mm.process_async("m", images="i"))
+            running = await asyncio.get_running_loop().run_in_executor(
+                None, entered.wait, 5
+            )
+            assert running
+            request.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await request
+            held = (backend._inflight, _pending_counts(mm))
+            release.set()
+            await asyncio.wait_for(
+                _until_lease_and_pending_released(mm, backend), timeout=5
+            )
+
+            return held
+
+        try:
+            held = asyncio.run(_scenario())
+        finally:
+            release.set()
+            mm.shutdown()
+
+        assert held == (1, {"m": 1})
+        assert backend._inflight == 0
+        assert _pending_counts(mm) == {}
+
+    @pytest.mark.parametrize("inflight_cap", [0, 1])
+    @pytest.mark.parametrize(
+        "action, result",
+        [(None, {"prediction": "remote"}), ("segment_with_text_prompts", [])],
+    )
+    def test_cancelled_running_remote_request_keeps_the_permit_until_it_returns(
+        self, monkeypatch, inflight_cap, action, result
+    ):
+        import inference_model_manager.configuration as cfg
+
+        monkeypatch.setattr(cfg, "INFERENCE_MAX_INFLIGHT_PER_MODEL", inflight_cap)
+
+        class _RunningRemote(_UnansweredRemote):
+            def submit_request(self, action=None, raw_input=None, **kwargs):
+                future = super().submit_request(action=action, raw_input=raw_input)
+                future.set_running_or_notify_cancel()
+                return future
+
+        remote = _RunningRemote("remote")
+        mm = ModelManager()
+        mm._create_backend = lambda model_id, api_key, backend, **kwargs: remote
+        mm.load("remote", api_key="")
+
+        async def _scenario() -> tuple:
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(
+                    mm.process_async("remote", action=action, images="x"), 0.2
+                )
+            held = _pending_counts(mm)
+            permit = mm._inflight_semaphores.get("remote")
+            locked = permit.locked() if permit is not None else None
+            remote.submitted[0].set_result(result)
+            await asyncio.wait_for(_until_pending(mm, {}), timeout=5)
+            await asyncio.sleep(0.05)
+
+            return held, locked, permit
+
+        try:
+            held, locked, permit = asyncio.run(_scenario())
+        finally:
+            mm.shutdown()
+
+        assert held == {"remote": 1}
+        assert locked is (True if inflight_cap else None)
+        assert permit is None or permit._value == 1
+
+    def test_cancelled_late_submission_keeps_the_permit_until_the_request_returns(
+        self, monkeypatch
+    ):
+        import inference_model_manager.configuration as cfg
+
+        monkeypatch.setattr(cfg, "INFERENCE_MAX_INFLIGHT_PER_MODEL", 1)
+        entered = threading.Event()
+        release = threading.Event()
+
+        class _SlowSubmitRemote(_UnansweredRemote):
+            def submit_request(self, action=None, raw_input=None, **kwargs):
+                entered.set()
+                release.wait(10)
+                future = super().submit_request(action=action, raw_input=raw_input)
+                future.set_running_or_notify_cancel()
+                return future
+
+        remote = _SlowSubmitRemote("remote")
+        mm = ModelManager()
+        mm._create_backend = lambda model_id, api_key, backend, **kwargs: remote
+        mm.load("remote", api_key="")
+
+        async def _scenario() -> tuple:
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(mm.process_async("remote", images="x"), 0.2)
+            release.set()
+            while not remote.submitted:
+                await asyncio.sleep(0.01)
+            await asyncio.sleep(0.1)
+            permit = mm._inflight_semaphores["remote"]
+            held = (_pending_counts(mm), permit.locked())
+            remote.submitted[0].set_result({"prediction": "remote"})
+            await asyncio.wait_for(_until_pending(mm, {}), timeout=5)
+            await asyncio.sleep(0.05)
+
+            return held, permit._value
+
+        try:
+            held, permits = asyncio.run(_scenario())
+        finally:
+            release.set()
+            mm.shutdown()
+
+        assert held == ({"remote": 1}, True)
+        assert permits == 1
+
+    def test_permit_is_released_on_the_event_loop_thread(self, monkeypatch):
+        mm, backend, entered, release, _ = _blocking_direct_manager(
+            monkeypatch, 1, timeout_s=30.0
+        )
+
+        async def _scenario() -> tuple:
+            loop_thread = threading.get_ident()
+            semaphore = mm._inflight_semaphore("m")
+            release_permit = semaphore.release
+            releasing_threads: List[int] = []
+
+            def _recording_release() -> None:
+                releasing_threads.append(threading.get_ident())
+                release_permit()
+
+            semaphore.release = _recording_release
+            request = asyncio.ensure_future(mm.process_async("m", images="i"))
+            await asyncio.get_running_loop().run_in_executor(None, entered.wait, 5)
+            request.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await request
+            release.set()
+            await asyncio.wait_for(
+                _until_lease_and_pending_released(mm, backend), timeout=5
+            )
+            await asyncio.sleep(0.05)
+
+            return loop_thread, releasing_threads
+
+        try:
+            loop_thread, releasing_threads = asyncio.run(_scenario())
+        finally:
+            release.set()
+            mm.shutdown()
+
+        assert releasing_threads == [loop_thread]
+
+    @pytest.mark.parametrize("stage", ["submission", "serialization"])
+    def test_running_remote_stage_keeps_pending_and_permit_until_it_returns(
+        self, monkeypatch, stage
+    ):
+        import inference_model_manager.configuration as cfg
+        import inference_model_manager.model_manager as mm_mod
+
+        monkeypatch.setattr(cfg, "INFERENCE_MAX_INFLIGHT_PER_MODEL", 1)
+        monkeypatch.setattr(cfg, "INFERENCE_PROCESS_TIMEOUT_S", 0.2)
+        entered = threading.Event()
+        release = threading.Event()
+        serialized: List[Any] = []
+        submissions: List[Any] = []
+
+        def _block() -> None:
+            entered.set()
+            release.wait(10)
+
+        class _AnsweringRemote(_UnansweredRemote):
+            def submit_request(self, action=None, raw_input=None, **kwargs):
+                submissions.append(raw_input)
+                if stage == "submission":
+                    _block()
+                future = super().submit_request(action=action, raw_input=raw_input)
+                future.set_result({"prediction": "remote"})
+                return future
+
+        def blocking_serialize(backend, action, result, serialize):
+            serialized.append(result)
+            if stage == "serialization":
+                _block()
+            return result
+
+        monkeypatch.setattr(mm_mod, "_serialize_remote_result", blocking_serialize)
+        remote = _AnsweringRemote("remote")
+        mm = ModelManager()
+        mm._create_backend = lambda model_id, api_key, backend, **kwargs: remote
+        mm.load("remote", api_key="")
+
+        async def _scenario() -> tuple:
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(mm.process_async("remote", images="x"), 0.2)
+            assert entered.is_set()
+            permit = mm._inflight_semaphores["remote"]
+            held = (_pending_counts(mm), permit.locked())
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(mm.process_async("remote", images="x"), 0.2)
+            started_while_held = (len(submissions), len(serialized))
+            release.set()
+            while _pending_counts(mm) or permit.locked():
+                await asyncio.sleep(0.01)
+            await asyncio.sleep(0.05)
+
+            return held, started_while_held, permit._value
+
+        try:
+            held, started_while_held, permits = asyncio.run(_scenario())
+        finally:
+            release.set()
+            mm.shutdown()
+
+        assert held == ({"remote": 1}, True)
+        assert started_while_held == ((1, 0) if stage == "submission" else (1, 1))
+        assert permits == 1
+
+    @pytest.mark.parametrize("outcome", ["result", "exception"])
+    def test_cancelled_normalized_future_ignores_a_late_outcome(self, caplog, outcome):
+        class _RunningRemote(_UnansweredRemote):
+            def submit_request(self, action=None, raw_input=None, **kwargs):
+                future = super().submit_request(action=action, raw_input=raw_input)
+                future.set_running_or_notify_cancel()
+                return future
+
+        remote = _RunningRemote("remote")
+        mm = ModelManager()
+        mm._create_backend = lambda model_id, api_key, backend, **kwargs: remote
+        mm.load("remote", api_key="")
+        try:
+            normalized = mm.submit(
+                "remote", action="segment_with_text_prompts", images="x"
+            )
+            cancelled = normalized.cancel()
+            (source,) = remote.submitted
+            with caplog.at_level(logging.ERROR, logger="concurrent.futures"):
+                if outcome == "result":
+                    source.set_result([])
+                else:
+                    source.set_exception(RuntimeError("late failure"))
+        finally:
+            mm.shutdown()
+
+        assert cancelled is True
+        assert normalized.cancelled()
+        assert [r for r in caplog.records if r.name == "concurrent.futures"] == []
+
+    def test_process_sees_a_model_evicted_before_its_lease_as_not_accepting(self):
+        backend = _direct_backend("m", FakeModel("m"))
+        mm = ModelManager()
+        mm._create_backend = lambda model_id, api_key, **kwargs: backend
+        mm.load("m", api_key="")
+        admit = mm._admit
+
+        def _admit_then_evict(model_id, queued=False):
+            admitted = admit(model_id, queued)
+            admitted[0].drain_and_unload(timeout_s=0)
+
+            return admitted
+
+        mm._admit = _admit_then_evict
+        try:
+            with pytest.raises(RuntimeError, match="not accepting requests"):
+                mm.process("m", images="i")
+        finally:
+            mm.shutdown()
+
+    def test_submit_sees_a_model_evicted_before_its_lease_as_not_accepting(self):
+        from inference_model_manager.backends.direct import DirectBackend
+
+        class _EvictedAfterAcceptanceCheck(DirectBackend):
+            @property
+            def is_accepting(self) -> bool:
+                accepting = super().is_accepting
+                self.drain_and_unload(timeout_s=0)
+
+                return accepting
+
+        backend = _direct_backend("m", FakeModel("m"))
+        backend.__class__ = _EvictedAfterAcceptanceCheck
+        mm = ModelManager()
+        mm._create_backend = lambda model_id, api_key, **kwargs: backend
+        mm.load("m", api_key="")
+        try:
+            with pytest.raises(RuntimeError, match="not accepting requests"):
+                mm.submit("m", images="i").result(timeout=5)
+        finally:
+            mm.shutdown()
+
+
+class _BlockingDirectBackend(DirectBackend):
+    def __init__(self, model_id: str, events: List[Tuple[str, str]]):
+        model = FakeModel(model_id)
+        self.__dict__.update(_direct_backend(model_id, model).__dict__)
+        self.model_id = model_id
+        self.events = events
+        self.running = threading.Event()
+        self.release = threading.Event()
+        plain_infer = model.infer
+
+        def blocking_infer(images=None, **kwargs) -> Any:
+            self.running.set()
+            assert self.release.wait(timeout=10)
+            self.events.append(("infer-done", model_id))
+            result = plain_infer(images=images, **kwargs)
+
+            return result
+
+        model.infer = blocking_infer
+
+    def unload(self) -> None:
+        self.events.append(("unload", self.model_id))
+        super().unload()
+
+
+class _DrainMeetsTheOtherDrain(_BlockingDirectBackend):
+    meeting: threading.Barrier
+
+    def drain_and_unload(self, timeout_s: float = 30.0) -> None:
+        try:
+            self.meeting.wait(timeout=5)
+            self.events.append(("drains-overlap", self.model_id))
+        except threading.BrokenBarrierError:
+            pass
+        self.release.set()
+        super().drain_and_unload(timeout_s=timeout_s)
+
+
+def _blocking_manager(backend_class=_BlockingDirectBackend):
+    events: List[Tuple[str, str]] = []
+    backends: Dict[str, _BlockingDirectBackend] = {}
+    mm = ModelManager()
+
+    def create(model_id, api_key, backend, **kwargs):
+        backends[model_id] = backend_class(model_id, events)
+
+        return backends[model_id]
+
+    mm._create_backend = create
+
+    return mm, backends, events
+
+
+def _start_request(
+    mm: ModelManager, backend: _BlockingDirectBackend
+) -> threading.Thread:
+    worker = threading.Thread(
+        target=mm.process, args=(backend.model_id,), kwargs={"images": "i"}
+    )
+    worker.start()
+    assert backend.running.wait(timeout=5)
+
+    return worker
+
+
+def _pressure_once(monkeypatch) -> None:
+    import inference_model_manager.model_manager as mm_mod
+
+    signals = iter([True])
+    monkeypatch.setattr(
+        mm_mod, "_memory_pressure_detected", lambda *_: next(signals, False)
+    )
+
+
+class TestInFlightRequestsAreDrainedNotDropped:
+    def test_run_longer_than_the_grace_is_not_an_idle_victim(self, monkeypatch):
+        import time as real_time
+
+        import inference_model_manager.configuration as cfg
+        import inference_model_manager.model_manager as mm_mod
+
+        monkeypatch.setattr(cfg, "INFERENCE_MAX_ACTIVE_MODELS", 2)
+        monkeypatch.setattr(cfg, "INFERENCE_UNSERVED_MODEL_GRACE_S", 30.0)
+        clock = [100.0]
+        monkeypatch.setattr(
+            mm_mod,
+            "time",
+            SimpleNamespace(
+                monotonic=lambda: clock[0], perf_counter=real_time.perf_counter
+            ),
+        )
+        mm, backends, events = _blocking_manager()
+        mm.load("long", api_key="")
+        clock[0] += 1.0
+        mm.load("idle", api_key="")
+
+        async def _scenario() -> set:
+            request = asyncio.ensure_future(mm.process_async("long", images="i"))
+            running = await asyncio.get_running_loop().run_in_executor(
+                None, backends["long"].running.wait, 5
+            )
+            assert running
+            clock[0] += 31.0
+            mm.load("new", api_key="")
+            resident = set(mm.loaded_models)
+            backends["long"].release.set()
+            await request
+
+            return resident
+
+        try:
+            resident = asyncio.run(_scenario())
+        finally:
+            backends["long"].release.set()
+            mm.shutdown()
+
+        assert resident == {"long", "new"}
+        assert events == [("unload", "idle"), ("infer-done", "long")] + [
+            ("unload", model_id) for model_id in ("long", "new")
+        ]
+
+    def test_memory_pressure_with_only_busy_models_drains_before_unloading(
+        self, monkeypatch
+    ):
+        import inference_model_manager.configuration as cfg
+
+        monkeypatch.setattr(cfg, "INFERENCE_MAX_ACTIVE_MODELS", 0)
+        mm, backends, events = _blocking_manager()
+        mm.load("busy", api_key="")
+        worker = _start_request(mm, backends["busy"])
+        _pressure_once(monkeypatch)
+        loader = threading.Thread(target=mm.load, args=("new",), kwargs={"api_key": ""})
+        loader.start()
+        loader.join(timeout=0.3)
+        waited = loader.is_alive()
+        backends["busy"].release.set()
+        loader.join(timeout=5)
+        worker.join(timeout=5)
+        mm.shutdown()
+
+        assert waited
+        assert events[:2] == [("infer-done", "busy"), ("unload", "busy")]
+
+    def test_unload_does_not_drain_by_default(self):
+        mm, backends, events = _blocking_manager()
+        mm.load("m", api_key="")
+        worker = _start_request(mm, backends["m"])
+        unloader = threading.Thread(target=mm.unload, args=("m",))
+        unloader.start()
+        unloader.join(timeout=2)
+        returned = not unloader.is_alive()
+        unloaded_mid_run = list(events)
+        backends["m"].release.set()
+        unloader.join(timeout=5)
+        worker.join(timeout=5)
+        mm.shutdown()
+
+        assert returned
+        assert unloaded_mid_run == [("unload", "m")]
+        assert "m" not in mm
+
+    def test_single_victim_drains_on_the_calling_thread(self, monkeypatch):
+        import inference_model_manager.configuration as cfg
+
+        monkeypatch.setattr(cfg, "INFERENCE_MAX_ACTIVE_MODELS", 1)
+        threads: List[threading.Thread] = []
+
+        class _RecordsDrainThread(_BlockingDirectBackend):
+            def drain_and_unload(self, timeout_s: float = 30.0) -> None:
+                threads.append(threading.current_thread())
+                super().drain_and_unload(timeout_s=timeout_s)
+
+        mm, _, events = _blocking_manager(backend_class=_RecordsDrainThread)
+        mm.load("old", api_key="")
+        mm.load("new", api_key="")
+        resident = set(mm.loaded_models)
+        mm.shutdown()
+
+        assert threads == [threading.current_thread()]
+        assert resident == {"new"}
+        assert events[0] == ("unload", "old")
+
+    def test_busy_victims_drain_concurrently(self, monkeypatch):
+        import inference_model_manager.configuration as cfg
+
+        monkeypatch.setattr(cfg, "INFERENCE_MAX_ACTIVE_MODELS", 0)
+        mm, backends, events = _blocking_manager(backend_class=_DrainMeetsTheOtherDrain)
+        mm.load("a", api_key="")
+        mm.load("b", api_key="")
+        meeting = threading.Barrier(2)
+        for name in ("a", "b"):
+            backends[name].meeting = meeting
+        workers = [_start_request(mm, backends[name]) for name in ("a", "b")]
+        _pressure_once(monkeypatch)
+        mm.load("new", api_key="")
+        resident = set(mm.loaded_models)
+        for worker in workers:
+            worker.join(timeout=5)
+        mm.shutdown()
+
+        for name in ("a", "b"):
+            assert ("drains-overlap", name) in events
+            assert events.index(("infer-done", name)) < events.index(("unload", name))
+        assert resident == {"new"}
+
+
+class _DuckTypedBackend:
+    device = "cpu"
+    state = "loaded"
+    is_accepting = True
+    last_used_ts = None
+
+    def __init__(self, model_id: str):
+        self.model = FakeModel(model_id)
+        self.unloaded = False
+
+    def record_inference(self, t0: float, error: bool = False) -> None:
+        pass
+
+    def drain_and_unload(self, timeout_s: float = 30.0) -> None:
+        self.unloaded = True
+
+    def unload(self) -> None:
+        self.unloaded = True
+
+
+class TestDuckTypedBackend:
+    def test_backend_without_lease_methods_serves_and_is_evicted(self, monkeypatch):
+        import inference_model_manager.configuration as cfg
+
+        monkeypatch.setattr(cfg, "INFERENCE_MAX_ACTIVE_MODELS", 1)
+        duck = _DuckTypedBackend("duck")
+        mm = ModelManager()
+        mm._create_backend = lambda model_id, api_key, backend, **kwargs: (
+            duck if model_id == "duck" else FakeBackend(model_id)
+        )
+        mm.load("duck", api_key="")
+        processed = mm.process("duck", images="i")
+        submitted = mm.submit("duck", images="i").result(timeout=5)
+        mm.load("next", api_key="")
+        resident = set(mm.loaded_models)
+        mm.shutdown()
+
+        assert processed["data"]["model_id"] == "duck"
+        assert submitted["model_id"] == "duck"
+        assert resident == {"next"}
+        assert duck.unloaded is True

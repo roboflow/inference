@@ -17,6 +17,7 @@ from inference_models.models.base.instance_segmentation import InstanceSegmentat
 from inference_models.models.base.keypoints_detection import KeyPointsDetectionModel
 from inference_models.models.base.object_detection import (
     ObjectDetectionModel,
+    ObjectDetectionModelWithOrientedBoxes,
     OpenVocabularyObjectDetectionModel,
 )
 from inference_models.models.base.semantic_segmentation import SemanticSegmentationModel
@@ -47,6 +48,7 @@ AnyModel = Union[
     InstanceSegmentationModel,
     KeyPointsDetectionModel,
     ObjectDetectionModel,
+    ObjectDetectionModelWithOrientedBoxes,
     OpenVocabularyObjectDetectionModel,
     SemanticSegmentationModel,
     TextOnlyOCRModel,

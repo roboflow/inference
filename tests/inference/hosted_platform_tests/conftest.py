@@ -2,11 +2,12 @@ import logging
 import os
 from dataclasses import replace
 from enum import Enum
-from functools import partial
+from functools import lru_cache, partial
 from typing import Any, Dict, Optional, Tuple
 
 import numpy as np
 import pytest
+import requests
 
 from inference_sdk import InferenceHTTPClient
 
@@ -149,8 +150,10 @@ MODELS_TO_BE_USED = {
         "multi_class_classification": "vehicle-classification-eapcd/2",
         "yolov8n-640": "yolov8n-640",
         "yolov8n-pose-640": "yolov8n-pose-640",
+        "owlv2": "paul-guerrie-tang1/owlv2-google-base-ensemble",
         "rfdetr-od": "rfdetr-nano",
         "rfdetr-is": "rfdetr-seg-nano",
+        "rfdetr-obb": "paul-guerrie-tang1/obb-for-inference-test-7-rfdetr-obb-preview-2xl-t1",
         "anomaly-foundad": "paul-guerrie-tang1/anomaly-det-algbq-1-foundad-t1",
         "anomaly-patchcore": "paul-guerrie-tang1/anomaly-det-algbq-1-patchcore-t2",
     },
@@ -161,8 +164,10 @@ MODELS_TO_BE_USED = {
         "multi_class_classification": "car-classification/23",
         "yolov8n-640": "microsoft-coco-obj-det/8",
         "yolov8n-pose-640": "microsoft-coco-pose/1",
+        "owlv2": "paul-guerrie/owlv2-google-base-ensemble",
         "rfdetr-od": "rfdetr-nano",
         "rfdetr-is": "asl-instance-seg/160",
+        "rfdetr-obb": "paul-guerrie/obb-for-inference-test-7-rfdetr-obb-preview-2xl-t1",
         "anomaly-foundad": "paul-guerrie/anomaly-det-1-foundad-t1",
         "anomaly-patchcore": "paul-guerrie/anomaly-det-1-patchcore-t2",
     },
@@ -226,6 +231,44 @@ GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY")
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY")
 GOOGLE_VISION_API_KEY = os.getenv("GOOGLE_VISION_API_KEY")
 ROBOFLOW_MANAGED_API_KEY = "rf_key:account"
+
+
+YOLO_WORLD_UNSUPPORTED_MESSAGE = (
+    "YOLO-World is not supported by this inference server configuration."
+)
+
+
+@lru_cache(maxsize=None)
+def yolo_world_supported(service_url: str) -> bool:
+    """Probe once per service URL whether the deployment serves YOLO-World.
+
+    Args:
+        service_url (str): Base URL of the deployment under test.
+
+    Returns:
+        False only when the server declares YOLO-World unsupported. Any other
+        answer counts as supported, so real failures still surface in tests.
+    """
+    response = requests.post(
+        f"{service_url}/yolo_world/infer",
+        params={"api_key": ROBOFLOW_API_KEY},
+        json={"image": {"type": "url", "value": IMAGE_URL}, "text": ["cat", "dog"]},
+    )
+    declared_unsupported = (
+        response.status_code == 404 and YOLO_WORLD_UNSUPPORTED_MESSAGE in response.text
+    )
+
+    return not declared_unsupported
+
+
+def skip_when_yolo_world_unsupported(service_url: str) -> None:
+    """Skip the running test when the deployment does not serve YOLO-World.
+
+    Args:
+        service_url (str): Base URL of the deployment under test.
+    """
+    if not yolo_world_supported(service_url):
+        pytest.skip("YOLO-World is not served by this deployment")
 
 
 @pytest.fixture(scope="session")
@@ -293,6 +336,11 @@ def segmentation_model_id(platform_environment: PlatformEnvironment) -> str:
 
 
 @pytest.fixture(scope="session")
+def owlv2_model_id(platform_environment: PlatformEnvironment) -> str:
+    return MODELS_TO_BE_USED[platform_environment]["owlv2"]
+
+
+@pytest.fixture(scope="session")
 def rfdetr_od_model_id(platform_environment: PlatformEnvironment) -> str:
     return MODELS_TO_BE_USED[platform_environment]["rfdetr-od"]
 
@@ -300,6 +348,11 @@ def rfdetr_od_model_id(platform_environment: PlatformEnvironment) -> str:
 @pytest.fixture(scope="session")
 def rfdetr_is_model_id(platform_environment: PlatformEnvironment) -> str:
     return MODELS_TO_BE_USED[platform_environment]["rfdetr-is"]
+
+
+@pytest.fixture(scope="session")
+def rfdetr_obb_model_id(platform_environment: PlatformEnvironment) -> str:
+    return MODELS_TO_BE_USED[platform_environment]["rfdetr-obb"]
 
 
 @pytest.fixture(scope="session")
@@ -401,6 +454,13 @@ def warm_up_yolo_world_model(
     core_models_service_url: str,
 ) -> None:
     if SKIP_WARMUP:
+        return None
+    retry_at_max_n_times(
+        function=partial(yolo_world_supported, core_models_service_url),
+        n=MAXIMUM_CONSECUTIVE_INVOCATION_ERRORS,
+        function_description="probe of YOLO-World support",
+    )
+    if not yolo_world_supported(core_models_service_url):
         return None
     client = InferenceHTTPClient(
         api_url=core_models_service_url,

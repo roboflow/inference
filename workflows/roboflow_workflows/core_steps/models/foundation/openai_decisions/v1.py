@@ -120,8 +120,7 @@ back instead of generated text.
 The Decisions API runs on GPT-6 Luna and answers three kinds of questions: a
 `predicate` returns the probability that a statement about the image is true, a
 `choice` picks one of the supplied values and returns the probability of each,
-and a `score` rates the image against ordered levels. It bills input tokens
-only.
+and a `score` rates the image against ordered levels.
 
 The block supports the following tasks:
 
@@ -755,7 +754,7 @@ def build_single_label_prediction(
     if top_class not in probabilities:
         raise ValueError("the answer has no probability for the chosen class")
 
-    height, width = image.numpy_image.shape[:2]
+    height, width = image.get_height_and_width()
     prediction = {
         "image": {"width": width, "height": height},
         "predictions": [
@@ -817,7 +816,7 @@ def build_multi_label_prediction(
         for class_name, answer in zip(classes, class_answers)
     }
 
-    height, width = image.numpy_image.shape[:2]
+    height, width = image.get_height_and_width()
     prediction = {
         "image": {"width": width, "height": height},
         "predictions": {

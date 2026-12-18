@@ -258,6 +258,24 @@ Default: `CUDAExecutionProvider,OpenVINOExecutionProvider,CoreMLExecutionProvide
 export ONNXRUNTIME_EXECUTION_PROVIDERS="CPUExecutionProvider"
 ```
 
+Every ONNX model session starts its own intra-op thread pool, one thread per physical core by
+default, and those threads busy-wait for work. Several models in one process on the CPU can then
+run many more threads than there are cores and keep the CPU at 100% even between frames. The two
+settings below apply to each session.
+
+**`ONNXRUNTIME_INTRA_OP_NUM_THREADS`**
+Threads in each session's intra-op pool. `0` keeps onnxruntime's default.
+Default: `0`
+
+**`ONNXRUNTIME_ALLOW_SPINNING`**
+Whether idle intra-op threads busy-wait for work. `false` makes them sleep instead.
+Default: `true`
+
+```bash
+export ONNXRUNTIME_INTRA_OP_NUM_THREADS=4
+export ONNXRUNTIME_ALLOW_SPINNING=false
+```
+
 ### CoreML (Apple Silicon)
 
 These apply to models that configure the `CoreMLExecutionProvider` themselves (currently RF-DETR),
@@ -375,6 +393,15 @@ export INFERENCE_MODELS_DEFAULT_SKIP_SPECIAL_TOKENS="true"
 ### Model-Specific Overrides
 
 Individual models can override the general defaults. Below are model-specific environment variables:
+
+#### ConvNeXt
+
+**`INFERENCE_MODELS_CONVNEXT_DEFAULT_CONFIDENCE`**
+Default: Inherits from `INFERENCE_MODELS_DEFAULT_CONFIDENCE`
+
+```bash
+export INFERENCE_MODELS_CONVNEXT_DEFAULT_CONFIDENCE="0.5"
+```
 
 #### DeepLabV3+
 
@@ -718,13 +745,28 @@ Default: `35389440` (`8192 * 4320`, full 8K DCI)
 **`INFERENCE_MODELS_RFDETR_TRITON_PREPROC_MAX_SOURCE_DIMENSION`**
 Default: `8192`
 
+**`INFERENCE_MODELS_RFDETR_TRITON_PREPROC_MAX_SOURCE_SHAPES`**
+Default: `4`
+
 These limits bound the pinned-host and CUDA staging buffers used by
-`triton-universal-v1`. A uint8 source exceeding either limit is routed through the
-declared base-preprocessor fallback before shape-sized GPU buffers are allocated.
+`triton-universal-v1`. A uint8 source exceeding the pixel or dimension limit is
+routed through the declared base-preprocessor fallback before shape-sized GPU
+buffers are allocated.
+
+Images in one batch may have different source dimensions, for example frames from
+cameras of different resolutions. The preprocessor keeps one set of staging buffers
+per source shape and reuses it across requests. A uint8 batch stays on
+`triton-universal-v1` while it has at most
+`INFERENCE_MODELS_RFDETR_TRITON_PREPROC_MAX_SOURCE_SHAPES` distinct shapes and those
+shapes together hold at most
+`INFERENCE_MODELS_RFDETR_TRITON_PREPROC_MAX_SOURCE_PIXELS` pixels. Other batches use
+the declared fallback. Setting the shape limit to `1` requires equal source
+dimensions within a batch again.
 
 ```bash
 export INFERENCE_MODELS_RFDETR_TRITON_PREPROC_MAX_SOURCE_PIXELS="35389440"
 export INFERENCE_MODELS_RFDETR_TRITON_PREPROC_MAX_SOURCE_DIMENSION="8192"
+export INFERENCE_MODELS_RFDETR_TRITON_PREPROC_MAX_SOURCE_SHAPES="4"
 ```
 
 **`INFERENCE_MODELS_RFDETR_POSTPROCESSOR`**

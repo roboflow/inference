@@ -1,20 +1,8 @@
-"""Compatibility matrix for the widened `triton-universal-v1` RF-DETR gate.
+"""Compatibility matrix for the existing RF-DETR universal Triton gate.
 
-`UniversalFastPreprocessRuntime.check_model_compatibility` used to reject model
-packages that carried `dataset_version_resize_dimensions` or an `auto-orient`
-flag. Both are now accepted. The tests below pin down where that change can and
-cannot have an effect, so the widened gate can be reviewed without a GPU.
-
-Scope of the change, by RF-DETR entry point:
-
-| RF-DETR entry point                     | Preprocessor                   | Affected | Proven by                            |
-| --------------------------------------- | ------------------------------ | -------- | ------------------------------------ |
-| Object detection, TensorRT              | `triton-universal-v1` (Triton) | yes      | CPU here + CUDA parity test (GPU)    |
-| Object detection, TensorRT (fallback)   | reference / `pillow-simd-v1`| no       | CPU here                             |
-| Object detection, ONNX                  | reference                      | no       | CPU here                             |
-| Object detection, PyTorch               | reference                      | no       | CPU here                             |
-| Instance segmentation, TensorRT         | `FastPreprocessRuntime`        | no       | CPU here, behaviourally (gate unchanged) |
-| Key-points detection, TensorRT / ONNX   | reference                      | no       | CPU here                             |
+TensorRT object detection and instance segmentation both use the universal
+runtime. Key-point detection and reference paths do not. The legacy
+FastPreprocessRuntime is tested separately for its stricter resize behaviour.
 
 What is proven on any platform, including CPU-only CI:
 
@@ -26,14 +14,10 @@ What is proven on any platform, including CPU-only CI:
 * the widened gate is still closed for every non-`STRETCH_TO` resize mode, where
   `dataset_version_resize_dimensions` does change reference pixels;
 * every other static restriction of the gate is unchanged;
-* no RF-DETR entry point other than object-detection TensorRT can reach the
-  widened gate, and the sibling `FastPreprocessRuntime` gate used by instance
-  segmentation still rejects dataset-version resize.
+* the legacy runtime still rejects dataset-version resize.
 
-Two assertions here are source-text scans rather than executed behaviour,
-because `rfdetr_instance_segmentation_trt` and `rfdetr_key_points_detection_trt`
-cannot be imported without `pycuda`. That test says so in its name; every other
-test in this file executes the code it describes.
+TensorRT module wiring is checked via source scans because importing those
+modules requires PyCUDA.
 
 What CPU execution cannot prove, and is therefore covered by the CUDA-gated
 parity tests in `test_triton_universal_preprocess_runtime.py`: that the Triton
@@ -432,22 +416,17 @@ def test_reference_adapter_defaults_to_base_and_refuses_the_universal_runtime() 
     assert RFDETR_PREPROCESSOR_TRITON_UNIVERSAL_V1 in str(excinfo.value)
 
 
-def test_tensorrt_sibling_modules_do_not_name_the_universal_preprocessor_source_scan() -> (
-    None
-):
-    # Source-text evidence, not behavioural: these two modules cannot be
-    # imported without `pycuda`. See `_module_source`.
-    for module_name in (
-        "rfdetr_instance_segmentation_trt",
-        "rfdetr_key_points_detection_trt",
-    ):
-        source = _module_source(module_name)
-        assert "UniversalFastPreprocessRuntime" not in source, module_name
-        assert "TritonUniversalPreprocessor" not in source, module_name
+def test_tensorrt_sibling_preprocessor_selection_source_scan() -> None:
+    segmentation = _module_source("rfdetr_instance_segmentation_trt")
+    key_points = _module_source("rfdetr_key_points_detection_trt")
+
+    assert "UniversalFastPreprocessRuntime(" in segmentation
+    assert "UniversalFastPreprocessRuntime" not in key_points
+    assert "TritonUniversalPreprocessor" not in key_points
 
 
 @pytest.mark.parametrize("dataset_dimensions", _DATASET_DIMENSIONS)
-def test_instance_segmentation_triton_runtime_still_rejects_dataset_version_resize(
+def test_legacy_triton_runtime_still_rejects_dataset_version_resize(
     monkeypatch, dataset_dimensions
 ) -> None:
     """Behavioural check on the sibling Triton runtime's unchanged gate.
@@ -490,9 +469,7 @@ def test_instance_segmentation_triton_runtime_still_rejects_dataset_version_resi
 
 
 @pytest.mark.parametrize("auto_orient", [False, True])
-def test_instance_segmentation_triton_runtime_ignores_auto_orient(
-    monkeypatch, auto_orient
-) -> None:
+def test_legacy_triton_runtime_ignores_auto_orient(monkeypatch, auto_orient) -> None:
     monkeypatch.setattr(triton_preprocess_runtime, "_TRITON_AVAILABLE", True)
     runtime = triton_preprocess_runtime.FastPreprocessRuntime(
         device=torch.device("cuda")

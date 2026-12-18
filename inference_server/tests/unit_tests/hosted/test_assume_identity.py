@@ -18,6 +18,11 @@ from inference_server.hosted.assume_identity import (
 )
 from inference_server.workflows import host
 
+PLATFORM_HEADERS = {
+    "x-roboflow-inference-version": configuration.SERVER_VERSION,
+    "X-Allow-Chunked": "true",
+}
+
 
 @pytest.fixture(autouse=True)
 def _reset_stat_cache():
@@ -161,7 +166,12 @@ async def test_model_stat_has_no_extra_headers_by_default():
             CommonRequestParams(model_id="acme/1", api_key="k")
         )
 
-    fetch.assert_called_once_with(model_id="acme/1", api_key="k", proxy_url_builder=ANY)
+    fetch.assert_called_once_with(
+        model_id="acme/1",
+        api_key="k",
+        proxy_url_builder=ANY,
+        extra_headers=PLATFORM_HEADERS,
+    )
 
 
 @pytest.mark.asyncio
@@ -179,7 +189,7 @@ async def test_model_stat_sends_credits_header_when_enforced(monkeypatch):
         model_id="acme/1",
         api_key="k",
         proxy_url_builder=ANY,
-        extra_headers={"x-enforce-credits-verification": "true"},
+        extra_headers={"x-enforce-credits-verification": "true", **PLATFORM_HEADERS},
     )
 
 
@@ -200,7 +210,12 @@ async def test_model_stat_skips_credits_header_for_non_billable_request(
     finally:
         enforce_credits_verification.reset(reset)
 
-    fetch.assert_called_once_with(model_id="acme/1", api_key="k", proxy_url_builder=ANY)
+    fetch.assert_called_once_with(
+        model_id="acme/1",
+        api_key="k",
+        proxy_url_builder=ANY,
+        extra_headers=PLATFORM_HEADERS,
+    )
 
 
 @pytest.mark.asyncio
@@ -224,6 +239,7 @@ async def test_model_stat_sends_assume_identity_headers(token):
         extra_headers={
             "x-assume-identity-access-token": "tok",
             "x-assume-identity-authorised-workspace": "db-1",
+            **PLATFORM_HEADERS,
         },
     )
 
@@ -261,7 +277,10 @@ async def test_model_stat_cache_is_keyed_by_enforcement_context(monkeypatch):
         await _stat_with_enforcement(False)
         await _stat_with_enforcement(True)
 
-    assert calls == [None, {"x-enforce-credits-verification": "true"}]
+    assert calls == [
+        PLATFORM_HEADERS,
+        {"x-enforce-credits-verification": "true", **PLATFORM_HEADERS},
+    ]
 
 
 @pytest.mark.asyncio
@@ -305,8 +324,8 @@ async def test_model_stat_inflight_is_not_shared_across_contexts(monkeypatch):
         )
 
     assert sorted(calls, key=str) == [
-        None,
-        {"x-enforce-credits-verification": "true"},
+        {"x-enforce-credits-verification": "true", **PLATFORM_HEADERS},
+        PLATFORM_HEADERS,
     ]
 
 
@@ -320,4 +339,4 @@ async def test_model_stat_inflight_is_shared_within_one_context(monkeypatch):
     ):
         await asyncio.gather(_stat_with_enforcement(True), _stat_with_enforcement(True))
 
-    assert calls == [{"x-enforce-credits-verification": "true"}]
+    assert calls == [{"x-enforce-credits-verification": "true", **PLATFORM_HEADERS}]
