@@ -1,11 +1,36 @@
 import pytest
 import requests
 
+from inference_cli.lib.enterprise.inference_compiler.adapters.models_service import (
+    ModelsServiceClient,
+)
 from inference_cli.lib.enterprise.inference_compiler.errors import (
     RequestError,
     RetryError,
 )
 from inference_cli.lib.enterprise.inference_compiler.utils import http
+
+
+def test_compiler_registration_and_cache_requests_bound_socket_waits(monkeypatch):
+    timeouts = []
+
+    def post(url, **kwargs):
+        timeouts.append(kwargs.get("timeout"))
+        raise requests.Timeout("unresponsive service")
+
+    monkeypatch.setattr(requests, "post", post)
+    monkeypatch.setattr("backoff._sync.time.sleep", lambda _: None)
+    client = ModelsServiceClient(api_host="https://api.example", api_key="test")
+    with pytest.raises(RetryError):
+        client.register_model_package(
+            model_id="project/1", package_manifest={}, file_handles=["engine.plan"]
+        )
+    with pytest.raises(RetryError):
+        client.get_public_trt_timing_cache(compilation_features={})
+    with pytest.raises(RetryError):
+        client.delete_model_package(model_id="project/1", model_package_id="rejected")
+
+    assert timeouts == [(10, 60)] * 9
 
 
 @pytest.mark.parametrize("status", [200, 403, 503, "timeout"])

@@ -8,6 +8,16 @@
   can prepare frames before buffering with the same transform as local inference.
 
 - The Hugging Face streaming video tracker accepts a single pixel-space XYXY `box` with optional labeled points for the same object, or an exclusive binary `mask` matching the frame.
+- DINOv3 ViT-S/16 (`dinov3/vits16`) pretrained image embedding ONNX packages,
+  registered as `("dinov3", "embedding", "onnx")` and served by
+  `PretrainedImageEmbeddingOnnx`. The vector is the CLS token of
+  `last_hidden_state` (`dinov3-cls-token@v1`, 384 values). Preprocessing reads
+  `DINOv3ViTImageProcessor` configs, with or without the `Fast` suffix, and
+  rescales before resizing as that processor does. DINOv3 is under the
+  [DINOv3 License](https://github.com/facebookresearch/dinov3/blob/main/LICENSE.md);
+  a copy ships as `LICENSE.DINOv3.txt`. The graph uses ONNX opset 20, so
+  `AutoModel` loads the registered package only with onnxruntime 1.17 to 1.22,
+  the versions its opset table lists.
 
 ### Fixed
 
@@ -63,6 +73,13 @@
 
 - The wheel now ships the licence files of every bundled model, and the `torch-cu126` extra pins `Mako>=1.4.2`.
 
+- When every model package fails to load, `ModelPackageAlternativesExhaustedError`
+  still lists the error of each package in `alternatives_errors`, but those errors
+  (and their causes) no longer carry tracebacks. Before, the frames of a failed load
+  stayed alive with the error and held the partly built model; a failed load of a
+  model that did not fit the GPU left its GPU memory in use, and later loads failed
+  until the process restarted.
+
 ### Changed
 
 - `AutoModel.from_pretrained(..., allow_vllm_proxy=True)` with `VLLM_PROXY_ENABLED`
@@ -71,6 +88,14 @@
   Resolution-cache entries written without the proxy do not match these requests: a
   regular load that succeeds writes an entry under the new key, and the old entry
   stays. Models served through the proxy are not written to the cache.
+  
+ 
+- Loading a newly downloaded package no longer reads each shared blob a second
+  time when its MD5 was already checked during the download. A blob found on disk
+  is still read and checked. `download_files_to_directory` and
+  `safe_download_file` take a new optional `on_file_verified` callback, called with
+  the final path of each file whose MD5 was checked while it was downloaded.
+  
 
 ## `0.44.0`
 

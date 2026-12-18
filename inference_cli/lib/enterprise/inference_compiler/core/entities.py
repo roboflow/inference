@@ -172,8 +172,8 @@ class PlatformRegistrationPolicy(str, Enum):
 
     REQUIRED: register and upload; a failure fails the pipeline.
     OPTIONAL: register and upload; a failure is logged and the local install stays.
-    DISABLED: nothing is written to the platform (no registration, no upload,
-        no timing cache upload). The engine is compiled, verified and installed locally.
+    DISABLED: compile, verify and install locally without package registration
+        or remote timing cache reads and writes.
     """
 
     REQUIRED = "required"
