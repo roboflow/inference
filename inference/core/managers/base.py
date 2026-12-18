@@ -1,4 +1,3 @@
-import gc
 import time
 from contextlib import contextmanager
 from threading import Lock
@@ -281,12 +280,11 @@ class ModelManager:
                 self._dispose_model_lock(model_id=resolved_identifier)
                 if model_build_started:
                     # A failed model build never reaches remove_model(), so
-                    # free what it left behind here: objects in reference
-                    # cycles, then the blocks that the CUDA caching allocator
-                    # keeps. A failure before the build (an unknown model id,
-                    # a refused key) allocated nothing, so it pays for no
-                    # full collection.
-                    gc.collect()
+                    # hand the blocks that the CUDA caching allocator keeps
+                    # back to the driver here. The loader has already dropped
+                    # the failed model, so no garbage collection is needed.
+                    # Skipped when the failure came before model_class(...)
+                    # was called. A no-op unless USE_INFERENCE_MODELS is set.
                     try_releasing_cuda_memory()
                 raise error
 

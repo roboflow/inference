@@ -1,4 +1,3 @@
-import gc
 from threading import Event, Thread
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -151,7 +150,7 @@ def test_add_model_skips_online_cache_authorization_in_offline_mode() -> None:
     assert "some/1" in model_manager.models()
 
 
-def test_add_model_releases_memory_when_model_build_fails() -> None:
+def test_add_model_releases_cuda_cache_when_model_build_fails() -> None:
     # given
     model_registry = MagicMock()
     model_registry.get_model.return_value = MagicMock(
@@ -160,52 +159,40 @@ def test_add_model_releases_memory_when_model_build_fails() -> None:
     model_manager = ModelManager(model_registry=model_registry)
 
     # when
-    with patch.object(gc, "collect") as collect_mock, patch.object(
-        base_module,
-        "try_releasing_cuda_memory",
-    ) as release_mock:
+    with patch.object(base_module, "try_releasing_cuda_memory") as release_mock:
         with pytest.raises(RuntimeError):
             model_manager.add_model(model_id="some/1", api_key="some_api_key")
 
     # then
-    collect_mock.assert_called_once_with()
     release_mock.assert_called_once_with()
     assert "some/1" not in model_manager.models()
 
 
-def test_add_model_does_not_release_memory_when_lookup_fails_before_build() -> None:
+def test_add_model_does_not_release_cuda_cache_when_lookup_fails_before_build() -> None:
     # given
     model_registry = MagicMock()
     model_registry.get_model.side_effect = RuntimeError("model not found")
     model_manager = ModelManager(model_registry=model_registry)
 
     # when
-    with patch.object(gc, "collect") as collect_mock, patch.object(
-        base_module,
-        "try_releasing_cuda_memory",
-    ) as release_mock:
+    with patch.object(base_module, "try_releasing_cuda_memory") as release_mock:
         with pytest.raises(RuntimeError):
             model_manager.add_model(model_id="some/1", api_key="some_api_key")
 
     # then
-    collect_mock.assert_not_called()
     release_mock.assert_not_called()
     assert "some/1" not in model_manager.models()
 
 
-def test_add_model_does_not_release_memory_when_model_loads() -> None:
+def test_add_model_does_not_release_cuda_cache_when_model_loads() -> None:
     # given
     model_manager = ModelManager(model_registry=MagicMock())
 
     # when
-    with patch.object(gc, "collect") as collect_mock, patch.object(
-        base_module,
-        "try_releasing_cuda_memory",
-    ) as release_mock:
+    with patch.object(base_module, "try_releasing_cuda_memory") as release_mock:
         model_manager.add_model(model_id="some/1", api_key="some_api_key")
 
     # then
-    collect_mock.assert_not_called()
     release_mock.assert_not_called()
     assert "some/1" in model_manager.models()
 

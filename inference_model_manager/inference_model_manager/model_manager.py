@@ -420,14 +420,12 @@ class ModelManager:
             batch_max_size,
         )
 
-        build_started = False
         try:
             requested_device = _effective_device_key(device)
             self._evict_for_capacity(
                 incoming=model_id,
                 device=requested_device,
             )
-            build_started = True
             b = self._create_backend(
                 model_id=load_target,
                 api_key=api_key,
@@ -456,15 +454,6 @@ class ModelManager:
                 self._backends[model_id] = b
                 if pinned:
                     self._pinned.add(model_id)
-        except Exception:
-            if build_started:
-                # A failed build never reaches unload(), so free what it left
-                # behind here: objects in reference cycles, then the blocks
-                # that the CUDA caching allocator keeps. A load refused before
-                # the build (already loaded, at capacity) pays for neither.
-                gc.collect()
-                _try_release_cuda_memory()
-            raise
         finally:
             self._loading_ids.discard(model_id)
 
