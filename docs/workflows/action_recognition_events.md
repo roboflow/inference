@@ -110,6 +110,9 @@ ranges. An FPS cap can skip that frame. If a file understates its frame
 count, extra frames can extend or join completed ranges. Earlier events
 stay unchanged, so counts and frame bounds can differ from the final timeline.
 
-Stopping a live stream does not flush pending ranges. A frame rollback or a
-change of window inputs reports the previous state's open ranges on the first
-frame of the new state. Changing the model or evicting a stream discards them.
+Stopping a live stream does not flush pending ranges. Rewinding the video
+or changing the model, class filter, stride, confidence or window length
+starts a new `predictions.stream_generation`. The block discards open ranges
+on reset or stream eviction. Both event lists belong to the current
+generation, so an interrupted action cannot trigger a recording of new
+footage when the frame counter restarts.

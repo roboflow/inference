@@ -64,10 +64,10 @@ The last reported file frame completes all open ranges if it reaches the
 block. Extra frames can extend or join completed ranges without revising
 earlier events, so the count can differ from the final timeline if the file
 understates its frame count. Stopping a live stream does not flush its tail.
-On a frame rollback or a change to window inputs, the first frame of the new
-state carries the old state's open ranges in completed_actions. The 5000-range
-limit completes open ranges as it drops them. Changing model_id or evicting
-a stream because the block tracks too many videos discards its open ranges.
+Rewinding a stream or changing the class filter, stride, confidence, window
+length or model starts a new stream generation. Both event lists belong to
+the current generation. A reset or stream eviction discards open ranges.
+The 5000-range timeline limit completes open ranges as it drops them.
 """
 
 
@@ -159,18 +159,11 @@ class ActionRecognitionModelBlockV3(ActionRecognitionModelBlockV2):
         )
 
     def _process_frame(self, model, image: WorkflowImageData, **kwargs) -> dict:
-        video_id = image.video_metadata.video_identifier
-        previous = self._video_bookkeeping.get(video_id)
         output = super()._process_frame(model=model, image=image, **kwargs)
 
-        bookkeeping = self._video_bookkeeping[video_id]
-        if previous is not None and previous is not bookkeeping:
-            # A reset drops the old state, so its open ranges can no longer change.
-            previous.events.complete_all()
-            _, reset_completed = previous.events.take()
-        else:
-            reset_completed = []
-
+        # A reset replaces the bookkeeping. Only the current generation can
+        # trigger downstream work on this frame.
+        bookkeeping = self._video_bookkeeping[image.video_metadata.video_identifier]
         events = bookkeeping.events
         first_window_frame = _first_window_frame(bookkeeping)
         if _is_last_file_frame(image.video_metadata):
@@ -180,6 +173,6 @@ class ActionRecognitionModelBlockV3(ActionRecognitionModelBlockV2):
         new_actions, completed_actions = events.take()
 
         output["new_actions"] = new_actions
-        output["completed_actions"] = reset_completed + completed_actions
+        output["completed_actions"] = completed_actions
 
         return output

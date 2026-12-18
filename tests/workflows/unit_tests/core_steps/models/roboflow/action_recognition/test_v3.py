@@ -2,6 +2,7 @@
 
 import random
 import threading
+from unittest.mock import Mock
 
 import pytest
 from roboflow_workflows.core_steps.common.serializers import serialize_wildcard_kind
@@ -285,26 +286,48 @@ def test_skipped_windows_do_not_delay_completion():
 
 
 @pytest.mark.parametrize(
-    "restart",
+    "frame_number, changes",
     [
-        pytest.param({"frame_number": 2}, id="frame_number_goes_back"),
-        pytest.param({"frame_number": 9, "class_filter": ("walk",)}, id="new_filter"),
+        pytest.param(2, {}, id="frame_number_goes_back"),
+        pytest.param(9, {"class_filter": ("walk",)}, id="new_filter"),
+        pytest.param(9, {"stride_seconds": 1.0}, id="new_stride"),
+        pytest.param(9, {"confidence": 0.6}, id="new_confidence"),
+        pytest.param(9, {"window_seconds": 3.0}, id="new_window"),
     ],
 )
-def test_a_reset_completes_the_open_ranges_of_the_old_state(restart):
+def test_reset_discards_open_ranges_of_the_old_generation(frame_number, changes):
     block, _ = _make_block(responses=[[], [], [_model_segment("walk", 2, 3)]])
     outputs = _drive(block, range(1, 9))
     assert _ranges(outputs[-1]["predictions"].timeline) == [("walk", 5, 7)]
     old_generation = outputs[-1]["predictions"].stream_generation
 
-    kwargs = {key: value for key, value in restart.items() if key != "frame_number"}
-    (reset,) = _drive(block, [restart["frame_number"]], **kwargs)
-    (after_reset,) = _drive(block, [restart["frame_number"] + 1], **kwargs)
+    reset, after_reset = _drive(block, [frame_number, frame_number + 1], **changes)
 
     assert reset["predictions"].stream_generation != old_generation
     assert reset["predictions"].timeline == []
-    assert _ranges(reset["completed_actions"]) == [("walk", 5, 7)]
+    assert reset["new_actions"] == []
+    assert reset["completed_actions"] == []
     assert after_reset["completed_actions"] == []
+
+
+def test_model_change_discards_open_ranges_of_the_previous_model():
+    block, _ = _make_block(responses=[[_model_segment("walk", 0, 1)]])
+    previous = _drive(block, range(1, 4))[-1]
+    assert _ranges(previous["new_actions"]) == [("walk", 1, 3)]
+    block._model_manager = Mock()
+    block._model_manager.load_action_recognition_model.return_value = (
+        _FakeActionRecognitionModel()
+    )
+
+    (reset,) = block.run(images=[_make_frame(4)], model_id="other-model")
+
+    assert (
+        reset["predictions"].stream_generation
+        != previous["predictions"].stream_generation
+    )
+    assert reset["predictions"].timeline == []
+    assert reset["new_actions"] == []
+    assert reset["completed_actions"] == []
 
 
 def test_a_range_dropped_by_the_range_cap_completes_once(monkeypatch):

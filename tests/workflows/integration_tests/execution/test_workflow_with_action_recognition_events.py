@@ -152,7 +152,12 @@ class _ModelsProvider:
         return self.model
 
 
-def _run_video(workflow_definition: dict, *, responses=None) -> list:
+def _run_video(
+    workflow_definition: dict,
+    *,
+    responses=None,
+    frame_numbers=range(1, TOTAL_FRAMES + 1),
+) -> list:
     if responses is None:
         responses = MODEL_ANSWERS
 
@@ -179,7 +184,7 @@ def _run_video(workflow_definition: dict, *, responses=None) -> list:
             },
             serialize_results=True,
         )[0]
-        for frame_number in range(1, TOTAL_FRAMES + 1)
+        for frame_number in frame_numbers
     ]
 
     return results
@@ -276,6 +281,21 @@ def test_aggregator_counts_completed_actions_like_the_final_timeline() -> None:
     expected = Counter(entry["class"] for entry in timeline)
     assert expected == {"fall": 2, "walk": 2}
     assert results[-1]["counts"]["actions_values_counts"] == expected
+
+
+def test_rewind_does_not_count_an_interrupted_action_as_completed() -> None:
+    # The first stream stops with a fall still open. After the same camera
+    # restarts, only the walk in the new footage should reach the counter.
+    frames = [*range(1, 9), *range(1, TOTAL_FRAMES - 8 + 1)]
+    responses = [[], [], [_model_segment("fall", 2, 3)], [_model_segment("walk", 0, 1)]]
+
+    results = _run_video(
+        COUNT_COMPLETED_ACTIONS, responses=responses, frame_numbers=frames
+    )
+
+    assert results[7]["predictions"]["timeline"][0]["class"] == "fall"
+    assert results[8]["predictions"]["timeline"] == []
+    assert results[-1]["counts"]["actions_values_counts"] == {"walk": 1}
 
 
 def test_v3_predictions_match_the_v2_workflow() -> None:
