@@ -7,6 +7,7 @@ from tests.inference.hosted_platform_tests.conftest import (
     ROBOFLOW_API_KEY,
     api_key_auth_headers,
     api_key_query_suffix,
+    skip_when_yolo_world_unsupported,
     without_api_key_in_header_mode,
 )
 
@@ -678,6 +679,8 @@ def test_yolo_world_workflow_run_when_run_expected_to_succeed(
     object_detection_service_url: str,
     auth_mode: str,
 ) -> None:
+    skip_when_yolo_world_unsupported(object_detection_service_url)
+
     # when
     response = requests.post(
         f"{object_detection_service_url}/workflows/run",
