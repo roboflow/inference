@@ -1,6 +1,6 @@
 # MediaPipe Hands - Hand Landmarks
 
-MediaPipe Hands finds hands and returns 21 landmarks per hand (wrist, and four joints for each finger), plus handedness. This is Google's hand landmarker, with its two models converted to ONNX and the steps between them re-implemented in `inference-models`, so it runs without the `mediapipe` library. The palm-to-hand rotation and landmark crop sampling follow the MediaPipe Tasks CPU implementation. The ONNX models have been tested with the CPU execution provider and with CUDA on an NVIDIA T4.
+MediaPipe Hands finds hands and returns 21 landmarks per hand (wrist, and four joints for each finger), plus handedness. This is Google's hand landmarker, with its two models converted to ONNX and the steps between them re-implemented in `inference-models`, so it runs without the `mediapipe` library. The ONNX models have been tested with the CPU execution provider and with CUDA on an NVIDIA T4.
 
 ## Overview
 
@@ -17,6 +17,23 @@ The composite can take any object detection model in place of the palm detector 
 
 !!! note "Handedness"
     Classes are `left_hand` and `right_hand`, for the person in a normal camera view. MediaPipe itself labels hands as if the image were a mirrored selfie view; pass `image_is_mirrored=True` for that convention.
+
+## Palm crop orientation
+
+The initial crop aligns the wrist and the base of the middle finger vertically,
+with the fingers pointing up. We use the 90° target (π/2 radians) from
+[the legacy MediaPipe Hands graph](https://github.com/google-ai-edge/mediapipe/blob/v0.10.35/mediapipe/modules/hand_landmark/palm_detection_detection_to_roi.pbtxt#L14-L28).
+[MediaPipe Tasks v0.10.35](https://github.com/google-ai-edge/mediapipe/blob/v0.10.35/mediapipe/tasks/cc/vision/hand_detector/hand_detector_graph.cc#L125-L132)
+passes 90 to a [field measured in radians](https://github.com/google-ai-edge/mediapipe/blob/v0.10.35/mediapipe/calculators/util/detections_to_rects_calculator.proto#L26-L33).
+That rotates the crop an extra 26.62° and changes the direction of the centre shift.
+We keep the Tasks CPU sampler, which uses a bilinear perspective warp and
+replicates edge pixels outside the image.
+
+We chose the upright crop for better 2D landmark accuracy. Both settings matched
+719 of the same hands at box IoU ≥ 0.50 on the COCO-WholeBody validation set.
+On those hands, `PCK@0.10` rose from 69.30% to 71.05%. This metric counts the
+fraction of labelled landmarks within 10% of the annotated hand box's longer
+side. The difference in hand recall was inconclusive.
 
 ## Supported Backends
 

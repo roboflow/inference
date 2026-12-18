@@ -114,7 +114,7 @@ def test_weighted_nms_stops_at_the_maximum_number_of_palms() -> None:
     ("finger_direction", "expected_degrees"),
     [((0.0, -1.0), 0.0), ((1.0, 0.0), 90.0), ((0.0, 1.0), 180.0), ((-1.0, 0.0), -90.0)],
 )
-def test_palm_region_uses_the_tasks_detector_target_angle(
+def test_palm_region_aligns_the_hand_upright(
     finger_direction, expected_degrees
 ) -> None:
     direction = np.asarray(finger_direction)
@@ -127,18 +127,17 @@ def test_palm_region_uses_the_tasks_detector_target_angle(
 
     rect = palm_to_hand_rect(palm)
 
-    # Tasks rotates the palm crop 26.620156 degrees beyond the upright angle.
-    expected = math.radians(expected_degrees + 26.620156)
+    expected = math.radians(expected_degrees)
     np.testing.assert_allclose(
         [math.cos(rect.rotation), math.sin(rect.rotation)],
         [math.cos(expected), math.sin(expected)],
         atol=1e-6,
     )
-    # The half-palm shift follows the rotated crop's negative y axis.
+    # The crop centre moves half a palm height towards the fingers.
     assert rect.width == pytest.approx(104.0)
     np.testing.assert_allclose(
         [rect.center_x, rect.center_y],
-        [100.0 + 20.0 * math.sin(expected), 100.0 - 20.0 * math.cos(expected)],
+        np.array([100.0, 100.0]) + 20.0 * direction,
         atol=1e-4,
     )
 

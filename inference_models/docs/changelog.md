@@ -11,8 +11,9 @@
   place of the palm detector. `mediapipe_hands.tracking` holds MediaPipe's rules for
   reusing hand regions across video frames, and both stage models report the hand
   regions they used (`hand_rect`, plus `next_hand_rect` from the landmarks).
-  Palm rotation and landmark crop sampling follow the MediaPipe Tasks CPU graph,
-  including replication of edge pixels for crops extending beyond the image.
+  Initial palm crops use a 90° target for better landmark accuracy. This differs
+  from the 90-radian target in MediaPipe Tasks v0.10.35. Crop sampling keeps the
+  Tasks CPU graph's bilinear perspective warp and replicated image borders.
 
 ### Fixed
 

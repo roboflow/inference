@@ -1,9 +1,9 @@
 """Geometry for the MediaPipe hands pipeline, re-implemented around plain ONNX graphs.
 
 MediaPipe ships the two models (palm detector and hand landmarks) as TFLite
-graphs inside ``hand_landmarker.task``; the work between them lives in
-MediaPipe's C++ calculators. This module reproduces those calculators in pixel
-space so the converted ONNX graphs give the same answers without the library:
+graphs inside ``hand_landmarker.task``. This module implements the geometry
+between the converted ONNX graphs in pixel space, using the upright palm
+orientation from MediaPipe Hands and the crop sampler from MediaPipe Tasks.
 
 * SSD anchors and raw-tensor decoding of the palm detector
   (``SsdAnchorsCalculator``, ``TensorsToDetectionsCalculator``),
@@ -42,9 +42,9 @@ DEFAULT_PALM_NMS_IOU_THRESHOLD = 0.3
 # Palm detection -> hand region: wrist centre to middle finger base.
 _PALM_ROTATION_START_KEY_POINT = 0
 _PALM_ROTATION_END_KEY_POINT = 2
-# MediaPipe Tasks' HandDetectorGraph sets rotation_vector_target_angle(90),
-# the radians field of DetectionsToRectsCalculator.
-_PALM_TARGET_ANGLE_RADIANS = 90.0
+# Intentionally align the wrist-to-middle-finger axis upright. MediaPipe Tasks
+# v0.10.35 passes 90 radians here, rotating the initial crop an extra 26.62°.
+_PALM_TARGET_ANGLE_RADIANS = math.pi / 2
 _PALM_RECT_SCALE = 2.6
 _PALM_RECT_SHIFT_Y = -0.5
 
