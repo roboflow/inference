@@ -156,7 +156,6 @@ def package_config():
             "levels": 6,
             "head_layers": 4,
             "bins": 16,
-            "pad_to": 2304,
             "pre_nms_topk": 8000,
             "max_segments": 8000,
             "pre_nms_threshold": 0.001,
@@ -171,7 +170,7 @@ def package_config():
 def test_detector_uses_class_specific_gaussians_in_both_directions(package_config):
     from inference_models.models.tridetplus.detector import TemporalDetector
 
-    config = dict(package_config["detector"], levels=1, pad_to=8, head_layers=2, bins=4)
+    config = dict(package_config["detector"], levels=1, head_layers=2, bins=4)
     model = TemporalDetector(2, config).eval()
     for head in (model.cls_head, model.start_head, model.end_head):
         head.cls_head.conv.weight.zero_()
@@ -194,6 +193,34 @@ def test_detector_uses_class_specific_gaussians_in_both_directions(package_confi
     np.testing.assert_allclose(scores, 0.5)
 
 
+@pytest.mark.parametrize(
+    "levels, length, expected", [(1, 5, 5), (3, 8, 8), (6, 33, 64), (8, 1, 128)]
+)
+@torch.no_grad()
+def test_detector_pads_to_coarsest_stride(package_config, levels, length, expected):
+    from inference_models.models.tridetplus.detector import TemporalDetector
+
+    config = dict(package_config["detector"], levels=levels, head_layers=2)
+    model = TemporalDetector(2, config).eval()
+    sizes = []
+    model.backbone.embd[0].register_forward_pre_hook(
+        lambda module, args: sizes.append(args[0].size(-1))
+    )
+    model(torch.zeros(length, 768))
+    assert sizes == [expected]
+
+
+@torch.no_grad()
+def test_channel_norm_keeps_invalid_positions_zero_with_learned_bias():
+    from inference_models.models.tridetplus.detector import _ChannelNorm
+
+    norm = _ChannelNorm()
+    norm.bias.fill_(0.5)
+    output = norm(torch.zeros(1, 768, 2), torch.tensor([[[True, False]]]))
+    assert (output[..., 0] == 0.5).all()
+    assert not output[..., 1].any()
+
+
 def test_metadata_contract_is_whole_video_and_limits_architecture(
     tmp_path, package_config
 ):
@@ -208,7 +235,7 @@ def test_metadata_contract_is_whole_video_and_limits_architecture(
     )
     assert contract.supports_confidence
     assert contract.class_names == ["hold", "pour"]
-    config["detector"]["pad_to"] = 8192
+    config["detector"]["levels"] = 9
     path.write_text(json.dumps(config))
     with pytest.raises(ValueError, match="dimensions"):
         TriDetPlus.contract_from_package(str(tmp_path))

@@ -153,11 +153,14 @@ def _contract(directory: str) -> Tuple[dict, ActionRecognitionContract]:
         "levels": (1, 8),
         "head_layers": (2, 5),
         "bins": (1, 16),
-        "pad_to": (1, MAX_STEPS),
         "pre_nms_topk": (1, 8000),
         "max_segments": (1, 8000),
     }
     scalars = {"sigma", "min_score", "pre_nms_threshold", "min_duration"}
+    # Earlier packages recorded a fixed padding length. Only the pyramid determines alignment.
+    if isinstance(detector, dict) and "pad_to" in detector:
+        limits["pad_to"] = (1, MAX_STEPS)
+
     if not isinstance(detector, dict) or set(detector) != limits.keys() | scalars:
         raise ValueError(
             "Unexpected or missing fields in the TriDet+ detector configuration."
@@ -168,13 +171,12 @@ def _contract(directory: str) -> Tuple[dict, ActionRecognitionContract]:
     ):
         raise ValueError("Invalid TriDet+ detector dimensions or candidate limits.")
     if (
-        detector["pad_to"] % (2 ** (detector["levels"] - 1))
-        or not 0 < detector["sigma"] <= 2
+        not 0 < detector["sigma"] <= 2
         or not 0 < detector["min_score"] <= 1
         or not 0 <= detector["pre_nms_threshold"] <= 1
         or not 0 <= detector["min_duration"] <= MAX_STEPS
     ):
-        raise ValueError("Invalid TriDet+ padding or postprocessing configuration.")
+        raise ValueError("Invalid TriDet+ postprocessing configuration.")
     sampling = VideoSampling(
         mode=WHOLE_VIDEO_MODE,
         min_frames=frames,

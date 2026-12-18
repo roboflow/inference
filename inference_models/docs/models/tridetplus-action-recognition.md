@@ -59,7 +59,7 @@ reads the same contract, so both paths cut identical clips.
   "pooling": "mean_then_norm",
   "confidence": 0.5,
   "detector": {
-    "levels": 6, "head_layers": 4, "bins": 16, "pad_to": 2304,
+    "levels": 6, "head_layers": 4, "bins": 16,
     "pre_nms_threshold": 0.001, "pre_nms_topk": 8000, "min_duration": 0.05,
     "sigma": 0.5, "min_score": 0.001, "max_segments": 8000
   }
@@ -116,9 +116,10 @@ times. The reported average FPS alone does not determine those times.
 
 The reader buffers one window of resized frames. The encoder handles up to two
 clips per call through 1,568 tokens per clip, and one clip per call above that.
-The detector runs once after the last frame. Shorter sequences are padded to
-the recorded `pad_to` length for the detector; longer sequences round up to the
-coarsest pyramid stride. GroupNorm excludes padded positions from its statistics.
+The detector runs once after the last frame. It pads the sequence to the next
+multiple of `2 ** (levels - 1)` only when needed. With six levels, 33 windows
+require 64 positions and 64 windows need no padding. GroupNorm excludes padded
+positions from its statistics.
 Videos shorter than one clip yield an empty timeline.
 A final incomplete encoder window is discarded. Detections are mapped back
 to the full decoded timeline, including the trailing frames.

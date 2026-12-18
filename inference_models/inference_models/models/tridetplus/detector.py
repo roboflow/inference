@@ -13,14 +13,16 @@ class _ChannelNorm(nn.Module):
         self.weight = nn.Parameter(torch.ones(1, _WIDTH, 1))
         self.bias = nn.Parameter(torch.zeros(1, _WIDTH, 1))
 
-    def forward(self, x):
+    def forward(self, x, mask):
         centered = x - x.mean(dim=1, keepdim=True)
-        return (
+        output = (
             centered
             / (centered.square().mean(dim=1, keepdim=True) + 1e-5).sqrt()
             * self.weight
             + self.bias
         )
+        # A learned bias at an invalid position can enter the next temporal convolution.
+        return output * mask
 
 
 class _Scale(nn.Module):
@@ -102,7 +104,7 @@ class _Head(nn.Module):
 
     def forward(self, x, mask, level):
         for conv, norm in zip(self.head, self.norm):
-            x = norm(conv(x, mask)).relu()
+            x = norm(conv(x, mask), mask).relu()
         if hasattr(self, "scale"):
             raw = self.scale[level](self.projection(x))
             output = raw.unflatten(1, (4, -1)).permute(0, 3, 2, 1)
@@ -142,15 +144,21 @@ class TemporalDetector(nn.Module):
         )
 
     def forward(self, features):
+        """Decode one video's embeddings on the temporal pyramid.
+
+        Args:
+            features (torch.Tensor): Window embeddings in chronological order.
+
+        Returns:
+            tuple: Segment bounds in window coordinates, confidence scores, and class IDs.
+        """
         length = len(features)
         multiple = 2 ** len(self.backbone.branch)
-        padded = max(
-            self.config["pad_to"], (length + multiple - 1) // multiple * multiple
-        )
+        padded = length + (-length % multiple)
         x = F.pad(features.T.unsqueeze(0), (0, padded - length))
         mask = (torch.arange(padded, device=x.device) < length)[None, None]
         for conv, norm in zip(self.backbone.embd, self.backbone.embd_norm):
-            x = norm(conv(x, mask)).relu()
+            x = norm(conv(x, mask), mask).relu()
         for stem in self.backbone.stem:
             x, mask = stem(x, mask)
 
@@ -158,7 +166,7 @@ class TemporalDetector(nn.Module):
         for level, norm in enumerate(self.neck.fpn_norms):
             if level:
                 x, mask = self.backbone.branch[level - 1](x, mask)
-            y = norm(x)
+            y = norm(x, mask)
             logits = self.cls_head(y, mask, level)[0].T
             probs = (logits.sigmoid() * mask.flatten()[:, None]).flatten()
             selected = (probs > self.config["pre_nms_threshold"]).nonzero().flatten()
