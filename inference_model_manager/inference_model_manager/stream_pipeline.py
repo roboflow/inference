@@ -288,8 +288,8 @@ class StreamPipelinedModel:
                 return None
             if finalizer is not None and finalizer.alive:
                 finalizer.detach()
-            drained = _wait_for_queued_work(executor, cfg.INFERENCE_PROCESS_TIMEOUT_S)
-            executor.shutdown(wait=drained)
+        drained = _wait_for_queued_work(executor, cfg.INFERENCE_PROCESS_TIMEOUT_S)
+        executor.shutdown(wait=drained)
 
         return None
 

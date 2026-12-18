@@ -412,3 +412,54 @@ def test_sam2_pre_process_prompts_accepts_coerced_list_prompts(
     assert tuple(labels[0].shape) == (1, 1)
     assert isinstance(boxes[0], torch.Tensor)
     assert tuple(boxes[0].shape) == (1, 2, 2)
+
+
+@pytest.mark.parametrize(
+    "prompts",
+    [
+        {"point_coordinates": [[[0.0, 0.0], [1.0]]]},
+        {"boxes": [[[1.0, 2.0], [3.0, 4.0, 5.0]]]},
+        {"mask_input": [[["a", "b"], ["c", "d"]]]},
+        {"mask_input": [[[{}, {}], [{}, {}]]]},
+    ],
+    ids=["ragged-points", "ragged-boxes", "text-mask", "object-mask"],
+)
+def test_sam_equalize_batch_size_rejects_uncoercible_list_prompts_as_model_input(
+    sam_torch_module: ModuleType, prompts: dict
+) -> None:
+    errors_module = importlib.import_module("inference_models.errors")
+    arguments = {
+        "point_coordinates": None,
+        "point_labels": None,
+        "boxes": None,
+        "mask_input": None,
+        **prompts,
+    }
+
+    with pytest.raises(errors_module.ModelInputError):
+        sam_torch_module.equalize_batch_size(embeddings_batch_size=1, **arguments)
+
+
+@pytest.mark.parametrize(
+    "prompts",
+    [
+        {"point_coordinates": [[[0.0, 0.0], [1.0]]]},
+        {"point_labels": [[[1, 0], [1]]]},
+        {"boxes": [[[1.0, 2.0], [3.0, 4.0, 5.0]]]},
+    ],
+    ids=["ragged-points", "ragged-labels", "ragged-boxes"],
+)
+def test_sam2_equalize_batch_size_rejects_uncoercible_list_prompts_as_model_input(
+    sam2_torch_module: ModuleType, prompts: dict
+) -> None:
+    errors_module = importlib.import_module("inference_models.errors")
+    arguments = {
+        "point_coordinates": None,
+        "point_labels": None,
+        "boxes": None,
+        "mask_input": None,
+        **prompts,
+    }
+
+    with pytest.raises(errors_module.ModelInputError):
+        sam2_torch_module.equalize_batch_size(embeddings_batch_size=1, **arguments)

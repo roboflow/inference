@@ -47,7 +47,7 @@ def _sam3_gateway():
             ("sam3/sam3_final", "segment_with_text_prompts"): [
                 {"prompt_index": 0, "masks": np.zeros((0, 6, 8)), "scores": []}
             ],
-            ("sam3/sam3_interactive", "segment_with_visual_prompts"): [
+            ("sam3/sam3_final", "segment_with_visual_prompts"): [
                 SimpleNamespace(
                     masks=np.zeros((1, 1, 6, 8), dtype=np.float32),
                     scores=np.array([[0.9]]),
@@ -56,8 +56,12 @@ def _sam3_gateway():
             ],
         },
         model_info={
-            "sam3/sam3_final": {"actions": {"segment_with_text_prompts": {}}},
-            "sam3/sam3_interactive": {"actions": {"segment_with_visual_prompts": {}}},
+            "sam3/sam3_final": {
+                "actions": {
+                    "segment_with_text_prompts": {},
+                    "segment_with_visual_prompts": {},
+                }
+            },
         },
     )
 
