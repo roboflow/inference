@@ -63,6 +63,8 @@
   were present. An adapter that a running vLLM engine already holds under the
   same name is not replaced.
 
+- The wheel now ships the licence files of every bundled model, and the `torch-cu126` extra pins `Mako>=1.4.2`.
+
 ### Changed
 
 - `AutoModel.from_pretrained(..., allow_vllm_proxy=True)` with `VLLM_PROXY_ENABLED`

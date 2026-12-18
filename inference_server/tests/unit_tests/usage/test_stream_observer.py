@@ -121,11 +121,11 @@ def test_stream_observer_implements_the_execution_observer_protocol(usage_collec
     assert isinstance(observer, UsageExecutionObserver)
 
 
-def test_run_records_one_workflows_row(usage_collector, session):
+def test_run_records_one_workflows_row(usage_collector, session, perf_clock):
     observer = StreamUsageExecutionObserver(usage_collector, api_key="pipeline-key")
 
     def _slow():
-        time.sleep(0.01)
+        perf_clock.advance(0.01)
         return "result"
 
     result = _run(observer, run=_slow)
@@ -141,7 +141,7 @@ def test_run_records_one_workflows_row(usage_collector, session):
     assert row["frames"] == 1
     assert row["fps"] == 25.0
     assert row["source_duration"] == 1 / 25.0
-    assert row["execution_duration"] >= 0.01
+    assert row["execution_duration"] == pytest.approx(0.01)
     assert row["billable"] is True
     assert row["is_preview"] is False
     assert row["error_type"] is None
