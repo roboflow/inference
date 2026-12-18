@@ -52,6 +52,29 @@ One keypoint instance per hand, in image pixels:
 
 The detections returned alongside are boxes around the landmarks. The palm detector's own detections carry each palm's hand region as `hand_rect`.
 
+### Relative depth
+
+`landmarks_z` gives depth relative to the wrist. Smaller values are closer to
+the camera. We apply [MediaPipe's depth normalization](https://github.com/google-ai-edge/mediapipe/blob/v0.10.35/mediapipe/tasks/cc/vision/hand_landmarker/hand_landmarks_detector_graph.cc#L66-L114)
+and keep the same pixel scale as `x`. For a crop of width `w` in the input
+image, each value is `raw_z * w / (224 * 0.4)`. Divide by the full image width
+to get MediaPipe's normalized image depth. The model predicts
+`world_landmarks` separately in metres.
+
+### Duplicate hands
+
+After filtering by hand presence, the composite and the Workflow block compare
+each hand with those already kept in the same image. They discard the later
+prediction only when both of [MediaPipe's conditions](https://github.com/google-ai-edge/mediapipe/blob/v0.10.35/mediapipe/tasks/cc/vision/hand_landmarker/calculators/hand_landmarks_deduplication_calculator.cc#L105-L245) hold.
+
+- The tight boxes around the 21 landmarks have IoU greater than 0.2.
+- At least 10 corresponding landmarks are less than 20% of the larger palm
+  size apart in unrounded image pixels. Palm size is the longest side of the
+  triangle joining the wrist and the base knuckles of the index and little fingers.
+
+Only the retained hands supply regions for the next video frame. The standalone
+`mediapipe-hand-landmarks` stage keeps predictions separate for each input crop.
+
 ## Video
 
 MediaPipe does not run the palm detector on every video frame. The landmarks found on one frame give the hand regions for the next, and the detector only runs while fewer hands are tracked than asked for. `inference_models.models.mediapipe_hands.tracking` holds those rules (`needs_detection`, `merge_tracked_and_detected`, `deduplicate_hands`); the caller keeps each video's regions. The `roboflow_core/mediapipe_hand_landmarks@v1` Workflow block does this for you.

@@ -31,6 +31,9 @@ LANDMARKS_INPUT_SIZE = 224
 PALM_KEY_POINTS = 7
 HAND_LANDMARKS = 21
 
+# HandLandmarksDetectorGraph sets normalize_z only for image landmarks.
+_LANDMARKS_NORMALIZE_Z = 0.4
+
 # Palm detector anchors (full model). Anchors are unit-size, so the
 # calculator's min/max scales do not affect decoding.
 _ANCHOR_STRIDES = (8, 16, 16, 16)
@@ -382,12 +385,13 @@ def project_landmarks(
 ) -> np.ndarray:
     """Map (21, 3) landmarks from crop pixels to image pixels.
 
-    ``z`` is relative depth in the crop's pixel scale; it is rescaled with the
-    rect so it stays comparable to ``x`` in image pixels.
+    MediaPipe divides raw relative depth by the input width and normalize_z,
+    then projects it by the crop width. Here the width is in image pixels.
     """
     matrix = crop_to_image_matrix(rect, crop_size)
     xy = _apply_affine(landmarks[:, :2].astype(np.float64), matrix)
-    z = landmarks[:, 2:3].astype(np.float64) * rect.width / crop_size
+    z_scale = rect.width / (crop_size * _LANDMARKS_NORMALIZE_Z)
+    z = landmarks[:, 2:3].astype(np.float64) * z_scale
     return np.concatenate([xy, z], axis=1).astype(np.float32)
 
 

@@ -195,6 +195,8 @@ class MediaPipeHandLandmarksONNX(
         pre_processing_meta: List[PreProcessingMetadata],
         hand_presence_threshold: float = DEFAULT_HAND_PRESENCE_THRESHOLD,
         image_is_mirrored: bool = False,
+        *,
+        round_keypoints: bool = True,
         **kwargs,
     ) -> Tuple[List[KeyPoints], List[Detections]]:
         all_key_points, all_detections = [], []
@@ -205,6 +207,7 @@ class MediaPipeHandLandmarksONNX(
                 scores=[hand.presence for hand in hands],
                 image_is_mirrored=image_is_mirrored,
                 device=self.device,
+                round_keypoints=round_keypoints,
             )
             all_key_points.append(key_points)
             all_detections.append(detections)
@@ -216,8 +219,13 @@ def hands_to_results(
     scores: List[float],
     image_is_mirrored: bool,
     device: torch.device,
+    *,
+    round_keypoints: bool = True,
 ) -> Tuple[KeyPoints, Detections]:
-    """One keypoint instance and one box per hand; the box bounds the landmarks.
+    """Return one keypoint instance and one bounding box per hand.
+
+    Set ``round_keypoints=False`` to keep subpixel XY for deduplication
+    before the Workflow block rounds its output.
 
     MediaPipe predicts no per-landmark visibility, so every landmark carries the
     hand's score. Depth, metric landmarks and the handedness score travel in
@@ -252,8 +260,12 @@ def hands_to_results(
     boxes = np.asarray(
         [landmarks_box(hand.landmarks[:, :2]) for hand in hands], dtype=np.float32
     ).reshape(count, 4)
+    xy = torch.as_tensor(landmarks[:, :, :2], device=device)
+    if round_keypoints:
+        xy = xy.round().to(torch.int32)
+
     key_points = KeyPoints(
-        xy=torch.as_tensor(landmarks[:, :, :2], device=device).round().to(torch.int32),
+        xy=xy,
         class_id=class_id,
         confidence=score[:, None].expand(count, HAND_LANDMARKS).clone(),
         key_points_metadata=metadata,

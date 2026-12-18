@@ -14,6 +14,9 @@
   Initial palm crops use a 90° target for better landmark accuracy. This differs
   from the 90-radian target in MediaPipe Tasks v0.10.35. Crop sampling keeps the
   Tasks CPU graph's bilinear perspective warp and replicated image borders.
+  The composite uses box overlap and landmark positions to remove duplicate
+  hands. Relative depth (`landmarks_z`) uses MediaPipe's 0.4 normalization
+  factor and stays in the same pixel scale as the image coordinates.
 
 ### Fixed
 

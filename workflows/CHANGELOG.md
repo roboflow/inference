@@ -20,8 +20,9 @@ for contributor and maintainer responsibilities.
 
 - `roboflow_core/mediapipe_hand_landmarks@v1` finds hands and their 21 landmarks
   with MediaPipe's hand landmarker, using the palm detector or boxes from any
-  upstream detection block (for example a model trained on gloved hands). On video
-  it reuses the previous frame's hand regions, the way MediaPipe tracks hands.
+  upstream detection block (for example a model trained on gloved hands).
+  It checks both box overlap and landmark positions to remove duplicate hands
+  before returning predictions and reusing hand regions on the next video frame.
   LOCAL step execution only; needs an
   `inference-models` release with `mediapipe_hands`.
 

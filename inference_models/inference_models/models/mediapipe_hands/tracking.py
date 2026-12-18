@@ -16,10 +16,17 @@ from typing import List, Sequence
 
 import numpy as np
 
-from inference_models.models.mediapipe_hands.geometry import RotatedRect, rect_iou
+from inference_models.models.mediapipe_hands.geometry import (
+    RotatedRect,
+    landmarks_box,
+    rect_iou,
+)
 
 DEFAULT_MIN_SIMILARITY = 0.5
-DEFAULT_DUPLICATE_IOU_THRESHOLD = 0.6
+# MediaPipe Tasks HandLandmarksDeduplicationCalculator.
+_MIN_DUPLICATE_IOU = np.float32(0.2)
+_LANDMARK_DISTANCE_RATIO = np.float32(0.2)
+_MIN_MATCHED_LANDMARKS = 10
 
 
 @dataclass(frozen=True)
@@ -63,25 +70,40 @@ def merge_tracked_and_detected(
     return merged[:max_num_hands]
 
 
-def deduplicate_hands(
-    boxes_xyxy: np.ndarray,
-    presences: Sequence[float],
-    *,
-    iou_threshold: float = DEFAULT_DUPLICATE_IOU_THRESHOLD,
-) -> List[int]:
-    """Indices of the hands to keep when two regions converge on one hand.
+def deduplicate_hands(landmarks: Sequence[np.ndarray]) -> List[int]:
+    """Keep the first prediction of each hand in MediaPipe graph order.
 
-    Two regions can drift onto the same hand while tracking. Of hands whose
-    landmark boxes overlap by more than ``iou_threshold``, the one with the
-    higher presence is kept. Returned indices are in input order.
+    Args:
+        landmarks: One (21, 2) or (21, 3) array per present hand, in unrounded
+            image pixels. Only corresponding XY coordinates are compared.
+
+    Returns:
+        Indices in input order. Only retained hands can suppress later ones.
     """
-    boxes = np.asarray(boxes_xyxy, dtype=np.float64).reshape(-1, 4)
-    order = np.argsort(-np.asarray(presences, dtype=np.float64), kind="stable")
+    if len(landmarks) < 2:
+        return list(range(len(landmarks)))
+
+    xy = np.asarray(landmarks, dtype=np.float32)[:, :, :2]
+    boxes = [landmarks_box(hand) for hand in xy]
+    # Longest side of the triangle joining wrist, index MCP and pinky MCP.
+    edges = xy[:, [0, 5, 17]] - xy[:, [5, 17, 0]]
+    palm_sizes = np.linalg.norm(edges, axis=2).max(axis=1)
+
     kept: List[int] = []
-    for index in order:
-        if all(_box_iou(boxes[index], boxes[other]) <= iou_threshold for other in kept):
-            kept.append(int(index))
-    return sorted(kept)
+    for index, hand in enumerate(xy):
+        for other in kept:
+            if _box_iou(boxes[index], boxes[other]) <= _MIN_DUPLICATE_IOU:
+                continue
+
+            palm_size = max(palm_sizes[index], palm_sizes[other])
+            threshold = _LANDMARK_DISTANCE_RATIO * palm_size
+            distances = np.linalg.norm(hand - xy[other], axis=1)
+            if np.count_nonzero(distances < threshold) >= _MIN_MATCHED_LANDMARKS:
+                break
+        else:
+            kept.append(index)
+
+    return kept
 
 
 def _box_iou(first: np.ndarray, second: np.ndarray) -> float:
