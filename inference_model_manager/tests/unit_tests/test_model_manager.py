@@ -4357,9 +4357,16 @@ class _BlockingDirectBackend(DirectBackend):
         super().unload()
 
 
-class _DrainReleasesAfterHalfASecond(_BlockingDirectBackend):
+class _DrainMeetsTheOtherDrain(_BlockingDirectBackend):
+    meeting: threading.Barrier
+
     def drain_and_unload(self, timeout_s: float = 30.0) -> None:
-        threading.Timer(0.5, self.release.set).start()
+        try:
+            self.meeting.wait(timeout=5)
+            self.events.append(("drains-overlap", self.model_id))
+        except threading.BrokenBarrierError:
+            pass
+        self.release.set()
         super().drain_and_unload(timeout_s=timeout_s)
 
 
@@ -4508,28 +4515,25 @@ class TestInFlightRequestsAreDrainedNotDropped:
         assert events[0] == ("unload", "old")
 
     def test_busy_victims_drain_concurrently(self, monkeypatch):
-        import time as real_time
-
         import inference_model_manager.configuration as cfg
 
         monkeypatch.setattr(cfg, "INFERENCE_MAX_ACTIVE_MODELS", 0)
-        mm, backends, events = _blocking_manager(
-            backend_class=_DrainReleasesAfterHalfASecond
-        )
+        mm, backends, events = _blocking_manager(backend_class=_DrainMeetsTheOtherDrain)
         mm.load("a", api_key="")
         mm.load("b", api_key="")
+        meeting = threading.Barrier(2)
+        for name in ("a", "b"):
+            backends[name].meeting = meeting
         workers = [_start_request(mm, backends[name]) for name in ("a", "b")]
         _pressure_once(monkeypatch)
-        started = real_time.monotonic()
         mm.load("new", api_key="")
-        elapsed = real_time.monotonic() - started
         resident = set(mm.loaded_models)
         for worker in workers:
             worker.join(timeout=5)
         mm.shutdown()
 
-        assert elapsed < 0.9
         for name in ("a", "b"):
+            assert ("drains-overlap", name) in events
             assert events.index(("infer-done", name)) < events.index(("unload", name))
         assert resident == {"new"}
 
