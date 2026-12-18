@@ -11,6 +11,7 @@ _PKG_ROOT = Path(__file__).resolve().parents[2] / "inference_server"
 _L3_INTERNAL_MODULES = {
     "inference_server.proxies.mmp_client",
     "inference_server.gateway",
+    "inference_server.gateway_resolver",
 }
 
 _FORBIDDEN_FOR_L1 = {
@@ -43,17 +44,34 @@ def _iter_py_files(root: Path) -> list[Path]:
     return [p for p in root.rglob("*.py") if "__pycache__" not in p.parts]
 
 
+def _package_of(path: Path) -> list[str]:
+    parts: list[str] = []
+    directory = path.parent
+    while (directory / "__init__.py").is_file():
+        parts.insert(0, directory.name)
+        directory = directory.parent
+
+    return parts
+
+
 def _module_imports(path: Path) -> set[str]:
     src = path.read_text()
     tree = ast.parse(src, filename=str(path))
+    package = _package_of(path)
     names: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
                 names.add(alias.name)
         elif isinstance(node, ast.ImportFrom):
+            parts = package[: len(package) - node.level + 1] if node.level else []
             if node.module:
-                names.add(node.module)
+                parts = parts + [node.module]
+            module = ".".join(parts)
+            if module:
+                names.add(module)
+            for alias in node.names:
+                names.add(f"{module}.{alias.name}" if module else alias.name)
     return names
 
 
@@ -131,3 +149,70 @@ def test_every_rule_scans_at_least_one_file(root):
 
 def test_gateway_layer_files_exist():
     assert all(path.is_file() for path in _GATEWAY_LAYER_FILES)
+
+
+def _write_module(root: Path, relative_path: str, source: str) -> Path:
+    path = root / relative_path
+    for directory in reversed(path.relative_to(root).parents[:-1]):
+        (root / directory).mkdir(exist_ok=True)
+        (root / directory / "__init__.py").touch()
+    path.write_text(source)
+
+    return path
+
+
+@pytest.mark.parametrize(
+    "relative_path,source,forbidden,expected",
+    [
+        (
+            "inference_server/handlers/a.py",
+            "from inference_server import gateway\n",
+            _FORBIDDEN_FOR_L1,
+            "inference_server.gateway",
+        ),
+        (
+            "inference_server/handlers/a.py",
+            "from .. import gateway\n",
+            _FORBIDDEN_FOR_L1,
+            "inference_server.gateway",
+        ),
+        (
+            "inference_server/handlers/a.py",
+            "from multiprocessing import shared_memory\n",
+            _FORBIDDEN_FOR_L1,
+            "multiprocessing.shared_memory",
+        ),
+        (
+            "inference_server/framework/a.py",
+            "from ..gateway import ModelManagerGateway\n",
+            _FORBIDDEN_FOR_L2,
+            "inference_server.gateway",
+        ),
+        (
+            "inference_server/framework/a.py",
+            "from inference_server import gateway_resolver\n",
+            _FORBIDDEN_FOR_L2,
+            "inference_server.gateway_resolver",
+        ),
+        (
+            "inference_server/gateway.py",
+            "from .routers import v2_models\n",
+            _FORBIDDEN_FOR_L3,
+            "inference_server.routers",
+        ),
+        (
+            "inference_server/gateway.py",
+            "from . import handlers\n",
+            _FORBIDDEN_FOR_L3,
+            "inference_server.handlers",
+        ),
+    ],
+)
+def test_forbidden_import_is_found_in_every_import_form(
+    tmp_path, relative_path, source, forbidden, expected
+):
+    path = _write_module(tmp_path, relative_path, source)
+
+    hits = _violates(_module_imports(path), forbidden)
+
+    assert expected in hits

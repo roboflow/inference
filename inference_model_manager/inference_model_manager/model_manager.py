@@ -321,8 +321,10 @@ class ModelManager:
     The manager serializes load/unload operations internally. Inference calls
     are concurrent. ``process_async()`` on direct backends is bounded by the
     shared worker pool (``INFERENCE_DIRECT_MAX_WORKERS``) and by
-    ``INFERENCE_MAX_INFLIGHT_PER_MODEL`` when above 0; ``process()`` runs the
-    model on the caller's thread.
+    ``INFERENCE_MAX_INFLIGHT_PER_MODEL`` when above 0. ``process()`` runs the
+    model of a direct backend on the caller's thread; for a
+    ``submit_request`` backend it submits the request and waits for the
+    result up to ``INFERENCE_PROCESS_TIMEOUT_S``.
     """
 
     def __init__(self) -> None:
