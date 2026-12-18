@@ -5,6 +5,9 @@
 ### Fixed
 
 - RF-DETR oriented object detection now crops or pads to the dataset version dimensions before resizing to the model input when using Fill. This preserves the training field of view when the two sizes differ.
+- SAM3 `segment_with_text_prompts` raises `ModelInputError` when a box prompt does not
+  have exactly one label per box. Before, boxes without labels failed with an
+  `AssertionError`, which the server answered with 500 instead of 400.
 
 ## `0.44.0`
 
