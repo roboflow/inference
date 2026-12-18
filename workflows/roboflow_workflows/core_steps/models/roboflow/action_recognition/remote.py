@@ -3,15 +3,13 @@
 The block keeps its per-video state; only each window's model call goes to
 ``/infer/action_recognition``, as a short clip at the rate it was sampled. The
 endpoint plans windows from the clip's own frame rate and frame count, so a
-clip that fits one model window becomes exactly one server window, and the
-response's frame indices are the sampled-frame indices a local call returns.
+clip that fits one model window becomes exactly one server window. For
+half-open predictions, v3 requests the model's sample coordinates before
+the server rounds and merges them. Earlier block versions and older servers
+use the inclusive clip timeline, which can collapse separate actions.
 
-Two bounded differences from a local call remain:
-
-* Half-open (``end_exclusive``) spans come back snapped outward to whole
-  samples, because the endpoint reports inclusive frame indices.
-* The endpoint rounds a window's duration to whole microseconds, so a model
-  that turns seconds back into frames can place a boundary one sample apart.
+The endpoint rounds the duration to whole microseconds, so a model that
+turns seconds back into frames can place a boundary one sample apart.
 
 The encoding is lossy, for speed. ``encode_window`` states what that costs
 against a lossless clip.
@@ -28,6 +26,7 @@ from typing import Any, Callable, List, Optional, Sequence, Tuple
 import cv2
 import numpy as np
 import requests
+from pydantic import TypeAdapter
 from roboflow_workflows.environment import (
     HOSTED_CORE_MODEL_URL,
     LOCAL_INFERENCE_API_URL,
@@ -49,15 +48,15 @@ REMOTE_REQUEST_TIMEOUT_SECONDS = 120.0
 CLIP_CODEC = ("mp4v", ".mp4")
 CONTAINER_FPS_TOLERANCE = 1e-3
 _MICROSECONDS = 1_000_000
+_SAMPLE_SPANS = TypeAdapter(List[ModelActionRecognitionPrediction])
 
 
 @dataclass(frozen=True)
 class RemoteActionRecognitionModel:
     """Stand in for a loaded model, with ``infer`` sent to a server.
 
-    The block reads the same attributes as from a local model, so its
-    sampling, buffering and merging do not change. The attributes other than
-    ``model_id`` and ``api_key`` mirror ``ActionRecognitionContract``.
+    The block reads the same sampling and model capabilities as from a local
+    model. The block version decides whether to request sample spans.
     """
 
     model_id: str
@@ -68,6 +67,7 @@ class RemoteActionRecognitionModel:
     supports_observed_duration: bool
     end_exclusive_spans: bool
     frame_storage_transform: Optional[Callable[[Any], Any]]
+    include_sample_spans: bool = False
 
     def infer(
         self,
@@ -133,6 +133,9 @@ class RemoteActionRecognitionModel:
             payload["class_filter"] = class_names
         if confidence is not None:
             payload["confidence"] = confidence
+        request_spans = self.include_sample_spans and self.end_exclusive_spans
+        if request_spans:
+            payload["include_sample_spans"] = True
         headers = None
         if transport is not ApiKeyTransport.LEGACY and self.api_key is not None:
             headers = {"Authorization": f"Bearer {self.api_key}"}
@@ -175,8 +178,13 @@ class RemoteActionRecognitionModel:
         result = response.json()
 
         _ensure_server_read_the_window(result=result, frame_count=frame_count, fps=fps)
-        # The endpoint reports inclusive frames; a half-open span ends one
-        # sample later, which merge_window_segments maps back the same way.
+        # Older servers ignore the request flag. Only the absence of the new
+        # field calls for the old timeline path. An empty list is authoritative.
+        if request_spans and "sample_spans" in result:
+            segments = _read_sample_spans(result)
+            return segments
+
+        # The legacy timeline reports inclusive clip frames.
         segments = [
             ModelActionRecognitionPrediction(
                 start_frame_idx=entry["start_frame_idx"],
@@ -191,10 +199,27 @@ class RemoteActionRecognitionModel:
         return segments
 
 
+def _read_sample_spans(result: dict) -> List[ModelActionRecognitionPrediction]:
+    # Validate while the call is still inside the block's error handling.
+    # Merging can happen later, on the thread that owns the timeline.
+    segments = _SAMPLE_SPANS.validate_python(result["sample_spans"])
+    if result["windows_classified"] != 1 or any(
+        not segment.end_exclusive
+        or not math.isfinite(segment.start_frame_idx)
+        or not math.isfinite(segment.end_frame_idx)
+        or (segment.confidence is not None and not math.isfinite(segment.confidence))
+        for segment in segments
+    ):
+        raise RuntimeError("Expected finite half-open spans from one model window.")
+
+    return segments
+
+
 def load_remote_action_recognition_model(
     model_id: str,
     *,
     api_key: Optional[str],
+    include_sample_spans: bool = False,
 ) -> RemoteActionRecognitionModel:
     """Build a remote model from the model's contract, without its weights.
 
@@ -204,6 +229,8 @@ def load_remote_action_recognition_model(
     Args:
         model_id: Roboflow model identifier.
         api_key: Key with access to the model.
+        include_sample_spans: Request unrounded spans for models with half-open
+            predictions. Older servers return only the inclusive timeline.
 
     Returns:
         A model-shaped object whose ``infer`` calls the server.
@@ -226,6 +253,7 @@ def load_remote_action_recognition_model(
         supports_observed_duration=contract.supports_observed_duration,
         end_exclusive_spans=contract.end_exclusive_spans,
         frame_storage_transform=contract.frame_storage_transform,
+        include_sample_spans=include_sample_spans,
     )
 
     return model

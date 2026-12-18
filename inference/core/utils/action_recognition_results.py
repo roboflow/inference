@@ -36,16 +36,17 @@ class ActionRecognitionResultBudget:
         if self.candidate_count + additional > self.max_candidates:
             message = (
                 f"Action-recognition candidates exceed the limit of {self.max_candidates}. "
-                "Use fewer classes or disable include_candidates. The server administrator "
-                "can raise MAX_ACTION_RECOGNITION_CANDIDATES. No partial results were returned."
+                "Use fewer classes or disable include_candidates or include_sample_spans. "
+                "The server administrator can raise MAX_ACTION_RECOGNITION_CANDIDATES. "
+                "No partial results were returned."
             )
             raise PayloadTooLargeError(message=message, public_message=message)
 
     def add_candidates(self, candidates: Iterable) -> None:
-        """Account for new candidates before retaining the final response.
+        """Charge candidates and optional sample spans to the same result budget.
 
         Args:
-            candidates (Iterable): Newly converted candidate records.
+            candidates (Iterable): Newly converted unmerged records.
 
         Raises:
             PayloadTooLargeError: Candidate count or encoded bytes exceed a limit.
@@ -57,11 +58,11 @@ class ActionRecognitionResultBudget:
             self._check_bytes(self.candidate_bytes)
 
     def check_response(self, timeline: Iterable, metadata: dict) -> None:
-        """Bound both result lists and response metadata before serialization.
+        """Bound all result lists and response metadata before serialization.
 
         Args:
             timeline (Iterable): Merged predictions.
-            metadata (dict): Response fields other than the two result lists.
+            metadata (dict): Response fields other than the result lists.
 
         Raises:
             PayloadTooLargeError: The encoded response exceeds its byte budget.
@@ -76,7 +77,8 @@ class ActionRecognitionResultBudget:
         if size > self.max_bytes:
             message = (
                 f"Action-recognition response exceeds the limit of {self.max_bytes} bytes. "
-                "Use fewer classes or disable include_candidates. The server administrator "
-                "can raise MAX_ACTION_RECOGNITION_RESPONSE_BYTES. No partial results were returned."
+                "Use fewer classes or disable include_candidates or include_sample_spans. "
+                "The server administrator can raise MAX_ACTION_RECOGNITION_RESPONSE_BYTES. "
+                "No partial results were returned."
             )
             raise PayloadTooLargeError(message=message, public_message=message)

@@ -5028,6 +5028,13 @@ class HttpInterface(BaseInterface):
                     False,
                     description="Action recognition: return raw scored candidates",
                 ),
+                include_sample_spans: bool = Query(
+                    False,
+                    description=(
+                        "Action recognition only. Return unmerged model spans for "
+                        "a single window sampling every clip frame once in order."
+                    ),
+                ),
                 labels: Optional[bool] = Query(
                     False,
                     description="If true, labels will be include in any inference visualization.",
@@ -5235,6 +5242,7 @@ class HttpInterface(BaseInterface):
                             ),
                             confidence=action_confidence,
                             include_candidates=include_candidates,
+                            include_sample_spans=include_sample_spans,
                         ),
                         request=request,
                     )

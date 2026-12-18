@@ -134,6 +134,9 @@ class ActionRecognitionModelBlockV3(ActionRecognitionModelBlockV2):
     def get_manifest(cls) -> Type[WorkflowBlockManifest]:
         return BlockManifest
 
+    # Convert the model's boundaries to source frames before merging events.
+    _include_sample_spans = True
+
     def _create_bookkeeping(
         self, *, signature: tuple, background: bool
     ) -> _ActionRecognitionBookkeeping:

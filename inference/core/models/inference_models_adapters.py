@@ -26,6 +26,7 @@ from inference.core.entities.requests.action_recognition import (
 from inference.core.entities.responses.action_recognition import (
     ActionRecognitionInferenceResponse,
     ActionRecognitionPrediction,
+    ActionRecognitionSampleSpan,
 )
 from inference.core.entities.responses.embeddings import ImageEmbeddingResponse
 from inference.core.entities.responses.inference import (
@@ -2345,6 +2346,7 @@ class InferenceModelsActionRecognitionAdapter(Model):
                 sampling=sampling,
             )
             timeline: List[ActionRecognitionPrediction] = []
+            sample_spans = None
             candidates = (
                 []
                 if request.include_candidates and self._model.supports_confidence
@@ -2472,6 +2474,22 @@ class InferenceModelsActionRecognitionAdapter(Model):
                     segments = [
                         segment for segment, accepted in zip(segments, keep) if accepted
                     ]
+                # Only this mapping lets the caller use the model's sample
+                # coordinates directly on its original, higher-rate video.
+                if (
+                    request.include_sample_spans
+                    and len(windows) == 1
+                    and len(frames) == len(window.frame_indices) == frame_count
+                    and all(index == i for i, index in enumerate(window.frame_indices))
+                ):
+                    result_budget.check_candidate_count(len(segments))
+                    sample_spans = []
+                    for segment in segments:
+                        span = ActionRecognitionSampleSpan.model_validate(segment)
+                        result_budget.add_candidates([span])
+                        sample_spans.append(span)
+                    control.check()
+
                 merge_window_segments(
                     timeline=timeline,
                     frame_numbers=window.frame_indices[: len(frames)],
@@ -2501,12 +2519,15 @@ class InferenceModelsActionRecognitionAdapter(Model):
             confidence_threshold=threshold,
             per_class_confidence_thresholds=per_class_thresholds,
             candidates=candidates,
+            sample_spans=sample_spans,
         )
         self._attach_resolved_model_metadata(response)
         control.check()
         result_budget.check_response(
             timeline,
-            response.model_dump(mode="json", exclude={"timeline", "candidates"}),
+            response.model_dump(
+                mode="json", exclude={"timeline", "candidates", "sample_spans"}
+            ),
         )
         return response
 

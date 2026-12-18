@@ -29,6 +29,9 @@ from roboflow_workflows.core_steps.models.roboflow.action_recognition.v2 import 
 from roboflow_workflows.core_steps.models.roboflow.action_recognition.v3 import (
     ActionRecognitionModelBlockV3,
 )
+from roboflow_workflows.core_steps.models.roboflow.action_recognition.v3_tensor import (
+    ActionRecognitionModelBlockV3 as TensorActionRecognitionModelBlockV3,
+)
 
 import inference_models
 from inference.core.utils.video_utils import probe_video, read_frame_windows
@@ -72,8 +75,9 @@ class _FakeServer:
     container declares and the model's sampling.
     """
 
-    def __init__(self, timeline: List[dict]):
+    def __init__(self, timeline: List[dict], *, sample_spans=None):
         self.timeline = timeline
+        self.sample_spans = sample_spans
         self.requests: List[dict] = []
         self.sampling: Optional[VideoSampling] = None
         self.decoded_shapes: List[tuple] = []
@@ -105,6 +109,8 @@ class _FakeServer:
             "frame_count": frame_count,
             "windows_classified": len(windows),
         }
+        if self.sample_spans is not None and json.get("include_sample_spans"):
+            payload["sample_spans"] = self.sample_spans
 
         return _FakeResponse(payload=payload)
 
@@ -215,6 +221,7 @@ def test_continuous_spans_come_back_half_open_with_their_confidence(monkeypatch)
     assert sent["confidence"] == 0.4
     assert "class_filter" not in sent
     assert "duration_seconds" not in sent
+    assert "include_sample_spans" not in sent
 
 
 @pytest.mark.parametrize(
@@ -402,6 +409,141 @@ def _remote_block(
 
 
 @pytest.mark.parametrize(
+    "block_type, supports_spans, expected",
+    [
+        (ActionRecognitionModelBlockV1, True, [(0, 19)]),
+        (ActionRecognitionModelBlockV2, True, [(0, 19)]),
+        (ActionRecognitionModelBlockV3, False, [(0, 19)]),
+        (ActionRecognitionModelBlockV3, True, [(1, 4), (13, 17)]),
+        (TensorActionRecognitionModelBlockV3, True, [(1, 4), (13, 17)]),
+    ],
+)
+def test_fractional_spans_are_mapped_before_merging_only_in_v3(
+    monkeypatch, block_type, supports_spans, expected
+):
+    # At 30 FPS sampled at 3 FPS, rounding to clip frames first joins the
+    # two predictions into one. Both servers still return that same timeline.
+    spans = [
+        {
+            "class_name": "walk",
+            "start_frame_idx": start,
+            "end_frame_idx": end,
+            "confidence": score,
+            "end_exclusive": True,
+        }
+        for start, end, score in [(0.1, 0.5, 0.9), (1.3, 1.8, 0.8)]
+    ]
+    server = _FakeServer(
+        timeline=[
+            {
+                "class": "walk",
+                "start_frame_idx": 0,
+                "end_frame_idx": 1,
+                "confidence": 0.9,
+            }
+        ],
+        sample_spans=spans if supports_spans else None,
+    )
+    _fake_platform(
+        monkeypatch,
+        server.post,
+        class_names=["walk"],
+        video_sampling=VideoSampling(
+            window_seconds=4 / 3,
+            sample_fps=3,
+            min_frames=1,
+            max_frames=4,
+            fixed_sample_fps=True,
+            requires_regular_sampling=True,
+        ),
+        supports_confidence=True,
+        supports_observed_duration=True,
+        end_exclusive_spans=True,
+    )
+    block = block_type(api_key="key", step_execution_mode=StepExecutionMode.REMOTE)
+    for number in range(21):
+        frame = _video_frame(number, fps=30)
+        if block_type is TensorActionRecognitionModelBlockV3:
+            frame = WorkflowImageData(
+                parent_metadata=frame.parent_metadata,
+                workflow_root_ancestor_metadata=frame.workflow_root_ancestor_metadata,
+                video_metadata=frame.video_metadata,
+                tensor_image=torch.full((3, 24, 32), number, dtype=torch.uint8),
+            )
+        (result,) = block.run(
+            images=[frame], model_id="ws/walk/1", stride_seconds=2 / 3
+        )
+
+    (request,) = server.requests
+    if issubclass(block_type, ActionRecognitionModelBlockV3):
+        assert request["json"]["include_sample_spans"] is True
+        assert list(result["predictions"].timeline) == result["new_actions"]
+    else:
+        assert "include_sample_spans" not in request["json"]
+    timeline = (
+        result["timeline"]
+        if block_type is ActionRecognitionModelBlockV1
+        else result["predictions"].timeline
+    )
+    assert [(s.start_frame_idx, s.end_frame_idx) for s in timeline] == expected
+    assert [s.confidence for s in timeline] == [0.9, 0.8][: len(expected)]
+
+
+def test_empty_sample_spans_do_not_fall_back_to_the_timeline(monkeypatch):
+    server = _FakeServer(
+        timeline=[{"class": "walk", "start_frame_idx": 0, "end_frame_idx": 1}],
+        sample_spans=[],
+    )
+    _fake_platform(
+        monkeypatch,
+        server.post,
+        class_names=["walk"],
+        video_sampling=BLOCK_SAMPLING,
+        end_exclusive_spans=True,
+    )
+    model = load_remote_action_recognition_model(
+        "ws/walk/1", api_key=None, include_sample_spans=True
+    )
+
+    assert model.infer(_frames(4), fps=4) == []
+    assert len(server.requests) == 1
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"end_exclusive": False},
+        {"start_frame_idx": float("nan")},
+        {"end_frame_idx": float("inf")},
+        {"confidence": float("inf")},
+    ],
+)
+def test_invalid_sample_spans_fail_the_window_without_retry(monkeypatch, overrides):
+    span = {
+        "class_name": "walk",
+        "start_frame_idx": 0.1,
+        "end_frame_idx": 0.5,
+        "end_exclusive": True,
+        **overrides,
+    }
+    server = _FakeServer(timeline=[], sample_spans=[span])
+    _fake_platform(
+        monkeypatch,
+        server.post,
+        class_names=["walk"],
+        video_sampling=BLOCK_SAMPLING,
+        end_exclusive_spans=True,
+    )
+    model = load_remote_action_recognition_model(
+        "ws/walk/1", api_key=None, include_sample_spans=True
+    )
+
+    with pytest.raises(RuntimeError, match="finite half-open spans"):
+        model.infer(_frames(4), fps=4)
+    assert len(server.requests) == 1
+
+
+@pytest.mark.parametrize(
     "block_type",
     [
         ActionRecognitionModelBlockV1,
@@ -436,6 +578,7 @@ def test_block_keeps_its_state_and_sends_only_window_calls_in_remote_mode(
     assert request["json"]["api_key"] == "key"
     assert request["json"]["class_filter"] == ["punch"]
     assert "confidence" not in request["json"]
+    assert "include_sample_spans" not in request["json"]
     if block_type is not ActionRecognitionModelBlockV1:
         predictions = [result["predictions"] for result in results]
         assert all(result.error_status == "" for result in predictions)

@@ -344,12 +344,17 @@ class ActionRecognitionModelBlockV1(WorkflowBlock):
     def get_manifest(cls) -> Type[WorkflowBlockManifest]:
         return BlockManifest
 
+    # Preserve the inclusive HTTP timeline for workflows pinned to v1 or v2.
+    _include_sample_spans = False
+
     def _get_model(self, model_id: str):
         if self._model is None or self._current_model_id != model_id:
             if self._step_execution_mode is StepExecutionMode.REMOTE:
                 # State stays here; only each window's model call goes remote.
                 self._model = load_remote_action_recognition_model(
-                    model_id, api_key=self._api_key
+                    model_id,
+                    api_key=self._api_key,
+                    include_sample_spans=self._include_sample_spans,
                 )
             elif self._step_execution_mode is StepExecutionMode.LOCAL:
                 if self._model_manager is None:

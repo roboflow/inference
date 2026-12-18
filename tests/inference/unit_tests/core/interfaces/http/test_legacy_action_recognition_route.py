@@ -156,12 +156,9 @@ def test_legacy_action_recognition_normalizes_confidence(
     assert action_request.include_candidates is include_candidates
 
 
-def test_legacy_cosmos_ignores_explicit_confidence(monkeypatch) -> None:
+def _interface_with_predictions(monkeypatch, predictions):
     from inference.core.models import inference_models_adapters as adapters
-    from inference_models.models.base.action_recognition import (
-        ActionRecognitionPrediction,
-        VideoSampling,
-    )
+    from inference_models.models.base.action_recognition import VideoSampling
 
     interface, manager = _build_interface(monkeypatch, lambda_mode=False)
     adapter = adapters.InferenceModelsActionRecognitionAdapter.__new__(
@@ -173,7 +170,7 @@ def test_legacy_cosmos_ignores_explicit_confidence(monkeypatch) -> None:
         video_sampling=VideoSampling(window_seconds=2, sample_fps=4, min_frames=1),
         class_names=["walk"],
         resolved_model=None,
-        infer=MagicMock(return_value=[ActionRecognitionPrediction(0, 1, "walk")]),
+        infer=MagicMock(return_value=predictions),
     )
     monkeypatch.setattr(
         adapters, "video_source_path", lambda **kwargs: nullcontext("clip")
@@ -187,6 +184,17 @@ def test_legacy_cosmos_ignores_explicit_confidence(monkeypatch) -> None:
             request, **kwargs
         )
     )
+    return interface, adapter._model.infer
+
+
+def test_legacy_cosmos_ignores_explicit_confidence(monkeypatch) -> None:
+    from inference_models.models.base.action_recognition import (
+        ActionRecognitionPrediction,
+    )
+
+    interface, infer = _interface_with_predictions(
+        monkeypatch, [ActionRecognitionPrediction(0, 1, "walk")]
+    )
 
     with TestClient(interface.app) as client:
         response = client.post(
@@ -196,7 +204,64 @@ def test_legacy_cosmos_ignores_explicit_confidence(monkeypatch) -> None:
 
     assert response.status_code == 200, response.text
     assert response.json()["timeline"][0]["class"] == "walk"
-    assert "confidence" not in adapter._model.infer.call_args.kwargs
+    assert "confidence" not in infer.call_args.kwargs
+
+
+@pytest.mark.parametrize("typed_endpoint", [False, True])
+@pytest.mark.parametrize("include_sample_spans", [None, False, True])
+def test_action_routes_only_return_unrounded_sample_spans_on_request(
+    monkeypatch, typed_endpoint, include_sample_spans
+):
+    from inference_models.models.base.action_recognition import (
+        ActionRecognitionPrediction,
+    )
+
+    predictions = [
+        ActionRecognitionPrediction(0.1, 0.5, "walk", 0.9, end_exclusive=True),
+        ActionRecognitionPrediction(1.3, 1.8, "walk", 0.8, end_exclusive=True),
+    ]
+    interface, infer = _interface_with_predictions(monkeypatch, predictions)
+    url = "https://example.com/clip.mp4"
+
+    options = (
+        {}
+        if include_sample_spans is None
+        else {"include_sample_spans": include_sample_spans}
+    )
+
+    with TestClient(interface.app) as client:
+        if typed_endpoint:
+            response = client.post(
+                "/infer/action_recognition",
+                json={
+                    "model_id": PATH_MODEL_ID,
+                    "video": {"type": "url", "value": url},
+                    **options,
+                },
+            )
+        else:
+            response = client.post(
+                f"/{PATH_MODEL_ID}", params={"image": url, **options}
+            )
+
+    assert response.status_code == 200, response.text
+    result = response.json()
+    # Keep each endpoint's existing treatment of unrelated null fields.
+    assert ("candidates" in result) is typed_endpoint
+    assert result["timeline"] == [
+        {
+            "start_frame_idx": 0,
+            "end_frame_idx": 1,
+            "class": "walk",
+            "class_id": 0,
+            "confidence": 0.9,
+        }
+    ]
+    if include_sample_spans:
+        assert result["sample_spans"] == [vars(span) for span in predictions]
+    else:
+        assert "sample_spans" not in result
+    infer.assert_called_once()
 
 
 def test_action_recognition_input_error_returns_400(monkeypatch) -> None:

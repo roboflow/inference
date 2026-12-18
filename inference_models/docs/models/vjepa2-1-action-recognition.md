@@ -46,6 +46,39 @@ Frame indices refer to the original video, start at zero, and include both bound
 Convert them to seconds with `start_frame_idx / source_fps` and `(end_frame_idx + 1) / source_fps`.
 Prefer URLs over base64 for full clips to avoid large request payloads.
 
+## Keep fractional boundaries for a sampled window
+
+When you sample a video yourself and send one window to the server, set
+`"include_sample_spans": true` in the JSON body of `POST /infer/action_recognition`.
+On `POST /{dataset_id}/{version_id}`, use the query parameter `include_sample_spans=true`.
+The server still returns the same integer `timeline`. It adds `sample_spans` when
+one model window reads every submitted clip frame exactly once, in order.
+
+For example, the following two predictions cover adjacent frames in a sampled
+clip. The timeline combines them into one entry covering clip frames 0–1.
+
+```json
+{
+  "sample_spans": [
+    {"class_name": "walk", "start_frame_idx": 0.1, "end_frame_idx": 0.5, "end_exclusive": true, "confidence": 0.9},
+    {"class_name": "walk", "start_frame_idx": 1.3, "end_frame_idx": 1.8, "end_exclusive": true, "confidence": 0.8}
+  ]
+}
+```
+
+For V-JEPA the end is exclusive. With samples at source frames 0, 10, 20
+and 30, multiply each coordinate by 10, round the start down and subtract
+one from the rounded-up end. The two ranges cover source frames 1–4 and
+13–17. Merge same-class ranges after this conversion.
+
+- `sample_spans` contains predictions that passed the confidence threshold.
+  An empty list means no predictions passed.
+- The field is absent by default, on older servers and when the clip is
+  split, resampled, repeated or incompletely decoded. Use `timeline` in
+  that case. Its integer indices cannot recover the fractional boundaries.
+- Remote Action Recognition Model v3 requests this field automatically for
+  models with half-open spans. V1 and v2 continue using `timeline`.
+
 ## Differences from Cosmos action recognition
 
 | Behavior | V-JEPA | Cosmos |
@@ -75,7 +108,7 @@ The newer, recommended HTTP endpoint `/infer/action_recognition` uses fractions,
 Set `include_candidates: true` to return unmerged predictions, including those below the threshold.
 The `timeline` remains filtered.
 Candidate output grows with video length and stays in memory for the request.
-HTTP defaults to at most 250,000 candidates and a 64 MiB encoded response.
+HTTP defaults to at most 250,000 records across `candidates` and `sample_spans` combined and a 64 MiB encoded response.
 The server administrator can change `MAX_ACTION_RECOGNITION_CANDIDATES` and `MAX_ACTION_RECOGNITION_RESPONSE_BYTES` to positive values.
 Requests that exceed either limit fail with HTTP 413 and return no partial results.
 The server rejects known oversized candidate requests before model calls and applies both limits as results accumulate.

@@ -30,6 +30,7 @@ for contributor and maintainer responsibilities.
 
 ### Fixed
 
+- In REMOTE mode, Action Recognition Model v3 requests fractional sample boundaries from compatible servers. It converts them to source frames before merging, so separate actions can stay separate. Older servers still work through the inclusive clip timeline. V1 and v2 keep their existing requests.
 - The default in-memory workflows cache now sweeps expired entries periodically on writes, so entries that are never read again no longer accumulate.
 - Muse Ember 1.1 in the Meta VLM block (`roboflow_core/meta_vlm@v4`) now calls `meta/muse-ember-1.1`. OpenRouter withdrew the `meta/muse-ember-1.1:free` endpoint on 2026-12-16, so every run of that model failed with a 404, or was refused by the Roboflow managed proxy. The model is now billed at OpenRouter's paid rate.
 
