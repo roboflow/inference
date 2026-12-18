@@ -11,12 +11,15 @@ from typing import Any, Optional, Union
 from urllib.parse import urlparse
 
 import cv2
+import meteorjson
 import numpy as np
-import orjson
 import pybase64
 import requests
 import tldextract
 from fastapi import Request, Response
+from PIL import Image
+from pydantic import BaseModel
+
 from inference_model_manager.backends.decode import (
     decoded_dims,
     guard_decoder,
@@ -26,9 +29,6 @@ from inference_model_manager.backends.decode import (
     reset_exif_orientation,
 )
 from inference_models.errors import ModelInputError
-from PIL import Image
-from pydantic import BaseModel
-
 from inference_server import configuration
 from inference_server.auth import extract_bearer
 from inference_server.configuration import (
@@ -375,10 +375,10 @@ def orjson_response(
     else:
         content = _dump_model(obj, keep_parent_id)
     return Response(
-        content=orjson.dumps(
+        content=meteorjson.dumps(
             content,
             default=_orjson_default,
-            option=orjson.OPT_NON_STR_KEYS | orjson.OPT_SERIALIZE_NUMPY,
+            option=meteorjson.OPT_NON_STR_KEYS | meteorjson.OPT_SERIALIZE_NUMPY,
         ),
         media_type="application/json",
     )

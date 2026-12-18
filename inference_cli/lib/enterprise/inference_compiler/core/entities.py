@@ -168,10 +168,17 @@ class TRTConfig(BaseModel):
 
 
 class PlatformRegistrationPolicy(str, Enum):
-    """Whether platform register/upload must succeed for the pipeline to fail."""
+    """How the pipeline treats registration and upload of compiled packages.
+
+    REQUIRED: register and upload; a failure fails the pipeline.
+    OPTIONAL: register and upload; a failure is logged and the local install stays.
+    DISABLED: nothing is written to the platform (no registration, no upload,
+        no timing cache upload). The engine is compiled, verified and installed locally.
+    """
 
     REQUIRED = "required"
     OPTIONAL = "optional"
+    DISABLED = "disabled"
 
 
 @dataclass

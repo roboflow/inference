@@ -235,6 +235,13 @@ def test_auto_load_cache_helper_keeps_positional_binding_of_main() -> None:
     ]
 
     assert positional == CACHE_HELPER_PARAMETERS_ON_MAIN
-    assert keyword_only == ["preloaded_model_dependencies", "allow_vllm_proxy"]
+    assert keyword_only == [
+        "preloaded_model_dependencies",
+        "allow_vllm_proxy",
+        "requested_quantization",
+        "requested_model_package_id",
+    ]
     assert parameters["preloaded_model_dependencies"].default is None
     assert parameters["allow_vllm_proxy"].default is False
+    assert parameters["requested_quantization"].default is None
+    assert parameters["requested_model_package_id"].default is None

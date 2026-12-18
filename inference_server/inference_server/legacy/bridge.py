@@ -10,10 +10,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
-from inference_sdk.http.utils.aliases import resolve_roboflow_model_alias
-
 from inference_model_manager import configuration as manager_configuration
 from inference_models.errors import ModelInputError
+from inference_sdk.http.utils.aliases import resolve_roboflow_model_alias
 from inference_server import configuration, platform_http, telemetry
 from inference_server.configuration import (
     ALLOW_URL_INPUT,
@@ -30,7 +29,11 @@ from inference_server.configuration import (
     MODEL_STAT_CACHE_TTL_S,
     MODELS_CACHE_AUTH_ENABLED,
 )
-from inference_server.errors import PayloadTooLargeError
+from inference_server.errors import (
+    REFUSAL_LOAD_TIMEOUT,
+    REFUSAL_NO_ROOM,
+    PayloadTooLargeError,
+)
 from inference_server.framework.entities import CommonRequestParams
 from inference_server.framework.fanout import gather_bounded
 from inference_server.framework.model_stat import (
@@ -41,6 +44,7 @@ from inference_server.framework.model_stat import (
 from inference_server.gateway import (
     ModelManagerGateway,
     ReloadAfterEvictionError,
+    is_loading_model_entry,
     loaded_model_entries,
 )
 from inference_server.hosted.assume_identity import enforce_credits_verification
@@ -78,6 +82,7 @@ from inference_server.middlewares.model_load import (
     set_requested_model_id,
 )
 from inference_server.prometheus import measure_inference
+from inference_server.registry_ids import registry_id_for
 from inference_server.routing import (
     has_capability_marker,
     is_capability_instance,
@@ -368,8 +373,6 @@ _LEGACY_CORE_DATASET_IDS = frozenset(
     ]
 )
 
-_REGISTRY_ID_ALIASES = {"perception_encoder": "perception-encoder"}
-
 # Pretrained embedding models legacy registers only while
 # CORE_MODEL_PRETRAINED_IMAGE_EMBEDDINGS_ENABLED is on. Full ids only, as in
 # legacy GENERIC_MODELS.
@@ -435,6 +438,7 @@ _TASK_TYPE_BY_MRO = {
     "PassthroughModel": "passthrough",
     "OpenVocabularyObjectDetectionModel": "open-vocabulary-object-detection",
     "GroundingDinoForObjectDetectionTorch": "open-vocabulary-object-detection",
+    "ObjectDetectionModelWithOrientedBoxes": "oriented-object-detection",
     "InstanceSegmentationModel": "instance-segmentation",
     "YOLOv5ForInstanceSegmentationOnnx": "instance-segmentation",
     "YOLOv5ForInstanceSegmentationTRT": "instance-segmentation",
@@ -502,14 +506,7 @@ _DEFAULT_ACTION_BY_TASK_TYPE = {
     "interactive-instance-segmentation": "embed",
 }
 
-
-def registry_id_for(model_id: str) -> str:
-    resolved = resolve_roboflow_model_alias(model_id)
-    dataset, separator, version = resolved.partition("/")
-    alias = _REGISTRY_ID_ALIASES.get(dataset)
-    if alias is None:
-        return resolved
-    return f"{alias}{separator}{version}"
+_REGISTRY_TASK_TYPE_ALIASES = {"obb-detection": "oriented-object-detection"}
 
 
 def is_pretrained_image_embedding_model(model_id: str) -> bool:
@@ -714,11 +711,13 @@ class LegacyModelBridge:
             load_api_key = api_key
         model_registry_id = _plain_registry_id(model_id)
         registry_id = routing_key(model_registry_id, instance)
-        reported_model_id = registration_key(
-            model_registry_id if report_canonical_model_id else model_id, instance
+        requested_model_id = (
+            resolve_roboflow_model_alias(model_id)
+            if report_canonical_model_id
+            else model_id
         )
-        if not report_canonical_model_id:
-            set_requested_model_id(model_registry_id, requested_model_id=model_id)
+        reported_model_id = registration_key(requested_model_id, instance)
+        set_requested_model_id(model_registry_id, requested_model_id=requested_model_id)
         if not _cache_auth_applies():
             _record_reported_model(reported_model_id)
         if _cache_auth_applies() or registry_id not in self:
@@ -889,14 +888,14 @@ class LegacyModelBridge:
             if state == "model_ready":
                 return
             if state == "server_full":
-                raise _not_ready_error()
+                raise _not_ready_error(REFUSAL_NO_ROOM)
             if state == "error":
                 code = result[1] if len(result) > 1 else None
                 if code == _ERR_NOT_LOADED:
                     raise _not_ready_error()
                 raise _load_error(result)
             if time.monotonic() >= deadline:
-                raise _not_ready_error()
+                raise _not_ready_error(REFUSAL_LOAD_TIMEOUT)
             await asyncio.sleep(LEGACY_LOAD_POLL_INTERVAL_S)
             failure = self._last_load_failure(route.registry_id)
             if failure is not None:
@@ -940,10 +939,12 @@ class LegacyModelBridge:
                     pinned=False,
                 )
             except asyncio.TimeoutError as error:
-                raise _not_ready_error() from error
+                raise _not_ready_error(REFUSAL_LOAD_TIMEOUT) from error
             state = result[0] if result else "error"
-            if state in ("load_timeout", "server_full"):
-                raise _not_ready_error()
+            if state == "load_timeout":
+                raise _not_ready_error(REFUSAL_LOAD_TIMEOUT)
+            if state == "server_full":
+                raise _not_ready_error(REFUSAL_NO_ROOM)
             if state != "ok":
                 raise _load_error(result)
         except (Exception, asyncio.CancelledError):
@@ -1508,8 +1509,8 @@ def _reset_stub_cache_for_tests() -> None:
     _stub_stats.clear()
 
 
-def _not_ready_error() -> ModelNotReadyError:
-    return ModelNotReadyError()
+def _not_ready_error(refusal: Optional[str] = None) -> ModelNotReadyError:
+    return ModelNotReadyError(refusal)
 
 
 def _load_error(result: tuple) -> Exception:
@@ -1535,7 +1536,7 @@ def _ensure_model_supported_on_this_deployment(
 def _apply_stat(route: Route, stat: Optional[ModelStat]) -> None:
     if stat is None:
         return
-    route.task_type = stat.task_type
+    route.task_type = _REGISTRY_TASK_TYPE_ALIASES.get(stat.task_type, stat.task_type)
     route.action = stat.default_action or route.action
     route.model_architecture = stat.model_architecture
     route.model_variant = stat.model_variant
@@ -1730,6 +1731,10 @@ def _duration_weights(
 
 
 def _apply_metadata(route: Route, entry: dict) -> None:
+    if is_loading_model_entry(entry):
+        route.metadata_ts = 0.0
+        return
+
     route.actions = set(entry.get("actions") or {})
     route.class_names = entry.get("class_names")
     route.key_points_classes = entry.get("key_points_classes")

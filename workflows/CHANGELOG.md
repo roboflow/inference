@@ -24,12 +24,57 @@ for contributor and maintainer responsibilities.
   it reuses the previous frame's hand regions, the way MediaPipe tracks hands.
   LOCAL step execution only; needs an
   `inference-models` release with `mediapipe_hands`.
+
+## `0.7.0`
+
+Bundled execution engine: `1.21.0`.
+
+### Added
+
+- Add GPT-6.3 Astra to the OpenAI block (`roboflow_core/open_ai@v9`).
+
+### Execution engine
+
+- `ExecutionEngine.init` has a new parameter, `run_single_step_waves_inline` (default `False`). With `True` and a host-provided `executor`, a wave of one step runs on the thread that calls `run()` instead of being submitted to the executor. The engine submits every step to the host's executor and waits for it, also when the wave holds a single step, so a linear workflow pays two thread hand-offs per step; the parameter removes them. It is for a host that runs one workflow run at a time on a pool of its own, such as a video stream pipeline. With the default nothing changes: every step of every wave goes through the host's executor, whose size keeps bounding how many steps run at once across concurrent runs. A host that shares its executor between concurrent runs to bound them, such as an HTTP server, should leave the parameter off. With the parameter on, results, step errors and `contextvars` propagation are the same as through the executor: the step still runs inside its own copy of the caller's context. What differs is the thread: a block in a one-step wave runs on the thread that called `run()`, so raw `threading.local` state it sets lands there, `ExecutionObserver.step_scope()` is entered there, the profiler records the same events, but the `step_execution` event of that step and the events recorded inside it carry the calling thread's id (`tid`) instead of a pool worker's, and the executor does not bound how many one-step waves run at once across concurrent runs. Waves of two or more steps, and runs without a host executor (the engine's own per-run pool), are dispatched as before, with or without the parameter.
+- The order in which a compiled workflow's steps run is established once and reused by every run. Each run used to copy the execution graph and derive the order again. The order depends only on the compiled graph, which does not change between runs; what each run owns (its position in the order, step outputs, branch masks) is still created per run. Results are unchanged. A host that modifies a compiled workflow's `execution_graph` in place between runs is not supported: the order established on the first run is kept.
+
+### Changed
+
+- `WorkflowImageData.numpy_image` is much faster for an image held as a tensor with more than one channel, which is what every block that reads pixels pays once per frame when `ENABLE_TENSOR_DATA_REPRESENTATION` is on. The tensor is now copied to host memory as it is and OpenCV interleaves the colour planes; before, numpy reversed the channels three bytes at a time. In a local measurement with a CPU tensor, a 1920x1920 frame converts in 0.2 ms instead of 7.3 ms. The returned array holds the same bytes as before and is still contiguous, writeable and independent of the tensor. Single-channel images already took a fast path and are unchanged.
+- Visualization blocks with a colour palette (Bounding Box, Label, Mask, Dot and the other blocks built on `ColorableVisualizationBlock`) resolve the palette once per `(color_palette, palette_size, custom_colors)` and keep it; the 64 most recently used combinations are kept. supervision builds `sv.ColorPalette.DEFAULT`, `ROBOFLOW` and `LEGACY` from hex strings on every access, the blocks read the attribute twice, and the tensor-native Bounding Box and Label blocks asked for the palette on every frame. The colours are unchanged. `getPalette` still returns a new palette object on every call, with its own list of colours; the `sv.Color` objects in that list are now shared between calls, so a caller must not modify one in place.
+
+## `0.6.0`
+
+Bundled execution engine: `1.20.0`.
+
+### Added
+
+- FastPlateOCR (`roboflow_core/fast_plate_ocr@v1`) reads plate crops with the XS
+  or S global v2 model. It returns plate text by default and can also return
+  the predicted country or territory, region confidence, and per-character
+  confidences. Trailing padding can be retained. The block runs locally in the
+  Workflow worker.
+
+- Add Muse Ember 1.1 to the Meta VLM block (`roboflow_core/meta_vlm@v4`).
+- Google Gemini v8 (`roboflow_core/google_gemini@v8`) and OpenAI v9 (`roboflow_core/open_ai@v9`) are new block versions with an `oriented-object-detection` task. Gemini v7, OpenAI v8 and every earlier version keep the manifest and the behavior they shipped with, so a workflow that pins one of them is unchanged. The task takes `classes` (OpenAI also `output_classes`) and a new `class_heading` input, a mapping of class name to whether the class has a front. A strict response schema has the model return one rotated rectangle per instance as `cx`, `cy`, `length`, `width` and `angle_deg` (clockwise direction of the main axis), in absolute pixels of the uploaded image: the downscaled PNG that `object-detection` uploads for OpenAI, the original JPEG for Gemini. `predictions` are native `oriented_object_detection_prediction` detections, with ordered corners, a front flag per row and the `class_heading` completed for every class, so Oriented Box Visualization and the native serializer apply to them. A class with a front keeps a full-circle angle; a class without one is written with its longer side first and an angle in half a turn. Like the other absolute-coordinate formats, detections get confidence `1.0`. Each side is scaled back by the factor of its own axis, since an upload's size is rounded per axis, and an entry is skipped like a malformed one when its box collapses (a side that vanishes next to a large coordinate) or has no overlap with the image; a box that crosses an edge is kept. The upload is built from the pixels the workflow already holds, so an image given as a URL is not fetched a second time, and the answer is decoded with the size of that upload. Gemini rejects `google_code_execution` for this task.
+
+- The same two new block versions accept `reference_examples` for the `oriented-object-detection` task. An annotation takes an optional `obb`, the native `[center x, center y, width, height, angle]` of an oriented prediction: pixels of the example image, `angle` in radians clockwise from +x, `width` along the heading. A box given as `obb` alone gets the `x`, `y`, `width` and `height` of its axis-aligned box, so a whole oriented prediction is a valid annotation, and the manifest schema of both blocks accepts an annotation given as `obb` alone. The schema requires positive oriented side lengths and accepts a null `obb` only alongside a complete horizontal box. Gemini gets the example images with each rotated outline drawn and a triangle on the front edge of the classes that have a front. OpenAI gets crops cut along the rotation and turned upright, the front on the right, or the long side horizontal for a class without a front. The task's `class_heading` decides which classes have a front, keyed by the labels the model answers with (`output_classes` when set). For this task every annotation of an example needs an `obb`, and a box that crosses the edge of its image is kept whole instead of clipped. The manifest shows the input for the object, keypoint and oriented detection tasks. Without examples the requests are unchanged, and so are object-detection requests with examples. Both new versions refuse an `obb` that is not five finite numbers with a positive width and height, in every task; Gemini v7 and OpenAI v8 still ignore an `obb` on an annotation, as they did.
+
 - Python 3.14 support: `requires-python` is now `>=3.11,<3.15`.
+- `WorkflowImageData.get_height_and_width()` returns `(height, width)`, the same values as `numpy_image.shape[:2]`, without converting between representations. Blocks that only need the size of an image should call it instead of `numpy_image.shape`, which copies a tensor image to host memory. An image that holds only its source (base64 string, file or URL) is still decoded through `numpy_image`.
 
 ### Changed
 
 - Dependency ranges are wider, on every Python version: `pydantic>=2.8.0,<2.13.0`, `opencv-python>=4.8.1.78,<4.14.0`, `shapely>=2.0.4,<2.2.0`, `scikit-image>=0.19.0,<0.27.0`, `pybase64>=1.0.0,<2.0.0`. On Python 3.14 `zxing-cpp` is `>=3.0.0,<4.0.0`; older Python versions keep the previous range.
 - Mask Visualization (`roboflow_core/mask_visualization@v1`) and mask-to-polygon serialization work only within the region each mask covers, and polygon-to-mask conversion of model responses fills masks directly; outputs are unchanged. Mask painting and polygon-to-mask conversion take these paths only on Supervision releases verified to match, and otherwise defer to Supervision.
+- `roboflow_core/embedding_model@v1` in remote step execution against the hosted Serverless API, where deployments serve `POST /infer/embeddings` with `SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED`: Inference servers now bill each embedded image as a `model` usage row, except in a call that fails with a server error, and a deployment can cap the images in one request with `SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE` (no cap unless set). No block code changes; the block sends one image per request by default.
+
+### Fixed
+
+- SAM2 Video Tracker (`roboflow_core/segment_anything_2_video@v1`) and the `visual` mode of SAM3 Video Tracker (`roboflow_core/sam3_video@v1`) apply each prompt to the frame it arrives with. The blocks used the stream frame number as the index inside the tracking session, but every prompt starts a session that counts from 0. With `first_frame`, the first frame had no mask and the prompt landed on the second frame. With `every_n_frames` and `every_frame`, prompts after the first one could never take effect.
+- Keypoint Visualization (`roboflow_core/keypoint_visualization@v1`) in `edge` mode without `edges` now draws vertices when the keypoints are known not to be a COCO person skeleton. Previously supervision's built-in skeleton was chosen by keypoint count alone, which drew COCO bones on other 17-keypoint skeletons and nothing for counts without a built-in skeleton.
+- Reading an image's `size`, `height`, `width` or `aspect_ratio` with the `ExtractImageProperty` operation (for example in a Property Definition block) no longer copies the image to host memory when the image is held as a tensor. With `ENABLE_TENSOR_DATA_REPRESENTATION` on, every read used to download the whole frame from the device and copy it a second time to reverse the channels, only to return two integers. The returned values are unchanged.
+- The same copy is gone from the other places that only read an image's size, which now call `WorkflowImageData.get_height_and_width()`: the VLM response parsers (VLM as Classifier, VLM as Detector and the detection decoding built into the OpenAI, Anthropic Claude and OpenAI Decisions blocks), Google Vision OCR, Visual Search Classifier, the response converters of the Segment Anything 2, Segment Anything 3 and Seg Preview blocks, the SAM video blocks' detection assembly, Detections Stitch, GeoTag Detection and `WorkflowImageData.create_crop`. Outputs are unchanged.
 
 ### Known limitations on Python 3.14
 

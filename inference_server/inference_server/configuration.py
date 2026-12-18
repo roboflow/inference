@@ -377,6 +377,10 @@ CONFIDENCE_LOWER_BOUND_OOM_PREVENTION = get_float_from_env(
     "CONFIDENCE_LOWER_BOUND_OOM_PREVENTION", default=0.01
 )
 CLIP_MAX_BATCH_SIZE = get_integer_from_env("CLIP_MAX_BATCH_SIZE", default=8)
+# Max images in one POST /infer/embeddings request on GCP Serverless, 0 for no limit.
+SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE = get_integer_from_env(
+    "SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE", default=0
+)
 CLIP_VERSION_ID = os.environ.get("CLIP_VERSION_ID", "ViT-B-16")
 PERCEPTION_ENCODER_VERSION_ID = os.environ.get(
     "PERCEPTION_ENCODER_VERSION_ID", "PE-Core-L14-336"
@@ -629,6 +633,10 @@ INFERENCE_HOME = _MODELS_INFERENCE_HOME
 ROBOFLOW_API_EXTRA_HEADERS = os.environ.get("ROBOFLOW_API_EXTRA_HEADERS")
 ROBOFLOW_INTERNAL_SERVICE_NAME = os.environ.get("ROBOFLOW_INTERNAL_SERVICE_NAME")
 ROBOFLOW_INTERNAL_SERVICE_SECRET = os.environ.get("ROBOFLOW_INTERNAL_SERVICE_SECRET")
+# Optional secondary value accepted alongside ROBOFLOW_INTERNAL_SERVICE_SECRET.
+ROBOFLOW_INTERNAL_SERVICE_SECRET_SECONDARY = os.environ.get(
+    "ROBOFLOW_INTERNAL_SERVICE_SECRET_SECONDARY"
+)
 # api_key -> workspace lookups made by the Workflows platform blocks. Same
 # variables and defaults as the legacy server's `get_roboflow_workspace` cache.
 WORKSPACE_CACHE_TTL_S = get_integer_from_env(
@@ -646,6 +654,8 @@ SERVER_ID = uuid.uuid4().hex
 # ── Hosted deployments (hosted/, app.py, legacy/router.py) ────────────────
 LAMBDA = get_boolean_from_env("LAMBDA", default=False)
 GCP_SERVERLESS = get_boolean_from_env("GCP_SERVERLESS", default=False)
+# Serve POST /infer/embeddings on GCP_SERVERLESS deployments, where the other
+# /infer/<task> routes stay off.
 SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED = get_boolean_from_env(
     "SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED", default=False
 )
@@ -673,6 +683,17 @@ WORKSPACES_WHITELISTED_FOR_LOCAL_DEPLOYMENT = (
     ]
 )
 ROBOFLOW_SERVICE_SECRET = os.environ.get("ROBOFLOW_SERVICE_SECRET")
+# Optional secondary value accepted alongside ROBOFLOW_SERVICE_SECRET.
+ROBOFLOW_SERVICE_SECRET_SECONDARY = os.environ.get("ROBOFLOW_SERVICE_SECRET_SECONDARY")
+if ROBOFLOW_SERVICE_SECRET_SECONDARY and not ROBOFLOW_SERVICE_SECRET:
+    raise ValueError(
+        "ROBOFLOW_SERVICE_SECRET_SECONDARY is set but ROBOFLOW_SERVICE_SECRET is not"
+    )
+if ROBOFLOW_INTERNAL_SERVICE_SECRET_SECONDARY and not ROBOFLOW_INTERNAL_SERVICE_SECRET:
+    raise ValueError(
+        "ROBOFLOW_INTERNAL_SERVICE_SECRET_SECONDARY is set but "
+        "ROBOFLOW_INTERNAL_SERVICE_SECRET is not"
+    )
 TRANSIENT_ROBOFLOW_API_ERRORS = {
     int(entry) for entry in _env_list("TRANSIENT_ROBOFLOW_API_ERRORS")
 }

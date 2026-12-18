@@ -31,7 +31,12 @@ from inference_models.errors import (
     ModelPackageRestrictedError,
 )
 from inference_server import configuration
-from inference_server.errors import PayloadTooLargeError, ServerBusyError
+from inference_server.errors import (
+    REFUSAL_LOAD_TIMEOUT,
+    REFUSAL_NO_ROOM,
+    PayloadTooLargeError,
+    ServerBusyError,
+)
 from inference_server.middlewares.model_load import record_model_load
 from inference_server.routing import (
     capability_load_kwargs,
@@ -97,6 +102,25 @@ def is_loaded_model_entry(entry: dict) -> bool:
     )
 
     return is_loaded
+
+
+def is_loading_model_entry(entry: dict) -> bool:
+    """Tell whether one ``stats()["models"]`` entry describes a model still loading.
+
+    Args:
+        entry (dict): A single model entry as the gateway ``stats()`` reports it.
+
+    Returns:
+        True when the model has not finished loading, so the entry's model
+        metadata may be incomplete. False otherwise, including for an entry
+        that is not a dict.
+    """
+    if not isinstance(entry, dict) or entry.get("loaded"):
+        return False
+
+    is_loading = bool(entry.get("loading")) or entry.get("state") == "loading"
+
+    return is_loading
 
 
 def loaded_model_entries(models: dict) -> dict:
@@ -723,9 +747,14 @@ class ModelManagerGateway:
                         model_id, instance, api_key, device
                     )
                     if status[0] == "load_timeout":
-                        raise ServerBusyError(f"reload timed out for '{key}'")
+                        raise ServerBusyError(
+                            f"reload timed out for '{key}'",
+                            refusal=REFUSAL_LOAD_TIMEOUT,
+                        )
                     if status[0] == "server_full":
-                        raise ServerBusyError(f"reload refused for '{key}'")
+                        raise ServerBusyError(
+                            f"reload refused for '{key}'", refusal=REFUSAL_NO_ROOM
+                        )
                     if status[0] == "error":
                         raise ReloadAfterEvictionError("reload after eviction failed")
                     try:

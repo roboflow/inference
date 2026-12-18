@@ -4,10 +4,15 @@ import pytest
 
 from inference.core.exceptions import (
     CannotInitialiseModelDueToInputSizeError,
+    InputImageLoadError,
+    InvalidImageTypeDeclared,
     ModelDeploymentNotSupportedError,
+    PayloadTooLargeError,
+    PreProcessingError,
     RoboflowAPIUsagePausedError,
 )
 from inference.core.interfaces.http.error_handlers import (
+    model_call_server_error_status,
     with_route_exceptions,
     with_route_exceptions_async,
 )
@@ -42,6 +47,37 @@ class ModelRetrievalErrorWithStatus(ModelRetrievalError):
     def __init__(self, message: str, status_code: int):
         super().__init__(message)
         self.status_code = status_code
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        RuntimeError("CUDA out of memory"),
+        PreProcessingError("could not resize"),
+        InputImageLoadError(message="bad image", public_message="bad image"),
+        InvalidImageTypeDeclared(message="no URLs", public_message="no URLs"),
+        PayloadTooLargeError(message="too large", public_message="too large"),
+        ModelInputError("bad shape"),
+    ],
+    ids=[
+        "out_of_memory",
+        "pre_processing_error",
+        "image_load_error",
+        "image_type_error",
+        "payload_too_large",
+        "model_input_error",
+    ],
+)
+def test_model_call_server_error_status_follows_the_route_answer(error):
+    @with_route_exceptions
+    def model_route():
+        raise error
+
+    response = model_route()
+
+    status_code = model_call_server_error_status(error)
+    expected_status_code = 500 if response.status_code >= 500 else None
+    assert status_code == expected_status_code
 
 
 def test_with_route_exceptions_reports_non_ascii_image_as_bad_request():

@@ -13,7 +13,9 @@ moment.
 import math
 import os
 import warnings
-from typing import Optional
+from typing import Annotated, Any, Dict, List, Optional, Union
+
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from inference_models.models.auto_loaders.entities import BackendType
 from inference_models.utils.environment import (
@@ -22,6 +24,7 @@ from inference_models.utils.environment import (
     get_integer_from_env,
     parse_comma_separated_values,
 )
+from inference_models.weights_providers.entities import Quantization
 
 
 def _require_finite(name: str, value: float) -> float:
@@ -101,6 +104,64 @@ if not DISABLED_INFERENCE_MODELS_BACKENDS.issubset(VALID_INFERENCE_MODELS_BACKEN
         "Invalid value of `DISABLED_INFERENCE_MODELS_BACKENDS` variable - each enlisted "
         f"backend must be within {sorted(VALID_INFERENCE_MODELS_BACKENDS)}"
     )
+
+
+# Per-model overrides of inference-models auto-negotiation: a JSON object mapping
+# the model id handed to the model manager into load parameters, e.g.
+# {"coco/3": {"backend": ["onnx"]}, "my-project/3": {"model_package_id": "abc"}}
+# Keys are matched exactly, with no alias resolution: this package has no alias
+# table. inference_server repeats each entry under the registry id of its model
+# before this module is read (`legacy_env.apply_legacy_env`), so alias keys work
+# on its legacy routes, which hand over `coco/3` for `yolov8n-640`.
+# An invalid value fails the import. Precedence, weakest first: load defaults
+# (DISABLED_INFERENCE_MODELS_BACKENDS included), this variable, explicit load kwargs.
+# An override `backend` is used even if that backend is listed in
+# DISABLED_INFERENCE_MODELS_BACKENDS. A `model_package_id` override loads exactly
+# that package; `backend`, `quantization` and DISABLED_INFERENCE_MODELS_BACKENDS
+# are not checked against it.
+class ModelAutoNegotiationOverrides(BaseModel):
+    """Auto-negotiation parameters an operator may set for a single model.
+
+    Field names are ``AutoModel.from_pretrained`` parameter names. To support a
+    new parameter, add a field.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    backend: Optional[
+        Union[BackendType, Annotated[List[BackendType], Field(min_length=1)]]
+    ] = None
+    quantization: Optional[
+        Union[Quantization, Annotated[List[Quantization], Field(min_length=1)]]
+    ] = None
+    model_package_id: Optional[Annotated[str, Field(min_length=1)]] = None
+
+
+_OVERRIDES_ADAPTER = TypeAdapter(
+    Dict[Annotated[str, Field(min_length=1)], ModelAutoNegotiationOverrides]
+)
+
+
+def _parse_models_auto_negotiation_overrides(
+    value: Optional[str],
+) -> Dict[str, Dict[str, Any]]:
+    if not value:
+        return {}
+    try:
+        overrides = _OVERRIDES_ADAPTER.validate_json(value)
+    except ValidationError as error:
+        raise ValueError(
+            f"Invalid value of `MODELS_AUTO_NEGOTIATION_OVERRIDES` variable: {error}"
+        ) from error
+    return {
+        model_id: parameters.model_dump(mode="json", exclude_none=True)
+        for model_id, parameters in overrides.items()
+    }
+
+
+MODELS_AUTO_NEGOTIATION_OVERRIDES = _parse_models_auto_negotiation_overrides(
+    os.getenv("MODELS_AUTO_NEGOTIATION_OVERRIDES")
+)
 
 # ── Decode gate (backends/decode.py) ───────────────────────────────────────
 # Decompression-bomb ceiling: encoded-byte limits say nothing about how much

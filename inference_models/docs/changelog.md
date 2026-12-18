@@ -2,6 +2,80 @@
 
 ## Unreleased
 
+### Added
+
+- MediaPipe hands: Google's hand landmarker as three ONNX models
+  (`mediapipe-palm-detector`, `mediapipe-hand-landmarks` and the `mediapipe-hands`
+  composite) with MediaPipe's steps between them re-implemented, so it runs without
+  the `mediapipe` library. The composite can take any object detection model in
+  place of the palm detector. `mediapipe_hands.tracking` holds MediaPipe's rules for
+  reusing hand regions across video frames, and both stage models report the hand
+  regions they used (`hand_rect`, plus `next_hand_rect` from the landmarks).
+  Palm rotation and landmark crop sampling follow the MediaPipe Tasks CPU graph,
+  including replication of edge pixels for crops extending beyond the image.
+
+### Fixed
+
+- SAM3 `segment_with_text_prompts` raises `ModelInputError` when a box prompt does not
+  have exactly one label per box. Before, boxes without labels failed with an
+  `AssertionError`, which the server answered with 500 instead of 400.
+
+## `0.44.0`
+
+### Added
+
+- TRT compiler (`inference enterprise inference-compiler compile-model`):
+  - FP16 engines on TensorRT 11. TensorRT 11 has no FP16 builder flag, so the compiler converts the ONNX graph to FP16 with `onnxconverter-common` before parsing it. Inputs and outputs stay FP32. On TensorRT 10 the builder flag is used as before.
+  - `--verification-config <file.json>` runs the ONNX model and every compiled engine on the images from the file and compares their predictions with the tolerances from the file. An engine outside the tolerance fails the command and is neither installed nor uploaded. See [TRT compilation](getting-started/trt-compilation.md).
+  - `--no-platform-registration` compiles, verifies and installs locally without writing anything to the Roboflow platform.
+  - A failed compilation inside the container now fails the host command. Before, the host command exited with code 0.
+- CUDA 13 extras for Python 3.14: `onnx-cu13` (`onnxruntime-gpu>=1.27.0,<1.30.0`, the CUDA 13 builds on PyPI), `trt11-cu13` and `trt11-cu13-runtime` (`tensorrt-cu13` packages, `>=11.1.0,<12.0.0`). Use them with `torch-cu130`. On Python 3.11-3.13 they install no ONNX Runtime and no TensorRT. Do not combine `trt11-cu13` with `trt11`: both ship the `tensorrt` module. Registry TensorRT engines are built by TensorRT 10 for CUDA 12; only forward-compatible ones are eligible, and loading them under CUDA 13 is not validated yet.
+
+### Changed
+
+- RF-DETR `triton-universal-v1` preprocessing accepts a batch whose images have
+  different source dimensions, for example frames from cameras of different
+  resolutions. Such a batch previously used the base CPU preprocessor for every
+  image. The preprocessor keeps one set of staging buffers per source shape, bounded
+  by the new `INFERENCE_MODELS_RFDETR_TRITON_PREPROC_MAX_SOURCE_SHAPES` (default `4`)
+  and by `INFERENCE_MODELS_RFDETR_TRITON_PREPROC_MAX_SOURCE_PIXELS` across the
+  distinct shapes of a batch. Batches beyond either limit use the fallback as before,
+  and each image yields the same tensor as when it is preprocessed alone.
+- `torch` is limited to versions below 2.16.0. PyTorch 2.16 removed `torch.jit.load`
+  and `torch.jit.script`, so TorchScript model packages cannot be loaded with it.
+
+### Fixed
+
+- YOLACT ONNX packages load on `onnxruntime` 1.28.0 and newer. These packages come from an opset 9 export whose `Upsample` scales are `float32(output_size / input_size)`. For some sizes that value is slightly below the exact ratio (18 × `float32(35 / 18)` is 34.9999995). The ONNX Runtime kernel multiplies in float32 and gets 35; shape inference in 1.28.0+ gets 34 and failed the load with `ShapeInferenceError` on node `Add_244`. The loader now loads the file as it is and, only when ONNX Runtime refuses it with that error, moves such a scale up by one float32 step in memory and loads the repaired model. Runtimes that load the file (`onnxruntime` below 1.28.0) keep their outputs unchanged; on 1.28.0+ the outputs of the test package differ from 1.27.0 by at most 7e-6. The `onnx-cpu` bound (`<1.28.0`) is not changed here.
+- RF-DETR `triton-universal-v1` preprocessing allocates its output on the
+  preprocessing CUDA stream. Before, a `uint8` batch could be written to memory that
+  had just been freed on the caller's stream and was still in use there. When batches
+  ran in parallel and the images were decoded on the GPU, some of them returned no
+  detections or wrong ones.
+- RF-DETR Atto, Femto and Pico Torch packages and standalone checkpoints now load
+  the learned position grid from the weights when its size differs from the input patch grid.
+- `get_driver_version()` reads the driver version from NVML when
+  `/proc/driver/nvidia/version` is missing on a host that is not a Jetson (WSL2,
+  native Windows). Before, it returned `None` there. The driver version is part of
+  the auto-negotiation hash, so on those hosts each cached auto-resolution misses
+  once after the upgrade. Local TRT packages compiled earlier on such hosts carry
+  `driverVersion: "None"`; they are still skipped and must be recompiled.
+- With `allow_untrusted_packages=True`, `AutoModel.from_pretrained` skips an
+  auto-resolution cache entry when a local TRT package of the same model was
+  installed after the entry was created. Before, a package compiled after the first
+  load stayed unused until the entry expired (24 hours by default). The full
+  resolution replaces the entry, so the skip happens once.
+- RF-DETR instance segmentation, keypoint detection and semantic segmentation
+  preprocessing reads a `uint8` image tensor whose first dimension is 3 as
+  channel-first, whatever its last dimension. Channel-first tensors 1, 3 or 4
+  pixels wide were read as channel-last: 1 pixel failed with `TypeError: Cannot
+  handle this data type: (1, 1, 1), |u1`, 4 pixels failed with a `RuntimeError`
+  in normalization, and 3 pixels gave a result computed from wrong pixels. A
+  channel-last `uint8` tensor that is 3 pixels high is now read as channel-first;
+  pass such an image as a numpy array.
+
+## `0.43.0`
+
 ### Changed
 
 - With `INFERENCE_MODELS_RFDETR_TRITON_PREPROC_ENABLED=True`, RF-DETR TensorRT
@@ -16,15 +90,19 @@
 
 ### Added
 
-- MediaPipe hands: Google's hand landmarker as three ONNX models
-  (`mediapipe-palm-detector`, `mediapipe-hand-landmarks` and the `mediapipe-hands`
-  composite) with MediaPipe's steps between them re-implemented, so it runs without
-  the `mediapipe` library. The composite can take any object detection model in
-  place of the palm detector. `mediapipe_hands.tracking` holds MediaPipe's rules for
-  reusing hand regions across video frames, and both stage models report the hand
-  regions they used (`hand_rect`, plus `next_hand_rect` from the landmarks).
-  Palm rotation and landmark crop sampling follow the MediaPipe Tasks CPU graph,
-  including replication of edge pixels for crops extending beyond the image.
+- FastPlateOCR v2 global license plate readers (`fast-plate-ocr/xs-v2-global`,
+  `fast-plate-ocr/s-v2-global`), registered as
+  `("fast-plate-ocr", "text-only-ocr", "onnx" | "trt")` and served by
+  `FastPlateOCROnnx` and `FastPlateOCRTRT`. Packages hold the unmodified
+  upstream graph as `weights.onnx` (or a compiled `engine.plan` with an optional
+  `trt_config.json`), the upstream `plate_config.yaml` and the MIT `LICENSE.txt`.
+  `infer` returns one plate string per crop. `recognize_plates` adds optional
+  per-slot `char_probs`, `region` and `region_prob`. Both backends share the
+  upstream pre-processing and decoding. Without `quantization` or
+  `model_package_id` it loads FP32 packages and ONNX Runtime TensorRT builds
+  FP32 engines; models declare such defaults in
+  `REGISTERED_DEFAULT_QUANTIZATION`. See [FastPlateOCR](models/fast-plate-ocr.md).
+
 - Python 3.14 support (`requires-python` is now `>=3.11,<3.15`). The `pycuda` and TensorRT pins below are gated on `python_version >= '3.14'`, so they resolve as before on Python 3.11-3.13. `uv.lock` keeps the previous versions for Python 3.11-3.13, with one exception that was never installable: `onnx-cu12` on Linux aarch64 (`onnxruntime-gpu` has no aarch64 wheels).
   - `onnxruntime` (`onnx-cpu`) is now `>=1.15.1,<1.28.0` (was `<1.23.0`) and `onnxruntime-gpu` (`onnx-cu12`) is `>=1.17.0,<1.27.0` (was `<1.23.0`) on every Python version. 1.24.1 is the first release with Python 3.14 wheels. The PyPI `onnxruntime-gpu` wheel is a CUDA 12.8 build for 1.24.1-1.26.x and a CUDA 13 build from 1.27.0 on. `onnxruntime` 1.28.0 and newer fail to load YOLACT ONNX packages (`ShapeInferenceError` on node `Add_244`). Installs without the lockfile can now pick these releases on Python 3.11-3.13 too.
   - `scikit-image` is now `>=0.24.0,<0.27.0` (was `<0.26.0`) and `pybase64` is `>=1.0.0,<2.0.0` (was `~=1.0.0`) on every Python version. Python 3.14 wheels start at `scikit-image` 0.26.0 and `pybase64` 1.4.2, so installs without the lockfile can now pick those releases on Python 3.11-3.13 too.
@@ -44,6 +122,10 @@
   no longer share a three-slot output ring and a single readiness event, which
   could hand a request another request's buffer or make it wait on another
   request's event.
+- `SAM2Video` and `SAM3TrackerVideo` no longer keep the image and the model outputs of every
+  tracked frame. They used about 3.4 MiB of GPU memory per object and 5.8 MiB of host memory per
+  frame with SAM3, so long videos ran out of memory. They now keep only the recent frames that
+  the model reads, according to its config, and the prompted frames. Masks are unchanged.
 
 ## `0.42.0`
 

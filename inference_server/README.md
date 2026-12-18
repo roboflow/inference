@@ -93,6 +93,8 @@ Settings are also read from a `.env` file in the working directory (in the CPU, 
 | `NUM_WORKERS` | `1` | uvicorn worker processes (`__main__` dev runner) |
 | `ENABLE_PROMETHEUS` | `true` | Serves Prometheus metrics at `/metrics` |
 | `PROMETHEUS_MULTIPROC_DIR` | | Folder where every uvicorn worker writes its Prometheus metrics, so `/metrics` adds them up. Use it only for this server, and empty it before the workers start. `docker/entrypoint/run_uvicorn.sh` does both, and creates a new folder per launch when `NUM_WORKERS` > 1 |
+| `MAX_CONCURRENT_INFERENCE_REQUESTS` | `0` | Requests each uvicorn worker executes at once; the excess waits in a queue. `0` turns the limit off. With Prometheus on, `/metrics` adds `inference_concurrency_limit`, `inference_requests_in_flight` and `inference_requests_queued` (summed over live workers), `inference_request_queue_wait_seconds{outcome}` and `inference_requests_rejected_total{reason}`. `outcome` is `acquired`, `rejected` or `cancelled` (the server task was cancelled while waiting; a client disconnect while queued is not detected and ends as `acquired`) |
+| `CONCURRENT_INFERENCE_REQUESTS_QUEUE_TIMEOUT` | `30` | Seconds a request waits for a slot before a 503; `0` rejects at once when every slot is busy |
 | `INFERENCE_GATEWAY` | `direct` | Gateway resolved by `gateway_resolver.resolve_gateway()` |
 | `INFERENCE_PRELOAD_MODELS` | | Comma-separated model IDs loaded unpinned at server startup, two at a time; an entry may carry its own key as `model_id:api_key`. `/readiness` and `/v2/server/ready` report not-ready until the startup loads have finished, whether or not these unpinned loads succeeded |
 | `PINNED_MODELS` | | Comma-separated model IDs loaded at startup like `INFERENCE_PRELOAD_MODELS` but pinned against eviction; same `model_id:api_key` form; a failed pinned load is retried every 15 s within `PINNED_PRELOAD_MAX_WAIT_S` while both readiness routes stay not-ready |
@@ -115,6 +117,19 @@ Settings are also read from a `.env` file in the working directory (in the CPU, 
 | `INFERENCE_MODELS_CACHE_WATCHDOG_INTERVAL_MINUTES` | `60` | Disk cache watchdog interval |
 | `ENABLE_CUDA_MEMORY_RECLAMATION_WATCHDOG` | `false` | Periodic CUDA cache reclamation daemon |
 | `CUDA_MEMORY_RECLAMATION_WATCHDOG_INTERVAL_SECONDS` | `300` | Reclamation interval |
+
+## Refused model requests
+
+A 503 that refuses a model request can carry an `X-Inference-Refusal` header
+with the reason. The status, body and `Retry-After` do not depend on it.
+
+| Value | Meaning | What to do |
+|-------|---------|------------|
+| `no_room` | No room for the model: every loaded model that could be evicted is busy | Retry later, or send the request to another server |
+| `load_timeout` | The server stopped waiting for the model to load; the load keeps running | Retry on the same server |
+
+A 503 without the header has no reason code; its body may still explain it, as
+it does when the server is at its concurrent request limit.
 
 ## Legacy and Workflows routes
 
@@ -215,6 +230,15 @@ A few legacy behaviours are not (yet) available here:
   generic `embedding` task, including `embed_text`, which they lack. A loaded
   CLIP model also lists `embed_images_with_info`, the model-manager action
   `/infer/embeddings` uses; `/v2/models/infer` does not serve it.
+- With `SAM3_EXEC_MODE=local`, the default, the legacy and Workflows routes
+  serve `sam3/sam3_interactive` and `sam3/sam3_final` from one loaded model,
+  `sam3/sam3_final`; legacy loads each id on its own. Usage rows, `X-Model-Id`
+  and `/model/registry` keep the requested id. With `OFFLINE_MODE`, a cache
+  that holds only `sam3/sam3_interactive` is not used: `/sam3/embed_image` and
+  `/sam3/visual_segment` answer 500 until `sam3/sam3_final` is cached. A
+  `MODELS_AUTO_NEGOTIATION_OVERRIDES` entry for either id applies to both, and
+  different parameters for the two stop startup. The `/v2` routes still load
+  `sam3/sam3_interactive` separately.
 - Native oriented object detection is not served here: `POST
   /infer/oriented_object_detection` is not ported (it is listed in
   `scripts/openapi_allowlist.txt`), `oriented-object-detection` models are not
