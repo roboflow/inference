@@ -1,7 +1,7 @@
 """Tensor-native sibling of ``roboflow_core/sam3_video@v1``.
 
-The block supports SAM3 concept tracking and point- or box-prompted visual
-tracking. It keeps the same manifest and session behavior as the NumPy
+The block supports SAM3 concept tracking and visual tracking from points,
+boxes or a mask. It keeps the same manifest and session behavior as the NumPy
 sibling. Only image and prediction representations differ:
 
 - INPUT frame: when the workflow image is tensor-materialised the block
@@ -43,6 +43,14 @@ from roboflow_workflows.core_steps.common.tensor_native import (
 from roboflow_workflows.core_steps.common.workload_presets import (
     STATEFUL_VIDEO_ACTUAL_RESTRICTION,
 )
+from roboflow_workflows.core_steps.models.foundation.segment_anything3_video.visual_seed import (
+    BoxInput,
+    MaskInput,
+    _prepare_visual_frame,
+    _seed_input_errors,
+    _single_object_prompt,
+    _validate_single_object_seed,
+)
 from roboflow_workflows.core_steps.models.foundation.segment_anything_common.streaming_video import (
     SAM3_CONCEPT_VIDEO_MODEL_ID,
     SAM3_VISUAL_VIDEO_MODEL_ID,
@@ -50,7 +58,6 @@ from roboflow_workflows.core_steps.models.foundation.segment_anything_common.str
     VideoMaskFormatField,
     VideoSessionBookkeeping,
     build_obj_id_metadata_from_visual_prompts,
-    decide_prompt_vs_track,
     normalise_class_names,
 )
 from roboflow_workflows.core_steps.models.foundation.segment_anything_common.streaming_video_tensor import (
@@ -158,7 +165,9 @@ frames.
 Use `concept` mode to track text concepts. SAM3 detects matching objects
 on every frame and assigns tracker IDs to objects that enter the scene.
 
-Use `visual` mode to track objects from points or boxes. The block reads
+Use `visual` mode to track objects from points, boxes or a COCO RLE mask.
+A single `box` and any `points` seed the same object. A `mask` seeds one
+object on its own. Each detection in `boxes` seeds a separate object. The block reads
 the visual prompts according to `prompt_mode`, then keeps temporal state
 between prompts. Each re-prompt starts a new session and restarts tracker IDs.
 
@@ -224,7 +233,7 @@ class BlockManifest(TensorVideoMaskManifest):
     tracking_mode: TrackingMode = Field(
         default="concept",
         title="Tracking Mode",
-        description="Use `concept` for text prompts. Use `visual` for point or box prompts.",
+        description="Use `concept` for text prompts. Use `visual` for point, box or mask prompts.",
         json_schema_extra={"always_visible": True},
     )
     class_names: Optional[
@@ -260,6 +269,8 @@ class BlockManifest(TensorVideoMaskManifest):
             "relevant_for": {"tracking_mode": {"values": ["visual"], "required": True}},
         },
     )
+    box: BoxInput = None
+    mask: MaskInput = None
     boxes: Optional[
         Selector(
             kind=[
@@ -300,7 +311,8 @@ class BlockManifest(TensorVideoMaskManifest):
             "When visual mode reads its prompts. `first_frame` reads prompts "
             "once. `every_n_frames` reads them at the selected interval. "
             "`every_frame` reads them on each frame. Each re-prompt starts a "
-            "new session and restarts tracker IDs."
+            "new session and restarts tracker IDs. Literal points reuse the same "
+            "pixel coordinates."
         ),
         json_schema_extra={"relevant_for": {"tracking_mode": {"values": ["visual"]}}},
     )
@@ -327,15 +339,27 @@ class BlockManifest(TensorVideoMaskManifest):
     output_format: VideoMaskFormat = VideoMaskFormatField
 
     @model_validator(mode="after")
-    def validate_tracking_mode(self) -> "BlockManifest":
+    def _validate_tracking_mode(self) -> "BlockManifest":
+        _validate_single_object_seed(
+            tracking_mode=self.tracking_mode,
+            prompt_mode=self.prompt_mode,
+            box=self.box,
+            mask=self.mask,
+            boxes=self.boxes,
+            points=self.points,
+        )
         if self.tracking_mode == "concept" and self.class_names is None:
             raise ValueError("Concept mode requires `class_names`.")
         if (
             self.tracking_mode == "visual"
             and self.points is None
             and self.boxes is None
+            and self.box is None
+            and self.mask is None
         ):
-            raise ValueError("Visual mode requires `points`, `boxes`, or both.")
+            raise ValueError(
+                "Visual mode requires `points`, `boxes`, `box`, or `mask`."
+            )
         if isinstance(self.points, list):
             normalise_labeled_points(self.points)
         return self
@@ -505,6 +529,8 @@ class SegmentAnything3VideoBlockV1(WorkflowBlock):
         boxes: Optional[Batch] = None,
         prompt_mode: PromptMode = "first_frame",
         prompt_interval: int = 30,
+        box: Optional[List[float]] = None,
+        mask: Optional[dict] = None,
         output_format: VideoMaskFormat = "polygons",
     ) -> BlockResult:
         """Track objects across input frames and format the output masks.
@@ -520,6 +546,8 @@ class SegmentAnything3VideoBlockV1(WorkflowBlock):
             tracking_mode: Choose concept or visual tracking.
             visual_model_id: Visual tracker model identifier.
             points: Labeled points for one visual track.
+            box: Single XYXY pixel box to seed tracking on the first frame.
+            mask: Single COCO RLE mask to seed tracking on the first frame.
             output_format: Polygon points or full COCO RLE masks in serialized results.
 
         Returns:
@@ -527,24 +555,35 @@ class SegmentAnything3VideoBlockV1(WorkflowBlock):
 
         Raises:
             NotImplementedError: If remote step execution is requested.
+            RuntimeInputError: If the box or mask is invalid for the input frame.
         """
         if self._step_execution_mode is not StepExecutionMode.LOCAL:
             raise NotImplementedError(self._REMOTE_EXECUTION_NOT_SUPPORTED_MESSAGE)
-        selected_model_id = model_id if tracking_mode == "concept" else visual_model_id
-        model = self._get_model(model_id=selected_model_id)
+
+        with _seed_input_errors():
+            _validate_single_object_seed(
+                tracking_mode=tracking_mode,
+                prompt_mode=prompt_mode,
+                box=box,
+                mask=mask,
+                boxes=boxes,
+                points=points,
+            )
         if tracking_mode == "visual":
             return self._run_visual(
-                model=model,
+                model_id=visual_model_id,
                 images=images,
                 points=points,
                 boxes=boxes,
+                box=box,
+                mask=mask,
                 prompt_mode=prompt_mode,
                 prompt_interval=prompt_interval,
                 threshold=threshold,
                 output_format=output_format,
             )
         return self._run_concept(
-            model=model,
+            model=self._get_model(model_id=model_id),
             images=images,
             class_names=class_names,
             threshold=threshold,
@@ -616,10 +655,12 @@ class SegmentAnything3VideoBlockV1(WorkflowBlock):
 
     def _run_visual(
         self,
-        model,
+        model_id: str,
         images: Batch[WorkflowImageData],
         points: Optional[List[Any]],
         boxes: Optional[Batch],
+        box: Optional[List[float]],
+        mask: Optional[dict],
         prompt_mode: PromptMode,
         prompt_interval: int,
         threshold: float,
@@ -634,24 +675,32 @@ class SegmentAnything3VideoBlockV1(WorkflowBlock):
             metadata = single_image.video_metadata
             video_id = metadata.video_identifier
             frame_number = metadata.frame_number or 0
-            session = self._visual_sessions.setdefault(
-                video_id, VideoSessionBookkeeping()
+            stored_session = (
+                self._visual_sessions.get(video_id)
+                if self._current_model_id == model_id
+                else None
             )
-            has_box_prompts = boxes_for_image is not None and len(boxes_for_image) > 0
-            has_prompts = has_box_prompts or bool(point_prompts)
-            should_reset, should_prompt = decide_prompt_vs_track(
-                session=session,
-                frame_number=frame_number,
+            session, should_prompt = _prepare_visual_frame(
+                single_image,
+                session=stored_session,
                 prompt_mode=prompt_mode,
                 prompt_interval=prompt_interval,
-                has_prompts=has_prompts,
+                has_prompts=bool(point_prompts)
+                or (boxes_for_image is not None and len(boxes_for_image) > 0)
+                or box is not None
+                or mask is not None,
             )
-            if should_reset:
-                session.state_dict = None
-                session.obj_id_metadata = {}
-                session.frames_since_prompt = 0
-
-            if should_prompt:
+            if session is not stored_session:
+                # A restart that fails below must not leave the previous
+                # stream's memory for later frames to track from.
+                self._visual_sessions.pop(video_id, None)
+            prompt_kwargs = (
+                _single_object_prompt(box=box, mask=mask, image=single_image)
+                if should_prompt
+                else None
+            )
+            model = self._get_model(model_id=model_id)
+            if prompt_kwargs is not None:
                 frame = _frame_for_model(single_image)
                 boxes_xyxy, per_box_meta = extract_box_prompts_tensor(boxes_for_image)
                 masks, obj_ids, new_state = model.prompt(
@@ -659,6 +708,7 @@ class SegmentAnything3VideoBlockV1(WorkflowBlock):
                     bboxes=boxes_xyxy,
                     points=point_prompts,
                     clear_old_prompts=True,
+                    **prompt_kwargs,
                 )
                 session.obj_id_metadata = build_obj_id_metadata_from_visual_prompts(
                     obj_ids=obj_ids,
@@ -680,6 +730,7 @@ class SegmentAnything3VideoBlockV1(WorkflowBlock):
                 obj_ids = np.zeros((0,), dtype=np.int64)
 
             session.last_frame_number = frame_number
+            self._visual_sessions[video_id] = session
             results.append(
                 {
                     "predictions": masks_to_instance_detections(
