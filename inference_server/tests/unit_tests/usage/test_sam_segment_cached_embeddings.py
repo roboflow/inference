@@ -41,7 +41,7 @@ ROUTES = {
     "sam2": ("/sam2/segment_image", "sam2/hiera_large", "segment", SAM2_MISS_MESSAGE),
     "sam3": (
         "/sam3/visual_segment",
-        "sam3/sam3_interactive",
+        "sam3/sam3_final",
         "segment_with_visual_prompts",
         SAM3_MISS_MESSAGE,
     ),
@@ -418,7 +418,7 @@ def test_sam3_probe_and_fallback_use_the_route_keys(
     }
     loads = [call for call in gateway.calls if call[0] == "ensure_loaded"]
     assert {call[2] for call in loads} == {"env-key"}
-    assert [model_id for model_id, _ in sam3_keys.calls] == ["sam3/sam3_interactive"]
+    assert [model_id for model_id, _ in sam3_keys.calls] == ["sam3/sam3_final"]
     assert [api_key for _, api_key in sam3_keys.calls] == [None]
     rows = {
         category: [

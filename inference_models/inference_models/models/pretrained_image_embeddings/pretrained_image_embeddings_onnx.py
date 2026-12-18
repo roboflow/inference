@@ -1,6 +1,6 @@
 """Image embeddings from pretrained vision backbones exported to ONNX.
 
-One class serves DINOv2 and SigLIP2 packages. Each package holds the
+One class serves DINOv2, DINOv3 and SigLIP2 packages. Each package holds the
 graph (``model.onnx``, optionally with a ``model.onnx_data`` sidecar), the
 verbatim Hugging Face ``preprocessor_config.json`` and an
 ``embedding_config.json`` naming the graph output that holds the vector.
@@ -104,7 +104,7 @@ def parse_embedding_config(config_path: str) -> EmbeddingConfig:
 class PretrainedImageEmbeddingOnnx(ImageEmbeddingModel):
     """ONNX image backbone that returns raw pretrained feature vectors.
 
-    It serves DINOv2 and SigLIP2 packages, which ship the Hugging Face
+    It serves DINOv2, DINOv3 and SigLIP2 packages, which ship the Hugging Face
     preprocessing verbatim and name the output that holds the vector.
     """
 
