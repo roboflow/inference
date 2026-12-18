@@ -2,6 +2,7 @@ import importlib
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -240,3 +241,70 @@ def test_serverless_image_embeddings_limit_applies_only_when_set(
     importlib.reload(env_module)
 
     assert result == expected
+
+
+REPOSITORY_ROOT = Path(env_module.__file__).resolve().parents[2]
+
+
+def _import_env_module(env: dict, cwd: Path) -> subprocess.CompletedProcess:
+    # env.py reads .env from the working directory; run outside the repository
+    # so a developer's .env cannot set the variables under test.
+    python_path = os.pathsep.join(
+        entry for entry in (str(REPOSITORY_ROOT), env.get("PYTHONPATH")) if entry
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", "import inference.core.env"],
+        capture_output=True,
+        text=True,
+        env={**env, "PYTHONPATH": python_path},
+        cwd=cwd,
+    )
+    return result
+
+
+@pytest.mark.parametrize(
+    "primary_name",
+    ["ROBOFLOW_SERVICE_SECRET", "ROBOFLOW_INTERNAL_SERVICE_SECRET"],
+)
+@pytest.mark.parametrize("primary_value", [None, ""])
+def test_secondary_secret_without_primary_is_rejected(
+    primary_name: str, primary_value, tmp_path: Path
+) -> None:
+    # given - env.py validates at import time, hence the subprocess
+    env = dict(os.environ)
+    env.pop(primary_name, None)
+    if primary_value is not None:
+        env[primary_name] = primary_value
+    env[f"{primary_name}_SECONDARY"] = "secondary-value"
+
+    # when
+    result = _import_env_module(env=env, cwd=tmp_path)
+
+    # then
+    assert result.returncode != 0
+    assert f"{primary_name}_SECONDARY is set but {primary_name} is not" in (
+        result.stderr
+    )
+    assert "secondary-value" not in result.stderr
+
+
+@pytest.mark.parametrize(
+    "primary_name",
+    ["ROBOFLOW_SERVICE_SECRET", "ROBOFLOW_INTERNAL_SERVICE_SECRET"],
+)
+@pytest.mark.parametrize(
+    "primary_value,secondary_value",
+    [("primary-value", "secondary-value"), (None, ""), ("", "")],
+)
+def test_secondary_secret_with_primary_or_empty_is_accepted(
+    primary_name: str, primary_value, secondary_value: str, tmp_path: Path
+) -> None:
+    env = dict(os.environ)
+    env.pop(primary_name, None)
+    if primary_value is not None:
+        env[primary_name] = primary_value
+    env[f"{primary_name}_SECONDARY"] = secondary_value
+
+    result = _import_env_module(env=env, cwd=tmp_path)
+
+    assert result.returncode == 0, result.stderr
