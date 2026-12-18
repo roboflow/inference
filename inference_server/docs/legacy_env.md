@@ -620,6 +620,7 @@ No new package reads these. They never get an alias or a default row.
 | `MODEL_LOCK_ACQUIRE_TIMEOUT` | `env.py:1459` | legacy model manager lock |
 | `MODEL_MONITORING_CACHE_BACKEND` | `env.py:491` | legacy pingback cache selection |
 | `MODEL_VALIDATION_DISABLED` | `env.py:1225` | legacy model validation |
+| `NEW_MODEL_EVICTION_GRACE_SECONDS` | `env.py:1485-1487` | legacy model cache: a model that is loading, or that loaded less than this many seconds ago and did not serve yet, is not evicted; the new model manager has its own rule, `INFERENCE_UNSERVED_MODEL_GRACE_S` (`inference_model_manager/configuration.py:61-64`, default 30, applied in `model_manager.py:596-608`), with another default and another spare rule, so no alias |
 | `NUM_CELERY_WORKERS` | `env.py:993` | legacy celery |
 | `NUM_PARALLEL_TASKS` | `env.py:957` | legacy async model manager |
 | `ORT_TENSORRT_CACHE_PATH` | `env.py:923` (written, not read) | legacy ORT TensorRT cache; no new package reads it |
