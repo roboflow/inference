@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import contextvars
 import logging
 import re
@@ -67,6 +68,7 @@ from inference_server.legacy.errors import (
     REGISTRY_UNREACHABLE_MESSAGE,
     SERVICE_MISCONFIGURATION_MESSAGE,
     UNAUTHORIZED_MESSAGE,
+    DeadlineExceededError,
     InputImageLoadError,
     LegacyHTTPError,
     ModelNotReadyError,
@@ -650,10 +652,15 @@ class LoopBridge:
             raise RuntimeError("LoopBridge used on the event loop thread")
         future = asyncio.run_coroutine_threadsafe(coro, self._loop)
         try:
-            return future.result(timeout)
+            done, _ = concurrent.futures.wait([future], timeout)
         except BaseException:
             future.cancel()
             raise
+        if not done:
+            future.cancel()
+            raise DeadlineExceededError()
+
+        return future.result()
 
 
 class LegacyModelBridge:
@@ -866,9 +873,15 @@ class LegacyModelBridge:
         _record_reported_model(_reported_model_id_for(route.registry_id))
         deadline = time.monotonic() + LEGACY_LOAD_TIMEOUT_S
         while True:
-            result = await self.gateway.ensure_loaded(
-                route.registry_id, "", load_api_key_for(api_key) or "", ""
-            )
+            try:
+                result = await asyncio.wait_for(
+                    self.gateway.ensure_loaded(
+                        route.registry_id, "", load_api_key_for(api_key) or "", ""
+                    ),
+                    timeout=max(0.0, deadline - time.monotonic()),
+                )
+            except asyncio.TimeoutError as error:
+                raise _not_ready_error(REFUSAL_LOAD_TIMEOUT) from error
             state = result[0] if result else "error"
             if state == "model_ready":
                 return
@@ -879,9 +892,10 @@ class LegacyModelBridge:
                 if code == _ERR_NOT_LOADED:
                     raise _not_ready_error()
                 raise _load_error(result)
-            if time.monotonic() >= deadline:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
                 raise _not_ready_error(REFUSAL_LOAD_TIMEOUT)
-            await asyncio.sleep(LEGACY_LOAD_POLL_INTERVAL_S)
+            await asyncio.sleep(min(LEGACY_LOAD_POLL_INTERVAL_S, remaining))
             failure = self._last_load_failure(route.registry_id)
             if failure is not None:
                 raise _load_error(failure)

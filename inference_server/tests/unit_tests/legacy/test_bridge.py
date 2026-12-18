@@ -1,6 +1,7 @@
 import asyncio
 import contextvars
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
@@ -3313,3 +3314,23 @@ async def test_route_with_rows_of_a_resident_model_outlives_the_route_bound(
 
     assert _rows(await bridge.describe()) == {"yolov8n-640": (["/p1"], [])}
     assert [call for call in gw.calls if call[0] == "unload"] == []
+
+
+@pytest.mark.asyncio
+async def test_load_poll_ends_within_its_deadline(monkeypatch):
+    monkeypatch.setattr(bridge_mod, "LEGACY_LOAD_POLL_INTERVAL_S", 0.05)
+    monkeypatch.setattr(bridge_mod, "LEGACY_LOAD_TIMEOUT_S", 1.0)
+    gateway = FakeGateway()
+
+    async def _waiting_ensure_loaded(model_id, instance="", api_key="", device=""):
+        await asyncio.sleep(0.8)
+        return ("load_timeout", 1)
+
+    gateway.ensure_loaded = _waiting_ensure_loaded
+    started = time.monotonic()
+
+    with pytest.raises(LegacyHTTPError) as exc:
+        await LegacyModelBridge(gateway).ensure_loaded(_route(), None)
+
+    _assert_not_ready(exc.value, "load_timeout")
+    assert time.monotonic() - started < 1.15

@@ -663,7 +663,9 @@ def test_server_busy_in_a_step_answers_the_plain_busy_response_with_retry_after(
     response = _run(legacy_client(_gateway_failing_inference(busy)))
 
     assert response.status_code == 503
-    assert response.json() == {"message": "No free SHM slots after 5s"}
+    assert response.json() == {
+        "message": "Server is at its concurrent request limit - retry request."
+    }
     assert response.headers["retry-after"] == "1"
     assert "x-inference-refusal" not in response.headers
 
@@ -681,7 +683,9 @@ def test_server_busy_with_a_reason_in_a_step_answers_with_the_header(
     response = _run(legacy_client(_gateway_failing_inference(busy)))
 
     assert response.status_code == 503
-    assert response.json() == {"message": "reload refused"}
+    assert response.json() == {
+        "message": "Server is at its concurrent request limit - retry request."
+    }
     assert response.headers["retry-after"] == "1"
     assert response.headers["x-inference-refusal"] == refusal
 
