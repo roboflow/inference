@@ -545,6 +545,44 @@ def test_serverless_does_not_register_sam3_3d_route_when_sam3_3d_flag_is_disable
     assert "/sam3_3d/infer" not in paths
 
 
+def test_serverless_fast_plate_ocr_returns_structured_reads(monkeypatch) -> None:
+    monkeypatch.setattr(http_api, "USE_INFERENCE_MODELS", True)
+    image = np.zeros((8, 24, 3), dtype=np.uint8)
+    monkeypatch.setattr(http_api, "load_image_bgr", lambda _: image)
+    interface, manager, _, _ = _build_serverless_interface(
+        monkeypatch,
+        ServerlessUsageCheckResponse(
+            status_code=200, workspace_id="rf-inference-benchmark", under_cap=True
+        ),
+    )
+    model_id = "fast-plate-ocr/xs-v2-global"
+    reads = [
+        {"result": "ABC", "region": "Italy", "region_prob": 0.97, "char_probs": [0.9]}
+    ]
+    manager.run_tensor_native_inference.return_value = reads
+    with TestClient(interface.app) as client:
+        response = client.post(
+            "/ocr/fast-plate-ocr",
+            json={
+                "api_key": "test-api-key",
+                "model_id": model_id,
+                "image": {"type": "base64", "value": "crop"},
+                "return_region": True,
+                "return_confidence": True,
+            },
+        )
+    assert response.status_code == 200, response.text
+    assert response.json() == reads
+    manager.run_tensor_native_inference.assert_called_once_with(
+        model_id=model_id,
+        images=[image],
+        input_color_format="bgr",
+        return_region=True,
+        return_confidence=True,
+        remove_pad_char=True,
+    )
+
+
 def test_serverless_registers_pp_ocr_route_when_model_flag_is_enabled(
     monkeypatch,
 ) -> None:

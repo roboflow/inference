@@ -72,6 +72,7 @@ LEGACY_TYPED_ROUTES = {
     ("POST", "/infer/action_recognition"),
     ("POST", "/ocr/trocr"),
     ("POST", "/ocr/pp-ocr"),
+    ("POST", "/ocr/fast-plate-ocr"),
     ("POST", "/infer/oriented_object_detection"),
 }
 UNSERVED_TYPED_ROUTES = {("POST", "/infer/oriented_object_detection")}
@@ -538,7 +539,7 @@ def test_billing_parameters_are_declared_exactly_on_the_legacy_typed_routes():
     }
 
     assert declared == expected
-    assert len(LEGACY_TYPED_ROUTES) == 41
+    assert len(LEGACY_TYPED_ROUTES) == 42
     assert SERVED_TYPED_ROUTES <= set(declared)
     assert UNSERVED_TYPED_ROUTES.isdisjoint(declared)
 

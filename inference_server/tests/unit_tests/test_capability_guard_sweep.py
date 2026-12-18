@@ -27,6 +27,7 @@ RAW_IMAGE_BODY_ROUTES = {"/v2/models/infer"}
 FORM_IMAGE_BODY_ROUTES = {"/{dataset_id}/{version_id}"}
 ACCEPTED_WITHOUT_LOAD = {"/model/remove"}
 ROUTES_RESOLVING_THE_REQUEST_MODEL = {
+    "/ocr/fast-plate-ocr",
     "/infer/object_detection",
     "/infer/instance_segmentation",
     "/infer/semantic_segmentation",
@@ -207,6 +208,9 @@ def _guard_answer(route: APIRoute, response) -> bool:
         return response.status_code == 200
     if not response.headers.get("content-type", "").startswith("application/json"):
         return False
+    if route.path == "/ocr/fast-plate-ocr":
+        # The request schema only accepts the two global plate readers.
+        return response.status_code == 422
     if route.path.startswith("/v2/"):
         body = response.json()
         return (response.status_code, body.get("error_code")) == (
