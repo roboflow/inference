@@ -73,7 +73,7 @@ a stream because the block tracks too many videos discards its open ranges.
 
 @dataclass
 class _ActionRecognitionBookkeeping(V2Bookkeeping):
-    events: TimelineEvents = field(default_factory=TimelineEvents)
+    events: TimelineEvents = field(init=False)
 
 
 def _first_window_frame(bookkeeping: _ActionRecognitionBookkeeping) -> Optional[int]:
@@ -130,6 +130,8 @@ class BlockManifest(V2Manifest):
 class ActionRecognitionModelBlockV3(ActionRecognitionModelBlockV2):
     """Report the v2 result plus the action ranges that start or complete per frame."""
 
+    _include_action_events = False
+
     @classmethod
     def get_manifest(cls) -> Type[WorkflowBlockManifest]:
         return BlockManifest
@@ -137,7 +139,16 @@ class ActionRecognitionModelBlockV3(ActionRecognitionModelBlockV2):
     def _create_bookkeeping(
         self, *, signature: tuple, background: bool
     ) -> _ActionRecognitionBookkeeping:
-        return _ActionRecognitionBookkeeping(signature=signature, background=background)
+        bookkeeping = _ActionRecognitionBookkeeping(
+            signature=signature, background=background
+        )
+        bookkeeping.events = TimelineEvents(
+            stream_generation=(
+                bookkeeping.stream_generation if self._include_action_events else None
+            )
+        )
+
+        return bookkeeping
 
     def _apply_call_result(
         self,
@@ -149,9 +160,16 @@ class ActionRecognitionModelBlockV3(ActionRecognitionModelBlockV2):
         # Diff the merged timeline, not the raw segments: overlapping windows
         # repeat and split one action.
         before = list(bookkeeping.timeline)
-        super()._apply_call_result(
-            bookkeeping=bookkeeping, call=call, segments=segments
-        )
+        try:
+            super()._apply_call_result(
+                bookkeeping=bookkeeping, call=call, segments=segments
+            )
+        except Exception:
+            # A later invalid segment can leave an earlier segment applied.
+            # Keep the timeline aligned with the last recorded IDs.
+            bookkeeping.timeline = before
+            raise
+
         bookkeeping.events.record_merge(
             before,
             bookkeeping.timeline,
@@ -164,22 +182,18 @@ class ActionRecognitionModelBlockV3(ActionRecognitionModelBlockV2):
         output = super()._process_frame(model=model, image=image, **kwargs)
 
         bookkeeping = self._video_bookkeeping[video_id]
-        if previous is not None and previous is not bookkeeping:
-            # A reset drops the old state, so its open ranges can no longer change.
-            previous.events.complete_all()
-            _, reset_completed = previous.events.take()
-        else:
-            reset_completed = []
-
         events = bookkeeping.events
         first_window_frame = _first_window_frame(bookkeeping)
         if _is_last_file_frame(image.video_metadata):
             events.complete_all()
         elif first_window_frame is not None:
             events.complete_before(first_window_frame)
-        new_actions, completed_actions = events.take()
 
-        output["new_actions"] = new_actions
-        output["completed_actions"] = reset_completed + completed_actions
+        output.update(events.take())
+        if previous is not None and previous is not bookkeeping:
+            # A reset closes the previous generation before the current one.
+            previous.events.complete_all()
+            for name, records in previous.events.take().items():
+                output[name][:0] = records
 
         return output

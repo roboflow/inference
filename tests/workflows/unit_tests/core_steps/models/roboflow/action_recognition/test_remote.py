@@ -29,6 +29,9 @@ from roboflow_workflows.core_steps.models.roboflow.action_recognition.v2 import 
 from roboflow_workflows.core_steps.models.roboflow.action_recognition.v3 import (
     ActionRecognitionModelBlockV3,
 )
+from roboflow_workflows.core_steps.models.roboflow.action_recognition.v4 import (
+    ActionRecognitionModelBlockV4,
+)
 
 import inference_models
 from inference.core.utils.video_utils import probe_video, read_frame_windows
@@ -407,6 +410,7 @@ def _remote_block(
         ActionRecognitionModelBlockV1,
         ActionRecognitionModelBlockV2,
         ActionRecognitionModelBlockV3,
+        ActionRecognitionModelBlockV4,
     ],
 )
 def test_block_keeps_its_state_and_sends_only_window_calls_in_remote_mode(
@@ -450,7 +454,7 @@ def test_block_keeps_its_state_and_sends_only_window_calls_in_remote_mode(
         (entry.start_frame_idx, entry.end_frame_idx, entry.class_name, entry.class_id)
         for entry in timeline
     ] == [(4, 6, "punch", 0), (12, 14, "punch", 0)]
-    if block_type is ActionRecognitionModelBlockV3:
+    if issubclass(block_type, ActionRecognitionModelBlockV3):
         # Events come from the merged remote windows, like a local call's.
         new_actions = [entry for result in results for entry in result["new_actions"]]
         assert new_actions == list(timeline)
@@ -461,6 +465,12 @@ def test_block_keeps_its_state_and_sends_only_window_calls_in_remote_mode(
         }
         # On frame 16 the buffer starts at 10, past 6 plus the two-frame gap.
         assert completed == {16: [(4, 6)]}
+    if block_type is ActionRecognitionModelBlockV4:
+        first, second, final = [
+            event for result in results for event in result["action_events"]
+        ]
+        assert first["event_id"] != second["event_id"]
+        assert final == {**first, "type": "completed"}
 
 
 @pytest.mark.parametrize("source_fps", [30000 / 1001, 24000 / 1001])
