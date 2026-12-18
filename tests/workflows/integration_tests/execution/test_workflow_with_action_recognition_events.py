@@ -304,3 +304,81 @@ def test_v3_predictions_match_the_v2_workflow() -> None:
         v2_predictions.pop("stream_generation")
         v3_predictions.pop("stream_generation")
         assert v3_predictions == v2_predictions
+
+
+def test_webhook_links_two_fall_alerts_to_one_completion(monkeypatch):
+    bodies = _capture_webhook_bodies(monkeypatch)
+    workflow = {
+        "version": "1.0",
+        "inputs": ALERT_ON_NEW_FALL["inputs"],
+        "steps": [
+            _action_step("v4"),
+            {
+                "type": "roboflow_core/continue_if@v1",
+                "name": "on_event",
+                "evaluation_parameters": {"events": "$steps.actions.action_events"},
+                "condition_statement": {
+                    "type": "StatementGroup",
+                    "statements": [
+                        {
+                            "type": "BinaryStatement",
+                            "left_operand": {
+                                "type": "DynamicOperand",
+                                "operand_name": "events",
+                                "operations": [{"type": "SequenceLength"}],
+                            },
+                            "comparator": {"type": "(Number) >"},
+                            "right_operand": {"type": "StaticOperand", "value": 0},
+                        }
+                    ],
+                },
+                "next_steps": ["$steps.alert"],
+            },
+            {
+                "type": "roboflow_core/webhook_sink@v1",
+                "name": "alert",
+                "url": "https://alerts.example.com/hook",
+                "method": "POST",
+                "json_payload": {"events": "$steps.actions.action_events"},
+                "fire_and_forget": False,
+                "cooldown_seconds": 0,
+            },
+        ],
+        "outputs": [
+            *ALERT_ON_NEW_FALL["outputs"],
+            {
+                "type": "JsonField",
+                "name": "events",
+                "selector": "$steps.actions.action_events",
+            },
+        ],
+    }
+    results = _run_video(
+        workflow,
+        responses=[
+            [_model_segment("fall", 0, 0)],
+            [_model_segment("fall", 2, 2)],
+            [_model_segment("fall", 0, 2)],
+        ],
+    )
+
+    assert [i for i, row in enumerate(results, 1) if row["alert"]] == [3, 5, 7, 15]
+    payloads = [json.loads(body)["events"] for body in bodies]
+    assert payloads == [row["events"] for row in results if row["events"]]
+    [first], [second], [merge], [completion] = payloads
+    assert first["type"] == second["type"] == "started"
+    assert first["event_id"] != second["event_id"]
+    assert [first["start_frame_idx"], second["start_frame_idx"]] == [1, 5]
+    (final,) = results[14]["completed"]
+    assert (final["class"], final["start_frame_idx"], final["end_frame_idx"]) == (
+        "fall",
+        1,
+        5,
+    )
+    assert merge == {
+        **final,
+        "type": "merged",
+        "event_id": second["event_id"],
+        "merged_into": first["event_id"],
+    }
+    assert completion == {**final, "type": "completed", "event_id": first["event_id"]}

@@ -113,3 +113,46 @@ stay unchanged, so counts and frame bounds can differ from the final timeline.
 Stopping a live stream does not flush pending ranges. A frame rollback or a
 change of window inputs reports the previous state's open ranges on the first
 frame of the new state. Changing the model or evicting a stream discards them.
+
+## Link early alerts to a completed action
+
+Use **Action Recognition Model v4** when a receiver opens a provisional
+incident and later attaches the final clip. It keeps all three v3 outputs
+and adds `action_events`, an ordered list of JSON objects. The list is empty
+on frames without a change. A range can grow or gain confidence without
+another event.
+
+Suppose a fall detector first sees two fragments. A later window connects
+them. Here A and B stand for opaque `event_id` values.
+
+| Processing frame | Type | ID | Frame range | Receiver action |
+| --- | --- | --- | --- | --- |
+| 3 | `started` | A | 1–1 | Open incident A. |
+| 5 | `started` | B | 5–5 | Open incident B. |
+| 7 | `merged` | B | 1–5 | Redirect B to A using `merged_into`. |
+| 15 | `completed` | A | 1–5 | Attach the clip to A and close it. |
+
+Each record contains `type`, `event_id`, `class`, `class_id`,
+`start_frame_idx`, `end_frame_idx`, and `confidence` when scored. For a
+merge, the bounds describe the joined range. The first ID issued survives.
+Each retired ID gets one record like this one.
+
+```json
+{"type":"merged","event_id":"B","merged_into":"A","class":"fall","class_id":0,"start_frame_idx":1,"end_frame_idx":5}
+```
+
+Process every record in order, even when a range starts and completes in
+the same frame. Follow successive redirects if the survivor later merges
+into another range. Use the full ID as a key. It belongs to the original
+stream generation even if a reset carries its completion on a new frame.
+Replaying the video creates new IDs.
+
+To adapt the webhook above, change the model block version to `@v4`.
+Use `$steps.actions.action_events` for the Continue If input and the
+webhook payload. Check that `SequenceLength` is greater than zero. Remove
+`json_payload_operations` because the records are already JSON objects.
+Keep the cooldown at zero so the receiver can see consecutive changes.
+
+A missed webhook can leave an incident unresolved. The same completion
+limits as v3 apply. Merging records cannot recall an alert someone already
+received. If you only need counts, keep using `completed_actions`.
