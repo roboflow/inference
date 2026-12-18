@@ -21,6 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from functools import partial
 from typing import Any
+from urllib.parse import parse_qsl
 
 from inference_server.legacy_env import apply_legacy_env
 
@@ -464,6 +465,16 @@ _CONTROL_PLANE_ROUTES = frozenset(
 )
 
 
+def _query_api_key_differs(scope, token: str) -> bool:
+    query = scope.get("query_string", b"").decode("latin-1")
+    differs = any(
+        name == "api_key" and value != token
+        for name, value in parse_qsl(query, keep_blank_values=True)
+    )
+
+    return differs
+
+
 def _route_path(scope) -> str:
     path = scope.get("path", "")
     root_path = scope.get("root_path", "")
@@ -529,6 +540,15 @@ class _AuthMiddleware:
             response = Response(
                 status_code=401,
                 content=b"Authorization: Bearer <api_key> header required",
+            )
+            await response(scope, receive, send)
+            return
+
+        if _query_api_key_differs(scope, token):
+            response = Response(
+                status_code=400,
+                content=b"api_key query parameter differs from the "
+                b"Authorization Bearer token",
             )
             await response(scope, receive, send)
             return
