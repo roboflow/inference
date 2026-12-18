@@ -159,6 +159,7 @@ def test_action_recognition_response_carries_legacy_fields_and_workflows_timelin
             "windows_classified",
             "span_semantics",
             "candidates",
+            "sample_spans",
         }
     )
     assert set(schema["required"]) == {
@@ -181,11 +182,13 @@ def test_action_recognition_request_carries_legacy_fields():
         "video",
         "confidence",
         "include_candidates",
+        "include_sample_spans",
         "class_filter",
     }
     assert request_fields["model_id"].is_required()
     assert request_fields["video"].is_required()
     assert request_fields["confidence"].default is None
+    assert request_fields["include_sample_spans"].default is False
     assert request_fields["class_filter"].default is None
     assert set(entities.InferenceRequestVideo.model_fields) == {"type", "value"}
     assert entities.InferenceRequestVideo.model_fields["type"].is_required()

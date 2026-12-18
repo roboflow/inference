@@ -170,6 +170,114 @@ def test_window_segments_map_to_clip_frame_indices(prepare_frames) -> None:
     assert response.timeline[0].class_id == 0
 
 
+def test_sample_spans_use_thresholded_predictions_when_candidates_are_requested():
+    accepted = ActionRecognitionPrediction(0.1, 0.5, "walk", 0.8, end_exclusive=True)
+    rejected = ActionRecognitionPrediction(1.3, 1.8, "walk", 0.4, end_exclusive=True)
+    model = _FakeModel(responses=[[accepted, rejected]], class_names=["walk"])
+    model.supports_confidence = True
+    model.confidence_threshold = 0.5
+    request = _request()
+    request.include_candidates = True
+    request.include_sample_spans = True
+    request.confidence = 0.6
+
+    with _clip(frame_count=4, source_fps=4.0):
+        response = _adapter(model).infer_from_request(request)
+
+    assert len(model.calls) == 1
+    assert len(response.candidates) == 2
+    assert response.model_dump(mode="json")["sample_spans"] == [vars(accepted)]
+    assert response.timeline[0].end_frame_idx == 0
+
+
+@pytest.mark.parametrize(
+    "frame_count, source_fps, expected",
+    [
+        pytest.param(4, 4.0, [], id="one-window-no-predictions"),
+        pytest.param(8, 4.0, None, id="two-windows"),
+        pytest.param(8, 8.0, None, id="downsampled"),
+        pytest.param(2, 2.0, None, id="repeated-frames"),
+        pytest.param(4, 4.01, None, id="same-count-different-indices"),
+    ],
+)
+def test_sample_spans_require_a_single_one_to_one_window(
+    frame_count, source_fps, expected
+):
+    sampling = VideoSampling(
+        window_seconds=1.0,
+        sample_fps=4.0,
+        min_frames=1,
+        max_frames=4,
+        fixed_sample_fps=True,
+    )
+    model = _FakeModel(responses=[], sampling=sampling)
+    request = _request()
+    request.include_sample_spans = True
+
+    with _clip(frame_count=frame_count, source_fps=source_fps):
+        response = _adapter(model).infer_from_request(request)
+
+    assert response.windows_classified >= 1
+    result = response.model_dump(mode="json")
+    if expected is None:
+        assert "sample_spans" not in result
+    else:
+        assert result["sample_spans"] == expected
+
+
+@pytest.mark.parametrize("decoded_count", [1, 3])
+def test_sample_spans_omit_a_skipped_or_partially_decoded_window(decoded_count):
+    model = _FakeModel(
+        responses=[[]], sampling=VideoSampling(sample_fps=4.0, min_frames=2)
+    )
+    request = _request()
+    request.include_sample_spans = True
+    decoded = [np.zeros((8, 8, 3), dtype=np.uint8)] * decoded_count
+
+    with _clip(frame_count=4, source_fps=4.0), patch(
+        f"{MODULE}.read_frame_windows", return_value=(frames for frames in [decoded])
+    ):
+        response = _adapter(model).infer_from_request(request)
+
+    assert response.windows_classified == (1 if decoded_count >= 2 else 0)
+    assert "sample_spans" not in response.model_dump(mode="json")
+
+
+@pytest.mark.parametrize(
+    "include_candidates,count,limit,value",
+    [
+        pytest.param(False, 2, "MAX_ACTION_RECOGNITION_CANDIDATES", 1, id="spans"),
+        pytest.param(
+            True, 1, "MAX_ACTION_RECOGNITION_CANDIDATES", 1, id="shared-count"
+        ),
+        pytest.param(
+            False, 20, "MAX_ACTION_RECOGNITION_RESPONSE_BYTES", 1024, id="bytes"
+        ),
+    ],
+)
+def test_sample_spans_respect_response_limits(
+    monkeypatch, include_candidates, count, limit, value
+):
+    from inference.core.exceptions import PayloadTooLargeError
+    from inference.core.models import inference_models_adapters as adapters
+
+    monkeypatch.setattr(adapters, limit, value)
+    predictions = [ActionRecognitionPrediction(0.1, 0.5, "walk", 0.9, True)] * count
+    model = _FakeModel(responses=[predictions, predictions], class_names=["walk"])
+    model.supports_confidence = True
+    model.confidence_threshold = 0.5
+    request = _request()
+    request.include_candidates = include_candidates
+
+    with _clip(frame_count=4, source_fps=4.0):
+        # All predictions merge to one small timeline entry.
+        adapter = _adapter(model)
+        assert len(adapter.infer_from_request(request).timeline) == 1
+        request.include_sample_spans = True
+        with pytest.raises(PayloadTooLargeError, match="No partial results"):
+            adapter.infer_from_request(request)
+
+
 def test_clip_response_reports_the_loaded_package(monkeypatch) -> None:
     from inference.core.models import base
 

@@ -284,6 +284,106 @@ class TestRequestAndResponseFields:
         assert response.span_semantics == expected
 
 
+class TestSampleSpans:
+    @pytest.mark.asyncio
+    async def test_empty_window_returns_an_empty_list_without_extra_calls(
+        self, tmp_path
+    ):
+        clip = write_clip(tmp_path / "window.mp4", frame_count=2, fps=2.0)
+        bridge = FakeBridge([])
+
+        response = await _classify(
+            _route(video_sampling=_FIXED_SAMPLING),
+            bridge,
+            clip,
+            include_sample_spans=True,
+        )
+
+        assert response.sample_spans == []
+        assert len(bridge.calls) == 1
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "frame_count,fps,sampling",
+        [
+            pytest.param(4, 2.0, _FIXED_SAMPLING, id="split"),
+            pytest.param(4, 4.0, _FIXED_SAMPLING, id="subsampled"),
+            pytest.param(2, 2.0, _FAST_SAMPLING, id="repeated"),
+            # The model reads [0, 2, 2]. The count alone cannot detect this.
+            pytest.param(
+                3,
+                3.0,
+                {**_FIXED_SAMPLING, "sample_fps": 2.8, "max_frames": 3},
+                id="same-count-different-indices",
+            ),
+        ],
+    )
+    async def test_omit_sample_spans_when_clip_does_not_map_one_to_one(
+        self, tmp_path, frame_count, fps, sampling
+    ):
+        clip = write_clip(tmp_path / "clip.mp4", frame_count=frame_count, fps=fps)
+        response = await _classify(
+            _route(video_sampling=sampling),
+            FakeBridge([ModelPrediction(0.1, 0.5, "wave", 0.9, end_exclusive=True)]),
+            clip,
+            include_sample_spans=True,
+        )
+
+        assert response.timeline
+        assert response.sample_spans is None
+
+    @pytest.mark.asyncio
+    async def test_truncated_window_omits_sample_spans(self, tmp_path, monkeypatch):
+        clip = write_clip(tmp_path / "short.mp4", frame_count=2, fps=2.0)
+        monkeypatch.setattr(
+            action_recognition,
+            "probe_video",
+            lambda path, check_cancelled=None: (2.0, 3),
+        )
+        sampling = {**_FIXED_SAMPLING, "window_seconds": 2.0, "max_frames": 4}
+
+        response = await _classify(
+            _route(video_sampling=sampling),
+            FakeBridge([ModelPrediction(0, 1, "wave")]),
+            clip,
+            include_sample_spans=True,
+        )
+
+        assert response.frame_count == 2
+        assert response.windows_classified == 1
+        assert response.sample_spans is None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "limit,value,include_candidates",
+        [
+            ("MAX_ACTION_RECOGNITION_CANDIDATES", 1, False),
+            ("MAX_ACTION_RECOGNITION_CANDIDATES", 3, True),
+            ("MAX_ACTION_RECOGNITION_RESPONSE_BYTES", 100, False),
+        ],
+    )
+    async def test_sample_spans_share_the_candidate_and_byte_limits(
+        self, tmp_path, monkeypatch, limit, value, include_candidates
+    ):
+        monkeypatch.setattr(action_recognition, limit, value)
+        clip = write_clip(tmp_path / "window.mp4", frame_count=2, fps=2.0)
+        bridge = FakeBridge([ModelPrediction(0.1, 0.5, "wave", 0.9, True)] * 2)
+
+        with pytest.raises(LegacyHTTPError) as error:
+            await _classify(
+                _route(video_sampling=_FIXED_SAMPLING, supports_confidence=True),
+                bridge,
+                clip,
+                confidence=0.5,
+                include_candidates=include_candidates,
+                include_sample_spans=True,
+            )
+
+        assert error.value.status_code == 413
+        assert limit in error.value.message
+        assert len(bridge.calls) == 1
+
+
 class TestCandidateBudget:
     @pytest.mark.asyncio
     async def test_candidate_count_over_the_limit_is_a_413(self, clip, monkeypatch):

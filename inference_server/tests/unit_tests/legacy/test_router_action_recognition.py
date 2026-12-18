@@ -2,6 +2,7 @@ import asyncio
 import base64
 import os
 import tempfile
+from dataclasses import asdict
 from pathlib import Path
 
 import pytest
@@ -143,6 +144,71 @@ def test_route_returns_candidates_when_asked(legacy_client, fake_stat, clip):
     assert body["span_semantics"] == "class_union"
     assert {span["class"] for span in body["timeline"]} == {"wave"}
     assert {span["class"] for span in body["candidates"]} == {"wave", "jump"}
+
+
+@pytest.mark.parametrize("catch_all", [False, True])
+@pytest.mark.parametrize("include_candidates", [False, True])
+def test_sample_spans_preserve_separate_accepted_predictions_before_rounding(
+    legacy_client, fake_stat, tmp_path, catch_all, include_candidates
+):
+    clip = write_clip(tmp_path / "window.mp4", frame_count=2, fps=2.0)
+    gateway = _gateway(fake_stat, supports_confidence=True)
+    accepted = [
+        ModelPrediction(0.1, 0.5, "wave", 0.9, end_exclusive=True),
+        ModelPrediction(1.3, 1.8, "wave", 0.8, end_exclusive=True),
+    ]
+
+    def scored(image, params):
+        if params["confidence"] == 0.0:
+            return [
+                *accepted,
+                ModelPrediction(0.5, 1.3, "jump", 0.2, end_exclusive=True),
+            ]
+
+        assert params["confidence"] == 0.5
+        return accepted
+
+    gateway.predictions[(MODEL_ID, "infer")] = scored
+    client = legacy_client(gateway)
+
+    def submit(**options):
+        if catch_all:
+            return client.post(
+                f"/{MODEL_ID}",
+                params={
+                    "api_key": "k",
+                    "confidence": 50,
+                    "include_candidates": include_candidates,
+                    **options,
+                },
+                content=clip_base64(clip).encode("ascii"),
+                headers=FORM_CONTENT_TYPE,
+            )
+        return client.post(
+            "/infer/action_recognition",
+            json=_request(
+                clip, confidence=0.5, include_candidates=include_candidates, **options
+            ),
+        )
+
+    default = submit()
+    precise = submit(include_sample_spans=True)
+
+    assert default.status_code == 200, default.text
+    assert precise.status_code == 200, precise.text
+    assert len(_infer_calls(gateway)) == 2
+    assert "sample_spans" not in default.json()
+    body = precise.json()
+    assert body["sample_spans"] == [asdict(span) for span in accepted]
+    assert body["timeline"] == default.json()["timeline"]
+    assert len(body["timeline"]) == 1
+    assert body["timeline"][0]["start_frame_idx"] == 0
+    assert body["timeline"][0]["end_frame_idx"] == 1
+    if include_candidates:
+        assert body["candidates"] == default.json()["candidates"]
+        assert len(body["candidates"]) == 3
+    else:
+        assert "candidates" not in body
 
 
 def test_route_counts_the_stamped_fields_against_the_response_byte_limit(

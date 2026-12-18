@@ -411,6 +411,8 @@ class ActionRecognitionInferenceRequest(BaseRequest):
         confidence: Threshold for scored predictions before merging windows.
         include_candidates (bool): Return the unmerged scored candidates the
             threshold was applied to.
+        include_sample_spans (bool): Return the accepted model spans before
+            rounding and merging when the clip maps one to one to a window.
         class_filter (Optional[List[str]]): The subset of a fine-tuned
             model's classes to report. A zero-shot model answers in its own
             words and ignores this.
@@ -435,6 +437,13 @@ class ActionRecognitionInferenceRequest(BaseRequest):
     include_candidates: bool = Field(
         default=False,
         description="Return unmerged scored candidates for threshold evaluation",
+    )
+    include_sample_spans: bool = Field(
+        default=False,
+        description=(
+            "Return thresholded model spans before rounding or merging when a "
+            "single window samples every clip frame exactly once, in order."
+        ),
     )
     class_filter: Optional[List[str]] = Field(
         None,
@@ -1899,6 +1908,27 @@ class ActionRecognitionPrediction(BaseModel):
         return result
 
 
+class ActionRecognitionSampleSpan(BaseModel):
+    """One accepted model prediction in the submitted window's sample coordinates."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    start_frame_idx: Union[int, float] = Field(
+        description="Start in zero-based sample coordinates.", examples=[0.5]
+    )
+    end_frame_idx: Union[int, float] = Field(
+        description="End in zero-based sample coordinates.", examples=[1.5]
+    )
+    class_name: str = Field(description="Predicted action class.", examples=["walk"])
+    confidence: Optional[float] = Field(
+        default=None, description="Model score, if any."
+    )
+    end_exclusive: bool = Field(
+        default=False,
+        description="True for half-open spans. Otherwise the end index is inclusive.",
+    )
+
+
 class ActionRecognitionInferenceResponse(InferenceResponse):
     """Classified ranges covering one clip.
 
@@ -1915,6 +1945,8 @@ class ActionRecognitionInferenceResponse(InferenceResponse):
             timeline holds separate instances or one union of ranges per class.
         candidates (Optional[List[ActionRecognitionPrediction]]): Unmerged
             scored candidates, present when the request asked for them.
+        sample_spans (Optional[List[ActionRecognitionSampleSpan]]): Accepted
+            predictions in sample coordinates, before timeline conversion.
     """
 
     timeline: List[ActionRecognitionPrediction] = Field(
@@ -1933,6 +1965,14 @@ class ActionRecognitionInferenceResponse(InferenceResponse):
     candidates: Optional[List[ActionRecognitionPrediction]] = Field(
         default=None,
         description="Unmerged scored candidates, present when the request asked for them",
+    )
+    sample_spans: Optional[List[ActionRecognitionSampleSpan]] = Field(
+        default=None,
+        description=(
+            "Unmerged predictions after thresholding, in model sample coordinates. "
+            "Only returned on request for a single window sampling each clip "
+            "frame exactly once, in order. An empty list means no predictions."
+        ),
     )
 
 

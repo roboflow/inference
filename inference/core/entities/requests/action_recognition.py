@@ -38,6 +38,8 @@ class ActionRecognitionInferenceRequest(BaseRequest):
     Attributes:
         model_id (str): The model to classify with.
         video (InferenceRequestVideo): The clip to classify.
+        include_sample_spans (bool): Return the accepted model spans before
+            rounding and merging when the clip maps one to one to a window.
         class_filter (Optional[List[str]]): The subset of a fine-tuned
             model's classes to report. A zero-shot model answers in its own
             words and ignores this.
@@ -61,6 +63,13 @@ class ActionRecognitionInferenceRequest(BaseRequest):
     include_candidates: bool = Field(
         default=False,
         description="Return unmerged scored candidates for threshold evaluation",
+    )
+    include_sample_spans: bool = Field(
+        default=False,
+        description=(
+            "Return thresholded model spans before rounding or merging when a "
+            "single window samples every clip frame exactly once, in order."
+        ),
     )
     class_filter: Optional[List[str]] = Field(
         None,

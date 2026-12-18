@@ -1152,6 +1152,7 @@ async def _classify_and_repack(
         class_filter=inference_request.class_filter or None,
         confidence=inference_request.confidence,
         include_candidates=inference_request.include_candidates,
+        include_sample_spans=inference_request.include_sample_spans,
         model_monitoring=_model_monitoring_enabled(inference_request),
         is_disconnected=request.is_disconnected,
     )
@@ -1304,6 +1305,13 @@ async def legacy_infer_from_request(
         False,
         description="Action recognition only: return raw scored candidates",
     ),
+    include_sample_spans: bool = Query(
+        False,
+        description=(
+            "Action recognition only. Return unmerged model spans for "
+            "a single window sampling every clip frame once in order."
+        ),
+    ),
     labels: Optional[bool] = Query(
         False,
         description="If true, labels will be include in any inference visualization.",
@@ -1411,6 +1419,7 @@ async def legacy_infer_from_request(
                 class_filter=_parse_legacy_class_filter(class_filter),
                 confidence=confidence if "confidence" in request.query_params else None,
                 include_candidates=include_candidates,
+                include_sample_spans=include_sample_spans,
             )
         except ValidationError as error:
             raise LegacyHTTPError(400, str(error)) from error

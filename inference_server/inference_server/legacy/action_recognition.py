@@ -27,6 +27,7 @@ from inference_server.legacy.bridge import Route
 from inference_server.legacy.entities import (
     ActionRecognitionInferenceResponse,
     ActionRecognitionPrediction,
+    ActionRecognitionSampleSpan,
     Confidence,
 )
 from inference_server.legacy.errors import DeadlineExceededError, LegacyHTTPError
@@ -68,11 +69,15 @@ class _CandidateBudget:
                 413,
                 f"Action-recognition candidates exceed the limit of "
                 f"{self._max_candidates}. Use fewer classes or disable "
-                "include_candidates. The server administrator can raise "
-                "MAX_ACTION_RECOGNITION_CANDIDATES. No partial results were returned.",
+                "include_candidates or include_sample_spans. The server administrator "
+                "can raise MAX_ACTION_RECOGNITION_CANDIDATES. No partial results "
+                "were returned.",
             )
 
-    def add(self, candidates: Sequence[ActionRecognitionPrediction]) -> None:
+    def add(
+        self,
+        candidates: Sequence[ActionRecognitionPrediction | ActionRecognitionSampleSpan],
+    ) -> None:
         for candidate in candidates:
             self._count += 1
             self._bytes += len(json.dumps(candidate.model_dump(mode="json"))) + 2
@@ -96,8 +101,9 @@ def ensure_action_recognition_response_fits(size: int) -> None:
         413,
         f"Action-recognition response exceeds the limit of "
         f"{MAX_ACTION_RECOGNITION_RESPONSE_BYTES} bytes. Use fewer classes or "
-        "disable include_candidates. The server administrator can raise "
-        "MAX_ACTION_RECOGNITION_RESPONSE_BYTES. No partial results were returned.",
+        "disable include_candidates or include_sample_spans. The server administrator "
+        "can raise MAX_ACTION_RECOGNITION_RESPONSE_BYTES. No partial results "
+        "were returned.",
     )
 
 
@@ -194,6 +200,7 @@ async def classify_video(
     class_filter: Optional[List[str]],
     confidence: Optional[Confidence] = None,
     include_candidates: bool = False,
+    include_sample_spans: bool = False,
     model_monitoring: bool = True,
     is_disconnected: Optional[Callable[[], Awaitable[bool]]] = None,
 ) -> ActionRecognitionInferenceResponse:
@@ -228,6 +235,8 @@ async def classify_video(
             call; otherwise this route cannot resolve the model's default
             thresholds, so each window costs a second model call; only
             the first is recorded as usage.
+        include_sample_spans: Also return accepted spans in sample coordinates
+            when exactly one window maps to the entire clip frame for frame.
         model_monitoring: False when the request opted out of model monitoring.
         is_disconnected: Reports whether the caller has gone away.
 
@@ -255,6 +264,7 @@ async def classify_video(
     candidates: Optional[List[ActionRecognitionPrediction]] = (
         [] if include_candidates and route.supports_confidence else None
     )
+    sample_spans = None
     budget = _CandidateBudget(MAX_ACTION_RECOGNITION_CANDIDATES)
     windows_classified = 0
     async with control.watching(), video_source_path(
@@ -375,6 +385,20 @@ async def classify_video(
                         record=candidates is None,
                     )
                     await control.check()
+
+                # Raw sample coordinates only identify clip frames if the server
+                # never split, resampled, padded or truncated the caller's window.
+                if (
+                    include_sample_spans
+                    and len(windows) == 1
+                    and len(frames) == len(window.frame_indices) == frame_count
+                    and all(frame == i for i, frame in enumerate(frame_numbers))
+                ):
+                    sample_spans = await asyncio.to_thread(
+                        _collect_sample_spans, segments, budget=budget
+                    )
+                    await control.check()
+
                 # Off the event loop: a low confidence threshold can return one
                 # span per frame and class, and merging them is quadratic.
                 await asyncio.to_thread(
@@ -402,6 +426,7 @@ async def classify_video(
         windows_classified=windows_classified,
         span_semantics=_span_semantics(route),
         candidates=candidates,
+        sample_spans=sample_spans,
     )
 
     return response
@@ -422,6 +447,19 @@ def _collect_candidates(
     first = len(timeline)
     merge_window_segments(timeline=timeline, merge=False, **arguments)
     budget.add(timeline[first:])
+
+
+def _collect_sample_spans(
+    segments: Sequence[Any], *, budget: _CandidateBudget
+) -> List[ActionRecognitionSampleSpan]:
+    budget.check_count(len(segments))
+    spans = []
+    for segment in segments:
+        span = ActionRecognitionSampleSpan.model_validate(segment)
+        budget.add([span])
+        spans.append(span)
+
+    return spans
 
 
 def merge_window_segments(
