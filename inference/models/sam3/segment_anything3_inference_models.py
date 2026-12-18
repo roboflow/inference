@@ -26,6 +26,7 @@ from inference.core.env import (
     SAM3_MAX_DETECTIONS,
     VALID_INFERENCE_MODELS_BACKENDS,
 )
+from inference.core.models.auto_model import AutoModel
 from inference.core.models.base import Model
 from inference.core.roboflow_api import get_extra_weights_provider_headers
 from inference.core.utils.image_utils import load_image_rgb
@@ -34,7 +35,6 @@ from inference.usage_tracking.collector import usage_collector
 from inference.usage_tracking.decorator_helpers import (
     record_fixed_model_input_for_request,
 )
-from inference_models import AutoModel
 from inference_models.models.sam3.sam3_torch import SAM3Torch
 
 if DEVICE is None:

@@ -20,7 +20,7 @@ from typing import Any, Optional
 from fastapi import Request
 
 from inference_model_manager.backends.direct import DirectBackend
-from inference_model_manager.errors import INPUT_ERROR_PREFIX
+from inference_model_manager.errors import INPUT_ERROR_PREFIX, ModelNotLoadedError
 from inference_model_manager.model_manager import (
     ModelCapacityExhaustedError,
     ModelManager,
@@ -31,7 +31,12 @@ from inference_models.errors import (
     ModelPackageRestrictedError,
 )
 from inference_server import configuration
-from inference_server.errors import PayloadTooLargeError, ServerBusyError
+from inference_server.errors import (
+    REFUSAL_LOAD_TIMEOUT,
+    REFUSAL_NO_ROOM,
+    PayloadTooLargeError,
+    ServerBusyError,
+)
 from inference_server.middlewares.model_load import record_model_load
 from inference_server.routing import (
     capability_load_kwargs,
@@ -99,6 +104,25 @@ def is_loaded_model_entry(entry: dict) -> bool:
     return is_loaded
 
 
+def is_loading_model_entry(entry: dict) -> bool:
+    """Tell whether one ``stats()["models"]`` entry describes a model still loading.
+
+    Args:
+        entry (dict): A single model entry as the gateway ``stats()`` reports it.
+
+    Returns:
+        True when the model has not finished loading, so the entry's model
+        metadata may be incomplete. False otherwise, including for an entry
+        that is not a dict.
+    """
+    if not isinstance(entry, dict) or entry.get("loaded"):
+        return False
+
+    is_loading = bool(entry.get("loading")) or entry.get("state") == "loading"
+
+    return is_loading
+
+
 def loaded_model_entries(models: dict) -> dict:
     """Keep the entries of a ``stats()["models"]`` dict that are loaded or loading.
 
@@ -144,7 +168,7 @@ def _model_route_lost(exc: Exception) -> bool:
     backend whose model was dropped underneath the request.
     """
     if isinstance(exc, KeyError):
-        return True
+        return isinstance(exc, ModelNotLoadedError)
     if isinstance(exc, AttributeError):
         return exc.name == "_model" and isinstance(exc.obj, DirectBackend)
     return isinstance(exc, RuntimeError) and _NOT_ACCEPTING_MARKER in str(exc)
@@ -449,6 +473,25 @@ class ModelManagerGateway:
         while len(self._load_failures) > _MAX_REMEMBERED_LOAD_FAILURES:
             del self._load_failures[next(iter(self._load_failures))]
 
+    def load_api_key(self, model_id: str, instance: str = "") -> Optional[str]:
+        """Report the key a resident model was loaded with.
+
+        Args:
+            model_id: Model the key is asked for.
+            instance: Instance part of the routing key.
+
+        Returns:
+            The key of the latest load of the model while the model is
+            loaded, otherwise None.
+        """
+        key = routing_key(model_id, instance)
+        if key not in self.manager:
+            return None
+
+        api_key, _ = self._load_context.get(key, ("", ""))
+
+        return api_key or None
+
     def last_load_failure(self, model_id: str, instance: str = "") -> Optional[tuple]:
         """Report the failure of the latest load of a model.
 
@@ -704,9 +747,14 @@ class ModelManagerGateway:
                         model_id, instance, api_key, device
                     )
                     if status[0] == "load_timeout":
-                        raise ServerBusyError(f"reload timed out for '{key}'")
+                        raise ServerBusyError(
+                            f"reload timed out for '{key}'",
+                            refusal=REFUSAL_LOAD_TIMEOUT,
+                        )
                     if status[0] == "server_full":
-                        raise ServerBusyError(f"reload refused for '{key}'")
+                        raise ServerBusyError(
+                            f"reload refused for '{key}'", refusal=REFUSAL_NO_ROOM
+                        )
                     if status[0] == "error":
                         raise ReloadAfterEvictionError("reload after eviction failed")
                     try:

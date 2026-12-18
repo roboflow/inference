@@ -24,10 +24,13 @@ from inference_models.models.base.image_embeddings import (
     OnnxClassifierEmbeddings,
     TorchClassifierEmbeddings,
 )
+from inference_models.models.base.object_detection import (
+    ObjectDetectionModelWithOrientedBoxes,
+)
 
 from inference_models.models.vllm_proxy.errors import VLLMConnectionError
 from inference_server.framework.model_stat import ModelStat
-from inference_server.gateway import ModelManagerGateway
+from inference_server.gateway import ModelManagerGateway, ReloadAfterEvictionError
 from inference_server.legacy import bridge as bridge_mod
 from inference_server.legacy.bridge import (
     LegacyModelBridge,
@@ -430,6 +433,60 @@ async def test_eviction_invalidates_cached_metadata(fake_stat):
     gw.stats = counting_stats
     route = await bridge.resolve("ds/1", None)
     assert stats_reads and route.class_names == ["new"]
+
+
+_LOADING_ENTRIES = [
+    {"state": "loading"},
+    {"loaded": False, "loading": True, "class_names": None},
+]
+
+
+@pytest.mark.parametrize("loading_entry", _LOADING_ENTRIES)
+@pytest.mark.asyncio
+async def test_describe_during_a_reload_keeps_cached_metadata(fake_stat, loading_entry):
+    fake_stat["kp/1"] = ("keypoint-detection", "infer")
+    loaded_entry = {
+        "state": "loaded",
+        "class_names": ["person"],
+        "key_points_classes": [["nose", "left_eye"]],
+        "actions": {"infer": {}},
+        "model_class_name": "KeypointsModel",
+        "input_height": 640,
+        "input_width": 640,
+    }
+    gw = FakeGateway(model_info={"kp/1": dict(loaded_entry)})
+    bridge = LegacyModelBridge(gw)
+    route = await bridge.resolve("kp/1", None)
+
+    gw.loaded["kp/1"] = dict(loading_entry)
+    listed = await bridge.describe()
+
+    assert len(listed) == 1 and listed[0] is route
+    assert route.class_names == ["person"]
+    assert route.key_points_classes == [["nose", "left_eye"]]
+    assert route.actions == {"infer"}
+    assert route.model_class_name == "KeypointsModel"
+    assert (route.input_height, route.input_width) == (640, 640)
+
+    gw.loaded["kp/1"] = dict(loaded_entry, class_names=["athlete"])
+    assert (await bridge.resolve("kp/1", None)).class_names == ["athlete"]
+
+
+@pytest.mark.parametrize("loading_entry", _LOADING_ENTRIES)
+@pytest.mark.asyncio
+async def test_metadata_refresh_skips_an_entry_that_is_still_loading(
+    fake_stat, monkeypatch, loading_entry
+):
+    monkeypatch.setattr("inference_server.legacy.bridge.LEGACY_ROUTE_METADATA_TTL_S", 0)
+    fake_stat["ds/1"] = ("classification", "infer")
+    gw = FakeGateway(model_info={"ds/1": {"class_names": ["a", "b", "c"]}})
+    bridge = LegacyModelBridge(gw)
+    assert (await bridge.resolve("ds/1", None)).class_names == ["a", "b", "c"]
+
+    gw.loaded["ds/1"] = dict(loading_entry)
+    route = await bridge.resolve("ds/1", None)
+
+    assert route.class_names == ["a", "b", "c"]
 
 
 @pytest.mark.asyncio
@@ -912,6 +969,7 @@ def _recording_stat(monkeypatch, table, calls):
         return SimpleNamespace(task_type=outcome[0])
 
     monkeypatch.setattr(model_stat, "get_one_page_of_model_metadata", _metadata)
+    monkeypatch.setattr(model_stat, "_get_model_stat", _metadata)
 
 
 @pytest.mark.asyncio
@@ -983,7 +1041,7 @@ async def test_loaded_pipeline_is_reauthorized_on_every_resolve(monkeypatch):
     calls = []
     outcome = [ModelStat("structured-ocr", "infer")]
 
-    async def _stat(common):
+    async def _stat(common, **_):
         calls.append((common.model_id, common.api_key))
         if isinstance(outcome[0], Exception):
             raise outcome[0]
@@ -1565,11 +1623,14 @@ def _route(registry_id="ds/1"):
     return SimpleNamespace(registry_id=registry_id)
 
 
-def _assert_not_ready(error):
+def _assert_not_ready(error, refusal):
+    expected_headers = {"Retry-After": "1"}
+    if refusal is not None:
+        expected_headers["X-Inference-Refusal"] = refusal
     assert error.status_code == 503
     assert error.message == "Model is temporarily not ready - retry request."
     assert error.extra == {}
-    assert error.headers == {"Retry-After": "1"}
+    assert error.headers == expected_headers
 
 
 @pytest.mark.asyncio
@@ -1613,7 +1674,7 @@ async def test_ensure_loaded_not_loaded_code_is_not_ready_with_retry_after(resul
     with pytest.raises(LegacyHTTPError) as exc:
         await LegacyModelBridge(gateway).ensure_loaded(_route(), None)
 
-    _assert_not_ready(exc.value)
+    _assert_not_ready(exc.value, None)
 
 
 @pytest.mark.asyncio
@@ -1625,7 +1686,7 @@ async def test_ensure_loaded_server_full_is_not_ready_without_polling(monkeypatc
     with pytest.raises(LegacyHTTPError) as exc:
         await LegacyModelBridge(gateway).ensure_loaded(_route(), None)
 
-    _assert_not_ready(exc.value)
+    _assert_not_ready(exc.value, "no_room")
     assert sum(1 for c in gateway.calls if c[0] == "ensure_loaded") == 1
 
 
@@ -1639,7 +1700,7 @@ async def test_ensure_loaded_deadline_is_not_ready_with_retry_after(monkeypatch)
     with pytest.raises(LegacyHTTPError) as exc:
         await LegacyModelBridge(gateway).ensure_loaded(_route(), None)
 
-    _assert_not_ready(exc.value)
+    _assert_not_ready(exc.value, "load_timeout")
 
 
 @pytest.mark.asyncio
@@ -1655,7 +1716,7 @@ async def test_explicit_load_timeout_is_not_ready_with_retry_after(fake_stat):
     with pytest.raises(LegacyHTTPError) as exc:
         await bridge.load("ds/1", "k", row_key="ds/1", path="/model/add")
 
-    _assert_not_ready(exc.value)
+    _assert_not_ready(exc.value, "load_timeout")
     assert bridge._pending_requests == {"ds/1": ({"/model/add"}, set())}
 
 
@@ -1672,7 +1733,7 @@ async def test_explicit_load_answered_busy_is_not_ready_with_retry_after(fake_st
     with pytest.raises(LegacyHTTPError) as exc:
         await bridge.load("ds/1", "k", row_key="ds/1", path="/model/add")
 
-    _assert_not_ready(exc.value)
+    _assert_not_ready(exc.value, "load_timeout")
     assert bridge._pending_requests == {"ds/1": ({"/model/add"}, set())}
 
 
@@ -1689,8 +1750,28 @@ async def test_explicit_load_server_full_is_not_ready_with_retry_after(fake_stat
     with pytest.raises(LegacyHTTPError) as exc:
         await bridge.load("ds/1", "k", row_key="ds/1", path="/model/add")
 
-    _assert_not_ready(exc.value)
+    _assert_not_ready(exc.value, "no_room")
     assert bridge._pending_requests == {"ds/1": ({"/model/add"}, set())}
+
+
+@pytest.mark.asyncio
+async def test_reload_after_eviction_without_a_recorded_failure_has_no_reason(
+    fake_stat,
+):
+    fake_stat["ds/1"] = ("object-detection", "infer")
+
+    def _fail_to_reload(image, params):
+        raise ReloadAfterEvictionError("reload after eviction failed")
+
+    bridge = LegacyModelBridge(
+        FakeGateway(predictions={("ds/1", "infer"): _fail_to_reload})
+    )
+    route = await bridge.resolve("ds/1", None)
+
+    with pytest.raises(LegacyHTTPError) as exc:
+        await bridge.infer(route, None, "infer", [ImagePayload(b"a", 1, 1)], {})
+
+    _assert_not_ready(exc.value, None)
 
 
 @pytest.mark.asyncio
@@ -2938,6 +3019,19 @@ async def test_disabled_pretrained_embeddings_leave_other_models_alone(
 )
 def test_task_type_from_mro_maps_action_recognition(mro_names):
     assert bridge_mod._task_type_from_mro(mro_names) == "action-recognition"
+
+
+@pytest.mark.parametrize(
+    "class_name",
+    ["RFDetrForOrientedObjectDetectionONNX", "RFDetrForOrientedObjectDetectionTRT"],
+)
+def test_task_type_from_mro_maps_oriented_box_models(class_name):
+    mro_names = [
+        class_name,
+        *(cls.__name__ for cls in ObjectDetectionModelWithOrientedBoxes.__mro__),
+    ]
+
+    assert bridge_mod._task_type_from_mro(mro_names) == "oriented-object-detection"
 
 
 @pytest.mark.asyncio

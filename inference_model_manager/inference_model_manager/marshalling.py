@@ -33,6 +33,8 @@ def to_bytes(raw_input: Any) -> bytes:
 
 # Resolved once on first use; avoids importing torch when it's never needed.
 _torch = None
+# Larger copies stay pageable: cached pinned host blocks are rounded to powers of two.
+_PINNED_TRANSFER_MAX_BYTES = 1 << 20
 
 
 def tensors_to_numpy(result: Any) -> Any:
@@ -48,12 +50,18 @@ def tensors_to_numpy(result: Any) -> Any:
 
         _torch = torch
     Tensor = _torch.Tensor
+    pending_devices = set()
+    pending_sources = []
 
     def _walk(obj: Any) -> Any:
         if isinstance(obj, Tensor):
             t = obj.detach()
             if t.dtype == _torch.bfloat16:
                 t = t.float()
+            if t.is_cuda and t.numel() * t.element_size() <= _PINNED_TRANSFER_MAX_BYTES:
+                pending_devices.add(t.device)
+                pending_sources.append(t)
+                return t.to("cpu", non_blocking=True).numpy()
             return t.cpu().numpy()
         if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
             # object.__setattr__ so frozen dataclasses (SAM predictions,
@@ -69,7 +77,12 @@ def tensors_to_numpy(result: Any) -> Any:
             return {k: _walk(v) for k, v in obj.items()}
         return obj
 
-    return _walk(result)
+    try:
+        return _walk(result)
+    finally:
+        for device in pending_devices:
+            _torch.cuda.current_stream(device).synchronize()
+        pending_sources.clear()
 
 
 def with_decoded_color_format(model: Any, method_name: str, kwargs: dict) -> dict:

@@ -5,8 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import List, Optional
 
+import meteorjson
 import numpy as np
-import orjson
 import pytest
 import torch
 
@@ -62,7 +62,7 @@ class TestSerializeDetections:
             confidence=torch.tensor([0.9, 0.8]),
         )
         raw = serialize_json(det)
-        obj = orjson.loads(raw)
+        obj = meteorjson.loads(raw)
 
         assert len(obj["xyxy"]) == 2
         assert len(obj["class_id"]) == 2
@@ -77,7 +77,7 @@ class TestSerializeDetections:
             confidence=torch.zeros(0),
         )
         raw = serialize_json(det)
-        obj = orjson.loads(raw)
+        obj = meteorjson.loads(raw)
 
         assert obj["xyxy"] == []
         assert obj["class_id"] == []
@@ -91,7 +91,7 @@ class TestSerializeDetections:
             image_metadata={"width": 640, "height": 480},
         )
         raw = serialize_json(det)
-        obj = orjson.loads(raw)
+        obj = meteorjson.loads(raw)
 
         assert obj["image_metadata"]["width"] == 640
 
@@ -102,7 +102,7 @@ class TestSerializeDetections:
             confidence=torch.tensor([0.5]),
         )
         raw = serialize_json(det)
-        obj = orjson.loads(raw)
+        obj = meteorjson.loads(raw)
 
         assert obj["image_metadata"] is None
         assert obj["bboxes_metadata"] is None
@@ -118,7 +118,7 @@ class TestSerializeDetections:
             confidence=result[:, 4],
         )
         raw = serialize_json(det)
-        obj = orjson.loads(raw)
+        obj = meteorjson.loads(raw)
 
         assert obj["xyxy"] == [[1.0, 2.0, 3.0, 4.0], [5.0, 6.0, 7.0, 8.0]]
         assert obj["confidence"] == pytest.approx([0.9, 0.8])
@@ -131,7 +131,7 @@ class TestSerializeDetections:
             confidence=result[:, 4],
         )
         raw = serialize_json(det)
-        obj = orjson.loads(raw)
+        obj = meteorjson.loads(raw)
 
         assert obj["confidence"] == [0.5, 0.25]
 
@@ -151,7 +151,7 @@ class TestSerializeList:
             ),
         ]
         raw = serialize_json(dets)
-        obj = orjson.loads(raw)
+        obj = meteorjson.loads(raw)
 
         assert len(obj) == 2
         assert obj[0]["class_id"] == [0]
@@ -165,7 +165,7 @@ class TestSerializeClassification:
             confidence=torch.tensor([0.85, 0.12]),
         )
         raw = serialize_json(pred)
-        obj = orjson.loads(raw)
+        obj = meteorjson.loads(raw)
 
         assert obj["class_id"] == [3, 7]
         assert len(obj["confidence"]) == 2
@@ -180,7 +180,7 @@ class TestSerializeInstanceSegmentation:
             mask=torch.ones(1, 28, 28, dtype=torch.uint8),
         )
         raw = serialize_json(det)
-        obj = orjson.loads(raw)
+        obj = meteorjson.loads(raw)
 
         assert obj["class_id"] == [0]
         assert len(obj["mask"]) == 1
@@ -194,7 +194,7 @@ class TestSerializeSemanticSegmentation:
             confidence=torch.ones(480, 640),
         )
         raw = serialize_json(result)
-        obj = orjson.loads(raw)
+        obj = meteorjson.loads(raw)
 
         assert len(obj["segmentation_map"]) == 480
         assert len(obj["segmentation_map"][0]) == 640
@@ -204,7 +204,7 @@ class TestSerializeRawTensor:
     def test_tensor(self):
         t = torch.rand(3, 256)
         raw = serialize_json(t)
-        obj = orjson.loads(raw)
+        obj = meteorjson.loads(raw)
 
         assert len(obj) == 3
         assert len(obj[0]) == 256
@@ -212,13 +212,13 @@ class TestSerializeRawTensor:
     def test_numpy(self):
         a = np.random.rand(10, 4).astype(np.float32)
         raw = serialize_json(a)
-        obj = orjson.loads(raw)
+        obj = meteorjson.loads(raw)
 
         assert len(obj) == 10
 
     def test_zero_dim_numpy_scalar(self):
         scores = [np.array(0.5, dtype=np.float32), np.array(0.25, dtype=np.float32)]
-        obj = orjson.loads(serialize_json({"scores": scores}))
+        obj = meteorjson.loads(serialize_json({"scores": scores}))
 
         assert obj == {"scores": [0.5, 0.25]}
 
@@ -232,7 +232,7 @@ class TestSerializeTuple:
             confidence=torch.tensor([0.9, 0.8]),
         )
         raw = serialize_json((texts, [dets]))
-        obj = orjson.loads(raw)
+        obj = meteorjson.loads(raw)
 
         assert obj[0] == ["hello", "world"]
         assert len(obj[1]) == 1
@@ -241,11 +241,11 @@ class TestSerializeTuple:
 
 class TestSerializePrimitives:
     def test_string(self):
-        assert orjson.loads(serialize_json("hello")) == "hello"
+        assert meteorjson.loads(serialize_json("hello")) == "hello"
 
     def test_none(self):
-        assert orjson.loads(serialize_json(None)) is None
+        assert meteorjson.loads(serialize_json(None)) is None
 
     def test_dict(self):
         d = {"foo": 1, "bar": [1, 2, 3]}
-        assert orjson.loads(serialize_json(d)) == d
+        assert meteorjson.loads(serialize_json(d)) == d
