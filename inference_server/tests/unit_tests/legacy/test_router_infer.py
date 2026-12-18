@@ -25,6 +25,7 @@ from inference_models.errors import (
 from PIL import Image
 
 from inference_sdk.http.utils.anomaly_maps import decode_anomaly_map
+from inference_server.errors import ServerBusyError
 from inference_server.gateway import ModelManagerGateway, ReloadAfterEvictionError
 from inference_server.legacy import router as router_module
 from inference_server.legacy.translation import repack_prediction
@@ -641,6 +642,7 @@ def test_model_reported_as_not_loaded_answers_not_ready_with_retry_after(
         "message": "Model is temporarily not ready - retry request."
     }
     assert response.headers["retry-after"] == "1"
+    assert "x-inference-refusal" not in response.headers
 
 
 def test_load_deadline_answers_not_ready_with_retry_after(
@@ -659,6 +661,56 @@ def test_load_deadline_answers_not_ready_with_retry_after(
         "message": "Model is temporarily not ready - retry request."
     }
     assert response.headers["retry-after"] == "1"
+    assert response.headers["x-inference-refusal"] == "load_timeout"
+
+
+def test_server_full_answers_not_ready_with_the_no_room_reason(
+    legacy_client, fake_stat
+):
+    fake_stat["ds/1"] = ("object-detection", "infer")
+    gw = FakeGateway()
+    gw.ensure_results = [("server_full", 1)]
+
+    response = _infer_request(legacy_client(gw))
+
+    assert response.status_code == 503
+    assert response.json() == {
+        "message": "Model is temporarily not ready - retry request."
+    }
+    assert response.headers["retry-after"] == "1"
+    assert response.headers["x-inference-refusal"] == "no_room"
+
+
+def test_server_busy_inference_without_a_reason_answers_without_the_header(
+    legacy_client, fake_stat
+):
+    fake_stat["ds/1"] = ("object-detection", "infer")
+    gateway = _gateway_failing_inference(ServerBusyError("busy"))
+
+    response = _infer_request(legacy_client(gateway))
+
+    assert response.status_code == 503
+    assert response.json() == {
+        "message": "Server is at its concurrent request limit - retry request."
+    }
+    assert response.headers["retry-after"] == "1"
+    assert "x-inference-refusal" not in response.headers
+
+
+def test_server_busy_inference_with_a_reason_answers_with_the_header(
+    legacy_client, fake_stat
+):
+    fake_stat["ds/1"] = ("object-detection", "infer")
+    gateway = _gateway_failing_inference(ServerBusyError("busy", refusal="no_room"))
+
+    response = _infer_request(legacy_client(gateway))
+
+    assert response.status_code == 503
+    assert response.json() == {
+        "message": "Server is at its concurrent request limit - retry request."
+    }
+    assert response.headers["retry-after"] == "1"
+    assert response.headers["x-inference-refusal"] == "no_room"
 
 
 @pytest.mark.parametrize(

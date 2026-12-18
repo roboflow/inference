@@ -160,6 +160,11 @@ MODEL_VARIANTS: Dict[str, Dict[str, Any]] = {
         "model_id": "qwen/qwen4-max",
         "reasoning_levels": ["none", "low", "high", "xhigh"],
     },
+    "Qwen 4 35B A3B": {
+        "backend": "openrouter",
+        "model_id": "qwen/qwen4-35b-a3b",
+        "reasoning_levels": ["none", "low", "high", "xhigh"],
+    },
     "Qwen 3.8 Max": {
         "backend": "openrouter",
         "model_id": "qwen/qwen3.8-max",
@@ -364,7 +369,7 @@ REASONING_EFFORT_METADATA = {
     "xhigh": {
         "name": "Extra high",
         "description": (
-            "Largest reasoning budget. Only Qwen 4 Max supports it; raise "
+            "Largest reasoning budget. Supported by Qwen 4 models. Raise "
             "`max_tokens` so reasoning does not crowd out the answer."
         ),
     },
@@ -833,7 +838,7 @@ The block uses Qwen-tuned inference plumbing validated by benchmarks:
   which bloats latency and can consume the whole token budget. v2 disables it by
   default and exposes a `reasoning_effort` knob. Qwen 3.8 Max and the Qwen 3 VL
   Thinking variants require reasoning and fall back to low effort when disabled.
-  Qwen 4 Max adds an `xhigh` effort and does not offer `medium`.
+  Qwen 4 Max and Qwen 4 35B A3B support `xhigh` instead of `medium`.
 * Uploads are downscaled automatically when they would exceed the Qwen provider
   payload limit. `max_tokens` defaults to 2048 on both backends; raise it
   explicitly (e.g. 8192) when you need a longer answer.
@@ -1081,7 +1086,7 @@ class BlockManifest(OpenRouterBlockManifestMixin):
             "which bloats latency and can consume the whole token budget "
             "before a visible answer is produced. Models that require "
             "reasoning (Qwen 3.8 Max) fall back to low effort when disabled. "
-            "Qwen 4 Max supports none, low, high and xhigh. "
+            "Qwen 4 models support none, low, high and xhigh. "
             "Only used when backend=openrouter."
         ),
         json_schema_extra={
