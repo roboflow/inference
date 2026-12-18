@@ -6,6 +6,7 @@ import json
 import os.path
 import re
 import stat
+import sys
 import tempfile
 import time
 import urllib.parse
@@ -3142,6 +3143,7 @@ def attempt_loading_matching_model_packages(
             help_url="https://inference-models.roboflow.com/errors/package-negotiation/#nomodelpackagesavailableerror",
         )
     failed_load_attempts: List[Tuple[str, Exception]] = []
+    error_in_flight = sys.exc_info()[1]
     for idx, model_package in enumerate(matching_model_packages):
         access_identifiers = AccessIdentifiers(
             model_id=model_id,
@@ -3220,6 +3222,7 @@ def attempt_loading_matching_model_packages(
                     next_backend,
                     model_id,
                 )
+            _drop_tracebacks(error, keep=error_in_flight)
             failed_load_attempts.append((model_package.package_id, error))
 
     summary_of_errors = "\n".join(
@@ -3237,6 +3240,28 @@ def attempt_loading_matching_model_packages(
         help_url="https://inference-models.roboflow.com/errors/model-loading/#modelpackagealternativesexhaustederror",
         alternatives_errors=[summary[1] for summary in failed_load_attempts],
     )
+
+
+def _drop_tracebacks(error: BaseException, *, keep: Optional[BaseException]) -> None:
+    """Detach the tracebacks of a failed package load from the error and its causes.
+
+    The frames of a failed load hold the partly built model, and on a GPU its
+    tensors. The error stays in the final error for its message and for callers
+    that check its type, so its frames would keep that memory in use. The chain
+    stops at ``keep``, the exception that a caller was handling before the load.
+    """
+    pending = [error]
+    seen: Set[int] = set()
+    while pending:
+        current = pending.pop()
+        if current is keep or id(current) in seen:
+            continue
+
+        seen.add(id(current))
+        current.__traceback__ = None
+        for linked in (current.__cause__, current.__context__):
+            if linked is not None:
+                pending.append(linked)
 
 
 def _validate_existing_cache_package_attribution(
