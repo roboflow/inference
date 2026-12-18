@@ -56,6 +56,11 @@ NOW = 1_700_000_000.0
 
 
 @pytest.fixture(autouse=True)
+def _pingback_off():
+    yield
+
+
+@pytest.fixture(autouse=True)
 def pingback_settings(monkeypatch):
     monkeypatch.setattr(configuration, "METRICS_ENABLED", True)
     monkeypatch.setattr(configuration, "METRICS_INTERVAL", 60)
