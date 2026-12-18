@@ -347,6 +347,56 @@ async def test_reload_with_swapped_class_order_answers_with_the_new_names(
     assert [d["class_name"] for d in after["detections"]] == ["cat"]
 
 
+def _finish_loads_before_their_waiters_suspend(monkeypatch):
+    loop = asyncio.get_running_loop()
+
+    def run_at_once(_executor, job, *args):
+        future = loop.create_future()
+        try:
+            future.set_result(job(*args))
+        except BaseException as error:
+            future.set_exception(error)
+
+        return future
+
+    monkeypatch.setattr(loop, "run_in_executor", run_at_once)
+
+
+@pytest.mark.asyncio
+async def test_load_finished_before_its_waiter_suspends_answers_with_class_names(
+    monkeypatch,
+):
+    monkeypatch.setattr(model_calls, "METADATA_WAIT_S", 5.0)
+    _finish_loads_before_their_waiters_suspend(monkeypatch)
+    gateway = ModelManagerGateway(_Manager(), load_wait_s=0.0)
+
+    answer = await _infer(
+        "object-detection", "infer", _detections(), style="rich", gateway=gateway
+    )
+
+    assert [d["class_name"] for d in answer["detections"]] == ["dog"]
+
+
+@pytest.mark.asyncio
+async def test_load_generation_is_final_as_soon_as_the_load_has_finished(
+    monkeypatch,
+):
+    _finish_loads_before_their_waiters_suspend(monkeypatch)
+    gateway = ModelManagerGateway(_Manager(), load_wait_s=0.0)
+    unloaded = gateway.load_generation(MODEL_ID)
+
+    await gateway.ensure_loaded(MODEL_ID)
+    at_resume = gateway.load_generation(MODEL_ID)
+    await gateway.ensure_loaded(MODEL_ID)
+    found_ready = gateway.load_generation(MODEL_ID)
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    after_callbacks = gateway.load_generation(MODEL_ID)
+
+    assert at_resume == found_ready == after_callbacks
+    assert after_callbacks != unloaded
+
+
 @pytest.mark.asyncio
 async def test_refresh_started_before_a_reload_never_answers_with_its_names(
     monkeypatch,

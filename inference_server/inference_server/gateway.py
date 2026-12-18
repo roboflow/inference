@@ -277,7 +277,7 @@ class ModelManagerGateway:
         # reload to reuse instead of falling back to anonymous defaults.
         self._load_context: dict[str, tuple[str, str]] = {}
         self._load_failures: dict[str, tuple] = {}
-        self._load_generations: dict[str, int] = {}
+        self._scheduled_loads: dict[str, int] = {}
         self._pinned_ids: set[str] = set()
         self._shutting_down = False
 
@@ -404,11 +404,10 @@ class ModelManagerGateway:
         )
         self._load_context[key] = (api_key, device or "")
         self._pending_loads[key] = future
-        self._bump_load_generation(key)
+        self._scheduled_loads[key] = self._scheduled_loads.get(key, 0) + 1
         self._load_failures.pop(key, None)
 
         def _forget(_f: asyncio.Future) -> None:
-            self._bump_load_generation(key)
             # A finished future stays registered until this callback runs on
             # the next loop tick; the lookup above already skips it, and the
             # identity check keeps a stale callback from dropping a newer load.
@@ -507,15 +506,18 @@ class ModelManagerGateway:
 
         Returns:
             A number that changes whenever a load of the model is scheduled
-            and again when it finishes, before the callers waiting on that
-            load resume.
+            and again once that load has finished. It is read from the load
+            itself, so it is final as soon as the load is: before the callers
+            waiting on the load resume and before any later caller finds the
+            model ready.
         """
-        generation = self._load_generations.get(routing_key(model_id, instance), 0)
+        key = routing_key(model_id, instance)
+        generation = 2 * self._scheduled_loads.get(key, 0)
+        load = self._pending_loads.get(key)
+        if load is not None and not load.done():
+            generation -= 1
 
         return generation
-
-    def _bump_load_generation(self, key: str) -> None:
-        self._load_generations[key] = self._load_generations.get(key, 0) + 1
 
     def last_load_failure(self, model_id: str, instance: str = "") -> Optional[tuple]:
         """Report the failure of the latest load of a model.
