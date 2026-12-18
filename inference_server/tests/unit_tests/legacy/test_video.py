@@ -494,6 +494,11 @@ class TestVideoSourcePathUrl:
                 "not allowed.",
             ),
             (
+                error_response(400, "INVALID_URL", "x"),
+                400,
+                f"{_IMAGE_ERROR_PREFIX}Provided image URL is invalid",
+            ),
+            (
                 error_response(502, "URL_FETCH_FAILED", "x"),
                 400,
                 f"{_IMAGE_ERROR_PREFIX}Video could not be fetched from the URL.",

@@ -24,6 +24,7 @@ from inference_server.framework.entities import (
     ModelHandlerDescription,
     ModelInterfaceDescription,
 )
+from inference_server.framework.model_stat import ModelStat
 from inference_server.framework.registry import _HANDLERS
 from inference_server.legacy.bridge import (
     LegacyModelBridge,
@@ -762,8 +763,8 @@ async def test_v2_inference_is_not_recorded(clock):
     )
     try:
         with patch(
-            "inference_server.framework.dispatch.stat_model_while_checking_auth",
-            new=AsyncMock(return_value=("pingback-task", "infer")),
+            "inference_server.framework.dispatch.stat_model_details_while_checking_auth",
+            new=AsyncMock(return_value=ModelStat("pingback-task", "infer")),
         ):
             response = await handle_model_inference_request(
                 Request(scope, receive), proxy

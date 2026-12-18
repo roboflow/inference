@@ -7,6 +7,28 @@ from typing import Optional
 
 from fastapi import Response
 
+REFUSAL_HEADER = "X-Inference-Refusal"
+REFUSAL_NO_ROOM = "no_room"
+REFUSAL_LOAD_TIMEOUT = "load_timeout"
+
+
+def refusal_headers(retry_after: object, *, refusal: Optional[str] = None) -> dict:
+    """Build the headers of a 503 answer that refuses a model request.
+
+    Args:
+        retry_after: Seconds after which the client may retry.
+        refusal: Why the server refused, ``REFUSAL_NO_ROOM`` or
+            ``REFUSAL_LOAD_TIMEOUT``; the refusal header is left out when empty.
+
+    Returns:
+        Headers with ``Retry-After`` and, when a reason is given, the refusal header.
+    """
+    headers = {"Retry-After": str(retry_after)}
+    if refusal:
+        headers[REFUSAL_HEADER] = refusal
+
+    return headers
+
 
 def error_response(
     status_code: int,
@@ -39,6 +61,10 @@ class ServerBusyError(RuntimeError):
     (e.g. CUDA OOM messages containing the word 'allocate') can never be
     misclassified as busy by substring matching.
     """
+
+    def __init__(self, *args: object, refusal: Optional[str] = None) -> None:
+        super().__init__(*args)
+        self.refusal = refusal
 
 
 class PayloadTooLargeError(ValueError):
