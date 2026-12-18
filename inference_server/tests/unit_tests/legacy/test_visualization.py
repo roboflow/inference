@@ -25,6 +25,9 @@ from inference_server.legacy.visualization import render_visualization
 from tests.unit_tests.legacy.conftest import FakeGateway
 
 JPEG_MAGIC = b"\xff\xd8"
+BLANK = (10, 20, 30)
+DEFAULT_CAT_COLOR = (0x48, 0x92, 0xEA)
+DEFAULT_DOG_COLOR = (0x00, 0xEE, 0xC3)
 
 
 def _jpeg(width=32, height=32):
@@ -35,6 +38,43 @@ def _jpeg(width=32, height=32):
 
 def _payload(width=32, height=32):
     return ImagePayload(_jpeg(width, height), width, height)
+
+
+def _decode(data, size=(32, 32)):
+    image = Image.open(io.BytesIO(data))
+    assert image.format == "JPEG"
+    assert image.size == size
+    return np.asarray(image.convert("RGB")).astype(int)
+
+
+def _window(pixels, x, y, radius=1):
+    return pixels[
+        max(y - radius, 0) : y + radius + 1, max(x - radius, 0) : x + radius + 1
+    ].reshape(-1, 3)
+
+
+def _assert_drawn(pixels, x, y, color=None, blank=BLANK, tolerance=80):
+    window = _window(pixels, x, y)
+    if color is None:
+        assert np.abs(window - np.array(blank)).max() > 60, (x, y)
+        return
+    distance = np.abs(window - np.array(color)).max(axis=1).min()
+    assert distance <= tolerance, (x, y, window.tolist())
+
+
+def _white_pixels(pixels, x0, x1, y0, y1):
+    region = pixels[y0:y1, x0:x1]
+    return int((region.min(axis=2) > 200).sum())
+
+
+def _off_fill_pixels(pixels, x0, x1, y0, y1, fill):
+    region = pixels[y0:y1, x0:x1]
+    return int((np.abs(region - np.array(fill)).max(axis=2) > 60).sum())
+
+
+def _assert_untouched(pixels, x, y, blank=BLANK, tolerance=50):
+    window = _window(pixels, x, y)
+    assert np.abs(window - np.array(blank)).max() <= tolerance, (x, y)
 
 
 def _image_field():
@@ -75,7 +115,13 @@ def _od_request(**kwargs):
     )
 
 
-def test_render_visualization_object_detection_returns_jpeg():
+def _classification_request(**kwargs):
+    return ClassificationInferenceRequest(
+        model_id="ds/1", image=_image_field(), visualize_predictions=True, **kwargs
+    )
+
+
+def test_render_visualization_object_detection_draws_box_outline():
     rendered = render_visualization(
         _route("object-detection"),
         _od_request(visualize_predictions=True, visualization_stroke_width=2),
@@ -84,6 +130,28 @@ def test_render_visualization_object_detection_returns_jpeg():
     )
     assert isinstance(rendered, bytes)
     assert rendered.startswith(JPEG_MAGIC)
+    pixels = _decode(rendered)
+    _assert_drawn(pixels, 11, 16, DEFAULT_CAT_COLOR)
+    _assert_drawn(pixels, 21, 16, DEFAULT_CAT_COLOR)
+    _assert_drawn(pixels, 16, 10, DEFAULT_CAT_COLOR)
+    _assert_drawn(pixels, 16, 22, DEFAULT_CAT_COLOR)
+    _assert_untouched(pixels, 16, 16)
+    _assert_untouched(pixels, 3, 3)
+    _assert_untouched(pixels, 28, 28)
+
+
+def test_render_visualization_without_predictions_keeps_image_unchanged():
+    response = ObjectDetectionInferenceResponse(
+        image=InferenceResponseImage(width=32, height=32), predictions=[]
+    )
+    rendered = render_visualization(
+        _route("object-detection"),
+        _od_request(visualize_predictions=True),
+        response,
+        _payload(),
+    )
+    pixels = _decode(rendered)
+    assert np.abs(pixels - np.array(BLANK)).max() <= 50
 
 
 @pytest.mark.parametrize("labels", [True, False])
@@ -94,7 +162,31 @@ def test_render_visualization_object_detection_labels_toggle(labels):
         _od_response(),
         _payload(),
     )
-    assert rendered.startswith(JPEG_MAGIC)
+    pixels = _decode(rendered)
+    _assert_untouched(pixels, 3, 3)
+    if labels:
+        _assert_drawn(pixels, 11, 16)
+        _assert_drawn(pixels, 16, 16, DEFAULT_CAT_COLOR)
+        _assert_drawn(pixels, 26, 14)
+    else:
+        _assert_drawn(pixels, 11, 16, DEFAULT_CAT_COLOR)
+        _assert_untouched(pixels, 16, 16)
+        _assert_untouched(pixels, 26, 14)
+
+
+def test_render_visualization_label_background_has_the_color_of_its_box():
+    route = _route("object-detection", class_colors={"cat": "#FF0000"})
+    rendered = render_visualization(
+        route,
+        _od_request(visualize_predictions=True, visualization_labels=True),
+        _od_response(),
+        _payload(),
+    )
+
+    pixels = _decode(rendered)
+
+    _assert_drawn(pixels, 11, 16, (255, 0, 0))
+    _assert_drawn(pixels, 16, 16, (255, 0, 0))
 
 
 def test_render_visualization_accepts_ndarray_payload():
@@ -105,7 +197,12 @@ def test_render_visualization_accepts_ndarray_payload():
         _od_response(),
         ImagePayload(array, 32, 32),
     )
-    assert rendered.startswith(JPEG_MAGIC)
+    pixels = _decode(rendered)
+    _assert_drawn(pixels, 11, 16, DEFAULT_CAT_COLOR)
+    _assert_drawn(pixels, 21, 16, DEFAULT_CAT_COLOR)
+    _assert_untouched(pixels, 16, 16, blank=(40, 40, 40))
+    _assert_untouched(pixels, 3, 3, blank=(40, 40, 40))
+    _assert_untouched(pixels, 28, 28, blank=(40, 40, 40))
 
 
 def test_render_visualization_instance_segmentation_draws_points():
@@ -121,10 +218,9 @@ def test_render_visualization_instance_segmentation_draws_points():
                 "class": "cat",
                 "class_id": 0,
                 "points": [
-                    {"x": 11.0, "y": 10.0},
-                    {"x": 21.0, "y": 10.0},
-                    {"x": 21.0, "y": 22.0},
-                    {"x": 11.0, "y": 22.0},
+                    {"x": 13.0, "y": 13.0},
+                    {"x": 19.0, "y": 13.0},
+                    {"x": 16.0, "y": 20.0},
                 ],
             }
         ],
@@ -133,12 +229,17 @@ def test_render_visualization_instance_segmentation_draws_points():
         model_id="ds/1",
         image=_image_field(),
         visualize_predictions=True,
-        visualization_labels=True,
+        visualization_labels=False,
     )
     rendered = render_visualization(
         _route("instance-segmentation"), request, response, _payload()
     )
-    assert rendered.startswith(JPEG_MAGIC)
+    pixels = _decode(rendered)
+    _assert_drawn(pixels, 11, 16, DEFAULT_CAT_COLOR)
+    _assert_drawn(pixels, 16, 13, DEFAULT_CAT_COLOR)
+    _assert_drawn(pixels, 14, 16, DEFAULT_CAT_COLOR)
+    _assert_untouched(pixels, 16, 15)
+    _assert_untouched(pixels, 3, 3)
 
 
 def test_render_visualization_keypoints_draws_circles():
@@ -155,8 +256,8 @@ def test_render_visualization_keypoints_draws_circles():
                 "class_id": 0,
                 "keypoints": [
                     {
-                        "x": 13.0,
-                        "y": 13.0,
+                        "x": 14.0,
+                        "y": 14.0,
                         "confidence": 0.8,
                         "class_id": 0,
                         "class": "nose",
@@ -166,46 +267,129 @@ def test_render_visualization_keypoints_draws_circles():
         ],
     )
     request = KeypointsDetectionInferenceRequest(
-        model_id="ds/1", image=_image_field(), visualize_predictions=True
+        model_id="ds/1",
+        image=_image_field(),
+        visualize_predictions=True,
+        visualization_stroke_width=2,
     )
     rendered = render_visualization(
         _route("keypoint-detection"), request, response, _payload()
     )
-    assert rendered.startswith(JPEG_MAGIC)
+    pixels = _decode(rendered)
+    _assert_drawn(pixels, 14, 14, DEFAULT_CAT_COLOR)
+    _assert_drawn(pixels, 11, 16, DEFAULT_CAT_COLOR)
+    _assert_untouched(pixels, 17, 18)
+    _assert_untouched(pixels, 3, 3)
 
 
-def test_render_visualization_classification_returns_jpeg():
+def test_render_visualization_classification_draws_border_and_label():
     response = ClassificationInferenceResponse(
-        image=InferenceResponseImage(width=32, height=32),
+        image=InferenceResponseImage(width=96, height=96),
         predictions=[{"class": "cat", "class_id": 0, "confidence": 0.9}],
         top="cat",
         confidence=0.9,
     )
-    request = ClassificationInferenceRequest(
-        model_id="ds/1", image=_image_field(), visualize_predictions=True
-    )
     rendered = render_visualization(
-        _route("classification"), request, response, _payload()
+        _route("classification"),
+        _classification_request(),
+        response,
+        _payload(96, 96),
     )
-    assert rendered.startswith(JPEG_MAGIC)
+    pixels = _decode(rendered, size=(96, 96))
+    _assert_drawn(pixels, 0, 70, DEFAULT_CAT_COLOR)
+    _assert_drawn(pixels, 40, 0, DEFAULT_CAT_COLOR)
+    _assert_drawn(pixels, 3, 5, DEFAULT_CAT_COLOR)
+    _assert_untouched(pixels, 40, 70)
+    _assert_untouched(pixels, 80, 80)
 
 
-def test_render_visualization_multi_label_classification_returns_jpeg():
+def test_render_visualization_multi_label_classification_stacks_labels():
     response = MultiLabelClassificationInferenceResponse(
-        image=InferenceResponseImage(width=32, height=32),
+        image=InferenceResponseImage(width=96, height=96),
         predictions={
             "cat": {"confidence": 0.9, "class_id": 0},
             "dog": {"confidence": 0.7, "class_id": 1},
         },
         predicted_classes=["cat"],
     )
-    request = ClassificationInferenceRequest(
-        model_id="ds/1", image=_image_field(), visualize_predictions=True
+    rendered = render_visualization(
+        _route("multi-label-classification"),
+        _classification_request(),
+        response,
+        _payload(96, 96),
+    )
+    pixels = _decode(rendered, size=(96, 96))
+    _assert_drawn(pixels, 3, 5, DEFAULT_CAT_COLOR)
+    _assert_drawn(pixels, 3, 40, DEFAULT_DOG_COLOR)
+    _assert_drawn(pixels, 0, 80, DEFAULT_CAT_COLOR)
+    _assert_untouched(pixels, 40, 80)
+
+
+@pytest.mark.parametrize("labels", [True, False])
+def test_render_visualization_object_detection_label_text_is_drawn(labels):
+    response = ObjectDetectionInferenceResponse(
+        image=InferenceResponseImage(width=128, height=128),
+        predictions=[
+            {
+                "x": 64.0,
+                "y": 64.0,
+                "width": 40.0,
+                "height": 40.0,
+                "confidence": 0.9,
+                "class": "cat",
+                "class_id": 0,
+            }
+        ],
     )
     rendered = render_visualization(
-        _route("multi-label-classification"), request, response, _payload()
+        _route("object-detection"),
+        _od_request(visualize_predictions=True, visualization_labels=labels),
+        response,
+        _payload(128, 128),
     )
-    assert rendered.startswith(JPEG_MAGIC)
+    pixels = _decode(rendered, size=(128, 128))
+    white = _white_pixels(pixels, 54, 110, 54, 68)
+    if labels:
+        assert white >= 15, white
+    else:
+        assert white == 0, white
+
+
+def test_render_visualization_classification_label_text_is_drawn():
+    response = ClassificationInferenceResponse(
+        image=InferenceResponseImage(width=128, height=128),
+        predictions=[{"class": "cat", "class_id": 0, "confidence": 0.9}],
+        top="cat",
+        confidence=0.9,
+    )
+    rendered = render_visualization(
+        _route("classification"),
+        _classification_request(),
+        response,
+        _payload(128, 128),
+    )
+    pixels = _decode(rendered, size=(128, 128))
+    assert _off_fill_pixels(pixels, 10, 60, 10, 22, DEFAULT_CAT_COLOR) >= 15
+
+
+def test_render_visualization_multi_label_classification_text_is_drawn_per_row():
+    response = MultiLabelClassificationInferenceResponse(
+        image=InferenceResponseImage(width=128, height=128),
+        predictions={
+            "cat": {"confidence": 0.9, "class_id": 0},
+            "dog": {"confidence": 0.7, "class_id": 1},
+        },
+        predicted_classes=["cat"],
+    )
+    rendered = render_visualization(
+        _route("multi-label-classification"),
+        _classification_request(),
+        response,
+        _payload(128, 128),
+    )
+    pixels = _decode(rendered, size=(128, 128))
+    assert _off_fill_pixels(pixels, 10, 60, 10, 22, DEFAULT_CAT_COLOR) >= 15
+    assert _off_fill_pixels(pixels, 10, 60, 41, 52, DEFAULT_DOG_COLOR) >= 8
 
 
 def test_render_visualization_uses_route_class_colors():
@@ -216,7 +400,10 @@ def test_render_visualization_uses_route_class_colors():
         _od_response(),
         _payload(),
     )
-    assert rendered.startswith(JPEG_MAGIC)
+    pixels = _decode(rendered)
+    _assert_drawn(pixels, 11, 16, (255, 0, 0))
+    _assert_drawn(pixels, 21, 16, (255, 0, 0))
+    _assert_untouched(pixels, 16, 16)
 
 
 def test_render_visualization_semantic_segmentation_is_501():
@@ -253,6 +440,10 @@ def test_catch_all_format_image_returns_jpeg(legacy_client, fake_stat):
     assert response.status_code == 200
     assert response.headers["content-type"] == "image/jpeg"
     assert response.content.startswith(JPEG_MAGIC)
+    pixels = _decode(response.content)
+    _assert_drawn(pixels, 2, 13)
+    _assert_drawn(pixels, 10, 10)
+    _assert_untouched(pixels, 0, 0)
 
 
 def test_catch_all_format_image_and_json_returns_base64_visualization(
@@ -267,7 +458,13 @@ def test_catch_all_format_image_and_json_returns_base64_visualization(
     assert response.status_code == 200
     body = response.json()
     assert body["predictions"][0]["class"] == "cat"
-    assert base64.b64decode(body["visualization"]).startswith(JPEG_MAGIC)
+    visualization = base64.b64decode(body["visualization"])
+    assert visualization.startswith(JPEG_MAGIC)
+    pixels = _decode(visualization)
+    _assert_drawn(pixels, 2, 13, DEFAULT_CAT_COLOR)
+    _assert_drawn(pixels, 20, 13, DEFAULT_CAT_COLOR)
+    _assert_untouched(pixels, 11, 13)
+    _assert_untouched(pixels, 28, 28)
 
 
 def test_catch_all_format_json_has_no_visualization(legacy_client, fake_stat):
@@ -316,4 +513,9 @@ def test_typed_object_detection_visualize_predictions(legacy_client, fake_stat):
         },
     )
     assert response.status_code == 200
-    assert base64.b64decode(response.json()["visualization"]).startswith(JPEG_MAGIC)
+    visualization = base64.b64decode(response.json()["visualization"])
+    assert visualization.startswith(JPEG_MAGIC)
+    pixels = _decode(visualization)
+    _assert_drawn(pixels, 2, 13)
+    _assert_drawn(pixels, 10, 10)
+    _assert_untouched(pixels, 0, 0)

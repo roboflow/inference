@@ -6,6 +6,7 @@ import json
 import os.path
 import re
 import stat
+import sys
 import tempfile
 import time
 import urllib.parse
@@ -251,6 +252,34 @@ def _resolve_effective_api_key(
     ):
         return ROBOFLOW_API_KEY
     return api_key
+
+
+def _restrict_to_requested_package(
+    model_metadata: ModelMetadata, model_package_id: Optional[str]
+) -> Optional[ModelMetadata]:
+    if model_package_id is None:
+        return model_metadata
+    packages = [
+        package
+        for package in model_metadata.model_packages
+        if package.package_id == model_package_id
+    ]
+    if not packages:
+        return None
+    return replace(model_metadata, model_packages=packages)
+
+
+def _vllm_served_package_id(
+    model_metadata: ModelMetadata, allow_untrusted_packages: bool
+) -> str:
+    hf_packages = [
+        package
+        for package in model_metadata.model_packages
+        if package.backend is BackendType.HF
+        and (allow_untrusted_packages or package.trusted_source)
+    ]
+    selected = hf_packages or model_metadata.model_packages
+    return selected[0].package_id if selected else ""
 
 
 def _resolve_vllm_proxy_class(model_metadata: ModelMetadata) -> Optional[type]:
@@ -813,8 +842,13 @@ def _md5_file(path: str) -> str:
 def _materialize_package_artifact_identities(
     package_dir: str,
     declarations: List[dict],
+    verified_blob_paths: Optional[Set[str]] = None,
 ) -> List[dict]:
+    """`verified_blob_paths` are shared blobs this process just downloaded and checked
+    against their MD5 hash; their second MD5 read is skipped, every other check stays.
+    """
     identities = []
+    verified_blobs = {os.path.realpath(path) for path in verified_blob_paths or ()}
     shared_blobs_dir = os.path.abspath(generate_shared_blobs_path())
     if any(
         declaration["storage"] == "shared_blob" for declaration in declarations
@@ -833,7 +867,10 @@ def _materialize_package_artifact_identities(
                 or os.path.islink(expected_blob)
                 or not os.path.isfile(expected_blob)
                 or os.path.realpath(package_path) != os.path.realpath(expected_blob)
-                or _md5_file(path=expected_blob) != md5_hash
+                or (
+                    os.path.realpath(expected_blob) not in verified_blobs
+                    and _md5_file(path=expected_blob) != md5_hash
+                )
             ):
                 raise CorruptedModelPackageError(
                     message=(
@@ -1739,9 +1776,11 @@ class AutoModel:
                 to honour the `DISABLED_INFERENCE_MODELS_BACKENDS` environment variable.
 
             allow_vllm_proxy: When True and `VLLM_PROXY_ENABLED` is set, models with a
-                registered vLLM proxy are served through it. The model metadata is then
-                fetched before the auto-resolution cache is consulted. Forwarded to
-                dependency models. Default: False.
+                registered vLLM proxy are served through it. The auto-resolution cache
+                is consulted first, under a key distinct from non-proxy loads, so a
+                locally loaded model never shadows the proxy; models actually served
+                through the proxy are not written to it. Forwarded to dependency
+                models. Default: False.
 
             **kwargs: Additional model-specific parameters passed to the model's
                 `from_pretrained()` method. Varies by model type. For image embeddings,
@@ -1920,37 +1959,9 @@ class AutoModel:
             # that still may end up with ambiguous behavior - probably the solution would be
             # to require prefix like file://... to denote the intent of loading model from local
             # drive?
-            prefetched_model_metadata: Optional[ModelMetadata] = None
-            if allow_vllm_proxy and configuration.VLLM_PROXY_ENABLED:
+            vllm_proxy_requested = allow_vllm_proxy and configuration.VLLM_PROXY_ENABLED
+            if vllm_proxy_requested:
                 configuration.validate_vllm_proxy_settings()
-                try:
-                    prefetched_model_metadata = get_model_from_provider(
-                        provider=weights_provider,
-                        model_id=model_id_or_path,
-                        api_key=api_key,
-                        weights_provider_extra_query_params=weights_provider_extra_query_params,
-                        weights_provider_extra_headers=weights_provider_extra_headers,
-                    )
-                except (
-                    UnauthorizedModelAccessError,
-                    ForbiddenModelAccessError,
-                ) as error:
-                    model_access_manager.on_model_access_forbidden(
-                        model_id=model_id_or_path, api_key=api_key
-                    )
-                    raise error
-                vllm_proxy_class = _resolve_vllm_proxy_class(
-                    model_metadata=prefetched_model_metadata
-                )
-                if vllm_proxy_class is not None:
-                    return vllm_proxy_class.from_model_metadata(
-                        model_id=model_id_or_path,
-                        metadata=prefetched_model_metadata,
-                        api_key=api_key,
-                        weights_provider_extra_headers=weights_provider_extra_headers,
-                        allow_untrusted_packages=allow_untrusted_packages,
-                        **model_init_kwargs,
-                    )
             dependency_models_params = dependency_models_params or {}
             if forwarded_kwargs is None:
                 forwarded_kwargs = (
@@ -2015,6 +2026,7 @@ class AutoModel:
                     "weights_provider_extra_query_params": weights_provider_extra_query_params,
                     "weights_provider_extra_headers": weights_provider_extra_headers,
                     "api_key": api_key,
+                    **({"vllm_proxy_requested": True} if vllm_proxy_requested else {}),
                 }
             )
             model_from_access_manager = model_access_manager.retrieve_model_instance(
@@ -2068,16 +2080,13 @@ class AutoModel:
             warm_up_metadata: Optional[ModelMetadata] = None
             if OFFLINE_MODE_WARM_UP and weights_provider == "roboflow":
                 try:
-                    if prefetched_model_metadata is not None:
-                        warm_up_metadata = prefetched_model_metadata
-                    else:
-                        warm_up_metadata = get_model_from_provider(
-                            provider=weights_provider,
-                            model_id=model_id_or_path,
-                            api_key=api_key,
-                            weights_provider_extra_query_params=weights_provider_extra_query_params,
-                            weights_provider_extra_headers=weights_provider_extra_headers,
-                        )
+                    warm_up_metadata = get_model_from_provider(
+                        provider=weights_provider,
+                        model_id=model_id_or_path,
+                        api_key=api_key,
+                        weights_provider_extra_query_params=weights_provider_extra_query_params,
+                        weights_provider_extra_headers=weights_provider_extra_headers,
+                    )
                 except Exception as error:
                     LOGGER.warning(
                         "Warm-up metadata pre-fetch failed for %s (%s); the "
@@ -2106,8 +2115,6 @@ class AutoModel:
             try:
                 if warm_up_metadata is not None:
                     model_metadata = warm_up_metadata
-                elif prefetched_model_metadata is not None:
-                    model_metadata = prefetched_model_metadata
                 else:
                     model_metadata = get_model_from_provider(
                         provider=weights_provider,
@@ -2195,6 +2202,37 @@ class AutoModel:
                     required_capabilities,
                     output_type=model_init_kwargs.get("output_type", "feature_vector"),
                 )
+            if vllm_proxy_requested:
+                vllm_proxy_class = _resolve_vllm_proxy_class(
+                    model_metadata=model_metadata
+                )
+                vllm_metadata = _restrict_to_requested_package(
+                    model_metadata=model_metadata,
+                    model_package_id=model_package_id,
+                )
+                if vllm_proxy_class is not None and vllm_metadata is not None:
+                    vllm_proxy = vllm_proxy_class.from_model_metadata(
+                        model_id=model_id_or_path,
+                        metadata=vllm_metadata,
+                        api_key=api_key,
+                        weights_provider_extra_headers=weights_provider_extra_headers,
+                        allow_untrusted_packages=allow_untrusted_packages,
+                        model_package_id=model_package_id,
+                        **model_init_kwargs,
+                    )
+                    model_access_manager.on_model_loaded(
+                        model=vllm_proxy,
+                        access_identifiers=AccessIdentifiers(
+                            model_id=model_metadata.model_id,
+                            package_id=_vllm_served_package_id(
+                                model_metadata=vllm_metadata,
+                                allow_untrusted_packages=allow_untrusted_packages,
+                            ),
+                            api_key=api_key,
+                        ),
+                        model_storage_path="",
+                    )
+                    return vllm_proxy
             matching_model_packages = negotiate_model_packages(
                 model_architecture=model_metadata.model_architecture,
                 task_type=model_metadata.task_type,
@@ -2579,16 +2617,15 @@ def attempt_loading_model_with_auto_load_cache(
         return None
     try:
         model_dependencies = cache_entry.model_dependencies or []
-        if model_dependencies and not allow_loading_dependency_models:
+        if (
+            _has_unsupplied_dependency(model_dependencies, preloaded_model_dependencies)
+            and not allow_loading_dependency_models
+        ):
             LOGGER.warning(
                 "Ignoring auto-load cache entry for %s because dependency "
                 "loading is disabled for this request.",
                 model_name_or_path,
             )
-        if (
-            _has_unsupplied_dependency(model_dependencies, preloaded_model_dependencies)
-            and not allow_loading_dependency_models
-        ):
             return None
         package_config = parse_model_config(
             config_path=os.path.join(
@@ -3106,6 +3143,7 @@ def attempt_loading_matching_model_packages(
             help_url="https://inference-models.roboflow.com/errors/package-negotiation/#nomodelpackagesavailableerror",
         )
     failed_load_attempts: List[Tuple[str, Exception]] = []
+    error_in_flight = sys.exc_info()[1]
     for idx, model_package in enumerate(matching_model_packages):
         access_identifiers = AccessIdentifiers(
             model_id=model_id,
@@ -3184,6 +3222,7 @@ def attempt_loading_matching_model_packages(
                     next_backend,
                     model_id,
                 )
+            _drop_tracebacks(error, keep=error_in_flight)
             failed_load_attempts.append((model_package.package_id, error))
 
     summary_of_errors = "\n".join(
@@ -3201,6 +3240,28 @@ def attempt_loading_matching_model_packages(
         help_url="https://inference-models.roboflow.com/errors/model-loading/#modelpackagealternativesexhaustederror",
         alternatives_errors=[summary[1] for summary in failed_load_attempts],
     )
+
+
+def _drop_tracebacks(error: BaseException, *, keep: Optional[BaseException]) -> None:
+    """Detach the tracebacks of a failed package load from the error and its causes.
+
+    The frames of a failed load hold the partly built model, and on a GPU its
+    tensors. The error stays in the final error for its message and for callers
+    that check its type, so its frames would keep that memory in use. The chain
+    stops at ``keep``, the exception that a caller was handling before the load.
+    """
+    pending = [error]
+    seen: Set[int] = set()
+    while pending:
+        current = pending.pop()
+        if current is keep or id(current) in seen:
+            continue
+
+        seen.add(id(current))
+        current.__traceback__ = None
+        for linked in (current.__cause__, current.__context__):
+            if linked is not None:
+                pending.append(linked)
 
 
 def _validate_existing_cache_package_attribution(
@@ -3532,6 +3593,7 @@ def initialize_model(
                 f"us to solve the problem.",
                 help_url="https://inference-models.roboflow.com/errors/model-loading/#corruptedmodelpackageerror",
             )
+    verified_shared_blobs: Set[str] = set()
     if model_package.package_source == PackageSourceType.LOCAL_CACHE:
         model_package_cache_dir = resolve_existing_model_package_cache_path(
             model_id=cache_model_id,
@@ -3609,6 +3671,7 @@ def initialize_model(
                     name_after="md5_hash",
                     on_file_created=on_file_created,
                     on_file_renamed=on_file_renamed,
+                    on_file_verified=verified_shared_blobs.add,
                 )
                 model_specific_files_mapping = download_files_to_directory(
                     target_dir=model_package_cache_dir,
@@ -3646,6 +3709,7 @@ def initialize_model(
         package_artifact_identities = _materialize_package_artifact_identities(
             package_dir=model_package_cache_dir,
             declarations=package_artifact_declarations,
+            verified_blob_paths=verified_shared_blobs,
         )
     config_path = os.path.join(model_package_cache_dir, MODEL_CONFIG_FILE_NAME)
     resolved_files = set(shared_files_mapping.values())

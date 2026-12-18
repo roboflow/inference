@@ -132,8 +132,8 @@ def compile_model(
         typer.Option(
             "--platform-registration/--no-platform-registration",
             help="Register and upload the compiled packages to the Roboflow platform. "
-            "With `--no-platform-registration` nothing is written to the platform: the engines are "
-            "compiled, verified and installed in the local model cache only.",
+            "With `--no-platform-registration`, compile, verify and install engines locally "
+            "without uploads or remote timing cache lookups. Source models may still download.",
         ),
     ] = True,
 ) -> None:
