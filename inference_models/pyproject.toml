@@ -92,6 +92,7 @@ torch-cu126 = [
   "torchvision",
   "pycuda>=2025.0.0,<2026.0.0; sys_platform != 'darwin' and python_version < '3.14'",
   "pycuda>=2026.1,<2027.0.0; sys_platform != 'darwin' and python_version >= '3.14'",
+  "Mako>=1.4.2",
 ]
 torch-cu128 = [
   "sam3==0.1.4; sys_platform != 'darwin'",
@@ -433,6 +434,7 @@ conflicts = [
 [tool.setuptools.package-data]
 inference_models = [
   "models/rfdetr/dinov2_configs/*.json",
-  "models/fast_plate_ocr/LICENSE.txt",
+  "models/*/LICENSE*",
+  "models/*/*/LICENSE*",
   "models/perception_encoder/vision_encoder/bpe_simple_vocab_16e6.txt.gz",
 ]
