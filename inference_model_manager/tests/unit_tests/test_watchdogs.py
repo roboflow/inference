@@ -889,6 +889,47 @@ def test_purge_files_removes_coreml_unit_directory_and_reports_its_size(
     assert not os.path.exists(unit)
 
 
+def test_purge_files_interrupted_while_deleting_a_coreml_unit_leaves_no_unit_behind(
+    empty_local_dir: str,
+) -> None:
+    _, models = _setup_inference_home(empty_local_dir)
+    _create_coreml_bundle(models, "coreml_cache", file_mb=1.0)
+    unit = os.path.join(models, "coreml_cache")
+
+    def delete_the_weights_then_fail(path: str) -> None:
+        os.remove(
+            os.path.join(path, "Data", "com.apple.CoreML", "weights", "weight.bin")
+        )
+        raise OSError("interrupted")
+
+    with mock.patch.object(
+        mod.shutil, "rmtree", side_effect=delete_the_weights_then_fail
+    ):
+        result = purge_files(
+            files=[FileInfo(path=unit, size_mb=0.1, modified_at=datetime.now())]
+        )
+
+    assert result == 0
+    assert not os.path.exists(unit)
+
+
+def test_purge_files_removes_what_an_interrupted_purge_of_the_unit_left(
+    empty_local_dir: str,
+) -> None:
+    _, models = _setup_inference_home(empty_local_dir)
+    unit = os.path.join(models, "coreml_cache")
+    unit_info = FileInfo(path=unit, size_mb=0.1, modified_at=datetime.now())
+    _create_coreml_bundle(models, "coreml_cache", file_mb=1.0)
+    with mock.patch.object(mod.shutil, "rmtree", side_effect=OSError("interrupted")):
+        purge_files(files=[unit_info])
+    _create_coreml_bundle(models, "coreml_cache", file_mb=1.0)
+
+    result = purge_files(files=[unit_info])
+
+    assert result == 3.0
+    assert [name for name in os.listdir(models) if not name.endswith(".lock")] == []
+
+
 def test_purge_files_still_purges_non_coreml_files_individually(
     empty_local_dir: str,
 ) -> None:

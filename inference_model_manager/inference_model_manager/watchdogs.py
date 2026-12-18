@@ -31,6 +31,7 @@ BYTES_IN_MB = 1024 * 1024
 SECONDS_IN_DAY = 60 * 60 * 24
 SECONDS_IN_MIN = 60
 LOCK_POSTFIX = ".lock"
+PURGED_POSTFIX = ".purged"
 RECENT_THRESHOLD_DAYS = 1
 WARM_THRESHOLD_DAYS = 7
 STALE_THRESHOLD_DAYS = 30
@@ -328,7 +329,12 @@ def purge_files(files: List[FileInfo], file_lock_acquire_timeout: int = 3) -> fl
             with FileLock(lock_path, timeout=file_lock_acquire_timeout):
                 if os.path.isdir(file_absolute_path):
                     size_mb = summarize_disk_size(list_files(path=file_absolute_path))
-                    shutil.rmtree(file_absolute_path)
+                    purged_path = f"{file_absolute_path}{PURGED_POSTFIX}"
+                    if os.path.lexists(purged_path):
+                        shutil.rmtree(purged_path)
+                    # Renamed first: a half-deleted unit must not keep its manifest.
+                    os.rename(file_absolute_path, purged_path)
+                    shutil.rmtree(purged_path)
                     result += size_mb
                     continue
                 os.remove(file.path)
