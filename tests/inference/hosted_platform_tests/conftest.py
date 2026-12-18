@@ -453,7 +453,14 @@ def warm_up_clip_model(
 def warm_up_yolo_world_model(
     core_models_service_url: str,
 ) -> None:
-    if SKIP_WARMUP or not yolo_world_supported(core_models_service_url):
+    if SKIP_WARMUP:
+        return None
+    retry_at_max_n_times(
+        function=partial(yolo_world_supported, core_models_service_url),
+        n=MAXIMUM_CONSECUTIVE_INVOCATION_ERRORS,
+        function_description="probe of YOLO-World support",
+    )
+    if not yolo_world_supported(core_models_service_url):
         return None
     client = InferenceHTTPClient(
         api_url=core_models_service_url,
