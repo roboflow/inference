@@ -147,6 +147,10 @@ into another range. Use the full ID as a key. It belongs to the original
 stream generation even if a reset carries its completion on a new frame.
 Replaying the video creates new IDs.
 
+If a file reports an early end and later corrects its length, a new alert
+can merge into an ID that already completed. Redirect the alert to that
+incident. The block keeps the original completion and sends no second one.
+
 To adapt the webhook above, change the model block version to `@v4`.
 Use `$steps.actions.action_events` for the Continue If input and the
 webhook payload. Check that `SequenceLength` is greater than zero. Remove

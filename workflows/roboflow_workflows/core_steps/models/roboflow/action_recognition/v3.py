@@ -175,18 +175,18 @@ class ActionRecognitionModelBlockV3(ActionRecognitionModelBlockV2):
         output = super()._process_frame(model=model, image=image, **kwargs)
 
         bookkeeping = self._video_bookkeeping[video_id]
-        if previous is not None and previous is not bookkeeping:
-            # A reset drops the old state, so its open ranges can no longer change.
-            previous.events.complete_all()
-            output.update(previous.events.take())
-
         events = bookkeeping.events
         first_window_frame = _first_window_frame(bookkeeping)
         if _is_last_file_frame(image.video_metadata):
             events.complete_all()
         elif first_window_frame is not None:
             events.complete_before(first_window_frame)
-        for name, records in events.take().items():
-            output.setdefault(name, []).extend(records)
+
+        output.update(events.take())
+        if previous is not None and previous is not bookkeeping:
+            # A reset closes the previous generation before the current one.
+            previous.events.complete_all()
+            for name, records in previous.events.take().items():
+                output[name][:0] = records
 
         return output

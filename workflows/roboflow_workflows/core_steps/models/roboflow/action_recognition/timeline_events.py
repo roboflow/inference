@@ -8,8 +8,7 @@ can no longer change once every later window starts after its end plus that
 gap.
 """
 
-from dataclasses import dataclass
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, List, Literal, Optional, Sequence, Tuple
 
 from roboflow_workflows.execution_engine.entities.base import (
     ActionRecognitionPrediction,
@@ -50,12 +49,6 @@ def _published(
     return published
 
 
-@dataclass(frozen=True)
-class _OpenRange:
-    number: int
-    entry: ActionRecognitionPrediction
-
-
 class TimelineEvents:
     """Track which ranges of one stream's timeline are new and which are final.
 
@@ -68,7 +61,8 @@ class TimelineEvents:
     def __init__(self, *, stream_generation: Optional[str] = None) -> None:
         self._generation = stream_generation
         self._next_number = 1
-        self._open: Dict[Tuple, _OpenRange] = {}
+        self._numbers: Dict[Tuple, int] = {}
+        self._open: Dict[int, ActionRecognitionPrediction] = {}
         self._events: List[dict] = []
         self._new: List[ActionRecognitionPrediction] = []
         self._completed: List[ActionRecognitionPrediction] = []
@@ -76,25 +70,27 @@ class TimelineEvents:
 
     def _emit(
         self,
-        action: _OpenRange,
+        entry: ActionRecognitionPrediction,
         *,
-        event_type: str,
+        number: int,
+        event_type: Literal["started", "merged", "completed"],
         merged_into: Optional[int] = None,
     ) -> None:
         if self._generation is None:
             return
 
-        record = action.entry.model_dump(by_alias=True)
+        record = entry.model_dump(by_alias=True)
         record["type"] = event_type
-        record["event_id"] = f"{self._generation}:{action.number}"
+        record["event_id"] = f"{self._generation}:{number}"
         if merged_into is not None:
             record["merged_into"] = f"{self._generation}:{merged_into}"
 
         self._events.append(record)
 
-    def _complete(self, action: _OpenRange) -> None:
-        self._completed.append(action.entry)
-        self._emit(action, event_type="completed")
+    def _complete(self, number: int) -> None:
+        entry = self._open.pop(number)
+        self._completed.append(entry)
+        self._emit(entry, number=number, event_type="completed")
 
     def record_merge(
         self,
@@ -113,40 +109,36 @@ class TimelineEvents:
                 class merge.
         """
         self._merge_gap = max(self._merge_gap, merge_gap)
-        before_ids = {_identity(entry) for entry in before}
         after_ids = {_identity(entry) for entry in after}
-        changed = [entry for entry in after if _identity(entry) not in before_ids]
+        changed = [entry for entry in after if _identity(entry) not in self._numbers]
         removed = [entry for entry in before if _identity(entry) not in after_ids]
 
         for entry in changed:
-            absorbed = [old for old in removed if _covers(entry, old)]
+            absorbed = [_identity(old) for old in removed if _covers(entry, old)]
             if not absorbed:
-                action = _OpenRange(number=self._next_number, entry=entry)
+                number = self._next_number
                 self._next_number += 1
                 self._new.append(entry)
-                self._emit(action, event_type="started")
+                self._emit(entry, number=number, event_type="started")
+                self._open[number] = entry
             else:
-                parents = [self._open.pop(_identity(old), None) for old in absorbed]
-                # A file may deliver extra frames after its reported end.
-                # Never reopen or revise a range that already completed.
-                if None in parents:
-                    continue
+                # The oldest issued ID survives even if a later window
+                # moves the start earlier than the first observation.
+                number, *retired = sorted(self._numbers.pop(key) for key in absorbed)
+                for other in retired:
+                    if self._open.pop(other, None) is not None:
+                        self._emit(
+                            entry, number=other, event_type="merged", merged_into=number
+                        )
+                if number in self._open:
+                    self._open[number] = entry
 
-                numbers = sorted(parent.number for parent in parents)
-                action = _OpenRange(number=numbers[0], entry=entry)
-                for retired in numbers[1:]:
-                    self._emit(
-                        _OpenRange(number=retired, entry=entry),
-                        event_type="merged",
-                        merged_into=action.number,
-                    )
-
-            self._open[_identity(entry)] = action
+            self._numbers[_identity(entry)] = number
 
         # Removed ranges left after absorption fell to the range cap.
         for old in removed:
-            dropped = self._open.pop(_identity(old), None)
-            if dropped is not None:
+            dropped = self._numbers.pop(_identity(old), None)
+            if dropped is not None and dropped in self._open:
                 self._complete(dropped)
 
     def complete_before(self, first_window_frame: int) -> None:
@@ -156,16 +148,16 @@ class TimelineEvents:
             first_window_frame (int): Lowest source frame that any later window
                 can report.
         """
-        for key, action in list(self._open.items()):
-            if action.entry.end_frame_idx + self._merge_gap < first_window_frame:
-                self._complete(action)
-                del self._open[key]
+        for number, entry in list(self._open.items()):
+            if entry.end_frame_idx + self._merge_gap < first_window_frame:
+                self._complete(number)
 
     def complete_all(self) -> None:
-        """Complete every open range, for a stream that runs no more windows."""
-        for action in self._open.values():
-            self._complete(action)
-        self._open.clear()
+        """Complete every pending range without reopening it on a late frame."""
+        # Keep IDs only as long as their ranges remain in the capped timeline.
+        # A corrected file length can let later alerts join a completed range.
+        for number in list(self._open):
+            self._complete(number)
 
     def take(self) -> Dict[str, list]:
         """Return and clear the event outputs accumulated since the last call.
