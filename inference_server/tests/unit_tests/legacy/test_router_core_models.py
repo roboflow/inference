@@ -1024,12 +1024,12 @@ def test_sam3_visual_segment_binary_returns_compressed_npz(legacy_client, fake_s
     logits = np.zeros((1, 1, 256, 256), dtype=np.float32)
     gw = FakeGateway(
         predictions={
-            ("sam3/sam3_interactive", "segment_with_visual_prompts"): [
+            ("sam3/sam3_final", "segment_with_visual_prompts"): [
                 SimpleNamespace(masks=masks, scores=np.array([0.9]), logits=logits)
             ]
         },
         model_info={
-            "sam3/sam3_interactive": {"actions": {"segment_with_visual_prompts": {}}}
+            "sam3/sam3_final": {"actions": {"segment_with_visual_prompts": {}}}
         },
     )
     r = legacy_client(gw).post(
@@ -1114,20 +1114,20 @@ def test_sam3_concept_segment_rejects_fine_tuned_model_id(
     assert "Fine-tuned SAM 3 models are not supported" in r.json()["message"]
 
 
-def test_sam3_embed_image_resolves_interactive_model(legacy_client, fake_stat):
+def test_sam3_embed_image_runs_on_the_shared_sam3_model(legacy_client, fake_stat):
     gw = FakeGateway(
         predictions={
-            ("sam3/sam3_interactive", "embed_images"): [
+            ("sam3/sam3_final", "embed_images"): [
                 SimpleNamespace(image_hash="server-hash")
             ]
         },
-        model_info={"sam3/sam3_interactive": {"actions": {"embed_images": {}}}},
+        model_info={"sam3/sam3_final": {"actions": {"embed_images": {}}}},
     )
     r = legacy_client(gw).post("/sam3/embed_image", json={"image": _image()})
     assert r.status_code == 200, r.text
     assert r.json()["image_id"] == "server-hash"
     call = next(c for c in gw.calls if c[0] == "infer")
-    assert call[1] == "sam3/sam3_interactive"
+    assert call[1] == "sam3/sam3_final"
     assert call[3]["return_embeddings"] is False
 
 
