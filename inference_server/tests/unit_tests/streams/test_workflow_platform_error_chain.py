@@ -13,6 +13,8 @@ from inference_server.legacy.errors import LegacyHTTPError
 from inference_server.workflows import host as workflows_host
 
 API_KEY = "sekret-key-0123456789"
+SENT_KEYS = [API_KEY, f"ab%26{API_KEY}"]
+SERVICE_SECRET = "service-sekret-9876543210"
 
 
 def _formatted(error: BaseException) -> str:
@@ -32,12 +34,14 @@ def _formatted(error: BaseException) -> str:
     ],
 )
 @pytest.mark.parametrize("gateway", [None, "https://gateway.example.com"])
+@pytest.mark.parametrize("sent_key", SENT_KEYS)
 def test_platform_request_failure_chain_carries_no_api_key_and_keeps_cause_type(
-    monkeypatch, raised, cause_type, status_code, gateway
+    monkeypatch, raised, cause_type, status_code, gateway, sent_key
 ):
     monkeypatch.setattr(roboflow_provider, "SECURE_GATEWAY", gateway)
     url = platform_http.wrap_url(
-        f"https://api.roboflow.com/x?api_key={API_KEY}&other=1"
+        f"https://api.roboflow.com/x?api_key={sent_key}"
+        f"&service_secret=cd%26{SERVICE_SECRET}&other=1"
     )
 
     parts = urllib.parse.urlsplit(url)
@@ -58,12 +62,14 @@ def test_platform_request_failure_chain_carries_no_api_key_and_keeps_cause_type(
     assert type(caught.value.__cause__) is raised
     assert isinstance(caught.value.__cause__, cause_type)
     assert API_KEY not in _formatted(caught.value)
+    assert SERVICE_SECRET not in _formatted(caught.value)
 
 
 @pytest.mark.parametrize("status_code", [400, 403, 500])
 @pytest.mark.parametrize("gateway", [None, "https://gateway.example.com"])
+@pytest.mark.parametrize("sent_key", SENT_KEYS)
 def test_platform_http_error_traceback_carries_no_api_key_and_keeps_response_body(
-    monkeypatch, status_code, gateway
+    monkeypatch, status_code, gateway, sent_key
 ):
     monkeypatch.setattr(roboflow_provider, "SECURE_GATEWAY", gateway)
     response = requests.Response()
@@ -71,7 +77,8 @@ def test_platform_http_error_traceback_carries_no_api_key_and_keeps_response_bod
     response.reason = "Error"
     response._content = b'{"detail": "invalid field"}'
     response.url = platform_http.wrap_url(
-        f"https://api.roboflow.com/x?api_key={API_KEY}&other=1"
+        f"https://api.roboflow.com/x?api_key={sent_key}"
+        f"&service_secret=cd%26{SERVICE_SECRET}&other=1"
     )
 
     with pytest.raises(Exception) as caught:
@@ -80,5 +87,6 @@ def test_platform_http_error_traceback_carries_no_api_key_and_keeps_response_bod
         )
 
     assert API_KEY not in _formatted(caught.value)
+    assert SERVICE_SECRET not in _formatted(caught.value)
     assert isinstance(caught.value.__cause__, requests.exceptions.HTTPError)
     assert "invalid field" in _extract_response_body(caught.value)

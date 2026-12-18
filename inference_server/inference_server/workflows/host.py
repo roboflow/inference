@@ -674,12 +674,16 @@ _WORKFLOW_FETCH_FAILURE_MESSAGES = {
 }
 
 
+def _without_url_credentials(url: str) -> str:
+    return _SERVICE_SECRET_PATTERN.sub("service_secret=***", _redact_api_key(url))
+
+
 def _api_key_safe_raise_for_status(response: requests.Response) -> None:
     if response.status_code < 400:
         return None
-    response.url = _SERVICE_SECRET_PATTERN.sub(
-        "service_secret=***", _redact_api_key(urllib.parse.unquote(response.url))
-    )
+    url = _without_url_credentials(response.url)
+    decoded = urllib.parse.unquote(url)
+    response.url = url if decoded == url else _without_url_credentials(decoded)
     response.raise_for_status()
 
 

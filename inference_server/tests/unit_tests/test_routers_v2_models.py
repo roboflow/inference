@@ -124,6 +124,17 @@ async def test_loaded_model_advertises_no_action_http_cannot_dispatch(stat, stat
 
 
 @pytest.mark.asyncio
+async def test_model_unknown_to_the_registry_gets_the_same_404_loaded_or_not():
+    stat = AsyncMock(side_effect=LookupError("unknown"))
+
+    loaded = await _interface({"infer": {}}, stat)
+    unloaded = await _interface(None, stat)
+
+    assert loaded.status_code == unloaded.status_code == 404
+    assert loaded.body == unloaded.body
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("loaded_actions", [None, {"infer": {}}])
 async def test_interface_answers_503_while_the_registry_is_unavailable(loaded_actions):
     response = await _interface(
