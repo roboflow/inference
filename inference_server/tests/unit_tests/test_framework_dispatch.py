@@ -507,6 +507,7 @@ async def test_ensure_loaded_load_timeout_returns_503(fake_handler_entry):
         r = await handle_model_inference_request(_request(query=b"model_id=m"), proxy)
     assert r.status_code == 503
     assert r.headers["Retry-After"] == "7"
+    assert r.headers["X-Inference-Refusal"] == "load_timeout"
 
 
 @pytest.mark.asyncio
@@ -518,6 +519,7 @@ async def test_ensure_loaded_server_full_returns_503_server_busy(fake_handler_en
     assert r.status_code == 503
     assert r.headers["Retry-After"] == "1"
     assert b"SERVER_BUSY" in r.body
+    assert r.headers["X-Inference-Refusal"] == "no_room"
 
 
 @pytest.mark.asyncio
@@ -579,6 +581,26 @@ async def test_server_busy_error_returns_503_with_retry_after(fake_handler_entry
         )
     assert r.status_code == 503
     assert r.headers.get("retry-after") == "1"
+    assert "x-inference-refusal" not in r.headers
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refusal", ["no_room", "load_timeout"])
+async def test_server_busy_error_with_a_reason_carries_the_refusal_header(
+    fake_handler_entry, refusal
+):
+    from inference_server.errors import ServerBusyError
+
+    fake_handler_entry["handler"].side_effect = ServerBusyError(
+        "no capacity", refusal=refusal
+    )
+    with _stat_returns(("fake-task", "infer")):
+        r = await handle_model_inference_request(
+            _request(query=b"model_id=m"), _mock_proxy()
+        )
+    assert r.status_code == 503
+    assert r.headers["retry-after"] == "1"
+    assert r.headers["x-inference-refusal"] == refusal
 
 
 @pytest.mark.asyncio
