@@ -502,6 +502,14 @@ class SAM3Torch:
                 embeddings_list.append(cache_content.to(device=self._device))
         else:
             embeddings_list = maybe_wrap_in_list(embeddings)
+            if any(e.embeddings is None for e in embeddings_list):
+                raise ModelInputError(
+                    message="Attempted to use SAM3 model segment_with_visual_prompts(...) method providing "
+                    "`embeddings` without image features (`embeddings.embeddings` is None). Embeddings "
+                    "returned with `return_embeddings=False` cannot be used as input - pass `images` or "
+                    "`image_hashes` instead.",
+                    help_url="https://inference-models.roboflow.com/errors/input-validation/#modelinputerror",
+                )
 
         image_hashes = [e.image_hash for e in embeddings_list]
         original_image_sizes = [e.image_size_hw for e in embeddings_list]
@@ -867,7 +875,9 @@ def decode_sam_version(config_path: str) -> str:
 def compute_image_hash(image: Union[torch.Tensor, np.ndarray]) -> str:
     if isinstance(image, torch.Tensor):
         image = image.cpu().numpy()
-    return hashlib.sha1(image.tobytes()).hexdigest()
+    digest = hashlib.sha1(f"{image.dtype.str}{image.shape}".encode())
+    digest.update(image.tobytes())
+    return digest.hexdigest()
 
 
 def get_image_size(image: Union[torch.Tensor, np.ndarray]) -> Tuple[int, int]:
@@ -1277,6 +1287,12 @@ def _build_visual_query(
         xyxy_pixels.append([x0, y0, x1, y1])
 
     labels_bool = [bool(int(v)) for v in (labels or [])]
+    if len(labels_bool) != len(xyxy_pixels):
+        raise ModelInputError(
+            message=f"SAM3 box prompt requires one label per box, got {len(labels_bool)} "
+            f"labels for {len(xyxy_pixels)} boxes.",
+            help_url="https://inference-models.roboflow.com/errors/input-validation/#modelinputerror",
+        )
 
     return FindQueryLoaded(
         query_text=text if text is not None else "visual",
