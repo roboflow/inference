@@ -3,17 +3,21 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import ipaddress
 import logging
+import re
 import socket
 from dataclasses import dataclass
 from typing import Callable, Optional
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import SplitResult, urljoin, urlsplit
 
 import aiohttp
+import idna
 import tldextract
 from aiohttp.abc import AbstractResolver
 from fastapi import Response
+from yarl import URL
 
 from inference_server import configuration
 from inference_server.errors import error_response
@@ -26,6 +30,9 @@ URL_FETCH_MAX_BYTES = 50 * 1024 * 1024  # 50 MB
 _CHUNK_BYTES = 64 * 1024
 _MAX_HEADER_LINE_BYTES = 64 * 1024
 _REDIRECT_STATUSES = frozenset((301, 302, 303, 307, 308))
+_CONTROL_OR_SPACE = re.compile(r"[\x00-\x20\x7f]")
+_AUTHORITY = re.compile(r"[^/?#]*")
+_HAS_AUTHORITY = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.-]*:)?//")
 _extract_domain = tldextract.TLDExtract(suffix_list_urls=())
 
 
@@ -143,7 +150,7 @@ class _PinnedResolver(AbstractResolver):
     async def resolve(
         self, host: str, port: int = 0, family: int = socket.AF_INET
     ) -> list[dict]:
-        addresses = self._pinned.get(host.lower())
+        addresses = self._pinned.get(_normalise_host(host))
         if not addresses:
             raise OSError(f"host {host!r} was not validated for this fetch")
         return [
@@ -166,6 +173,79 @@ def _forbidden() -> Response:
     return error_response(403, "URL_DESTINATION_FORBIDDEN", "image URL destination")
 
 
+def _malformed() -> Response:
+    return error_response(400, "INVALID_URL", "image URL is malformed")
+
+
+def _normalise_host(host: str) -> Optional[str]:
+    try:
+        if not host.isascii():
+            host = idna.uts46_remap(host, std3_rules=False)
+        host = host.lower().rstrip(".")
+        if host.isascii():
+            host = host.encode("idna").decode("ascii")
+        else:
+            try:
+                host = idna.encode(host).decode("ascii")
+            except idna.IDNAError:
+                host = host.encode("idna").decode("ascii")
+    except UnicodeError:
+        return None
+    if "%" in host or _CONTROL_OR_SPACE.search(host):
+        return None
+    return _canonical_ip_literal(host)
+
+
+def _canonical_ip_literal(host: str) -> Optional[str]:
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        try:
+            socket.inet_aton(host)
+        except OSError:
+            return host
+        # A spelling the OS resolver reads as an IPv4 address, e.g. 0x08.8.8.8.
+        return None
+    return str(getattr(address, "ipv4_mapped", None) or address)
+
+
+@functools.lru_cache(maxsize=8)
+def _normalised_hosts(hosts: frozenset[str]) -> frozenset[str]:
+    return frozenset(_normalise_host(host) or host for host in hosts)
+
+
+def _check_sendable_credentials(url: URL) -> None:
+    user = url.user or ""
+    if ":" in user:
+        raise ValueError("user name contains a colon")
+    f"{user}:{url.password or ''}".encode("latin-1")
+
+
+def _has_unsafe_authority(url: str) -> bool:
+    # urlsplit drops tabs and newlines, so look at the authority as written.
+    return bool(_CONTROL_OR_SPACE.search(_AUTHORITY.match(url.partition("//")[2])[0]))
+
+
+def _redirect_target(current: str, location: str) -> str:
+    if _HAS_AUTHORITY.match(location) and _has_unsafe_authority(location):
+        raise ValueError("redirect authority contains a control character or space")
+    return urljoin(current, location)
+
+
+def _split_url(url: str) -> tuple[Optional[SplitResult], Optional[str]]:
+    if _has_unsafe_authority(url):
+        return None, None
+    try:
+        parts = urlsplit(url)
+        _ = parts.port  # raises ValueError for a malformed port
+        client_url = URL(url)
+        if parts.username is not None:
+            _check_sendable_credentials(client_url)
+    except ValueError:
+        return None, None
+    return parts, _normalise_host(parts.hostname or "")
+
+
 async def _ensure_destination_allowed(
     url: str,
     *,
@@ -177,8 +257,9 @@ async def _ensure_destination_allowed(
     be pinned to — or ``(None, error)``.
     """
     if destination_policy is not None:
-        parts = urlsplit(url)
-        host = (parts.hostname or "").lower()
+        parts, host = _split_url(url)
+        if host is None:
+            return None, _malformed()
         if parts.scheme not in ("http", "https") or not host:
             return None, error_response(
                 502, "URL_FETCH_FAILED", "fetching image URL failed"
@@ -192,8 +273,9 @@ async def _ensure_destination_allowed(
         return None, error_response(
             400, "INVALID_URL", "image URL must start with http:// or https://"
         )
-    parts = urlsplit(url)
-    host = (parts.hostname or "").lower()
+    parts, host = _split_url(url)
+    if host is None:
+        return None, _malformed()
     if not host:
         return None, error_response(400, "INVALID_URL", "image URL has no host")
     if parts.scheme != "https" and not configuration.ALLOW_NON_HTTPS_URL_INPUT:
@@ -209,11 +291,11 @@ async def _ensure_destination_allowed(
         )
 
     blocked = configuration.BLACKLISTED_DESTINATIONS_FOR_URL_INPUT
-    if blocked and host in blocked:
+    if blocked and host in _normalised_hosts(blocked):
         return None, _forbidden()
 
     allowed = configuration.WHITELISTED_DESTINATIONS_FOR_URL_INPUT
-    if allowed is not None and host not in allowed:
+    if allowed is not None and host not in _normalised_hosts(allowed):
         return None, _forbidden()
     # An operator allowlist entry and the non-global opt-in skip the address
     # check — never the pinning.
@@ -272,7 +354,7 @@ async def fetch_image_from_url(
         connector = aiohttp.TCPConnector(
             resolver=_PinnedResolver(pinned), use_dns_cache=False
         )
-        async with aiohttp.ClientSession(
+        async with asyncio.timeout(URL_FETCH_TIMEOUT_S), aiohttp.ClientSession(
             timeout=timeout,
             connector=connector,
             max_line_size=_MAX_HEADER_LINE_BYTES,
@@ -296,7 +378,10 @@ async def fetch_image_from_url(
                                 "URL_FETCH_FAILED",
                                 "fetching image URL failed",
                             )
-                        current = urljoin(current, location)
+                        try:
+                            current = _redirect_target(current, location)
+                        except ValueError:
+                            return None, _malformed()
                         if (
                             destination_policy is not None
                             and destination_policy.validate_redirect is not None
@@ -430,7 +515,10 @@ async def fetch_to_sink(
                             return error_response(
                                 502, "URL_FETCH_FAILED", "fetching URL failed"
                             )
-                        current = urljoin(current, location)
+                        try:
+                            current = _redirect_target(current, location)
+                        except ValueError:
+                            return _malformed()
                         if (
                             destination_policy is not None
                             and destination_policy.validate_redirect is not None

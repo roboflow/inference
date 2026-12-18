@@ -9,6 +9,8 @@ import pytest
 import pytest_asyncio
 from fastapi import Request
 
+from inference_server.framework.model_stat import ModelStat
+
 _JPEG = bytes(
     [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46]
     + [0x00] * 12
@@ -54,8 +56,8 @@ async def client(app_with_fake_proxy):
 
 def _patch_stat(task_type: str, default_action: str = "infer"):
     return patch(
-        "inference_server.framework.dispatch.stat_model_while_checking_auth",
-        new=AsyncMock(return_value=(task_type, default_action)),
+        "inference_server.framework.dispatch.stat_model_details_while_checking_auth",
+        new=AsyncMock(return_value=ModelStat(task_type, default_action)),
     )
 
 
@@ -237,7 +239,7 @@ async def test_unregistered_model_type_returns_501(client, app_with_fake_proxy):
 @pytest.mark.asyncio
 async def test_unauthorized_returns_401(client, app_with_fake_proxy):
     with patch(
-        "inference_server.framework.dispatch.stat_model_while_checking_auth",
+        "inference_server.framework.dispatch.stat_model_details_while_checking_auth",
         new=AsyncMock(side_effect=PermissionError("bad key")),
     ):
         resp = await client.post(
@@ -306,7 +308,7 @@ async def test_loaded_model_is_refused_to_a_key_without_access(
 @pytest.mark.asyncio
 async def test_model_not_found_returns_404(client, app_with_fake_proxy):
     with patch(
-        "inference_server.framework.dispatch.stat_model_while_checking_auth",
+        "inference_server.framework.dispatch.stat_model_details_while_checking_auth",
         new=AsyncMock(side_effect=LookupError("no model")),
     ):
         resp = await client.post(

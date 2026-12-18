@@ -83,7 +83,8 @@ def report_request_usage(fn: Any) -> Any:
     ``source_info`` as the row's service name, unless the query marks it
     inherited (``source_info_origin=context``). The billing intent is the
     handler's typed ``countinference`` argument, never the raw query, so a
-    handler without that argument bills the request. While
+    handler without that argument bills the request, except ``v2_infer``,
+    which copies the billing middleware's decision onto the scope. While
     the handler runs, the request's usage scope is bound so nested rows inherit
     its key, billing intent and source tags; a request that opted out of
     billing with a valid service secret forwards the opt-out, and a request

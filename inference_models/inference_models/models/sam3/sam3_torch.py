@@ -1277,6 +1277,12 @@ def _build_visual_query(
         xyxy_pixels.append([x0, y0, x1, y1])
 
     labels_bool = [bool(int(v)) for v in (labels or [])]
+    if len(labels_bool) != len(xyxy_pixels):
+        raise ModelInputError(
+            message=f"SAM3 box prompt requires one label per box, got {len(labels_bool)} "
+            f"labels for {len(xyxy_pixels)} boxes.",
+            help_url="https://inference-models.roboflow.com/errors/input-validation/#modelinputerror",
+        )
 
     return FindQueryLoaded(
         query_text=text if text is not None else "visual",
