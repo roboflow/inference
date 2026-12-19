@@ -6,6 +6,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 import pytest
+import supervision as sv
 
 from inference_cli.lib.workflows.entities import OutputFileType
 from inference_cli.lib.workflows.video_adapter import (
@@ -127,6 +128,11 @@ def test_sampled_file_includes_last_frame_once_in_the_report(
     tmp_path, frames, expected
 ):
     path, workflow = _video_and_workflow(tmp_path, frames)
+    # MJPEG is lossy. Decode every frame independently of the pipeline's sampling.
+    decoded = list(sv.get_video_frames_generator(source_path=str(path)))
+    assert len(decoded) == frames
+    assert len({image.tobytes() for image in decoded}) == frames
+
     seen = []
     result = process_video_with_workflow(
         str(path),
@@ -136,12 +142,14 @@ def test_sampled_file_includes_last_frame_once_in_the_report(
         max_fps=5,
         save_image_outputs_as_video=False,
         skip_empty_rows=True,
-        on_prediction=lambda _, frame: seen.append(
-            (frame.frame_id, int(frame.image.mean()))
-        ),
+        on_prediction=lambda _, frame: seen.append(frame),
     )
     assert not result.processing_errors
-    assert seen == [(i, i * 10) for i in expected]
+    assert [frame.frame_id for frame in seen] == expected
+    for frame in seen:
+        assert frame.fps == 30
+        np.testing.assert_array_equal(frame.image, decoded[frame.frame_id - 1])
+
     assert json.loads(Path(result.structured_results_file).read_text()) == {
         "count": len(expected),
         "index": ["jump"] * len(expected),
