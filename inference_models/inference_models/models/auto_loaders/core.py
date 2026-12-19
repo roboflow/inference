@@ -6,6 +6,7 @@ import json
 import os.path
 import re
 import stat
+import sys
 import tempfile
 import time
 import urllib.parse
@@ -841,8 +842,13 @@ def _md5_file(path: str) -> str:
 def _materialize_package_artifact_identities(
     package_dir: str,
     declarations: List[dict],
+    verified_blob_paths: Optional[Set[str]] = None,
 ) -> List[dict]:
+    """`verified_blob_paths` are shared blobs this process just downloaded and checked
+    against their MD5 hash; their second MD5 read is skipped, every other check stays.
+    """
     identities = []
+    verified_blobs = {os.path.realpath(path) for path in verified_blob_paths or ()}
     shared_blobs_dir = os.path.abspath(generate_shared_blobs_path())
     if any(
         declaration["storage"] == "shared_blob" for declaration in declarations
@@ -861,7 +867,10 @@ def _materialize_package_artifact_identities(
                 or os.path.islink(expected_blob)
                 or not os.path.isfile(expected_blob)
                 or os.path.realpath(package_path) != os.path.realpath(expected_blob)
-                or _md5_file(path=expected_blob) != md5_hash
+                or (
+                    os.path.realpath(expected_blob) not in verified_blobs
+                    and _md5_file(path=expected_blob) != md5_hash
+                )
             ):
                 raise CorruptedModelPackageError(
                     message=(
@@ -3134,6 +3143,7 @@ def attempt_loading_matching_model_packages(
             help_url="https://inference-models.roboflow.com/errors/package-negotiation/#nomodelpackagesavailableerror",
         )
     failed_load_attempts: List[Tuple[str, Exception]] = []
+    error_in_flight = sys.exc_info()[1]
     for idx, model_package in enumerate(matching_model_packages):
         access_identifiers = AccessIdentifiers(
             model_id=model_id,
@@ -3212,6 +3222,7 @@ def attempt_loading_matching_model_packages(
                     next_backend,
                     model_id,
                 )
+            _drop_tracebacks(error, keep=error_in_flight)
             failed_load_attempts.append((model_package.package_id, error))
 
     summary_of_errors = "\n".join(
@@ -3229,6 +3240,28 @@ def attempt_loading_matching_model_packages(
         help_url="https://inference-models.roboflow.com/errors/model-loading/#modelpackagealternativesexhaustederror",
         alternatives_errors=[summary[1] for summary in failed_load_attempts],
     )
+
+
+def _drop_tracebacks(error: BaseException, *, keep: Optional[BaseException]) -> None:
+    """Detach the tracebacks of a failed package load from the error and its causes.
+
+    The frames of a failed load hold the partly built model, and on a GPU its
+    tensors. The error stays in the final error for its message and for callers
+    that check its type, so its frames would keep that memory in use. The chain
+    stops at ``keep``, the exception that a caller was handling before the load.
+    """
+    pending = [error]
+    seen: Set[int] = set()
+    while pending:
+        current = pending.pop()
+        if current is keep or id(current) in seen:
+            continue
+
+        seen.add(id(current))
+        current.__traceback__ = None
+        for linked in (current.__cause__, current.__context__):
+            if linked is not None:
+                pending.append(linked)
 
 
 def _validate_existing_cache_package_attribution(
@@ -3560,6 +3593,7 @@ def initialize_model(
                 f"us to solve the problem.",
                 help_url="https://inference-models.roboflow.com/errors/model-loading/#corruptedmodelpackageerror",
             )
+    verified_shared_blobs: Set[str] = set()
     if model_package.package_source == PackageSourceType.LOCAL_CACHE:
         model_package_cache_dir = resolve_existing_model_package_cache_path(
             model_id=cache_model_id,
@@ -3637,6 +3671,7 @@ def initialize_model(
                     name_after="md5_hash",
                     on_file_created=on_file_created,
                     on_file_renamed=on_file_renamed,
+                    on_file_verified=verified_shared_blobs.add,
                 )
                 model_specific_files_mapping = download_files_to_directory(
                     target_dir=model_package_cache_dir,
@@ -3674,6 +3709,7 @@ def initialize_model(
         package_artifact_identities = _materialize_package_artifact_identities(
             package_dir=model_package_cache_dir,
             declarations=package_artifact_declarations,
+            verified_blob_paths=verified_shared_blobs,
         )
     config_path = os.path.join(model_package_cache_dir, MODEL_CONFIG_FILE_NAME)
     resolved_files = set(shared_files_mapping.values())

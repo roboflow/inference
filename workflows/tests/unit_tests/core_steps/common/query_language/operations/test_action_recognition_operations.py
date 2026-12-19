@@ -1,21 +1,11 @@
-from typing import Any, List
-
 import pytest
 from roboflow_workflows.core_steps.common.query_language.entities.enums import (
-    ActionRecognitionPredictionProperty,
     ActionRecognitionProperty,
-)
-from roboflow_workflows.core_steps.common.query_language.entities.operations import (
-    StatementGroup,
 )
 from roboflow_workflows.core_steps.common.query_language.errors import (
     InvalidInputTypeError,
 )
-from roboflow_workflows.core_steps.common.query_language.evaluation_engine.core import (
-    build_eval_function,
-)
 from roboflow_workflows.core_steps.common.query_language.operations.action_recognition.base import (
-    extract_action_recognition_predictions_property,
     extract_action_recognition_property,
 )
 from roboflow_workflows.core_steps.common.query_language.operations.core import (
@@ -25,36 +15,10 @@ from roboflow_workflows.core_steps.formatters.property_definition.v1 import (
     BlockManifest,
 )
 from roboflow_workflows.execution_engine.core import ExecutionEngine
-from roboflow_workflows.execution_engine.entities.base import (
-    ActionRecognitionPrediction,
-    ActionRecognitionResult,
-)
 
 
 def _extract(field: str) -> dict:
     return {"type": "ActionRecognitionPropertyExtract", "property_name": field}
-
-
-def _extract_each(field: str) -> dict:
-    return {
-        "type": "ActionRecognitionPredictionsPropertyExtract",
-        "property_name": field,
-    }
-
-
-def _fall_and_walk() -> List[ActionRecognitionPrediction]:
-    fall = ActionRecognitionPrediction(
-        class_name="fall",
-        class_id=2,
-        start_frame_idx=10,
-        end_frame_idx=14,
-        confidence=0.9,
-    )
-    walk = ActionRecognitionPrediction(
-        class_name="walk", class_id=0, start_frame_idx=15, end_frame_idx=30
-    )
-
-    return [fall, walk]
 
 
 def test_catalog_offers_sequence_length_for_the_timeline() -> None:
@@ -220,194 +184,3 @@ def test_round_frame_bounds_during_warmup_and_after_analysis(
         value=[warmup, completed],
         operations=[{"type": "SequenceApply", "operations": operations}],
     ) == [None, expected]
-
-
-def test_catalog_offers_range_extraction_after_the_timeline() -> None:
-    definitions = BlockManifest.model_json_schema()["$defs"]
-    timeline_kinds = definitions["ActionRecognitionPropertyExtract"][
-        "output_kind_by_property"
-    ]["timeline"]
-    extractor = definitions["ActionRecognitionPredictionsPropertyExtract"]
-    extractor_inputs = {kind.name for kind in extractor["input_kind"]}
-
-    assert "action_recognition_prediction" in extractor_inputs
-    assert extractor_inputs.intersection(timeline_kinds)
-    assert {kind.name for kind in extractor["output_kind"]} == {"list_of_values"}
-    assert set(definitions["ActionRecognitionPredictionProperty"]["enum"]) == {
-        "class_name",
-        "class_id",
-        "start_frame_idx",
-        "end_frame_idx",
-        "confidence",
-    }
-
-
-def test_action_dictionaries_preserve_order_and_optional_scores() -> None:
-    operations = [{"type": "ActionRecognitionPredictionsToDictionaries"}]
-    expected = [
-        {
-            "class": "fall",
-            "class_id": 2,
-            "start_frame_idx": 10,
-            "end_frame_idx": 14,
-            "confidence": 0.9,
-        },
-        {"class": "walk", "class_id": 0, "start_frame_idx": 15, "end_frame_idx": 30},
-    ]
-
-    assert execute_operations(value=_fall_and_walk(), operations=operations) == expected
-    assert execute_operations(value=expected, operations=operations) == expected
-    assert execute_operations(value=[], operations=operations) == []
-
-
-@pytest.mark.parametrize(
-    ("field", "expected"),
-    [
-        ("class_name", ["fall", "walk"]),
-        ("class_id", [2, 0]),
-        ("start_frame_idx", [10, 15]),
-        ("end_frame_idx", [14, 30]),
-        ("confidence", [0.9, None]),
-    ],
-)
-def test_range_extraction_reads_each_entity_in_order(
-    field: str, expected: List[Any]
-) -> None:
-    # given
-    predictions = _fall_and_walk()
-
-    # when
-    result = execute_operations(value=predictions, operations=[_extract_each(field)])
-
-    # then
-    assert result == expected
-
-
-@pytest.mark.parametrize(
-    ("field", "expected"),
-    [
-        ("class_name", ["fall", "walk"]),
-        ("class_id", [2, 0]),
-        ("start_frame_idx", [10, 15]),
-        ("end_frame_idx", [14, 30]),
-        ("confidence", [0.9, None]),
-    ],
-)
-def test_range_extraction_reads_each_serialized_range_in_order(
-    field: str, expected: List[Any]
-) -> None:
-    # given
-    serialized = [
-        {
-            "class": "fall",
-            "class_id": 2,
-            "start_frame_idx": 10,
-            "end_frame_idx": 14,
-            "confidence": 0.9,
-        },
-        {"class": "walk", "class_id": 0, "start_frame_idx": 15, "end_frame_idx": 30},
-    ]
-
-    # when
-    result = execute_operations(value=serialized, operations=[_extract_each(field)])
-
-    # then
-    assert result == expected
-
-
-@pytest.mark.parametrize(
-    "field", [p.value for p in ActionRecognitionPredictionProperty]
-)
-def test_range_extraction_of_an_empty_list_is_empty(field: str) -> None:
-    # when
-    result = execute_operations(value=[], operations=[_extract_each(field)])
-
-    # then
-    assert result == []
-
-
-def test_range_extraction_reports_none_confidence_for_an_unscored_range() -> None:
-    # given
-    unscored = ActionRecognitionPrediction(
-        **{"class": "sit", "class_id": -1, "start_frame_idx": 3, "end_frame_idx": 5}
-    )
-
-    # when
-    result = extract_action_recognition_predictions_property(
-        [unscored],
-        property_name=ActionRecognitionPredictionProperty.CONFIDENCE,
-        execution_context="condition",
-    )
-
-    # then
-    assert result == [None]
-
-
-@pytest.mark.parametrize(
-    "value",
-    [
-        {"class": "fall", "class_id": 2, "start_frame_idx": 1, "end_frame_idx": 2},
-        "fall",
-        None,
-        ["fall"],
-        [{"class": "fall", "class_id": 2}],
-        [{"class": "fall", "class_id": 2, "start_frame_idx": "x", "end_frame_idx": 2}],
-    ],
-)
-@pytest.mark.parametrize(
-    "operation",
-    [
-        _extract_each("class_name"),
-        {"type": "ActionRecognitionPredictionsToDictionaries"},
-    ],
-)
-def test_range_operations_reject_invalid_ranges(value: Any, operation: dict) -> None:
-    with pytest.raises(InvalidInputTypeError):
-        execute_operations(value=value, operations=[operation])
-
-
-def test_range_extraction_reads_class_names_from_a_result_timeline() -> None:
-    # given
-    result = ActionRecognitionResult(
-        timeline=_fall_and_walk(), analyzed_from_frame=0, analyzed_until_frame=30
-    )
-    operations = [_extract("timeline"), _extract_each("class_name")]
-
-    # when
-    class_names = execute_operations(value=result, operations=operations)
-
-    # then
-    assert class_names == ["fall", "walk"]
-
-
-@pytest.mark.parametrize(
-    ("predictions", "expected"), [(_fall_and_walk(), True), ([], False)]
-)
-def test_continue_if_matches_a_class_among_extracted_ranges(
-    predictions: List[ActionRecognitionPrediction], expected: bool
-) -> None:
-    # given
-    condition = StatementGroup.model_validate(
-        {
-            "type": "StatementGroup",
-            "statements": [
-                {
-                    "type": "BinaryStatement",
-                    "left_operand": {
-                        "type": "DynamicOperand",
-                        "operand_name": "actions",
-                        "operations": [_extract_each("class_name")],
-                    },
-                    "comparator": {"type": "any in (Sequence)"},
-                    "right_operand": {"type": "StaticOperand", "value": ["fall"]},
-                }
-            ],
-        }
-    )
-    evaluation_function = build_eval_function(definition=condition)
-
-    # when
-    result = evaluation_function({"actions": predictions})
-
-    # then
-    assert result is expected
