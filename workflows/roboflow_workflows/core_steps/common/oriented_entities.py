@@ -93,8 +93,10 @@ class OrientedWorkflowInferenceResponse(CvInferenceResponse):
         max_length=9,
         description=(
             "Row-major 3x3 matrix from source pixels to prediction coordinates. "
-            "For root outputs, image gives the source size. To draw on that image, "
-            "apply the inverse to each [x, y, 1] and divide by the third component. "
+            "With coordinates_system set to parent (default), image gives the "
+            "source size. With own, it gives the processed image size. "
+            "To draw corners on the source, apply the inverse to each [x, y, 1] "
+            "and divide by the third component. "
             "Image preprocessing maps pixel centers using zero-based OpenCV coordinates. "
             "An explicit null means no projective mapping is available."
         ),
