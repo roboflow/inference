@@ -29,6 +29,11 @@ envMap:
     value: "DEBUG"
   - name: METRICS_ENABLED
     value: "false"
+  # read-only root filesystem, point to tmp
+  - name: HOME
+    value: "/tmp"
+
+envFrom: []
 
 serviceAccount:
   # Specifies whether a service account should be created
@@ -43,16 +48,28 @@ podAnnotations: {}
 
 # minAvailablePods: '80%' ## Commented because we removed pod-disruption-budget
 
-podSecurityContext: {}
-  # fsGroup: 2000
+podSecurityContext:
+  fsGroup: 1000
+  seccompProfile:
+    type: RuntimeDefault
 
-securityContext: {}
-  # capabilities:
-  #   drop:
-  #   - ALL
-  # readOnlyRootFilesystem: true
-  # runAsNonRoot: true
-  # runAsUser: 1000
+securityContext:
+  runAsNonRoot: true
+  runAsUser: 1000
+  runAsGroup: 1000
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+
+volumes:
+  - name: tmp
+    emptyDir: {}
+
+volumeMounts:
+  - name: tmp
+    mountPath: /tmp
 
 service:
   type: ClusterIP
