@@ -266,3 +266,63 @@ def test_cached_dynamic_block_shares_module_state(local_mode) -> None:
         results.append(engine.run(runtime_parameters={"image": IMAGE})[0]["x"])
 
     assert results == [1, 2]
+
+
+class _Sandbox:
+    def __init__(self) -> None:
+        self.calls = []
+
+    def execute_remote(self, **kwargs):
+        self.calls.append(kwargs)
+
+        return {"valid": True} if len(self.calls) == 1 else {"x": 1}
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "custom_python_sandbox",
+        "workflows_core.custom_python_sandbox",
+        "dynamic_workflows_blocks.custom_python_sandbox",
+    ],
+)
+def test_sandbox_serves_compilation_and_execution_under_every_name(key: str) -> None:
+    sandbox = _Sandbox()
+    init_parameters = {
+        # A host that always sets its own default must not hide the sandbox.
+        "workflows_core.custom_python_sandbox": None,
+        key: sandbox,
+    }
+    resolver = mock.MagicMock()
+    with mock.patch.object(
+        block_assembler, "WORKFLOWS_CUSTOM_PYTHON_EXECUTION_MODE", "modal"
+    ), mock.patch.object(
+        block_scaffolding, "WORKFLOWS_CUSTOM_PYTHON_EXECUTION_MODE", "modal"
+    ):
+        engine = ExecutionEngine.init(
+            workflow_definition=_workflow(CONSTANT_BLOCK_CODE),
+            init_parameters={**init_parameters, CORE_RESOLVER_KEY: resolver},
+        )
+        result = engine.run(runtime_parameters={"image": IMAGE})
+
+    assert result == [{"x": 1}]
+    assert [call["block_type_name"] for call in sandbox.calls] == [
+        "validation",
+        "CachedBlock",
+    ]
+    resolver.resolve_workspace.assert_not_called()
+
+
+def test_dynamic_namespace_wins_over_the_other_names() -> None:
+    preferred = _Sandbox()
+
+    effective = compiler_core.get_effective_custom_python_sandbox(
+        {
+            "custom_python_sandbox": _Sandbox(),
+            "workflows_core.custom_python_sandbox": _Sandbox(),
+            "dynamic_workflows_blocks.custom_python_sandbox": preferred,
+        }
+    )
+
+    assert effective is preferred
+    assert compiler_core.get_effective_custom_python_sandbox({}) is None

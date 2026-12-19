@@ -553,3 +553,47 @@ class TestGracefulCloseContract:
         assert resp["success"] is True
         assert "request_id" not in resp, "must not invent an id the client never sent"
         assert seen["inputs"] == {"x": 1}
+
+
+class TestRunContract:
+    def test_client_learns_run_support_from_the_real_hello(self, modal_app) -> None:
+        from fastapi.testclient import TestClient
+
+        _, app = _ws_app(modal_app, lambda self, *a, **kw: {})
+        executor = client.WebSocketModalExecutor(workspace_id="test-ws")
+
+        with TestClient(app).websocket_connect("/ws") as ws:
+            executor._ws = _BridgeWS(ws)
+            executor._handshake()
+
+        assert executor._server.runs is True
+
+    def test_server_idle_timeout_keeps_a_killed_sandbox_noticed_in_time(
+        self, modal_app
+    ) -> None:
+        # The client's heartbeat interval derives from it, and the time limit
+        # checked in the package's test_sandbox.py assumes 10 seconds.
+        assert modal_app.WEBEXEC_WS_IDLE_TIMEOUT_SECONDS <= 10
+
+    def test_frame_without_a_run_has_no_new_keys(self) -> None:
+        frame = client.WebSocketModalExecutor._build_ws_frame(
+            python_code=SimpleNamespace(
+                run_function_code="def run(): pass", run_function_name="run", imports=[]
+            ),
+            packed_inputs={},
+            code_hash="hash-1",
+            send_full_code=True,
+            msgpack=msgpack,
+            workflow_context={},
+            request_id="req-1",
+        )
+
+        assert set(msgpack.unpackb(frame, raw=False)) == {
+            "code_hash",
+            "run_function_name",
+            "inputs",
+            "workflow_context",
+            "request_id",
+            "code_str",
+            "imports",
+        }
