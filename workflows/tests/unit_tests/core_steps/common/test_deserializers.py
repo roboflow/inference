@@ -1501,3 +1501,55 @@ def test_tensor_deserialize_detections_kind_round_trips_nearest_target_distance(
         prediction["nearest_target_distance"]
         for prediction in serialized["predictions"]
     ] == [12.5, None]
+
+
+@pytest.mark.parametrize("rle", [False, True], ids=["boxes", "rle_masks"])
+@pytest.mark.parametrize(
+    ("tracking", "expected_ids"),
+    [
+        ([{"tracker_id": 0}, {"tracker_id": 7}], [0, 7]),
+        ([{"tracker_id": 0}, {}], [0, None]),
+        ([{}, {"tracker_id": 7}], [None, 7]),
+        ([{"tracker_id": None}, {"tracker_id": 7}], [None, 7]),
+        ([{}, {}], [None, None]),
+    ],
+)
+def test_tensor_deserialize_tracker_ids(rle, tracking, expected_ids) -> None:
+    from roboflow_workflows.core_steps.common import (
+        deserializers_tensor,
+        serializers_tensor,
+    )
+
+    predictions = [
+        {
+            "x": i + 0.5,
+            "y": 0.5,
+            "width": 1,
+            "height": 1,
+            "confidence": 0.9,
+            "class_id": 0,
+            "class": "object",
+            "detection_id": f"box-{i}",
+            **fields,
+        }
+        for i, fields in enumerate(tracking)
+    ]
+    if rle:
+        for prediction, counts in zip(predictions, ["013", "112"]):
+            prediction["rle_mask"] = {"size": [2, 2], "counts": counts}
+        deserialize = deserializers_tensor.deserialize_rle_detections_kind
+        serialize = serializers_tensor.serialise_rle_sv_detections
+    else:
+        deserialize = deserializers_tensor.deserialize_detections_kind
+        serialize = serializers_tensor.serialise_sv_detections
+    payload = {"image": {"width": 2, "height": 2}, "predictions": predictions}
+
+    restored = deserialize(parameter="predictions", detections=payload)
+    rows = serialize(restored)["predictions"]
+
+    assert [row["detection_id"] for row in rows] == ["box-0", "box-1"]
+    assert [row.get("tracker_id") for row in rows] == expected_ids
+    if rle:
+        assert [row["rle_mask"] for row in rows] == [
+            prediction["rle_mask"] for prediction in predictions
+        ]
