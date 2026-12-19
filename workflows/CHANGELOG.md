@@ -33,6 +33,8 @@ for contributor and maintainer responsibilities.
   Workflow JSON so exported coordinates stay aligned with their image frame.
 - Preserve the source coordinate mapping for native oriented detections after
   resize, rotation, flip, and deskew, including when they follow a crop.
+  For root JSON outputs, `image` gives the source size. Apply the inverse
+  `perspective_transform` to the corners to draw on the original image.
 - In legacy local tensor execution, direct an oriented model to the Oriented
   Object Detection Model block when an ordinary Object Detection Model block
   would drop its angles.
@@ -44,9 +46,10 @@ for contributor and maintainer responsibilities.
   mixed-kind or wildcard reference. Use a block that declares oriented detection
   support when connecting the native prediction.
 - Report when native oriented detections cannot be mapped to the original image
-  after Camera Calibration. Those detections can still be drawn on the calibrated
-  image. Combining native predictions from different projections now reports
-  a workflow input error. Ordinary segmentation masks keep their output canvas.
+  after Camera Calibration or Stability AI Outpainting. Those detections can
+  still be drawn on the processed image. Combining native predictions from different
+  projections now reports a workflow input error. Ordinary segmentation masks
+  keep their output canvas.
 
 ## `0.8.2`
 

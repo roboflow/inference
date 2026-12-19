@@ -92,7 +92,9 @@ class OrientedWorkflowInferenceResponse(CvInferenceResponse):
         min_length=9,
         max_length=9,
         description=(
-            "Row-major transform from the source image to these coordinates. "
+            "Row-major 3x3 matrix from source pixels to prediction coordinates. "
+            "For root outputs, image gives the source size. To draw on that image, "
+            "apply the inverse to each [x, y, 1] and divide by the third component. "
             "Image preprocessing maps pixel centers using zero-based OpenCV coordinates. "
             "An explicit null means no projective mapping is available."
         ),

@@ -46,6 +46,44 @@ def response():
     )
 
 
+@pytest.mark.parametrize("upload_first", [True, False])
+def test_combine_model_output_with_declared_input_without_parent_ids(upload_first):
+    from roboflow_workflows.core_steps.common.oriented import deserialize_native_obb
+    from roboflow_workflows.core_steps.common.utils import (
+        attach_parents_coordinates_to_sv_detections,
+    )
+    from roboflow_workflows.core_steps.transformations.detections_combine import (
+        v1,
+        v1_tensor,
+    )
+    from roboflow_workflows.environment import ENABLE_TENSOR_DATA_REPRESENTATION
+    from roboflow_workflows.execution_engine.entities.base import (
+        ImageParentMetadata,
+        WorkflowImageData,
+    )
+
+    upload = deserialize_native_obb("upload", response())
+    image = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="image"),
+        numpy_image=np.zeros((79, 101, 3), dtype=np.uint8),
+    )
+    model = attach_parents_coordinates_to_sv_detections(
+        native_obb_from_inference(response()), image
+    )
+    module = v1
+    if ENABLE_TENSOR_DATA_REPRESENTATION:
+        model = native_obb_to_tensor(model)
+        module = v1_tensor
+
+    first, second = (upload, model) if upload_first else (model, upload)
+    combined = module.DetectionsCombineBlockV1().run(first, second)["predictions"]
+    rows = serialise_native_obb(combined)["predictions"]
+    assert [row["parent_id"] for row in rows] == [
+        "upload" if upload_first else "image"
+    ] * 4
+    assert [row["heading"] for row in rows] == [True, False] * 2
+
+
 def test_native_serialization_never_drops_heading_or_rounds_geometry():
     original = response()
     transport = native_obb_from_inference(original)
@@ -932,6 +970,68 @@ def test_perspective_correction_maps_cropped_predictions_to_the_source_image(ten
         assert (source_x / w, source_y / w) == pytest.approx((60.25, 43.75))
 
 
+class FixtureModel:
+    def add_model(self, **_):
+        pass
+
+    def run_oriented_object_detection(self, **_):
+        return [response()]
+
+
+def test_native_resize_json_maps_prediction_back_to_original_canvas():
+    from roboflow_workflows.core_steps.common.entities import StepExecutionMode
+    from roboflow_workflows.execution_engine.core import ExecutionEngine
+
+    engine = ExecutionEngine.init(
+        workflow_definition={
+            "version": "1.0",
+            "inputs": [{"type": "WorkflowImage", "name": "image"}],
+            "steps": [
+                {
+                    "type": "roboflow_core/image_preprocessing@v1",
+                    "name": "resize",
+                    "image": "$inputs.image",
+                    "task_type": "resize",
+                    "width": 101,
+                    "height": 79,
+                },
+                {
+                    "type": "roboflow_core/roboflow_oriented_object_detection_model@v1",
+                    "name": "detect",
+                    "images": "$steps.resize.image",
+                    "model_id": "planes/1",
+                },
+            ],
+            "outputs": [
+                {
+                    "type": "JsonField",
+                    "name": "boxes",
+                    "selector": "$steps.detect.predictions",
+                }
+            ],
+        },
+        init_parameters={
+            "workflows_core.model_manager": FixtureModel(),
+            "workflows_core.api_key": None,
+            "workflows_core.step_execution_mode": StepExecutionMode.LOCAL,
+        },
+    )
+    try:
+        [result] = engine.run(
+            runtime_parameters={"image": np.zeros((158, 202, 3), dtype=np.uint8)},
+            serialize_results=True,
+        )
+    finally:
+        engine.close()
+
+    boxes = result["boxes"]
+    assert boxes["image"] == {"width": 202, "height": 158}
+    transform = np.asarray(boxes["perspective_transform"]).reshape(3, 3)
+    x, y = boxes["predictions"][0]["obb"][:2]
+    sx, sy, w = np.linalg.solve(transform, [x, y, 1])
+    assert (sx / w, sy / w) == pytest.approx((81, 62))
+
+
 @pytest.mark.parametrize("fisheye", [False, True])
 def test_native_camera_calibration_preserves_local_boxes_without_a_source_mapping(
     fisheye,
@@ -948,13 +1048,6 @@ def test_native_camera_calibration_preserves_local_boxes_without_a_source_mappin
     )
     from roboflow_workflows.execution_engine.core import ExecutionEngine
     from roboflow_workflows.execution_engine.entities.base import WorkflowImageData
-
-    class FixtureModel:
-        def add_model(self, **_):
-            pass
-
-        def run_oriented_object_detection(self, **_):
-            return [response()]
 
     workflow = {
         "version": "1.0",
