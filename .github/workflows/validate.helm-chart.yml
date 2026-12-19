@@ -1,0 +1,62 @@
+name: Validate Helm Chart
+
+on:
+  pull_request:
+    paths:
+      - "inference/enterprise/helm-chart/**"
+      - ".github/scripts/validate_helm_chart.py"
+      - ".github/workflows/validate.helm-chart.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "inference/enterprise/helm-chart/**"
+      - ".github/scripts/validate_helm_chart.py"
+      - ".github/workflows/validate.helm-chart.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
+
+env:
+  HELM_VERSION: "v4.3.3"
+  HELM_SHA256: "6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656"
+  KUBECONFORM_VERSION: "v0.8.0"
+  KUBECONFORM_SHA256: "9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883"
+  KUBERNETES_VERSION: "1.33.0"
+
+jobs:
+  validate-helm-chart:
+    name: Lint, render and schema-validate the chart
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Setup Helm and kubeconform
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/helm-tools/bin"
+          cd "$RUNNER_TEMP/helm-tools"
+
+          curl -fsSL -o helm.tar.gz "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz"
+          echo "${HELM_SHA256}  helm.tar.gz" | sha256sum --check --strict
+          tar -xzf helm.tar.gz --strip-components=1 -C bin linux-amd64/helm
+
+          curl -fsSL -o kubeconform.tar.gz "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz"
+          echo "${KUBECONFORM_SHA256}  kubeconform.tar.gz" | sha256sum --check --strict
+          tar -xzf kubeconform.tar.gz -C bin kubeconform
+
+          echo "$RUNNER_TEMP/helm-tools/bin" >> "$GITHUB_PATH"
+
+      - name: Validate tools are on PATH
+        run: |
+          which helm
+          which kubeconform
+
+      - name: Validate chart
+        run: python3 .github/scripts/validate_helm_chart.py
