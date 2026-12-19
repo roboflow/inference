@@ -259,11 +259,11 @@ class OrientedDetectionsConsensusBlockV1(WorkflowBlock):
                 ]
             predictions = _vote(
                 sources,
-                required_votes,
-                class_aware,
-                iou_threshold,
-                confidence,
-                detections_merge_confidence_aggregation,
+                required_votes=required_votes,
+                class_aware=class_aware,
+                iou_threshold=iou_threshold,
+                confidence=confidence,
+                aggregation=detections_merge_confidence_aggregation,
             )
             if predictions:
                 # Producers can carry different extra columns. Merge the shared
@@ -295,9 +295,9 @@ class OrientedDetectionsConsensusBlockV1(WorkflowBlock):
                 consensus = _native_obb_in_frame(sources[0][:0], header)
             present, score = check_objects_presence_in_consensus_detections(
                 consensus,
-                class_aware,
-                presence_confidence_aggregation,
-                required_objects,
+                class_aware=class_aware,
+                aggregation_mode=presence_confidence_aggregation,
+                required_objects=required_objects,
             )
             consensus.metadata = header
             results.append(
@@ -320,7 +320,7 @@ def _prepare_sources(
     if not all(is_native_obb(source) for source in batch):
         raise ValueError(
             "Oriented Detections Consensus requires native OBB inputs. "
-            "Declare each input as oriented_object_detection_prediction."
+            "Connect oriented_object_detection_prediction outputs before serialization."
         )
 
     sources = [_native_obb_to_sv(source) for source in batch]
@@ -338,6 +338,7 @@ def _prepare_sources(
         for key in _NATIVE_FRAME_KEYS:
             if key not in source.metadata:
                 continue
+
             value = source.metadata[key]
             if not np.array_equal(header.setdefault(key, value), value):
                 raise ValueError(
@@ -349,6 +350,7 @@ def _prepare_sources(
 
 def _vote(
     sources: List[sv.Detections],
+    *,
     required_votes: int,
     class_aware: bool,
     iou_threshold: float,
@@ -369,11 +371,13 @@ def _vote(
         for row_index in range(len(source)):
             if used[source_index][row_index]:
                 continue
+
             reference_bounds = bounds[source_index][row_index]
             matches = {source_index: row_index}
             for other_index, other in enumerate(sources):
                 if other_index == source_index:
                     continue
+
                 available = ~used[other_index]
                 if class_aware:
                     available &= other["class_name"] == source["class_name"][row_index]
@@ -403,11 +407,13 @@ def _vote(
                     matches[other_index] = candidates[best]
             if len(matches) < required_votes:
                 continue
+
             votes = [sources[i][matches[i]] for i in sorted(matches)]
             scores = [float(vote.confidence[0]) for vote in votes]
             score = AGGREGATION_MODE2FIELD_AGGREGATOR[aggregation](scores)
             if score < confidence:
                 continue
+
             names = [vote["class_name"][0] for vote in votes]
             if aggregation == AggregationMode.AVERAGE:
                 class_name = Counter(names).most_common(1)[0][0]

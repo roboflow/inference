@@ -22,6 +22,8 @@ for contributor and maintainer responsibilities.
   and preserve the ordered corners, front and identity of the selected contributor.
   Each selected output votes once per object in a shared image frame. Select
   independent outputs because a filtered copy can vote separately from its source.
+  For multiple sources, IDs follow the sorted combined class names. Match by class
+  name when comparing the result with a model's original predictions.
 
 ### Fixed
 

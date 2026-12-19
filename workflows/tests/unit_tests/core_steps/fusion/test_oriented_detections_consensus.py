@@ -86,6 +86,11 @@ def run_consensus(
                 "name": "present",
                 "selector": "$steps.votes.object_present",
             },
+            {
+                "type": "JsonField",
+                "name": "scores",
+                "selector": "$steps.votes.presence_confidence",
+            },
         ],
     }
     engine = ExecutionEngine.init(workflow_definition=specification)
@@ -189,12 +194,33 @@ def test_class_agnostic_voting_keeps_the_best_box_of_the_winning_class(
     assert result["present"] is False
 
 
-def test_excluded_class_cannot_supply_the_second_vote():
-    result = run_consensus(
-        native((0, 0.7, "first")),
-        native((0, 0.9, "second")),
-        classes_to_consider=["other"],
-    )
+@pytest.mark.parametrize(
+    ("overlap", "confidence", "expected"),
+    [
+        (0.3, 0.0, {"object": pytest.approx(0.8)}),
+        (0.4, 0.0, {}),
+        (0.3, 0.85, {}),
+    ],
+)
+def test_vote_thresholds_control_presence_and_scores(overlap, confidence, expected):
+    left = native((0, 0.7, "first"))
+    right = native((0, 0.9, "second"))
+    # Half a box width apart gives IoU 1/3, between the two thresholds.
+    right["predictions"][0]["obb"][0] += 25.25
+    result = run_consensus(left, right, iou_threshold=overlap, confidence=confidence)
+    assert result["scores"] == expected
+    assert len(result["prediction"]["predictions"]) == len(expected)
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [{}, {"class_aware": False, "classes_to_consider": ["other"]}],
+)
+def test_ineligible_class_cannot_supply_a_second_vote(settings):
+    left = native((0, 0.7, "first"))
+    left["class_heading"] = {"other": True}
+    left["predictions"][0]["class"] = "other"
+    result = run_consensus(left, native((0, 0.9, "second")), **settings)
     assert result["prediction"]["predictions"] == []
 
 
