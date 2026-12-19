@@ -16,6 +16,16 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Added
+
+- **Data Aggregator v2** (`roboflow_core/data_aggregator@v2`) reports per-file statistics with `end_of_video`, groups records by a field and supports `collect` and `last`. The [action summary example](examples/action_summary.json) reports completed action counts, durations and highlights. Existing v1 workflows are unchanged.
+- **Action Recognition Model v3** (`roboflow_core/roboflow_action_recognition_model@v3`) keeps v2 `predictions` and adds two lists of kind `action_recognition_prediction` in local, tensor and REMOTE execution. Existing v1 and v2 workflows keep their behavior.
+  - Use `new_actions` for early alerts. Each range appears when it first enters the merged timeline. Two alerts can refer to one action if their ranges later merge. Continue If runs the webhook once per matching frame, so a single request can contain several ranges.
+  - Use `completed_actions` to count merged ranges. A range normally completes about one model window after it ends, once the buffer and any pending call start beyond its end plus the merge gap. Failed or skipped windows do not have to succeed for the buffer to advance.
+  - The last reported file frame must reach the block to close the tail. If a file understates its frame count, extra frames can extend or join completed ranges without revising earlier events. Counts can then differ from the final timeline. A live stop does not flush open ranges. A frame rollback or window input change reports them on the first frame of the new state. The 5000-range limit completes open ranges it evicts. Changing `model_id` or evicting a stream discards its open ranges.
+- The `ActionRecognitionPredictionsPropertyExtract` query language operation reads `class_name`, `class_id`, `start_frame_idx`, `end_frame_idx` or `confidence` from each entry of a list of action ranges, such as a timeline or the new v3 outputs. With it, Continue If can test for a class with `any in (Sequence)`, and Data Aggregator can count actions per class with `values_counts`.
+- Use `ActionRecognitionPredictionsToDictionaries` in the Webhook Sink's `json_payload_operations` to send a list of complete action ranges. Each object uses `class` and includes `confidence` only when the model returns a score.
+
 ## `0.8.2`
 
 Bundled execution engine: `1.21.0`.

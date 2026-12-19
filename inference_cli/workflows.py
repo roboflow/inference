@@ -109,6 +109,14 @@ def process_video(
             help="Flag deciding if image outputs of the workflow should be saved as video file",
         ),
     ] = True,
+    skip_empty_rows: Annotated[
+        bool,
+        typer.Option(
+            "--skip_empty_rows",
+            "--skip-empty-rows",
+            help="In JSONL, omit frames whose non-image outputs are all null.",
+        ),
+    ] = False,
     api_key: Annotated[
         Optional[str],
         typer.Option(
@@ -133,6 +141,9 @@ def process_video(
     ] = False,
 ):
     try:
+        if skip_empty_rows and output_file_type is not OutputFileType.JSONL:
+            raise ValueError("--skip_empty_rows requires --output_file_type jsonl")
+
         ensure_target_directory_is_empty(
             output_directory=output_directory,
             allow_override=allow_override,
@@ -156,6 +167,7 @@ def process_video(
             image_input_name=image_input_name,
             max_fps=max_fps,
             save_image_outputs_as_video=image_outputs_as_video,
+            skip_empty_rows=skip_empty_rows,
             api_key=api_key,
         )
     except KeyboardInterrupt:
