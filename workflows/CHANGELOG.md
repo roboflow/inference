@@ -16,20 +16,12 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
-### Added
-
-- Add Oriented Detections Consensus. Compare native footprints by rotated IoU
-  and preserve the ordered corners, front and identity of the selected contributor.
-  Each selected output votes once in a shared image frame. Select independent
-  outputs because a filtered copy can vote separately from its source.
-
 ### Fixed
 
 - Include the OBB model and visualization blocks in their Workflow Builder
   categories using the block catalog metadata.
 - Preserve the perspective transform of native oriented detections across
-  Workflow JSON, aligned with the exported coordinates, so consensus can reject
-  inputs in different image frames.
+  Workflow JSON so exported coordinates stay aligned with their image frame.
 - Preserve the source coordinate mapping for native oriented detections after
   resize, rotation, flip, and deskew, including when they follow a crop.
 - In legacy local tensor execution, direct an oriented model to the Oriented
