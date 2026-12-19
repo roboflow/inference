@@ -253,45 +253,28 @@ class PathDeviationAnalyticsBlockV1(WorkflowBlock):
     def _calculate_frechet_distance(
         self, path1: np.ndarray, path2: np.ndarray
     ) -> float:
-        dist_matrix = np.ones((len(path1), len(path2))) * -1
-        return self._compute_distance(
-            dist_matrix, len(path1) - 1, len(path2) - 1, path1, path2
-        )
-
-    def _compute_distance(
-        self,
-        dist_matrix: np.ndarray,
-        i: int,
-        j: int,
-        path1: np.ndarray,
-        path2: np.ndarray,
-    ) -> float:
-        if dist_matrix[i, j] > -1:
-            return dist_matrix[i, j]
-        elif i == 0 and j == 0:
-            dist_matrix[i, j] = self._euclidean_distance(path1[0], path2[0])
-        elif i > 0 and j == 0:
-            dist_matrix[i, j] = max(
-                self._compute_distance(dist_matrix, i - 1, 0, path1, path2),
-                self._euclidean_distance(path1[i], path2[0]),
-            )
-        elif i == 0 and j > 0:
-            dist_matrix[i, j] = max(
-                self._compute_distance(dist_matrix, 0, j - 1, path1, path2),
-                self._euclidean_distance(path1[0], path2[j]),
-            )
-        elif i > 0 and j > 0:
-            dist_matrix[i, j] = max(
-                min(
-                    self._compute_distance(dist_matrix, i - 1, j, path1, path2),
-                    self._compute_distance(dist_matrix, i - 1, j - 1, path1, path2),
-                    self._compute_distance(dist_matrix, i, j - 1, path1, path2),
-                ),
-                self._euclidean_distance(path1[i], path2[j]),
-            )
-        else:
-            dist_matrix[i, j] = float("inf")
-        return dist_matrix[i, j]
-
-    def _euclidean_distance(self, point1: np.ndarray, point2: np.ndarray) -> float:
-        return np.sqrt(np.sum((point1 - point2) ** 2))
+        # fills the table bottom-up, one row per point of the object path. the
+        # recursive version needed a stack frame per point, and the path grows by
+        # one point every frame, so a track ~1000 frames long hit RecursionError
+        rows, columns = len(path1), len(path2)
+        differences = path1.reshape(rows, 1, -1) - path2.reshape(1, columns, -1)
+        distances = np.sqrt(np.sum(differences**2, axis=-1)).tolist()
+        previous_row: List[float] = []
+        for i, row_distances in enumerate(distances):
+            row: List[float] = []
+            for j, distance in enumerate(row_distances):
+                if i == 0 and j == 0:
+                    row.append(distance)
+                elif i == 0:
+                    row.append(max(row[j - 1], distance))
+                elif j == 0:
+                    row.append(max(previous_row[0], distance))
+                else:
+                    row.append(
+                        max(
+                            min(previous_row[j], previous_row[j - 1], row[j - 1]),
+                            distance,
+                        )
+                    )
+            previous_row = row
+        return previous_row[-1]

@@ -47,6 +47,10 @@ Bundled execution engine: `1.21.0`.
 - The default in-memory workflows cache now sweeps expired entries periodically on writes, so entries that are never read again no longer accumulate.
 - Muse Ember 1.1 in the Meta VLM block (`roboflow_core/meta_vlm@v4`) now calls `meta/muse-ember-1.1`. OpenRouter withdrew the `meta/muse-ember-1.1:free` endpoint on 2026-12-16, so every run of that model failed with a 404, or was refused by the Roboflow managed proxy. The model is now billed at OpenRouter's paid rate.
 
+### Fixed
+
+- Path Deviation (`roboflow_core/path_deviation_analytics@v1` and `@v2`) no longer fails with `RecursionError` once an object has been tracked for about 1000 frames. The Fréchet distance is now filled in iteratively instead of recursively, so it gives the same values without a stack frame per point of the path.
+
 ## `0.7.0`
 
 Bundled execution engine: `1.21.0`.
