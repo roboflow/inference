@@ -6,9 +6,12 @@ import json
 import os.path
 import re
 import stat
+import sys
 import tempfile
+import time
 import urllib.parse
 from contextvars import ContextVar
+from dataclasses import replace
 from datetime import datetime
 from functools import partial
 from typing import (
@@ -101,6 +104,7 @@ from inference_models.models.auto_loaders.model_cache_paths import (
 from inference_models.models.auto_loaders.models_registry import (
     INSTANCE_SEGMENTATION_TASK,
     OBJECT_DETECTION_TASK,
+    REGISTERED_DEFAULT_QUANTIZATION,
     model_implementation_exists,
     resolve_model_class,
 )
@@ -114,12 +118,14 @@ from inference_models.models.auto_loaders.presentation_utils import (
 )
 from inference_models.models.auto_loaders.ranking import rank_model_packages
 from inference_models.models.base.image_embeddings import ImageEmbeddingModel
+from inference_models.models.common.torch import reset_leaked_torch_default_dtype
 from inference_models.runtime_introspection.core import x_ray_runtime_environment
 from inference_models.utils.content_addressed_artifact_cache import (
     ContentAddressedArtifactCache,
 )
 from inference_models.utils.download import (
     FileHandle,
+    _ArtifactDownloadForbiddenError,
     download_files_to_directory,
     is_valid_md5_hash,
 )
@@ -129,6 +135,7 @@ from inference_models.utils.onnx_embeddings import (
     TRANSFORM_VERSION,
     embedding_definition,
 )
+from inference_models.utils.secure_gateway import validate_secure_gateway_url
 from inference_models.weights_providers import offline_registry
 from inference_models.weights_providers.core import get_model_from_provider
 from inference_models.weights_providers.entities import (
@@ -140,6 +147,9 @@ from inference_models.weights_providers.entities import (
     PackageSourceType,
     Quantization,
     RecommendedParameters,
+)
+from inference_models.weights_providers.local_trt_packages import (
+    find_local_trt_packages_installed_after,
 )
 from inference_models.weights_providers.offline_registry import (
     OfflineArtefactVerification,
@@ -158,6 +168,9 @@ MODEL_TYPES_TO_LOAD_FROM_CHECKPOINT = {
     "rfdetr-large",
     "rfdetr-xlarge",
     "rfdetr-2xlarge",
+    "rfdetr-atto",
+    "rfdetr-femto",
+    "rfdetr-pico",
     "rfdetr-seg-preview",
     "rfdetr-seg-nano",
     "rfdetr-seg-small",
@@ -241,6 +254,34 @@ def _resolve_effective_api_key(
     return api_key
 
 
+def _restrict_to_requested_package(
+    model_metadata: ModelMetadata, model_package_id: Optional[str]
+) -> Optional[ModelMetadata]:
+    if model_package_id is None:
+        return model_metadata
+    packages = [
+        package
+        for package in model_metadata.model_packages
+        if package.package_id == model_package_id
+    ]
+    if not packages:
+        return None
+    return replace(model_metadata, model_packages=packages)
+
+
+def _vllm_served_package_id(
+    model_metadata: ModelMetadata, allow_untrusted_packages: bool
+) -> str:
+    hf_packages = [
+        package
+        for package in model_metadata.model_packages
+        if package.backend is BackendType.HF
+        and (allow_untrusted_packages or package.trusted_source)
+    ]
+    selected = hf_packages or model_metadata.model_packages
+    return selected[0].package_id if selected else ""
+
+
 def _resolve_vllm_proxy_class(model_metadata: ModelMetadata) -> Optional[type]:
     """Return the vLLM proxy class registered for the model, if any."""
     if not model_implementation_exists(
@@ -301,7 +342,9 @@ def _credential_hash(api_key: Optional[str]) -> str:
     return hash_dict_content(content={"api_key": api_key})
 
 
-def _canonicalize_download_source(download_url: str) -> str:
+def _canonicalize_download_source(
+    download_url: str, *, additional_auth_params: Optional[Set[str]] = None
+) -> str:
     parsed_url = urllib.parse.urlparse(download_url)
     if not parsed_url.query:
         return download_url
@@ -312,10 +355,11 @@ def _canonicalize_download_source(download_url: str) -> str:
     query_param_names = {key.lower() for key, _ in query_params}
     if query_param_names.isdisjoint(SIGNED_DOWNLOAD_URL_MARKER_PARAMS):
         return download_url
+    # Keep existing persisted cache fingerprints stable. Refresh comparisons can
+    # additionally ignore the CDN signing key name without migrating manifests.
+    auth_params = SIGNED_DOWNLOAD_URL_AUTH_PARAMS | (additional_auth_params or set())
     content_params = sorted(
-        (key, value)
-        for key, value in query_params
-        if key.lower() not in SIGNED_DOWNLOAD_URL_AUTH_PARAMS
+        (key, value) for key, value in query_params if key.lower() not in auth_params
     )
     canonical_query = urllib.parse.urlencode(content_params)
     return urllib.parse.urlunparse(
@@ -798,8 +842,13 @@ def _md5_file(path: str) -> str:
 def _materialize_package_artifact_identities(
     package_dir: str,
     declarations: List[dict],
+    verified_blob_paths: Optional[Set[str]] = None,
 ) -> List[dict]:
+    """`verified_blob_paths` are shared blobs this process just downloaded and checked
+    against their MD5 hash; their second MD5 read is skipped, every other check stays.
+    """
     identities = []
+    verified_blobs = {os.path.realpath(path) for path in verified_blob_paths or ()}
     shared_blobs_dir = os.path.abspath(generate_shared_blobs_path())
     if any(
         declaration["storage"] == "shared_blob" for declaration in declarations
@@ -818,7 +867,10 @@ def _materialize_package_artifact_identities(
                 or os.path.islink(expected_blob)
                 or not os.path.isfile(expected_blob)
                 or os.path.realpath(package_path) != os.path.realpath(expected_blob)
-                or _md5_file(path=expected_blob) != md5_hash
+                or (
+                    os.path.realpath(expected_blob) not in verified_blobs
+                    and _md5_file(path=expected_blob) != md5_hash
+                )
             ):
                 raise CorruptedModelPackageError(
                     message=(
@@ -1645,7 +1697,8 @@ class AutoModel:
                 package selection and download issues. Default: False.
 
             model_download_file_lock_acquire_timeout: Timeout in seconds for acquiring
-                file locks during concurrent downloads. Default: FILE_LOCK_ACQUIRE_TIMEOUT (20).
+                file locks during concurrent downloads. Default:
+                FILE_LOCK_ACQUIRE_TIMEOUT (600).
 
             allow_untrusted_packages: Allow loading model packages with custom code that
                 haven't been verified. **Security risk** - only enable for trusted sources.
@@ -1723,9 +1776,11 @@ class AutoModel:
                 to honour the `DISABLED_INFERENCE_MODELS_BACKENDS` environment variable.
 
             allow_vllm_proxy: When True and `VLLM_PROXY_ENABLED` is set, models with a
-                registered vLLM proxy are served through it. The model metadata is then
-                fetched before the auto-resolution cache is consulted. Forwarded to
-                dependency models. Default: False.
+                registered vLLM proxy are served through it. The auto-resolution cache
+                is consulted first, under a key distinct from non-proxy loads, so a
+                locally loaded model never shadows the proxy; models actually served
+                through the proxy are not written to it. Forwarded to dependency
+                models. Default: False.
 
             **kwargs: Additional model-specific parameters passed to the model's
                 `from_pretrained()` method. Varies by model type. For image embeddings,
@@ -1904,37 +1959,9 @@ class AutoModel:
             # that still may end up with ambiguous behavior - probably the solution would be
             # to require prefix like file://... to denote the intent of loading model from local
             # drive?
-            prefetched_model_metadata: Optional[ModelMetadata] = None
-            if allow_vllm_proxy and configuration.VLLM_PROXY_ENABLED:
+            vllm_proxy_requested = allow_vllm_proxy and configuration.VLLM_PROXY_ENABLED
+            if vllm_proxy_requested:
                 configuration.validate_vllm_proxy_settings()
-                try:
-                    prefetched_model_metadata = get_model_from_provider(
-                        provider=weights_provider,
-                        model_id=model_id_or_path,
-                        api_key=api_key,
-                        weights_provider_extra_query_params=weights_provider_extra_query_params,
-                        weights_provider_extra_headers=weights_provider_extra_headers,
-                    )
-                except (
-                    UnauthorizedModelAccessError,
-                    ForbiddenModelAccessError,
-                ) as error:
-                    model_access_manager.on_model_access_forbidden(
-                        model_id=model_id_or_path, api_key=api_key
-                    )
-                    raise error
-                vllm_proxy_class = _resolve_vllm_proxy_class(
-                    model_metadata=prefetched_model_metadata
-                )
-                if vllm_proxy_class is not None:
-                    return vllm_proxy_class.from_model_metadata(
-                        model_id=model_id_or_path,
-                        metadata=prefetched_model_metadata,
-                        api_key=api_key,
-                        weights_provider_extra_headers=weights_provider_extra_headers,
-                        allow_untrusted_packages=allow_untrusted_packages,
-                        **model_init_kwargs,
-                    )
             dependency_models_params = dependency_models_params or {}
             if forwarded_kwargs is None:
                 forwarded_kwargs = (
@@ -1999,6 +2026,7 @@ class AutoModel:
                     "weights_provider_extra_query_params": weights_provider_extra_query_params,
                     "weights_provider_extra_headers": weights_provider_extra_headers,
                     "api_key": api_key,
+                    **({"vllm_proxy_requested": True} if vllm_proxy_requested else {}),
                 }
             )
             model_from_access_manager = model_access_manager.retrieve_model_instance(
@@ -2045,21 +2073,20 @@ class AutoModel:
                     point_model_directory=point_model_directory,
                     content_addressed_artifact_cache=content_addressed_artifact_cache,
                     allow_vllm_proxy=allow_vllm_proxy,
+                    requested_quantization=quantization,
+                    requested_model_package_id=model_package_id,
                 )
 
             warm_up_metadata: Optional[ModelMetadata] = None
             if OFFLINE_MODE_WARM_UP and weights_provider == "roboflow":
                 try:
-                    if prefetched_model_metadata is not None:
-                        warm_up_metadata = prefetched_model_metadata
-                    else:
-                        warm_up_metadata = get_model_from_provider(
-                            provider=weights_provider,
-                            model_id=model_id_or_path,
-                            api_key=api_key,
-                            weights_provider_extra_query_params=weights_provider_extra_query_params,
-                            weights_provider_extra_headers=weights_provider_extra_headers,
-                        )
+                    warm_up_metadata = get_model_from_provider(
+                        provider=weights_provider,
+                        model_id=model_id_or_path,
+                        api_key=api_key,
+                        weights_provider_extra_query_params=weights_provider_extra_query_params,
+                        weights_provider_extra_headers=weights_provider_extra_headers,
+                    )
                 except Exception as error:
                     LOGGER.warning(
                         "Warm-up metadata pre-fetch failed for %s (%s); the "
@@ -2088,8 +2115,6 @@ class AutoModel:
             try:
                 if warm_up_metadata is not None:
                     model_metadata = warm_up_metadata
-                elif prefetched_model_metadata is not None:
-                    model_metadata = prefetched_model_metadata
                 else:
                     model_metadata = get_model_from_provider(
                         provider=weights_provider,
@@ -2177,6 +2202,37 @@ class AutoModel:
                     required_capabilities,
                     output_type=model_init_kwargs.get("output_type", "feature_vector"),
                 )
+            if vllm_proxy_requested:
+                vllm_proxy_class = _resolve_vllm_proxy_class(
+                    model_metadata=model_metadata
+                )
+                vllm_metadata = _restrict_to_requested_package(
+                    model_metadata=model_metadata,
+                    model_package_id=model_package_id,
+                )
+                if vllm_proxy_class is not None and vllm_metadata is not None:
+                    vllm_proxy = vllm_proxy_class.from_model_metadata(
+                        model_id=model_id_or_path,
+                        metadata=vllm_metadata,
+                        api_key=api_key,
+                        weights_provider_extra_headers=weights_provider_extra_headers,
+                        allow_untrusted_packages=allow_untrusted_packages,
+                        model_package_id=model_package_id,
+                        **model_init_kwargs,
+                    )
+                    model_access_manager.on_model_loaded(
+                        model=vllm_proxy,
+                        access_identifiers=AccessIdentifiers(
+                            model_id=model_metadata.model_id,
+                            package_id=_vllm_served_package_id(
+                                model_metadata=vllm_metadata,
+                                allow_untrusted_packages=allow_untrusted_packages,
+                            ),
+                            api_key=api_key,
+                        ),
+                        model_storage_path="",
+                    )
+                    return vllm_proxy
             matching_model_packages = negotiate_model_packages(
                 model_architecture=model_metadata.model_architecture,
                 task_type=model_metadata.task_type,
@@ -2192,6 +2248,9 @@ class AutoModel:
                 nms_fusion_preferences=nms_fusion_preferences,
                 verbose=verbose,
                 required_capabilities=required_capabilities,
+                model_default_quantization=REGISTERED_DEFAULT_QUANTIZATION.get(
+                    (model_metadata.model_architecture, model_metadata.task_type)
+                ),
             )
             model_dependencies_instances = {}
             model_dependencies_directories = {}
@@ -2273,7 +2332,18 @@ class AutoModel:
                 if point_model_directory:
                     point_model_directory(model_dir)
 
+            refresh_model_package = None
+            if weights_provider == "roboflow" and not OFFLINE_MODE:
+                refresh_model_package = partial(
+                    _refresh_roboflow_model_package,
+                    model_metadata=model_metadata,
+                    api_key=api_key,
+                    weights_provider_extra_query_params=weights_provider_extra_query_params,
+                    weights_provider_extra_headers=weights_provider_extra_headers,
+                )
+
             model = attempt_loading_matching_model_packages(
+                refresh_model_package=refresh_model_package,
                 model_id=model_metadata.model_id,
                 requested_model_id=model_id_or_path,
                 model_architecture=model_metadata.model_architecture,
@@ -2325,6 +2395,28 @@ class AutoModel:
             task_type=task_type,
             backend_type=backend,
         )
+
+
+def _find_local_trt_packages_newer_than_cache_entry(
+    cache_entry: AutoResolutionCacheEntry,
+) -> List[str]:
+    model_ids = {
+        cache_entry.model_id,
+        cache_entry.canonical_model_id,
+        cache_entry.cache_model_id,
+    }
+    entry_timestamp = cache_entry.created_at.timestamp()
+    results = set()
+    for model_id in model_ids:
+        if not model_id:
+            continue
+        results.update(
+            find_local_trt_packages_installed_after(
+                model_id=model_id,
+                timestamp=entry_timestamp,
+            )
+        )
+    return sorted(results)
 
 
 def _verified_auto_cache_package_dir(
@@ -2436,6 +2528,10 @@ def attempt_loading_model_with_auto_load_cache(
     *,
     preloaded_model_dependencies: Optional[Dict[str, SuppliedDependency]] = None,
     allow_vllm_proxy: bool = False,
+    requested_quantization: Optional[
+        Union[str, Quantization, List[Union[str, Quantization]]]
+    ] = None,
+    requested_model_package_id: Optional[str] = None,
 ) -> Optional[AnyModel]:
     if not use_auto_resolution_cache:
         return None
@@ -2477,6 +2573,22 @@ def attempt_loading_model_with_auto_load_cache(
     if cache_entry.backend_type is None:
         invalidate_cache_entry("cached package backend is missing")
         return None
+    if allow_untrusted_packages:
+        # Local TRT packages are only discovered during full resolution, so an
+        # entry created before a package was installed would hide that package
+        # until the entry expires. Skip the entry and let the resolution run -
+        # its result replaces the entry.
+        newer_local_trt_packages = _find_local_trt_packages_newer_than_cache_entry(
+            cache_entry=cache_entry
+        )
+        if newer_local_trt_packages:
+            LOGGER.info(
+                "Ignoring auto-load cache entry for model %s - local TRT "
+                "package(s) %s were installed after the entry was created.",
+                model_name_or_path,
+                newer_local_trt_packages,
+            )
+            return None
     if not allow_untrusted_packages and cache_entry.trusted_source is not True:
         verbose_info(
             message=(
@@ -2505,16 +2617,15 @@ def attempt_loading_model_with_auto_load_cache(
         return None
     try:
         model_dependencies = cache_entry.model_dependencies or []
-        if model_dependencies and not allow_loading_dependency_models:
+        if (
+            _has_unsupplied_dependency(model_dependencies, preloaded_model_dependencies)
+            and not allow_loading_dependency_models
+        ):
             LOGGER.warning(
                 "Ignoring auto-load cache entry for %s because dependency "
                 "loading is disabled for this request.",
                 model_name_or_path,
             )
-        if (
-            _has_unsupplied_dependency(model_dependencies, preloaded_model_dependencies)
-            and not allow_loading_dependency_models
-        ):
             return None
         package_config = parse_model_config(
             config_path=os.path.join(
@@ -2522,6 +2633,22 @@ def attempt_loading_model_with_auto_load_cache(
                 MODEL_CONFIG_FILE_NAME,
             )
         )
+        model_default_quantization = REGISTERED_DEFAULT_QUANTIZATION.get(
+            (cache_entry.model_architecture, cache_entry.task_type)
+        )
+        if (
+            model_default_quantization is not None
+            and requested_quantization is None
+            and requested_model_package_id is None
+            and package_config.quantization != model_default_quantization.value
+        ):
+            # Entries resolved before the model registered its default may point
+            # at another precision; negotiate again instead of serving them.
+            invalidate_cache_entry(
+                f"cached package quantization {package_config.quantization} does "
+                f"not match the model's {model_default_quantization.value} default"
+            )
+            return None
         expected_dependency_paths = _expected_dependency_package_paths(
             model_dependencies=model_dependencies,
             identities=package_config.dependency_package_paths,
@@ -2863,6 +2990,91 @@ def _prepare_library_model_init_kwargs(
     return {**model_init_kwargs, "local_files_only": True}
 
 
+def _canonicalize_artifact_refresh_source(download_url: str) -> str:
+    """Compare signing credentials inside the configured gateway envelope only."""
+    gateway_prefix = None
+    if configuration.SECURE_GATEWAY:
+        gateway_base = validate_secure_gateway_url(configuration.SECURE_GATEWAY)
+        prefix = f"{gateway_base}/proxy?url="
+        if download_url.startswith(prefix):
+            parsed_url = urllib.parse.urlsplit(download_url)
+            query = urllib.parse.parse_qsl(parsed_url.query, keep_blank_values=True)
+            # The provider emits exactly one encoded URL. Ambiguous or extended
+            # envelopes retain their full identity instead of being unwrapped.
+            if len(query) == 1 and query[0][0] == "url" and not parsed_url.fragment:
+                gateway_prefix = prefix
+                download_url = query[0][1]
+
+    source = _canonicalize_download_source(
+        download_url, additional_auth_params={"keyname"}
+    )
+    if gateway_prefix is not None:
+        source = gateway_prefix + urllib.parse.quote(source, safe="~()*!'")
+
+    return source
+
+
+def _refresh_roboflow_model_package(
+    model_package: ModelPackageMetadata,
+    *,
+    model_metadata: ModelMetadata,
+    api_key: Optional[str],
+    weights_provider_extra_query_params: Optional[dict],
+    weights_provider_extra_headers: Optional[dict],
+) -> ModelPackageMetadata:
+    """Refresh transport credentials without renegotiating package identity."""
+    refreshed = get_model_from_provider(
+        provider="roboflow",
+        model_id=model_metadata.model_id,
+        api_key=api_key,
+        weights_provider_extra_query_params=weights_provider_extra_query_params,
+        weights_provider_extra_headers=weights_provider_extra_headers,
+    )
+    candidates = [
+        package
+        for package in refreshed.model_packages
+        if package.package_id == model_package.package_id
+    ]
+
+    def _identity(package: ModelPackageMetadata) -> ModelPackageMetadata:
+        artifacts = [
+            (
+                replace(
+                    artifact,
+                    download_url=_canonicalize_artifact_refresh_source(
+                        artifact.download_url
+                    ),
+                )
+                if isinstance(artifact, FileDownloadSpecs)
+                else artifact
+            )
+            for artifact in package.package_artefacts
+        ]
+        package_identity = replace(
+            package,
+            package_artefacts=sorted(artifacts, key=lambda item: item.file_handle),
+        )
+        return package_identity
+
+    # Keep the complete negotiated contract, including constructor recommendations,
+    # fixed during recovery; metadata changes require a fresh model load.
+    if (
+        replace(refreshed, model_packages=[])
+        != replace(model_metadata, model_packages=[])
+        or len(candidates) != 1
+        or _identity(candidates[0]) != _identity(model_package)
+    ):
+        raise CorruptedModelPackageError(
+            message=(
+                "Refreshed metadata changed the selected model or package contract. "
+                "Refusing to retry the download with different metadata."
+            ),
+            help_url="https://inference-models.roboflow.com/errors/model-loading/#corruptedmodelpackageerror",
+        )
+
+    return candidates[0]
+
+
 def attempt_loading_matching_model_packages(
     model_id: str,
     model_architecture: ModelArchitecture,
@@ -2886,7 +3098,40 @@ def attempt_loading_matching_model_packages(
     point_model_directory: Optional[Callable[[str], None]] = None,
     requested_model_id: Optional[str] = None,
     content_addressed_artifact_cache: Optional[ContentAddressedArtifactCache] = None,
+    refresh_model_package: Optional[
+        Callable[[ModelPackageMetadata], ModelPackageMetadata]
+    ] = None,
 ) -> AnyModel:
+    """Load the first usable negotiated package.
+
+    Args:
+        model_id: Canonical model identity returned by the provider.
+        model_architecture: Architecture used to resolve the model class.
+        task_type: Task supported by the selected model.
+        matching_model_packages: Negotiated packages in loading preference order.
+        model_init_kwargs: Arguments forwarded to the model constructor.
+        model_access_manager: Authority for model access and storage callbacks.
+        auto_resolution_cache: Cache receiving successful model resolutions.
+        auto_negotiation_hash: Key identifying the current loading parameters.
+        api_key: Effective credential used for cache attribution.
+        model_dependencies: Dependency declarations from model metadata.
+        model_dependencies_instances: Already loaded dependency instances.
+        model_dependencies_directories: Verified storage paths for dependencies.
+        recommended_parameters: Model-level recommendations used as a fallback.
+        max_package_loading_attempts: Maximum number of candidate packages to try.
+        model_download_file_lock_acquire_timeout: Timeout for package and artifact locks.
+        verbose: Whether to display loading progress.
+        verify_hash_while_download: Whether to verify downloaded artifact digests.
+        download_files_without_hash: Whether unhashed remote artifacts are permitted.
+        use_auto_resolution_cache: Whether to record a successful resolution.
+        point_model_directory: Optional callback receiving the loaded package directory.
+        requested_model_id: Original model identifier, including an alias if supplied.
+        content_addressed_artifact_cache: Optional shared cache for verified blobs.
+        refresh_model_package: Internal callback to refresh artifact URLs once after a 403.
+
+    Returns:
+        Loaded model instance.
+    """
     if requested_model_id is None:
         requested_model_id = model_id
     if max_package_loading_attempts is not None:
@@ -2898,6 +3143,7 @@ def attempt_loading_matching_model_packages(
             help_url="https://inference-models.roboflow.com/errors/package-negotiation/#nomodelpackagesavailableerror",
         )
     failed_load_attempts: List[Tuple[str, Exception]] = []
+    error_in_flight = sys.exc_info()[1]
     for idx, model_package in enumerate(matching_model_packages):
         access_identifiers = AccessIdentifiers(
             model_id=model_id,
@@ -2910,6 +3156,7 @@ def attempt_loading_matching_model_packages(
         )
         try:
             model, model_package_cache_dir = initialize_model(
+                refresh_model_package=refresh_model_package,
                 model_id=model_id,
                 requested_model_id=requested_model_id,
                 model_architecture=model_architecture,
@@ -2975,6 +3222,7 @@ def attempt_loading_matching_model_packages(
                     next_backend,
                     model_id,
                 )
+            _drop_tracebacks(error, keep=error_in_flight)
             failed_load_attempts.append((model_package.package_id, error))
 
     summary_of_errors = "\n".join(
@@ -2992,6 +3240,28 @@ def attempt_loading_matching_model_packages(
         help_url="https://inference-models.roboflow.com/errors/model-loading/#modelpackagealternativesexhaustederror",
         alternatives_errors=[summary[1] for summary in failed_load_attempts],
     )
+
+
+def _drop_tracebacks(error: BaseException, *, keep: Optional[BaseException]) -> None:
+    """Detach the tracebacks of a failed package load from the error and its causes.
+
+    The frames of a failed load hold the partly built model, and on a GPU its
+    tensors. The error stays in the final error for its message and for callers
+    that check its type, so its frames would keep that memory in use. The chain
+    stops at ``keep``, the exception that a caller was handling before the load.
+    """
+    pending = [error]
+    seen: Set[int] = set()
+    while pending:
+        current = pending.pop()
+        if current is keep or id(current) in seen:
+            continue
+
+        seen.add(id(current))
+        current.__traceback__ = None
+        for linked in (current.__cause__, current.__context__):
+            if linked is not None:
+                pending.append(linked)
 
 
 def _validate_existing_cache_package_attribution(
@@ -3116,7 +3386,40 @@ def initialize_model(
     requested_model_id: Optional[str] = None,
     api_key: Optional[str] = None,
     content_addressed_artifact_cache: Optional[ContentAddressedArtifactCache] = None,
+    refresh_model_package: Optional[
+        Callable[[ModelPackageMetadata], ModelPackageMetadata]
+    ] = None,
 ) -> Tuple[AnyModel, str]:
+    """Materialize and initialize a selected model package.
+
+    Args:
+        model_id: Canonical model identity returned by the provider.
+        model_architecture: Architecture used to resolve the model class.
+        task_type: Task supported by the selected model.
+        model_package: Selected package whose identity has already been negotiated.
+        model_init_kwargs: Arguments forwarded to the model constructor.
+        auto_resolution_cache: Cache receiving successful model resolutions.
+        auto_negotiation_hash: Key identifying the current loading parameters.
+        model_dependencies: Dependency declarations from model metadata.
+        model_dependencies_instances: Already loaded dependency instances.
+        model_dependencies_directories: Verified storage paths for dependencies.
+        recommended_parameters: Model-level recommendations used as a fallback.
+        model_download_file_lock_acquire_timeout: Timeout for package and artifact locks.
+        verify_hash_while_download: Whether to verify downloaded artifact digests.
+        download_files_without_hash: Whether unhashed remote artifacts are permitted.
+        on_file_created: Optional callback for new cache files.
+        on_file_renamed: Optional callback for atomically promoted files.
+        on_symlink_created: Optional callback for new artifact and dependency links.
+        on_symlink_deleted: Optional callback for removed cache links.
+        use_auto_resolution_cache: Whether to record a successful resolution.
+        requested_model_id: Original model identifier, including an alias if supplied.
+        api_key: Effective credential used for cache attribution.
+        content_addressed_artifact_cache: Optional shared cache for verified blobs.
+        refresh_model_package: Internal callback to refresh artifact URLs once after a 403.
+
+    Returns:
+        Loaded model and its package cache directory.
+    """
     if not isinstance(model_id, str) or not model_id.strip():
         raise CorruptedModelPackageError(
             message="Cannot initialize a model without a canonical model identity.",
@@ -3244,6 +3547,7 @@ def initialize_model(
             )
             try:
                 return initialize_model(
+                    refresh_model_package=refresh_model_package,
                     model_id=model_id,
                     model_architecture=model_architecture,
                     task_type=task_type,
@@ -3289,6 +3593,7 @@ def initialize_model(
                 f"us to solve the problem.",
                 help_url="https://inference-models.roboflow.com/errors/model-loading/#corruptedmodelpackageerror",
             )
+    verified_shared_blobs: Set[str] = set()
     if model_package.package_source == PackageSourceType.LOCAL_CACHE:
         model_package_cache_dir = resolve_existing_model_package_cache_path(
             model_id=cache_model_id,
@@ -3339,35 +3644,59 @@ def initialize_model(
             declarations=package_artifact_declarations,
         )
         os.makedirs(model_package_cache_dir, exist_ok=True)
-        files_specs = [
-            (artefact.file_handle, artefact.download_url, artefact.md5_hash)
-            for artefact in model_package.package_artefacts
-            if isinstance(artefact, FileDownloadSpecs)
-        ]
-        file_specs_with_hash = [spec for spec in files_specs if spec[2] is not None]
-        file_specs_without_hash = [spec for spec in files_specs if spec[2] is None]
-        shared_blobs_dir = generate_shared_blobs_path()
-        shared_files_mapping = download_files_to_directory(
-            target_dir=shared_blobs_dir,
-            files_specs=file_specs_with_hash,
-            file_lock_acquire_timeout=model_download_file_lock_acquire_timeout,
-            verify_hash_while_download=verify_hash_while_download,
-            download_files_without_hash=download_files_without_hash,
-            content_addressed_artifact_cache=content_addressed_artifact_cache,
-            name_after="md5_hash",
-            on_file_created=on_file_created,
-            on_file_renamed=on_file_renamed,
-        )
-        model_specific_files_mapping = download_files_to_directory(
-            target_dir=model_package_cache_dir,
-            files_specs=file_specs_without_hash,
-            file_lock_acquire_timeout=model_download_file_lock_acquire_timeout,
-            verify_hash_while_download=verify_hash_while_download,
-            download_files_without_hash=download_files_without_hash,
-            content_addressed_artifact_cache=content_addressed_artifact_cache,
-            on_file_created=on_file_created,
-            on_file_renamed=on_file_renamed,
-        )
+        # The downloader joins all workers and removes partial files before
+        # raising. Keep recovery inside the package lock and outside its worker
+        # pools so simultaneous range/file failures share one refresh budget.
+        for download_attempt in range(2):
+            try:
+                files_specs = [
+                    (artefact.file_handle, artefact.download_url, artefact.md5_hash)
+                    for artefact in model_package.package_artefacts
+                    if isinstance(artefact, FileDownloadSpecs)
+                ]
+                file_specs_with_hash = [
+                    spec for spec in files_specs if spec[2] is not None
+                ]
+                file_specs_without_hash = [
+                    spec for spec in files_specs if spec[2] is None
+                ]
+                shared_blobs_dir = generate_shared_blobs_path()
+                shared_files_mapping = download_files_to_directory(
+                    target_dir=shared_blobs_dir,
+                    files_specs=file_specs_with_hash,
+                    file_lock_acquire_timeout=model_download_file_lock_acquire_timeout,
+                    verify_hash_while_download=verify_hash_while_download,
+                    download_files_without_hash=download_files_without_hash,
+                    content_addressed_artifact_cache=content_addressed_artifact_cache,
+                    name_after="md5_hash",
+                    on_file_created=on_file_created,
+                    on_file_renamed=on_file_renamed,
+                    on_file_verified=verified_shared_blobs.add,
+                )
+                model_specific_files_mapping = download_files_to_directory(
+                    target_dir=model_package_cache_dir,
+                    files_specs=file_specs_without_hash,
+                    file_lock_acquire_timeout=model_download_file_lock_acquire_timeout,
+                    verify_hash_while_download=verify_hash_while_download,
+                    download_files_without_hash=download_files_without_hash,
+                    content_addressed_artifact_cache=content_addressed_artifact_cache,
+                    on_file_created=on_file_created,
+                    on_file_renamed=on_file_renamed,
+                )
+                break
+            except _ArtifactDownloadForbiddenError as error:
+                if download_attempt or refresh_model_package is None:
+                    raise
+
+                LOGGER.warning(
+                    "Artifact download recovery attempt 1/1 for model %s, "
+                    "package %s: %s; refreshing metadata before retrying.",
+                    model_id,
+                    model_package.package_id,
+                    error,
+                )
+                time.sleep(1.0)
+                model_package = refresh_model_package(model_package)
         symlinks_mapping = create_symlinks_to_shared_blobs(
             model_dir=model_package_cache_dir,
             shared_files_mapping=shared_files_mapping,
@@ -3380,6 +3709,7 @@ def initialize_model(
         package_artifact_identities = _materialize_package_artifact_identities(
             package_dir=model_package_cache_dir,
             declarations=package_artifact_declarations,
+            verified_blob_paths=verified_shared_blobs,
         )
     config_path = os.path.join(model_package_cache_dir, MODEL_CONFIG_FILE_NAME)
     resolved_files = set(shared_files_mapping.values())
@@ -4341,6 +4671,8 @@ def load_model_with_capabilities(model_class, model_path, **kwargs):
             "PyTorch or Hugging Face classifier package for the same model version."
         )
     model = model_class.from_pretrained(model_path, **kwargs)
+    reset_leaked_torch_default_dtype(model_name_or_path=model_path)
+
     return prepare_required_capabilities(
         model,
         kwargs.get("required_capabilities"),

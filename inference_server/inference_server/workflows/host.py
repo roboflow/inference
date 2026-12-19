@@ -186,6 +186,25 @@ def build_workflows_configuration() -> WorkflowsConfiguration:
             allow_postgresql_sink_to_non_global_addresses=get_boolean_from_env(
                 "ALLOW_POSTGRESQL_WORKFLOWS_SINK_TO_NON_GLOBAL_ADDRESSES", default=True
             ),
+            # Rollout switch for the Databricks block: explicit value wins,
+            # otherwise off on the hosted platform and on elsewhere.
+            databricks_sql_image_source_enabled=get_boolean_from_env(
+                "DATABRICKS_SQL_IMAGE_SOURCE_ENABLED",
+                default=not (configuration.GCP_SERVERLESS or configuration.LAMBDA),
+            ),
+            allow_databricks_source_to_non_global_addresses=get_boolean_from_env(
+                "ALLOW_DATABRICKS_WORKFLOWS_SOURCE_TO_NON_GLOBAL_ADDRESSES",
+                default=False,
+            ),
+            databricks_sql_image_source_max_run_bytes=get_integer_from_env(
+                "DATABRICKS_SQL_IMAGE_SOURCE_MAX_RUN_BYTES", default=1024 * 1024 * 1024
+            ),
+            databricks_sql_image_source_max_image_bytes=get_integer_from_env(
+                "DATABRICKS_SQL_IMAGE_SOURCE_MAX_IMAGE_BYTES", default=32 * 1024 * 1024
+            ),
+            databricks_sql_image_source_max_image_pixels=get_integer_from_env(
+                "DATABRICKS_SQL_IMAGE_SOURCE_MAX_IMAGE_PIXELS", default=25_000_000
+            ),
             postgresql_sink_blacklisted_addresses=_optional_address_set(
                 os.environ.get("POSTGRESQL_WORKFLOWS_SINK_BLACKLISTED_ADDRESSES")
             ),
@@ -454,6 +473,7 @@ import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 from roboflow_workflows.errors import (  # noqa: E402
     ClientCausedStepExecutionError,
+    ModelDiscontinuationError,
     RuntimeLimitsCausedStepExecutionError,
     WorkflowDefinitionError,
     WorkflowImageLoadError,
@@ -480,6 +500,7 @@ from roboflow_workflows.utils.image_encoding import (  # noqa: E402
     convert_gray_image_to_bgr,
     decode_encoded_image_bytes,
 )
+
 from inference_model_manager.pipelines import InvalidPipelineIdError  # noqa: E402
 from inference_models.errors import (  # noqa: E402
     ModelNotFoundError,
@@ -495,6 +516,10 @@ from inference_server.framework.input_parsers.url_fetch import (  # noqa: E402
     URL_FETCH_TIMEOUT_S,
 )
 from inference_server.framework.model_stat import _TtlLruCache  # noqa: E402
+from inference_server.hosted.assume_identity import (  # noqa: E402
+    ENFORCE_CREDITS_VERIFICATION_HEADER,
+)
+from inference_server.hosted.common import service_secret_is_valid  # noqa: E402
 from inference_server.legacy import bridge as legacy_bridge  # noqa: E402
 from inference_server.legacy.bridge import LoopBridge  # noqa: E402
 from inference_server.legacy.errors import (  # noqa: E402
@@ -508,7 +533,9 @@ from inference_server.legacy.errors import (  # noqa: E402
 )
 from inference_server.legacy.telemetry_recording import record_telemetry  # noqa: E402
 from inference_server.platform_http import (  # noqa: E402
+    API_PROXY_REQUEST_TIMEOUT_S,
     API_REQUEST_TIMEOUT_S,
+    CLIENT_TIMEOUT_HEADER,
     _add_params_to_url,
     _platform_request,
 )
@@ -517,6 +544,7 @@ from inference_server.workflows.errors import (  # noqa: E402
     MalformedRoboflowAPIResponseError,
     ModelDeploymentNotSupportedError,
     PaymentRequiredError,
+    RoboflowAPIRateLimitedError,
     RoboflowAPIUsagePausedError,
     WorkspaceLoadError,
 )
@@ -551,15 +579,6 @@ def _redact_api_key(value: str) -> str:
         return f"api_key={key[:2]}***{key[-2:]}"
 
     return _API_KEY_PATTERN.sub(_replace, value)
-
-
-def _add_params_to_url(url: str, params: List[Tuple[str, str]]) -> str:
-    if not params:
-        return url
-    query = "&".join(
-        f"{name}={urllib.parse.quote_plus(value)}" for name, value in params
-    )
-    return f"{url}?{query}"
 
 
 def _is_successful(response: requests.Response) -> bool:
@@ -640,6 +659,11 @@ _PLATFORM_API_ERRORS: Dict[int, Tuple[type, str]] = {
         "Roboflow API usage is paused. Please contact your workspace administrator "
         "to re-enable api keys.",
     ),
+    429: (
+        RoboflowAPIRateLimitedError,
+        "Roboflow API rate limit or usage limit reached for this workspace. "
+        "Retry later or verify your workspace billing page.",
+    ),
 }
 
 
@@ -650,13 +674,21 @@ _WORKFLOW_FETCH_FAILURE_MESSAGES = {
 }
 
 
+def _without_url_credentials(url: str) -> str:
+    return _SERVICE_SECRET_PATTERN.sub("service_secret=***", _redact_api_key(url))
+
+
 def _api_key_safe_raise_for_status(response: requests.Response) -> None:
     if response.status_code < 400:
         return None
-    response.url = _SERVICE_SECRET_PATTERN.sub(
-        "service_secret=***", _redact_api_key(response.url)
-    )
+    url = _without_url_credentials(response.url)
+    decoded = urllib.parse.unquote(url)
+    response.url = url if decoded == url else _without_url_credentials(decoded)
     response.raise_for_status()
+
+
+class RoboflowAPIImageUploadUncertainError(RoboflowAPIRequestError):
+    pass
 
 
 def _translate_platform_api_errors(
@@ -730,14 +762,19 @@ def _records_api_call(function_name: str) -> Callable:
     return decorator
 
 
+def _is_api_proxy_endpoint(endpoint: str) -> bool:
+    normalized_endpoint = endpoint.strip("/")
+    is_api_proxy_endpoint = any(
+        normalized_endpoint == prefix or normalized_endpoint.startswith(f"{prefix}/")
+        for prefix in _API_PROXY_ENDPOINT_PREFIXES
+    )
+    return is_api_proxy_endpoint
+
+
 def _api_base_url_for_endpoint(endpoint: str) -> str:
     """Return the platform base URL serving ``endpoint``, proxy prefixes included."""
-    normalized_endpoint = endpoint.strip("/")
-    for prefix in _API_PROXY_ENDPOINT_PREFIXES:
-        if normalized_endpoint == prefix or normalized_endpoint.startswith(
-            f"{prefix}/"
-        ):
-            return configuration.API_PROXY_BASE_URL
+    if _is_api_proxy_endpoint(endpoint):
+        return configuration.API_PROXY_BASE_URL
 
     return configuration.API_BASE_URL
 
@@ -776,6 +813,28 @@ class ServerRoboflowPlatformClient:
         params: Optional[List[Tuple[str, str]]] = None,
         http_errors_handlers: Optional[HttpErrorHandlers] = None,
     ) -> dict:
+        """Make a JSON POST request to the Roboflow API.
+
+        The OCR proxy retries HTTP 502, 503, and 504 up to three total attempts,
+        waiting one and then two seconds. Other endpoints make one attempt.
+        An attempt on an API proxy endpoint (``apiproxy/...``, ``api-proxy/...``)
+        waits ``ROBOFLOW_API_PROXY_REQUEST_TIMEOUT`` seconds and sends that wait
+        in ``X-Roboflow-Client-Timeout``; any other one waits
+        ``ROBOFLOW_API_REQUEST_TIMEOUT``.
+
+        Args:
+            endpoint: API endpoint path.
+            api_key: Roboflow API key.
+            payload: JSON payload.
+            params: Additional URL parameters.
+            http_errors_handlers: Optional custom HTTP error handlers by status code.
+
+        Returns:
+            dict: The decoded JSON response.
+
+        Raises:
+            RoboflowAPIRequestError: If the request fails.
+        """
         _refuse_when_offline(operation="make API requests")
         url_params: List[Tuple[str, str]] = []
         if api_key and api_key != "local":
@@ -787,14 +846,38 @@ class ServerRoboflowPlatformClient:
             url=f"{base_url.rstrip('/')}/{endpoint.strip('/')}",
             params=url_params,
         )
-        try:
-            response = _platform_request(
-                "post",
-                self.wrap_url(url),
-                json=payload,
-                headers=self.build_api_headers(),
-                timeout=API_REQUEST_TIMEOUT_S,
+        wrapped_url = self.wrap_url(url)
+        is_api_proxy_endpoint = _is_api_proxy_endpoint(endpoint)
+        timeout = (
+            API_PROXY_REQUEST_TIMEOUT_S
+            if is_api_proxy_endpoint
+            else API_REQUEST_TIMEOUT_S
+        )
+        headers = self.build_api_headers(
+            explicit_headers=(
+                {CLIENT_TIMEOUT_HEADER: f"{timeout:g}"}
+                if is_api_proxy_endpoint
+                else None
             )
+        )
+        try:
+            for attempt in range(3):
+                response = _platform_request(
+                    "post",
+                    wrapped_url,
+                    json=payload,
+                    headers=headers,
+                    timeout=timeout,
+                )
+                if (
+                    endpoint.strip("/") != "apiproxy/google_vision_ocr"
+                    or response.status_code not in (502, 503, 504)
+                    or attempt == 2
+                ):
+                    break
+
+                response.close()
+                time.sleep(attempt + 1)
         except LegacyHTTPError as error:
             if error.status_code == 504:
                 raise RoboflowAPITimeoutError(
@@ -823,13 +906,16 @@ class ServerRoboflowPlatformClient:
         countinference: Optional[bool] = None,
         service_secret: Optional[str] = None,
     ) -> Optional[Dict[str, str]]:
-        if configuration.ROBOFLOW_INTERNAL_SERVICE_SECRET:
-            return self.build_api_headers(
-                explicit_headers={
-                    "X-Roboflow-Internal-Service-Secret": configuration.ROBOFLOW_INTERNAL_SERVICE_SECRET
-                }
-            )
-        return self.build_api_headers()
+        headers = {}
+        if configuration.ENFORCE_CREDITS_VERIFICATION and not (
+            countinference is False and service_secret_is_valid(service_secret)
+        ):
+            headers[ENFORCE_CREDITS_VERIFICATION_HEADER] = "true"
+        weights_provider_headers = platform_http.build_platform_service_headers(
+            explicit_headers=headers
+        )
+
+        return weights_provider_headers
 
     def wrap_url(self, url: str) -> str:
         return platform_http.wrap_url(url)
@@ -846,6 +932,29 @@ class ServerRoboflowPlatformClient:
             timeout=API_REQUEST_TIMEOUT_S,
             **platform_http.tls_verification_options(),
             **kwargs,
+        )
+        _api_key_safe_raise_for_status(response=response)
+        return response
+
+    def _post_to_api_with_retries(
+        self,
+        url: str,
+        failed_attempts: List[Exception],
+        headers: Optional[Dict[str, Any]] = None,
+        **kwargs: Any,
+    ) -> requests.Response:
+        def send() -> requests.Response:
+            try:
+                return self._post_to_api(url, headers=headers, **kwargs)
+            except requests.exceptions.HTTPError as error:
+                failed_attempts.append(error)
+                return error.response
+            except Exception as error:
+                failed_attempts.append(error)
+                raise
+
+        response = platform_http.retry_transient_platform_failures(
+            send, sleep=_sleep, retry_cut_short_bodies=False
         )
         _api_key_safe_raise_for_status(response=response)
         return response
@@ -1076,12 +1185,22 @@ class ServerRoboflowPlatformClient:
         if metadata is not None:
             data["metadata"] = json.dumps(metadata)
         files = {"file": ("imageToUpload", image_bytes, "image/jpeg")}
+        failed_attempts: List[Exception] = []
         parsed_response = _translate_platform_api_errors(
-            lambda: self._post_to_api(url, data=data, files=files).json()
+            lambda: self._post_to_api_with_retries(
+                url, failed_attempts=failed_attempts, data=data, files=files
+            ).json()
         )
         if not parsed_response.get("duplicate") and not parsed_response.get("success"):
             raise RoboflowAPIUnsuccessfulRequestError(
                 f"Server rejected image: {parsed_response}"
+            )
+        if parsed_response.get("duplicate") and failed_attempts and annotation_follows:
+            raise RoboflowAPIImageUploadUncertainError(
+                f"Image {local_image_id} may already have been uploaded by an "
+                f"earlier attempt that failed with "
+                f"{type(failed_attempts[-1]).__name__}, but its annotation was "
+                f"not uploaded. Server response to the retry: {parsed_response}"
             )
         return parsed_response
 
@@ -1109,8 +1228,8 @@ class ServerRoboflowPlatformClient:
             explicit_headers={"Content-Type": "text/plain"}
         )
         parsed_response = _translate_platform_api_errors(
-            lambda: self._post_to_api(
-                url, headers=headers, data=annotation_content
+            lambda: self._post_to_api_with_retries(
+                url, failed_attempts=[], headers=headers, data=annotation_content
             ).json(),
             http_error_overrides={
                 409: (
@@ -1424,11 +1543,28 @@ def _workflow_fetch_failure(status_code: int) -> LegacyHTTPError:
     return LegacyHTTPError(status_code, message)
 
 
-_PLATFORM_UNREACHABLE_CAUSES = (
-    requests.exceptions.ConnectionError,
-    ConnectionError,
-    requests.exceptions.Timeout,
-)
+_sleep = time.sleep
+
+
+def _is_platform_unavailable(cause: Optional[BaseException]) -> bool:
+    if isinstance(cause, requests.exceptions.HTTPError):
+        return cause.response is not None and 500 <= cause.response.status_code < 600
+
+    return isinstance(cause, platform_http.PLATFORM_UNREACHABLE_CAUSES)
+
+
+def _request_workflow_definition(url: str) -> requests.Response:
+    response = platform_http.retry_transient_platform_failures(
+        lambda: _platform_request(
+            "get",
+            PLATFORM_CLIENT.wrap_url(url),
+            headers=PLATFORM_CLIENT.build_api_headers(),
+            timeout=API_REQUEST_TIMEOUT_S,
+        ),
+        sleep=_sleep,
+    )
+
+    return response
 
 
 def _fetch_workflow_response(
@@ -1450,14 +1586,11 @@ def _fetch_workflow_response(
         url=f"{configuration.API_BASE_URL.rstrip('/')}/{workspace_id}/workflows/{workflow_id}",
         params=params,
     )
-    response = _platform_request(
-        "get",
-        PLATFORM_CLIENT.wrap_url(url),
-        headers=PLATFORM_CLIENT.build_api_headers(),
-        timeout=API_REQUEST_TIMEOUT_S,
-    )
+    response = _request_workflow_definition(url)
     if not _is_successful(response):
-        raise _workflow_fetch_failure(response.status_code)
+        raise _workflow_fetch_failure(response.status_code) from (
+            requests.exceptions.HTTPError(response=response)
+        )
     try:
         payload = response.json()
     except ValueError as error:
@@ -1482,7 +1615,7 @@ def _fetch_workflow_response_with_file_cache(
     except LegacyHTTPError as error:
         if (
             not configuration.USE_FILE_CACHE_FOR_WORKFLOWS_DEFINITIONS
-            or not isinstance(error.__cause__, _PLATFORM_UNREACHABLE_CAUSES)
+            or not _is_platform_unavailable(error.__cause__)
         ):
             raise
         cached_response = definition_cache.load_definition(
@@ -1537,9 +1670,11 @@ def get_workflow_specification(
     use_cache: bool = True,
     workflow_version_id: Optional[str] = None,
 ) -> dict:
-    cache_key = (
-        f"workflow_definition:{workspace_id}:{workflow_id}:{workflow_version_id}:"
-        f"{sha256((api_key or '').encode()).hexdigest()}"
+    cache_key = definition_cache.ephemeral_cache_key(
+        workspace_id,
+        workflow_id,
+        api_key=api_key,
+        workflow_version_id=workflow_version_id,
     )
     if use_cache:
         cached = _try_read_definition_cache(cache_key)
@@ -1619,6 +1754,16 @@ def _runtime_limited(step_name: str, message: str, error: Exception) -> None:
 
 
 def step_error_handler(step_name: str, error: Exception) -> None:
+    if isinstance(error, ModelDiscontinuationError):
+        # The step may not run a model its provider discontinued; the workflow
+        # author has to change it, as when the same check fails at compilation.
+        _client_caused(
+            step_name,
+            400,
+            f"Problem with Workflow Block configuration - {error}",
+            error,
+            "workflow_execution | step_execution | model_discontinued",
+        )
     if isinstance(error, FeatureDeprecatedError):
         _client_caused(
             step_name,
@@ -1692,6 +1837,15 @@ def step_error_handler(step_name: str, error: Exception) -> None:
             error,
             _STEP_EXECUTION_CONTEXT,
         )
+    if isinstance(error, RoboflowAPIRateLimitedError):
+        _client_caused(
+            step_name,
+            429,
+            f"Rate limit reached while executing step {step_name}. "
+            f"Retry later or verify your workspace billing page. Details: {error}",
+            error,
+            _STEP_EXECUTION_CONTEXT,
+        )
     if isinstance(error, ModelRetrievalError):
         status_code = getattr(error, "status_code", None)
         if status_code in _MODEL_ACCESS_ERROR_MESSAGES:
@@ -1753,6 +1907,8 @@ _REMOTE_CALL_ERROR_MESSAGES = {
     "{step_name} - details of error: {error}.",
     423: "Roboflow API usage is paused while remote executing step {step_name}. "
     "Contact your workspace administrator to re-enable API keys. Details: {error}",
+    429: "Rate limit reached while remote executing step {step_name}. Retry later "
+    "or verify your workspace billing page. Details: {error}",
 }
 
 

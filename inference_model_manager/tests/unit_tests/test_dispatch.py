@@ -1,5 +1,7 @@
 """Unit tests for dispatch module — action resolution and listing."""
 
+import pytest
+
 from inference_model_manager.dispatch import list_actions_by_mro_names
 from inference_model_manager.registry_defaults import lazy_register_by_names
 
@@ -30,6 +32,23 @@ def test_list_actions_by_mro_names_walks_mro():
         ]
     )
     assert "infer" in actions
+
+
+def test_list_actions_by_mro_names_oriented_box_models():
+    from inference_models.models.base.object_detection import (
+        ObjectDetectionModelWithOrientedBoxes,
+    )
+
+    mro_names = [
+        "RFDetrForOrientedObjectDetectionONNX",
+        *(cls.__name__ for cls in ObjectDetectionModelWithOrientedBoxes.__mro__),
+    ]
+    lazy_register_by_names(mro_names)
+
+    actions = list_actions_by_mro_names(mro_names)
+
+    assert actions["infer"]["default"] is True
+    assert {"images", "confidence", "max_detections"} <= set(actions["infer"]["params"])
 
 
 def test_invoke_action_applies_param_aliases():
@@ -181,6 +200,71 @@ def test_invoke_action_without_legacy_flags_passes_no_overrides():
     invoke_action(model, action="infer", images=["img"], confidence=0.5)
 
     assert model.received == {"confidence": 0.5}
+
+
+_DISABLED_PRE_PROCESSING_FLAGS = {
+    "disable_preproc_contrast": True,
+    "disable_preproc_static_crop": True,
+}
+
+
+@pytest.mark.parametrize(
+    "class_name", ["Florence2HF", "PaliGemmaHF", "SmolVLMHF", "Qwen25VLHF"]
+)
+def test_vlm_prompt_receives_disabled_preprocessing_steps(class_name):
+    from inference_model_manager.dispatch import invoke_action
+    from inference_models.models.auto_loaders.entities import PreProcessingOverrides
+
+    def prompt(self, images, prompt, pre_processing_overrides=None):
+        return pre_processing_overrides
+
+    model = type(class_name, (), {"prompt": prompt})()
+    received = invoke_action(
+        model,
+        action="prompt",
+        images=["img"],
+        prompt="hi",
+        **_DISABLED_PRE_PROCESSING_FLAGS,
+    )
+
+    assert received == PreProcessingOverrides(
+        disable_contrast_enhancement=True,
+        disable_grayscale=False,
+        disable_static_crop=True,
+    )
+
+
+@pytest.mark.parametrize(
+    "class_name",
+    [
+        "Qwen3VLHF",
+        "Qwen35HF",
+        "Gemma4HF",
+        "Cosmos3EdgeReasoner",
+        "GlmOcrHF",
+        "Qwen3VLVLLMProxy",
+        "Qwen35VLLMProxy",
+        "Qwen38VLLMProxy",
+    ],
+)
+def test_vlm_prompt_drops_disabled_preprocessing_steps_the_model_ignores(
+    class_name,
+):
+    from inference_model_manager.dispatch import invoke_action
+
+    def prompt(self, images, prompt):
+        return prompt
+
+    model = type(class_name, (), {"prompt": prompt})()
+    received = invoke_action(
+        model,
+        action="prompt",
+        images=["img"],
+        prompt="hi",
+        **_DISABLED_PRE_PROCESSING_FLAGS,
+    )
+
+    assert received == "hi"
 
 
 def _register_sam_segment_model(embeddings_type):

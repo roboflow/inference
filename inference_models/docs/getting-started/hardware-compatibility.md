@@ -14,8 +14,8 @@ The following table shows the current testing and support status for different p
 | **NVIDIA GPU** | Ubuntu 22.04 LTS | Bare-metal, Docker | ✅ **Stable**                  |
 | **NVIDIA GPU** | Ubuntu 24.04 LTS | Bare-metal, Docker | ✅ **Stable**                  |
 | **NVIDIA GPU** | Other Linux distros | Bare-metal, Docker | ⚠️ **Requires verification**  |
-| **Jetson (JetPack 6.1)** | Ubuntu 22.04 (Jetson) | Docker | ✅ **Stable**                  |
-| **Jetson (JetPack 6.1)** | Ubuntu 22.04 (Jetson) | Bare-metal | ⚠️ **Experimental**           |
+| **Jetson (JetPack 6.2)** | Ubuntu 22.04 (Jetson) | Docker | Python 3.12 test image                  |
+| **Jetson (JetPack 6.2)** | Ubuntu 22.04 (Jetson) | Bare-metal | ⚠️ **Experimental**           |
 | **Jetson (JetPack 5.1)** | Ubuntu 20.04 (Jetson) | Docker (custom build) | ✅ **Stable**                  |
 | **Jetson (JetPack 5.1)** | Ubuntu 20.04 (Jetson) | Bare-metal | ❌ **Not possible**            |
 | **Windows** | Windows 10/11 | Any | ❓ **Tested in limited scope** |
@@ -97,7 +97,7 @@ pip install inference-models
 
 ## 🤖 NVIDIA Jetson Support
 
-### JetPack 6.1 (Recommended)
+### JetPack 6.2 (Recommended)
 
 **Supported devices:**
 
@@ -109,22 +109,15 @@ pip install inference-models
 
 | Method | Status | Description |
 |--------|--------|-------------|
-| **Docker** | ✅ **Stable** | Recommended for production use |
+| **Docker** | Python 3.12 test image | Inference Server with Jetson CUDA backends |
 | **Bare-metal** | ⚠️ **Experimental** | `pip install` works but not extensively tested; use at your own risk |
 
 **Docker installation (recommended):**
 
 See [Docker Environments](docker.md) for pre-built Jetson images.
 
-**Bare-metal installation (experimental):**
-
-```bash
-# Use at your own risk - not extensively tested
-uv pip install "inference-models[torch-jp6-cu126,onnx-jp6-cu126]"
-```
-
-!!! warning "Bare-metal on Jetson"
-    Bare-metal installation on Jetson devices is **experimental**. While `pip install` should work, it has not been extensively tested. We recommend using Docker for production deployments.
+For bare-metal Python 3.12 installations, supply the JetPack-specific CUDA
+wheels when installing the extras. See [JetPack 6.2 installation](installation.md#jetpack-62-on-orin-cuda-126).
 
 ### JetPack 5.1 (Legacy)
 

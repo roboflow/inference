@@ -2,7 +2,7 @@ import json
 import os
 from contextlib import nullcontext
 from pathlib import Path
-from typing import Any, List, Optional, Type
+from typing import Any, Dict, List, Optional, Type
 from unittest import mock
 from unittest.mock import MagicMock
 
@@ -12,7 +12,7 @@ import requests.exceptions
 from aioresponses import aioresponses
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import TimeoutError as RedisTimeoutError
-from requests_mock import Mocker
+from requests_mock import ANY, Mocker
 from yarl import URL
 
 from inference.core import roboflow_api
@@ -67,7 +67,7 @@ from inference.core.roboflow_api import (
     wrap_roboflow_api_errors,
     wrap_roboflow_api_errors_async,
 )
-from inference.core.utils import url_utils
+from inference.core.utils import credentials, url_utils
 from inference.core.utils.url_utils import wrap_url
 from inference.core.version import __version__
 
@@ -167,6 +167,38 @@ def test_service_secret_validation_fails_closed(
         roboflow_api,
         "ROBOFLOW_SERVICE_SECRET",
         configured_secret,
+    ):
+        assert service_secret_is_valid(supplied_secret) is expected
+
+
+@pytest.mark.parametrize(
+    "primary_secret,secondary_secret,supplied_secret,expected",
+    [
+        ("primary", "secondary", "primary", True),
+        ("primary", "secondary", "secondary", True),
+        ("primary", "secondary", "different", False),
+        ("primary", "secondary", "", False),
+        ("primary", "secondary", None, False),
+        ("primary", None, "primary", True),
+        ("primary", None, "secondary", False),
+        ("primary", "", "primary", True),
+        ("primary", "", "", False),
+        (None, "", "", False),
+        ("", "", "", False),
+        (None, None, None, False),
+    ],
+)
+def test_service_secret_validation_accepts_optional_secondary_secret(
+    primary_secret: Optional[str],
+    secondary_secret: Optional[str],
+    supplied_secret: Optional[str],
+    expected: bool,
+) -> None:
+    with (
+        mock.patch.object(roboflow_api, "ROBOFLOW_SERVICE_SECRET", primary_secret),
+        mock.patch.object(
+            roboflow_api, "ROBOFLOW_SERVICE_SECRET_SECONDARY", secondary_secret
+        ),
     ):
         assert service_secret_is_valid(supplied_secret) is expected
 
@@ -4771,8 +4803,11 @@ def test_get_workflow_specification_when_not_found_returned_and_ephemeral_cache_
 
 def test_get_workflow_specification_when_internal_error_returned_and_cache_disabled(
     requests_mock: Mocker,
+    monkeypatch,
+    tmp_path,
 ) -> None:
     # given
+    monkeypatch.setattr(roboflow_api, "MODEL_CACHE_DIR", str(tmp_path))
     requests_mock.get(
         url=wrap_url(f"{API_BASE_URL}/my_workspace/workflows/some_workflow"),
         status_code=500,
@@ -4793,8 +4828,11 @@ def test_get_workflow_specification_when_internal_error_returned_and_cache_disab
 
 def test_get_workflow_specification_when_internal_error_returned_and_ephemeral_cache_miss_detected(
     requests_mock: Mocker,
+    monkeypatch,
+    tmp_path,
 ) -> None:
     # given
+    monkeypatch.setattr(roboflow_api, "MODEL_CACHE_DIR", str(tmp_path))
     requests_mock.get(
         url=wrap_url(f"{API_BASE_URL}/my_workspace/workflows/some_workflow"),
         status_code=500,
@@ -5355,6 +5393,94 @@ def test_post_to_roboflow_api_does_not_use_api_proxy_base_url_for_other_endpoint
     assert requests_mock.last_request.url == expected_url
 
 
+@mock.patch.object(roboflow_api, "ROBOFLOW_API_REQUEST_TIMEOUT", 120)
+@mock.patch.object(roboflow_api, "ROBOFLOW_API_PROXY_REQUEST_TIMEOUT", 330)
+@pytest.mark.parametrize(
+    "endpoint, expected_timeout, expected_client_timeout_header",
+    [
+        ("apiproxy/gemini/gemini-4-carbon", 330, "330"),
+        ("/api-proxy/openai/", 330, "330"),
+        ("apiproxy", 330, "330"),
+        ("some/endpoint", 120, None),
+        ("apiproxyfoo", 120, None),
+        ("x/apiproxy/y", 120, None),
+    ],
+)
+def test_post_to_roboflow_api_waits_and_declares_the_api_proxy_timeout(
+    requests_mock: Mocker,
+    endpoint: str,
+    expected_timeout: int,
+    expected_client_timeout_header: Optional[str],
+) -> None:
+    requests_mock.post(ANY, json={"status": "ok"})
+
+    post_to_roboflow_api(endpoint=endpoint, api_key="my_api_key")
+
+    assert requests_mock.last_request.timeout == expected_timeout
+    assert (
+        requests_mock.last_request.headers.get("X-Roboflow-Client-Timeout")
+        == expected_client_timeout_header
+    )
+
+
+@mock.patch.object(roboflow_api, "ROBOFLOW_API_PROXY_REQUEST_TIMEOUT", 330)
+@pytest.mark.parametrize(
+    "extra_headers",
+    [
+        {"X-Roboflow-Client-Timeout": "10", "x-roboflow-client-timeout": "20"},
+        {"x-roboflow-client-timeout": "20", "X-Roboflow-Client-Timeout": "10"},
+    ],
+)
+def test_post_to_roboflow_api_sends_one_client_timeout_whatever_the_extra_headers(
+    requests_mock: Mocker,
+    extra_headers: Dict[str, str],
+) -> None:
+    requests_mock.post(ANY, json={"status": "ok"})
+
+    with mock.patch.object(
+        roboflow_api,
+        "ROBOFLOW_API_EXTRA_HEADERS",
+        json.dumps({**extra_headers, "x-allow-chunked": "false", "X-Other": "kept"}),
+    ):
+        post_to_roboflow_api(endpoint="apiproxy/gemini", api_key="my_api_key")
+
+    sent_headers = requests_mock.last_request.headers
+    client_timeouts = [
+        value
+        for name, value in sent_headers.items()
+        if name.lower() == "x-roboflow-client-timeout"
+    ]
+    assert client_timeouts == ["330"]
+    assert sent_headers["X-Allow-Chunked"] == "true"
+    assert sent_headers["X-Other"] == "kept"
+
+
+def test_build_roboflow_api_headers_drops_every_spelling_of_an_explicit_header() -> (
+    None
+):
+    with mock.patch.object(
+        roboflow_api,
+        "ROBOFLOW_API_EXTRA_HEADERS",
+        json.dumps(
+            {
+                "x-roboflow-client-timeout": "20",
+                "X-ROBOFLOW-INFERENCE-VERSION": "extra",
+                "X-Other": "kept",
+            }
+        ),
+    ):
+        headers = roboflow_api.build_roboflow_api_headers(
+            explicit_headers={"X-Roboflow-Client-Timeout": "330"}
+        )
+
+    assert headers == {
+        "X-Other": "kept",
+        "X-Roboflow-Client-Timeout": "330",
+        roboflow_api.ROBOFLOW_INFERENCE_VERSION_HEADER: roboflow_api.__version__,
+        roboflow_api.ALLOW_CHUNKED_RESPONSE_HEADER: "true",
+    }
+
+
 @mock.patch.object(roboflow_api, "RETRY_CONNECTION_ERRORS_TO_ROBOFLOW_API", False)
 @mock.patch.object(roboflow_api, "TRANSIENT_ROBOFLOW_API_ERRORS", set())
 def test_get_from_url_when_no_retires_possible(
@@ -5611,6 +5737,77 @@ def test_get_workflow_specification_raises_timeout_when_no_cache(
         )
 
 
+@pytest.mark.parametrize("status_code", [500, 502, 503, 504])
+@pytest.mark.parametrize("retried", [False, True])
+def test_workflow_file_cache_survives_server_errors(
+    monkeypatch, tmp_path, status_code, retried
+) -> None:
+    monkeypatch.setattr(roboflow_api, "MODEL_CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(roboflow_api, "USE_FILE_CACHE_FOR_WORKFLOWS_DEFINITIONS", True)
+    response = requests.Response()
+    response.status_code = status_code
+    error = requests.exceptions.HTTPError(response=response)
+    if retried:
+        error = RetryRequestError(message="Retries exhausted", inner_error=error)
+    fetch = MagicMock(
+        side_effect=[
+            {"workflow": {"config": json.dumps({"specification": {"steps": []}})}},
+            error,
+        ]
+    )
+    monkeypatch.setattr(roboflow_api, "_get_from_url", fetch)
+    params = dict(
+        api_key="my_api_key",
+        workspace_id="my_workspace",
+        workflow_id="some_workflow",
+        workflow_version_id="pinned-version",
+        use_cache=False,
+    )
+    expected = get_workflow_specification(**params)
+
+    result = get_workflow_specification(**params)
+
+    assert result == expected
+    assert fetch.call_count == 2
+
+
+@pytest.mark.parametrize("status_code", [401, 403, 404, 429, 500, 503])
+@pytest.mark.parametrize("has_cache", [False, True])
+def test_workflow_server_error_fallback_preserves_other_failures(
+    monkeypatch, tmp_path, status_code, has_cache
+) -> None:
+    monkeypatch.setattr(roboflow_api, "MODEL_CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(roboflow_api, "USE_FILE_CACHE_FOR_WORKFLOWS_DEFINITIONS", True)
+    params = dict(
+        api_key="my_api_key",
+        workspace_id="my_workspace",
+        workflow_id="some_workflow",
+        use_cache=False,
+    )
+    fetch = MagicMock(
+        return_value={"workflow": {"config": json.dumps({"specification": {}})}}
+    )
+    monkeypatch.setattr(roboflow_api, "_get_from_url", fetch)
+    if has_cache:
+        get_workflow_specification(**params)
+
+    response = requests.Response()
+    response.status_code = status_code
+    fetch.side_effect = requests.exceptions.HTTPError(response=response)
+    # A cached workflow must not bypass an authorization/resource error, and a
+    # missing cache must preserve a server error. Disabled file caching also
+    # preserves server errors even when an older cache entry exists.
+    if status_code >= 500 and has_cache:
+        monkeypatch.setattr(
+            roboflow_api, "USE_FILE_CACHE_FOR_WORKFLOWS_DEFINITIONS", False
+        )
+    with pytest.raises(RoboflowAPIUnsuccessfulRequestError) as exc_info:
+        get_workflow_specification(**params)
+
+    assert isinstance(exc_info.value.__cause__, requests.exceptions.HTTPError)
+    assert exc_info.value.__cause__.response.status_code == status_code
+
+
 @mock.patch.object(roboflow_api.requests, "get")
 def test_get_workflow_specification_falls_back_to_api_when_ephemeral_cache_get_fails(
     get_mock: MagicMock,
@@ -5760,6 +5957,111 @@ async def test_get_serverless_usage_check_async_routes_through_secure_gateway() 
         ), f"Expected request through proxy ({PROXY_PREFIX}), got: {called_urls}"
 
 
+USAGE_CHECK_PAYLOAD = {
+    "workspace": "my-workspace",
+    "workspaceId": "ws-id",
+    "underCap": True,
+}
+
+
+async def _sent_key_check(path: str, call, payload: dict) -> tuple:
+    url = wrap_url(f"{API_BASE_URL}{path}?api_key=my_api_key&nocache=true")
+    with aioresponses() as request_mock:
+        request_mock.get(url, payload=payload)
+        await call(api_key="my_api_key")
+        ((request,),) = request_mock.requests.values()
+    headers = {name.lower(): value for name, value in request.kwargs["headers"].items()}
+    return headers, request.kwargs["allow_redirects"]
+
+
+@mock.patch.object(roboflow_api, "ROBOFLOW_INTERNAL_SERVICE_SECRET", "s3cret")
+@pytest.mark.asyncio
+async def test_get_roboflow_workspace_async_sends_internal_service_secret() -> None:
+    headers, allow_redirects = await _sent_key_check(
+        "/", get_roboflow_workspace_async, {"workspace": "my-workspace"}
+    )
+
+    assert headers["x-roboflow-internal-service-secret"] == "s3cret"
+    assert allow_redirects is False
+
+
+@mock.patch.object(roboflow_api, "ROBOFLOW_INTERNAL_SERVICE_SECRET", "s3cret")
+@pytest.mark.asyncio
+async def test_get_serverless_usage_check_async_sends_internal_service_secret() -> None:
+    headers, allow_redirects = await _sent_key_check(
+        "/serverless/usage-check",
+        get_serverless_usage_check_async,
+        USAGE_CHECK_PAYLOAD,
+    )
+
+    assert headers["x-roboflow-internal-service-secret"] == "s3cret"
+    assert allow_redirects is False
+
+
+@mock.patch.object(roboflow_api, "ROBOFLOW_INTERNAL_SERVICE_SECRET", None)
+@pytest.mark.asyncio
+async def test_get_serverless_usage_check_async_without_secret_sends_no_secret() -> (
+    None
+):
+    headers, allow_redirects = await _sent_key_check(
+        "/serverless/usage-check",
+        get_serverless_usage_check_async,
+        USAGE_CHECK_PAYLOAD,
+    )
+
+    assert "x-roboflow-internal-service-secret" not in headers
+    assert allow_redirects is True
+
+
+@mock.patch.object(roboflow_api, "ROBOFLOW_INTERNAL_SERVICE_SECRET", "s3cret")
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "path,call",
+    [
+        ("/", get_roboflow_workspace_async),
+        ("/serverless/usage-check", get_serverless_usage_check_async),
+    ],
+)
+async def test_key_check_redirect_raises_without_the_url(path, call) -> None:
+    url = f"{API_BASE_URL}{path}?api_key=my_api_key&nocache=true"
+    with aioresponses() as request_mock:
+        request_mock.get(
+            url,
+            status=301,
+            headers={"Location": "https://elsewhere.example/"},
+            body="<html>moved</html>",
+            content_type="text/html",
+        )
+        with pytest.raises(RoboflowAPIUnsuccessfulRequestError) as error:
+            await call(api_key="my_api_key")
+
+    assert "301" in str(error.value)
+    assert "my_api_key" not in str(error.value)
+
+
+@mock.patch.object(url_utils, "SECURE_GATEWAY", SECURE_GATEWAY_HOST)
+@mock.patch.object(roboflow_api, "ROBOFLOW_INTERNAL_SERVICE_SECRET", "s3cret")
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "path,call,payload",
+    [
+        ("/", get_roboflow_workspace_async, {"workspace": "my-workspace"}),
+        (
+            "/serverless/usage-check",
+            get_serverless_usage_check_async,
+            USAGE_CHECK_PAYLOAD,
+        ),
+    ],
+)
+async def test_key_check_through_secure_gateway_never_sends_secret(
+    path, call, payload
+) -> None:
+    headers, allow_redirects = await _sent_key_check(path, call, payload)
+
+    assert "x-roboflow-internal-service-secret" not in headers
+    assert allow_redirects is True
+
+
 @mock.patch.object(url_utils, "SECURE_GATEWAY", SECURE_GATEWAY_HOST)
 def test_add_custom_metadata_routes_through_secure_gateway(
     requests_mock: Mocker,
@@ -5843,3 +6145,30 @@ def test_add_custom_metadata_direct_when_no_secure_gateway(
 
     assert requests_mock.called
     assert "proxy" not in requests_mock.last_request.url
+
+
+@pytest.mark.parametrize(
+    "supplied_secret,expected_warnings",
+    [
+        ("primary", []),
+        (
+            "secondary",
+            ["Request matched the secondary value of ROBOFLOW_SERVICE_SECRET."],
+        ),
+    ],
+)
+def test_service_secret_validation_logs_only_secondary_matches(
+    monkeypatch, supplied_secret: str, expected_warnings: List[str]
+) -> None:
+    monkeypatch.setattr(credentials, "_last_secondary_match_log", {})
+    with (
+        mock.patch.object(roboflow_api, "ROBOFLOW_SERVICE_SECRET", "primary"),
+        mock.patch.object(
+            roboflow_api, "ROBOFLOW_SERVICE_SECRET_SECONDARY", "secondary"
+        ),
+        mock.patch.object(credentials, "logger") as logger,
+    ):
+        assert service_secret_is_valid(supplied_secret) is True
+
+    warnings = [call.args[0] for call in logger.warning.call_args_list]
+    assert warnings == expected_warnings

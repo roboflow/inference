@@ -46,9 +46,11 @@ from inference.core.entities.requests.inference import (
     KeypointsDetectionInferenceRequest,
     LMMInferenceRequest,
     ObjectDetectionInferenceRequest,
+    OrientedObjectDetectionInferenceRequest,
     SemanticSegmentationInferenceRequest,
 )
 from inference.core.entities.requests.moondream2 import Moondream2InferenceRequest
+from inference.core.entities.requests.owlv2 import OwlV2TextInferenceRequest
 from inference.core.entities.requests.perception_encoder import (
     PerceptionEncoderImageEmbeddingRequest,
     PerceptionEncoderTextEmbeddingRequest,
@@ -72,6 +74,7 @@ from inference.core.workflows.prototypes.models_provider import (
     InferenceResultsDC,
     _Unset,
 )
+from inference.usage_tracking.collector import usage_collector
 
 _WORKFLOW_SOURCE = "workflow-execution"
 
@@ -149,6 +152,41 @@ class ModelManagerModelsProvider:
             source=_WORKFLOW_SOURCE,
         )
         return self._dump(self._infer(model_id=model_id, request=request))
+
+    def run_oriented_object_detection(
+        self,
+        model_id,
+        images,
+        api_key=None,
+        confidence=0.5,
+        max_detections=300,
+        class_filter=None,
+    ):
+        """Run native OBB inference for a Workflow model block.
+
+        Args:
+            model_id: Registered native model.
+            images: Input images or crop references.
+            api_key: Model access credential.
+            confidence: Numeric class threshold.
+            max_detections: Per-image detection cap.
+            class_filter: Optional accepted names.
+
+        Returns:
+            Native response dictionaries.
+        """
+        request = OrientedObjectDetectionInferenceRequest(
+            api_key=api_key,
+            model_id=model_id,
+            image=images,
+            confidence=confidence,
+            max_detections=max_detections,
+            class_filter=class_filter,
+            source=_WORKFLOW_SOURCE,
+            disable_active_learning=True,
+        )
+        responses = self._dump(self._infer(model_id=model_id, request=request))
+        return responses
 
     def run_classification(
         self,
@@ -519,6 +557,64 @@ class ModelManagerModelsProvider:
         )
         return self._dump(self._infer(model_id=core_model_id, request=request))[0]
 
+    @usage_collector("model")
+    def run_fast_plate_ocr(
+        self,
+        model_id: str,
+        images: List[Any],
+        *,
+        input_color_format: str,
+        api_key: Optional[str] = None,
+        return_region: bool = False,
+        return_confidence: bool = False,
+        remove_pad_char: bool = True,
+    ) -> List[dict]:
+        """Read plate crops through the registered FastPlateOCR adapter.
+
+        The native call skips the model's own usage decorator, so the batch is
+        recorded here once: one model row, one frame per crop.
+
+        Args:
+            model_id: Previously registered FastPlateOCR model id.
+            images: Tensor or NumPy crops retained in their existing format.
+            input_color_format: RGB for tensor crops or BGR for NumPy crops.
+            api_key: Registration credential; registration precedes this call.
+            return_region: Ask the model for the predicted plate region.
+            return_confidence: Ask for per-slot and region probabilities.
+            remove_pad_char: Strip trailing padding characters from the text.
+
+        Returns:
+            One structured read per crop, in input order.
+        """
+        reads = self._model_manager.run_tensor_native_inference(
+            model_id=model_id,
+            images=images,
+            input_color_format=input_color_format,
+            return_region=return_region,
+            return_confidence=return_confidence,
+            remove_pad_char=remove_pad_char,
+        )
+
+        return reads
+
+    def run_owlv2_text(
+        self,
+        model_id: str,
+        images: List[Any],
+        text_prompts: List[str],
+        confidence: float,
+        api_key: Optional[str] = None,
+    ) -> List[dict]:
+        request = OwlV2TextInferenceRequest(
+            model_id=model_id,
+            image=images,
+            text=text_prompts,
+            confidence=confidence,
+            api_key=api_key,
+            source=_WORKFLOW_SOURCE,
+        )
+        return self._dump(self._infer(model_id=model_id, request=request))
+
     def run_yolo_world(
         self,
         model_id: str,
@@ -563,11 +659,13 @@ class ModelManagerModelsProvider:
         request_model_id: Union[str, None, _Unset] = UNSET,
         multimask_output: Union[bool, None, _Unset] = UNSET,
         threshold: Union[float, None, _Unset] = UNSET,
+        format: Union[str, None, _Unset] = UNSET,
     ) -> List[Any]:
         # segment_anything2/v1.py passes sam2_version_id, threshold and
         # multimask_output; segment_anything3_interactive/v1.py passes model_id
-        # and multimask_output. Each is forwarded exactly as passed - None
-        # included: `multimask_output: bool` rejects it, as it did inline.
+        # and multimask_output, plus format="rle" for RLE output. Each is
+        # forwarded exactly as passed - None included: `multimask_output: bool`
+        # rejects it, as it did inline.
         request = Sam2SegmentationRequest(
             image=image,
             api_key=api_key,
@@ -578,6 +676,7 @@ class ModelManagerModelsProvider:
                 model_id=request_model_id,
                 multimask_output=multimask_output,
                 threshold=threshold,
+                format=format,
             ),
         )
         return self._infer(model_id=model_id, request=request)

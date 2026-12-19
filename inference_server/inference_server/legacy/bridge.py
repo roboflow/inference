@@ -1,21 +1,26 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import contextvars
 import logging
 import re
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Iterator, Optional
 
-from inference_sdk.http.utils.aliases import resolve_roboflow_model_alias
-
+from inference_model_manager import configuration as manager_configuration
 from inference_models.errors import ModelInputError
-from inference_server import platform_http, telemetry
+from inference_sdk.http.utils.aliases import resolve_roboflow_model_alias
+from inference_server import configuration, platform_http, telemetry
 from inference_server.configuration import (
     ALLOW_URL_INPUT,
     API_BASE_URL,
+    CORE_MODEL_GAZE_ENABLED,
+    CORE_MODEL_PRETRAINED_IMAGE_EMBEDDINGS_ENABLED,
+    CORE_MODELS_ENABLED,
     INFER_TIMEOUT_S,
     LEGACY_LOAD_POLL_INTERVAL_S,
     LEGACY_LOAD_TIMEOUT_S,
@@ -25,7 +30,11 @@ from inference_server.configuration import (
     MODEL_STAT_CACHE_TTL_S,
     MODELS_CACHE_AUTH_ENABLED,
 )
-from inference_server.errors import PayloadTooLargeError
+from inference_server.errors import (
+    REFUSAL_LOAD_TIMEOUT,
+    REFUSAL_NO_ROOM,
+    PayloadTooLargeError,
+)
 from inference_server.framework.entities import CommonRequestParams
 from inference_server.framework.fanout import gather_bounded
 from inference_server.framework.model_stat import (
@@ -33,15 +42,25 @@ from inference_server.framework.model_stat import (
     _TtlLruCache,
     stat_model_details_while_checking_auth,
 )
-from inference_server.gateway import ModelManagerGateway, ReloadAfterEvictionError
+from inference_server.gateway import (
+    ModelManagerGateway,
+    ReloadAfterEvictionError,
+    is_loading_model_entry,
+    loaded_model_entries,
+)
+from inference_server.hosted.assume_identity import enforce_credits_verification
 from inference_server.legacy.common import (
     ImagePayload,
     _url_fetch_error,
     _url_input_refused_error,
     fetch_url_images,
+    load_api_key_for,
 )
 from inference_server.legacy.entities import ResolvedModel
 from inference_server.legacy.errors import (
+    FINE_TUNED_SAM3_DEPLOYMENT_ERROR,
+    INTERNAL_ERROR_MESSAGE,
+    INVALID_MODEL_ID_MESSAGE,
     MODEL_ACCESS_ERROR_MESSAGES,
     MODEL_PACKAGE_BROKEN_MESSAGE,
     NOT_FOUND_MESSAGE,
@@ -49,6 +68,7 @@ from inference_server.legacy.errors import (
     REGISTRY_UNREACHABLE_MESSAGE,
     SERVICE_MISCONFIGURATION_MESSAGE,
     UNAUTHORIZED_MESSAGE,
+    DeadlineExceededError,
     InputImageLoadError,
     LegacyHTTPError,
     ModelNotReadyError,
@@ -65,6 +85,7 @@ from inference_server.middlewares.model_load import (
     set_requested_model_id,
 )
 from inference_server.prometheus import measure_inference
+from inference_server.registry_ids import registry_id_for
 from inference_server.routing import (
     has_capability_marker,
     is_capability_instance,
@@ -74,8 +95,13 @@ from inference_server.routing import (
     routed_instance,
     routing_key,
 )
+from inference_server.usage.model_calls import (
+    REGISTRY_TASK_TYPE_ALIASES,
+    legacy_task_type,
+)
+from inference_server.usage.model_calls import model_usage_details as _usage_details
+from inference_server.usage.model_calls import record_model_call
 from inference_server.usage.rows import (
-    MEGAPIXEL_BUCKET_UNKNOWN,
     USAGE_SCOPE,
     WORKFLOW_EXECUTION_SOURCE,
     add_megapixel_bucket,
@@ -98,6 +124,7 @@ _USAGE_CALL: contextvars.ContextVar[Optional["_UsageCall"]] = contextvars.Contex
 _SYNC_TIMEOUT_MARGIN_S = 30
 _MAX_PENDING_REQUEST_KEYS = 256
 _MAX_PENDING_VALUES_PER_KEY = 64
+_MAX_ROUTES = 1024
 
 STUB_VERSION_ID = "0"
 STUB_MODEL_ARCHITECTURE = "stub"
@@ -275,6 +302,8 @@ class Route:
     class_names: Optional[list[str]] = None
     key_points_classes: Optional[list[list[str]]] = None
     video_sampling: Optional[dict] = None
+    supports_confidence: bool = False
+    supports_observed_duration: bool = False
     model_class_name: Optional[str] = None
     model_mro_names: list[str] = field(default_factory=list)
     class_colors: Optional[dict] = None
@@ -300,6 +329,7 @@ _CORE_MODEL_TASK_TYPES: dict[str, tuple[str, str]] = {
     "sam": ("interactive-instance-segmentation", "embed"),
     "sam2": ("interactive-instance-segmentation", "embed"),
     "sam3": ("interactive-instance-segmentation", "embed"),
+    "sam3/sam3_interactive": ("interactive-instance-segmentation", "embed"),
     "doctr": ("structured-ocr", "infer"),
     "easy_ocr": ("structured-ocr", "infer"),
     "trocr": ("text-only-ocr", "infer"),
@@ -310,47 +340,66 @@ _CORE_MODEL_TASK_TYPES: dict[str, tuple[str, str]] = {
     "depth-anything-v3": ("depth-estimation", "infer"),
     "moondream2": ("vlm", "prompt"),
     "smolvlm2": ("vlm", "prompt"),
+    "dinov2/small": ("embedding", "embed_images"),
+    "dinov3/vits16": ("embedding", "embed_images"),
+    "siglip2/base-patch16-224": ("embedding", "embed_images"),
+    "qwen3_5-0.8b": ("vlm", "prompt"),
+    "qwen3_5-2b": ("vlm", "prompt"),
+    "qwen3_5-4b": ("vlm", "prompt"),
+    "qwen3_8-27b": ("vlm", "prompt"),
 }
 
 _CORE_MODEL_ARCHITECTURES = {
     "grounding_dino": "grounding-dino",
     "yolo_world": "yolo-world",
     "smolvlm2": "smolvlm-2.2b-instruct",
+    "sam3/sam3_interactive": "sam3",
+    "dinov2/small": "dinov2",
+    "dinov3/vits16": "dinov3",
+    "siglip2/base-patch16-224": "siglip2",
 }
 
-_REGISTRY_ID_ALIASES = {"perception_encoder": "perception-encoder"}
+_LEGACY_CORE_DATASET_IDS = frozenset(
+    [
+        "clip",
+        "easy_ocr",
+        "doctr",
+        "doctr_rec",
+        "doctr_det",
+        "gaze",
+        "grounding_dino",
+        "sam",
+        "sam2",
+        "sam3",
+        "owlv2",
+        "trocr",
+        "pp_ocr",
+        "yolo_world",
+        "smolvlm2",
+        "moondream2",
+        "depth-anything-v2",
+        "depth-anything-v3",
+        "perception_encoder",
+        "sam3-3d-objects",
+    ]
+)
 
-_LEGACY_CORE_MODEL_DESCRIPTORS: dict[str, tuple[str, str]] = {
-    "clip": ("clip", "embedding"),
-    "depth-anything-v2": ("depth-anything-v2", "depth-estimation"),
-    "depth-anything-v3": ("depth-anything-v3", "depth-estimation"),
-    "doctr": ("doctr", "ocr"),
-    "easy_ocr": ("easy_ocr", "ocr"),
-    "grounding_dino": ("grounding-dino", "object-detection"),
-    "moondream2": ("moondream2", "llm"),
-    "owlv2": ("owlv2", "object-detection"),
-    "perception_encoder": ("perception_encoder", "embedding"),
-    "pp_ocr": ("pp_ocr", "ocr"),
-    "qwen3_5-0.8b": ("qwen3_5-0.8b", "lmm"),
-    "qwen3_5-2b": ("qwen3_5-2b", "lmm"),
-    "qwen3_5-4b": ("qwen3_5-4b", "lmm"),
-    "qwen3_8-27b": ("qwen3_8-27b", "lmm"),
-    "sam": ("sam", "unsupervised-segmentation"),
-    "sam2": ("sam2", "unsupervised-segmentation"),
-    "sam3": ("sam3", "unsupervised-segmentation"),
-    "smolvlm2": ("smolvlm-2.2b-instruct", "lmm"),
-    "trocr": ("trocr", "ocr"),
-    "yolo_world": ("yolo-world", "object-detection"),
-}
+# Pretrained embedding models legacy registers only while
+# CORE_MODEL_PRETRAINED_IMAGE_EMBEDDINGS_ENABLED is on. Full ids only, as in
+# legacy GENERIC_MODELS.
+_PRETRAINED_IMAGE_EMBEDDING_MODEL_IDS = frozenset(
+    ["dinov2/small", "dinov3/vits16", "siglip2/base-patch16-224"]
+)
 
-_LEGACY_USAGE_TASK_TYPES = {
-    "multi-label-classification": "classification",
-    "open-vocabulary-object-detection": "object-detection",
-    "interactive-instance-segmentation": "unsupervised-segmentation",
-    "structured-ocr": "ocr",
-    "text-only-ocr": "ocr",
-    "vlm": "lmm",
-}
+_GAZE_DATASET_ID = "gaze"
+_GAZE_TASK_TYPE = "gaze-detection"
+_GAZE_REMOVED_FEATURE = "Gaze (L2CS-Net) model via inference_models adapter"
+_GAZE_REMOVED_REASON = "MediaPipe dependency removed from inference."
+_GAZE_REMOVED_MESSAGE = (
+    f"Feature '{_GAZE_REMOVED_FEATURE}' has been removed from inference. Reason: "
+    f"{_GAZE_REMOVED_REASON}. No drop-in replacement is provided; contact "
+    "Roboflow if you require this capability."
+)
 
 _TASK_TYPE_BY_MRO = {
     "ObjectDetectionModel": "object-detection",
@@ -368,6 +417,7 @@ _TASK_TYPE_BY_MRO = {
     "PassthroughModel": "passthrough",
     "OpenVocabularyObjectDetectionModel": "open-vocabulary-object-detection",
     "GroundingDinoForObjectDetectionTorch": "open-vocabulary-object-detection",
+    "ObjectDetectionModelWithOrientedBoxes": "oriented-object-detection",
     "InstanceSegmentationModel": "instance-segmentation",
     "YOLOv5ForInstanceSegmentationOnnx": "instance-segmentation",
     "YOLOv5ForInstanceSegmentationTRT": "instance-segmentation",
@@ -392,6 +442,7 @@ _TASK_TYPE_BY_MRO = {
     "SemanticSegmentationModel": "semantic-segmentation",
     "DepthEstimationModel": "depth-estimation",
     "TextImageEmbeddingModel": "embedding",
+    "PretrainedImageEmbeddingOnnx": "embedding",
     "StructuredOCRModel": "structured-ocr",
     "EasyOCRTorch": "structured-ocr",
     "PPOCRv6StructuredOCR": "structured-ocr",
@@ -426,19 +477,140 @@ _DEFAULT_ACTION_BY_TASK_TYPE = {
 }
 
 
-def registry_id_for(model_id: str) -> str:
-    resolved = resolve_roboflow_model_alias(model_id)
-    dataset, separator, version = resolved.partition("/")
-    alias = _REGISTRY_ID_ALIASES.get(dataset)
-    if alias is None:
-        return resolved
-    return f"{alias}{separator}{version}"
+def is_pretrained_image_embedding_model(model_id: str) -> bool:
+    """Tell whether a model id names a pretrained image embedding model.
+
+    Legacy resolves these full ids from GENERIC_MODELS, without the registry, so
+    this answers offline as well.
+
+    Args:
+        model_id: Model id as requested, alias included.
+
+    Returns:
+        True for `dinov2/small`, `dinov3/vits16` and `siglip2/base-patch16-224`.
+    """
+    registry_id = registry_id_for(model_id)
+    is_pretrained = registry_id in _PRETRAINED_IMAGE_EMBEDDING_MODEL_IDS
+
+    return is_pretrained
 
 
 def _plain_registry_id(model_id: str) -> str:
     if has_capability_marker(model_id):
         raise LegacyHTTPError(404, NOT_FOUND_MESSAGE)
-    return registry_id_for(model_id)
+
+    registry_id = registry_id_for(model_id)
+    if (
+        registry_id in _PRETRAINED_IMAGE_EMBEDDING_MODEL_IDS
+        and not CORE_MODEL_PRETRAINED_IMAGE_EMBEDDINGS_ENABLED
+    ):
+        # Legacy has no model class for them then: ModelNotRecognisedError.
+        raise LegacyHTTPError(500, SERVICE_MISCONFIGURATION_MESSAGE)
+
+    return registry_id
+
+
+def _legacy_dataset_id(model_id: str) -> Optional[str]:
+    parts = model_id.split("/")
+    if len(parts) == 1:
+        return model_id
+    if len(parts) != 2:
+        return None
+
+    dataset, version = parts
+    if dataset.lower() in _LEGACY_CORE_DATASET_IDS:
+        return dataset
+    try:
+        int(version)
+    except ValueError:
+        return model_id
+
+    return dataset
+
+
+def _is_stub_model_id(model_id: str, registry_id: str) -> bool:
+    if registry_id.partition("/")[2] != STUB_VERSION_ID:
+        return False
+
+    is_stub = _static_core_model_stat(model_id) is None
+
+    return is_stub
+
+
+def _static_core_model_stat(model_id: str) -> Optional[ModelStat]:
+    legacy_model_id = resolve_roboflow_model_alias(model_id)
+    dataset = _legacy_dataset_id(legacy_model_id)
+    if dataset is None:
+        return None
+
+    variant = legacy_model_id.partition("/")[2]
+    for key in (legacy_model_id, dataset):
+        static = _CORE_MODEL_TASK_TYPES.get(key)
+        if static is not None:
+            return ModelStat(
+                *static,
+                model_architecture=_CORE_MODEL_ARCHITECTURES.get(key, key),
+                model_variant=variant or None,
+            )
+
+    return None
+
+
+def _ensure_model_id_has_at_most_two_parts(registry_id: str) -> None:
+    if len(registry_id.split("/")) <= 2:
+        return
+
+    if (
+        manager_configuration.ALLOW_INFERENCE_MODELS_DIRECTLY_ACCESS_LOCAL_PACKAGES
+        and _is_local_directory(registry_id)
+    ):
+        return
+
+    if not _cache_auth_applies() and _fails_legacy_cache_path_check(registry_id):
+        return
+
+    raise LegacyHTTPError(400, INVALID_MODEL_ID_MESSAGE)
+
+
+def _is_local_directory(model_id: str) -> bool:
+    try:
+        is_directory = Path(model_id).is_dir()
+    except OSError:
+        return False
+
+    return is_directory
+
+
+def _fails_legacy_cache_path_check(model_id: str) -> bool:
+    path_parts = re.split(r"[\\/]", model_id)
+    fails = any(part in {"", ".", ".."} for part in path_parts)
+
+    return fails
+
+
+def _is_gaze_model_id(registry_id: str) -> bool:
+    if registry_id.partition("/")[0] != _GAZE_DATASET_ID:
+        return False
+
+    is_gaze = not _fails_legacy_cache_path_check(registry_id)
+
+    return is_gaze
+
+
+def _gaze_removed_error() -> LegacyHTTPError:
+    error = LegacyHTTPError(
+        410,
+        _GAZE_REMOVED_MESSAGE,
+        extra={
+            "error_type": "FeatureDeprecatedError",
+            "feature": _GAZE_REMOVED_FEATURE,
+            "removal_release": None,
+            "replacement": None,
+            "reason": _GAZE_REMOVED_REASON,
+        },
+    )
+
+    return error
 
 
 def request_alias_for(model_id: str) -> Optional[str]:
@@ -478,7 +650,17 @@ class LoopBridge:
         if running_loop is self._loop:
             coro.close()
             raise RuntimeError("LoopBridge used on the event loop thread")
-        return asyncio.run_coroutine_threadsafe(coro, self._loop).result(timeout)
+        future = asyncio.run_coroutine_threadsafe(coro, self._loop)
+        try:
+            done, _ = concurrent.futures.wait([future], timeout)
+        except BaseException:
+            future.cancel()
+            raise
+        if not done:
+            future.cancel()
+            raise DeadlineExceededError()
+
+        return future.result()
 
 
 class LegacyModelBridge:
@@ -500,17 +682,31 @@ class LegacyModelBridge:
         alias: Optional[str] = None,
         instance: str = "",
         report_canonical_model_id: bool = False,
+        load_api_key: Optional[str] = None,
+        refuse_gaze: bool = True,
     ) -> Route:
+        if load_api_key is None:
+            load_api_key = api_key
         model_registry_id = _plain_registry_id(model_id)
         registry_id = routing_key(model_registry_id, instance)
-        reported_model_id = registration_key(
-            model_registry_id if report_canonical_model_id else model_id, instance
+        requested_model_id = (
+            resolve_roboflow_model_alias(model_id)
+            if report_canonical_model_id
+            else model_id
         )
-        if not report_canonical_model_id:
-            set_requested_model_id(model_registry_id, requested_model_id=model_id)
+        reported_model_id = registration_key(requested_model_id, instance)
+        set_requested_model_id(model_registry_id, requested_model_id=requested_model_id)
         if not _cache_auth_applies():
             _record_reported_model(reported_model_id)
-        if model_registry_id.partition("/")[2] == STUB_VERSION_ID:
+        if _cache_auth_applies() or registry_id not in self:
+            _ensure_model_id_has_at_most_two_parts(model_registry_id)
+        if refuse_gaze and _is_gaze_model_id(model_registry_id):
+            await self._check_gaze_model(
+                model_id, model_registry_id, api_key, reported_model_id
+            )
+            raise _gaze_removed_error()
+
+        if _is_stub_model_id(model_id, model_registry_id):
             stub_stat = await _stat_stub(model_registry_id, api_key)
             if _cache_auth_applies():
                 _record_reported_model(reported_model_id)
@@ -537,15 +733,16 @@ class LegacyModelBridge:
             )
         _apply_stat(route, stat)
         try:
+            _ensure_model_supported_on_this_deployment(model_registry_id, stat)
             if LEGACY_OFFLINE_MODE:
                 try:
-                    await self.ensure_loaded(route, api_key)
+                    await self.ensure_loaded(route, load_api_key)
                 except LegacyHTTPError as error:
                     raise LegacyHTTPError(
                         404, f"Model {model_id} not available offline"
                     ) from error
             else:
-                await self.ensure_loaded(route, api_key)
+                await self.ensure_loaded(route, load_api_key)
         except (Exception, asyncio.CancelledError):
             self._hold_pending_request(row_key, path, alias)
             raise
@@ -556,8 +753,7 @@ class LegacyModelBridge:
         if LEGACY_OFFLINE_MODE and stat is None:
             route.task_type = _task_type_from_mro(route.model_mro_names)
             route.action = _DEFAULT_ACTION_BY_TASK_TYPE.get(route.task_type, "infer")
-        self._routes[registry_id] = route
-        self._routes[routing_key(model_id, instance)] = route
+        self._remember_routes((registry_id, routing_key(model_id, instance)), route)
         if route.model_class_name in _NO_HTTP_ROUTE:
             raise LegacyHTTPError(
                 400,
@@ -565,6 +761,21 @@ class LegacyModelBridge:
                 "inference route.",
             )
         return route
+
+    def _remember_routes(self, keys: tuple[str, ...], route: Route) -> None:
+        for key in keys:
+            self._routes.pop(key, None)
+            self._routes[key] = route
+        for _ in range(len(self._routes)):
+            if len(self._routes) <= _MAX_ROUTES:
+                return
+
+            oldest_key = next(iter(self._routes))
+            oldest = self._routes.pop(oldest_key)
+            if oldest_key in keys or (
+                oldest.requested_at and oldest.registry_id in self._loaded_ids
+            ):
+                self._routes[oldest_key] = oldest
 
     async def stat_task_type(
         self, model_id: str, api_key: Optional[str], instance: str = ""
@@ -584,7 +795,15 @@ class LegacyModelBridge:
         reported_model_id = registration_key(model_id, instance)
         if not _cache_auth_applies():
             _record_reported_model(reported_model_id)
-        if registry_id.partition("/")[2] == STUB_VERSION_ID:
+        if _cache_auth_applies() or routing_key(registry_id, instance) not in self:
+            _ensure_model_id_has_at_most_two_parts(registry_id)
+        if _is_gaze_model_id(registry_id):
+            await self._check_gaze_model(
+                model_id, registry_id, api_key, reported_model_id
+            )
+            return _GAZE_TASK_TYPE
+
+        if _is_stub_model_id(model_id, registry_id):
             stat = await _stat_stub(registry_id, api_key)
         elif LEGACY_OFFLINE_MODE:
             return None
@@ -594,6 +813,19 @@ class LegacyModelBridge:
             _record_reported_model(reported_model_id)
 
         return stat.task_type
+
+    async def _check_gaze_model(
+        self,
+        model_id: str,
+        registry_id: str,
+        api_key: Optional[str],
+        reported_model_id: str,
+    ) -> None:
+        if _cache_auth_applies():
+            await self._stat(model_id, registry_id, api_key)
+            _record_reported_model(reported_model_id)
+        if not (CORE_MODELS_ENABLED and CORE_MODEL_GAZE_ENABLED):
+            raise LegacyHTTPError(500, SERVICE_MISCONFIGURATION_MESSAGE)
 
     async def record_model_access(self, model_id: str, api_key: Optional[str]) -> None:
         """Record a model the request names without loading it.
@@ -641,20 +873,29 @@ class LegacyModelBridge:
         _record_reported_model(_reported_model_id_for(route.registry_id))
         deadline = time.monotonic() + LEGACY_LOAD_TIMEOUT_S
         while True:
-            result = await self.gateway.ensure_loaded(
-                route.registry_id, "", api_key or "", ""
-            )
+            try:
+                result = await asyncio.wait_for(
+                    self.gateway.ensure_loaded(
+                        route.registry_id, "", load_api_key_for(api_key) or "", ""
+                    ),
+                    timeout=max(0.0, deadline - time.monotonic()),
+                )
+            except asyncio.TimeoutError as error:
+                raise _not_ready_error(REFUSAL_LOAD_TIMEOUT) from error
             state = result[0] if result else "error"
             if state == "model_ready":
                 return
+            if state == "server_full":
+                raise _not_ready_error(REFUSAL_NO_ROOM)
             if state == "error":
                 code = result[1] if len(result) > 1 else None
                 if code == _ERR_NOT_LOADED:
                     raise _not_ready_error()
                 raise _load_error(result)
-            if time.monotonic() >= deadline:
-                raise _not_ready_error()
-            await asyncio.sleep(LEGACY_LOAD_POLL_INTERVAL_S)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise _not_ready_error(REFUSAL_LOAD_TIMEOUT)
+            await asyncio.sleep(min(LEGACY_LOAD_POLL_INTERVAL_S, remaining))
             failure = self._last_load_failure(route.registry_id)
             if failure is not None:
                 raise _load_error(failure)
@@ -677,6 +918,7 @@ class LegacyModelBridge:
         path: str = "",
         alias: Optional[str] = None,
         report_canonical_model_id: bool = False,
+        refuse_gaze: bool = True,
     ) -> Route:
         route = await self.resolve(
             model_id,
@@ -685,18 +927,23 @@ class LegacyModelBridge:
             path=path,
             alias=alias,
             report_canonical_model_id=report_canonical_model_id,
+            refuse_gaze=refuse_gaze,
         )
         try:
             try:
                 result = await self.gateway.load(
                     route.registry_id,
-                    api_key or "",
+                    load_api_key_for(api_key) or "",
                     timeout_s=LEGACY_LOAD_TIMEOUT_S,
                     pinned=False,
                 )
             except asyncio.TimeoutError as error:
-                raise _not_ready_error() from error
+                raise _not_ready_error(REFUSAL_LOAD_TIMEOUT) from error
             state = result[0] if result else "error"
+            if state == "load_timeout":
+                raise _not_ready_error(REFUSAL_LOAD_TIMEOUT)
+            if state == "server_full":
+                raise _not_ready_error(REFUSAL_NO_ROOM)
             if state != "ok":
                 raise _load_error(result)
         except (Exception, asyncio.CancelledError):
@@ -716,6 +963,8 @@ class LegacyModelBridge:
         *,
         model_monitoring: bool = True,
         record: bool = True,
+        runs_per_image: bool = False,
+        load_api_key: Optional[str] = None,
     ) -> list[Any]:
         try:
             results, _model_durations = await self._infer(
@@ -726,6 +975,8 @@ class LegacyModelBridge:
                 params,
                 model_monitoring=model_monitoring,
                 record=record,
+                runs_per_image=runs_per_image,
+                load_api_key=load_api_key,
             )
         finally:
             self._record_cold_starts(route.registry_id)
@@ -742,8 +993,12 @@ class LegacyModelBridge:
         *,
         model_monitoring: bool,
         record: bool,
+        runs_per_image: bool = False,
+        load_api_key: Optional[str] = None,
     ) -> tuple[list[Any], list[Optional[float]]]:
-        await self.ensure_loaded(route, api_key)
+        if load_api_key is None:
+            load_api_key = api_key
+        await self.ensure_loaded(route, load_api_key)
         started = time.perf_counter()
         try:
             with measure_inference(
@@ -782,7 +1037,7 @@ class LegacyModelBridge:
                     _record_model_invocation,
                     route,
                     images,
-                    api_key,
+                    self._model_row_api_key(route, api_key),
                     time.perf_counter() - started,
                     None,
                     error,
@@ -791,17 +1046,17 @@ class LegacyModelBridge:
                 _add_to_usage_call(images, None)
             raise
         duration = time.perf_counter() - started
-        if record:
+        if record and (images or not runs_per_image):
             record_telemetry(
                 _record_model_invocation,
                 route,
                 images,
-                api_key,
+                self._model_row_api_key(route, api_key),
                 duration,
                 model_durations,
                 None,
             )
-        else:
+        elif not record:
             _add_to_usage_call(images, model_durations)
         if record:
             record_telemetry(
@@ -834,6 +1089,19 @@ class LegacyModelBridge:
 
         return outcome
 
+    def _model_row_api_key(self, route: Route, api_key: Optional[str]) -> Optional[str]:
+        if api_key:
+            return api_key
+        resident_load_api_key = getattr(self.gateway, "load_api_key", None)
+        if resident_load_api_key is not None:
+            loaded_with = resident_load_api_key(route.registry_id)
+            if loaded_with:
+                return loaded_with
+
+        row_api_key = load_api_key_for(api_key)
+
+        return row_api_key
+
     def usage_call(
         self,
         route: Route,
@@ -851,7 +1119,7 @@ class LegacyModelBridge:
         Returns:
             The context manager recording the combined call on exit.
         """
-        return usage_call(route, api_key, images=images)
+        return usage_call(route, self._model_row_api_key(route, api_key), images=images)
 
     def image_load_usage(
         self, route: Route, api_key: Optional[str], images: int
@@ -866,7 +1134,7 @@ class LegacyModelBridge:
         Returns:
             The context manager recording the failed load on exit.
         """
-        return image_load_usage(route, api_key, images)
+        return image_load_usage(route, self._model_row_api_key(route, api_key), images)
 
     async def infer_params_only(
         self,
@@ -877,6 +1145,7 @@ class LegacyModelBridge:
         *,
         model_monitoring: bool = True,
         record: bool = True,
+        load_api_key: Optional[str] = None,
     ) -> Any:
         results = await self.infer(
             route,
@@ -886,6 +1155,7 @@ class LegacyModelBridge:
             params,
             model_monitoring=model_monitoring,
             record=record,
+            load_api_key=load_api_key,
         )
         return results[0]
 
@@ -904,6 +1174,11 @@ class LegacyModelBridge:
         )
         result = await self.gateway.unload(registry_id)
         self._record_unload(registry_id, result)
+        self._forget(registry_id)
+        if not _unload_succeeded(result):
+            raise LegacyHTTPError(500, INTERNAL_ERROR_MESSAGE)
+
+    def _forget(self, registry_id: str) -> None:
         for key in [
             key
             for key, cached in self._routes.items()
@@ -930,12 +1205,15 @@ class LegacyModelBridge:
             return
 
         if route.requested_at:
-            if legacy_model_id not in route.requested_at:
+            row_id = (
+                legacy_model_id if legacy_model_id in route.requested_at else model_id
+            )
+            if row_id not in route.requested_at:
                 return
-            del route.requested_at[legacy_model_id]
-            route.request_paths_by_id.pop(legacy_model_id, None)
-            self._preloaded_ids.get(registry_id, {}).pop(legacy_model_id, None)
-            if route.requested_at:
+            if len(route.requested_at) > 1:
+                del route.requested_at[row_id]
+                route.request_paths_by_id.pop(row_id, None)
+                self._preloaded_ids.get(registry_id, {}).pop(row_id, None)
                 return
 
         await self.unload(registry_id)
@@ -952,12 +1230,16 @@ class LegacyModelBridge:
 
     async def unload_all(self) -> None:
         models = await self._stats_models()
+        failed = False
         for model_id in list(models):
             result = await self.gateway.unload(model_id)
             self._record_unload(model_id, result)
+            failed = failed or not _unload_succeeded(result)
         self._routes.clear()
         self._loaded_ids.clear()
         self._preloaded_ids.clear()
+        if failed:
+            raise LegacyHTTPError(500, INTERNAL_ERROR_MESSAGE)
 
     async def describe(self) -> list[Route]:
         models = await self._stats_models()
@@ -1075,26 +1357,25 @@ class LegacyModelBridge:
     async def _stat(
         self, model_id: str, registry_id: str, api_key: Optional[str]
     ) -> ModelStat:
+        static = _static_core_model_stat(model_id)
         try:
-            return await stat_model_details_while_checking_auth(
-                CommonRequestParams(model_id=registry_id, api_key=api_key or "")
+            stat = await stat_model_details_while_checking_auth(
+                CommonRequestParams(model_id=registry_id, api_key=api_key or ""),
+                allow_passthrough_ids=False,
+                via_stat_route=True,
             )
         except LookupError:
-            for family in (model_id.split("/")[0], registry_id.split("/")[0]):
-                static = _CORE_MODEL_TASK_TYPES.get(family)
-                if static is not None:
-                    return ModelStat(
-                        *static,
-                        model_architecture=_CORE_MODEL_ARCHITECTURES.get(
-                            family, family
-                        ),
-                        model_variant=registry_id.partition("/")[2] or None,
-                    )
-            raise
+            if static is None or _cache_auth_applies():
+                raise
+            return static
+        if static is not None:
+            return static
+
+        return stat
 
     async def _stats_models(self) -> dict:
         stats = await self.gateway.stats()
-        models = stats.get("models") or {}
+        models = loaded_model_entries(stats.get("models") or {})
         self._loaded_ids = set(models)
         for route in self._routes.values():
             if route.registry_id not in self._loaded_ids:
@@ -1112,6 +1393,16 @@ class LegacyModelBridge:
         if entry is None:
             return
         _apply_metadata(route, entry)
+
+
+def _unload_succeeded(result: Any) -> bool:
+    if not result:
+        return False
+
+    state = result[0]
+    code = result[1] if len(result) > 1 else None
+
+    return state == "ok" or (state == "error" and code == _ERR_NOT_LOADED)
 
 
 def _reported_model_id_for(registry_id: str) -> str:
@@ -1239,8 +1530,8 @@ def _reset_stub_cache_for_tests() -> None:
     _stub_stats.clear()
 
 
-def _not_ready_error() -> ModelNotReadyError:
-    return ModelNotReadyError()
+def _not_ready_error(refusal: Optional[str] = None) -> ModelNotReadyError:
+    return ModelNotReadyError(refusal)
 
 
 def _load_error(result: tuple) -> Exception:
@@ -1251,10 +1542,22 @@ def _load_error(result: tuple) -> Exception:
     return error
 
 
+def _ensure_model_supported_on_this_deployment(
+    model_id: str, stat: Optional[ModelStat]
+) -> None:
+    if stat is None or configuration.SAM3_FINE_TUNED_MODELS_ENABLED:
+        return
+    if stat.model_architecture not in {"sam3", "sam3-large"}:
+        return
+    if stat.task_type != "instance-segmentation" or model_id.startswith("sam3/"):
+        return
+    raise LegacyHTTPError(501, FINE_TUNED_SAM3_DEPLOYMENT_ERROR)
+
+
 def _apply_stat(route: Route, stat: Optional[ModelStat]) -> None:
     if stat is None:
         return
-    route.task_type = stat.task_type
+    route.task_type = REGISTRY_TASK_TYPE_ALIASES.get(stat.task_type, stat.task_type)
     route.action = stat.default_action or route.action
     route.model_architecture = stat.model_architecture
     route.model_variant = stat.model_variant
@@ -1269,26 +1572,15 @@ def _record_model_invocation(
     model_durations: Optional[list[Optional[float]]],
     error: Optional[BaseException],
 ) -> None:
-    scope = USAGE_SCOPE.get()
-    if scope is None:
-        return
-
-    model_id = requested_model_id_for(route.registry_id)
-    present = [image for image in images if image is not None]
-    frames = max(1, len(present))
-    model_duration = execution_duration(
-        _model_duration(duration, model_durations, error)
-    )
-    record_model_usage(
-        scope,
-        model_id=model_id,
-        api_key=api_key,
-        frames=frames,
-        duration=model_duration,
-        details=_usage_details(route, resolve_roboflow_model_alias(model_id)),
-        megapixel_buckets=_megapixel_buckets(
-            route, images, frames, model_duration, model_durations
-        ),
+    record_model_call(
+        route,
+        requested_model_id_for(route.registry_id),
+        api_key=load_api_key_for(api_key),
+        image_sizes=[
+            None if image is None else (image.height, image.width) for image in images
+        ],
+        duration=duration,
+        model_durations=model_durations,
         error=error,
     )
 
@@ -1317,38 +1609,13 @@ def _record_image_load_failure(
     record_model_usage(
         scope,
         model_id=model_id,
-        api_key=api_key,
+        api_key=load_api_key_for(api_key),
         frames=frames,
         duration=floored,
         details=_usage_details(route, resolve_roboflow_model_alias(model_id)),
         megapixel_buckets=buckets,
         error=error,
     )
-
-
-def _usage_details(route: Route, model_id: str) -> dict[str, Any]:
-    architecture = route.model_architecture
-    variant = route.model_variant
-    task_type = _LEGACY_USAGE_TASK_TYPES.get(route.task_type, route.task_type)
-    family, _, suffix = model_id.partition("/")
-    core = _LEGACY_CORE_MODEL_DESCRIPTORS.get(family)
-    if core is not None:
-        architecture, task_type = core
-        variant = suffix or None
-
-    details: dict[str, Any] = {}
-    if architecture:
-        details["model_architecture"] = architecture
-    if route.model_latency_ms is not None:
-        details["model_latency_ms"] = float(route.model_latency_ms)
-    if variant:
-        details["model_variant"] = variant
-    details["task_type"] = task_type
-    if route.input_height is not None and route.input_width is not None:
-        details["model_input_height"] = route.input_height
-        details["model_input_width"] = route.input_width
-
-    return details
 
 
 def _add_to_usage_call(
@@ -1362,76 +1629,17 @@ def _add_to_usage_call(
     call.add(images, model_durations)
 
 
-def _model_duration(
-    round_trip: float,
-    model_durations: Optional[list[Optional[float]]],
-    error: Optional[BaseException],
-) -> float:
-    if error is not None:
-        return round_trip
-    if not model_durations or any(value is None for value in model_durations):
-        return round_trip
-
-    total = float(sum(model_durations))
-
-    return total
-
-
-def _megapixel_buckets(
-    route: Route,
-    images: list[Optional[ImagePayload]],
-    frames: int,
-    duration: float,
-    model_durations: Optional[list[Optional[float]]],
-) -> dict[str, dict[str, Any]]:
-    buckets: dict[str, dict[str, Any]] = {}
-    present = [index for index, image in enumerate(images) if image is not None]
-    if not present:
-        add_megapixel_bucket(
-            buckets, MEGAPIXEL_BUCKET_UNKNOWN, frames=frames, duration=duration
-        )
-        return buckets
-    fixed = megapixel_bucket(route.input_height, route.input_width)
-    if fixed != MEGAPIXEL_BUCKET_UNKNOWN:
-        add_megapixel_bucket(buckets, fixed, frames=frames, duration=duration)
-        return buckets
-
-    weights = _duration_weights(present, model_durations)
-    for index, weight in zip(present, weights):
-        image = images[index]
-        add_megapixel_bucket(
-            buckets,
-            megapixel_bucket(image.height, image.width),
-            frames=1,
-            duration=duration * weight,
-        )
-
-    return buckets
-
-
-def _duration_weights(
-    present: list[int], model_durations: Optional[list[Optional[float]]]
-) -> list[float]:
-    even = [1.0 / len(present)] * len(present)
-    if not model_durations or len(model_durations) < len(present):
-        return even
-    measured = [model_durations[index] for index in present]
-    if any(value is None for value in measured):
-        return even
-    total = float(sum(measured))
-    if total <= 0:
-        return even
-
-    weights = [value / total for value in measured]
-
-    return weights
-
-
 def _apply_metadata(route: Route, entry: dict) -> None:
+    if is_loading_model_entry(entry):
+        route.metadata_ts = 0.0
+        return
+
     route.actions = set(entry.get("actions") or {})
     route.class_names = entry.get("class_names")
     route.key_points_classes = entry.get("key_points_classes")
     route.video_sampling = entry.get("video_sampling")
+    route.supports_confidence = bool(entry.get("supports_confidence"))
+    route.supports_observed_duration = bool(entry.get("supports_observed_duration"))
     route.model_class_name = entry.get("model_class_name")
     route.model_mro_names = list(entry.get("model_mro_names") or [])
     route.class_colors = entry.get("class_colors")
@@ -1531,13 +1739,17 @@ class SyncLegacyBridge:
     @contextmanager
     def usage_call(self, route, api_key, *, images=None) -> Iterator[None]:
         with self._bound_usage():
-            with usage_call(route, api_key, images=images):
+            with usage_call(
+                route, self._bridge._model_row_api_key(route, api_key), images=images
+            ):
                 yield
 
     @contextmanager
     def image_load_usage(self, route, api_key, images) -> Iterator[None]:
         with self._bound_usage():
-            with image_load_usage(route, api_key, images):
+            with image_load_usage(
+                route, self._bridge._model_row_api_key(route, api_key), images
+            ):
                 yield
 
     @contextmanager
@@ -1556,10 +1768,12 @@ class SyncLegacyBridge:
 
     async def _with_scope(self, coro, call) -> Any:
         token = _USAGE_CALL.set(call)
+        enforce_token = enforce_credits_verification.set(True)
         try:
             with self._bound_usage():
                 return await coro
         finally:
+            enforce_credits_verification.reset(enforce_token)
             _USAGE_CALL.reset(token)
 
 

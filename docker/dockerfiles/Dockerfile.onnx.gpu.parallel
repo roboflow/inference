@@ -1,9 +1,32 @@
-FROM nvcr.io/nvidia/cuda:12.4.1-cudnn-devel-ubuntu22.04 as base
-#has python 3.10
+# Redis is built from a hash-pinned source tarball, not installed from packages.redis.io:
+# that repo's APT signing key was exposed in Redis's 2026-12-14 CI compromise. The SHA256
+# comes from the official image's pre-incident commit (redis/docker-library-redis ae96fe2,
+# 2026-12-08). `make -C src` builds only the core server; the modules bundled in
+# redis-full are skipped (the entrypoint loads no config, so they were never loaded).
+# Built on the runtime base image so the binaries match its glibc.
+FROM nvcr.io/nvidia/cuda:12.4.1-cudnn-devel-ubuntu22.04 AS redis-build
+ARG REDIS_VERSION=8.12.2
+ARG REDIS_DOWNLOAD_SHA=29541480b7c953f555e18f0405fa3444a4df60e0140fcbfb7064d151b528d29a
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl make gcc libc6-dev \
+    && rm -rf /var/lib/apt/lists/* \
+    && curl -fsSL -o /tmp/redis.tar.gz \
+        "https://github.com/redis/redis/releases/download/${REDIS_VERSION}/redis-full-${REDIS_VERSION}.tar.gz" \
+    && echo "${REDIS_DOWNLOAD_SHA}  /tmp/redis.tar.gz" | sha256sum -c - \
+    && mkdir -p /usr/src/redis \
+    && tar -xzf /tmp/redis.tar.gz -C /usr/src/redis --strip-components=1 \
+    && make -C /usr/src/redis/src -j"$(nproc)" USE_SYSTEMD=no BUILD_TLS=no redis-server redis-cli \
+    && install -m 0755 /usr/src/redis/src/redis-server /usr/src/redis/src/redis-cli /usr/local/bin/ \
+    && redis-server --version
+
+FROM nvcr.io/nvidia/cuda:12.4.1-cudnn-devel-ubuntu22.04 AS base
 
 WORKDIR /app
 
+# ca-certificates >= 20260816 distrusts emSign ECC Root CA - G3 (eMudhra key compromise,
+# LP: #2171507); the version check stops a cached layer or stale mirror shipping an older store
 RUN rm -rf /var/lib/apt/lists/* && apt-get clean && apt-get update -y && DEBIAN_FRONTEND=noninteractive apt-get install -y \
+    ca-certificates \
     libxext6 \
     libopencv-dev \
     uvicorn \
@@ -11,6 +34,7 @@ RUN rm -rf /var/lib/apt/lists/* && apt-get clean && apt-get update -y && DEBIAN_
     git \
     rustc \
     cargo \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' ca-certificates)" ge 20260816 \
     && rm -rf /var/lib/apt/lists/* \
 # apt's uvicorn drags in python3-h11 0.13.0 (CVE-2025-43859); the served process uses
 # pip's h11 from /usr/local, but scanners flag the apt copy - upgrade it in place in the
@@ -28,9 +52,15 @@ COPY requirements/requirements.sam.txt \
     requirements/requirements.modal.txt \
     ./
 
+COPY --from=ghcr.io/astral-sh/uv:0.13.10 /uv /usr/local/bin/uv
+ENV UV_PYTHON_INSTALL_DIR=/opt/python \
+    VIRTUAL_ENV=/opt/venv \
+    PATH=/opt/venv/bin:$PATH
+RUN uv python install 3.12.16 && uv venv --seed --python 3.12.16 /opt/venv
+
 # the cu124 index dropped nvidia-cudnn-cu12==9.1.0.70 (torch's exact pin), so nvidia-*
 # deps must come from PyPI; +cu124 pins keep torch/torchvision on the pytorch index
-RUN pip3 install --upgrade pip && pip3 install \
+RUN pip3 install --no-cache-dir --upgrade pip && pip3 install --no-cache-dir \
     --index-url https://download.pytorch.org/whl/cu124 \
     --extra-index-url https://pypi.org/simple \
     torch==2.6.0+cu124 torchvision==0.21.0+cu124
@@ -43,23 +73,19 @@ RUN pip3 install \
     -r requirements.parallel.txt \
     -r requirements.easyocr.txt \
     -r requirements.modal.txt \
-    "setuptools~=83.0.0" \
+    "setuptools~=84.2.1" \
     && rm -rf ~/.cache/pip
 
-RUN apt-get update && apt-get install -y lsb-release curl gpg
-RUN curl -fsSL https://packages.redis.io/gpg | gpg --dearmor -o /usr/share/keyrings/redis-archive-keyring.gpg
-RUN echo "deb [signed-by=/usr/share/keyrings/redis-archive-keyring.gpg] https://packages.redis.io/deb $(lsb_release -cs) main" | tee /etc/apt/sources.list.d/redis.list
-RUN apt-get update && apt-get install -y redis
+RUN apt-get update && apt-get install -y curl && rm -rf /var/lib/apt/lists/*
+COPY --from=redis-build /usr/local/bin/redis-server /usr/local/bin/redis-cli /usr/local/bin/
 RUN echo net.core.somaxconn=1024 > /etc/sysctl.conf
 
-FROM scratch
-COPY --from=base / /
+FROM base
 
 WORKDIR /build
 COPY . .
-RUN ln -s /usr/bin/python3 /usr/bin/python
 RUN /bin/make create_wheels_for_gpu_notebook
-RUN pip3 install --find-links dist/ dist/roboflow_workflows*.whl dist/streamvision*.whl dist/inference_cli*.whl dist/inference_core*.whl dist/inference_gpu*.whl dist/inference_sdk*.whl "setuptools~=83.0.0"
+RUN pip3 install --find-links dist/ "$(ls dist/roboflow_workflows*.whl)[databricks]" dist/streamvision*.whl dist/inference_cli*.whl dist/inference_core*.whl dist/inference_gpu*.whl dist/inference_sdk*.whl "setuptools~=84.2.1"
 
 WORKDIR /notebooks
 COPY examples/notebooks .
@@ -70,6 +96,8 @@ ENV ALLOW_WORKFLOWS_FONTS_DOWNLOAD=False
 COPY inference/enterprise/parallel/parallel_http_config.py parallel_http.py
 COPY inference/enterprise/parallel/entrypoint.py entrypoint.py
 ENV PYTHONPATH=/app/
+# Availability checks must not initialize CUDA before Celery forks its workers.
+ENV PYTORCH_NVML_BASED_CUDA_CHECK=1
 ENV PROJECT=roboflow-platform
 ENV CORE_MODELS_ENABLED=false
 ENV WORKFLOWS_STEP_EXECUTION_MODE=local
@@ -81,4 +109,11 @@ ENV CORE_MODEL_TROCR_ENABLED=false
 ENV ENABLE_PROMETHEUS=True
 ENV CORE_MODEL_SAM3_ENABLED=False
 
-ENTRYPOINT python3 entrypoint.py
+RUN python3 -c "import sys, torch; assert sys.version_info[:2] == (3, 12) and torch.version.cuda == '12.4'"
+
+COPY docker/entrypoint/with_venv.sh /usr/local/bin/with_venv.sh
+# orjson has unpatched vulnerabilities (meteorjson replaces it); fail the build if anything installed it.
+RUN --mount=type=bind,source=docker/scripts/verify_no_orjson.py,target=/tmp/verify_no_orjson.py,ro \
+    /usr/local/bin/with_venv.sh python3 /tmp/verify_no_orjson.py
+
+ENTRYPOINT ["/usr/local/bin/with_venv.sh", "python3", "entrypoint.py"]

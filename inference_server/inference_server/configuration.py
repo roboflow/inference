@@ -136,8 +136,8 @@ MAX_CONCURRENT_IMAGES_PER_REQUEST = get_integer_from_env(
 # ── URL image inputs (framework/input_parsers/url_fetch.py) ───────────────
 # Destination guarding for ?image=<url>. Env names match the legacy inference
 # package so one deployment configures both the same way.
-# When set, only these hosts may be fetched — and they are trusted, so the
-# non-global address check does not apply to them.
+# When set, only these hosts may be fetched; on the v2 routes they are also
+# trusted, so the non-global address check does not apply to them there.
 WHITELISTED_DESTINATIONS_FOR_URL_INPUT = _host_set(
     os.environ.get("WHITELISTED_DESTINATIONS_FOR_URL_INPUT")
 )
@@ -245,6 +245,9 @@ MULTIPART_SPOOL_MB = get_integer_from_env("INFERENCE_MULTIPART_SPOOL_MB", defaul
 # ── Preload / readiness (routers/v2_server) ────────────────────────────────
 INFERENCE_PRELOAD_MODELS_ENV = "INFERENCE_PRELOAD_MODELS"
 PINNED_MODELS_ENV = "PINNED_MODELS"
+PINNED_PRELOAD_MAX_WAIT_S = get_float_from_env(
+    "PINNED_PRELOAD_MAX_WAIT_S", default=300.0
+)
 PRELOAD_HF_IDS_ENV = "PRELOAD_HF_IDS"
 
 
@@ -374,6 +377,10 @@ CONFIDENCE_LOWER_BOUND_OOM_PREVENTION = get_float_from_env(
     "CONFIDENCE_LOWER_BOUND_OOM_PREVENTION", default=0.01
 )
 CLIP_MAX_BATCH_SIZE = get_integer_from_env("CLIP_MAX_BATCH_SIZE", default=8)
+# Max images in one POST /infer/embeddings request on GCP Serverless, 0 for no limit.
+SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE = get_integer_from_env(
+    "SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE", default=0
+)
 CLIP_VERSION_ID = os.environ.get("CLIP_VERSION_ID", "ViT-B-16")
 PERCEPTION_ENCODER_VERSION_ID = os.environ.get(
     "PERCEPTION_ENCODER_VERSION_ID", "PE-Core-L14-336"
@@ -384,13 +391,15 @@ SAM3_MAX_PROMPT_BATCH_SIZE = get_integer_from_env(
     "SAM3_MAX_PROMPT_BATCH_SIZE", default=16
 )
 EASYOCR_VERSION_ID = os.environ.get("EASYOCR_VERSION_ID", "english_g2")
+OWLV2_MAX_TEXT_PROMPTS = get_integer_from_env("OWLV2_MAX_TEXT_PROMPTS", default=200)
 OWLV2_VERSION_ID = os.environ.get("OWLV2_VERSION_ID", "owlv2-large-patch14-ensemble")
 CLASS_AGNOSTIC_NMS = get_boolean_from_env("CLASS_AGNOSTIC_NMS", default=False)
 DEFAULT_CONFIDENCE = 0.4
 DEFAULT_IOU_THRESHOLD = 0.3
 DEFAULT_MAX_CANDIDATES = 3000
 DEFAULT_MAX_DETECTIONS = 300
-ALLOW_ORIGINS = [o for o in os.environ.get("ALLOW_ORIGINS", "*").split(",") if o]
+MAX_DETECTIONS = get_integer_from_env("MAX_DETECTIONS", default=300)
+ALLOW_ORIGINS = os.environ.get("ALLOW_ORIGINS", "*").split(",")
 DEFAULT_API_KEY = (
     os.environ.get("ROBOFLOW_API_KEY") or os.environ.get("API_KEY") or None
 )
@@ -401,6 +410,9 @@ GET_MODEL_REGISTRY_ENABLED = get_boolean_from_env(
 CORE_MODELS_ENABLED = get_boolean_from_env("CORE_MODELS_ENABLED", default=True)
 CORE_MODEL_CLIP_ENABLED = get_boolean_from_env("CORE_MODEL_CLIP_ENABLED", default=True)
 CORE_MODEL_PE_ENABLED = get_boolean_from_env("CORE_MODEL_PE_ENABLED", default=True)
+CORE_MODEL_PRETRAINED_IMAGE_EMBEDDINGS_ENABLED = get_boolean_from_env(
+    "CORE_MODEL_PRETRAINED_IMAGE_EMBEDDINGS_ENABLED", default=True
+)
 CORE_MODEL_SAM_ENABLED = get_boolean_from_env("CORE_MODEL_SAM_ENABLED", default=True)
 CORE_MODEL_SAM2_ENABLED = get_boolean_from_env("CORE_MODEL_SAM2_ENABLED", default=True)
 CORE_MODEL_SAM3_ENABLED = get_boolean_from_env("CORE_MODEL_SAM3_ENABLED", default=True)
@@ -473,6 +485,12 @@ WORKFLOWS_THREAD_POOL_WORKERS = get_integer_from_env(
 WORKFLOWS_THREAD_POOL_ENABLED = get_boolean_from_env(
     "HTTP_API_SHARED_WORKFLOWS_THREAD_POOL_ENABLED", default=True
 )
+MAX_CONCURRENT_INFERENCE_REQUESTS = get_integer_from_env(
+    "MAX_CONCURRENT_INFERENCE_REQUESTS", default=0
+)
+CONCURRENT_INFERENCE_REQUESTS_QUEUE_TIMEOUT = get_float_from_env(
+    "CONCURRENT_INFERENCE_REQUESTS_QUEUE_TIMEOUT", default=30.0
+)
 HTTP_API_THREADPOOL_WORKERS = _optional_positive_integer_from_env(
     "HTTP_API_THREADPOOL_WORKERS"
 )
@@ -481,6 +499,15 @@ ENABLE_WORKFLOWS_PROFILING = get_boolean_from_env(
 )
 WORKFLOWS_PROFILER_BUFFER_SIZE = get_integer_from_env(
     "WORKFLOWS_PROFILER_BUFFER_SIZE", default=64
+)
+# Seconds a pipeline gives Workflow blocks to finish in-flight work (for example
+# the video clip recorder muxing pending clips) between `prepare_close()` and
+# `close()`.
+WORKFLOWS_BLOCK_CLOSE_DEADLINE_SECONDS = get_float_from_env(
+    "WORKFLOWS_BLOCK_CLOSE_DEADLINE_SECONDS", default=30.0
+)
+WORKFLOWS_PROFILING_DIRECTORY = os.environ.get(
+    "WORKFLOWS_PROFILING_DIRECTORY", "./inference_profiling"
 )
 WORKFLOWS_DEFINITION_CACHE_TTL_S = get_integer_from_env(
     "WORKFLOWS_DEFINITION_CACHE_EXPIRY", default=15 * 60
@@ -511,13 +538,17 @@ STREAM_API_PRELOADED_PROCESSES = get_integer_from_env(
     "STREAM_API_PRELOADED_PROCESSES", default=0
 )
 STREAM_MANAGER_HOST = os.environ.get("STREAM_MANAGER_HOST", "127.0.0.1")
-STREAM_MANAGER_PORT = get_integer_from_env("STREAM_MANAGER_PORT", default=7070)
-STREAM_MANAGER_SOCKET_TIMEOUT = get_float_from_env(
-    "STREAM_MANAGER_SOCKET_TIMEOUT", default=5.0
-)
-STREAM_MANAGER_OPERATIONS_TIMEOUT = _optional_float_from_env(
-    "STREAM_MANAGER_OPERATIONS_TIMEOUT"
-)
+STREAM_MANAGER_PORT = 7070
+STREAM_MANAGER_SOCKET_TIMEOUT = 5.0
+STREAM_MANAGER_OPERATIONS_TIMEOUT = None
+if ENABLE_STREAM_API:
+    STREAM_MANAGER_PORT = get_integer_from_env("STREAM_MANAGER_PORT", default=7070)
+    STREAM_MANAGER_SOCKET_TIMEOUT = get_float_from_env(
+        "STREAM_MANAGER_SOCKET_TIMEOUT", default=5.0
+    )
+    STREAM_MANAGER_OPERATIONS_TIMEOUT = _optional_float_from_env(
+        "STREAM_MANAGER_OPERATIONS_TIMEOUT"
+    )
 STREAM_MANAGER_MAX_ACTIVE_PIPELINES = max(
     get_integer_from_env("STREAM_MANAGER_MAX_ACTIVE_PIPELINES", default=8),
     STREAM_API_PRELOADED_PROCESSES,
@@ -602,6 +633,10 @@ INFERENCE_HOME = _MODELS_INFERENCE_HOME
 ROBOFLOW_API_EXTRA_HEADERS = os.environ.get("ROBOFLOW_API_EXTRA_HEADERS")
 ROBOFLOW_INTERNAL_SERVICE_NAME = os.environ.get("ROBOFLOW_INTERNAL_SERVICE_NAME")
 ROBOFLOW_INTERNAL_SERVICE_SECRET = os.environ.get("ROBOFLOW_INTERNAL_SERVICE_SECRET")
+# Optional secondary value accepted alongside ROBOFLOW_INTERNAL_SERVICE_SECRET.
+ROBOFLOW_INTERNAL_SERVICE_SECRET_SECONDARY = os.environ.get(
+    "ROBOFLOW_INTERNAL_SERVICE_SECRET_SECONDARY"
+)
 # api_key -> workspace lookups made by the Workflows platform blocks. Same
 # variables and defaults as the legacy server's `get_roboflow_workspace` cache.
 WORKSPACE_CACHE_TTL_S = get_integer_from_env(
@@ -619,6 +654,11 @@ SERVER_ID = uuid.uuid4().hex
 # ── Hosted deployments (hosted/, app.py, legacy/router.py) ────────────────
 LAMBDA = get_boolean_from_env("LAMBDA", default=False)
 GCP_SERVERLESS = get_boolean_from_env("GCP_SERVERLESS", default=False)
+# Serve POST /infer/embeddings on GCP_SERVERLESS deployments, where the other
+# /infer/<task> routes stay off.
+SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED = get_boolean_from_env(
+    "SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED", default=False
+)
 WORKFLOWS_REMOTE_EXECUTION_TIME_FORWARDING = get_boolean_from_env(
     "WORKFLOWS_REMOTE_EXECUTION_TIME_FORWARDING", default=True
 )
@@ -643,6 +683,17 @@ WORKSPACES_WHITELISTED_FOR_LOCAL_DEPLOYMENT = (
     ]
 )
 ROBOFLOW_SERVICE_SECRET = os.environ.get("ROBOFLOW_SERVICE_SECRET")
+# Optional secondary value accepted alongside ROBOFLOW_SERVICE_SECRET.
+ROBOFLOW_SERVICE_SECRET_SECONDARY = os.environ.get("ROBOFLOW_SERVICE_SECRET_SECONDARY")
+if ROBOFLOW_SERVICE_SECRET_SECONDARY and not ROBOFLOW_SERVICE_SECRET:
+    raise ValueError(
+        "ROBOFLOW_SERVICE_SECRET_SECONDARY is set but ROBOFLOW_SERVICE_SECRET is not"
+    )
+if ROBOFLOW_INTERNAL_SERVICE_SECRET_SECONDARY and not ROBOFLOW_INTERNAL_SERVICE_SECRET:
+    raise ValueError(
+        "ROBOFLOW_INTERNAL_SERVICE_SECRET_SECONDARY is set but "
+        "ROBOFLOW_INTERNAL_SERVICE_SECRET is not"
+    )
 TRANSIENT_ROBOFLOW_API_ERRORS = {
     int(entry) for entry in _env_list("TRANSIENT_ROBOFLOW_API_ERRORS")
 }

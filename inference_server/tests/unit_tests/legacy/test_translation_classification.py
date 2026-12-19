@@ -3,11 +3,11 @@ import io
 from types import SimpleNamespace
 
 import numpy as np
-import pytest
 import torch
 from PIL import Image
 
 from inference_models.models.base.classification import ClassificationPrediction
+from inference_sdk.http.utils.anomaly_maps import decode_anomaly_map
 from inference_server.legacy.bridge import Route
 from inference_server.legacy.entities import (
     AnomalyDetectionResponse,
@@ -60,10 +60,12 @@ def test_anomaly_metadata_repacks_as_anomaly_detection_response():
     assert d["anomaly_threshold"] == 1.0
     assert d["anomaly_scale"] == 0.5
     assert d["is_anomalous"] is True
-    assert d["anomaly_map"] == [
-        [pytest.approx(0.1), pytest.approx(0.2)],
-        [pytest.approx(0.3), pytest.approx(0.4)],
-    ]
+    assert d["anomaly_map"]["shape"] == [2, 2]
+    assert d["anomaly_map"]["dtype"] == "float32"
+    np.testing.assert_array_equal(
+        decode_anomaly_map(d["anomaly_map"]),
+        np.array([[0.1, 0.2], [0.3, 0.4]], dtype=np.float32),
+    )
 
 
 def test_anomaly_metadata_without_map_leaves_anomaly_map_out():

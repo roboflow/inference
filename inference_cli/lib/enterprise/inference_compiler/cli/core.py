@@ -1,11 +1,21 @@
+import json
 import logging
+import os
+import shlex
 from enum import Enum
-from typing import Annotated, Optional
+from typing import Annotated, Dict, Optional
 
 import typer
 from rich.console import Console
 
 from inference_cli.lib.container_adapter import get_image, pull_image
+from inference_cli.lib.enterprise.inference_compiler.core.model_checks.entities import (
+    is_image_url,
+    resolve_image_location,
+)
+from inference_cli.lib.enterprise.inference_compiler.errors import (
+    InferenceCompilerError,
+)
 from inference_cli.lib.env import ROBOFLOW_API_KEY
 from inference_cli.lib.utils import read_env_file
 
@@ -15,6 +25,10 @@ inference_compiler_app = typer.Typer(
     name="Inference compiler",
     help="Compile Roboflow models into optimized TensorRT engines for GPU-accelerated inference on NVIDIA GPUs and Jetson devices.",
 )
+
+
+# Mounted read-write into the compilation container at the same path.
+CONTAINER_SHARED_DIRECTORY = "/tmp/"
 
 
 class CompilationMode(str, Enum):
@@ -104,6 +118,24 @@ def compile_model(
             "For Python mode, export the variables to your environment instead.",
         ),
     ] = None,
+    verification_config: Annotated[
+        Optional[str],
+        typer.Option(
+            "--verification-config",
+            help="Path to a JSON file with verification images (URLs or local paths) and tolerances. "
+            "When given, each compiled engine is compared with the ONNX model on those images; "
+            "an engine outside the tolerance fails the command and is neither installed nor registered.",
+        ),
+    ] = None,
+    platform_registration: Annotated[
+        bool,
+        typer.Option(
+            "--platform-registration/--no-platform-registration",
+            help="Register and upload the compiled packages to the Roboflow platform. "
+            "With `--no-platform-registration`, compile, verify and install engines locally "
+            "without uploads or remote timing cache lookups. Source models may still download.",
+        ),
+    ] = True,
 ) -> None:
     console = Console()
     console.print(
@@ -130,6 +162,8 @@ def compile_model(
                 image=image,
                 use_local_images=use_local_images,
                 env_file_path=env_file_path,
+                verification_config_path=verification_config,
+                platform_registration=platform_registration,
             )
         else:
             run_compilation_in_python(
@@ -138,6 +172,8 @@ def compile_model(
                 trt_forward_compatible=trt_forward_compatible,
                 trt_same_cc_compatible=trt_same_cc_compatible,
                 console=console,
+                verification_config_path=verification_config,
+                platform_registration=platform_registration,
             )
 
     except KeyboardInterrupt:
@@ -200,6 +236,8 @@ def run_compilation_in_container(
     image: Optional[str] = None,
     use_local_images: bool = False,
     env_file_path: Optional[str] = None,
+    verification_config_path: Optional[str] = None,
+    platform_registration: bool = True,
 ) -> None:
     import docker
 
@@ -236,6 +274,12 @@ def run_compilation_in_container(
         api_key=api_key,
         trt_forward_compatible=trt_forward_compatible,
         trt_same_cc_compatible=trt_same_cc_compatible,
+        verification_config_path=verification_config_path,
+        platform_registration=platform_registration,
+    )
+    volumes = {"/tmp": {"bind": "/tmp", "mode": "rw"}}
+    volumes.update(
+        build_verification_volumes(verification_config_path=verification_config_path)
     )
     environment = []
     if env_file_path is not None:
@@ -257,7 +301,7 @@ def run_compilation_in_container(
             else None
         ),
         read_only=not is_jetson,
-        volumes={"/tmp": {"bind": "/tmp", "mode": "rw"}},
+        volumes=volumes,
         network_mode="bridge",
         ipc_mode="private" if not is_jetson else None,
         environment=environment,
@@ -269,7 +313,10 @@ def run_compilation_in_container(
     exit_code = result["StatusCode"]
     console.print(f"\nTRT compilation container exited with code {exit_code}")
     if exit_code != 0:
-        typer.Exit(code=result["StatusCode"])
+        raise InferenceCompilerError(
+            f"Compilation inside the container failed with exit code {exit_code}. "
+            "See the container output above for the cause."
+        )
 
 
 def build_container_command(
@@ -277,6 +324,8 @@ def build_container_command(
     api_key: Optional[str] = None,
     trt_forward_compatible: bool = False,
     trt_same_cc_compatible: bool = False,
+    verification_config_path: Optional[str] = None,
+    platform_registration: bool = True,
 ) -> str:
     command = (
         f'inference enterprise inference-compiler compile-model --model-id "{model_id}"'
@@ -291,7 +340,38 @@ def build_container_command(
         command += (
             f' --trt-same-cc-compatible "{stringify_boolean(trt_same_cc_compatible)}"'
         )
+    if verification_config_path:
+        command += f" --verification-config {shlex.quote(os.path.abspath(verification_config_path))}"
+    if not platform_registration:
+        command += " --no-platform-registration"
     return command
+
+
+def build_verification_volumes(
+    verification_config_path: Optional[str],
+) -> Dict[str, Dict[str, str]]:
+    """Mount the verification config and its local images into the container.
+
+    Each file is mounted read-only at its own absolute path. Relative image paths
+    are relative to the directory of the config file, on the host and in the
+    container alike (`resolve_image_location`), so both sides name the same file. Files under `/tmp` are skipped:
+    `/tmp` is already mounted.
+    """
+    if verification_config_path is None:
+        return {}
+    config_path = os.path.abspath(verification_config_path)
+    with open(config_path) as config_file:
+        images = json.load(config_file).get("images", [])
+    local_paths = [config_path] + [
+        resolve_image_location(location=image, config_path=config_path)
+        for image in images
+        if isinstance(image, str) and not is_image_url(image)
+    ]
+    return {
+        path: {"bind": path, "mode": "ro"}
+        for path in local_paths
+        if not path.startswith(CONTAINER_SHARED_DIRECTORY)
+    }
 
 
 def stringify_boolean(value: bool) -> str:
@@ -306,9 +386,14 @@ def run_compilation_in_python(
     trt_forward_compatible: bool = False,
     trt_same_cc_compatible: bool = False,
     console: Optional[Console] = None,
+    verification_config_path: Optional[str] = None,
+    platform_registration: bool = True,
 ) -> None:
     logger.info("Running compilation in-process (Python mode)")
     from inference_cli.lib.enterprise.inference_compiler.core import compiler
+    from inference_cli.lib.enterprise.inference_compiler.core.entities import (
+        PlatformRegistrationPolicy,
+    )
 
     compiler.compile_model(
         model_id=model_id,
@@ -316,4 +401,10 @@ def run_compilation_in_python(
         trt_forward_compatible=trt_forward_compatible,
         trt_same_cc_compatible=trt_same_cc_compatible,
         console=console,
+        verification_config_path=verification_config_path,
+        platform_registration=(
+            PlatformRegistrationPolicy.REQUIRED
+            if platform_registration
+            else PlatformRegistrationPolicy.DISABLED
+        ),
     )

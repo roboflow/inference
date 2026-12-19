@@ -1,6 +1,6 @@
 python-dotenv<=2.0.0
 requests
-pytest
+pytest<9.2.0
 pillow
 requests_toolbelt
 requests-mock==1.11.0
@@ -13,3 +13,5 @@ aioresponses>=0.7.6
 supervision>=0.26,<0.31.0
 pycocotools>=2.0.10
 pytest-xdist>=3.0.0
+# FP16 conversion of ONNX graphs in the TRT compiler (inference_cli); same range as requirements.gpu.txt
+onnxconverter-common>=1.16.0,<2.0.0

@@ -17,6 +17,7 @@ from inference.core.env import (
     DISABLED_INFERENCE_MODELS_BACKENDS,
     VALID_INFERENCE_MODELS_BACKENDS,
 )
+from inference.core.models.auto_model import AutoModel
 from inference.core.models.base import Model
 from inference.core.models.types import PreprocessReturnMetadata
 from inference.core.roboflow_api import get_extra_weights_provider_headers
@@ -25,7 +26,6 @@ from inference.core.workflows.execution_engine.entities.base import (
     ImageParentMetadata,
     WorkflowImageData,
 )
-from inference_models import AutoModel
 from inference_models.models.depth_anything_v2.depth_anything_v2_hf import (
     DepthAnythingV2HF,
 )

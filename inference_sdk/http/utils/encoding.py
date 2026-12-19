@@ -20,6 +20,9 @@ def numpy_array_to_base64_jpeg(
     Returns:
         The base64 JPEG string.
     """
+    if image.dtype == np.uint16:
+        # Scale unsigned 16-bit to 8-bit with a right shift instead of clipping.
+        image = (image >> 8).astype(np.uint8)
     _, img_encoded = cv2.imencode(".jpg", image)
     image_bytes = np.array(img_encoded).tobytes()
     return encode_base_64(payload=image_bytes)
@@ -34,6 +37,12 @@ def pillow_image_to_base64_jpeg(image: Image.Image) -> str:
     Returns:
         The base64 JPEG string.
     """
+    if image.mode == "I;16":
+        # Scale unsigned 16-bit to 8-bit with a right shift instead of clipping.
+        image = Image.fromarray((np.asarray(image) >> 8).astype(np.uint8), mode="L")
+    elif image.mode in ("RGBA", "LA", "P", "PA"):
+        # JPEG cannot store alpha or palette modes.
+        image = image.convert("RGB")
     with BytesIO() as buffer:
         image.save(buffer, format="JPEG")
         return encode_base_64(payload=buffer.getvalue())
@@ -63,6 +72,9 @@ def bytes_to_opencv_image(
     Returns:
         The OpenCV image.
     """
+    if not payload:
+        raise EncodingError("Could not encode bytes to OpenCV image.")
+
     bytes_array = np.frombuffer(payload, dtype=array_type)
     decoding_result = cv2.imdecode(bytes_array, cv2.IMREAD_UNCHANGED)
     if decoding_result is None:

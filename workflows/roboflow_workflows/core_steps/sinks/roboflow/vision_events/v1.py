@@ -1,22 +1,45 @@
 import logging
+import math
+import numbers
 import os
 import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from functools import partial
-from typing import Any, Dict, List, Literal, Optional, Tuple, Type, Union
+from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple, Type, Union
 from uuid import uuid4
 
 import numpy as np
 import requests
 import supervision as sv
-from pydantic import ConfigDict, Field, NonNegativeFloat, NonNegativeInt
+from pydantic import (
+    ConfigDict,
+    Field,
+    NonNegativeFloat,
+    NonNegativeInt,
+    TypeAdapter,
+    ValidationError,
+    field_validator,
+)
 from roboflow_workflows.core_steps.common.keypoints import real_keypoints_count
 from roboflow_workflows.core_steps.common.serializers import mask_to_polygon
 from roboflow_workflows.core_steps.common.workload_presets import (
     COOLDOWN_ACTUAL_RESTRICTION,
 )
 from roboflow_workflows.core_steps.sinks.noop import disabled_sink_message
+from roboflow_workflows.core_steps.sinks.roboflow.vision_events.clip_attachments import (
+    DEFAULT_CLIP_UPLOAD_TIMEOUT_SECONDS,
+    DEFAULT_VIDEO_LABEL,
+    MAX_CLIP_UPLOAD_TIMEOUT_SECONDS,
+    STATUS_DISABLED,
+    STATUS_THROTTLED,
+    STATUS_UNSUPPORTED_SINK_MODE,
+    ClipAttachments,
+    SinkClipUploads,
+    plan_attachments,
+    redact_signed_urls,
+    skipped_attachments,
+)
 from roboflow_workflows.environment import API_BASE_URL
 from roboflow_workflows.execution_engine.constants import (
     KEYPOINTS_CLASS_ID_KEY_IN_SV_DETECTIONS,
@@ -37,9 +60,11 @@ from roboflow_workflows.execution_engine.entities.types import (
     INSTANCE_SEGMENTATION_PREDICTION_KIND,
     INTEGER_KIND,
     KEYPOINT_DETECTION_PREDICTION_KIND,
+    LIST_OF_VALUES_KIND,
     OBJECT_DETECTION_PREDICTION_KIND,
     ROBOFLOW_SOLUTION_KIND,
     STRING_KIND,
+    VIDEO_CLIP_ANCHOR_KIND,
     Selector,
 )
 from roboflow_workflows.execution_engine.entities.workload import (
@@ -100,6 +125,15 @@ ALL_DATA_SCHEMAS_RELEVANT = {
     },
 }
 
+# The cloud's bound on an event value (+/-$100M per event in USD). The local
+# event store applies the same bound and rejects the whole event past it.
+MAX_ABS_VALUE_BASE_UNITS = 10_000_000_000
+
+# Parses a string event value with the manifest's own lax ``int`` rule, so a
+# workflow input such as "1999" that passed input validation is sent, not
+# dropped (the block receives the raw input, not the validated one).
+_WHOLE_NUMBER_STRING = TypeAdapter(int)
+
 SHORT_DESCRIPTION = "Send vision events to the Roboflow Vision Events API."
 
 LONG_DESCRIPTION = """
@@ -113,7 +147,8 @@ creating structured events that can be queried, filtered, and visualized in the 
 dashboard.
 
 1. Optionally uploads an input image and/or output image (visualization) to the Vision Events
-   image storage via the public API
+   image storage via the public API, plus any extra images (each stored under its own label,
+   without annotations)
 2. Converts model predictions (object detection, classification, instance segmentation, or
    keypoint detection) into the Vision Events annotation format and attaches them to the
    input image
@@ -165,6 +200,36 @@ The default (cloud) mode requires a valid Roboflow API key with `vision-events:w
 scope, configured in your environment or workflow configuration. No Roboflow API key is
 needed when **Write to Local Event Store** is enabled (see Deployment Modes above).
 
+## Video Clips
+
+Wire one or more **Video Clip Recorder** anchors into `video_clips` to attach short
+video clips to the event (cloud mode only). The clip window and the caption come
+from each recorder (`pre_roll_seconds`, `post_roll_seconds`, `label`); `video_label`
+is used only when a recorder's label is empty. Up to 4 clips are attached in the
+order given; extra anchors are reported as `rejected:too_many_videos`.
+
+The event is created right away and references each clip as a pending video. The
+clip is uploaded in the background as soon as its post-roll has been recorded, so
+the `videos` output reports each clip's immediate `video_status` (`pending`,
+`disabled`, `throttled`, `unavailable:*`, `rejected:*` or `prepare_failed`), never
+a finished upload. Each clip's outcome is logged as a `vision_event_clip_completed`
+record; enable `confirm_ingestion` to also wait for the platform to confirm it.
+In fire-and-forget mode `video_id` is empty because the upload slot is requested
+in the background. Disabled or throttled events capture nothing, and the local
+event store mode does not support clips (`unavailable:unsupported_sink_mode`).
+
+Keep `fire_and_forget` enabled when attaching clips to a video stream: with it
+disabled, each clip's upload slot request (about 0.3 s each in validation) and the
+event POST run on the pipeline thread, which stops processing frames meanwhile.
+
+The completion record carries the event and video ids, the label, a
+`terminal_status` (`put_accepted`, `upload_failed`, `expired`, `clip_failed`,
+`cancelled` or `shutdown_deadline`), the clip report (bounds, frame counts and
+missing frames by cause), timings and, with `confirm_ingestion`, the ingestion
+result (`confirmed`, `pending` or `failed`). `put_accepted` means the upload was
+accepted, not that the platform finished ingesting it. Transient upload errors are
+retried until `clip_upload_timeout_seconds` after the upload slot was requested.
+
 ## Common Use Cases
 
 - **Quality Control**: Automatically log inspection results with images and detection overlays
@@ -212,6 +277,18 @@ class BlockManifest(WorkflowBlockManifest):
         "block). Displayed as the primary image in the Vision Events dashboard.",
         examples=["$steps.visualization.image"],
         json_schema_extra={"always_visible": True},
+    )
+    extra_images: Dict[
+        Annotated[str, Field(min_length=1)], Selector(kind=[IMAGE_KIND])
+    ] = Field(
+        default_factory=dict,
+        title="Extra Images",
+        description="Additional images keyed by a non-empty label, such as raw_crop. "
+        "Each image is stored under its label without annotations. Omit this field "
+        "or use an empty mapping to send the event without extra images. If any "
+        "configured image selector resolves to no image, the workflow skips the "
+        "event for that frame.",
+        examples=[{"raw_crop": "$steps.cropping.crops"}],
     )
     predictions: Optional[
         Selector(
@@ -285,6 +362,23 @@ class BlockManifest(WorkflowBlockManifest):
         json_schema_extra={
             "relevant_for": ALL_DATA_SCHEMAS_RELEVANT,
         },
+    )
+
+    # --- Event value (shared across schemas) ---
+    value_base_units: Optional[
+        Union[Selector(kind=[INTEGER_KIND, FLOAT_KIND]), int]
+    ] = Field(
+        default=None,
+        title="Event Value",
+        description="What this event is worth, in base units of the use case's "
+        "currency, e.g. cents for USD (1999 = $19.99). The currency always comes "
+        "from the use case. Leave empty to use the use case's default value, if it "
+        "has one. Negative values record a cost. A typed value or workflow input "
+        "must be a whole number; a value from another step is rounded to the "
+        "nearest base unit. Values outside -10,000,000,000 to 10,000,000,000 are "
+        "ignored.",
+        examples=[1999, "$steps.expression.output"],
+        json_schema_extra={"relevant_for": ALL_DATA_SCHEMAS_RELEVANT},
     )
 
     # --- Quality Check fields ---
@@ -451,6 +545,62 @@ class BlockManifest(WorkflowBlockManifest):
         },
     )
 
+    video_clips: Optional[
+        Union[
+            Selector(kind=[VIDEO_CLIP_ANCHOR_KIND]),
+            List[Selector(kind=[VIDEO_CLIP_ANCHOR_KIND])],
+        ]
+    ] = Field(
+        default=None,
+        title="Video Clips",
+        description="One Video Clip Recorder anchor, or a list of up to 4, whose "
+        "clips are attached to the event in the given order. Window and caption "
+        "come from each recorder. Cloud mode only.",
+        examples=["$steps.video_clip_recorder.anchor"],
+        json_schema_extra={
+            "relevant_for": {
+                "write_to_event_store": {"values": [False], "required": False},
+            },
+        },
+    )
+    video_label: str = Field(
+        default=DEFAULT_VIDEO_LABEL,
+        title="Video Label",
+        description="Caption used for a clip whose recorder has an empty label.",
+        examples=["Evidence"],
+        min_length=1,
+        max_length=256,
+        json_schema_extra={"additional_section": True},
+    )
+    confirm_ingestion: bool = Field(
+        default=False,
+        title="Confirm Ingestion",
+        description="If True, after a clip is uploaded the block polls the platform "
+        "for up to 5 minutes and reports in the clip's completion record whether "
+        "the video was ingested.",
+        examples=[False, True],
+        json_schema_extra={"additional_section": True},
+    )
+    clip_upload_timeout_seconds: float = Field(
+        default=DEFAULT_CLIP_UPLOAD_TIMEOUT_SECONDS,
+        title="Clip Upload Timeout",
+        description="Seconds, counted from the upload slot request, within which a "
+        "clip must be uploaded; the upload URL expires after 1 hour.",
+        examples=[3300.0],
+        gt=0,
+        le=MAX_CLIP_UPLOAD_TIMEOUT_SECONDS,
+        json_schema_extra={"additional_section": True},
+    )
+
+    @field_validator("value_base_units", mode="before")
+    @classmethod
+    def reject_boolean_value_base_units(cls, value: Any) -> Any:
+        # Lax int validation would turn true/false into 1/0 and record a value (or
+        # replace the use case default with 0) instead of rejecting the mistake.
+        if isinstance(value, bool):
+            raise ValueError("value_base_units must be a number, not true or false")
+        return value
+
     @classmethod
     def describe_outputs(cls) -> List[OutputDefinition]:
         return [
@@ -458,6 +608,7 @@ class BlockManifest(WorkflowBlockManifest):
             OutputDefinition(name="throttling_status", kind=[BOOLEAN_KIND]),
             OutputDefinition(name="event_id", kind=[STRING_KIND]),
             OutputDefinition(name="message", kind=[STRING_KIND]),
+            OutputDefinition(name="videos", kind=[LIST_OF_VALUES_KIND]),
         ]
 
     @classmethod
@@ -515,6 +666,7 @@ class RoboflowVisionEventsBlockV1(WorkflowBlock):
         self._disable_sinks = disable_sinks
         self._platform_client = resolve_platform_blocks_client(platform_client)
         self._last_event_fired: Optional[datetime] = None
+        self._clip_uploads = SinkClipUploads()
 
     @classmethod
     def get_init_parameters(cls) -> List[str]:
@@ -529,6 +681,19 @@ class RoboflowVisionEventsBlockV1(WorkflowBlock):
     @classmethod
     def get_manifest(cls) -> Type[WorkflowBlockManifest]:
         return BlockManifest
+
+    def prepare_close(self, deadline_seconds: Optional[float] = None) -> None:
+        """Stop taking new clips and record the host's close deadline.
+
+        Args:
+            deadline_seconds (Optional[float]): Seconds the host allows for the
+                whole close; None uses the default deadline.
+        """
+        self._clip_uploads.prepare_close(deadline_seconds)
+
+    def close(self) -> None:
+        """Finish clip uploads within the close deadline, then stop the uploader."""
+        self._clip_uploads.close()
 
     def run(
         self,
@@ -554,6 +719,14 @@ class RoboflowVisionEventsBlockV1(WorkflowBlock):
         custom_value: Optional[str] = None,
         related_event_id: Optional[str] = None,
         feedback: Optional[str] = None,
+        # Appended last on purpose: inserting it earlier would silently
+        # rebind any positional caller's arguments.
+        value_base_units: Optional[Union[int, float]] = None,
+        extra_images: Optional[Dict[str, Optional[WorkflowImageData]]] = None,
+        video_clips: Optional[Any] = None,
+        video_label: str = DEFAULT_VIDEO_LABEL,
+        confirm_ingestion: bool = False,
+        clip_upload_timeout_seconds: float = DEFAULT_CLIP_UPLOAD_TIMEOUT_SECONDS,
     ) -> BlockResult:
         if self._disable_sinks or disable_sink:
             return {
@@ -562,6 +735,9 @@ class RoboflowVisionEventsBlockV1(WorkflowBlock):
                 "event_id": "",
                 "message": disabled_sink_message(
                     disabled_by_execution_policy=self._disable_sinks
+                ),
+                "videos": skipped_attachments(
+                    video_clips, video_label=video_label, video_status=STATUS_DISABLED
                 ),
             }
 
@@ -580,6 +756,9 @@ class RoboflowVisionEventsBlockV1(WorkflowBlock):
                 "throttling_status": True,
                 "event_id": "",
                 "message": "Sink cooldown applies",
+                "videos": skipped_attachments(
+                    video_clips, video_label=video_label, video_status=STATUS_THROTTLED
+                ),
             }
 
         event_data = _build_event_data(
@@ -596,8 +775,22 @@ class RoboflowVisionEventsBlockV1(WorkflowBlock):
             related_event_id=related_event_id,
             feedback=feedback,
         )
+        # Operator feedback never carries a value. The cloud and the local event store
+        # drop one too, but omitting it here holds for every destination and version.
+        value_base_units = (
+            None
+            if event_type == "operator_feedback"
+            else _normalize_value_base_units(value_base_units)
+        )
 
+        clip_attachments: Optional[ClipAttachments] = None
+        videos: List[Dict[str, Any]] = []
         if write_to_event_store:
+            videos = skipped_attachments(
+                video_clips,
+                video_label=video_label,
+                video_status=STATUS_UNSUPPORTED_SINK_MODE,
+            )
             task = partial(
                 _execute_local_event,
                 event_store_url=event_store_url,
@@ -608,6 +801,8 @@ class RoboflowVisionEventsBlockV1(WorkflowBlock):
                 solution=solution,
                 event_data=event_data,
                 custom_metadata=custom_metadata,
+                value_base_units=value_base_units,
+                extra_images=extra_images,
             )
         else:
             if self._api_key is None:
@@ -617,6 +812,20 @@ class RoboflowVisionEventsBlockV1(WorkflowBlock):
                     "https://docs.roboflow.com/api-reference/authentication"
                     "#retrieve-an-api-key to learn how to retrieve one."
                 )
+            # Captures are taken here, on the caller's thread, even in
+            # fire-and-forget mode: the anchor refers to this frame.
+            clip_attachments = plan_attachments(video_clips, video_label=video_label)
+            clip_task_parameters: Dict[str, Any] = {}
+            if clip_attachments is not None:
+                clip_attachments.bind_uploader(
+                    self._clip_uploads.get,
+                    clip_upload_timeout_seconds=clip_upload_timeout_seconds,
+                    confirm_ingestion=confirm_ingestion,
+                )
+                videos = clip_attachments.outputs()
+                clip_task_parameters["clip_attachments"] = clip_attachments
+                # Released at close if the event task never runs.
+                self._clip_uploads.track(clip_attachments)
             task = partial(
                 _execute_vision_event,
                 api_base_url=API_BASE_URL,
@@ -629,6 +838,9 @@ class RoboflowVisionEventsBlockV1(WorkflowBlock):
                 solution=solution,
                 event_data=event_data,
                 custom_metadata=custom_metadata,
+                value_base_units=value_base_units,
+                extra_images=extra_images,
+                **clip_task_parameters,
             )
 
         self._last_event_fired = datetime.now()
@@ -639,22 +851,34 @@ class RoboflowVisionEventsBlockV1(WorkflowBlock):
                 "throttling_status": False,
                 "event_id": "",
                 "message": "Vision event sent in background task",
+                "videos": videos,
             }
         elif fire_and_forget and self._thread_pool_executor:
-            self._thread_pool_executor.submit(task)
+            task_future = self._thread_pool_executor.submit(task)
+            if clip_attachments is not None:
+                task_future.add_done_callback(
+                    partial(
+                        self._clip_uploads.abandon_if_cancelled,
+                        clip_attachments=clip_attachments,
+                    )
+                )
             return {
                 "error_status": False,
                 "throttling_status": False,
                 "event_id": "",
                 "message": "Vision event sent in background task",
+                "videos": videos,
             }
         else:
             error_status, message, event_id = task()
+            if clip_attachments is not None:
+                videos = clip_attachments.outputs()
             return {
                 "error_status": error_status,
                 "throttling_status": False,
                 "event_id": event_id,
                 "message": message,
+                "videos": videos,
             }
 
 
@@ -700,6 +924,48 @@ def _build_event_data(
         logger.warning("Unknown event_type: %s", event_type)
         data = {}
     return {k: v for k, v in data.items() if v is not None}
+
+
+def _normalize_value_base_units(value_base_units: Any) -> Optional[int]:
+    """Coerce the event value to a whole number of base units, or None to omit it.
+
+    Literals and workflow inputs are validated against the manifest, so they are
+    whole numbers, but a workflow input arrives raw and may still be a string
+    such as "1999"; strings are parsed with the manifest's own rule. Step
+    outputs bypass that validation, so any real number is accepted (numpy
+    scalars too, which the JSON encoder would reject) and a fractional amount is
+    rounded to the nearest base unit. Anything else, or an amount past
+    ``MAX_ABS_VALUE_BASE_UNITS``, is dropped with a warning instead of failing
+    the event: cloud ingestion drops such a value and keeps the event, while the
+    local event store would reject the whole event.
+    """
+    if value_base_units is None:
+        return None
+
+    normalized: Optional[int] = None
+    if isinstance(value_base_units, str):
+        try:
+            normalized = _WHOLE_NUMBER_STRING.validate_python(value_base_units)
+        except ValidationError:
+            normalized = None
+    elif not isinstance(value_base_units, bool):
+        if isinstance(value_base_units, numbers.Integral):
+            normalized = int(value_base_units)
+        elif isinstance(value_base_units, numbers.Real) and math.isfinite(
+            value_base_units
+        ):
+            normalized = int(round(value_base_units))
+    if normalized is not None and abs(normalized) <= MAX_ABS_VALUE_BASE_UNITS:
+        return normalized
+
+    logger.warning(
+        "Ignoring value_base_units %r: expected a finite number of base units "
+        "between -%d and %d.",
+        value_base_units,
+        MAX_ABS_VALUE_BASE_UNITS,
+        MAX_ABS_VALUE_BASE_UNITS,
+    )
+    return None
 
 
 def _convert_predictions_to_annotations(
@@ -751,7 +1017,11 @@ def _execute_vision_event(
     event_data: Dict[str, Any],
     custom_metadata: Dict[str, Any],
     platform_client: Optional[RoboflowPlatformClient] = None,
+    value_base_units: Optional[int] = None,
+    extra_images: Optional[Dict[str, Optional[WorkflowImageData]]] = None,
+    clip_attachments: Optional[ClipAttachments] = None,
 ) -> Tuple[bool, str, str]:
+    payload: Dict[str, Any] = {}
     try:
         # Step 1: Convert predictions to vision events annotation format
         annotations = _convert_predictions_to_annotations(prediction)
@@ -781,6 +1051,17 @@ def _execute_vision_event(
             image_entry.update(annotations)
 
         images_payload: List[dict] = [image_entry] if image_entry else []
+        # Extra images are unannotated originals (e.g. a clean crop kept for
+        # relabelling), so they keep the input image's quality.
+        for label, image in _present_extra_images(extra_images):
+            extra_source_id, _ = _upload_image(
+                api_base_url,
+                api_key,
+                image,
+                jpeg_quality=95,
+                platform_client=platform_client,
+            )
+            images_payload.append({"sourceId": extra_source_id, "label": label})
 
         # Step 3: Build and send event
         payload = _build_event_payload(
@@ -789,16 +1070,44 @@ def _execute_vision_event(
             images=images_payload,
             event_data=event_data,
             custom_metadata=custom_metadata,
+            value_base_units=value_base_units,
         )
+        if clip_attachments is not None:
+            # One upload slot per clip; the event references them in order.
+            clip_attachments.prepare_uploads(
+                event_id=payload["eventId"],
+                api_base_url=api_base_url,
+                platform_client=resolve_platform_blocks_client(platform_client),
+                request_headers=_build_cloud_request_headers(
+                    api_key=api_key,
+                    platform_client=platform_client,
+                    explicit_headers={"Content-Type": "application/json"},
+                ),
+                raise_for_status=_api_key_safe_raise_for_status,
+            )
+            videos_field = clip_attachments.videos_field()
+            if videos_field:
+                payload["videos"] = videos_field
 
         error_status, message = _send_event(
             api_base_url, api_key, payload, platform_client=platform_client
         )
+        if clip_attachments is not None:
+            message = redact_signed_urls(message)
+            if error_status:
+                clip_attachments.abandon(event_id=payload["eventId"], reason=message)
+            else:
+                clip_attachments.hand_off(event_id=payload["eventId"])
         # The eventId is generated client-side and sent in the payload, so it is the
         # canonical id of the created event; surface it on success.
         event_id = "" if error_status else payload.get("eventId", "")
         return error_status, message, event_id
     except Exception as error:
+        if clip_attachments is not None:
+            clip_attachments.abandon(
+                event_id=payload.get("eventId", ""),
+                reason=f"{type(error).__name__}: {error}",
+            )
         logger.warning("Failed to create vision event: %s", error)
         return (
             True,
@@ -816,6 +1125,8 @@ def _execute_local_event(
     solution: str,
     event_data: Dict[str, Any],
     custom_metadata: Dict[str, Any],
+    value_base_units: Optional[int] = None,
+    extra_images: Optional[Dict[str, Optional[WorkflowImageData]]] = None,
 ) -> Tuple[bool, str, str]:
     """Send an event to a local Event Ingestion Service (v2 API).
 
@@ -840,6 +1151,8 @@ def _execute_local_event(
             image_entry.update(annotations)
 
         images_payload: List[dict] = [image_entry] if image_entry else []
+        for label, image in _present_extra_images(extra_images):
+            images_payload.append({"base64Image": image.base64_image, "label": label})
 
         payload: Dict[str, Any] = {
             "inference_timestamp": datetime.now(timezone.utc).isoformat(),
@@ -850,6 +1163,8 @@ def _execute_local_event(
         }
         if custom_metadata:
             payload["custom_metadata"] = custom_metadata
+        if value_base_units is not None:
+            payload["value_base_units"] = value_base_units
         if images_payload:
             payload["displayImagePosition"] = 0
 
@@ -862,6 +1177,19 @@ def _execute_local_event(
             f"Error writing event to event store: {type(error).__name__}: {error}",
             "",
         )
+
+
+def _present_extra_images(
+    extra_images: Optional[Dict[str, Optional[WorkflowImageData]]],
+) -> List[Tuple[str, WorkflowImageData]]:
+    """Return the extra images that resolved to an image, as (label, image) pairs."""
+    present_images = [
+        (label, image)
+        for label, image in (extra_images or {}).items()
+        if image is not None
+    ]
+
+    return present_images
 
 
 def _send_local_event(
@@ -1157,6 +1485,7 @@ def _build_event_payload(
     images: List[dict],
     event_data: Dict[str, Any],
     custom_metadata: Dict[str, Any],
+    value_base_units: Optional[int] = None,
 ) -> dict:
     """Build the full event payload for the Vision Events API."""
     event_id = str(uuid4())
@@ -1174,6 +1503,8 @@ def _build_event_payload(
         payload["eventData"] = event_data
     if custom_metadata:
         payload["customMetadata"] = custom_metadata
+    if value_base_units is not None:
+        payload["valueBaseUnits"] = value_base_units
     # Output image is at position 0 (first in images array), always display it
     if len(images) > 0:
         payload["displayImagePosition"] = 0

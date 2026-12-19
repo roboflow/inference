@@ -2,13 +2,16 @@
 
 import importlib
 import sys
-from types import ModuleType, SimpleNamespace
+from types import ModuleType
 from typing import Generator
 from unittest.mock import MagicMock, patch
 
 import numpy as np
 import pytest
 import torch
+
+from inference.core.entities.requests.sam2 import Box, Point, Sam2Prompt, Sam2PromptSet
+from inference_models.models.sam3.entities import SAM3Prediction
 
 # Meta's `sam3` package is not installed in the unit-test environment, so the
 # adapter module (which imports it transitively via inference_models) cannot
@@ -43,6 +46,9 @@ def adapter_module() -> Generator[ModuleType, None, None]:
     drops both the stubs and the modules imported against them - no mocked
     modules leak into other tests.
     """
+    # Keep native operators and process-global metrics outside the module rollback.
+    importlib.import_module("torchvision")
+    importlib.import_module("inference.core.managers.sam3_metrics")
     stubs = {name: MagicMock() for name in _SAM3_PACKAGE_MODULES}
     with patch.dict(sys.modules, stubs):
         sys.modules.pop(ADAPTER_MODULE, None)
@@ -66,7 +72,7 @@ def test_segment_image_returns_one_prediction_per_prompt(
     must not reduce across prompts (SAM3Torch already selects the best of the
     multimask proposals for each prompt)."""
     # given
-    prediction = SimpleNamespace(
+    prediction = SAM3Prediction(
         masks=torch.rand(2, 8, 8),
         scores=torch.tensor([0.9, 0.8]),
         logits=torch.rand(2, 16, 16),
@@ -76,12 +82,12 @@ def test_segment_image_returns_one_prediction_per_prompt(
     # when
     masks, scores, logits = adapter.segment_image(
         image=None,
-        prompts={
-            "prompts": [
-                {"points": [{"x": 1, "y": 1, "positive": True}]},
-                {"points": [{"x": 5, "y": 5, "positive": True}]},
+        prompts=Sam2PromptSet(
+            prompts=[
+                Sam2Prompt(points=[Point(x=1, y=3, positive=True)]),
+                Sam2Prompt(points=[Point(x=5, y=7, positive=True)]),
             ]
-        },
+        ),
     )
 
     # then
@@ -89,13 +95,16 @@ def test_segment_image_returns_one_prediction_per_prompt(
     assert scores.shape == (2,)
     assert logits.shape == (2, 16, 16)
     np.testing.assert_allclose(scores, [0.9, 0.8], rtol=1e-6)
+    call_kwargs = adapter._model.segment_with_visual_prompts.call_args.kwargs
+    np.testing.assert_allclose(call_kwargs["point_coordinates"], [[[1, 3]], [[5, 7]]])
+    np.testing.assert_allclose(call_kwargs["point_labels"], [[1], [1]])
 
 
 def test_segment_image_with_single_prompt_keeps_prompt_dimension(
     adapter_module: ModuleType,
 ) -> None:
     # given
-    prediction = SimpleNamespace(
+    prediction = SAM3Prediction(
         masks=torch.rand(1, 8, 8),
         scores=torch.tensor([0.7]),
         logits=torch.rand(1, 16, 16),
@@ -118,7 +127,7 @@ def test_segment_image_forwards_all_prompts_to_model(
     adapter_module: ModuleType,
 ) -> None:
     # given
-    prediction = SimpleNamespace(
+    prediction = SAM3Prediction(
         masks=torch.rand(2, 8, 8),
         scores=torch.tensor([0.9, 0.8]),
         logits=torch.rand(2, 16, 16),
@@ -128,12 +137,12 @@ def test_segment_image_forwards_all_prompts_to_model(
     # when
     _ = adapter.segment_image(
         image=None,
-        prompts={
-            "prompts": [
-                {"box": {"x": 10, "y": 10, "width": 4, "height": 4}},
-                {"box": {"x": 30, "y": 30, "width": 8, "height": 8}},
+        prompts=Sam2PromptSet(
+            prompts=[
+                Sam2Prompt(box=Box(x=10, y=10, width=4, height=4)),
+                Sam2Prompt(box=Box(x=30, y=30, width=8, height=8)),
             ]
-        },
+        ),
     )
 
     # then
@@ -143,8 +152,8 @@ def test_segment_image_forwards_all_prompts_to_model(
     np.testing.assert_allclose(boxes, [[8, 8, 12, 12], [26, 26, 34, 34]])
 
 
-def _single_prediction() -> SimpleNamespace:
-    return SimpleNamespace(
+def _single_prediction() -> SAM3Prediction:
+    return SAM3Prediction(
         masks=torch.rand(1, 8, 8),
         scores=torch.tensor([0.7]),
         logits=torch.rand(1, 16, 16),
@@ -267,3 +276,15 @@ def test_adapter_init_honors_cache_device_setting(
     # then
     assert emb_init.call_args.kwargs["send_to_cpu"] is send_to_cpu
     assert masks_init.call_args.kwargs["send_to_cpu"] is send_to_cpu
+
+
+def test_embed_image_without_image_raises_model_input_error(
+    adapter_module: ModuleType,
+) -> None:
+    # given
+    adapter = _build_adapter(adapter_module, _single_prediction())
+
+    # when / then
+    with pytest.raises(adapter_module.ModelInputError):
+        adapter.embed_image(image=None)
+    adapter._model.embed_images.assert_not_called()

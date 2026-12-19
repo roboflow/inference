@@ -363,6 +363,53 @@ def test_batched_4d_torch_tensor_unbinds_into_per_image_processing() -> None:
     torch.testing.assert_close(batch_tensor[1], expected.squeeze(0), atol=1e-6, rtol=0)
 
 
+@pytest.mark.parametrize(
+    "shape, channels_first",
+    [
+        ((40, 1, 3), True),
+        ((40, 3, 3), True),
+        ((40, 4, 3), True),
+        ((40, 5, 3), True),
+        ((40, 5, 3), False),
+        ((4, 5, 3), False),
+        ((1, 5, 3), False),
+    ],
+)
+def test_uint8_tensor_matches_hwc_array_for_ambiguous_layouts(
+    shape: tuple[int, int, int], channels_first: bool
+) -> None:
+    image_pre_processing = ImagePreProcessing()
+    network_input = _build_network_input(
+        training_h=64,
+        training_w=64,
+        resize_mode=ResizeMode.STRETCH_TO,
+        dataset_version_dims=None,
+    )
+    rng = np.random.default_rng(seed=7)
+    image = rng.integers(0, 256, size=shape, dtype=np.uint8)
+    tensor = torch.from_numpy(image)
+    if channels_first:
+        tensor = tensor.permute(2, 0, 1)
+
+    expected_tensor, expected_meta = pre_process_network_input(
+        images=image,
+        image_pre_processing=image_pre_processing,
+        network_input=network_input,
+        target_device=torch.device("cpu"),
+        input_color_format="rgb",
+    )
+    actual_tensor, actual_meta = pre_process_network_input(
+        images=tensor,
+        image_pre_processing=image_pre_processing,
+        network_input=network_input,
+        target_device=torch.device("cpu"),
+        input_color_format="rgb",
+    )
+
+    torch.testing.assert_close(actual_tensor, expected_tensor, atol=0, rtol=0)
+    assert actual_meta == expected_meta
+
+
 def test_batched_input_produces_per_image_metadata() -> None:
     image_pre_processing = ImagePreProcessing()
     network_input = _build_network_input(
@@ -425,3 +472,43 @@ def test_float_tensor_with_histogram_equalization_is_scaled_back_to_unit_range()
     )
     assert actual_tensor.is_floating_point()
     torch.testing.assert_close(actual_tensor, expected, atol=1e-6, rtol=0)
+
+
+def test_one_step_stretch_numpy_returns_float32_when_default_dtype_is_bfloat16() -> (
+    None
+):
+    # Overlapping transformers loads can leave the process default dtype at
+    # bfloat16; RF-DETR inputs must not follow it.
+    image_pre_processing = ImagePreProcessing()
+    network_input = _build_network_input(
+        training_h=64,
+        training_w=64,
+        resize_mode=ResizeMode.STRETCH_TO,
+        dataset_version_dims=None,
+    )
+    rng = np.random.default_rng(seed=42)
+    image = rng.integers(0, 256, size=(192, 168, 3), dtype=np.uint8)
+    expected_tensor, _ = pre_process_network_input(
+        images=image,
+        image_pre_processing=image_pre_processing,
+        network_input=network_input,
+        target_device=torch.device("cpu"),
+        input_color_format="rgb",
+    )
+    original_dtype = torch.get_default_dtype()
+
+    torch.set_default_dtype(torch.bfloat16)
+    try:
+        actual_tensor, _ = pre_process_network_input(
+            images=image,
+            image_pre_processing=image_pre_processing,
+            network_input=network_input,
+            target_device=torch.device("cpu"),
+            input_color_format="rgb",
+        )
+    finally:
+        torch.set_default_dtype(original_dtype)
+
+    assert expected_tensor.dtype == torch.float32
+    assert actual_tensor.dtype == torch.float32
+    assert torch.equal(actual_tensor, expected_tensor)

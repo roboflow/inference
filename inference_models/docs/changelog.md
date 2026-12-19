@@ -1,5 +1,445 @@
 # Changelog
 
+## Unreleased
+
+## `0.45.0`
+
+### Added
+
+- The Hugging Face streaming video tracker accepts a single pixel-space XYXY `box` with optional labeled points for the same object, or an exclusive binary `mask` matching the frame.
+- DINOv3 ViT-S/16 (`dinov3/vits16`) pretrained image embedding ONNX packages,
+  registered as `("dinov3", "embedding", "onnx")` and served by
+  `PretrainedImageEmbeddingOnnx`. The vector is the CLS token of
+  `last_hidden_state` (`dinov3-cls-token@v1`, 384 values). Preprocessing reads
+  `DINOv3ViTImageProcessor` configs, with or without the `Fast` suffix, and
+  rescales before resizing as that processor does. DINOv3 is under the
+  [DINOv3 License](https://github.com/facebookresearch/dinov3/blob/main/LICENSE.md);
+  a copy ships as `LICENSE.DINOv3.txt`. The graph uses ONNX opset 20, so
+  `AutoModel` loads the registered package only with onnxruntime 1.17 to 1.22,
+  the versions its opset table lists.
+
+### Fixed
+
+- SAM3 `segment_with_text_prompts` raises `ModelInputError` when a box prompt does not
+  have exactly one label per box. Before, boxes without labels failed with an
+  `AssertionError`, which the server answered with 500 instead of 400.
+
+- SAM3 `segment_with_visual_prompts` raises `ModelInputError` when it is given
+  `embeddings` without image features (`embeddings.embeddings` is `None`, as returned
+  with `return_embeddings=False`). Before, the call failed inside the model.
+
+- `AutoModel.from_pretrained(..., allow_vllm_proxy=True)` with `VLLM_PROXY_ENABLED`
+  set runs the same model access hooks as a regular load when the model is served
+  through the vLLM proxy (alias and dependency discovery, package access granted,
+  model loaded; access forbidden on an authorisation failure).
+
+- The vLLM proxy honours `model_package_id`; before, the pin was ignored on the
+  proxy path. Only the requested package is considered, also when the proxy
+  registers an adapter again after vLLM lost it. A pin to a package that the proxy
+  cannot serve (not a Hugging Face package) raises `NotServableOnVLLMError`. A pin
+  to a package id the model does not have goes through the regular package
+  selection. For the served base model itself the proxy selects no package, so a
+  pin to one of its packages changes nothing.
+
+- `Qwen25VLHF.prompt` now applies `pre_processing_overrides`; they were previously
+  passed under a wrong keyword and ignored.
+
+- SAM image embedding cache keys now include the image shape and dtype, so two
+  images with the same bytes but different shapes no longer share cached
+  embeddings.
+
+- SAM2, SAM3 and OWLv2 image cache keys now include the image shape and dtype as
+  well, so equal bytes with a different shape or dtype no longer share cached
+  embeddings or reference features.
+
+- SAM and SAM2 raise `ModelInputError` when a prompt given as a nested list cannot
+  be converted into an array because its rows differ in length; SAM also when a
+  `mask_input` list contains values that cannot be converted to `float32`. Before,
+  numpy's `ValueError` or `TypeError` escaped. `ModelInputError` is not a
+  `ValueError`: code that caught `ValueError` for such a prompt must catch
+  `ModelInputError`.
+
+- The vLLM proxy reuses a patched LoRA adapter from its cache only when the
+  adapter's `patch_report.json` still matches the deployment: the LoRA rank is
+  within `VLLM_MAX_LORA_RANK`, the key template equals `VLLM_ADAPTER_KEY_TEMPLATE`,
+  a declared base model matches the served base, and a DoRA source was patched
+  under the current `VLLM_DORA_POLICY`. Otherwise, and when the report is missing
+  or malformed, the adapter goes through preparation again: source files are
+  downloaded as needed and patched, or the adapter is refused when the current
+  settings forbid it. Before, a patched adapter was reused whenever its files
+  were present. An adapter that a running vLLM engine already holds under the
+  same name is not replaced.
+
+- The wheel now ships the licence files of every bundled model, and the `torch-cu126` extra pins `Mako>=1.4.2`.
+
+- When every model package fails to load, `ModelPackageAlternativesExhaustedError`
+  still lists the error of each package in `alternatives_errors`, but those errors
+  (and their causes) no longer carry tracebacks. Before, the frames of a failed load
+  stayed alive with the error and held the partly built model; a failed load of a
+  model that did not fit the GPU left its GPU memory in use, and later loads failed
+  until the process restarted.
+
+### Changed
+
+- `AutoModel.from_pretrained(..., allow_vllm_proxy=True)` with `VLLM_PROXY_ENABLED`
+  set consults the auto-resolution cache before it fetches the model metadata (the
+  offline warm-up pre-fetch still comes first), under a cache key of its own.
+  Resolution-cache entries written without the proxy do not match these requests: a
+  regular load that succeeds writes an entry under the new key, and the old entry
+  stays. Models served through the proxy are not written to the cache.
+  
+ 
+- Loading a newly downloaded package no longer reads each shared blob a second
+  time when its MD5 was already checked during the download. A blob found on disk
+  is still read and checked. `download_files_to_directory` and
+  `safe_download_file` take a new optional `on_file_verified` callback, called with
+  the final path of each file whose MD5 was checked while it was downloaded.
+  
+
+## `0.44.0`
+
+### Added
+
+- TRT compiler (`inference enterprise inference-compiler compile-model`):
+  - FP16 engines on TensorRT 11. TensorRT 11 has no FP16 builder flag, so the compiler converts the ONNX graph to FP16 with `onnxconverter-common` before parsing it. Inputs and outputs stay FP32. On TensorRT 10 the builder flag is used as before.
+  - `--verification-config <file.json>` runs the ONNX model and every compiled engine on the images from the file and compares their predictions with the tolerances from the file. An engine outside the tolerance fails the command and is neither installed nor uploaded. See [TRT compilation](getting-started/trt-compilation.md).
+  - `--no-platform-registration` compiles, verifies and installs locally without writing anything to the Roboflow platform.
+  - A failed compilation inside the container now fails the host command. Before, the host command exited with code 0.
+- CUDA 13 extras for Python 3.14: `onnx-cu13` (`onnxruntime-gpu>=1.27.0,<1.30.0`, the CUDA 13 builds on PyPI), `trt11-cu13` and `trt11-cu13-runtime` (`tensorrt-cu13` packages, `>=11.1.0,<12.0.0`). Use them with `torch-cu130`. On Python 3.11-3.13 they install no ONNX Runtime and no TensorRT. Do not combine `trt11-cu13` with `trt11`: both ship the `tensorrt` module. Registry TensorRT engines are built by TensorRT 10 for CUDA 12; only forward-compatible ones are eligible, and loading them under CUDA 13 is not validated yet.
+
+### Changed
+
+- RF-DETR `triton-universal-v1` preprocessing accepts a batch whose images have
+  different source dimensions, for example frames from cameras of different
+  resolutions. Such a batch previously used the base CPU preprocessor for every
+  image. The preprocessor keeps one set of staging buffers per source shape, bounded
+  by the new `INFERENCE_MODELS_RFDETR_TRITON_PREPROC_MAX_SOURCE_SHAPES` (default `4`)
+  and by `INFERENCE_MODELS_RFDETR_TRITON_PREPROC_MAX_SOURCE_PIXELS` across the
+  distinct shapes of a batch. Batches beyond either limit use the fallback as before,
+  and each image yields the same tensor as when it is preprocessed alone.
+- `torch` is limited to versions below 2.16.0. PyTorch 2.16 removed `torch.jit.load`
+  and `torch.jit.script`, so TorchScript model packages cannot be loaded with it.
+
+### Fixed
+
+- YOLACT ONNX packages load on `onnxruntime` 1.28.0 and newer. These packages come from an opset 9 export whose `Upsample` scales are `float32(output_size / input_size)`. For some sizes that value is slightly below the exact ratio (18 × `float32(35 / 18)` is 34.9999995). The ONNX Runtime kernel multiplies in float32 and gets 35; shape inference in 1.28.0+ gets 34 and failed the load with `ShapeInferenceError` on node `Add_244`. The loader now loads the file as it is and, only when ONNX Runtime refuses it with that error, moves such a scale up by one float32 step in memory and loads the repaired model. Runtimes that load the file (`onnxruntime` below 1.28.0) keep their outputs unchanged; on 1.28.0+ the outputs of the test package differ from 1.27.0 by at most 7e-6. The `onnx-cpu` bound (`<1.28.0`) is not changed here.
+- RF-DETR `triton-universal-v1` preprocessing allocates its output on the
+  preprocessing CUDA stream. Before, a `uint8` batch could be written to memory that
+  had just been freed on the caller's stream and was still in use there. When batches
+  ran in parallel and the images were decoded on the GPU, some of them returned no
+  detections or wrong ones.
+- RF-DETR Atto, Femto and Pico Torch packages and standalone checkpoints now load
+  the learned position grid from the weights when its size differs from the input patch grid.
+- `get_driver_version()` reads the driver version from NVML when
+  `/proc/driver/nvidia/version` is missing on a host that is not a Jetson (WSL2,
+  native Windows). Before, it returned `None` there. The driver version is part of
+  the auto-negotiation hash, so on those hosts each cached auto-resolution misses
+  once after the upgrade. Local TRT packages compiled earlier on such hosts carry
+  `driverVersion: "None"`; they are still skipped and must be recompiled.
+- With `allow_untrusted_packages=True`, `AutoModel.from_pretrained` skips an
+  auto-resolution cache entry when a local TRT package of the same model was
+  installed after the entry was created. Before, a package compiled after the first
+  load stayed unused until the entry expired (24 hours by default). The full
+  resolution replaces the entry, so the skip happens once.
+- RF-DETR instance segmentation, keypoint detection and semantic segmentation
+  preprocessing reads a `uint8` image tensor whose first dimension is 3 as
+  channel-first, whatever its last dimension. Channel-first tensors 1, 3 or 4
+  pixels wide were read as channel-last: 1 pixel failed with `TypeError: Cannot
+  handle this data type: (1, 1, 1), |u1`, 4 pixels failed with a `RuntimeError`
+  in normalization, and 3 pixels gave a result computed from wrong pixels. A
+  channel-last `uint8` tensor that is 3 pixels high is now read as channel-first;
+  pass such an image as a numpy array.
+
+## `0.43.0`
+
+### Changed
+
+- With `INFERENCE_MODELS_RFDETR_TRITON_PREPROC_ENABLED=True`, RF-DETR TensorRT
+  instance segmentation (`RFDetrForInstanceSegmentationTRT`) runs its Triton
+  preprocessing fast path for CUDA `uint8` image tensors (CHW or HWC, including
+  non-contiguous views) as well as numpy images, through
+  `UniversalFastPreprocessRuntime`. Images larger than
+  `INFERENCE_MODELS_RFDETR_TRITON_PREPROC_MAX_SOURCE_PIXELS` or
+  `INFERENCE_MODELS_RFDETR_TRITON_PREPROC_MAX_SOURCE_DIMENSION` take the
+  reference path. Each preprocessed tensor carries its own readiness event
+  instead of one event shared by the model.
+
+### Added
+
+- FastPlateOCR v2 global license plate readers (`fast-plate-ocr/xs-v2-global`,
+  `fast-plate-ocr/s-v2-global`), registered as
+  `("fast-plate-ocr", "text-only-ocr", "onnx" | "trt")` and served by
+  `FastPlateOCROnnx` and `FastPlateOCRTRT`. Packages hold the unmodified
+  upstream graph as `weights.onnx` (or a compiled `engine.plan` with an optional
+  `trt_config.json`), the upstream `plate_config.yaml` and the MIT `LICENSE.txt`.
+  `infer` returns one plate string per crop. `recognize_plates` adds optional
+  per-slot `char_probs`, `region` and `region_prob`. Both backends share the
+  upstream pre-processing and decoding. Without `quantization` or
+  `model_package_id` it loads FP32 packages and ONNX Runtime TensorRT builds
+  FP32 engines; models declare such defaults in
+  `REGISTERED_DEFAULT_QUANTIZATION`. See [FastPlateOCR](models/fast-plate-ocr.md).
+
+- Python 3.14 support (`requires-python` is now `>=3.11,<3.15`). The `pycuda` and TensorRT pins below are gated on `python_version >= '3.14'`, so they resolve as before on Python 3.11-3.13. `uv.lock` keeps the previous versions for Python 3.11-3.13, with one exception that was never installable: `onnx-cu12` on Linux aarch64 (`onnxruntime-gpu` has no aarch64 wheels).
+  - `onnxruntime` (`onnx-cpu`) is now `>=1.15.1,<1.28.0` (was `<1.23.0`) and `onnxruntime-gpu` (`onnx-cu12`) is `>=1.17.0,<1.27.0` (was `<1.23.0`) on every Python version. 1.24.1 is the first release with Python 3.14 wheels. The PyPI `onnxruntime-gpu` wheel is a CUDA 12.8 build for 1.24.1-1.26.x and a CUDA 13 build from 1.27.0 on. `onnxruntime` 1.28.0 and newer fail to load YOLACT ONNX packages (`ShapeInferenceError` on node `Add_244`). Installs without the lockfile can now pick these releases on Python 3.11-3.13 too.
+  - `scikit-image` is now `>=0.24.0,<0.27.0` (was `<0.26.0`) and `pybase64` is `>=1.0.0,<2.0.0` (was `~=1.0.0`) on every Python version. Python 3.14 wheels start at `scikit-image` 0.26.0 and `pybase64` 1.4.2, so installs without the lockfile can now pick those releases on Python 3.11-3.13 too.
+  - `pycuda>=2026.1,<2027.0.0` on Python 3.14 in every GPU extra. `pycuda` 2025.x builds against `numpy<2.3`, which has no Python 3.14 wheels.
+  - PyTorch: use `torch-cpu`, `torch-cu126`, `torch-cu128` or `torch-cu130`. The `torch-cu118` and `torch-cu124` indexes stop before torch 2.9, the first release with Python 3.14 wheels. `uv.lock` still records those two extras for Python 3.14, so `uv sync --locked` is not supported on Python 3.14 yet.
+  - TensorRT: NVIDIA publishes Python 3.14 bindings from TensorRT 11.1 on, none for TensorRT 10. Use the new `trt11` extra on Python 3.14.
+- `trt11` and `trt11-runtime` extras: TensorRT 11 (`>=11.1.0,<12.0.0` for the meta-package, the bindings and the libs), for Python 3.14 only. On Python 3.11-3.13 they install no TensorRT. Of the engines built by TensorRT 10, only forward-compatible ones are eligible under TensorRT 11; running them there is not validated yet.
+
+### Fixed
+
+- The `trt10` and `trt10-runtime` extras now bound `tensorrt-cu12-bindings`, `tensorrt-cu12-libs` and their `lean` variants to `>=10.0.0,<11.0.0`. Before, only the meta-package was bound, so a `uv` install of this project without the lockfile (as GPU CI does) paired a TensorRT 10 meta-package with TensorRT 11 bindings and libs. Installs from `uv.lock` are not affected: they stay on 10.12.0.36.
+- The `trt10`, `trt10-runtime` and `trt10-serving` extras install TensorRT only on Python < 3.14. Use `trt11` on Python 3.14.
+- With the flag on, a BGR network called with `input_color_format=None` takes
+  the reference path. The previous fast path skipped the channel swap the
+  reference path applies, so the two paths returned different results.
+- With the flag on, concurrent callers of one `RFDetrForInstanceSegmentationTRT`
+  no longer share a three-slot output ring and a single readiness event, which
+  could hand a request another request's buffer or make it wait on another
+  request's event.
+- `SAM2Video` and `SAM3TrackerVideo` no longer keep the image and the model outputs of every
+  tracked frame. They used about 3.4 MiB of GPU memory per object and 5.8 MiB of host memory per
+  frame with SAM3, so long videos ran out of memory. They now keep only the recent frames that
+  the model reads, according to its config, and the prompted frames. Masks are unchanged.
+
+## `0.42.0`
+
+### Added
+
+- Pretrained image embeddings for DINOv2 (`dinov2/small`) and SigLIP2
+  (`siglip2/base-patch16-224`) ONNX packages, registered as
+  `("dinov2" | "siglip2", "embedding", "onnx")` and served by
+  `PretrainedImageEmbeddingOnnx`. A package holds `model.onnx` (with an optional
+  `model.onnx_data` sidecar), the verbatim Hugging Face `preprocessor_config.json`
+  and an `embedding_config.json` naming the output and token that hold the vector.
+  Embeddings are raw float32 `feature_vector`s, and `get_embedding_info()` reports
+  their feature definition and the effective preprocessing; the
+  `image_embeddings` capability accepts these packages.
+- `ClipOnnx` and `ClipTorch` describe their image embeddings:
+  `get_embedding_info()` reports raw `clip-image-embeds@v1` feature vectors and,
+  under `preprocessing`, the resize, center crop and normalization that
+  `embed_images` applies. Embedding outputs are unchanged.
+
+### Changed
+
+- Dropped Python 3.10 support after interpreter EOL.
+- The JetPack 6 extras raise the NumPy requirement on Python 3.12 from
+  `<2.0` to `>=2.1,<2.4`. The previous
+  Python 3.10 wheel index was removed. Bare-metal installs must supply compatible
+  [Orin CUDA wheels](getting-started/installation.md#jetpack-62-on-orin-cuda-126) alongside the extras.
+- Security maintenance, no functional change in the package code. Dependency floors move to the first release that fixes each advisory and the lockfile is refreshed to match:
+  - `filelock>=4.2.1,<5.0.0` (was `>=3.20.3,<5.0.0`): GHSA-v4x8-3wr5-3wq8 (`ReadWriteLock` overwrites or unlinks files through a planted symlink or journal file), GHSA-69hj-f68j-2879 (`UnixFileLock` truncates and chmods a file another user links onto the lock path), GHSA-fq56-3cx3-fjxp and GHSA-rfpc-qcw5-3pc4 (`SoftFileLock` admits two holders), GHSA-j8f7-rjxc-mr56, GHSA-cwqr-hh33-gh44, GHSA-8mx5-7m5m-r77g, GHSA-9vhv-jxww-xfm5 and GHSA-567q-5qvw-pf92. Lockfile: 3.29.0 -> 4.3.2 (major version).
+  - `hydra-core>=1.3.8` (was `>=1.3.7`): GHSA-wf6j-7hvr-gr93, the legacy target blacklist allowed unsafe PyYAML loading in `hydra.utils.instantiate()` (code execution). Lockfile: 1.3.7 -> 1.3.8.
+  - `mistune>=3.3.4,<4.0.0` (was `>=3.3.3,<4.0.0`) in the `docs` group: GHSA-phmp-hrw4-r36r and GHSA-ww7q-mxrj-5ffg, quadratic-time parsing of links and inline images. Lockfile: 3.3.3 -> 3.3.4.
+  - `soupsieve>=4.0.0,<5.0.0` (was `>=2.8.4,<3.0.0`) in the `docs` group: GHSA-mmhr-3c5m-f64f (polynomial-time descendant combinator), GHSA-6655-6qjp-jx7x (exponential ReDoS in selector compilation), GHSA-7g44-g9rc-x53w (uncontrolled recursion in the CSS parser) and GHSA-4j63-6c4x-wfg4 (quadratic-time sibling combinator inside `:has()`). Lockfile: 2.9 -> 4.1.4.
+  - `tornado>=6.6.1` (was `>=6.5.10`) in the `docs` group: GHSA-pcg2-g6cj-q92c (quadratic CPU use on folded HTTP headers), GHSA-r4j5-9xpp-3985 (event loop blocking on chunked bodies), GHSA-pw9p-v7r6-gx4p and GHSA-5cjw-f85j-cv6r (open redirects). Lockfile: 6.5.10 -> 6.6.2.
+- The `docs` extra installs `nbconvert`, `mkdocs-jupyter` and `soupsieve` only on Python 3.11.5 and newer, because `soupsieve` 4 does not support Python 3.11.0-3.11.4. On those interpreters the extra installs without the notebook tooling.
+- **Operator warning: `filelock` 4 fails in two setups where `filelock` 3 worked.** Both raise `PermissionError` (`EACCES`), and model loading and downloads do not catch it, so the operation fails instead of waiting for the lock.
+  - Lock file in a sticky directory (mode `1777`, such as `/tmp`) that is owned by a user other than the current user and the directory owner. The default lock paths are not affected: they sit in subdirectories of `MODEL_CACHE_DIR`. Affected: a download whose target directory is itself sticky (the downloader puts `.<file>.lock` beside the target), and a shared cache directory created with mode `1777` and used by containers that run as different users. Use a directory without the sticky bit, or run every writer as the same user.
+  - Model cache on a filesystem without `flock` support (`ENOSYS`, for example Lustre mounted with `noflock` or some FUSE daemons) where new files get group or other write bits (forced mount file mode, default ACLs) and atomic rename-exchange is not supported. `filelock` 3 silently switched to a soft lock there. Mount with `flock` support, or make new files in the cache private to the owner.
+
+### Fixed
+
+- OWLv2 (`OWLv2HF`) raises `ModelInputError` that names each text query longer than the text
+  encoder limit (16 tokens for the released checkpoints). Such queries previously failed in the
+  tokenizer with an unrelated tensor error.
+- OWLv2 (`OWLv2HF`) text-query inference accepts `input_color_format`. With `"bgr"`, `infer`
+  converts the images to RGB before the processor reads them. Servers that declare the colour
+  order of decoded images previously sent BGR arrays that the model read as RGB. The default
+  (`None`) keeps the previous behaviour, and the reference-example methods are unchanged.
+
+## `0.41.0`
+
+### Added
+
+- RF-DETR oriented object detection (preview, RF-DETR 2X Large): task `oriented-object-detection` (also registered
+  as `obb-detection`, the training task name) for the `onnx` and `trt` backends, as
+  `RFDetrForOrientedObjectDetectionONNX` and `RFDetrForOrientedObjectDetectionTRT`. They return
+  `[cx, cy, width, height, theta]` boxes in original-image pixels (clockwise radians), with each class's front
+  along the box's +x axis where the class has one. Preprocessing follows the package's declared `letterbox` or
+  `center-crop` resize; other resize modes are refused. As for the other models, NumPy images are BGR and tensors
+  RGB unless `input_color_format` says otherwise. The ONNX model runs on the TensorRT, CUDA or CPU execution
+  provider. See the [model page](models/rfdetr-oriented-object-detection.md).
+- `ObjectDetectionModelWithOrientedBoxes`: base class for models that predict rotated boxes. It is not an
+  `ObjectDetectionModel`, so code that expects axis-aligned `Detections` does not pick such a model up.
+- `OrientedDetections`: the prediction of those models. It stores `obb`, `class_id`, `confidence` and an optional
+  `heading` flag per box (the box's +x axis points to the object's front); `xyxyxyxy` (ordered corners) and `xyxy`
+  (axis-aligned bounds) are derived from `obb`. `to_supervision()` puts the corners, `obb` and `heading` in `data`.
+- `oriented_boxes.class_heading` in a package's `inference_config.json`: the RF-DETR oriented-box model's class
+  heading policy (which classes have a front), frozen at training. Each `OrientedDetections` of that model carries
+  it in `image_metadata["class_heading"]`.
+
+## `0.40.2`
+
+### Added
+
+- `ONNXRUNTIME_INTRA_OP_NUM_THREADS` and `ONNXRUNTIME_ALLOW_SPINNING` set the
+  intra-op thread count and busy-waiting of every ONNX model session. By default
+  each session starts one thread per physical core and those threads spin, so
+  several models running on the CPU in one process oversubscribe it. Unset, both
+  keep onnxruntime's defaults. All ONNX model loaders now create their sessions
+  through `create_onnx_inference_session`, which applies them.
+
+## `0.40.0`
+
+### Added
+
+- `get_action_recognition_contract(model_id, api_key=...)` returns an
+  `ActionRecognitionContract` (class names, `VideoSampling`, confidence and
+  observed-duration support, span convention and frame storage transform)
+  without downloading weights. It suits clients that window video themselves
+  and run the model elsewhere, such as the Action Recognition Model workflow
+  block under REMOTE execution.
+- `ActionRecognitionModel.contract_from_package(package_dir)` and
+  `ActionRecognitionModel.contract_files`. V-JEPA 2.1 and Cosmos3 Edge action
+  recognition implement them, and their loaders read the package through the
+  same code. Other subclasses raise `ModelImplementationNotFoundError`.
+- `ActionRecognitionModel.end_exclusive_spans` states whether predictions use
+  half-open spans. V-JEPA 2.1 sets it.
+
+### Fixed
+
+- Retry a Roboflow artifact download once after HTTP 403 by refreshing its signed
+  URL, including through `SECURE_GATEWAY`, while preserving the selected package
+  contract and cached files.
+
+## `0.39.10`
+
+### Added
+
+- [ConvNeXt](https://arxiv.org/abs/2201.03545) classifiers trained on the Roboflow
+  platform, single-label and multi-label, with their own default confidence
+  (`INFERENCE_MODELS_CONVNEXT_DEFAULT_CONFIDENCE`). ONNX and PyTorch packages
+  also support image embeddings. See the
+  [model page](models/convnext-classification.md).
+- The PyTorch backend loads RF-DETR Atto, Femto and Pico (`rfdetr-atto`, `rfdetr-femto`,
+  `rfdetr-pico`), the PE-Core-T sizes fine-tuned on the Roboflow platform. Their `torch-dynamic`
+  packages previously failed with `CorruptedModelPackageError`. The new encoder is a timm
+  `vit_pe_core_tiny_patch16_384` trunk with windowed rotary attention; it needs `timm>=1.0.18`
+  and raises `MissingDependencyError` with an older timm. Inputs other than the trained size
+  work as for the DINOv2 sizes. Models fine-tuned at another resolution store a
+  `resolution // patch_size` position-embedding grid, as in training, and checkpoints saved by
+  `rfdetr_plus` (without the unused CLIP head) load as well as platform checkpoints.
+- The Torch RF-DETR object-detection and instance-segmentation loaders
+  (`RFDetrForObjectDetectionTorch.from_pretrained` and
+  `RFDetrForInstanceSegmentationTorch.from_pretrained`) accept an optional
+  `num_queries` in `model_type.json` and build the network with that decoder
+  query count. Packages trained with a non-default `num_queries`, which failed
+  with `size mismatch for query_feat.weight`, now load; packages without the key
+  keep the variant default. A malformed value (not an integer, a bool, or less
+  than 1) raises `CorruptedModelPackageError`.
+
+### Changed
+
+- `VLLMConnectionError` (vLLM proxy backend) carries a `status_code`: `504` when
+  the vLLM sidecar does not answer within `VLLM_REQUEST_TIMEOUT_S`, `503` when
+  the connection cannot be established or is dropped. Hosting servers read it to
+  tag usage rows with `error_status_code` and to answer with that status instead
+  of a generic `500`, also when the failure happens while a model loads (a
+  fine-tuned model registers its LoRA adapter with the sidecar on first use).
+  The exception type and message are unchanged, and the constructor still takes
+  `help_url`; `status_code` is keyword-only.
+- Clients that retry `503` and `504` now retry these failures. `inference_sdk`
+  makes up to 3 attempts, so a sidecar that keeps timing out holds a caller for
+  up to 3 × `VLLM_REQUEST_TIMEOUT_S` (6 minutes at the default 120 s) where the
+  former `500` failed after one attempt. Lower `VLLM_REQUEST_TIMEOUT_S` where
+  that wait is too long.
+- `filelock` 4 is allowed (`filelock>=3.20.3,<5.0.0`), so `inference-models` can be
+  installed next to packages that need it, such as Torch-TensorRT 2.15
+  (`filelock>=4.2.1`). filelock 4.0 changed only `SoftReadWriteLock`;
+  `inference-models` uses `FileLock`.
+
+### Fixed
+
+- Loading a TensorRT engine while other threads run TensorRT models no longer
+  freezes the whole process. Engines are deserialized with TensorRT's built-in
+  logger instead of a Python one, so a TensorRT call never waits for the GIL.
+  TensorRT runtime messages now go to the process output, and a corrupted engine
+  error points there instead of embedding them.
+
+## `0.39.9`
+
+### Changed
+
+- Pillow 13 is required on Python 3.11 and newer (`pillow>=13.0.0,<14.0.0`), so
+  installs pick up its security fixes. Python 3.10 keeps `pillow>=12.3.0,<13.0.0`,
+  because Pillow 13 does not support it.
+- Python 3.10 is deprecated and planned for removal in inference 1.10.0. It stays
+  on Pillow 12.3, which lacks the Pillow 13 security fixes; move to Python 3.11 or
+  newer.
+
+### Fixed
+
+- RF-DETR pre-processing keeps Pillow's horizontal-first resize order. Pillow 13
+  runs the vertical pass first when height shrinks far more than width, which
+  changed 8-bit rounding and shifted predicted boxes.
+- RF-DETR ONNX models with static input shapes (object detection, instance
+  segmentation, semantic segmentation and keypoints) no longer run out of GPU
+  memory at high input resolution on the CUDA execution provider. When
+  `CUDAExecutionProvider` is the first provider, the loader rewrites each unmasked
+  exported `MatMul -> Softmax -> MatMul` attention block into ONNX Runtime's
+  `com.microsoft.MultiHeadAttention` op, which runs a memory-efficient CUDA kernel
+  instead of building the full attention score tensor. The rewritten model is
+  cached in an `attention_fusion/` directory inside the model package and reused
+  on later loads. Other provider lists, models without a matching block, and a
+  fusion that fails (logged as a warning) load the original model.
+
+## `0.39.8`
+
+### Fixed
+
+- Pre-processing casts integer images to `torch.float32` before dividing by
+  `scaling_factor` in the stretch, center-crop and fit-longer-edge paths (numpy,
+  tensor and list inputs, and the letterbox batch). Integer division returned
+  `torch.get_default_dtype()`, so a process whose default dtype had been left at
+  `torch.bfloat16` sent bfloat16 inputs to ONNX models, which failed with
+  `ModelRuntimeError: model requires the input type to be torch.float32`.
+- RF-DETR pre-processing builds its numpy-path input tensor in `torch.float32`
+  instead of `TF.to_tensor`'s default dtype. With the default left at
+  `torch.bfloat16`, RF-DETR models were fed bfloat16-rounded inputs and returned
+  lower-precision predictions without raising an error.
+- Hugging Face model loads run inside a process-wide lock
+  (`torch_default_dtype_lock()` in `inference_models.models.common.torch`).
+  transformers' `from_pretrained` sets the process-global default dtype while it
+  builds a model and restores it afterwards. That is not thread-safe, and
+  overlapping loads (for example several bfloat16 VLMs loaded at once) could leave
+  the default stuck at `torch.bfloat16` for the rest of the process.
+- `AutoModel` loads check the default dtype after each model is built. If it is not
+  `torch.float32`, they log a warning naming the model and reset it.
+  `ModelManager` does not perform an additional reset after arbitrary model loads:
+  legacy Hugging Face loaders do not acquire the shared dtype lock, so another
+  model finishing could otherwise reset their temporary dtype mid-construction.
+  Legacy loader locking and recovery remain a follow-up.
+
+## `0.39.7`
+
+### Fixed
+
+- TensorRT CUDA graph capture and replay wait on the caller's CUDA stream and
+  record the input tensor on the graph stream before copying or executing it.
+  Previously, an input still being produced on the caller stream without a
+  tensor readiness event (RF-DETR tracker-based preprocessing, batch padding)
+  could be read too early and yield predictions for stale input when CUDA
+  graphs were enabled.
+
+### Changed
+
+- `FILE_LOCK_ACQUIRE_TIMEOUT` (`INFERENCE_MODELS_FILE_LOCK_ACQUIRE_TIMEOUT`) defaults to
+  600 seconds instead of 20, so a model whose weights package is being downloaded by
+  another process waits for that download instead of failing on the package
+  materialization lock.
+
+## `0.39.6`
+
+### Changed
+
+- Security maintenance release, no functional change. Dependency floors move to the first release that fixes each advisory and the lockfile is refreshed to match:
+  - `GitPython>=3.2.1` (was `>=3.1.59`): GHSA-83vg-56qc-22m7, a submodule `.git` path was validated only after cloning into it (remote code execution). Lockfile: 3.1.62 -> 3.2.1.
+  - `onnx>=1.22.0` (was `>=1.21.0`) in every `onnx-*` extra: GHSA-hwpq-hmq9-wj77 (null dereference in the Upsample version-converter adapter) and GHSA-p893-rvq9-2xf9 (heap over-read in the Gemm version-converter adapter). Lockfile: 1.21.0 -> 1.23.2.
+  - `setuptools>=84.1.0` (was `>=83.0.0`): GHSA-xmj3-9gf7-h52w, Windows path escape through `namespace_packages.txt` during legacy wheel installation. Lockfile: 83.0.0 -> 84.2.1.
+  - `nbconvert>=7.17.2` (was `>=7.17.1`) in the `docs` group: GHSA-pjvx-prjx-h659, arbitrary file write through cell output filenames when exporting to Markdown. Lockfile: 7.17.1 -> 7.17.2.
+
 ## `0.39.5`
 
 ### Added

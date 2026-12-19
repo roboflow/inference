@@ -22,6 +22,7 @@ import torch
 from pydantic import BaseModel, ConfigDict, Field
 from roboflow_workflows.core_steps.models.roboflow.action_recognition.entities import (
     ActionRecognitionPrediction,
+    ActionRecognitionResult,
 )
 from roboflow_workflows.environment import (
     ENABLE_TENSOR_DATA_REPRESENTATION,
@@ -410,18 +411,26 @@ class WorkflowImageData:
         offset_x: int,
         offset_y: int,
         preserve_video_metadata: bool = False,
+        video_crop_identifier: Optional[str] = None,
     ) -> "WorkflowImageData":
         """
         Creates new instance of `WorkflowImageData` being a crop of original image,
         making adjustment to all metadata.
+
+        With `preserve_video_metadata`, the crop keeps the origin's video metadata and
+        appends `video_crop_identifier` (or `crop_identifier` when it is not given) to
+        `video_identifier`. Pass a `video_crop_identifier` that is the same on every
+        frame for crops of a fixed region, so blocks keeping per-video state see one
+        video instead of a new one per frame.
         """
+        origin_height, origin_width = origin_image_data.get_height_and_width()
         parent_metadata = ImageParentMetadata(
             parent_id=crop_identifier,
             origin_coordinates=OriginCoordinatesSystem(
                 left_top_x=offset_x,
                 left_top_y=offset_y,
-                origin_width=origin_image_data.numpy_image.shape[1],
-                origin_height=origin_image_data.numpy_image.shape[0],
+                origin_width=origin_width,
+                origin_height=origin_height,
             ),
         )
         workflow_root_ancestor_coordinates = replace(
@@ -439,7 +448,8 @@ class WorkflowImageData:
         if preserve_video_metadata and origin_image_data._video_metadata is not None:
             video_metadata = copy(origin_image_data._video_metadata)
             video_metadata.video_identifier = (
-                f"{video_metadata.video_identifier} | crop: {crop_identifier}"
+                f"{video_metadata.video_identifier} | crop: "
+                f"{video_crop_identifier or crop_identifier}"
             )
         return WorkflowImageData(
             parent_metadata=parent_metadata,
@@ -457,6 +467,7 @@ class WorkflowImageData:
         offset_x: int,
         offset_y: int,
         preserve_video_metadata: bool = False,
+        video_crop_identifier: Optional[str] = None,
     ) -> "WorkflowImageData":
         """
         Tensor-native mirror of `create_crop`. Identical metadata math;
@@ -487,7 +498,8 @@ class WorkflowImageData:
         if preserve_video_metadata and origin_image_data._video_metadata is not None:
             video_metadata = copy(origin_image_data._video_metadata)
             video_metadata.video_identifier = (
-                f"{video_metadata.video_identifier} | crop: {crop_identifier}"
+                f"{video_metadata.video_identifier} | crop: "
+                f"{video_crop_identifier or crop_identifier}"
             )
         return WorkflowImageData(
             parent_metadata=parent_metadata,
@@ -527,6 +539,38 @@ class WorkflowImageData:
             )
         return self._workflow_root_ancestor_metadata
 
+    def get_height_and_width(self) -> Tuple[int, int]:
+        """Read the image size without converting between representations.
+
+        Use this instead of ``numpy_image.shape`` when only the size is needed.
+        On an image held as a tensor, ``numpy_image`` copies every pixel to host
+        memory, and once more to reverse the channels, before it can answer.
+
+        The size is read from the numpy array when one is cached, otherwise from
+        the tensor when one is cached. An image that holds only its source (a
+        base64 string, a file or a URL) is decoded through ``numpy_image``, as a
+        ``numpy_image.shape`` read would do, so switching such a read to this
+        method never changes which representation the image ends up holding.
+        Tensor-native blocks that read ``tensor_image`` next use
+        ``_read_shape_without_materialization()`` instead, which decodes a
+        source-only image into the tensor under
+        ``ENABLE_TENSOR_DATA_REPRESENTATION``.
+
+        Returns:
+            Tuple of ``(height, width)`` in pixels, equal to
+            ``numpy_image.shape[:2]``.
+        """
+        if self._numpy_image is None and self._tensor_image is not None:
+            # tensor_image is CHW -> H=shape[1], W=shape[2]
+            height = int(self._tensor_image.shape[1])
+            width = int(self._tensor_image.shape[2])
+            return height, width
+
+        numpy_image = self.numpy_image
+        height, width = numpy_image.shape[0], numpy_image.shape[1]
+
+        return height, width
+
     def _read_shape_without_materialization(self) -> Tuple[int, int]:
         """Returns (height, width). Prefers whichever representation is already
         set, so no numpy<->tensor conversion is ever triggered. When neither is
@@ -563,9 +607,10 @@ class WorkflowImageData:
                     self._tensor_image.detach().squeeze(0).to("cpu").numpy().copy()
                 )
             else:
-                # CHW RGB -> HWC (permute on-device before host transfer) -> BGR
-                hwc_rgb = self._tensor_image.detach().permute(1, 2, 0).to("cpu").numpy()
-                self._numpy_image = hwc_rgb[:, :, ::-1].copy()
+                # CHW RGB -> HWC BGR
+                self._numpy_image = _chw_tensor_to_hwc_numpy_with_reversed_channels(
+                    self._tensor_image
+                )
             return self._numpy_image
         if self._base64_image:
             # Post-mutation this can only be a RE-DERIVED base64 (the declare
@@ -732,6 +777,16 @@ class WorkflowImageData:
         ).decode("ascii")
         return self._base64_image
 
+    def has_video_metadata(self) -> bool:
+        """Whether the image carries video metadata supplied by its producer.
+
+        ``video_metadata`` never fails: for an image without metadata (a still image,
+        or a step output built without copying the origin's metadata) it synthesises
+        a placeholder with ``frame_number=0`` and ``fps=30``. Blocks that derive time
+        from video metadata use this check to tell the placeholder from a real frame.
+        """
+        return self._video_metadata is not None
+
     @property
     def video_metadata(self) -> VideoMetadata:
         if self._video_metadata is not None:
@@ -756,3 +811,51 @@ class WorkflowImageData:
         if self._base64_image:
             return {"type": "base64", "value": self.base64_image}
         return {"type": "numpy_object", "value": self.numpy_image}
+
+
+def _chw_tensor_to_hwc_numpy_with_reversed_channels(
+    chw_tensor: torch.Tensor,
+) -> np.ndarray:
+    """Copy a CHW tensor to host memory as an HWC array with the channels reversed.
+
+    This is the CHW RGB -> HWC BGR step behind ``WorkflowImageData.numpy_image``.
+    The tensor is copied to host memory as it is, plane after plane, and OpenCV
+    then interleaves the planes in reversed order. Letting numpy do that last
+    step (``hwc[:, :, ::-1].copy()`` on the permuted array) gives the same bytes
+    but walks the image three bytes at a time, which is many times slower.
+
+    Args:
+        chw_tensor: Image tensor in ``(C, H, W)`` layout with more than one
+            channel, on any device.
+
+    Returns:
+        A new C-contiguous, writeable ``(H, W, C)`` array that owns its memory
+        and holds the channels of ``chw_tensor`` in reversed order. It never
+        shares memory with the tensor, also when the tensor lives on the CPU.
+    """
+    is_ordinary_image = (
+        chw_tensor.dim() == 3
+        and chw_tensor.dtype == torch.uint8
+        and 2 <= int(chw_tensor.shape[0]) <= 4
+        and chw_tensor.numel() > 0
+    )
+    if not is_ordinary_image:
+        # Shapes and types OpenCV may not interleave keep the generic numpy
+        # route, so they behave exactly as they always did.
+        hwc = chw_tensor.detach().permute(1, 2, 0).to("cpu").numpy()
+        reversed_hwc = hwc[:, :, ::-1].copy()
+
+        return reversed_hwc
+
+    # For a CPU tensor this array is a view of the tensor's own memory - it is
+    # only read below; `cv2.merge` writes into a new array.
+    chw = chw_tensor.detach().to("cpu").numpy()
+    # A plane of a strided tensor (a crop or a permuted view) is not contiguous;
+    # for an ordinary tensor `np.ascontiguousarray` returns the plane untouched.
+    reversed_planes = [
+        np.ascontiguousarray(chw[channel_index])
+        for channel_index in range(chw.shape[0] - 1, -1, -1)
+    ]
+    reversed_hwc = cv2.merge(reversed_planes)
+
+    return reversed_hwc

@@ -7,6 +7,7 @@ from tests.inference.hosted_platform_tests.conftest import (
     ROBOFLOW_API_KEY,
     api_key_auth_headers,
     api_key_query_suffix,
+    skip_when_yolo_world_unsupported,
     without_api_key_in_header_mode,
 )
 
@@ -139,7 +140,7 @@ def test_get_versions_of_execution_engine(
     # then
     response.raise_for_status()
     response_data = response.json()
-    assert response_data["versions"] == ["1.17.0"]
+    assert response_data["versions"] == ["1.21.0"]
 
 
 FUNCTION = """
@@ -702,6 +703,8 @@ def test_yolo_world_workflow_run_when_run_expected_to_succeed(
     )
 
     # then
+    if response.status_code == 404:
+        skip_when_yolo_world_unsupported(object_detection_service_url)
     response.raise_for_status()
     response_data = response.json()
     assert isinstance(

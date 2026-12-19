@@ -101,6 +101,41 @@ def test_model_manager_decorator_records_request_metadata_for_warm_model() -> No
     assert ids.get_ids() == {"sam3/sam3_final"}
 
 
+def test_model_manager_decorator_loads_alias_when_canonical_model_is_warm() -> None:
+    model_manager = ModelManager(model_registry=MagicMock())
+    model_manager._models = {"coco-pose-detection/1": MagicMock()}
+    decorator = ModelManagerDecorator(model_manager)
+
+    decorator.add_model(
+        model_id="coco-pose-detection/1",
+        api_key="key",
+        model_id_alias="yolov8n-pose-640",
+    )
+
+    # The request is served under the alias, so the alias must be a loaded key.
+    assert "yolov8n-pose-640" in model_manager
+    assert model_manager["yolov8n-pose-640"] is not None
+    model_manager.model_registry.get_model.assert_called_once()
+    assert (
+        model_manager.model_registry.get_model.call_args.args[0] == "yolov8n-pose-640"
+    )
+
+
+def test_fixed_size_cache_serves_alias_after_canonical_model_request() -> None:
+    model_manager = ModelManager(model_registry=MagicMock())
+    decorator = WithFixedSizeCache(model_manager, max_size=8)
+
+    decorator.add_model(model_id="coco-pose-detection/1", api_key="key")
+    decorator.add_model(
+        model_id="coco-pose-detection/1",
+        api_key="key",
+        model_id_alias="yolov8n-pose-640",
+    )
+
+    assert set(model_manager.keys()) == {"coco-pose-detection/1", "yolov8n-pose-640"}
+    assert decorator["yolov8n-pose-640"] is not None
+
+
 def test_model_manager_decorator_exposes_owned_artifact_cache() -> None:
     artifact_cache = MagicMock()
     model_manager = ModelManager(

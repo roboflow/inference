@@ -480,7 +480,9 @@ def decode_sam_version(config_path: str) -> str:
 def compute_image_hash(image: Union[torch.Tensor, np.ndarray]) -> str:
     if isinstance(image, torch.Tensor):
         image = image.cpu().numpy()
-    return hash_function(value=image.tobytes())
+    digest = hashlib.sha1(f"{image.dtype.str}{image.shape}".encode())
+    digest.update(image.tobytes())
+    return digest.hexdigest()
 
 
 def hash_function(value: Union[str, bytes]) -> str:
@@ -500,7 +502,18 @@ def coerce_list_prompts_to_arrays(
 ) -> Optional[List[ArrayOrTensor]]:
     if value is None:
         return None
-    return [np.asarray(e) if isinstance(e, list) else e for e in value]
+    try:
+        coerced = [np.asarray(e) if isinstance(e, list) else e for e in value]
+    except (TypeError, ValueError) as error:
+        raise ModelInputError(
+            message="When using SAM2 model, a prompt given as a nested list could not be "
+            "converted into an array - each prompt must be a regular, numeric nested list. "
+            "If you run inference locally, verify your integration making sure that the "
+            "model interface is used correctly. Running on Roboflow platform - contact us "
+            "to get help.",
+            help_url="https://inference-models.roboflow.com/errors/input-validation/#modelinputerror",
+        ) from error
+    return coerced
 
 
 def equalize_batch_size(

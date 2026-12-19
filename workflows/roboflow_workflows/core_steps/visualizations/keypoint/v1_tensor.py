@@ -2,12 +2,23 @@ from typing import List, Literal, Optional, Tuple, Type, Union
 
 import supervision as sv
 from pydantic import ConfigDict, Field
+from roboflow_workflows.core_steps.common.keypoints import (
+    KEYPOINT_PADDING_CLASS_NAME,
+    is_coco_skeleton,
+)
 from roboflow_workflows.core_steps.visualizations.common.base_tensor import (
     OUTPUT_IMAGE_KEY,
     VisualizationBlock,
     VisualizationManifest,
 )
-from roboflow_workflows.core_steps.visualizations.common.utils import str_to_color
+from roboflow_workflows.core_steps.visualizations.common.utils import (
+    pad_key_points_to_edges,
+    str_to_color,
+)
+from roboflow_workflows.execution_engine.constants import (
+    KEYPOINTS_CLASS_ID_KEY_IN_SV_DETECTIONS,
+    KEYPOINTS_CLASS_NAME_KEY_IN_SV_DETECTIONS,
+)
 from roboflow_workflows.execution_engine.entities.base import WorkflowImageData
 from roboflow_workflows.execution_engine.entities.tensor_native_types import (
     TENSOR_NATIVE_KEYPOINT_DETECTION_PREDICTION_KIND,
@@ -193,7 +204,7 @@ class KeypointManifest(VisualizationManifest):
         },
     )
     edges: Union[list, Selector(kind=[LIST_OF_VALUES_KIND])] = Field(  # type: ignore
-        description="Edge connections between keypoints (edge mode only). List of pairs of keypoint indices (e.g., [(0, 1), (1, 2), ...]) defining which keypoints should be connected with lines. For pose estimation, this typically represents skeleton connections (e.g., connecting joints). Only applies when annotator_type is 'edge'. Required for edge visualization.",
+        description="Edge connections between keypoints (edge mode only). List of pairs of keypoint numbers, counted from 1 in skeleton order (e.g., [(1, 2), (2, 3), ...]), defining which keypoints should be connected with lines. For pose estimation, this typically represents skeleton connections (e.g., connecting joints). Only applies when annotator_type is 'edge'. Required for edge visualization.",
         default=None,
         examples=["$inputs.edges"],
     )
@@ -214,6 +225,32 @@ class KeypointManifest(VisualizationManifest):
 
     def discover_dependent_resources(self) -> List[DependentResource]:
         return []
+
+
+def _is_skeleton_known_not_to_be_coco(detections: Optional[Detections]) -> bool:
+    bboxes_metadata = getattr(detections, "bboxes_metadata", None)
+    if not bboxes_metadata:
+        return False
+
+    real_class_ids = []
+    real_class_names = []
+    for entry in bboxes_metadata:
+        if not isinstance(entry, dict):
+            continue
+        class_ids = entry.get(KEYPOINTS_CLASS_ID_KEY_IN_SV_DETECTIONS)
+        class_names = entry.get(KEYPOINTS_CLASS_NAME_KEY_IN_SV_DETECTIONS)
+        if class_ids is None or class_names is None:
+            continue
+        for class_id, class_name in zip(class_ids, class_names):
+            if str(class_name) != KEYPOINT_PADDING_CLASS_NAME:
+                real_class_ids.append(class_id)
+                real_class_names.append(class_name)
+    if not real_class_ids:
+        return False
+
+    is_coco = is_coco_skeleton(real_class_ids, real_class_names)
+
+    return not is_coco
 
 
 class KeypointVisualizationBlockV1(VisualizationBlock):
@@ -249,6 +286,7 @@ class KeypointVisualizationBlockV1(VisualizationBlock):
                     thickness,
                     radius,
                     annotator_type,
+                    edges,
                 ],
             )
         )
@@ -295,6 +333,13 @@ class KeypointVisualizationBlockV1(VisualizationBlock):
         radius: Optional[int],
         edges: Optional[List[Tuple[int, int]]] = None,
     ) -> BlockResult:
+        if (
+            annotator_type == "edge"
+            and not edges
+            and isinstance(predictions, tuple)
+            and _is_skeleton_known_not_to_be_coco(predictions[1])
+        ):
+            annotator_type = "vertex"
         annotator: sv.EdgeAnnotator = self.getAnnotator(
             color,
             text_color,
@@ -309,6 +354,8 @@ class KeypointVisualizationBlockV1(VisualizationBlock):
 
         key_points = predictions[0] if isinstance(predictions, tuple) else predictions
         keypoints = key_points.to_supervision()
+        if isinstance(annotator, sv.EdgeAnnotator):
+            keypoints = pad_key_points_to_edges(keypoints, edges=annotator.edges)
 
         scene = image.numpy_image
         if copy_image:
