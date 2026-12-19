@@ -25,6 +25,7 @@ from roboflow_workflows.execution_engine.entities.base import (
 NATIVE_OBB = "native_obb"
 UNPROJECTABLE_FRAME_ID_KEY = "_native_obb_unprojectable_frame_id"
 CORNERS = "xyxyxyxy"
+INPUT_FRAME_DEFAULTS = "_native_obb_input_frame_defaults"
 _NATIVE_FRAME_KEYS = (
     "image_dimensions",
     "parent_id",
@@ -308,6 +309,10 @@ def deserialize_native_obb(parameter, detections):
         rows = detections["predictions"]
         for prefix in ("parent", "root_parent"):
             key = f"{prefix}_id"
+            # The input name keeps row columns compatible for Combine. It does
+            # not identify a physical image when comparing independent sources.
+            if rows and key not in rows[0]:
+                result.metadata.setdefault(INPUT_FRAME_DEFAULTS, {})[key] = parameter
             result.data.setdefault(
                 key, np.asarray([row.get(key, parameter) for row in rows], dtype=str)
             )

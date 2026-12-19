@@ -11,6 +11,7 @@ from pydantic import ConfigDict, Field, PositiveInt, field_validator
 from roboflow_workflows.core_steps.common.oriented import (
     _NATIVE_FRAME_KEYS,
     CORNERS,
+    INPUT_FRAME_DEFAULTS,
     _native_obb_in_frame,
     _native_obb_to_sv,
     is_native_obb,
@@ -320,13 +321,17 @@ def _prepare_sources(
     if not all(is_native_obb(source) for source in batch):
         raise ValueError(
             "Oriented Detections Consensus requires native OBB inputs. "
-            "Connect oriented_object_detection_prediction outputs before serialization."
+            "Declare JSON inputs as oriented_object_detection_prediction "
+            "or connect native oriented outputs directly."
         )
 
     sources = [_native_obb_to_sv(source) for source in batch]
     header = dict(
         next((source for source in sources if len(source)), sources[0]).metadata
     )
+    # Match explicit frame IDs only. Keep the first input's default when no
+    # source supplies a real ID, just like Detections Combine.
+    frame = {}
     carrier = sources[0][:0]
     for index, source in enumerate(sources):
         serialise_native_obb(source)
@@ -335,15 +340,22 @@ def _prepare_sources(
                 **carrier.metadata,
                 "class_heading": merge_native_semantics(carrier, source),
             }
+        defaults = source.metadata.get(INPUT_FRAME_DEFAULTS, {})
         for key in _NATIVE_FRAME_KEYS:
             if key not in source.metadata:
                 continue
 
             value = source.metadata[key]
-            if not np.array_equal(header.setdefault(key, value), value):
+            if key in defaults and defaults[key] == value:
+                continue
+
+            if not np.array_equal(frame.setdefault(key, value), value):
                 raise ValueError(
                     "Oriented consensus inputs must share the same image frame"
                 )
+    header.update(frame)
+    for key in frame:
+        header.get(INPUT_FRAME_DEFAULTS, {}).pop(key, None)
     header["class_heading"] = carrier.metadata["class_heading"]
     return sources, header
 

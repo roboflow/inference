@@ -159,7 +159,10 @@ def test_ordinary_inputs_cannot_connect_to_oriented_consensus(kind):
 
 
 def test_wildcard_json_needs_a_typed_input_before_voting():
-    with pytest.raises(RuntimeInputError, match="oriented_object_detection_prediction"):
+    with pytest.raises(
+        RuntimeInputError,
+        match="Declare JSON inputs as oriented_object_detection_prediction",
+    ):
         run_consensus(native(), native(), kind="*")
 
 
@@ -260,21 +263,24 @@ def test_repeating_a_prediction_source_cannot_count_as_two_votes():
     assert "distinct prediction sources" in str(error.value.inner_error)
 
 
-@pytest.mark.parametrize("include_parent", [False, True])
-def test_serialized_inputs_use_available_frame_metadata(include_parent):
+@pytest.mark.parametrize(
+    "parents,expected",
+    [((), "left.[0]"), (("right",), "frame"), (("left", "right"), "frame")],
+)
+def test_serialized_inputs_use_available_frame_metadata(parents, expected):
     left = native((0, 0.8, "first"))
     right = native((0, 0.9, "second"))
-    for response in (left, right):
+    for name, response in (("left", left), ("right", right)):
         [row] = response["predictions"]
         del row["root_parent_id"]
-        if not include_parent:
+        if name not in parents:
             del row["parent_id"]
 
     result = run_consensus(left, right)
 
     assert result["present"] is True
     [prediction] = result["prediction"]["predictions"]
-    assert prediction.get("parent_id") == ("frame" if include_parent else None)
+    assert prediction["parent_id"] == expected
 
 
 def test_near_collinear_edges_use_actual_overlap():
@@ -325,7 +331,7 @@ def test_inputs_in_different_frames_cannot_vote():
     with pytest.raises(RuntimeInputError, match="share the same image frame"):
         run_consensus(
             native((0, 0.8, "first")),
-            native((0, 0.8, "second"), parent="another-frame"),
+            native((0, 0.8, "second"), parent="right.[0]"),
         )
 
 
