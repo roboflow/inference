@@ -2,6 +2,7 @@ from typing import List, Union
 
 from roboflow_workflows.errors import ReferenceTypeError
 from roboflow_workflows.execution_engine.entities.types import (
+    DICTIONARY_KIND,
     ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
     WILDCARD_KIND,
     Kind,
@@ -45,6 +46,10 @@ def requires_native_obb_input_check(
         ORIENTED_OBJECT_DETECTION_PREDICTION_KIND.name,
         WILDCARD_KIND.name,
     }
+    # A dictionary input can consume the serialized response as data.
+    if expected_names == {DICTIONARY_KIND.name}:
+        return False
+
     return bool(actual_names & native_or_wildcard) and not (
         expected_names & native_or_wildcard
     )

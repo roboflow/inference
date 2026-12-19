@@ -3,6 +3,7 @@ from typing import List
 import pytest
 from roboflow_workflows.errors import ReferenceTypeError
 from roboflow_workflows.execution_engine.entities.types import (
+    DICTIONARY_KIND,
     INTEGER_KIND,
     OBJECT_DETECTION_PREDICTION_KIND,
     ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
@@ -87,3 +88,4 @@ def test_only_ambiguous_references_to_non_oriented_inputs_need_a_runtime_check()
     assert requires_native_obb_input_check([ordinary], [ordinary, oriented])
     assert not requires_native_obb_input_check([oriented], [oriented])
     assert not requires_native_obb_input_check([ordinary], [ordinary])
+    assert not requires_native_obb_input_check([DICTIONARY_KIND], [WILDCARD_KIND])

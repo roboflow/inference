@@ -108,6 +108,27 @@ def test_resize_keeps_segmentation_mask_in_the_resized_frame():
     assert output["image_dimensions"].tolist() == [[96, 128]]
 
 
+def test_outpainting_cannot_reuse_the_flipped_image_projection(monkeypatch):
+    from unittest.mock import Mock
+
+    from roboflow_workflows.core_steps.models.foundation.stability_ai.outpainting import (
+        v1,
+    )
+
+    image = _numpy_born_image(np.zeros((48, 64, 3), dtype=np.uint8))
+    flipped = _run_v1(image, task_type="flip", flip_type="horizontal")
+    assert flipped.perspective_transform is not None
+    expanded = np.zeros((48, 80, 3), dtype=np.uint8)
+    reply = Mock(status_code=200, content=v1.numpy_array_to_jpeg_bytes(expanded))
+    monkeypatch.setattr(v1.requests, "post", Mock(return_value=reply))
+
+    result = v1.StabilityAIOutpaintingBlockV1().run(
+        image=flipped, api_key="", creativity=0.5, left=16
+    )["image"]
+    assert result.perspective_transform is None
+    assert result.source_projection_unavailable
+
+
 def test_image_preprocessing_rotate_by_right_angle() -> None:
     # given
     rng = np.random.default_rng(4)

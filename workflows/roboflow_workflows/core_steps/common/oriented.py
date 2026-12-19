@@ -308,10 +308,9 @@ def deserialize_native_obb(parameter, detections):
         rows = detections["predictions"]
         for prefix in ("parent", "root_parent"):
             key = f"{prefix}_id"
-            identities = [row.get(key) for row in rows]
-            # A parameter name identifies the input slot, not the image frame.
-            if identities and all(identities):
-                result.data[key] = np.asarray(identities, dtype=str)
+            result.data.setdefault(
+                key, np.asarray([row.get(key, parameter) for row in rows], dtype=str)
+            )
             _attach_parent_coordinates_and_dimensions(
                 parameter=parameter,
                 raw_detections=rows,
