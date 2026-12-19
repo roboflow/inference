@@ -11,9 +11,9 @@ from pydantic import ConfigDict, Field, PositiveInt, field_validator
 from roboflow_workflows.core_steps.common.oriented import (
     _NATIVE_FRAME_KEYS,
     CORNERS,
-    NATIVE_OBB,
     _native_obb_in_frame,
     _native_obb_to_sv,
+    is_native_obb,
     merge_native_semantics,
     native_obb_to_tensor,
     serialise_native_obb,
@@ -317,14 +317,18 @@ class OrientedDetectionsConsensusBlockV1(WorkflowBlock):
 def _prepare_sources(
     batch: Tuple[Union[sv.Detections, TensorDetections], ...],
 ) -> Tuple[List[sv.Detections], dict]:
+    if not all(is_native_obb(source) for source in batch):
+        raise ValueError(
+            "Oriented Detections Consensus requires native OBB inputs. "
+            "Declare each input as oriented_object_detection_prediction."
+        )
+
     sources = [_native_obb_to_sv(source) for source in batch]
     header = dict(
         next((source for source in sources if len(source)), sources[0]).metadata
     )
     carrier = sources[0][:0]
     for index, source in enumerate(sources):
-        if not source.metadata.get(NATIVE_OBB):
-            raise ValueError("Oriented Detections Consensus requires native OBB inputs")
         serialise_native_obb(source)
         if index:
             carrier.metadata = {

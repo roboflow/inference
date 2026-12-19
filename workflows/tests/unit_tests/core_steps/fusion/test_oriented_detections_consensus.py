@@ -42,17 +42,22 @@ def native(*rows, heading=True, width=128, parent="frame"):
 def run_consensus(
     left,
     right,
+    *additional,
     output_step=None,
-    *,
     prediction_sources=None,
     kind="oriented_object_detection_prediction",
+    **settings,
 ):
+    sources = {"left": left, "right": right}
+    sources.update({f"extra_{index}": value for index, value in enumerate(additional)})
     block = {
         "name": "votes",
         "type": "roboflow_core/oriented_detections_consensus@v1",
-        "predictions_batches": prediction_sources or ["$inputs.left", "$inputs.right"],
+        "predictions_batches": prediction_sources
+        or [f"$inputs.{name}" for name in sources],
         "required_votes": 2,
         "iou_threshold": 0.5,
+        **settings,
     }
     steps = [block]
     if output_step:
@@ -65,7 +70,7 @@ def run_consensus(
                 "name": name,
                 "kind": [kind],
             }
-            for name in ("left", "right")
+            for name in sources
         ]
         + [{"type": "WorkflowImage", "name": "image"}],
         "steps": steps,
@@ -87,8 +92,7 @@ def run_consensus(
     try:
         return engine.run(
             runtime_parameters={
-                "left": [left],
-                "right": [right],
+                **{name: [value] for name, value in sources.items()},
                 "image": np.zeros((128, 128, 3), dtype=np.uint8),
             },
             serialize_results=True,
@@ -147,6 +151,51 @@ def test_ordinary_inputs_cannot_connect_to_oriented_consensus(kind):
         ReferenceTypeError, match="oriented_object_detection_prediction"
     ):
         run_consensus(native(), native(), kind=kind)
+
+
+def test_wildcard_json_needs_a_typed_input_before_voting():
+    with pytest.raises(RuntimeInputError, match="oriented_object_detection_prediction"):
+        run_consensus(native(), native(), kind="*")
+
+
+@pytest.mark.parametrize(
+    ("aggregation", "winner", "confidence"),
+    [("average", "third", 0.65), ("min", "third", 0.35), ("max", "first", 0.9)],
+)
+def test_class_agnostic_voting_keeps_the_best_box_of_the_winning_class(
+    aggregation, winner, confidence
+):
+    first = native((0, 0.9, "first"))
+    first["class_heading"] = {"other": True}
+    first["predictions"][0]["class"] = "other"
+    second = native((0, 0.35, "second"), heading=False)
+    third = native((math.pi, 0.7, "third"), heading=False)
+
+    result = run_consensus(
+        first,
+        second,
+        third,
+        class_aware=False,
+        detections_merge_confidence_aggregation=aggregation,
+        required_objects=2,
+    )
+    [row] = result["prediction"]["predictions"]
+    expected = (first if winner == "first" else third)["predictions"][0]
+    assert row["class"] == expected["class"]
+    assert row["detection_id"] == winner
+    assert row["heading"] is expected["heading"]
+    assert row["obb"] == pytest.approx(expected["obb"])
+    assert row["confidence"] == pytest.approx(confidence)
+    assert result["present"] is False
+
+
+def test_excluded_class_cannot_supply_the_second_vote():
+    result = run_consensus(
+        native((0, 0.7, "first")),
+        native((0, 0.9, "second")),
+        classes_to_consider=["other"],
+    )
+    assert result["prediction"]["predictions"] == []
 
 
 def test_native_output_cannot_connect_to_ordinary_box_visualizer():
