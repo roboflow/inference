@@ -69,6 +69,28 @@ if DEVICE is None:
 T = TypeVar("T")
 
 
+def _eject_sam3_leaked_bf16_autocast(sam3_model) -> None:
+    # sam3 Sam3TrackerPredictor.__init__ (sam3/model/sam3_tracking_predictor.py)
+    # enters a CUDA bfloat16 torch.autocast context and never exits it. Autocast
+    # state is per thread, so the server worker thread that loaded this model
+    # keeps bfloat16 autocast on for every later request it serves, and other
+    # models fail on it (Depth Anything V3: "expected scalar type Float but found
+    # BFloat16"). Exit it here, on the loading thread; the inference paths below
+    # enter autocast in scoped `with` blocks. Same fix as inference_models
+    # models/sam3/sam3_torch.py.
+    inst_predictor = getattr(sam3_model, "inst_interactive_predictor", None)
+    if inst_predictor is None:
+        return
+    tracker = getattr(inst_predictor, "model", None)
+    ctx = getattr(tracker, "bf16_context", None)
+    if ctx is None:
+        return
+    try:
+        ctx.__exit__(None, None, None)
+    finally:
+        tracker.bf16_context = None
+
+
 class LogitsCacheType(TypedDict):
     logits: np.ndarray
     prompt_set: Sam2PromptSet
@@ -106,6 +128,7 @@ class Sam3ForInteractiveImageSegmentation(RoboflowCoreModel):
             compile=False,
             enable_inst_interactivity=True,
         )
+        _eject_sam3_leaked_bf16_autocast(self.sam_model)
         self.image_size = int(SAM3_IMAGE_SIZE)
         self.low_res_logits_cache_size = low_res_logits_cache_size
         self.embedding_cache_size = embedding_cache_size
