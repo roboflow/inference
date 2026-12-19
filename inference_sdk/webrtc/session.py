@@ -6,10 +6,13 @@ import functools
 import gzip
 import inspect
 import json
+import math
 import queue
 import struct
 import threading
 import time
+from concurrent.futures import Future
+from concurrent.futures import TimeoutError as FutureTimeoutError
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
@@ -24,10 +27,16 @@ from aiortc import RTCConfiguration, RTCIceServer
 from inference_sdk.config import (
     ALL_ROBOFLOW_API_URLS,
     RF_API_BASE_URL,
+    WEBRTC_CLEANUP_TIMEOUT,
     WEBRTC_EVENT_LOOP_SHUTDOWN_TIMEOUT,
     WEBRTC_VIDEO_QUEUE_MAX_SIZE,
 )
 from inference_sdk.utils.logging import get_logger
+from inference_sdk.webrtc._cleanup import (
+    _abort_peer_transports,
+    _await_cleanup,
+    _remember_cleanup_error,
+)
 from inference_sdk.webrtc.config import StreamConfig
 from inference_sdk.webrtc.datachannel import ChunkReassembler
 from inference_sdk.webrtc.sources import StreamSource, VideoFileSource
@@ -206,8 +215,19 @@ class WebRTCSession:
                 name emitted by ``model_workflows.build_model_workflow``.
         """
 
+        if not math.isfinite(WEBRTC_CLEANUP_TIMEOUT) or WEBRTC_CLEANUP_TIMEOUT <= 0:
+            raise ValueError(
+                "WEBRTC_CLEANUP_TIMEOUT must be finite and greater than zero"
+            )
+
+        self._cleanup_timeout = WEBRTC_CLEANUP_TIMEOUT
+        self._cancel_timeout = self._cleanup_timeout / 5
+        self._cleanup_wait_timeout = (
+            3 * self._cleanup_timeout + 4 * self._cancel_timeout + 1
+        )
         self._state: SessionState = SessionState.NOT_STARTED
         self._state_lock: threading.Lock = threading.Lock()
+        self._startup_lock: threading.Lock = threading.Lock()
         self._close_lock: threading.Lock = threading.Lock()
         self._close_started = False
         self._close_done = threading.Event()
@@ -225,6 +245,7 @@ class WebRTCSession:
         # Internal state
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._loop_thread: Optional[threading.Thread] = None
+        self._startup_future: Optional["Future[None]"] = None
         self._startup_task: Optional["asyncio.Task[None]"] = None
         self._pc: Optional["RTCPeerConnection"] = None
         # In model mode queue items carry an extra raw-predictions-dict element:
@@ -268,9 +289,6 @@ class WebRTCSession:
 
     def _init_connection(self) -> None:
         """Initialize event loop, thread, and WebRTC connection."""
-        # Start event loop in background thread
-        loop = asyncio.new_event_loop()
-        self._loop = loop
 
         def _run(loop: asyncio.AbstractEventLoop) -> None:
             asyncio.set_event_loop(loop)
@@ -283,14 +301,37 @@ class WebRTCSession:
                         for task in pending_tasks:
                             task.cancel()
                         if pending_tasks:
-                            loop.run_until_complete(
-                                asyncio.gather(*pending_tasks, return_exceptions=True)
+                            done, pending = loop.run_until_complete(
+                                asyncio.wait(
+                                    pending_tasks, timeout=self._cancel_timeout / 4
+                                )
                             )
+                            for task in done:
+                                if not task.cancelled():
+                                    error = task.exception()
+                                    if error is not None:
+                                        logger.warning(
+                                            "WebRTC event-loop task failed during shutdown",
+                                            exc_info=(
+                                                type(error),
+                                                error,
+                                                error.__traceback__,
+                                            ),
+                                        )
+                            if pending:
+                                logger.warning("WebRTC event-loop tasks did not cancel")
                     except Exception:
                         logger.exception("Failed to drain WebRTC event-loop tasks")
 
                     try:
-                        loop.run_until_complete(loop.shutdown_asyncgens())
+                        loop.run_until_complete(
+                            _await_cleanup(
+                                loop.shutdown_asyncgens(),
+                                timeout=self._cancel_timeout / 4,
+                                cancel_timeout=self._cancel_timeout / 4,
+                                phase="async generators",
+                            )
+                        )
                     except Exception:
                         logger.exception("Failed to shut down WebRTC async generators")
                 finally:
@@ -299,24 +340,31 @@ class WebRTCSession:
                     finally:
                         asyncio.set_event_loop(None)
 
-        loop_thread = threading.Thread(target=_run, args=(loop,), daemon=True)
-        self._loop_thread = loop_thread
-        try:
-            loop_thread.start()
-        except BaseException:
-            if not loop_thread.is_alive():
-                loop.close()
-                self._loop = None
-                self._loop_thread = None
-            raise
+        # Register the loop and startup submission atomically with respect to
+        # close(), without holding the state lock while waiting for negotiation.
+        with self._state_lock:
+            if self._state is SessionState.CLOSED:
+                raise RuntimeError("Cannot use closed WebRTCSession")
+            loop = asyncio.new_event_loop()
+            self._loop = loop
+            loop_thread = threading.Thread(target=_run, args=(loop,), daemon=True)
+            self._loop_thread = loop_thread
+            try:
+                loop_thread.start()
+            except BaseException:
+                if not loop_thread.is_alive():
+                    loop.close()
+                    self._loop = None
+                    self._loop_thread = None
+                raise
 
-        # Initialize WebRTC connection
-        init_coro = self._run_startup()
-        try:
-            fut = asyncio.run_coroutine_threadsafe(init_coro, loop)
-        except BaseException:
-            init_coro.close()
-            raise
+            init_coro = self._run_startup()
+            try:
+                fut = asyncio.run_coroutine_threadsafe(init_coro, loop)
+            except BaseException:
+                init_coro.close()
+                raise
+            self._startup_future = fut
 
         try:
             fut.result()
@@ -350,6 +398,9 @@ class WebRTCSession:
                 f"{error.__class__.__name__}: {error}\n"
                 f"API URL: {self._api_url}"
             ) from error
+        finally:
+            with self._state_lock:
+                self._startup_future = None
 
     async def _run_startup(self) -> None:
         """Track the loop-owned startup task until teardown observes it."""
@@ -360,22 +411,27 @@ class WebRTCSession:
         """Ensure connection is started (thread-safe, idempotent)."""
         startup_failed = False
         try:
-            with self._state_lock:
-                if self._state == SessionState.NOT_STARTED:
+            # Serialize startup callers while leaving close() free to cancel the
+            # submitted task on its event loop.
+            with self._startup_lock:
+                with self._state_lock:
+                    if self._state == SessionState.CLOSED:
+                        raise RuntimeError("Cannot use closed WebRTCSession")
+                    if self._state == SessionState.STARTED:
+                        return
                     self._state = SessionState.STARTED
-                    try:
-                        self._init_connection()
-                    except BaseException:
+                try:
+                    self._init_connection()
+                except BaseException:
+                    with self._state_lock:
                         self._state = SessionState.CLOSED
-                        startup_failed = True
-                        raise
-                elif self._state == SessionState.CLOSED:
-                    raise RuntimeError("Cannot use closed WebRTCSession")
+                    startup_failed = True
+                    raise
         except BaseException:
             if startup_failed:
                 try:
                     self.close()
-                except (Exception, asyncio.CancelledError):
+                except BaseException:
                     logger.exception(
                         "Failed to clean up WebRTC session after startup failure"
                     )
@@ -415,14 +471,31 @@ class WebRTCSession:
             return None
 
     def close(self) -> None:
-        """Close session and cleanup all resources. Idempotent - safe to call multiple times.
+        """Close the peer connection, release its source, and stop the event loop.
 
-        This method closes the WebRTC peer connection, releases source resources
-        (webcam, video files, etc.), stops the event loop, and joins the background thread.
+        Calls from a WebRTC event-loop callback dispatch cleanup to a background
+        thread. Concurrent callers outside the loop can wait for the owner to
+        finish. A later call returns without repeating cleanup or its error.
 
-        Calls from the WebRTC event loop dispatch cleanup to a helper thread so the
-        loop remains available to finish its asynchronous cleanup. Other callers
-        block until that cleanup completes.
+        ``WEBRTC_CLEANUP_TIMEOUT`` is a finite positive grace for each async phase:
+        startup cancellation, peer close, and source cleanup (default 10 seconds).
+        Follow-up waits for cancellation and finalization derive from that grace.
+        If peer close exceeds its grace, the SDK tries to abort only that peer's
+        owned ICE transports and TURN carriers, then lets the existing close
+        task finish before attempting cancellation. Aborting can discard queued
+        data and may leave remote TURN allocation cleanup to the server.
+
+        ``WEBRTC_EVENT_LOOP_SHUTDOWN_TIMEOUT`` controls only the loop-thread join
+        (default 2 seconds). A value of 0 returns without waiting for the thread.
+        Join timeouts and background finalizer failures are logged. The bounds
+        assume responsive async code. Startup HTTP and blocking user code have
+        separate limits.
+
+        Raises:
+            TimeoutError: The owning synchronous call could not finish one of
+                the session's resource cleanup phases within its budget.
+            Exception: The owning synchronous call can also receive an error
+                from closing the peer or cleaning up its source.
 
         Example:
             session = client.webrtc.stream(source=source, workflow=workflow)
@@ -443,7 +516,13 @@ class WebRTCSession:
         if close_owner:
             self._close_resources()
         else:
-            self._close_done.wait()
+            join_timeout = WEBRTC_EVENT_LOOP_SHUTDOWN_TIMEOUT
+            if not math.isfinite(join_timeout):
+                join_timeout = 0.0
+            if not self._close_done.wait(
+                timeout=self._cleanup_wait_timeout + max(0.0, join_timeout) + 1
+            ):
+                logger.warning("WebRTC cleanup owner did not finish")
 
     def _close_from_event_loop(self) -> None:
         """Dispatch cleanup without blocking the WebRTC event loop."""
@@ -466,39 +545,86 @@ class WebRTCSession:
         """Close resources owned by a callback without surfacing async errors."""
         try:
             self._close_resources()
-        except Exception:
+        except BaseException:
             logger.exception("Failed to close WebRTC session")
 
     async def _cleanup_async_resources(self) -> None:
         """Wait for startup to stop before reading and closing its resources."""
         startup_task = self._startup_task
+        error: Optional[BaseException] = None
         try:
             if startup_task is not None and startup_task is not asyncio.current_task():
                 if not startup_task.done():
                     startup_task.cancel()
-                try:
-                    await startup_task
-                except asyncio.CancelledError:
-                    pass
-                except Exception:
-                    # The startup caller owns reporting its original exception.
-                    pass
+                # The startup caller owns the task's result, including its own
+                # TimeoutError. Only expiry of this wait is a shutdown failure.
+                await _await_cleanup(
+                    startup_task,
+                    timeout=self._cleanup_timeout,
+                    cancel_timeout=self._cancel_timeout,
+                    phase="startup cancellation",
+                    raise_task_error=False,
+                )
+        except BaseException as startup_error:
+            error = startup_error
         finally:
             self._startup_task = None
+
+        try:
+            peer = self._pc
+            if peer is not None:
+                abort_attempted = False
+
+                def abort_owned_transports() -> None:
+                    nonlocal abort_attempted
+                    if not abort_attempted:
+                        abort_attempted = True
+                        try:
+                            _abort_peer_transports(peer)
+                        except Exception:
+                            # Still let the original peer-close task finish.
+                            logger.warning(
+                                "Failed to inspect WebRTC ICE transports for abort",
+                                exc_info=True,
+                            )
+
+                try:
+                    await _await_cleanup(
+                        peer.close(),
+                        timeout=self._cleanup_timeout,
+                        cancel_timeout=self._cancel_timeout,
+                        phase="peer connection",
+                        on_timeout=abort_owned_transports,
+                    )
+                except BaseException:
+                    abort_owned_transports()
+                    raise
+        except BaseException as peer_error:
+            error = _remember_cleanup_error(error, peer_error, phase="peer connection")
+
+        if self._source is not None:
             try:
-                if self._pc is not None:
-                    await self._pc.close()
-            finally:
-                if self._source is not None:
-                    await self._source.cleanup()
+                await _await_cleanup(
+                    self._source.cleanup(),
+                    timeout=self._cleanup_timeout,
+                    cancel_timeout=self._cancel_timeout,
+                    phase="source",
+                )
+            except BaseException as source_error:
+                error = _remember_cleanup_error(error, source_error, phase="source")
+
+        if error is not None:
+            raise error
 
     def _close_resources(self) -> None:
         """Close session resources once and signal waiting callers."""
+        error: Optional[BaseException] = None
         try:
             with self._state_lock:
                 self._state = SessionState.CLOSED
                 loop = self._loop
                 loop_thread = self._loop_thread
+                startup_future = self._startup_future
 
             # Signal video iterator to stop by putting None sentinel
             try:
@@ -514,7 +640,8 @@ class WebRTCSession:
                     and loop_thread is not None
                     and loop_thread.is_alive()
                     and (
-                        self._startup_task is not None
+                        startup_future is not None
+                        or self._startup_task is not None
                         or self._pc is not None
                         or self._source is not None
                     )
@@ -527,27 +654,49 @@ class WebRTCSession:
                     except BaseException:
                         cleanup_coro.close()
                         raise
-                    cleanup_future.result()
+                    try:
+                        cleanup_future.result(timeout=self._cleanup_wait_timeout)
+                    except FutureTimeoutError:
+                        if cleanup_future.done():
+                            # Preserve an actual cleanup TimeoutError.
+                            cleanup_future.result()
+                        else:
+                            cleanup_future.cancel()
+                            raise TimeoutError(
+                                "WebRTC cleanup event loop did not respond"
+                            ) from None
+            except BaseException as cleanup_error:
+                error = cleanup_error
+
+            # The event loop can still be winding down after owned cleanup.
+            try:
+                if startup_future is not None and not startup_future.done():
+                    # Release a waiting startup caller even if its task ignored
+                    # cancellation and exhausted the owned cleanup budget.
+                    startup_future.cancel()
+                if loop is not None and not loop.is_closed():
+                    loop.call_soon_threadsafe(loop.stop)
+            except RuntimeError:
+                if not loop.is_closed():
+                    logger.exception("Failed to stop the WebRTC event loop")
             finally:
-                # Stop event loop and join thread
-                try:
-                    if loop is not None and not loop.is_closed():
-                        try:
-                            loop.call_soon_threadsafe(loop.stop)
-                        except RuntimeError:
-                            if not loop.is_closed():
-                                raise
-                finally:
-                    if (
-                        loop_thread is not None
-                        and loop_thread is not threading.current_thread()
-                    ):
+                if (
+                    loop_thread is not None
+                    and loop_thread is not threading.current_thread()
+                ):
+                    try:
                         loop_thread.join(timeout=WEBRTC_EVENT_LOOP_SHUTDOWN_TIMEOUT)
+                    except Exception:
+                        logger.exception("Failed to join the WebRTC event-loop thread")
+                    else:
                         if loop_thread.is_alive():
                             logger.warning(
-                                "WebRTC event loop thread did not stop "
-                                f"within {WEBRTC_EVENT_LOOP_SHUTDOWN_TIMEOUT}s"
+                                "WebRTC event loop thread did not stop within %ss",
+                                WEBRTC_EVENT_LOOP_SHUTDOWN_TIMEOUT,
                             )
+
+            if error is not None:
+                raise error
         finally:
             self._close_done.set()
 
@@ -567,7 +716,14 @@ class WebRTCSession:
             exc_val: Exception value if an exception occurred, None otherwise.
             exc_tb: Exception traceback if an exception occurred, None otherwise.
         """
-        self.close()
+        try:
+            self.close()
+        except BaseException:
+            if exc_type is None:
+                raise
+            logger.exception(
+                "Failed to close WebRTC session while handling an exception"
+            )
 
     def __del__(self) -> None:
         """Cleanup if user forgot to close. Not guaranteed to run immediately."""
@@ -1082,6 +1238,11 @@ class WebRTCSession:
         turn_config = await self._get_turn_config()
         # aiortc uses only the first TURN URL; the server still gets the full list
         local_config = await prefer_reachable_turn(turn_config)
+
+        # A cancellation-resistant negotiation must not publish a peer after
+        # teardown has already checked its resources and cleaned the source.
+        if self._state is SessionState.CLOSED:
+            raise asyncio.CancelledError()
 
         pc = RTCPeerConnection(configuration=local_config)
         self._pc = pc
