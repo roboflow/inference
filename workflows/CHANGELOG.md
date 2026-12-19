@@ -47,6 +47,10 @@ Bundled execution engine: `1.21.0`.
 - The default in-memory workflows cache now sweeps expired entries periodically on writes, so entries that are never read again no longer accumulate.
 - Muse Ember 1.1 in the Meta VLM block (`roboflow_core/meta_vlm@v4`) now calls `meta/muse-ember-1.1`. OpenRouter withdrew the `meta/muse-ember-1.1:free` endpoint on 2026-12-16, so every run of that model failed with a 404, or was refused by the Roboflow managed proxy. The model is now billed at OpenRouter's paid rate.
 
+### Fixed
+
+- Email Notification (`roboflow_core/email_notification@v1` and `@v2`) sends to the `cc_receiver_email` and `bcc_receiver_email` addresses when it goes through a custom SMTP server. They were only written into the `Cc` and `Bcc` headers, which SMTP does not deliver to, so they never got the e-mail. The `Bcc` header is no longer added, so the other recipients do not see those addresses.
+
 ## `0.7.0`
 
 Bundled execution engine: `1.21.0`.
