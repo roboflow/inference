@@ -24,8 +24,9 @@ for contributor and maintainer responsibilities.
   Workflow JSON so exported coordinates stay aligned with their image frame.
 - Preserve the source coordinate mapping for native oriented detections after
   resize, rotation, flip, and deskew, including when they follow a crop.
-  For root JSON outputs, `image` gives the source size. Apply the inverse
-  `perspective_transform` to the corners to draw on the original image.
+  With the default `coordinates_system: parent`, `image` gives the source
+  size. With `own`, it gives the processed image size. Apply the inverse of
+  an invertible `perspective_transform` to draw corners on the original.
 - In legacy local tensor execution, direct an oriented model to the Oriented
   Object Detection Model block when an ordinary Object Detection Model block
   would drop its angles.
@@ -34,8 +35,9 @@ for contributor and maintainer responsibilities.
 
 - Report an incompatible input when native oriented detections or their
   serialized responses reach a block that only accepts other kinds through a
-  mixed-kind or wildcard reference. Use a block that declares oriented detection
-  support when connecting the native prediction.
+  mixed-kind or wildcard reference. Dictionary-only inputs can still read a
+  serialized response as data. To process the boxes, connect the native
+  predictions to a block that declares oriented detection support.
 - Report when native oriented detections cannot be mapped to the original image
   after Camera Calibration or Stability AI Outpainting. Those detections can
   still be drawn on the processed image. Combining native predictions from different

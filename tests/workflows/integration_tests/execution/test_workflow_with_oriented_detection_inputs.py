@@ -131,3 +131,57 @@ def test_native_obb_requires_a_compatible_consumer(source, consumer, blocked):
             assert np.any(result.numpy_image)
     finally:
         engine.close()
+
+
+def test_dictionary_input_can_read_the_task_type_of_a_serialized_response(monkeypatch):
+    from roboflow_workflows.execution_engine.v1.dynamic_blocks import block_assembler
+
+    monkeypatch.setattr(
+        block_assembler, "ALLOW_CUSTOM_PYTHON_EXECUTION_IN_WORKFLOWS", True
+    )
+    reader = {
+        "type": "DynamicBlockDefinition",
+        "manifest": {
+            "type": "ManifestDescription",
+            "block_type": "ReadTaskType",
+            "inputs": {
+                "data": {
+                    "type": "DynamicInputDefinition",
+                    "selector_types": ["input_parameter"],
+                    "selector_data_kind": {"input_parameter": ["dictionary"]},
+                }
+            },
+            "outputs": {
+                "task": {"type": "DynamicOutputDefinition", "kind": ["string"]}
+            },
+        },
+        "code": {
+            "type": "PythonCode",
+            "run_function_code": 'def run(self, data: dict) -> BlockResult:\n    return {"task": data["task_type"]}',
+        },
+    }
+    engine = ExecutionEngine.init(
+        workflow_definition={
+            "version": "1.0",
+            "dynamic_blocks_definitions": [reader],
+            "inputs": [{"type": "WorkflowParameter", "name": "response"}],
+            "steps": [
+                {"type": "ReadTaskType", "name": "read", "data": "$inputs.response"}
+            ],
+            "outputs": [
+                {"type": "JsonField", "name": "task", "selector": "$steps.read.task"}
+            ],
+        }
+    )
+    try:
+        payload = {
+            "task_type": "oriented-object-detection",
+            "image": {"width": 101, "height": 79},
+            "class_heading": {"plane": True},
+            "predictions": [],
+        }
+        assert engine.run(runtime_parameters={"response": payload}) == [
+            {"task": payload["task_type"]}
+        ]
+    finally:
+        engine.close()
