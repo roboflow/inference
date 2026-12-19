@@ -62,7 +62,9 @@ class BlockManifest(WorkflowBlockManifest):
             "long_description": (
                 "Compare native oriented detections on the same image using their "
                 "rotated overlap. Each selected output contributes at most one vote per "
-                "object. Select independent outputs, since a model and a filtered copy "
+                "object. Supply predictions from the same image. Missing IDs or an "
+                "upstream Detections Combine can hide different image origins. "
+                "Select independent outputs, since a model and a filtered copy "
                 "of its predictions count as two sources. "
                 "The output keeps the exact ordered corners, front direction and "
                 "identity of the highest-confidence contributor of the selected class. "
@@ -329,8 +331,8 @@ def _prepare_sources(
     header = dict(
         next((source for source in sources if len(source)), sources[0]).metadata
     )
-    # Match explicit frame IDs only. Keep the first input's default when no
-    # source supplies a real ID, just like Detections Combine.
+    # Match explicit frame IDs only. Preserve the selected header's default
+    # if none of the sources supplies a real ID.
     frame = {}
     carrier = sources[0][:0]
     for index, source in enumerate(sources):
