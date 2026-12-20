@@ -23,9 +23,10 @@ INPUT_SHAPE = [1, 3, 8, 8]
 
 
 def build_model(
-    directory: Path, outputs_count: int
+    directory: Path, *, outputs_count: int
 ) -> YOLOv5ForInstanceSegmentationOnnx:
     nodes, initializers, outputs = [], [], []
+
     for index in range(outputs_count):
         initializers.append(
             numpy_helper.from_array(
@@ -40,6 +41,7 @@ def build_model(
                 f"output{index}", TensorProto.FLOAT, INPUT_SHAPE
             )
         )
+
     graph = helper.make_graph(
         nodes,
         "yolov5-seg",
@@ -47,20 +49,23 @@ def build_model(
         outputs,
         initializer=initializers,
     )
-    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
-    model.ir_version = 8
+    onnx_model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
+    onnx_model.ir_version = 8
     weights_path = str(directory / "weights.onnx")
-    onnx.save(model, weights_path)
-    return YOLOv5ForInstanceSegmentationOnnx(
-        session=onnxruntime.InferenceSession(
-            weights_path, providers=["CPUExecutionProvider"]
-        ),
+    onnx.save(onnx_model, weights_path)
+
+    session = onnxruntime.InferenceSession(
+        weights_path, providers=["CPUExecutionProvider"]
+    )
+    model = YOLOv5ForInstanceSegmentationOnnx(
+        session=session,
         input_name="images",
         inference_config=None,
         class_names=["object"],
         device=torch.device("cpu"),
         input_batch_size=1,
     )
+    return model
 
 
 @pytest.mark.parametrize("outputs_count", [2, 5])
