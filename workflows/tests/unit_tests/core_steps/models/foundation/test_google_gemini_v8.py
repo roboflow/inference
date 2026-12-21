@@ -354,13 +354,40 @@ def test_manifest_accepts_tasks_that_need_no_extra_field() -> None:
     assert [m.task_type for m in manifests] == ["ocr", "caption", "detailed-caption"]
 
 
-@pytest.mark.parametrize("alias", sorted(MODEL_ALIASES))
-def test_manifest_replaces_a_preview_alias_with_the_released_model(alias: str) -> None:
+@pytest.mark.parametrize("alias, model_id", sorted(MODEL_ALIASES.items()))
+def test_manifest_replaces_an_alias_with_the_served_model(
+    alias: str, model_id: str
+) -> None:
     # when
     manifest = BlockManifest.model_validate(_specification(model_version=alias))
 
     # then
-    assert manifest.model_version == "gemini-2.5-pro"
+    assert manifest.model_version == model_id
+    assert model_id in v8.MODEL_VERSION_IDS
+
+
+@pytest.mark.parametrize("alias, model_id", sorted(MODEL_ALIASES.items()))
+def test_run_sends_the_served_model_for_an_alias_from_a_selector(
+    alias: str, model_id: str
+) -> None:
+    # given: a value delivered by a selector reaches `run()` as it was provided
+    client = RecordingPlatformClient(post_response=GEMINI_RESPONSE)
+    manifest = BlockManifest.model_validate(
+        _specification(model_version="$inputs.model")
+    )
+    (resource,) = manifest.discover_dependent_resources()
+
+    # when
+    _run_block(client, model_version=alias)
+
+    # then
+    assert [post["payload"]["model"] for post in client.posts] == [model_id]
+    assert resource.metadata.model_id_resolver(alias) == model_id
+
+
+def test_the_helium_id_shipped_in_0_8_2_is_an_alias_of_the_google_id() -> None:
+    assert MODEL_ALIASES["gemini-4-helium"] == "gemini-helium"
+    assert "gemini-4-helium" not in v8.SELECTABLE_MODEL_VERSIONS
 
 
 def test_manifest_accepts_a_thinking_level_the_model_supports() -> None:
@@ -1611,7 +1638,7 @@ def test_fixed_thinking_level_is_adapted_for_the_successor(
     }
 
 
-HELIUM_MODEL = "gemini-4-helium"
+HELIUM_MODEL = "gemini-helium"
 
 
 def test_helium_is_the_first_listed_model() -> None:

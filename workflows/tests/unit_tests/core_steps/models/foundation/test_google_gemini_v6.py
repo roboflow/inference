@@ -33,6 +33,7 @@ from roboflow_workflows.core_steps.loader import KINDS_SERIALIZERS
 from roboflow_workflows.core_steps.models.foundation.google_gemini.v6 import (
     DETECTION_BOX_FORMAT,
     GEMINI_MODELS,
+    MODEL_ALIASES,
     MODEL_VERSION_IDS,
     MODEL_VERSION_METADATA,
     MODELS_SUPPORTING_NATIVE_CODE_EXECUTION,
@@ -594,7 +595,7 @@ def test_segmentation_models_are_gemini_4() -> None:
     assert SEGMENTATION_MODEL_IDS == {
         "gemini-4-argon",
         "gemini-4-carbon",
-        "gemini-4-helium",
+        "gemini-helium",
         "gemini-4-hydrogen",
         "gemini-4-neon",
     }
@@ -757,15 +758,15 @@ def test_run_gemini_prompting_accepts_segmentation_for_hydrogen() -> None:
 
 
 def test_helium_is_first_listed_model() -> None:
-    assert GEMINI_MODELS[0]["id"] == "gemini-4-helium"
-    assert MODEL_VERSION_IDS[0] == "gemini-4-helium"
-    assert MODEL_VERSION_METADATA["gemini-4-helium"]["name"] == "Gemini 4 Helium"
+    assert GEMINI_MODELS[0]["id"] == "gemini-helium"
+    assert MODEL_VERSION_IDS[0] == "gemini-helium"
+    assert MODEL_VERSION_METADATA["gemini-helium"]["name"] == "Gemini 4 Helium"
 
 
 @pytest.mark.parametrize("level", CARBON_THINKING_LEVELS)
 def test_helium_accepts_its_thinking_levels(level: str) -> None:
     manifest = BlockManifest.model_validate(
-        _manifest_data("gemini-4-helium", thinking_level=level)
+        _manifest_data("gemini-helium", thinking_level=level)
     )
 
     assert manifest.thinking_level == level
@@ -774,24 +775,56 @@ def test_helium_accepts_its_thinking_levels(level: str) -> None:
 def test_helium_rejects_minimal_thinking_level() -> None:
     with pytest.raises(ValueError):
         BlockManifest.model_validate(
-            _manifest_data("gemini-4-helium", thinking_level="minimal")
+            _manifest_data("gemini-helium", thinking_level="minimal")
         )
 
 
 def test_helium_does_not_support_native_code_execution() -> None:
-    assert "gemini-4-helium" not in MODELS_SUPPORTING_NATIVE_CODE_EXECUTION
+    assert "gemini-helium" not in MODELS_SUPPORTING_NATIVE_CODE_EXECUTION
 
 
 def test_helium_segmentation_manifest_and_request() -> None:
     manifest = BlockManifest.model_validate(
-        _segmentation_manifest_data("gemini-4-helium")
+        _segmentation_manifest_data("gemini-helium")
     )
     outputs = {output.name: output.kind for output in manifest.get_actual_outputs()}
     assert RLE_INSTANCE_SEGMENTATION_PREDICTION_KIND in outputs["predictions"]
 
-    payload = _run_segmentation("gemini-4-helium")
+    payload = _run_segmentation("gemini-helium")
 
     assert "response_schema" in payload["generationConfig"]
+
+
+def test_the_helium_id_shipped_in_0_8_2_is_an_alias_of_the_google_id() -> None:
+    assert MODEL_ALIASES["gemini-4-helium"] == "gemini-helium"
+    assert "gemini-4-helium" not in MODEL_VERSION_IDS
+
+
+@pytest.mark.parametrize("alias, model_id", sorted(MODEL_ALIASES.items()))
+def test_alias_is_replaced_with_the_served_model(alias: str, model_id: str) -> None:
+    # A fixed value is replaced in the manifest. A value delivered by a selector
+    # reaches `run()` as it was provided.
+    manifest = BlockManifest.model_validate(_manifest_data(alias))
+    image = _build_image(width=64, height=48)
+    with patch(EXECUTE_REQUESTS_SEAM, return_value=[("ok", 1, 1)]) as execute:
+        GoogleGeminiBlockV6(api_key="rf-key").run(
+            images=Batch(content=[image], indices=[(0,)]),
+            task_type="unconstrained",
+            prompt="describe",
+            output_structure=None,
+            classes=None,
+            model_version=alias,
+            max_tokens=None,
+            temperature=None,
+            thinking_level=None,
+            google_code_execution=None,
+            max_concurrent_requests=None,
+            api_key="google-key",
+        )
+
+    assert model_id in MODEL_VERSION_IDS
+    assert manifest.model_version == model_id
+    assert execute.call_args.kwargs["model_version"] == model_id
 
 
 def _reference_example(box_class: str = "cat") -> dict:

@@ -119,14 +119,28 @@ MODEL_ALIASES = {
     "gemini-2.5-pro-preview-06-05": "gemini-2.5-pro",
     "gemini-2.5-pro-preview-05-06": "gemini-2.5-pro",
     "gemini-2.5-pro-preview-03-25": "gemini-2.5-pro",
+    # roboflow-workflows 0.8.2 shipped Helium under an id Google does not serve.
+    "gemini-4-helium": "gemini-helium",
 }
+
+
+def resolve_model_alias(model_version: Any) -> Any:
+    """Return the served model id for an alias and any other value unchanged.
+
+    The manifest validator sees fixed values only. `run()` calls this too, for
+    a value delivered by a selector.
+    """
+    if isinstance(model_version, str):
+        return MODEL_ALIASES.get(model_version, model_version)
+    return model_version
+
 
 # 3.7-flash probed 2026-08-25 and 3.8-flash probed 2026-09-02: API rejects
 # `minimal`. 2.5 pages contradict (`thinking_level` vs `thinking_budget` only);
 # we keep 2.5 unsupported.
 GEMINI_MODELS = [
     {
-        "id": "gemini-4-helium",
+        "id": "gemini-helium",
         "name": "Gemini 4 Helium",
         "thinking_levels": ["low", "medium", "high", "xhigh", "max"],
         "supports_native_code_execution": False,
@@ -226,7 +240,7 @@ GEMINI_MODELS = [
 SEGMENTATION_MODEL_IDS = {
     "gemini-4-argon",
     "gemini-4-carbon",
-    "gemini-4-helium",
+    "gemini-helium",
     "gemini-4-hydrogen",
     "gemini-4-neon",
 }
@@ -589,9 +603,7 @@ class BlockManifest(WorkflowBlockManifest):
     @field_validator("model_version", mode="before")
     @classmethod
     def validate_model_version(cls, value):
-        if isinstance(value, str) and value in MODEL_ALIASES:
-            return MODEL_ALIASES[value]
-        return value
+        return resolve_model_alias(value)
 
     @model_validator(mode="after")
     def validate(self) -> "BlockManifest":
@@ -743,6 +755,7 @@ class GoogleGeminiBlockV6(WorkflowBlock):
         reference_examples: Optional[List[Any]] = None,
         keypoint_schema: Optional[Dict[str, Any]] = None,
     ) -> BlockResult:
+        model_version = resolve_model_alias(model_version)
         inference_images = [i.to_inference_format() for i in images]
         keypoint_skeletons = (
             resolve_keypoint_skeletons(keypoint_schema, classes=classes)
