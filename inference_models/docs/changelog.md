@@ -4,8 +4,107 @@
 
 ### Fixed
 
+- YOLOv5 instance segmentation models on the ONNX backend run when the ONNX graph
+  has more than two outputs (exports that keep the raw detection-head outputs next
+  to the predictions and the mask prototypes). The first two outputs are used.
+  Before, every inference on such a model failed with
+  `ValueError: too many values to unpack (expected 2)`.
 - The SAM 2 and SAM 3 video trackers (`sam2video`, `sam3trackervideo`, `sam3video`) leave out of each mask the parts with less than 1% of the area of its largest part. For a frame or two a tracker can mark a few pixels far from the object, and a box measured around the mask then covered them too. The tracking itself does not change.
 - `sam3video` measures `boxes` around the masks it returns. Before, a box was measured first and could cover pixels that the returned mask no longer has, because they were given to another object.
+
+## `0.45.0`
+
+### Added
+
+- The Hugging Face streaming video tracker accepts a single pixel-space XYXY `box` with optional labeled points for the same object, or an exclusive binary `mask` matching the frame.
+- DINOv3 ViT-S/16 (`dinov3/vits16`) pretrained image embedding ONNX packages,
+  registered as `("dinov3", "embedding", "onnx")` and served by
+  `PretrainedImageEmbeddingOnnx`. The vector is the CLS token of
+  `last_hidden_state` (`dinov3-cls-token@v1`, 384 values). Preprocessing reads
+  `DINOv3ViTImageProcessor` configs, with or without the `Fast` suffix, and
+  rescales before resizing as that processor does. DINOv3 is under the
+  [DINOv3 License](https://github.com/facebookresearch/dinov3/blob/main/LICENSE.md);
+  a copy ships as `LICENSE.DINOv3.txt`. The graph uses ONNX opset 20, so
+  `AutoModel` loads the registered package only with onnxruntime 1.17 to 1.22,
+  the versions its opset table lists.
+
+### Fixed
+
+- SAM3 `segment_with_text_prompts` raises `ModelInputError` when a box prompt does not
+  have exactly one label per box. Before, boxes without labels failed with an
+  `AssertionError`, which the server answered with 500 instead of 400.
+
+- SAM3 `segment_with_visual_prompts` raises `ModelInputError` when it is given
+  `embeddings` without image features (`embeddings.embeddings` is `None`, as returned
+  with `return_embeddings=False`). Before, the call failed inside the model.
+
+- `AutoModel.from_pretrained(..., allow_vllm_proxy=True)` with `VLLM_PROXY_ENABLED`
+  set runs the same model access hooks as a regular load when the model is served
+  through the vLLM proxy (alias and dependency discovery, package access granted,
+  model loaded; access forbidden on an authorisation failure).
+
+- The vLLM proxy honours `model_package_id`; before, the pin was ignored on the
+  proxy path. Only the requested package is considered, also when the proxy
+  registers an adapter again after vLLM lost it. A pin to a package that the proxy
+  cannot serve (not a Hugging Face package) raises `NotServableOnVLLMError`. A pin
+  to a package id the model does not have goes through the regular package
+  selection. For the served base model itself the proxy selects no package, so a
+  pin to one of its packages changes nothing.
+
+- `Qwen25VLHF.prompt` now applies `pre_processing_overrides`; they were previously
+  passed under a wrong keyword and ignored.
+
+- SAM image embedding cache keys now include the image shape and dtype, so two
+  images with the same bytes but different shapes no longer share cached
+  embeddings.
+
+- SAM2, SAM3 and OWLv2 image cache keys now include the image shape and dtype as
+  well, so equal bytes with a different shape or dtype no longer share cached
+  embeddings or reference features.
+
+- SAM and SAM2 raise `ModelInputError` when a prompt given as a nested list cannot
+  be converted into an array because its rows differ in length; SAM also when a
+  `mask_input` list contains values that cannot be converted to `float32`. Before,
+  numpy's `ValueError` or `TypeError` escaped. `ModelInputError` is not a
+  `ValueError`: code that caught `ValueError` for such a prompt must catch
+  `ModelInputError`.
+
+- The vLLM proxy reuses a patched LoRA adapter from its cache only when the
+  adapter's `patch_report.json` still matches the deployment: the LoRA rank is
+  within `VLLM_MAX_LORA_RANK`, the key template equals `VLLM_ADAPTER_KEY_TEMPLATE`,
+  a declared base model matches the served base, and a DoRA source was patched
+  under the current `VLLM_DORA_POLICY`. Otherwise, and when the report is missing
+  or malformed, the adapter goes through preparation again: source files are
+  downloaded as needed and patched, or the adapter is refused when the current
+  settings forbid it. Before, a patched adapter was reused whenever its files
+  were present. An adapter that a running vLLM engine already holds under the
+  same name is not replaced.
+
+- The wheel now ships the licence files of every bundled model, and the `torch-cu126` extra pins `Mako>=1.4.2`.
+
+- When every model package fails to load, `ModelPackageAlternativesExhaustedError`
+  still lists the error of each package in `alternatives_errors`, but those errors
+  (and their causes) no longer carry tracebacks. Before, the frames of a failed load
+  stayed alive with the error and held the partly built model; a failed load of a
+  model that did not fit the GPU left its GPU memory in use, and later loads failed
+  until the process restarted.
+
+### Changed
+
+- `AutoModel.from_pretrained(..., allow_vllm_proxy=True)` with `VLLM_PROXY_ENABLED`
+  set consults the auto-resolution cache before it fetches the model metadata (the
+  offline warm-up pre-fetch still comes first), under a cache key of its own.
+  Resolution-cache entries written without the proxy do not match these requests: a
+  regular load that succeeds writes an entry under the new key, and the old entry
+  stays. Models served through the proxy are not written to the cache.
+  
+ 
+- Loading a newly downloaded package no longer reads each shared blob a second
+  time when its MD5 was already checked during the download. A blob found on disk
+  is still read and checked. `download_files_to_directory` and
+  `safe_download_file` take a new optional `on_file_verified` callback, called with
+  the final path of each file whose MD5 was checked while it was downloaded.
+  
 
 ## `0.44.0`
 

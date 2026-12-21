@@ -20,7 +20,7 @@ SAM3 Video provides open-vocabulary video object tracking:
   no video file required upfront
 
 !!! info "Looking for visually prompted video tracking?"
-    To seed tracking from points or detector boxes, use `sam3trackervideo` -
+    To seed tracking from a box, labeled points, detector boxes, or a saved mask, use `sam3trackervideo` -
     SAM3's visually prompted tracker, which shares this checkpoint and the SAM2-shaped
     `prompt`/`track` contract (see [below](#sam3-tracker-visually-prompted-tracking)) - or
     the lighter `sam2video` family.
@@ -36,7 +36,7 @@ SAM3 Video requires a **Roboflow API key**.
 | Model | Model ID |
 |-------|----------|
 | SAM3 Video concept tracker (text prompts) | `sam3video` |
-| SAM3 Tracker (point or box prompts) | `sam3trackervideo` |
+| SAM3 Tracker (point, box, or mask prompts) | `sam3trackervideo` |
 
 Both IDs resolve to the same weights package - the checkpoint contains the detector and
 tracker weights, and each model class loads the subset it needs.
@@ -148,7 +148,7 @@ Every streaming step returns a `SAM3VideoFrameResult`:
 ## SAM3 Tracker (visually prompted tracking)
 
 `sam3trackervideo` wraps `Sam3TrackerVideoModel` - the SAM2-style visually prompted
-tracker built into the same checkpoint. It accepts point and box prompts. Its
+tracker built into the same checkpoint. It accepts labeled points, boxes, and binary masks. Its
 `prompt` method returns
 `(masks, object_ids, state_dict)` tuples, so it is a drop-in `model_id` swap wherever
 `sam2video` is used. Compared to SAM2 it shares SAM3's larger perception-encoder backbone,
@@ -161,14 +161,29 @@ from inference_models import AutoModel
 
 model = AutoModel.from_pretrained("sam3trackervideo", api_key="your_api_key")
 
-# Seed tracking with boxes or labeled points on the first frame, then track.
+# Each detector box starts a separate object.
 masks, object_ids, state = model.prompt(frame0, bboxes=[(477, 337, 560, 529)])
 masks, object_ids, state = model.track(frame1, state_dict=state)
 
+# Refine one XYXY box with positive and negative points on the same object.
 masks, object_ids, state = model.prompt(
     frame0,
+    box=[477, 337, 560, 529],
     points=[(520, 410, True), (470, 410, False)],
 )
+```
+
+To resume from a saved outline, pass a binary NumPy mask with the same height
+and width as the frame it was drawn on. This starts a fresh session with one
+object. For example, save the first-frame mask above and track from it later.
+
+```python
+import numpy as np
+
+np.save("seed.npy", masks[0])
+seed = np.load("seed.npy")
+masks, object_ids, state = model.prompt(frame0, mask=seed)
+masks, object_ids, state = model.track(frame1, state_dict=state)
 ```
 
 Text prompts are rejected by this model - concept tracking is `sam3video`'s job.
@@ -179,8 +194,11 @@ The [`roboflow_core/sam3_video@v1`](https://inference.roboflow.com/workflows/blo
 supports two tracking modes:
 
 - `concept` uses `class_names` and selects `sam3video` by default.
-- `visual` uses labeled points, boxes, or both. It selects `sam3trackervideo` by default
-  and applies `prompt_mode` when it reads new prompts. Each re-prompt starts a new session
+- `visual` selects `sam3trackervideo` by default. With `prompt_mode="first_frame"`,
+  use `box` for one object (optionally refined with `points`), or `mask` alone
+  for a saved COCO RLE with `size: [height, width]` and `counts`. Both fields
+  accept a literal or workflow parameter. Use `boxes` for detections from an
+  upstream block, one object per detection. Each re-prompt starts a new session
   and restarts tracker IDs.
 
 The builder shows `model_id` in concept mode and `visual_model_id` in visual mode. Both

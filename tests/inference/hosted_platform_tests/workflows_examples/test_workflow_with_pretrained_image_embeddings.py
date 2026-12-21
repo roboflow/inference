@@ -41,6 +41,7 @@ WORKFLOW_WITH_IMAGE_EMBEDDING = {
     "model_id, feature_definition, dimension",
     [
         ("dinov2/small", "dinov2-cls-token@v1", 384),
+        ("dinov3/vits16", "dinov3-cls-token@v1", 384),
         ("siglip2/base-patch16-224", "siglip2-pooler-output@v1", 768),
     ],
 )
