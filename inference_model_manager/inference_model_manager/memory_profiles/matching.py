@@ -164,6 +164,7 @@ def validate_snapshot(snapshot: Snapshot) -> None:
             raise MemoryProfileError(
                 "memory_publication_invalid", "Incomplete family definition"
             )
+    manifest_hashes = {}
     for ref, template in zip(catalog.templates, snapshot.templates):
         if (ref.id, ref.version, ref.sha256) != (
             template.id,
@@ -213,37 +214,35 @@ def validate_snapshot(snapshot: Snapshot) -> None:
                 "memory_publication_invalid", str(error)
             ) from error
 
-        source_groups = None
+        if set(template.runtime.components) != set(
+            family.runtime_components
+        ) or not all(map(_known, template.runtime.components.values())):
+            raise MemoryProfileError(
+                "memory_publication_invalid",
+                "Template lacks the family's exact runtime components",
+            )
+
+        # The producer verifies the actual observations and per-metric lineage.
+        # Serving can check the pinned references without reading GCS.
         for estimate in template.range_estimates:
-            groups = set()
-            for evidence in estimate.evidence:
-                if len(evidence.source_files) != 2 or {
-                    file.role for file in evidence.source_files
-                } != {"batch", "run_metadata"}:
-                    raise MemoryProfileError(
-                        "memory_evidence_invalid",
-                        "Incomplete or duplicate source file references",
-                    )
-                if set(evidence.runtime.components) != set(family.runtime_components):
-                    raise MemoryProfileError(
-                        "memory_evidence_invalid",
-                        "Evidence lacks the family's exact runtime components",
-                    )
-                groups.add(
-                    (
-                        evidence.source_provider,
-                        evidence.source_registry_project,
-                        evidence.model_id,
-                        evidence.package_id,
-                        evidence.entrypoint_name,
-                    )
-                )
-            if source_groups is not None and groups != source_groups:
+            if not estimate.evidence:
                 raise MemoryProfileError(
-                    "memory_evidence_invalid",
-                    "Every range requires evidence for the same source packages and entrypoints",
+                    "memory_evidence_invalid", "Missing evidence manifest"
                 )
-            source_groups = groups
+            seen = set()
+            for evidence in estimate.evidence:
+                key = (evidence.bucket, evidence.object, evidence.generation)
+                if (
+                    key in seen
+                    or manifest_hashes.setdefault(key, evidence.sha256)
+                    != evidence.sha256
+                ):
+                    raise MemoryProfileError(
+                        "memory_evidence_invalid",
+                        "Duplicate or conflicting evidence manifest references",
+                    )
+                seen.add(key)
+
     for rule in snapshot.policy.version_rules:
         try:
             SpecifierSet(rule.source)
@@ -313,51 +312,43 @@ def _coverage(
         return "unknown"
 
 
-def _runtime_checks(
-    template_id: str, estimate: RangeEstimate, *, request: Request, policy: Policy
-) -> tuple[bool, list[dict]]:
-    checks = []
-    for evidence in estimate.evidence:
-        source = evidence.runtime
-        if not source.components or not set(source.components) <= set(
-            request.runtime.components
-        ):
-            return False, []
-        for name, version in source.components.items():
-            if (
-                _coverage(name, version, request.runtime.components[name], policy)
-                != "covered"
-            ):
-                return False, []
-        statuses = [
-            _coverage(
-                "inference-models",
-                source.inference_models_version,
-                request.runtime.inference_models_version,
-                policy,
-            ),
-            _coverage(
-                "inference-models-build",
-                source.inference_models_build,
-                request.runtime.inference_models_build,
-                policy,
-            ),
-        ]
-        if (
-            "incompatible" in statuses
-            or policy.runtime_coverage_mode == "enforce"
-            and any(s != "covered" for s in statuses)
-        ):
-            return False, []
-        checks.append(
-            {
-                "templateId": template_id,
-                "profileId": evidence.profile_id,
-                "mode": policy.runtime_coverage_mode,
-                "coverage": statuses,
-            }
-        )
-    return True, checks
+def _runtime_check(
+    template: Template, *, request: Request, policy: Policy
+) -> dict | None:
+    source = template.runtime
+    for name, version in source.components.items():
+        current = request.runtime.components.get(name)
+        if _coverage(name, version, current, policy) != "covered":
+            return None
+
+    statuses = [
+        _coverage(
+            "inference-models",
+            source.inference_models_version,
+            request.runtime.inference_models_version,
+            policy,
+        ),
+        _coverage(
+            "inference-models-build",
+            source.inference_models_build,
+            request.runtime.inference_models_build,
+            policy,
+        ),
+    ]
+    if (
+        "incompatible" in statuses
+        or policy.runtime_coverage_mode == "enforce"
+        and any(s != "covered" for s in statuses)
+    ):
+        return None
+
+    result = {
+        "templateId": template.id,
+        "templateVersion": template.version,
+        "mode": policy.runtime_coverage_mode,
+        "coverage": statuses,
+    }
+    return result
 
 
 @dataclass
@@ -366,19 +357,25 @@ class _MeasuredRange:
     ref: Reference
     bounds: WorkloadRange
     estimate: RangeEstimate
-    checks: list[dict]
+    runtime_check: dict
 
 
 def _select_ranges(candidates, *, request, directions):
     if request.workload is None or request.selection == "maximum":
-        peak = max(candidates, key=lambda item: item.estimate.estimated_gpu_peak_bytes)
-        if request.workload is None or peak.bounds.contains(
-            request.workload, directions=directions
-        ):
-            return [peak]
+        gpu = max(candidates, key=lambda item: item.estimate.estimated_gpu_peak_bytes)
+        rss = max(
+            candidates, key=lambda item: item.estimate.estimated_host_rss_peak_bytes
+        )
+        selected = [gpu] if gpu is rss else [gpu, rss]
+        if request.workload is None:
+            return selected
+
+        # The two peaks can come from unrelated ranges. Neither establishes
+        # coverage for a known request unless all of its axes fit together.
         for item in candidates:
             if item.bounds.contains(request.workload, directions=directions):
-                return [item, peak]
+                return [item, *(other for other in selected if other is not item)]
+
         raise MemoryProfileError(
             "outside_profile_envelope",
             "No published range covers the supplied workload",
@@ -467,16 +464,15 @@ def resolve(snapshot: Snapshot, *, request: Request) -> dict[str, Any]:
             for field in snapshot.policy.environment_fields
         ):
             continue
+        check = _runtime_check(template, request=request, policy=snapshot.policy)
+        if check is None:
+            continue
+
         estimates = {e.range_id: e for e in template.range_estimates}
         for bounds in envelopes[template.envelope_id].ranges:
-            estimate = estimates[bounds.id]
-            accepted, checks = _runtime_checks(
-                template.id, estimate, request=request, policy=snapshot.policy
+            candidates.append(
+                _MeasuredRange(template, ref, bounds, estimates[bounds.id], check)
             )
-            if accepted:
-                candidates.append(
-                    _MeasuredRange(template, ref, bounds, estimate, checks)
-                )
 
     if not candidates:
         raise MemoryProfileError(
@@ -487,16 +483,21 @@ def resolve(snapshot: Snapshot, *, request: Request) -> dict[str, Any]:
     selected = _select_ranges(
         candidates, request=request, directions=family.workload_parameters
     )
-    chosen = selected[-1]
-    covering = selected[0] if request.selection == "maximum" else chosen
-    runtime_checks = [check for item in selected for check in item.checks]
+    selection = request.selection if request.workload is not None else "maximum"
+    covering = selected[0] if selection == "maximum" else selected[-1]
+    runtime_checks = {
+        (item.ref.id, item.ref.version): item.runtime_check for item in selected
+    }
     limitations = {"family_template"}.union(
         *(set(item.template.limitations) for item in selected)
     )
-    if any(any(s != "covered" for s in check["coverage"]) for check in runtime_checks):
+    if any(
+        any(s != "covered" for s in check["coverage"])
+        for check in runtime_checks.values()
+    ):
         limitations.add("runtime_version_unvalidated")
     evidence = {
-        json.dumps(e.model_dump(), sort_keys=True): e.model_dump()
+        (e.bucket, e.object, e.generation): e.model_dump()
         for item in selected
         for e in item.estimate.evidence
     }
@@ -505,6 +506,9 @@ def resolve(snapshot: Snapshot, *, request: Request) -> dict[str, Any]:
         "requestId": request.request_id,
         "estimatedGpuPeakBytes": max(
             item.estimate.estimated_gpu_peak_bytes for item in selected
+        ),
+        "estimatedHostRssPeakBytes": max(
+            item.estimate.estimated_host_rss_peak_bytes for item in selected
         ),
         "packageContext": request.package_context,
         "publication": {
@@ -522,12 +526,14 @@ def resolve(snapshot: Snapshot, *, request: Request) -> dict[str, Any]:
                 "envelopeId": item.template.envelope_id,
                 "rangeId": item.bounds.id,
                 "estimatedGpuPeakBytes": item.estimate.estimated_gpu_peak_bytes,
+                "estimatedHostRssPeakBytes": item.estimate.estimated_host_rss_peak_bytes,
+                "manifestHashes": [e.sha256 for e in item.estimate.evidence],
             }
             for item in selected
         ],
-        "selection": request.selection if request.workload is not None else "maximum",
+        "selection": selection,
         "evidenceRefs": list(evidence.values()),
-        "runtimeCompatibility": runtime_checks,
+        "runtimeCompatibility": list(runtime_checks.values()),
         "limitations": sorted(limitations),
     }
     return result

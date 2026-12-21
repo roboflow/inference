@@ -301,7 +301,9 @@ async def _handle_model_inference_request(
         )
     if "memory_estimate_selection" in request.query_params:
         return error_response(
-            400, "INVALID_PARAM", "memory_estimate_selection is configured by the server"
+            400,
+            "INVALID_PARAM",
+            "memory_estimate_selection is configured by the server",
         )
     if common.model_package_id is not None:
         return error_response(400, "INVALID_PARAM", "model_package_id is not supported")
@@ -377,7 +379,9 @@ async def _handle_model_inference_request(
     params = input_data.setdefault("params", {})
     if "memory_estimate_selection" in params:
         return error_response(
-            400, "INVALID_PARAM", "memory_estimate_selection is configured by the server"
+            400,
+            "INVALID_PARAM",
+            "memory_estimate_selection is configured by the server",
         )
     for name in _NON_MODEL_PARAMS:
         params.pop(name, None)

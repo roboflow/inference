@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from dataclasses import replace
+from hashlib import sha256
 
 import pytest
 
@@ -68,47 +69,19 @@ def snapshot():
         "executionConstraintsId": "base-v1",
         "familyConstraintsId": "head-v1",
     }
-    evidence = Evidence(
-        bucket="staging",
-        object="capture/export.json",
-        generation="1",
-        export_sha256="a" * 64,
-        record_sha256="b" * 64,
-        measurement_identity_sha256="c" * 64,
-        model_id="source/1",
-        package_id="source-package",
-        entrypoint_name="infer",
-        scenario_name="base",
-        profile_id="profile",
-        runtime=runtime,
-        source_provider="roboflow",
-        source_registry_project="roboflow-staging",
-        environment_snapshot_sha256="d" * 64,
-        source_files=[
-            dict(
-                role=role,
-                bucket="staging",
-                object=f"capture/{role}.json",
-                generation="1",
-                sha256="e" * 64,
-                size_bytes=10,
-            )
-            for role in ("batch", "run_metadata")
-        ],
-    )
 
-    def measured(range_id, peak):
+    def measured(range_id, gpu, rss):
+        manifest = Evidence(
+            bucket="staging",
+            object=f"{range_id}.json",
+            generation="1",
+            sha256=sha256(range_id.encode()).hexdigest(),
+        )
         return RangeEstimate(
             range_id=range_id,
-            estimated_gpu_peak_bytes=peak,
-            evidence=[
-                evidence.model_copy(
-                    update={
-                        "profile_id": range_id,
-                        "scenario_name": "capture-" + range_id,
-                    }
-                )
-            ],
+            estimated_gpu_peak_bytes=gpu,
+            estimated_host_rss_peak_bytes=rss,
+            evidence=[manifest],
         )
 
     envelope = Envelope(
@@ -126,12 +99,13 @@ def snapshot():
         family_contract_id="rfdetr-seg-v1",
         structural_key=structural,
         environment=environment,
+        runtime=runtime,
         envelope_id=envelope.id,
         range_estimates=[
-            measured("r1", 2000),
-            measured("r2", 3000),
-            measured("4k", 7000),
-            measured("r3", 2800),
+            measured("r1", 2000, 1000),
+            measured("r2", 3000, 2000),
+            measured("4k", 7000, 5000),
+            measured("r3", 2800, 10000),
         ],
         allowed_deployment_policy_id="staging",
         validation_status="validated",
@@ -142,7 +116,7 @@ def snapshot():
         update={
             "id": "large-template",
             "envelope_id": wider.id,
-            "range_estimates": [measured("r4", 9000)],
+            "range_estimates": [measured("r4", 9000, 4000)],
             "limitations": ["finite_content_samples"],
         }
     )
@@ -183,23 +157,32 @@ def request_for(snapshot, **changes):
         family_contract_id=template.family_contract_id,
         structural_key=template.structural_key,
         environment=template.environment,
-        runtime=template.range_estimates[0].evidence[0].runtime,
+        runtime=template.runtime,
     )
     values.update(changes)
     return Request(**values)
 
 
 @pytest.mark.parametrize(
-    ("value", "range_id", "peak"),
-    [(0.4, "r1", 2000), (0.2, "r2", 3000), (0.1, "r2", 3000), (0.01, "r3", 2800)],
+    ("value", "range_id", "gpu", "rss"),
+    [
+        (0.4, "r1", 2000, 1000),
+        (0.2, "r2", 3000, 2000),
+        (0.1, "r2", 3000, 2000),
+        (0.01, "r3", 2800, 10000),
+    ],
 )
-def test_first_joint_range_in_declared_order(snapshot, value, range_id, peak):
+def test_first_joint_range_in_declared_order(snapshot, value, range_id, gpu, rss):
     result = resolve(
         snapshot, request=request_for(snapshot, workload=workload(confidence=value))
     )
     assert result["rangeId"] == range_id
-    assert result["estimatedGpuPeakBytes"] == peak
-    assert [item["profile_id"] for item in result["evidenceRefs"]] == [range_id]
+    assert result["estimatedGpuPeakBytes"] == gpu
+    assert result["estimatedHostRssPeakBytes"] == rss
+    assert [item["object"] for item in result["evidenceRefs"]] == [f"{range_id}.json"]
+    assert result["contributingRanges"][0]["manifestHashes"] == [
+        result["evidenceRefs"][0]["sha256"]
+    ]
 
 
 def test_next_range_must_contain_the_entire_current_range_and_never_reduce_estimate(
@@ -211,7 +194,8 @@ def test_next_range_must_contain_the_entire_current_range_and_never_reduce_estim
     )
     assert result["rangeId"] == "r3"
     assert result["estimatedGpuPeakBytes"] == 3000
-    assert {e["profile_id"] for e in result["evidenceRefs"]} == {"r2", "r3"}
+    assert result["estimatedHostRssPeakBytes"] == 10000
+    assert {e["object"] for e in result["evidenceRefs"]} == {"r2.json", "r3.json"}
     with pytest.raises(MemoryProfileError, match="No strictly broader"):
         resolve(
             snapshot,
@@ -227,6 +211,7 @@ def test_maximum_includes_all_compatible_templates(snapshot, supplied):
     result = resolve(snapshot, request=request_for(snapshot, **fields))
     assert result["selection"] == "maximum"
     assert result["estimatedGpuPeakBytes"] == 9000
+    assert result["estimatedHostRssPeakBytes"] == 10000
     assert "finite_content_samples" in result["limitations"]
 
 
@@ -238,9 +223,19 @@ def test_maximum_retains_coverage_and_measurement_from_distinct_ranges(snapshot)
         ),
     )
     assert result["estimatedGpuPeakBytes"] == 9000
+    assert result["estimatedHostRssPeakBytes"] == 10000
     assert (result["servingEnvelopeId"], result["rangeId"]) == ("hd", "4k")
-    assert [item["rangeId"] for item in result["contributingRanges"]] == ["4k", "r4"]
-    assert {e["profile_id"] for e in result["evidenceRefs"]} == {"4k", "r4"}
+    assert [item["rangeId"] for item in result["contributingRanges"]] == [
+        "4k",
+        "r4",
+        "r3",
+    ]
+    assert {e["object"] for e in result["evidenceRefs"]} == {
+        "4k.json",
+        "r4.json",
+        "r3.json",
+    }
+    assert len(result["runtimeCompatibility"]) == 2
 
 
 @pytest.mark.parametrize(
@@ -349,17 +344,16 @@ def test_unknown_gpu_fact_rejects_request_and_publication(snapshot, value):
 
 @pytest.mark.parametrize("build", ["unknown", "unavailable"])
 def test_identical_unknown_build_is_observed_or_rejected_when_enforced(snapshot, build):
+    templates = []
     for index, template in enumerate(snapshot.templates):
-        for estimate in template.range_estimates:
-            evidence = estimate.evidence[0]
-            runtime = evidence.runtime.model_copy(
-                update={"inference_models_build": build}
-            )
-            estimate.evidence[0] = evidence.model_copy(update={"runtime": runtime})
+        runtime = template.runtime.model_copy(update={"inference_models_build": build})
+        changed = template.model_copy(update={"runtime": runtime})
+        templates.append(changed)
         ref = snapshot.catalog.templates[index]
         snapshot.catalog.templates[index] = ref.model_copy(
-            update={"sha256": content_digest(template)}
+            update={"sha256": content_digest(changed)}
         )
+    snapshot = replace(snapshot, templates=tuple(templates))
 
     request = request_for(snapshot)
     result = resolve(snapshot, request=request)
@@ -372,16 +366,11 @@ def test_identical_unknown_build_is_observed_or_rejected_when_enforced(snapshot,
 
 
 def test_uncovered_runtime_is_observe_only_but_known_incompatibility_rejects(snapshot):
-    runtime = (
-        snapshot.templates[0]
-        .range_estimates[0]
-        .evidence[0]
-        .runtime.model_copy(
-            update={
-                "inference_models_version": "0.40.0",
-                "inference_models_build": None,
-            }
-        )
+    runtime = snapshot.templates[0].runtime.model_copy(
+        update={
+            "inference_models_version": "0.40.0",
+            "inference_models_build": None,
+        }
     )
     request = request_for(snapshot, runtime=runtime)
     assert (
@@ -402,21 +391,13 @@ def test_uncovered_runtime_is_observe_only_but_known_incompatibility_rejects(sna
 
 
 def test_library_patch_changes_need_explicit_rule_and_deny_wins(snapshot):
-    runtime = (
-        snapshot.templates[0]
-        .range_estimates[0]
-        .evidence[0]
-        .runtime.model_copy(
-            update={
-                "components": {
-                    **snapshot.templates[0]
-                    .range_estimates[0]
-                    .evidence[0]
-                    .runtime.components,
-                    "pytorch": "2.9.2",
-                }
+    runtime = snapshot.templates[0].runtime.model_copy(
+        update={
+            "components": {
+                **snapshot.templates[0].runtime.components,
+                "pytorch": "2.9.2",
             }
-        )
+        }
     )
     request = request_for(snapshot, runtime=runtime)
     with pytest.raises(MemoryProfileError):
@@ -535,3 +516,120 @@ def test_conflicting_immutable_policy_is_not_overwritten(store, snapshot):
 def test_project_is_explicit(store):
     with pytest.raises(ValueError, match="project differs"):
         FirestoreCatalog(store.client, project="roboflow-platform")
+
+
+@pytest.mark.parametrize(
+    "field", ["estimated_gpu_peak_bytes", "estimated_host_rss_peak_bytes"]
+)
+@pytest.mark.parametrize("value", [0, -1, None, False, 1.5, "12"])
+def test_peak_estimates_require_positive_integers(snapshot, field, value):
+    data = snapshot.templates[0].range_estimates[0].model_dump()
+    with pytest.raises(ValueError):
+        RangeEstimate.model_validate({**data, field: value})
+    del data[field]
+    with pytest.raises(ValueError):
+        RangeEstimate.model_validate(data)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"bucket": " "},
+        {"object": ""},
+        {"generation": "0"},
+        {"generation": 1},
+        {"sha256": "a" * 63},
+        {"sha256": "z" * 64},
+        {"profile_id": "obsolete"},
+    ],
+)
+def test_manifest_requires_compact_immutable_reference(snapshot, changes):
+    data = snapshot.templates[0].range_estimates[0].evidence[0].model_dump()
+    with pytest.raises(ValueError):
+        Evidence.model_validate({**data, **changes})
+
+
+@pytest.mark.parametrize("same_range", [True, False])
+def test_publication_rejects_duplicate_or_conflicting_manifest_refs(
+    store, snapshot, same_range
+):
+    template = snapshot.templates[0]
+    first = template.range_estimates[0].evidence[0]
+    if same_range:
+        template.range_estimates[0].evidence.append(first)
+    else:
+        template.range_estimates[1].evidence[0] = first.model_copy(
+            update={"sha256": "e" * 64}
+        )
+    ref = snapshot.catalog.templates[0]
+    snapshot.catalog.templates[0] = ref.model_copy(
+        update={"sha256": content_digest(template)}
+    )
+    with pytest.raises(MemoryProfileError) as error:
+        store.stage(snapshot)
+    assert error.value.code == "memory_evidence_invalid"
+    assert not store.client.data
+
+
+def test_publication_requires_full_source_runtime(store, snapshot):
+    template = snapshot.templates[0]
+    del template.runtime.components["cuda"]
+    ref = snapshot.catalog.templates[0]
+    snapshot.catalog.templates[0] = ref.model_copy(
+        update={"sha256": content_digest(template)}
+    )
+    with pytest.raises(MemoryProfileError, match="runtime components"):
+        store.stage(snapshot)
+    assert not store.client.data
+
+
+def test_firestore_roundtrip_both_peaks_and_detect_manifest_tampering(store, snapshot):
+    store.stage(snapshot)
+    store.mark_ready("catalog-1", approval="test")
+    store.activate("catalog-1", deployment_group="pilot", expected_revision=0)
+    active = store.read_active("pilot")
+    result = resolve(active, request=request_for(active))
+    assert result["estimatedGpuPeakBytes"] == 9000
+    assert result["estimatedHostRssPeakBytes"] == 10000
+    assert all(
+        set(ref) == {"bucket", "object", "generation", "sha256"}
+        for ref in result["evidenceRefs"]
+    )
+    manifest = store.client.data["memory_profile_templates/hd-template/versions/1"][
+        "range_estimates"
+    ][0]["evidence"][0]
+    manifest["generation"] = "2"
+    with pytest.raises(MemoryProfileError, match="hash mismatch"):
+        store.read_active("pilot")
+
+
+def test_maximum_excludes_incompatible_source_runtime(snapshot):
+    second = snapshot.templates[1]
+    runtime = second.runtime.model_copy(
+        update={"components": {**second.runtime.components, "cuda": "11.8"}}
+    )
+    changed = second.model_copy(update={"runtime": runtime})
+    ref = snapshot.catalog.templates[1]
+    snapshot.catalog.templates[1] = ref.model_copy(
+        update={"sha256": content_digest(changed)}
+    )
+    snapshot = replace(snapshot, templates=(snapshot.templates[0], changed))
+
+    result = resolve(snapshot, request=request_for(snapshot))
+    assert result["estimatedGpuPeakBytes"] == 7000
+    assert result["estimatedHostRssPeakBytes"] == 10000
+    assert {item["rangeId"] for item in result["contributingRanges"]} == {"4k", "r3"}
+
+
+def test_missing_manifest_rejects_staging_even_after_model_construction(
+    store, snapshot
+):
+    template = snapshot.templates[0]
+    template.range_estimates[0].evidence.clear()
+    ref = snapshot.catalog.templates[0]
+    snapshot.catalog.templates[0] = ref.model_copy(
+        update={"sha256": content_digest(template)}
+    )
+    with pytest.raises(MemoryProfileError, match="Missing evidence"):
+        store.stage(snapshot)
+    assert not store.client.data

@@ -183,54 +183,17 @@ class RuntimeIdentity(Contract):
     )
 
 
-class EvidenceFile(Contract):
-    """A generation-pinned original source file retained with the export."""
-
-    role: Literal["batch", "run_metadata"] = Field(
-        description="Producer evidence role."
-    )
-    bucket: str = Field(min_length=1, description="Source object bucket.")
-    object: str = Field(min_length=1, description="Source object path.")
-    generation: Annotated[str, Field(pattern=r"^[1-9][0-9]*$")] = Field(
-        description="Pinned source generation."
-    )
-    sha256: Digest = Field(description="Exact source bytes digest.")
-    size_bytes: Positive = Field(description="Exact byte count.")
-
-
 class Evidence(Contract):
-    """Pinned unchanged producer export and the selected measurement record."""
+    """Immutable pointer to the producer's verified admission manifest."""
 
-    bucket: str = Field(min_length=1, description="Evidence bucket.")
-    object: str = Field(min_length=1, description="Export object path.")
+    bucket: str = Field(min_length=1, pattern=r"^\S+$", description="Manifest bucket.")
+    object: str = Field(
+        min_length=1, pattern=r"\S", description="Manifest object path."
+    )
     generation: Annotated[str, Field(pattern=r"^[1-9][0-9]*$")] = Field(
-        description="Pinned GCS generation."
+        description="Pinned GCS object generation."
     )
-    export_sha256: Digest = Field(description="Exact export bytes digest.")
-    record_sha256: Digest = Field(description="RFC8785 selected record digest.")
-    measurement_identity_sha256: Digest = Field(
-        description="Producer-validated measurement identity."
-    )
-    model_id: str = Field(min_length=1, description="Historical measured model ID.")
-    package_id: str = Field(min_length=1, description="Historical measured package ID.")
-    entrypoint_name: str = Field(min_length=1, description="Measured entrypoint.")
-    scenario_name: str = Field(min_length=1, description="Measured scenario.")
-    profile_id: str = Field(min_length=1, description="Producer profile identifier.")
-    runtime: RuntimeIdentity = Field(
-        description="Source runtime identity from the export."
-    )
-    source_provider: str = Field(
-        min_length=1, description="Provider recorded during capture."
-    )
-    source_registry_project: str = Field(
-        min_length=1, description="Registry project recorded during capture."
-    )
-    environment_snapshot_sha256: Digest = Field(
-        description="RFC8785 complete source runtime environment hash."
-    )
-    source_files: list[EvidenceFile] = Field(
-        min_length=2, description="Pinned full-bundle evidence objects."
-    )
+    sha256: Digest = Field(description="SHA256 of the exact manifest bytes.")
 
 
 class RangeEstimate(Contract):
@@ -240,17 +203,18 @@ class RangeEstimate(Contract):
     estimated_gpu_peak_bytes: Positive = Field(
         description="Maximum measured process GPU peak for this range."
     )
+    estimated_host_rss_peak_bytes: Positive = Field(
+        description="Maximum measured isolated worker RSS high-water mark, including shared pages."
+    )
     evidence: list[Evidence] = Field(
-        min_length=1, description="Records contributing to this range."
+        min_length=1,
+        description="Pinned manifests identifying the sources of both peaks.",
     )
 
 
 class Template(Contract):
     """A validated numeric estimate plus closed applicability and evidence."""
 
-    schema_version: Literal["memory-template/v2"] = Field(
-        default="memory-template/v2", description="Contract version."
-    )
     id: Identifier = Field(description="Template identifier.")
     version: Identifier = Field(description="Immutable template version.")
     family_contract_id: Identifier = Field(
@@ -261,6 +225,9 @@ class Template(Contract):
     )
     environment: dict[str, str] = Field(
         min_length=1, description="Exact M1 GPU claim fields."
+    )
+    runtime: RuntimeIdentity = Field(
+        description="Common source runtime of all measurements in this template."
     )
     envelope_id: Identifier = Field(description="Catalog-owned serving envelope.")
     range_estimates: list[RangeEstimate] = Field(
