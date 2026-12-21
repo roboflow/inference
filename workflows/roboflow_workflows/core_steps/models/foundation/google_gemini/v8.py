@@ -152,15 +152,7 @@ MODEL_ALIASES = {
     "gemini-2.5-pro-preview-06-05": "gemini-2.5-pro",
     "gemini-2.5-pro-preview-05-06": "gemini-2.5-pro",
     "gemini-2.5-pro-preview-03-25": "gemini-2.5-pro",
-    "gemini-4-helium": "gemini-helium",
 }
-
-
-def resolve_model_alias(model_version: Any) -> Any:
-    if isinstance(model_version, str):
-        return MODEL_ALIASES.get(model_version, model_version)
-    return model_version
-
 
 # 3.7-flash probed 2026-08-25 and 3.8-flash probed 2026-09-02: API rejects
 # `minimal`. 2.5 pages contradict (`thinking_level` vs `thinking_budget` only);
@@ -728,7 +720,9 @@ class BlockManifest(WorkflowBlockManifest):
     @field_validator("model_version", mode="before")
     @classmethod
     def validate_model_version(cls, value):
-        return resolve_model_alias(value)
+        if isinstance(value, str) and value in MODEL_ALIASES:
+            return MODEL_ALIASES[value]
+        return value
 
     @model_validator(mode="after")
     def validate(self) -> "BlockManifest":
@@ -855,7 +849,7 @@ class BlockManifest(WorkflowBlockManifest):
         """Provider id of a model delivered by a selector, or ``None`` when
         the step will refuse it. Follows `DISCONTINUED_MODEL_TRANSITIONS`."""
         served_model = resolve_selector_fed_model(
-            resolve_model_alias(model_version),
+            model_version,
             transitions=DISCONTINUED_MODEL_TRANSITIONS,
             policy=self.on_selected_model_discontinuation,
         )
@@ -938,7 +932,7 @@ class GoogleGeminiBlockV8(WorkflowBlock):
         class_heading: Optional[Dict[str, bool]] = None,
     ) -> BlockResult:
         model_version, transitioned_parameters = apply_model_transition(
-            resolve_model_alias(model_version),
+            model_version,
             {"task_type": task_type, "thinking_level": thinking_level},
             transitions=DISCONTINUED_MODEL_TRANSITIONS,
             policy=on_selected_model_discontinuation,

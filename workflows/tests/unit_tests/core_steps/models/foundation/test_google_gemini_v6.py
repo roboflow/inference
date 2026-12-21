@@ -33,7 +33,6 @@ from roboflow_workflows.core_steps.loader import KINDS_SERIALIZERS
 from roboflow_workflows.core_steps.models.foundation.google_gemini.v6 import (
     DETECTION_BOX_FORMAT,
     GEMINI_MODELS,
-    MODEL_ALIASES,
     MODEL_VERSION_IDS,
     MODEL_VERSION_METADATA,
     MODELS_SUPPORTING_NATIVE_CODE_EXECUTION,
@@ -793,36 +792,6 @@ def test_helium_segmentation_manifest_and_request() -> None:
     payload = _run_segmentation("gemini-helium")
 
     assert "response_schema" in payload["generationConfig"]
-
-
-def test_the_helium_id_shipped_in_0_8_2_is_an_alias_of_the_google_id() -> None:
-    assert MODEL_ALIASES["gemini-4-helium"] == "gemini-helium"
-    assert "gemini-4-helium" not in MODEL_VERSION_IDS
-
-
-@pytest.mark.parametrize("alias, model_id", sorted(MODEL_ALIASES.items()))
-def test_alias_is_replaced_with_the_served_model(alias: str, model_id: str) -> None:
-    manifest = BlockManifest.model_validate(_manifest_data(alias))
-    image = _build_image(width=64, height=48)
-    with patch(EXECUTE_REQUESTS_SEAM, return_value=[("ok", 1, 1)]) as execute:
-        GoogleGeminiBlockV6(api_key="rf-key").run(
-            images=Batch(content=[image], indices=[(0,)]),
-            task_type="unconstrained",
-            prompt="describe",
-            output_structure=None,
-            classes=None,
-            model_version=alias,
-            max_tokens=None,
-            temperature=None,
-            thinking_level=None,
-            google_code_execution=None,
-            max_concurrent_requests=None,
-            api_key="google-key",
-        )
-
-    assert model_id in MODEL_VERSION_IDS
-    assert manifest.model_version == model_id
-    assert execute.call_args.kwargs["model_version"] == model_id
 
 
 def _reference_example(box_class: str = "cat") -> dict:

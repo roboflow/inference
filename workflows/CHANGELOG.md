@@ -18,8 +18,7 @@ for contributor and maintainer responsibilities.
 
 ### Fixed
 
-- Gemini 4 Helium in the Google Gemini blocks (`roboflow_core/google_gemini@v6`, `@v7` and `@v8`) now calls `gemini-helium`, the id Google serves. `0.8.2` sent `gemini-4-helium`, so every run of that model failed with a 400. Workflows saved with `gemini-4-helium` keep working and run `gemini-helium`.
-- The Google Gemini blocks replace a model alias (`gemini-4-helium`, `gemini-2.5-pro-preview-*`) with the served model also when a selector such as `$inputs.model` delivers it. Before, only a fixed value was replaced.
+- Gemini 4 Helium in the Google Gemini blocks (`roboflow_core/google_gemini@v6`, `@v7` and `@v8`) now uses `gemini-helium`, the id Google serves. `0.8.2` sent `gemini-4-helium`, so every run of that model failed with a 400. Workflows that select `gemini-4-helium` must select `gemini-helium`.
 
 ## `0.8.2`
 

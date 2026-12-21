@@ -119,15 +119,7 @@ MODEL_ALIASES = {
     "gemini-2.5-pro-preview-06-05": "gemini-2.5-pro",
     "gemini-2.5-pro-preview-05-06": "gemini-2.5-pro",
     "gemini-2.5-pro-preview-03-25": "gemini-2.5-pro",
-    "gemini-4-helium": "gemini-helium",
 }
-
-
-def resolve_model_alias(model_version: Any) -> Any:
-    if isinstance(model_version, str):
-        return MODEL_ALIASES.get(model_version, model_version)
-    return model_version
-
 
 # 3.7-flash probed 2026-08-25 and 3.8-flash probed 2026-09-02: API rejects
 # `minimal`. 2.5 pages contradict (`thinking_level` vs `thinking_budget` only);
@@ -597,7 +589,9 @@ class BlockManifest(WorkflowBlockManifest):
     @field_validator("model_version", mode="before")
     @classmethod
     def validate_model_version(cls, value):
-        return resolve_model_alias(value)
+        if isinstance(value, str) and value in MODEL_ALIASES:
+            return MODEL_ALIASES[value]
+        return value
 
     @model_validator(mode="after")
     def validate(self) -> "BlockManifest":
@@ -749,7 +743,6 @@ class GoogleGeminiBlockV6(WorkflowBlock):
         reference_examples: Optional[List[Any]] = None,
         keypoint_schema: Optional[Dict[str, Any]] = None,
     ) -> BlockResult:
-        model_version = resolve_model_alias(model_version)
         inference_images = [i.to_inference_format() for i in images]
         keypoint_skeletons = (
             resolve_keypoint_skeletons(keypoint_schema, classes=classes)
