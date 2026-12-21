@@ -26,6 +26,14 @@ def _jpeg_b64():
     return encoded
 
 
+def _large_jpeg_b64(size):
+    buffer = io.BytesIO()
+    Image.new("RGB", size, (10, 20, 30)).save(buffer, format="JPEG")
+    encoded = base64.b64encode(buffer.getvalue()).decode()
+
+    return encoded
+
+
 def _image():
     image = {"type": "base64", "value": _jpeg_b64()}
 
@@ -214,10 +222,35 @@ def test_request_schema_carries_the_oriented_confidence_bounds(
     assert request_schema["properties"]["disable_active_learning"]["default"] is True
 
 
-def test_visualization_of_oriented_boxes_is_not_supported(legacy_client, fake_stat):
-    response, _ = _post(legacy_client, fake_stat, visualize_predictions=True)
+def test_visualization_of_oriented_boxes_is_drawn_on_the_input(
+    legacy_client, fake_stat
+):
+    fake_stat["ds/1"] = ("oriented-object-detection", "infer")
+    gateway = _gateway()
+    large = _prediction()
+    large.obb[:] = [[32.0, 32.0, 30.0, 12.0, 0.6], [20.0, 44.0, 16.0, 8.0, -0.4]]
+    gateway.predictions[("ds/1", "infer")] = large
+    sizes = [(64, 64), (80, 72)]
+    images = [{"type": "base64", "value": _large_jpeg_b64(size)} for size in sizes]
 
-    assert response.status_code == 501, response.text
-    assert response.json() == {
-        "message": "Visualization is not supported for task type 'oriented-object-detection'."
-    }
+    response = legacy_client(gateway).post(
+        ROUTE,
+        json={
+            "model_id": "ds/1",
+            "api_key": "k",
+            "image": images,
+            "visualize_predictions": True,
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert len(body) == 2
+    for answer, size in zip(body, sizes):
+        assert len(answer["predictions"]) == 2
+        drawn = Image.open(io.BytesIO(base64.b64decode(answer["visualization"])))
+        assert drawn.format == "JPEG"
+        assert drawn.size == size
+        pixels = np.asarray(drawn.convert("RGB")).astype(int)
+        window = pixels[39:42, 43:46].reshape(-1, 3)
+        assert np.abs(window - np.array([0xA3, 0x51, 0xFB])).max(axis=1).min() <= 80
