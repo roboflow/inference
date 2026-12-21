@@ -370,7 +370,7 @@ def test_manifest_replaces_an_alias_with_the_served_model(
 def test_run_sends_the_served_model_for_an_alias_from_a_selector(
     alias: str, model_id: str
 ) -> None:
-    # given: a value delivered by a selector reaches `run()` as it was provided
+    # given
     client = RecordingPlatformClient(post_response=GEMINI_RESPONSE)
     manifest = BlockManifest.model_validate(
         _specification(model_version="$inputs.model")

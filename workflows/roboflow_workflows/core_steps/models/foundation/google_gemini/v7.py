@@ -134,17 +134,11 @@ MODEL_ALIASES = {
     "gemini-2.5-pro-preview-06-05": "gemini-2.5-pro",
     "gemini-2.5-pro-preview-05-06": "gemini-2.5-pro",
     "gemini-2.5-pro-preview-03-25": "gemini-2.5-pro",
-    # roboflow-workflows 0.8.2 shipped Helium under an id Google does not serve.
     "gemini-4-helium": "gemini-helium",
 }
 
 
 def resolve_model_alias(model_version: Any) -> Any:
-    """Return the served model id for an alias and any other value unchanged.
-
-    The manifest validator sees fixed values only. `run()` calls this too, for
-    a value delivered by a selector.
-    """
     if isinstance(model_version, str):
         return MODEL_ALIASES.get(model_version, model_version)
     return model_version

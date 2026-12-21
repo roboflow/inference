@@ -802,8 +802,6 @@ def test_the_helium_id_shipped_in_0_8_2_is_an_alias_of_the_google_id() -> None:
 
 @pytest.mark.parametrize("alias, model_id", sorted(MODEL_ALIASES.items()))
 def test_alias_is_replaced_with_the_served_model(alias: str, model_id: str) -> None:
-    # A fixed value is replaced in the manifest. A value delivered by a selector
-    # reaches `run()` as it was provided.
     manifest = BlockManifest.model_validate(_manifest_data(alias))
     image = _build_image(width=64, height=48)
     with patch(EXECUTE_REQUESTS_SEAM, return_value=[("ok", 1, 1)]) as execute:
