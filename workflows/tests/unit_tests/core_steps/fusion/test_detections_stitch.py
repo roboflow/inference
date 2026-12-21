@@ -11,6 +11,7 @@ from roboflow_workflows.core_steps.fusion.detections_stitch.v1 import (
 from roboflow_workflows.execution_engine.constants import (
     PARENT_COORDINATES_KEY,
     PARENT_DIMENSIONS_KEY,
+    RLE_MASK_KEY_IN_SV_DETECTIONS,
     SCALING_RELATIVE_TO_PARENT_KEY,
 )
 from roboflow_workflows.execution_engine.entities.base import (
@@ -1085,3 +1086,141 @@ def test_detections_stitch_nmm_merges_masks_when_iou_equals_threshold(
     # inputs untouched
     assert np.array_equal(predictions[0].mask, np.stack([mask_outer, mask_inner]))
     assert np.array_equal(predictions[0].xyxy, [[0, 0, 9, 9], [0, 0, 6, 9]])
+
+
+@pytest.mark.parametrize("strategy", ["none", "nms", "nmm"])
+@pytest.mark.parametrize("mixed", [False, True])
+@pytest.mark.parametrize("enabled", [False, True])
+def test_stitch_preserves_compact_opt_in_and_dense_fallback(
+    strategy, mixed, enabled, monkeypatch
+):
+    from copy import deepcopy
+
+    from supervision import CompactMask
+
+    rng = np.random.default_rng(17)
+    dense_predictions = [
+        _random_slice_detections(
+            rng,
+            count=6,
+            slice_shape=(100, 100),
+            parent_offset=offset,
+            parent_dims=(200, 300),
+        )
+        for offset in [(0, 0), (40, 30), (-20, -30), (270, 180)]
+    ]
+    block = DetectionsStitchBlockV1()
+    arguments = dict(
+        reference_image=make_test_image(width=300, height=200),
+        overlap_filtering_strategy=strategy,
+        iou_threshold=0.3,
+    )
+    expected = block.run(predictions=dense_predictions, **arguments)["predictions"]
+    predictions = deepcopy(dense_predictions)
+    for index, detection in enumerate(predictions):
+        if mixed and index == 0:
+            continue
+        detection.mask = CompactMask.from_dense(
+            detection.mask, sv.mask_to_xyxy(detection.mask), (100, 100)
+        )
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("All-compact stitching must not densify masks")
+
+    with monkeypatch.context() as patch:
+        # Supervision NMM currently densifies merge candidates internally.
+        # NMS and unfiltered stitching must remain entirely compact.
+        if enabled and not mixed and strategy != "nmm":
+            patch.setattr(CompactMask, "to_dense", forbidden)
+            patch.setattr(CompactMask, "__array__", forbidden)
+        actual = block.run(
+            predictions=predictions, use_compact_masks=enabled, **arguments
+        )["predictions"]
+    assert isinstance(actual.mask, CompactMask if enabled and not mixed else np.ndarray)
+    np.testing.assert_array_equal(actual.xyxy, expected.xyxy)
+    np.testing.assert_array_equal(actual.confidence, expected.confidence)
+    np.testing.assert_array_equal(np.asarray(actual.mask), expected.mask)
+    np.testing.assert_array_equal(
+        np.asarray(predictions[-1].mask), dense_predictions[-1].mask
+    )
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+def test_compact_stitch_manifest_is_opt_in(tensor):
+    from roboflow_workflows.core_steps.fusion.detections_stitch import v1, v1_tensor
+
+    manifest = (v1_tensor if tensor else v1).BlockManifest
+    fields = dict(
+        type="roboflow_core/detections_stitch@v1",
+        name="stitch",
+        reference_image="$inputs.image",
+        predictions="$steps.sam3.predictions",
+    )
+    assert manifest(**fields).use_compact_masks is False
+    assert manifest(**fields, use_compact_masks=True).use_compact_masks is True
+
+
+@pytest.mark.parametrize("overlap_filtering_strategy", ["none", "nms"])
+@pytest.mark.parametrize("use_compact_masks", [False, True])
+def test_detections_stitch_drops_crop_canvas_rle_for_stitched_masks(
+    overlap_filtering_strategy: str, use_compact_masks: bool
+) -> None:
+    # given
+    block = DetectionsStitchBlockV1()
+    reference_image = make_test_image(width=200, height=100)
+    detections = make_test_detections(
+        boxes=np.array([[10.0, 10.0, 30.0, 30.0]]),
+        parent_offset=(50, 20),
+        parent_dims=(100, 200),
+        with_mask=True,
+        mask_shape=(40, 40),
+    )
+    if use_compact_masks:
+        detections.mask = sv.CompactMask.from_dense(
+            detections.mask, detections.xyxy, image_shape=(40, 40)
+        )
+    detections[RLE_MASK_KEY_IN_SV_DETECTIONS] = np.array(
+        [{"size": [40, 40], "counts": "stale"}], dtype=object
+    )
+
+    # when
+    result = block.run(
+        reference_image=reference_image,
+        predictions=[detections],
+        overlap_filtering_strategy=overlap_filtering_strategy,
+        iou_threshold=0.3,
+        use_compact_masks=use_compact_masks,
+    )
+
+    # then
+    merged = result["predictions"]
+    assert RLE_MASK_KEY_IN_SV_DETECTIONS not in merged.data
+    assert np.asarray(merged.mask).shape == (1, 100, 200)
+    assert np.asarray(merged.mask)[0, 30:50, 60:80].all()
+    assert RLE_MASK_KEY_IN_SV_DETECTIONS in detections.data
+
+
+def test_detections_stitch_keeps_rle_for_rle_only_predictions() -> None:
+    # given
+    block = DetectionsStitchBlockV1()
+    reference_image = make_test_image(width=200, height=100)
+    rle = {"size": [100, 200], "counts": "kept"}
+    detections = make_test_detections(
+        boxes=np.array([[10.0, 10.0, 30.0, 30.0]]),
+        parent_offset=(0, 0),
+        parent_dims=(100, 200),
+    )
+    detections[RLE_MASK_KEY_IN_SV_DETECTIONS] = np.array([rle], dtype=object)
+
+    # when
+    result = block.run(
+        reference_image=reference_image,
+        predictions=[detections],
+        overlap_filtering_strategy="none",
+        iou_threshold=0.3,
+    )
+
+    # then
+    merged = result["predictions"]
+    assert merged.mask is None
+    assert merged[RLE_MASK_KEY_IN_SV_DETECTIONS].tolist() == [rle]

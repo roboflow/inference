@@ -5,6 +5,12 @@ import pytest
 from anthropic import NOT_GIVEN
 from pydantic import ValidationError
 from roboflow_workflows.core_steps.models.foundation.anthropic_claude.v1 import (
+    EXACT_MODELS_VERSIONS_MAPPING as EXACT_MODEL_VERSIONS_V1,
+)
+from roboflow_workflows.core_steps.models.foundation.anthropic_claude.v1 import (
+    BlockManifest as BlockManifestV1,
+)
+from roboflow_workflows.core_steps.models.foundation.anthropic_claude.v1 import (
     execute_claude_request as execute_claude_request_v1,
 )
 from roboflow_workflows.core_steps.models.foundation.anthropic_claude.v2 import (
@@ -19,6 +25,9 @@ from roboflow_workflows.core_steps.models.foundation.anthropic_claude.v3 import 
 )
 from roboflow_workflows.core_steps.models.foundation.anthropic_claude.v3 import (
     MAX_OUTPUT_TOKENS as MAX_OUTPUT_TOKENS_V3,
+)
+from roboflow_workflows.core_steps.models.foundation.anthropic_claude.v3 import (
+    BlockManifest as BlockManifestV3,
 )
 from roboflow_workflows.core_steps.models.foundation.anthropic_claude.v3 import (
     execute_claude_request as execute_claude_request_v3,
@@ -109,7 +118,7 @@ def test_claude_step_validation_when_prompt_is_given_directly() -> None:
     [
         "claude-fable-5",
         "claude-opus-4-7",
-        "claude-sonnet-4-5",
+        "claude-sonnet-4-6",
         "claude-haiku-4-5",
         "claude-opus-4-5",
         "claude-sonnet-4",
@@ -373,7 +382,7 @@ def test_max_output_tokens_mapping() -> None:
     # then - verify all models have max_output_tokens defined
     assert MAX_OUTPUT_TOKENS["claude-fable-5"] == 128000
     assert MAX_OUTPUT_TOKENS["claude-opus-4-7"] == 128000
-    assert MAX_OUTPUT_TOKENS["claude-sonnet-4-5"] == 64000
+    assert MAX_OUTPUT_TOKENS["claude-sonnet-4-6"] == 64000
     assert MAX_OUTPUT_TOKENS["claude-haiku-4-5"] == 64000
     assert MAX_OUTPUT_TOKENS["claude-opus-4-5"] == 64000
     assert MAX_OUTPUT_TOKENS["claude-sonnet-4"] == 64000
@@ -386,7 +395,7 @@ def test_exact_model_versions_mapping() -> None:
     # then - verify all models have exact versions defined
     assert EXACT_MODEL_VERSIONS["claude-fable-5"] == "claude-fable-5"
     assert EXACT_MODEL_VERSIONS["claude-opus-4-7"] == "claude-opus-4-7"
-    assert EXACT_MODEL_VERSIONS["claude-sonnet-4-5"] == "claude-sonnet-4-5-20250929"
+    assert EXACT_MODEL_VERSIONS["claude-sonnet-4-6"] == "claude-sonnet-4-6"
     assert EXACT_MODEL_VERSIONS["claude-haiku-4-5"] == "claude-haiku-4-5-20251001"
     assert EXACT_MODEL_VERSIONS["claude-opus-4-5"] == "claude-opus-4-5-20251101"
     assert EXACT_MODEL_VERSIONS["claude-sonnet-4"] == "claude-sonnet-4-20250514"
@@ -448,7 +457,7 @@ def test_execute_claude_request_success(mock_anthropic_class: Mock) -> None:
     result = execute_claude_request(
         system_prompt="You are a helpful assistant",
         messages=[{"role": "user", "content": "Hello"}],
-        model_version="claude-sonnet-4-5",
+        model_version="claude-sonnet-4-6",
         max_tokens=1000,
         temperature=0.7,
         extended_thinking=None,
@@ -493,7 +502,7 @@ def test_execute_claude_request_with_extended_thinking(
     result = execute_claude_request(
         system_prompt=None,
         messages=[{"role": "user", "content": "Think about this"}],
-        model_version="claude-sonnet-4-5",
+        model_version="claude-sonnet-4-6",
         max_tokens=10000,
         temperature=None,
         extended_thinking=True,
@@ -538,7 +547,7 @@ def test_execute_claude_request_with_default_thinking_budget(
     execute_claude_request(
         system_prompt=None,
         messages=[{"role": "user", "content": "Think"}],
-        model_version="claude-sonnet-4-5",
+        model_version="claude-sonnet-4-6",
         max_tokens=None,
         temperature=None,
         extended_thinking=True,
@@ -580,7 +589,7 @@ def test_execute_claude_request_with_default_max_tokens(
     execute_claude_request(
         system_prompt=None,
         messages=[{"role": "user", "content": "Hello"}],
-        model_version="claude-sonnet-4-5",
+        model_version="claude-sonnet-4-6",
         max_tokens=None,
         temperature=None,
         extended_thinking=None,
@@ -617,7 +626,7 @@ def test_execute_claude_request_max_tokens_error(mock_anthropic_class: Mock) -> 
         execute_claude_request(
             system_prompt=None,
             messages=[{"role": "user", "content": "Hello"}],
-            model_version="claude-sonnet-4-5",
+            model_version="claude-sonnet-4-6",
             max_tokens=100,
             temperature=None,
             extended_thinking=None,
@@ -654,7 +663,7 @@ def test_execute_claude_request_unexpected_stop_reason(
         execute_claude_request(
             system_prompt=None,
             messages=[{"role": "user", "content": "Hello"}],
-            model_version="claude-sonnet-4-5",
+            model_version="claude-sonnet-4-6",
             max_tokens=1000,
             temperature=None,
             extended_thinking=None,
@@ -689,7 +698,7 @@ def test_execute_claude_request_no_text_content(mock_anthropic_class: Mock) -> N
         execute_claude_request(
             system_prompt=None,
             messages=[{"role": "user", "content": "Hello"}],
-            model_version="claude-sonnet-4-5",
+            model_version="claude-sonnet-4-6",
             max_tokens=1000,
             temperature=None,
             extended_thinking=None,
@@ -729,7 +738,7 @@ def test_execute_claude_request_stop_sequence_is_valid(
     result = execute_claude_request(
         system_prompt=None,
         messages=[{"role": "user", "content": "Hello"}],
-        model_version="claude-sonnet-4-5",
+        model_version="claude-sonnet-4-6",
         max_tokens=1000,
         temperature=None,
         extended_thinking=None,
@@ -748,7 +757,7 @@ def test_execute_claude_request_stop_sequence_is_valid(
 # leaves the block must differ accordingly on every code path (v1 direct, v2
 # direct, v3/v4 direct and v3/v4 Roboflow proxy).
 
-LEGACY_MODEL = "claude-sonnet-4-5"
+LEGACY_MODEL = "claude-sonnet-4-6"
 NEW_GENERATION_MODEL = "claude-opus-4-7"
 
 
@@ -1064,3 +1073,139 @@ def test_proxied_request_translates_controls_for_new_generation_model(
     assert "thinking" not in plain_payload
     assert thinking_payload["thinking"] == {"type": "adaptive"}
     assert thinking_payload["max_tokens"] == 128000
+
+
+# ---------------------------------------------------------------------------
+# Claude Sonnet 4.5 (claude-sonnet-4-5-20250929) was retired on 2026-11-30;
+# https://platform.claude.com/docs/en/about-claude/model-deprecations
+# Blocks v1 to v4 no longer offer it. v1 to v3 default to Claude Sonnet 4.6,
+# the newest Sonnet they offer; v4 defaults to Claude Sonnet 5.
+
+_MANIFESTS_AND_EXACT_VERSIONS = [
+    ("v1", BlockManifestV1, EXACT_MODEL_VERSIONS_V1),
+    ("v2", BlockManifest, EXACT_MODEL_VERSIONS),
+    ("v3", BlockManifestV3, EXACT_MODEL_VERSIONS_V3),
+    ("v4", BlockManifestV4, EXACT_MODEL_VERSIONS_V4),
+]
+_EXPECTED_DEFAULT_MODEL = {
+    "v1": "claude-sonnet-4-6",
+    "v2": "claude-sonnet-4-6",
+    "v3": "claude-sonnet-4-6",
+    "v4": "claude-sonnet-5",
+}
+
+
+def _claude_specification(block_version: str) -> dict:
+    return {
+        "type": f"roboflow_core/anthropic_claude@{block_version}",
+        "name": "step_1",
+        "images": "$inputs.image",
+        "task_type": "unconstrained",
+        "prompt": "This is my prompt",
+        "api_key": "$inputs.anthropic_api_key",
+    }
+
+
+@pytest.mark.parametrize(
+    "block_version, manifest_class, exact_versions", _MANIFESTS_AND_EXACT_VERSIONS
+)
+def test_default_model_version_is_an_active_model(
+    block_version: str, manifest_class: Any, exact_versions: dict
+) -> None:
+    # when
+    result = manifest_class.model_validate(_claude_specification(block_version))
+
+    # then
+    expected_model = _EXPECTED_DEFAULT_MODEL[block_version]
+    assert result.model_version == expected_model
+    assert exact_versions[result.model_version] == expected_model
+
+
+@pytest.mark.parametrize(
+    "block_version, manifest_class, exact_versions", _MANIFESTS_AND_EXACT_VERSIONS
+)
+def test_retired_claude_sonnet_4_5_is_rejected(
+    block_version: str, manifest_class: Any, exact_versions: dict
+) -> None:
+    # given
+    specification = _claude_specification(block_version)
+    specification["model_version"] = "claude-sonnet-4-5"
+
+    # when
+    with pytest.raises(ValidationError):
+        _ = manifest_class.model_validate(specification)
+
+    # then
+    assert "claude-sonnet-4-5" not in exact_versions
+
+
+@pytest.mark.parametrize(
+    "alias",
+    [
+        "claude-3-5-sonnet",
+        "claude-3-5-sonnet-v2",
+        "claude-4-5-sonnet",
+        "claude-4-5-sonnet-v2",
+    ],
+)
+def test_v1_rejects_aliases_of_retired_claude_sonnet_4_5(alias: str) -> None:
+    # given
+    specification = _claude_specification("v1")
+    specification["model_version"] = alias
+
+    # when
+    with pytest.raises(ValidationError):
+        _ = BlockManifestV1.model_validate(specification)
+
+    # then
+    assert alias not in EXACT_MODEL_VERSIONS_V1
+
+
+@patch(
+    "roboflow_workflows.core_steps.models.foundation.anthropic_claude.v1.anthropic.Anthropic"
+)
+def test_v1_returns_text_when_thinking_block_comes_first(
+    mock_anthropic_class: Mock,
+) -> None:
+    # given
+    mock_client = _mock_streaming_client(mock_anthropic_class, text="answer")
+    mock_thinking_block = Mock()
+    mock_thinking_block.type = "thinking"
+    mock_result = mock_client.messages.create.return_value
+    mock_result.content = [mock_thinking_block] + mock_result.content
+
+    # when
+    result = execute_claude_request_v1(
+        system_prompt=None,
+        messages=[{"role": "user", "content": "Hello"}],
+        model_version="claude-fable-5",
+        max_tokens=100,
+        temperature=None,
+        api_key="test-key",
+    )
+
+    # then
+    assert result == "answer"
+    assert mock_client.messages.create.call_args.kwargs["model"] == "claude-fable-5"
+
+
+@patch(
+    "roboflow_workflows.core_steps.models.foundation.anthropic_claude.v1.anthropic.Anthropic"
+)
+def test_v1_raises_when_response_has_no_text_block(mock_anthropic_class: Mock) -> None:
+    # given
+    mock_client = _mock_streaming_client(mock_anthropic_class)
+    mock_thinking_block = Mock()
+    mock_thinking_block.type = "thinking"
+    mock_client.messages.create.return_value.content = [mock_thinking_block]
+
+    # when
+    with pytest.raises(ValueError):
+        _ = execute_claude_request_v1(
+            system_prompt=None,
+            messages=[{"role": "user", "content": "Hello"}],
+            model_version="claude-fable-5",
+            max_tokens=100,
+            temperature=None,
+            api_key="test-key",
+        )

@@ -23,7 +23,10 @@ from roboflow_workflows.core_steps.common.vlm_decoding.keypoint_detection import
     resolve_keypoint_skeletons,
 )
 from roboflow_workflows.core_steps.common.vlm_reference_examples import (
+    REFERENCE_SKELETONS_INTRO,
     SHARED_REFERENCE_PARTS_CACHE,
+    TARGET_IMAGE_INTRO,
+    TARGET_ONLY_RULE,
     ReferenceExample,
 )
 from roboflow_workflows.core_steps.loader import KINDS_SERIALIZERS
@@ -581,9 +584,9 @@ def _run_segmentation(model_version: str) -> dict:
     return execute.call_args.kwargs["gemini_prompts"][0]
 
 
-def test_carbon_is_second_listed_model() -> None:
-    assert GEMINI_MODELS[1]["id"] == "gemini-4-carbon"
-    assert MODEL_VERSION_IDS[1] == "gemini-4-carbon"
+def test_carbon_is_third_listed_model() -> None:
+    assert GEMINI_MODELS[2]["id"] == "gemini-4-carbon"
+    assert MODEL_VERSION_IDS[2] == "gemini-4-carbon"
     assert MODEL_VERSION_METADATA["gemini-4-carbon"]["name"] == "Gemini 4 Carbon"
 
 
@@ -591,6 +594,7 @@ def test_segmentation_models_are_gemini_4() -> None:
     assert SEGMENTATION_MODEL_IDS == {
         "gemini-4-argon",
         "gemini-4-carbon",
+        "gemini-4-helium",
         "gemini-4-hydrogen",
         "gemini-4-neon",
     }
@@ -692,9 +696,9 @@ def test_run_gemini_prompting_rejects_segmentation_for_other_model() -> None:
         _run_segmentation("gemini-3.8-flash")
 
 
-def test_hydrogen_is_first_listed_model() -> None:
-    assert GEMINI_MODELS[0]["id"] == "gemini-4-hydrogen"
-    assert MODEL_VERSION_IDS[0] == "gemini-4-hydrogen"
+def test_hydrogen_is_second_listed_model() -> None:
+    assert GEMINI_MODELS[1]["id"] == "gemini-4-hydrogen"
+    assert MODEL_VERSION_IDS[1] == "gemini-4-hydrogen"
     assert MODEL_VERSION_METADATA["gemini-4-hydrogen"]["name"] == "Gemini 4 Hydrogen"
 
 
@@ -748,6 +752,44 @@ def test_hydrogen_segmentation_prompt_accepts_model() -> None:
 
 def test_run_gemini_prompting_accepts_segmentation_for_hydrogen() -> None:
     payload = _run_segmentation("gemini-4-hydrogen")
+
+    assert "response_schema" in payload["generationConfig"]
+
+
+def test_helium_is_first_listed_model() -> None:
+    assert GEMINI_MODELS[0]["id"] == "gemini-4-helium"
+    assert MODEL_VERSION_IDS[0] == "gemini-4-helium"
+    assert MODEL_VERSION_METADATA["gemini-4-helium"]["name"] == "Gemini 4 Helium"
+
+
+@pytest.mark.parametrize("level", CARBON_THINKING_LEVELS)
+def test_helium_accepts_its_thinking_levels(level: str) -> None:
+    manifest = BlockManifest.model_validate(
+        _manifest_data("gemini-4-helium", thinking_level=level)
+    )
+
+    assert manifest.thinking_level == level
+
+
+def test_helium_rejects_minimal_thinking_level() -> None:
+    with pytest.raises(ValueError):
+        BlockManifest.model_validate(
+            _manifest_data("gemini-4-helium", thinking_level="minimal")
+        )
+
+
+def test_helium_does_not_support_native_code_execution() -> None:
+    assert "gemini-4-helium" not in MODELS_SUPPORTING_NATIVE_CODE_EXECUTION
+
+
+def test_helium_segmentation_manifest_and_request() -> None:
+    manifest = BlockManifest.model_validate(
+        _segmentation_manifest_data("gemini-4-helium")
+    )
+    outputs = {output.name: output.kind for output in manifest.get_actual_outputs()}
+    assert RLE_INSTANCE_SEGMENTATION_PREDICTION_KIND in outputs["predictions"]
+
+    payload = _run_segmentation("gemini-4-helium")
 
     assert "response_schema" in payload["generationConfig"]
 
@@ -1087,6 +1129,100 @@ def test_keypoint_detection_request_constrains_the_answer() -> None:
     keypoints = schema["properties"]["plate"]["items"]["properties"]["keypoints"]
     assert keypoints["required"] == ["TL", "TR", "BR", "BL"]
     assert "tools" not in payload
+
+
+def _keypoint_reference_example(keypoints: Optional[List[dict]] = None) -> dict:
+    example = _reference_example(box_class="plate")
+    example["annotations"][0]["keypoints"] = (
+        keypoints
+        if keypoints is not None
+        else [
+            {"class": "TL", "x": 30, "y": 40},
+            {"class": "TR", "x": 70, "y": 40},
+            {"class": "BR", "x": 70, "y": 60, "occluded": True},
+        ]
+    )
+    return example
+
+
+def test_keypoint_detection_manifest_checks_reference_keypoints_against_the_schema() -> (
+    None
+):
+    with pytest.raises(ValueError, match="'center' is not a keypoint of the skeleton"):
+        BlockManifest.model_validate(
+            _keypoint_manifest_data(
+                reference_examples=[
+                    _keypoint_reference_example([{"class": "center", "x": 50, "y": 50}])
+                ]
+            )
+        )
+
+
+def test_keypoint_detection_manifest_leaves_keypoint_names_to_a_schema_selector() -> (
+    None
+):
+    # when
+    manifest = BlockManifest.model_validate(
+        _keypoint_manifest_data(
+            keypoint_schema="$inputs.keypoint_schema",
+            reference_examples=[
+                _keypoint_reference_example([{"class": "center", "x": 50, "y": 50}])
+            ],
+        )
+    )
+
+    # then
+    keypoints = manifest.reference_examples[0].annotations[0].keypoints
+    assert keypoints[0].class_name == "center"
+
+
+def test_keypoint_detection_manifest_rejects_reference_boxes_without_keypoints() -> (
+    None
+):
+    with pytest.raises(ValueError, match="has no `keypoints`"):
+        BlockManifest.model_validate(
+            _keypoint_manifest_data(
+                reference_examples=[_reference_example(box_class="plate")]
+            )
+        )
+
+
+def test_keypoint_detection_request_sends_skeleton_references_before_the_target() -> (
+    None
+):
+    # when
+    payload = _run_keypoint_prompting(
+        reference_examples=[_keypoint_reference_example()]
+    )
+
+    # then
+    parts = payload["contents"]["parts"]
+    assert parts[0]["text"].startswith(REFERENCE_SKELETONS_INTRO)
+    assert parts[0]["text"].endswith(
+        'Keypoints of "plate" by number: 1 TL, 2 TR, 3 BR, 4 BL.'
+    )
+    assert parts[1] == {"text": "Reference image 1:"}
+    assert parts[2]["inline_data"]["mime_type"] == "image/jpeg"
+    assert parts[3] == {"text": TARGET_IMAGE_INTRO}
+    assert parts[4]["inline_data"]["mime_type"] == "image/jpeg"
+    assert parts[5]["text"].startswith(
+        "Find every instance of these classes in the target image"
+    )
+    assert parts[5]["text"].endswith(TARGET_ONLY_RULE)
+    assert len(parts) == 6
+
+
+def test_keypoint_detection_request_rejects_reference_keypoints_off_the_skeleton() -> (
+    None
+):
+    # given
+    keypoints = [{"class": "TL", "x": 30, "y": 40}, {"class": "TL", "x": 31, "y": 41}]
+
+    # when / then
+    with pytest.raises(ValueError, match="'TL' is given more times"):
+        _run_keypoint_prompting(
+            reference_examples=[_keypoint_reference_example(keypoints)]
+        )
 
 
 def test_keypoint_detection_request_rejects_code_execution() -> None:

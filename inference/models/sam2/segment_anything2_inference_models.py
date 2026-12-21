@@ -11,9 +11,9 @@ import torch
 from pycocotools import mask as mask_utils
 from torch.nn.attention import SDPBackend
 
+from inference.core.models.auto_model import AutoModel
 from inference.core.roboflow_api import get_extra_weights_provider_headers
 from inference.core.utils.postprocess import masks2multipoly
-from inference_models import AutoModel
 from inference_models.models.sam2.cache import (
     Sam2ImageEmbeddingsInMemoryCache,
     Sam2LowResolutionMasksInMemoryCache,
@@ -225,7 +225,9 @@ class InferenceModelsSAM2Adapter(Model):
         """
         loaded_image = self.preproc_image(image)
         if loaded_image is None:
-            raise ValueError("Image must be provided to handle this request.")
+            raise ModelInputError(
+                message="Image must be provided to handle this request."
+            )
         embeddings = self._model.embed_images(
             images=loaded_image, image_hashes=image_id, **kwargs
         )[0]

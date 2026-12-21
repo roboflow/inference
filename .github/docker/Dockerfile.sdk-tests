@@ -3,7 +3,8 @@ FROM python:${PYTHON_VERSION}-slim-bookworm AS base
 RUN apt-get update && apt-get install -y --no-install-recommends \
     make git libgl1 libglib2.0-0 libgomp1 \
     && rm -rf /var/lib/apt/lists/*
-RUN python -m pip install --no-cache-dir setuptools==83.0.0 wheel==0.45.1
+COPY .release/pypi/build-requirements.txt /build-requirements.txt
+RUN python -m pip install --no-cache-dir -r /build-requirements.txt
 WORKDIR /work
 
 # Install the SDK into a clean environment, without the CLI or test packages.
@@ -29,7 +30,14 @@ FROM sdk-tests AS sdk-e2e
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential cmake pkg-config \
     && rm -rf /var/lib/apt/lists/*
-RUN python -m pip install --no-cache-dir \
+# TEMPORARY (Python 3.14 rollout): requirements.cpu.txt pins an inference-models
+# release from PyPI, and no release there supports Python 3.14 yet. On Python
+# 3.14 build the wheel from this checkout and let pip find it, so the same pin
+# resolves locally. Remove the `if` once such a release is on PyPI.
+RUN if python -c 'import sys; sys.exit(sys.version_info[:2] != (3, 14))'; then \
+        make create_models_wheel && export PIP_FIND_LINKS=/work/dist; \
+    fi \
+    && python -m pip install --no-cache-dir \
     --extra-index-url https://download.pytorch.org/whl/cpu \
     -r requirements/_requirements.txt \
     -r requirements/requirements.cpu.txt \

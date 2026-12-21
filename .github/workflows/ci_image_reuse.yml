@@ -63,6 +63,7 @@ jobs:
       COINS_XAZ9I_API_KEY: ${{ secrets.COINS_XAZ9I_API_KEY }}
       MELEE_API_KEY: ${{ secrets.MELEE_API_KEY }}
       YOLONAS_TEST_API_KEY: ${{ secrets.YOLONAS_TEST_API_KEY }}
+      LOAD_TEST_PRODUCTION_API_KEY: ${{ secrets.LOAD_TEST_PRODUCTION_API_KEY }}
   gpu-tests:
     needs: gpu-image
     permissions:
@@ -85,6 +86,7 @@ jobs:
       COINS_XAZ9I_API_KEY: ${{ secrets.COINS_XAZ9I_API_KEY }}
       MELEE_API_KEY: ${{ secrets.MELEE_API_KEY }}
       YOLONAS_TEST_API_KEY: ${{ secrets.YOLONAS_TEST_API_KEY }}
+      LOAD_TEST_PRODUCTION_API_KEY: ${{ secrets.LOAD_TEST_PRODUCTION_API_KEY }}
   image-tests-complete:
     name: CPU and GPU image tests complete
     needs: [cpu-image, gpu-image, cpu-tests, gpu-tests]

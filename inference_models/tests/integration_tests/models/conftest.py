@@ -1,3 +1,4 @@
+import hashlib
 import os
 import zipfile
 from pathlib import Path
@@ -155,6 +156,7 @@ SNAKES_RFDETR_SEG_TORCH_STRETCH_URL = "https://storage.googleapis.com/roboflow-t
 SNAKES_RFDETR_SEG_ONNX_STATIC_BS_STRETCH_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/rfdetr-seg-onnx-static-bs-stretch.zip"
 SNAKES_RFDETR_SEG_TORCH_LETTERBOX_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/rfdetr-seg-torch-letterbox.zip"
 SNAKES_RFDETR_SEG_ONNX_STATIC_BS_LETTERBOX_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/rfdetr-seg-onnx-static-bs-letterbox.zip"
+FORKLIFTS_RFDETR_OBB_2XL_ONNX_STATIC_BS_LETTERBOX_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/forklifts-rfdetr-obb-2xl-onnx-static-bs-letterbox-1024.zip"
 SNAKES_RFDETR_SEG_TORCH_CENTER_CROP_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/rfdetr-seg-torch-center-crop.zip"
 SNAKES_RFDETR_SEG_ONNX_STATIC_BS_CENTER_CROP_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/rfdetr-seg-onnx-static-bs-center-crop.zip"
 SNAKES_RFDETR_SEG_TORCH_STATIC_CROP_STRETCH_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/rfdetr-seg-torch-static-crop-stretch.zip"
@@ -234,6 +236,7 @@ RFDETR_SEG_NANO_T4_TRT_PACKAGE_URL = "https://storage.googleapis.com/roboflow-te
 YOLOV8N_640_T4_TRT_PACKAGE_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/yolov8n-640-t4-trt.zip"
 COIN_COUNTING_TRT_PACKAGE_YOLO_V8_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/yolov8-coin-counting-trt-t4-package.zip"
 COIN_COUNTING_TRT_PACKAGE_RF_DETR_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/rfdetr-coin-counting-trt-t4-package.zip"
+FORKLIFTS_RFDETR_OBB_2XL_T4_TRT_PACKAGE_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/forklifts-rfdetr-obb-2xl-t4-trt.zip"
 COIN_COUNTING_TRT_PACKAGE_YOLO_NAS_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/yolo-nas-coin-counting-trt-t4-package.zip"
 COIN_COUNTING_TRT_PACKAGE_YOLO_26_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/yolo26-coin-counting-trt-t4-package.zip"
 
@@ -254,6 +257,9 @@ YOLOV10_TRT_PACKAGE_URL = "https://storage.googleapis.com/roboflow-tests-assets/
 SAM3_PACKAGE_URL = (
     "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/sam3.zip"
 )
+DINOV2_SMALL_EMBEDDING_ONNX_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/dinov2-small-embedding-onnx.zip"
+DINOV3_VITS16_EMBEDDING_ONNX_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/dinov3-vits16-embedding-onnx.zip"
+SIGLIP2_BASE_PATCH16_224_EMBEDDING_ONNX_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/siglip2-base-patch16-224-embedding-onnx.zip"
 
 
 @pytest.fixture(scope="module")
@@ -306,6 +312,30 @@ def _download_if_not_exists(file_path: str, url: str, lock_timeout: int = 180) -
                 for chunk in response.iter_content(chunk_size=8192):
                     if chunk:
                         f.write(chunk)
+
+
+@pytest.fixture(scope="module")
+def dinov2_small_embedding_onnx_package() -> str:
+    return download_model_package(
+        model_package_zip_url=DINOV2_SMALL_EMBEDDING_ONNX_URL,
+        package_name="dinov2-small-embedding-onnx",
+    )
+
+
+@pytest.fixture(scope="module")
+def dinov3_vits16_embedding_onnx_package() -> str:
+    return download_model_package(
+        model_package_zip_url=DINOV3_VITS16_EMBEDDING_ONNX_URL,
+        package_name="dinov3-vits16-embedding-onnx",
+    )
+
+
+@pytest.fixture(scope="module")
+def siglip2_base_patch16_224_embedding_onnx_package() -> str:
+    return download_model_package(
+        model_package_zip_url=SIGLIP2_BASE_PATCH16_224_EMBEDDING_ONNX_URL,
+        package_name="siglip2-base-patch16-224-embedding-onnx",
+    )
 
 
 @pytest.fixture(scope="module")
@@ -1379,6 +1409,14 @@ def snakes_rfdetr_seg_onnx_static_bs_letterbox_package() -> str:
 
 
 @pytest.fixture(scope="module")
+def forklifts_rfdetr_obb_onnx_static_bs_letterbox_package() -> str:
+    return download_model_package(
+        model_package_zip_url=FORKLIFTS_RFDETR_OBB_2XL_ONNX_STATIC_BS_LETTERBOX_URL,
+        package_name="forklifts-rfdetr-obb-2xl-onnx-static-bs-letterbox",
+    )
+
+
+@pytest.fixture(scope="module")
 def snakes_rfdetr_seg_torch_center_crop_package() -> str:
     return download_model_package(
         model_package_zip_url=SNAKES_RFDETR_SEG_TORCH_CENTER_CROP_URL,
@@ -1874,6 +1912,14 @@ def rfdetr_coin_counting_trt_package() -> str:
 
 
 @pytest.fixture(scope="module")
+def forklifts_rfdetr_obb_t4_trt_package() -> str:
+    return download_model_package(
+        model_package_zip_url=FORKLIFTS_RFDETR_OBB_2XL_T4_TRT_PACKAGE_URL,
+        package_name="forklifts-rfdetr-obb-2xl-t4-trt",
+    )
+
+
+@pytest.fixture(scope="module")
 def yolo_nas_coin_counting_trt_package() -> str:
     return download_model_package(
         model_package_zip_url=COIN_COUNTING_TRT_PACKAGE_YOLO_NAS_URL,
@@ -2013,6 +2059,53 @@ def pp_ocrv6_small_rec_onnx_package() -> str:
         model_package_zip_url=PP_OCRV6_SMALL_REC_PACKAGE_URL,
         package_name="pp-ocrv6-rec-small",
     )
+
+
+# Stock MIT-licensed FastPlateOCR release assets, pinned by SHA-256 and renamed to
+# the Roboflow package layout (weights.onnx + plate_config.yaml).
+FAST_PLATE_OCR_RELEASE_URL = (
+    "https://github.com/ankandrew/cnn-ocr-lp/releases/download/arg-plates"
+)
+FAST_PLATE_OCR_PLATE_CONFIG_SHA256 = (
+    "0335c74a305173bb6f393efed0fde03cadeaa0b649ed8e19f431016d8232d0a6"
+)
+FAST_PLATE_OCR_WEIGHTS_SHA256 = {
+    "xs": "8031afb5fdc6b4d80462c9d542f1284ebd2cfddf5dbacd62609848d7e2855f44",
+    "s": "384bbbd2cea3ef54761d3df70822ef3a349ee1a112aeafddbe0e3ba06bc6e47b",
+}
+
+
+def _fast_plate_ocr_onnx_package(size: str) -> str:
+    package_dir = Path(MODELS_DIR) / f"fast-plate-ocr-{size}-v2-global-onnx"
+    files = {
+        "weights.onnx": (
+            f"cct_{size}_v2_global.onnx",
+            FAST_PLATE_OCR_WEIGHTS_SHA256[size],
+        ),
+        "plate_config.yaml": (
+            f"cct_{size}_v2_global_plate_config.yaml",
+            FAST_PLATE_OCR_PLATE_CONFIG_SHA256,
+        ),
+    }
+    for file_name, (release_name, expected_digest) in files.items():
+        file_path = package_dir / file_name
+        _download_if_not_exists(
+            file_path=str(file_path),
+            url=f"{FAST_PLATE_OCR_RELEASE_URL}/{release_name}",
+        )
+        digest = hashlib.sha256(file_path.read_bytes()).hexdigest()
+        assert digest == expected_digest, f"Unexpected digest of {file_path}"
+    return str(package_dir)
+
+
+@pytest.fixture(scope="module")
+def fast_plate_ocr_xs_v2_global_onnx_package() -> str:
+    return _fast_plate_ocr_onnx_package(size="xs")
+
+
+@pytest.fixture(scope="module")
+def fast_plate_ocr_s_v2_global_onnx_package() -> str:
+    return _fast_plate_ocr_onnx_package(size="s")
 
 
 @pytest.fixture(autouse=True)
