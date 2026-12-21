@@ -1611,7 +1611,7 @@ def test_fixed_thinking_level_is_adapted_for_the_successor(
     }
 
 
-HELIUM_MODEL = "gemini-4-helium"
+HELIUM_MODEL = "gemini-helium"
 
 
 def test_helium_is_the_first_listed_model() -> None:
