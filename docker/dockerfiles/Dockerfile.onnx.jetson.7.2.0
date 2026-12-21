@@ -37,6 +37,8 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked,id=apt-cache-jp72-se
     echo "deb [signed-by=/usr/share/keyrings/nvidia-jetson.asc] https://repo.download.nvidia.com/jetson/common ${L4T_REPOSITORY} main" > /etc/apt/sources.list.d/nvidia-jetson.list && \
     echo "deb [signed-by=/usr/share/keyrings/nvidia-jetson.asc] https://repo.download.nvidia.com/jetson/som ${L4T_REPOSITORY} main" >> /etc/apt/sources.list.d/nvidia-jetson.list && \
     apt-get update -y && \
+    printf 'Package: src:tensorrt\nPin: version %s\nPin-Priority: 1001\n' "${TENSORRT_VERSION}" \
+        > /etc/apt/preferences.d/tensorrt && \
     apt-get install -y --no-install-recommends \
         ca-certificates \
         cuda-nvrtc-13-2 \
@@ -69,6 +71,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked,id=apt-cache-jp72-se
         tensorrt-libs=${TENSORRT_VERSION} && \
     dpkg --compare-versions "$(dpkg-query -W -f='${Version}' ca-certificates)" ge 20260816 && \
     rm -f \
+        /etc/apt/preferences.d/tensorrt \
         /etc/apt/sources.list.d/nvidia-jetson.list \
         /usr/share/keyrings/nvidia-jetson.asc
 
@@ -119,6 +122,8 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked,id=apt-cache-jp72-on
 
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked,id=apt-cache-jp72-onnx-builder-${TARGETARCH} \
     --mount=type=cache,target=/var/lib/apt,sharing=locked,id=apt-lib-jp72-onnx-builder-${TARGETARCH} \
+    printf 'Package: src:tensorrt\nPin: version %s\nPin-Priority: 1001\n' "${TENSORRT_VERSION}" \
+        > /etc/apt/preferences.d/tensorrt && \
     apt-get install -y --no-install-recommends \
     cuda-toolkit-13-2 \
     libcudnn9-cuda-13 \
