@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Fixed
+
+- YOLOv5 instance segmentation models on the ONNX backend run when the ONNX graph
+  has more than two outputs (exports that keep the raw detection-head outputs next
+  to the predictions and the mask prototypes). The first two outputs are used.
+  Before, every inference on such a model failed with
+  `ValueError: too many values to unpack (expected 2)`.
+
 ## `0.45.0`
 
 ### Added
