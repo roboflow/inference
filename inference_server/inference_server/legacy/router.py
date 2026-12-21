@@ -101,6 +101,8 @@ from inference_server.legacy.entities import (
     ObjectDetectionInferenceRequest,
     ObjectDetectionInferenceResponse,
     OCRInferenceResponse,
+    OrientedObjectDetectionInferenceRequest,
+    OrientedObjectDetectionInferenceResponse,
     OwlV2InferenceRequest,
     OwlV2TextInferenceRequest,
     PerceptionEncoderCompareRequest,
@@ -1048,6 +1050,34 @@ async def _embed_images(
     )
     response.time = time.perf_counter() - started
     pingback.record_inference(route.registry_id, inference_request, response)
+
+    return response
+
+
+@infer_router.post(
+    "/infer/oriented_object_detection",
+    response_model=Union[
+        OrientedObjectDetectionInferenceResponse,
+        List[OrientedObjectDetectionInferenceResponse],
+    ],
+    summary="Native oriented object detection",
+    response_model_exclude_none=True,
+)
+@with_legacy_errors
+@report_request_usage
+async def infer_oriented_objects(
+    request: Request,
+    inference_request: OrientedObjectDetectionInferenceRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
+    bridge: LegacyModelBridge = Depends(get_bridge),
+) -> Response:
+    response = await _run_cv_inference(
+        request,
+        inference_request,
+        bridge,
+        expected_task_types=("oriented-object-detection",),
+    )
 
     return response
 
