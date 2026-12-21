@@ -159,7 +159,7 @@ MODEL_ALIASES = {
 # we keep 2.5 unsupported.
 GEMINI_MODELS = [
     {
-        "id": "gemini-4-helium",
+        "id": "gemini-helium",
         "name": "Gemini 4 Helium",
         "thinking_levels": ["low", "medium", "high", "xhigh", "max"],
         "supports_native_code_execution": False,
@@ -259,7 +259,7 @@ GEMINI_MODELS = [
 SEGMENTATION_MODEL_IDS = {
     "gemini-4-argon",
     "gemini-4-carbon",
-    "gemini-4-helium",
+    "gemini-helium",
     "gemini-4-hydrogen",
     "gemini-4-neon",
 }
