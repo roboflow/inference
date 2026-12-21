@@ -1062,11 +1062,31 @@ _VLM_CLASSES_KEEPING_SPECIAL_TOKENS = frozenset(
 _IGNORED_OCR_OPTIONS = (("language_codes", ["en"]), ("quantize", False))
 
 
-def build_vlm_params(request: Any, *, model_class_name: Optional[str] = None) -> dict:
-    prompt = getattr(request, "prompt", None)
-    if not prompt and model_class_name in _VLM_CLASSES_REQUIRING_PROMPT:
+def build_vlm_params(
+    request: Any,
+    *,
+    model_class_name: Optional[str] = None,
+    default_prompt: Optional[str] = None,
+) -> dict:
+    """Build the parameters of a prompt model call from a request.
+
+    Args:
+        request: Request entity; its prompt and generation options are read.
+        model_class_name: Class name of the model, for per-family parameters.
+        default_prompt: Prompt used when the request carries none; without it a
+            request with no prompt gives ``None``, or a 400 for models that need
+            one.
+
+    Returns:
+        Parameters of the model call.
+
+    Raises:
+        LegacyHTTPError: If the model needs a prompt and there is none.
+    """
+    prompt = getattr(request, "prompt", None) or default_prompt
+    if prompt is None and model_class_name in _VLM_CLASSES_REQUIRING_PROMPT:
         raise LegacyHTTPError(400, f"{model_class_name} inference requires a prompt.")
-    params: dict = {"prompt": prompt or None}
+    params: dict = {"prompt": prompt}
     if model_class_name == FLORENCE2_MODEL_CLASS:
         params["task"] = prompt.split(">")[0] + ">"
     max_new_tokens = getattr(request, "max_new_tokens", None)
