@@ -7,12 +7,14 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 import torch
+from roboflow_workflows.core_steps.common.oriented import native_obb_from_inference
 from roboflow_workflows.prototypes.models_provider import (
     InferenceResultsDC,
     ModelsProvider,
 )
 
 from inference_models.errors import ModelInputError, ModelNotFoundError
+from inference_models.models.base.object_detection import OrientedDetections
 from inference_server.gateway import ModelManagerGateway
 from inference_server.legacy.bridge import (
     LegacyModelBridge,
@@ -89,6 +91,146 @@ def _od_bridge():
         class_id=np.array([0]),
     )
     return b
+
+
+def _oriented_bridge(bridge_class=FakeSyncBridge):
+    bridge = bridge_class()
+    bridge.routes["obb/1"] = Route(
+        model_id="obb/1",
+        registry_id="obb/1",
+        task_type="oriented-object-detection",
+        action="infer",
+        actions={"infer"},
+        class_names=["forklift", "scissor-lift"],
+    )
+    bridge.predictions[("obb/1", "infer")] = OrientedDetections(
+        obb=np.array(
+            [[4.0, 3.0, 2.5, 1.5, 0.25], [2.0, 1.0, 1.5, 0.5, -2.5]],
+            dtype=np.float32,
+        ),
+        class_id=np.array([1, 0], dtype=np.int32),
+        confidence=np.array([0.75, 0.5], dtype=np.float32),
+        heading=np.array([False, True]),
+        image_metadata={
+            "native_obb": True,
+            "class_heading": {"forklift": True, "scissor-lift": False},
+        },
+    )
+
+    return bridge
+
+
+def _oriented_images(shapes=((4, 6),)):
+    images = [
+        {"type": "numpy_object", "value": np.zeros((height, width, 3), dtype=np.uint8)}
+        for height, width in shapes
+    ]
+
+    return images
+
+
+def _without_detection_ids(predictions):
+    stripped = [
+        {key: value for key, value in prediction.items() if key != "detection_id"}
+        for prediction in predictions
+    ]
+
+    return stripped
+
+
+def test_run_oriented_object_detection_returns_native_dicts():
+    provider = GatewayModelsProvider(_oriented_bridge(), api_key="req-key")
+    provider.add_model("obb/1", "k")
+
+    out = provider.run_oriented_object_detection(
+        "obb/1", _oriented_images(((4, 6), (8, 10))), api_key="k"
+    )
+
+    assert len(out) == 2
+    assert out[0]["task_type"] == "oriented-object-detection"
+    assert out[0]["class_heading"] == {"forklift": True, "scissor-lift": False}
+    assert [answer["image"] for answer in out] == [
+        {"width": 6, "height": 4},
+        {"width": 10, "height": 8},
+    ]
+    assert _without_detection_ids(out[0]["predictions"]) == [
+        {
+            "obb": [4.0, 3.0, 2.5, 1.5, 0.25],
+            "confidence": 0.75,
+            "class": "scissor-lift",
+            "class_id": 1,
+            "heading": False,
+        },
+        {
+            "obb": [2.0, 1.0, 1.5, 0.5, -2.5],
+            "confidence": 0.5,
+            "class": "forklift",
+            "class_id": 0,
+            "heading": True,
+        },
+    ]
+
+
+def test_run_oriented_object_detection_resolves_the_model_with_the_call_key():
+    class RecordingBridge(FakeSyncBridge):
+        def resolve(self, model_id, api_key, **row):
+            self.calls.append(("resolve", model_id, api_key))
+            return super().resolve(model_id, api_key, **row)
+
+    bridge = _oriented_bridge(RecordingBridge)
+    provider = GatewayModelsProvider(bridge, api_key="req-key")
+
+    provider.run_oriented_object_detection(
+        "obb/1", _oriented_images(), api_key="call-key"
+    )
+
+    assert ("resolve", "obb/1", "call-key") in bridge.calls
+
+
+def test_run_oriented_object_detection_forwards_confidence_and_cap():
+    bridge = _oriented_bridge()
+    provider = GatewayModelsProvider(bridge, api_key="req-key")
+    provider.add_model("obb/1", "k")
+
+    provider.run_oriented_object_detection("obb/1", _oriented_images(), api_key="k")
+    provider.run_oriented_object_detection(
+        "obb/1",
+        _oriented_images(),
+        api_key="k",
+        confidence=0.3,
+        max_detections=7,
+    )
+
+    defaults, explicit = bridge.calls[0][2], bridge.calls[1][2]
+    assert (defaults["confidence"], defaults["max_detections"]) == (0.5, 300)
+    assert (explicit["confidence"], explicit["max_detections"]) == (0.3, 7)
+
+
+def test_run_oriented_object_detection_applies_the_class_filter():
+    provider = GatewayModelsProvider(_oriented_bridge(), api_key="req-key")
+    provider.add_model("obb/1", "k")
+
+    out = provider.run_oriented_object_detection(
+        "obb/1", _oriented_images(), api_key="k", class_filter=["forklift"]
+    )
+
+    assert [prediction["class"] for prediction in out[0]["predictions"]] == ["forklift"]
+
+
+def test_run_oriented_object_detection_answer_is_readable_by_the_block():
+    provider = GatewayModelsProvider(_oriented_bridge(), api_key="req-key")
+    provider.add_model("obb/1", "k")
+
+    out = provider.run_oriented_object_detection(
+        "obb/1", _oriented_images(), api_key="k"
+    )
+
+    detections = native_obb_from_inference(out[0])
+    assert len(detections) == 2
+    assert sorted(detections.data["class_name"].tolist()) == [
+        "forklift",
+        "scissor-lift",
+    ]
 
 
 def test_run_object_detection_returns_legacy_dicts():
