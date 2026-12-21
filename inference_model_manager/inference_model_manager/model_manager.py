@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import gc
 import logging
@@ -19,6 +20,7 @@ from inference_model_manager.dispatch import (
     invoke_action,
     resolve_action,
 )
+from inference_model_manager.errors import ModelNotLoadedError
 from inference_model_manager.marshalling import (
     model_supports_rle,
     sam3_text_scores_to_floats,
@@ -43,7 +45,25 @@ def _try_release_cuda_memory() -> None:
         logger.warning("CUDA cache release after unload failed", exc_info=True)
 
 
-def _memory_pressure_detected() -> bool:
+def _cuda_device_key(device: Optional[str]) -> Optional[str]:
+    if not device or not str(device).startswith("cuda"):
+        return None
+    device = str(device)
+    return device if ":" in device else "cuda:0"
+
+
+def _effective_device_key(device: Optional[str]) -> Optional[str]:
+    if not device:
+        try:
+            from inference_models.configuration import DEFAULT_DEVICE_STR
+
+            device = DEFAULT_DEVICE_STR
+        except Exception:
+            return None
+    return _cuda_device_key(device)
+
+
+def _memory_pressure_detected(device: Optional[str] = None) -> bool:
     threshold = cfg.INFERENCE_MEMORY_FREE_THRESHOLD
     if not threshold:
         return False
@@ -52,11 +72,11 @@ def _memory_pressure_detected() -> bool:
 
         if not torch.cuda.is_available():
             return False
-        free, total = torch.cuda.mem_get_info()
+        free, total = torch.cuda.mem_get_info(device)
         if free / total >= threshold:
             return False
         torch.cuda.empty_cache()
-        free, total = torch.cuda.mem_get_info()
+        free, total = torch.cuda.mem_get_info(device)
         return free / total < threshold
     except Exception:
         logger.warning("GPU memory pressure check failed", exc_info=True)
@@ -86,6 +106,8 @@ def _normalized_future(future: Future, action_name: Optional[str]) -> Future:
         if done.cancelled():
             normalized.cancel()
             return
+        if not normalized.set_running_or_notify_cancel():
+            return
         error = done.exception()
         if error is not None:
             normalized.set_exception(error)
@@ -101,9 +123,55 @@ def _retrieve_exception(future: "asyncio.Future") -> None:
         future.exception()
 
 
-def _release_inflight(semaphore: asyncio.Semaphore, task: "asyncio.Future") -> None:
-    semaphore.release()
-    _retrieve_exception(task)
+def _release_when_done(cleanup: contextlib.ExitStack, job: Future) -> None:
+    release = cleanup.pop_all()
+    job.add_done_callback(lambda _: release.close())
+
+
+def _release_after_submission(release: contextlib.ExitStack, submitted: Future) -> None:
+    if submitted.cancelled() or submitted.exception() is not None:
+        release.close()
+        return
+    submitted.result().add_done_callback(lambda _: release.close())
+
+
+def _release_permit(
+    loop: asyncio.AbstractEventLoop, semaphore: asyncio.Semaphore
+) -> None:
+    try:
+        running = asyncio.get_running_loop()
+    except RuntimeError:
+        running = None
+    if running is loop:
+        semaphore.release()
+    elif not loop.is_closed():
+        with contextlib.suppress(RuntimeError):
+            loop.call_soon_threadsafe(semaphore.release)
+
+
+_DRAIN_TIMEOUT_S = 30.0
+
+_INFLIGHT_FALLBACKS: Dict[str, Any] = {
+    "inflight_begin": lambda: None,
+    "inflight_end": lambda: None,
+    "inflight_count": 0,
+}
+
+
+def _inflight(backend: Any, name: str) -> Any:
+    return getattr(backend, name, _INFLIGHT_FALLBACKS[name])
+
+
+def _drain_inline(backend: Any) -> Future:
+    drained: Future = Future()
+    try:
+        backend.drain_and_unload(timeout_s=_DRAIN_TIMEOUT_S)
+    except Exception as error:
+        drained.set_exception(error)
+    else:
+        drained.set_result(None)
+
+    return drained
 
 
 def _serialize_remote_result(
@@ -166,6 +234,11 @@ def _reset_entry_point_backends_for_tests() -> None:
     global _ENTRY_POINT_BACKENDS_LOADED
     with _ENTRY_POINT_BACKENDS_LOCK:
         _ENTRY_POINT_BACKENDS_LOADED = False
+
+
+class ModelCapacityExhaustedError(RuntimeError):
+    """Raised when a load would exceed the model cap and every model that could
+    make room still has requests in flight."""
 
 
 class _BackendRegistry(MutableMapping[str, Backend]):
@@ -246,7 +319,12 @@ class ModelManager:
 
     Thread safety: all public methods are safe to call from multiple threads.
     The manager serializes load/unload operations internally. Inference calls
-    are concurrent (bounded by the GPU execution semaphore).
+    are concurrent. ``process_async()`` on direct backends is bounded by the
+    shared worker pool (``INFERENCE_DIRECT_MAX_WORKERS``) and by
+    ``INFERENCE_MAX_INFLIGHT_PER_MODEL`` when above 0. ``process()`` runs the
+    model of a direct backend on the caller's thread; for a
+    ``submit_request`` backend it submits the request and waits for the
+    result up to ``INFERENCE_PROCESS_TIMEOUT_S``.
     """
 
     def __init__(self) -> None:
@@ -254,12 +332,15 @@ class ModelManager:
         self._loaded_ts: Dict[str, float] = {}
         self._awaiting_first_request: Dict[str, int] = {}
         self._backends = _BackendRegistry(
-            self._loaded_ts, self._awaiting_first_request, self._lifecycle_lock
+            self._loaded_ts,
+            self._awaiting_first_request,
+            self._lifecycle_lock,
         )
         self.torchscript_state_global_lock = threading.Lock()
         # model_ids reserved by an in-progress load (built outside the lock)
         self._loading_ids: set[str] = set()
         self._pinned: set[str] = set()
+        self._pending_requests: Dict[str, Dict[object, float]] = {}
         self._stream_pipelines: Dict[str, "StreamPipelinedModel"] = {}
         # Set by shutdown() before draining — closes admission so nothing new
         # is queued while in-flight work finishes.
@@ -315,6 +396,8 @@ class ModelManager:
 
         Raises:
             ValueError: If model_id is already loaded.
+            ModelCapacityExhaustedError: If the model cap is reached and every
+                loaded model that is not pinned has requests in flight.
             RuntimeError: If loading fails (bad weights, OOM, download error).
         """
         self._check_open()
@@ -338,7 +421,11 @@ class ModelManager:
         )
 
         try:
-            self._evict_for_capacity(incoming=model_id)
+            requested_device = _effective_device_key(device)
+            self._evict_for_capacity(
+                incoming=model_id,
+                device=requested_device,
+            )
             b = self._create_backend(
                 model_id=load_target,
                 api_key=api_key,
@@ -350,6 +437,7 @@ class ModelManager:
                 batch_max_delay_ms=batch_max_delay_ms,
                 **kwargs,
             )
+            loaded_device = _cuda_device_key(str(b.device or ""))
             # Register model class in registry for action dispatch + serialization.
             from inference_model_manager.registry_defaults import (
                 lazy_register,
@@ -382,7 +470,11 @@ class ModelManager:
             b.device,
         )
 
-        self._evict_for_capacity(incoming=model_id)
+        self._evict_for_capacity(
+            incoming=model_id,
+            load_finished=True,
+            device=loaded_device,
+        )
 
     @property
     def executor(self) -> ThreadPoolExecutor:
@@ -439,7 +531,11 @@ class ModelManager:
         return None
 
     def unload(
-        self, model_id: str, *, drain: bool = False, drain_timeout_s: float = 30.0
+        self,
+        model_id: str,
+        *,
+        drain: bool = False,
+        drain_timeout_s: float = _DRAIN_TIMEOUT_S,
     ) -> None:
         """Unload a model, releasing all GPU and CPU resources.
 
@@ -451,7 +547,7 @@ class ModelManager:
         with self._lifecycle_lock:
             backend = self._backends.pop(model_id, None)
             if backend is None:
-                raise KeyError(f"Model '{model_id}' is not loaded")
+                raise ModelNotLoadedError(f"Model '{model_id}' is not loaded")
             self._pinned.discard(model_id)
             pipeline = self._stream_pipelines.pop(model_id, None)
 
@@ -474,33 +570,56 @@ class ModelManager:
         """Protect a loaded model from LRU eviction."""
         with self._lifecycle_lock:
             if model_id not in self._backends:
-                raise KeyError(f"Model '{model_id}' is not loaded")
+                raise ModelNotLoadedError(f"Model '{model_id}' is not loaded")
             self._pinned.add(model_id)
 
-    def _evict_for_capacity(self, incoming: str) -> None:
+    def _evict_for_capacity(
+        self,
+        incoming: str,
+        *,
+        load_finished: bool = False,
+        device: Optional[str] = None,
+    ) -> None:
         while True:
-            pressure = _memory_pressure_detected()
+            pressure = _memory_pressure_detected(device)
             popped = self._select_and_pop_victims(
-                incoming=incoming, pressure=pressure, count=3 if pressure else 1
+                incoming=incoming,
+                pressure=pressure,
+                count=3 if pressure else 1,
+                load_finished=load_finished,
+                device=device,
             )
             if popped is None:
                 return
             if not popped:
                 logger.warning(
-                    "Cannot make room for '%s' — every loaded model is pinned; "
-                    "proceeding beyond INFERENCE_MAX_ACTIVE_MODELS",
+                    "Cannot make room for '%s' — every other loaded model is "
+                    "pinned; proceeding without eviction",
                     incoming,
                 )
                 return
-            for victim, backend, pipeline in popped:
+            for victim, _, _ in popped:
                 logger.info(
                     "Evicting '%s' (LRU) to make room for '%s'", victim, incoming
                 )
-                try:
-                    backend.drain_and_unload(timeout_s=30.0)
-                except Exception:
+            if len(popped) == 1:
+                drained = [_drain_inline(popped[0][1])]
+            else:
+                with ThreadPoolExecutor(
+                    max_workers=len(popped), thread_name_prefix="mm-evict"
+                ) as drains:
+                    drained = [
+                        drains.submit(
+                            backend.drain_and_unload, timeout_s=_DRAIN_TIMEOUT_S
+                        )
+                        for _, backend, _ in popped
+                    ]
+            for (victim, _, pipeline), drain in zip(popped, drained):
+                if drain.exception() is not None:
                     logger.warning(
-                        "Draining '%s' during eviction failed", victim, exc_info=True
+                        "Draining '%s' during eviction failed",
+                        victim,
+                        exc_info=drain.exception(),
                     )
                 if pipeline is not None:
                     pipeline.shutdown_pipeline()
@@ -508,42 +627,119 @@ class ModelManager:
             gc.collect()
 
     def _select_and_pop_victims(
-        self, incoming: str, pressure: bool, count: int
+        self,
+        incoming: str,
+        pressure: bool,
+        count: int,
+        *,
+        load_finished: bool = False,
+        device: Optional[str] = None,
     ) -> Optional[List[Tuple[str, Backend, Optional["StreamPipelinedModel"]]]]:
         """Atomically decide whether eviction is needed and, if so, remove the
         victims from ``_backends`` in the same lock acquisition used to select
         them — so a concurrent ``pin()`` cannot land between selection and
-        removal, and capacity accounts for reservations still in
-        ``_loading_ids`` (the incoming model's own reservation included).
+        removal.
 
-        Returns None if nothing needs to be evicted this pass, otherwise the
-        list of (model_id, backend, stream pipeline or None) triples already
-        popped from ``_backends`` and ``_stream_pipelines`` (possibly empty,
-        if every remaining candidate is pinned).
+        Capacity counts loaded models plus one slot for ``incoming``, except
+        in the pass a load runs after registering its model
+        (``load_finished``). Other loads still in ``_loading_ids`` are not
+        counted, so concurrent loads never evict on each other's behalf; the
+        cap may be exceeded by the number of concurrent loads until each
+        load's post-registration pass trims back to it. Pinned models are
+        never chosen.
+
+        Models with direct-dispatch requests in flight (``inflight_count``,
+        0 when the backend does not report it), or with a pending
+        request younger than the unserved grace period, are busy; victims
+        come from the idle ones. Among idle models, those
+        still within their unserved grace period (with queued first requests,
+        and the newest unrequested one) are spared while another idle model
+        remains. Busy models are taken only under memory pressure with no
+        idle model left. Over the cap without pressure and with every
+        candidate busy, a load still in progress is refused.
+
+        Returns None if nothing needs to be evicted this pass, if the
+        pressured device holds no other model, pinned or not (and the cap is not exceeded), or if a
+        finished load of ``incoming`` cannot trim because every candidate
+        is busy, otherwise the list of (model_id, backend, stream pipeline or
+        None) triples already popped from ``_backends`` and
+        ``_stream_pipelines`` (empty if every other model is pinned).
+
+        Raises:
+            ModelCapacityExhaustedError: If ``incoming`` is still loading,
+                the cap is reached without memory pressure, and every
+                candidate is busy.
         """
         with self._lifecycle_lock:
             max_active = cfg.INFERENCE_MAX_ACTIVE_MODELS
-            total_reserved = len(self._backends) + len(self._loading_ids)
+            incoming_slots = 0 if load_finished else 1
+            total_reserved = len(self._backends) + incoming_slots
             over_capacity = max_active > 0 and total_reserved > max_active
             if not over_capacity and not pressure:
                 return None
-            candidates = sorted(
-                (
-                    max(
-                        getattr(b, "last_used_ts", None) or 0.0,
-                        self._loaded_ts.get(mid, 0.0),
-                    ),
-                    mid,
+
+            def _pool(only_device: Optional[str]):
+                return sorted(
+                    (
+                        max(
+                            getattr(b, "last_used_ts", None) or 0.0,
+                            self._loaded_ts.get(mid, 0.0),
+                        ),
+                        mid,
+                    )
+                    for mid, b in self._backends.items()
+                    if mid != incoming
+                    and mid not in self._pinned
+                    and (
+                        only_device is None
+                        or _cuda_device_key(getattr(b, "device", None)) == only_device
+                    )
                 )
-                for mid, b in self._backends.items()
-                if mid != incoming and mid not in self._pinned
-            )
+
+            pool = _pool(device if pressure else None)
+            if pressure and device is not None and not pool and over_capacity:
+                pressure = False
+                count = 1
+                pool = _pool(None)
+            elif (
+                pressure
+                and device is not None
+                and not pool
+                and not any(
+                    mid != incoming
+                    and _cuda_device_key(getattr(b, "device", None)) == device
+                    for mid, b in self._backends.items()
+                )
+            ):
+                return None
             now = time.monotonic()
+            busy = {
+                mid
+                for mid, started in self._pending_requests.items()
+                if any(
+                    now - ts < cfg.INFERENCE_UNSERVED_MODEL_GRACE_S
+                    for ts in started.values()
+                )
+            }
+            busy.update(
+                mid
+                for _, mid in pool
+                if _inflight(self._backends[mid], "inflight_count")
+            )
+            idle = [c for c in pool if c[1] not in busy]
+            if not idle and pool and not pressure:
+                if load_finished:
+                    return None
+                raise ModelCapacityExhaustedError(
+                    f"Cannot load '{incoming}': INFERENCE_MAX_ACTIVE_MODELS="
+                    f"{max_active} reached and every other loaded model that is "
+                    "not pinned has requests in flight"
+                )
+            idle_ids = {mid for _, mid in idle}
             awaiting = sorted(
                 (self._loaded_ts[mid], mid)
                 for mid in self._awaiting_first_request
-                if mid != incoming
-                and mid not in self._pinned
+                if mid in idle_ids
                 and now - self._loaded_ts[mid] < cfg.INFERENCE_UNSERVED_MODEL_GRACE_S
             )
             queued = {
@@ -551,7 +747,7 @@ class ModelManager:
             }
             unrequested = [mid for _, mid in awaiting if mid not in queued]
             spared = queued.union(unrequested[-1:])
-            candidates = [c for c in candidates if c[1] not in spared] or candidates
+            candidates = [c for c in idle if c[1] not in spared] or idle or pool
             popped: List[Tuple[str, Backend, Optional["StreamPipelinedModel"]]] = []
             for _, mid in candidates[:count]:
                 backend = self._backends.pop(mid, None)
@@ -590,13 +786,27 @@ class ModelManager:
             kwargs["mask_format"] = "rle"
         return kwargs, n_images
 
+    @contextlib.contextmanager
+    def _pending_request(self, model_id: str) -> Iterator[None]:
+        token = object()
+        with self._lifecycle_lock:
+            self._pending_requests.setdefault(model_id, {})[token] = time.monotonic()
+        try:
+            yield None
+        finally:
+            with self._lifecycle_lock:
+                started = self._pending_requests[model_id]
+                del started[token]
+                if not started:
+                    del self._pending_requests[model_id]
+
     def _admit(
         self, model_id: str, queued: bool = False
     ) -> Tuple[Backend, Optional["StreamPipelinedModel"]]:
         with self._lifecycle_lock:
             backend = self._backends.get(model_id)
             if backend is None:
-                raise KeyError(f"Model '{model_id}' is not loaded")
+                raise ModelNotLoadedError(f"Model '{model_id}' is not loaded")
             if not queued:
                 self._awaiting_first_request.pop(model_id, None)
             elif model_id in self._awaiting_first_request:
@@ -715,13 +925,17 @@ class ModelManager:
 
         if hasattr(backend, "submit_request"):
             raw_input = kwargs.pop("images", None)
-            result = self.submit(
-                model_id, action=action, raw_input=raw_input, **kwargs
-            ).result(timeout=cfg.INFERENCE_PROCESS_TIMEOUT_S)
+            future = self.submit(model_id, action=action, raw_input=raw_input, **kwargs)
+            result = future.result(timeout=cfg.INFERENCE_PROCESS_TIMEOUT_S)
             return _serialize_remote_result(backend, action, result, serialize)
 
+        model = backend.model
+        if model is None:
+            raise RuntimeError(
+                f"Backend '{model_id}' not accepting requests (state={backend.state})"
+            )
         # Resolve action (validates it exists, raises ValueError if not)
-        action_name, entry = resolve_action(backend.model, action)
+        action_name, entry = resolve_action(model, action)
         kwargs = apply_action_defaults(entry, kwargs)
 
         clock = [0.0]
@@ -734,19 +948,17 @@ class ModelManager:
                     kwargs, n_images = self._wire_marshal_inputs(backend, kwargs)
                 finally:
                     clock[0] += time.perf_counter() - decode_started
-                kwargs = with_decoded_color_format(backend.model, entry.method, kwargs)
+                kwargs = with_decoded_color_format(model, entry.method, kwargs)
 
             # Validate kwargs through registry (if entry exists)
-            kwargs = _get_registry().validate(backend.model, action_name, kwargs)
+            kwargs = _get_registry().validate(model, action_name, kwargs)
         except Exception:
             if measured:
                 timing["model_s"] = clock[0]
             raise
 
         t0 = time.monotonic()
-        _begin = getattr(backend, "inflight_begin", None)
-        if _begin is not None:
-            _begin()
+        _inflight(backend, "inflight_begin")()
         try:
             result = self._invoke(backend.model, pipeline, action, kwargs, clock)
             if wire_marshalling:
@@ -780,9 +992,7 @@ class ModelManager:
             backend.record_inference(t0, error=True)
             raise
         finally:
-            _end = getattr(backend, "inflight_end", None)
-            if _end is not None:
-                _end()
+            _inflight(backend, "inflight_end")()
         backend.record_inference(t0, error=False)
         if measured:
             timing["model_s"] = clock[0]
@@ -820,33 +1030,16 @@ class ModelManager:
         self._check_open()
         semaphore = self._inflight_semaphore(model_id)
         await semaphore.acquire()
-        executor_jobs: List[Future] = []
-        try:
-            task = asyncio.ensure_future(
-                self._process_async(
-                    model_id,
-                    action,
-                    serialize=serialize,
-                    wire_marshalling=wire_marshalling,
-                    timing=timing,
-                    executor_jobs=executor_jobs,
-                    **kwargs,
-                )
-            )
-        except BaseException:
-            semaphore.release()
-            raise
 
-        task.add_done_callback(lambda done: _release_inflight(semaphore, done))
-        try:
-            result = await asyncio.shield(task)
-        except asyncio.CancelledError:
-            # Future.cancel() fails once the job runs, so a running job keeps its permit
-            if executor_jobs and executor_jobs[0].cancel():
-                await asyncio.wait([task])
-            raise
-
-        return result
+        return await self._process_async(
+            model_id,
+            action,
+            serialize=serialize,
+            wire_marshalling=wire_marshalling,
+            timing=timing,
+            inflight_permit=semaphore,
+            **kwargs,
+        )
 
     def _inflight_semaphore(self, model_id: str) -> asyncio.Semaphore:
         loop = asyncio.get_running_loop()
@@ -869,37 +1062,56 @@ class ModelManager:
         serialize: bool = True,
         wire_marshalling: bool = False,
         timing: Optional[dict] = None,
-        executor_jobs: Optional[List[Future]] = None,
+        inflight_permit: Optional[asyncio.Semaphore] = None,
         **kwargs: Any,
     ) -> Any:
-        self._check_open()
         loop = asyncio.get_running_loop()
         context = contextvars.copy_context()
-        backend, _ = self._admit(model_id, queued=True)
-        try:
+        with contextlib.ExitStack() as cleanup:
+            if inflight_permit is not None:
+                cleanup.callback(_release_permit, loop, inflight_permit)
+            self._check_open()
+            cleanup.enter_context(self._pending_request(model_id))
+            backend, _ = self._admit(model_id, queued=True)
+            cleanup.callback(self._release_queued_claim, model_id, backend)
             if hasattr(backend, "submit_request"):
                 raw_input = kwargs.pop("images", None)
-                future = await loop.run_in_executor(
-                    self._executor,
+                submitted = self._executor.submit(
                     lambda: context.run(
                         self.submit,
                         model_id,
                         action=action,
                         raw_input=raw_input,
                         **kwargs,
-                    ),
+                    )
                 )
+                try:
+                    future = await asyncio.wrap_future(submitted)
+                except asyncio.CancelledError:
+                    release = cleanup.pop_all()
+                    submitted.add_done_callback(
+                        lambda done: _release_after_submission(release, done)
+                    )
+                    raise
                 waiter = asyncio.wrap_future(future)
                 waiter.add_done_callback(_retrieve_exception)
-                result = await asyncio.wait_for(
-                    asyncio.shield(waiter), timeout=cfg.INFERENCE_PROCESS_TIMEOUT_S
-                )
-                return await loop.run_in_executor(
-                    self._executor,
+                try:
+                    result = await asyncio.wait_for(
+                        asyncio.shield(waiter), timeout=cfg.INFERENCE_PROCESS_TIMEOUT_S
+                    )
+                except (asyncio.CancelledError, TimeoutError):
+                    _release_when_done(cleanup, future)
+                    raise
+                serialized = self._executor.submit(
                     lambda: context.run(
                         _serialize_remote_result, backend, action, result, serialize
-                    ),
+                    )
                 )
+                try:
+                    return await asyncio.wrap_future(serialized)
+                except asyncio.CancelledError:
+                    _release_when_done(cleanup, serialized)
+                    raise
             job = self._executor.submit(
                 lambda: context.run(
                     self.process,
@@ -911,14 +1123,10 @@ class ModelManager:
                     **kwargs,
                 )
             )
-            if executor_jobs is not None:
-                executor_jobs.append(job)
-
+            _release_when_done(cleanup, job)
             result = await asyncio.wrap_future(job)
 
             return result
-        finally:
-            self._release_queued_claim(model_id, backend)
 
     def submit(
         self,
@@ -961,19 +1169,18 @@ class ModelManager:
             return _normalized_future(future, action_name)
 
         # Direct backend: validate sync, run in thread pool, record stats.
-        if not backend.is_accepting:
+        model = backend.model
+        if model is None or not backend.is_accepting:
             raise RuntimeError(
                 f"Backend '{model_id}' not accepting requests (state={backend.state})"
             )
-        action_name, entry = resolve_action(backend.model, action)
+        action_name, entry = resolve_action(model, action)
         kwargs = apply_action_defaults(entry, kwargs)
-        kwargs = _get_registry().validate(backend.model, action_name, kwargs)
+        kwargs = _get_registry().validate(model, action_name, kwargs)
 
         def _run():
             t0 = time.monotonic()
-            _begin = getattr(backend, "inflight_begin", None)
-            if _begin is not None:
-                _begin()
+            _inflight(backend, "inflight_begin")()
             try:
                 result = _normalize_raw_result(
                     action_name, self._invoke(backend.model, pipeline, action, kwargs)
@@ -982,9 +1189,7 @@ class ModelManager:
                 backend.record_inference(t0, error=True)
                 raise
             finally:
-                _end = getattr(backend, "inflight_end", None)
-                if _end is not None:
-                    _end()
+                _inflight(backend, "inflight_end")()
             backend.record_inference(t0, error=False)
             return result
 
@@ -1138,6 +1343,10 @@ class ModelManager:
                 s["video_sampling"] = getattr(backend, "video_sampling", None)
             except Exception:
                 s["video_sampling"] = None
+            s["supports_confidence"] = getattr(backend, "supports_confidence", False)
+            s["supports_observed_duration"] = getattr(
+                backend, "supports_observed_duration", False
+            )
             try:
                 s["actions"] = self.get_supported_actions(model_id)
             except Exception:
@@ -1218,7 +1427,7 @@ class ModelManager:
         try:
             return self._backends[model_id]
         except KeyError:
-            raise KeyError(f"Model '{model_id}' is not loaded") from None
+            raise ModelNotLoadedError(f"Model '{model_id}' is not loaded") from None
 
     def __contains__(self, model_id: str) -> bool:
         return model_id in self._backends

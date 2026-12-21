@@ -109,7 +109,13 @@ def _lookup_request(
 ) -> tuple[Any, dict[str, Any], bool]:
     base_url = f"{API_BASE_URL}/"
     params = {"api_key": api_key, "nocache": "true"}
-    direct_request = (base_url, {"params": params}, False)
+    direct_kwargs: dict[str, Any] = {"params": params}
+    secret_headers = platform_http.internal_service_secret_headers(direct_to_api=True)
+    if secret_headers:
+        direct_kwargs["headers"] = secret_headers
+        # A redirect would carry the secret to whatever host it names.
+        direct_kwargs["allow_redirects"] = False
+    direct_request = (base_url, direct_kwargs, False)
     if not through_secure_gateway:
         return direct_request
 
@@ -167,6 +173,13 @@ async def _validate_uncached(
         session = _get_session()
         async with session.get(url, **request_kwargs) as resp:
             if resp.status >= 500 or resp.status == 429:
+                raise AuthBackendUnavailable(
+                    f"auth backend returned status {resp.status}"
+                )
+            redirects_off = request_kwargs.get("allow_redirects") is False
+            if redirects_off and 300 <= resp.status < 400:
+                # A 3xx is a backend problem, not a rejected key.
+                logger.warning("Auth validation got redirect status %s", resp.status)
                 raise AuthBackendUnavailable(
                     f"auth backend returned status {resp.status}"
                 )

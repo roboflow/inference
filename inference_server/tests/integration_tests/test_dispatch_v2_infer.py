@@ -10,6 +10,8 @@ import pytest
 import pytest_asyncio
 from fastapi import Request
 
+from inference_server.framework.model_stat import ModelStat
+
 _JPEG = bytes(
     [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46]
     + [0x00] * 12
@@ -55,8 +57,8 @@ async def client(app_with_fake_proxy):
 
 def _patch_stat(task_type: str, default_action: str = "infer"):
     return patch(
-        "inference_server.framework.dispatch.stat_model_while_checking_auth",
-        new=AsyncMock(return_value=(task_type, default_action)),
+        "inference_server.framework.dispatch.stat_model_details_while_checking_auth",
+        new=AsyncMock(return_value=ModelStat(task_type, default_action)),
     )
 
 
@@ -118,7 +120,7 @@ async def test_segmentation_admission_receives_the_effective_infer_inputs(
         _patch_stat("instance-segmentation"),
     ):
         response = await client.post(
-            "/v2/models/infer?model_id=acme/1&instance=one&device=cuda"
+            "/v2/models/infer?model_id=acme/1&device=cuda"
             "&confidence=0.2&max_detections=50",
             content=_JPEG,
             headers={"authorization": "Bearer k", "content-type": "image/jpeg"},
@@ -129,9 +131,8 @@ async def test_segmentation_admission_receives_the_effective_infer_inputs(
     params = {"confidence": 0.2, "max_detections": 50}
     proxy.ensure_loaded_for_request.assert_awaited_once_with(
         "acme/1",
-        "one",
-        "k",
-        "cuda",
+        api_key="k",
+        device="cuda",
         images=[_JPEG],
         params=params,
     )
@@ -151,7 +152,7 @@ async def test_segmentation_gateway_without_admission_keeps_existing_load_call(
             headers={"authorization": "Bearer k", "content-type": "image/jpeg"},
         )
 
-    proxy.ensure_loaded.assert_awaited_once_with("acme/1", "", "k", "")
+    proxy.ensure_loaded.assert_awaited_once_with("acme/1", api_key="k", device="")
     assert response.json()["error_code"] == "LOAD_FAILED"
 
 
@@ -362,7 +363,7 @@ async def test_unregistered_model_type_returns_501(client, app_with_fake_proxy):
 @pytest.mark.asyncio
 async def test_unauthorized_returns_401(client, app_with_fake_proxy):
     with patch(
-        "inference_server.framework.dispatch.stat_model_while_checking_auth",
+        "inference_server.framework.dispatch.stat_model_details_while_checking_auth",
         new=AsyncMock(side_effect=PermissionError("bad key")),
     ):
         resp = await client.post(
@@ -431,7 +432,7 @@ async def test_loaded_model_is_refused_to_a_key_without_access(
 @pytest.mark.asyncio
 async def test_model_not_found_returns_404(client, app_with_fake_proxy):
     with patch(
-        "inference_server.framework.dispatch.stat_model_while_checking_auth",
+        "inference_server.framework.dispatch.stat_model_details_while_checking_auth",
         new=AsyncMock(side_effect=LookupError("no model")),
     ):
         resp = await client.post(
@@ -501,13 +502,24 @@ async def test_interface_returns_proxy_data_when_model_loaded(
         "model_id": "acme/1",
         "actions": {"infer": {"params": {}}},
     }
-    resp = await client.get(
-        "/v2/models/interface?model_id=acme/1",
-        headers={"authorization": "Bearer k"},
-    )
+    with patch(
+        "inference_server.routers.v2_models.stat_model_details_while_checking_auth",
+        new=AsyncMock(return_value=ModelStat("object-detection", "infer")),
+    ):
+        resp = await client.get(
+            "/v2/models/interface?model_id=acme/1",
+            headers={"authorization": "Bearer k"},
+        )
     assert resp.status_code == 200
     body = resp.json()
-    assert body["actions"] == {"infer": {"params": {}}}
+    detections = {"type": "roboflow-object-detection-compact-v1"}
+    assert body["actions"] == {
+        "infer": {
+            "params": {},
+            "response_type": detections["type"],
+            "output_schema": detections,
+        }
+    }
 
 
 @pytest.mark.asyncio
@@ -517,8 +529,8 @@ async def test_interface_falls_back_to_registry_when_model_unloaded(
     _, proxy = app_with_fake_proxy
     proxy.interface.side_effect = RuntimeError("not loaded")
     with patch(
-        "inference_server.routers.v2_models.stat_model_while_checking_auth",
-        new=AsyncMock(return_value=("object-detection", "infer")),
+        "inference_server.routers.v2_models.stat_model_details_while_checking_auth",
+        new=AsyncMock(return_value=ModelStat("object-detection", "infer")),
     ):
         resp = await client.get(
             "/v2/models/interface?model_id=acme/1",
@@ -539,8 +551,8 @@ async def test_interface_falls_back_to_registry_lists_all_vlm_actions(
     _, proxy = app_with_fake_proxy
     proxy.interface.side_effect = RuntimeError("not loaded")
     with patch(
-        "inference_server.routers.v2_models.stat_model_while_checking_auth",
-        new=AsyncMock(return_value=("vlm", "prompt")),
+        "inference_server.routers.v2_models.stat_model_details_while_checking_auth",
+        new=AsyncMock(return_value=ModelStat("vlm", "prompt")),
     ):
         resp = await client.get(
             "/v2/models/interface?model_id=acme/1",
@@ -561,7 +573,7 @@ async def test_interface_unauthorized_in_registry_path_returns_401(
     _, proxy = app_with_fake_proxy
     proxy.interface.side_effect = RuntimeError("not loaded")
     with patch(
-        "inference_server.routers.v2_models.stat_model_while_checking_auth",
+        "inference_server.routers.v2_models.stat_model_details_while_checking_auth",
         new=AsyncMock(side_effect=PermissionError("bad key")),
     ):
         resp = await client.get(
@@ -578,7 +590,7 @@ async def test_interface_unloaded_unknown_taskType_returns_404(
     _, proxy = app_with_fake_proxy
     proxy.interface.side_effect = RuntimeError("not loaded")
     with patch(
-        "inference_server.routers.v2_models.stat_model_while_checking_auth",
+        "inference_server.routers.v2_models.stat_model_details_while_checking_auth",
         new=AsyncMock(side_effect=LookupError("no such model")),
     ):
         resp = await client.get(

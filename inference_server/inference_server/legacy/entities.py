@@ -1,5 +1,6 @@
 import base64
-from typing import Any, ClassVar, Dict, List, Literal, Optional, Union
+import math
+from typing import Annotated, Any, ClassVar, Dict, List, Literal, Optional, Union
 from uuid import uuid4
 
 from pydantic import (
@@ -7,6 +8,7 @@ from pydantic import (
     ConfigDict,
     Field,
     SerializerFunctionWrapHandler,
+    StrictBool,
     field_serializer,
     field_validator,
     model_serializer,
@@ -406,6 +408,9 @@ class ActionRecognitionInferenceRequest(BaseRequest):
     Attributes:
         model_id (str): The model to classify with.
         video (InferenceRequestVideo): The clip to classify.
+        confidence: Threshold for scored predictions before merging windows.
+        include_candidates (bool): Return the unmerged scored candidates the
+            threshold was applied to.
         class_filter (Optional[List[str]]): The subset of a fine-tuned
             model's classes to report. A zero-shot model answers in its own
             words and ignores this.
@@ -416,6 +421,21 @@ class ActionRecognitionInferenceRequest(BaseRequest):
         description="The model to classify with",
     )
     video: InferenceRequestVideo
+    confidence: Optional[
+        Union[Annotated[float, Field(ge=0, le=1)], Literal["best", "default"]]
+    ] = Field(
+        default=None,
+        examples=[0.5, "best", "default"],
+        description=(
+            "Confidence threshold for scored spans before merging. Pass a number "
+            'from 0 to 1, "best" for model-evaluation thresholds, or "default" '
+            "for the model's built-in threshold."
+        ),
+    )
+    include_candidates: bool = Field(
+        default=False,
+        description="Return unmerged scored candidates for threshold evaluation",
+    )
     class_filter: Optional[List[str]] = Field(
         None,
         examples=[["entering", "leaving"]],
@@ -582,6 +602,15 @@ class InstanceSegmentationInferenceRequest(ObjectDetectionInferenceRequest):
         examples=[0.5],
         description="The amount to tradeoff between 0='fast' and 1='accurate'",
     )
+    allow_reduced_mask_resolution: bool = Field(
+        default=False,
+        examples=[True],
+        description="Opt into mask_decode_mode and tradeoff_factor. Without this flag, "
+        "masks stay at image resolution. With it, boxes, polygon points and RLE masks "
+        "all use the selected mask grid, reported in image. original_image retains "
+        "the input dimensions and mask_metadata maps output coordinates back to the "
+        "input.",
+    )
     response_mask_format: Literal["polygon", "rle"] = Field(
         default="polygon",
         examples=["rle"],
@@ -678,15 +707,20 @@ class ClassificationInferenceRequest(CVInferenceRequest):
 
 
 class ImageEmbeddingRequest(CVInferenceRequest):
-    """Raw features or logits from an existing ResNet, ConvNeXt, ViT or DINOv3 classifier."""
+    """Raw features or logits from a ResNet, ConvNeXt, ViT or DINOv3 classifier, or raw
+    features from a pretrained embedding model."""
 
     model_id: str = Field(
-        min_length=1, description="Classification model ID or pretrained alias"
+        min_length=1,
+        description="Classification model ID, pretrained classifier alias, or "
+        "pretrained embedding model ID such as `dinov3/vits16`",
     )
     model_type: Literal["classification"] = "classification"
     output_type: Literal["feature_vector", "logits"] = Field(
         default="feature_vector",
-        description="Feature Vector: input to the final linear layer. Logits: its output before Softmax or Sigmoid.",
+        description="Feature Vector: input to a classifier's final linear layer, or the "
+        "image embedding of a pretrained embedding model. Logits: a classifier's final "
+        "layer output before Softmax or Sigmoid; pretrained embedding models have none.",
     )
 
     @field_validator("image")
@@ -807,6 +841,16 @@ class Sam3_3D_Objects_InferenceRequest(BaseRequest):
         if value is not None:
             return value
         return "sam3-3d-objects"
+
+
+class OwlV2TextInferenceRequest(DynamicClassBaseInferenceRequest):
+    """Detect the supplied text queries with pretrained or uploaded OWLv2 weights."""
+
+    model_id: str = Field(min_length=1, pattern=r"^[A-Za-z0-9_-]+/[A-Za-z0-9_-]+$")
+    text: List[Annotated[str, Field(max_length=1024)]] = Field(
+        min_length=1, max_length=configuration.OWLV2_MAX_TEXT_PROMPTS
+    )
+    confidence: float = Field(default=0.1, ge=0, le=1)
 
 
 class OwlV2InferenceRequest(BaseRequest):
@@ -1621,6 +1665,49 @@ class ObjectDetectionInferenceResponse(CvInferenceResponse, WithVisualizationRes
     predictions: List[ObjectDetectionPrediction]
 
 
+class OrientedObjectDetectionPrediction(BaseModel):
+    """Native rectangle/front tuple, expressed in original-image pixels and CW radians."""
+
+    obb: List[float] = Field(
+        min_length=5,
+        max_length=5,
+        description="Ordered cx, cy, width, height, clockwise angle; sides remain ordered.",
+    )
+    confidence: float = Field(ge=0, le=1, description="Sigmoid class confidence.")
+    class_name: str = Field(alias="class", description="Frozen class name.")
+    class_id: int = Field(description="Native dataset category identifier.")
+    heading: StrictBool = Field(description="Whether this class has a semantic front.")
+    detection_id: str = Field(
+        description="Stable query/category identity within an input result."
+    )
+    parent_id: Optional[str] = Field(
+        default=None, description="Input image region identity."
+    )
+
+    @field_validator("obb")
+    @classmethod
+    def _check_obb(cls, value):
+        if not all(math.isfinite(v) for v in value) or value[2] <= 0 or value[3] <= 0:
+            raise ValueError("OBB requires finite geometry and positive ordered sides")
+        return value
+
+
+class OrientedObjectDetectionInferenceResponse(
+    CvInferenceResponse, WithVisualizationResponse
+):
+    """Native task response; AABB geometry is never substituted for an OBB."""
+
+    predictions: List[OrientedObjectDetectionPrediction] = Field(
+        description="Native oriented detections."
+    )
+    task_type: Literal["oriented-object-detection"] = Field(
+        default="oriented-object-detection", description="Native task identity."
+    )
+    class_heading: Dict[str, bool] = Field(
+        description="Frozen class heading capabilities."
+    )
+
+
 class Keypoint(Point):
     confidence: float = Field(
         description="Model confidence regarding keypoint visibility."
@@ -1672,6 +1759,14 @@ class ClassificationInferenceResponse(CvInferenceResponse, WithVisualizationResp
     )
 
 
+class AnomalyMapPayload(BaseModel):
+    shape: List[int] = Field(description="Height and width of the anomaly map")
+    dtype: Literal["float32"] = Field(description="Element type of the encoded data")
+    data: str = Field(
+        description="Base64 of the row-major little-endian float32 bytes of the map"
+    )
+
+
 class AnomalyDetectionResponse(ClassificationInferenceResponse):
     """Classification response of an anomaly detection model.
 
@@ -1680,7 +1775,7 @@ class AnomalyDetectionResponse(ClassificationInferenceResponse):
         anomaly_threshold (float): Decision threshold fitted on validation images.
         anomaly_scale (float): Calibration scale of the anomalous confidence.
         is_anomalous (bool): Whether the anomalous confidence reached the request confidence.
-        anomaly_map (Optional[List[List[float]]]): Raw local anomaly evidence in original image coordinates.
+        anomaly_map (Optional[AnomalyMapPayload]): Raw local anomaly evidence at the network input resolution, base64-encoded float32.
     """
 
     anomaly_score: float = Field(
@@ -1696,9 +1791,9 @@ class AnomalyDetectionResponse(ClassificationInferenceResponse):
     is_anomalous: bool = Field(
         description="Whether the anomalous confidence reached the request confidence"
     )
-    anomaly_map: Optional[List[List[float]]] = Field(
+    anomaly_map: Optional[AnomalyMapPayload] = Field(
         default=None,
-        description="Raw local anomaly evidence in original image coordinates",
+        description="Raw local anomaly evidence at the network input resolution",
     )
 
 
@@ -1816,6 +1911,10 @@ class ActionRecognitionInferenceResponse(InferenceResponse):
         source_fps (float): Frames per second of the clip.
         frame_count (int): Frames the clip holds.
         windows_classified (int): Model calls the clip was cut into.
+        span_semantics (Literal["instances", "class_union"]): Whether the
+            timeline holds separate instances or one union of ranges per class.
+        candidates (Optional[List[ActionRecognitionPrediction]]): Unmerged
+            scored candidates, present when the request asked for them.
     """
 
     timeline: List[ActionRecognitionPrediction] = Field(
@@ -1824,6 +1923,17 @@ class ActionRecognitionInferenceResponse(InferenceResponse):
     source_fps: float = Field(description="Frames per second of the clip")
     frame_count: int = Field(description="Frames the clip holds")
     windows_classified: int = Field(description="Model calls the clip was cut into")
+    span_semantics: Literal["instances", "class_union"] = Field(
+        default="instances",
+        description=(
+            "Whether the timeline holds separate instances or one union of "
+            "ranges per class"
+        ),
+    )
+    candidates: Optional[List[ActionRecognitionPrediction]] = Field(
+        default=None,
+        description="Unmerged scored candidates, present when the request asked for them",
+    )
 
 
 class ClipEmbeddingResponse(InferenceResponse):
@@ -1848,16 +1958,20 @@ class EmbeddingInfo(BaseModel):
     """Describe the model and representation defining an embedding space."""
 
     model_id: str = Field(
-        description="Resolved classification model ID used to produce the vectors.",
-        examples=["my-classifier/1"],
+        description="Resolved model ID used to produce the vectors: a classifier version or a pretrained embedding model.",
+        examples=["my-classifier/1", "dinov3/vits16"],
     )
     feature_definition: str = Field(
         description="Versioned definition of the feature or logit extraction boundary.",
-        examples=["classifier-linear-input@v1", "classifier-linear-output@v1"],
+        examples=[
+            "classifier-linear-input@v1",
+            "classifier-linear-output@v1",
+            "dinov3-cls-token@v1",
+        ],
     )
     output_type: Literal["feature_vector", "logits"] = Field(
         default="feature_vector",
-        description="Whether vectors contain features before the final linear layer or logits before Softmax/Sigmoid.",
+        description="Whether vectors contain features (a classifier's input to its final linear layer, or a pretrained model's embedding) or a classifier's logits before Softmax/Sigmoid.",
         examples=["feature_vector", "logits"],
     )
     dimension: int = Field(
@@ -1870,7 +1984,7 @@ class EmbeddingInfo(BaseModel):
         examples=["none"],
     )
     preprocessing: Dict[str, Any] = Field(
-        description="Model preprocessing configuration and request overrides used for these vectors.",
+        description="Model preprocessing configuration and the request overrides that change these vectors: all of them for classifiers, auto-orient only for pretrained models and CLIP.",
         examples=[{"overrides": {"disable_preproc_grayscale": False}}],
     )
     space_id: str = Field(
@@ -1879,7 +1993,7 @@ class EmbeddingInfo(BaseModel):
     )
     backend: str = Field(
         description="Model implementation or execution backend that produced the vectors.",
-        examples=["ResNetForClassificationOnnx"],
+        examples=["ResNetForClassificationOnnx", "PretrainedImageEmbeddingOnnx"],
     )
     precision: str = Field(
         description="Model output dtype before conversion to JSON floating-point values.",

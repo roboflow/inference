@@ -23,6 +23,12 @@ ONNXRUNTIME_EXECUTION_PROVIDERS = parse_comma_separated_values(
     .strip("[")
     .strip("]")
 )
+ONNXRUNTIME_INTRA_OP_NUM_THREADS = get_integer_from_env(
+    variable_name="ONNXRUNTIME_INTRA_OP_NUM_THREADS", default=0
+)
+ONNXRUNTIME_ALLOW_SPINNING = get_boolean_from_env(
+    variable_name="ONNXRUNTIME_ALLOW_SPINNING", default=True
+)
 DISABLED_INFERENCE_MODELS_BACKENDS = set(
     parse_comma_separated_values(
         values=os.getenv("DISABLED_INFERENCE_MODELS_BACKENDS", "")
@@ -521,6 +527,10 @@ INFERENCE_MODELS_RFDETR_TRITON_PREPROC_MAX_SOURCE_PIXELS = get_integer_from_env(
 INFERENCE_MODELS_RFDETR_TRITON_PREPROC_MAX_SOURCE_DIMENSION = get_integer_from_env(
     variable_name="INFERENCE_MODELS_RFDETR_TRITON_PREPROC_MAX_SOURCE_DIMENSION",
     default=8192,
+)
+INFERENCE_MODELS_RFDETR_TRITON_PREPROC_MAX_SOURCE_SHAPES = get_integer_from_env(
+    variable_name="INFERENCE_MODELS_RFDETR_TRITON_PREPROC_MAX_SOURCE_SHAPES",
+    default=4,
 )
 INFERENCE_MODELS_RFDETR_DEFAULT_KEY_POINTS_THRESHOLD = get_float_from_env(
     variable_name="INFERENCE_MODELS_DETR_DEFAULT_KEY_POINTS_THRESHOLD",

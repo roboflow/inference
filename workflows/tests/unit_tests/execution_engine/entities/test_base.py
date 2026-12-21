@@ -717,6 +717,97 @@ def test_workflow_image_video_metadata_preservation() -> None:
     assert result is metadata
 
 
+def test_workflow_image_has_video_metadata_only_when_metadata_is_provided() -> None:
+    # given
+    metadata = VideoMetadata(
+        video_identifier="parent",
+        frame_number=7,
+        frame_timestamp=datetime.now(),
+        fps=40,
+    )
+    image_with_metadata = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="parent"),
+        numpy_image=np.zeros((192, 168, 3), dtype=np.uint8),
+        video_metadata=metadata,
+    )
+    image_without_metadata = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="parent"),
+        numpy_image=np.zeros((192, 168, 3), dtype=np.uint8),
+    )
+
+    # when
+    _ = image_without_metadata.video_metadata
+
+    # then
+    assert image_with_metadata.has_video_metadata() is True
+    assert (
+        image_without_metadata.has_video_metadata() is False
+    ), "Expected placeholder video metadata not to count as real metadata"
+
+
+def test_workflow_image_has_video_metadata_when_metadata_is_set() -> None:
+    # given
+    metadata = VideoMetadata(
+        video_identifier="parent",
+        frame_number=0,
+        frame_timestamp=datetime.now(),
+        fps=40,
+        comes_from_video_file=None,
+    )
+    image = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="parent"),
+        numpy_image=np.zeros((192, 168, 3), dtype=np.uint8),
+        video_metadata=metadata,
+    )
+
+    # when
+    result = image.has_video_metadata()
+
+    # then
+    assert result is True
+    assert image.video_metadata is metadata
+
+
+def test_workflow_image_has_video_metadata_when_metadata_is_unset() -> None:
+    # given
+    image = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="parent"),
+        numpy_image=np.zeros((192, 168, 3), dtype=np.uint8),
+    )
+
+    # when
+    result = image.has_video_metadata()
+
+    # then
+    assert result is False
+
+
+def test_workflow_image_has_video_metadata_does_not_synthesise_default() -> None:
+    # given
+    image = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="parent"),
+        numpy_image=np.zeros((192, 168, 3), dtype=np.uint8),
+    )
+
+    # when
+    result = image.has_video_metadata()
+
+    # then
+    assert result is False
+    assert image._video_metadata is None
+    assert image._parent_metadata.origin_coordinates is None
+
+    # when
+    synthesised = image.video_metadata
+    after_synthesis = image.has_video_metadata()
+
+    # then
+    assert synthesised.video_identifier == "parent"
+    assert image._parent_metadata.origin_coordinates is not None
+    assert after_synthesis is False
+    assert image._video_metadata is None
+
+
 def test_workflow_image_replace_image_operation() -> None:
     # given
     metadata = VideoMetadata(
@@ -1537,6 +1628,137 @@ def test_workflow_image_data_shape_read_fallback_materializes_per_flag() -> None
         assert image._tensor_image is None, "numpy mode must not build the tensor"
 
 
+def test_get_height_and_width_of_numpy_image_does_not_build_tensor() -> None:
+    # given
+    image = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="parent"),
+        numpy_image=np.zeros((7, 11, 3), dtype=np.uint8),
+    )
+
+    # when
+    result = image.get_height_and_width()
+
+    # then
+    assert result == (7, 11)
+    assert result == image.numpy_image.shape[:2]
+    assert image._tensor_image is None
+
+
+def test_get_height_and_width_of_single_channel_numpy_image() -> None:
+    # given
+    image = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="parent"),
+        numpy_image=np.zeros((7, 11), dtype=np.uint8),
+    )
+
+    # when
+    result = image.get_height_and_width()
+
+    # then
+    assert result == (7, 11)
+    assert image._tensor_image is None
+
+
+@pytest.mark.parametrize(
+    "tensor_shape", [(3, 7, 11), (1, 7, 11)], ids=["color", "single_channel"]
+)
+def test_get_height_and_width_of_tensor_image_does_not_materialise_numpy(
+    tensor_shape: tuple,
+) -> None:
+    # given
+    image = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="parent"),
+        tensor_image=torch.zeros(tensor_shape, dtype=torch.uint8),
+    )
+
+    # when
+    result = image.get_height_and_width()
+
+    # then
+    assert result == (7, 11)
+    assert all(type(value) is int for value in result)
+    assert image._numpy_image is None, "reading the size must not copy pixels to host"
+    assert image._base64_image is None
+    assert result == image.numpy_image.shape[:2]
+
+
+def test_get_height_and_width_when_both_representations_are_cached() -> None:
+    # given
+    image = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="parent"),
+        tensor_image=torch.zeros((3, 7, 11), dtype=torch.uint8),
+    )
+    numpy_image = image.numpy_image
+
+    # when
+    result = image.get_height_and_width()
+
+    # then
+    assert result == (7, 11)
+    assert image._numpy_image is numpy_image
+    assert image._tensor_image is not None
+
+
+def test_get_height_and_width_of_base64_image_decodes_through_numpy() -> None:
+    # given - a base64-born image with no in-memory representation yet
+    encoded = base64.b64encode(
+        cv2.imencode(".png", np.zeros((7, 11, 3), dtype=np.uint8))[1]
+    ).decode("ascii")
+    image = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="parent"),
+        base64_image=encoded,
+    )
+
+    # when
+    result = image.get_height_and_width()
+
+    # then - decoded as a `numpy_image.shape` read would, whatever the flag
+    assert result == (7, 11)
+    assert image._numpy_image is not None
+    assert image._tensor_image is None
+
+
+def test_get_height_and_width_of_file_reference_decodes_through_numpy(
+    tmp_path, guarded_image_codec: None
+) -> None:
+    # given
+    path = str(tmp_path / "reference.png")
+    assert cv2.imwrite(path, np.zeros((7, 11, 3), dtype=np.uint8))
+    image = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="parent"),
+        image_reference=path,
+    )
+
+    # when
+    result = image.get_height_and_width()
+
+    # then - decoded as a `numpy_image.shape` read would, whatever the flag
+    assert result == (7, 11)
+    assert image._numpy_image is not None
+    assert image._tensor_image is None
+
+
+@mock.patch.object(base, "load_image_from_url")
+def test_get_height_and_width_of_url_reference_decodes_through_numpy(
+    load_image_from_url_mock: MagicMock,
+) -> None:
+    # given
+    load_image_from_url_mock.return_value = np.zeros((7, 11, 3), dtype=np.uint8)
+    image = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="parent"),
+        image_reference="https://some.com/image.png",
+    )
+
+    # when
+    result = image.get_height_and_width()
+
+    # then
+    assert result == (7, 11)
+    assert image._numpy_image is not None
+    assert image._tensor_image is None
+    load_image_from_url_mock.assert_called_once()
+
+
 def test_workflow_image_data_tensor_from_file_reference_does_not_cache_numpy(
     tmp_path, guarded_image_codec: None
 ) -> None:
@@ -1704,3 +1926,251 @@ def test_local_file_reference_is_refused_when_no_host_codec_is_installed(
 
     with pytest.raises(WorkflowImageLoadError, match="local filesystem"):
         _ = image.numpy_image
+
+
+# ---------------------------------------------------------------------------
+# Tensor -> numpy conversion: one host transfer plus an OpenCV interleave.
+# The result has to stay byte-identical to the numpy expression it replaced.
+# ---------------------------------------------------------------------------
+
+
+def _numpy_from_tensor_as_before(tensor: torch.Tensor) -> np.ndarray:
+    # The expression `numpy_image` used for multi-channel tensors before the
+    # conversion went through `cv2.merge`. Kept here as the reference.
+    hwc = tensor.detach().permute(1, 2, 0).to("cpu").numpy()
+
+    return hwc[:, :, ::-1].copy()
+
+
+def _random_uint8_tensor(*shape: int) -> torch.Tensor:
+    generator = torch.Generator().manual_seed(1965)
+
+    return torch.randint(0, 256, shape, dtype=torch.uint8, generator=generator)
+
+
+def _available_devices() -> list:
+    devices = ["cpu"]
+    if torch.cuda.is_available():
+        devices.append("cuda")
+    if torch.backends.mps.is_available():
+        devices.append("mps")
+
+    return devices
+
+
+def _assert_fresh_numpy_owned_array(array: np.ndarray) -> None:
+    assert array.flags["C_CONTIGUOUS"] is True
+    assert array.flags["OWNDATA"] is True
+    assert array.flags["WRITEABLE"] is True
+
+
+@pytest.mark.parametrize("channels", [2, 3, 4])
+@pytest.mark.parametrize(
+    "height, width",
+    [(1, 1), (1, 7), (7, 1), (2, 3), (5, 7), (33, 17), (240, 321), (1080, 1920)],
+)
+def test_workflow_image_data_numpy_from_tensor_is_byte_identical_to_previous_conversion(
+    channels: int, height: int, width: int
+) -> None:
+    # given
+    tensor = _random_uint8_tensor(channels, height, width)
+    expected = _numpy_from_tensor_as_before(tensor)
+    image = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="parent"),
+        tensor_image=tensor.clone(),
+    )
+
+    # when
+    numpy_image = image.numpy_image
+
+    # then
+    assert numpy_image.shape == (height, width, channels)
+    assert numpy_image.dtype == np.uint8
+    assert np.array_equal(numpy_image, expected)
+    _assert_fresh_numpy_owned_array(numpy_image)
+    assert torch.equal(image._tensor_image.cpu(), tensor), "tensor must be untouched"
+
+
+@pytest.mark.parametrize("device", _available_devices())
+@pytest.mark.parametrize("height, width", [(1, 1), (5, 7), (33, 17), (1080, 1920)])
+def test_tensor_to_numpy_conversion_is_byte_identical_on_each_available_device(
+    device: str, height: int, width: int
+) -> None:
+    # given
+    tensor = _random_uint8_tensor(3, height, width).to(device)
+    expected = _numpy_from_tensor_as_before(tensor)
+
+    # when
+    result = base._chw_tensor_to_hwc_numpy_with_reversed_channels(tensor)
+
+    # then
+    assert np.array_equal(result, expected)
+    assert result.shape == expected.shape
+    _assert_fresh_numpy_owned_array(result)
+
+
+def _permuted_view() -> torch.Tensor:
+    # HWC memory viewed as CHW, as produced by `torch.from_numpy(hwc).permute(...)`.
+    return _random_uint8_tensor(9, 11, 3).permute(2, 0, 1)
+
+
+def _crop_view() -> torch.Tensor:
+    return _random_uint8_tensor(3, 20, 30)[:, 4:13, 5:16]
+
+
+def _stepped_view() -> torch.Tensor:
+    return _random_uint8_tensor(3, 18, 33)[:, ::2, ::3]
+
+
+def _channel_sliced_view() -> torch.Tensor:
+    # Still contiguous, but starts in the middle of a larger block of memory.
+    return _random_uint8_tensor(6, 9, 11)[2:5]
+
+
+def _channel_stepped_view() -> torch.Tensor:
+    return _random_uint8_tensor(6, 9, 11)[::2]
+
+
+def _expanded_view() -> torch.Tensor:
+    # One plane repeated without memory behind the repeats (stride 0).
+    return _random_uint8_tensor(1, 9, 11).expand(3, 9, 11)
+
+
+@pytest.mark.parametrize(
+    "create_tensor",
+    [
+        _permuted_view,
+        _crop_view,
+        _stepped_view,
+        _channel_sliced_view,
+        _channel_stepped_view,
+        _expanded_view,
+    ],
+)
+def test_workflow_image_data_numpy_from_tensor_view_is_byte_identical(
+    create_tensor,
+) -> None:
+    # given
+    tensor = create_tensor()
+    assert tensor.is_contiguous() is (create_tensor is _channel_sliced_view)
+    expected = _numpy_from_tensor_as_before(tensor)
+    snapshot = tensor.clone()
+
+    # when - the helper is called directly so the strided view itself is
+    # converted, whatever device the constructor would move it to
+    result = base._chw_tensor_to_hwc_numpy_with_reversed_channels(tensor)
+    image = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="parent"),
+        tensor_image=tensor,
+    )
+
+    # then
+    assert np.array_equal(result, expected)
+    assert result.shape == expected.shape
+    _assert_fresh_numpy_owned_array(result)
+    assert np.array_equal(image.numpy_image, expected)
+    _assert_fresh_numpy_owned_array(image.numpy_image)
+    assert torch.equal(tensor, snapshot), "tensor must be untouched"
+
+
+@pytest.mark.parametrize(
+    "tensor",
+    [
+        pytest.param(_random_uint8_tensor(5, 6, 7), id="five-channels"),
+        pytest.param(_random_uint8_tensor(3, 0, 5), id="zero-height"),
+        pytest.param(_random_uint8_tensor(3, 5, 0), id="zero-width"),
+        pytest.param(torch.rand((3, 6, 7), dtype=torch.float32), id="float32"),
+        pytest.param(torch.randint(0, 1000, (3, 6, 7), dtype=torch.int64), id="int64"),
+        pytest.param(torch.rand((3, 6, 7)) > 0.5, id="bool"),
+    ],
+)
+def test_workflow_image_data_numpy_from_unusual_tensor_keeps_previous_behaviour(
+    tensor: torch.Tensor,
+) -> None:
+    # given
+    expected = _numpy_from_tensor_as_before(tensor)
+    image = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="parent"),
+        tensor_image=tensor.clone(),
+    )
+
+    # when
+    numpy_image = image.numpy_image
+
+    # then
+    assert numpy_image.shape == expected.shape
+    assert numpy_image.dtype == expected.dtype
+    assert np.array_equal(numpy_image, expected)
+    _assert_fresh_numpy_owned_array(numpy_image)
+
+
+@pytest.mark.parametrize("channels", [1, 2, 3, 4])
+def test_workflow_image_data_numpy_from_cpu_tensor_does_not_share_memory(
+    channels: int,
+) -> None:
+    # given - on a CPU tensor `.to("cpu").numpy()` is a view of the tensor's own
+    # memory, so the conversion itself has to produce the copy
+    tensor = _random_uint8_tensor(channels, 6, 8)
+    original = tensor.clone()
+    image = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="parent"),
+        tensor_image=tensor,
+    )
+    if image._tensor_image.device.type != "cpu":
+        pytest.skip("aliasing is only possible when the tensor lives on the CPU")
+
+    # when
+    numpy_image = image.numpy_image
+    numpy_before_mutations = numpy_image.copy()
+    numpy_image[...] = 255 - numpy_image
+    tensor_after_numpy_mutation = image._tensor_image.clone()
+    numpy_after_own_mutation = numpy_image.copy()
+    image._tensor_image.add_(1)
+
+    # then
+    _assert_fresh_numpy_owned_array(numpy_image)
+    assert not np.shares_memory(numpy_image, tensor.numpy())
+    assert torch.equal(
+        tensor_after_numpy_mutation, original
+    ), "mutating the numpy image must not change the tensor"
+    assert np.array_equal(
+        numpy_image, numpy_after_own_mutation
+    ), "mutating the tensor must not change the numpy image"
+    assert np.array_equal(numpy_after_own_mutation, 255 - numpy_before_mutations)
+
+
+def test_workflow_image_data_single_channel_numpy_from_tensor_is_unchanged() -> None:
+    # given
+    tensor = _random_uint8_tensor(1, 33, 17)
+    expected = tensor.detach().squeeze(0).to("cpu").numpy().copy()
+    image = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="parent"),
+        tensor_image=tensor.clone(),
+    )
+
+    # when
+    numpy_image = image.numpy_image
+
+    # then
+    assert numpy_image.shape == (33, 17)
+    assert np.array_equal(numpy_image, expected)
+    _assert_fresh_numpy_owned_array(numpy_image)
+
+
+def test_workflow_image_data_numpy_from_tensor_survives_release_of_the_tensor() -> None:
+    # given
+    tensor = _random_uint8_tensor(3, 16, 24)
+    expected = _numpy_from_tensor_as_before(tensor)
+    image = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="parent"),
+        tensor_image=tensor,
+    )
+
+    # when
+    numpy_image = image.numpy_image
+    image._tensor_image = None
+    del tensor, image
+
+    # then - the array owns its pixels, nothing borrowed from torch storage
+    assert numpy_image.base is None
+    assert np.array_equal(numpy_image, expected)

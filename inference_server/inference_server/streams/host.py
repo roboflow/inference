@@ -20,6 +20,12 @@ from contextlib import nullcontext
 from typing import Any, Dict, Optional, Tuple
 
 from roboflow_workflows.prototypes.observer import NULL_EXECUTION_OBSERVER
+from roboflow_workflows.prototypes.platform_errors import (
+    RoboflowAPIConnectionError,
+    RoboflowAPINotAuthorizedError,
+    RoboflowAPINotNotFoundError,
+    RoboflowAPITimeoutError,
+)
 from streamvision.stream.exceptions import MissingApiKeyError
 from streamvision.stream_manager.manager_app.host import PipelineHostDescriptor
 
@@ -29,6 +35,7 @@ from inference_server.legacy.bridge import (
     LoopBridge,
     SyncLegacyBridge,
 )
+from inference_server.legacy.errors import LegacyHTTPError
 from inference_server.usage import collector as usage_collector_module
 from inference_server.usage.observer import StreamUsageExecutionObserver
 from inference_server.workflows import execution
@@ -49,6 +56,12 @@ MISSING_API_KEY_MESSAGE = (
     "https://docs.roboflow.com/api-reference/authentication#retrieve-an-api-key to "
     "learn how to retrieve one."
 )
+_PLATFORM_ERRORS_BY_STATUS = {
+    401: RoboflowAPINotAuthorizedError,
+    404: RoboflowAPINotNotFoundError,
+    503: RoboflowAPIConnectionError,
+    504: RoboflowAPITimeoutError,
+}
 
 
 class ServerPipelineHost:
@@ -100,6 +113,10 @@ class ServerPipelineHost:
                 and workflow id are given.
             MissingApiKeyError: A registered workflow must be fetched without
                 an API key.
+            RoboflowAPINotAuthorizedError: The platform rejected the API key.
+            RoboflowAPINotNotFoundError: The platform has no such workflow.
+            RoboflowAPITimeoutError: The platform request timed out.
+            RoboflowAPIConnectionError: The platform could not be reached.
             RuntimeError: The host was already closed.
         """
         if api_key is None:
@@ -117,13 +134,19 @@ class ServerPipelineHost:
                 name="workflow_definition_fetching",
                 categories=["inference_package_operation"],
             ):
-                workflow_specification = workflows_host.get_workflow_specification(
-                    api_key=api_key,
-                    workspace_id=workspace_name,
-                    workflow_id=workflow_id,
-                    workflow_version_id=workflow_version_id,
-                    use_cache=True,
-                )
+                try:
+                    workflow_specification = workflows_host.get_workflow_specification(
+                        api_key=api_key,
+                        workspace_id=workspace_name,
+                        workflow_id=workflow_id,
+                        workflow_version_id=workflow_version_id,
+                        use_cache=True,
+                    )
+                except LegacyHTTPError as error:
+                    platform_error = _PLATFORM_ERRORS_BY_STATUS.get(error.status_code)
+                    if platform_error is None:
+                        raise
+                    raise platform_error(str(error)) from error
 
         bridge, loop_bridge, collector = self._ensure_started()
         observer, scope_binding = NULL_EXECUTION_OBSERVER, nullcontext()
