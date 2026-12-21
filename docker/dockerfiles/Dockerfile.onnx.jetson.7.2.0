@@ -418,7 +418,7 @@ COPY . .
 RUN ln -sf /usr/bin/python3 /usr/bin/python && \
     python -m pip install --break-system-packages setuptools wheel requests && \
     rm -f dist/* && \
-    make create_workflows_wheel create_streamvision_wheel && \
+    PIP_BREAK_SYSTEM_PACKAGES=1 make create_workflows_wheel create_streamvision_wheel && \
     rm -rf build/* && \
     python .release/pypi/inference.core.setup.py bdist_wheel && \
     rm -rf build/* && \
@@ -650,5 +650,9 @@ RUN --mount=type=bind,source=docker/scripts/verify_ffmpeg.sh,target=/tmp/verify_
 LABEL org.opencontainers.image.description="Inference Server - Jetson 7.2.0 (validated dual-architecture PyTorch and tensor-native media pipeline)"
 
 EXPOSE 9001
+
+# orjson has unpatched vulnerabilities (meteorjson replaces it); fail the build if anything installed it.
+RUN --mount=type=bind,source=docker/scripts/verify_no_orjson.py,target=/tmp/verify_no_orjson.py,ro \
+    python3 /tmp/verify_no_orjson.py
 
 ENTRYPOINT ["/usr/local/bin/run_uvicorn.sh", "gpu_http:app"]

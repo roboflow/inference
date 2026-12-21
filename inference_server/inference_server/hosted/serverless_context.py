@@ -1,6 +1,5 @@
 """Per-request execution context of the GCP serverless deployment."""
 
-import hmac
 import time
 from typing import Any, Dict, List, Optional, Tuple
 from uuid import uuid4
@@ -14,11 +13,13 @@ from inference_sdk.config import (
     remote_processing_times,
 )
 from inference_server import configuration
+from inference_server.credentials import primary_or_secondary_secret_matches
 from inference_server.middlewares.headers import (
     PROCESSING_TIME_HEADER,
     REMOTE_PROCESSING_TIME_HEADER,
     REMOTE_PROCESSING_TIMES_HEADER,
 )
+from inference_server.middlewares.model_load import REMOTE_MODEL_LOADS
 
 REMOTE_COLLECTOR_STATE_KEY = "remote_processing_time_collector"
 
@@ -33,16 +34,13 @@ def _request_header(headers: List[Tuple[bytes, bytes]], name: str) -> Optional[s
 
 
 def _is_verified_internal(headers: List[Tuple[bytes, bytes]]) -> bool:
-    secret = configuration.ROBOFLOW_INTERNAL_SERVICE_SECRET
-    if not secret:
-        return False
-
     supplied = _request_header(headers, INTERNAL_REMOTE_EXEC_REQ_HEADER)
-    if supplied is None:
-        return False
-
-    verified = hmac.compare_digest(supplied.encode("utf-8"), secret.encode("utf-8"))
-
+    verified = primary_or_secondary_secret_matches(
+        supplied,
+        primary=configuration.ROBOFLOW_INTERNAL_SERVICE_SECRET,
+        secondary=configuration.ROBOFLOW_INTERNAL_SERVICE_SECRET_SECONDARY,
+        credential_name="ROBOFLOW_INTERNAL_SERVICE_SECRET",
+    )
     return verified
 
 
@@ -68,7 +66,8 @@ class ServerlessContextMiddleware:
 
     Publishes the execution id, whether the duration minimum applies and a
     remote processing time collector on the ``inference_sdk.config`` context
-    variables for the route handler and the usage hook, and stamps the
+    variables for the route handler and the usage hook, appends the collector
+    to ``REMOTE_MODEL_LOADS`` for the model load headers, and stamps the
     response with the execution id, the processing time, the remote
     processing times and the internal-call verification result. The
     variables are reset when the request ends. Applies to every route,
@@ -91,6 +90,9 @@ class ServerlessContextMiddleware:
         is_verified_internal = _is_verified_internal(headers)
         collector = RemoteProcessingTimeCollector()
         scope.setdefault("state", {})[REMOTE_COLLECTOR_STATE_KEY] = collector
+        remote_model_loads = REMOTE_MODEL_LOADS.get()
+        if remote_model_loads is not None:
+            remote_model_loads.append(collector)
         started_at = time.time()
 
         async def _send(message) -> None:

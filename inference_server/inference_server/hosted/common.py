@@ -1,17 +1,18 @@
 """Request parsing shared by the hosted authentication middlewares."""
 
-import hmac
 import json
 import re
 from typing import Any, Dict, Optional
 from urllib.parse import parse_qsl
 
 from fastapi.responses import JSONResponse
+from pydantic import TypeAdapter, ValidationError
 from starlette.responses import Response
 from starlette.routing import Match
 
 from inference_server import configuration
 from inference_server.auth import extract_bearer
+from inference_server.credentials import primary_or_secondary_secret_matches
 from inference_server.errors import error_response as v2_error_response
 from inference_server.hosted.assume_identity import enforce_credits_verification
 from inference_server.legacy.errors import PAYLOAD_TOO_LARGE_MESSAGE
@@ -56,10 +57,11 @@ class HostedRequest:
         self._json_params: Optional[Dict[str, Any]] = None
         self.method: str = scope.get("method", "")
         self.path: str = scope.get("path", "")
-        self.headers: Dict[str, str] = {
-            key.decode("latin-1").lower(): value.decode("latin-1")
-            for key, value in scope.get("headers", [])
-        }
+        self.headers: Dict[str, str] = {}
+        for key, value in scope.get("headers", []):
+            self.headers.setdefault(
+                key.decode("latin-1").lower(), value.decode("latin-1")
+            )
         self.query_params: Dict[str, str] = dict(
             parse_qsl(
                 scope.get("query_string", b"").decode("latin-1"),
@@ -245,6 +247,7 @@ def send_with_workspace_header(send, workspace_id: Optional[str]):
 
 _TRUTHY_STRINGS = {"true", "1", "yes", "on"}
 _FALSY_STRINGS = {"false", "0", "no", "off"}
+_QUERY_BOOL = TypeAdapter(Optional[bool])
 
 
 def _coerce_optional_bool(value: Any) -> Optional[bool]:
@@ -268,23 +271,16 @@ def service_secret_is_valid(service_secret: object) -> bool:
         service_secret: Value taken from the request.
 
     Returns:
-        True only when ``ROBOFLOW_SERVICE_SECRET`` is set and equal in constant time.
+        True only when ``ROBOFLOW_SERVICE_SECRET`` or the optional
+        ``ROBOFLOW_SERVICE_SECRET_SECONDARY`` is set and equal in constant time.
     """
-    configured_secret = configuration.ROBOFLOW_SERVICE_SECRET
-    if (
-        not isinstance(configured_secret, str)
-        or not configured_secret
-        or not isinstance(service_secret, str)
-        or not service_secret
-    ):
-        return False
-    try:
-        supplied_secret = service_secret.encode("utf-8")
-        expected_secret = configured_secret.encode("utf-8")
-    except UnicodeEncodeError:
-        return False
-
-    return hmac.compare_digest(supplied_secret, expected_secret)
+    is_valid = primary_or_secondary_secret_matches(
+        service_secret,
+        primary=configuration.ROBOFLOW_SERVICE_SECRET,
+        secondary=configuration.ROBOFLOW_SERVICE_SECRET_SECONDARY,
+        credential_name="ROBOFLOW_SERVICE_SECRET",
+    )
+    return is_valid
 
 
 def is_non_billable_internal_request(request: HostedRequest) -> bool:
@@ -311,14 +307,31 @@ def is_non_billable_internal_request(request: HostedRequest) -> bool:
     return service_secret_is_valid(service_secret)
 
 
+def _query_is_non_billable(request: HostedRequest) -> bool:
+    try:
+        countinference = _QUERY_BOOL.validate_python(
+            request.query_params.get("countinference")
+        )
+    except ValidationError:
+        return False
+    if countinference is not False:
+        return False
+
+    return service_secret_is_valid(request.query_params.get("service_secret"))
+
+
 class BillingIntentMiddleware:
     """Raw ASGI middleware resolving the billing intent of every request.
 
     Sets the ``enforce_credits_verification`` contextvar to False for an
     authenticated non-billable request (``countinference=false`` plus a valid
-    ``service_secret``) so model authorisation omits the credits header. The
-    body is only inspected when a service secret is configured, since no
-    request can prove non-billable intent otherwise.
+    ``service_secret``) so model authorisation omits the credits header. On
+    ``/v2`` routes the JSON body is read before the query, as
+    ``is_non_billable_internal_request`` does; on every other route, on every
+    deployment, only the query counts, parsed like the routes' typed
+    ``countinference`` parameter. The body is only inspected when a service
+    secret is configured, since no request can prove non-billable intent
+    otherwise.
     """
 
     def __init__(self, app) -> None:
@@ -339,7 +352,10 @@ class BillingIntentMiddleware:
             response = payload_too_large_response(request)
             await response(scope, request.receive, send)
             return
-        enforce = not is_non_billable_internal_request(request)
+        if _is_v2_request(request):
+            enforce = not is_non_billable_internal_request(request)
+        else:
+            enforce = not _query_is_non_billable(request)
 
         token = enforce_credits_verification.set(enforce)
         try:

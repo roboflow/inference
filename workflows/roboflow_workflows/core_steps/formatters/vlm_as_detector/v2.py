@@ -387,7 +387,7 @@ def parse_llm_object_detection_response(
     inference_id: str,
 ) -> sv.Detections:
     class_name2id = create_classes_index(classes=classes)
-    image_height, image_width = image.numpy_image.shape[:2]
+    image_height, image_width = image.get_height_and_width()
     if len(parsed_data["detections"]) == 0:
         return empty_detections_with_image_metadata(image=image)
     xyxy, class_id, class_name, confidence = [], [], [], []
@@ -447,7 +447,7 @@ def parse_florence2_object_detection_response(
     inference_id: str,
     florence_task_type: str,
 ):
-    image_height, image_width = image.numpy_image.shape[:2]
+    image_height, image_width = image.get_height_and_width()
     detections = sv.Detections.from_lmm(
         "florence_2",
         result={florence_task_type: parsed_data},

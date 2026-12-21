@@ -1,7 +1,12 @@
 name: Publish roboflow-workflows to PyPI
+run-name: pypi-roboflow-workflows-${{ inputs.coordinator_run_id != '' && format('parent-{0}', inputs.coordinator_run_id) || format('manual-{0}', github.run_id) }}
 on:
   workflow_dispatch:
     inputs:
+      coordinator_run_id:
+        description: Parent release run (empty for standalone manual publication)
+        type: string
+        default: ""
       expected_version:
         description: Expected package version (set by the release coordinator)
         type: string
@@ -24,6 +29,10 @@ permissions:
 
 jobs:
   build:
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
     if: ${{ github.repository == 'roboflow/inference' }}
     env:
       EXPECTED_VERSION: ${{ inputs.expected_version }}
@@ -37,23 +46,49 @@ jobs:
       cancel-in-progress: false
     steps:
       - name: 🛎️ Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
       - name: Verify the requested candidate revision and version
         run: bash .release/pypi/dependencies.sh guard --package roboflow-workflows
+      - name: Select retained candidate roboflow-workflows
+        id: candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash .release/pypi/candidate.sh select --profile roboflow-workflows
+          jq -r 'to_entries[] | "\(.key)=\(.value)"' release-evidence/selection-roboflow-workflows.json >> "$GITHUB_OUTPUT"
+      - name: Download retained candidate roboflow-workflows
+        if: ${{ steps.candidate.outputs.reused == 'true' }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ steps.candidate.outputs.id }}
+          merge-multiple: true
+          path: release-candidate/roboflow-workflows
+      - name: Restore retained candidate roboflow-workflows
+        if: ${{ steps.candidate.outputs.reused == 'true' }}
+        run: bash .release/pypi/candidate.sh restore --profile roboflow-workflows
       - name: 🐍 Set up Python 3.12
-        uses: actions/setup-python@v6
+        if: ${{ steps.candidate.outputs.reused != 'true' }}
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.12"
       - name: 🛞 Build roboflow-workflows wheel
+        if: ${{ steps.candidate.outputs.reused != 'true' }}
         run: make create_workflows_wheel
-      - name: 📤 Upload built wheel as artifact
-        uses: actions/upload-artifact@v4
+      - name: Seal candidate roboflow-workflows
+        if: ${{ steps.candidate.outputs.reused != 'true' }}
+        run: bash .release/pypi/candidate.sh seal --profile roboflow-workflows
+      - name: Retain candidate roboflow-workflows
+        if: ${{ steps.candidate.outputs.reused != 'true' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: roboflow-workflows-wheel
-          path: dist/
+          name: candidate-roboflow-workflows
+          retention-days: 90
           if-no-files-found: error
+          path: release-candidate/roboflow-workflows/
+      - name: Verify retained candidate roboflow-workflows
+        run: bash .release/pypi/candidate.sh verify --profile roboflow-workflows
       - name: Verify published dependencies before upload
         if: ${{ github.event.inputs.publish == 'true' }}
         run: bash .release/pypi/dependencies.sh gate --directory dist --plan-file release-evidence/dependency-plan.json --wait-seconds 600
@@ -72,7 +107,7 @@ jobs:
       - name: Verify the complete published inventory
         if: ${{ github.event.inputs.publish == 'true' }}
         run: bash .release/pypi/publish.sh verify --profile roboflow-workflows --directory dist --upload-directory release-upload --wait-seconds 600 --receipt release-evidence/publication-receipt.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ always() && github.event.inputs.publish == 'true' }}
         with:
           name: roboflow-workflows-dependencies-${{ github.run_attempt }}

@@ -8,6 +8,7 @@ from roboflow_workflows.execution_engine.entities.base import OutputDefinition
 from roboflow_workflows.execution_engine.entities.types import (
     INSTANCE_SEGMENTATION_PREDICTION_KIND,
     OBJECT_DETECTION_PREDICTION_KIND,
+    ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
     Selector,
 )
 from roboflow_workflows.execution_engine.entities.workload import (
@@ -82,6 +83,7 @@ class BlockManifest(WorkflowBlockManifest):
     prediction_one: Selector(
         kind=[
             OBJECT_DETECTION_PREDICTION_KIND,
+            ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
             INSTANCE_SEGMENTATION_PREDICTION_KIND,
         ]
     ) = Field(
@@ -91,6 +93,7 @@ class BlockManifest(WorkflowBlockManifest):
     prediction_two: Selector(
         kind=[
             OBJECT_DETECTION_PREDICTION_KIND,
+            ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
             INSTANCE_SEGMENTATION_PREDICTION_KIND,
         ]
     ) = Field(
@@ -105,6 +108,7 @@ class BlockManifest(WorkflowBlockManifest):
                 name="predictions",
                 kind=[
                     OBJECT_DETECTION_PREDICTION_KIND,
+                    ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
                     INSTANCE_SEGMENTATION_PREDICTION_KIND,
                 ],
             ),
@@ -139,4 +143,56 @@ class DetectionsCombineBlockV1(WorkflowBlock):
         prediction_one: sv.Detections,
         prediction_two: sv.Detections,
     ) -> BlockResult:
-        return {"predictions": sv.Detections.merge([prediction_one, prediction_two])}
+        from roboflow_workflows.core_steps.common.oriented import merge_native_semantics
+
+        class_heading = merge_native_semantics(prediction_one, prediction_two)
+        if class_heading is not None:
+            from roboflow_workflows.core_steps.common.oriented import (
+                _native_obb_in_frame,
+                _native_obb_to_sv,
+            )
+
+            prediction_one = _native_obb_to_sv(prediction_one)
+            prediction_two = _native_obb_to_sv(prediction_two)
+            header = {**prediction_one.metadata, "class_heading": class_heading}
+            result = prediction_one[:0]
+            if len(prediction_one) or len(prediction_two):
+                result = sv.Detections.merge(
+                    [
+                        _native_obb_in_frame(prediction_one, header),
+                        _native_obb_in_frame(prediction_two, header),
+                    ]
+                )
+            result.metadata = header
+            return {"predictions": result}
+        merged = sv.Detections.merge([prediction_one, prediction_two])
+        if merged.is_empty():
+            # Supervision drops empty collections before merging their metadata.
+            merged.metadata = _merge_empty_metadata(
+                prediction_one.metadata, prediction_two.metadata
+            )
+        return {"predictions": merged}
+
+
+def _merge_empty_metadata(first: dict, second: dict) -> dict:
+    if first and second:
+        if first.keys() != second.keys():
+            raise ValueError(
+                "All metadata dictionaries must have the same keys to merge."
+            )
+        for key, value in first.items():
+            if not _metadata_values_equal(second[key], value):
+                raise ValueError(f"Conflicting metadata for key: '{key}'.")
+    return (first or second).copy()
+
+
+def _metadata_values_equal(left: object, right: object) -> bool:
+    if isinstance(left, np.ndarray) and isinstance(right, np.ndarray):
+        both_float = left.dtype.kind == right.dtype.kind == "f"
+        return np.array_equal(left, right, equal_nan=both_float)
+    if isinstance(left, np.ndarray) or isinstance(right, np.ndarray):
+        return False
+    try:
+        return bool(left == right)
+    except (ValueError, RuntimeError, TypeError):
+        return False

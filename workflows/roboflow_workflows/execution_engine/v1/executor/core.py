@@ -101,6 +101,7 @@ def run_workflow(
     defer_stream_pipeline_flush: bool = False,
     resolve_output_futures: bool = True,
     observer: ExecutionObserver = NULL_EXECUTION_OBSERVER,
+    run_single_step_waves_inline: bool = False,
 ) -> List[Dict[str, Any]]:
     return _run_workflow(
         workflow=workflow,
@@ -114,6 +115,7 @@ def run_workflow(
         defer_stream_pipeline_flush=defer_stream_pipeline_flush,
         resolve_output_futures=resolve_output_futures,
         observer=observer,
+        run_single_step_waves_inline=run_single_step_waves_inline,
     )
 
 
@@ -129,6 +131,7 @@ def _run_workflow(
     defer_stream_pipeline_flush: bool = False,
     resolve_output_futures: bool = True,
     observer: ExecutionObserver = NULL_EXECUTION_OBSERVER,
+    run_single_step_waves_inline: bool = False,
 ) -> List[Dict[str, Any]]:
     execution_data_manager = ExecutionDataManager.init(
         execution_graph=workflow.execution_graph,
@@ -185,6 +188,7 @@ def _run_workflow(
                 # flat map on a dedicated pool - keep that scheduling for the
                 # run-owned pool; host-provided pools stay batched.
                 flat_dispatch=executor is None,
+                run_single_step_waves_inline=run_single_step_waves_inline,
             )
             next_steps = execution_coordinator.get_steps_to_execute_next(
                 profiler=profiler
@@ -236,6 +240,7 @@ def flush_stream_pipeline_workflow(
     executor: Optional[ThreadPoolExecutor] = None,
     step_error_handler: Optional[Callable[[Exception], None]] = None,
     observer: ExecutionObserver = NULL_EXECUTION_OBSERVER,
+    run_single_step_waves_inline: bool = False,
 ) -> List[Dict[str, Any]]:
     execution_data_manager = ExecutionDataManager.init(
         execution_graph=workflow.execution_graph,
@@ -284,6 +289,7 @@ def flush_stream_pipeline_workflow(
                     workflow_execution_id=workflow_execution_id,
                     observer=observer,
                     flat_dispatch=executor is None,
+                    run_single_step_waves_inline=run_single_step_waves_inline,
                 )
             next_steps = execution_coordinator.get_steps_to_execute_next(
                 profiler=profiler
@@ -365,6 +371,36 @@ def _downstream_step_selectors(
     return result
 
 
+def prepare_close_workflow_blocks(
+    workflow: CompiledWorkflow,
+    *,
+    deadline_seconds: Optional[float] = None,
+) -> None:
+    """Call ``prepare_close(deadline_seconds)`` on every block that defines one.
+
+    The first phase of a two-phase close, run while the host's thread pools may
+    still be draining: blocks stop taking new work and start finishing what they
+    hold (a recorder stops ingesting and starts muxing pending clips), so that
+    ``close_workflow_blocks`` afterwards only has to wait. A failing block is
+    logged and does not stop the others.
+
+    Args:
+        workflow: The compiled workflow whose block instances to prepare.
+        deadline_seconds: Seconds the host allows, from now, for the blocks to
+            finish before ``close()``; ``None`` when the host sets no limit.
+    """
+    for step_name, step in workflow.steps.items():
+        prepare_close_fn = getattr(step.step, "prepare_close", None)
+        if not callable(prepare_close_fn):
+            continue
+        try:
+            prepare_close_fn(deadline_seconds)
+        except Exception as error:
+            logger.warning(
+                f"Could not prepare workflow step `{step_name}` for close: {error}"
+            )
+
+
 def close_workflow_blocks(workflow: CompiledWorkflow) -> None:
     """Call ``close()`` on every initialised block that defines one.
 
@@ -414,6 +450,7 @@ def execute_steps(
     step_error_handler: Optional[Callable[[str, Exception], None]] = None,
     observer: ExecutionObserver = NULL_EXECUTION_OBSERVER,
     flat_dispatch: bool = False,
+    run_single_step_waves_inline: bool = False,
 ) -> None:
     if remote_processing_times is not None:
         processing_time_collector = remote_processing_times.get()
@@ -455,6 +492,7 @@ def execute_steps(
         max_workers=max_concurrent_steps,
         executor=executor,
         flat_dispatch=flat_dispatch,
+        run_single_step_waves_inline=run_single_step_waves_inline,
     )
 
 

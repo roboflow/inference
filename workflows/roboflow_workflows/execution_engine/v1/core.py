@@ -1,6 +1,7 @@
 import inspect
 import logging
 import os
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from functools import partial
@@ -30,6 +31,7 @@ from roboflow_workflows.execution_engine.v1.compiler.utils import (
 from roboflow_workflows.execution_engine.v1.executor.core import (
     close_workflow_blocks,
     flush_stream_pipeline_workflow,
+    prepare_close_workflow_blocks,
     run_workflow,
 )
 from roboflow_workflows.execution_engine.v1.executor.runtime_input_assembler import (
@@ -60,7 +62,7 @@ from roboflow_workflows.prototypes.workspace_resolver import NULL_WORKSPACE_RESO
 
 logger = get_logger(__name__)
 
-EXECUTION_ENGINE_V1_VERSION = Version("1.17.3")
+EXECUTION_ENGINE_V1_VERSION = Version("1.21.0")
 
 DEFAULT_WORKFLOWS_STEP_ERROR_HANDLER = os.getenv(
     "DEFAULT_WORKFLOWS_STEP_ERROR_HANDLER", "legacy"
@@ -439,6 +441,7 @@ class ExecutionEngineV1(BaseExecutionEngine):
             Union[str, Callable[[str, Exception], None], _OmittedStepErrorHandler]
         ] = OMITTED_STEP_ERROR_HANDLER,
         dependencies_pre_init: Optional[List[str]] = None,
+        run_single_step_waves_inline: bool = False,
     ) -> "ExecutionEngineV1":
         # The engine mutates this dict (dynamic-block mirrors below) and the
         # compiled workflow retains it. Work on a private copy so a caller that
@@ -567,6 +570,7 @@ class ExecutionEngineV1(BaseExecutionEngine):
             pre_init_api_key=pre_init_api_key,
             pre_init_step_execution_mode=pre_init_step_execution_mode,
             execution_observer=execution_observer,
+            run_single_step_waves_inline=run_single_step_waves_inline,
         )
 
     def __init__(
@@ -584,6 +588,7 @@ class ExecutionEngineV1(BaseExecutionEngine):
         pre_init_api_key: Optional[str] = None,
         pre_init_step_execution_mode: Optional[StepExecutionMode] = None,
         execution_observer: Optional[ExecutionObserver] = None,
+        run_single_step_waves_inline: bool = False,
     ):
         self._compiled_workflow = compiled_workflow
         self._max_concurrent_steps = max_concurrent_steps
@@ -592,6 +597,7 @@ class ExecutionEngineV1(BaseExecutionEngine):
         self._profiler = profiler
         self._internal_id = internal_id
         self._executor = executor
+        self._run_single_step_waves_inline = run_single_step_waves_inline
         self._step_error_handler = step_error_handler
         self._pending_runtime_dependencies = pending_runtime_dependencies or []
         self._pre_init_model_manager = pre_init_model_manager
@@ -603,6 +609,11 @@ class ExecutionEngineV1(BaseExecutionEngine):
             if execution_observer is not None
             else NULL_EXECUTION_OBSERVER
         )
+        # Hosts may close from two threads at once (two `pipeline.join()` calls):
+        # one lock serialises both phases, the flags make each run at most once.
+        self._close_lock = threading.RLock()
+        self._close_prepared = False
+        self._closed = False
 
     def run(
         self,
@@ -664,14 +675,42 @@ class ExecutionEngineV1(BaseExecutionEngine):
                 defer_stream_pipeline_flush=defer_stream_pipeline_flush,
                 resolve_output_futures=resolve_output_futures,
                 observer=self._execution_observer,
+                run_single_step_waves_inline=self._run_single_step_waves_inline,
             ),
         )
         self._profiler.end_workflow_run()
         return result
 
+    def prepare_close(self, deadline_seconds: Optional[float] = None) -> None:
+        """Call ``prepare_close(deadline_seconds)`` on the blocks that define one.
+
+        Runs once; later calls, and calls after ``close()``, do nothing.
+
+        Args:
+            deadline_seconds: Seconds the host allows, from now, for the blocks
+                to finish before ``close()``; ``None`` when it sets no limit.
+        """
+        with self._close_lock:
+            if self._close_prepared or self._closed:
+                return None
+
+            self._close_prepared = True
+            prepare_close_workflow_blocks(
+                self._compiled_workflow,
+                deadline_seconds=deadline_seconds,
+            )
+
     def close(self) -> None:
-        """Call ``close()`` on every block of the compiled workflow that defines one."""
-        close_workflow_blocks(workflow=self._compiled_workflow)
+        """Call ``close()`` on every block of the compiled workflow that defines one.
+
+        Runs once. A concurrent call waits for the first to finish, then returns.
+        """
+        with self._close_lock:
+            if self._closed:
+                return None
+
+            self._closed = True
+            close_workflow_blocks(workflow=self._compiled_workflow)
 
     def flush_stream_pipeline(
         self,
@@ -703,6 +742,7 @@ class ExecutionEngineV1(BaseExecutionEngine):
             executor=self._executor,
             step_error_handler=self._step_error_handler,
             observer=self._execution_observer,
+            run_single_step_waves_inline=self._run_single_step_waves_inline,
         )
         self._profiler.end_workflow_run()
         return result

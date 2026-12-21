@@ -1,5 +1,6 @@
 import asyncio
 import os
+import sys
 import threading
 import time
 from typing import Optional, Union
@@ -8,6 +9,14 @@ from unittest.mock import MagicMock, patch
 import pytest
 from asyncua import Server
 from asyncua.client import Client as AsyncClient
+
+# asyncua 1.x cannot open a connection on Python 3.14 (`TypeError: issubclass()
+# arg 1 must be a class`), so the OPC UA blocks are not supported there yet.
+pytestmark = pytest.mark.skipif(
+    sys.version_info >= (3, 14),
+    reason="asyncua 1.x does not work on Python 3.14",
+)
+
 
 try:
     from asyncua.server.users import User, UserRole

@@ -213,3 +213,136 @@ class OpenVocabularyObjectDetectionModel(
         **kwargs,
     ) -> List[Detections]:
         return self.infer(images=images, classes=classes, **kwargs)
+
+
+@dataclass
+class OrientedDetections:
+    """Rotated boxes for a single image.
+
+    `obb` is the only geometry stored. `xyxyxyxy` (ordered corners) and `xyxy`
+    (axis-aligned bounds) are derived from it.
+
+    A rotated rectangle does not say which end is the front. Models that predict
+    a front set `heading`; other models leave it `None`. Model-specific facts
+    about the whole image (for example a per-class "has a front" table) go into
+    `image_metadata`.
+    """
+
+    obb: (
+        torch.Tensor
+    )  # (n_boxes, 5) - [cx, cy, width, height, theta], pixels, clockwise radians
+    class_id: torch.Tensor  # (n_boxes, )
+    confidence: torch.Tensor  # (n_boxes, )
+    heading: Optional[torch.Tensor] = (
+        None  # (n_boxes, ) bool - True when the box's +x axis points to the object's front
+    )
+    image_metadata: Optional[dict] = None
+    bboxes_metadata: Optional[List[dict]] = (
+        None  # if given, list of size equal to # of bboxes
+    )
+
+    def __len__(self) -> int:
+        return int(self.obb.shape[0])
+
+    @property
+    def xyxyxyxy(self) -> torch.Tensor:
+        """Box corners, shape (n_boxes, 4, 2).
+
+        Order in the box's own frame: (-x, -y), (+x, -y), (+x, +y), (-x, +y).
+        """
+        signs = self.obb.new_tensor([[-1, -1], [1, -1], [1, 1], [-1, 1]])
+        local = signs[None] * self.obb[:, None, 2:4] / 2
+        cos, sin = self.obb[:, 4].cos(), self.obb[:, 4].sin()
+        x = local[:, :, 0] * cos[:, None] - local[:, :, 1] * sin[:, None]
+        y = local[:, :, 0] * sin[:, None] + local[:, :, 1] * cos[:, None]
+        return torch.stack((x, y), dim=-1) + self.obb[:, None, :2]
+
+    @property
+    def xyxy(self) -> torch.Tensor:
+        """Axis-aligned bounds of the rotated boxes, shape (n_boxes, 4)."""
+        corners = self.xyxyxyxy
+        return torch.cat((corners.amin(dim=1), corners.amax(dim=1)), dim=-1)
+
+    def to_supervision(self) -> sv.Detections:
+        """Convert to Supervision detections.
+
+        Returns:
+            sv.Detections with axis-aligned `xyxy`, and in `data`: the ordered
+            corners under `xyxyxyxy` (n_boxes, 4, 2), the rotated boxes under
+            `obb` (n_boxes, 5) and, when the model predicts a front, the
+            `heading` flags (n_boxes,). `metadata` is `image_metadata`.
+        """
+        data = {
+            "xyxyxyxy": self.xyxyxyxy.detach().cpu().numpy(),
+            "obb": self.obb.detach().cpu().numpy(),
+        }
+        if self.heading is not None:
+            data["heading"] = self.heading.detach().cpu().numpy()
+        return sv.Detections(
+            xyxy=self.xyxy.detach().cpu().numpy(),
+            class_id=self.class_id.detach().cpu().numpy(),
+            confidence=self.confidence.detach().cpu().numpy(),
+            data=data,
+            metadata=self.image_metadata or {},
+        )
+
+
+class ObjectDetectionModelWithOrientedBoxes(
+    ABC, Generic[PreprocessedInputs, PreprocessingMetadata, RawPrediction]
+):
+    """Template for models that predict rotated boxes.
+
+    Deliberately not an `ObjectDetectionModel`: code that dispatches on that
+    class expects axis-aligned `Detections` and would drop the angle.
+    """
+
+    @classmethod
+    @abstractmethod
+    def from_pretrained(
+        cls, model_name_or_path: str, **kwargs
+    ) -> "ObjectDetectionModelWithOrientedBoxes":
+        pass
+
+    @property
+    @abstractmethod
+    def class_names(self) -> List[str]:
+        pass
+
+    def infer(
+        self,
+        images: Union[torch.Tensor, List[torch.Tensor], np.ndarray, List[np.ndarray]],
+        **kwargs,
+    ) -> List[OrientedDetections]:
+        pre_processed_images, pre_processing_meta = self.pre_process(images, **kwargs)
+        model_results = self.forward(pre_processed_images, **kwargs)
+        return self.post_process(model_results, pre_processing_meta, **kwargs)
+
+    @abstractmethod
+    def pre_process(
+        self,
+        images: Union[torch.Tensor, List[torch.Tensor], np.ndarray, List[np.ndarray]],
+        **kwargs,
+    ) -> Tuple[PreprocessedInputs, PreprocessingMetadata]:
+        pass
+
+    @abstractmethod
+    def forward(
+        self, pre_processed_images: PreprocessedInputs, **kwargs
+    ) -> RawPrediction:
+        pass
+
+    @abstractmethod
+    def post_process(
+        self,
+        model_results: RawPrediction,
+        pre_processing_meta: PreprocessingMetadata,
+        **kwargs,
+    ) -> List[OrientedDetections]:
+        pass
+
+    def __call__(
+        self,
+        images: Union[torch.Tensor, List[torch.Tensor], np.ndarray, List[np.ndarray]],
+        **kwargs,
+    ) -> List[OrientedDetections]:
+        return self.infer(images, **kwargs)
