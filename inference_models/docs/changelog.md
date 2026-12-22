@@ -25,6 +25,11 @@
   without a refresh history. Other differences from the published manifest are still
   refused, and the error names the changed fields.
 
+- `AutoModel` accepts ONNX packages up to opset 23 on onnxruntime versions newer
+  than 1.22, the newest version in its opset compatibility table. Before, those
+  versions were limited to opset 19, so packages with opset 20 to 23 (for example
+  `dinov3/vits16`) were rejected with `NoModelPackagesAvailableError`.
+
 ## `0.45.0`
 
 ### Added
