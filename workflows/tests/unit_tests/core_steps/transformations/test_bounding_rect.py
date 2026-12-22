@@ -163,3 +163,16 @@ def test_bounding_box_block_with_no_detections() -> None:
 
     # then
     assert len(result[OUTPUT_KEY]) == 0
+
+
+def test_bounding_box_block_with_detections_without_mask() -> None:
+    # given
+    predictions = sv.Detections(
+        xyxy=np.array([[10, 10, 20, 20]]),
+        confidence=np.array([0.9]),
+        class_id=np.array([0]),
+    )
+
+    # when / then
+    with pytest.raises(ValueError, match="Mask missing"):
+        BoundingRectBlockV1().run(predictions=predictions)
