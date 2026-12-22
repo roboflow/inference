@@ -20,8 +20,9 @@
   online load that fetches the provider's metadata, instead of failing with
   `CorruptedModelPackageError` until the cache is cleared. The package files are not
   downloaded again. A model whose dependency's manifest was refreshed this way records
-  the dependency's new manifest identity; the refreshed manifest keeps the hashes it
-  was refreshed from (`refreshed_from_manifest_hashes`), and a dependency that changed
+  the dependency's new manifest identity, and stays loadable from the cache until then;
+  the refreshed manifest keeps the hashes it was refreshed from
+  (`refreshed_from_manifest_hashes`), and a dependency that changed
   in any other way, including one materialized again under the same package id, is
   still refused in caches this library maintains. A manifest published anew starts
   without a refresh history. Other differences from the published manifest are still
