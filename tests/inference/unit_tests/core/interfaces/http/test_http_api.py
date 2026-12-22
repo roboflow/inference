@@ -376,8 +376,8 @@ def test_serverless_oriented_detection_rejects_other_tasks(hosted_obb):
     response = client.post("/infer/oriented_object_detection", json=body)
 
     assert response.status_code == 400
-    assert "forklift/1" in response.json()["detail"]
-    assert "object-detection" in response.json()["detail"].split()
+    assert "forklift/1" in response.json()["message"]
+    assert "object-detection" in response.json()["message"].split()
     manager.infer_from_request_sync.assert_not_called()
 
 
@@ -385,13 +385,39 @@ def test_serverless_oriented_detection_limits_images_before_loading(
     hosted_obb, monkeypatch
 ):
     client, manager, _, body = hosted_obb
-    monkeypatch.setattr(http_api, "MAX_IMAGES_PER_REQUEST", 1)
-    body["image"] = [body["image"]] * 2
+    record_usage = MagicMock()
+    monkeypatch.setattr(http_api.usage_collector, "record_usage", record_usage)
+    monkeypatch.setattr(http_api, "SERVERLESS_OBB_MAX_IMAGES_PER_REQUEST", 2)
+    body["image"] = [body["image"]] * 3
 
-    response = client.post("/infer/oriented_object_detection", json=body)
+    response = client.post(
+        "/infer/oriented_object_detection",
+        params={"api_key": "query-api-key"},
+        json=body,
+    )
 
     assert response.status_code == 400
     manager.add_model.assert_not_called()
+    assert record_usage.call_args.kwargs["api_key"] == "query-api-key"
+    assert response.json() == {"message": "at most 2 images per request"}
+
+
+def test_self_hosted_oriented_detection_preserves_batch_and_body_key(monkeypatch):
+    monkeypatch.setattr(http_api, "LAMBDA", False)
+    monkeypatch.setattr(http_api, "SERVERLESS_OBB_ENDPOINT_ENABLED", False)
+    interface, manager, _ = _build_dedicated_deployment_interface(
+        monkeypatch, dedicated_workspace_url=None
+    )
+    image = {"type": "url", "value": "https://example.com/test.jpg"}
+    body = {"model_id": "ds/1", "api_key": "k", "image": [image] * 33}
+
+    with TestClient(interface.app) as client:
+        response = client.post("/infer/oriented_object_detection", json=body)
+
+    assert response.status_code == 200, response.text
+    manager.get_task_type.assert_not_called()
+    assert manager.add_model.call_args.args == ("ds/1", "k")
+    assert len(manager.infer_from_request_sync.call_args.args[1].image) == 33
 
 
 def test_serverless_embeddings_flag_opens_no_other_gated_infer_route(

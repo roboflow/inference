@@ -207,7 +207,6 @@ from inference.core.env import (
     LEGACY_ROUTE_ENABLED,
     LMM_ENABLED,
     MAX_CONCURRENT_INFERENCE_REQUESTS,
-    MAX_IMAGES_PER_REQUEST,
     MAX_INFERENCE_MODELS_CACHE_SIZE_MB,
     METRICS_ENABLED,
     MOONDREAM2_ENABLED,
@@ -232,6 +231,7 @@ from inference.core.env import (
     SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED,
     SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE,
     SERVERLESS_OBB_ENDPOINT_ENABLED,
+    SERVERLESS_OBB_MAX_IMAGES_PER_REQUEST,
     STRUCTURED_API_LOGGING,
     USE_INFERENCE_MODELS,
     WEBRTC_WORKER_ENABLED,
@@ -1592,7 +1592,6 @@ class HttpInterface(BaseInterface):
             api_key: Optional[str] = None,
             countinference: Optional[bool] = None,
             service_secret: Optional[str] = None,
-            expected_task_type: Optional[str] = None,
             **kwargs,
         ) -> InferenceResponse:
             """Processes an inference request by calling the appropriate model.
@@ -1601,7 +1600,6 @@ class HttpInterface(BaseInterface):
                 inference_request (InferenceRequest): The request containing model ID and other inference details.
                 countinference (Optional[bool]): Whether to count inference for usage.
                 service_secret (Optional[str]): The service secret.
-                expected_task_type: Reject other tasks before running the model.
 
             Returns:
                 InferenceResponse: The response containing the inference results.
@@ -1609,6 +1607,18 @@ class HttpInterface(BaseInterface):
             api_key = api_key_fallback(api_key)
             if api_key is not None:
                 inference_request.api_key = api_key
+
+            hosted_obb = GCP_SERVERLESS and isinstance(
+                inference_request, OrientedObjectDetectionInferenceRequest
+            )
+            if hosted_obb:
+                limit = SERVERLESS_OBB_MAX_IMAGES_PER_REQUEST
+                images = inference_request.image
+                if limit > 0 and isinstance(images, list) and len(images) > limit:
+                    raise RequestDataContradiction(
+                        f"at most {limit} images per request"
+                    )
+
             ensure_wire_safe_mask_format(inference_request)
             requested_model_id = inference_request.model_id
             de_aliased_model_id = resolve_roboflow_model_alias(
@@ -1640,14 +1650,13 @@ class HttpInterface(BaseInterface):
                 else de_aliased_model_id
             )
 
-            if expected_task_type is not None:
+            if hosted_obb:
                 task = self.model_manager.get_task_type(
                     model_id=inference_model_id, api_key=inference_request.api_key
                 )
-                if task != expected_task_type:
-                    raise HTTPException(
-                        status_code=400,
-                        detail=f"Model {inference_request.model_id!r} is a {task} model.",
+                if task != "oriented-object-detection":
+                    raise RequestDataContradiction(
+                        f"Model {requested_model_id!r} is a {task} model."
                     )
 
             resp = self.model_manager.infer_from_request_sync(
@@ -2281,7 +2290,7 @@ class HttpInterface(BaseInterface):
             @usage_collector("request")
             def infer_oriented_objects(
                 inference_request: OrientedObjectDetectionInferenceRequest,
-                request: Request,
+                http_request: Request,
                 countinference: Optional[bool] = None,
                 service_secret: Optional[str] = None,
             ):
@@ -2292,22 +2301,11 @@ class HttpInterface(BaseInterface):
                         service_secret=service_secret,
                     )
 
-                if (
-                    MAX_IMAGES_PER_REQUEST > 0
-                    and isinstance(inference_request.image, list)
-                    and len(inference_request.image) > MAX_IMAGES_PER_REQUEST
-                ):
-                    raise HTTPException(
-                        status_code=400,
-                        detail=f"at most {MAX_IMAGES_PER_REQUEST} images per request",
-                    )
-
                 token = usage_failure_status.set(model_call_server_error_status)
                 try:
                     return process_inference_request(
                         inference_request,
-                        api_key=request.query_params.get("api_key") or None,
-                        expected_task_type="oriented-object-detection",
+                        api_key=http_request.query_params.get("api_key") or None,
                         countinference=countinference,
                         service_secret=service_secret,
                     )

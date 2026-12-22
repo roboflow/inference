@@ -1,11 +1,17 @@
 import math
+import os
 
 import pytest
+import requests
 
 from inference_sdk import InferenceConfiguration, InferenceHTTPClient
 from tests.inference.hosted_platform_tests.conftest import (
     ROBOFLOW_API_KEY,
+    PlatformEnvironment,
+    api_key_auth_headers,
     apply_auth_mode,
+    str2bool,
+    without_api_key_in_header_mode,
 )
 
 IMAGE_URL = "https://storage.googleapis.com/roboflow-tests-assets/test-images/forklift-and-scissor-lift.jpg"
@@ -45,6 +51,45 @@ def test_infer_from_rfdetr_oriented_object_detection_model_when_valid_response_e
     response = client.infer(IMAGE_URL, model_id=rfdetr_obb_model_id)
 
     # then
+    _assert_oriented_predictions(response)
+
+
+@pytest.mark.skipif(
+    not str2bool(os.getenv("SERVERLESS_OBB_ENDPOINT_ENABLED", False)),
+    reason="Run only against a deployment with the oriented endpoint enabled",
+)
+@pytest.mark.flaky(retries=4, delay=1)
+def test_serverless_oriented_detection_endpoint(
+    platform_environment: PlatformEnvironment,
+    object_detection_service_url: str,
+    rfdetr_obb_model_id: str,
+    auth_mode: str,
+) -> None:
+    if platform_environment not in {
+        PlatformEnvironment.ROBOFLOW_STAGING_SERVERLESS,
+        PlatformEnvironment.ROBOFLOW_PLATFORM_SERVERLESS,
+    }:
+        pytest.skip("This endpoint check targets GCP Serverless")
+
+    payload = {
+        "model_id": rfdetr_obb_model_id,
+        "api_key": ROBOFLOW_API_KEY,
+        "image": {"type": "url", "value": IMAGE_URL},
+        "confidence": 0.5,
+        "disable_active_learning": True,
+    }
+    response = requests.post(
+        f"{object_detection_service_url}/infer/oriented_object_detection",
+        json=without_api_key_in_header_mode(auth_mode, payload),
+        headers=api_key_auth_headers(auth_mode, ROBOFLOW_API_KEY),
+        timeout=120,
+    )
+
+    assert response.status_code == 200, response.text
+    _assert_oriented_predictions(response.json())
+
+
+def _assert_oriented_predictions(response: dict) -> None:
     assert response["task_type"] == "oriented-object-detection"
     assert response["image"] == {"width": 1920, "height": 1200}
     assert response["class_heading"] == CLASS_HEADING

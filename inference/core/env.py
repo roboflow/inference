@@ -632,7 +632,7 @@ SERVERLESS_OBB_ENDPOINT_ENABLED = str2bool(
     os.getenv("SERVERLESS_OBB_ENDPOINT_ENABLED", "False")
 )
 # On the legacy server only GCP oriented detection uses this cap. Zero disables it.
-MAX_IMAGES_PER_REQUEST = (
+SERVERLESS_OBB_MAX_IMAGES_PER_REQUEST = (
     int(os.getenv("INFERENCE_MAX_IMAGES_PER_REQUEST", 32))
     if GCP_SERVERLESS and SERVERLESS_OBB_ENDPOINT_ENABLED and not LAMBDA
     else 32

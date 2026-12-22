@@ -249,6 +249,26 @@ def test_failed_embedding_call_reports_a_status_only_for_a_server_error(
     assert model["error_status_code"] == error_status_code
 
 
+def test_serverless_oriented_detection_reports_model_errors(
+    usage_client, usage_collector, fake_stat, monkeypatch
+):
+    monkeypatch.setattr(configuration, "GCP_SERVERLESS", True)
+    fake_stat["ds/1"] = ("oriented-object-detection", "infer")
+    gateway = FakeGateway(
+        predictions={("ds/1", "infer"): _raising(RuntimeError("out of memory"))}
+    )
+
+    response = usage_client(gateway).post(
+        "/infer/oriented_object_detection",
+        json={"model_id": "ds/1", "api_key": "k", "image": _image()},
+    )
+
+    assert response.status_code == 500, response.text
+    model = _model_row(usage_collector)
+    assert model["error_type"] == "RuntimeError"
+    assert model["error_status_code"] == 500
+
+
 def _server_error_status(error):
     return None if isinstance(error, ValueError) else 500
 

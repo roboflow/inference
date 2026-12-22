@@ -59,6 +59,7 @@ from inference_server.legacy.bridge import (
 from inference_server.legacy.common import (
     _NUMPY_UNSUPPORTED_ERROR,
     as_image_list,
+    check_image_count,
     image_load_error,
     keep_image_orientation,
     load_request_images,
@@ -588,6 +589,9 @@ async def _run_cv_inference(
     )
     attribute_request_usage(request, api_key)
     inference_request.api_key = api_key
+    if configuration.GCP_SERVERLESS and isinstance(inference_request.image, list):
+        check_image_count(len(inference_request.image))
+
     alias = request_alias_for(inference_request.model_id)
     route = await bridge.resolve(
         inference_request.model_id,
@@ -602,6 +606,15 @@ async def _run_cv_inference(
         request.scope["path"],
         alias=alias,
     )
+    # Self-hosted routes accept version-zero stubs across tasks.
+    if (configuration.GCP_SERVERLESS or not route.is_stub) and (
+        route.task_type not in expected_task_types
+    ):
+        raise LegacyHTTPError(
+            400,
+            f"Model {inference_request.model_id!r} is a {route.task_type} model.",
+        )
+
     if route.is_stub:
         stub_response = _stub_response(inference_request, route)
         await _register_stub_inference(
@@ -614,11 +627,6 @@ async def _run_cv_inference(
 
         return orjson_response(stub_response)
 
-    if route.task_type not in expected_task_types:
-        raise LegacyHTTPError(
-            400,
-            f"Model {inference_request.model_id!r} is a {route.task_type} model.",
-        )
     return await _infer_and_repack(
         inference_request,
         bridge,

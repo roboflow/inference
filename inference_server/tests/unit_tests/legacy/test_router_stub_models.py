@@ -8,12 +8,12 @@ from inference_server import configuration, platform_http
 from inference_server.legacy import bridge as bridge_mod
 from inference_server.legacy.bridge import LegacyModelBridge
 from inference_server.legacy.errors import (
-    LegacyHTTPError,
     NOT_FOUND_MESSAGE,
     REGISTRY_REQUEST_FAILED_MESSAGE,
     REGISTRY_UNREACHABLE_MESSAGE,
     SERVICE_MISCONFIGURATION_MESSAGE,
     UNAUTHORIZED_MESSAGE,
+    LegacyHTTPError,
 )
 from tests.unit_tests.legacy.conftest import FakeGateway
 
@@ -91,6 +91,21 @@ def test_stub_model_returns_stub_response_without_load(
     assert body["task_type"] == "object-detection"
     assert gw.calls == []
     assert fake_platform.calls == [("get", WORKSPACE_URL), ("get", PROJECT_URL)]
+
+
+def test_serverless_oriented_detection_rejects_an_object_detection_stub(
+    legacy_client, fake_platform, monkeypatch
+):
+    monkeypatch.setattr(configuration, "GCP_SERVERLESS", True)
+    gateway = FakeGateway()
+    response = legacy_client(gateway).post(
+        "/infer/oriented_object_detection",
+        json={"model_id": "ds/0", "api_key": "k", "image": _image()},
+    )
+
+    assert response.status_code == 400, response.text
+    assert "object-detection" in response.json()["message"]
+    assert gateway.calls == []
 
 
 def test_stub_model_visualization_is_a_black_jpeg(

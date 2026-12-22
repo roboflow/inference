@@ -269,6 +269,20 @@ def decode_inline_image(image: Any, *, ndarray_ok: bool) -> ImagePayload:
     return payload
 
 
+def check_image_count(count: int) -> None:
+    """Reject oversized requests before loading images or resolving hosted models.
+
+    Args:
+        count: Number of images in the request.
+
+    Raises:
+        LegacyHTTPError: If the request exceeds the configured limit.
+    """
+    limit_error = too_many_images(count)
+    if limit_error is not None:
+        raise _error_from_response(limit_error)
+
+
 async def load_request_images(
     images: list, *, ndarray_ok: bool, keep_orientation: bool = False
 ) -> list[ImagePayload]:
@@ -286,9 +300,7 @@ async def load_request_images(
     Raises:
         LegacyHTTPError: If an image cannot be loaded.
     """
-    limit_error = too_many_images(len(images))
-    if limit_error is not None:
-        raise _error_from_response(limit_error)
+    check_image_count(len(images))
     payloads: list[Optional[ImagePayload]] = [None] * len(images)
     url_positions: list[int] = []
     urls: list[str] = []

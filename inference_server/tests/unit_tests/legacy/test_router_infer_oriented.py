@@ -184,6 +184,22 @@ def test_model_of_another_task_is_refused(legacy_client, fake_stat):
     assert [call for call in gateway.calls if call[0] == "infer"] == []
 
 
+def test_serverless_rejects_oversized_batches_before_model_lookup(
+    legacy_client, monkeypatch
+):
+    monkeypatch.setattr(configuration, "GCP_SERVERLESS", True)
+    monkeypatch.setattr(configuration, "MAX_IMAGES_PER_REQUEST", 2)
+    gateway = FakeGateway()
+    response = legacy_client(gateway).post(
+        ROUTE,
+        json={"model_id": "unknown/1", "api_key": "k", "image": [_image()] * 3},
+    )
+
+    assert response.status_code == 400, response.text
+    assert response.json() == {"message": "at most 2 images per request"}
+    assert gateway.calls == []
+
+
 def test_batch_of_two_images_answers_a_list_of_two(legacy_client, fake_stat):
     response, _ = _post(legacy_client, fake_stat, image=[_image(), _image()])
 

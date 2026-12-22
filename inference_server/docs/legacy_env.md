@@ -140,12 +140,6 @@ All three are permissive legacy defaults on the input boundary. The rows exist
 because the plan requires self-hosted defaults to equal legacy defaults; hosted
 pools that want the stricter value set it in infra env.
 
-### Image limits
-
-Legacy limits only GCP Serverless oriented detection to 32 images per request.
-The new server applies that default to all image requests.
-Set `INFERENCE_MAX_IMAGES_PER_REQUEST=0` to disable the cap.
-
 ### Seed entries not carried
 
 The seed's `INFERENCE_INFER_TIMEOUT_S=0` is not "unbounded".
@@ -211,6 +205,9 @@ definition; the last column is the new reader.
 | `OWLV2_VERSION_ID` | `env.py:259` | `configuration.py:184` | `owlv2-large-patch14-ensemble` |
 | `CLIP_MAX_BATCH_SIZE` | `env.py:292` | `configuration.py:173` | `8` |
 | `SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE` | `env.py:296` | `configuration.py:381` | `0`: no limit, as is any value `<= 0`; the limit applies only under `GCP_SERVERLESS` |
+| `SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED` | `env.py:627-629` | `configuration.py:658-660`; `legacy/router.py` (`include_legacy_routers`): under `GCP_SERVERLESS`, `True` keeps `POST /infer/embeddings` registered (`/infer/object_detection`, `/infer/instance_segmentation`, `/infer/semantic_segmentation`, `/infer/classification` and `/infer/keypoints_detection` stay off), and its requests record `/infer/embeddings/<model_id>` as their request path for valid model IDs; outside `LAMBDA` it has no effect otherwise | `False` |
+| `SERVERLESS_OBB_ENDPOINT_ENABLED` | `env.py:631-633` | `configuration.py:661-663`, `legacy/router.py` (`include_legacy_routers`). Enable `POST /infer/oriented_object_detection` on GCP Serverless independently of embeddings. Self-hosted servers always register it. Lambda never does. | `False` |
+| `INFERENCE_MAX_IMAGES_PER_REQUEST` | `env.py:635-639` | `configuration.py:128-130`, `framework/input_parsers/image_limits.py`. Applies to GCP Serverless oriented detection on legacy and all image requests on the new server. | `32`. Set to `0` for no limit. |
 | `CLASS_AGNOSTIC_NMS` | `env.py:300-304` | `configuration.py:185`; `streamvision/stream/configuration.py:29,34` | `False` |
 | `CORE_MODELS_ENABLED` | `env.py:312` | `configuration.py:195` | `True` |
 | `CORE_MODEL_CLIP_ENABLED` | `env.py:315` | `configuration.py:196` | `True` |
@@ -403,9 +400,6 @@ definition; the last column is the new reader.
 | `WORKFLOWS_IMAGE_TENSOR_DEVICE` | `env.py:1771-1794` | `host.py:196-199` | unset (auto) |
 | `WORKFLOWS_SAM_VIDEO_MASK_REPRESENTATION` | `env.py:1814-1823` | `host.py:132-142` | `rle` |
 | `GCP_SERVERLESS` | `env.py:624` | `configuration.py:656`; `host.py:313` passes it to the engine platform configuration, which makes the blocks that refuse hosted serverless runs refuse them; `platform_http.py` (`build_platform_service_headers`) adds `x-enforce-internal-artefacts-urls: true` to the weights downloads of model loads of the default gateway and of the SAM2 and SAM3 video blocks, and to model metadata lookups | `False` |
-| `INFERENCE_MAX_IMAGES_PER_REQUEST` | `env.py:635` | Legacy limits oriented detection on GCP Serverless. The new server applies the cap to all image requests. Set to `0` for no limit. | `32` |
-| `SERVERLESS_OBB_ENDPOINT_ENABLED` | `env.py:631-633` | On GCP Serverless, set to `True` to serve `POST /infer/oriented_object_detection` on either HTTP server. Independent of embeddings. Self-hosted servers always serve this route and Lambda never does. | `False` |
-| `SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED` | `env.py:627-629` | `configuration.py:658-660`; `legacy/router.py` (`include_legacy_routers`): under `GCP_SERVERLESS`, `True` keeps `POST /infer/embeddings` registered (`/infer/object_detection`, `/infer/instance_segmentation`, `/infer/semantic_segmentation`, `/infer/classification` and `/infer/keypoints_detection` stay off), and its requests record `/infer/embeddings/<model_id>` as their request path for valid model IDs; outside `LAMBDA` it has no effect otherwise | `False` |
 | `LOAD_ENTERPRISE_BLOCKS` | `env.py:1360` | `configuration.py:415`; `host.py:382` prepends `roboflow_workflows.enterprise_blocks.loader` to `WORKFLOWS_PLUGINS` as legacy does with its own loader path (idempotent, empty entries dropped); `host.py:402` fails the import of the host module, naming the `enterprise` extra of `roboflow-workflows`, when the loader cannot be imported (legacy fails at the first blocks load) | `False` |
 | `MQTT_WORKFLOWS_BLOCKS_ALLOW_USER_PROVIDED_HOST` | `env.py:167` | `configuration.py:416`; `host.py:201` | `True` |
 | `MQTT_WORKFLOWS_BLOCKS_WHITELISTED_HOSTS` | `env.py:179` | `configuration.py:420` (comma list, entries trimmed, empties dropped, order kept; set but empty is an empty allowlist); `host.py:202` | unset |
@@ -533,6 +527,13 @@ reserved for the task that adds usage tracking.
 | `TELEMETRY_API_PLAN_ENDPOINT_URL` | `usage_tracking/config.py:17` | `{METRICS_COLLECTOR_BASE_URL}/usage/plan` |
 | `TELEMETRY_API_PLAN_CACHE_TTL_SECONDS` | `usage_tracking/config.py:18` | `86400` |
 | `TELEMETRY_WEBRTC_PLANS_ENDPOINT_URL` | `usage_tracking/config.py:19` | `{METRICS_COLLECTOR_BASE_URL}/webrtc_plans` |
+
+### Oriented detection on GCP Serverless
+
+Set `SERVERLESS_OBB_ENDPOINT_ENABLED=True` to serve the oriented detection
+endpoint on either HTTP server. On the legacy server, RF-DETR oriented
+models also require `USE_INFERENCE_MODELS=True`. Enabling the endpoint
+does not configure routing to the deployment.
 
 ### Notes on (a) rows whose defaults are equal only in the common case
 
