@@ -3,7 +3,7 @@ import base64
 import io
 import json
 import logging
-import time
+import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from urllib.parse import urlencode
@@ -84,11 +84,11 @@ def _raising(error):
 
 
 @pytest.fixture
-def detection_gateway(fake_stat):
+def detection_gateway(fake_stat, perf_clock):
     fake_stat["ds/1"] = OBJECT_DETECTION
 
     def _slow_det(image, params):
-        time.sleep(0.02)
+        perf_clock.advance(0.02)
         return _det()
 
     gateway = FakeGateway(
@@ -324,7 +324,7 @@ def test_object_detection_request_records_one_billable_row(
             }
         },
     }
-    assert model["execution_duration"] >= 0.02
+    assert model["execution_duration"] == pytest.approx(0.02)
     assert row["execution_duration"] >= model["execution_duration"]
 
 
@@ -1131,14 +1131,14 @@ def test_embedding_failing_on_the_first_image_still_counts_every_image(
 
 
 def test_fanned_out_embedding_call_is_floored_once(
-    usage_client, usage_collector, monkeypatch
+    usage_client, usage_collector, monkeypatch, perf_clock
 ):
     monkeypatch.setattr(configuration, "GCP_SERVERLESS", True)
     gateway = _clip_gateway()
     slow = gateway.predictions[("clip/ViT-B-16", "embed_images")]
 
     def _slow(image, params):
-        time.sleep(0.02)
+        perf_clock.advance(0.02)
         return slow(image, params)
 
     gateway.predictions[("clip/ViT-B-16", "embed_images")] = _slow
@@ -1564,37 +1564,351 @@ def test_action_recognition_request_records_one_row_with_a_window_per_frame(
     assert sum(model["frames"] for model in models) == len(PLANNED_WINDOWS)
 
 
-def test_v2_request_records_nothing(
-    usage_client, usage_collector, fake_stat, monkeypatch
-):
+def _v2_client(usage_client, fake_stat, monkeypatch, prediction=None, model_info=None):
     import inference_server.app as app_mod
+    from inference_server.usage import model_calls
 
     fake_stat["ds/1"] = OBJECT_DETECTION
     monkeypatch.setattr(
         app_mod, "validate_api_key", AsyncMock(return_value=(True, "ws-1"))
     )
+    monkeypatch.setattr(model_calls, "_loaded_models", {})
+    monkeypatch.setattr(model_calls, "_expires_at", 0.0)
+    monkeypatch.setattr(model_calls, "_retry_at", 0.0)
+    monkeypatch.setattr(model_calls, "_refresh_task", None)
     gateway = FakeGateway(
-        predictions={("ds/1", None): _det()},
-        model_info={"ds/1": {"class_names": ["cat"], "actions": {"infer": {}}}},
+        predictions={
+            ("ds/1", None): prediction or _det(),
+            ("ds/1", "infer"): lambda image, params: _det(),
+        },
+        model_info={
+            "ds/1": {
+                "class_names": ["cat"],
+                "actions": {"infer": {}},
+                **(model_info or {}),
+            }
+        },
     )
-    client = usage_client(gateway)
 
+    return usage_client(gateway), gateway
+
+
+def _post_v2(client, query="model_id=ds/1", bearer="k", images=None):
+    headers = {"Authorization": f"Bearer {bearer}"}
+    body = {}
+    if images is None:
+        headers["Content-Type"] = "application/octet-stream"
+        body["content"] = _jpeg(800, 600)
+    else:
+        body["files"] = [
+            ("image", (f"{index}.jpg", image, "image/jpeg"))
+            for index, image in enumerate(images)
+        ]
     with patch(
         "inference_server.handlers.object_detection.output_serializer."
         "serialize_detections_compact",
         return_value={"detections": [{"cls": 0, "conf": 0.9}]},
     ):
-        response = client.post(
-            "/v2/models/infer?model_id=ds/1",
-            content=_jpeg(),
-            headers={
-                "Authorization": "Bearer k",
-                "Content-Type": "application/octet-stream",
-            },
-        )
+        response = client.post(f"/v2/models/infer?{query}", headers=headers, **body)
+
+    return response
+
+
+def _v2_model_row(usage_collector, *, frames, buckets, error_type=None):
+    model = _model_row(usage_collector)
+    assert model == {
+        "api_key": "k",
+        "category": "model",
+        "resource_id": "ds/1",
+        "resource_details": {
+            **model["resource_details"],
+            "model_architecture": "yolov8",
+            "model_variant": "yolov8-n",
+            "task_type": "object-detection",
+        },
+        "frames": frames,
+        "execution_duration": model["execution_duration"],
+        "fps": 0.0,
+        "source_duration": 0.0,
+        "billable": True,
+        "is_preview": False,
+        "error_type": error_type,
+        "error_status_code": None,
+        "roboflow_service_name": None,
+        "roboflow_internal_secret": None,
+        "megapixel_buckets": {
+            bucket: {
+                "processed_frames": processed,
+                "execution_duration": model["execution_duration"] * share,
+            }
+            for bucket, processed, share in buckets
+        },
+    }
+
+    return model
+
+
+def test_v2_request_records_one_billable_request_row(
+    usage_client, usage_collector, fake_stat, monkeypatch
+):
+    client, gateway = _v2_client(usage_client, fake_stat, monkeypatch)
+
+    response = _post_v2(client)
 
     assert response.status_code == 200, response.text
     assert any(call[0] == "infer" for call in gateway.calls)
+    assert _categories(usage_collector) == ["model", "request"]
+    row = _request_row(usage_collector)
+    _assert_success_row(row, resource_id="ds/1")
+    model = _v2_model_row(usage_collector, frames=1, buckets=[("0.25-0.5", 1, 1.0)])
+    assert set(model["resource_details"]) == {
+        "model_architecture",
+        "model_variant",
+        "task_type",
+    }
+    assert row["execution_duration"] >= model["execution_duration"]
+
+
+def test_v2_request_with_two_images_records_one_model_row_of_two_frames(
+    usage_client, usage_collector, fake_stat, monkeypatch
+):
+    client, gateway = _v2_client(usage_client, fake_stat, monkeypatch)
+
+    response = _post_v2(client, images=[_jpeg(800, 600), _jpeg(1000, 800)])
+
+    assert response.status_code == 200, response.text
+    assert sum(call[0] == "infer" for call in gateway.calls) == 2
+    assert _categories(usage_collector) == ["model", "request"]
+    assert _request_row(usage_collector)["frames"] == 1
+    _v2_model_row(
+        usage_collector,
+        frames=2,
+        buckets=[("0.25-0.5", 1, 0.5), ("0.5-1", 1, 0.5)],
+    )
+
+
+def test_v2_request_without_a_collector_records_nothing(
+    usage_client, usage_collector, fake_stat, monkeypatch
+):
+    import inference_server.app as app_mod
+
+    client, gateway = _v2_client(usage_client, fake_stat, monkeypatch)
+    app_mod.app.state.usage_collector = None
+
+    response = _post_v2(client)
+
+    assert response.status_code == 200, response.text
+    assert any(call[0] == "infer" for call in gateway.calls)
+    assert usage_collector.rows == []
+
+
+def _without_durations(row):
+    return {
+        **row,
+        "execution_duration": None,
+        "megapixel_buckets": {
+            bucket: counters["processed_frames"]
+            for bucket, counters in row["megapixel_buckets"].items()
+        },
+    }
+
+
+def test_v2_fixed_input_model_row_matches_the_legacy_row(
+    usage_client, usage_collector, fake_stat, monkeypatch
+):
+    client, _ = _v2_client(
+        usage_client,
+        fake_stat,
+        monkeypatch,
+        model_info={"input_height": 640, "input_width": 640},
+    )
+
+    legacy = client.post(
+        "/infer/object_detection",
+        json={"model_id": "ds/1", "api_key": "k", "image": _image(4000, 3000)},
+    )
+    assert legacy.status_code == 200, legacy.text
+    legacy_row = _model_row(usage_collector)
+    usage_collector.rows.clear()
+    response = _post_v2(client, images=[_jpeg(4000, 3000)])
+
+    assert response.status_code == 200, response.text
+    v2_row = _model_row(usage_collector)
+    assert v2_row["megapixel_buckets"].keys() == {"0.25-0.5"}
+    assert v2_row["resource_details"]["model_input_height"] == 640
+    assert _without_durations(v2_row) == _without_durations(legacy_row)
+
+
+def test_v2_row_does_not_wait_for_slow_model_metadata(
+    usage_client, usage_collector, fake_stat, monkeypatch
+):
+    from inference_server.usage import model_calls
+
+    client, gateway = _v2_client(
+        usage_client,
+        fake_stat,
+        monkeypatch,
+        model_info={"input_height": 640, "input_width": 640},
+    )
+    released = threading.Event()
+    stored = threading.Event()
+    stats = gateway.stats
+    refresh = model_calls._refresh
+    stats_calls = []
+
+    async def _slow_stats():
+        stats_calls.append(1)
+        await asyncio.to_thread(released.wait, 5)
+        return await stats()
+
+    async def _refresh(gateway):
+        await refresh(gateway)
+        stored.set()
+
+    gateway.stats = _slow_stats
+    monkeypatch.setattr(model_calls, "_refresh", _refresh)
+    monkeypatch.setattr(model_calls, "METADATA_WAIT_S", 0.01)
+
+    first = _post_v2(client, images=[_jpeg(4000, 3000)])
+    first_row = _model_row(usage_collector)
+    usage_collector.rows.clear()
+    released.set()
+    refreshed = stored.wait(5)
+    later = _post_v2(client, images=[_jpeg(4000, 3000)])
+
+    assert first.status_code == later.status_code == 200
+    assert refreshed
+    assert first_row["megapixel_buckets"].keys() == {"unknown"}
+    assert "model_input_height" not in first_row["resource_details"]
+    later_row = _model_row(usage_collector)
+    assert later_row["megapixel_buckets"].keys() == {"0.25-0.5"}
+    assert later_row["resource_details"]["model_input_height"] == 640
+    assert len(stats_calls) == 1
+
+
+def test_v2_request_with_a_valid_secret_is_not_billable(
+    usage_client, usage_collector, fake_stat, monkeypatch
+):
+    monkeypatch.setattr(configuration, "ROBOFLOW_SERVICE_SECRET", SECRET)
+    client, _ = _v2_client(usage_client, fake_stat, monkeypatch)
+
+    response = _post_v2(
+        client, query=f"model_id=ds/1&countinference=false&service_secret={SECRET}"
+    )
+
+    assert response.status_code == 200, response.text
+    assert _request_row(usage_collector)["billable"] is False
+    assert _model_row(usage_collector)["billable"] is False
+
+
+def test_v2_row_takes_the_task_type_of_the_loaded_model_class(
+    usage_client, usage_collector, fake_stat, monkeypatch
+):
+    client, _ = _v2_client(
+        usage_client,
+        fake_stat,
+        monkeypatch,
+        model_info={"model_class_name": "RFDetrForOrientedObjectDetectionONNX"},
+    )
+
+    response = _post_v2(client)
+
+    assert response.status_code == 200, response.text
+    details = _model_row(usage_collector)["resource_details"]
+    assert details["task_type"] == "oriented-object-detection"
+
+
+def test_v2_request_looks_the_model_up_in_the_registry_once(
+    usage_client, usage_collector, fake_stat, monkeypatch
+):
+    client, _ = _v2_client(usage_client, fake_stat, monkeypatch)
+    lookups = []
+    lookup = model_stat.get_one_page_of_model_metadata
+
+    def _counted(**kwargs):
+        lookups.append(kwargs["model_id"])
+        return lookup(**kwargs)
+
+    monkeypatch.setattr(model_stat, "get_one_page_of_model_metadata", _counted)
+    monkeypatch.setattr(model_stat, "_cache", model_stat._TtlLruCache(0, 0.0))
+
+    response = _post_v2(client)
+
+    assert response.status_code == 200, response.text
+    assert _categories(usage_collector) == ["model", "request"]
+    assert lookups == ["ds/1"]
+
+
+def test_v2_request_with_a_query_key_equal_to_the_bearer_is_billed_to_that_key(
+    usage_client, usage_collector, fake_stat, monkeypatch
+):
+    client, gateway = _v2_client(usage_client, fake_stat, monkeypatch)
+
+    response = _post_v2(client, query="model_id=ds/1&api_key=k", bearer="k")
+
+    assert response.status_code == 200, response.text
+    assert ("ensure_loaded", "ds/1", "k") in gateway.calls
+    assert _request_row(usage_collector)["api_key"] == "k"
+    assert _model_row(usage_collector)["api_key"] == "k"
+
+
+def test_v2_request_with_a_query_key_differing_from_the_bearer_is_refused_unbilled(
+    usage_client, usage_collector, fake_stat, monkeypatch
+):
+    client, gateway = _v2_client(usage_client, fake_stat, monkeypatch)
+
+    response = _post_v2(client, query="model_id=ds/1&api_key=other", bearer="k")
+
+    assert response.status_code == 400, response.text
+    assert gateway.calls == []
+    assert _categories(usage_collector) == []
+
+
+def test_v2_model_failure_response_is_an_error_row(
+    usage_client, usage_collector, fake_stat, monkeypatch
+):
+    client, _ = _v2_client(
+        usage_client,
+        fake_stat,
+        monkeypatch,
+        prediction=_raising(RuntimeError("backend down")),
+    )
+
+    response = _post_v2(client)
+
+    assert response.status_code == 500
+    assert response.json()["error_code"] == "INFERENCE_FAILED"
+    row = _request_row(usage_collector)
+    assert row["api_key"] == "k"
+    assert row["resource_id"] == "ds/1"
+    assert row["frames"] == 1
+    assert row["billable"] is True
+    assert row["error_type"] == "HTTPResponseError"
+    assert row["error_status_code"] == 500
+    assert row["resource_details"]["error"] == (
+        "HTTPResponseError500: response returned status 500"
+    )
+    model = _v2_model_row(
+        usage_collector,
+        frames=1,
+        buckets=[("0.25-0.5", 1, 1.0)],
+        error_type="RuntimeError",
+    )
+    assert model["execution_duration"] > 0
+    assert model["resource_details"]["error"] == "RuntimeError: backend down"
+    assert model["resource_details"]["error_type"] == "RuntimeError"
+
+
+def test_v2_recording_failure_leaves_the_response_unchanged(
+    usage_client, usage_collector, fake_stat, monkeypatch
+):
+    usage_collector.error = RuntimeError("collector broke")
+    client, _ = _v2_client(usage_client, fake_stat, monkeypatch)
+
+    response = _post_v2(client)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["predictions"] == [{"detections": [{"cls": 0, "conf": 0.9}]}]
     assert usage_collector.rows == []
 
 

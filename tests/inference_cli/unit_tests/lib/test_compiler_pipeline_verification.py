@@ -12,6 +12,7 @@ be refused.
 
 import json
 import os
+import sys
 from types import SimpleNamespace
 from typing import Any, List, Optional
 from unittest.mock import MagicMock
@@ -25,6 +26,7 @@ from inference_cli.lib.enterprise.inference_compiler.adapters.models_service imp
 )
 from inference_cli.lib.enterprise.inference_compiler.core.compilation_handlers import (
     default,
+    utils,
 )
 from inference_cli.lib.enterprise.inference_compiler.core.entities import (
     PlatformRegistrationPolicy,
@@ -150,6 +152,67 @@ class Pipeline:
                 },
             ),
         )
+
+
+@pytest.mark.parametrize(
+    "policy, registration_fails",
+    [
+        (PlatformRegistrationPolicy.DISABLED, False),
+        (PlatformRegistrationPolicy.OPTIONAL, True),
+        (PlatformRegistrationPolicy.OPTIONAL, False),
+        (PlatformRegistrationPolicy.REQUIRED, False),
+    ],
+)
+def test_local_compile_skips_remote_timing_cache(
+    tmp_path, monkeypatch, policy, registration_fails
+) -> None:
+    gpu = SimpleNamespace(
+        gpu_devices=["Orin"],
+        gpu_devices_cc=["8.7"],
+        cuda_version="12.6",
+        trt_version="10.3",
+        driver_version="540",
+        l4t_version="36.4",
+        jetson_type="Orin",
+    )
+    monkeypatch.setattr(utils, "x_ray_runtime_environment", lambda: gpu)
+    builder = MagicMock()
+    builder.get_static_batch_size_of_input.return_value = 1
+    monkeypatch.setitem(
+        sys.modules,
+        f"{utils.__package__}.engine_builder",
+        SimpleNamespace(EngineBuilder=lambda workspace: builder),
+    )
+    client = MagicMock()
+    if registration_fails:
+        client.register_model_package.side_effect = TimeoutError()
+
+    _, _, _, registration = utils.execute_compilation(
+        models_service_client=client,
+        model_id="project/1",
+        model_architecture="yolov8",
+        task_type="object-detection",
+        model_variant=None,
+        file_handles_to_register=["engine.plan"],
+        compilation_directory=str(tmp_path),
+        onnx_path=str(tmp_path / "weights.onnx"),
+        precision="fp32",
+        model_input_size=(64, 64),
+        workspace_size_gb=1,
+        platform_registration=policy,
+    )
+
+    builder.create_engine.assert_called_once()
+    if policy == PlatformRegistrationPolicy.DISABLED or registration_fails:
+        assert registration is None
+        builder.set_timing_cache_manager.assert_not_called()
+        if registration_fails:
+            client.register_model_package.assert_called_once()
+        else:
+            assert not client.mock_calls
+    else:
+        assert registration is client.register_model_package.return_value
+        builder.set_timing_cache_manager.assert_called_once()
 
 
 def test_pipeline_installs_and_uploads_a_package_that_matches(

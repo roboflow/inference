@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 import uuid
 from typing import Any
 
 from fastapi import Request, Response
+from starlette.exceptions import HTTPException
 from starlette.requests import ClientDisconnect
 
 from inference_models.errors import ModelInputError
@@ -25,15 +27,31 @@ from inference_server.framework.entities import (
     InputParseError,
     ServerHooks,
 )
-from inference_server.framework.model_stat import stat_model_while_checking_auth
+from inference_server.framework.model_proxy import needs_loaded_class_names
+from inference_server.framework.model_stat import (
+    ModelStat,
+    model_default_action,
+    registry_refusal_status,
+    stat_model_details_while_checking_auth,
+)
 from inference_server.framework.registry import (
     DYNAMIC_MODELS_HANDLERS,
     has_handler_for_model_type,
     supported_actions_for,
 )
+from inference_server.legacy.errors import MODEL_ACCESS_ERROR_MESSAGES
 from inference_server.middlewares.model_load import record_model_load
 from inference_server.prometheus import measure_inference
 from inference_server.routing import has_capability_marker, routing_key
+from inference_server.usage.model_calls import (
+    cached_class_names,
+    cached_model_metadata,
+    load_generation,
+    loaded_model_metadata,
+    model_labels,
+    record_encoded_images_call,
+)
+from inference_server.usage.rows import USAGE_SCOPE
 
 logger = logging.getLogger(__name__)
 
@@ -68,6 +86,12 @@ _NON_MODEL_PARAMS: frozenset[str] = frozenset(
         "stream_pipeline_producer_id",
     }
 )
+
+_MODEL_ACCESS_ERROR_CODES: dict[int, str] = {
+    402: "PAYMENT_REQUIRED",
+    403: "FORBIDDEN",
+    423: "USAGE_PAUSED",
+}
 
 _COERCIBLE_QUERY_TYPES: frozenset[str] = frozenset(
     {"str", "int", "float", "bool", "list", "list[str]", "confidence"}
@@ -113,6 +137,17 @@ def _apply_param_defaults(params_spec: dict, params: dict) -> None:
     for name, spec in params_spec.items():
         if name not in params and "default" in spec:
             params[name] = spec["default"]
+
+
+def _carries_required_params(params_spec: dict, params: dict) -> bool:
+    required = [
+        name
+        for name, spec in params_spec.items()
+        if spec.get("required") and spec.get("type", "str") != "image"
+    ]
+    carried = bool(required) and all(name in params for name in required)
+
+    return carried
 
 
 def _validate_action_params(params_spec: dict, params: dict) -> Response | None:
@@ -214,7 +249,46 @@ def _cap_request_body(request: Request, max_bytes: int) -> Request:
     return Request(request.scope, receive)
 
 
+def model_access_refused_response(error: BaseException) -> Response | None:
+    """Answer a registry refusal with the status the legacy routes answer.
+
+    Args:
+        error: What the registry lookup raised.
+
+    Returns:
+        The answer, or None when the error is no registry refusal.
+    """
+    status_code = registry_refusal_status(error)
+    if status_code is None:
+        return None
+
+    response = error_response(
+        status_code,
+        _MODEL_ACCESS_ERROR_CODES[status_code],
+        MODEL_ACCESS_ERROR_MESSAGES[status_code],
+    )
+
+    return response
+
+
 async def handle_model_inference_request(
+    request: Request, proxy: Any
+) -> Response | None:
+    try:
+        response = await _handle_model_inference_request(request, proxy)
+    except HTTPException:
+        raise
+    except Exception:
+        ref = uuid.uuid4().hex[:8]
+        logger.exception("[dispatch] request failed (ref %s)", ref)
+        response = error_response(
+            500, "INTERNAL_ERROR", f"internal server error (ref {ref})"
+        )
+
+    return response
+
+
+async def _handle_model_inference_request(
     request: Request, proxy: Any
 ) -> Response | None:
     common = decode_common_request_params(request)
@@ -224,6 +298,8 @@ async def handle_model_inference_request(
         return error_response(
             400, "INVALID_PARAM", "response_style must be 'compact' or 'rich'"
         )
+    if common.model_package_id is not None:
+        return error_response(400, "INVALID_PARAM", "model_package_id is not supported")
     if has_capability_marker(common.model_id):
         return error_response(404, "MODEL_NOT_FOUND", "unknown model_id")
 
@@ -238,7 +314,7 @@ async def handle_model_inference_request(
     request = _cap_request_body(request, max_body)
 
     try:
-        model_type, action_default = await stat_model_while_checking_auth(common)
+        stat = await stat_model_details_while_checking_auth(common)
     except PermissionError as exc:
         # The registry's wording can carry request details, so it is logged
         # rather than returned.
@@ -248,7 +324,13 @@ async def handle_model_inference_request(
         logger.warning("Model not found: %s", exc)
         return error_response(404, "MODEL_NOT_FOUND", "unknown model_id")
     except RuntimeError as exc:
-        logger.warning("Runtime error when calling stat_model_while_checking_auth: %s", exc)
+        logger.warning(
+            "Runtime error when calling stat_model_details_while_checking_auth: %s", exc
+        )
+        refused = model_access_refused_response(exc)
+        if refused is not None:
+            return refused
+
         return error_response(
             503,
             "REGISTRY_UNAVAILABLE",
@@ -256,7 +338,9 @@ async def handle_model_inference_request(
             follow_up="retry shortly",
         )
 
-    action = common.action or action_default
+    model_type = stat.task_type
+    task_default = None if common.action else stat.default_action
+    action = common.action or model_default_action(stat)
     common.action = action
 
     description = DYNAMIC_MODELS_HANDLERS.get((model_type, action))
@@ -278,7 +362,9 @@ async def handle_model_inference_request(
         return exc.response
     except PayloadTooLargeError as exc:
         logger.warning("Payload too large: %s", exc)
-        return error_response(413, "PAYLOAD_TOO_LARGE", "payload too large")
+        return error_response(
+            413, "PAYLOAD_TOO_LARGE", f"request body exceeds {max_body} byte limit"
+        )
     except ClientDisconnect:
         logger.debug("[dispatch] client disconnected during body read")
         return Response(status_code=499)
@@ -286,6 +372,12 @@ async def handle_model_inference_request(
     params = input_data.setdefault("params", {})
     for name in _NON_MODEL_PARAMS:
         params.pop(name, None)
+    task_default_description = DYNAMIC_MODELS_HANDLERS.get((model_type, task_default))
+    if task_default_description is not None and _carries_required_params(
+        task_default_description.interface_provider().params, params
+    ):
+        action = common.action = task_default
+        description = task_default_description
     params_spec = description.interface_provider().params
     err = _validate_action_params(params_spec, params)
     if err is not None:
@@ -315,14 +407,17 @@ async def handle_model_inference_request(
     if status[0] == "error":
         return error_response(500, "LOAD_FAILED", "model load failed")
 
+    needs_class_names = needs_loaded_class_names(description.output_serializer)
+    generation = load_generation(proxy, common.model_id)
     try:
-        with measure_inference(
-            routing_key(common.model_id),
-            responses=max(len(input_data.get("images") or ()), 1),
-        ):
-            prediction = await description.handler(
-                action, input_data, proxy, server_hooks
-            )
+        prediction = await _run_handler(
+            description,
+            action,
+            input_data,
+            proxy,
+            server_hooks,
+            stat,
+        )
     except PayloadTooLargeError as exc:
         logger.warning("Payload too large: %s", exc)
         return error_response(413, "PAYLOAD_TOO_LARGE", "payload too large")
@@ -351,4 +446,82 @@ async def handle_model_inference_request(
         logger.error("[dispatch] inference failed (ref %s): %s", ref, exc)
         return error_response(500, "INFERENCE_FAILED", f"inference failed (ref {ref})")
 
+    if needs_class_names:
+        # Recording the model call already waited for the model's metadata.
+        if USAGE_SCOPE.get() is None:
+            await loaded_model_metadata(proxy, common.model_id)
+        if load_generation(proxy, common.model_id) == generation:
+            common.loaded_class_names = cached_class_names(common.model_id, generation)
+
     return description.output_serializer(prediction, common)
+
+
+async def _run_handler(
+    description: Any,
+    action: str,
+    input_data: dict,
+    proxy: Any,
+    hooks: ServerHooks,
+    stat: ModelStat,
+) -> Any:
+    common = hooks.common
+    images = input_data.get("images") or []
+    started = time.perf_counter()
+    try:
+        with measure_inference(
+            routing_key(common.model_id), responses=max(len(images), 1)
+        ):
+            prediction = await description.handler(action, input_data, proxy, hooks)
+    except BaseException as error:
+        await _record_model_call(
+            stat, proxy, common, images, time.perf_counter() - started, error
+        )
+        raise
+    await _record_model_call(
+        stat,
+        proxy,
+        common,
+        images,
+        time.perf_counter() - started,
+        None,
+    )
+
+    return prediction
+
+
+async def _record_model_call(
+    stat: ModelStat,
+    proxy: Any,
+    common: CommonRequestParams,
+    images: list,
+    duration: float,
+    error: BaseException | None,
+) -> None:
+    if USAGE_SCOPE.get() is None:
+        return
+    metadata = cached_model_metadata(common.model_id)
+    cancellation = None
+    # A cancelled call is recorded without waiting for the labels.
+    if error is None or isinstance(error, Exception):
+        try:
+            metadata = await loaded_model_metadata(proxy, common.model_id)
+        except asyncio.CancelledError as cancelled:
+            cancellation = cancelled
+
+    try:
+        labels = model_labels(stat, metadata)
+    except Exception as failure:
+        logger.debug("Model labels were not read: %s", type(failure).__name__)
+        metadata = None
+        labels = model_labels(stat, None)
+    record_encoded_images_call(
+        labels,
+        common.model_id,
+        api_key=common.api_key,
+        images=images,
+        labels_known=metadata is not None,
+        duration=duration,
+        error=error,
+    )
+    if cancellation is not None:
+        raise cancellation

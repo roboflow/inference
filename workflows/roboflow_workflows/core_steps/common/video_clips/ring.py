@@ -876,7 +876,9 @@ class BaseEncodedRing(abc.ABC):
 
         Synchronous and cheap: takes references on the GOP-aligned packets that
         already exist; later packets extend the capture until a frame after
-        ``end_inclusive`` arrives, then the finalizer thread remuxes it.
+        ``end_inclusive`` arrives, then the finalizer thread remuxes it. When such
+        a frame was already submitted, the capture completes once the frames queued
+        before it are encoded, even if that frame itself was skipped.
 
         Args:
             start: Window start.
@@ -941,6 +943,12 @@ class BaseEncodedRing(abc.ABC):
                 and self._processed_until_t > end_t + TIME_EPSILON
             ):
                 self._complete(state, partial=None)
+            elif reference_t > end_t + TIME_EPSILON:
+                # The source is already past the window, but the frame that says so
+                # may never reach the encoder (a full queue, a `clip_fps` slot
+                # already taken). A caller that waits for the clip submits no other
+                # frame, so close the window behind the frames queued so far.
+                self._queue_tick_locked(reference_t)
         self._ensure_encoder_thread()
 
         return pending

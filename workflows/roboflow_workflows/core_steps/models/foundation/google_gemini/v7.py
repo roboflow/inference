@@ -141,6 +141,12 @@ MODEL_ALIASES = {
 # we keep 2.5 unsupported.
 GEMINI_MODELS = [
     {
+        "id": "gemini-helium",
+        "name": "Gemini 4 Helium",
+        "thinking_levels": ["low", "medium", "high", "xhigh", "max"],
+        "supports_native_code_execution": False,
+    },
+    {
         "id": "gemini-4-hydrogen",
         "name": "Gemini 4 Hydrogen",
         "thinking_levels": ["low", "medium", "high", "xhigh", "max"],
@@ -235,6 +241,7 @@ GEMINI_MODELS = [
 SEGMENTATION_MODEL_IDS = {
     "gemini-4-argon",
     "gemini-4-carbon",
+    "gemini-helium",
     "gemini-4-hydrogen",
     "gemini-4-neon",
 }
@@ -327,7 +334,7 @@ RELEVANT_TASKS_METADATA["object-detection"] = {
 }
 RELEVANT_TASKS_METADATA["instance-segmentation"] = {
     "name": "Instance Segmentation",
-    "description": "Gemini 4 Argon, Gemini 4 Carbon and Gemini 4 Hydrogen only: predict masks with detached components and holes, decoded to RLE predictions.",
+    "description": "Gemini 4 Argon, Gemini 4 Carbon, Gemini 4 Helium and Gemini 4 Hydrogen only: predict masks with detached components and holes, decoded to RLE predictions.",
 }
 RELEVANT_TASKS_DOCS_DESCRIPTION = "\n\n".join(
     f"* **{v['name']}** (`{k}`) - {v['description']}"
@@ -1123,7 +1130,7 @@ def _execute_direct_gemini_request(
             "x-goog-api-key": google_api_key,
         },
         json=prompt,
-        timeout=120,
+        timeout=300,
     )
     response_data = response.json()
     google_api_key_safe_raise_for_status(response=response)

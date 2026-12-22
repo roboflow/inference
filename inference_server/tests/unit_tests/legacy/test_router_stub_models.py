@@ -22,6 +22,7 @@ INFER_ROUTES = (
     "/infer/instance_segmentation",
     "/infer/semantic_segmentation",
     "/infer/classification",
+    "/infer/oriented_object_detection",
     "/infer/keypoints_detection",
 )
 WORKSPACE_URL = f"{configuration.API_BASE_URL}/?api_key=k&nocache=true"
