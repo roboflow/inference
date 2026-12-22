@@ -2,6 +2,7 @@ import hashlib
 import inspect
 import json
 import os.path
+import weakref
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
@@ -20,6 +21,7 @@ from inference_models.errors import (
     InsecureModelIdentifierError,
     InvalidParameterError,
     ModelLoadingError,
+    ModelPackageAlternativesExhaustedError,
     ModelRetrievalError,
     RetryError,
     UnauthorizedModelAccessError,
@@ -2505,6 +2507,98 @@ def test_auto_load_cache_rejects_entry_without_trusted_provenance(
     model_access_manager.is_model_package_access_granted.assert_not_called()
 
 
+def _trusted_onnx_cache_entry() -> AutoResolutionCacheEntry:
+    return AutoResolutionCacheEntry(
+        model_id="workspace/alias",
+        cache_model_id="workspace/model/1",
+        canonical_model_id="workspace/model/1",
+        cache_attribution_version=core.CACHE_ATTRIBUTION_VERSION,
+        model_package_id="package",
+        resolved_files=[],
+        model_architecture="yolov8",
+        task_type="object-detection",
+        backend_type=BackendType.ONNX,
+        created_at=datetime.now(),
+        trusted_source=True,
+    )
+
+
+def test_auto_load_cache_skipped_when_local_trt_package_installed_after_entry() -> (
+    None
+):
+    # given
+    cache_entry = _trusted_onnx_cache_entry()
+    auto_resolution_cache = MagicMock()
+    auto_resolution_cache.retrieve.return_value = cache_entry
+    model_access_manager = MagicMock()
+
+    def find_newer_packages(model_id: str, timestamp: float) -> list:
+        assert timestamp == cache_entry.created_at.timestamp()
+        return ["localtrtabc123"] if model_id == "workspace/model/1" else []
+
+    # when
+    with mock.patch.object(
+        core,
+        "find_local_trt_packages_installed_after",
+        side_effect=find_newer_packages,
+    ) as finder_mock:
+        result = attempt_loading_model_with_auto_load_cache(
+            use_auto_resolution_cache=True,
+            auto_resolution_cache=auto_resolution_cache,
+            auto_negotiation_hash="a" * 64,
+            model_access_manager=model_access_manager,
+            model_name_or_path="workspace/alias",
+            model_init_kwargs={},
+            api_key="api-key",
+            allow_loading_dependency_models=True,
+            forwarded_kwargs_values={},
+            allow_untrusted_packages=True,
+        )
+
+    # then - entry is bypassed (full resolution replaces it), not deleted
+    assert result is None
+    assert {call.kwargs["model_id"] for call in finder_mock.call_args_list} == {
+        "workspace/alias",
+        "workspace/model/1",
+    }
+    auto_resolution_cache.invalidate.assert_not_called()
+    model_access_manager.is_model_package_access_granted.assert_not_called()
+
+
+def test_auto_load_cache_not_checked_for_local_trt_packages_when_untrusted_forbidden() -> (
+    None
+):
+    # given - local TRT packages are untrusted, so they could not be selected
+    auto_resolution_cache = MagicMock()
+    auto_resolution_cache.retrieve.return_value = _trusted_onnx_cache_entry()
+
+    # when
+    with mock.patch.object(
+        core,
+        "find_local_trt_packages_installed_after",
+        return_value=["localtrtabc123"],
+    ) as finder_mock, mock.patch.object(
+        core, "_verified_auto_cache_package_dir", return_value=None
+    ) as verification_mock:
+        result = attempt_loading_model_with_auto_load_cache(
+            use_auto_resolution_cache=True,
+            auto_resolution_cache=auto_resolution_cache,
+            auto_negotiation_hash="a" * 64,
+            model_access_manager=MagicMock(),
+            model_name_or_path="workspace/alias",
+            model_init_kwargs={},
+            api_key="api-key",
+            allow_loading_dependency_models=True,
+            forwarded_kwargs_values={},
+            allow_untrusted_packages=False,
+        )
+
+    # then - cached entry is processed as before
+    assert result is None
+    finder_mock.assert_not_called()
+    verification_mock.assert_called_once()
+
+
 def test_auto_load_cache_rejects_dependencies_when_disabled() -> None:
     cache_entry = AutoResolutionCacheEntry(
         model_id="workspace/model/1",
@@ -3836,6 +3930,96 @@ def test_online_dependency_load_does_not_mutate_input_params() -> None:
     }
 
 
+def _cache_entry_with_dependency() -> AutoResolutionCacheEntry:
+    return AutoResolutionCacheEntry(
+        model_id="workspace/model/1",
+        cache_model_id="workspace/model/1",
+        canonical_model_id="workspace/model/1",
+        cache_attribution_version=core.CACHE_ATTRIBUTION_VERSION,
+        model_package_id="package",
+        resolved_files=[],
+        model_architecture="yolov8",
+        task_type="object-detection",
+        backend_type=BackendType.ONNX,
+        created_at=datetime.now(),
+        trusted_source=True,
+        package_manifest_hash=TEST_PACKAGE_MANIFEST_HASH,
+        model_dependencies=[
+            ModelDependency(
+                name="encoder",
+                model_id="dependency/1",
+                model_package_id="dependencyPackage",
+            )
+        ],
+    )
+
+
+def _load_from_cache_entry_with_disabled_dependency_loading(preloaded):
+    auto_resolution_cache = MagicMock()
+    auto_resolution_cache.retrieve.return_value = _cache_entry_with_dependency()
+    model_access_manager = MagicMock()
+    model_access_manager.is_model_package_access_granted.return_value = True
+    package_config = InferenceModelConfig(
+        model_architecture="yolov8",
+        task_type="object-detection",
+        backend_type=BackendType.ONNX,
+        model_module=None,
+        model_class=None,
+        dependency_package_paths=[],
+    )
+    with mock.patch.object(
+        core, "_verified_auto_cache_package_dir", return_value="/cached/model"
+    ), mock.patch.object(
+        core, "parse_model_config", return_value=package_config
+    ), mock.patch.object(
+        core, "resolve_model_class"
+    ), mock.patch.object(
+        core, "load_model_with_capabilities"
+    ):
+        return attempt_loading_model_with_auto_load_cache(
+            use_auto_resolution_cache=True,
+            auto_resolution_cache=auto_resolution_cache,
+            auto_negotiation_hash="a" * 64,
+            model_access_manager=model_access_manager,
+            model_name_or_path="workspace/model/1",
+            model_init_kwargs={},
+            api_key="api-key",
+            allow_loading_dependency_models=False,
+            forwarded_kwargs_values={},
+            preloaded_model_dependencies=preloaded,
+        )
+
+
+def _disabled_dependency_warnings(warning_mock) -> list:
+    return [
+        c for c in warning_mock.call_args_list if "loading is disabled" in c.args[0]
+    ]
+
+
+def test_auto_load_cache_does_not_warn_when_every_dependency_is_preloaded() -> None:
+    preloaded = {
+        "encoder": SuppliedDependency(
+            model_id="dependency/1",
+            model_package_id="dependencyPackage",
+            instance=MagicMock(),
+        )
+    }
+
+    with mock.patch.object(core.LOGGER, "warning") as warning:
+        result = _load_from_cache_entry_with_disabled_dependency_loading(preloaded)
+
+    assert result is not None
+    assert _disabled_dependency_warnings(warning) == []
+
+
+def test_auto_load_cache_warns_when_it_rejects_an_unsupplied_dependency() -> None:
+    with mock.patch.object(core.LOGGER, "warning") as warning:
+        result = _load_from_cache_entry_with_disabled_dependency_loading(None)
+
+    assert result is None
+    assert len(_disabled_dependency_warnings(warning)) == 1
+
+
 def test_online_env_api_key_propagates_to_dependency_load() -> None:
     model_id = "workspace/model/1"
     effective_api_key = "configured-env-key"
@@ -4294,6 +4478,56 @@ def test_matching_package_loader_forwards_artifact_cache() -> None:
         initialize.call_args.kwargs["content_addressed_artifact_cache"]
         is artifact_cache
     )
+
+
+class _PartlyBuiltModel:
+    pass
+
+
+def test_matching_package_loader_does_not_keep_the_frames_of_a_failed_load() -> None:
+    package = ModelPackageMetadata(
+        package_id="package",
+        backend=BackendType.TORCH,
+        package_artefacts=[],
+        trusted_source=True,
+    )
+    model_references = []
+
+    def build_model() -> None:
+        model = _PartlyBuiltModel()
+        model_references.append(weakref.ref(model))
+        raise RuntimeError("CUDA out of memory")
+
+    def fail_initialization(**kwargs):
+        try:
+            build_model()
+        except RuntimeError as error:
+            raise RuntimeError("could not load the weights") from error
+
+    with mock.patch.object(
+        core,
+        "initialize_model",
+        side_effect=fail_initialization,
+    ):
+        with pytest.raises(ModelPackageAlternativesExhaustedError) as error:
+            attempt_loading_matching_model_packages(
+                model_id="model/1",
+                model_architecture="yolov8",
+                task_type="object-detection",
+                matching_model_packages=[package],
+                model_init_kwargs={},
+                model_access_manager=MagicMock(),
+                auto_resolution_cache=MagicMock(),
+                auto_negotiation_hash="a" * 64,
+                api_key=None,
+                model_dependencies=[],
+                model_dependencies_instances={},
+                model_dependencies_directories={},
+            )
+
+    assert model_references[0]() is None
+    assert [type(e) for e in error.value.alternatives_errors] == [RuntimeError]
+    assert "could not load the weights" in str(error.value)
 
 
 def _runtime_x_ray(coremltools_version=None) -> RuntimeXRayResult:

@@ -363,6 +363,53 @@ def test_batched_4d_torch_tensor_unbinds_into_per_image_processing() -> None:
     torch.testing.assert_close(batch_tensor[1], expected.squeeze(0), atol=1e-6, rtol=0)
 
 
+@pytest.mark.parametrize(
+    "shape, channels_first",
+    [
+        ((40, 1, 3), True),
+        ((40, 3, 3), True),
+        ((40, 4, 3), True),
+        ((40, 5, 3), True),
+        ((40, 5, 3), False),
+        ((4, 5, 3), False),
+        ((1, 5, 3), False),
+    ],
+)
+def test_uint8_tensor_matches_hwc_array_for_ambiguous_layouts(
+    shape: tuple[int, int, int], channels_first: bool
+) -> None:
+    image_pre_processing = ImagePreProcessing()
+    network_input = _build_network_input(
+        training_h=64,
+        training_w=64,
+        resize_mode=ResizeMode.STRETCH_TO,
+        dataset_version_dims=None,
+    )
+    rng = np.random.default_rng(seed=7)
+    image = rng.integers(0, 256, size=shape, dtype=np.uint8)
+    tensor = torch.from_numpy(image)
+    if channels_first:
+        tensor = tensor.permute(2, 0, 1)
+
+    expected_tensor, expected_meta = pre_process_network_input(
+        images=image,
+        image_pre_processing=image_pre_processing,
+        network_input=network_input,
+        target_device=torch.device("cpu"),
+        input_color_format="rgb",
+    )
+    actual_tensor, actual_meta = pre_process_network_input(
+        images=tensor,
+        image_pre_processing=image_pre_processing,
+        network_input=network_input,
+        target_device=torch.device("cpu"),
+        input_color_format="rgb",
+    )
+
+    torch.testing.assert_close(actual_tensor, expected_tensor, atol=0, rtol=0)
+    assert actual_meta == expected_meta
+
+
 def test_batched_input_produces_per_image_metadata() -> None:
     image_pre_processing = ImagePreProcessing()
     network_input = _build_network_input(

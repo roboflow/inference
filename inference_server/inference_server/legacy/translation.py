@@ -42,9 +42,12 @@ from inference_server.legacy.entities import (
     ObjectDetectionInferenceResponse,
     ObjectDetectionPrediction,
     OCRInferenceResponse,
+    OrientedObjectDetectionInferenceResponse,
+    OrientedObjectDetectionPrediction,
     OwlV2TextInferenceRequest,
     PerceptionEncoderCompareResponse,
     PerceptionEncoderEmbeddingResponse,
+    PerceptionEncoderTextEmbeddingRequest,
     Sam2EmbeddingResponse,
     Sam2SegmentationPrediction,
     Sam2SegmentationResponse,
@@ -53,6 +56,7 @@ from inference_server.legacy.entities import (
     Sam3PromptResult,
     Sam3SegmentationPrediction,
     Sam3SegmentationResponse,
+    SamEmbeddingRequest,
     SamEmbeddingResponse,
     SamSegmentationResponse,
     SemanticSegmentationInferenceResponse,
@@ -293,6 +297,10 @@ def repack_prediction(
     class_names = route.class_names
     if task_type == "object-detection":
         return repack_object_detection_response(prediction, dims, class_names, request)
+    if task_type == "oriented-object-detection":
+        return repack_oriented_object_detection_response(
+            prediction, dims, class_names, request
+        )
     if task_type == "instance-segmentation":
         return repack_instance_segmentation_response(
             prediction, dims, class_names, request
@@ -348,6 +356,57 @@ def repack_object_detection_response(
         predictions=predictions,
         image=InferenceResponseImage(width=width, height=height),
     )
+
+
+def repack_oriented_object_detection_response(
+    prediction: Any,
+    dims: Tuple[int, int],
+    class_names: Optional[List[str]],
+    request: Any,
+) -> OrientedObjectDetectionInferenceResponse:
+    """Repack rotated boxes of one image into the legacy response.
+
+    Args:
+        prediction: Oriented detections of one image, bare or in a one-item list.
+        dims: Width and height of the request image.
+        class_names: Class names of the model, indexed by class id.
+        request: Inference request; its ``class_filter`` limits the classes kept.
+
+    Returns:
+        Response with every box as ``[cx, cy, width, height, theta]`` in
+        original-image pixels and clockwise radians.
+    """
+    detections = unwrap_single_prediction(prediction)
+    class_filter = getattr(request, "class_filter", None)
+
+    predictions: List[OrientedObjectDetectionPrediction] = []
+    for obb, confidence, class_id, heading in zip(
+        detections.obb.tolist(),
+        detections.confidence.tolist(),
+        detections.class_id.tolist(),
+        detections.heading.tolist(),
+    ):
+        class_name = _class_name(class_names, class_id)
+        if class_filter and class_name not in class_filter:
+            continue
+        predictions.append(
+            OrientedObjectDetectionPrediction(
+                obb=obb,
+                confidence=confidence,
+                **{"class": class_name},
+                class_id=class_id,
+                heading=heading,
+                detection_id=str(uuid.uuid4()),
+            )
+        )
+    width, height = dims
+    response = OrientedObjectDetectionInferenceResponse(
+        predictions=predictions,
+        image=InferenceResponseImage(width=width, height=height),
+        class_heading=detections.image_metadata["class_heading"],
+    )
+
+    return response
 
 
 def repack_instance_segmentation_response(
@@ -636,6 +695,20 @@ def _anomaly_metadata(predicted: Any) -> Optional[dict]:
     return metadata
 
 
+def _encode_anomaly_map(anomaly_map: Any) -> Dict[str, Any]:
+    values = np.ascontiguousarray(anomaly_map, dtype=np.dtype("<f4"))
+    if values.ndim != 2:
+        raise ValueError(
+            f"Anomaly map must be a 2-D array, got an array of shape {values.shape}."
+        )
+    height, width = values.shape
+    return {
+        "shape": [int(height), int(width)],
+        "dtype": "float32",
+        "data": base64.b64encode(values.tobytes()).decode("ascii"),
+    }
+
+
 def _repack_anomaly_detection_response(
     predicted: Any,
     metadata: dict,
@@ -665,7 +738,7 @@ def _repack_anomaly_detection_response(
         anomaly_scale=metadata["anomaly_scale"],
         is_anomalous=metadata["is_anomalous"],
         anomaly_map=(
-            np.asarray(anomaly_map).tolist() if anomaly_map is not None else None
+            _encode_anomaly_map(anomaly_map) if anomaly_map is not None else None
         ),
     )
 
@@ -989,11 +1062,31 @@ _VLM_CLASSES_KEEPING_SPECIAL_TOKENS = frozenset(
 _IGNORED_OCR_OPTIONS = (("language_codes", ["en"]), ("quantize", False))
 
 
-def build_vlm_params(request: Any, *, model_class_name: Optional[str] = None) -> dict:
-    prompt = getattr(request, "prompt", None)
-    if not prompt and model_class_name in _VLM_CLASSES_REQUIRING_PROMPT:
+def build_vlm_params(
+    request: Any,
+    *,
+    model_class_name: Optional[str] = None,
+    default_prompt: Optional[str] = None,
+) -> dict:
+    """Build the parameters of a prompt model call from a request.
+
+    Args:
+        request: Request entity; its prompt and generation options are read.
+        model_class_name: Class name of the model, for per-family parameters.
+        default_prompt: Prompt used when the request carries none; without it a
+            request with no prompt gives ``None``, or a 400 for models that need
+            one.
+
+    Returns:
+        Parameters of the model call.
+
+    Raises:
+        LegacyHTTPError: If the model needs a prompt and there is none.
+    """
+    prompt = getattr(request, "prompt", None) or default_prompt
+    if prompt is None and model_class_name in _VLM_CLASSES_REQUIRING_PROMPT:
         raise LegacyHTTPError(400, f"{model_class_name} inference requires a prompt.")
-    params: dict = {"prompt": prompt or None}
+    params: dict = {"prompt": prompt}
     if model_class_name == FLORENCE2_MODEL_CLASS:
         params["task"] = prompt.split(">")[0] + ">"
     max_new_tokens = getattr(request, "max_new_tokens", None)
@@ -1003,6 +1096,9 @@ def build_vlm_params(request: Any, *, model_class_name: Optional[str] = None) ->
         params["enable_thinking"] = True
     if model_class_name in _VLM_CLASSES_KEEPING_SPECIAL_TOKENS:
         params["skip_special_tokens"] = False
+    for field in _DISABLE_PREPROC_FIELDS:
+        if getattr(request, field, False):
+            params[field] = True
     return params
 
 
@@ -1118,6 +1214,15 @@ def build_embedding_calls(
         texts = request.text if isinstance(request.text, list) else [request.text]
         if not texts:
             raise LegacyHTTPError(400, "At least one text is required")
+        if (
+            isinstance(request, PerceptionEncoderTextEmbeddingRequest)
+            and len(texts) > max_batch_size
+        ):
+            raise LegacyHTTPError(
+                400,
+                f"The maximum number of texts that can be embedded at once is "
+                f"{max_batch_size}",
+            )
         return [_embed_text_call(texts)], None
     if action != "compare":
         raise LegacyHTTPError(501, f"Embedding action '{action}' is not supported.")
@@ -1461,6 +1566,8 @@ def build_interactive_segmentation_params(
     if action in ("embed", "embed_images"):
         params: dict = {}
         image_id = getattr(request, "image_id", None)
+        if image_id is None and isinstance(request, SamEmbeddingRequest):
+            return params
         if image_id is None:
             image_id = uuid.uuid4().hex
         params["image_hashes"] = [namespace_client_hash_id(image_id, api_key)]

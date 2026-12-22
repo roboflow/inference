@@ -36,7 +36,7 @@ from inference.usage_tracking.decorator_helpers import (
 
 
 class InferenceModelsPretrainedImageEmbeddingAdapter(Model):
-    """Image embeddings from pretrained DINOv2 and SigLIP2 backbones.
+    """Image embeddings from pretrained DINOv2, DINOv3 and SigLIP2 backbones.
 
     The backbones have no task head: they serve feature vectors through
     `POST /infer/embeddings` and the tensor-native embeddings port only.
