@@ -735,7 +735,8 @@ ONNX_RUNTIME_OPSET_COMPATIBILITY = {
     Version("1.19"): 21,
     Version("1.20"): 21,
     Version("1.21"): 22,
-    Version("1.22"): 23,
+    Version("1.22"): 22,
+    Version("1.23"): 23,
 }
 
 
