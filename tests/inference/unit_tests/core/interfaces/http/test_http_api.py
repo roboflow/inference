@@ -402,13 +402,13 @@ def test_serverless_oriented_detection_limits_images_before_loading(
     assert response.json() == {"message": "at most 2 images per request"}
 
 
-@pytest.mark.parametrize("limit", [0, 2])
+@pytest.mark.parametrize("limit, count", [(0, 33), (2, 2)])
 def test_serverless_oriented_detection_accepts_batches_at_or_without_limit(
-    hosted_obb, monkeypatch, limit
+    hosted_obb, monkeypatch, limit, count
 ):
     client, manager, _, body = hosted_obb
     monkeypatch.setattr(http_api, "SERVERLESS_OBB_MAX_IMAGES_PER_REQUEST", limit)
-    body["image"] = [body["image"]] * 2
+    body["image"] = [body["image"]] * count
 
     response = client.post("/infer/oriented_object_detection", json=body)
 
