@@ -75,9 +75,9 @@ def _eject_sam3_leaked_bf16_autocast(sam3_model) -> None:
     # state is per thread, so the server worker thread that loaded this model
     # keeps bfloat16 autocast on for every later request it serves, and other
     # models fail on it (Depth Anything V3: "expected scalar type Float but found
-    # BFloat16"). Exit it here, on the loading thread; the inference paths below
-    # enter autocast in scoped `with` blocks. Same fix as inference_models
-    # models/sam3/sam3_torch.py.
+    # BFloat16"). Exit it here, on the loading thread. Below, `embed_image` enters
+    # autocast in a scoped `with` block; the `predict_inst` call does not enter it.
+    # Same helper as inference_models models/sam3/sam3_torch.py.
     inst_predictor = getattr(sam3_model, "inst_interactive_predictor", None)
     if inst_predictor is None:
         return
