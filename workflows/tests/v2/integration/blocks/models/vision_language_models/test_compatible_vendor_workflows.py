@@ -17,7 +17,9 @@ from typing import Any, Dict, List
 import pytest
 import torch
 from roboflow_workflows.v2.blocks.formatters.json_parser.v1 import JsonParserBlock
-from roboflow_workflows.v2.blocks.geometry.detection_offset.v1 import DetectionOffsetBlock
+from roboflow_workflows.v2.blocks.geometry.detection_offset.v1 import (
+    DetectionOffsetBlock,
+)
 from roboflow_workflows.v2.blocks.models.vision_language_models._catalogue_compatible_vendors import (
     BLOCKS,
 )
@@ -57,14 +59,20 @@ def _output(name: str, selector: str) -> Dict[str, str]:
     return {"type": "JsonField", "name": name, "selector": selector}
 
 
-def _compile(steps: List[Dict[str, Any]], outputs: List[Dict[str, str]], inputs=None):
+def _compile(
+    steps: List[Dict[str, Any]],
+    outputs: List[Dict[str, str]],
+    inputs=None,
+    *,
+    catalogue=CATALOGUE,
+):
     definition = {
         "version": "2.0",
         "inputs": inputs or [IMAGE_INPUT, KEY_INPUT],
         "steps": steps,
         "outputs": outputs,
     }
-    plan = compile_workflow(definition, catalogue=CATALOGUE)
+    plan = compile_workflow(definition, catalogue=catalogue)
 
     return plan
 
@@ -90,7 +98,9 @@ def _offset(predictions: str) -> Dict[str, Any]:
     return step
 
 
-def test_gemma_detections_from_a_secret_key_feed_a_geometry_step() -> None:
+def test_gemma_detections_from_a_secret_key_feed_a_geometry_step(
+    scenario_catalogue,
+) -> None:
     plan = _compile(
         [
             {
@@ -108,6 +118,7 @@ def test_gemma_detections_from_a_secret_key_feed_a_geometry_step() -> None:
             _output("tokens", "$steps.gemma.output_tokens"),
             _output("boxes", "$steps.offset.predictions"),
         ],
+        catalogue=scenario_catalogue or CATALOGUE,
     )
     answer = json.dumps(
         {
@@ -312,7 +323,10 @@ def test_a_failed_request_fails_the_step_without_the_key() -> None:
     "step, message",
     [
         (
-            {"type": "roboflow_core/google_gemma@v4", "task_type": "structured-answering"},
+            {
+                "type": "roboflow_core/google_gemma@v4",
+                "task_type": "structured-answering",
+            },
             "output_structure",
         ),
         (

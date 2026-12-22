@@ -3,7 +3,7 @@
 Canonical type: ``roboflow_core/sam3@v3`` (local only)::
 
     one text prompt per class name; no names = one empty prompt "foreground"
-      segment_with_text_prompts(mask_format="dense")
+      segment_with_text_prompts(mask_format="rle" when supported)
       per class: score >= its threshold; drop empty masks
       apply_nms: greedy mask IoU across classes, IoU > threshold drops
       class_id = prompt index, class name = class_mapping applied to it
@@ -68,6 +68,7 @@ from roboflow_workflows.v2.data.kinds import (
     LIST_OF_VALUES_KIND,
     STRING_KIND,
 )
+from roboflow_workflows.v2.data.rle import check_rle_counts
 from roboflow_workflows.v2.data.masks.grid import INSTANCE_SEGMENTATION_VIEW_KIND
 from roboflow_workflows.v2.data.predictions import INSTANCE_SEGMENTATION_PREDICTION_KIND
 from roboflow_workflows.v2.data.row_identity import with_row_identity
@@ -85,10 +86,10 @@ SAM3_DEFAULT_MODEL_ID = "sam3/sam3_final"
 
 
 class _Row(NamedTuple):
-    """One SAM3 candidate: prompt index, host bool mask, and score."""
+    """One SAM3 candidate: prompt index, dense or compressed COCO mask, and score."""
 
     prompt_index: int
-    mask: torch.Tensor
+    mask: Union[torch.Tensor, Dict[str, Any]]
     score: float
 
 
@@ -349,11 +350,15 @@ class SegmentAnything3Block(Block):
         """Thresholded, non-empty, optionally NMS-filtered rows of each image."""
         model = self._models.get(request)
         # The model applies one floor; each class's own threshold follows.
+        # Older adapters accept the keyword but only implement dense masks.
+        compressed = (
+            apply_nms and getattr(model, "supports_text_mask_rle", False) is True
+        )
         outputs = model.segment_with_text_prompts(
             [member.tensor_image for member in images],
             prompts=[{"text": name} for name in names],
             output_prob_thresh=min(thresholds),
-            mask_format="dense",
+            mask_format="rle" if compressed else "dense",
         )
         if len(outputs) != len(images):
             raise ValueError(
@@ -386,7 +391,23 @@ def _text_prompt_instances(
 ) -> InstanceDetections:
     device = image.device
     if rows:
-        mask = torch.stack([row.mask for row in rows]).to(device)
+        # Only surviving rows need a full-resolution tensor.
+        compressed = isinstance(rows[0].mask, dict)
+        if any(isinstance(row.mask, dict) != compressed for row in rows):
+            raise ValueError("SAM3 returned mixed dense and RLE masks")
+        if compressed:
+            decoded = mask_utils.decode([row.mask for row in rows])
+            mask = (
+                torch.from_numpy(decoded)
+                .permute(2, 0, 1)
+                .to(
+                    device=device,
+                    dtype=torch.bool,
+                    memory_format=torch.contiguous_format,
+                )
+            )
+        else:
+            mask = torch.stack([row.mask for row in rows]).to(device)
     else:
         mask = torch.zeros((0, *image.size_hw), dtype=torch.bool, device=device)
     predictions = _instances(
@@ -502,10 +523,27 @@ def _prompt_rows(
         masks = result.get("masks")
         if masks is None:
             continue
+        scores = [float(score) for score in result.get("scores", [])]
+        if isinstance(masks, (list, tuple)) and (
+            not masks or isinstance(masks[0], dict)
+        ):
+            if len(scores) != len(masks):
+                raise ValueError(f"{block}: SAM3 scores and RLE masks must align")
+            for position, (encoded, score) in enumerate(zip(masks, scores)):
+                if (
+                    not isinstance(encoded, dict)
+                    or tuple(encoded.get("size", ())) != size_hw
+                ):
+                    raise ValueError(f"{block}: SAM3 RLE mask must match {size_hw}")
+                counts = encoded.get("counts")
+                check_rle_counts(counts, size_hw=size_hw, row=position)
+                mask = {"size": list(size_hw), "counts": counts}
+                if mask_utils.area(mask):
+                    rows.append(_Row(prompt_index=index, mask=mask, score=score))
+            continue
         masks = torch.as_tensor(np.asarray(masks)) != 0
         if masks.ndim == 4 and masks.shape[1] == 1:
             masks = masks[:, 0]
-        scores = [float(score) for score in result.get("scores", [])]
         if masks.ndim != 3 or len(scores) != masks.shape[0]:
             raise ValueError(
                 f"{block}: SAM3 returned masks of shape {tuple(masks.shape)} with "
@@ -533,7 +571,11 @@ def _mask_nms(rows: List[_Row], *, iou_threshold: float) -> List[_Row]:
         return rows
 
     encoded = [
-        mask_utils.encode(np.asfortranarray(row.mask.numpy().astype(np.uint8)))
+        (
+            row.mask
+            if isinstance(row.mask, dict)
+            else mask_utils.encode(np.asfortranarray(row.mask.numpy().astype(np.uint8)))
+        )
         for row in rows
     ]
     scores = np.array([row.score for row in rows])

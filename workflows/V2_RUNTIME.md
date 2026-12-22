@@ -124,7 +124,7 @@ result directories. They address the host filesystem directly. Recording
 also performs synchronous device-to-host copies for GPU tensors, so measure
 capture throughput separately.
 
-## Moving detection workflows from V1
+## Moving model workflows from V1
 
 Choose the definition version before binding inputs. A block ID can appear
 in both catalogues with different parameters. For example, a V2
@@ -137,7 +137,18 @@ in both catalogues with different parameters. For example, a V2
 | `class_filter: []` | Omit the filter or use null to keep every class. A nonempty filter must name known classes. |
 | Per-image model IDs | Bind one literal or WorkflowParameter per step. Split mixed-model batches before dispatch. |
 | `max_candidates` or model-side active learning | Remove these fields. Review candidate limits and explicitly configure any upload step separately. |
-| Instance segmentation `mask_decode_mode` | Remove this parameter. V2 implementation quality and mask format depend on the selected model and host. |
+| Instance segmentation `mask_decode_mode` | Remove this parameter. The fast implementation requests compact score grids on capable models. Wire `segmentation` to consumers that support it. Export `predictions` only if you need full-resolution masks. |
+| Keypoint detection v3 | Bind `image`, use numeric `confidence` or `"default"` for skeletons and `keypoint_confidence` for individual points. |
+| Single-label classification v3 | Bind `image`. Use numeric `confidence` or `"default"` (0.5). The output threshold is applied at serialization. |
+| Multi-label classification v3 and semantic segmentation v2 | Bind `image`. Use numeric `confidence`, `"default"`, or `"best"` for the model threshold. |
+| Action recognition v1 consuming one frame per step | Supply an oldest-first temporal group as `frames` and the positive input rate as `source_fps`. A single image selector cannot supply a clip. |
+| SAM 3 v3 | Supply `image` and `class_names` on a native host. Check the V2 schema for per-class thresholds and NMS settings. The server gateway does not support this block. |
+
+The direct model manager and updated enterprise workers report the loaded
+model's named postprocessing parameters and supported mask formats. Explicit
+options unsupported by the model fail before inference. Omit unset NMS options
+for models such as RF-DETR that only accept confidence. Older workers without
+this metadata retain the gateway's compatibility checks and dense mask path.
 
 The server gateway handles preprocessing, inference and postprocessing in
 one call. Enabling pipeline overlap does not separate those costs. Native
@@ -177,3 +188,25 @@ serialized masks. V2 returns native predictions and does not accept this
 selector. V1 SAM3 visual workflows that use the new single `box` or `mask`
 inputs need adaptation before running in V2. The V2 visual inputs remain
 `points` and `boxes`.
+
+## Host controls for concurrent sessions
+
+Share a single `WorkerThreadBudget(limit=16)` from `roboflow_workflows.v2.engine`
+across sessions via `PipelineOptions(worker_thread_budget=budget)`. Choose
+the limit for your host. A pool reserves its workers together and raises
+`ContractError` on insufficient capacity. Source, dispatcher and reaction
+threads are outside this limit. Omit the budget to retain the default.
+Set `record_trace=False` at session creation when consumers do not need
+individual trace events. Observers can use `on_step_settled` for aggregate
+counts and terminal errors.
+
+The default object cache permits immediate decoder buffer reuse. Only use
+`ObjectCache(stream_ordered_cuda=True)` if the producer reuses the buffer on
+the cache write stream or explicitly waits for that copy before reuse.
+Readers establish a dependency on their current CUDA stream.
+
+Host adapter authors can call `platform_ports()` in
+`roboflow_workflows.v2.blocks.roboflow_platform.ports` to enumerate the
+seven resource names and their expected protocols. Provide adapters only
+for the resources the workflow needs. The older `platform_client` interface
+is separate.

@@ -32,7 +32,6 @@ replaced by ``<secret NAME>``.
 
 import base64
 import html
-import json
 import smtplib
 import ssl
 import time
@@ -69,13 +68,16 @@ from roboflow_workflows.v2.blocks.sinks.notification_message import (
     validate_parameter_operations,
 )
 from roboflow_workflows.v2.blocks.sinks.runtime import (
+    THROTTLED_MESSAGE,
+    disabled_notification,
+    notification_result as _result,
+    detached_json,
     ERROR_STATUS_OUTPUT,
     MESSAGE_OUTPUT,
     BackgroundEffects,
     Cooldown,
     EffectOutcome,
     deliver,
-    disabled_sink_message,
 )
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
@@ -104,7 +106,6 @@ EMAIL_PROXY_ENDPOINT = "apiproxy/email"
 
 SMTP_TIMEOUT_SECONDS = 30.0
 
-THROTTLED_MESSAGE = "Sink cooldown applies"
 
 SMTP_SENT_MESSAGE = "Notification sent successfully"
 
@@ -425,9 +426,9 @@ class EmailNotificationBlock(Block):
             SecretUnavailableError: When a credential was read back from a
                 recording; nothing is sent.
         """
-        if self._disable_sinks or disable_sink:
-            disabled = disabled_sink_message(by_policy=self._disable_sinks)
-            return _result(False, disabled)
+        disabled = disabled_notification(policy=self._disable_sinks, step=disable_sink)
+        if disabled is not None:
+            return disabled
 
         use_smtp = email_provider == SMTP_PROVIDER
         if not use_smtp and (
@@ -691,22 +692,6 @@ def images_as_base64(value: Any) -> Any:
 
     return value
 
-def detached_json(value: Any) -> Any:
-    """Return a deep JSON copy of ``value``, sharing nothing with the workflow.
-
-    Args:
-        value: JSON data.
-
-    Returns:
-        The copy.
-
-    Raises:
-        TypeError: When a value is not JSON data, naming its type.
-    """
-    copy = json.loads(json.dumps(value))
-
-    return copy
-
 def build_mime_message(
     *,
     sender: str,
@@ -778,14 +763,3 @@ def managed_email_failure(error: ManagedProviderError) -> str:
     message = f"Failed to send email via proxy. {detail}"
 
     return message
-
-def _result(
-    error_status: bool, message: str, *, throttled: bool = False
-) -> Dict[str, Any]:
-    result = {
-        "error_status": error_status,
-        "throttling_status": throttled,
-        "message": message,
-    }
-
-    return result

@@ -15,8 +15,12 @@ from roboflow_workflows.execution_engine.entities.base import VideoMetadata
 from roboflow_workflows.v2.blocks import create_catalogue
 from roboflow_workflows.v2.blocks.analytics.line_counter.v2 import LineCounterBlock
 from roboflow_workflows.v2.blocks.analytics.time_in_zone.v3 import TimeInZoneBlock
-from roboflow_workflows.v2.blocks.visualization.annotations.line_counter_visualization.v1 import LineCounterVisualizationBlock
-from roboflow_workflows.v2.blocks.visualization.annotations.polygon_zone_visualization.v1 import PolygonZoneVisualizationBlock
+from roboflow_workflows.v2.blocks.visualization.annotations.line_counter_visualization.v1 import (
+    LineCounterVisualizationBlock,
+)
+from roboflow_workflows.v2.blocks.visualization.annotations.polygon_zone_visualization.v1 import (
+    PolygonZoneVisualizationBlock,
+)
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.engine.compilation import compile_workflow
 from roboflow_workflows.v2.engine.plan import CompileOptions
@@ -36,7 +40,8 @@ BLOCKS = (
 
 def _plan(*, mode, tracking=True):
     catalogue = create_catalogue()
-    missing = [block for block in BLOCKS if catalogue.find(block.type) is None]
+    for block in BLOCKS:
+        assert catalogue.entry(block.type).spec.block_class is block
     definition = {
         "version": "2.0",
         "inputs": [
@@ -115,7 +120,7 @@ def _plan(*, mode, tracking=True):
 
     plan = compile_workflow(
         definition,
-        catalogue=catalogue.with_blocks(missing),
+        catalogue=catalogue,
         options=CompileOptions(block_execution=mode),
     )
 

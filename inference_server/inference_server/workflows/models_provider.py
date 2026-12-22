@@ -1160,6 +1160,10 @@ class GatewayModelsProvider:
         model = resolved_model_for(self._route_for(model_id))
         return model.model_dump(exclude_none=True)
 
+    def post_process_capabilities(self, model_id: str) -> Optional[dict]:
+        """Get the authorized worker's named options, if reported."""
+        return self._route_for(model_id).post_process_capabilities
+
     def model_class_name(self, model_id: str) -> Optional[str]:
         """Return the backend class selected for an authorized model."""
         return self._route_for(model_id).model_class_name

@@ -94,6 +94,7 @@ The executor, not this module, implements execution and row construction.
 
 import contextlib
 import importlib
+import logging
 import threading
 import uuid
 from dataclasses import dataclass, field
@@ -219,11 +220,6 @@ if TYPE_CHECKING:
     )
 
 EXECUTION_MODULE = "roboflow_workflows.v2.engine.execution"
-ACTIVE_RUNTIME_MODULE = "roboflow_workflows.v2.engine.active.runtime"
-PASSIVE_PIPELINE_MODULE = "roboflow_workflows.v2.engine.pipelining.passive"
-STATE_SESSION_MODULE = "roboflow_workflows.v2.engine.state.session"
-REACTIONS_RUNTIME_MODULE = "roboflow_workflows.v2.engine.reactions.runtime"
-UPDATES_MODULE = "roboflow_workflows.v2.engine.updates"
 # Reserved constructor resource name of managed state
 # (``state.MANAGED_STATE_RESOURCE``).
 MANAGED_STATE_RESOURCE = "managed_state"
@@ -1669,6 +1665,8 @@ class CompileOptions:
         quality: Deployment-level quality label, the lowest precedence after
             a definition's step and workflow settings (``targets``). ``None``
             asks for none.
+        dynamic_block_conflicts: Keep the first definition with a warning or
+            reject distinct definitions of the same dynamic block type.
 
     Raises:
         ContractError: On an unknown policy or mode, a negative limit, a
@@ -1684,8 +1682,14 @@ class CompileOptions:
     block_execution: BlockExecution = "run"
     requested_outputs: Optional[Tuple[str, ...]] = None
     quality: Optional[str] = None
+    dynamic_block_conflicts: Literal["warn", "error"] = "warn"
 
     def __post_init__(self) -> None:
+        if self.dynamic_block_conflicts not in ("warn", "error"):
+            raise ContractError(
+                "dynamic_block_conflicts must be 'warn' or 'error', "
+                f"got {self.dynamic_block_conflicts!r}"
+            )
         if self.mutation_conflicts not in ("warn", "error"):
             raise ContractError(
                 "mutation_conflicts must be 'warn' or 'error', "
@@ -2224,6 +2228,7 @@ class CompiledWorkflow:
         observer: Optional["ExecutionObserver"] = None,
         error_handler: Optional["ErrorHandler"] = None,
         reaction_observer: Any = None,
+        record_trace: bool = True,
     ) -> "ExecutionSession":
         """Resolve resources and construct every step once.
 
@@ -2234,8 +2239,10 @@ class CompiledWorkflow:
             resources: Caller resources keyed by ``name`` or
                 ``namespace.name``; values are passed without copying.
             observer: Receives workflow and step notifications.
+            record_trace: Set to False for an empty result trace. Observer
+                callbacks still run.
             error_handler: Called with each ``StepExecutionError`` before it
-                is raised.
+                is raised. May raise a translated exception instead.
             reaction_observer: ``observer.ReactionObserver`` receiving handler
                 outcomes; ``None`` reports none.
 
@@ -2251,6 +2258,7 @@ class CompiledWorkflow:
             observer=observer,
             error_handler=error_handler,
             reaction_observer=reaction_observer,
+            record_trace=record_trace,
         )
 
         return session
@@ -3531,6 +3539,32 @@ class ExecutionObserver:
     these callbacks with the run lifecycle.
     """
 
+    def isolated(self) -> "ExecutionObserver":
+        """Return a best-effort adapter for telemetry.
+
+        Pass the adapter as the session observer to log and suppress callback
+        exceptions. The default observer policy remains fail-fast. Interrupts
+        and other BaseException signals always propagate.
+        """
+
+        def guarded(name: str) -> Callable[..., None]:
+            def notify(**kwargs: Any) -> None:
+                try:
+                    getattr(self, name)(**kwargs)
+                except Exception:
+                    logging.getLogger(__name__).warning(
+                        "Workflow observer callback %s failed", name
+                    )
+
+            return notify
+
+        adapter = ExecutionObserver()
+        for name in vars(ExecutionObserver):
+            if name.startswith("on_"):
+                setattr(adapter, name, guarded(name))
+
+        return adapter
+
     def on_run_started(self, *, session_id: str, run_id: str) -> None:
         """A run of the session started."""
 
@@ -3563,7 +3597,29 @@ class ExecutionObserver:
     def on_step_finished(
         self, *, step: StepPath, invocations: int, skipped: int
     ) -> None:
-        """A step finished all its invocations."""
+        """A step finished all its invocations.
+
+        This legacy count includes each run_many row but counts a delivered
+        batch once. Use on_step_settled for separate row and call totals.
+        """
+
+    def on_step_settled(
+        self,
+        *,
+        step: StepPath,
+        rows: int,
+        calls: int,
+        skipped: int,
+        error: Optional[BaseException],
+    ) -> None:
+        """Observe each started step on success, failure or cancellation.
+
+        Counts include attempted calls and the rows they cover, even when
+        a call fails. Both batch delivery and run_many count as one call.
+        Skipped rows count separately. Exceptions from this accounting
+        callback are logged and suppressed. Other observer callbacks keep
+        their fail-fast behavior.
+        """
 
     def on_error(self, *, error: StepExecutionError) -> None:
         """A step failed; the error is raised after the error handler runs."""
@@ -3619,6 +3675,7 @@ class ExecutionObserver:
 
 
 ErrorHandler = Callable[[StepExecutionError], None]
+"""Receives the failure after on_error. May raise to translate the error."""
 
 NULL_OBSERVER = ExecutionObserver()
 
@@ -3669,6 +3726,7 @@ class ExecutionSession:
             per step path.
         resources: Resources chosen per step, for inspection.
         observer: Observer receiving run notifications.
+        record_trace: Collect trace events for each run.
         error_handler: Optional callback for step errors.
         session_id: Identity used while the instances were constructed; a new
             one is generated when omitted.
@@ -3704,6 +3762,7 @@ class ExecutionSession:
         owned_state: Any = None,
         handler_sessions: Optional[Mapping[StepPath, "ExecutionSession"]] = None,
         reaction_observer: Any = None,
+        record_trace: bool = True,
         resolver: Optional[ResourceResolver] = None,
     ):
         handler_paths = {handler.path for handler in plan.reactions.handlers}
@@ -3722,6 +3781,7 @@ class ExecutionSession:
             resolver=resolver,
         )
         self.observer = observer
+        self.record_trace = record_trace
         self.error_handler = error_handler
         self.session_id = session_id if session_id is not None else uuid.uuid4().hex
         self.source_resources = MappingProxyType(dict(source_resources or {}))
@@ -3862,7 +3922,8 @@ class ExecutionSession:
             )
         options = _pipeline_options(options, default_when_none=True)
 
-        passive = importlib.import_module(PASSIVE_PIPELINE_MODULE)
+        from roboflow_workflows.v2.engine.pipelining import passive
+
         pipeline = passive.open_pipeline(self, options=options)
 
         return pipeline
@@ -3974,7 +4035,8 @@ class ExecutionSession:
                 "instead of session.start(...)"
             )
 
-        runtime = importlib.import_module(ACTIVE_RUNTIME_MODULE)
+        from roboflow_workflows.v2.engine.active import runtime
+
         run = runtime.start_session(
             self,
             inputs=inputs if inputs is not None else {},
@@ -4084,7 +4146,8 @@ class ExecutionSession:
                 "to stop"
             )
 
-        runtime = importlib.import_module(ACTIVE_RUNTIME_MODULE)
+        from roboflow_workflows.v2.engine.active import runtime
+
         runtime.stop_session(self)
 
     def assess_update(
@@ -4111,7 +4174,8 @@ class ExecutionSession:
         Raises:
             SessionClosedError: When the session was closed.
         """
-        updates = importlib.import_module(UPDATES_MODULE)
+        from roboflow_workflows.v2.engine import updates
+
         assessment = updates.assess_update(self, plan, resources=resources)
 
         return assessment
@@ -4164,7 +4228,8 @@ class ExecutionSession:
                 service than the session's, or a resource, factory or
                 constructor fails.
         """
-        updates = importlib.import_module(UPDATES_MODULE)
+        from roboflow_workflows.v2.engine import updates
+
         if reset:
             prepared = updates.prepare_reset(self, plan, resources=resources)
         else:
@@ -4249,7 +4314,8 @@ class ExecutionSession:
                 candidate that cannot be applied is discarded.
             ResourceError: When a new step's resource or constructor fails.
         """
-        updates = importlib.import_module(UPDATES_MODULE)
+        from roboflow_workflows.v2.engine import updates
+
         prepared = self.prepare_update(plan, resources=resources, reset=reset)
         try:
             receipt = self.apply_update(prepared)
@@ -4270,7 +4336,7 @@ class ExecutionSession:
         if not self.plan.is_active:
             return contextlib.nullcontext()
 
-        runtime = importlib.import_module(ACTIVE_RUNTIME_MODULE)
+        from roboflow_workflows.v2.engine.active import runtime
 
         return runtime.holding_run_registry(self, deadline=deadline)
 
@@ -4315,6 +4381,7 @@ class ExecutionSession:
         update: "PreparedUpdate",
         *,
         run: Any,
+        lock: Any,
         check: Callable[[], None],
         install: Callable[[Optional["Retirement"]], None],
         retirement: Optional["Retirement"],
@@ -4354,7 +4421,7 @@ class ExecutionSession:
                     check=check,
                     install=install,
                     retirement=retirement,
-                    lock=run._lock,
+                    lock=lock,
                     deadline=deadline,
                 )
 
@@ -4387,7 +4454,8 @@ class ExecutionSession:
         # (``None`` for a preserving update), which ``install`` also gets; the
         # caller closes it after leaving every lock. An active run passes the
         # reset's ``retirement`` with its thread reserved; an idle one, none.
-        updates = importlib.import_module(UPDATES_MODULE)
+        from roboflow_workflows.v2.engine import updates
+
         if update.reset:
             self._raise_if_retiring()
         current = self._generation
@@ -4397,21 +4465,20 @@ class ExecutionSession:
             else contextlib.nullcontext()
         )
         # Holding the candidate: a concurrent discard() waits for the commit.
-        with update._committing(
+        with update.committing(
             self, graph_version=current.graph_version, deadline=deadline
-        ) as resolver:
+        ) as (resolver, parts):
             # Build everything the publication assigns; this changes nothing.
             generation = self._next_generation(update, resolver=resolver)
-            parts = update._reset_parts
             if parts is None:
                 # compare_plans proved the controls equal, and the reset guards
                 # (_activities) stay complete: an added consumer joins a
                 # control's closure only as a prunable (pure) step.
-                panel = self.controls._rebasing(update.plan, deadline=deadline)
+                panel = self.controls.adopting(update.plan, deadline=deadline)
                 activities = retirement = None
             else:
                 # Carried controls keep the values they have at this commit.
-                panel = self.controls._resetting(
+                panel = self.controls.adopting(
                     update.plan, carried=parts.carried_controls, deadline=deadline
                 )
                 activities = {
@@ -4444,10 +4511,13 @@ class ExecutionSession:
                             replaced=current,
                             retirement=retirement,
                         )
-        # Leaving _committing marked the candidate applied and released it.
+        # Leaving committing marked the candidate applied and released it.
 
         if retirement is not None:
-            reactions_runtime = importlib.import_module(REACTIONS_RUNTIME_MODULE)
+            from roboflow_workflows.v2.engine.reactions import (
+                runtime as reactions_runtime,
+            )
+
             reactions = reactions_runtime.forget_session_reactions(self)
             if reactions is not None:
                 retirement.session_reactions = reactions.close
@@ -4561,6 +4631,7 @@ def create_session(
     observer: Optional[ExecutionObserver] = None,
     error_handler: Optional[ErrorHandler] = None,
     reaction_observer: Any = None,
+    record_trace: bool = True,
 ) -> ExecutionSession:
     """Resolve resources and construct every step of ``plan`` once.
 
@@ -4568,7 +4639,8 @@ def create_session(
         plan: Compiled plan.
         resources: Caller resources keyed by ``name`` or ``namespace.name``.
         observer: Receives run notifications; defaults to a no-op observer.
-        error_handler: Called with each ``StepExecutionError`` before raising.
+        record_trace: Collect per-run trace events, including handler runs.
+        error_handler: Called before raising. May raise to translate the error.
         reaction_observer: ``observer.ReactionObserver`` receiving handler
             outcomes; ``None`` reports none.
 
@@ -4610,6 +4682,7 @@ def create_session(
             observer=observer,
             error_handler=error_handler,
             reaction_observer=reaction_observer,
+            record_trace=record_trace,
         )
         cleanup.pop_all()
 
@@ -4627,6 +4700,7 @@ def _build_session(
     observer: Optional[ExecutionObserver],
     error_handler: Optional[ErrorHandler],
     reaction_observer: Any,
+    record_trace: bool,
 ) -> ExecutionSession:
     source_resources: Dict[str, Mapping[str, ResolvedResource]] = {}
     for planned_source in plan.sources.values():
@@ -4651,7 +4725,9 @@ def _build_session(
     # are not theirs. The reaction runtime reports through reaction_observer.
     handler_sessions = {}
     for handler in plan.reactions.handlers:
-        child = create_session(handler.plan, resources=resources)
+        child = create_session(
+            handler.plan, resources=resources, record_trace=record_trace
+        )
         resolver.own(child)
         handler_sessions[handler.path] = child
     session = ExecutionSession(
@@ -4666,6 +4742,7 @@ def _build_session(
         owned_state=owned_state,
         handler_sessions=handler_sessions,
         reaction_observer=reaction_observer,
+        record_trace=record_trace,
         resolver=resolver,
     )
 
@@ -4758,7 +4835,8 @@ def _session_state(
         return None, None, resources
 
     # Imported lazily: plans without state never load the state package.
-    session_module = importlib.import_module(STATE_SESSION_MODULE)
+    from roboflow_workflows.v2.engine.state import session as session_module
+
     session_state = session_module.configure_session_state(
         plan, resources=resources, session_id=session_id
     )

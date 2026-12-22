@@ -21,10 +21,18 @@ import numpy as np
 import pytest
 import torch
 from roboflow_workflows.v2.blocks.models.cache import ModelCache
-from roboflow_workflows.v2.blocks.visualization.annotations.background_color_visualization.v1 import BackgroundColorVisualizationBlock
-from roboflow_workflows.v2.blocks.visualization.annotations.color_visualization.v1 import ColorVisualizationBlock
-from roboflow_workflows.v2.blocks.visualization.annotations.grid_visualization.v1 import GridVisualizationBlock
-from roboflow_workflows.v2.blocks.visualization.annotations.icon_visualization.v1 import IconVisualizationBlock
+from roboflow_workflows.v2.blocks.visualization.annotations.background_color_visualization.v1 import (
+    BackgroundColorVisualizationBlock,
+)
+from roboflow_workflows.v2.blocks.visualization.annotations.color_visualization.v1 import (
+    ColorVisualizationBlock,
+)
+from roboflow_workflows.v2.blocks.visualization.annotations.grid_visualization.v1 import (
+    GridVisualizationBlock,
+)
+from roboflow_workflows.v2.blocks.visualization.annotations.icon_visualization.v1 import (
+    IconVisualizationBlock,
+)
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.engine.compilation import compile_workflow
 from roboflow_workflows.v2.engine.plan import CompileOptions
@@ -75,6 +83,7 @@ def run_rows(
     inputs: Sequence[Dict[str, Any]] = (),
     values: Optional[Dict[str, Any]] = None,
     mode: str = "run",
+    catalogue=None,
 ) -> List[Dict[str, Any]]:
     definition = {
         "version": "2.0",
@@ -85,7 +94,7 @@ def run_rows(
             for name, selector in outputs.items()
         ],
     }
-    catalogue = annotation_catalogue().with_blocks(DECORATIVE_BLOCKS)
+    catalogue = catalogue or annotation_catalogue().with_blocks(DECORATIVE_BLOCKS)
     plan = compile_workflow(
         definition, catalogue=catalogue, options=CompileOptions(block_execution=mode)
     )
@@ -478,6 +487,7 @@ GRID_STEPS = DECORATION[:3] + [
 @pytest.mark.parametrize("mode", MODES)
 def test_grid_shows_an_image_and_its_drawings_on_one_canvas_per_image(
     mode: str,
+    scenario_catalogue,
 ) -> None:
     images = [street_image(), alley_image()]
 
@@ -490,6 +500,7 @@ def test_grid_shows_an_image_and_its_drawings_on_one_canvas_per_image(
         },
         images,
         mode=mode,
+        catalogue=scenario_catalogue,
     )
 
     for image, row in zip(images, rows):

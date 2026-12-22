@@ -28,10 +28,10 @@ Differences from V1:
 import math
 from typing import Any, Dict, List, Optional
 import torch
-from pydantic import Field, StrictInt, field_validator, model_validator
+from pydantic import Field, StrictInt, field_validator
 from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.visualization.annotations.params import (
-    check_literals,
+    annotation_fields,
     checked_int,
 )
 from roboflow_workflows.v2.data.image import CompositeSource, ImageData
@@ -96,11 +96,7 @@ class GridVisualizationBlock(Block):
 
             return images
 
-        @model_validator(mode="after")
-        def _check_literals(self) -> "GridVisualizationBlock.Params":
-            check_literals(self.__dict__, _CHECKS)
-
-            return self
+        _check_fields = annotation_fields(lambda: _CHECKS)
 
     def run(self, *, images: List[Any], width: int, height: int) -> Dict[str, Any]:
         """Tile ``images`` onto a new canvas.

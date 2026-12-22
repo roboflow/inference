@@ -29,7 +29,6 @@ the underlying library's text, which can include the full URL, as in V1.
 """
 
 import contextlib
-import json
 import time
 import urllib.parse
 from dataclasses import dataclass
@@ -50,13 +49,16 @@ from roboflow_workflows.v2.blocks.query import (
     compile_operations,
 )
 from roboflow_workflows.v2.blocks.sinks.runtime import (
+    THROTTLED_MESSAGE,
+    disabled_notification,
+    notification_result as _result,
+    detached_json as copy_json,
     ERROR_STATUS_OUTPUT,
     MESSAGE_OUTPUT,
     BackgroundEffects,
     Cooldown,
     EffectOutcome,
     deliver,
-    disabled_sink_message,
 )
 from roboflow_workflows.v2.data.kinds import (
     BOOLEAN_KIND,
@@ -73,15 +75,10 @@ SENT_MESSAGE = "Notification sent successfully"
 
 FAILED_MESSAGE = "Failed to send webhook notification. Internal error details: {}"
 
-THROTTLED_MESSAGE = "Sink cooldown applies"
 
 PAYLOAD_FIELDS = ("json_payload", "multi_part_encoded_files", "form_data")
 
-THROTTLED = {
-    "error_status": False,
-    "throttling_status": True,
-    "message": THROTTLED_MESSAGE,
-}
+THROTTLED = _result(False, THROTTLED_MESSAGE, throttled=True)
 
 Scalar = Union[StrictStr, StrictInt, StrictFloat, StrictBool]
 
@@ -399,13 +396,9 @@ class WebhookSinkBlock(Block):
         Raises:
             QueryRuntimeError: When an operation cannot process a value.
         """
-        if self._disable_sinks or disable_sink:
-            message = disabled_sink_message(by_policy=self._disable_sinks)
-            return {
-                "error_status": False,
-                "throttling_status": False,
-                "message": message,
-            }
+        disabled = disabled_notification(policy=self._disable_sinks, step=disable_sink)
+        if disabled is not None:
+            return disabled
 
         if self._cooldown.cooling(cooldown_seconds):
             return dict(THROTTLED)
@@ -532,7 +525,7 @@ def detached_json(
         name: (
             value
             if allow_bytes and isinstance(value, bytes)
-            else json.loads(json.dumps(value, allow_nan=False))
+            else copy_json(value, allow_nan=False)
         )
         for name, value in values.items()
     }

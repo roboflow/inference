@@ -12,12 +12,7 @@ threshold and reports ``top: ""`` when none pass, as V1 did.
 
 from typing import Annotated, Any, Dict, List, Literal, Mapping, Optional, Union
 
-from inference_models.models.base.classification import ClassificationPrediction
 from pydantic import Field, StrictFloat
-from roboflow_workflows.v2.blocks.models.roboflow_platform._parameters import (
-    ModelSelectionParams,
-    model_dependencies,
-)
 from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.models._shared.classification import (
     PREDICTION_TYPE,
@@ -33,6 +28,13 @@ from roboflow_workflows.v2.blocks.models.common import (
     prediction_metadata,
     rgb_tensors,
 )
+from roboflow_workflows.v2.blocks.models.roboflow_platform._parameters import (
+    ModelSelectionParams,
+    model_dependencies,
+)
+from roboflow_workflows.v2.blocks.models.roboflow_platform._phases import (
+    raw_output as forward_batch,
+)
 from roboflow_workflows.v2.data.batch import Batch
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
 from roboflow_workflows.v2.data.kinds import FLOAT_KIND, STRING_KIND
@@ -45,6 +47,8 @@ from roboflow_workflows.v2.engine.declaration import (
     Ref,
 )
 from roboflow_workflows.v2.engine.phases import phase
+
+from inference_models.models.base.classification import ClassificationPrediction
 
 CONFIDENCE_MODES = ("default",)
 # V1's threshold for the "default" mode on both V1 classification paths.
@@ -151,15 +155,7 @@ class ClassificationBlock(Block):
 
         return model_input
 
-    @phase
-    def raw_output(self, network_input: Optional[ModelInput]) -> Any:
-        """Run the network once on all images (``forward``)."""
-        if network_input is None:
-            return None
-
-        raw_output = network_input.model.forward(network_input.batch)
-
-        return raw_output
+    raw_output = forward_batch
 
     @phase
     def result(
@@ -225,7 +221,10 @@ class ClassificationBlock(Block):
             batch order.
         """
         network_input = self.network_input(
-            image, model_id, model_package_id, confidence
+            image=image,
+            model_id=model_id,
+            model_package_id=model_package_id,
+            confidence=confidence,
         )
         raw_output = self.raw_output(network_input)
         results = self.result(raw_output, network_input, image, confidence)

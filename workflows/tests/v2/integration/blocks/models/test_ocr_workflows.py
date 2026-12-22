@@ -70,6 +70,7 @@ def _compile(
     outputs: Dict[str, str],
     *,
     mode: str,
+    catalogue=None,
     coordinates_system: str = "parent",
 ):
     definition = {
@@ -87,7 +88,9 @@ def _compile(
         ],
     }
     plan = compile_workflow(
-        definition, catalogue=_catalogue(), options=CompileOptions(block_execution=mode)
+        definition,
+        catalogue=catalogue or _catalogue(),
+        options=CompileOptions(block_execution=mode),
     )
 
     return plan
@@ -118,8 +121,10 @@ OCR_SELECTORS = {
 
 
 @pytest.mark.parametrize("mode", MODES)
-def test_three_ocr_blocks_share_one_cache_and_load_each_model_once(mode: str) -> None:
-    plan = _compile(OCR_STEPS, OCR_SELECTORS, mode=mode)
+def test_three_ocr_blocks_share_one_cache_and_load_each_model_once(
+    mode: str, scenario_catalogue
+) -> None:
+    plan = _compile(OCR_STEPS, OCR_SELECTORS, mode=mode, catalogue=scenario_catalogue)
     loader = Loader()
 
     session = plan.create_session({"models": ModelCache(loader)})
@@ -249,7 +254,11 @@ def test_workload_lists_every_model_the_steps_need() -> None:
 @pytest.mark.parametrize(
     "step",
     [
-        {"type": "roboflow_core/pp_ocr@v1", "text_detection": "none", "text_recognition": "none"},
+        {
+            "type": "roboflow_core/pp_ocr@v1",
+            "text_detection": "none",
+            "text_recognition": "none",
+        },
         {"type": "roboflow_core/pp_ocr@v1", "text_detection": "large"},
         {"type": "roboflow_core/easy_ocr@v1", "language": "Klingon"},
         {"type": "roboflow_core/easy_ocr@v1", "quantize": True},

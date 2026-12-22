@@ -112,9 +112,7 @@ every handler and observer callback of the run is serialized.
 
 import contextlib
 import functools
-import importlib
 import inspect
-import queue
 import threading
 import time
 import uuid
@@ -129,11 +127,7 @@ from typing import (
     List,
     Mapping,
     Optional,
-    Protocol,
-    Sequence,
-    Set,
     Tuple,
-    Union,
 )
 
 from roboflow_workflows.v2.data.batch import (
@@ -141,6 +135,7 @@ from roboflow_workflows.v2.data.batch import (
     TemporalContext,
     Timestamp,
 )
+from roboflow_workflows.v2.engine.active.driver import _Driver, _UpdateToken
 from roboflow_workflows.v2.engine.active.pulses import (
     OperatorSlot,
     PulseExecutor,
@@ -151,6 +146,7 @@ from roboflow_workflows.v2.engine.active.pulses import (
     close_retired_operator,
     construct_operators,
 )
+from roboflow_workflows.v2.engine.active.serial import _SerialDriver
 from roboflow_workflows.v2.engine.context import (
     ExecutionContext,
     use_execution_context,
@@ -176,7 +172,6 @@ from roboflow_workflows.v2.engine.execution.outputs import GroupResult
 from roboflow_workflows.v2.engine.locking import acquired
 from roboflow_workflows.v2.engine.operators import (
     OperatorCounters,
-    OperatorPulse,
     TerminationReason,
 )
 from roboflow_workflows.v2.engine.pipelining.options import PipelineOptions
@@ -222,18 +217,6 @@ __all__ = [
     "start_session",
     "stop_session",
 ]
-
-PIPELINE_MODULE = "roboflow_workflows.v2.engine.active.pipeline"
-"""Pipelined driver, imported only by runs that pass ``PipelineOptions``."""
-
-RECORDING_MODULE = "roboflow_workflows.v2.engine.recording.compilation"
-"""Capture of recorded groups, imported only by plans that declare ``recording``."""
-
-UPDATES_MODULE = "roboflow_workflows.v2.engine.updates.prepared"
-"""Receipts of graph updates, imported only by ``ActiveRun.apply_update``."""
-
-RESET_MODULE = "roboflow_workflows.v2.engine.updates.reset"
-"""Retirement of a reset's replaced processing, imported only by resets."""
 
 DEFAULT_UPDATE_TIMEOUT = 30.0
 """Seconds ``ActiveRun.apply_update`` waits for the run's update boundary."""
@@ -308,29 +291,6 @@ class _SourceSlot:
         return self.planned.name
 
 
-@dataclass(frozen=True)
-class _ReaderDone:
-    source: str
-    controls: Optional[ControlSnapshot] = None
-    # The source ended before a reset: its end is told to the new processing.
-    replay: bool = False
-
-
-class _UpdateToken:
-    """One reservation of a run's update boundary (``ActiveRun.apply_update``).
-
-    ``acked`` and ``rejected`` are written under ``ActiveRun._lock`` and
-    waited for on its condition: the driver acknowledges once every admitted
-    pulse and domain end completed, or rejects when the run concluded first.
-    """
-
-    def __init__(self) -> None:
-        self.acked = False
-        self.rejected: Optional[str] = None
-        # time.monotonic() when the driver paused admission.
-        self.cut_at = 0.0
-
-
 class _Replacement:
     """A reset's new run-specific processing, built before the cut.
 
@@ -357,100 +317,6 @@ class _Replacement:
                 self.reactions.close()
             except Exception:
                 pass
-
-
-@dataclass(frozen=True)
-class _Barrier:
-    """Serial queue marker: everything queued before it has completed."""
-
-    token: _UpdateToken
-
-
-class _Driver(Protocol):
-    """How an ``ActiveRun`` admits and executes pulses: serially or pipelined.
-
-    ``ActiveRun`` and its readers call these methods. A driver may use
-    from the run: ``run_id``, ``aborting``, ``pipeline_counters``,
-    ``_slots``, ``_readers``, ``_owned`` (mark its own threads),
-    ``_executor`` (pulses, seals and domain ends), ``_admitted`` (under its
-    admission lock), ``_termination``, ``_fail``, ``_conclude``,
-    ``_boundary_reached`` and ``_boundary_rejected``.
-
-    Obligations of every driver:
-
-    * call ``_conclude`` exactly once, after every reader called
-      ``reader_finished`` and no pulse or domain end runs;
-    * after an abort, close the operators (``_executor.close_operators()``)
-      as soon as no work runs, without waiting for the readers;
-    * call ``_conclude`` from its own thread. The pipelined driver concludes
-      on its dispatcher after shutting down its workers and joining the
-      readers. The serial driver concludes on its processor thread once
-      every reader reported finished; it does not join the readers.
-
-    A graph update pauses the driver (``pause``): admission of new pulses
-    stops reversibly, nothing that was admitted is lost, a source that ends
-    meanwhile is remembered but not sealed, and the driver reports
-    ``_boundary_reached`` once no admitted pulse or domain end runs or
-    waits. ``resume`` lifts the pause under whatever graph the session has
-    then; a run that concluded before the boundary reports
-    ``_boundary_rejected`` instead. Neither closes admission.
-    """
-
-    def start(self) -> None:
-        """``ActiveRun._launch``, before any reader starts: start own threads."""
-
-    def join(self, timeout: Optional[float]) -> bool:
-        """Join the controller after logical completion; whether it exited."""
-
-    def admit(
-        self, slot: _SourceSlot, emission: Emission, *, observed: Timestamp
-    ) -> bool:
-        """A reader read ``emission``; ``False`` once admission is closed."""
-
-    def reader_finished(self, source: str) -> None:
-        """Exactly once per reader: it closed its source or never started."""
-
-    def close_admission(self) -> bool:
-        """``ActiveRun._close_admission``; ``True`` only for the closing call."""
-
-    def end_domain_later(self, domain: str, reason: TerminationReason) -> None:
-        """The executor sealed and drained ``domain``: end it now or on a worker."""
-
-    def hand_off(
-        self,
-        slot: OperatorSlot,
-        emitted: Sequence[Tuple[PulseKey, OperatorPulse]],
-        controls: ControlSnapshot,
-    ) -> Optional[ActiveRunError]:
-        """Queue emitted pulses for pipelining; serial execution stays inline."""
-
-    def wake(self) -> None:
-        """``ActiveRun._abort``: wake driver threads to observe the abort."""
-
-    def pause(self, token: _UpdateToken) -> None:
-        """Stop admitting new pulses reversibly; report the boundary for ``token``."""
-
-    def resume(self, token: _UpdateToken) -> None:
-        """Lift ``token``'s pause (another token's is left alone); admit again.
-
-        Seals or sequences the sources that ended while paused.
-        """
-
-    def settle_workers(self, timeout: float) -> bool:
-        """After the boundary: ``True`` once no worker thread executes work."""
-
-    def readers_finished(self) -> bool:
-        """Whether every reader reported finished (paused: sources ended)."""
-
-    def frontiers(self) -> Dict[str, int]:
-        """Next pulse sequence per source (under the admission lock)."""
-
-    def restart_domains(self) -> None:
-        """A reset's install: seal the sources that ended once more at ``resume``.
-
-        Assignments only. The new processing's domain progress then learns
-        about every ended source, and its operators get their input ends.
-        """
 
 
 class _RunRegistry:
@@ -775,7 +641,8 @@ def _start_capture(
     if plan.recording is None:
         return None
 
-    capture_module = importlib.import_module(RECORDING_MODULE)
+    from roboflow_workflows.v2.engine.recording import compilation as capture_module
+
     try:
         capture = capture_module.start_capture(plan, inputs=entries, run_id=run_id)
     except BaseException:
@@ -976,13 +843,15 @@ class ActiveRun:
             reactions=self._reactions,
             hand_off=None if pipeline is None else self._hand_off,
         )
-        self._driver: _Driver = (
-            _SerialDriver(self)
-            if pipeline is None
-            else importlib.import_module(PIPELINE_MODULE).PipelinedDriver(
+        self._driver: _Driver
+        if pipeline is None:
+            self._driver = _SerialDriver(self)
+        else:
+            from roboflow_workflows.v2.engine.active.pipeline import PipelinedDriver
+
+            self._driver = PipelinedDriver(
                 self, options=pipeline, admission_bound=admission_bound
             )
-        )
         self._readers = {
             slot.name: threading.Thread(
                 target=self._read,
@@ -1455,6 +1324,7 @@ class ActiveRun:
                 receipt, _ = self.session._commit_in_run(
                     update,
                     run=self,
+                    lock=self._lock,
                     check=lambda: self._check_boundary(token, deadline=deadline),
                     install=install,
                     retirement=retirement,
@@ -1472,7 +1342,8 @@ class ActiveRun:
             if replacement is not None and not committed:
                 replacement.discard()
 
-        updates = importlib.import_module(UPDATES_MODULE)
+        from roboflow_workflows.v2.engine.updates import prepared as updates
+
         receipt = updates.ActiveUpdateReceipt(
             graph_version=receipt.graph_version,
             previous_version=receipt.previous_version,
@@ -1495,7 +1366,9 @@ class ActiveRun:
 
     def _replacement(self, update: "PreparedUpdate") -> _Replacement:
         """Build a reset's operators and reactions; nothing pauses meanwhile."""
-        parts = update._reset_parts
+        from roboflow_workflows.v2.engine.updates.prepared import reset_parts_for_run
+
+        parts = reset_parts_for_run(update)
         try:
             operators = construct_operators(update.plan.operators.values())
         except ActiveRunError as error:
@@ -1522,7 +1395,8 @@ class ActiveRun:
         Before the cut: a reset that gets no thread is refused while nothing
         changed, rather than closing arbitrary operators on this caller.
         """
-        reset = importlib.import_module(RESET_MODULE)
+        from roboflow_workflows.v2.engine.updates import reset
+
         retirement = reset.Retirement()
         try:
             retirement.reserve(name=f"workflows-v2-cleanup-{self.run_id[:8]}")
@@ -1596,7 +1470,8 @@ class ActiveRun:
                 f"the update was prepared for session {update.session.session_id}, "
                 f"not {self.session.session_id}"
             )
-        updates = importlib.import_module(UPDATES_MODULE)
+        from roboflow_workflows.v2.engine.updates import prepared as updates
+
         if update.state != updates.PREPARED:
             raise UpdateConflictError(f"the update was already {update.state}")
         if update.reset:
@@ -2196,238 +2071,3 @@ class ActiveRun:
                 self._failure.suppressed += (failure,)
             self._changed.notify_all()
         self._abort(self._failure)
-
-
-class _SerialDriver:
-    """Readers queue admitted pulses; one processor thread runs them in order.
-
-    The queue holds at most ``admission_bound`` pulses per source, because
-    a reader takes one of its source's slots before admitting.
-
-    A graph update pauses the driver: readers that hold a slot wait before
-    admitting, a ``_Barrier`` is queued behind everything admitted so far,
-    and the processor parks once it reaches it. A source that ends while
-    paused is remembered and sequenced at ``resume``, so the run cannot
-    conclude, nor an operator finish early, across the boundary.
-    """
-
-    def __init__(self, run: ActiveRun):
-        self._run = run
-        # Guards admission, the pause and the processor's parking.
-        self._condition = threading.Condition()
-        self._admission_open = True
-        self._paused = False
-        self._token: Optional[_UpdateToken] = None
-        self._finished: Set[str] = set()
-        self._deferred: List[str] = []
-        self._replayed: List[str] = []
-        self._queue: "queue.Queue[Union[SourcePulse, _ReaderDone, _Barrier]]" = (
-            queue.Queue()
-        )
-        # Snapshot of the source end being processed; chained domain ends
-        # (an operator finishing) run under it.
-        self._ending: Optional[ControlSnapshot] = None
-        self._processor = threading.Thread(
-            target=self._process,
-            name=f"workflows-v2-run-{run.run_id[:8]}",
-            daemon=True,
-        )
-
-    def hand_off(
-        self,
-        slot: OperatorSlot,
-        emitted: Sequence[Tuple[PulseKey, OperatorPulse]],
-        controls: ControlSnapshot,
-    ) -> Optional[ActiveRunError]:
-        raise ContractError("The serial driver executes emitted pulses inline")
-
-    def start(self) -> None:
-        self._processor.start()
-
-    def join(self, timeout: Optional[float]) -> bool:
-        if self._processor.ident is not None:
-            self._processor.join(timeout)
-        return not self._processor.is_alive()
-
-    def admit(
-        self, slot: _SourceSlot, emission: Emission, *, observed: Timestamp
-    ) -> bool:
-        """Take one of the source's slots and queue the pulse.
-
-        Returns ``False`` once admission is closed; the emission is then
-        counted unadmitted and the reader stops. While a graph update pauses
-        the run, the reader keeps the slot and the emission and waits here.
-        """
-        slot.admission.acquire()
-        with self._condition:
-            while self._paused and self._admission_open:
-                self._condition.wait()
-            if not self._admission_open:
-                slot.counters.unadmitted += 1
-                return False
-            self._queue.put(self._run._admitted(slot, emission, observed=observed))
-
-        return True
-
-    def reader_finished(self, source: str) -> None:
-        with self._condition:
-            self._finished.add(source)
-            if self._paused:
-                # Sequenced at resume, under the graph published by then.
-                self._deferred.append(source)
-                return
-            self._queue_done(source)
-
-    def _queue_done(self, source: str, *, replay: bool = False) -> None:
-        # The end of a source is sequenced like a pulse: its snapshot is taken
-        # under the admission lock, so the queue stays version-monotonic.
-        controls = self._run.session.controls.current
-        self._run.session.controls.in_flight.enter(controls.version)
-        self._queue.put(_ReaderDone(source, controls, replay=replay))
-
-    def close_admission(self) -> bool:
-        """Close admission; ``True`` only for the call that closed it."""
-        with self._condition:
-            if not self._admission_open:
-                return False
-            self._admission_open = False
-            self._condition.notify_all()
-
-        return True
-
-    def end_domain_later(self, domain: str, reason: TerminationReason) -> None:
-        # Serially there is no later: the processor ends the domain right away,
-        # under the snapshot of the source end it is processing. Every serial
-        # domain end is chained from a source end; taking the current snapshot
-        # instead could carry a newer reset epoch and make this thread drain
-        # (rule 4) for work it is itself running.
-        if self._ending is None:
-            raise ContractError(
-                f"domain {domain!r} ended outside the processing of a source end; "
-                "the serial driver has no admitted control snapshot for it"
-            )
-        self._run._executor.end_domain(domain, reason, controls=self._ending)
-
-    def wake(self) -> None:
-        """Wake parked readers and the processor so they observe the abort."""
-        with self._condition:
-            self._condition.notify_all()
-
-    def pause(self, token: _UpdateToken) -> None:
-        with self._condition:
-            self._paused = True
-            self._token = token
-            self._queue.put(_Barrier(token))
-
-    def resume(self, token: _UpdateToken) -> None:
-        with self._condition:
-            if self._token is not token:
-                return
-            self._paused = False
-            self._token = None
-            replayed, self._replayed = self._replayed, []
-            for source in replayed:
-                self._queue_done(source, replay=True)
-            deferred, self._deferred = self._deferred, []
-            for source in deferred:
-                self._queue_done(source)
-            self._condition.notify_all()
-
-    def restart_domains(self) -> None:
-        with self._condition:
-            self._replayed = [
-                name
-                for name in self._run._slots
-                if name in self._finished and name not in self._deferred
-            ]
-
-    def settle_workers(self, timeout: float) -> bool:
-        """The processor is the only worker, and it is parked at the barrier."""
-        return True
-
-    def readers_finished(self) -> bool:
-        with self._condition:
-            finished = len(self._finished) == len(self._run._slots)
-
-        return finished
-
-    def frontiers(self) -> Dict[str, int]:
-        with self._condition:
-            frontiers = {
-                name: slot.next_sequence for name, slot in self._run._slots.items()
-            }
-
-        return frontiers
-
-    def _process(self) -> None:
-        run = self._run
-        run._owned.mark()
-        executor = run._executor
-        try:
-            remaining = len(run._slots)
-            in_flight = run.session.controls.in_flight
-            while remaining:
-                item = self._queue.get()
-                if isinstance(item, _Barrier):
-                    self._park(item.token)
-                    continue
-                if isinstance(item, _ReaderDone):
-                    remaining -= 0 if item.replay else 1
-                    self._ending = item.controls
-                    try:
-                        if not run.aborting:
-                            executor.seal(item.source, run._termination(item.source))
-                    except BaseException as raised:
-                        run._fail(attributed(raised, stage="engine"))
-                    finally:
-                        self._ending = None
-                        in_flight.leave(item.controls.version)
-                else:
-                    slot = run._slots[item.key.source]
-                    try:
-                        if run.aborting:
-                            executor.count(slot.counters, "cancelled")
-                        else:
-                            executor.run_source_pulse(item, counters=slot.counters)
-                    except BaseException as raised:
-                        run._fail(attributed(raised, stage="engine"))
-                    finally:
-                        in_flight.leave(item.controls.version)
-                        with self._condition:
-                            slot.in_flight -= 1
-                        slot.admission.release()
-                if run.aborting:
-                    # Release what operators retain now, not after the readers.
-                    executor.close_operators()
-            self._reject_pending_barriers()
-        except BaseException as raised:
-            run._fail(attributed(raised, stage="engine"))
-        finally:
-            run._conclude()
-
-    def _park(self, token: _UpdateToken) -> None:
-        """Everything queued before the barrier completed: report, then park.
-
-        A withdrawn token (the update timed out or failed) is passed over.
-        Parking ends at ``resume``; a stop or abort meanwhile is observed by
-        the updater, which resumes the driver.
-        """
-        with self._condition:
-            if self._token is not token:
-                return
-        self._run._boundary_reached(token)
-        with self._condition:
-            while self._paused and self._token is token:
-                self._condition.wait()
-
-    def _reject_pending_barriers(self) -> None:
-        """Every source ended before a queued barrier: the run concludes instead."""
-        while True:
-            try:
-                item = self._queue.get_nowait()
-            except queue.Empty:
-                return
-            if isinstance(item, _Barrier):
-                self._run._boundary_rejected(
-                    item.token, "concluded before the update boundary"
-                )

@@ -52,7 +52,7 @@ from roboflow_workflows.v2.blocks.visualization.annotations.base import (
 )
 from roboflow_workflows.v2.blocks.visualization.annotations.params import (
     POSITIONS_WITH_MASS,
-    check_literals,
+    annotation_fields,
     checked_choice,
     checked_int,
     checked_mask_quality,
@@ -208,9 +208,10 @@ class IconVisualizationBlock(Block):
 
             return checked
 
+        _check_fields = annotation_fields(lambda: _CHECKS)
+
         @model_validator(mode="after")
         def _check_literals(self) -> "IconVisualizationBlock.Params":
-            check_literals(self.__dict__, _CHECKS)
             if self.mode == "dynamic" and self.predictions is None:
                 raise ValueError(_NO_PREDICTIONS)
 

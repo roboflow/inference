@@ -1,9 +1,7 @@
 """Compiled workflows over ``roboflow_core/stitch_images@v1`` and
 ``roboflow_core/stitch_ocr_detections@v2``.
 
-These run the real compiler, session and executor. The catalogue is
-``create_catalogue()`` plus these two blocks only while it lacks them; once
-they are registered the shim adds nothing. Panorama flows also use the
+These run the real compiler, session and executor. Panorama flows also use the
 region blocks and the painted-marker test detector.
 """
 
@@ -14,7 +12,9 @@ import numpy as np
 import pytest
 import torch
 from roboflow_workflows.v2.blocks import create_catalogue
-from roboflow_workflows.v2.blocks.codes.stitch_ocr_detections.v2 import StitchOCRDetectionsBlock
+from roboflow_workflows.v2.blocks.codes.stitch_ocr_detections.v2 import (
+    StitchOCRDetectionsBlock,
+)
 from roboflow_workflows.v2.blocks.image.stitch_images.v1 import StitchImagesBlock
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.row_identity import with_row_identity
@@ -56,7 +56,9 @@ MARKERS: List[Marker] = [
 
 
 def _catalogue(base: Optional[Catalogue] = None) -> Catalogue:
-    catalogue = create_catalogue() if base is None else base
+    if base is None:
+        return create_catalogue()
+    catalogue = base
     missing = [
         block
         for block in (StitchImagesBlock, StitchOCRDetectionsBlock)

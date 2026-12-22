@@ -254,3 +254,15 @@ def test_frame_width_changes_do_not_reuse_flat_indices_for_the_wrong_image():
         actual = _run(fast, image, predictions)
         expected = _run(AccurateLabels(), image, predictions)
         assert torch.equal(actual.tensor_image, expected.tensor_image)
+
+
+def test_single_request_cpu_labels_do_not_build_a_sprite_cache(monkeypatch):
+    def unexpected(**kwargs):
+        pytest.fail("one-shot CPU rendering built a sprite")
+
+    monkeypatch.setattr(_sprites, "_render_label_sprite", unexpected)
+    image = image_of(scene(200, 300))
+    predictions = detections(image, [(70, 90, 120, 130, 0, 0.9)])
+    actual = _run(FastLabels(reuse_label_sprites=False), image, predictions)
+    expected = _run(AccurateLabels(), image, predictions)
+    assert torch.equal(actual.tensor_image, expected.tensor_image)

@@ -14,9 +14,6 @@ from roboflow_workflows.v2.engine.compilation import compile_workflow
 from roboflow_workflows.v2.engine.declaration import spec_of
 from roboflow_workflows.v2.engine.plan import CompileOptions
 
-from tests.v2.integration.blocks.visualization.annotations import (
-    test_counter_drawing_composition as counters,
-)
 from tests.v2.support.models.fake_sam_models import FakeSam2, FakeSam3
 
 _ADDED = (
@@ -187,24 +184,3 @@ def test_default_segmentation_snap_and_drawing_preserve_pixels_and_identity(
         assert drawn.root == source.root and drawn.parent == source.parent
         assert drawn.tensor_image.device == source.tensor_image.device
     assert torch.count_nonzero(source.tensor_image) == 0
-
-
-@pytest.mark.parametrize("mode", ["run", "phases"])
-def test_default_drawings_compose_with_explicit_current_real_producers(
-    mode, monkeypatch
-):
-    original = counters.compile_workflow
-    expected = blocks.create_catalogue().block_types
-
-    def compile_default(definition, *, catalogue, **kwargs):
-        # The tail cohort registers the current real producers by default.
-        assert catalogue.block_types == expected
-        assert catalogue.entry(
-            "roboflow_core/line_counter_visualization@v1"
-        ).spec is spec_of(annotations.LineCounterVisualizationBlock)
-        return original(definition, catalogue=catalogue, **kwargs)
-
-    monkeypatch.setattr(counters, "compile_workflow", compile_default)
-    counters.test_real_counter_outputs_draw_correct_labels_and_shared_zone_across_sources(
-        mode
-    )

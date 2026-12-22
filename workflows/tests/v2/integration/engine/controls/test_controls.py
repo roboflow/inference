@@ -9,6 +9,7 @@ import time
 from typing import Any, Callable, Dict, List, Optional
 
 import pytest
+from roboflow_workflows.v2.data.errors import ContractError
 from roboflow_workflows.v2.data.kinds import FLOAT_KIND
 from roboflow_workflows.v2.engine.catalogue import Catalogue
 from roboflow_workflows.v2.engine.compilation import compile_workflow
@@ -16,8 +17,10 @@ from roboflow_workflows.v2.engine.errors import (
     ActiveRunError,
     ControlDefinitionError,
     ControlError,
+    StepExecutionError,
     WorkflowInputError,
 )
+from roboflow_workflows.v2.engine.execution.inputs import prepare_inputs
 from roboflow_workflows.v2.engine.operators import (
     Operator,
     OperatorParams,
@@ -720,3 +723,28 @@ def test_passive_pipeline_takes_the_snapshot_at_submission() -> None:
     assert [r.controls.version for r in results] == [0, 0, 1]
     phases = session.instances[("painter",)].phases
     assert [p["threshold"] for p in phases if p["phase"] == "first"] == [0.5, 0.5, 0.9]
+
+
+def test_failed_reset_on_enable_preserves_original_cause(monkeypatch):
+    cause = RuntimeError("tracker reset failed")
+
+    def fail():
+        raise cause
+
+    with make_session(
+        chain_definition("reset_on_enable", suspends_effects=True)
+    ) as session:
+        session.run({"value": 0.6})
+        monkeypatch.setattr(session.instances[("tracker",)], "reset_state", fail)
+        session.controls.update(analysis=False)
+        session.controls.update(analysis=True)
+        with pytest.raises(StepExecutionError, match="tracker reset failed") as exc:
+            session.run({"value": 0.6})
+    assert exc.value.step_path == ("tracker",)
+    assert exc.value.__cause__ is cause
+
+
+def test_controlled_input_preparation_requires_a_session_snapshot():
+    plan = compile_workflow(chain_definition(), catalogue=CATALOGUE)
+    with pytest.raises(ContractError, match="threshold.*control snapshot"):
+        prepare_inputs(plan, {"value": 0.6})

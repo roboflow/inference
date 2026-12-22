@@ -152,10 +152,12 @@ def test_error_handler_may_translate_the_error() -> None:
     def translate(error):
         raise KeyError(f"host view of {error.step_path}") from error
 
-    session = plan.create_session(error_handler=translate)
+    observer = RecordingObserver()
+    session = plan.create_session(observer=observer, error_handler=translate)
 
     with pytest.raises(KeyError, match="check"):
         session.run({"values": [-1]})
+    assert ("error", ("check",), (0,)) in observer.events
 
 
 def test_futures_are_resolved_before_consumers_and_before_the_result() -> None:

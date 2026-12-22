@@ -50,6 +50,7 @@ omitted step still settles: its successors become ready like after a call.
 
 import copy
 import dataclasses
+import logging
 import threading
 from collections.abc import Mapping
 from contextlib import contextmanager
@@ -134,6 +135,7 @@ from roboflow_workflows.v2.engine.pipelining.stages import (
 )
 from roboflow_workflows.v2.engine.pipelining.teams import team_for
 from roboflow_workflows.v2.engine.plan import (
+    NULL_OBSERVER,
     ChildInputPort,
     ChildOutputPort,
     CompiledWorkflow,
@@ -435,7 +437,8 @@ class RunState:
             event: Event name.
             **details: JSON-friendly event details.
         """
-        self.trace.append({"event": event, **details})
+        if self.session.record_trace:
+            self.trace.append({"event": event, **details})
 
     def wanted_outputs(self, step: PlannedStep) -> FrozenSet[str]:
         """Return the outputs of ``step`` some reader of this run demands.
@@ -564,18 +567,53 @@ def execute_step(run: RunState, step: PlannedStep) -> None:
 
 
 def _execute_step(run: RunState, step: PlannedStep) -> None:
-    observer = run.observer
-    location = list(step.path)
     omitted = run.omitted_reason(step)
     if omitted is not None:
         # A disabled control: no call, no outputs, no placeholder. Readers
         # are omitted too (compile-time closure) or result fields that come
         # out "omitted". The pulse's turn at every stage retires at once.
-        observer.on_step_omitted(step=step.path, reason=omitted)
-        run.record("step_omitted", step=location, reason=omitted)
+        run.observer.on_step_omitted(step=step.path, reason=omitted)
+        run.record("step_omitted", step=list(step.path), reason=omitted)
         run.coordination.retire_step(run, step)
         return
 
+    if run.session.observer is NULL_OBSERVER:
+        _run_started_step(run, step, counts=None)
+        return
+    counts = _StepCounts()
+    error = None
+    try:
+        _run_started_step(run, step, counts=counts)
+    except BaseException as failure:
+        error = failure
+        raise
+    finally:
+        try:
+            settled = getattr(run.observer, "on_step_settled", None)
+            if settled is not None:
+                settled(
+                    step=step.path,
+                    rows=counts.rows,
+                    calls=counts.calls,
+                    skipped=counts.skipped,
+                    error=error,
+                )
+        except Exception:
+            logging.getLogger(__name__).warning("Step accounting callback failed")
+
+
+@dataclass
+class _StepCounts:
+    rows: int = 0
+    calls: int = 0
+    skipped: int = 0
+
+
+def _run_started_step(
+    run: RunState, step: PlannedStep, *, counts: Optional[_StepCounts]
+) -> None:
+    observer = run.observer
+    location = list(step.path)
     observer.on_step_started(step=step.path, block_type=step.block_type)
     run.record("step_started", step=location, block_type=step.block_type)
 
@@ -597,10 +635,16 @@ def _execute_step(run: RunState, step: PlannedStep) -> None:
             reason = skip_reason(step, resolved, plan=run.plan)
         if reason is not None:
             skipped[index] = reason
+            if counts is not None:
+                counts.skipped += 1
             observer.on_invocation_skipped(step=step.path, index=index, reason=reason)
-            run.record(
-                "invocation_skipped", step=location, index=list(index), reason=reason
-            )
+            if run.session.record_trace:
+                run.record(
+                    "invocation_skipped",
+                    step=location,
+                    index=list(index),
+                    reason=reason,
+                )
             continue
         admitted.append(index)
         leaves[index] = resolved
@@ -614,6 +658,9 @@ def _execute_step(run: RunState, step: PlannedStep) -> None:
     queried: Dict[Index, FrozenSet[str]] = {}
     with _guarded_calls(run, step, stages=stages, calls=len(calls)):
         for call in calls:
+            if counts is not None:
+                counts.rows += len(call.indices)
+                counts.calls += 1
             split, asked = _invoke(
                 run, step, call, stages=stages, scope=scope, wanted=wanted
             )
@@ -1128,14 +1175,15 @@ def _invoke(
     per row (logical), only after its whole result is ready and well-sized.
     """
     index = None if call.batched else call.indices[0]
-    details = {"run_many": True} if call.invocations is not None else {}
-    run.record(
-        "invocation",
-        step=list(step.path),
-        index=list(index) if index is not None else None,
-        indices=[list(item) for item in call.indices],
-        **details,
-    )
+    if run.session.record_trace:
+        details = {"run_many": True} if call.invocations is not None else {}
+        run.record(
+            "invocation",
+            step=list(step.path),
+            index=list(index) if index is not None else None,
+            indices=[list(item) for item in call.indices],
+            **details,
+        )
     choice = step.implementation
     context = ExecutionContext(
         step_path=step.path,
@@ -1172,14 +1220,9 @@ def _invoke(
         split = _split_rows(run, step, call, result=result)
         return split, asked
 
-    run.observer.on_invocation(
-        step=step.path, index=index, arguments=call.arguments, result=result
-    )
-
-    if not call.batched:
-        return {index: result}, asked
-
-    if not isinstance(result, (list, tuple)) or len(result) != len(call.indices):
+    if call.batched and (
+        not isinstance(result, (list, tuple)) or len(result) != len(call.indices)
+    ):
         _fail(
             run,
             step,
@@ -1187,6 +1230,11 @@ def _invoke(
             f"invocation ({len(call.indices)}), got {type(result).__name__}",
             index=None,
         )
+    run.observer.on_invocation(
+        step=step.path, index=index, arguments=call.arguments, result=result
+    )
+    if not call.batched:
+        return {index: result}, asked
     split = dict(zip(call.indices, result))
 
     return split, asked
@@ -1948,9 +1996,9 @@ def _fail(
         phase=phase,
         error=str(error),
     )
+    run.observer.on_error(error=error)
     error_handler = run.error_handler
     if error_handler is not None:
         error_handler(error)
-    run.observer.on_error(error=error)
 
     raise error

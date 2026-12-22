@@ -42,13 +42,15 @@ from roboflow_workflows.v2.blocks.sinks.notification_message import (
     validate_parameter_operations,
 )
 from roboflow_workflows.v2.blocks.sinks.runtime import (
+    THROTTLED_MESSAGE,
+    disabled_notification,
+    notification_result as _result,
     ERROR_STATUS_OUTPUT,
     MESSAGE_OUTPUT,
     BackgroundEffects,
     Cooldown,
     EffectOutcome,
     deliver,
-    disabled_sink_message,
 )
 from roboflow_workflows.v2.data.kinds import BOOLEAN_KIND, INTEGER_KIND, STRING_KIND
 from roboflow_workflows.v2.data.secrets import (
@@ -65,7 +67,6 @@ BLOCK_TYPE = "roboflow_core/slack_notification@v1"
 
 SLACK_API_URL = "https://slack.com/api/"
 
-THROTTLED_MESSAGE = "Sink cooldown applies"
 
 SENT_MESSAGE = "Notification sent successfully"
 
@@ -241,9 +242,9 @@ class SlackNotificationBlock(Block):
             SecretUnavailableError: When the token was read back from a
                 recording; nothing is sent.
         """
-        if self._disable_sinks or disable_sink:
-            disabled = disabled_sink_message(by_policy=self._disable_sinks)
-            return _result(False, disabled)
+        disabled = disabled_notification(policy=self._disable_sinks, step=disable_sink)
+        if disabled is not None:
+            return disabled
 
         if self._cooldown.cooling(cooldown_seconds):
             return _result(False, THROTTLED_MESSAGE, throttled=True)
@@ -326,14 +327,3 @@ def send_slack_message(
         return outcome
 
     return False, SENT_MESSAGE
-
-def _result(
-    error_status: bool, message: str, *, throttled: bool = False
-) -> Dict[str, Any]:
-    result = {
-        "error_status": error_status,
-        "throttling_status": throttled,
-        "message": message,
-    }
-
-    return result

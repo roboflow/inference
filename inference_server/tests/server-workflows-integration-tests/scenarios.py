@@ -142,7 +142,10 @@ def assert_detections(prediction, *, masks=False):
         } <= item.keys()
         assert item["width"] > 0 and item["height"] > 0
         if masks:
-            assert item["rle_mask"]["size"] == [427, 640]
+            assert item["rle_mask"]["size"] == [
+                prediction["image"]["height"],
+                prediction["image"]["width"],
+            ]
             assert item["rle_mask"]["counts"]
     return [item["class_id"] for item in prediction["predictions"]]
 

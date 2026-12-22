@@ -309,3 +309,27 @@ def test_a_reader_mutating_the_output_changes_the_cached_value():
     _get(cache, image=_image(), key="counts")["cars"] = 5
 
     assert _get(cache, image=_image(), key="counts") == {"cars": 5}
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+def test_stream_ordered_snapshot_survives_reuse_and_eviction(monkeypatch):
+    cache = ObjectCache(stream_ordered_cuda=True)
+    writer = torch.cuda.Stream()
+    reader = torch.cuda.Stream()
+
+    def unexpected(*args):
+        pytest.fail("cache_set waited for CUDA on the host")
+
+    with torch.cuda.stream(writer):
+        source = _image(41, device="cuda")
+        with monkeypatch.context() as patch:
+            patch.setattr(torch.cuda.Event, "synchronize", unexpected)
+            _set(cache, image=source, key="frame", value=source)
+        source.tensor_image.zero_()
+    with torch.cuda.stream(reader):
+        result = _get(cache, image=source, key="frame")
+        assert result.image_id == source.image_id
+        pixels = result.tensor_image.clone()
+        cache.clear()
+        del result
+        assert torch.all(pixels == 41).item()

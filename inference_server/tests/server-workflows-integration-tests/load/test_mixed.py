@@ -7,6 +7,7 @@ from time import perf_counter
 
 from load import v1_workflows as v1
 from load import v2_workflows as v2
+from load.latency import report_pair
 
 WORKFLOWS = (
     v1.focus,
@@ -52,7 +53,7 @@ def _timed(workflow):
     return perf_counter() - started
 
 
-def test_mixed_workflows():
+def test_mixed_workflows(record_property):
     """Warm the models and check every response under mixed V1 and V2 traffic."""
     concurrency = int(os.getenv("WORKFLOWS_LOAD_CONCURRENCY", "6"))
     rounds = int(os.getenv("WORKFLOWS_LOAD_ROUNDS", "8"))
@@ -70,18 +71,9 @@ def test_mixed_workflows():
 
     for left, right in zip(WORKFLOWS[::2], WORKFLOWS[1::2], strict=True):
         assert left.__name__ == right.__name__
-        medians = []
-        for engine, workflow in (("V1", left), ("V2", right)):
-            samples = durations[WORKFLOWS.index(workflow) :: len(WORKFLOWS)]
-            midpoint = median(samples)
-            medians.append(midpoint)
-            upper = (
-                quantiles(samples, n=100, method="inclusive")[94]
-                if rounds > 1
-                else midpoint
-            )
-            print(
-                f"{workflow.__name__} {engine} n={rounds} p50={midpoint:.3f}s p95={upper:.3f}s"
-            )
-        if medians[0] > 0:
-            print(f"{left.__name__} V2/V1 p50={medians[1]/medians[0]:.2f}")
+        report_pair(
+            left.__name__,
+            durations[WORKFLOWS.index(left) :: len(WORKFLOWS)],
+            durations[WORKFLOWS.index(right) :: len(WORKFLOWS)],
+            record_property=record_property,
+        )

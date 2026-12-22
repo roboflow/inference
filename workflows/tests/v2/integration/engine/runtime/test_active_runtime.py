@@ -44,6 +44,7 @@ from roboflow_workflows.v2.engine.errors import (
     StepExecutionError,
     WorkflowInputError,
 )
+from roboflow_workflows.v2.engine.pipelining import PipelineOptions, WorkerThreadBudget
 from roboflow_workflows.v2.engine.plan import ExecutionObserver
 from roboflow_workflows.v2.engine.sources import Emission, SourceOutput
 
@@ -175,6 +176,7 @@ class Harness:
         feeds: Dict[str, list],
         *,
         observer: Optional[ExecutionObserver] = None,
+        record_trace: bool = True,
         error_handler: Optional[Callable[[StepExecutionError], None]] = None,
     ) -> None:
         self.log = Log()
@@ -188,6 +190,7 @@ class Harness:
                 "gates": {"entered": threading.Event(), "release": threading.Event()},
             },
             observer=observer,
+            record_trace=record_trace,
             error_handler=error_handler,
         )
         self.run: Optional[ActiveRun] = None
@@ -1610,3 +1613,26 @@ def test_source_locations_do_not_collide_with_nested_step_identities() -> None:
     assert format_step_path(plan.source("s").step_path) == "$sources.s"
     context = ExecutionContext(("sources", "s"), Scale.type, "session")
     assert context.step_selector == "$steps.sources/s"
+
+
+def test_active_budget_covers_workers_and_helpers_without_trace_events() -> None:
+    budget = WorkerThreadBudget(4)
+    options = PipelineOptions(
+        max_in_flight=2, max_workflow_parallelism=2, worker_thread_budget=budget
+    )
+    harness = Harness(
+        doubling(
+            [source("a")],
+            [group("A", "$sources.a.value", doubled="$steps.double_a.scaled")],
+        ),
+        {"a": [emit(value=1.0)]},
+        record_trace=False,
+    )
+    observed = []
+    run = harness.start(
+        {"A": lambda result: observed.append((budget.available, result.trace))},
+        pipeline=options,
+    )
+    assert run.wait(WAIT)
+    assert observed == [(0, ())]
+    assert budget.available == 4

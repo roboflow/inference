@@ -9,7 +9,11 @@ from roboflow_workflows.v2.data.batch import (
     InputValue,
     SampleContext,
 )
+from roboflow_workflows.v2.data.errors import ContractError
+from roboflow_workflows.v2.engine.declaration import Selected
 from roboflow_workflows.v2.engine.errors import StepExecutionError
+from roboflow_workflows.v2.engine.execution.steps import RunState
+from roboflow_workflows.v2.engine.plan import SourcePort, StepPort
 
 from tests.v2.support.execution.blocks import (
     Bad,
@@ -503,3 +507,41 @@ def test_batch_delivery_rejects_missing_result(monkeypatch):
     with pytest.raises(StepExecutionError, match="one result per invocation") as error:
         plan.create_session().run({"values": [1, 2, 3]})
     assert error.value.step_path == ("split",)
+
+
+@pytest.mark.parametrize(
+    "port, message",
+    [
+        (SourcePort("camera", "frame"), "outside a pulse"),
+        (StepPort(("scale",), "*"), "selects several outputs"),
+    ],
+)
+def test_only_single_available_ports_can_bind_one_parameter(port, message):
+    plan = (
+        PlanBuilder()
+        .input("values", BATCH)
+        .step(Scale, "scale", at=BATCH, value="$inputs.values")
+        .build()
+    )
+    with plan.create_session() as session:
+        state = RunState(session=session, run_id="passive", inputs={})
+        with pytest.raises(ContractError, match=message) as exc:
+            state.entry_for(port)
+    assert port.describe() in str(exc.value)
+
+
+def test_same_layout_output_rejects_selected_wrapper(monkeypatch):
+    def invalid(self, **kwargs):
+        return {"scaled": Selected((0,))}
+
+    monkeypatch.setattr(Scale, "run", invalid)
+    plan = (
+        PlanBuilder()
+        .input("values", BATCH)
+        .step(Scale, "scale", at=BATCH, value="$inputs.values")
+        .output("result", "$steps.scale.scaled")
+        .build()
+    )
+    with pytest.raises(StepExecutionError, match="scaled.*returned Selected") as exc:
+        plan.create_session().run({"values": [1]})
+    assert exc.value.index == (0,)

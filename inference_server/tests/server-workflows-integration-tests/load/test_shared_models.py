@@ -2,7 +2,6 @@
 
 import os
 from concurrent.futures import ThreadPoolExecutor
-from statistics import median, quantiles
 from threading import Barrier
 from time import perf_counter
 
@@ -10,6 +9,7 @@ import pytest
 import requests
 from load import v1_workflows as v1
 from load import v2_workflows as v2
+from load.latency import report_pair
 
 
 def _send(workflow, *, version, model_id, barrier):
@@ -51,7 +51,7 @@ def _check_registration(model_id):
         ("yolov8n-pose-640", v1.pose, v2.pose),
     ],
 )
-def test_shared_model_across_engines(model_id, legacy, native):
+def test_shared_model_across_engines(model_id, legacy, native, record_property):
     """Check overlapping HTTP calls and a single logical registration per model."""
     clients = int(os.getenv("WORKFLOWS_LOAD_CONCURRENCY", "6"))
     rounds = int(os.getenv("WORKFLOWS_LOAD_ROUNDS", "8"))
@@ -90,12 +90,6 @@ def test_shared_model_across_engines(model_id, legacy, native):
             for version, start, end in calls:
                 durations[version].append(end - start)
     _check_registration(model_id)
-    for version, samples in durations.items():
-        p95 = (
-            quantiles(samples, n=100, method="inclusive")[94]
-            if len(samples) > 1
-            else samples[0]
-        )
-        print(
-            f"{model_id} V{version}: {len(samples)} requests, HTTP p50 {median(samples):.3f}s, p95 {p95:.3f}s"
-        )
+    report_pair(
+        model_id, durations["1.0"], durations["2.0"], record_property=record_property
+    )

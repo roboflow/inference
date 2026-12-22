@@ -18,6 +18,7 @@ from typing import Any
 from roboflow_workflows.v2.engine.pipelining.options import (
     OverloadPolicy,
     PipelineOptions,
+    WorkerThreadBudget,
 )
 
 __all__ = [
@@ -27,6 +28,7 @@ __all__ = [
     "PipelineCounters",
     "PipelineFullError",
     "PipelineOptions",
+    "WorkerThreadBudget",
 ]
 
 _LAZY = {

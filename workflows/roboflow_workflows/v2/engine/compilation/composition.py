@@ -541,7 +541,7 @@ def compose_workflow(
     )
     root = composer.compose(root_declaration, path=(), ancestors=(), depth=0)
     dynamic_definitions, warnings = _apply_duplicate_policy(
-        composer.dynamic_definitions
+        composer.dynamic_definitions, strict=options.dynamic_block_conflicts == "error"
     )
 
     composition = Composition(
@@ -838,6 +838,8 @@ def _check_bindings(
 
 def _apply_duplicate_policy(
     collected: List[DynamicDefinition],
+    *,
+    strict: bool,
 ) -> Tuple[Tuple[DynamicDefinition, ...], Tuple[str, ...]]:
     kept: List[DynamicDefinition] = []
     first_by_type: Dict[str, DynamicDefinition] = {}
@@ -848,10 +850,13 @@ def _apply_duplicate_policy(
         if first is item:
             kept.append(item)
         elif _canonical(first.definition) != _canonical(item.definition):
-            warnings.append(
+            message = (
                 f"dynamic block definition at {item.location} redefines the block "
-                f"type defined at {first.location}; the first definition is used"
+                f"type defined at {first.location}"
             )
+            if strict:
+                raise WorkflowCompileError(f"{message} ({block_type!r})")
+            warnings.append(f"{message}; the first definition is used")
 
     return tuple(kept), tuple(warnings)
 

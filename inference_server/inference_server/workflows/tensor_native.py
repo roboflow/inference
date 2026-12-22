@@ -166,6 +166,8 @@ def native_params(
         "enforce_dense_masks_in_inference_models"
     ):
         params["mask_format"] = "dense"
+    elif task_type == "instance-segmentation" and source.get("mask_format") == "grid":
+        params["mask_format"] = "grid"
     if action in _SAM3_SEGMENT_ACTIONS:
         params["mask_format"] = "dense"
     if model_class_name == SAM3_MODEL_CLASS:

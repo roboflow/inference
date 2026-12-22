@@ -37,6 +37,7 @@ from typing import List, NamedTuple, Optional, Sequence, Tuple, TypeVar, Union
 import cv2
 import numpy as np
 import torch
+from roboflow_workflows.v2.blocks.visualization.annotations._upload import upload_array
 import torch.nn.functional as F
 
 # Resize tables hold NumPy arrays on the host and tensors after upload.
@@ -396,6 +397,6 @@ def _linear_sources(
 
 def _to_device(host: np.ndarray, *, device: torch.device) -> torch.Tensor:
     # The only host-to-device copy in this module.
-    on_device = torch.from_numpy(host).to(device)
+    on_device = upload_array(host, device)
 
     return on_device

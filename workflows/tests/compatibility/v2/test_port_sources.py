@@ -47,3 +47,60 @@ def test_v1_port_sources_match_review_baseline() -> None:
             changed[identity] = [path, digest]
 
     assert not changed, f"Review V1 edits against their V2 ports: {changed}"
+
+
+# A difference in declared names can be a rename, a removed feature or a
+# compatibility translation. This checks the public Params surface only.
+PARAMETER_NOTES = {
+    "active_learning_target_dataset": "No per-step active learning target in V2.",
+    "box": "Use the boxes prompt collection.",
+    "clip_upload_timeout_seconds": "V2 event sinks do not upload video clips.",
+    "confidence": "The action classifier has no confidence parameter.",
+    "confidence_mode": "Use confidence directly on platform models.",
+    "confirm_ingestion": "No per-step ingestion confirmation option.",
+    "cooldown_session_key": "The V2 Slack step exposes cooldown_seconds only.",
+    "copy_image": "V2 annotation outputs are new images.",
+    "custom_confidence": "Supply a numeric confidence instead.",
+    "detections": "The V2 parameter is predictions.",
+    "disable_active_learning": "No per-step active learning switch in V2.",
+    "extra_images": "Use the named input_image and output_image slots.",
+    "images": "Use image, or frames for action recognition.",
+    "keypoint_schema": "No keypoint schema on the V2 vendor VLM ports.",
+    "mask": "SAM3 video exposes box and point prompts.",
+    "mask_decode_mode": "No per-step mask decode setting.",
+    "max_candidates": "No pre-NMS candidate cap. max_detections limits results.",
+    "metadata": "No separate metadata argument to the V2 heatmap.",
+    "model_version": "Select the model through model_id or model_package_id.",
+    "output_format": "V2 segmentation returns native prediction carriers.",
+    "quantize": "EasyOCR has no per-step quantization toggle.",
+    "reference_examples": "No reference example collection on V2 vendor ports.",
+    "reference_timestamp": "No separate timestamp parameter in the event logger.",
+    "stride_seconds": "Supply sampled frames and source_fps to action recognition.",
+    "threshold": "Use confidence on the V2 SAM ports.",
+    "tradeoff_factor": "No per-step mask decoding tradeoff.",
+    "use_compact_masks": "The mask representation is carried by predictions.",
+    "value_base_units": "Event sinks no longer declare a units parameter.",
+    "version": "Select the model through model_id or model_package_id.",
+    "video_clips": "No video clip inputs on the V2 event sink.",
+    "video_label": "No video label parameter on the V2 event sink.",
+}
+
+
+def test_missing_v1_parameters_have_per_port_migration_notes() -> None:
+    path = BASELINE.with_name("port_parameter_changes.json")
+    reviewed = json.loads(path.read_text(encoding="utf-8"))
+    catalogue = create_catalogue()
+    ports = set(catalogue.block_types)
+    changed = {}
+    for block in load_blocks():
+        fields = block.get_manifest().model_fields
+        for identity in ports.intersection(get_args(fields["type"].annotation)):
+            params = catalogue.entry(identity).spec.params_model
+            missing = sorted(set(fields) - set(params.model_fields) - {"name", "type"})
+            if missing != reviewed.get(identity, []):
+                changed[identity] = missing
+
+    assert not changed, f"Review V1 parameters missing on V2 ports in {path}: {changed}"
+    names = {field for fields in reviewed.values() for field in fields}
+    assert names == set(PARAMETER_NOTES)
+    assert all(note.strip() for note in PARAMETER_NOTES.values())

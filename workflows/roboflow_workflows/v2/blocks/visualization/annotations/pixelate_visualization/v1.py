@@ -24,7 +24,7 @@ from roboflow_workflows.v2.blocks.visualization.annotations.base import (
     canvas_of,
 )
 from roboflow_workflows.v2.blocks.visualization.annotations.params import (
-    check_literals,
+    annotation_fields,
     checked_int,
     reject_copy_image,
 )
@@ -104,11 +104,7 @@ class PixelateVisualizationBlock(Block):
 
             return checked
 
-        @model_validator(mode="after")
-        def _check_literals(self) -> "PixelateVisualizationBlock.Params":
-            check_literals(self.__dict__, _CHECKS)
-
-            return self
+        _check_fields = annotation_fields(lambda: _CHECKS)
 
     def run(
         self, *, image: ImageData, predictions: Any, pixel_size: int

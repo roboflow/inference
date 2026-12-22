@@ -99,6 +99,31 @@ def encode_tensor(
     if problem is not None:
         raise RecordingCodecError(problem)
 
+    length = tensor.numel() * tensor.element_size()
+    if (
+        tensor.device.type == "cuda"
+        and 0 < length <= 32 * 1024 * 1024
+        and hasattr(type(sink), "stage_blob")
+    ):
+        stream = torch.cuda.current_stream(tensor.device)
+
+        def enqueue():
+            pinned = torch.empty(tensor.shape, dtype=tensor.dtype, pin_memory=True)
+            pinned.copy_(tensor.detach(), non_blocking=True)
+            ready = torch.cuda.Event()
+            ready.record(stream)
+            # The view retains the pinned allocation until the sink has
+            # waited. Do not inspect its contents before completion.
+            view = memoryview(pinned.reshape(-1).view(torch.uint8).numpy())
+
+            return view, ready.synchronize
+
+        return {
+            "dtype": _TENSOR_DTYPE_NAMES[tensor.dtype],
+            "shape": list(tensor.shape),
+            "data": sink.stage_blob(stream=stream, length=length, enqueue=enqueue),
+        }
+
     host = tensor.detach().cpu().contiguous()
     flat = host.reshape(-1)
     # Singleton and empty views can be contiguous with a non-unit stride.

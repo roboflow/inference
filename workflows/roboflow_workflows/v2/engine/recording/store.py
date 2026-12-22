@@ -43,6 +43,7 @@ from types import MappingProxyType
 from typing import (
     TYPE_CHECKING,
     Any,
+    Callable,
     Dict,
     Iterator,
     List,
@@ -522,7 +523,11 @@ class _GroupWriter:
                 )
 
             try:
-                line = self._encode(result)
+                try:
+                    line = self._encode(result)
+                finally:
+                    # An unrelated codec may fail after staging a transfer.
+                    self._blobs.flush_staged(discard=True)
                 if self._records.write(line) != len(line):
                     raise OSError("short record write")
             except OSError as error:
@@ -615,6 +620,8 @@ class _GroupWriter:
             }
             self.used_codecs.update(encoder.used_codecs)
 
+        # Finalize pending blob references before encoding the record CRC.
+        self._blobs.flush_staged()
         record = {
             "index": self._chunks,
             "pulse": RecordedPulse.from_key(result.pulse).to_json(),
@@ -648,8 +655,48 @@ class _BlobWriter:
     def __init__(self, handle):
         self.handle = handle
         self.offset = 0
+        self._pending = []
+        self._pending_bytes = 0
+        self._stream = None
+        self._wait = None
+
+    def stage_blob(self, *, stream: Any, length: int, enqueue: Callable) -> BlobRef:
+        """Queue a host transfer and fill its reference before serialization.
+
+        Consecutive transfers on one ordered stream share the last completion
+        wait. Bound both the retained bytes and bookkeeping per group.
+        """
+        if self._pending and (
+            self._stream != stream
+            or self._pending_bytes + length > 32 * 1024 * 1024
+            or len(self._pending) >= 128
+        ):
+            self.flush_staged()
+        view, wait = enqueue()
+        ref = []
+        self._pending.append((ref, view))
+        self._pending_bytes += length
+        self._stream = stream
+        self._wait = wait
+
+        return ref
+
+    def flush_staged(self, *, discard: bool = False) -> None:
+        """Wait for all pending transfers, even on a failed encode."""
+        if not self._pending:
+            return
+
+        pending, wait = self._pending, self._wait
+        self._pending = []
+        self._pending_bytes = 0
+        self._stream = self._wait = None
+        wait()
+        if not discard:
+            for ref, view in pending:
+                ref.extend(self.put(view))
 
     def put(self, data: Union[bytes, bytearray, memoryview]) -> BlobRef:
+        self.flush_staged()
         view = memoryview(data).cast("B") if not isinstance(data, bytes) else data
         length = len(view)
         checksum = zlib.crc32(view)

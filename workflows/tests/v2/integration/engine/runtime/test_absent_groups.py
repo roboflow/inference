@@ -8,7 +8,12 @@ filtered. A group whose parent was filtered before expansion never existed:
     default block                                              skipped
 """
 
+import pytest
+from roboflow_workflows.v2.data.batch import Batch
+from roboflow_workflows.v2.engine.errors import StepExecutionError
+
 from tests.v2.support.execution.blocks import (
+    StitchAndTranslate,
     ContinueIf,
     Echo,
     Expand,
@@ -142,3 +147,29 @@ def test_wholly_filtered_nested_output_keeps_its_row_shape() -> None:
 
     assert result.statuses == {"echo": "filtered"}
     assert result.rows() == [{"echo": [None, None]}]
+
+
+def test_preserve_cannot_invent_children_under_an_absent_parent():
+    class InvalidStitch(StitchAndTranslate):
+        type = "test/invalid_stitch@v1"
+        accepts_empty = True
+
+        def run(self, *, parent, children):
+            assert children is None
+            return {"stitched": parent, "translated": Batch.of([1])}
+
+    builder = gated_expansion(PlanBuilder(), parent_threshold=0, child_threshold=15)
+    plan = (
+        builder.step(
+            InvalidStitch,
+            "stitch",
+            at=BATCH,
+            parent="$inputs.values",
+            children="$steps.echo.value",
+        )
+        .output("result", "$steps.stitch.translated")
+        .build()
+    )
+    with pytest.raises(StepExecutionError, match="translated.*is absent") as exc:
+        plan.create_session().run({"values": [0]})
+    assert exc.value.index == (0,)

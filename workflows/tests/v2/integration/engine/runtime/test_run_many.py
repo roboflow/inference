@@ -1048,3 +1048,61 @@ def test_pending_batch_holds_the_stage_and_observer_failure_releases_waiters(
             ]
             assert second.result(timeout=5).rows() == [{"painted": 3.0}]
             assert pipeline.counters.stage("$steps.paint#call").calls == 2
+
+
+@pytest.mark.parametrize("block", [Paint, BatchPaint])
+def test_accounting_survives_disabled_traces_and_observer_errors(block) -> None:
+    settled = []
+
+    class Meter(Observed):
+        def on_step_settled(self, **kwargs):
+            settled.append(kwargs)
+            raise RuntimeError("unavailable")
+
+    meter = Meter()
+    with compiled(simple(block)).create_session(
+        observer=meter, record_trace=False
+    ) as session:
+        result = session.run({"values": [1.0, 2.0]})
+    assert result.trace == ()
+    assert meter.of(PAINT)
+    assert settled == [dict(step=PAINT, rows=2, calls=1, skipped=0, error=None)]
+
+
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_malformed_or_interrupted_batch_has_only_terminal_accounting(interrupt) -> None:
+    settled = []
+
+    class Meter(Observed):
+        def on_step_settled(self, **kwargs):
+            settled.append(kwargs)
+
+    def fail(**kwargs):
+        if interrupt:
+            raise KeyboardInterrupt
+        return []
+
+    meter = Meter()
+    with compiled(simple(BatchPaint)).create_session(observer=meter) as session:
+        session.instances[PAINT].run = fail
+        with pytest.raises(
+            KeyboardInterrupt if interrupt else StepExecutionError
+        ) as exc:
+            session.run({"values": [1.0, 2.0]})
+    assert not meter.of(PAINT)
+    assert settled == [dict(step=PAINT, rows=2, calls=1, skipped=0, error=exc.value)]
+
+
+def test_isolated_observer_failures_never_replace_results_or_leak_details(
+    caplog,
+) -> None:
+    class Broken(Observed):
+        def on_step_started(self, **kwargs):
+            raise RuntimeError("sensitive details")
+
+    observer = Broken()
+    with compiled(simple()).create_session(observer=observer.isolated()) as session:
+        result = session.run({"values": [1.0, 2.0]})
+    assert len(result.rows()) == len(observer.of(PAINT)) == 2
+    assert "on_step_started failed" in caplog.text
+    assert "sensitive details" not in caplog.text

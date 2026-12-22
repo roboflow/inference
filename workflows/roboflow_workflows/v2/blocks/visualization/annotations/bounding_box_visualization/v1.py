@@ -31,12 +31,11 @@ from roboflow_workflows.v2.blocks.visualization.annotations.params import (
     CustomColors,
     Number,
     PaletteSize,
-    check_literals,
+    annotation_fields,
     color_axis_field,
     color_palette_field,
     custom_colors_field,
     palette_size_field,
-    check_palette_literals,
     checked_int,
     checked_number,
     reject_copy_image,
@@ -259,19 +258,7 @@ class BoundingBoxVisualizationBlock(Block):
 
             return checked
 
-        @model_validator(mode="after")
-        def _check_palette_literals(self) -> "BoundingBoxVisualizationBlock.Params":
-            check_palette_literals(
-                palette_size=self.palette_size, custom_colors=self.custom_colors
-            )
-
-            return self
-
-        @model_validator(mode="after")
-        def _check_literals(self) -> "BoundingBoxVisualizationBlock.Params":
-            check_literals(self.__dict__, _CHECKS)
-
-            return self
+        _check_fields = annotation_fields(lambda: _CHECKS, palette=True)
 
 
 def add_box(

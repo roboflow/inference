@@ -671,3 +671,25 @@ def test_unphased_selection_falls_back_to_run_in_phase_mode() -> None:
     assert isinstance(session.instances[("multiply",)], Portable)
     assert result.rows() == [{"scaled": 10.0}]
     assert phase_events(result) == []
+
+
+@pytest.mark.parametrize(
+    "choice, message",
+    [(1.0, "return Selected"), (Selected((0, 3)), "did not deliver")],
+)
+def test_invalid_selected_members_name_parent_and_output(monkeypatch, choice, message):
+    def invalid(self, *, values):
+        return {"largest": choice}
+
+    monkeypatch.setattr(Largest, "run", invalid)
+    definition = workflow(
+        [{"type": Largest.type, "name": "pick", "values": "$inputs.groups"}],
+        {"largest": "$steps.pick.largest"},
+        inputs=GROUPS,
+    )
+    with compiled(definition, mode="run").create_session() as session:
+        with pytest.raises(StepExecutionError, match=message) as exc:
+            session.run({"groups": [[1.0]]})
+    assert "largest" in str(exc.value)
+    assert exc.value.index == (0,)
+    assert exc.value.step_path == ("pick",)

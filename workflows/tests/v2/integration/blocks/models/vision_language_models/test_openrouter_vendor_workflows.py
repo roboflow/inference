@@ -16,8 +16,11 @@ from typing import Any, Dict, List
 
 import pytest
 import torch
+from roboflow_workflows.v2.blocks import create_catalogue
 from roboflow_workflows.v2.blocks.formatters.json_parser.v1 import JsonParserBlock
-from roboflow_workflows.v2.blocks.geometry.detection_offset.v1 import DetectionOffsetBlock
+from roboflow_workflows.v2.blocks.geometry.detection_offset.v1 import (
+    DetectionOffsetBlock,
+)
 from roboflow_workflows.v2.blocks.models.vision_language_models.kimi_openrouter.v3 import (
     KimiOpenRouterBlock,
 )
@@ -27,6 +30,7 @@ from roboflow_workflows.v2.blocks.models.vision_language_models.meta_vlm.v3 impo
 from roboflow_workflows.v2.blocks.models.vision_language_models.zai_vlm.v2 import (
     ZaiVlmBlock,
 )
+from roboflow_workflows.v2.blocks.secrets import StaticSecrets
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.language import LANGUAGE_MODEL_OUTPUT_KIND
 from roboflow_workflows.v2.data.secrets import SECRET_KIND
@@ -68,14 +72,20 @@ def _output(name: str, selector: str) -> Dict[str, str]:
     return {"type": "JsonField", "name": name, "selector": selector}
 
 
-def _compile(steps: List[Dict[str, Any]], outputs: List[Dict[str, str]], inputs=None):
+def _compile(
+    steps: List[Dict[str, Any]],
+    outputs: List[Dict[str, str]],
+    inputs=None,
+    *,
+    catalogue=CATALOGUE,
+):
     definition = {
         "version": "2.0",
         "inputs": inputs or [IMAGE_INPUT, KEY_INPUT],
         "steps": steps,
         "outputs": outputs,
     }
-    plan = compile_workflow(definition, catalogue=CATALOGUE)
+    plan = compile_workflow(definition, catalogue=catalogue)
 
     return plan
 
@@ -97,7 +107,9 @@ def _chain_text(error: BaseException) -> str:
     return "\n".join(texts)
 
 
-def test_meta_detections_from_a_secret_keyed_request_feed_a_geometry_step() -> None:
+def test_meta_detections_from_a_secret_keyed_request_feed_a_geometry_step(
+    scenario_catalogue,
+) -> None:
     plan = _compile(
         [
             {
@@ -121,6 +133,7 @@ def test_meta_detections_from_a_secret_keyed_request_feed_a_geometry_step() -> N
             _output("thinking", "$steps.muse.thinking"),
             _output("boxes", "$steps.offset.predictions"),
         ],
+        catalogue=scenario_catalogue or CATALOGUE,
     )
     server = _answering(
         '[{"label": "car", "x_min": 0, "y_min": 0, "x_max": 500, "y_max": 500}]',
@@ -376,3 +389,48 @@ def test_workload_introspection_reports_the_openrouter_models() -> None:
     text = json.dumps(workload, default=str)
     assert "meta/muse-glimmer-30b" in text
     assert "$inputs.model" in text
+
+
+def test_default_secret_store_output_feeds_real_provider_and_geometry():
+    definition = {
+        "version": "2.0",
+        "inputs": [IMAGE_INPUT],
+        "steps": [
+            {
+                "type": "roboflow_core/environment_secrets_store@v1",
+                "name": "secrets",
+                "variables_storing_secrets": ["OPENROUTER_KEY"],
+            },
+            {
+                "type": "roboflow_core/meta_vlm@v3",
+                "name": "muse",
+                "images": "$inputs.image",
+                "task_type": "object-detection",
+                "classes": ["car"],
+                "api_key": "$steps.secrets.openrouter_key",
+            },
+            {
+                "type": "roboflow_core/detection_offset@v1",
+                "name": "offset",
+                "predictions": "$steps.muse.predictions",
+                "offset_width": 10,
+                "offset_height": 10,
+            },
+        ],
+        "outputs": [
+            _output("boxes", "$steps.offset.predictions"),
+            _output("secret", "$steps.secrets.openrouter_key"),
+        ],
+    }
+    plan = compile_workflow(definition, catalogue=create_catalogue())
+    server = _answering('[{"label":"car","x_min":0,"y_min":0,"x_max":500,"y_max":500}]')
+    with plan.create_session(
+        resources={
+            "secrets": StaticSecrets({"OPENROUTER_KEY": OPENROUTER_KEY}),
+            "openrouter_http_client": server.http_client(),
+        }
+    ) as session:
+        result = session.run({"image": [_image(200, 100)]})
+    assert result.rows()[0]["boxes"].xyxy.tolist() == [[0.0, 0.0, 105.0, 55.0]]
+    assert server.requests[0].headers["authorization"] == "Bearer " + OPENROUTER_KEY
+    assert OPENROUTER_KEY not in json.dumps(result.rows(serialize=True))

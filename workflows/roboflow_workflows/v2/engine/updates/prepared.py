@@ -358,13 +358,14 @@ class PreparedUpdate:
             self._drop()
 
     @contextlib.contextmanager
-    def _committing(
+    def committing(
         self,
         session: "ExecutionSession",
         *,
         graph_version: int,
         deadline: Optional[float] = None,
-    ) -> Iterator[ResourceResolver]:
+    ) -> Iterator[Tuple[ResourceResolver, Optional[ResetParts]]]:
+        """Reserve the resolver and optional reset components for graph publication."""
         # The session's commit only. Checks the candidate, then holds it for
         # the commit and yields the resolver the session adopts. A normal exit
         # marks it applied; an exception leaves it prepared. A stale
@@ -384,7 +385,7 @@ class PreparedUpdate:
                     f"the update was prepared from graph version {self._base_version}, "
                     f"but the session is at version {graph_version}; prepare it again"
                 )
-            yield self._resolver
+            yield self._resolver, self._reset_parts
             self._state = APPLIED
             # The session owns everything now; the candidate keeps nothing
             # alive that a later reset replaces.
@@ -493,3 +494,12 @@ def prepare_update(
     )
 
     return prepared
+
+
+def reset_parts_for_run(update: PreparedUpdate) -> ResetParts:
+    """Get resources for a reset before an active run pauses for publication."""
+    parts = update._reset_parts
+    if parts is None:
+        raise UpdateConflictError("the candidate no longer provides reset resources")
+
+    return parts

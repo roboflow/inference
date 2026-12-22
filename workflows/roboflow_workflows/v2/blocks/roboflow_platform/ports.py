@@ -20,6 +20,10 @@ the plaintext API key::
     visual_search_port     VisualSearchPort     get_workspace, search_project_images,
                                                 load_candidate_image
 
+Use platform_ports() for the complete mapping, including the protocols
+owned by individual families. The legacy platform_client has a separate
+plaintext calling convention.
+
 Contract every implementation keeps:
 
 * Credentials arrive as ``Secret``. Reveal them only to send a request.
@@ -315,3 +319,30 @@ def api_key_for_dispatch(
         )
 
     return secret
+
+
+def platform_ports() -> Dict[str, type]:
+    """Return a fresh mapping of constructor resource names to port protocols."""
+    # Import lazily because the family modules import this module's base ports.
+    from ._shared.vision_events import (
+        VISION_EVENT_BUNDLE_PORT_RESOURCE,
+        VISION_EVENTS_PORT_RESOURCE,
+        VisionEventBundlePort,
+        VisionEventsPort,
+    )
+    from .asset_library_attributes.v1 import AssetLibraryPort
+    from .model_monitoring_inference_aggregator.v1 import (
+        MODEL_MONITORING_PORT_RESOURCE,
+        ModelMonitoringPort,
+    )
+    from .roboflow_dataset_upload.v2 import DatasetUploadPort
+
+    return {
+        CUSTOM_METADATA_PORT_RESOURCE: CustomMetadataPort,
+        VISUAL_SEARCH_PORT_RESOURCE: VisualSearchPort,
+        "dataset_upload_port": DatasetUploadPort,
+        "asset_library_port": AssetLibraryPort,
+        MODEL_MONITORING_PORT_RESOURCE: ModelMonitoringPort,
+        VISION_EVENTS_PORT_RESOURCE: VisionEventsPort,
+        VISION_EVENT_BUNDLE_PORT_RESOURCE: VisionEventBundlePort,
+    }

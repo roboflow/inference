@@ -8,6 +8,7 @@ that mapping retains source identity, input position and exact timestamps.
 import math
 from numbers import Real
 from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Tuple, Union
+
 import torch
 from pydantic import Field, StrictFloat, StrictInt, StrictStr
 from roboflow_workflows.v2.blocks import workload as work
@@ -31,6 +32,7 @@ from roboflow_workflows.v2.engine.declaration import (
     Ref,
 )
 from roboflow_workflows.v2.engine.phases import phase
+
 from inference_models.models.base import action_recognition as planning
 from inference_models.models.base.action_recognition import (
     SLIDING_WINDOW_MODE,
@@ -40,7 +42,6 @@ from inference_models.models.base.action_recognition import (
     effective_max_frame_side,
     plan_windows,
 )
-
 
 _RAW_FRAMES = 1024
 
@@ -57,6 +58,7 @@ _CADENCE_TOLERANCE = 0.01
 # and 30000/1001 differ by 1e-6 relative.
 _FPS_RELATIVE_TOLERANCE = 1e-4
 
+
 class _PreparedClip(NamedTuple):
     model: Any
     request: ModelRequest
@@ -67,6 +69,7 @@ class _PreparedClip(NamedTuple):
     mapping: List[Dict[str, Any]]
     source_fps: float
     raw_frame_count: int
+
 
 def _positive_number(value: Any, *, name: str) -> float:
     if (
@@ -79,11 +82,13 @@ def _positive_number(value: Any, *, name: str) -> float:
 
     return float(value)
 
+
 def _positive_count(value: Any, *, name: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         raise ValueError(f"action_recognition: {name} must be a positive integer")
 
     return value
+
 
 def _names(value: Any, *, name: str) -> Optional[Tuple[str, ...]]:
     if value is None:
@@ -97,6 +102,7 @@ def _names(value: Any, *, name: str) -> Optional[Tuple[str, ...]]:
         raise ValueError(f"action_recognition: {name} must not contain duplicates")
 
     return tuple(value)
+
 
 def _sampling(model: Any) -> VideoSampling:
     sampling = getattr(model, "video_sampling", None)
@@ -124,6 +130,7 @@ def _sampling(model: Any) -> VideoSampling:
 
     return sampling
 
+
 def _stamp_dict(stamp: Timestamp) -> Dict[str, Any]:
     result = {
         "ticks": stamp.ticks,
@@ -132,6 +139,7 @@ def _stamp_dict(stamp: Timestamp) -> Dict[str, Any]:
     }
 
     return result
+
 
 def _validate_clip(
     frames: Batch[ImageData],
@@ -268,6 +276,7 @@ def _validate_clip(
 
     return mapping
 
+
 def _microseconds(seconds: float) -> int:
     scaled = seconds * 1_000_000
     if not math.isfinite(scaled) or scaled <= 0:
@@ -277,6 +286,7 @@ def _microseconds(seconds: float) -> int:
     ticks = int(round(scaled))
 
     return ticks
+
 
 def _plan_clip(
     frame_count: int, *, fps: float, sampling: VideoSampling, max_sampled_frames: int
@@ -431,6 +441,7 @@ def _model_tensor(image: ImageData, *, max_side: Optional[int]) -> torch.Tensor:
     copied = resized.round_().clamp_(0, 255).to(torch.uint8)
 
     return copied
+
 
 class ActionRecognitionBlock(Block):
     """Classify an explicit raw clip using a host-owned model cache.
@@ -740,15 +751,15 @@ class ActionRecognitionBlock(Block):
             One clip prediction dictionary with exact source mapping.
         """
         prepared = self.network_input(
-            frames,
-            source_fps,
-            model_id,
-            model_package_id,
-            class_filter,
-            max_raw_frames,
-            max_frame_pixels,
-            max_clip_bytes,
-            max_sampled_frames,
+            frames=frames,
+            source_fps=source_fps,
+            model_id=model_id,
+            model_package_id=model_package_id,
+            class_filter=class_filter,
+            max_raw_frames=max_raw_frames,
+            max_frame_pixels=max_frame_pixels,
+            max_clip_bytes=max_clip_bytes,
+            max_sampled_frames=max_sampled_frames,
         )
         raw = self.raw_output(prepared)
         result = self.result(raw, prepared)

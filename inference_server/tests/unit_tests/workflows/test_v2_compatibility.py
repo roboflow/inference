@@ -158,3 +158,20 @@ def test_host_boundary_keeps_opencv_pixels_and_identity(stream, channels):
 
     assert converted.parent_metadata.parent_id == "source"
     np.testing.assert_array_equal(converted.numpy_image, expected)
+
+
+def test_keypoints_keep_the_v1_wire_shape_and_filter_nonpositive_confidence():
+    from inference_models.models.base.keypoints_detection import KeyPoints
+
+    boxes = _boxes()
+    boxes.image_metadata["key_points_classes"] = [["ear", "nose"]]
+    points = KeyPoints(
+        xy=torch.tensor([[[11.0, 23.0], [14.0, 24.0]]]),
+        class_id=torch.tensor([0]),
+        confidence=torch.tensor([[0.0, 0.75]]),
+    )
+    result = serialize_row({"pose": (points, boxes)})
+    assert result["pose"]["predictions"][0]["keypoints"] == [
+        {"class_id": 1, "class": "nose", "x": 14.0, "y": 24.0, "confidence": 0.75}
+    ]
+    assert boxes.bboxes_metadata == [{"tracker_id": 7}]

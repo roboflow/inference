@@ -157,6 +157,7 @@ class PassivePipeline:
             owner=self._owned,
             counters=self.counters,
             team_size=options.max_workflow_parallelism,
+            budget=options.worker_thread_budget,
         )
 
     def __enter__(self) -> "PassivePipeline":

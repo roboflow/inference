@@ -14,6 +14,7 @@ from inference_model_manager.backends.base import (
     attach_model_caches,
     detect_input_size,
 )
+from inference_model_manager.marshalling import post_process_capabilities
 
 logger = logging.getLogger(__name__)
 
@@ -84,6 +85,7 @@ class DirectBackend(Backend):
         vram_before = _device_memory_in_use()
         try:
             self._model = load_model(model_id, api_key, **load_kwargs)
+            self._post_process_capabilities = post_process_capabilities(self._model)
             attach_model_caches(self._model)
         except Exception:
             self._model = None
@@ -280,6 +282,9 @@ class DirectBackend(Backend):
             "input_width": input_width,
             "vram_bytes": self.vram_bytes,
             "loaded_monotonic": self.loaded_monotonic,
+            "post_process_capabilities": getattr(
+                self, "_post_process_capabilities", None
+            ),
             "model_class_name": type(self._model).__name__ if self._model else None,
             "resolved_model": (
                 dataclasses.asdict(self._model.resolved_model)

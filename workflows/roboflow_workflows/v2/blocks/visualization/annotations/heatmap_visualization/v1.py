@@ -57,7 +57,7 @@ from roboflow_workflows.v2.blocks.visualization.annotations.base import (
 from roboflow_workflows.v2.blocks.visualization.annotations.blend import blend
 from roboflow_workflows.v2.blocks.visualization.annotations.params import (
     Number,
-    check_literals,
+    annotation_fields,
     checked_choice,
     checked_int,
     checked_opacity,
@@ -327,11 +327,7 @@ class HeatmapVisualizationBlock(Block):
                 )
             return values
 
-        @model_validator(mode="after")
-        def _check_literals(self) -> "HeatmapVisualizationBlock.Params":
-            check_literals(self.__dict__, _CHECKS)
-
-            return self
+        _check_fields = annotation_fields(lambda: _CHECKS)
 
     def __init__(self) -> None:
         self._heats: SourceStates[_Heat] = SourceStates(_Heat)

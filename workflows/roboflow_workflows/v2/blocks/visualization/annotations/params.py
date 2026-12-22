@@ -11,8 +11,8 @@ runs, so both fail with the same message::
     thickness: $inputs.t    -> row error      same text, once t arrives
 
 Each block declares its checks once, in a module ``_CHECKS`` dict of field
-name -> check: its params validator passes it to ``check_literals``, and
-``run`` applies every check to the received values.
+name -> check. Assignment validation checks only the changed field. Direct
+Python calls still receive the same checks inside ``run``.
 
 ``copy_image`` (V1) is rejected by ``reject_copy_image``, whatever its value:
 these blocks always return a new image and never change their input. To draw
@@ -21,10 +21,17 @@ Palette blocks check literal ``palette_size`` and ``custom_colors`` with
 ``check_palette_literals`` before their own ``_CHECKS``.
 """
 
-from typing import Any, List, Literal, Mapping, Optional, Sequence
+from typing import Any, Callable, List, Literal, Mapping, Optional, Sequence
 
 import numpy as np
-from pydantic import Field, StrictFloat, StrictInt, ValidationError
+from pydantic import (
+    Field,
+    StrictFloat,
+    StrictInt,
+    ValidationError,
+    ValidationInfo,
+    field_validator,
+)
 from pydantic.fields import FieldInfo
 from pydantic_core import PydanticCustomError
 from roboflow_workflows.v2.blocks.visualization.annotations.colors import (
@@ -164,6 +171,34 @@ def check_literals(values: Mapping[str, Any], checks: Mapping[str, Any]) -> None
             check(value)
 
 
+def annotation_fields(
+    checks: Callable[[], Mapping[str, Any]], *, palette: bool = False
+) -> Any:
+    """Create one field validator for a painter's late-bound checks.
+
+    The engine assigns each resolved selector independently. Model validators
+    would recheck every other field on every assignment.
+    """
+
+    @field_validator("*")
+    def validate(value: Any, info: ValidationInfo) -> Any:
+        name = info.field_name
+        if value is None or is_selector(value):
+            return value
+        if palette and name == "custom_colors":
+            check_palette_literals(palette_size=None, custom_colors=value)
+        elif palette and name == "palette_size":
+            checked_palette_size(value)
+        else:
+            check = checks().get(name)
+            if check is not None:
+                check(value)
+
+        return value
+
+    return validate
+
+
 def reject_copy_image(values: Any, *, title: str) -> Any:
     """Reject V1 ``copy_image`` before any field of a step is validated.
 
@@ -201,8 +236,7 @@ def reject_copy_image(values: Any, *, title: str) -> Any:
 def check_palette_literals(*, palette_size: Any, custom_colors: Any) -> None:
     """Check the literal palette parameters of a step; skip selectors.
 
-    Called by each palette block's ``mode="after"`` params validator, before
-    the block's own ``_CHECKS``.
+    Called independently for each assigned palette field.
 
     Args:
         palette_size: Literal size or selector.

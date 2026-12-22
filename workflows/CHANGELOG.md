@@ -16,6 +16,15 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+- **V2 models** — Negotiate postprocessing options and native segmentation
+  grids with compatible workers. Share the forward phase across image tasks
+  and the keypoint serializer across V1 and V2. Keep supported SAM3 text
+  masks compressed through selection.
+- **V2 blocks** — Validate annotation parameters by field, avoid cold label
+  sprite caches for one-shot CPU requests and optimize velocity history
+  updates. Expose a catalogue of platform port protocols and defer inline
+  upload preparation until after quota checks.
+
 - **V2 Gemini** — Add `gemini-helium` to the existing v6 block and use a 300-second timeout for direct Google requests. Managed requests keep their existing timeout.
 
 - **V2 query diagnostics** — Explain how to map clip-local segments through `sampled_frames` when a V1 query requires the cumulative timeline used by `ActionRecognitionPropertyExtract`.
@@ -85,6 +94,12 @@ for contributor and maintainer responsibilities.
 - **V2 Action recognition discovery** — Register `roboflow_core/roboflow_action_recognition_model@v1` in the opt-in catalogue and export `ActionRecognitionBlock`. Caller-loaded local models classify bounded clips; see development example 106.
 
 ### Execution engine
+
+- **V2** — Add opt-in strict dynamic definition conflict handling, shared
+  pipeline worker budgets, trace suppression and step settlement callbacks.
+  Coordinate session updates with active resets and group CUDA recording
+  transfers into bounded staging buffers. Add opt-in stream-ordered CUDA
+  image snapshots for the object cache.
 
 - **Rendering** — Share tensor box and label primitives across V1 and V2. Keep V1 imports for callers and remove scalar device uploads from opacity blending.
 

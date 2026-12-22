@@ -19,9 +19,13 @@ import pytest
 from roboflow_workflows.v2.blocks.models.cache import ModelCache, ModelRequest
 from roboflow_workflows.v2.blocks.models.clip_comparison.v2 import ClipComparisonBlock
 from roboflow_workflows.v2.blocks.models.clip.v1 import ClipEmbeddingBlock
-from roboflow_workflows.v2.blocks.models.perception_encoder.v1 import PerceptionEncoderEmbeddingBlock
+from roboflow_workflows.v2.blocks.models.perception_encoder.v1 import (
+    PerceptionEncoderEmbeddingBlock,
+)
 from roboflow_workflows.v2.blocks.sampling import IdentifyChangesBlock
-from roboflow_workflows.v2.blocks.transforms.cosine_similarity.v1 import CosineSimilarityBlock
+from roboflow_workflows.v2.blocks.transforms.cosine_similarity.v1 import (
+    CosineSimilarityBlock,
+)
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.predictions import NATIVE_KINDS
 from roboflow_workflows.v2.engine.catalogue import Catalogue
@@ -71,9 +75,11 @@ def _outputs(**selectors: str) -> List[Dict[str, str]]:
     return outputs
 
 
-def _session(definition: Dict[str, Any], models: Any, *, mode: str = "run"):
+def _session(
+    definition: Dict[str, Any], models: Any, *, catalogue=CATALOGUE, mode: str = "run"
+):
     plan = compile_workflow(
-        definition, catalogue=CATALOGUE, options=CompileOptions(block_execution=mode)
+        definition, catalogue=catalogue, options=CompileOptions(block_execution=mode)
     )
     session = plan.create_session({"models": models})
 
@@ -132,7 +138,11 @@ def _image_to_text_definition() -> Dict[str, Any]:
         "version": "2.0",
         "inputs": [IMAGES],
         "steps": [
-            {"type": "roboflow_core/clip@v1", "name": "image_embedding", "data": "$inputs.image"},
+            {
+                "type": "roboflow_core/clip@v1",
+                "name": "image_embedding",
+                "data": "$inputs.image",
+            },
             {"type": "roboflow_core/clip@v1", "name": "text_embedding", "data": "red"},
             {
                 "type": "roboflow_core/cosine_similarity@v1",
@@ -147,9 +157,15 @@ def _image_to_text_definition() -> Dict[str, Any]:
     return definition
 
 
-def test_image_and_literal_text_embeddings_compare_per_image() -> None:
+def test_image_and_literal_text_embeddings_compare_per_image(
+    scenario_catalogue,
+) -> None:
     model = FakeEmbeddingModel()
-    session = _session(_image_to_text_definition(), {CLIP: model})
+    session = _session(
+        _image_to_text_definition(),
+        {CLIP: model},
+        catalogue=scenario_catalogue or CATALOGUE,
+    )
     images = [_image(255, 0, 0, "red"), _image(0, 255, 0, "green")]
 
     first = session.run({"image": images}).rows()

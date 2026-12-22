@@ -186,6 +186,7 @@ from roboflow_workflows.v2.engine.phases import (
 from roboflow_workflows.v2.engine.pipelining.options import (
     OverloadPolicy,
     PipelineOptions,
+    WorkerThreadBudget,
 )
 from roboflow_workflows.v2.engine.pipelining.stages import PipelineCounters
 from roboflow_workflows.v2.engine.plan import (
@@ -311,6 +312,7 @@ __all__ = [
     "PipelineCounters",
     "PipelineFullError",
     "PipelineOptions",
+    "WorkerThreadBudget",
     "PlannedControl",
     "PlannedHandler",
     "PlannedHandlerGroup",

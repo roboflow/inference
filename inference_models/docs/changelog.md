@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Advertise SAM3Torch support for RLE text-prompt masks so compatible
+  callers can defer dense mask decoding until after selection.
+
 - Use `planned_frame_count` to check the frame budget of a single action
   recognition interval before allocating sample indices.
 

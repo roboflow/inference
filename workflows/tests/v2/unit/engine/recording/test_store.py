@@ -994,3 +994,52 @@ def test_blob_io_failure_breaks_group_and_prevents_complete_manifest(
     with pytest.raises(RecordingError, match="blob write failed"):
         writer.finish("complete")
     assert inspect_recording(tmp_path / "rec").status == "failed"
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+def test_recording_joins_consecutive_cuda_copies_once(tmp_path, monkeypatch):
+    waits = []
+    wait = torch.cuda.Event.synchronize
+
+    def counted(event):
+        waits.append(event)
+        wait(event)
+
+    monkeypatch.setattr(torch.cuda.Event, "synchronize", counted)
+    tensors = [torch.arange(32, device="cuda")[::2], torch.tensor(5, device="cuda")]
+    writer = RecordingWriter.create(
+        tmp_path / "rec", schema=SCHEMA, codecs=CODECS, definition_digest=""
+    )
+    writer.write(result("events", 0, {"value": tensors}))
+    assert len(waits) == 1
+    tensors[0].zero_()
+    writer.finish("complete")
+    (chunk,) = chunks(tmp_path / "rec", "events")
+    vector, scalar = chunk.data["value"]
+    assert torch.equal(vector, torch.arange(32)[::2])
+    assert scalar.item() == 5
+
+
+def test_staged_blob_flushes_on_stream_change_and_failure():
+    from io import BytesIO
+    from roboflow_workflows.v2.engine.recording.store import _BlobWriter
+
+    handle = BytesIO()
+    writer = _BlobWriter(handle)
+    waits = []
+
+    def queue(stream, data):
+        return writer.stage_blob(
+            stream=stream,
+            length=len(data),
+            enqueue=lambda: (data, lambda: waits.append(data)),
+        )
+
+    first = queue(1, b"a")
+    second = queue(1, b"bb")
+    queue(2, b"c")
+    assert waits == [b"bb"]
+    assert first[:2] == [0, 1] and second[:2] == [1, 2]
+    writer.flush_staged(discard=True)
+    assert waits == [b"bb", b"c"]
+    assert handle.getvalue() == b"abb"

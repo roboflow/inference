@@ -313,6 +313,7 @@ def test_a_source_that_ended_before_the_cut_ends_the_new_operators(pipeline) -> 
     assert run.wait(WAIT)
 
     assert receipt.processing_version == 1
+    assert receipt.cleanup.wait(WAIT) and receipt.cleanup.state == "done"
     assert old_pair.lifecycle[-1] == ("close",)
     new_pair = run._executor.operators["pair"].instance
     assert new_pair.lifecycle == [
@@ -336,8 +337,9 @@ def test_a_source_ending_during_the_pause_ends_the_new_operators(pipeline) -> No
     scene.log.wait_for(lambda: ("read", "b", None) in scene.log)
     old_pair = run._executor.operators["pair"].instance
     scene.holds["hold"]["release"].set()
-    updater.result()
+    receipt = updater.result()
     assert run.wait(WAIT)
+    assert receipt.cleanup.wait(WAIT) and receipt.cleanup.state == "done"
 
     assert old_pair.lifecycle == [("close",)]
     new_pair = run._executor.operators["pair"].instance

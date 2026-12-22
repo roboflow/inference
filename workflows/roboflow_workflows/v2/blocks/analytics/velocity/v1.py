@@ -356,6 +356,25 @@ def _remember(
     smoothed: torch.Tensor,
     now: float,
 ) -> None:
+    # Stable tracks retain their slots. Reordering the mapping alone maintains
+    # LRU order without scanning the entire history or gathering absent rows.
+    if (
+        len(tracker_ids) < len(source.rows)
+        and len(set(tracker_ids)) == len(tracker_ids)
+        and all(track in source.rows for track in tracker_ids)
+    ):
+        index = torch.as_tensor(
+            [source.rows[track] for track in tracker_ids],
+            dtype=torch.long,
+            device=centres.device,
+        )
+        source.positions = source.positions.index_copy(0, index, centres)
+        source.smoothed = source.smoothed.index_copy(0, index, smoothed)
+        for track in tracker_ids:
+            source.rows[track] = source.rows.pop(track)
+            source.times[track] = now
+        return
+
     # Recency: this frame's rows, last row newest, then absent tracks, least
     # recently seen first. The oldest beyond the cap are dropped, so a frame
     # with more rows than the cap keeps only its last ones; a measured id

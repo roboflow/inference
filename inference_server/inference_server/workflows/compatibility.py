@@ -13,10 +13,10 @@ from roboflow_workflows.core_steps.common.serializers_tensor import (
     serialise_sv_detections,
     serialize_wildcard_kind,
 )
-from roboflow_workflows.core_steps.common.utils import dense_masks_to_coco_rle
-from roboflow_workflows.core_steps.models.roboflow.keypoint_detection.v3_tensor import (
+from roboflow_workflows.core_steps.common.tensor_native import (
     attach_keypoints_to_bboxes_metadata,
 )
+from roboflow_workflows.core_steps.common.utils import dense_masks_to_coco_rle
 from roboflow_workflows.execution_engine.entities.base import (
     ImageParentMetadata,
     OriginCoordinatesSystem,

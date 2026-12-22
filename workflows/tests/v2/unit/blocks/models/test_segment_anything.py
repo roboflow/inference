@@ -1131,3 +1131,39 @@ def test_sam2_view_prompt_validates_legacy_identity():
             boxes=Batch([SegmentationView.from_dense(predictions)]),
         )
     assert model.embedded == []
+
+
+def test_sam3_rle_nms_decodes_only_surviving_masks(monkeypatch):
+    import numpy as np
+    from pycocotools import mask as coco
+
+    class Compressed(FakeSam3):
+        supports_text_mask_rle = True
+
+        def segment_with_text_prompts(self, *args, **kwargs):
+            assert kwargs["mask_format"] == "rle"
+            results = super().segment_with_text_prompts(*args, **kwargs)
+            for prompts in results:
+                for prompt in prompts:
+                    prompt["masks"] = [
+                        coco.encode(np.asfortranarray(mask[0], dtype=np.uint8))
+                        for mask in prompt["masks"]
+                    ]
+            return results
+
+    inputs = dict(
+        image=Batch([_image("a")]), class_names=["car", "person"], nms_iou_threshold=0.5
+    )
+    (dense,) = _call(_sam3(), **inputs)
+    decoded = []
+    decode = coco.decode
+
+    def track_decode(masks):
+        decoded.append(len(masks))
+        return decode(masks)
+
+    monkeypatch.setattr(coco, "decode", track_decode)
+    (compact,) = _call(_sam3(Compressed()), **inputs)
+    assert decoded == [1]
+    assert _rows(compact["predictions"]) == _rows(dense["predictions"])
+    assert torch.equal(compact["predictions"].mask, dense["predictions"].mask)

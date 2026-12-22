@@ -103,7 +103,20 @@ class _GatewayModel:
         task = provider.task_type(request.model_id)
         self._classification = task in ("classification", "multi-label-classification")
         backend = getattr(provider, "model_class_name", None)
-        if backend and backend(request.model_id) == "YOLONasForObjectDetectionTRT":
+        capabilities = getattr(provider, "post_process_capabilities", None)
+        reported = capabilities(request.model_id) if callable(capabilities) else None
+        if isinstance(reported, dict) and isinstance(reported.get("parameters"), list):
+            self.post_process_parameters = frozenset(reported["parameters"])
+            self.post_process_method = reported.get("method")
+            if (
+                task == "instance-segmentation"
+                and "mask_format" in self.post_process_parameters
+            ):
+                self.supported_mask_formats = frozenset(
+                    reported.get("mask_formats", ())
+                )
+        elif backend and backend(request.model_id) == "YOLONasForObjectDetectionTRT":
+            # Compatibility for older workers without capability metadata.
             # The library checks the callable signature before executing
             # any step. This backend names class_agnostic_nms but ignores it.
             self.post_process = self._post_process_yolonas_trt
@@ -162,6 +175,7 @@ class _GatewayModel:
             iou_threshold=iou_threshold,
             max_detections=max_detections,
             class_agnostic_nms=class_agnostic_nms,
+            mask_format=mask_format,
             enforce_dense_masks_in_inference_models=mask_format == "dense"
             and not compact,
             key_points_threshold=key_points_threshold,
@@ -805,6 +819,7 @@ def _execute(definition, *, payload, provider, effects):
 
     try:
         bindings = resources(provider, disable_sinks=payload.disable_sinks)
+        bindings["reuse_label_sprites"] = False
         bindings["sink_effects"] = effects
         with plan.create_session(resources=bindings) as session:
 

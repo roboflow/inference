@@ -42,10 +42,27 @@ def mask_windows(mask: Any) -> List[Optional[Window]]:
         any_in_column = host_masks.any(axis=1)
     else:
         host_masks = None
-        any_in_row = mask.any(dim=2).cpu().numpy()
-        any_in_column = mask.any(dim=1).cpu().numpy()
+        extent = torch.cat((mask.any(dim=2), mask.any(dim=1)), dim=1).cpu().numpy()
+        any_in_row, any_in_column = (
+            extent[:, : mask.shape[1]],
+            extent[:, mask.shape[1] :],
+        )
 
     windows: List[Optional[Window]] = []
+    pending = []
+    pending_bytes = 0
+
+    def flush() -> None:
+        # Keep pinned memory bounded. Wait once for all queued crops, then
+        # hand OpenCV ordinary host arrays with no pinned storage retained.
+        if pending:
+            ready = torch.cuda.Event()
+            ready.record(torch.cuda.current_stream(mask.device))
+            ready.synchronize()
+            for row, origin, host in pending:
+                windows[row] = (origin, host.numpy().copy())
+            pending.clear()
+
     for instance, (rows, columns) in enumerate(zip(any_in_row, any_in_column)):
         ys, xs = np.flatnonzero(rows), np.flatnonzero(columns)
         if ys.size == 0:
@@ -53,12 +70,25 @@ def mask_windows(mask: Any) -> List[Optional[Window]]:
             continue
 
         y0, y1, x0, x1 = int(ys[0]), int(ys[-1]) + 1, int(xs[0]), int(xs[-1]) + 1
+        if host_masks is None and mask.device.type == "cuda":
+            crop = mask[instance, y0:y1, x0:x1]
+            if crop.numel() <= 16 * 1024 * 1024:
+                if pending_bytes + crop.numel() > 16 * 1024 * 1024:
+                    flush()
+                    pending_bytes = 0
+                host = torch.empty(crop.shape, dtype=torch.uint8, pin_memory=True)
+                host.copy_(crop.to(torch.uint8), non_blocking=True)
+                pending.append((instance, (x0, y0), host))
+                pending_bytes += crop.numel()
+                windows.append(None)
+                continue
         if host_masks is None:
             pixels = mask[instance, y0:y1, x0:x1].cpu().numpy()
         else:
             pixels = host_masks[instance, y0:y1, x0:x1]
         windows.append(((x0, y0), pixels.astype(np.uint8)))
 
+    flush()
     return windows
 
 
@@ -84,9 +114,12 @@ def polygon_masks(mask: Any, *, polygons: List[Optional[np.ndarray]]) -> Any:
             continue
         (x0, y0), window = _filled_window(polygon, size_hw=(height, width))
         filled[row].zero_()
-        filled[row, y0 : y0 + window.shape[0], x0 : x0 + window.shape[1]] = (
-            torch.from_numpy(window).to(device=mask.device, dtype=mask.dtype)
-        )
+        host = torch.from_numpy(window)
+        target = filled[row, y0 : y0 + window.shape[0], x0 : x0 + window.shape[1]]
+        if mask.device.type == "cuda":
+            target.copy_(host.pin_memory(), non_blocking=True)
+        else:
+            target.copy_(host)
 
     return filled
 

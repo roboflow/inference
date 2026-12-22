@@ -21,7 +21,7 @@ from roboflow_workflows.v2.blocks.visualization.annotations.base import (
 from roboflow_workflows.v2.blocks.visualization.annotations.colors import parse_color
 from roboflow_workflows.v2.blocks.visualization.annotations.params import (
     Number,
-    check_literals,
+    annotation_fields,
     checked_int,
     checked_number,
     checked_opacity,
@@ -140,11 +140,7 @@ class LineCounterVisualizationBlock(Block):
 
             return checked
 
-        @model_validator(mode="after")
-        def _check_literals(self) -> "LineCounterVisualizationBlock.Params":
-            check_literals(self.__dict__, _CHECKS)
-
-            return self
+        _check_fields = annotation_fields(lambda: _CHECKS)
 
     def run(
         self,

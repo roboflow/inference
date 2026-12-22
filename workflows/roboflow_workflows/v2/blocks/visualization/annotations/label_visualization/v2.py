@@ -55,8 +55,7 @@ from roboflow_workflows.v2.blocks.visualization.annotations.label_visualization.
 from roboflow_workflows.v2.blocks.visualization.annotations.params import (
     POSITIONS_WITH_MASS,
     Number,
-    check_literals,
-    check_palette_literals,
+    annotation_fields,
     checked_choice,
     checked_int,
     checked_mask_quality,
@@ -244,10 +243,15 @@ class FastLabels(AccurateLabels):
     name = "fast"
     quality = ("fast",)
 
-    def __init__(self) -> None:
+    def __init__(self, *, reuse_label_sprites: bool = True) -> None:
+        self._reuse_label_sprites = reuse_label_sprites
         self._sprites = _LabelSprites()
 
     def _paint_labels(self, canvas: torch.Tensor, labels: Sequence[Label]) -> None:
+        if not self._reuse_label_sprites and canvas.device.type == "cpu":
+            # Single-call HTTP sessions cannot amortize sprite construction.
+            paint_labels(canvas, labels)
+            return
         self._sprites.paint(canvas, labels)
 
 
@@ -256,8 +260,8 @@ class LabelVisualizationBlock(Block):
 
     Accurate rendering is the default. The fast implementation caches opaque
     single-line sprites and uses reference rendering for scene-dependent text.
-    The cache lives for one session. For isolated HTTP requests prefer accurate
-    rendering because the next request cannot reuse those sprites.
+    The cache lives for one session. Single-call server requests use reference
+    rendering on CPU to avoid building sprites that cannot be reused.
 
     Example: ``text="Class and Confidence"`` writes ``"car 0.93"`` in white
     on the class color above each box's top-left corner.
@@ -391,19 +395,7 @@ class LabelVisualizationBlock(Block):
 
             return checked
 
-        @model_validator(mode="after")
-        def _check_palette_literals(self) -> "LabelVisualizationBlock.Params":
-            check_palette_literals(
-                palette_size=self.palette_size, custom_colors=self.custom_colors
-            )
-
-            return self
-
-        @model_validator(mode="after")
-        def _check_literals(self) -> "LabelVisualizationBlock.Params":
-            check_literals(self.__dict__, _CHECKS)
-
-            return self
+        _check_fields = annotation_fields(lambda: _CHECKS, palette=True)
 
 
 def label_texts(

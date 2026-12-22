@@ -320,3 +320,31 @@ def test_block_names_its_v1_origin():
         "port_of": "roboflow_core/dynamic_zone@v1",
         "section": "advanced",
     }
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+def test_cuda_mask_windows_wait_once_and_preserve_rows(monkeypatch):
+    from roboflow_workflows.v2.blocks.geometry._masks import mask_windows, polygon_masks
+
+    masks = torch.zeros((6, 50, 50), dtype=torch.bool)
+    masks[1:, 10:21, 10:31] = True
+    masks[3, 0, 0] = True
+    expected = mask_windows(masks)
+    waits = []
+    wait = torch.cuda.Event.synchronize
+
+    def counted(event):
+        waits.append(event)
+        wait(event)
+
+    monkeypatch.setattr(torch.cuda.Event, "synchronize", counted)
+    device_masks = masks.cuda()
+    windows = mask_windows(device_masks)
+    assert len(waits) == 1
+    assert windows[0] is None
+    for actual, wanted in zip(windows[1:], expected[1:]):
+        assert actual[0] == wanted[0]
+        np.testing.assert_array_equal(actual[1], wanted[1])
+    polygons = [None] + [np.asarray(RECTANGLE, dtype=np.int32)] * 5
+    filled = polygon_masks(device_masks, polygons=polygons)
+    assert torch.equal(filled.cpu(), polygon_masks(masks, polygons=polygons))

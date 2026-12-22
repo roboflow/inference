@@ -45,8 +45,7 @@ from roboflow_workflows.v2.blocks.visualization.annotations.colors import (
 )
 from roboflow_workflows.v2.blocks.visualization.annotations.params import (
     Number,
-    check_literals,
-    check_palette_literals,
+    annotation_fields,
     checked_choice,
     checked_opacity,
     reject_copy_image,
@@ -130,19 +129,7 @@ class ColorVisualizationBlock(Block):
 
             return checked
 
-        @model_validator(mode="after")
-        def _check_palette_literals(self) -> "ColorVisualizationBlock.Params":
-            check_palette_literals(
-                palette_size=self.palette_size, custom_colors=self.custom_colors
-            )
-
-            return self
-
-        @model_validator(mode="after")
-        def _check_literals(self) -> "ColorVisualizationBlock.Params":
-            check_literals(self.__dict__, _CHECKS)
-
-            return self
+        _check_fields = annotation_fields(lambda: _CHECKS, palette=True)
 
     def run(
         self,

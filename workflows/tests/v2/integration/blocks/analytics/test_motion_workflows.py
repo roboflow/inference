@@ -23,8 +23,13 @@ from typing import Any, Dict, List, Optional
 import pytest
 import torch
 from roboflow_workflows.execution_engine.entities.base import VideoMetadata
-from roboflow_workflows.v2.blocks.analytics.background_subtraction.v1 import BackgroundModelCapacityError, BackgroundSubtractionBlock
-from roboflow_workflows.v2.blocks.analytics.motion_detection.v1 import MotionDetectionBlock
+from roboflow_workflows.v2.blocks.analytics.background_subtraction.v1 import (
+    BackgroundModelCapacityError,
+    BackgroundSubtractionBlock,
+)
+from roboflow_workflows.v2.blocks.analytics.motion_detection.v1 import (
+    MotionDetectionBlock,
+)
 from roboflow_workflows.v2.blocks.control.continue_if_boolean.v1 import ContinueIfBlock
 from roboflow_workflows.v2.blocks.geometry.dynamic_zone.v1 import DynamicZoneBlock
 from roboflow_workflows.v2.blocks.image.dynamic_crop.v1 import DynamicCropBlock
@@ -104,7 +109,14 @@ def oracle(t: int, *, processed: Optional[int] = None) -> tuple:
     return True, alarm, [[STEP * t + 20, TOP, STEP * t + SIDE, TOP + SIDE]]
 
 
-def compile_plan(mode: str, steps: List[dict], outputs: Dict[str, str], inputs=()):
+def compile_plan(
+    mode: str,
+    steps: List[dict],
+    outputs: Dict[str, str],
+    inputs=(),
+    *,
+    catalogue=CATALOGUE,
+):
     definition = {
         "version": "2.0",
         "inputs": [IMAGE_INPUT, *inputs],
@@ -115,7 +127,7 @@ def compile_plan(mode: str, steps: List[dict], outputs: Dict[str, str], inputs=(
         ],
     }
     plan = compile_workflow(
-        definition, catalogue=CATALOGUE, options=CompileOptions(block_execution=mode)
+        definition, catalogue=catalogue, options=CompileOptions(block_execution=mode)
     )
 
     return plan
@@ -152,7 +164,7 @@ def interleaved(count: int):
 
 
 @pytest.mark.parametrize("mode", MODES)
-def test_interleaved_cameras_keep_separate_models(mode):
+def test_interleaved_cameras_keep_separate_models(mode, scenario_catalogue):
     steps = [
         MOTION_STEP,
         {
@@ -163,7 +175,10 @@ def test_interleaved_cameras_keep_separate_models(mode):
         },
     ]
     plan = compile_plan(
-        mode, steps, {**MOTION_OUTPUTS, "mask": "$steps.subtract.image"}
+        mode,
+        steps,
+        {**MOTION_OUTPUTS, "mask": "$steps.subtract.image"},
+        catalogue=scenario_catalogue or CATALOGUE,
     )
     rows = {}
     with plan.create_session() as session:

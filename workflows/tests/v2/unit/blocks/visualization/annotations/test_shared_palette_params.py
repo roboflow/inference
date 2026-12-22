@@ -99,3 +99,19 @@ def test_bounding_box_params_keep_field_order_and_palette_validation() -> None:
             predictions="$steps.model.predictions",
             palette_size=0,
         )
+
+
+def test_assignment_checks_only_the_changed_painter_field(monkeypatch):
+    from roboflow_workflows.v2.blocks.visualization.annotations.bounding_box_visualization import (
+        v1,
+    )
+    from roboflow_workflows.v2.engine._validation import ParamsValidator
+
+    model = ParamsValidator(v1.BoundingBoxVisualizationBlock.Params).resolved_model
+    params = model.model_construct(thickness=1, roundness=0.0)
+    seen = []
+    monkeypatch.setitem(v1._CHECKS, "thickness", seen.append)
+    params.roundness = 0.3
+    assert seen == []
+    params.thickness = 2
+    assert seen == [2]

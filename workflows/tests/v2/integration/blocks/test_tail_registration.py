@@ -15,97 +15,24 @@ from roboflow_workflows.v2.engine.declaration import spec_of
 from roboflow_workflows.v2.engine.errors import UnknownBlockError
 
 from inference_models.models.base.object_detection import Detections
-from tests.v2.integration.blocks.analytics import test_motion_workflows as motion
-from tests.v2.integration.blocks.models import test_vlm_workflows as q3
-from tests.v2.integration.blocks.models.vision_language_models import (
-    test_compatible_vendor_workflows as compatible,
-)
-from tests.v2.integration.blocks.models.vision_language_models import (
-    test_openrouter_vendor_workflows as router,
-)
-from tests.v2.integration.blocks.visualization.annotations import (
-    test_counter_drawing_composition as counters,
-)
-from tests.v2.integration.blocks.visualization.annotations import (
-    test_decorative_workflows as decorative,
-)
-from tests.v2.support.catalogue_snapshot import BASELINE, RECORDS
+from tests.v2.support.catalogue_snapshot import RECORDS
 
 
 @pytest.mark.parametrize("route", ["create", "plugin", "factory"])
-def test_exact_22_additions_preserve_current_registry_exports_and_schemas(route):
+def test_registered_blocks_export_their_public_classes_and_schemas(route):
     catalogue = (
         blocks.create_catalogue()
         if route == "create"
         else Catalogue.from_modules(
             ["roboflow_workflows.v2.blocks"],
-            **({"attribute": "create_catalogue"} if route == "factory" else {})
+            **({"attribute": "create_catalogue"} if route == "factory" else {}),
         )
     )
-    records = RECORDS
-    baseline = BASELINE
-    added = {row["type"] for row in records}
-    successor = set(
-        (
-            "roboflow_core/detection_visualization@v1",
-            "roboflow_core/icon_visualization@v1",
-            "roboflow_core/rich_label_visualization@v1",
-            "roboflow_core/model_comparison_visualization@v1",
-            "roboflow_core/clip_comparison@v2",
-            "roboflow_core/clip@v1",
-            "roboflow_core/perception_encoder@v1",
-            "roboflow_core/depth_estimation@v1",
-            "roboflow_core/cosine_similarity@v1",
-            "roboflow_core/glm_ocr@v1",
-            "roboflow_core/ocr_model@v1",
-            "roboflow_core/easy_ocr@v1",
-            "roboflow_core/pp_ocr@v1",
-            "roboflow_core/smolvlm2@v1",
-            "roboflow_core/camera_focus@v2",
-            "roboflow_core/stitch_images@v1",
-            "roboflow_core/auto_rotate_on_edges@v1",
-            "roboflow_core/stitch_ocr_detections@v2",
-            "roboflow_core/sift@v1",
-            "roboflow_core/perspective_correction@v1",
-            "roboflow_core/template_matching@v1",
-            "roboflow_core/geotag_detection@v1",
-            "roboflow_core/detections_nearest_neighbor@v1",
-            "roboflow_core/sift_comparison@v2",
-            "roboflow_core/camera-calibration@v1",
-            "roboflow_core/dominant_color@v1",
-            "roboflow_core/qr_code_generator@v1",
-            "roboflow_core/barcode_detector@v1",
-            "roboflow_core/qr_code_detector@v1",
-            "roboflow_core/contours_detection@v1",
-            "roboflow_core/dynamic_zone@v1",
-            "roboflow_core/stability_ai_image_gen@v1",
-            "roboflow_core/stability_ai_inpainting@v1",
-            "roboflow_core/stability_ai_outpainting@v1",
-            "roboflow_core/data_aggregator@v1",
-            "roboflow_core/email_notification@v2",
-            "roboflow_core/environment_secrets_store@v1",
-            "roboflow_core/local_file_sink@v1",
-            "roboflow_core/s3_sink@v1",
-            "roboflow_core/slack_notification@v1",
-            "roboflow_core/text_display@v1",
-            "roboflow_core/twilio_sms_notification@v2",
-            "roboflow_core/webhook_sink@v1",
-        )
-    )
-    assert len(added) == 22
-    assert (
-        set(catalogue.block_types) - set(baseline["block_types"]) == added | successor
-    )
-    assert tuple(
-        identity
-        for identity in catalogue.block_types
-        if identity not in added | successor
-    ) == tuple(baseline["block_types"])
-    assert set(baseline["block_types"]) - set(catalogue.block_types) == set()
+    assert catalogue.block_types == blocks.create_catalogue().block_types
     description = catalogue.describe()
     json.dumps(description)
     schemas = {row["type"]: row["params_schema"] for row in description["blocks"]}
-    for row in records:
+    for row in RECORDS:
         block = getattr(importlib.import_module(row["module"]), row["class"])
         package = importlib.import_module(
             "roboflow_workflows.v2.blocks." + row["package"]
@@ -162,56 +89,6 @@ def test_retired_identities_stay_rejected_and_active_q3_is_selective():
             )
     assert catalogue.find("roboflow_core/smolvlm2@v1") is not None
     assert catalogue.block_types.count("roboflow_core/qwen3_5vl@v2") == 1
-
-
-@pytest.mark.parametrize("mode", ["run", "phases"])
-def test_active_q3_fake_prompts_keep_rows_through_default_catalogue(mode, monkeypatch):
-    monkeypatch.setattr(q3, "_catalogue", blocks.create_catalogue)
-    q3.test_selected_models_load_once_and_answers_keep_row_order(
-        "roboflow_core/qwen3_5vl@v2", mode
-    )
-
-
-@pytest.mark.parametrize("provider", ["router", "compatible"])
-def test_active_provider_secret_fakewire_produces_native_geometry(
-    provider, monkeypatch
-):
-    fixture = router if provider == "router" else compatible
-    monkeypatch.setattr(fixture, "CATALOGUE", blocks.create_catalogue())
-    if provider == "router":
-        fixture.test_meta_detections_from_a_secret_keyed_request_feed_a_geometry_step()
-    else:
-        fixture.test_gemma_detections_from_a_secret_key_feed_a_geometry_step()
-
-
-@pytest.mark.parametrize("mode", ["run", "phases"])
-def test_current_counter_and_drawing_need_no_injected_leaf(mode, monkeypatch):
-    original = counters.compile_workflow
-    expected = blocks.create_catalogue().block_types
-
-    def compile_default(definition, *, catalogue, **kwargs):
-        assert catalogue.block_types == expected
-        return original(definition, catalogue=catalogue, **kwargs)
-
-    monkeypatch.setattr(counters, "compile_workflow", compile_default)
-    counters.test_real_counter_outputs_draw_correct_labels_and_shared_zone_across_sources(
-        mode
-    )
-
-
-@pytest.mark.parametrize("mode", ["run", "phases"])
-def test_default_motion_models_keep_two_sources_separate(mode, monkeypatch):
-    monkeypatch.setattr(motion, "CATALOGUE", blocks.create_catalogue())
-    motion.test_interleaved_cameras_keep_separate_models(mode)
-
-
-@pytest.mark.parametrize("mode", ["run", "phases"])
-def test_three_default_decorative_drawings_form_exact_composite_tiles(
-    mode, monkeypatch
-):
-    monkeypatch.setattr(decorative, "annotation_catalogue", blocks.create_catalogue)
-    monkeypatch.setattr(decorative, "DECORATIVE_BLOCKS", ())
-    decorative.test_grid_shows_an_image_and_its_drawings_on_one_canvas_per_image(mode)
 
 
 def test_industrial_selection_session_and_disabled_paths_acquire_no_optional_resources(

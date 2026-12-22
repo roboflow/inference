@@ -18,13 +18,19 @@ control: it fails an active run whose operators return more pulses than the
 engine should hold waiting for a team.
 """
 
+import threading
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Iterable, Literal, Mapping, get_args
+from typing import Callable, Iterable, Literal, Mapping, Optional, get_args
 
 from roboflow_workflows.v2.engine.errors import ContractError
 
-__all__ = ["DEFAULT_MAX_PENDING_OPERATOR_PULSES", "OverloadPolicy", "PipelineOptions"]
+__all__ = [
+    "DEFAULT_MAX_PENDING_OPERATOR_PULSES",
+    "OverloadPolicy",
+    "PipelineOptions",
+    "WorkerThreadBudget",
+]
 
 DEFAULT_MAX_PENDING_OPERATOR_PULSES = 4096
 """Default of ``PipelineOptions.max_pending_operator_pulses``.
@@ -43,6 +49,49 @@ counted as ``dropped``. Admitted work is never dropped.
 """
 
 _POLICIES = get_args(OverloadPolicy)
+
+
+class WorkerThreadBudget:
+    """Process-local pipeline worker limit shared by a host across sessions.
+
+    Share the same instance across all PipelineOptions in the host. A pool
+    reserves all its workers before starting any thread. Insufficient capacity
+    raises ContractError immediately so nested runs cannot deadlock waiting
+    for workers. Source, dispatcher and reaction threads are outside this limit.
+    """
+
+    def __init__(self, limit: int):
+        _check_count(limit, where="worker thread limit")
+        self._lock = threading.Lock()
+        self._available = limit
+
+    @property
+    def available(self) -> int:
+        """Unreserved worker slots."""
+        with self._lock:
+            return self._available
+
+    def reserve(self, count: int) -> Callable[[], None]:
+        """Reserve worker threads atomically and return an idempotent release."""
+        _check_count(count, where="requested worker threads")
+        released = False
+
+        def release() -> None:
+            nonlocal released
+            with self._lock:
+                if not released:
+                    self._available += count
+                    released = True
+
+        with self._lock:
+            if count > self._available:
+                raise ContractError(
+                    f"Insufficient worker thread budget: requested {count}, "
+                    f"available {self._available}"
+                )
+            self._available -= count
+
+        return release
 
 
 @dataclass(frozen=True)
@@ -64,6 +113,9 @@ class PipelineOptions:
             of a pulse one after another in plan order. At least 1.
             W schedules independent graph units, not members within one step's
             batch; ordinary serial ``session.run()`` does not use it. Keyword-only.
+        worker_thread_budget: Optional shared worker limit. Pipeline startup
+            reserves max_in_flight times max_workflow_parallelism slots until
+            shutdown, or fails immediately if too few are available.
         max_pending_operator_pulses: Operator pulses an active run may hold
             returned but not yet started, summed over its operators. An
             operator call whose returned pulses would exceed it fails the
@@ -87,7 +139,15 @@ class PipelineOptions:
         default=DEFAULT_MAX_PENDING_OPERATOR_PULSES, kw_only=True
     )
 
+    worker_thread_budget: Optional[WorkerThreadBudget] = field(
+        default=None, kw_only=True
+    )
+
     def __post_init__(self) -> None:
+        if self.worker_thread_budget is not None and not isinstance(
+            self.worker_thread_budget, WorkerThreadBudget
+        ):
+            raise ContractError("worker_thread_budget must be a WorkerThreadBudget")
         _check_count(self.max_in_flight, where="max_in_flight")
         _check_count(self.max_workflow_parallelism, where="max_workflow_parallelism")
         _check_count(

@@ -308,7 +308,11 @@ def _prepare(
         instances, chosen = _construct(plan, resolver=resolver, session=session)
         handler_sessions = {}
         for handler in plan.reactions.handlers:
-            child = create_session(handler.plan, resources=state.resources)
+            child = create_session(
+                handler.plan,
+                resources=state.resources,
+                record_trace=session.record_trace,
+            )
             resolver.own(child)
             handler_sessions[handler.path] = child
     except BaseException:

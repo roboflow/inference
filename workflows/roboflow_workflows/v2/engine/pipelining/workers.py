@@ -31,6 +31,7 @@ from contextlib import contextmanager
 from typing import Callable, Iterator, List, Optional
 
 from roboflow_workflows.v2.engine.errors import ContractError
+from roboflow_workflows.v2.engine.pipelining.options import WorkerThreadBudget
 from roboflow_workflows.v2.engine.pipelining.stages import PipelineCounters
 from roboflow_workflows.v2.engine.pipelining.teams import Team, bound_team
 
@@ -114,6 +115,7 @@ class WorkerPool:
         counters: Optional[PipelineCounters] = None,
         on_free: Optional[Callable[[], None]] = None,
         team_size: int = 1,
+        budget: Optional[WorkerThreadBudget] = None,
     ):
         if isinstance(size, bool) or not isinstance(size, int) or size < 1:
             raise ContractError(f"WorkerPool size must be an int >= 1, got {size!r}")
@@ -134,7 +136,13 @@ class WorkerPool:
         ]
         self._teams: List[Optional[Team]] = [None] * size
         self._size = size
-        self._launch(name=name, team_size=team_size)
+        self._release = budget.reserve(size * team_size) if budget is not None else None
+        try:
+            self._launch(name=name, team_size=team_size)
+        except BaseException:
+            if self._release is not None:
+                self._release()
+            raise
 
     @property
     def size(self) -> int:
@@ -240,6 +248,8 @@ class WorkerPool:
         for thread in self._threads:
             thread.join()
         self._close_teams()
+        if self._release is not None:
+            self._release()
 
     def _launch(self, *, name: str, team_size: int) -> None:
         """Start every team and worker; if one fails, stop and join the started ones.

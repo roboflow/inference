@@ -43,6 +43,9 @@ class RoboflowAssetsAdapter:
             retains ownership and closes it after sessions and effects drain.
     """
 
+    # Registration consumes the image synchronously after quota admission.
+    borrow_inline = True
+
     def __init__(self, *, cache: BaseCache) -> None:
         self._quota = SharedUploadQuota(cache)
         self._cache = cache

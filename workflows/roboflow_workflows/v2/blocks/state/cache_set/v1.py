@@ -107,7 +107,12 @@ class CacheSetBlock(Block):
         Returns:
             ``output``: ``value`` as given (not the stored image copy).
         """
-        stored = value.copy() if isinstance(value, ImageData) else value
+        stored = value
+        if isinstance(value, ImageData):
+            if isinstance(self._object_cache, ObjectCache):
+                stored = self._object_cache.snapshot(value)
+            else:
+                stored = value.copy()
         namespace = self._namespace(scope, image)
         self._object_cache.set(namespace, key, stored)
 

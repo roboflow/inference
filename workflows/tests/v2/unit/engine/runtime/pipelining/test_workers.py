@@ -5,6 +5,7 @@ import time
 from typing import Callable, List
 
 import pytest
+from roboflow_workflows.v2.engine import WorkerThreadBudget
 from roboflow_workflows.v2.engine.errors import ContractError
 from roboflow_workflows.v2.engine.pipelining.stages import PipelineCounters
 from roboflow_workflows.v2.engine.pipelining.workers import (
@@ -219,11 +220,33 @@ def test_executing_never_exceeds_the_pool_size_under_contention() -> None:
 def test_a_failed_worker_launch_stops_and_joins_the_started_workers(
     monkeypatch,
 ) -> None:
+    budget = WorkerThreadBudget(3)
     started = refuse_second_worker(monkeypatch, "launch-test")
 
     with pytest.raises(RuntimeError, match="injected second-worker"):
-        WorkerPool(3, name="launch-test", owner=OwnedThreads())
+        WorkerPool(3, name="launch-test", owner=OwnedThreads(), budget=budget)
+    assert budget.available == 3
 
     # Worker 0 started; it is joined before the constructor raises.
     assert [thread.name for thread in started] == ["launch-test-0"]
     assert live_threads("launch-test") == []
+
+
+def test_worker_budget_limits_all_teams_and_releases_only_after_join() -> None:
+    budget = WorkerThreadBudget(5)
+    first = WorkerPool(
+        2, name="first", owner=OwnedThreads(), team_size=2, budget=budget
+    )
+    try:
+        assert budget.available == 1
+        with pytest.raises(ContractError, match="worker thread budget"):
+            WorkerPool(2, name="second", owner=OwnedThreads(), budget=budget)
+        first.close()
+        assert budget.available == 1
+        second = WorkerPool(1, name="second", owner=OwnedThreads(), budget=budget)
+        second.shutdown()
+        second.shutdown()
+        assert budget.available == 1
+    finally:
+        first.shutdown()
+    assert budget.available == 5

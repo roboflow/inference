@@ -343,6 +343,8 @@ Use `"version": "2.0"` in workflow definitions. The server also accepts
 `"2.0.0"` at the request boundary and normalizes it before compilation.
 
 When migrating a V1 graph, check each block version in the V2 catalogue.
+The [model migration table](../workflows/V2_RUNTIME.md#moving-model-workflows-from-v1)
+covers renamed inputs, threshold modes, mask formats and clip sources.
 
 | V1 configuration | V2 migration |
 |---|---|

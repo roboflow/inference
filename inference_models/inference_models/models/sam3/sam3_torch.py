@@ -184,6 +184,8 @@ def _wait_until_ready(
 
 
 class SAM3Torch:
+    supports_text_mask_rle = True
+
     @classmethod
     def from_pretrained(
         cls,

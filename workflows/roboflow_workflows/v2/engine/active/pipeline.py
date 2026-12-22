@@ -106,10 +106,10 @@ from roboflow_workflows.v2.engine.plan import CompiledWorkflow, PulseKey
 from roboflow_workflows.v2.engine.sources import Emission
 
 if TYPE_CHECKING:
+    from roboflow_workflows.v2.engine.active.driver import _UpdateToken
     from roboflow_workflows.v2.engine.active.runtime import (
         ActiveRun,
         _SourceSlot,
-        _UpdateToken,
     )
 
 __all__ = ["PipelinedDriver"]
@@ -232,6 +232,7 @@ class PipelinedDriver:
             owner=self._run._owned,
             counters=self._counters,
             team_size=self._options.max_workflow_parallelism,
+            budget=self._options.worker_thread_budget,
         )
         try:
             self._dispatcher.start()

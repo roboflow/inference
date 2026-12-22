@@ -60,8 +60,9 @@ sources should call ``clear`` itself.
 
 Ownership of stored values:
 
-- An ``ImageData`` value is stored as ``value.copy()``: pixels the cache owns,
-  so a camera or decoder buffer can be reused after the pulse.
+- An ``ImageData`` value is copied. By default a camera can immediately reuse
+  its buffer. The optional stream-ordered CUDA mode requires the host to
+  order reuse after the copy on the writing stream.
 - Every other value is stored by reference, as in V1. This includes images
   inside lists, dicts or predictions: the cache does not copy them, so the
   caller must not hand it a borrowed buffer it plans to reuse.
@@ -83,6 +84,9 @@ when every pulse must read the previous pulse's write.
 
 from threading import Lock
 from typing import Any, Dict, Literal, NamedTuple, Optional
+
+import torch
+from roboflow_workflows.v2.data.image import ImageData
 
 __all__ = [
     "CacheNamespace",
@@ -112,6 +116,11 @@ class CacheNamespace(NamedTuple):
 GLOBAL_NAMESPACE = CacheNamespace(scope="global")
 
 
+class _PendingImage(NamedTuple):
+    image: ImageData
+    ready: torch.cuda.Event
+
+
 class ObjectCache:
     """Thread-safe in-process store of Python objects, by namespace and key.
 
@@ -119,9 +128,16 @@ class ObjectCache:
     expiry, size limit or eviction. One lock guards the dictionary, so
     concurrent ``get``, ``set`` and ``clear`` calls each see a consistent
     state; a sequence of calls is not atomic.
+
+    Args:
+        stream_ordered_cuda: Enable only for hosts that reuse input buffers
+            on the same CUDA stream as the cache write, or establish their
+            own dependency before reuse. Readers wait on their current GPU
+            stream. The default still permits immediate reuse by a decoder.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, stream_ordered_cuda: bool = False) -> None:
+        self._stream_ordered_cuda = stream_ordered_cuda
         self._namespaces: Dict[CacheNamespace, Dict[str, Any]] = {}
         self._lock = Lock()
 
@@ -141,7 +157,27 @@ class ObjectCache:
             entries = self._namespaces.get(namespace, {})
             value = entries.get(key, default)
 
+        if isinstance(value, _PendingImage):
+            stream = torch.cuda.current_stream(value.image.device)
+            stream.wait_event(value.ready)
+            value.image.tensor_image.record_stream(stream)
+            return value.image
+
         return value
+
+    def snapshot(self, image: ImageData) -> Any:
+        """Create an owned image for cache_set, with optional CUDA readiness."""
+        if not self._stream_ordered_cuda or image.device.type != "cuda":
+            return image.copy()
+
+        stream = torch.cuda.current_stream(image.device)
+        pixels = image.tensor_image.clone(memory_format=torch.contiguous_format)
+        image.tensor_image.record_stream(stream)
+        ready = torch.cuda.Event()
+        ready.record(stream)
+        pending = _PendingImage(image.with_pixels(pixels), ready)
+
+        return pending
 
     def set(self, namespace: CacheNamespace, key: str, value: Any) -> None:
         """Store ``value`` by reference, replacing any earlier value.

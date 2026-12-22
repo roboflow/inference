@@ -30,7 +30,11 @@ from roboflow_workflows.v2.engine.errors import (
     WorkflowInputError,
 )
 from roboflow_workflows.v2.engine.phases import phase
-from roboflow_workflows.v2.engine.pipelining import PipelineOptions, passive
+from roboflow_workflows.v2.engine.pipelining import (
+    PipelineOptions,
+    WorkerThreadBudget,
+    passive,
+)
 from roboflow_workflows.v2.engine.pipelining.passive import (
     PassivePipeline,
     PipelineAbortedError,
@@ -739,3 +743,15 @@ def test_a_failed_worker_launch_leaves_no_worker_and_releases_the_session(
     assert session.run({"value": 2.0}).rows()[0]["out"] == 20.0
     with session.pipeline(options=PipelineOptions(max_in_flight=2)) as pipeline:
         assert _out(pipeline.submit({"value": 3.0})) == 30.0
+
+
+def test_shared_worker_budget_refuses_second_pipeline_until_shutdown() -> None:
+    budget = WorkerThreadBudget(2)
+    options = PipelineOptions(max_in_flight=2, worker_thread_budget=budget)
+    with _session(Probe()) as first, _session(Probe()) as second:
+        with first.pipeline(options=options):
+            with pytest.raises(ContractError, match="worker thread budget"):
+                second.pipeline(options=options)
+        with second.pipeline(options=options):
+            assert budget.available == 0
+    assert budget.available == 2

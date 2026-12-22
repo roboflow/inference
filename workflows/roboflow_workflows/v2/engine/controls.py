@@ -543,6 +543,23 @@ class ControlPanel:
         return receipt
 
     @contextmanager
+    def adopting(
+        self,
+        plan: "CompiledWorkflow",
+        *,
+        carried: Optional[FrozenSet[str]] = None,
+        deadline: Optional[float] = None,
+    ) -> Iterator[Callable[[], None]]:
+        """Hold the panel for publication. Only a reset specifies carried names."""
+        adoption = (
+            self._rebasing(plan, deadline=deadline)
+            if carried is None
+            else self._resetting(plan, carried=carried, deadline=deadline)
+        )
+        with adoption as publish:
+            yield publish
+
+    @contextmanager
     def _rebasing(
         self, plan: "CompiledWorkflow", *, deadline: Optional[float] = None
     ) -> Iterator[Callable[[], None]]:

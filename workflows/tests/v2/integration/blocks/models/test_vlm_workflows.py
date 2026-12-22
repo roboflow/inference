@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Tuple
 
 import pytest
 import torch
+from roboflow_workflows.v2.blocks import create_catalogue
 from roboflow_workflows.v2.blocks.formatters.json_parser.v1 import JsonParserBlock
 from roboflow_workflows.v2.blocks.models.cache import ModelCache, ModelRequest
 from roboflow_workflows.v2.blocks.models._catalogue_vlm import BLOCKS
@@ -54,6 +55,7 @@ def _plan(
     block_type: str,
     *,
     mode: str = "run",
+    catalogue=None,
     inputs: Tuple[Dict[str, Any], ...] = (),
     steps: Tuple[Dict[str, Any], ...] = (),
     outputs: Tuple[Tuple[str, str], ...] = (),
@@ -81,7 +83,9 @@ def _plan(
         ],
     }
     plan = compile_workflow(
-        definition, catalogue=_catalogue(), options=CompileOptions(block_execution=mode)
+        definition,
+        catalogue=catalogue or _catalogue(),
+        options=CompileOptions(block_execution=mode),
     )
 
     return plan
@@ -99,14 +103,19 @@ def _images() -> List[ImageData]:
 
 
 @pytest.mark.parametrize("mode", MODES)
-@pytest.mark.parametrize("block_type", FAMILIES)
+@pytest.mark.parametrize(
+    "block_type, shipped",
+    [(name, False) for name in FAMILIES]
+    + [("roboflow_core/qwen3_5vl@v2", True), ("roboflow_core/smolvlm2@v1", True)],
+)
 def test_selected_models_load_once_and_answers_keep_row_order(
-    block_type: str, mode: str
+    block_type: str, mode: str, shipped: bool
 ) -> None:
     loader = FakePromptLoader(FAMILIES[block_type])
     plan = _plan(
         block_type,
         mode=mode,
+        catalogue=create_catalogue() if shipped else _catalogue(),
         inputs=({"type": "WorkflowParameter", "name": "model_id"},),
         model_id="$inputs.model_id",
     )

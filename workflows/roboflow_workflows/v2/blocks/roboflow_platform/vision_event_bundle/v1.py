@@ -15,6 +15,7 @@ from roboflow_workflows.v2.blocks.roboflow_platform._shared.vision_events import
     _start_window_and_deliver,
 )
 from roboflow_workflows.v2.blocks.sinks.runtime import (
+    THROTTLED_MESSAGE,
     BACKGROUND_MESSAGE,
     BackgroundEffects,
     Cooldown,
@@ -38,8 +39,6 @@ from roboflow_workflows.v2.data.predictions import (
     RLE_INSTANCE_SEGMENTATION_PREDICTION_KIND,
 )
 from roboflow_workflows.v2.engine.declaration import Block, BlockParams, Output, Ref
-
-THROTTLED_MESSAGE = "Sink cooldown applies"
 
 
 class VisionEventBundleBlock(Block):

@@ -276,6 +276,12 @@ def post_process_options(
         ValueError: When the step sets an option the model does not read.
     """
     named = _named_parameters(post_process) - _ignored_keywords(post_process)
+    # A gateway can expose a superset of the loaded worker's keywords.
+    # An empty set is meaningful. Never infer support from **kwargs.
+    owner = getattr(post_process, "__self__", None)
+    worker_parameters = getattr(owner, "post_process_parameters", None)
+    if isinstance(worker_parameters, frozenset):
+        named = named.intersection(worker_parameters)
     keywords = {}
     for option in options:
         if option.keyword in named:
@@ -362,9 +368,7 @@ def scalar_options(
     return options
 
 
-def checked_class_filter(
-    class_filter: Any, *, block: str
-) -> Optional[Tuple[str, ...]]:
+def checked_class_filter(class_filter: Any, *, block: str) -> Optional[Tuple[str, ...]]:
     """Check the structure of a step's ``class_filter`` before any model loads.
 
     A selected filter skipped the literal validators, so it is checked here
@@ -552,6 +556,10 @@ def _class_ids(
 def _ignored_keywords(post_process: Callable[..., Any]) -> frozenset:
     function = getattr(post_process, "__func__", post_process)
     name = f"{function.__module__}.{function.__qualname__}"
+    owner = getattr(post_process, "__self__", None)
+    worker_method = getattr(owner, "post_process_method", None)
+    if isinstance(worker_method, str):
+        name = worker_method
     ignored = IGNORED_KEYWORDS.get(name, frozenset())
 
     return ignored

@@ -19,10 +19,6 @@ from typing import Annotated, Any, Dict, List, Literal, Mapping, Optional, Union
 
 import torch
 from pydantic import Field, StrictFloat
-from roboflow_workflows.v2.blocks.models.roboflow_platform._parameters import (
-    DetectionParams,
-    model_dependencies,
-)
 from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.models.cache import ModelCache, ModelRequest
 from roboflow_workflows.v2.blocks.models.common import (
@@ -40,6 +36,13 @@ from roboflow_workflows.v2.blocks.models.common import (
     prediction_metadata,
     rgb_tensors,
     scalar_options,
+)
+from roboflow_workflows.v2.blocks.models.roboflow_platform._parameters import (
+    DetectionParams,
+    model_dependencies,
+)
+from roboflow_workflows.v2.blocks.models.roboflow_platform._phases import (
+    raw_output as forward_batch,
 )
 from roboflow_workflows.v2.data.batch import Batch
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
@@ -140,15 +143,7 @@ class CompactMasks(Implementation):
 
         return model_input
 
-    @phase
-    def raw_output(self, network_input: Optional[ModelInput]) -> Any:
-        """Run the network once on all images (``forward``)."""
-        if network_input is None:
-            return None
-
-        raw_output = network_input.model.forward(network_input.batch)
-
-        return raw_output
+    raw_output = forward_batch
 
     @phase
     def result(
@@ -245,14 +240,14 @@ class CompactMasks(Implementation):
             per image, in batch order.
         """
         network_input = self.network_input(
-            image,
-            model_id,
-            model_package_id,
-            confidence,
-            iou_threshold,
-            max_detections,
-            class_agnostic_nms,
-            class_filter,
+            image=image,
+            model_id=model_id,
+            model_package_id=model_package_id,
+            confidence=confidence,
+            iou_threshold=iou_threshold,
+            max_detections=max_detections,
+            class_agnostic_nms=class_agnostic_nms,
+            class_filter=class_filter,
         )
         raw_output = self.raw_output(network_input)
         results = self.result(raw_output, network_input, image)

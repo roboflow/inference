@@ -2,9 +2,13 @@
 
 import ast
 
+import torch
 from roboflow_workflows.v2.blocks import create_catalogue
+from roboflow_workflows.v2.blocks.models.cache import ModelCache
+from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.engine import CompileOptions, compile_workflow
 
+from tests.v2.support.models.fake_task_models import FakeLoader, NmsDetector
 from tests.v2.support.paths import WORKFLOWS_ROOT
 
 
@@ -27,3 +31,14 @@ def test_detection_visualization_example():
         definition, catalogue=catalogue, options=CompileOptions(quality="fast")
     )
     assert fast.step(("draw",)).implementation.name == "fast"
+
+    pixels = torch.full((3, 160, 240), 128, dtype=torch.uint8)
+    for workflow in (plan, fast):
+        image = ImageData.from_tensor(pixels.clone())
+        models = ModelCache(FakeLoader(NmsDetector))
+        with workflow.create_session({"models": models}) as session:
+            (row,) = session.run({"image": [image]}).rows()
+        annotated = row["annotated"]
+        assert annotated.image_id == image.image_id
+        assert not torch.equal(annotated.tensor_image, pixels)
+        assert torch.equal(image.tensor_image, pixels)

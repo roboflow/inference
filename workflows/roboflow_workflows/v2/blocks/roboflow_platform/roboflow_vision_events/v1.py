@@ -8,6 +8,7 @@ from pydantic import Field, StrictBool
 from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.roboflow_platform.ports import api_key_for_dispatch
 from roboflow_workflows.v2.blocks.sinks.runtime import (
+    THROTTLED_MESSAGE,
     BACKGROUND_MESSAGE,
     BackgroundEffects,
     Cooldown,
@@ -40,8 +41,6 @@ from roboflow_workflows.v2.data.predictions import (
 )
 from roboflow_workflows.v2.data.secrets import Secret
 from roboflow_workflows.v2.engine.declaration import Block, BlockParams, Output, Ref
-
-THROTTLED_MESSAGE = "Sink cooldown applies"
 
 
 class RoboflowVisionEventsBlock(Block):

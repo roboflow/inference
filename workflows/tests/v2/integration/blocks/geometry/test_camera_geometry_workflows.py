@@ -18,9 +18,15 @@ import numpy as np
 import pytest
 import torch
 from pydantic import Field
-from roboflow_workflows.v2.blocks.geometry.camera_calibration.v1 import CameraCalibrationBlock
-from roboflow_workflows.v2.blocks.geometry.perspective_correction.v1 import PerspectiveCorrectionBlock
-from roboflow_workflows.v2.blocks.image.auto_rotate_on_edges.v1 import AutoRotateOnEdgesBlock
+from roboflow_workflows.v2.blocks.geometry.camera_calibration.v1 import (
+    CameraCalibrationBlock,
+)
+from roboflow_workflows.v2.blocks.geometry.perspective_correction.v1 import (
+    PerspectiveCorrectionBlock,
+)
+from roboflow_workflows.v2.blocks.image.auto_rotate_on_edges.v1 import (
+    AutoRotateOnEdgesBlock,
+)
 from roboflow_workflows.v2.blocks.image.camera_focus.v2 import CameraFocusBlock
 from roboflow_workflows.v2.data.errors import ContractError
 from roboflow_workflows.v2.data.frames import FrameRef, frame_of
@@ -136,10 +142,12 @@ def _definition(steps: List[dict], outputs: Dict[str, str], *parameters: str) ->
     return definition
 
 
-def _compile(definition: dict, mode: str = "run", **options: Any):
+def _compile(
+    definition: dict, mode: str = "run", *, catalogue=CATALOGUE, **options: Any
+):
     plan = compile_workflow(
         definition,
-        catalogue=CATALOGUE,
+        catalogue=catalogue,
         options=CompileOptions(block_execution=mode, **options),
     )
 
@@ -293,7 +301,7 @@ def test_top_down_predictions_do_not_map_back_to_the_input(mode: str) -> None:
 
 
 @pytest.mark.parametrize("mode", MODES)
-def test_undistort_warp_and_score_focus_per_box(mode: str) -> None:
+def test_undistort_warp_and_score_focus_per_box(mode: str, scenario_catalogue) -> None:
     # given
     steps = [
         {
@@ -328,7 +336,14 @@ def test_undistort_warp_and_score_focus_per_box(mode: str) -> None:
         "focus": "$steps.focus.focus_measure",
         "box_focus": "$steps.focus.bbox_focus_measures",
     }
-    plan = _compile(_definition(steps, outputs, *CAMERA), mode)
+    catalogue = (
+        CATALOGUE
+        if scenario_catalogue is None
+        else scenario_catalogue.with_blocks(
+            [MarkerDetectorBlock, MarkerCornerKeyPointsBlock]
+        )
+    )
+    plan = _compile(_definition(steps, outputs, *CAMERA), mode, catalogue=catalogue)
     scene = ImageData.from_tensor(_scene(), image_id="camera")
 
     # when
@@ -490,7 +505,10 @@ def test_invalid_selected_values_fail_the_step(step, inputs, cause, message) -> 
         {"type": "roboflow_core/camera_focus@v2", "grid_overlay": "6x6"},
         {"type": "roboflow_core/camera_focus@v2", "overexposed_threshold_percent": 101},
         {"type": "roboflow_core/auto_rotate_on_edges@v1", "internal_resolution": 0},
-        {"type": "roboflow_core/auto_rotate_on_edges@v1", "target_orientation": "diagonal"},
+        {
+            "type": "roboflow_core/auto_rotate_on_edges@v1",
+            "target_orientation": "diagonal",
+        },
         {
             "type": "roboflow_core/perspective_correction@v1",
             "perspective_polygons": SHIFT_POLYGON,

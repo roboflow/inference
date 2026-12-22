@@ -37,7 +37,7 @@ from roboflow_workflows.v2.blocks.visualization.annotations.colors import (
 )
 from roboflow_workflows.v2.blocks.visualization.annotations.params import (
     Number,
-    check_literals,
+    annotation_fields,
     checked_choice,
     checked_int,
     checked_number,
@@ -170,11 +170,7 @@ class KeypointVisualizationBlock(Block):
 
             return checked
 
-        @model_validator(mode="after")
-        def _check_literals(self) -> "KeypointVisualizationBlock.Params":
-            check_literals(self.__dict__, _CHECKS)
-
-            return self
+        _check_fields = annotation_fields(lambda: _CHECKS)
 
     def run(
         self,

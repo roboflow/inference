@@ -1,6 +1,9 @@
 """Compare equivalent V1 and V2 requests on one server."""
 
+import base64
+
 import cv2
+import numpy as np
 import pytest
 from scenarios import (
     ASSETS,
@@ -13,7 +16,28 @@ from scenarios import (
 )
 
 
-def test_parity_segmentation():
+@pytest.mark.parametrize("hd", [False, True], ids=["dogs", "many_instances_1080p"])
+def test_parity_segmentation(hd):
+    image = fixture_image("dogs")
+    expected_shape = (427, 640)
+    if hd:
+        expected_shape = (1080, 1920)
+        dogs = cv2.imread(str(ASSETS / "dogs.jpg"))
+        tile = cv2.resize(dogs, (640, 540))
+        ok, jpeg = cv2.imencode(".jpg", np.tile(tile, (2, 3, 1)))
+        assert ok
+        image = {"type": "base64", "value": base64.b64encode(jpeg).decode("ascii")}
+
+    def check(prediction):
+        classes = assert_detections(prediction, masks=True)
+        assert prediction["image"]["height"] == expected_shape[0]
+        assert prediction["image"]["width"] == expected_shape[1]
+        if hd:
+            # Exercise multiple dense masks even across model backends.
+            assert classes.count(16) >= 6
+        else:
+            assert classes == [16, 16]
+
     legacy_definition = {
         "version": "1.0",
         "inputs": [{"type": "WorkflowImage", "name": "image"}],
@@ -34,11 +58,11 @@ def test_parity_segmentation():
         ],
     }
 
-    rows = request_workflow(legacy_definition, inputs={"image": fixture_image("dogs")})
+    rows = request_workflow(legacy_definition, inputs={"image": image})
     (row,) = rows
 
     assert set(row) == {"detections"}
-    assert assert_detections(row["detections"], masks=True) == [16, 16]
+    check(row["detections"])
     legacy = rows
 
     native_definition = {
@@ -61,11 +85,11 @@ def test_parity_segmentation():
         ],
     }
 
-    rows = request_workflow(native_definition, inputs={"image": fixture_image("dogs")})
+    rows = request_workflow(native_definition, inputs={"image": image})
     (row,) = rows
 
     assert set(row) == {"detections"}
-    assert assert_detections(row["detections"], masks=True) == [16, 16]
+    check(row["detections"])
     native = rows
 
     for left, right in zip(legacy, native, strict=True):

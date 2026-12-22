@@ -510,3 +510,109 @@ def test_gateway_rejects_ignored_yolonas_option_before_inference():
             model.post_process, options, block="detect", request=request
         )
     provider.run_tensor_native_inference.assert_not_called()
+
+
+def test_gateway_binds_the_same_keywords_as_a_loaded_model():
+    from roboflow_workflows.v2.blocks.models.cache import ModelRequest
+    from roboflow_workflows.v2.blocks.models.common import (
+        nms_options,
+        post_process_options,
+    )
+
+    from inference_model_manager.marshalling import post_process_capabilities
+    from inference_server.legacy.bridge import Route, _apply_metadata
+    from inference_server.workflows.models_provider import GatewayModelsProvider
+
+    class ConfidenceOnlyModel:
+        def post_process(self, batch, metadata, *, confidence, **kwargs):
+            raise AssertionError("binding must not call the model")
+
+    native = ConfidenceOnlyModel()
+    route = Route("test/1", "registry", "object-detection", "infer")
+    _apply_metadata(
+        route, {"post_process_capabilities": post_process_capabilities(native)}
+    )
+    provider = _provider("object-detection")
+    provider._route_for = lambda _: route
+    provider.post_process_capabilities = (
+        lambda model_id: GatewayModelsProvider.post_process_capabilities(
+            provider, model_id
+        )
+    )
+    request = ModelRequest("test/1")
+    gateway = v2._GatewayModel(request, provider=provider)
+    for model in (native, gateway):
+        for iou in (None, 0.5):
+            options = nms_options(
+                confidence=0.7,
+                iou_threshold=iou,
+                max_detections=None,
+                class_agnostic_nms=None,
+            )
+            if iou is None:
+                assert post_process_options(
+                    model.post_process, options, block="det", request=request
+                ) == {"confidence": 0.7}
+            else:
+                with pytest.raises(ValueError, match="does not read 'iou_threshold'"):
+                    post_process_options(
+                        model.post_process, options, block="det", request=request
+                    )
+    provider.run_tensor_native_inference.assert_not_called()
+
+
+def test_gateway_grid_mask_transport_does_not_expand_to_image_resolution():
+    from inference_model_manager.marshalling import (
+        post_process_capabilities,
+        tensors_to_numpy,
+    )
+    from inference_models.models.base.instance_segmentation import InstanceDetections
+    from inference_models.models.base.types import InstanceSegmentationGrid
+    from inference_server.workflows.tensor_native import (
+        assemble_native_result,
+        native_params,
+    )
+
+    class CompactModel:
+        supported_mask_formats = {"dense", "grid", "rle"}
+
+        def post_process(self, batch, metadata, *, mask_format, **kwargs):
+            pass
+
+    provider = _provider("instance-segmentation")
+    provider.post_process_capabilities = lambda _: post_process_capabilities(
+        CompactModel()
+    )
+    grid = InstanceSegmentationGrid(
+        scores=torch.ones(3, 5, 6),
+        score_type="probabilities",
+        threshold=0.5,
+        grid_padding_ltrb=(0, 0, 0, 0),
+        image_crop_xywh=(0, 0, 10, 10),
+    )
+    pred = InstanceDetections(
+        xyxy=torch.tensor([[0.0, 0.0, 10.0, 10.0]]).repeat(3, 1),
+        confidence=torch.full((3,), 0.75),
+        class_id=torch.zeros(3, dtype=torch.long),
+        mask=grid,
+        image_size=(10, 10),
+    )
+
+    def infer(model_id, **kwargs):
+        params = native_params("instance-segmentation", kwargs)
+        assert params["mask_format"] == "grid"
+        assert not kwargs["enforce_dense_masks_in_inference_models"]
+        return assemble_native_result(
+            "instance-segmentation", tensors_to_numpy([pred]), "cpu"
+        )
+
+    provider.run_tensor_native_inference.side_effect = infer
+    graph = _graph(
+        "roboflow_instance_segmentation_model@v4",
+        "image",
+        "predictions",
+        model_id="test/1",
+    )
+    view = _run(graph, provider)
+    assert view.mask.shape == (3, 10, 10)
+    provider.run_tensor_native_inference.assert_called_once()

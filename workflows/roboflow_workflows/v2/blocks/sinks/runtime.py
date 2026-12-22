@@ -56,6 +56,7 @@ the first such call of each block type logs one WARNING. With
 ``max_workers > 1`` the effects of one step may finish out of order, as in V1.
 """
 
+import json
 import logging
 import threading
 import time
@@ -73,6 +74,7 @@ LOGGER = logging.getLogger(__name__)
 _INLINE_WARNED_LABELS: Set[str] = set()
 _INLINE_WARNING_LOCK = threading.Lock()
 
+THROTTLED_MESSAGE = "Sink cooldown applies"
 BACKGROUND_MESSAGE = "Notification sent in the background task"
 FULL_MESSAGE = "background effects are full; the effect was not run"
 
@@ -89,6 +91,34 @@ ERROR_STATUS_OUTPUT = Output(
     ),
 )
 MESSAGE_OUTPUT = Output(STRING_KIND, description="Human-readable outcome.")
+
+
+def detached_json(value: Any, *, allow_nan: bool = True) -> Any:
+    """Detach JSON values before dispatch, preserving each sink's number policy."""
+    detached = json.loads(json.dumps(value, allow_nan=allow_nan))
+
+    return detached
+
+
+def notification_result(
+    error_status: bool, message: str, *, throttled: bool = False
+) -> Dict[str, Any]:
+    """Build the common webhook and notification result."""
+    result = {
+        "error_status": error_status,
+        "throttling_status": throttled,
+        "message": message,
+    }
+
+    return result
+
+
+def disabled_notification(*, policy: bool, step: bool) -> Optional[Dict[str, Any]]:
+    """Apply host policy before checking credentials or evaluating payloads."""
+    if policy or step:
+        return notification_result(False, disabled_sink_message(by_policy=policy))
+
+    return None
 
 
 def disabled_sink_message(*, by_policy: bool) -> str:

@@ -14,12 +14,9 @@ import math
 import pytest
 import torch
 from roboflow_workflows.v2.blocks import create_catalogue
-from roboflow_workflows.v2.blocks.geometry.geotag_detection.v1 import GeotagDetectionBlock
-from roboflow_workflows.v2.blocks.geometry.detections_nearest_neighbor.v1 import DetectionsNearestNeighborBlock
-from roboflow_workflows.v2.blocks.geometry.sift.v1 import SiftBlock
-from roboflow_workflows.v2.blocks.geometry.sift_comparison.v2 import SiftComparisonBlock
-from roboflow_workflows.v2.blocks.geometry.template_matching.v1 import TemplateMatchingBlock
-from roboflow_workflows.v2.blocks.image.dynamic_crop.v1 import DynamicCropBlock
+from roboflow_workflows.v2.blocks.geometry.detections_nearest_neighbor.v1 import (
+    DetectionsNearestNeighborBlock,
+)
 from roboflow_workflows.v2.data.errors import ContractError
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.predictions import OBJECT_DETECTION_PREDICTION_KIND
@@ -78,16 +75,7 @@ def run(steps, outputs, *, inputs, images=("image",)):
             for name, selector in outputs.items()
         ],
     }
-    catalogue = create_catalogue().with_blocks(
-        [
-            TemplateMatchingBlock,
-            DetectionsNearestNeighborBlock,
-            GeotagDetectionBlock,
-            SiftBlock,
-            SiftComparisonBlock,
-            DynamicCropBlock,
-        ]
-    )
+    catalogue = create_catalogue()
     result = (
         compile_workflow(workflow, catalogue=catalogue).create_session().run(inputs)
     )

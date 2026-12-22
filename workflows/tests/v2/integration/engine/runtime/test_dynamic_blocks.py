@@ -55,6 +55,7 @@ from roboflow_workflows.v2.engine.dynamic_blocks import (
 from roboflow_workflows.v2.engine.errors import (
     ResourceError,
     StepExecutionError,
+    WorkflowCompileError,
 )
 
 from inference_models.models.base.object_detection import Detections
@@ -1283,6 +1284,19 @@ class TestNestedDefinitionsThroughTheCompiler:
         ]
         assert len(plan.warnings) == 1
         assert "redefines the block type" in plan.warnings[0]
+
+        strict = dataclasses.replace(LOCAL, dynamic_block_conflicts="error")
+        with pytest.raises(
+            WorkflowCompileError, match="redefines the block type"
+        ) as exc:
+            compile_workflow(document, catalogue=CATALOGUE, options=strict)
+        assert "Double" in str(exc.value)
+        assert "steps[1].workflow_definition" in str(exc.value)
+
+        child["dynamic_blocks_definitions"][0] = scale("Double", 2)
+        assert not compile_workflow(
+            document, catalogue=CATALOGUE, options=strict
+        ).warnings
 
 
 SHARED_STATE_KEY = f"{BLOCK_SOURCE}.shared_state"

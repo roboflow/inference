@@ -24,6 +24,7 @@ from typing import Callable, List, Sequence, Tuple
 
 import numpy as np
 import torch
+from roboflow_workflows.v2.blocks.visualization.annotations._upload import upload_array
 
 Rect = Tuple[int, int, int, int]
 DrawFunction = Callable[[np.ndarray], None]
@@ -92,7 +93,7 @@ class Strokes:
         counts = [len(pixels) for pixels in self._pixels]
         flat = np.concatenate(self._pixels) if self._pixels else np.zeros(0, np.int64)
         colors = np.repeat(np.asarray(self._colors, dtype=np.int64), counts)
-        packed = torch.from_numpy(np.stack([flat, colors])).to(device)
+        packed = upload_array(np.stack([flat, colors]), device)
         device_strokes = DeviceStrokes(packed=packed, counts=counts)
 
         return device_strokes

@@ -27,6 +27,7 @@ from typing import Any, Optional, Sequence, Tuple, Union
 import numpy as np
 import supervision as sv
 import torch
+from roboflow_workflows.v2.blocks.visualization.annotations._upload import upload_array
 
 RGB = Tuple[int, int, int]
 
@@ -226,7 +227,7 @@ def palette_indices(
     else:
         indices = np.asarray(tracker_id, dtype=np.int64)
         if on_device:
-            indices = torch.from_numpy(indices).to(class_id.device)
+            indices = upload_array(indices, class_id.device)
 
     return indices
 

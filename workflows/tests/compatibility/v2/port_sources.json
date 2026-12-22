@@ -437,7 +437,7 @@
   },
   "roboflow_core/roboflow_keypoint_detection_model@v3": {
     "roboflow_workflows/core_steps/models/roboflow/keypoint_detection/v3.py": "a0ad186dfae44f3348dd95bbc0e3d3f35ef0aa19bcfc73c5521c3253a3c8b644",
-    "roboflow_workflows/core_steps/models/roboflow/keypoint_detection/v3_tensor.py": "01af2f587cbc2a666e8210d2476dbffac999bae0dce118ad59bfafea9b4d7cc8"
+    "roboflow_workflows/core_steps/models/roboflow/keypoint_detection/v3_tensor.py": "8f0c3ce218c5f98ee5a96bbef45feb552af0a6cf4151fa2cb67fe682ec2b111d"
   },
   "roboflow_core/roboflow_multi_label_classification_model@v3": {
     "roboflow_workflows/core_steps/models/roboflow/multi_label_classification/v3.py": "2ea7c5ffa4615432ddfe89ab78d9a5b19bff321d10137097b3cb34a4d3dc4984",

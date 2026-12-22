@@ -20,18 +20,14 @@ backend) reads neither threshold: ``"default"`` keeps its own, a number fails.
 from typing import Annotated, Any, Dict, List, Literal, Mapping, Optional, Union
 
 from pydantic import Field, StrictFloat
-from roboflow_workflows.v2.blocks.models.roboflow_platform._parameters import (
-    DetectionParams,
-    model_dependencies,
-)
 from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.models.cache import ModelCache
 from roboflow_workflows.v2.blocks.models.common import (
     ModelInput,
     ModelOption,
+    checked_class_filter,
     checked_confidence,
     checked_count,
-    checked_class_filter,
     class_filter_ids,
     identified_result,
     keep_classes,
@@ -43,6 +39,13 @@ from roboflow_workflows.v2.blocks.models.common import (
     prediction_metadata,
     rgb_tensors,
     scalar_options,
+)
+from roboflow_workflows.v2.blocks.models.roboflow_platform._parameters import (
+    DetectionParams,
+    model_dependencies,
+)
+from roboflow_workflows.v2.blocks.models.roboflow_platform._phases import (
+    raw_output as forward_batch,
 )
 from roboflow_workflows.v2.data.batch import Batch
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
@@ -57,12 +60,12 @@ from roboflow_workflows.v2.engine.declaration import (
 )
 from roboflow_workflows.v2.engine.phases import phase
 
-
 PREDICTION_TYPE = "keypoint-detection"
 
 CONFIDENCE_MODES = ("default",)
 
 DEFAULT_KEYPOINT_CONFIDENCE = 0.0
+
 
 class KeypointDetectionBlock(Block):
     """Detect skeletons in a batch of images with host-owned models.
@@ -199,15 +202,7 @@ class KeypointDetectionBlock(Block):
 
         return model_input
 
-    @phase
-    def raw_output(self, network_input: Optional[ModelInput]) -> Any:
-        """Run the network once on all images (``forward``)."""
-        if network_input is None:
-            return None
-
-        raw_output = network_input.model.forward(network_input.batch)
-
-        return raw_output
+    raw_output = forward_batch
 
     @phase
     def result(
@@ -230,9 +225,7 @@ class KeypointDetectionBlock(Block):
                     block=self.type,
                 )
 
-        kept_ids = kept_class_ids(
-            network_input.class_ids, like=key_points[0].class_id
-        )
+        kept_ids = kept_class_ids(network_input.class_ids, like=key_points[0].class_id)
         results = []
         for position, member in enumerate(image):
             skeletons = key_points[position]
@@ -279,15 +272,15 @@ class KeypointDetectionBlock(Block):
             batch order.
         """
         network_input = self.network_input(
-            image,
-            model_id,
-            model_package_id,
-            confidence,
-            iou_threshold,
-            max_detections,
-            class_agnostic_nms,
-            keypoint_confidence,
-            class_filter,
+            image=image,
+            model_id=model_id,
+            model_package_id=model_package_id,
+            confidence=confidence,
+            iou_threshold=iou_threshold,
+            max_detections=max_detections,
+            class_agnostic_nms=class_agnostic_nms,
+            keypoint_confidence=keypoint_confidence,
+            class_filter=class_filter,
         )
         raw_output = self.raw_output(network_input)
         results = self.result(raw_output, network_input, image)
