@@ -60,7 +60,7 @@ def test_secure_gateway_with_hosted_remote_target_forces_local(monkeypatch):
 
 
 @pytest.mark.parametrize("mode", ["local", "remote"])
-def test_native_obb_model_is_only_advertised_for_remote_steps(monkeypatch, mode):
+def test_native_obb_blocks_are_available_in_both_execution_modes(monkeypatch, mode):
     monkeypatch.setattr("inference_server.configuration.LEGACY_OFFLINE_MODE", False)
     monkeypatch.setattr("inference_server.configuration.SECURE_GATEWAY", None)
     monkeypatch.setenv("WORKFLOWS_STEP_EXECUTION_MODE", mode)
@@ -75,70 +75,10 @@ def test_native_obb_model_is_only_advertised_for_remote_steps(monkeypatch, mode)
 
     disabled = host.build_workflows_configuration().engine.disabled_block_patterns
     assert "example_disabled" in disabled
-    assert ("robofloworientedobjectdetectionmodelblockv1" in disabled) == (
-        mode == "local"
-    )
     monkeypatch.setattr(loader, "WORKFLOW_DISABLED_BLOCK_PATTERNS", disabled)
     available = loader.load_blocks()
-    assert (RoboflowOrientedObjectDetectionModelBlockV1 in available) == (
-        mode == "remote"
-    )
+    assert RoboflowOrientedObjectDetectionModelBlockV1 in available
     assert NativeOBBVisualizationBlockV1 in available
-
-
-@pytest.mark.parametrize(
-    ("mode", "disabled_pattern"),
-    [("local", ""), ("remote", "robofloworientedobjectdetectionmodelblockv1")],
-)
-def test_native_obb_unavailability_explains_the_local_provider_limit_only_in_local_mode(
-    mode, disabled_pattern
-):
-    code = """
-import os
-
-from inference_server.workflows import host
-from roboflow_workflows.errors import WorkflowDefinitionError, WorkflowSyntaxError
-from roboflow_workflows.execution_engine.core import ExecutionEngine
-
-workflow = {
-    "version": "1.0",
-    "inputs": [{"type": "WorkflowImage", "name": "image"}],
-    "steps": [{
-        "type": "roboflow_core/roboflow_oriented_object_detection_model@v1",
-        "name": "detect",
-        "images": "$inputs.image",
-        "model_id": "example/1",
-    }],
-    "outputs": [],
-}
-try:
-    ExecutionEngine.init(workflow_definition=workflow)
-except WorkflowDefinitionError as error:
-    if os.environ["WORKFLOWS_STEP_EXECUTION_MODE"] == "local":
-        assert (
-            "native oriented detection is disabled for local Workflow steps on this server"
-            in error.public_message
-        )
-        assert "compatible remote inference server" in error.public_message
-    else:
-        assert isinstance(error, WorkflowSyntaxError)
-else:
-    raise AssertionError("The gateway accepted a disabled native OBB model")
-"""
-    result = subprocess.run(
-        [sys.executable, "-c", code],
-        env={
-            **os.environ,
-            "OFFLINE_MODE": "false",
-            "_ROBOFLOW_INFERENCE_OFFLINE_MODE_AT_PROCESS_START": "false",
-            "WORKFLOWS_REMOTE_API_TARGET": "self-hosted",
-            "WORKFLOWS_STEP_EXECUTION_MODE": mode,
-            "WORKFLOW_DISABLED_BLOCK_PATTERNS": disabled_pattern,
-        },
-        capture_output=True,
-        text=True,
-    )
-    assert result.returncode == 0, result.stderr
 
 
 def test_offline_modal_execution_is_refused(monkeypatch):

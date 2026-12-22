@@ -18,6 +18,7 @@ for contributor and maintainer responsibilities.
 
 ### Fixed
 
+- Gemini 4 Helium in the Google Gemini blocks (`roboflow_core/google_gemini@v6`, `@v7` and `@v8`) now uses `gemini-helium`, the id Google serves. `0.8.2` sent `gemini-4-helium`, so every run of that model failed with a 400. Workflows that select `gemini-4-helium` must select `gemini-helium`.
 - Include the OBB model and visualization blocks in their Workflow Builder
   categories using the block catalog metadata.
 - Preserve the perspective transform of native oriented detections across

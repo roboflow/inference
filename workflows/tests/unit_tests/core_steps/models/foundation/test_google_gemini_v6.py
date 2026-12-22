@@ -594,7 +594,7 @@ def test_segmentation_models_are_gemini_4() -> None:
     assert SEGMENTATION_MODEL_IDS == {
         "gemini-4-argon",
         "gemini-4-carbon",
-        "gemini-4-helium",
+        "gemini-helium",
         "gemini-4-hydrogen",
         "gemini-4-neon",
     }
@@ -757,15 +757,15 @@ def test_run_gemini_prompting_accepts_segmentation_for_hydrogen() -> None:
 
 
 def test_helium_is_first_listed_model() -> None:
-    assert GEMINI_MODELS[0]["id"] == "gemini-4-helium"
-    assert MODEL_VERSION_IDS[0] == "gemini-4-helium"
-    assert MODEL_VERSION_METADATA["gemini-4-helium"]["name"] == "Gemini 4 Helium"
+    assert GEMINI_MODELS[0]["id"] == "gemini-helium"
+    assert MODEL_VERSION_IDS[0] == "gemini-helium"
+    assert MODEL_VERSION_METADATA["gemini-helium"]["name"] == "Gemini 4 Helium"
 
 
 @pytest.mark.parametrize("level", CARBON_THINKING_LEVELS)
 def test_helium_accepts_its_thinking_levels(level: str) -> None:
     manifest = BlockManifest.model_validate(
-        _manifest_data("gemini-4-helium", thinking_level=level)
+        _manifest_data("gemini-helium", thinking_level=level)
     )
 
     assert manifest.thinking_level == level
@@ -774,22 +774,22 @@ def test_helium_accepts_its_thinking_levels(level: str) -> None:
 def test_helium_rejects_minimal_thinking_level() -> None:
     with pytest.raises(ValueError):
         BlockManifest.model_validate(
-            _manifest_data("gemini-4-helium", thinking_level="minimal")
+            _manifest_data("gemini-helium", thinking_level="minimal")
         )
 
 
 def test_helium_does_not_support_native_code_execution() -> None:
-    assert "gemini-4-helium" not in MODELS_SUPPORTING_NATIVE_CODE_EXECUTION
+    assert "gemini-helium" not in MODELS_SUPPORTING_NATIVE_CODE_EXECUTION
 
 
 def test_helium_segmentation_manifest_and_request() -> None:
     manifest = BlockManifest.model_validate(
-        _segmentation_manifest_data("gemini-4-helium")
+        _segmentation_manifest_data("gemini-helium")
     )
     outputs = {output.name: output.kind for output in manifest.get_actual_outputs()}
     assert RLE_INSTANCE_SEGMENTATION_PREDICTION_KIND in outputs["predictions"]
 
-    payload = _run_segmentation("gemini-4-helium")
+    payload = _run_segmentation("gemini-helium")
 
     assert "response_schema" in payload["generationConfig"]
 

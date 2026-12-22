@@ -74,7 +74,7 @@ LEGACY_TYPED_ROUTES = {
     ("POST", "/ocr/pp-ocr"),
     ("POST", "/infer/oriented_object_detection"),
 }
-UNSERVED_TYPED_ROUTES = {("POST", "/infer/oriented_object_detection")}
+UNSERVED_TYPED_ROUTES = set()
 SERVED_TYPED_ROUTES = LEGACY_TYPED_ROUTES - UNSERVED_TYPED_ROUTES
 SCHEMA_HIDDEN_ROUTES = {
     ("GET", "/{dataset_id}/{version_id}"),
