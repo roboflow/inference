@@ -20,6 +20,10 @@ for contributor and maintainer responsibilities.
 
 - Gemini 4 Helium in the Google Gemini blocks (`roboflow_core/google_gemini@v6`, `@v7` and `@v8`) now uses `gemini-helium`, the id Google serves. `0.8.2` sent `gemini-4-helium`, so every run of that model failed with a 400. Workflows that select `gemini-4-helium` must select `gemini-helium`.
 
+### Execution engine
+
+- **Custom Python blocks can keep state for a whole run in a reserved sandbox** — With `WORKFLOWS_CUSTOM_PYTHON_EXECUTION_MODE=modal`, the engine accepts a new init parameter, `custom_python_sandbox`: a `CustomPythonSandbox` from `roboflow_workflows.execution_engine.v1.dynamic_blocks.sandbox`. It reserves one sandbox from a sandbox controller and sends every custom Python call of the run to it, the code check at compile time included. Each step keeps one `self` from call to call, its init function runs once with the result in `self._init_results`, and module variables and the shared `globals` last until the run ends. Two blocks with exactly the same code share their module variables. If no sandbox is free in time, compilation raises `SandboxUnavailableError`. If the sandbox is gone, the running call and every later one fail with `SandboxLostError`; during a run the engine wraps it in `StepExecutionError`, and the sandbox's `lost` attribute is `True`. A single call that outlasts three read timeouts (`WEBEXEC_WS_READ_TIMEOUT_SECONDS`, 36 minutes in total by default) also ends in `SandboxLostError`. For code that keeps the GIL the limit is one read timeout plus three connect timeouts (`WEBEXEC_WS_CONNECT_TIMEOUT_SECONDS`), about 13.5 minutes by default. The caller must close the sandbox, best with a `with` block: until then it stays reserved for as long as the process lives. The parameter is refused when the execution mode is not `modal`. Without it nothing changes: each call in `modal` mode still gets a new `self` and the init function does not run.
+
 ## `0.8.2`
 
 Bundled execution engine: `1.21.0`.
@@ -50,10 +54,6 @@ Bundled execution engine: `1.21.0`.
 
 - The default in-memory workflows cache now sweeps expired entries periodically on writes, so entries that are never read again no longer accumulate.
 - Muse Ember 1.1 in the Meta VLM block (`roboflow_core/meta_vlm@v4`) now calls `meta/muse-ember-1.1`. OpenRouter withdrew the `meta/muse-ember-1.1:free` endpoint on 2026-12-16, so every run of that model failed with a 404, or was refused by the Roboflow managed proxy. The model is now billed at OpenRouter's paid rate.
-
-### Execution engine
-
-- **Custom Python blocks can keep state for a whole run in a reserved sandbox** — With `WORKFLOWS_CUSTOM_PYTHON_EXECUTION_MODE=modal`, the engine accepts a new init parameter, `custom_python_sandbox`: a `CustomPythonSandbox` from `roboflow_workflows.execution_engine.v1.dynamic_blocks.sandbox`. It reserves one sandbox from a sandbox controller and sends every custom Python call of the run to it, the code check at compile time included. Each step keeps one `self` from call to call, its init function runs once with the result in `self._init_results`, and module variables and the shared `globals` last until the run ends. Two blocks with exactly the same code share their module variables. If no sandbox is free in time, compilation raises `SandboxUnavailableError`. If the sandbox is gone, the running call and every later one fail with `SandboxLostError`; during a run the engine wraps it in `StepExecutionError`, and the sandbox's `lost` attribute is `True`. A single call that outlasts three read timeouts (`WEBEXEC_WS_READ_TIMEOUT_SECONDS`, 36 minutes in total by default) also ends in `SandboxLostError`. For code that keeps the GIL the limit is one read timeout plus three connect timeouts (`WEBEXEC_WS_CONNECT_TIMEOUT_SECONDS`), about 13.5 minutes by default. The caller must close the sandbox, best with a `with` block: until then it stays reserved for as long as the process lives. The parameter is refused when the execution mode is not `modal`. Without it nothing changes: each call in `modal` mode still gets a new `self` and the init function does not run.
 
 ## `0.7.0`
 
