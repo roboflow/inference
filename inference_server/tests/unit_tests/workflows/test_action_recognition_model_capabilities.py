@@ -30,7 +30,6 @@ SEGMENTS = [
 BLOCK_TYPES = [
     pytest.param("roboflow_core/roboflow_action_recognition_model@v1", id="v1"),
     pytest.param("roboflow_core/roboflow_action_recognition_model@v2", id="v2"),
-    pytest.param("roboflow_core/roboflow_action_recognition_model@v3", id="v3"),
 ]
 
 

@@ -21,7 +21,7 @@ from inference_server.usage.rows import (
 from tests.unit_tests.usage.conftest import FakeUsageCollector
 
 ENTRY = {"input_height": 640, "input_width": 640, "class_names": ["cat"]}
-METADATA = {"input_height": 640, "input_width": 640}
+METADATA = {"input_height": 640, "input_width": 640, "class_names": ["cat"]}
 STAT = ModelStat("object-detection", "infer", "yolov8", "yolov8-n")
 
 

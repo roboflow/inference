@@ -103,6 +103,13 @@ def _compare(**overrides):
             id="pe-empty-texts",
         ),
         pytest.param(
+            "/perception_encoder/embed_text",
+            {"text": ["a", "b"]},
+            PE_ACTIONS,
+            "The maximum number of texts that can be embedded at once is 1",
+            id="pe-too-many-texts",
+        ),
+        pytest.param(
             "/perception_encoder/embed_image",
             {"image": []},
             PE_ACTIONS,

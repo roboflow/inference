@@ -51,6 +51,20 @@ PRETRAINED_PREPROCESSING = {
     "image_mean": [0.485, 0.456, 0.406],
     "image_std": [0.229, 0.224, 0.225],
 }
+DINOV3_PREPROCESSING = {
+    "image_processor_type": "DINOv3ViTImageProcessor",
+    "do_convert_rgb": False,
+    "do_resize": True,
+    "size": {"height": 224, "width": 224},
+    "resample": 2,
+    "do_center_crop": False,
+    "crop_size": None,
+    "do_rescale": True,
+    "rescale_factor": 0.00392156862745098,
+    "do_normalize": True,
+    "image_mean": [0.485, 0.456, 0.406],
+    "image_std": [0.229, 0.224, 0.225],
+}
 CLIP_PREPROCESSING = {
     "image_size": 224,
     "resize": "shortest_edge",
@@ -81,6 +95,13 @@ GOLDEN_EMBEDDING_SPACES = [
         "0c4799d83f742c0b146fbe29339b580b66f6de89650a64d23dab5fb4285a9bc6",
     ),
     (
+        "dinov3/vits16",
+        "dinov3-cls-token@v1",
+        384,
+        DINOV3_PREPROCESSING,
+        "96abdfeb6596ccea0a3e77e197a6f1aaa8a9d696ee8d035964ae2d5d641beba9",
+    ),
+    (
         "clip/ViT-B-16",
         "clip-image-embeds@v1",
         512,
@@ -97,6 +118,7 @@ GOLDEN_EMBEDDING_SPACES = [
 ]
 AUTO_ORIENT_OFF_SPACE_IDS = {
     "dinov2/small": "a43faa8b92375189311fb63f6046fa3aec65a770fba2ec863aca922582d277e9",
+    "dinov3/vits16": "7c6b432f83b06e3e470428e274823d3a74a2eaebd01b9301c1c51f79b765ba1e",
     "clip/ViT-B-16": "9ae6997fca7373231e560995c3728d273d8d635ce19743af1155d86ebc9a355d",
 }
 
@@ -246,7 +268,8 @@ def test_embedding_space_ids_match_the_legacy_server(
 
 
 @pytest.mark.parametrize(
-    "preprocessing", [PRETRAINED_PREPROCESSING, CLIP_PREPROCESSING]
+    "preprocessing",
+    [PRETRAINED_PREPROCESSING, DINOV3_PREPROCESSING, CLIP_PREPROCESSING],
 )
 def test_make_embedding_info_adds_only_auto_orient_to_fixed_model_preprocessing(
     preprocessing,
@@ -264,7 +287,7 @@ def test_make_embedding_info_adds_only_auto_orient_to_fixed_model_preprocessing(
 
 @pytest.mark.parametrize(
     "model_id,feature_definition,dimension,preprocessing,space_id",
-    GOLDEN_EMBEDDING_SPACES[:2],
+    GOLDEN_EMBEDDING_SPACES[:3],
 )
 def test_auto_orient_override_changes_pretrained_and_clip_space_ids(
     model_id, feature_definition, dimension, preprocessing, space_id
@@ -324,7 +347,14 @@ def test_text_image_models_keep_their_legacy_image_embedding_entry(model_id, act
 
 @pytest.mark.parametrize(
     "model_id",
-    ["dinov2/small", "siglip2/base-patch16-224", "resnet50", "ds/1", "clip-ds/1"],
+    [
+        "dinov2/small",
+        "dinov3/vits16",
+        "siglip2/base-patch16-224",
+        "resnet50",
+        "ds/1",
+        "clip-ds/1",
+    ],
 )
 def test_other_models_embed_through_the_capability(model_id):
     assert text_image_embeddings_for(model_id) is None

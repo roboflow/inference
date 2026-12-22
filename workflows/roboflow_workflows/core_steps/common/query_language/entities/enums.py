@@ -50,14 +50,6 @@ class ActionRecognitionProperty(Enum):
     ERROR_STATUS = "error_status"
 
 
-class ActionRecognitionPredictionProperty(Enum):
-    CLASS_NAME = "class_name"
-    CLASS_ID = "class_id"
-    START_FRAME_IDX = "start_frame_idx"
-    END_FRAME_IDX = "end_frame_idx"
-    CONFIDENCE = "confidence"
-
-
 class ClassificationProperty(Enum):
     TOP_CLASS = "top_class"
     TOP_CLASS_CONFIDENCE = "top_class_confidence"

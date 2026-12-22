@@ -4,7 +4,6 @@ import io
 import json
 import logging
 import threading
-import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from urllib.parse import urlencode
@@ -85,11 +84,11 @@ def _raising(error):
 
 
 @pytest.fixture
-def detection_gateway(fake_stat):
+def detection_gateway(fake_stat, perf_clock):
     fake_stat["ds/1"] = OBJECT_DETECTION
 
     def _slow_det(image, params):
-        time.sleep(0.02)
+        perf_clock.advance(0.02)
         return _det()
 
     gateway = FakeGateway(
@@ -325,7 +324,7 @@ def test_object_detection_request_records_one_billable_row(
             }
         },
     }
-    assert model["execution_duration"] >= 0.02
+    assert model["execution_duration"] == pytest.approx(0.02)
     assert row["execution_duration"] >= model["execution_duration"]
 
 
@@ -1132,14 +1131,14 @@ def test_embedding_failing_on_the_first_image_still_counts_every_image(
 
 
 def test_fanned_out_embedding_call_is_floored_once(
-    usage_client, usage_collector, monkeypatch
+    usage_client, usage_collector, monkeypatch, perf_clock
 ):
     monkeypatch.setattr(configuration, "GCP_SERVERLESS", True)
     gateway = _clip_gateway()
     slow = gateway.predictions[("clip/ViT-B-16", "embed_images")]
 
     def _slow(image, params):
-        time.sleep(0.02)
+        perf_clock.advance(0.02)
         return slow(image, params)
 
     gateway.predictions[("clip/ViT-B-16", "embed_images")] = _slow
