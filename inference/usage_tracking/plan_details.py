@@ -187,10 +187,11 @@ class PlanDetails(SQLiteWrapper):
         except requests.exceptions.JSONDecodeError:
             logger.debug("Could not parse api key plan '%s'", response.content)
         except Exception as exc:
+            # The text of a rejected header error holds the header value.
             logger.debug(
                 "Could not obtain api key plan from %s - %s",
                 self._api_plan_endpoint_url,
-                exc,
+                type(exc).__name__,
             )
 
         api_key_hash = api_key_plan[self._api_key_hash_col_name]

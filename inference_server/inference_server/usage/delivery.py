@@ -205,6 +205,25 @@ def is_api_origin(url: str) -> bool:
     return same_origin
 
 
+def usage_secret_headers(url: str) -> Dict[str, str]:
+    """Return the internal service secret header for a usage endpoint.
+
+    Args:
+        url: URL that will be requested, after any secure gateway wrapping.
+
+    Returns:
+        The secret header, without whitespace around the value, which would
+        make ``requests`` reject it; no header when the secret is unset or
+        blank, or when it may not be sent to ``url``.
+    """
+    headers = internal_service_secret_headers(direct_to_api=is_api_origin(url))
+    secret = headers.get(INTERNAL_SERVICE_SECRET_HEADER, "").strip()
+    if not secret:
+        return {}
+
+    return {INTERNAL_SERVICE_SECRET_HEADER: secret}
+
+
 def usage_request_headers(
     secret_headers: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
@@ -964,9 +983,7 @@ class Delivery:
         )
         ssl_verify = ssl_verify_for_endpoint(api_usage_endpoint_url)
         hashes_to_api_keys = self._api_keys_by_hash()
-        secret_headers = internal_service_secret_headers(
-            direct_to_api=is_api_origin(api_usage_endpoint_url)
-        )
+        secret_headers = usage_secret_headers(api_usage_endpoint_url)
         extra_headers = usage_request_headers(secret_headers)
 
         accepted = False

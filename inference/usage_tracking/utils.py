@@ -71,7 +71,9 @@ def internal_service_secret_headers(url: str) -> Dict[str, str]:
     Returns:
         The secret header, or no header when the secret may not be sent.
     """
-    if not ROBOFLOW_INTERNAL_SERVICE_SECRET:
+    # Whitespace around the value makes requests reject the header.
+    secret = (ROBOFLOW_INTERNAL_SERVICE_SECRET or "").strip()
+    if not secret:
         return {}
 
     try:
@@ -81,7 +83,7 @@ def internal_service_secret_headers(url: str) -> Dict[str, str]:
     if (endpoint.scheme, endpoint.netloc) != (api.scheme, api.netloc):
         return {}
 
-    return {INTERNAL_SERVICE_SECRET_HEADER: ROBOFLOW_INTERNAL_SERVICE_SECRET}
+    return {INTERNAL_SERVICE_SECRET_HEADER: secret}
 
 
 def get_signature(func: Callable[[Any], Any]) -> inspect.Signature:

@@ -29,6 +29,7 @@ SENSITIVE_URL = (
 TIMEOUT_MESSAGE = "Timeout when attempting to connect to Roboflow API."
 CONNECTION_MESSAGE = "Could not connect to Roboflow API."
 INVALID_URL_MESSAGE = "Could not build a valid Roboflow API URL. Check API_BASE_URL."
+INVALID_HEADER_MESSAGE = "Could not build valid Roboflow API request headers."
 LOGGER = logging.getLogger(__name__)
 
 
@@ -147,6 +148,32 @@ def test_invalid_url_keeps_credentials_out_of_diagnostics(
     _assert_safe_failure(
         caught.value,
         message=INVALID_URL_MESSAGE,
+        caplog=caplog,
+        exporter=span_exporter,
+    )
+
+
+def test_invalid_header_keeps_credentials_out_of_diagnostics(
+    monkeypatch, span_exporter, caplog
+) -> None:
+    monkeypatch.setattr(roboflow_api, "OFFLINE_MODE", False)
+    monkeypatch.setattr(roboflow_api, "MODELS_CACHE_AUTH_ENABLED", True)
+    monkeypatch.setattr(
+        roboflow_api, "ROBOFLOW_INTERNAL_SERVICE_SECRET", f"{SERVICE_SECRET}\n"
+    )
+
+    with pytest.raises(requests.exceptions.InvalidHeader) as caught:
+        try:
+            roboflow_api.get_model_metadata_from_inference_models_registry(
+                api_key=API_KEY, model_id="some/1"
+            )
+        except requests.exceptions.InvalidHeader:
+            LOGGER.exception("Platform request failed")
+            raise
+
+    _assert_safe_failure(
+        caught.value,
+        message=INVALID_HEADER_MESSAGE,
         caplog=caplog,
         exporter=span_exporter,
     )

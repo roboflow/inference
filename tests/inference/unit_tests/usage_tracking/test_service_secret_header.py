@@ -1,6 +1,7 @@
 from unittest import mock
 
 import pytest
+import requests
 
 from inference.core.env import API_BASE_URL
 from inference.core.utils import url_utils
@@ -65,6 +66,43 @@ def _offload(url: str) -> mock.MagicMock:
 
 def test_secret_header_on_api_origin(secret):
     assert internal_service_secret_headers(USAGE_URL) == {SECRET_HEADER: "s3cret"}
+
+
+@pytest.mark.parametrize("value", ["s3cret\n", " s3cret", "\ts3cret \r\n"])
+@pytest.mark.parametrize("send,url", [(_refresh_plan, PLAN_URL), (_offload, USAGE_URL)])
+def test_secret_is_sent_without_surrounding_whitespace(monkeypatch, send, url, value):
+    monkeypatch.setattr(utils, "ROBOFLOW_INTERNAL_SERVICE_SECRET", value)
+
+    request_mock = send(url)
+
+    headers = request_mock.call_args.kwargs["headers"]
+    assert headers[SECRET_HEADER] == "s3cret"
+    requests.Request("GET", url, headers=headers).prepare()
+
+
+@pytest.mark.parametrize("value", ["", " ", "\r\n"])
+def test_no_secret_header_when_secret_is_blank(monkeypatch, value):
+    monkeypatch.setattr(utils, "ROBOFLOW_INTERNAL_SERVICE_SECRET", value)
+
+    assert internal_service_secret_headers(USAGE_URL) == {}
+
+
+@mock.patch("inference.usage_tracking.plan_details.logger")
+def test_failed_plan_lookup_does_not_log_the_secret(logger_mock, monkeypatch):
+    # requests rejects this value and puts it in the text of the error.
+    monkeypatch.setattr(utils, "ROBOFLOW_INTERNAL_SERVICE_SECRET", "s3c\nret")
+    plan_details = PlanDetails(
+        api_plan_endpoint_url=PLAN_URL,
+        webrtc_plans_endpoint_url=f"{API_BASE_URL}/webrtc_plans",
+        sqlite_cache_enabled=False,
+    )
+
+    plan_details.get_api_key_plan(api_key="fake-api-key")
+
+    calls = [call.args for call in logger_mock.debug.call_args_list]
+    log = "\n".join(message % tuple(args) for message, *args in calls)
+    assert "InvalidHeader" in log
+    assert "s3c" not in log
 
 
 @pytest.mark.parametrize("url", OTHER_URLS)

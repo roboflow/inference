@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 
 import pytest
+import requests
 from inference_models.weights_providers import roboflow as roboflow_provider
 
 from inference_server import configuration
@@ -76,6 +77,28 @@ def test_usage_post_through_secure_gateway_sends_no_secret(posts, monkeypatch):
 
 def test_usage_post_without_secret_is_unchanged(posts, monkeypatch):
     monkeypatch.setattr(configuration, "ROBOFLOW_INTERNAL_SERVICE_SECRET", None)
+
+    _post_usage(monkeypatch, f"{API_BASE_URL}/usage/inference")
+
+    ((_, kwargs),) = posts
+    assert SECRET_HEADER not in kwargs["headers"]
+    assert kwargs["allow_redirects"] is True
+
+
+@pytest.mark.parametrize("value", ["s3cret\n", " s3cret", "\ts3cret \r\n"])
+def test_secret_is_sent_without_surrounding_whitespace(posts, monkeypatch, value):
+    monkeypatch.setattr(configuration, "ROBOFLOW_INTERNAL_SERVICE_SECRET", value)
+
+    _post_usage(monkeypatch, f"{API_BASE_URL}/usage/inference")
+
+    ((url, kwargs),) = posts
+    assert kwargs["headers"][SECRET_HEADER] == "s3cret"
+    requests.Request("POST", url, headers=kwargs["headers"]).prepare()
+
+
+@pytest.mark.parametrize("value", ["", " ", "\r\n"])
+def test_blank_secret_is_not_sent(posts, monkeypatch, value):
+    monkeypatch.setattr(configuration, "ROBOFLOW_INTERNAL_SERVICE_SECRET", value)
 
     _post_usage(monkeypatch, f"{API_BASE_URL}/usage/inference")
 
