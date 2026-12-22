@@ -341,7 +341,13 @@ def test_drop_specks_keeps_everything_that_is_not_a_speck() -> None:
     assert _drop_specks(masks) is masks
 
 
-def test_drop_specks_accepts_a_frame_without_objects() -> None:
-    masks = np.zeros((0, 48, 64), dtype=bool)
+@pytest.mark.parametrize(
+    "shape",
+    [(0, 48, 64), (0, 0, 0), (2, 0, 64), (2, 48, 0), (2, 0, 0)],
+)
+def test_drop_specks_accepts_masks_without_objects_or_pixels(
+    shape: Tuple[int, int, int],
+) -> None:
+    masks = np.zeros(shape, dtype=bool)
 
     assert _drop_specks(masks) is masks

@@ -512,6 +512,10 @@ def _drop_specks(masks: np.ndarray) -> np.ndarray:
     are 8-connected and holes stay holes. Returns ``masks`` itself when no mask has
     specks.
     """
+    if masks.size == 0:
+        # OpenCV 4 crashes the process when it labels an image without pixels.
+        return masks
+
     cleaned = masks
     for index, (x_min, y_min, x_max, y_max) in enumerate(sv.mask_to_xyxy(masks)):
         # Labelling the parts of the window around the object is several times faster
