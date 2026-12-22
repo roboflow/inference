@@ -133,6 +133,16 @@ class RoboflowInferenceModel(Model):
     # Else it uses cv2 INTER_LINEAR.
     antialias_stretch_shrink = False
 
+    @property
+    def uses_antialiased_stretch(self) -> bool:
+        """Whether this model shrinks a "Stretch to" input with PIL bilinear."""
+        return (
+            CLASSIFICATION_STRETCH_ANTIALIAS
+            and self.antialias_stretch_shrink
+            and not USE_PYTORCH_FOR_PREPROCESSING
+            and self.resize_method == "Stretch to"
+        )
+
     def __init__(
         self,
         model_id: str,
@@ -577,9 +587,7 @@ class RoboflowInferenceModel(Model):
         if self.resize_method == "Stretch to":
             if isinstance(preprocessed_image, np.ndarray):
                 size = (self.img_size_w, self.img_size_h)
-                antialias = (
-                    CLASSIFICATION_STRETCH_ANTIALIAS and self.antialias_stretch_shrink
-                )
+                antialias = self.uses_antialiased_stretch
                 if antialias:
                     reject_empty_image(preprocessed_image)
                 if antialias and is_shrink(preprocessed_image, size):

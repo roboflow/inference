@@ -9,13 +9,18 @@ The PIL resize is opt-in: CLASSIFICATION_STRETCH_ANTIALIAS=True. With the defaul
 resize stays cv2 INTER_LINEAR for every model.
 """
 
+from threading import Lock
+from types import SimpleNamespace
+
 import cv2
 import numpy as np
 import pytest
 from PIL import Image
 
+from inference.core.entities.requests.embeddings import ImageEmbeddingRequest
 from inference.core.exceptions import InvalidNumpyInput
 from inference.core.models import roboflow
+from inference.core.models.embeddings import make_embedding_info
 from inference.core.models.roboflow import RoboflowInferenceModel
 from inference.core.utils.preprocess import is_shrink, stretch_antialiased
 from inference.models.dinov3.dinov3_classification import DinoV3Classification
@@ -137,3 +142,77 @@ def test_a_float_image_is_resized_per_channel_with_pil_bilinear() -> None:
     assert resized.dtype == np.float32
     assert np.array_equal(resized[..., 0], expected)
     assert np.array_equal(resized[..., 1], expected)
+
+
+FEATURE_INFO = {
+    "feature_definition": "classifier-linear-input@v1",
+    "output_type": "feature_vector",
+    "normalization": "none",
+}
+OVERRIDES = {
+    "disable_preproc_auto_orient": False,
+    "disable_preproc_contrast": False,
+    "disable_preproc_grayscale": False,
+    "disable_preproc_static_crop": False,
+}
+
+
+def embedding_space_id(cls, resize_method: str = "Stretch to") -> str:
+    """The space_id that the legacy classifier gives to the embedding of one image."""
+    model = stretch_model(cls)
+    model.resize_method = resize_method
+    model.endpoint = "my-classifier/1"
+    model.input_name = "image"
+    model._session_lock = Lock()
+    session = SimpleNamespace(
+        get_inputs=lambda: [SimpleNamespace(shape=["batch", 3, *SIZE])],
+        run=lambda _, feed: [feed["image"].mean(axis=(2, 3))],
+    )
+    model.prepare_image_embeddings = lambda output_type: (session, FEATURE_INFO)
+    request = ImageEmbeddingRequest(
+        model_id=model.endpoint,
+        image={"type": "numpy_object", "value": thin_line_image(300, 250)},
+    )
+    return model._infer_embedding_arrays(request)[1].space_id
+
+
+def space_id_without_the_flag(cls) -> str:
+    return make_embedding_info(
+        model_id="my-classifier/1",
+        feature_info=FEATURE_INFO,
+        preprocessing={
+            "image_pre_processing": {},
+            "means": cls.preprocess_means,
+            "stds": cls.preprocess_stds,
+            "overrides": OVERRIDES,
+        },
+        backend="onnx",
+        precision="float32",
+        dimension=3,
+    ).space_id
+
+
+@pytest.mark.parametrize(
+    "cls", [VitClassification, ResNetClassification, DinoV3Classification]
+)
+def test_the_embedding_space_changes_only_when_the_flag_applies(
+    cls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    unchanged = space_id_without_the_flag(cls)
+    monkeypatch.setattr(roboflow, "CLASSIFICATION_STRETCH_ANTIALIAS", False)
+    assert embedding_space_id(cls) == unchanged
+    monkeypatch.setattr(roboflow, "CLASSIFICATION_STRETCH_ANTIALIAS", True)
+    assert embedding_space_id(cls) != unchanged
+    # Another resize method does not use the flag.
+    assert embedding_space_id(cls, "Fit (black edges) in") == unchanged
+
+
+def test_the_embedding_space_ignores_the_flag_where_the_shrink_does(
+    antialias_on, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert embedding_space_id(YOLOv8Classification) == space_id_without_the_flag(
+        YOLOv8Classification
+    )
+    # PyTorch preprocessing resizes a tensor and does not read the flag.
+    monkeypatch.setattr(roboflow, "USE_PYTORCH_FOR_PREPROCESSING", True)
+    assert not stretch_model(VitClassification).uses_antialiased_stretch
