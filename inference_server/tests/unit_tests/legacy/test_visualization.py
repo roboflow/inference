@@ -6,6 +6,10 @@ import numpy as np
 import pytest
 from PIL import Image
 
+from inference_models.models.base.object_detection import (
+    ObjectDetectionModelWithOrientedBoxes,
+    OrientedDetections,
+)
 from inference_server.legacy.bridge import Route
 from inference_server.legacy.common import ImagePayload
 from inference_server.legacy.entities import (
@@ -19,6 +23,8 @@ from inference_server.legacy.entities import (
     MultiLabelClassificationInferenceResponse,
     ObjectDetectionInferenceRequest,
     ObjectDetectionInferenceResponse,
+    OrientedObjectDetectionInferenceRequest,
+    OrientedObjectDetectionInferenceResponse,
 )
 from inference_server.legacy.errors import LegacyHTTPError
 from inference_server.legacy.visualization import render_visualization
@@ -416,6 +422,142 @@ def test_render_visualization_semantic_segmentation_is_501():
         )
     assert error.value.status_code == 501
     assert "semantic-segmentation" in error.value.message
+
+
+OUTLINE_COLOR = (0xA3, 0x51, 0xFB)
+HEADING_COLOR = (0xFF, 0xB6, 0x33)
+OBB = [32.0, 32.0, 30.0, 12.0, 0.6]
+
+
+def _oriented_response(heading):
+    response = OrientedObjectDetectionInferenceResponse(
+        image=InferenceResponseImage(width=64, height=64),
+        predictions=[
+            {
+                "obb": OBB,
+                "confidence": 0.9,
+                "class": "forklift",
+                "class_id": 0,
+                "heading": heading,
+                "detection_id": "d-1",
+            }
+        ],
+        class_heading={"forklift": heading},
+    )
+
+    return response
+
+
+def _render_oriented(heading):
+    rendered = render_visualization(
+        _route("oriented-object-detection", class_names=["forklift"]),
+        OrientedObjectDetectionInferenceRequest(
+            model_id="ds/1", image=_image_field(), visualize_predictions=True
+        ),
+        _oriented_response(heading),
+        _payload(64, 64),
+    )
+    pixels = _decode(rendered, size=(64, 64))
+
+    return pixels
+
+
+def test_render_visualization_oriented_boxes_draws_the_rotated_outline():
+    pixels = _render_oriented(heading=False)
+
+    _assert_drawn(pixels, 44, 40, OUTLINE_COLOR)
+    _assert_drawn(pixels, 20, 24, OUTLINE_COLOR)
+    _assert_drawn(pixels, 35, 27, OUTLINE_COLOR)
+    _assert_drawn(pixels, 29, 37, OUTLINE_COLOR)
+    _assert_untouched(pixels, 44, 24)
+    _assert_untouched(pixels, 20, 40)
+    _assert_untouched(pixels, 47, 26)
+    _assert_untouched(pixels, 17, 38)
+    _assert_untouched(pixels, 32, 32)
+    _assert_untouched(pixels, 3, 3)
+
+
+def test_render_visualization_oriented_boxes_draws_the_heading_when_set():
+    pixels = _render_oriented(heading=True)
+
+    _assert_drawn(pixels, 38, 36, HEADING_COLOR)
+    _assert_untouched(pixels, 26, 28)
+    _assert_drawn(pixels, 20, 24, OUTLINE_COLOR)
+
+
+def test_render_visualization_oriented_boxes_without_heading_draws_no_front():
+    pixels = _render_oriented(heading=False)
+
+    _assert_untouched(pixels, 38, 36)
+
+
+def _oriented_gateway():
+    prediction = OrientedDetections(
+        obb=np.array([OBB], dtype=np.float32),
+        class_id=np.array([0], dtype=np.int32),
+        confidence=np.array([0.9], dtype=np.float32),
+        heading=np.array([False]),
+        image_metadata={"native_obb": True, "class_heading": {"forklift": False}},
+    )
+    gateway = FakeGateway(
+        predictions={("obb/viz", "infer"): prediction},
+        model_info={
+            "obb/viz": {
+                "class_names": ["forklift"],
+                "model_class_name": "RFDetrForOrientedObjectDetectionONNX",
+                "model_mro_names": [
+                    "RFDetrForOrientedObjectDetectionONNX",
+                    *(
+                        cls.__name__
+                        for cls in ObjectDetectionModelWithOrientedBoxes.__mro__
+                    ),
+                ],
+                "actions": {"infer": {}},
+            }
+        },
+    )
+
+    return gateway
+
+
+def _assert_oriented_outline(pixels):
+    _assert_drawn(pixels, 44, 40, OUTLINE_COLOR)
+    _assert_drawn(pixels, 20, 24, OUTLINE_COLOR)
+    _assert_untouched(pixels, 44, 24)
+    _assert_untouched(pixels, 32, 32)
+
+
+def test_catch_all_oriented_format_image_returns_the_drawn_jpeg(
+    legacy_client, fake_stat
+):
+    fake_stat["obb/viz"] = ("oriented-object-detection", "infer")
+    response = legacy_client(_oriented_gateway()).post(
+        "/obb/viz?api_key=k&format=image",
+        content=base64.b64encode(_jpeg(64, 64)),
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"] == "image/jpeg"
+    _assert_oriented_outline(_decode(response.content, size=(64, 64)))
+
+
+def test_catch_all_oriented_format_image_and_json_returns_base64_visualization(
+    legacy_client, fake_stat
+):
+    fake_stat["obb/viz"] = ("oriented-object-detection", "infer")
+    response = legacy_client(_oriented_gateway()).post(
+        "/obb/viz?api_key=k&format=image_and_json",
+        content=base64.b64encode(_jpeg(64, 64)),
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["predictions"][0]["obb"] == pytest.approx(OBB, abs=1e-3)
+    _assert_oriented_outline(
+        _decode(base64.b64decode(body["visualization"]), size=(64, 64))
+    )
 
 
 def _detection_gateway():

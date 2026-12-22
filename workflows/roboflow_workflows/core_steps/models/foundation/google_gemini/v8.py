@@ -159,7 +159,7 @@ MODEL_ALIASES = {
 # we keep 2.5 unsupported.
 GEMINI_MODELS = [
     {
-        "id": "gemini-4-helium",
+        "id": "gemini-helium",
         "name": "Gemini 4 Helium",
         "thinking_levels": ["low", "medium", "high", "xhigh", "max"],
         "supports_native_code_execution": False,
@@ -259,7 +259,7 @@ GEMINI_MODELS = [
 SEGMENTATION_MODEL_IDS = {
     "gemini-4-argon",
     "gemini-4-carbon",
-    "gemini-4-helium",
+    "gemini-helium",
     "gemini-4-hydrogen",
     "gemini-4-neon",
 }
@@ -1248,7 +1248,7 @@ def _execute_direct_gemini_request(
             "x-goog-api-key": google_api_key,
         },
         json=prompt,
-        timeout=120,
+        timeout=300,
     )
     response_data = response.json()
     google_api_key_safe_raise_for_status(response=response)

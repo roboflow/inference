@@ -170,7 +170,8 @@ class SmolVLMHF:
         pre_processing_overrides: Optional[PreProcessingOverrides] = None,
         **kwargs,
     ) -> List[str]:
-        prompt = prompt or "Describe what's in this image."
+        if prompt is None:
+            prompt = "Describe what's in this image."
         inputs = self.pre_process_generation(
             images=images,
             prompt=prompt,
