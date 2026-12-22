@@ -65,6 +65,23 @@ def test_every_v1_ledger_literal_is_supported() -> None:
     assert set(UNARY_OPERATOR_TYPES) == V1_UNARY_LITERALS
 
 
+def test_action_recognition_explains_the_incompatible_v1_timeline() -> None:
+    operation = {
+        "type": "ActionRecognitionPropertyExtract",
+        "property_name": "timeline",
+    }
+
+    with pytest.raises(QueryDefinitionError, match="cumulative V1 timeline") as error:
+        compile_operations([operation])
+
+    assert error.value.path == "$[0]"
+    assert error.value.operation == operation["type"]
+    assert "sampled_frames" in str(error.value)
+    with pytest.raises(QueryDefinitionError, match="clip-local segments") as nested:
+        compile_condition(_condition_with_operations(operation))
+    assert nested.value.path == "$.statements[0].operand.operations[0]"
+
+
 def test_v1_detections_filter_golden_checks_declared_parameters() -> None:
     # given: FILTERING_OPERATION from tests/workflows/.../test_workflow_with_flow_control.py
     detection_filter = {

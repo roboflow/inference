@@ -143,7 +143,7 @@ def test_meta_detections_from_a_secret_keyed_request_feed_a_geometry_step() -> N
         f"Bearer {OPENROUTER_KEY}"
     ] * 2
     assert {request.body["model"] for request in server.requests} == {
-        "meta/muse-spark-1.3"
+        "meta/muse-wonder"
     }
     assert OPENROUTER_KEY not in serialized
     # The offset step grows each box by 5 px per side, clipped to the image.

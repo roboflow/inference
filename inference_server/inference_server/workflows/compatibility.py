@@ -3,7 +3,7 @@
 from dataclasses import replace
 from uuid import NAMESPACE_URL, uuid5
 
-import cv2
+import numpy as np
 import torch
 from fastapi import HTTPException
 from roboflow_workflows.core_steps.common.serializers import serialise_image
@@ -24,6 +24,7 @@ from roboflow_workflows.execution_engine.entities.base import (
 )
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.row_identity import classification_parent, row_record
+from roboflow_workflows.v2.data.secrets import Secret
 
 from inference_models.models.base.classification import (
     ClassificationPrediction,
@@ -41,7 +42,7 @@ def _identifier(ref):
     return str(uuid5(NAMESPACE_URL, f"{ref.namespace}/{ref.id}"))
 
 
-def _image(value):
+def _image(value, *, stream):
     def parent(mapping, image_id):
         height, width = mapping.frame_size_hw
         left, top = mapping.offset_xy
@@ -55,16 +56,11 @@ def _image(value):
             ),
         )
 
-    pixels = value.tensor_image.detach().permute(1, 2, 0).cpu().numpy()
-    bgr = (
-        pixels[:, :, 0]
-        if value.channels == 1
-        else cv2.cvtColor(pixels, cv2.COLOR_RGB2BGR)
-    )
+    bgr = value.to_numpy_bgr()
     root = value.root.frame_id
     parent_id = _identifier(value.parent_row) if value.parent_row else value.image_id
     video = value.video_metadata
-    if video is not None:
+    if stream and video is not None:
         # Streamvision names set members "source/index". The V1 client
         # expects the same decimal source index as frames_metadata.
         _, sep, index = video.video_identifier.rpartition("/")
@@ -92,6 +88,9 @@ def _detections(value, *, points=None):
 
     boxes = replace(value, bboxes_metadata=rows)
     if points is not None:
+        if metadata.get("key_points_classes") is None:
+            raise HTTPException(500, "Keypoint model output is missing class metadata.")
+
         _attach_keypoints_to_bboxes_metadata(
             detections=boxes,
             key_points=points,
@@ -132,9 +131,18 @@ def _classification(value):
     return result
 
 
-def _convert(value, *, preview=False):
+def _convert(value, *, preview=False, stream=True):
+    if isinstance(value, Secret):
+        raise HTTPException(422, "Secret outputs are unavailable.")
+
+    if isinstance(value, (np.bool_, np.integer, np.floating)):
+        return value.item()
+
+    if isinstance(value, np.ndarray):
+        return _convert(value.tolist(), preview=preview, stream=stream)
+
     if isinstance(value, ImageData):
-        image = _image(value)
+        image = _image(value, stream=stream)
         return image if preview else serialise_image(image)
     if isinstance(value, (Detections, InstanceDetections)):
         return _detections(value)
@@ -147,9 +155,12 @@ def _convert(value, *, preview=False):
     ):
         return _classification(value)
     if isinstance(value, (list, tuple)):
-        return [_convert(item, preview=preview) for item in value]
+        return [_convert(item, preview=preview, stream=stream) for item in value]
     if isinstance(value, dict):
-        return {key: _convert(item, preview=preview) for key, item in value.items()}
+        return {
+            key: _convert(item, preview=preview, stream=stream)
+            for key, item in value.items()
+        }
 
     result = serialize_wildcard_kind(value=value)
     if result is not None and not isinstance(
@@ -161,20 +172,21 @@ def _convert(value, *, preview=False):
     return result
 
 
-def serialize_row(row, *, excluded_fields=None, preview=False):
+def serialize_row(row, *, excluded_fields=None, preview=False, stream=True):
     """Materialize only requested outputs using V1 wire conventions.
 
     Args:
         row: A native result row of a passive or active workflow.
         excluded_fields: Top-level names to skip before accessing pixels or tensors.
         preview: Keep image objects for WebRTC sinks.
+        stream: Normalize stream identifiers for the V1 video client.
 
     Returns:
         A mapping with the existing client-facing field names and values.
     """
     excluded = set(excluded_fields or ())
     result = {
-        key: _convert(value, preview=preview)
+        key: _convert(value, preview=preview, stream=stream)
         for key, value in row.items()
         if key not in excluded
     }

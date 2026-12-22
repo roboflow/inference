@@ -8,9 +8,10 @@ Each configured name becomes one ``secret`` output, lowercased as in V1::
 
 The ``secrets`` resource decides where values come from:
 
-* ``EnvironmentSecrets()`` (default) reads ``os.environ`` only when the V1 flag
-  ``ALLOW_WORKFLOW_BLOCKS_ACCESSING_ENVIRONMENTAL_VARIABLES`` is true, and
-  raises otherwise. Hosts that disable it for V1 disable it here too.
+* ``EnvironmentSecrets()`` denies all names by default. Hosts can supply
+  ``EnvironmentSecrets(allowed_names={"SLACK_TOKEN"})`` as the secrets resource
+  to expose specific names when the V1 environment-access flag is also on.
+  Only expose values that workflows may send to arbitrary destinations.
 * ``StaticSecrets({...})`` holds named credentials the host supplies; it never
   touches the environment.
 
@@ -21,7 +22,7 @@ the last of colliding names).
 """
 
 import os
-from typing import Dict, List, Mapping, Optional, Protocol
+from typing import Collection, Dict, List, Mapping, Optional, Protocol
 from pydantic import Field, field_validator
 from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.data.secrets import SECRET_KIND, Secret
@@ -49,7 +50,18 @@ class EnvironmentSecrets:
 
     The flag is read at every lookup. Its module is imported lazily, so
     building a catalogue does not freeze the process configuration.
+
+    Args:
+        allowed_names: Exact environment variable names the host exposes.
+            The empty default denies every lookup.
     """
+
+    def __init__(self, *, allowed_names: Collection[str] = ()) -> None:
+        if isinstance(allowed_names, str) or not all(
+            isinstance(name, str) for name in allowed_names
+        ):
+            raise TypeError("allowed_names must be a collection of strings")
+        self._allowed_names = frozenset(allowed_names)
 
     def lookup(self, name: str) -> Optional[str]:
         """Return the environment variable ``name``.
@@ -61,7 +73,7 @@ class EnvironmentSecrets:
             Its value; ``None`` when it is unset.
 
         Raises:
-            EnvironmentAccessError: When the host disabled environment access.
+            EnvironmentAccessError: When access is disabled or the name is not allowed.
         """
         from roboflow_workflows import environment
 
@@ -72,6 +84,11 @@ class EnvironmentSecrets:
                 "=False). Ask the host to provide a 'secrets' resource instead."
             )
 
+        if name not in self._allowed_names:
+            raise EnvironmentAccessError(
+                f"{BLOCK_TYPE} cannot read {name!r}. Ask the host to allow this "
+                "name in the 'secrets' resource."
+            )
         value = os.environ.get(name)
 
         return value

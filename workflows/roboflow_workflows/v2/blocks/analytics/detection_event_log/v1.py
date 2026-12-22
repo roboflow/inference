@@ -62,7 +62,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from pydantic import Field, StrictFloat, StrictInt
 from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.query.detections import boxes_of
-from roboflow_workflows.v2.blocks.tracking.byte_tracker.v3 import TrackerCapacityError
+from roboflow_workflows.v2.blocks.tracking.base import TrackerCapacityError
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
 from roboflow_workflows.v2.data.kinds import DICTIONARY_KIND, FLOAT_KIND, INTEGER_KIND
@@ -73,7 +73,7 @@ from roboflow_workflows.v2.data.predictions import (
     OBJECT_DETECTION_PREDICTION_KIND,
     RLE_INSTANCE_SEGMENTATION_PREDICTION_KIND,
 )
-from roboflow_workflows.v2.engine import NoExecutionContextError
+from roboflow_workflows.v2.engine import NoExecutionContextError, get_execution_context
 from roboflow_workflows.v2.engine.declaration import Block, BlockParams, Output, Ref
 
 
@@ -289,25 +289,34 @@ class DetectionEventLogBlock(Block):
             event.last_seen_relative = relative
             event.frame_count += 1
 
-        logged = {
-            str(event.tracker_id): asdict(event)
-            for event in log.events.values()
-            if event.frame_count >= frame_threshold
-        }
-        pending = {
-            str(event.tracker_id): asdict(event)
-            for event in log.events.values()
-            if event.frame_count < frame_threshold
-        }
-        result = {
-            "event_log": {"logged": logged, "pending": pending},
-            "detections": predictions,
-            "total_logged": len(logged),
-            "total_pending": len(pending),
-            "complete_events": {
+        try:
+            get_execution_context()
+        except NoExecutionContextError:
+            wanted = set(self.outputs)
+        else:
+            wanted = {name for name in self.outputs if self.wants(name)}
+
+        result = {"detections": predictions}
+        count_events = bool(wanted.intersection({"total_logged", "total_pending"}))
+        if "event_log" in wanted:
+            logged = {}
+            pending = {}
+            for event in log.events.values():
+                group = logged if event.frame_count >= frame_threshold else pending
+                group[str(event.tracker_id)] = asdict(event)
+            result["event_log"] = {"logged": logged, "pending": pending}
+            total = len(logged)
+        elif count_events:
+            total = sum(
+                event.frame_count >= frame_threshold for event in log.events.values()
+            )
+        if count_events:
+            result["total_logged"] = total
+            result["total_pending"] = len(log.events) - total
+        if "complete_events" in wanted:
+            result["complete_events"] = {
                 str(event.tracker_id): asdict(event) for event in complete
-            },
-        }
+            }
 
         return result
 

@@ -33,19 +33,19 @@ import json
 import uuid
 from dataclasses import dataclass
 from functools import partial
-from typing import Annotated, Any, Dict, List, Literal, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple
 import httpx
 import requests
 from pydantic import (
     Field,
     StrictBool,
-    StrictFloat,
     StrictInt,
     StrictStr,
-    field_validator,
     model_validator,
 )
 from roboflow_workflows.v2.blocks.models.vision_language_models.chat import (
+    retired_model_metadata,
+    OptionalTemperature,
     DEFAULT_MANAGED_KEY,
     TASK_METADATA,
     WORK_OPERATIONS,
@@ -76,7 +76,6 @@ from roboflow_workflows.v2.data.batch import Batch
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
 from roboflow_workflows.v2.data.kinds import (
     BOOLEAN_KIND,
-    FLOAT_KIND,
     LIST_OF_VALUES_KIND,
     STRING_KIND,
 )
@@ -125,9 +124,15 @@ class GeminiModel:
     thinking_levels: Tuple[str, ...]
     native_code_execution: bool
 
+_GEMINI_4_LEVELS = ("low", "medium", "high", "xhigh", "max")
+
 _NO_MINIMAL = ("low", "medium", "high")
 
 GEMINI_MODELS: Dict[str, GeminiModel] = {
+    "gemini-4-hydrogen": GeminiModel("Gemini 4 Hydrogen", _GEMINI_4_LEVELS, False),
+    "gemini-4-carbon": GeminiModel("Gemini 4 Carbon", _GEMINI_4_LEVELS, False),
+    "gemini-4-neon": GeminiModel("Gemini 4 Neon", _GEMINI_4_LEVELS, False),
+    "gemini-4-argon": GeminiModel("Gemini 4 Argon", ("low", "high"), False),
     "gemini-3.8-flash": GeminiModel("Gemini 3.8 Flash", _NO_MINIMAL, True),
     "gemini-3.7-flash": GeminiModel("Gemini 3.7 Flash", _NO_MINIMAL, True),
     "gemini-3.6-flash": GeminiModel("Gemini 3.6 Flash", THINKING_LEVELS, True),
@@ -151,11 +156,10 @@ MODEL_ALIASES = {
     "gemini-2.5-pro-preview-03-25": "gemini-2.5-pro",
 }
 
-GeminiModelId = Literal[tuple(GEMINI_MODELS)]
+GeminiModelId = Literal[(*GEMINI_MODELS, *MODEL_ALIASES)]
 
-ThinkingLevel = Literal[THINKING_LEVELS]
+ThinkingLevel = Literal[("minimal", *_GEMINI_4_LEVELS)]
 
-GeminiTemperature = Annotated[StrictFloat, Field(ge=0.0, le=2.0)]
 
 GEMINI_TASKS = (
     "unconstrained",
@@ -521,6 +525,7 @@ class GoogleGeminiBlock(Block):
             **{task: TASK_METADATA[task] for task in GEMINI_TASKS},
             DETECTION_TASK: DETECTION_TASK_METADATA,
         },
+        "retired_models": retired_model_metadata(MODEL_ALIASES),
         "model_version_metadata": {
             model_id: {
                 "name": model.name,
@@ -597,12 +602,10 @@ class GoogleGeminiBlock(Block):
                 examples=["low", "$inputs.thinking_level"],
             )
         )
-        temperature: Optional[GeminiTemperature] | Ref(FLOAT_KIND, allow_none=True) = (
-            Field(
-                default=None,
-                description="Sampling temperature; sent only to models without thinking levels.",
-                examples=[0.4],
-            )
+        temperature: OptionalTemperature = Field(
+            default=None,
+            description="Sampling temperature; sent only to models without thinking levels.",
+            examples=[0.4],
         )
         max_tokens: Optional[StrictInt] = Field(
             default=None,
@@ -624,15 +627,6 @@ class GoogleGeminiBlock(Block):
             examples=[4],
         )
 
-        @field_validator("model_version", mode="before")
-        @classmethod
-        def _renamed_model(cls, value: Any) -> Any:
-            renamed = (
-                MODEL_ALIASES.get(value, value) if isinstance(value, str) else value
-            )
-
-            return renamed
-
         @model_validator(mode="after")
         def _fields_consistent(self) -> "GoogleGeminiBlock.Params":
             check_task_fields(
@@ -641,7 +635,10 @@ class GoogleGeminiBlock(Block):
                 classes=self.classes,
                 output_structure=self.output_structure,
             )
-            check_thinking_level(self.model_version, self.thinking_level)
+            check_thinking_level(
+                MODEL_ALIASES.get(self.model_version, self.model_version),
+                self.thinking_level,
+            )
 
             return self
 
@@ -656,7 +653,13 @@ class GoogleGeminiBlock(Block):
         self._platform_client = platform_client
         self._roboflow_api_key = api_key
         self._base_url = gemini_base_url.rstrip("/")
+        self._owns_http_client = gemini_http_client is None
         self._http_client = gemini_http_client or httpx.Client()
+
+    def close(self) -> None:
+        """Release only the HTTP client created by this block."""
+        if self._owns_http_client:
+            self._http_client.close()
 
     @classmethod
     def describe_outputs(cls, params: BlockParams) -> Dict[str, Output]:
@@ -675,7 +678,9 @@ class GoogleGeminiBlock(Block):
         """Report the Gemini model the step calls."""
         resources = [
             third_party_model(
-                params.model_version, provider="google", resource="gemini_http_client"
+                MODEL_ALIASES.get(params.model_version, params.model_version),
+                provider="google",
+                resource="gemini_http_client",
             )
         ]
 
@@ -742,6 +747,7 @@ class GoogleGeminiBlock(Block):
             raise ValueError(
                 f"max_concurrent_requests must be at least 1, got {max_concurrent_requests}"
             )
+        model_version = MODEL_ALIASES.get(model_version, model_version)
         task_prompt = gemini_prompt(
             task_type,
             prompt=prompt,
@@ -762,6 +768,13 @@ class GoogleGeminiBlock(Block):
         code_execution = bool(
             google_code_execution and model is not None and model.native_code_execution
         )
+        keys = reveal_keys(api_key, roboflow_api_key=self._roboflow_api_key)
+        if keys.managed and not keys.roboflow_key:
+            raise ValueError(
+                "Roboflow API key is required when using a Roboflow-managed Gemini "
+                "API key; the host must provide the 'api_key' resource."
+            )
+
         gemini_requests = [
             gemini_request(
                 task_prompt,
@@ -772,13 +785,6 @@ class GoogleGeminiBlock(Block):
             )
             for image in images
         ]
-
-        keys = reveal_keys(api_key, roboflow_api_key=self._roboflow_api_key)
-        if keys.managed and not keys.roboflow_key:
-            raise ValueError(
-                "Roboflow API key is required when using a Roboflow-managed Gemini "
-                "API key; the host must provide the 'api_key' resource."
-            )
 
         calls = [
             partial(self._ask, keys, request, model_version)

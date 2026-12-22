@@ -592,7 +592,7 @@ def _pinned_moondream_functions():
     package = Path(inference_models.__file__).parent
     source = package / "models/moondream2/moondream2_hf.py"
     assert hashlib.sha256(source.read_bytes()).hexdigest() == (
-        "ef456eba40bd8de8ce32e142dc19142f507d614549b81273da3b6542572e5dc5"
+        "ba659a7179afddf9488c31cfe81db718991d62105636bbf975c168cc72dfc6aa"
     )
     tree = ast.parse(source.read_text())
     postprocess = next(

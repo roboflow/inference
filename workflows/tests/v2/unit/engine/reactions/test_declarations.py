@@ -578,3 +578,20 @@ def test_plain_sessions_have_no_reaction_observer() -> None:
 
     assert session.reaction_observer is None
     assert dict(session.handler_sessions) == {}
+
+
+@pytest.mark.parametrize("validator", [lambda value: value["x"] > 0, lambda value: 1])
+def test_bad_event_validator_is_a_field_rejection_and_allows_other_kinds(validator):
+    kind = Kind(name="invalid_check", validate=validator)
+
+    with pytest.raises(EventPayloadError, match="field 'score'") as raised:
+        Event({"score": kind}).check_payload("sample", {"score": 5})
+
+    assert raised.value.event == "sample"
+    Event({"score": [kind, INTEGER_KIND]}).check_payload("sample", {"score": 5})
+
+
+def test_none_event_values_still_require_a_matching_kind():
+    with pytest.raises(EventPayloadError):
+        Event({"count": INTEGER_KIND}).check_payload("sample", {"count": None})
+    Event({"count": []}).check_payload("sample", {"count": None})

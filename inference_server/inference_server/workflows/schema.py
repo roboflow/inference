@@ -307,16 +307,22 @@ def definition_schema(catalogue: dict) -> dict:
         "outputs",
     )
     steps = _components(catalogue["blocks"], defs=defs, category="Block")
+    if catalogue.get("deployment", {}).get("nested_workflows", True):
+        steps.append(_ref("Nested"))
+    else:
+        del defs["Nested"]
     sources = _components(catalogue["sources"], defs=defs, category="Source")
     operators = _components(catalogue["operators"], defs=defs, category="Operator")
     shared = {
         "version": {"const": definition.SUPPORTED_VERSION},
         "inputs": _array(_ref("Input")),
-        "steps": _array({"oneOf": [*steps, _ref("Nested")]}),
+        "steps": _array({"oneOf": steps} if steps else False),
         "outputs": {"anyOf": [flat, _array(_ref("OutputGroup"), minItems=1)]},
         "dynamic_blocks_definitions": _array(False),
         **_reactions(segment),
     }
+    if not sources:
+        shared["state_machines"] = _array(False)
     embedded = {**shared, "steps": {**shared["steps"], "minItems": 1}, "outputs": flat}
     embedded.pop("signals")
     defs["Embedded"] = _object(embedded, "version", "steps")

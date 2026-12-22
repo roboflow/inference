@@ -1,8 +1,8 @@
 """SORT from the ``trackers`` package, with one tracker per video source.
 
 This is the V1 ``roboflow_core/trackers_sort@v1`` capability. The V1
-``detections`` input is ``predictions`` here. Unlike V1, a source without a
-finite positive ``video_metadata.fps`` needs ``frame_rate``; V1 assumed 30.
+``detections`` input is ``predictions`` here. Sources without a usable
+nominal frame rate default to 30 fps.
 
 Shared source, cache, capacity and frame-rate policies live in ``base``::
 
@@ -120,10 +120,9 @@ class SORTTrackerBlock(Block):
             allow_inf_nan=False,
             description=(
                 "Nominal source fps that scales lost_track_buffer, for every "
-                "source. Null uses video_metadata.fps and fails when a source "
-                "does not report a finite positive fps (e.g. live RTSP); V1 "
-                "assumed 30. Not the processing rate; dropped frames do not "
-                "age tracks."
+                "source. Null uses video_metadata.fps, falling back to 30 fps "
+                "when the source reports no usable rate. Dropped frames do "
+                "not age tracks."
             ),
             examples=[None, 30.0],
         )
@@ -232,8 +231,7 @@ class SORTTrackerBlock(Block):
         Raises:
             ValueError: When the image has no video identifier, when a
                 keypoint prediction has no boxes, when ``frame_rate`` is not a
-                finite positive number, or when it is None and
-                ``video_metadata.fps`` is not one.
+                finite positive number and is not None.
             TrackerCapacityError: When this is the first frame of a source and
                 ``max_sources`` sources already have trackers.
         """

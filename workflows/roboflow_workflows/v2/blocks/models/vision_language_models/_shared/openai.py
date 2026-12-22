@@ -42,7 +42,6 @@ import json
 import re
 from copy import deepcopy
 from typing import Any, Dict, List, NamedTuple, Optional, Tuple, Union
-from openai import DefaultHttpxClient, OpenAI
 from pydantic import StrictBool, StrictFloat, StrictInt, StrictStr
 from roboflow_workflows.v2.blocks.models.vision_language_models.chat import (
     ChatAnswer,
@@ -111,6 +110,18 @@ _GPT5_2_LEVELS = ("none", "low", "medium", "high", "xhigh")
 _GPT5_LEVELS = ("minimal", "low", "medium", "high")
 
 OPENAI_MODELS: Dict[str, OpenAIModel] = {
+    "gpt-6.2-astra": OpenAIModel(
+        "GPT-6.2 Astra", _FRONTIER_LEVELS[1:], STRUCTURED_ABSOLUTE_STYLE
+    ),
+    "gpt-6.2-sol": OpenAIModel(
+        "GPT-6.2 Sol", _FRONTIER_LEVELS[1:], STRUCTURED_ABSOLUTE_STYLE
+    ),
+    "gpt-6.1-terra": OpenAIModel(
+        "GPT-6.1 Terra", _FRONTIER_LEVELS, STRUCTURED_ABSOLUTE_STYLE
+    ),
+    "gpt-6.1-sol": OpenAIModel(
+        "GPT-6.1 Sol", _FRONTIER_LEVELS[1:], STRUCTURED_ABSOLUTE_STYLE
+    ),
     "gpt-6-astra": OpenAIModel(
         "GPT-6 Astra",
         ("low", "medium", "high", "xhigh", "max"),

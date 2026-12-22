@@ -541,3 +541,14 @@ def test_params_reject_empty_receivers_and_unknown_operation_keys() -> None:
                 },
             }
         )
+
+
+def test_missing_managed_client_fails_before_queueing() -> None:
+    with BackgroundEffects() as effects:
+        block = EmailNotificationBlock(sink_effects=effects)
+        result = _send(
+            block, email_provider="Roboflow Managed API Key", fire_and_forget=True
+        )
+        assert result["error_status"]
+        assert "platform_client" in result["message"]
+        assert effects.stats().submitted == 0

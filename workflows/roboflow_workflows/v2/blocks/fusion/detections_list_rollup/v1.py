@@ -550,7 +550,7 @@ def _gather_rows(
 
     boxes = [_boxes_of(child) for child in moved]
     dense_masks, rle_masks = (
-        _mask_payloads(boxes, rle_storage=rle_storage)
+        _mask_payloads(moved, rle_storage=rle_storage)
         if family == MASKS
         else (None, None)
     )

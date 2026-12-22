@@ -185,6 +185,12 @@ class _IndexedSession:
         self.inputs_per_frame = {}
         self.obj_ids = []
         self.conditioned = set()
+        self.output_dict_per_obj = {}
+        self.frames_tracked_per_obj = {}
+
+    @property
+    def num_frames(self):
+        return len(self.processed_frames or {})
 
     def add_new_frame(self, pixel_values, frame_idx=None):
         # modeling_sam2_video.py:299-311: a streamed frame takes the next local index.
@@ -231,6 +237,7 @@ class _IndexedProcessor:
 
 class _IndexedModel:
     def __init__(self):
+        self.config = SimpleNamespace(num_maskmem=7, max_object_pointers_in_encoder=16)
         self.fail = False
 
     def __call__(self, inference_session, frame, reverse):

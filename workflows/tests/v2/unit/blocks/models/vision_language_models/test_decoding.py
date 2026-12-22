@@ -16,6 +16,7 @@ from roboflow_workflows.v2.blocks.models.vision_language_models.decoding import 
     anthropic_upload_size,
     build_instance_segmentation_prompt,
     build_object_detection_prompt,
+    checked_classes,
     decode_classification,
     decode_instance_segmentations,
     decode_object_detections,
@@ -237,11 +238,17 @@ def test_classification_of_a_crop_records_the_detection_row() -> None:
 
 @pytest.mark.parametrize(
     "classes, message",
-    [("dog", "list of strings"), (["dog", 1], "strings"), (["a", "a"], "repeat")],
+    [("dog", "list of strings"), (["dog", 1], "strings")],
 )
 def test_invalid_classes_are_a_call_error(classes, message) -> None:
     with pytest.raises(ValueError, match=message):
         decode_classification("{}", image=_image(), classes=classes)
+
+
+def test_repeated_classes_merge_into_one_id_as_in_v1() -> None:
+    # blocks-models-vlm-4: V1 kept list(dict.fromkeys(output_classes)).
+    assert checked_classes(["car", "bus", "car"]) == ["car", "bus"]
+    assert checked_classes(("a", "a")) == ["a"]
 
 
 # --- detection ---------------------------------------------------------------------
@@ -415,7 +422,7 @@ def test_detection_wrapper_and_single_entry_shapes_are_read() -> None:
         ("xyxy_cm", {}, "Unknown detection box format"),
         ("xyxy_absolute", {}, "upload_size_wh"),
         ("xyxy_absolute", {"upload_size_wh": (0, 10)}, "upload_size_wh"),
-        ("xyxy_0_1000", {"classes": ["a", "a"]}, "repeat"),
+        ("xyxy_0_1000", {"classes": ["a", 1]}, "strings"),
     ],
 )
 def test_wrong_detection_calls_raise(box_format, kwargs, message) -> None:
@@ -662,3 +669,22 @@ def test_vlm_prediction_outputs_type_predictions_by_task(task_type, kind_names) 
     assert outputs["predictions"].kind_names == kind_names
     assert outputs["error_status"].kind_names == ("boolean",)
     assert {output.source for output in outputs.values()} == {"image"}
+
+
+def test_prose_wrapped_json_uses_outer_container():
+    answer = 'My output: {"class_name":"cat","choices":["cat","dog"]}.'
+
+    assert extract_json(answer) == (
+        False,
+        {"class_name": "cat", "choices": ["cat", "dog"]},
+    )
+
+
+@pytest.mark.parametrize("box_format", ["xyxy_absolute", "yxyx_0_1000"])
+def test_fallback_rejects_pixel_coordinates_and_hides_bad_entry(box_format, caplog):
+    answer = [
+        {"x_min": 20, "y_min": 30, "x_max": 50, "y_max": 70, "label": "private text"}
+    ]
+
+    assert _detect(answer, box_format, upload_size_wh=(400, 200)) == (True, None)
+    assert "private text" not in caplog.text

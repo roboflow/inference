@@ -17,6 +17,12 @@ import pytest
 import torch
 from roboflow_workflows.v2.blocks.formatters.json_parser.v1 import JsonParserBlock
 from roboflow_workflows.v2.blocks.geometry.detection_offset.v1 import DetectionOffsetBlock
+from roboflow_workflows.v2.blocks.models.vision_language_models.anthropic_claude.v5 import (
+    AnthropicClaudeBlock,
+)
+from roboflow_workflows.v2.blocks.models.vision_language_models.google_gemini.v6 import (
+    GoogleGeminiBlock,
+)
 from roboflow_workflows.v2.blocks.models.vision_language_models.open_ai.v7 import (
     OpenAIBlock,
 )
@@ -31,7 +37,10 @@ from roboflow_workflows.v2.data.language import LANGUAGE_MODEL_OUTPUT_KIND
 from roboflow_workflows.v2.data.secrets import SECRET_KIND
 from roboflow_workflows.v2.engine.catalogue import Catalogue
 from roboflow_workflows.v2.engine.compilation import compile_workflow
-from roboflow_workflows.v2.engine.errors import StepExecutionError
+from roboflow_workflows.v2.engine.errors import (
+    ResolvedParameterError,
+    StepExecutionError,
+)
 from roboflow_workflows.v2.engine.introspection import discover_workload
 
 from tests.v2.support.compilation.fixture_blocks import Gate
@@ -405,3 +414,102 @@ def test_compiled_temperature_selectors_validate_resolved_values_before_requests
             session.run(values)
         assert isinstance(caught.value.__cause__, ValueError)
         assert server.requests == []
+
+
+@pytest.mark.parametrize(
+    "block_type,resource,field,value",
+    [
+        (
+            "roboflow_core/anthropic_claude@v5",
+            "anthropic_http_client",
+            "temperature",
+            1.5,
+        ),
+        ("roboflow_core/google_gemini@v6", "gemini_http_client", "temperature", 2.5),
+        (
+            "roboflow_core/anthropic_claude@v5",
+            "anthropic_http_client",
+            "max_image_size",
+            0,
+        ),
+    ],
+)
+def test_claude_and_gemini_selector_limits_fail_before_requests(
+    block_type, resource, field, value
+):
+    catalogue = Catalogue(
+        [AnthropicClaudeBlock, GoogleGeminiBlock],
+        kinds=[SECRET_KIND, LANGUAGE_MODEL_OUTPUT_KIND],
+    )
+    kind = "float" if isinstance(value, float) else "integer"
+    definition = {
+        "version": "2.0",
+        "inputs": [
+            IMAGE_INPUT,
+            {"type": "WorkflowParameter", "name": "value", "kind": [kind]},
+        ],
+        "steps": [
+            {
+                "type": block_type,
+                "name": "chat",
+                "images": "$inputs.image",
+                "prompt": "hi",
+                "api_key": OPENAI_KEY,
+                field: "$inputs.value",
+            }
+        ],
+        "outputs": [_output("answer", "$steps.chat.output")],
+    }
+    plan = compile_workflow(definition, catalogue=catalogue)
+    server = FakeChatServer(lambda path, request: (500, error_body("unused")))
+    session = plan.create_session(resources={resource: server.http_client()})
+
+    with pytest.raises(StepExecutionError, match=field) as caught:
+        session.run({"image": [_image(8, 8)], "value": value})
+
+    assert isinstance(caught.value.__cause__, ResolvedParameterError)
+    assert server.requests == []
+
+
+def test_all_vendor_key_parameters_are_private_in_the_catalogue():
+    from roboflow_workflows.v2.blocks.models.vision_language_models import BLOCKS
+    from roboflow_workflows.v2.engine.introspection import describe_catalogue
+
+    entries = describe_catalogue(Catalogue(BLOCKS))["blocks"]
+    assert entries
+    for entry in entries:
+        assert entry["params_schema"]["properties"]["api_key"]["private"] is True
+
+
+def test_selector_fed_gemini_alias_uses_the_same_replacement_as_a_literal():
+    definition = {
+        "version": "2.0",
+        "inputs": [
+            IMAGE_INPUT,
+            {"type": "WorkflowParameter", "name": "model", "kind": ["string"]},
+        ],
+        "steps": [
+            {
+                "type": GoogleGeminiBlock.type,
+                "name": "ask",
+                "model_version": "$inputs.model",
+                "images": "$inputs.image",
+                "task_type": "ocr",
+            }
+        ],
+        "outputs": [_output("answer", "$steps.ask.output")],
+    }
+    plan = compile_workflow(definition, catalogue=Catalogue([GoogleGeminiBlock]))
+    platform = FakePlatformClient(
+        lambda *args: {"candidates": [{"content": {"parts": [{"text": "read"}]}}]}
+    )
+
+    with plan.create_session(
+        resources={"platform_client": platform, "api_key": ROBOFLOW_KEY}
+    ) as session:
+        result = session.run(
+            {"image": [_image(8, 8)], "model": "gemini-2.5-pro-preview-06-05"}
+        )
+
+    assert result.rows()[0]["answer"] == "read"
+    assert platform.posts[0]["payload"]["model"] == "gemini-2.5-pro"

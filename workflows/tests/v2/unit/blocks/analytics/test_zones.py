@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 import torch
 from roboflow_workflows.v2.blocks.analytics import zones
+from roboflow_workflows.v2.data.errors import ContractError
 
 DEVICES = [
     pytest.param("cpu", id="cpu"),
@@ -231,3 +232,9 @@ def test_points_in_mask_stays_on_the_points_device(device):
 
     assert inside.device.type == device
     assert inside.cpu().tolist() == [True, False]
+
+
+@pytest.mark.parametrize("vertex", [(65536, 1), (-65537, 1), (8192, 8192)])
+def test_polygon_mask_rejects_excessive_coordinates_before_allocating(vertex):
+    with pytest.raises(ContractError, match="polygon mask"):
+        zones.polygon_mask(((0, 0), (1, 0), vertex))

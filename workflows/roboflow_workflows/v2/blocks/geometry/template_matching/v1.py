@@ -39,6 +39,9 @@ from inference_models.models.base.object_detection import Detections
 
 
 CLASS_NAME = "template_match"
+# NMS creates several pairwise matrices. Bound these before making boxes.
+MAX_NMS_CANDIDATES = 2048
+MAX_MATCHES = 262_144
 
 class TemplateMatchingBlock(Block):
     """Detect every place where ``template`` appears in ``image``.
@@ -103,7 +106,8 @@ class TemplateMatchingBlock(Block):
             ``predictions`` and ``number_of_matches``.
 
         Raises:
-            ContractError: When the template is larger than the image.
+            ContractError: When the template exceeds the image or the match
+                count exceeds 2048 before NMS or 262144 without NMS.
         """
         template_height, template_width = template.size_hw
         if template_height > image.height or template_width > image.width:
@@ -115,7 +119,15 @@ class TemplateMatchingBlock(Block):
         scores = cv2.matchTemplate(
             host_gray(image), host_gray(template), cv2.TM_CCOEFF_NORMED
         )
-        ys, xs = np.nonzero(scores >= matching_threshold)
+        matches = scores >= matching_threshold
+        count = np.count_nonzero(matches)
+        limit = MAX_NMS_CANDIDATES if apply_nms else MAX_MATCHES
+        if count > limit:
+            raise ContractError(
+                f"{self.type}: {count} matches exceed the limit of {limit} "
+                f"with apply_nms={apply_nms}. Increase matching_threshold."
+            )
+        ys, xs = np.nonzero(matches)
         corners = torch.from_numpy(np.stack([xs, ys], axis=1)).to(torch.float32)
         size = torch.tensor([template_width, template_height], dtype=torch.float32)
         detections = with_row_identity(

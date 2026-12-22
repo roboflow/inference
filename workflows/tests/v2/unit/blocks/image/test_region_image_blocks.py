@@ -295,12 +295,35 @@ def test_dynamic_crop_skips_unused_rows_but_keeps_crop_slots(monkeypatch):
     predictions = detections_on(source, [[1, 1, 5, 5], [200, 0, 210, 10]])
     monkeypatch.setattr(crop, "get_execution_context", lambda: object())
     monkeypatch.setattr(DynamicCropBlock, "wants", lambda self, key: False)
-    monkeypatch.setattr(crop, "select_predictions", lambda *a, **kw: pytest.fail("unused row"))
+    monkeypatch.setattr(
+        crop, "PredictionRowViews", lambda *a, **kw: pytest.fail("unused row")
+    )
     result = crop_rows(source, predictions)
 
     assert set(result) == {"crops"}
     assert result["crops"][0].size_hw == (4, 4)
     assert result["crops"][1] is None
+
+
+def test_dynamic_crop_validates_the_full_batch_once(monkeypatch):
+    from roboflow_workflows.v2.data import prediction_ops
+
+    source = image()
+    predictions = with_row_identity(detections_on(source, [[0, 0, 2, 2]] * 32))
+    original = prediction_ops.validated_row_count
+    checks = []
+
+    def count_validation(payload):
+        if payload is predictions:
+            checks.append(payload)
+        return original(payload)
+
+    monkeypatch.setattr(prediction_ops, "validated_row_count", count_validation)
+    rows = crop_rows(source, predictions)["predictions"]
+
+    assert len(checks) == 1
+    assert [row_record(row).host_ids() for row in rows] == [[i] for i in range(32)]
+    assert [row.bboxes_metadata[0]["row"] for row in rows] == list(range(32))
 
 
 def test_dynamic_crop_without_rows_returns_empty_batches():
@@ -325,6 +348,30 @@ def test_dynamic_crop_moves_keypoints_with_their_row():
 
     assert rows[1][0].xy.tolist() == [[[5.0, 7.0]]]
     assert rows[1][1].xyxy.tolist() == [[0.0, 0.0, 10.0, 10.0]]
+
+
+@pytest.mark.parametrize("encoding", ["dense", "rle"])
+@pytest.mark.parametrize("opacity", [0.0, 0.5])
+def test_dynamic_crop_preserves_mask_pixels_in_crop_coordinates(encoding, opacity):
+    from roboflow_workflows.v2.data.rle import decode_rle_masks
+
+    source = image(10, 10)
+    dense = torch.zeros((1, 10, 10), dtype=torch.bool)
+    dense[0, 3:6, 2:4] = True
+    mask = dense
+    if encoding == "rle":
+        mask = InstancesRLEMasks.from_coco_rle_masks(
+            image_size=(10, 10), masks=[torch_mask_to_coco_rle(dense[0])]
+        )
+    predictions = detections_on(source, [[1, 2, 5, 7]], mask=mask)
+
+    row = crop_rows(source, predictions, mask_opacity=opacity)["predictions"][0]
+
+    assert isinstance(row, InstanceDetections)
+    actual = row.mask
+    if isinstance(actual, InstancesRLEMasks):
+        actual = torch.from_numpy(decode_rle_masks(actual))
+    assert torch.equal(actual, dense[:, 2:7, 1:5])
 
 
 @pytest.mark.parametrize("encoding", ["dense", "rle"])

@@ -221,11 +221,10 @@ def test_processing_reset_replaces_every_tracker():
     assert _names(rows[2]["sort_already_seen_instances"]) == ""
 
 
-def test_source_without_fps_fails_the_step():
+def test_source_without_fps_still_tracks():
     session = _plan(_definition(steps=("ocsort",))).create_session()
     try:
-        with pytest.raises(StepExecutionError, match="fps"):
-            session.run({"image": [_image(fps=None)], "predictions": [_predictions(0)]})
+        session.run({"image": [_image(fps=None)], "predictions": [_predictions(0)]})
     finally:
         session.close()
 

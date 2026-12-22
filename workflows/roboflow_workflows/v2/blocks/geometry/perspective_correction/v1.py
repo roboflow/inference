@@ -57,6 +57,10 @@ from roboflow_workflows.execution_engine.constants import (
     KEYPOINTS_XY_KEY_IN_SV_DETECTIONS,
 )
 from roboflow_workflows.v2.blocks import workload as work
+from roboflow_workflows.v2.blocks.geometry._mask_counts import (
+    mask_pixel_counts as _pixel_counts,
+)
+from roboflow_workflows.v2.data._raster_budget import check_image_size, check_mask_size
 from roboflow_workflows.v2.blocks.geometry._rows import without_host_mirrors
 from roboflow_workflows.v2.blocks.image._resample import (
     compute_dtype,
@@ -131,8 +135,6 @@ DEGENERATE_DETERMINANT = 1e-12
 
 MIN_RECT_SIDE = 2
 
-COUNT_BLOCK = 255
-
 Vertex = np.ndarray
 
 @dataclass(frozen=True)
@@ -165,7 +167,7 @@ class PerspectiveCorrectionBlock(Block):
             source="predictions",
             description=(
                 "The prediction in top-down rectangle pixels; rows, classes and "
-                "row metadata kept. None without predictions."
+                "row metadata kept. To draw them, set warp_image to true and use warped_image. None without predictions."
             ),
         ),
         "warped_image": Output(
@@ -173,7 +175,7 @@ class PerspectiveCorrectionBlock(Block):
             source="images",
             description=(
                 "The top-down view when warp_image is true (a new root frame); "
-                "otherwise the input image."
+                "otherwise the input image. Set warp_image to true to draw corrected predictions."
             ),
         ),
         "extended_transformed_rect_width": Output(
@@ -405,6 +407,7 @@ def top_down_plane(
             f"{MIN_RECT_SIDE} pixels, got transformed_rect_width={width} and "
             f"transformed_rect_height={height}"
         )
+    check_image_size(height, width, name="Perspective Correction")
     ordered = _start_from_bottom_left(_sort_clockwise(polygon))
     extended_width, extended_height = 0.0, 0.0
     if anchor and detections is not None and len(detections.xyxy) > 0:
@@ -415,6 +418,7 @@ def top_down_plane(
 
     plane_width = width + int(round(extended_width))
     plane_height = height + int(round(extended_height))
+    check_image_size(plane_height, plane_width, name="Extended perspective plane")
     destination = np.array(
         [
             [0, plane_height - 1],
@@ -446,6 +450,15 @@ def warp_pixels(pixels: torch.Tensor, *, plane: TopDownPlane) -> torch.Tensor:
     Returns:
         ``(C, H', W')`` uint8 image; pixels mapping outside the input are 0.
     """
+    if pixels.device.type == "cpu" and pixels.shape[0] in (1, 3, 4):
+        # Use the V1 CPU kernel directly, avoiding full-frame coordinate grids.
+        raster = cv2.warpPerspective(
+            pixels.permute(1, 2, 0).numpy(), plane.matrix, (plane.width, plane.height)
+        )
+        if raster.ndim == 2:
+            raster = raster[:, :, None]
+        return torch.from_numpy(raster).permute(2, 0, 1).contiguous()
+
     source_x, source_y = _source_grid(plane, device=pixels.device)
     warped = remap_bilinear(pixels, source_x=source_x, source_y=source_y)
 
@@ -590,21 +603,6 @@ def _mask_centroids(detections: Any) -> np.ndarray:
     centroids = torch.stack((x, y), dim=1).cpu().numpy().astype(int)
 
     return centroids
-
-def _pixel_counts(masks: torch.Tensor, *, dim: int) -> torch.Tensor:
-    # A torch sum casts its whole input to the result type first, so summing
-    # (N, H, W) bool masks as int64 allocates 8 bytes per pixel. Summing a block
-    # of at most 255 pixels as uint8 casts only that block, at 1 byte per pixel.
-    # The cast turns every true value into 1, even when its stored byte is not
-    # 1, so the uint8 sum cannot overflow. The partial sums are added as int64.
-    length = masks.shape[dim]
-    shape = masks.shape[:dim] + masks.shape[dim + 1 :]
-    counts = torch.zeros(shape, dtype=torch.int64, device=masks.device)
-    for start in range(0, length, COUNT_BLOCK):
-        block = masks.narrow(dim, start, min(COUNT_BLOCK, length - start))
-        counts += block.sum(dim=dim, dtype=torch.uint8)
-
-    return counts
 
 def _extend_polygon(
     polygon: np.ndarray, *, points: List[List[Tuple[Tuple[float, float], ...]]]
@@ -773,6 +771,9 @@ def _correct_detections(
         "bboxes_metadata": _corrected_rows(detections.bboxes_metadata, plane=plane),
     }
     if isinstance(detections, InstanceDetections):
+        check_mask_size(
+            (plane.height, plane.width), name="Perspective masks", rows=len(xyxy)
+        )
         dense = _warp_masks(_dense_masks(detections), plane=plane)
         has_pixels = dense.flatten(1).any(dim=1).to(boxes.device)
         boxes = torch.where(

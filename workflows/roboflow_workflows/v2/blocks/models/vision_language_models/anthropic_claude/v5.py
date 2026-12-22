@@ -42,7 +42,7 @@ import re
 import uuid
 from dataclasses import dataclass
 from functools import partial
-from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple
+from typing import Any, Dict, List, Literal, Optional, Tuple
 import cv2
 import httpx
 import numpy as np
@@ -52,12 +52,14 @@ from anthropic import NOT_GIVEN, Anthropic, DefaultHttpxClient
 from pydantic import (
     Field,
     StrictBool,
-    StrictFloat,
     StrictInt,
     StrictStr,
     model_validator,
 )
 from roboflow_workflows.v2.blocks.models.vision_language_models.chat import (
+    retired_model_metadata,
+    ClaudeTemperature,
+    DIRECT_TIMEOUT_SECONDS,
     DEFAULT_MANAGED_KEY,
     TASK_METADATA,
     WORK_OPERATIONS,
@@ -89,7 +91,6 @@ from roboflow_workflows.v2.data.batch import Batch
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
 from roboflow_workflows.v2.data.kinds import (
-    FLOAT_KIND,
     INTEGER_KIND,
     LIST_OF_VALUES_KIND,
     STRING_KIND,
@@ -122,7 +123,7 @@ DETECTION_JPEG_FALLBACK_QUALITY = 95
 
 DEFAULT_MAX_IMAGE_SIZE = 1024
 
-DEFAULT_MODEL = "claude-sonnet-4-5"
+DEFAULT_MODEL = "claude-sonnet-5-5"
 
 DEFAULT_MAX_OUTPUT_TOKENS = 64000
 
@@ -141,8 +142,10 @@ class ClaudeModel:
     max_output_tokens: int
 
 CLAUDE_MODELS: Dict[str, ClaudeModel] = {
+    "claude-fable-5-2": ClaudeModel("Claude Fable 5.2", "claude-fable-5-2", 128000),
     "claude-opus-5-5": ClaudeModel("Claude Opus 5.5", "claude-opus-5-5", 128000),
     "claude-sonnet-5-5": ClaudeModel("Claude Sonnet 5.5", "claude-sonnet-5-5", 128000),
+    "claude-haiku-5-5": ClaudeModel("Claude Haiku 5.5", "claude-haiku-5-5", 128000),
     "claude-fable-5-1": ClaudeModel("Claude Fable 5.1", "claude-fable-5-1", 128000),
     "claude-fable-5": ClaudeModel("Claude Fable 5", "claude-fable-5", 128000),
     "claude-opus-5": ClaudeModel("Claude Opus 5", "claude-opus-5", 128000),
@@ -151,9 +154,6 @@ CLAUDE_MODELS: Dict[str, ClaudeModel] = {
     "claude-opus-4-7": ClaudeModel("Claude Opus 4.7", "claude-opus-4-7", 128000),
     "claude-opus-4-6": ClaudeModel("Claude Opus 4.6", "claude-opus-4-6", 128000),
     "claude-sonnet-4-6": ClaudeModel("Claude Sonnet 4.6", "claude-sonnet-4-6", 64000),
-    "claude-sonnet-4-5": ClaudeModel(
-        "Claude Sonnet 4.5", "claude-sonnet-4-5-20250929", 64000
-    ),
     "claude-haiku-4-5": ClaudeModel(
         "Claude Haiku 4.5", "claude-haiku-4-5-20251001", 64000
     ),
@@ -169,11 +169,8 @@ CLAUDE_MODELS: Dict[str, ClaudeModel] = {
     "claude-opus-4": ClaudeModel("Claude Opus 4", "claude-opus-4-20250514", 32000),
 }
 
+RETIRED_MODELS = {"claude-sonnet-4-5": DEFAULT_MODEL}
 ClaudeModelId = Literal[tuple(CLAUDE_MODELS)]
-
-ClaudeTemperature = Annotated[StrictFloat, Field(ge=0.0, le=1.0)]
-
-ImageEdge = Annotated[StrictInt, Field(ge=1)]
 
 MODELS_WITH_LEGACY_CONTROLS = frozenset(
     {
@@ -182,7 +179,6 @@ MODELS_WITH_LEGACY_CONTROLS = frozenset(
         "claude-opus-4-1",
         "claude-opus-4",
         "claude-sonnet-4-6",
-        "claude-sonnet-4-5",
         "claude-sonnet-4",
         "claude-haiku-4-5",
         "claude-3-7-sonnet",
@@ -348,6 +344,11 @@ def claude_options(
     Returns:
         The settings of every request of the run.
     """
+    if model_version in RETIRED_MODELS:
+        raise ValueError(
+            f"Claude model {model_version} was discontinued. "
+            f"Select {RETIRED_MODELS[model_version]} or another supported model."
+        )
     model = CLAUDE_MODELS.get(model_version)
     model_max_output = model.max_output_tokens if model else DEFAULT_MAX_OUTPUT_TOKENS
     legacy = has_legacy_controls(model_version)
@@ -366,8 +367,13 @@ def claude_options(
     thinking = None
     if extended_thinking and legacy:
         budget = thinking_budget_tokens
+        limit = max_tokens if max_tokens is not None else model_max_output
+        if limit <= 1024:
+            raise ValueError("Legacy Claude thinking requires max_tokens above 1024.")
         if budget is None:
-            budget = model_max_output // 2
+            budget = min(model_max_output // 2, limit - 1)
+        if budget >= limit:
+            raise ValueError("thinking_budget_tokens must be below the output limit.")
         thinking = {"type": "enabled", "budget_tokens": budget}
     elif extended_thinking:
         thinking = {"type": "adaptive"}
@@ -410,9 +416,9 @@ def downscaled_size_wh(
 
     ratio = width / height
     if ratio >= 1:
-        scaled = (max_image_size, int(max_image_size / ratio))
+        scaled = (max_image_size, max(1, int(max_image_size / ratio)))
     else:
-        scaled = (int(max_image_size * ratio), max_image_size)
+        scaled = (max(1, int(max_image_size * ratio)), max_image_size)
 
     return scaled
 
@@ -440,9 +446,12 @@ def claude_upload(
     if task_type == DETECTION_TASK:
         size_wh = anthropic_upload_size((image.width, image.height))
         upload = encode_image(image, image_format="png", size_wh=size_wh)
-        png = base64.b64decode(upload.base64)
-        if len(png) > DETECTION_MAX_PNG_PAYLOAD_BYTES:
-            upload = _lossless_png_as_jpeg(png, size_wh=upload.size_wh)
+        encoded = upload.base64
+        padding = int(encoded.endswith("=")) + int(encoded.endswith("=="))
+        if len(encoded) // 4 * 3 - padding > DETECTION_MAX_PNG_PAYLOAD_BYTES:
+            upload = _lossless_png_as_jpeg(
+                base64.b64decode(encoded), size_wh=upload.size_wh
+            )
         return upload
 
     size_wh = downscaled_size_wh(
@@ -588,6 +597,7 @@ class AnthropicClaudeBlock(Block):
         "port_of": "roboflow_core/anthropic_claude@v5",
         "section": "model",
         "task_metadata": {task: TASK_METADATA[task] for task in CLAUDE_TASKS},
+        "retired_models": retired_model_metadata(RETIRED_MODELS),
         "model_version_metadata": {
             model_id: {"name": model.name} for model_id, model in CLAUDE_MODELS.items()
         },
@@ -645,7 +655,7 @@ class AnthropicClaudeBlock(Block):
         model_version: ClaudeModelId | Ref(STRING_KIND) = Field(
             default=DEFAULT_MODEL,
             description="Claude model label; see the block's model_version_metadata.",
-            examples=["claude-sonnet-4-5", "$inputs.claude_model"],
+            examples=[DEFAULT_MODEL, "$inputs.claude_model"],
         )
         extended_thinking: Optional[StrictBool] = Field(
             default=None,
@@ -660,7 +670,7 @@ class AnthropicClaudeBlock(Block):
             ge=1024,
             description=(
                 "Thinking token budget; below max_tokens. None means half the "
-                "model's output limit."
+                "model's output limit, capped below max_tokens."
             ),
             examples=[4096],
         )
@@ -670,18 +680,17 @@ class AnthropicClaudeBlock(Block):
             description="Most output tokens; None means the model's output limit.",
             examples=[2048],
         )
-        temperature: Optional[ClaudeTemperature] | Ref(FLOAT_KIND, allow_none=True) = (
-            Field(
-                default=None,
-                description=(
-                    "Sampling temperature. Not with extended thinking; ignored by "
-                    "Claude Opus 4.7 and newer."
-                ),
-                examples=[0.2],
-            )
+        temperature: ClaudeTemperature = Field(
+            default=None,
+            description=(
+                "Sampling temperature. Not with extended thinking; ignored by "
+                "Claude Opus 4.7 and newer."
+            ),
+            examples=[0.2],
         )
-        max_image_size: ImageEdge | Ref(INTEGER_KIND) = Field(
+        max_image_size: StrictInt | Ref(INTEGER_KIND) = Field(
             default=DEFAULT_MAX_IMAGE_SIZE,
+            ge=1,
             description=(
                 "Longest uploaded edge for every task but object-detection, "
                 "which uploads at the size Claude reads."
@@ -728,7 +737,13 @@ class AnthropicClaudeBlock(Block):
         self._platform_client = platform_client
         self._roboflow_api_key = api_key
         self._base_url = anthropic_base_url
+        self._owns_http_client = anthropic_http_client is None
         self._http_client = anthropic_http_client or DefaultHttpxClient()
+
+    def close(self) -> None:
+        """Release only the HTTP client created by this block."""
+        if self._owns_http_client:
+            self._http_client.close()
 
     @classmethod
     def describe_outputs(cls, params: BlockParams) -> Dict[str, Output]:
@@ -826,6 +841,13 @@ class AnthropicClaudeBlock(Block):
             extended_thinking=extended_thinking,
             thinking_budget_tokens=thinking_budget_tokens,
         )
+        keys = reveal_keys(api_key, roboflow_api_key=self._roboflow_api_key)
+        if keys.managed and not keys.roboflow_key:
+            raise ValueError(
+                "Roboflow API key is required when using a Roboflow-managed Anthropic "
+                "API key; the host must provide the 'api_key' resource."
+            )
+
         claude_requests = [
             claude_request(
                 task_type,
@@ -838,13 +860,6 @@ class AnthropicClaudeBlock(Block):
             )
             for image in images
         ]
-
-        keys = reveal_keys(api_key, roboflow_api_key=self._roboflow_api_key)
-        if keys.managed and not keys.roboflow_key:
-            raise ValueError(
-                "Roboflow API key is required when using a Roboflow-managed Anthropic "
-                "API key; the host must provide the 'api_key' resource."
-            )
 
         calls = [
             partial(self._ask, keys, request, options) for request in claude_requests
@@ -927,6 +942,8 @@ class AnthropicClaudeBlock(Block):
         client = Anthropic(
             api_key=keys.provider_key,
             base_url=self._base_url,
+            timeout=DIRECT_TIMEOUT_SECONDS,
+            max_retries=0,
             http_client=self._http_client,
         )
         arguments: Dict[str, Any] = {

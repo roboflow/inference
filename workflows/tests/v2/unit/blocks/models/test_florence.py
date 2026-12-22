@@ -748,6 +748,18 @@ def test_resource_discovery_includes_package_and_vlm_task():
     }
 
 
+@pytest.mark.parametrize(
+    "selector",
+    ["$inputs.task", "$steps.s.task", "$sources.cam.task", "$operators.w.task"],
+)
+def test_task_type_accepts_every_engine_data_selector_root(selector):
+    params = Florence2Block.Params(
+        image="$inputs.image", model_id="m", task_type=selector
+    )
+
+    assert params.task_type == selector
+
+
 def test_fake_surface_matches_source_named_parameters_and_all_v1_task_tokens():
     # Locate the same package tree as the imported block, never the live checkout.
     workflows = WORKFLOWS_ROOT

@@ -147,9 +147,9 @@ class ByteTrackerBlock(Block):
             allow_inf_nan=False,
             description=(
                 "Nominal source fps that scales lost_track_buffer, for every "
-                "source. Null uses video_metadata.fps and fails when a source "
-                "does not report a finite positive fps (e.g. live RTSP). Not "
-                "the processing rate; dropped frames do not age tracks."
+                "source. Null uses video_metadata.fps, falling back to 30 fps "
+                "when the source reports no usable rate. Dropped frames do "
+                "not age tracks."
             ),
             examples=[None, 30.0],
         )
@@ -196,8 +196,7 @@ class ByteTrackerBlock(Block):
         Raises:
             ValueError: When the image has no video identifier, when a
                 keypoint prediction has no boxes, when ``frame_rate`` is not a
-                finite positive number, or when it is None and
-                ``video_metadata.fps`` is not one.
+                finite positive number and is not None.
             TrackerCapacityError: When this is the first frame of a source and
                 ``max_sources`` sources already have trackers.
         """

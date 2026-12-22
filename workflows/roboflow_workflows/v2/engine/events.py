@@ -113,8 +113,9 @@ class Event:
         """Validate one emitted payload against this declaration.
 
         Every declared field must be present and no other field is allowed.
-        Each value must pass the ``validate`` hook of at least one of its
-        kinds; kinds without a hook accept every value.
+        Each value must pass at least one declared kind's check. An event
+        field is explicit data, so ``None`` must also pass this check. Wildcards
+        and kinds without a validator accept every value.
 
         Args:
             name: Event name, used in messages.
@@ -159,9 +160,12 @@ class Event:
 def _accepts(kind: Kind, value: Any) -> bool:
     if kind.name == WILDCARD_KIND_NAME or kind.validate is None:
         return True
-    accepted = bool(kind.validate(value))
+    try:
+        kind.check(value)
+    except ContractError:
+        return False
 
-    return accepted
+    return True
 
 
 def validate_events(

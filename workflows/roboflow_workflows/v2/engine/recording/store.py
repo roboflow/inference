@@ -521,11 +521,13 @@ class _GroupWriter:
                     group=self.schema.name,
                 )
 
-            line = self._encode(result)
             try:
-                self._records.write(line)
+                line = self._encode(result)
+                if self._records.write(line) != len(line):
+                    raise OSError("short record write")
             except OSError as error:
-                self._broken = f"a record write failed: {error}"
+                kind = "blob" if isinstance(error, _BlobWriteError) else "record"
+                self._broken = f"a {kind} write failed: {error}"
                 raise RecordingError(
                     self._broken,
                     directory=directory,
@@ -634,6 +636,12 @@ class _GroupWriter:
         return line
 
 
+class _BlobWriteError(OSError):
+    """Preserve sink failures across nested codec exception handlers."""
+
+    located = True
+
+
 class _BlobWriter:
     """Append-only blob file; references carry offset, length and CRC-32."""
 
@@ -645,7 +653,14 @@ class _BlobWriter:
         view = memoryview(data).cast("B") if not isinstance(data, bytes) else data
         length = len(view)
         checksum = zlib.crc32(view)
-        self.handle.write(view)
+        try:
+            written = self.handle.write(view)
+        except OSError as error:
+            raise _BlobWriteError(str(error)) from error
+
+        if written != length:
+            raise _BlobWriteError("short blob write")
+
         ref = [self.offset, length, checksum]
         self.offset += length
 

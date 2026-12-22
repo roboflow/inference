@@ -255,7 +255,7 @@ class GoogleGemmaBlock(OpenRouterBlockBase):
             ChatRequestError: When a request fails; nothing is decoded.
         """
         model = model_slug(model_version, models=GEMMA_MODELS)
-        prompts = [
+        prompts = (
             openrouter_task_messages(
                 task_type,
                 image=image,
@@ -265,7 +265,7 @@ class GoogleGemmaBlock(OpenRouterBlockBase):
                 detection_format=LEGACY_DETECTION_BOX_FORMAT,
             )
             for image in images
-        ]
+        )
         answers = self.ask_all(
             prompts,
             api_key=api_key,
@@ -297,7 +297,7 @@ class GoogleGemmaBlock(OpenRouterBlockBase):
                     "input_tokens": answer.input_tokens,
                     "output_tokens": answer.output_tokens,
                     "predictions": predictions,
-                    "error_status": error_status,
+                    "error_status": error_status or answer.truncated,
                     "inference_id": inference_id,
                 }
             )

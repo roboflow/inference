@@ -17,8 +17,11 @@ the path's end, and a track shifted by ``k`` px everywhere reports ``k``.
 The recurrence needs only the previous row ``F[T-2]``, so each track keeps
 its last row: one new frame costs ``O(M)``, not V1's ``O(T * M)``
 recursive recomputation, which also exceeds Python's recursion limit for
-tracks of about a thousand frames. The value is the same. A changed
-``reference_path`` recomputes a track's row from its kept path once.
+tracks of about a thousand frames. The value is the same. Points are not
+kept: a track's state is its last row, ``O(M)`` floats however long it
+lives. A changed ``reference_path`` (compared exactly) restarts every track
+it reaches: that track's path starts again at its current frame, so ``P``
+holds only the points seen since the change.
 
 Each row gets ``path_deviation`` (a Python float) in ``bboxes_metadata``.
 Rows, boxes, masks (a segmentation view stays low resolution) and row
@@ -50,19 +53,24 @@ Differences from V1:
   ones in the call; V1 failed inside the computation, or not at all for a
   one-point path.
 * Long tracks no longer fail with ``RecursionError``.
-* V1 kept every track and video ever seen; V2 bounds both (see above).
+* V1 kept every track and video ever seen, and every point of each track;
+  V2 bounds sources and tracks and keeps no points (see above).
+* V1 measured the whole track against a changed ``reference_path``; V2
+  measures only the points since the change. A selected path whose values
+  change every frame therefore measures single points, not a replay that
+  grows with track age.
 * A segmentation view is accepted and stays lazy.
 """
 
 import math
 from collections import OrderedDict
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple
 import numpy as np
 from pydantic import Field, StrictInt
 from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.query.detections import boxes_of, replace_boxes
-from roboflow_workflows.v2.blocks.tracking.byte_tracker.v3 import TrackerCapacityError
+from roboflow_workflows.v2.blocks.tracking.base import TrackerCapacityError
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
 from roboflow_workflows.v2.data.kinds import LIST_OF_VALUES_KIND, STRING_KIND
@@ -116,11 +124,11 @@ Anchor = Literal[tuple(ANCHORS)]  # type: ignore[valid-type]
 
 @dataclass
 class _Track:
-    """Kept path of one track and the last Fréchet row against ``reference``."""
+    """Last Fréchet row of one track against ``reference``; no points kept."""
 
-    path: List[Tuple[float, float]] = field(default_factory=list)
     row: Optional[np.ndarray] = None  # (M,) float64
     reference: Optional[bytes] = None  # reference points the row belongs to
+    points: int = 0  # points measured since the row (re)started
 
 class PathDeviationBlock(Block):
     """Attach each track's Fréchet distance from a reference path, per source.
@@ -169,7 +177,8 @@ class PathDeviationBlock(Block):
             min_length=2,
             description=(
                 "Expected path: at least 2 [x, y] points in image pixels, in "
-                "the order an object should travel them."
+                "the order an object should travel them. A change to the path "
+                "restarts each observed track from its current point."
             ),
             examples=[[[100, 200], [200, 300], [300, 400]], "$inputs.path"],
         )
@@ -237,9 +246,10 @@ class PathDeviationBlock(Block):
 
         xyxy = boxes.xyxy.detach().cpu().numpy().astype(np.float64)
         anchors = _anchors(xyxy, edges)
+        key = reference.tobytes()
         for row, tracker_id, point in zip(rows_metadata, tracker_ids, anchors):
             track = _recent_track(tracks, int(tracker_id))
-            row[PATH_DEVIATION_KEY] = _extend(track, point, reference)
+            row[PATH_DEVIATION_KEY] = _extend(track, point, reference, key=key)
 
         measured = replace(boxes, bboxes_metadata=rows_metadata)
         result = {"path_deviation_detections": replace_boxes(predictions, measured)}
@@ -275,20 +285,25 @@ def _recent_track(tracks: "OrderedDict[int, _Track]", tracker_id: int) -> _Track
 
     return track
 
-def _extend(track: _Track, point: np.ndarray, reference: np.ndarray) -> float:
-    """Append ``point`` to the track and return its Fréchet distance."""
-    key = reference.tobytes()
+
+def _extend(
+    track: _Track, point: np.ndarray, reference: np.ndarray, *, key: bytes
+) -> float:
+    """Advance the track by ``point`` and return its Fréchet distance.
+
+    A changed reference restarts the track at ``point``.
+    """
     if track.reference != key:
         track.row = None
-        for kept in track.path:
-            track.row = _next_row(track.row, np.asarray(kept), reference)
+        track.points = 0
         track.reference = key
 
-    track.path.append((float(point[0]), float(point[1])))
     track.row = _next_row(track.row, point, reference)
+    track.points += 1
     distance = float(track.row[-1])
 
     return distance
+
 
 def _next_row(
     previous: Optional[np.ndarray], point: np.ndarray, reference: np.ndarray

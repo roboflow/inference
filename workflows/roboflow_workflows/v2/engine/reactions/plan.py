@@ -42,6 +42,7 @@ from typing import (
 )
 
 from roboflow_workflows.v2.data.kinds import kinds_compatible
+from roboflow_workflows.v2.engine._traversal import postorder
 from roboflow_workflows.v2.engine.errors import (
     ContractError,
     FieldPath,
@@ -1306,32 +1307,22 @@ def _check_cascades(reactions: ReactionPlan) -> None:
                     )
                 )
 
-    finished: set = set()
-    active: List[EventOrigin] = []
-    labels: List[str] = []
+    def cycle_error(cycle: List[EventOrigin]) -> ContractError:
+        chain = [cycle[0].selector]
+        for origin, caused in zip(cycle, cycle[1:]):
+            label = next(label for label, item in edges[origin] if item == caused)
+            chain.extend((f"({label})", caused.selector))
 
-    def visit(origin: EventOrigin) -> None:
-        if origin in finished:
-            return
-        if origin in active:
-            start = active.index(origin)
-            chain = [active[start].selector]
-            for label, item in zip(labels[start:], [*active[start + 1 :], origin]):
-                chain.append(f"({label})")
-                chain.append(item.selector)
-            raise ContractError(
-                "Events form an automatic cascade cycle: " + " -> ".join(chain)
-            )
-        active.append(origin)
-        for label, caused in edges.get(origin, ()):
-            labels.append(label)
-            visit(caused)
-            labels.pop()
-        active.pop()
-        finished.add(origin)
+        return ContractError(
+            "Events form an automatic cascade cycle: " + " -> ".join(chain)
+        )
 
-    for origin in list(edges):
-        visit(origin)
+    for _ in postorder(
+        edges,
+        dependencies=lambda origin: (item for _, item in edges.get(origin, ())),
+        cycle_error=cycle_error,
+    ):
+        pass
 
 
 ReactionPlan.EMPTY = ReactionPlan()

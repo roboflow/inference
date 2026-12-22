@@ -16,7 +16,7 @@ their validators. The caller's mapping and containers are never rewritten.
 """
 
 import copy
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, get_args
 
 from roboflow_workflows.v2.data.batch import (
     Batch,
@@ -38,6 +38,7 @@ from roboflow_workflows.v2.engine.execution.entries import (
 )
 from roboflow_workflows.v2.engine.plan import (
     CompiledWorkflow,
+    InputPort,
     PlannedInput,
     resolve_futures,
 )
@@ -171,8 +172,34 @@ def prepare_inputs(
         entries[name] = entry_from_tree(tree, layout=planned.layout, metadata=metadata)
 
     _check_shared_axes(plan, entries=entries)
+    _check_parameters(plan, entries=entries)
 
     return entries
+
+
+def _check_parameters(plan: CompiledWorkflow, *, entries: Mapping[str, Entry]) -> None:
+    """Check static input constraints before the first step can have effects."""
+    for step in plan.steps:
+        for binding in step.bindings:
+            if binding.source_layout.axes or binding.mode == "constant_group":
+                continue
+            source = plan.origin(binding.source)
+            if not isinstance(source, InputPort):
+                continue
+            value = entries[source.name].values[()]
+            if value is not None or binding.allow_none or step.spec.accepts_empty:
+                continue
+            marker = step.spec.fields[binding.field].marker_at(binding.position)
+            field = step.spec.params_model.model_fields[binding.field]
+            if (
+                marker is not None
+                and "*" not in marker.kind_names
+                and type(None) not in get_args(field.annotation)
+            ):
+                raise WorkflowInputError(
+                    f"Workflow input {source.name!r} is required by "
+                    f"{'.'.join(step.path)}.{binding.field}"
+                )
 
 
 def control_input_entries(

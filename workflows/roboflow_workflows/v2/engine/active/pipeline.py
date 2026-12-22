@@ -414,8 +414,8 @@ class PipelinedDriver:
         try:
             while self._dispatch_next():
                 pass
-        except Exception as raised:
-            self._run._fail(attributed(raised, stage="observer"))
+        except BaseException as raised:
+            self._run._fail(attributed(raised, stage="engine"))
         finally:
             self._finish()
 
@@ -523,7 +523,8 @@ class PipelinedDriver:
         # under an older version is never left queued behind newer work that
         # may wait for it; ties: emitted pulses, then ends, then rotation.
         head = self._next_emitted()
-        oldest = self._oldest_queued_version(head)
+        current = self._run.session.controls.version
+        oldest = self._oldest_queued_version(head, current=current)
         if head is not None and head.controls.version == oldest:
             emitted = self._emitted[head.slot.name].popleft()
             self._pending_emitted -= 1
@@ -538,7 +539,7 @@ class PipelinedDriver:
             ingress = self._ingress[self._rotation[position]]
             if ingress.queued and ingress.queued[0].controls.version != oldest:
                 continue
-            if not ingress.queued and oldest != self._run.session.controls.version:
+            if not ingress.queued and oldest != current:
                 continue  # a pending ``latest`` emission would be newer
             pulse = self._next_pulse(ingress)
             if pulse is not None:
@@ -548,13 +549,13 @@ class PipelinedDriver:
         self._running -= 1  # nothing was taken
         raise RuntimeError("eligible work disappeared while the condition was held")
 
-    def _oldest_queued_version(self, head: Optional[_Emitted]) -> int:
+    def _oldest_queued_version(self, head: Optional[_Emitted], *, current: int) -> int:
         """Lowest control version among emitted pulses, ends and queued pulses.
 
         Condition held. ``head`` is ``_next_emitted()``, whose version is the
-        lowest of the emitted pulses. A pending ``latest`` emission is
-        admitted at dispatch and takes the current version, which no queued
-        work exceeds.
+        lowest of the emitted queue heads. Use a single version snapshot for
+        ranking pending ``latest`` emissions: control writers do not take the
+        dispatcher condition lock.
         """
         versions = [
             ingress.queued[0].controls.version
@@ -565,7 +566,7 @@ class PipelinedDriver:
             versions.append(head.controls.version)
         if self._ends:
             versions.append(self._ends[0].controls.version)
-        oldest = min(versions, default=self._run.session.controls.version)
+        oldest = min(versions, default=current)
 
         return oldest
 
@@ -647,6 +648,8 @@ class PipelinedDriver:
         self._executor.close_operators()
         if self._pool is not None:
             self._pool.shutdown()
+            if self._pool.unexpected is not None:
+                self._run._fail(attributed(self._pool.unexpected, stage="engine"))
         for reader in self._run._readers.values():
             if reader.ident is not None:
                 reader.join()
@@ -710,8 +713,8 @@ class PipelinedDriver:
         try:
             try:
                 run()
-            except Exception as raised:
-                self._run._fail(attributed(raised, stage="observer"))
+            except BaseException as raised:
+                self._run._fail(attributed(raised, stage="engine"))
             # Do not take a successor while an exception escapes: its callable
             # would be discarded, leaving the work counted as running.
             proceed = True
@@ -749,7 +752,7 @@ class PipelinedDriver:
             if proceed:
                 try:
                     following = self._take_work()
-                except Exception as raised:
+                except BaseException as raised:
                     defect = raised
             if following is None or (
                 self._running < self._options.max_in_flight and self._has_work()
@@ -757,7 +760,7 @@ class PipelinedDriver:
                 self._condition.notify_all()
         if defect is not None:
             # Outside the condition: the run's lock is taken before it.
-            self._run._fail(attributed(defect, stage="observer"))
+            self._run._fail(attributed(defect, stage="engine"))
 
         return following
 

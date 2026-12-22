@@ -83,7 +83,7 @@ __all__ = [
 ]
 
 Decoder = Literal["auto", "opencv", "gstreamer_cuda", "jetson"]
-"""``auto`` lets VideoSource choose (hardware only in tensor mode, OpenCV
+"""``auto`` lets VideoSource choose (hardware when available, OpenCV
 fallback); the others force one decoder without fallback."""
 
 EndPolicy = Literal["all", "any"]

@@ -33,10 +33,10 @@ import logging
 import uuid
 from functools import partial
 from typing import (
-    Annotated,
     Any,
     Callable,
     Dict,
+    Iterable,
     List,
     Literal,
     Optional,
@@ -45,8 +45,10 @@ from typing import (
 )
 import httpx
 from openai import APIStatusError, DefaultHttpxClient, OpenAI
-from pydantic import Field, StrictFloat, StrictInt, StrictStr, model_validator
+from pydantic import Field, StrictInt, StrictStr, model_validator
 from roboflow_workflows.v2.blocks.models.vision_language_models.chat import (
+    Temperature,
+    DIRECT_TIMEOUT_SECONDS,
     DEFAULT_MANAGED_KEY,
     REASONING_EFFORT_OPTIONS,
     TASK_METADATA,
@@ -83,7 +85,6 @@ from roboflow_workflows.v2.data.batch import Batch
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
 from roboflow_workflows.v2.data.kinds import (
-    FLOAT_KIND,
     LIST_OF_VALUES_KIND,
     STRING_KIND,
 )
@@ -449,6 +450,7 @@ def read_chat_completion(data: Dict[str, Any], *, via_proxy: bool) -> ChatAnswer
         input_tokens=input_tokens,
         output_tokens=output_tokens,
         thinking=thinking if isinstance(thinking, str) else "",
+        truncated=choices[0].get("finish_reason") == "length",
     )
 
     return answer
@@ -470,11 +472,17 @@ class OpenRouterBlockBase(Block):
         self._platform_client = platform_client
         self._roboflow_api_key = api_key
         self._base_url = openrouter_base_url
+        self._owns_http_client = openrouter_http_client is None
         self._http_client = openrouter_http_client or DefaultHttpxClient()
+
+    def close(self) -> None:
+        """Release only the HTTP client created by this block."""
+        if self._owns_http_client:
+            self._http_client.close()
 
     def ask_all(
         self,
-        prompts: List[List[Dict[str, Any]]],
+        prompts: Iterable[List[Dict[str, Any]]],
         *,
         api_key: Any,
         model: str,
@@ -627,6 +635,8 @@ class OpenRouterBlockBase(Block):
         client = OpenAI(
             base_url=self._base_url,
             api_key=keys.provider_key,
+            timeout=DIRECT_TIMEOUT_SECONDS,
+            max_retries=0,
             http_client=self._http_client,
         )
         data = client.chat.completions.create(**request).to_dict()
@@ -799,12 +809,10 @@ class OpenRouterBlock(OpenRouterBlockBase):
             description="Most output tokens; reasoning models spend some on thinking.",
             examples=[2048],
         )
-        temperature: Annotated[StrictFloat, Field(ge=0.0, le=2.0)] | Ref(FLOAT_KIND) = (
-            Field(
-                default=0.1,
-                description="Sampling temperature.",
-                examples=[0.1],
-            )
+        temperature: Temperature = Field(
+            default=0.1,
+            description="Sampling temperature.",
+            examples=[0.1],
         )
         reasoning_effort: Optional[Literal[REASONING_EFFORT_OPTIONS]] | Ref(
             STRING_KIND, allow_none=True
@@ -915,14 +923,11 @@ class OpenRouterBlock(OpenRouterBlockBase):
             SecretUnavailableError: When a key was read back from a recording.
             ChatRequestError: When a request fails; nothing is decoded.
         """
-        if not 0.0 <= temperature <= 2.0:
-            raise ValueError("temperature must be between 0 and 2.")
-
         detection_contract = None
         if task_type == DETECTION_TASK:
             detection_contract = detection_box_format(detection_format)
 
-        prompts = [
+        prompts = (
             openrouter_task_messages(
                 task_type,
                 image=image,
@@ -932,7 +937,7 @@ class OpenRouterBlock(OpenRouterBlockBase):
                 detection_format=detection_format,
             )
             for image in images
-        ]
+        )
         answers = self.ask_all(
             prompts,
             api_key=api_key,
@@ -968,7 +973,7 @@ class OpenRouterBlock(OpenRouterBlockBase):
                     "input_tokens": answer.input_tokens,
                     "output_tokens": answer.output_tokens,
                     "predictions": predictions,
-                    "error_status": error_status,
+                    "error_status": error_status or answer.truncated,
                     "inference_id": inference_id,
                 }
             )

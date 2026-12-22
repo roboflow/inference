@@ -770,3 +770,20 @@ ENABLE_WORKFLOWS_V2 = get_boolean_from_env(
 ENABLE_WORKFLOWS_V2_VIDEO = ENABLE_WORKFLOWS_V2 and get_boolean_from_env(
     "ENABLE_WORKFLOWS_V2_VIDEO", default=False
 )
+# Inherit INFERENCE_GATEWAY unless a pipeline explicitly overrides it.
+WORKFLOWS_V2_VIDEO_GATEWAY = os.environ.get("WORKFLOWS_V2_VIDEO_GATEWAY")
+
+# These services can send data off-host. Enabling the engine alone does not
+# opt a deployment into network egress or third-party code.
+ENABLE_WORKFLOWS_V2_EXTERNAL_SERVICES = get_boolean_from_env(
+    "ENABLE_WORKFLOWS_V2_EXTERNAL_SERVICES", default=False
+)
+WORKFLOWS_V2_ALLOW_PRIVATE_WEBHOOKS = get_boolean_from_env(
+    "ALLOW_WEBHOOK_WORKFLOWS_SINK_TO_NON_GLOBAL_ADDRESSES", default=False
+)
+ENABLE_WORKFLOWS_V2_PLUGINS = get_boolean_from_env(
+    "ENABLE_WORKFLOWS_V2_PLUGINS", default=False
+)
+ENABLE_WORKFLOWS_V2_ENTERPRISE = get_boolean_from_env(
+    "ENABLE_WORKFLOWS_V2_ENTERPRISE", default=False
+)

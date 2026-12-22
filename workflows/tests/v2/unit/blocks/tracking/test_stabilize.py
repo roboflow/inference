@@ -208,6 +208,30 @@ def test_gap_rows_of_another_mask_size_fail_clearly():
     with pytest.raises(ValueError, match="layout"):
         _run(block, _segmentations(4.0, size=(20, 30)))
 
+    retry = _run(block, _segmentations(4.0))
+    assert _x1(retry) == [3.0, 33.0]
+
+
+def test_cache_holds_one_independent_mask_per_track():
+    block = StabilizeDetectionsBlock()
+    frame = _segmentations(0.0, 30.0)
+    _run(block, frame)
+    cached = block._sources["a"].rows[1].prediction
+    assert len(cached) == 1
+    assert cached.mask.untyped_storage().nbytes() == cached.mask.numel()
+    assert cached.mask.data_ptr() != frame.mask.data_ptr()
+
+
+def test_gap_rows_preserve_and_validate_rle_grid_size():
+    block = StabilizeDetectionsBlock()
+    for x in (0.0, 2.0):
+        frame = _segmentations(x, rle=True)
+        frame.mask.image_size = (80, 120)
+        output = _run(block, frame)
+        assert output.mask.mask_size == (40, 60)
+    with pytest.raises(ValueError, match="layout"):
+        _run(block, _segmentations(rle=True, size=(80, 120)))
+
 
 def test_untracked_rows_fail_and_change_no_state():
     block = StabilizeDetectionsBlock()

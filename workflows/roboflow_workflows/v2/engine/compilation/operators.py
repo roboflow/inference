@@ -70,6 +70,26 @@ _MAP_KEYS: Mapping[str, str] = {role: key for key, role in INPUT_MAP_ROLES.items
 """Definition key of the map holding each role, e.g. ``collect`` -> ``collect``."""
 
 
+MAX_OPERATOR_SIZE = 10_000
+"""Upper bound of caller-written operator sizes such as window ``size``."""
+
+_BOUNDED_OPERATOR_PARAMS: Tuple[str, ...] = ("size", "max_pending")
+
+
+def _check_size_budget(params: Any, *, location: str, path: StepPath) -> None:
+    """Reject operator sizes that would drive unbounded per-run allocation."""
+    for name in _BOUNDED_OPERATOR_PARAMS:
+        value = getattr(params, name, None)
+        if isinstance(value, bool) or not isinstance(value, int):
+            continue
+        if value > MAX_OPERATOR_SIZE:
+            raise WorkflowCompileError(
+                f"{location}: {name} must be at most {MAX_OPERATOR_SIZE}, got {value}",
+                step_path=path,
+                field_path=(name,),
+            )
+
+
 @dataclass
 class OperatorSite:
     """An operator declaration after parameter validation and selector resolution.
@@ -144,6 +164,7 @@ def prepare_operator_sites(
         params = entry.spec.validate_params(
             declaration.params, operator_name=declaration.name
         )
+        _check_size_budget(params, location=f"$operators.{declaration.name}", path=path)
         site = OperatorSite(declaration=declaration, entry=entry, params=params)
         for item in declaration.inputs:
             resolution = root.resolve_data(

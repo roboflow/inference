@@ -21,6 +21,7 @@ from roboflow_workflows.v2.engine.recording.errors import (
     RecordingIncompleteError,
     RecordingSchemaError,
 )
+from roboflow_workflows.v2.engine.recording.retrospective import _Release
 from roboflow_workflows.v2.engine.state.api import ManagedState
 
 from tests.v2.integration.engine.recording.test_capture_run import (
@@ -622,3 +623,19 @@ def test_a_blocking_replay_delivers_every_chunk_to_a_slow_handler(
 
     assert run.wait(WAIT) and run.failure is None
     assert delivered == list(range(40))
+
+
+def test_replay_release_attempts_every_step_once_even_on_failure():
+    closed = []
+    release = _Release()
+
+    def close_session():
+        closed.append("session")
+        raise RuntimeError("busy")
+
+    release.add(lambda: closed.append("state"))
+    release.add(close_session)
+    with pytest.raises(RuntimeError, match="busy"):
+        release()
+    release()
+    assert closed == ["session", "state"]

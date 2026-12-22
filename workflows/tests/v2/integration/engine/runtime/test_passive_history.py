@@ -658,6 +658,32 @@ def test_nested_literal_input_is_copied_once_per_run_despite_emission() -> None:
         session.close()
 
 
+def test_direct_runs_of_an_ordinary_session_cannot_overlap() -> None:
+    session = _session(
+        {
+            "version": "2.0",
+            "inputs": [{"type": "WorkflowParameter", "name": "x"}],
+            "steps": [{"type": Pause.type, "name": "pause", "value": "$inputs.x"}],
+            "outputs": [
+                {"type": "JsonField", "name": "out", "selector": "$steps.pause.out"}
+            ],
+        }
+    )
+    HOOKS.update(paused=threading.Event(), resume=threading.Event())
+    runner = threading.Thread(target=lambda: session.run({"x": 1}))
+    runner.start()
+    try:
+        assert HOOKS["paused"].wait(timeout=3)
+        with pytest.raises(ContractError, match="cannot overlap"):
+            session.run({"x": 2})
+    finally:
+        HOOKS["resume"].set()
+        runner.join(timeout=5)
+        HOOKS.clear()
+    assert session.run({"x": 3}).rows() == [{"out": 3}]
+    session.close()
+
+
 def test_direct_runs_of_passive_history_cannot_overlap() -> None:
     session = _session(_history_workflow())
     session.run({"x": 1})

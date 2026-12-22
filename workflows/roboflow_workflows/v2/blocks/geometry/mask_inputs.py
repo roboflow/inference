@@ -4,13 +4,14 @@ The region blocks accept both instance-segmentation kinds (decision 018). What
 they read from a ``SegmentationView`` depends on whether they need mask pixels:
 
     need                   InstanceDetections        SegmentationView
-    boxes only             used as given             view.detections (no masks,
+    boxes only             image-coordinate boxes    view.detections (no masks,
                                                      nothing materialized)
-    mask pixels            used as given             reference masks:
+    mask pixels            image-coordinate masks    reference masks:
                                                      mask_provider_of(view)
                                                      .binary(fidelity="reference")
 
-``roboflow_core/dynamic_crop@v1`` needs boxes, and masks only for its fade.
+``roboflow_core/dynamic_crop@v1`` needs masks for its fade and to preserve
+native instance masks when the caller requests per-crop predictions.
 ``roboflow_core/detections_stitch@v1`` and ``roboflow_core/bounding_rect@v1`` need mask pixels.
 
 Reference masks are never an approximation. They cost what the view's
@@ -41,14 +42,14 @@ __all__ = [
 
 
 def boxes_of_view(payload: Any) -> Any:
-    """Return a view's box-only detections; other payloads unchanged.
+    """Extract image-coordinate boxes from either segmentation representation.
 
     Args:
         payload: A native prediction, a ``SegmentationView`` or ``None``.
 
     Returns:
-        ``view.detections`` for a view, without masks and without
-        materializing any; ``payload`` itself otherwise.
+        Box-only detections for native instances and views, without materializing
+        masks. Other inputs pass through unchanged.
     """
     if isinstance(payload, InstanceDetections):
         return image_detections_of(payload)
@@ -61,14 +62,14 @@ def boxes_of_view(payload: Any) -> Any:
 
 
 def instance_predictions_of(payload: Any) -> Any:
-    """Return predictions with reference masks; other payloads unchanged.
+    """Return segmentation predictions with reference masks in image coordinates.
 
     Args:
         payload: A native prediction, a ``SegmentationView`` or ``None``.
 
     Returns:
-        ``InstanceDetections`` with dense reference masks for a view;
-        ``payload`` itself otherwise.
+        Native instances normalized to image pixels or dense reference masks
+        for a view. Other inputs pass through unchanged.
     """
     if isinstance(payload, InstanceDetections):
         return image_predictions_of(payload)

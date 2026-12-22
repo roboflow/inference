@@ -137,9 +137,8 @@ class Retirement:
         session_reactions  the idle session's reaction runtime
         owned_state        the engine-owned managed state, last: the
                            handlers and blocks above may still use it
-        dropped            only dropped, never closed: the old generation
-                           and handler sessions, so block instances and
-                           resources are freed here, not inside the commit
+        session_objects    close old handlers, blocks and factory products
+        dropped            release the old generation outside the commit
 
     The engine closes only lifecycle objects it owns; caller resources and
     a caller's managed state are never closed. A failure does not undo the
@@ -159,6 +158,7 @@ class Retirement:
         self.run_reactions: Optional[Closer] = None
         self.run_operators: Dict[str, Closer] = {}
         self.session_reactions: Optional[Closer] = None
+        self.session_objects: Optional[Closer] = None
         self.owned_state: Optional[Closer] = None
         self.dropped: Tuple[Any, ...] = ()
         self.cleanup = Cleanup()
@@ -179,9 +179,11 @@ class Retirement:
                 for name, close in self.run_operators.items()
             ),
             ("the old reaction runtime", self.session_reactions),
+            ("the old session objects", self.session_objects),
             ("the old managed state", self.owned_state),
         ]
         self.run_reactions = self.session_reactions = self.owned_state = None
+        self.session_objects = None
         self.run_operators = {}
         errors: List[str] = []
         for what, close in closers:
@@ -300,18 +302,22 @@ def _prepare(
         session_id=session.session_id,
     )
     owned = state.owned
+    resolver = ResourceResolver(
+        provided=state.resources, providers=plan.catalogue.providers
+    )
     try:
-        resolver = ResourceResolver(
-            provided=state.resources, providers=plan.catalogue.providers
-        )
         instances, chosen = _construct(plan, resolver=resolver, session=session)
-        handler_sessions = {
-            handler.path: create_session(handler.plan, resources=state.resources)
-            for handler in plan.reactions.handlers
-        }
+        handler_sessions = {}
+        for handler in plan.reactions.handlers:
+            child = create_session(handler.plan, resources=state.resources)
+            resolver.own(child)
+            handler_sessions[handler.path] = child
     except BaseException:
-        if owned is not None:
-            owned.close()
+        try:
+            resolver.close()
+        finally:
+            if owned is not None:
+                owned.close()
         raise
 
     parts = ResetParts(

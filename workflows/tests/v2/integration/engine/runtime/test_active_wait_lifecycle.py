@@ -135,7 +135,7 @@ class ActiveWaitLifecycle(unittest.TestCase):
 
     def test_owned_handler_cannot_wait_for_itself(self):
         for pipeline in (None, PipelineOptions(max_in_flight=2)):
-            with self.subTest(pipeline=pipeline):
+            with self.subTest(pipelined=pipeline is not None):
                 opened = threading.Event()
                 session = self.session(opened)
                 caught = []

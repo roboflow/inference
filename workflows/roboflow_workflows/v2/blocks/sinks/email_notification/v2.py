@@ -430,6 +430,15 @@ class EmailNotificationBlock(Block):
             return _result(False, disabled)
 
         use_smtp = email_provider == SMTP_PROVIDER
+        if not use_smtp and (
+            self._platform_client is None
+            or self._platform_client is OFFLINE_PLATFORM_CLIENT
+        ):
+            return _result(
+                True,
+                "Host provided no platform client. Supply platform_client for managed notifications.",
+            )
+
         if use_smtp and not (sender_email and smtp_server and sender_email_password):
             return _result(True, SMTP_MISSING_MESSAGE)
 

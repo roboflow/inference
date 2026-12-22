@@ -1,11 +1,16 @@
 """Declared in-place mutation: warn by default, reject when strict."""
 
+from typing import List
+
 import pytest
-from roboflow_workflows.v2.engine.compilation import compile_workflow
+from roboflow_workflows.v2.engine.catalogue import Catalogue
+from roboflow_workflows.v2.engine.compilation import compile_workflow, compiler
+from roboflow_workflows.v2.engine.declaration import Block, BlockParams, Output, Ref
 from roboflow_workflows.v2.engine.errors import MutationConflictError
 from roboflow_workflows.v2.engine.plan import CompileOptions
 
 from tests.v2.support.compilation.fixture_blocks import (
+    ALL_BLOCKS,
     CATALOGUE,
     gate,
     nested,
@@ -16,6 +21,24 @@ from tests.v2.support.compilation.fixture_blocks import (
 
 PAYLOAD = [parameter("payload", kind=["dictionary"])]
 STRICT = CompileOptions(mutation_conflicts="error")
+CHAIN_DEPTH = 10
+CHAIN_WIDTH = 10
+
+
+class Fan(Block):
+    """Passes on the payload of any of its list elements."""
+
+    type = "test/fan@v1"
+    outputs = {"value": Output(source="values")}
+
+    class Params(BlockParams):
+        values: List[Ref()]
+
+    def run(self, *, values) -> dict:
+        return {"value": values[0]}
+
+
+FAN_CATALOGUE = Catalogue(ALL_BLOCKS + (Fan,), namespace="test")
 
 
 def _warnings(steps, *, inputs=PAYLOAD):
@@ -148,3 +171,84 @@ def test_a_shared_nested_default_is_a_potential_alias() -> None:
 
     assert len(warnings) == 1
     assert warnings[0].startswith("$steps.child/change value ($inputs.state)")
+
+
+def _fan_chain() -> List[dict]:
+    """Pass-through steps, each repeating the previous selector in a list.
+
+    Tracing every path separately visits the input ``CHAIN_WIDTH **
+    CHAIN_DEPTH`` times; tracing each port once stays linear in the steps.
+    """
+    steps = [step("fan", "fan_0", values=["$inputs.payload"] * CHAIN_WIDTH)]
+    for index in range(1, CHAIN_DEPTH):
+        previous = f"$steps.fan_{index - 1}.value"
+        steps.append(step("fan", f"fan_{index}", values=[previous] * CHAIN_WIDTH))
+
+    return steps
+
+
+def _count_origin_traces(monkeypatch) -> List[int]:
+    calls = [0]
+    original = compiler._payload_origins
+
+    def counting(*args, **kwargs):
+        calls[0] += 1
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(compiler, "_payload_origins", counting)
+
+    return calls
+
+
+def test_workflow_without_mutators_traces_no_payload_origins(monkeypatch) -> None:
+    calls = _count_origin_traces(monkeypatch)
+    steps = _fan_chain() + [
+        step("reader", "read", value=f"$steps.fan_{CHAIN_DEPTH - 1}.value"),
+        step("reader", "read_input", value="$inputs.payload"),
+    ]
+
+    plan = compile_workflow(
+        workflow(steps, inputs=PAYLOAD), catalogue=FAN_CATALOGUE, options=STRICT
+    )
+
+    assert plan.warnings == ()
+    assert calls[0] == 0
+
+
+def test_repeated_selectors_trace_each_origin_once(monkeypatch) -> None:
+    calls = _count_origin_traces(monkeypatch)
+    steps = _fan_chain() + [
+        step("increment", "change", value=f"$steps.fan_{CHAIN_DEPTH - 1}.value"),
+        step("reader", "read", value="$inputs.payload"),
+    ]
+
+    plan = compile_workflow(workflow(steps, inputs=PAYLOAD), catalogue=FAN_CATALOGUE)
+
+    # Each binding initiates exactly one walk. Repeated edges resolve from
+    # the same plan cache, even with 10 ** 10 paths to the input.
+    assert calls[0] == CHAIN_DEPTH * CHAIN_WIDTH + 2
+    assert plan.warnings == (
+        f"$steps.change value ($steps.fan_{CHAIN_DEPTH - 1}.value) is mutated in "
+        "place, and $steps.read value ($inputs.payload) may see the same payload "
+        "without an ordering dependency between the two steps",
+    )
+
+
+def test_deep_reverse_order_chain_preserves_payload_aliases():
+    source = "$inputs.payload"
+    steps = []
+    for index in range(1200):
+        name = f"pass_{index}"
+        steps.append(step("fan", name, values=[source]))
+        source = f"$steps.{name}.value"
+    steps.reverse()
+    steps.extend(
+        [
+            step("increment", "change", value=source),
+            step("reader", "read", value="$inputs.payload"),
+        ]
+    )
+    plan = compile_workflow(workflow(steps, inputs=PAYLOAD), catalogue=FAN_CATALOGUE)
+    assert plan.steps[0].path == ("pass_0",)
+    assert len(plan.warnings) == 1
+    assert "$steps.read" in plan.warnings[0]

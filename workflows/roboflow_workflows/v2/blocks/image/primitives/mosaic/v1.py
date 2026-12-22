@@ -8,6 +8,7 @@ from typing import Any, Dict, Optional
 import torch
 from pydantic import Field, StrictInt
 from roboflow_workflows.v2.blocks import workload as work
+from roboflow_workflows.v2.data._raster_budget import check_image_size
 from roboflow_workflows.v2.data.batch import Batch
 from roboflow_workflows.v2.data.image import CompositeSource, ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
@@ -113,10 +114,11 @@ class MosaicBlock(Block):
             ``image``: the composite canvas. ``count``: number of tiled images.
 
         Raises:
-            ValueError: When the images are on different devices.
+            ValueError: When devices differ or the canvas exceeds the image limits.
         """
         count = len(images)
         if count == 0:
+            check_image_size(tile_size, tile_size, name=self.type)
             canvas = torch.full(
                 (EMPTY_CANVAS_CHANNELS, tile_size, tile_size),
                 background,
@@ -126,7 +128,10 @@ class MosaicBlock(Block):
             return result
 
         grid_columns = columns or math.ceil(math.sqrt(count))
-        grid_rows = math.ceil(count / grid_columns)
+        grid_rows = (count + grid_columns - 1) // grid_columns
+        check_image_size(
+            grid_rows * tile_size, grid_columns * tile_size, name=self.type
+        )
         canvas = torch.full(
             (
                 max(image.channels for image in images),

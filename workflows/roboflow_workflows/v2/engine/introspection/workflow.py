@@ -538,9 +538,10 @@ def _describe_parameters(
             }
         )
 
+    values = params.model_dump(mode="json")
     parameters = {
         name: {
-            "value": getattr(params, name),
+            "value": values.get(name),
             "explicit": name in params.model_fields_set,
             "selectors": uses_by_field.get(name, []),
         }

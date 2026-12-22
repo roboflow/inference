@@ -16,6 +16,7 @@ from typing import Optional
 
 import numpy as np
 import torch
+from roboflow_workflows.v2.blocks.geometry._mask_counts import mask_areas
 from roboflow_workflows.v2.blocks.visualization.annotations.colors import UNKNOWN_COLOR
 
 
@@ -44,8 +45,8 @@ def paint_instances(
 ) -> torch.Tensor:
     """Return a copy of ``canvas`` with masks painted largest first.
 
-    Equal areas paint the later row first, as V1's ``np.flip(np.argsort())``
-    does for up to 16 rows.
+    Equal areas paint the later row first. V1's default NumPy sort can
+    resolve ties differently across platforms.
 
     Args:
         canvas: ``(3, H, W)`` uint8 image.
@@ -59,13 +60,12 @@ def paint_instances(
     if len(masks) == 0:
         return colored
 
-    areas = masks.sum(dim=(1, 2))
-    order = torch.sort(areas, stable=True).indices.flip(0)
-    ordered_masks, ordered_colors = masks[order], colors[order]
-    for index in range(len(masks)):
-        colored = torch.where(
-            ordered_masks[index], ordered_colors[index].view(3, 1, 1), colored
-        )
+    # Bounded-memory counts, and one mask indexed per step: no int64 cast and
+    # no reordered copy of the whole stack.
+    areas = mask_areas(masks)
+    order = torch.sort(areas, stable=True).indices.flip(0).tolist()
+    for index in order:
+        colored = torch.where(masks[index], colors[index].view(3, 1, 1), colored)
 
     return colored
 

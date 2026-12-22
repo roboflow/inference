@@ -66,12 +66,12 @@ here; it is a disclosed boundary difference pending human review.
 
 Active plans: a definition with ``sources`` compiles to the same one plan with
 ``PlannedSource`` records, ``PlannedOutputGroup`` records and a causal
-``domain`` on every step: the source whose pulses trigger it, or ``None`` for a
-static step. ``route(source)`` lists the steps one pulse of that source runs
-(its own domain plus every static step, in plan order); ``groups_of(source)``
-lists the groups anchored on it. No step or group joins two sources until an
-alignment operator exists. ``ExecutionSession.start`` drives such a plan; it
-delegates to ``roboflow_workflows.v2.engine.active.runtime``.
+``domain`` on every step. A source or operator can supply the pulses of a
+domain. Static steps have ``None`` as their domain. ``route(domain)`` lists
+the steps one pulse runs in plan order and ``groups_of(domain)`` lists the
+groups anchored on it. An alignment operator joins independent domains.
+``ExecutionSession.start`` delegates execution of active plans to
+``roboflow_workflows.v2.engine.active.runtime``.
 
 Scheduling: every plan precomputes a ``StepSchedule`` per run unit, read with
 ``schedule()`` (all steps) or ``schedule(domain)`` (that domain's route). It
@@ -740,10 +740,10 @@ class PlannedStep:
             control), each in the step's domain or static. The compiler
             records every one; a hand-built step may omit those its bindings
             and gates imply (``StepSchedule``).
-        domain: Name of the source whose pulses trigger this step, reached
-            through its data, gates or nested boundaries; ``None`` for a
-            static step, which runs once per admitted pulse of every source.
-            Always ``None`` in a plan without sources.
+        domain: Name of the source or operator whose pulses trigger this
+            step through its data, gates or nested boundaries. Static steps
+            have ``None`` as their domain and run once per admitted pulse
+            of every domain.
         implementation: Implementation selected for the compile target. The
             compiler records it for every step; ``None`` is accepted only for an
             ordinary block, whose single implementation is the block itself.
@@ -1765,6 +1765,9 @@ class CompiledWorkflow:
     quality_settings: QualitySettings = field(default_factory=QualitySettings)
     demand: Optional["DemandPlan"] = None
     controls: ControlPlan = field(default_factory=lambda: ControlPlan.EMPTY)
+    _steps_by_path: Mapping[StepPath, PlannedStep] = field(
+        init=False, repr=False, compare=False
+    )
     _axis_origins: Mapping[str, AxisOrigin] = field(
         init=False, repr=False, compare=False
     )
@@ -1782,6 +1785,11 @@ class CompiledWorkflow:
         object.__setattr__(self, "sources", MappingProxyType(dict(self.sources)))
         object.__setattr__(self, "output_groups", tuple(self.output_groups))
         object.__setattr__(self, "operators", MappingProxyType(dict(self.operators)))
+        object.__setattr__(
+            self,
+            "_steps_by_path",
+            MappingProxyType({step.path: step for step in self.steps}),
+        )
         _check_plan_references(self)
         _check_active_shape(self)
         _check_operators(self)
@@ -1996,11 +2004,12 @@ class CompiledWorkflow:
         Raises:
             ContractError: When no such step exists.
         """
-        for step in self.steps:
-            if step.path == tuple(path):
-                return step
+        key = tuple(path)
+        step = self._steps_by_path.get(key)
+        if step is None:
+            raise ContractError(f"Plan has no step {format_step_path(key)}")
 
-        raise ContractError(f"Plan has no step {format_step_path(tuple(path))}")
+        return step
 
     def child_input(self, port: ChildInputPort) -> PlannedChildInput:
         """Return the planned child input addressed by ``port``.
@@ -2177,6 +2186,9 @@ class CompiledWorkflow:
     ) -> "ExecutionSession":
         """Resolve resources and construct every step once.
 
+        Share the compiled plan across callers. Each session belongs to one
+        caller and credential scope. Use a pipeline for overlapping submissions.
+
         Args:
             resources: Caller resources keyed by ``name`` or
                 ``namespace.name``; values are passed without copying.
@@ -2204,7 +2216,7 @@ class CompiledWorkflow:
 
 
 def _check_plan_references(plan: CompiledWorkflow) -> None:
-    all_steps = {step.path: step for step in plan.steps}
+    all_steps = plan._steps_by_path
     boundaries = _check_boundaries(plan, steps=all_steps)
 
     earlier: Dict[StepPath, PlannedStep] = {}
@@ -3754,6 +3766,7 @@ class ExecutionSession:
             WorkflowInputError: When the plan declares sources; such a plan is
                 driven by ``start``.
             ContractError: While a ``pipeline()`` of this session is open.
+            SessionBusyError: While another direct run owns this session.
         """
         if self.plan.is_active:
             raise WorkflowInputError(
@@ -3805,7 +3818,7 @@ class ExecutionSession:
         return pipeline
 
     def _claim_direct_run(self) -> None:
-        """Count a direct ``run``; refused while a pipeline is open."""
+        """Claim exclusive use of the session for a direct run."""
         with self._use_lock:
             self._raise_if_closed("run")
             if self._pipeline_open:
@@ -3813,9 +3826,9 @@ class ExecutionSession:
                     f"Session {self.session_id} has an open pipeline; submit to it, "
                     "or close it before calling run()"
                 )
-            if self.plan.passive_history and self._direct_runs:
-                raise ContractError(
-                    f"Session {self.session_id} runs passive history; its direct "
+            if self._direct_runs:
+                raise SessionBusyError(
+                    f"Session {self.session_id} is busy. Direct "
                     "runs cannot overlap. Wait for the running one, or submit "
                     "overlapping runs to session.pipeline()"
                 )
@@ -3869,7 +3882,7 @@ class ExecutionSession:
         inputs: Optional[Mapping[str, Any]] = None,
         *,
         handlers: Optional[Mapping[str, Callable[[Any], None]]] = None,
-        admission_bound: int = 2,
+        admission_bound: Optional[int] = None,
         pipeline: Optional[PipelineOptions] = None,
     ) -> Any:
         """Open the declared sources and process their pulses until they end.
@@ -3888,7 +3901,9 @@ class ExecutionSession:
                 that group's ``GroupResult`` once per delivered pulse. Groups
                 without a handler are not built.
             admission_bound: Emissions of one source admitted for processing
-                at a time; a reader waits beyond it (bounded backpressure).
+                at a time. Defaults to 2 serially and the larger of 2 and
+                ``pipeline.max_in_flight`` when pipelined. A smaller explicit
+                value limits how many workers one source can occupy.
             pipeline: ``None`` (default) processes one pulse at a time, the
                 serial reference. ``PipelineOptions`` processes up to
                 ``max_in_flight`` pulses at once, each at its own stage, with
@@ -3898,9 +3913,10 @@ class ExecutionSession:
             The active run.
 
         Raises:
-            WorkflowInputError: When the plan declares no sources, an input or
-                handler is invalid, or a run of this session is still active.
-            ContractError: When ``pipeline`` is not ``PipelineOptions``.
+            WorkflowInputError: When the plan declares no sources or an input
+                is invalid.
+            ContractError: When a handler, bound or pipeline option is invalid
+                or a run of this session is still active.
         """
         if not self.plan.is_active:
             raise WorkflowInputError(
@@ -3963,8 +3979,9 @@ class ExecutionSession:
         """Release session-owned services; safe to call more than once.
 
         Closes a passive history plan's operators, dropping partial tails,
-        then ``managed_state`` only when the engine created it. Block
-        instances are not torn down; they live as long as the session object.
+        then handler sessions, blocks and factory products with synchronous
+        close hooks, then engine-owned managed state. Plain resources supplied
+        by a caller or catalogue stay open.
         A closed session rejects later runs, starts and graph updates with
         ``SessionClosedError``.
 
@@ -3991,12 +4008,12 @@ class ExecutionSession:
 
         # Nothing can use the session now, so its state closes outside the locks.
         history, self._passive_history = self._passive_history, None
-        try:
+        with contextlib.ExitStack() as cleanup:
+            if self.owned_state is not None:
+                cleanup.callback(self.owned_state.close)
+            cleanup.callback(self._generation.resolver.close)
             if history is not None:
                 history.close()
-        finally:
-            if self.owned_state is not None:
-                self.owned_state.close()
 
     def stop(self) -> None:
         """Request a graceful stop of this session's current active run.
@@ -4367,6 +4384,8 @@ class ExecutionSession:
                     adopt()
                     if install is not None:
                         install(retirement)
+                    if parts is None:
+                        resolver.inherit_ownership(current.resolver)
                     self._generation = generation
                     if parts is not None:
                         self._replace_processing(
@@ -4460,6 +4479,7 @@ class ExecutionSession:
             retirement.run_operators.update(self._passive_history.retire())
             self._passive_history = None
         retirement.dropped = (replaced, self.handler_sessions)
+        retirement.session_objects = replaced.resolver.close
         self._last_cleanup = retirement.cleanup
         self.managed_state = parts.managed_state
         self.owned_state = parts.owned_state
@@ -4523,10 +4543,16 @@ def create_session(
     managed_state, owned_state, resources = _session_state(
         plan, resources=resources, session_id=session_id
     )
-    # State the engine created is closed when the session cannot be built.
-    try:
+    with contextlib.ExitStack() as cleanup:
+        if owned_state is not None:
+            cleanup.callback(owned_state.close)
+        resolver = ResourceResolver(
+            provided=resources, providers=plan.catalogue.providers
+        )
+        cleanup.callback(resolver.close)
         session = _build_session(
             plan,
+            resolver=resolver,
             resources=resources,
             session_id=session_id,
             managed_state=managed_state,
@@ -4535,10 +4561,7 @@ def create_session(
             error_handler=error_handler,
             reaction_observer=reaction_observer,
         )
-    except BaseException:
-        if owned_state is not None:
-            owned_state.close()
-        raise
+        cleanup.pop_all()
 
     return session
 
@@ -4546,6 +4569,7 @@ def create_session(
 def _build_session(
     plan: CompiledWorkflow,
     *,
+    resolver: ResourceResolver,
     resources: Optional[Mapping[str, Any]],
     session_id: str,
     managed_state: Any,
@@ -4554,7 +4578,6 @@ def _build_session(
     error_handler: Optional[ErrorHandler],
     reaction_observer: Any,
 ) -> ExecutionSession:
-    resolver = ResourceResolver(provided=resources, providers=plan.catalogue.providers)
     source_resources: Dict[str, Mapping[str, ResolvedResource]] = {}
     for planned_source in plan.sources.values():
         resolved_for_source = resolver.resolve(
@@ -4576,10 +4599,11 @@ def _build_session(
     # managed state; each handler keeps its own instances for every event.
     # Handlers run on reaction threads: the parent observer and error handler
     # are not theirs. The reaction runtime reports through reaction_observer.
-    handler_sessions = {
-        handler.path: create_session(handler.plan, resources=resources)
-        for handler in plan.reactions.handlers
-    }
+    handler_sessions = {}
+    for handler in plan.reactions.handlers:
+        child = create_session(handler.plan, resources=resources)
+        resolver.own(child)
+        handler_sessions[handler.path] = child
     session = ExecutionSession(
         plan=plan,
         instances=instances,
@@ -4642,6 +4666,7 @@ def construct_step(
             block_type=step.block_type,
         ) from error
 
+    resolver.own(instance)
     return instance, MappingProxyType(resolved)
 
 
@@ -4704,13 +4729,13 @@ class RunResult:
         outputs: Buffer of selected port entries, keyed by entry key. Entries
             filtered as a whole are absent.
         selections: Workflow output name to ``{port selector: entry key}``.
-        statuses: ``complete`` or ``filtered`` per entry key.
+        statuses: ``complete``, ``filtered`` or ``omitted`` per entry key.
         filtered_paths: Minimal filtered logical index paths per entry key;
             ``()`` means the whole entry was filtered.
         plan: The plan that produced the result.
         session_id: Session that produced the result.
         run_id: Identity of this run.
-        trace: Ordered JSON-friendly execution events, when recorded.
+        trace: Ordered JSON-friendly execution events.
         input_row_count: Known row count of selected input-axis entries, kept
             even when all their payloads are filtered.
         controls: Version and settings of the control snapshot the run used

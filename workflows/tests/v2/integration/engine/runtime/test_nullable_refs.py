@@ -11,9 +11,8 @@ tell the cases apart.
     filtered / absent            -> skipped, filtered_input   (flag or not)
     denied gate / denied ancestor -> skipped or never planned  (flag or not)
 
-The flag only changes varying leaves. A constant leaf (a parameter, or an
-active source's ungrouped port, one value per pulse) never skipped on None,
-with or without the flag; the active tests pin that existing behaviour.
+The same rule applies to scalar outputs and ungrouped source or operator
+ports. Literal and workflow parameter values have separate input contracts.
 """
 
 import threading
@@ -245,6 +244,26 @@ def calls(block: str) -> List[Tuple[Any, Any]]:
 
 
 # --- admission truth table ------------------------------------------------------
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_scalar_step_none_skips_strict_consumer(mode: str) -> None:
+    definition = workflow(
+        [
+            step(Maybe, "maybe", value="$inputs.tag"),
+            step(Take, "take", value="$steps.maybe.out", tag="$inputs.tag"),
+            step(Strict, "strict", value="$steps.maybe.out", tag="$inputs.tag"),
+        ],
+        {"take": "$steps.take.out", "strict": "$steps.strict.out"},
+        inputs=[parameter("tag", kind=["string"])],
+    )
+
+    rows, skips = run(definition, {"tag": "none"}, mode=mode)
+
+    assert calls("take") == [("none", None)]
+    assert calls("strict") == []
+    assert skips.skipped == [("strict", (), "empty_value")]
+    assert rows == [{"take": "none:None", "strict": None}]
 
 
 @pytest.mark.parametrize("mode", MODES)
@@ -541,8 +560,6 @@ def _start(definition: dict, feeds: Dict[str, list], *groups: str) -> Collector:
 
 def test_an_emitted_none_is_a_payload_and_read_none_ends_the_source() -> None:
     # Pulse 2 emits no label (absent); after pulse 3 read() returns None (end).
-    # An ungrouped port is one constant value per pulse: as before this
-    # change, None reaches the default block too; only absence skips.
     feeds = {
         "s": [
             emit(label=None, extra="p0"),
@@ -570,12 +587,12 @@ def test_an_emitted_none_is_a_payload_and_read_none_ends_the_source() -> None:
     collected = _start(definition, feeds, "G")
 
     assert calls("take") == [("p0", None), ("p1", "x"), ("p3", None)]
-    assert calls("strict") == [("p0", None), ("p1", "x"), ("p3", None)]
+    assert calls("strict") == [("p1", "x")]
     assert collected.rows("G") == [
-        {"take": "p0:None", "strict": "p0:None"},
+        {"take": "p0:None", "strict": None},
         {"take": "p1:x", "strict": "p1:x"},
         {"take": None, "strict": None},
-        {"take": "p3:None", "strict": "p3:None"},
+        {"take": "p3:None", "strict": None},
     ]
 
 
@@ -651,7 +668,7 @@ def test_operator_outputs_carry_a_present_none_to_opted_in_steps() -> None:
 
     # Aligned ports are constant per pulse, like an ungrouped source port.
     assert calls("take") == [("b0", None), ("b1", "x")]
-    assert calls("strict") == [("b0", None), ("b1", "x")]
+    assert calls("strict") == [("b1", "x")]
     assert collected.rows("P") == [{"take": "b0:None"}, {"take": "b1:x"}]
     # A time window keeps the None payload; Group children are unchanged.
     assert calls("collect") == [(None, [None, "x"])]

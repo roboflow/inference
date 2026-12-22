@@ -131,7 +131,7 @@ def test_claude_detections_from_a_secret_key_feed_a_geometry_step() -> None:
     assert [request["headers"]["x-api-key"] for request in server.requests] == [
         ANTHROPIC_KEY
     ]
-    assert server.requests[0]["body"]["model"] == "claude-sonnet-4-5-20250929"
+    assert server.requests[0]["body"]["model"] == "claude-sonnet-5-5"
     assert ANTHROPIC_KEY not in json.dumps(result.rows(serialize=True))
     # The 400x200 image fits Claude's limits, so it is uploaded as is; the
     # offset step grows the 200x100 box by 5 px per side.

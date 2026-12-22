@@ -414,3 +414,13 @@ def test_compilation_constructs_no_block_and_calls_no_provider_or_run() -> None:
 
     assert calls == []
     assert plan.step(("a",)).spec.resources[0].name == "model"
+
+
+@pytest.mark.parametrize(
+    "section", ["inputs", "steps", "sources", "operators", "outputs"]
+)
+@pytest.mark.parametrize("value", [[], {}, ["test"], {"type": "x"}])
+def test_unhashable_types_are_compile_errors(section, value):
+    definition = {"version": "2.0", section: [{"name": "item", "type": value}]}
+    with pytest.raises(WorkflowCompileError, match="type"):
+        compile_workflow(definition, catalogue=CATALOGUE)

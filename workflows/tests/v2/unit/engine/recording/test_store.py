@@ -951,3 +951,35 @@ def test_group_results_of_an_active_run_round_trip(tmp_path: Path) -> None:
         assert chunk.metadata["pair"].sample_at((0,)).source_metadata == {
             "frame": chunk.index
         }
+
+
+@pytest.mark.parametrize("short_write", [False, True])
+def test_blob_io_failure_breaks_group_and_prevents_complete_manifest(
+    tmp_path, monkeypatch, short_write
+):
+    writer = RecordingWriter.create(
+        tmp_path / "rec", schema=SCHEMA, codecs=CODECS, definition_digest=""
+    )
+    writer.write(result("events", 0, {"value": image(1)}))
+    handle = writer._groups["events"]._blobs.handle
+    write = handle.write
+
+    def fail(data):
+        partial = write(data[:10])
+        if short_write:
+            return partial
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(handle, "write", fail)
+        with pytest.raises(RecordingError, match="blob write failed") as caught:
+            writer.write(result("events", 1, {"value": image(2)}))
+
+    assert not isinstance(caught.value, RecordingCodecError)
+    assert caught.value.group == "events"
+    assert caught.value.chunk_index == 1
+    with pytest.raises(RecordingError, match="blob write failed"):
+        writer.write(result("events", 2, {"value": image(3)}))
+    with pytest.raises(RecordingError, match="blob write failed"):
+        writer.finish("complete")
+    assert inspect_recording(tmp_path / "rec").status == "failed"

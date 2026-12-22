@@ -20,6 +20,7 @@ from pydantic import Field
 from roboflow_workflows.v2.blocks.geometry.contours_detection.v1 import ContoursDetectionBlock
 from roboflow_workflows.v2.blocks.geometry.dynamic_zone.v1 import DynamicZoneBlock
 from roboflow_workflows.v2.blocks.image.dominant_color.v1 import DominantColorBlock
+from roboflow_workflows.v2.blocks.image.primitives.mosaic.v1 import MosaicBlock
 from roboflow_workflows.v2.data.frames import FrameRef
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
@@ -89,7 +90,9 @@ def run(steps, outputs, *, inputs, extra_inputs=()):
             for name, selector in outputs.items()
         ],
     }
-    catalogue = regions_catalogue().with_blocks([*REGION_COLOR_BLOCKS, FixedBoxesBlock])
+    catalogue = regions_catalogue().with_blocks(
+        [*REGION_COLOR_BLOCKS, FixedBoxesBlock, MosaicBlock]
+    )
     plan = compile_workflow(workflow, catalogue=catalogue)
 
     return plan.create_session().run(inputs)
@@ -302,3 +305,24 @@ def test_contours_of_a_static_crop_are_in_crop_pixels():
     ]
     assert data["drawn"].root == data["crop"].root
     assert data["drawn"].image_id == data["crop"].image_id
+
+
+def test_typed_group_skips_empty_crop_but_output_keeps_its_slot():
+    steps = [
+        {"type": "test/fixed_boxes@v1", "name": "boxes", "image": "$inputs.image"},
+        {
+            "type": "roboflow_core/dynamic_crop@v1",
+            "name": "crop",
+            "image": "$inputs.image",
+            "predictions": "$steps.boxes.predictions",
+        },
+        {"type": MosaicBlock.type, "name": "tiles", "images": "$steps.crop.crops"},
+    ]
+    outputs = {"count": "$steps.tiles.count", "crops": "$steps.crop.crops"}
+
+    result = run(steps, outputs, inputs={"image": [painted_image((60, 80), MARKERS)]})
+
+    (row,) = result.rows()
+    assert row["count"] == 2
+    assert len(row["crops"]) == 3
+    assert row["crops"][1] is None

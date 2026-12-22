@@ -15,7 +15,7 @@ and tracker id, one call is one frame::
                   IoU >= reattach_iou, lost 1..reattach_window frames ago
     unseen        purged after state_ttl frames
 
-A row votes under its class name (decision 025: its own ``"class"``, else
+A row votes under its class name (its own ``"class"``, else
 ``class_names[class_id]``). A row without a name, or with ``""``, votes under
 ``str(class_id)``; locking such a key writes that string as the row's name,
 as V1 does. Rows without ``tracker_id`` pass through unlocked; a non-empty
@@ -47,7 +47,7 @@ Differences from V1:
 * V1 evicted the least recently seen of 256 videos; V2 raises
   ``TrackerCapacityError`` instead of silently forgetting a live source.
 * A segmentation view is accepted and stays lazy.
-* A row's non-string ``"class"`` value does not name it (decision 025).
+* A row's non-string ``"class"`` value does not name it.
 * An empty prediction is returned as given; V1 added an empty
   ``class_names`` map.
 """
@@ -349,7 +349,15 @@ class TrackClassLockBlock(Block):
             confidences=confidences,
             locked=locked,
         )
-        result = {"tracked_detections": replace_boxes(predictions, relabelled)}
+        if isinstance(predictions, tuple):
+            points = replace(
+                predictions[0],
+                class_id=relabelled.class_id.to(predictions[0].class_id),
+            )
+            tracked = (points, relabelled)
+        else:
+            tracked = replace_boxes(predictions, relabelled)
+        result = {"tracked_detections": tracked}
 
         return result
 

@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 import pytest
+from roboflow_workflows.v2.engine.errors import ContractError
 from roboflow_workflows.v2.engine.introspection import (
     describe_workflow,
     discover_connections,
@@ -274,3 +275,13 @@ def test_connections_follow_child_input_chains_and_direct_outputs() -> None:
         "$steps.literal.image",
         ("float",),
     )
+
+
+def test_plan_step_lookup_distinguishes_nested_and_root_steps(sentinel: Path) -> None:
+    plan = compile_fixture(sentinel)
+
+    for step in plan.steps:
+        assert plan.step(step.path) is step
+    assert plan.step(("child", "detect")) is not plan.step(("detect",))
+    with pytest.raises(ContractError, match="Plan has no step"):
+        plan.step(("child", "missing"))

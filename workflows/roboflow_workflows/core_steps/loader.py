@@ -1,4 +1,4 @@
-from typing import Dict, List, Type
+from typing import Dict, List, Set, Tuple, Type, get_args
 
 from roboflow_workflows._compat_names import to_historic_plugin_module, to_legacy_module
 from roboflow_workflows.configuration import get_configuration
@@ -1860,60 +1860,66 @@ def _should_filter_block(block_class: Type[WorkflowBlock]) -> bool:
 
     Returns True if the block should be filtered (removed), False if it should be kept.
     """
-    if not WORKFLOW_DISABLED_BLOCK_TYPES and not WORKFLOW_DISABLED_BLOCK_PATTERNS:
+    try:
+        return _matches_policy(
+            block_class,
+            disabled_types=WORKFLOW_DISABLED_BLOCK_TYPES,
+            disabled_patterns=WORKFLOW_DISABLED_BLOCK_PATTERNS,
+        )
+    except Exception:
+        # Preserve V1's treatment of malformed third-party manifests.
         return False
 
-    try:
-        # Get block manifest to check block type
-        manifest_class = block_class.get_manifest()
-        schema = manifest_class.model_json_schema()
-        # Note: Pydantic puts json_schema_extra values at top level of schema
-        block_type = schema.get("block_type", "")
 
-        # Check if block type category is disabled
-        if block_type and block_type.lower() in WORKFLOW_DISABLED_BLOCK_TYPES:
+def _matches_policy(block_class, *, disabled_types, disabled_patterns):
+    if not disabled_types and not disabled_patterns:
+        return False
+
+    # Get block manifest to check block type
+    manifest_class = block_class.get_manifest()
+    schema = manifest_class.model_json_schema()
+    # Note: Pydantic puts json_schema_extra values at top level of schema
+    block_type = schema.get("block_type", "")
+
+    # Check if block type category is disabled
+    if block_type and block_type.lower() in disabled_types:
+        return True
+
+    # Get the block identifier for pattern matching
+    # We'll check multiple identifiers to be thorough:
+    # 1. The block class name
+    # 2. The full module path
+    # 3. The block name from schema if available
+    block_class_name = block_class.__name__.lower()
+    # Match against the canonical (`roboflow_workflows.*`) module path and
+    # every historic one: `inference.core.workflows.*` /
+    # `inference.enterprise.*`, plus - for the Roboflow-platform blocks -
+    # the `inference.roboflow_workflows_plugin.*` path of 1.6.1-1.7.2.
+    # Operator-supplied disabled_patterns values reference
+    # the historic paths; canonical paths appear here because
+    # `class.__module__` is left canonical for pickling.
+    module_names = [
+        block_class.__module__.lower(),
+        to_legacy_module(block_class.__module__).lower(),
+    ]
+    plugin_module = to_historic_plugin_module(block_class.__module__)
+    if plugin_module is not None:
+        module_names.append(plugin_module.lower())
+    block_name = schema.get("name", "").lower()
+
+    for pattern in disabled_patterns:
+        pattern_lower = pattern.lower()
+        if (
+            pattern_lower in block_class_name
+            or pattern_lower in block_name
+            or any(pattern_lower in module for module in module_names)
+        ):
             return True
-
-        # Get the block identifier for pattern matching
-        # We'll check multiple identifiers to be thorough:
-        # 1. The block class name
-        # 2. The full module path
-        # 3. The block name from schema if available
-        block_class_name = block_class.__name__.lower()
-        # Match against the canonical (`roboflow_workflows.*`) module path and
-        # every historic one: `inference.core.workflows.*` /
-        # `inference.enterprise.*`, plus - for the Roboflow-platform blocks -
-        # the `inference.roboflow_workflows_plugin.*` path of 1.6.1-1.7.2.
-        # Operator-supplied WORKFLOW_DISABLED_BLOCK_PATTERNS values reference
-        # the historic paths; canonical paths appear here because
-        # `class.__module__` is left canonical for pickling.
-        module_names = [
-            block_class.__module__.lower(),
-            to_legacy_module(block_class.__module__).lower(),
-        ]
-        plugin_module = to_historic_plugin_module(block_class.__module__)
-        if plugin_module is not None:
-            module_names.append(plugin_module.lower())
-        block_name = schema.get("name", "").lower()
-
-        for pattern in WORKFLOW_DISABLED_BLOCK_PATTERNS:
-            pattern_lower = pattern.lower()
-            if (
-                pattern_lower in block_class_name
-                or pattern_lower in block_name
-                or any(pattern_lower in module for module in module_names)
-            ):
-                return True
-
-    except Exception:
-        # If we can't determine block info, don't filter it
-        # This ensures we don't accidentally filter blocks due to errors
-        pass
 
     return False
 
 
-def load_blocks() -> List[Type[WorkflowBlock]]:
+def _registered_blocks() -> List[Type[WorkflowBlock]]:
     blocks = [
         RoboflowOrientedObjectDetectionModelBlockV1,
         NativeOBBVisualizationBlockV1,
@@ -2202,6 +2208,37 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
     if databricks_unavailability_reason() is None:
         blocks.append(DatabricksSQLImageSourceBlockV1)
 
+    return blocks
+
+
+def disabled_block_identities(
+    *, disabled_types: Tuple[str, ...], disabled_patterns: Tuple[str, ...]
+) -> Set[str]:
+    """Resolve operator policy to V1 identifiers for hosts serving ported blocks.
+
+    Args:
+        disabled_types: Disabled manifest categories.
+        disabled_patterns: Substrings of class, display or historical module names.
+
+    Returns:
+        All type literals of matching blocks, including aliases.
+    """
+    identities = {
+        identity
+        for block in _registered_blocks()
+        if _matches_policy(
+            block,
+            disabled_types=disabled_types,
+            disabled_patterns=disabled_patterns,
+        )
+        for identity in get_args(block.get_manifest().model_fields["type"].annotation)
+    }
+    return identities
+
+
+def load_blocks() -> List[Type[WorkflowBlock]]:
+    """Return registered V1 blocks allowed by the process configuration."""
+    blocks = _registered_blocks()
     # Filter blocks if any disable configuration is set
     if WORKFLOW_DISABLED_BLOCK_TYPES or WORKFLOW_DISABLED_BLOCK_PATTERNS:
         filtered_blocks = [block for block in blocks if not _should_filter_block(block)]

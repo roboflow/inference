@@ -40,8 +40,9 @@ camera pool slot) is released::
     kept = image.copy()               # same device, owned pixels, ready
     kept = image.copy(device="cpu")   # owned host pixels
 
-Only the explicit host boundaries (``from_numpy_rgb``, ``copy(device="cpu")``,
-the V1 adapter and ``IMAGE_KIND`` serialization) touch host memory.
+Only explicit host boundaries touch host memory. These include
+``from_numpy_rgb``, ``from_numpy_bgr``, ``to_numpy_bgr``, ``copy(device="cpu")``,
+the V1 adapter and ``IMAGE_KIND`` serialization.
 
 ``prediction_metadata()`` describes the image for a native prediction's
 ``image_metadata``: the V1 keys plus the typed ``frames.FrameRef`` record,
@@ -68,6 +69,7 @@ from typing import (
 import numpy as np
 import torch
 import torch.nn.functional as F
+from roboflow_workflows.v2.data._raster_budget import check_image_size
 from roboflow_workflows.v2.data._resize import resize_area
 from roboflow_workflows.v2.data.row_identity import RowRef
 
@@ -474,6 +476,48 @@ class ImageData:
         return image
 
     @classmethod
+    def from_numpy_bgr(
+        cls,
+        array: np.ndarray,
+        *,
+        image_id: Optional[str] = None,
+        video_metadata: Optional["VideoMetadata"] = None,
+    ) -> "ImageData":
+        """Copy an OpenCV image into a CPU tensor image.
+
+        Args:
+            array: uint8 BGR (height, width, 3) or grayscale (height, width).
+            image_id: Optional identity of this input.
+            video_metadata: Optional source frame metadata.
+
+        Returns:
+            An image with independent contiguous RGB or grayscale pixels.
+        """
+        pixels = _tensor_from_hwc(array, channel_order="BGR")
+        image = cls.from_tensor(
+            pixels, image_id=image_id, video_metadata=video_metadata
+        )
+
+        return image
+
+    def to_numpy_bgr(self) -> np.ndarray:
+        """Copy the pixels to the host in OpenCV order.
+
+        Returns:
+            An independent uint8 BGR (height, width, 3) or grayscale
+            (height, width) array.
+        """
+        import cv2
+
+        planes = self.tensor_image.detach().cpu().numpy()
+        if self.channels == 1:
+            return planes[0].copy()
+
+        bgr = cv2.merge((planes[2], planes[1], planes[0]))
+
+        return bgr
+
+    @classmethod
     def from_workflow_image_data(cls, image: "WorkflowImageData") -> "ImageData":
         """Adapt a V1 ``WorkflowImageData``, keeping the metadata it has.
 
@@ -641,9 +685,14 @@ class ImageData:
             The resized image; its parent scale is the actual size ratio.
 
         Raises:
-            ValueError: On a non-positive size or unknown interpolation.
+            ValueError: On a non-positive size, oversized image or unknown interpolation.
         """
         target_hw = _size_hw(size_hw)
+        check_image_size(*target_hw, name="resize")
+        if interpolation in ("area", "bilinear") and target_hw[1] > self.width:
+            # Separable resampling first changes width at the source height.
+            # An extremely tall input and wide output can both fit individually.
+            check_image_size(self.height, target_hw[1], name="resize intermediate")
         if interpolation == "nearest":
             pixels = _resize_nearest(self.tensor_image, target_hw)
         elif interpolation == "bilinear":
@@ -927,6 +976,17 @@ def _tensor_from_hwc(array: Any, *, channel_order: str) -> torch.Tensor:
     if array.ndim == 2:
         channels_first = array[None, :, :]
     elif array.ndim == 3 and array.shape[2] == 3:
+        if array.size and array.flags.c_contiguous:
+            import cv2
+
+            # Split directly into the final planes, avoiding a separate
+            # colour conversion and a strided HWC-to-CHW transpose.
+            planes = np.empty((3, *array.shape[:2]), dtype=np.uint8)
+            destinations = planes if channel_order == "RGB" else planes[::-1]
+            cv2.split(array, tuple(destinations))
+            pixels = torch.from_numpy(planes)
+            return pixels
+
         channels_first = array.transpose(2, 0, 1)
         if channel_order == "BGR":
             channels_first = channels_first[::-1]

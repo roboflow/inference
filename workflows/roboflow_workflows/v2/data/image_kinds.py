@@ -44,11 +44,7 @@ import cv2
 import numpy as np
 import torch
 from roboflow_workflows.v2.data.errors import ContractError
-from roboflow_workflows.v2.data.image import (
-    CompositeSource,
-    FrameMapping,
-    ImageData,
-)
+from roboflow_workflows.v2.data.image import CompositeSource, FrameMapping, ImageData
 from roboflow_workflows.v2.data.kinds import Kind
 from roboflow_workflows.v2.data.row_identity import RowRef
 
@@ -93,18 +89,27 @@ def _image_from_value(value: Any) -> ImageData:
 def _image_from_serialized(value: Mapping[str, Any]) -> ImageData:
     decoded = _decode_base64_image(value.get("value", ""))
     if "image_id" in value:
-        image = _restore_serialized_provenance(decoded, serialized=value)
+        image = restore_serialized_provenance(decoded, serialized=value)
     elif any(key in value for key in V1_IMAGE_KEYS):
         image = _image_from_v1_serialized(decoded, serialized=value)
     else:
-        image = ImageData.from_numpy_rgb(_to_rgb(decoded))
+        image = ImageData.from_numpy_bgr(decoded)
 
     return image
 
 
-def _restore_serialized_provenance(
+def restore_serialized_provenance(
     decoded: np.ndarray, *, serialized: Mapping[str, Any]
 ) -> ImageData:
+    """Restore a V2 image after decoding pixels through a host image codec.
+
+    Args:
+        decoded: BGR or grayscale uint8 pixels from the host.
+        serialized: Native V2 image dictionary with image identity and mappings.
+
+    Returns:
+        Image data retaining its parent, root, row and optional video metadata.
+    """
     video_metadata = None
     if serialized.get("video_metadata") is not None:
         video_metadata = _video_metadata_from_dict(serialized["video_metadata"])
@@ -121,7 +126,7 @@ def _restore_serialized_provenance(
 
     try:
         image = replace(
-            ImageData.from_numpy_rgb(_to_rgb(decoded), image_id=serialized["image_id"]),
+            ImageData.from_numpy_bgr(decoded, image_id=serialized["image_id"]),
             parent=FrameMapping.from_dict(serialized["parent"]),
             root=FrameMapping.from_dict(serialized["root"]),
             video_metadata=video_metadata,
@@ -203,15 +208,6 @@ def _decode_base64_image(encoded: Any) -> np.ndarray:
     return decoded
 
 
-def _to_rgb(decoded: np.ndarray) -> np.ndarray:
-    if decoded.ndim == 2:
-        return decoded
-
-    rgb = cv2.cvtColor(decoded, cv2.COLOR_BGR2RGB)
-
-    return rgb
-
-
 def _video_metadata_from_dict(value: Mapping[str, Any]) -> Any:
     from roboflow_workflows.execution_engine.entities.base import VideoMetadata
 
@@ -222,8 +218,7 @@ def _video_metadata_from_dict(value: Mapping[str, Any]) -> Any:
 
 def _image_to_serialized(image: ImageData) -> Dict[str, Any]:
     # Host boundary: the only place image pixels leave their device.
-    hwc = image.tensor_image.detach().permute(1, 2, 0).cpu().numpy()
-    bgr = hwc[:, :, 0] if image.channels == 1 else cv2.cvtColor(hwc, cv2.COLOR_RGB2BGR)
+    bgr = image.to_numpy_bgr()
     encoded, png = cv2.imencode(".png", bgr)
     if not encoded:
         raise ContractError(f"Cannot encode image of shape {bgr.shape} as PNG")

@@ -64,10 +64,12 @@ from numbers import Integral, Real
 from typing import Any, Callable, Optional, Sequence, Tuple
 
 import torch
+from roboflow_workflows.v2.data._raster_budget import MAX_IMAGE_PIXELS, check_mask_size
 from roboflow_workflows.v2.data.coordinates import (
     convert_prediction_output,
 )
 from roboflow_workflows.v2.data.errors import ContractError
+from roboflow_workflows.v2.data.frames import FRAME_RECORD_KEY
 from roboflow_workflows.v2.data.kinds import Kind
 from roboflow_workflows.v2.data.payload_codec import (
     decode_native,
@@ -75,6 +77,7 @@ from roboflow_workflows.v2.data.payload_codec import (
     is_native_envelope,
     tensor_dtype_problem,
 )
+from roboflow_workflows.v2.data.rle import check_rle_sizes
 from roboflow_workflows.v2.data.row_identity import (
     check_no_key_points_record,
     checked_parent_row,
@@ -241,17 +244,9 @@ def _check_boxes(payload: Any, *, device: Optional[torch.device] = None) -> int:
 
 
 def _check_rle_masks(masks: InstancesRLEMasks, *, rows: int) -> None:
-    image_size = masks.image_size
-    size_is_valid = (
-        isinstance(image_size, (tuple, list))
-        and len(image_size) == 2
-        and all(isinstance(size, Integral) and size >= 0 for size in image_size)
-    )
-    if not size_is_valid:
-        raise ContractError(
-            "InstancesRLEMasks.image_size must be (height, width) integers, "
-            f"got {image_size!r}"
-        )
+    # A compressed in-process carrier may be decoded one row at a time.
+    # Apply the full stack limit at wire import and at actual decode.
+    check_rle_sizes(masks, rows=1)
     if len(masks.masks) != rows:
         raise ContractError(
             f"InstancesRLEMasks holds {len(masks.masks)} masks for {rows} rows"
@@ -464,6 +459,7 @@ def _validate_detection(payload: Any) -> bool:
             raise ContractError(
                 "detection mask must be a COCO RLE dict with 'size' and 'counts'"
             )
+        check_mask_size(mask["size"], name="detection mask size")
     elif mask is not None:
         _check_tensor(
             mask,
@@ -568,6 +564,8 @@ def _deserialize(
     if is_native_envelope(value):
         payload = decode_native(value)
         validate(payload)
+        if isinstance(payload, InstanceDetections):
+            _check_wire_mask_frames(payload)
         return payload
     if import_legacy is not None:
         payload = import_legacy(value)
@@ -592,6 +590,55 @@ def _import_legacy_tensor(value: Any) -> torch.Tensor:
     return tensor
 
 
+def _check_wire_mask_frames(payload: InstanceDetections) -> None:
+    rows = len(payload.xyxy)
+    if isinstance(payload.mask, InstancesRLEMasks):
+        check_rle_sizes(payload.mask, rows=rows)
+    for key in ("image_size", "mask_size", "mask_frame_size"):
+        size = getattr(payload, key)
+        if size is not None:
+            check_mask_size(size, name=key, rows=rows)
+    metadata = payload.image_metadata or {}
+    for key in ("image_dimensions", "root_parent_dimensions"):
+        if metadata.get(key) is not None:
+            check_mask_size(metadata[key], name=key, rows=rows)
+    record = metadata.get(FRAME_RECORD_KEY)
+    if isinstance(record, Mapping) and isinstance(record.get("root"), Mapping):
+        check_mask_size(record["root"].get("size_hw"), name="root frame", rows=rows)
+
+
+MAX_LEGACY_IMAGE_PIXELS = MAX_IMAGE_PIXELS
+"""Largest ``image.width * image.height`` a legacy V1 prediction may declare.
+
+The V1 tensor deserializer allocates a placeholder image of that size, so a
+caller-written size must not drive unbounded allocation (compiler-schema-types-7).
+"""
+
+
+def _check_legacy_image_size(value: Any) -> None:
+    image = value.get("image") if isinstance(value, Mapping) else None
+    if not isinstance(image, Mapping):
+        return
+
+    width = image.get("width")
+    height = image.get("height")
+    for name, size in (("width", width), ("height", height)):
+        if size is None:
+            continue
+        if isinstance(size, bool) or not isinstance(size, Integral) or size < 0:
+            raise ContractError(
+                f"Legacy prediction image.{name} must be a non-negative integer, "
+                f"got {size!r}"
+            )
+    if width is None or height is None:
+        return
+    if int(width) * int(height) > MAX_LEGACY_IMAGE_PIXELS:
+        raise ContractError(
+            f"Legacy prediction image size {width}x{height} exceeds the limit of "
+            f"{MAX_LEGACY_IMAGE_PIXELS} pixels"
+        )
+
+
 def _import_legacy(value: Any, *, v1_deserializer: str, parameter: str) -> Any:
     """Import legacy V1 JSON through the V1 tensor-native deserializer.
 
@@ -602,6 +649,7 @@ def _import_legacy(value: Any, *, v1_deserializer: str, parameter: str) -> Any:
     """
     from roboflow_workflows.core_steps.common import deserializers_tensor
 
+    _check_legacy_image_size(value)
     deserializer = getattr(deserializers_tensor, v1_deserializer)
     try:
         payload = deserializer(parameter, value)

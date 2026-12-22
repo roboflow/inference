@@ -114,3 +114,47 @@ def test_static_crop_reports_its_own_identity_and_root_origin():
         "width": 50,
         "height": 40,
     }
+
+
+def test_output_boundary_converts_numpy_values():
+    result = serialize_row(
+        {"values": [np.int64(5), np.float32(0.5), np.bool_(True), np.array([3, 4])]}
+    )
+    assert result == {"values": [5, 0.5, True, [3, 4]]}
+    assert [type(value) for value in result["values"]] == [int, float, bool, list]
+
+
+def test_output_boundary_refuses_secrets_even_inside_wildcard_containers():
+    from fastapi import HTTPException
+    from roboflow_workflows.v2.data.secrets import Secret
+
+    with pytest.raises(HTTPException) as error:
+        serialize_row({"value": [Secret("hidden-value", name="test")]})
+    assert error.value.status_code == 422
+    assert "hidden-value" not in str(error.value)
+
+
+def test_missing_keypoint_classes_produce_a_server_error():
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException) as error:
+        compatibility._detections(_boxes(), points=object())
+    assert error.value.status_code == 500
+    assert "metadata" in error.value.detail
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("channels", [1, 3])
+def test_host_boundary_keeps_opencv_pixels_and_identity(stream, channels):
+    pixels = torch.arange(channels * 4 * 5, dtype=torch.uint8).reshape(channels, 4, 5)
+    image = ImageData.from_tensor(pixels, image_id="source")
+    expected = (
+        pixels[0].numpy()
+        if channels == 1
+        else pixels.permute(1, 2, 0).numpy()[:, :, ::-1]
+    )
+
+    converted = compatibility._image(image, stream=stream)
+
+    assert converted.parent_metadata.parent_id == "source"
+    np.testing.assert_array_equal(converted.numpy_image, expected)

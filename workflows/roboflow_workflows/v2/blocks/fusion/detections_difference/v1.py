@@ -37,6 +37,7 @@ from roboflow_workflows.v2.data.kinds import BOOLEAN_KIND, FLOAT_KIND, INTEGER_K
 from roboflow_workflows.v2.data.prediction_ops import (
     CLASS_NAMES_KEY,
     RowSelection,
+    row_class_name,
     take_rows,
 )
 from roboflow_workflows.v2.data.predictions import (
@@ -68,11 +69,10 @@ __all__ = ["DetectionsDifferenceBlock"]
 class DetectionsDifferenceBlock(Block):
     """Report removed, persisted and new objects between two views of a scene.
 
-    Class names come from each prediction's ``image_metadata['class_names']``
-    map when both maps are nonempty, falling back to ``class_<id>`` for an
-    unmapped id. Otherwise class ids are compared. This is the latest tensor
-    V1 rule: per-row class-name overrides do not change matching. Confidence
-    and masks do not participate; they follow their selected rows unchanged.
+    A row's class name overrides its image's class map. Unmapped ids in
+    a populated map use ``class_<id>``. If either prediction lacks enough
+    names, compare class ids instead. Confidence and masks follow their
+    selected rows unchanged.
 
     Empty subsets preserve the source prediction's frame and row identity.
     The block is stateless, does not mutate inputs, and is prunable.
@@ -273,27 +273,43 @@ def _pairwise_costs(
 
     return cost
 
-def _class_mismatch(reference, candidate) -> torch.Tensor:
-    maps = [
-        (prediction.image_metadata or {}).get(CLASS_NAMES_KEY) or {}
-        for prediction in (reference, candidate)
-    ]
-    if all(maps):
-        labels = [
-            [
-                mapping.get(int(cid), f"class_{int(cid)}")
-                for cid in prediction.class_id.detach().cpu().tolist()
-            ]
-            for prediction, mapping in zip((reference, candidate), maps)
-        ]
-        mismatch = torch.tensor(
-            [[a != b for b in labels[1]] for a in labels[0]], dtype=torch.bool
+
+def _labels_of(prediction: DetectionsInput):
+    rows = prediction.bboxes_metadata or []
+    names = [row_class_name(row or {}) for row in rows]
+    if len(names) == len(prediction) and None not in names:
+        return names
+
+    mapping = (prediction.image_metadata or {}).get(CLASS_NAMES_KEY)
+    if not mapping or prediction.class_id is None:
+        return None
+
+    labels = [
+        (
+            names[index]
+            if index < len(names) and names[index] is not None
+            else mapping.get(int(cid), f"class_{int(cid)}")
         )
+        for index, cid in enumerate(prediction.class_id.detach().cpu().tolist())
+    ]
+
+    return labels
+
+
+def _class_mismatch(reference, candidate) -> torch.Tensor:
+    left, right = _labels_of(reference), _labels_of(candidate)
+    if left is not None and right is not None:
+        mismatch = torch.tensor(
+            [[a != b for b in right] for a in left], dtype=torch.bool
+        )
+    elif reference.class_id is None or candidate.class_id is None:
+        mismatch = torch.zeros((len(reference), len(candidate)), dtype=torch.bool)
     else:
         a, b = reference.class_id.detach().cpu(), candidate.class_id.detach().cpu()
         mismatch = a[:, None] != b[None, :]
 
     return mismatch
+
 
 def _greedy_match(costs: torch.Tensor, *, reject_cost: float) -> List[Tuple[int, int]]:
     cost = costs.to(dtype=torch.float64).clone()

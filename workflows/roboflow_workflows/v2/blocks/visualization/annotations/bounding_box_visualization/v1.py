@@ -4,6 +4,7 @@ The default accurate implementation preserves V1 pixels
 (``sv.BoxAnnotator`` for ``roundness == 0``, ``sv.RoundBoxAnnotator``
 otherwise)::
 
+    CPU     square boxes drawn directly into the three owned image planes
     host    one transfer of boxes/classes/confidences; outline pixels from cv2
     device  copy of the image; one indexed write of every outline
 
@@ -129,6 +130,14 @@ class AccurateBoundingBoxes(Implementation):
         return result
 
     def _draw_boxes(self, canvas, *, xyxy, colors, thickness, roundness):
+        if canvas.device.type == "cpu" and canvas.is_contiguous() and not roundness:
+            planes = canvas.numpy()
+            for corners, color in zip(xyxy.tolist(), colors):
+                x1, y1, x2, y2 = corners
+                for plane, channel in zip(planes, color):
+                    cv2.rectangle(plane, (x1, y1), (x2, y2), int(channel), thickness)
+            return
+
         strokes = Strokes(tuple(canvas.shape[-2:]))
         for corners, color in zip(xyxy.tolist(), colors):
             add_box(

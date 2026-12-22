@@ -42,7 +42,6 @@ import json
 import logging
 from typing import Any, Dict, List, Mapping, Optional
 import cv2
-import numpy as np
 
 # spacexai/v3.py calls compatible_vendors.OpenAI at call time; tests patch it here.
 from openai import OpenAI  # noqa: F401
@@ -239,11 +238,7 @@ def lossless_png(image: ImageData) -> EncodedImage:
     Raises:
         ValueError: When OpenCV cannot encode the image.
     """
-    pixels = image.tensor_image.detach().permute(1, 2, 0).cpu().numpy()
-    if pixels.shape[2] == 3:
-        pixels = cv2.cvtColor(np.ascontiguousarray(pixels), cv2.COLOR_RGB2BGR)
-    else:
-        pixels = np.ascontiguousarray(pixels[:, :, 0])
+    pixels = image.to_numpy_bgr()
     encoded, data = cv2.imencode(
         ".png", pixels, [cv2.IMWRITE_PNG_COMPRESSION, XAI_PNG_COMPRESSION]
     )
@@ -293,8 +288,12 @@ def rejects_reasoning(error: Exception) -> bool:
         error: The direct request's exception.
 
     Returns:
-        ``True`` when the message names ``reasoning`` and a rejection marker.
+        ``True`` when a 4xx message names ``reasoning`` and a rejection marker.
     """
+    status = getattr(error, "status_code", None)
+    if not isinstance(status, int) or not 400 <= status < 500:
+        return False
+
     message = str(error).lower()
     rejected = "reasoning" in message and any(
         marker in message for marker in _XAI_REASONING_REJECTION_MARKERS

@@ -633,16 +633,19 @@ def detection_box_format(box_format: str) -> DetectionBoxFormat:
 
 
 def checked_classes(classes: Any) -> List[str]:
-    """Check a class list: unique strings; ``classes[i]`` has id ``i``.
+    """Check a class list of strings; ``checked[i]`` has id ``i``.
+
+    A repeated name keeps its first position and gets one class id, as V1's
+    ``list(dict.fromkeys(classes))`` did. Linear in the number of names.
 
     Args:
         classes: List or tuple of class names.
 
     Returns:
-        The names as a new list.
+        The unique names as a new list, in first-seen order.
 
     Raises:
-        ValueError: On another container, a non-string or a repeated name.
+        ValueError: On another container or a non-string.
     """
     if not isinstance(classes, (list, tuple)):
         raise ValueError(
@@ -651,11 +654,8 @@ def checked_classes(classes: Any) -> List[str]:
     not_strings = [name for name in classes if not isinstance(name, str)]
     if not_strings:
         raise ValueError(f"classes must be strings, got {not_strings!r}")
-    repeated = sorted({name for name in classes if classes.count(name) > 1})
-    if repeated:
-        raise ValueError(f"classes repeat {repeated}; each name needs one class id")
 
-    checked = list(classes)
+    checked = list(dict.fromkeys(classes))
 
     return checked
 
@@ -813,7 +813,8 @@ def _parse_json_text(raw: str) -> Optional[Any]:
     if sequence is not None:
         return sequence
 
-    for opening, closing in (("[", "]"), ("{", "}")):
+    pairs = (("[", "]"), ("{", "}"))
+    for opening, closing in sorted(pairs, key=lambda pair: stripped.find(pair[0])):
         start, stop = stripped.find(opening), stripped.rfind(closing)
         if start != -1 and stop > start:
             payload = _json_container(stripped[start : stop + 1])
@@ -871,10 +872,14 @@ def _named_box_objects(text: str) -> List[dict]:
     decoder = json.JSONDecoder()
     entries = []
     index = 0
-    while (start := text.find("{", index)) != -1:
+    # A failed raw_decode may scan the entire suffix. Bound retries on
+    # malformed prefixes while still recovering complete objects afterwards.
+    malformed = 0
+    while malformed < 16 and (start := text.find("{", index)) != -1:
         try:
             entry, index = decoder.raw_decode(text, start)
         except json.JSONDecodeError:
+            malformed += 1
             index = start + 1
             continue
         if isinstance(entry, dict) and all(key in entry for key in NAMED_BOX_FIELDS):
@@ -997,9 +1002,8 @@ def _detection_rows(
         box = detection_format.converter(entry, image_size_wh, upload_size_wh)
         if box is None:
             logger.warning(
-                "Skipping a VLM detection without a well-formed %s box: %r",
+                "Skipping a VLM detection without a well-formed %s box.",
                 detection_format.name,
-                entry,
             )
             continue
         x_0, y_0, x_1, y_1 = box
@@ -1139,6 +1143,14 @@ def _normalized(
     return scaled
 
 
+def _normalized_fallback(entry: Mapping, *, size_wh: SizeWH) -> Optional[List[float]]:
+    box = _read_named_box(entry)
+    if box is None or any(not 0.0 <= value <= 1.0 for value in box):
+        return None
+
+    return _normalized(box, size_wh=size_wh, scale=1.0)
+
+
 def _convert_xyxy_absolute(
     entry: Mapping, size_wh: SizeWH, upload_size_wh: Optional[SizeWH]
 ) -> Optional[List[float]]:
@@ -1146,7 +1158,7 @@ def _convert_xyxy_absolute(
     if box is None:
         # V1 Gemini, OpenAI and Claude parsers took 0-1 named fields when
         # box_2d was missing; older block versions prompted for them.
-        return _convert_named_normalized(entry, size_wh, None)
+        return _normalized_fallback(entry, size_wh=size_wh)
 
     (width, height), (upload_width, upload_height) = size_wh, upload_size_wh
     scaled = _scaled(
@@ -1173,7 +1185,7 @@ def _convert_yxyx_0_1000(
 ) -> Optional[List[float]]:
     box = _read_box_2d(entry)
     if box is None:
-        return _convert_named_normalized(entry, size_wh, None)
+        return _normalized_fallback(entry, size_wh=size_wh)
 
     y_min, x_min, y_max, x_max = box
     converted = _normalized(

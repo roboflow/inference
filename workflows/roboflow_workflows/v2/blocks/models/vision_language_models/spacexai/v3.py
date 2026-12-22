@@ -20,6 +20,7 @@ from roboflow_workflows.v2.blocks.models.vision_language_models._shared.compatib
     xai_task_request,
 )
 from roboflow_workflows.v2.blocks.models.vision_language_models.chat import (
+    DIRECT_TIMEOUT_SECONDS,
     DEFAULT_MANAGED_KEY,
     TASK_METADATA,
     WORK_OPERATIONS,
@@ -250,7 +251,13 @@ class SpaceXAIBlock(Block):
         self._platform_client = platform_client
         self._roboflow_api_key = api_key
         self._base_url = xai_base_url
+        self._owns_http_client = xai_http_client is None
         self._http_client = xai_http_client or DefaultHttpxClient()
+
+    def close(self) -> None:
+        """Release only the HTTP client created by this block."""
+        if self._owns_http_client:
+            self._http_client.close()
 
     @classmethod
     def describe_outputs(cls, params: BlockParams) -> Dict[str, Output]:
@@ -413,6 +420,8 @@ class SpaceXAIBlock(Block):
         client = compatible_vendors.OpenAI(
             base_url=self._base_url,
             api_key=keys.provider_key,
+            timeout=DIRECT_TIMEOUT_SECONDS,
+            max_retries=0,
             http_client=self._http_client,
         )
         try:

@@ -1,4 +1,4 @@
-"""Continue to ``next_steps`` at most once per ``cooldown_seconds`` per stream.
+"""Continue to ``next_steps`` at most once per ``cooldown_seconds`` by default.
 
 Canonical type: ``roboflow_core/rate_limiter@v1``.
 """
@@ -32,18 +32,16 @@ from roboflow_workflows.v2.engine.sources import engine_observation
 
 
 class RateLimiterBlock(Block):
-    """Continue to ``next_steps`` at most once per ``cooldown_seconds`` per stream.
+    """Continue to ``next_steps`` at most once per ``cooldown_seconds`` by default.
 
     The lane field is ``video_reference_image``, or ``depends_on`` when that
     is unset. Its ``video_identifier`` (an image with video metadata), else
     its source, else its batch position names the stream (lane).
 
-    Example: two cameras at 10 fps with ``cooldown_seconds=1`` and
-    ``video_reference_image`` each continue on frames 0, 10, 20 of their own
-    video. With ``scope="global"`` all cameras share one cooldown, as in V1.
-    Then leave ``video_reference_image`` unset, so the cooldown runs on
-    observation time: video times of two videos cannot be compared, and a
-    second video fails with ``ClockMismatchError``.
+    By default, all cameras share one cooldown, as in V1. A reference image
+    uses frame number divided by fps for files and live streams. Use a
+    shared reference only for synchronized timelines. For independent
+    cameras, choose ``scope="source"`` so each camera has its own cooldown.
 
     Observation time is the end of the lane field's observed time (set by
     stream sources and timestamped inputs; a field carrying no context takes
@@ -88,17 +86,16 @@ class RateLimiterBlock(Block):
                 "Frame whose video time (frame_number / fps) is the clock, and "
                 "whose video_identifier, else source, names the lane. Without a "
                 "finite positive fps, this frame's observation time is used. "
-                "Leave it unset with scope='global' over several videos."
+                "Global cooldowns compare reference times across videos."
             ),
             examples=["$inputs.image"],
         )
         scope: Literal["source", "global"] = Field(
-            default="source",
+            default="global",
             description=(
                 "'source': each video stream, source or batch position has its "
-                "own cooldown. 'global': one cooldown for every call (V1). With "
-                "'global', video time works for one video only; several videos "
-                "need observation time (no video_reference_image)."
+                "own cooldown. 'global': one cooldown shared by all sources "
+                "on a common timeline (V1 default)."
             ),
             examples=["source"],
         )
@@ -156,6 +153,8 @@ class RateLimiterBlock(Block):
 
         with self._lock:
             clock_id, now = self._time_of(video_reference_image, field=reference)
+            if scope == "global" and clock_id.startswith("video-time:"):
+                clock_id = "video-time:global"
             last_pass = self._last_passes.get(lane)
             if last_pass is not None:
                 _check_clock(last_pass[0], clock_id=clock_id, lane=lane)

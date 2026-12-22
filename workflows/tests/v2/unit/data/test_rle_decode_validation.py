@@ -28,13 +28,15 @@ from roboflow_workflows.v2.blocks.geometry.overlap import (
     non_max_merge,
     non_max_suppression,
 )
-from roboflow_workflows.v2.data import rle
+from roboflow_workflows.v2.data import coordinates, rle
+from roboflow_workflows.v2.data.boundaries import MEDIA_WILDCARD_KIND
 from roboflow_workflows.v2.data.coordinates import prediction_to_frame
 from roboflow_workflows.v2.data.errors import ContractError
-from roboflow_workflows.v2.data.frames import FrameRef
+from roboflow_workflows.v2.data.frames import FRAME_RECORD_KEY, FrameRef
 from roboflow_workflows.v2.data.image import FrameMapping, ImageData
 from roboflow_workflows.v2.data.masks import providers
 from roboflow_workflows.v2.data.masks.providers import RLEMaskProvider
+from roboflow_workflows.v2.data.payload_codec import encode_native
 from roboflow_workflows.v2.data.predictions import (
     INSTANCE_SEGMENTATION_PREDICTION_KIND,
     RLE_INSTANCE_SEGMENTATION_PREDICTION_KIND,
@@ -220,3 +222,56 @@ def test_only_the_shared_helper_and_provider_call_the_native_decoders():
     )
 
     assert callers == ["data/rle.py"]
+
+
+@pytest.mark.parametrize(
+    "field,size,rows",
+    [
+        ("image_size", (20_000, 20_000), 1),
+        ("mask_size", (1, 200_000), 1),
+        ("mask_size", (8192, 8192), 5),
+    ],
+)
+def test_rle_size_limits_apply_on_input_and_native_decode(
+    field, size, rows, native_decode_forbidden
+):
+    prediction = predictions([VALID] * rows)
+    setattr(prediction.mask, field, size)
+    wire = encode_native(prediction)
+
+    with pytest.raises(ContractError, match="exceeds the limit"):
+        INSTANCE_SEGMENTATION_PREDICTION_KIND.to_payload(wire)
+    with pytest.raises(ContractError, match="exceeds the limit"):
+        decode_rle_masks(prediction.mask)
+
+
+@pytest.mark.parametrize("typed", [True, False])
+def test_nested_wire_mask_rejects_oversized_root_frame(typed):
+    prediction = predictions([VALID])
+    prediction.mask = torch.from_numpy(SQUARE[None])
+    metadata = prediction.image_metadata
+    if typed:
+        metadata[FRAME_RECORD_KEY]["root"]["size_hw"] = [20_000, 20_000]
+    else:
+        metadata.pop(FRAME_RECORD_KEY)
+        metadata["root_parent_dimensions"] = [20_000, 20_000]
+    envelope = {
+        "__workflows_v2_media__": 1,
+        "kind": INSTANCE_SEGMENTATION_PREDICTION_KIND.name,
+        "value": encode_native(prediction),
+    }
+
+    with pytest.raises(ContractError, match="exceeds the limit"):
+        MEDIA_WILDCARD_KIND.to_payload({"wrap": [envelope]})
+
+
+def test_dense_root_mask_checks_stack_budget_before_sampling(monkeypatch):
+    def forbidden(*args, **kwargs):
+        raise AssertionError("excessive mask stack reached coordinate allocation")
+
+    monkeypatch.setattr(coordinates, "_sample_source_indices", forbidden)
+    mask = torch.zeros((5, *SIZE_HW), dtype=torch.bool)
+    root = FrameMapping(frame_id="root", frame_size_hw=(8192, 8192))
+
+    with pytest.raises(ContractError, match="pixels per mask stack"):
+        coordinates._masks_to_root(mask, root=root)

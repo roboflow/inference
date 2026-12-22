@@ -55,9 +55,10 @@ is not clipped: a box overhanging the image keeps its overhang in crop
 coordinates, as in V1.
 
 CPU boundary: the rounded boxes and row ids go to the host together, once per
-image, to size and label the crops. Mapping boxes reads no tensor values. RLE
-masks are decoded on the host only when the fade is used: one row per crop,
-plus every row once when the masks are mapped from another frame.
+image, to size and label the crops. Mapping boxes reads no tensor values.
+Per-crop predictions use read-only row views after one batch validation.
+RLE masks are decoded on the host when fading or translating instance masks,
+including when they first need mapping from another frame.
 """
 
 import re
@@ -85,7 +86,7 @@ from roboflow_workflows.v2.data.frames import (
 from roboflow_workflows.v2.data.image import FrameMapping, ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
 from roboflow_workflows.v2.data.kinds import FLOAT_KIND, STRING_KIND
-from roboflow_workflows.v2.data.prediction_ops import select_predictions
+from roboflow_workflows.v2.data.prediction_ops import PredictionRowViews
 from roboflow_workflows.v2.data.predictions import (
     INSTANCE_SEGMENTATION_PREDICTION_KIND,
     KEYPOINT_DETECTION_PREDICTION_KIND,
@@ -241,7 +242,22 @@ class DynamicCropBlock(Block):
         if detections is None or len(detections.xyxy) == 0:
             return {"crops": Batch.of([]), "predictions": Batch.of([])}
 
-        mask_source = instance_predictions_of(predictions) if mask_opacity > 0 else None
+        try:
+            get_execution_context()
+        except NoExecutionContextError:
+            want_predictions = True  # A direct run returns both declared outputs.
+        else:
+            want_predictions = self.wants("predictions")
+
+        # Native segmentation rows must carry their masks into the crop.
+        # A lazy view keeps its box-only output, even when fading is enabled.
+        if want_predictions and isinstance(predictions, InstanceDetections):
+            boxes_input = instance_predictions_of(predictions)
+            mask_source = boxes_input if mask_opacity > 0 else None
+        else:
+            mask_source = (
+                instance_predictions_of(predictions) if mask_opacity > 0 else None
+            )
         fade_color = _fade_color(
             mask_source, opacity=mask_opacity, color=background_color
         )
@@ -269,13 +285,7 @@ class DynamicCropBlock(Block):
         )
         crops: List[Optional[ImageData]] = []
         rows: List[Any] = []
-        try:
-            get_execution_context()
-        except NoExecutionContextError:
-            want_predictions = True  # A direct run returns both declared outputs.
-        else:
-            want_predictions = self.wants("predictions")
-
+        row_views = PredictionRowViews(predictions) if want_predictions else None
         for row, box in enumerate(boxes):
             x0, y0, x1, y1 = _clamped(box, size_hw=image.size_hw)
             crop = image.crop((x0, y0, x1, y1))
@@ -294,9 +304,10 @@ class DynamicCropBlock(Block):
                     crop, inside=inside, opacity=mask_opacity, color=fade_color
                 )
             crops.append(crop)
-            if want_predictions:
-                single = select_predictions(predictions, indices=[row])
-                rows.append(translate_prediction(single, offset=(-x0, -y0), target=crop))
+            if row_views is not None:
+                rows.append(
+                    translate_prediction(row_views[row], offset=(-x0, -y0), target=crop)
+                )
 
         result = {"crops": Batch.of(crops)}
         if want_predictions:

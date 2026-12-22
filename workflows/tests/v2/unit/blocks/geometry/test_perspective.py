@@ -112,6 +112,12 @@ def correct(image, predictions=None, **options):
     return result
 
 
+@pytest.mark.parametrize("width,height", [(65537, 2), (8192, 8193)])
+def test_oversized_plane_is_rejected_before_warp(width, height):
+    with pytest.raises(ContractError, match="Perspective Correction"):
+        top_down_plane(np.array(SKEWED_POLYGON), width=width, height=height)
+
+
 def test_pure_shift_moves_boxes_and_crops_pixels_exactly() -> None:
     image = scene()
 

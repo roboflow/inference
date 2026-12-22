@@ -527,12 +527,12 @@ def test_global_scope_keeps_one_cooldown_for_every_source() -> None:
     assert passed == [True, False, True, False]
 
 
-def test_global_scope_rejects_video_time_of_two_videos() -> None:
+def test_global_scope_shares_video_time_across_synchronized_videos() -> None:
     block = RateLimiterBlock()
     _allowed(block, scope="global", image=_frame("a", frame=0))
 
-    with pytest.raises(ClockMismatchError, match="scope='global'"):
-        _allowed(block, scope="global", image=_frame("b", frame=99))
+    assert not _allowed(block, scope="global", image=_frame("b", frame=9))
+    assert _allowed(block, scope="global", image=_frame("b", frame=10))
 
 
 def test_without_temporal_context_one_run_is_one_moment() -> None:
@@ -601,12 +601,12 @@ def test_cooldown_must_be_a_number_of_at_least_zero(cooldown) -> None:
         )
 
 
-def test_limiter_defaults_are_v1_cooldown_and_per_source_scope() -> None:
+def test_limiter_defaults_are_v1_cooldown_and_global_scope() -> None:
     params = RateLimiterBlock.Params(depends_on="$inputs.x", next_steps=NEXT)
 
     assert (params.cooldown_seconds, params.scope, params.max_sources) == (
         1.0,
-        "source",
+        "global",
         256,
     )
 

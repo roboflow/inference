@@ -82,11 +82,13 @@ def _gzip_if_requested(
     return response
 
 
-def _interface(definition: dict) -> DescribeInterfaceResponse:
+def _interface(
+    definition: dict, api_key: Optional[str] = None
+) -> DescribeInterfaceResponse:
     if configuration.ENABLE_WORKFLOWS_V2 and definition.get("version") == "2.0":
         from inference_server.workflows import v2
 
-        return v2.describe_interface(definition)
+        return v2.describe_interface(definition, api_key=api_key)
     return describe_workflow_interface(definition=definition)
 
 
@@ -100,6 +102,11 @@ async def _run_workflow(
 ) -> Response:
     if workflow_request.workflow_id:
         REQUEST_WORKFLOW_ID.set(workflow_request.workflow_id)
+    sink_background_tasks = (
+        None
+        if configuration.LAMBDA or configuration.GCP_SERVERLESS
+        else background_tasks
+    )
     if configuration.ENABLE_WORKFLOWS_V2 and specification.get("version") == "2.0":
         from inference_server.workflows import v2
 
@@ -108,14 +115,10 @@ async def _run_workflow(
             specification,
             payload=workflow_request,
             provider=_models_provider(request, api_key),
+            background_tasks=sink_background_tasks,
         )
         return orjson_response(result)
 
-    sink_background_tasks = (
-        None
-        if configuration.LAMBDA or configuration.GCP_SERVERLESS
-        else background_tasks
-    )
     init_parameters = execution.build_init_parameters(
         provider=_models_provider(request, api_key),
         api_key=api_key,
@@ -162,7 +165,9 @@ async def describe_predefined_workflow_interface(
         use_cache=workflow_request.use_cache,
         workflow_version_id=workflow_request.workflow_version_id,
     )
-    return await run_in_threadpool(_interface, definition=specification)
+    return await run_in_threadpool(
+        _interface, definition=specification, api_key=api_key
+    )
 
 
 @router.post(
@@ -180,7 +185,7 @@ async def describe_workflow_specification_interface(
     if api_key is None:
         raise LegacyHTTPError(400, MISSING_API_KEY_MESSAGE)
     return await run_in_threadpool(
-        _interface, definition=workflow_request.specification
+        _interface, definition=workflow_request.specification, api_key=api_key
     )
 
 
@@ -558,7 +563,11 @@ async def validate_workflow(
     if configuration.ENABLE_WORKFLOWS_V2 and specification.get("version") == "2.0":
         from inference_server.workflows import v2
 
-        await run_in_threadpool(v2.inspect_plan, specification)
+        await run_in_threadpool(
+            v2.inspect_plan,
+            specification,
+            api_key=resolve_api_key(request, api_key, None),
+        )
         return WorkflowValidationStatus(status="ok")
 
     resolved_key = resolve_api_key(request, api_key, None)

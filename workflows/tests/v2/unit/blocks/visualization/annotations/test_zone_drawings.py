@@ -451,7 +451,7 @@ def test_cuda_image_draws_on_its_device_like_cpu(
 ) -> None:
     # given
     host = image_of(scene(HEIGHT, WIDTH, seed=4))
-    device = host.copy(device="cuda")
+    device = ImageData.from_tensor(host.tensor_image.cuda(), image_id=host.image_id)
 
     # when
     on_cpu = run_v2(block_class, host, **parameters)

@@ -291,5 +291,7 @@ def test_selected_classes_are_checked_at_run_time() -> None:
     definition = _detect_then_classify_crops()
     definition["inputs"].append({"type": "WorkflowParameter", "name": "classes"})
     definition["steps"][0]["classes"] = "$inputs.classes"
-    with pytest.raises(StepExecutionError, match="repeat"):
-        _run(definition, inputs={"image": IMAGE, "classes": ["cat", "cat"]})
+    # Repeated names merge into one id, as in V1 (blocks-models-vlm-4); a
+    # non-string name still fails at run time.
+    with pytest.raises(StepExecutionError, match="strings"):
+        _run(definition, inputs={"image": IMAGE, "classes": ["cat", 1]})

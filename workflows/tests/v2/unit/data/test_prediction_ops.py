@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 import torch
 from roboflow_workflows.v2.data.prediction_ops import (
+    PredictionRowViews,
     RowSelection,
     select_predictions,
     take_rows,
@@ -346,3 +347,25 @@ def test_selection_module_does_not_import_the_v1_gather():
     )
 
     assert completed.returncode == 0, completed.stderr[-2000:]
+
+
+def test_prediction_row_views_share_mask_storage_and_copy_row_metadata():
+    detections = _detections()
+    mask = torch.zeros((3, 10, 10), dtype=torch.bool)
+    instances = InstanceDetections(
+        xyxy=detections.xyxy,
+        class_id=detections.class_id,
+        confidence=detections.confidence,
+        mask=mask,
+        bboxes_metadata=[{"index": i} for i in range(3)],
+    )
+    views = PredictionRowViews(instances)
+    row = views[2]
+
+    assert row.mask.data_ptr() == mask[2].data_ptr()
+    assert row.mask.shape == (1, 10, 10)
+    assert row.bboxes_metadata == [{"index": 2}]
+    assert row.bboxes_metadata[0] is not instances.bboxes_metadata[2]
+    for index in (-1, 3):
+        with pytest.raises(IndexError):
+            views[index]

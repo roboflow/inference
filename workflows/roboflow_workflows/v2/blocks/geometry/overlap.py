@@ -23,10 +23,12 @@ or one count per merge step goes to the host, where the greedy loop runs.
 from dataclasses import replace
 from typing import Any, List, Optional
 
+import cv2
 import numpy as np
 import torch
 import torchvision
 from pycocotools import mask as mask_utils
+from roboflow_workflows.v2.blocks.geometry._mask_counts import mask_areas
 from roboflow_workflows.v2.blocks.geometry._rows import without_host_mirrors
 from roboflow_workflows.v2.data.prediction_ops import select_predictions
 from roboflow_workflows.v2.data.rle import decode_rle_masks
@@ -156,18 +158,23 @@ def _grow_mask_group(
     union = masks[candidate]
     joined: List[int] = []
     pending = list(remaining)
+    chunk = max(1, CHUNK_ELEMENTS // max(union.numel(), 1))
     while pending:
-        others = masks[pending]
-        intersection = (others & union).flatten(1).sum(dim=1)
-        union_area = (others | union).flatten(1).sum(dim=1)
-        iou = (intersection / union_area.clamp(min=1)).cpu().numpy()
+        scores = []
+        for start in range(0, len(pending), chunk):
+            others = masks[pending[start : start + chunk]]
+            intersection = mask_areas(others & union)
+            union_area = mask_areas(others | union)
+            scores.append(intersection / union_area.clamp(min=1))
+        iou = torch.cat(scores).cpu().numpy()
         above = iou >= threshold
         if not above.any():
             break
         newcomers = [row for row, hit in zip(pending, above) if hit]
         # supervision lists newcomers by descending position in its order.
         joined.extend(reversed(newcomers))
-        union = union | masks[newcomers].any(dim=0)
+        for start in range(0, len(newcomers), chunk):
+            union = union | masks[newcomers[start : start + chunk]].any(dim=0)
         pending = [row for row, hit in zip(pending, above) if not hit]
 
     return joined
@@ -264,14 +271,45 @@ def _same_class(detections: Any) -> torch.Tensor:
     return same
 
 
+def _sparse_cpu_iou(dense: torch.Tensor) -> Optional[torch.Tensor]:
+    """Intersect only overlapping raster bounds for large, sparse CPU masks."""
+    rows, height, width = dense.shape
+    if dense.device.type != "cpu" or rows < 2 or rows > 1024 or height * width < 65536:
+        return None
+
+    # Detection boxes can exclude foreground, so measure the masks themselves.
+    masks = dense.numpy()
+    bounds = [cv2.boundingRect(mask.view(np.uint8)) for mask in masks]
+    if sum(w * h for _, _, w, h in bounds) > rows * height * width // 8:
+        return None
+    areas = np.array([np.count_nonzero(mask) for mask in masks], dtype=np.float32)
+    intersections = np.diag(areas)
+    for i, (x, y, w, h) in enumerate(bounds):
+        for j in range(i):
+            a, b, u, v = bounds[j]
+            left, top = max(x, a), max(y, b)
+            right, bottom = min(x + w, a + u), min(y + h, b + v)
+            if left < right and top < bottom:
+                count = np.count_nonzero(
+                    masks[i, top:bottom, left:right] & masks[j, top:bottom, left:right]
+                )
+                intersections[i, j] = intersections[j, i] = count
+    union = areas[:, None] + areas[None, :] - intersections
+    return torch.from_numpy(intersections / np.maximum(union, 1))
+
+
 def _overlaps(detections: Any, *, use_masks: bool) -> torch.Tensor:
     if not use_masks:
         boxes = detections.xyxy.to(torch.float32)
         return torchvision.ops.box_iou(boxes, boxes)
 
-    flat = _dense_masks(detections).flatten(1)
+    dense = _dense_masks(detections)
+    sparse = _sparse_cpu_iou(dense)
+    if sparse is not None:
+        return sparse
+    areas = mask_areas(dense).to(torch.float32)
+    flat = dense.flatten(1)
     rows, pixels = flat.shape
-    areas = flat.sum(dim=1, dtype=torch.float32)
     intersection = torch.zeros((rows, rows), dtype=torch.float32, device=flat.device)
     chunk = max(1, CHUNK_ELEMENTS // max(rows, 1))
     for start in range(0, pixels, chunk):

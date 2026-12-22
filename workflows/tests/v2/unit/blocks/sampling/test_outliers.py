@@ -430,6 +430,26 @@ def test_literal_parameters_are_checked_when_the_workflow_compiles(overrides):
         IdentifyOutliersBlock.Params(embedding="$inputs.embedding", **overrides)
 
 
+@pytest.mark.parametrize("window", [8, 10])
+def test_unreachable_literal_threshold_warns_at_compile_time(window):
+    with pytest.warns(UserWarning, match="cannot flag an outlier"):
+        IdentifyOutliersBlock.Params(embedding="$inputs.embedding", window_size=window)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"window_size": 11},
+        {"window_size": "$inputs.window_size"},
+        {"window_size": 8, "threshold_percentile": "$inputs.threshold"},
+    ],
+)
+def test_reachable_or_selected_thresholds_do_not_warn(overrides, recwarn):
+    IdentifyOutliersBlock.Params(embedding="$inputs.embedding", **overrides)
+
+    assert not recwarn.list
+
+
 def test_defaults_match_v1():
     params = IdentifyOutliersBlock.Params(embedding="$inputs.embedding")
 

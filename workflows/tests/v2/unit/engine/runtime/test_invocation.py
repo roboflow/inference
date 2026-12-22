@@ -1,7 +1,9 @@
 """Argument binding and call shapes of the V2 executor."""
 
 import pytest
+from pydantic import BaseModel, PrivateAttr
 from roboflow_workflows.v2.data.batch import Batch
+from roboflow_workflows.v2.engine.declaration import Block, BlockParams, Output
 from roboflow_workflows.v2.engine.errors import StepExecutionError
 
 from tests.v2.support.execution.blocks import (
@@ -296,6 +298,30 @@ def test_none_from_varying_binding_skips_default_block_but_static_none_does_not(
     assert result.filtered_paths["text"] == ((1,),)
 
 
+def test_mutable_literal_in_tuple_is_private_to_each_call() -> None:
+    class Increment(Block):
+        type = "test/increment@v1"
+        outputs = {"n": Output()}
+
+        class Params(BlockParams):
+            config: tuple[dict[str, int], ...]
+
+        def run(self, *, config):
+            config[0]["n"] += 1
+            return {"n": config[0]["n"]}
+
+    plan = (
+        PlanBuilder()
+        .step(Increment, "increment", config=({"n": 0},))
+        .output("n", "$steps.increment.n")
+        .build()
+    )
+    with plan.create_session() as session:
+        assert session.run({}).rows() == [{"n": 1}]
+        assert session.run({}).rows() == [{"n": 1}]
+    assert plan.steps[0].params.config == ({"n": 0},)
+
+
 def test_literal_parameters_are_private_copies_per_invocation() -> None:
     plan = (
         PlanBuilder()
@@ -393,3 +419,38 @@ def test_literal_inside_a_compound_field_is_a_private_copy_per_run() -> None:
 
     assert runs == [[{"length": 1}], [{"length": 1}]]
     assert plan.steps[0].params.records["literal"] == {"history": []}
+
+
+def test_nested_literal_models_are_private_without_losing_aliases() -> None:
+    from roboflow_workflows.v2.engine.execution.arguments import _private_copy
+
+    class Node(BaseModel):
+        history: list[int]
+
+    class Tree(BaseModel):
+        nodes: list[Node]
+
+    child = Node(history=[1])
+    tree = Tree(nodes=[child, child])
+    first = _private_copy(tree)
+    first.nodes[0].history.append(2)
+
+    assert first.nodes[0] is first.nodes[1]
+    assert first.nodes[0].history == [1, 2]
+    assert _private_copy(tree).nodes[0].history == [1]
+    assert child.history == [1]
+
+
+def test_nested_private_model_attributes_and_cycles_are_copied() -> None:
+    from roboflow_workflows.v2.engine.execution.arguments import _private_copy
+
+    class Stateful(BaseModel):
+        _items: list = PrivateAttr(default_factory=list)
+
+    original = {"state": Stateful()}
+    original["loop"] = original
+    copied = _private_copy(original)
+    copied["state"]._items.append("private")
+
+    assert copied["loop"] is copied
+    assert not original["state"]._items

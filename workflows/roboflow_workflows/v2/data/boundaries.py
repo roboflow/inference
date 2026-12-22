@@ -212,6 +212,27 @@ def _media_to_output(value: Any, options: Mapping[str, Any]) -> Any:
     return converted
 
 
+def convert_native_values_for_output(value: Any, options: Mapping[str, Any]) -> Any:
+    """Convert native values nested in ordinary containers for workflow output.
+
+    Container kinds such as ``list_of_values`` and ``dictionary`` have no
+    ``convert_output`` hook of their own. V1 converted predictions found inside
+    lists and dicts by data type; this walker gives V2 container outputs the same
+    coordinate semantics as the media wildcard.
+
+    Args:
+        value: Output payload, possibly a list, tuple or mapping of native values.
+        options: Output options such as ``coordinates_system``.
+
+    Returns:
+        The payload with every nested native value converted by its typed kind;
+        unchanged containers keep their identity.
+    """
+    converted = _media_to_output(value, options)
+
+    return converted
+
+
 def _numpy_array_from_value(value: Any) -> torch.Tensor:
     if isinstance(value, np.ndarray):
         if value.dtype.kind not in "biuf":
@@ -257,4 +278,8 @@ NUMPY_ARRAY_KIND = Kind(
     serialize=TENSOR_KIND.serialize,
 )
 
-__all__ = ["MEDIA_WILDCARD_KIND", "NUMPY_ARRAY_KIND"]
+__all__ = [
+    "MEDIA_WILDCARD_KIND",
+    "NUMPY_ARRAY_KIND",
+    "convert_native_values_for_output",
+]

@@ -1484,3 +1484,27 @@ def test_predictions_without_a_frame_record_are_drawn_as_given() -> None:
         **V1_COLOR_DEFAULTS,
     )
     _assert_same_pixels(pixels_of(drawn), expected)
+
+
+@pytest.mark.parametrize("custom", [True, False])
+def test_keypoint_names_choose_vertex_or_coco_edges(custom):
+    from roboflow_workflows.core_steps.common.keypoints import COCO_KEYPOINT_NAMES
+
+    _, image = _input_image()
+    points, boxes = key_points(image)
+    names = list(COCO_KEYPOINT_NAMES)
+    if custom:
+        names[0] = "handle"
+
+    expected = run_v2(
+        KeypointVisualizationBlock,
+        image=image,
+        predictions=(points, boxes),
+        annotator_type="vertex" if custom else "edge",
+    )
+    points.image_metadata["key_points_classes"] = [[], names]
+    actual = run_v2(
+        KeypointVisualizationBlock, image=image, predictions=(points, boxes)
+    )
+
+    _assert_same_pixels(pixels_of(actual), pixels_of(expected))

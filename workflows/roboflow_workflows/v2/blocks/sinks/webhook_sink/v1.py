@@ -143,28 +143,35 @@ class HttpWebhookClient:
         if "\\" in urllib.parse.urlsplit(request.url).netloc:
             raise ValueError("Webhook URL authority contains a backslash")
 
-        prepared = requests.Request(
-            method=request.method,
-            url=request.url,
-            params=dict(request.query_parameters),
-            headers=dict(request.headers),
-            json=dict(request.json_payload),
-            files=dict(request.files),
-            data=dict(request.form_data),
-        ).prepare()
-        parsed = urllib.parse.urlsplit(prepared.url)
-        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-            raise ValueError("Webhook requires an HTTP(S) URL with a valid host")
+        try:
+            prepared = requests.Request(
+                method=request.method,
+                url=request.url,
+                params=dict(request.query_parameters),
+                headers=dict(request.headers),
+                json=dict(request.json_payload),
+                files=dict(request.files),
+                data=dict(request.form_data),
+            ).prepare()
+            parsed = urllib.parse.urlsplit(prepared.url)
+            if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+                raise ValueError("Webhook requires an HTTP(S) URL with a valid host")
 
-        adapter = SSRFProtectedHTTPAdapter(
-            allow_non_global_addresses=self._allow_non_global_addresses
-        )
-        with contextlib.closing(adapter):
-            response = adapter.send(
-                prepared, stream=True, timeout=request.timeout, proxies={}
+            adapter = SSRFProtectedHTTPAdapter(
+                allow_non_global_addresses=self._allow_non_global_addresses
             )
-            with contextlib.closing(response):
-                status = response.status_code
+            with contextlib.closing(adapter):
+                response = adapter.send(
+                    prepared, stream=True, timeout=request.timeout, proxies={}
+                )
+                with contextlib.closing(response):
+                    status = response.status_code
+        except requests.RequestException as exc:
+            # Request errors can include credentials, URL parameters or headers.
+            raise requests.RequestException(
+                f"{type(exc).__name__} sending webhook to {without_query(request.url)}"
+            ) from None
+
         shown_url = without_query(request.url)
         if 300 <= status < 400:
             raise requests.HTTPError(
@@ -408,7 +415,9 @@ class WebhookSinkBlock(Block):
         for field, (values, operations) in parts.items():
             transformed = self._apply_operations(field, values, operations)
             try:
-                prepared[field] = detached_json(transformed)
+                prepared[field] = detached_json(
+                    transformed, allow_bytes=field == "multi_part_encoded_files"
+                )
             except (TypeError, ValueError) as error:
                 return {
                     "error_status": True,
@@ -494,14 +503,15 @@ def compile_payload_operations(
 
     return compiled
 
-def detached_json(values: Mapping[str, Any]) -> Dict[str, Any]:
-    """Return a deep copy of JSON data, sharing nothing with the workflow.
 
-    ``bytes`` values (e.g. an encoded image for a multipart field) are kept
-    as they are; they are immutable.
+def detached_json(
+    values: Mapping[str, Any], *, allow_bytes: bool = False
+) -> Dict[str, Any]:
+    """Return a deep copy of JSON data, sharing nothing with the workflow.
 
     Args:
         values: Field values.
+        allow_bytes: Keep encoded multipart file values as bytes.
 
     Returns:
         The copy.
@@ -510,11 +520,16 @@ def detached_json(values: Mapping[str, Any]) -> Dict[str, Any]:
         TypeError: When a value is not JSON data, naming its type.
     """
     copy = {
-        name: value if isinstance(value, bytes) else json.loads(json.dumps(value))
+        name: (
+            value
+            if allow_bytes and isinstance(value, bytes)
+            else json.loads(json.dumps(value, allow_nan=False))
+        )
         for name, value in values.items()
     }
 
     return copy
+
 
 def send(client: WebhookClient, request: WebhookRequest) -> EffectOutcome:
     """Send ``request`` and return V1's outcome.

@@ -37,8 +37,8 @@ evicted; a processing reset replaces the block and drops them all.
 
 CPU boundary: the filter and box arithmetic run in float64 NumPy on one
 device-to-host copy of ``xyxy``; the output boxes return in one host-to-device
-copy, in the input's box dtype. Rows are kept by reference to their frame's
-prediction, not copied; gap rows are gathered from it only when output.
+copy, in the input's box dtype. The cache owns one row per track, so a gap
+never retains the other detections or masks of an earlier frame.
 
 Differences from V1:
 
@@ -66,7 +66,10 @@ from roboflow_workflows.v2.blocks.tracking.base import (
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
 from roboflow_workflows.v2.data.kinds import FLOAT_KIND, INTEGER_KIND
-from roboflow_workflows.v2.data.prediction_ops import select_predictions
+from roboflow_workflows.v2.data.prediction_ops import (
+    PredictionRowViews,
+    select_predictions,
+)
 from roboflow_workflows.v2.data.predictions import (
     INSTANCE_SEGMENTATION_PREDICTION_KIND,
     OBJECT_DETECTION_PREDICTION_KIND,
@@ -106,7 +109,6 @@ class _CachedRow:
     """Last box of one track and where its row lives."""
 
     prediction: Boxes
-    row: int
     xyxy: np.ndarray
 
 @dataclass
@@ -229,12 +231,17 @@ class StabilizeDetectionsBlock(Block):
                 "tracker_id in bboxes_metadata; connect a tracker first"
             )
 
+        rows = PredictionRowViews(predictions)
         source = self._source_state(
             image, max_sources=max_sources, window=smoothing_window_size
         )
         alpha = bbox_smoothing_coefficient
         xyxy = predictions.xyxy.detach().cpu().double().numpy()
         cached = source.rows
+        # A missing track gets one last gap row before its filter expires.
+        # Reject incompatible frames before advancing any filter or cached box.
+        gap_ids = source.velocities.tracks.keys() - set(tracker_ids)
+        _check_layouts(predictions, [cached[tid].prediction for tid in gap_ids])
         shifts = {
             tracker_id: _corner(xyxy[row]) - _corner(cached[tracker_id].xyxy)
             for row, tracker_id in enumerate(tracker_ids)
@@ -249,7 +256,7 @@ class StabilizeDetectionsBlock(Block):
                 box = _smooth(cached[tracker_id].xyxy, box, alpha=alpha)
             output[tracker_id] = (predictions, row, box)
             # The raw box, not the smoothed one, is next frame's reference.
-            cached[tracker_id] = _CachedRow(predictions, row, xyxy[row])
+            cached[tracker_id] = _CachedRow(_own_row(rows[row]), xyxy[row].copy())
 
         for tracker_id, velocity in velocities.items():
             if tracker_id in output:
@@ -259,7 +266,7 @@ class StabilizeDetectionsBlock(Block):
             entry.xyxy = _smooth(
                 entry.xyxy, entry.xyxy + np.tile(velocity, 2), alpha=alpha
             )
-            output[tracker_id] = (entry.prediction, entry.row, entry.xyxy)
+            output[tracker_id] = (entry.prediction, 0, entry.xyxy)
 
         for tracker_id in list(cached):
             if tracker_id not in source.velocities.tracks and tracker_id not in output:
@@ -350,6 +357,23 @@ class _VelocityKalmanFilter:
 
         return velocities
 
+
+def _own_row(row: Boxes) -> Boxes:
+    # The output always receives the current frame metadata and fresh row IDs.
+    # Clone tensor views to release the original frame's storage.
+    owned = replace(
+        row,
+        xyxy=row.xyxy.detach().clone(),
+        class_id=row.class_id.detach().clone(),
+        confidence=row.confidence.detach().clone(),
+        image_metadata=None,
+    )
+    if isinstance(row, InstanceDetections) and isinstance(row.mask, torch.Tensor):
+        owned = replace(owned, mask=row.mask.detach().clone())
+
+    return owned
+
+
 def _corner(xyxy: np.ndarray) -> np.ndarray:
     x1, y1, x2, y2 = xyxy
     corner = np.array([x1 + abs(x2 - x1), y1 + abs(y2 - y1)])
@@ -374,7 +398,6 @@ def _stabilized_rows(
             start = end
     if not parts:
         parts.append(select_predictions(current, indices=[]))
-    _check_layouts(current, parts)
 
     boxes = np.stack([box for _, _, box in output]) if output else np.empty((0, 4))
     xyxy = torch.as_tensor(boxes, dtype=current.xyxy.dtype, device=current.xyxy.device)
@@ -416,7 +439,11 @@ def _layout(prediction: Boxes) -> Tuple[Any, ...]:
         return ("boxes",)
 
     if isinstance(prediction.mask, InstancesRLEMasks):
-        return ("rle", tuple(prediction.mask.image_size))
+        return (
+            "rle",
+            tuple(prediction.mask.image_size),
+            tuple(prediction.mask.mask_size),
+        )
 
     layout = ("dense", tuple(prediction.mask.shape[1:]))
 
@@ -428,6 +455,7 @@ def _joined_masks(
     if isinstance(current.mask, InstancesRLEMasks):
         masks = InstancesRLEMasks(
             image_size=current.mask.image_size,
+            mask_size=current.mask.mask_size,
             masks=[mask for part in parts for mask in part.mask.masks],
         )
         return masks

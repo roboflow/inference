@@ -21,6 +21,23 @@ from tests.v2.support.execution.blocks import Echo, Scale, Sum, tagged_kind
 from tests.v2.support.execution.plans import BATCH, SCALAR, PlanBuilder, nested
 
 
+@pytest.mark.parametrize("inputs", [{}, {"factor": None}])
+def test_invalid_parameter_fails_before_the_first_call(inputs) -> None:
+    plan = (
+        PlanBuilder()
+        .input("x")
+        .input("factor", required=False)
+        .step(Echo, "first", value="$inputs.x")
+        .step(Scale, "scale", value="$steps.first.value", factor="$inputs.factor")
+        .output("result", "$steps.scale.scaled")
+        .build()
+    )
+    session = plan.create_session()
+    with pytest.raises(WorkflowInputError, match="factor.*scale.factor"):
+        session.run({"x": 1, **inputs})
+    assert session.instances[("first",)].calls == []
+
+
 def echo_plan(*, layout=BATCH, kinds=("*",), extra_kinds=()):
     plan = (
         PlanBuilder(kinds=extra_kinds)

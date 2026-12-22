@@ -168,11 +168,14 @@ def test_upload_error_reaches_outputs_scrubbed() -> None:
     ]
 
 
-def test_missing_store_secret_fails_the_step_without_upload() -> None:
+@pytest.mark.parametrize(
+    "available", [{}, {"AWS_KEY_ID": KEY_ID}, {"AWS_SECRET": "test-secret"}]
+)
+def test_missing_store_secret_fails_the_step_without_upload(available) -> None:
     s3 = RecordingS3()
     session = _s3_plan().create_session(
         resources={
-            "secrets": StaticSecrets({"AWS_KEY_ID": KEY_ID}),
+            "secrets": StaticSecrets(available),
             "s3_client_factory": s3,
         }
     )
@@ -187,17 +190,3 @@ def test_missing_store_secret_fails_the_step_without_upload() -> None:
 def test_max_entries_below_one_is_rejected_at_compile_time() -> None:
     with pytest.raises(Exception, match="max_entries_per_file"):
         _s3_plan(max_entries_per_file=0)
-
-
-
-
-
-
-
-
-
-
-
-
-
-

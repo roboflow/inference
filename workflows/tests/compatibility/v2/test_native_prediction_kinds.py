@@ -239,7 +239,8 @@ PAYLOAD_IDS = [
     f"{kind.name}-{factory.__name__.strip('_<>')}-{index}"
     for index, (kind, factory) in enumerate(NATIVE_PAYLOADS)
 ]
-# Native carriers with no V1 tensor-native counterpart.
+# Native carriers available in only one engine version.
+V1_ONLY_NATIVE_KIND_NAMES = ("oriented_object_detection_prediction",)
 V2_ONLY_NATIVE_KIND_NAMES = ("native_semantic_segmentation",)
 GEOMETRY_KINDS = (
     DETECTION_KIND,
@@ -271,7 +272,7 @@ def _wire_round_trip(kind: Kind, payload: Any) -> Any:
     return kind.to_payload(wire)
 
 
-def test_native_kinds_cover_every_non_image_v1_tensor_native_kind() -> None:
+def test_native_kinds_match_except_for_known_version_specific_kinds() -> None:
     # given
     v1_names = {
         value.name
@@ -286,7 +287,8 @@ def test_native_kinds_cover_every_non_image_v1_tensor_native_kind() -> None:
     ]
 
     # then
-    assert sorted(v1_parity_names) == sorted(v1_names)
+    assert sorted(v1_parity_names) == sorted(v1_names - set(V1_ONLY_NATIVE_KIND_NAMES))
+    assert sorted(v1_names - set(v2_names)) == sorted(V1_ONLY_NATIVE_KIND_NAMES)
     assert sorted(set(v2_names) - v1_names) == sorted(V2_ONLY_NATIVE_KIND_NAMES)
     assert not set(v2_names) & {kind.name for kind in BUILTIN_KINDS}
     assert all(

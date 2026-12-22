@@ -1,9 +1,10 @@
 """Pydantic schema of the supported UQL (Roboflow query language) JSON.
 
-The models accept the same JSON, field names and defaults as the current V1
-query language: 36 operations, 16 comparator spellings, 6 unary operators and
-5 structural types. V2 adds two detection properties: ``decoded_text`` and its
-alias ``data``, the text a barcode or QR code detector stores per row.
+The models support 36 V1 operations, 16 comparator spellings, 6 unary operators
+and 5 structural types. V1's ActionRecognitionPropertyExtract requires a
+cumulative timeline unavailable in V2's clip-local results. V2 also exposes
+the text a barcode or QR code detector stores per row as ``decoded_text``
+and its alias ``data``.
 """
 
 import re
@@ -11,6 +12,7 @@ from typing import Any, Dict, List, Literal, Type, Union, get_args
 
 from pydantic import (
     BaseModel,
+    BeforeValidator,
     Field,
     TypeAdapter,
     ValidationError,
@@ -360,6 +362,21 @@ class ConvertImageToBase64(BaseModel):
     type: Literal["ConvertImageToBase64"] = Field(description="Operation name.")
 
 
+def _check_action_recognition_operation(value: Any) -> Any:
+    if (
+        isinstance(value, dict)
+        and value.get("type") == "ActionRecognitionPropertyExtract"
+    ):
+        raise PydanticCustomError(
+            "unsupported_action_recognition_operation",
+            "ActionRecognitionPropertyExtract requires a cumulative V1 timeline. "
+            "V2 returns clip-local segments. Use the sampled_frames list in "
+            "the predictions dictionary to map segment indices to source frames "
+            "before aggregating clips.",
+        )
+    return value
+
+
 Operation = Annotated[
     Union[
         ParameterlessOperation,
@@ -391,6 +408,7 @@ Operation = Annotated[
         ConvertImageToBase64,
     ],
     Field(discriminator="type"),
+    BeforeValidator(_check_action_recognition_operation),
 ]
 
 

@@ -214,6 +214,29 @@ class BlockParams(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
+    @classmethod
+    def __get_pydantic_json_schema__(cls, core_schema, handler):
+        """Mark secret-bearing parameters private, including literal alternatives."""
+        schema = handler(core_schema)
+        for field in schema.get("properties", {}).values():
+            if _accepts_secret(field):
+                field["private"] = True
+        return schema
+
+
+def _accepts_secret(schema: Any) -> bool:
+    """Follow selector arms and supported list/dict leaf schemas."""
+    if not isinstance(schema, dict):
+        return False
+    selector = schema.get("selector")
+    if isinstance(selector, dict) and "secret" in selector.get("kinds", ()):
+        return True
+    return (
+        _accepts_secret(schema.get("items"))
+        or _accepts_secret(schema.get("additionalProperties"))
+        or any(_accepts_secret(item) for item in schema.get("anyOf", ()))
+    )
+
 
 @dataclass(frozen=True, init=False)
 class Output:

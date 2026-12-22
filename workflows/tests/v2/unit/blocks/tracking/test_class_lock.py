@@ -365,7 +365,8 @@ def test_every_family_keeps_rows_masks_identity_and_input(family, monkeypatch):
     if isinstance(prediction, InstanceDetections):
         assert output.mask is prediction.mask
     if isinstance(prediction, tuple):
-        assert output[0] is prediction[0]
+        assert output[0].xy is prediction[0].xy
+        assert torch.equal(output[0].class_id, boxes.class_id)
 
 
 def test_empty_prediction_is_returned_as_given_and_ages_tracks():
@@ -374,3 +375,15 @@ def test_empty_prediction_is_returned_as_given_and_ages_tracks():
 
     assert _lock(block, empty) is empty
     assert block._sources["a"].frame == 1
+
+
+def test_locked_keypoint_class_follows_box_despite_a_changed_prediction():
+    block = TrackClassLockBlock()
+    _lock(block, _family("keypoints"), min_votes=1, lead_margin=0)
+    prediction = _family("keypoints")
+    prediction[1].class_id[0] = 2
+
+    points, boxes = _lock(block, prediction, min_votes=1, lead_margin=0)
+
+    assert points.class_id.tolist() == boxes.class_id.tolist() == [0, 1]
+    assert prediction[0].class_id.tolist() == [2, 1]

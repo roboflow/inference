@@ -380,7 +380,13 @@ def test_public_sampling_once_exact_mapping_and_no_input_mutation(monkeypatch):
         "clock_id": "media",
     }
     assert result["segments"] == [
-        {"start_frame_idx": 0, "end_frame_idx": 3, "class_name": "walk", "class_id": 0}
+        {
+            "start_frame_idx": 0,
+            "end_frame_idx": 3,
+            "class_name": "walk",
+            "class_id": 0,
+            "confidence": None,
+        }
     ]
     assert [int(image.tensor_image[0, 0, 0]) for image in clip] == list(range(10, 18))
 
@@ -396,7 +402,7 @@ def test_public_sampling_once_exact_mapping_and_no_input_mutation(monkeypatch):
         ({"max_raw_frames": 7}, "raw clip"),
         ({"max_raw_frames": True}, "positive integer"),
         ({"max_frame_pixels": 23}, "max_frame_pixels"),
-        ({"max_clip_bytes": 575}, "raw clip exceeds"),
+        ({"max_clip_bytes": 287}, "selected copies"),
         ({"max_sampled_frames": 3}, "sample budget"),
         ({"class_filter": []}, "nonempty"),
         ({"class_filter": "walk"}, "nonempty"),
@@ -642,7 +648,11 @@ def test_fixed_and_open_vocabulary_ids_and_filter(classes, selected, raw, expect
         [SimpleNamespace(start_frame_idx=-1, end_frame_idx=1, class_name="walk")],
         [SimpleNamespace(start_frame_idx=0, end_frame_idx=4, class_name="walk")],
         [SimpleNamespace(start_frame_idx=2, end_frame_idx=1, class_name="walk")],
-        [SimpleNamespace(start_frame_idx=0.5, end_frame_idx=1, class_name="walk")],
+        [
+            SimpleNamespace(
+                start_frame_idx=float("nan"), end_frame_idx=1, class_name="walk"
+            )
+        ],
         [SimpleNamespace(start_frame_idx=True, end_frame_idx=1, class_name="walk")],
         [SimpleNamespace(start_frame_idx=0, end_frame_idx=1, class_name="unknown")],
         [SimpleNamespace(start_frame_idx=0, end_frame_idx=1, class_name="")],
@@ -652,6 +662,60 @@ def test_fixed_and_open_vocabulary_ids_and_filter(classes, selected, raw, expect
 def test_malformed_backend_results_are_not_clamped_or_renamed(raw):
     with pytest.raises(PhaseFailure, match="backend"):
         execute(model=FakeActionModel(raw=raw))
+
+
+@pytest.mark.parametrize(
+    "segment,expected",
+    [
+        # V-JEPA 2.1 style: half-open float span (blocks-models-local-26).
+        (ActionRecognitionPrediction(0.4, 3.0, "walk", 0.9, True), (0, 2)),
+        (ActionRecognitionPrediction(1.2, 3.7, "walk", 0.9, True), (1, 3)),
+        # Half-open integer span: one frame shorter than its end index.
+        (ActionRecognitionPrediction(0, 2, "walk", None, True), (0, 1)),
+        # Inclusive float span keeps the frames it touches.
+        (ActionRecognitionPrediction(0.5, 2.9, "walk", 0.4), (0, 2)),
+    ],
+)
+def test_float_and_half_open_backend_spans_map_to_inclusive_frames(segment, expected):
+    result = execute(model=FakeActionModel(raw=[segment]))
+
+    (only,) = result["segments"]
+    assert (only["start_frame_idx"], only["end_frame_idx"]) == expected
+    assert only["confidence"] == segment.confidence
+    assert result["range_end"] == "inclusive"
+
+
+@pytest.mark.parametrize("position", [2.0, 2.5])
+def test_an_empty_half_open_span_is_dropped(position):
+    raw = [ActionRecognitionPrediction(position, position, "walk", 0.5, True)]
+
+    result = execute(model=FakeActionModel(raw=raw))
+
+    assert result["segments"] == []
+
+
+def test_reversed_fractional_span_in_a_single_frame_is_rejected():
+    raw = [ActionRecognitionPrediction(2.9, 2.1, "walk", 0.5, True)]
+    with pytest.raises(PhaseFailure, match="backend segment range"):
+        execute(model=FakeActionModel(raw=raw))
+
+
+def test_typed_ntsc_rate_passes_the_cadence_check():
+    # blocks-models-local-6: stamps at exactly 30000/1001 fps, source_fps typed
+    # as 29.97, 64 frames.
+    clip = make_clip(64, fps=Fraction(30000, 1001))
+    sampling = VideoSampling(mode="whole_video", sample_fps=2, min_frames=2)
+
+    result = execute(clip, FakeActionModel(sampling), source_fps=29.97)
+
+    assert result["raw_frame_count"] == 64
+
+
+def test_byte_cap_counts_only_selected_copies():
+    # 8 raw frames of 72 bytes = 576; 4 selected copies = 288 bytes.
+    result = execute(max_clip_bytes=300)
+
+    assert len(result["sampled_frames"]) == 4
 
 
 def test_resize_selected_only_current_device_preserves_rgb_and_is_bounded(monkeypatch):

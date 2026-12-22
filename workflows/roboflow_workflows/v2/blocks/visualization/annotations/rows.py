@@ -299,7 +299,7 @@ def placed_in(prediction: Placeable, image: ImageData, *, block: str) -> Placeab
             f"cannot be placed in image {image.image_id!r} (input "
             f"{image_root.frame_id!r}, (h, w)={image_root.frame_size_hw}). Draw on "
             "the image the predictions were made on (the model step's image "
-            "input, e.g. $inputs.image) or on an image derived from it."
+            "input, e.g. $inputs.image) or on an image derived from it. For perspective correction set warp_image to true and draw on warped_image."
         )
 
     mapping = _mapping_between(prediction_root, image=image)

@@ -57,6 +57,10 @@ def test_retired_v2_type_fails_compilation_with_named_error(block_type: str) -> 
         compile_workflow(definition, catalogue=create_catalogue())
 
     assert error.value.step_path == ("retired_step",)
+    if "/byte_tracker@" in block_type:
+        assert "consider 'roboflow_core/trackers_bytetrack@v1'" in str(error.value)
+        assert "predictions instead of detections" in str(error.value)
+        assert "minimum_consecutive_frames" in str(error.value)
 
 
 @pytest.mark.parametrize(

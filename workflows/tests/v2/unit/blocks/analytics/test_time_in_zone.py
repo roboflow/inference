@@ -627,3 +627,13 @@ def test_source_capacity_is_freed_by_reset():
     block.reset_state()
     _call(block, _tracked([IN], [1]), frame=_file_frame(1, video="b"), max_sources=1)
     assert set(block._entries) == {"b"}
+
+
+def test_mask_cache_evicts_oldest_to_fit_total_pixel_budget(monkeypatch):
+    monkeypatch.setattr(time_in_zone, "MAX_IMAGE_PIXELS", 20)
+    block = TimeInZoneBlock()
+    first = ((0, 0), (2, 0), (2, 2))
+    second = ((0, 0), (2, 0), (0, 2))
+    block._mask_of(first)
+    block._mask_of(second)
+    assert list(block._masks) == [second]

@@ -45,6 +45,7 @@ from tests.v2.integration.engine.runtime.test_active_runtime import (
     step,
 )
 from tests.v2.support.execution.blocks import Failing, Scale
+from tests.v2.support.runtime.active import FeedSource
 from tests.v2.support.runtime.threads import live_threads, refuse_second_worker
 
 WINDOWED = Catalogue.merge(CATALOGUE, Catalogue([], operators=[Window]))
@@ -576,3 +577,91 @@ def test_abort_prevents_delivery_waiting_for_callback_lock(monkeypatch, abort) -
             except ActiveRunError:
                 pass
     assert _no_runtime_threads_remain()
+
+
+@pytest.mark.parametrize(
+    "pipeline", [None, PIPELINE, PipelineOptions(max_in_flight=2, overload="latest")]
+)
+def test_handler_base_exception_fails_and_drains_the_run(pipeline) -> None:
+    session = Session(
+        slow_definition(), {"a": [emit(value=float(value)) for value in range(10)]}
+    )
+
+    def failing(result) -> None:
+        raise SystemExit("cannot deliver")
+
+    run = session.start({"A": failing}, pipeline=pipeline)
+    with pytest.raises(ActiveRunError) as caught:
+        run.wait(WAIT)
+    assert caught.value.stage == "handler"
+    assert isinstance(caught.value.__cause__, SystemExit)
+    assert run.counters["a"].closed
+    assert session.session.controls.in_flight.describe() == {}
+    assert_balanced(run)
+
+
+def test_pipeline_admission_defaults_to_worker_count() -> None:
+    session = Session(
+        slow_definition(), {"a": [emit(value=float(value)) for value in range(8)]}
+    )
+    release = session.probe.hold("slow", 0.0)
+    run = session.start(Collector().handlers("A"), pipeline=PipelineOptions())
+    try:
+        # The fifth emission was read but cannot be admitted until a slot frees.
+        session.log.wait_for(lambda: session.log.count("read", "a") == 5)
+        assert run.counters["a"].peak_admitted == 4
+    finally:
+        release.set()
+        assert run.wait(WAIT)
+
+    assert_balanced(run)
+
+
+@pytest.mark.parametrize("pipeline", [None, PIPELINE])
+def test_step_base_exception_fails_and_drains_the_run(monkeypatch, pipeline):
+    def exit_step(self, *, value):
+        raise SystemExit("step exited")
+
+    monkeypatch.setattr(Held, "run", exit_step)
+    session = Session(
+        slow_definition(), {"a": [emit(value=float(value)) for value in range(10)]}
+    )
+    run = session.start(Collector().handlers("A"), pipeline=pipeline)
+    with pytest.raises(ActiveRunError, match="step exited") as caught:
+        run.wait(WAIT)
+    assert caught.value.stage == "step"
+    assert run.counters["a"].closed
+    assert session.session.controls.in_flight.describe() == {}
+    assert_balanced(run)
+
+
+def test_latest_dispatch_checks_the_control_version_once(monkeypatch):
+    session = Session(slow_definition(), {"a": [emit(value=1.0)]})
+    controls = session.session.controls
+    versions = iter(range(100))
+    monkeypatch.setattr(
+        type(controls), "version", property(lambda self: next(versions))
+    )
+    run = session.start(
+        Collector().handlers("A"), pipeline=PipelineOptions(overload="latest")
+    )
+
+    assert run.wait(WAIT)
+    assert run.counters["a"].delivered == 1
+    assert_balanced(run)
+
+
+@pytest.mark.parametrize("pipeline", [None, PIPELINE])
+def test_read_base_exception_fails_and_closes_the_source(monkeypatch, pipeline):
+    def exit_source(self):
+        raise SystemExit("source exited")
+
+    monkeypatch.setattr(FeedSource, "read", exit_source)
+    session = Session(slow_definition(), {"a": []})
+    run = session.start(Collector().handlers("A"), pipeline=pipeline)
+    with pytest.raises(ActiveRunError, match="source exited") as caught:
+        run.wait(WAIT)
+    assert caught.value.stage == "read"
+    assert run.counters["a"].closed
+    assert session.session.controls.in_flight.describe() == {}
+    assert_balanced(run)

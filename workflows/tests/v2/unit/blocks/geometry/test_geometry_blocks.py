@@ -460,7 +460,8 @@ def test_bounding_rect_follows_the_outline_and_preserves_rows(as_rle, with_hole)
         fitted.bboxes_metadata[2]["width"],
         fitted.bboxes_metadata[2]["height"],
     } == {79.0, 49.0}
-    assert fitted.bboxes_metadata[2]["angle"] == 90.0
+    # OpenCV versions differ by a half turn for this vertical edge.
+    assert abs(fitted.bboxes_metadata[2]["angle"]) == 90.0
     assert fitted.bboxes_metadata[1] == {
         "tag": "empty",
         "rect": None,

@@ -32,10 +32,12 @@ Differences from V1, applied by every block that uses these helpers:
 """
 
 import base64
+import contextvars
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import (
+    Annotated,
     Any,
     Callable,
     Dict,
@@ -45,16 +47,17 @@ from typing import (
     Optional,
     Sequence,
     Tuple,
+    Type,
     TypeVar,
     Union,
 )
 
 import cv2
-import numpy as np
-from pydantic import StrictStr
+from pydantic import AfterValidator, Field, StrictFloat, StrictInt, StrictStr
 from roboflow_workflows.execution_engine.entities.workload import WorkOperation
+from roboflow_workflows.prototypes.platform_errors import RoboflowAPIRequestError
 from roboflow_workflows.v2.data.image import ImageData
-from roboflow_workflows.v2.data.kinds import INTEGER_KIND, STRING_KIND
+from roboflow_workflows.v2.data.kinds import FLOAT_KIND, INTEGER_KIND, STRING_KIND
 from roboflow_workflows.v2.data.secrets import (
     SECRET_KIND,
     Revealed,
@@ -72,11 +75,73 @@ MANAGED_KEY_PREFIXES = ("rf_key:account", "rf_key:user:")
 
 DEFAULT_MANAGED_KEY = "rf_key:account"
 DEFAULT_MAX_CONCURRENT_REQUESTS = 8
+DIRECT_TIMEOUT_SECONDS = 120.0
 JPEG_QUALITY = 90
 """V1 ``encode_image_to_jpeg_bytes`` default quality."""
 
-ApiKey = StrictStr | Ref(SECRET_KIND, STRING_KIND)
+ApiKeyValue = StrictStr | Ref(SECRET_KIND, STRING_KIND)
+ApiKey = Annotated[ApiKeyValue, Field(json_schema_extra={"private": True})]
 """A provider key parameter: a literal, or a secret or string selector."""
+
+
+# Bound literals for schema generation and check resolved numeric selectors
+# separately. A definition can still contain an unresolved selector string.
+def _check_temperature(value: Any) -> Any:
+    if isinstance(value, (float, int)) and not 0 <= value <= 2:
+        raise ValueError("temperature must be between 0 and 2.")
+
+    return value
+
+
+def _check_claude_temperature(value: Any) -> Any:
+    if isinstance(value, (float, int)) and not 0 <= value <= 1:
+        raise ValueError("temperature must be between 0 and 1.")
+
+    return value
+
+
+def _check_image_edge(value: Any) -> Any:
+    if isinstance(value, int) and value < 1:
+        raise ValueError("max_image_size must be positive.")
+
+    return value
+
+
+_Temperature = Annotated[StrictFloat, Field(ge=0.0, le=2.0)]
+OptionalTemperature = Annotated[
+    Optional[_Temperature] | Ref(FLOAT_KIND, allow_none=True),
+    AfterValidator(_check_temperature),
+]
+Temperature = Annotated[
+    _Temperature | Ref(FLOAT_KIND), AfterValidator(_check_temperature)
+]
+ClaudeTemperature = Annotated[
+    Optional[Annotated[StrictFloat, Field(ge=0.0, le=1.0)]]
+    | Ref(FLOAT_KIND, allow_none=True),
+    AfterValidator(_check_claude_temperature),
+]
+ImageEdge = Annotated[
+    Annotated[StrictInt, Field(ge=1)] | Ref(INTEGER_KIND),
+    AfterValidator(_check_image_edge),
+]
+
+
+def retired_model_metadata(successors: Mapping[str, str]) -> Dict[str, dict]:
+    """Describe retired names separately from the available model choices.
+
+    Args:
+        successors: Retired identifier to recommended replacement.
+
+    Returns:
+        Discovery metadata identifying each retirement and its successor.
+    """
+    metadata = {
+        old: {"name": f"{old} (discontinued)", "discontinued": True, "successor": new}
+        for old, new in successors.items()
+    }
+
+    return metadata
+
 
 WORK_OPERATIONS = (
     WorkOperation.MODEL_INFERENCE,
@@ -147,6 +212,10 @@ REASONING_EFFORT_OPTIONS = ("none", "minimal", "low", "medium", "high", "xhigh",
 class ChatRequestError(RuntimeError):
     """A remote chat request failed; the message names no revealed key."""
 
+    # Keep only the class. The original exception and traceback can hold
+    # headers, credentials, vendor request bodies or arbitrary response text.
+    platform_error: Optional[Type[RoboflowAPIRequestError]] = None
+
 
 @dataclass(frozen=True)
 class ChatAnswer:
@@ -158,12 +227,14 @@ class ChatAnswer:
             reported none, never a made-up zero.
         output_tokens: Generated tokens the provider reported, or ``None``.
         thinking: Reasoning trace when the provider returns one, else ``""``.
+        truncated: The provider stopped at its token limit before completion.
     """
 
     text: str
     input_tokens: Optional[int] = None
     output_tokens: Optional[int] = None
     thinking: str = ""
+    truncated: bool = False
 
 
 @dataclass(frozen=True)
@@ -316,16 +387,23 @@ def scrubbed_call(
     Raises:
         ChatRequestError: For any error ``request`` raises.
     """
+    platform_error = None
     try:
         result = request()
     except ChatRequestError as error:
         message = keys.scrub(str(error))
+        platform_error = error.platform_error
+    except RoboflowAPIRequestError as error:
+        platform_error = type(error)
+        message = f"{provider} request through Roboflow failed."
     except Exception as error:
         message = keys.scrub(f"{provider} request failed: {error}")
     else:
         return result
 
-    raise ChatRequestError(message)
+    failure = ChatRequestError(message)
+    failure.platform_error = platform_error
+    raise failure
 
 
 def run_concurrently(
@@ -380,7 +458,10 @@ def run_concurrently(
 
     executor = ThreadPoolExecutor(max_workers=min(limit, len(calls)))
     try:
-        futures = [executor.submit(guarded(call)) for call in calls]
+        futures = [
+            executor.submit(contextvars.copy_context().run, guarded(call))
+            for call in calls
+        ]
         results = [future.result() for future in futures]
     finally:
         executor.shutdown(wait=True, cancel_futures=True)
@@ -480,11 +561,7 @@ def encode_image(
     if image_format not in ("jpeg", "png"):
         raise ValueError(f"image_format must be 'jpeg' or 'png', got {image_format!r}")
 
-    pixels = image.tensor_image.detach().permute(1, 2, 0).cpu().numpy()
-    if pixels.shape[2] == 3:
-        pixels = cv2.cvtColor(np.ascontiguousarray(pixels), cv2.COLOR_RGB2BGR)
-    else:
-        pixels = np.ascontiguousarray(pixels[:, :, 0])
+    pixels = image.to_numpy_bgr()
     height, width = pixels.shape[:2]
     if size_wh is not None and tuple(size_wh) != (width, height):
         pixels = cv2.resize(pixels, tuple(size_wh), interpolation=cv2.INTER_LANCZOS4)

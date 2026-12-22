@@ -203,7 +203,11 @@ class S3SinkBlock(Block):
             description="Entries per object in append_log mode before a new key.",
             examples=[1024],
         )
-        aws_access_key_id: Optional[StrictStr] | Ref(SECRET_KIND, STRING_KIND) = Field(
+        # An unset store output must reach our credential check. Otherwise
+        # the engine skips the upload without reporting a configuration error.
+        aws_access_key_id: Optional[StrictStr] | Ref(
+            SECRET_KIND, STRING_KIND, allow_none=True
+        ) = Field(
             default=None,
             description=(
                 "AWS access key ID; required together with aws_secret_access_key. "
@@ -211,15 +215,15 @@ class S3SinkBlock(Block):
             ),
             examples=["$steps.secrets.aws_access_key_id"],
         )
-        aws_secret_access_key: Optional[StrictStr] | Ref(SECRET_KIND, STRING_KIND) = (
-            Field(
-                default=None,
-                description=(
-                    "AWS secret access key; required together with "
-                    "aws_access_key_id. Prefer a secret."
-                ),
-                examples=["$steps.secrets.aws_secret_access_key"],
-            )
+        aws_secret_access_key: Optional[StrictStr] | Ref(
+            SECRET_KIND, STRING_KIND, allow_none=True
+        ) = Field(
+            default=None,
+            description=(
+                "AWS secret access key; required together with "
+                "aws_access_key_id. Prefer a secret."
+            ),
+            examples=["$steps.secrets.aws_secret_access_key"],
         )
         aws_region: Optional[StrictStr] | Ref(STRING_KIND) = Field(
             default=None,

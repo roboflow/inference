@@ -271,7 +271,7 @@ def test_rows_without_tracker_ids_always_add_heat() -> None:
     )
 
 
-def test_heat_of_256_frames_stays_visible_unlike_v1() -> None:
+def test_heat_of_256_frames_stays_visible_like_v1() -> None:
     parameters = {**PLAIN, "ignore_stationary": False, "radius": 1}
     v2, v1 = V2Heatmap(**parameters), V1Heatmap(**parameters)
     for number in range(256):
@@ -279,7 +279,7 @@ def test_heat_of_256_frames_stays_visible_unlike_v1() -> None:
         output, reference = v2(image, [at(4, 4)]), v1(image, [at(4, 4)])
 
     assert tuple(pixels_of(output)[4, 4]) == RED
-    assert tuple(reference[4, 4]) == GREY
+    assert tuple(reference[4, 4]) == RED
 
 
 def test_interleaved_sources_keep_separate_heat() -> None:

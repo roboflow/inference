@@ -318,7 +318,7 @@ def Ref(  # noqa: N802
     Combine with literal types to accept both: ``float | Ref(FLOAT_KIND)``.
     Usable as a whole field or as a list element / dict value.
 
-    By default a block is not invoked where a varying selected value is
+    By default a block is not invoked where a batch item or port payload is
     ``None``. ``allow_none=True`` declares ``None`` a meaningful payload
     here: such an invocation runs and receives ``None``. A filtered, missing
     or gated value still skips it, other payloads must still match
@@ -352,8 +352,10 @@ def Group(  # noqa: N802
     parent's children with their full logical indices. Usable as a whole
     field or as a list element / dict value.
 
-    The ``Batch`` holds only surviving children. Its ``known_indices`` also
-    list the filtered ones, so a reducer can restore original positions.
+    The ``Batch`` holds only surviving children. A ``None`` child survives
+    when a declared kind accepts it, including wildcard groups. The
+    ``known_indices`` also list filtered positions so reducers can restore
+    the original order and extent.
 
     An ordinary (S-oriented) group collapses whatever axis is last, sample
     nesting or time alike. ``temporal=True`` declares a T-oriented group: the

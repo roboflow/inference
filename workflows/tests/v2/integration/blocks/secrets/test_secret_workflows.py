@@ -18,6 +18,7 @@ from roboflow_workflows import environment
 from roboflow_workflows.v2.blocks.secrets import (
     SECRET_RECORDING_CODEC,
     EnvironmentSecretsStoreBlock,
+    EnvironmentSecrets,
     StaticSecrets,
 )
 from roboflow_workflows.v2.blocks.state.state_set.v1 import StateSetBlock
@@ -268,7 +269,14 @@ def test_an_open_environment_yields_secrets_and_none_for_unset(monkeypatch) -> N
     )
 
     # when
-    row = plan.create_session().run({}).rows()[0]
+    with pytest.raises(StepExecutionError) as raised:
+        plan.create_session().run({})
+    assert "Ask the host to allow" in _chain_text(raised.value)
+    assert SENTINEL not in _chain_text(raised.value)
+    source = EnvironmentSecrets(
+        allowed_names={"V2_TEST_SECRET_TOKEN", "V2_TEST_SECRET_UNSET"}
+    )
+    row = plan.create_session(resources={"secrets": source}).run({}).rows()[0]
 
     # then
     assert row["token"].reveal() == SENTINEL

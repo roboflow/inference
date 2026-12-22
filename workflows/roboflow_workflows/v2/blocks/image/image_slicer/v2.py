@@ -19,7 +19,9 @@ predictions on slices map back (see ``roboflow_core/detections_stitch@v1``).
 from typing import Any, Dict, List, Sequence, Tuple
 from pydantic import Field, StrictFloat, StrictInt
 from roboflow_workflows.v2.blocks import workload as work
+from roboflow_workflows.v2.data._raster_budget import check_image_size
 from roboflow_workflows.v2.data.batch import Batch
+from roboflow_workflows.v2.data.errors import ContractError
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
 from roboflow_workflows.v2.data.kinds import FLOAT_KIND, INTEGER_KIND
@@ -27,6 +29,7 @@ from roboflow_workflows.v2.engine.declaration import Block, BlockParams, Output,
 
 
 Rectangle = Tuple[int, int, int, int]
+MAX_SLICES = 10_000
 
 class ImageSlicerBlock(Block):
     """Cut an image into overlapping slices of one size.
@@ -126,6 +129,10 @@ def slice_rectangles(
     Returns:
         Rectangles ``(x_min, y_min, x_max, y_max)`` row by row, without
         duplicates; all of one size and inside the image.
+
+    Raises:
+        ContractError: If the grid exceeds 10,000 slices or the combined
+            crop area exceeds the image pixel budget.
     """
     image_height, image_width = image_hw
     x_anchors, slice_width = _axis_anchors(
@@ -134,13 +141,17 @@ def slice_rectangles(
     y_anchors, slice_height = _axis_anchors(
         image_height, slice_size=slice_wh[1], overlap_ratio=overlap_ratio_wh[1]
     )
-    rectangles: Dict[Rectangle, None] = {}
-    for y_min in y_anchors:
-        for x_min in x_anchors:
-            rectangle = (x_min, y_min, x_min + slice_width, y_min + slice_height)
-            rectangles.setdefault(rectangle, None)
+    count = len(x_anchors) * len(y_anchors)
+    if count > MAX_SLICES:
+        raise ContractError(
+            f"Image Slicer requested {count} slices, limit {MAX_SLICES}"
+        )
+    check_image_size(slice_height, slice_width, name="Image Slicer", count=count)
+    rectangles = [
+        (x, y, x + slice_width, y + slice_height) for y in y_anchors for x in x_anchors
+    ]
 
-    return list(rectangles)
+    return rectangles
 
 def _axis_anchors(
     image_size: int, *, slice_size: int, overlap_ratio: float
@@ -149,8 +160,11 @@ def _axis_anchors(
     # its slice ends at the image edge.
     slice_size = min(slice_size, image_size)
     stride = slice_size - int(overlap_ratio * slice_size)
-    anchors = [
-        min(start, image_size - slice_size) for start in range(0, image_size, stride)
-    ]
+    # All starts past this point clamp to the same final anchor.
+    last = image_size - slice_size
+    starts = range(0, last, stride)
+    if len(starts) >= MAX_SLICES:
+        raise ContractError(f"Image Slicer exceeds the limit of {MAX_SLICES} slices")
+    anchors = [*starts, last]
 
     return anchors, slice_size

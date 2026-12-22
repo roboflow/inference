@@ -264,8 +264,9 @@ def test_selected_path_anchor_and_threshold_change_between_runs():
     # BOTTOM_CENTER of frame 2 is (20, 60), 10 px below the path.
     assert _deviation(bottom["cam-a"]) == [(a_id, pytest.approx(math.hypot(30, 10)))]
     assert sorted(bottom["cam-a"]["log"]["pending"]) == [str(a_id)]
-    # Points (10, 50), (20, 60), (30, 50) against (10, 60) -> (30, 60).
-    assert _deviation(shifted["cam-a"]) == [(a_id, 10.0)]
+    # Changing the reference restarts the path at (30, 50). Its farthest
+    # reference point is (10, 60). The independent event log keeps counting.
+    assert _deviation(shifted["cam-a"]) == [(a_id, pytest.approx(math.hypot(20, 10)))]
     assert sorted(shifted["cam-a"]["log"]["logged"]) == [str(a_id)]
 
 
@@ -371,7 +372,14 @@ def test_each_stateful_block_bounds_sources():
             session.close()
 
 
-def test_images_without_video_identifier_use_their_own_source():
+def test_images_without_video_identifier_use_their_own_source(monkeypatch):
+    def unexpected_serialization(event):
+        pytest.fail("A counts-only workflow should not serialize event records")
+
+    monkeypatch.setattr(
+        "roboflow_workflows.v2.blocks.analytics.detection_event_log.v1.asdict",
+        unexpected_serialization,
+    )
     definition = {
         "version": "2.0",
         "inputs": [

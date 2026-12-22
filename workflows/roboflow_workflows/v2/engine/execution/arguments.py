@@ -13,8 +13,8 @@ value comes from the bound entry:
 A leaf is unavailable when its position was filtered or never existed; an
 unavailable item or group arrives as ``None``. A group that exists but whose
 children were all filtered is a present, empty survivor group. Default blocks
-skip an invocation with an unavailable leaf, a ``None`` from a varying item
-binding, or an all-filtered group. A binding declared with
+skip an invocation with an unavailable leaf, a ``None`` from a batch element
+or a step, source or operator port, or an all-filtered group. A binding declared with
 ``Ref(..., allow_none=True)`` delivers a present ``None`` instead; an
 unavailable leaf still skips. Blocks with ``accepts_empty`` are invoked
 anyway. A genuinely empty group reaches every block. Static values (literals,
@@ -38,8 +38,16 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from pydantic import BaseModel
 from roboflow_workflows.v2.data.batch import Batch, Index
+from roboflow_workflows.v2.engine.errors import ContractError
 from roboflow_workflows.v2.engine.execution.entries import Entry
-from roboflow_workflows.v2.engine.plan import Binding, PlannedStep, SkipReason
+from roboflow_workflows.v2.engine.plan import (
+    Binding,
+    CompiledWorkflow,
+    PlannedStep,
+    SkipReason,
+    SourcePort,
+    StepPort,
+)
 
 GROUP_MODES = ("group", "constant_group")
 
@@ -60,19 +68,22 @@ class Leaf:
     unavailable: Optional[SkipReason] = None
 
 
-def resolve_leaf(binding: Binding, index: Index, *, entry: Entry) -> Leaf:
+def resolve_leaf(
+    binding: Binding, index: Index, *, entry: Entry, step: PlannedStep
+) -> Leaf:
     """Look up the value of one binding at one invocation index.
 
     Args:
         binding: Binding to resolve.
         index: Invocation index at the step's invocation layout.
         entry: Entry of the bound source.
+        step: Consumer whose group kinds determine whether None is a value.
 
     Returns:
         The leaf, marked unavailable when its position is filtered or missing.
     """
     if binding.mode == "group":
-        leaf = _group_leaf(binding, index, entry=entry)
+        leaf = _group_leaf(binding, index, entry=entry, step=step)
         return leaf
 
     position = index[: binding.source_layout.depth]
@@ -96,14 +107,28 @@ def resolve_leaf(binding: Binding, index: Index, *, entry: Entry) -> Leaf:
     return leaf
 
 
-def _group_leaf(binding: Binding, index: Index, *, entry: Entry) -> Leaf:
+def _group_leaf(
+    binding: Binding, index: Index, *, entry: Entry, step: PlannedStep
+) -> Leaf:
     if not has_group(entry, index):
         # The parent never produced this group (decision 016): absent, not empty.
         leaf = Leaf(binding=binding, value=None, unavailable="filtered_input")
         return leaf
 
     known = entry.children[index]
-    survivors = [child for child in known if entry.has_value(child)]
+    survivors = []
+    keep_none = None
+    for child in known:
+        if not entry.has_value(child):
+            continue
+        if entry.values[child] is None:
+            # Empty crops and similar placeholders retain their position for
+            # collapse. Typed reducers see only payloads their kind permits.
+            if keep_none is None:
+                keep_none = _accepts_none_child(step, binding=binding)
+            if not keep_none:
+                continue
+        survivors.append(child)
     group = Batch(
         [entry.values[child] for child in survivors],
         indices=survivors,
@@ -116,6 +141,18 @@ def _group_leaf(binding: Binding, index: Index, *, entry: Entry) -> Leaf:
     leaf = Leaf(binding=binding, value=group, unavailable=unavailable)
 
     return leaf
+
+
+def _accepts_none_child(step: PlannedStep, *, binding: Binding) -> bool:
+    marker = step.spec.fields[binding.field].marker_at(binding.position)
+    for kind in marker.kinds:
+        try:
+            kind.check(None)
+        except ContractError:
+            continue
+        return True
+
+    return False
 
 
 def has_group(entry: Entry, index: Index) -> bool:
@@ -133,12 +170,15 @@ def has_group(entry: Entry, index: Index) -> bool:
     return present
 
 
-def skip_reason(step: PlannedStep, leaves: Sequence[Leaf]) -> Optional[SkipReason]:
+def skip_reason(
+    step: PlannedStep, leaves: Sequence[Leaf], *, plan: CompiledWorkflow
+) -> Optional[SkipReason]:
     """Return why a default block must not run with these leaves.
 
     Args:
         step: The step.
         leaves: Leaves of one invocation, one per binding.
+        plan: Resolves the producer behind nested workflow boundaries.
 
     Returns:
         A skip reason, or ``None`` when the block runs. Always ``None`` for
@@ -151,10 +191,13 @@ def skip_reason(step: PlannedStep, leaves: Sequence[Leaf]) -> Optional[SkipReaso
         if leaf.unavailable is not None:
             return leaf.unavailable
         if (
-            leaf.binding.is_varying
+            leaf.value is None
             and leaf.binding.mode not in GROUP_MODES
-            and leaf.value is None
             and not leaf.binding.allow_none
+            and (
+                leaf.binding.is_varying
+                or isinstance(plan.origin(leaf.binding.source), (SourcePort, StepPort))
+            )
         ):
             return "empty_value"
 
@@ -260,12 +303,67 @@ def _shell(value: Any) -> Any:
     return value
 
 
+_ATOMIC_TYPES = frozenset({str, bytes, int, float, bool, type(None)})
+
+
 def _private_copy(value: Any) -> Any:
-    if isinstance(value, (list, dict, set, BaseModel)):
-        copied = copy.deepcopy(value)
+    if type(value) in _ATOMIC_TYPES:
+        return value
+    if type(value) is list and all(type(item) in _ATOMIC_TYPES for item in value):
+        return value.copy()
+    if isinstance(value, (list, dict, set, tuple, BaseModel)):
+        copied = _copy_literal_tree(value, memo={})
         return copied
 
     return value
+
+
+def _copy_literal_tree(value: Any, *, memo: Dict[int, Any]) -> Any:
+    """Copy JSON and plain Pydantic trees while preserving aliases and cycles.
+
+    Query definitions contain many small nested models. Let Pydantic make
+    their shallow shells, then visit only mutable fields. Custom copy hooks,
+    private attributes and other Python values keep deepcopy's semantics.
+    """
+    cls = type(value)
+    if cls in _ATOMIC_TYPES:
+        return value
+    identity = id(value)
+    if identity in memo:
+        return memo[identity]
+
+    if cls is list:
+        items = []
+        memo[identity] = items
+        for item in value:
+            items.append(_copy_literal_tree(item, memo=memo))
+        return items
+
+    if cls is dict and all(type(key) in _ATOMIC_TYPES for key in value):
+        fields = {}
+        memo[identity] = fields
+        for key, item in value.items():
+            fields[key] = _copy_literal_tree(item, memo=memo)
+        return fields
+
+    if (
+        isinstance(value, BaseModel)
+        and cls.__deepcopy__ is BaseModel.__deepcopy__
+        and cls.__copy__ is BaseModel.__copy__
+        and value.model_extra is None
+        and not cls.__private_attributes__
+    ):
+        model = value.__copy__()
+        memo[identity] = model
+        fields = vars(model)
+        for key, item in fields.items():
+            if type(item) not in _ATOMIC_TYPES:
+                fields[key] = _copy_literal_tree(item, memo=memo)
+        return model
+
+    copied = copy.deepcopy(value, memo)
+
+    return copied
 
 
 def batch_values(

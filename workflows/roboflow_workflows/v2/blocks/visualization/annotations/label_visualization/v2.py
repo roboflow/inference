@@ -11,10 +11,10 @@ Text per row (``text``); "V2 producer" is the block that writes the key::
     Index                  row position
     Dimensions             "cx, cy wxh" of the box, truncated
     Area                   mask pixel count for mask carriers, else box area
-    Area (mask)            row "area_px"; no V2 producer yet ("Area (mask): N/A")
-    Area (converted)       row "area_converted"; no V2 producer yet ("Area (conv): N/A")
+    Area (mask)            row "area_px"; mask_area_measurement ("Area (mask): N/A")
+    Area (converted)       row "area_converted"; mask_area_measurement ("Area (conv): N/A")
     Tracker Id             row "tracker_id"; roboflow_core/trackers_* blocks ("No Tracker ID")
-    Time In Zone           row "time_in_zone"; no V2 producer yet ("In zone: N/A")
+    Time In Zone           row "time_in_zone"; time_in_zone ("In zone: N/A")
     any other (selector)   that bboxes_metadata key; "" where a row lacks it
 
 The text in brackets is drawn for each row without the key, as V1 does: a
@@ -28,6 +28,7 @@ import numpy as np
 import torch
 from pydantic import Field, StrictInt, model_validator
 from roboflow_workflows.v2.blocks import workload as work
+from roboflow_workflows.v2.blocks.geometry._mask_counts import mask_areas
 from roboflow_workflows.v2.blocks.visualization.annotations.anchors import (
     CENTER_OF_MASS,
     box_anchors,
@@ -335,7 +336,7 @@ class LabelVisualizationBlock(Block):
                 "instance masks (builds one full-image mask per detection, see "
                 "mask_quality), box area otherwise. Area (mask), Area (converted) "
                 "and Time In Zone read the area_px, area_converted and "
-                "time_in_zone row keys, which no V2 block writes yet; rows "
+                "time_in_zone row keys from mask_area_measurement and time_in_zone. Rows "
                 "without them show N/A. Tracker Id reads tracker_id from a "
                 "tracker such as roboflow_core/trackers_bytetrack@v1; rows without it show "
                 "'No Tracker ID'. A selector may also name any other "
@@ -470,7 +471,7 @@ def label_texts(
         return texts
     if text == "Area":
         if masks is not None:
-            areas = masks.sum(dim=(1, 2)).cpu().numpy()
+            areas = mask_areas(masks).cpu().numpy()
         else:
             xyxy = rows.xyxy
             areas = (xyxy[:, 3] - xyxy[:, 1]) * (xyxy[:, 2] - xyxy[:, 0])

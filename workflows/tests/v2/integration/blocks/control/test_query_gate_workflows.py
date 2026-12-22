@@ -9,6 +9,7 @@ classifier's top confidence depends on mean brightness::
                                      top_class_confidence >= minimum
 """
 
+import json
 from fractions import Fraction
 from typing import Any, Dict, List, Sequence
 
@@ -29,6 +30,7 @@ from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.predictions import NATIVE_KINDS
 from roboflow_workflows.v2.engine.catalogue import Catalogue
 from roboflow_workflows.v2.engine.compilation import compile_workflow
+from roboflow_workflows.v2.engine.introspection import describe_workflow
 from roboflow_workflows.v2.engine.plan import CompileOptions
 
 from inference_models.models.base.object_detection import Detections
@@ -457,3 +459,13 @@ def test_crops_of_one_frame_share_a_source_hold_in_any_order(left, right) -> Non
     assert opened([left, right], seconds=0.0) == [left == DARK, right == DARK]
     # Next frame: the earlier true of this source holds both crops.
     assert opened([BRIGHT, BRIGHT], seconds=1.0) == [True, True]
+
+
+def test_describe_workflow_serializes_nested_query_parameters():
+    plan = _compile(_classified_detection())
+    description = json.loads(json.dumps(describe_workflow(plan)))
+    gate = next(step for step in description["steps"] if step["path"] == ["gate"])
+    condition = gate["parameters"]["condition_statement"]["value"]
+
+    assert condition["type"] == "StatementGroup"
+    assert condition["statements"][0]["type"] == "BinaryStatement"

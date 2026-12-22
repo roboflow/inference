@@ -470,7 +470,7 @@ def _stamped(seconds: Sequence[Tuple[str, float]]) -> InputValue:
 
 @pytest.mark.parametrize("mode", MODES)
 def test_each_camera_has_its_own_cooldown_on_observed_time(mode: str) -> None:
-    plan = _compile(_throttled(), mode=mode)
+    plan = _compile(_throttled(scope="source"), mode=mode)
     session = plan.create_session(
         {"models": {"cls": Classifier(), "detector": NmsDetector()}}
     )
@@ -488,7 +488,7 @@ def test_each_camera_has_its_own_cooldown_on_observed_time(mode: str) -> None:
 
 
 def test_global_scope_shares_one_cooldown_like_v1() -> None:
-    session = _compile(_throttled(scope="global")).create_session(
+    session = _compile(_throttled()).create_session(
         {"models": {"cls": Classifier(), "detector": NmsDetector()}}
     )
 
@@ -503,7 +503,7 @@ def test_global_scope_shares_one_cooldown_like_v1() -> None:
 @pytest.mark.parametrize("mode", MODES)
 def test_video_time_throttles_by_frame_number_not_processing_time(mode: str) -> None:
     session = _compile(
-        _throttled(video_reference_image="$inputs.image"), mode=mode
+        _throttled(video_reference_image="$inputs.image", scope="source"), mode=mode
     ).create_session({"models": {"cls": Classifier(), "detector": NmsDetector()}})
 
     def allowed(frame: int) -> List[bool]:
@@ -573,6 +573,7 @@ def test_rate_limiter_takes_source_and_time_from_the_reference_image(
         {
             "type": "roboflow_core/rate_limiter@v1",
             "depends_on": "$steps.echo.out",
+            "scope": "source",
             "video_reference_image": "$inputs.image",
             "cooldown_seconds": 1.0,
         },

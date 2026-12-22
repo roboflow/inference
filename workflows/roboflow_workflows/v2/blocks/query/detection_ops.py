@@ -18,6 +18,9 @@ Host work per call::
 
 Box/class predicates, selection and ordering of a ``SegmentationView`` read
 its boxes only; they never compute full-resolution masks.
+
+SortDetections is stable for both directions. V1 reversed ascending indices
+for descending sorts, reversing tied rows as well.
 """
 
 import dataclasses

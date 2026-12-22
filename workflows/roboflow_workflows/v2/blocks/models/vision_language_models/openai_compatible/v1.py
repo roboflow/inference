@@ -4,12 +4,11 @@ Canonical type: ``roboflow_core/openai_compatible@v1``.
 """
 
 from functools import partial
-from typing import Annotated, Any, Collection, Dict, List, Optional
+from typing import Any, Collection, Dict, List, Optional
 import httpx
 from openai import DefaultHttpxClient, OpenAI
 from pydantic import (
     Field,
-    StrictFloat,
     StrictInt,
     StrictStr,
     ValidationInfo,
@@ -21,8 +20,9 @@ from roboflow_workflows.v2.blocks.models.vision_language_models._shared.openai i
     compile_parameter_operations,
 )
 from roboflow_workflows.v2.blocks.models.vision_language_models.chat import (
+    OptionalTemperature,
     WORK_OPERATIONS,
-    ApiKey,
+    ApiKeyValue,
     ChatKeys,
     ChatPrompt,
     ChatRequestError,
@@ -34,7 +34,7 @@ from roboflow_workflows.v2.blocks.models.vision_language_models.chat_completions
     chat_messages,
 )
 from roboflow_workflows.v2.blocks.query import Operation
-from roboflow_workflows.v2.data.kinds import FLOAT_KIND, STRING_KIND
+from roboflow_workflows.v2.data.kinds import STRING_KIND
 from roboflow_workflows.v2.data.language import LANGUAGE_MODEL_OUTPUT_KIND
 from roboflow_workflows.v2.engine.declaration import (
     Block,
@@ -87,7 +87,8 @@ class OpenAICompatibleBlock(Block):
             description="Model name the server knows.",
             examples=["Qwen/Qwen3-VL-8B-Instruct"],
         )
-        api_key: Optional[ApiKey] = Field(
+        api_key: Optional[ApiKeyValue] = Field(
+            json_schema_extra={"private": True},
             default=None,
             description="Server key as a secret or string; None sends 'no-key'.",
             examples=["$steps.secrets.llm_api_key"],
@@ -123,9 +124,7 @@ class OpenAICompatibleBlock(Block):
         max_tokens: StrictInt = Field(
             default=500, gt=1, description="Most output tokens.", examples=[500]
         )
-        temperature: Optional[Annotated[StrictFloat, Field(ge=0.0, le=2.0)]] | Ref(
-            FLOAT_KIND, allow_none=True
-        ) = Field(
+        temperature: OptionalTemperature = Field(
             default=None,
             description="Sampling temperature; None keeps the server's default.",
             examples=[0.2],
@@ -164,9 +163,15 @@ class OpenAICompatibleBlock(Block):
             url.rstrip("/") for url in allowed_base_urls
         )
         self._allow_any = "*" in allowed_base_urls
+        self._owns_http_client = openai_compatible_http_client is None
         self._http_client = openai_compatible_http_client or DefaultHttpxClient(
             follow_redirects=False
         )
+
+    def close(self) -> None:
+        """Release only the HTTP client created by this block."""
+        if self._owns_http_client:
+            self._http_client.close()
 
     @classmethod
     def discover_dependent_resources(
@@ -231,9 +236,6 @@ class OpenAICompatibleBlock(Block):
             QueryRuntimeError: When an operation cannot process a value.
             SecretUnavailableError: When the key was read back from a recording.
         """
-        if temperature is not None and not 0.0 <= temperature <= 2.0:
-            raise ValueError("temperature must be between 0 and 2.")
-
         chains = compile_parameter_operations(
             prompt_parameters_operations, keys=tuple(prompt_parameters)
         )
@@ -273,6 +275,7 @@ class OpenAICompatibleBlock(Block):
             base_url=url,
             api_key=keys.provider_key or "no-key",
             timeout=COMPATIBLE_TIMEOUT_SECONDS,
+            max_retries=0,
             http_client=self._http_client,
         )
         response = client.chat.completions.create(**request)

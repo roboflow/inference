@@ -828,6 +828,14 @@ def _convert(
         call=lambda kind, value: kind.to_output(value, options=options),
         location=location,
     )
+    if _converts_container_contents(kinds, converted):
+        from roboflow_workflows.v2.data.boundaries import (
+            convert_native_values_for_output,
+        )
+
+        # Container kinds have no hook; convert nested predictions by data type
+        # as V1 did, so a collapsed list is not left in crop coordinates.
+        converted = convert_native_values_for_output(converted, options)
     if serialize:
         converted = _apply_kind_hook(
             kinds,
@@ -838,6 +846,21 @@ def _convert(
         )
 
     return converted
+
+
+_CONTAINER_KIND_NAMES = frozenset({"list_of_values", "dictionary"})
+
+
+def _converts_container_contents(kinds: Sequence[Kind], payload: Any) -> bool:
+    """Whether hook-free container kinds must convert their nested values."""
+    if not isinstance(payload, (list, tuple, Mapping)):
+        return False
+    if any(kind.convert_output is not None for kind in kinds):
+        return False
+
+    has_container_kind = any(kind.name in _CONTAINER_KIND_NAMES for kind in kinds)
+
+    return has_container_kind
 
 
 def _apply_kind_hook(

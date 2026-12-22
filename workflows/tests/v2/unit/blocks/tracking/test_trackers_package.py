@@ -411,13 +411,12 @@ def test_interleaved_sources_have_own_trackers_and_first_frame_knobs(block_type)
 
 
 @pytest.mark.parametrize("fps", [None, 0.0, float("nan")])
-def test_source_without_usable_fps_fails_and_creates_no_state(fps):
+def test_source_without_usable_fps_defaults_to_30_unless_configured(fps):
     block = SORTTrackerBlock()
-    with pytest.raises(ValueError, match="fps"):
-        _run(block, fps=fps)
-    assert len(block._trackers) == 0
-    _run(block, fps=fps, frame_rate=60.0)
-    assert block._trackers["a"].tracker.maximum_frames_without_update == 60
+    _run(block, fps=fps)
+    assert block._trackers["a"].tracker.maximum_frames_without_update == 30
+    _run(block, source="b", fps=fps, frame_rate=60.0)
+    assert block._trackers["b"].tracker.maximum_frames_without_update == 60
 
 
 def test_keypoints_without_boxes_fail_and_create_no_state():

@@ -196,7 +196,7 @@ def describe_workload(
         from inference_server.workflows.v2_workload import describe_plan
 
         result = describe_plan(
-            v2.inspect_plan(definition),
+            v2.inspect_plan(definition, api_key=api_key),
             provider=RegistryModelMetadataProvider(api_key=api_key),
         )
         return result

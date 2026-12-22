@@ -81,7 +81,18 @@ Nothing here constructs a block, a source, or executes submitted code.
 """
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Set, Tuple, Union
+from typing import (
+    Any,
+    Dict,
+    FrozenSet,
+    Iterable,
+    List,
+    Mapping,
+    Optional,
+    Set,
+    Tuple,
+    Union,
+)
 
 from roboflow_workflows.v2.data.batch import (
     AXIS_KIND_DYNAMIC_NESTING,
@@ -96,6 +107,7 @@ from roboflow_workflows.v2.data.kinds import (
     Kind,
     kinds_compatible,
 )
+from roboflow_workflows.v2.engine._traversal import postorder
 from roboflow_workflows.v2.engine.catalogue import Catalogue, CatalogueEntry
 from roboflow_workflows.v2.engine.compilation.composition import (
     Composition,
@@ -326,7 +338,8 @@ def compile_composition(
         steps,
         operators=operators,
         groups=output_groups,
-        ancestors=_ancestor_closure(nodes, order=order),
+        nodes=nodes,
+        order=order,
         boundaries=boundaries.records,
         options=options,
         active=bool(sources),
@@ -451,6 +464,15 @@ def _check_input_kinds(scope: Scope, *, catalogue: Catalogue) -> None:
         _check_input_kinds(child, catalogue=catalogue)
 
 
+def _unknown_block_hint(catalogue: Catalogue, identity: str) -> str:
+    for block_type in sorted(catalogue.block_types):
+        hints = catalogue.entry(block_type).spec.metadata.get("migration_hints")
+        if isinstance(hints, Mapping) and isinstance(hints.get(identity), str):
+            return f"consider {block_type!r}. {hints[identity]}"
+
+    return f"known types: {sorted(catalogue.block_types)}"
+
+
 def _prepare_sites(root: Scope, *, catalogue: Catalogue) -> Dict[StepPath, _Site]:
     sites: Dict[StepPath, _Site] = {}
     for scope, declaration in root.block_steps():
@@ -459,7 +481,7 @@ def _prepare_sites(root: Scope, *, catalogue: Catalogue) -> Dict[StepPath, _Site
         if entry is None:
             raise UnknownBlockError(
                 f"{format_step_path(path)} uses unknown block type "
-                f"{declaration.type!r}; known types: {sorted(catalogue.block_types)}",
+                f"{declaration.type!r}; {_unknown_block_hint(catalogue, declaration.type)}",
                 step_path=path,
             )
 
@@ -548,33 +570,22 @@ def _resolutions(node: Site) -> List[Resolution]:
 def _order(sites: Mapping[StepPath, Site]) -> Tuple[StepPath, ...]:
     # Depth-first in declaration order (steps, then operators): producers,
     # controllers and operators first, otherwise the definition order is kept.
-    declared = list(sites)
-    order: List[StepPath] = []
-    state: Dict[StepPath, str] = {}
-    stack: List[StepPath] = []
+    position = {path: index for index, path in enumerate(sites)}
 
-    def visit(path: StepPath) -> None:
-        if state.get(path) == "done":
-            return
-        if state.get(path) == "active":
-            cycle = stack[stack.index(path) :] + [path]
-            raise CycleError(
-                "Steps and operators form a dependency cycle through data and "
-                "control edges: "
-                + " -> ".join(format_step_path(item) for item in cycle),
-                step_path=path,
-            )
+    def cycle_error(cycle: List[StepPath]) -> CycleError:
+        return CycleError(
+            "Steps and operators form a dependency cycle through data and "
+            "control edges: " + " -> ".join(format_step_path(item) for item in cycle),
+            step_path=cycle[0],
+        )
 
-        state[path] = "active"
-        stack.append(path)
-        for dependency in sorted(sites[path].dependencies, key=declared.index):
-            visit(dependency)
-        stack.pop()
-        state[path] = "done"
-        order.append(path)
-
-    for path in declared:
-        visit(path)
+    order = postorder(
+        sites,
+        dependencies=lambda path: sorted(
+            sites[path].dependencies, key=position.__getitem__
+        ),
+        cycle_error=cycle_error,
+    )
 
     return tuple(order)
 
@@ -1501,7 +1512,8 @@ def _check_mutations(
     *,
     operators: Mapping[str, PlannedOperator],
     groups: Tuple[PlannedOutputGroup, ...],
-    ancestors: Mapping[StepPath, Set[StepPath]],
+    nodes: Mapping[StepPath, Site],
+    order: Tuple[StepPath, ...],
     boundaries: Mapping[BoundaryPort, Union[PlannedChildInput, PlannedChildOutput]],
     options: CompileOptions,
     active: bool,
@@ -1537,7 +1549,20 @@ def _check_mutations(
     is reported as well (conservatively): the compiler cannot tell whether the
     change reaches a value kept by an earlier invocation. Retention adds no
     copy and no ordering.
+
+    Every report needs a binding its step mutates, so without one no payload
+    origin is traced. Origins are traced once per source and shared by every
+    binding, output group field and kept payload that reaches it.
     """
+    if not any(
+        binding.field in step.spec.mutates
+        for step in steps
+        for binding in step.bindings
+    ):
+        return ()
+
+    ancestors = _ancestor_closure(nodes, order=order)
+    origins_cache: Dict[Any, FrozenSet[Any]] = {}
     by_path = {step.path: step for step in steps}
     by_node = {operator.step_path: operator for operator in operators.values()}
     domains_before = {
@@ -1568,6 +1593,7 @@ def _check_mutations(
                 steps=by_path,
                 operators=operators,
                 boundaries=boundaries,
+                cache=origins_cache,
             ),
         )
         for step in steps
@@ -1633,7 +1659,11 @@ def _check_mutations(
             )
 
     kept = _kept_payloads(
-        leaves, steps=by_path, operators=operators, boundaries=boundaries
+        leaves,
+        steps=by_path,
+        operators=operators,
+        boundaries=boundaries,
+        cache=origins_cache,
     )
     for mutator, mutated, origins in leaves:
         if mutated.field not in mutator.spec.mutates:
@@ -1669,6 +1699,7 @@ def _check_mutations(
                     steps=by_path,
                     operators=operators,
                     boundaries=boundaries,
+                    cache=origins_cache,
                 ),
             )
             for output in group.outputs
@@ -1706,14 +1737,15 @@ def _check_mutations(
 
 
 def _kept_payloads(
-    leaves: List[Tuple[PlannedStep, Binding, Set[Any]]],
+    leaves: List[Tuple[PlannedStep, Binding, FrozenSet[Any]]],
     *,
     steps: Mapping[StepPath, PlannedStep],
     operators: Mapping[str, PlannedOperator],
     boundaries: Mapping[BoundaryPort, Union[PlannedChildInput, PlannedChildOutput]],
-) -> List[Tuple[PlannedStep, List[Tuple[str, Set[Any]]]]]:
+    cache: Dict[Any, FrozenSet[Any]],
+) -> List[Tuple[PlannedStep, List[Tuple[str, FrozenSet[Any]]]]]:
     """Each retaining step with what it keeps: a description and its origins."""
-    kept: Dict[StepPath, List[Tuple[str, Set[Any]]]] = {}
+    kept: Dict[StepPath, List[Tuple[str, FrozenSet[Any]]]] = {}
     for step, binding, origins in leaves:
         if binding.field in step.spec.retains_inputs:
             text = f"input {_field_text(binding.field_path)} ({binding.selector})"
@@ -1725,6 +1757,7 @@ def _kept_payloads(
                 steps=steps,
                 operators=operators,
                 boundaries=boundaries,
+                cache=cache,
             )
             kept.setdefault(step.path, []).append((f"output {name}", origins))
 
@@ -1753,56 +1786,80 @@ def _payload_origins(
     steps: Mapping[StepPath, PlannedStep],
     operators: Mapping[str, PlannedOperator],
     boundaries: Mapping[BoundaryPort, Union[PlannedChildInput, PlannedChildOutput]],
-) -> Set[Any]:
+    cache: Dict[Any, FrozenSet[Any]],
+) -> FrozenSet[Any]:
     """Every value source whose payload objects may reach ``source``.
 
     An operator port named like one of the operator's inputs carries that
     input's payloads; any other port (for example aligned ``samples``) may
     carry the payloads of every input.
+
+    ``cache`` keeps the origins of every traced port. A port reached by many
+    paths (one selector repeated in a list, a chain of outputs declaring
+    ``source=``) is then traced once, not once per path. Pass one cache per
+    plan; a constant is not cached (its value may be unhashable).
     """
-    if isinstance(source, (ChildInputPort, ChildOutputPort)):
-        # A child input over a constant materializes its own value once per
-        # run, shared by its consumers; any other boundary (every child
-        # output included) passes its source's payload on.
-        boundary = boundaries[source]
-        if isinstance(source, ChildInputPort) and isinstance(boundary.source, Constant):
-            return {source}
-        return _payload_origins(
-            boundary.source, steps=steps, operators=operators, boundaries=boundaries
-        )
     if isinstance(source, Constant):
-        if isinstance(source.value, (str, bytes, int, float, bool, type(None))):
-            return set()
-        return {("constant", id(source.value))}
+        return _constant_origins(source)
 
-    if isinstance(source, StepPort) and source.output == "*":
-        every: Set[Any] = set()
-        for name in steps[source.step].outputs:
-            every |= _payload_origins(
-                StepPort(step=source.step, output=name),
-                steps=steps,
-                operators=operators,
-                boundaries=boundaries,
-            )
-        return every
+    if source in cache:
+        return cache[source]
 
-    origins: Set[Any] = {source}
-    if is_operator_port(source):
-        operator = operators[source.source]
-        named = [item for item in operator.inputs if item.name == source.output]
-        for item in named or operator.inputs:
-            origins |= _payload_origins(
-                item.source, steps=steps, operators=operators, boundaries=boundaries
-            )
-    if isinstance(source, StepPort):
-        producer = steps[source.step]
-        source_field = producer.outputs[source.output].source_field
-        for binding in producer.bindings_for(source_field) if source_field else ():
-            origins |= _payload_origins(
-                binding.source, steps=steps, operators=operators, boundaries=boundaries
-            )
+    # Walk only unresolved edges. The step graph is already acyclic, but a
+    # port may trace through an arbitrarily long sequence of operators.
+    parents: Dict[Source, List[Source]] = {}
 
-    return origins
+    def dependencies(port: Source) -> Iterable[Source]:
+        inputs: List[Source] = []
+        if isinstance(port, (ChildInputPort, ChildOutputPort)):
+            origin = boundaries[port].source
+            if not (isinstance(port, ChildInputPort) and isinstance(origin, Constant)):
+                inputs.append(origin)
+        elif isinstance(port, StepPort):
+            producer = steps[port.step]
+            if port.output == "*":
+                inputs.extend(
+                    StepPort(step=port.step, output=name) for name in producer.outputs
+                )
+            else:
+                field = producer.outputs[port.output].source_field
+                if field:
+                    inputs.extend(item.source for item in producer.bindings_for(field))
+        elif is_operator_port(port):
+            operator = operators[port.source]
+            named = [item for item in operator.inputs if item.name == port.output]
+            inputs.extend(item.source for item in named or operator.inputs)
+
+        parents[port] = inputs
+        for item in inputs:
+            if not isinstance(item, Constant) and item not in cache:
+                yield item
+
+    for port in postorder(
+        [source],
+        dependencies=dependencies,
+        cycle_error=lambda _: CycleError("Payload origins form a cycle"),
+    ):
+        inputs = parents.pop(port)
+        # A boundary forwards only its source. A child input over a constant
+        # materializes its own shared value and therefore has no source edge.
+        forwarded = isinstance(port, (ChildInputPort, ChildOutputPort)) and bool(inputs)
+        wildcard = isinstance(port, StepPort) and port.output == "*"
+        origins: Set[Any] = set() if forwarded or wildcard else {port}
+        for item in inputs:
+            origins.update(
+                _constant_origins(item) if isinstance(item, Constant) else cache[item]
+            )
+        cache[port] = frozenset(origins)
+
+    return cache[source]
+
+
+def _constant_origins(source: Constant) -> FrozenSet[Any]:
+    if isinstance(source.value, (str, bytes, int, float, bool, type(None))):
+        return frozenset()
+
+    return frozenset({("constant", id(source.value))})
 
 
 def _is_prefix(layout: EntryLayout, *, of: EntryLayout) -> bool:

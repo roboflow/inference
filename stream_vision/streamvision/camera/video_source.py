@@ -239,15 +239,15 @@ def _build_default_producer(
 ) -> VideoFrameProducer:
     """Pick the decoder for a plain (non-callable, non-test-pattern) source reference.
 
-    When ``ENABLE_TENSOR_DATA_REPRESENTATION`` is on, hardware decoders are discovered
-    and verified at runtime. ``output_tensor`` selects the representation requested by
-    the consumer. Construction failures fall back to the general cv2 decoder.
+    Tensor consumers, including V2, always probe for hardware decoding. The
+    legacy tensor switch also enables discovery for other consumers.
+    Construction failures fall back to the general cv2 decoder.
     """
     # Log surfaces only ever see the sanitized reference / redacted error text:
     # camera references embed `user:password@` credentials, and GStreamer error
     # reprs embed the full launch string carrying the same URL.
     display_reference = sanitize_source_reference(str(stream_reference))
-    if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    if not output_tensor and not ENABLE_TENSOR_DATA_REPRESENTATION:
         logger.debug(
             "Using legacy decoder for source " f"reference: {display_reference}"
         )

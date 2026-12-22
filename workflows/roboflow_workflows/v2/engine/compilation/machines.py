@@ -41,6 +41,7 @@ from roboflow_workflows.v2.data.kinds import (
     WILDCARD_KIND_NAME,
     Kind,
 )
+from roboflow_workflows.v2.engine._traversal import postorder
 from roboflow_workflows.v2.engine.compilation.composition import Scope
 from roboflow_workflows.v2.engine.compilation.definition import (
     EventSelector,
@@ -66,6 +67,8 @@ from roboflow_workflows.v2.engine.reactions.plan import (
     as_compile_error,
     scoped_name,
 )
+
+_EventKey = Tuple[StepPath, str]
 
 # JSON literal type to kind; bool before int, since bool is an int.
 _LITERAL_KINDS: Tuple[Tuple[type, Kind], ...] = (
@@ -141,7 +144,6 @@ class EventResolver:
         self._active = active
         self._triggers: Dict[Tuple[StepPath, str], Tuple[EventOrigin, Event]] = {}
         self._events: Dict[Tuple[StepPath, str], Event] = {}
-        self._resolving: List[Tuple[StepPath, str]] = []
 
     def resolve(
         self, scope: Scope, on: EventSelector, *, where: str, path: StepPath
@@ -208,25 +210,65 @@ class EventResolver:
             SelectorError: On an unknown machine or event.
             WorkflowCompileError: On an event whose payload needs itself.
         """
+        key = (machine, name)
+        if key in self._events:
+            return self._events[key]
+
+        sites = {key: (location, path)}
+        emitters: Dict[_EventKey, List[TransitionDeclaration]] = {}
+
+        def dependencies(item: _EventKey) -> Iterable[_EventKey]:
+            current, event = item
+            where, subscriber = sites[item]
+            emitting = self._emitters(current, event, location=where, path=subscriber)
+            emitters[item] = emitting
+            scope, _ = self.machines[current]
+            for transition in emitting:
+                on = transition.on
+                if on is None or on.kind != "machine":
+                    continue
+
+                # Only forwarding an event field depends on the trigger's
+                # payload. The separate cascade check handles literal cycles.
+                if not any(
+                    source == "event" for source, _ in transition.fields.values()
+                ):
+                    continue
+
+                dependency = (scope.path + on.path, on.event)
+                if dependency not in self._events:
+                    sites[dependency] = (
+                        f"{transition.location} on {on.text!r}",
+                        current,
+                    )
+                    yield dependency
+
+        def cycle_error(chain: List[_EventKey]) -> WorkflowCompileError:
+            return WorkflowCompileError(
+                "State machine events form an automatic cascade cycle: "
+                + " -> ".join(
+                    f"$state_machines.{scoped_name(item)}.events.{event}"
+                    for item, event in chain
+                ),
+                step_path=chain[0][0],
+            )
+
+        for item in postorder(
+            [key], dependencies=dependencies, cycle_error=cycle_error
+        ):
+            self._events[item] = self._emitted_event(*item, emitters.pop(item))
+
+        return self._events[key]
+
+    def _emitters(
+        self, machine: StepPath, name: str, *, location: str, path: StepPath
+    ) -> List[TransitionDeclaration]:
         if machine not in self.machines:
             raise SelectorError(
                 f"{location} names unknown state machine '{scoped_name(machine)}'; "
                 f"machines: {sorted(scoped_name(item) for item in self.machines)}",
                 step_path=path,
                 field_path=("on",),
-            )
-        key = (machine, name)
-        if key in self._events:
-            return self._events[key]
-        if key in self._resolving:
-            chain = self._resolving[self._resolving.index(key) :] + [key]
-            raise WorkflowCompileError(
-                "State machine events form an automatic cascade cycle: "
-                + " -> ".join(
-                    f"$state_machines.{scoped_name(item)}.events.{event}"
-                    for item, event in chain
-                ),
-                step_path=machine,
             )
 
         _, declaration = self.machines[machine]
@@ -239,14 +281,7 @@ class EventResolver:
                 step_path=path,
                 field_path=("on",),
             )
-        self._resolving.append(key)
-        try:
-            event = self._emitted_event(machine, name, emitting)
-        finally:
-            self._resolving.pop()
-        self._events[key] = event
-
-        return event
+        return emitting
 
     def trigger(
         self, machine: StepPath, transition: TransitionDeclaration

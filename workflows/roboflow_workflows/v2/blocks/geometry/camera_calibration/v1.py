@@ -237,7 +237,14 @@ def fisheye_source_map(
     r2 = x * x + y * y
     discriminant = (1 - 4 * k1 * r2).clamp(min=0)
     on_axis = r2.abs() < FISHEYE_EPSILON
-    scale = (1 - discriminant.sqrt()) / (2 * k1 * torch.where(on_axis, 1, r2))
+    # Match the V1 CPU square root. A one-ULP difference in vectorized
+    # torch.sqrt can move a sample across an OpenCV 1/32-pixel boundary.
+    root = (
+        torch.from_numpy(np.sqrt(discriminant.numpy()))
+        if discriminant.device.type == "cpu"
+        else discriminant.sqrt()
+    )
+    scale = (1 - root) / (2 * k1 * torch.where(on_axis, 1, r2))
     scale = torch.where(on_axis, torch.ones_like(scale), scale)
     source = _to_pixels(x * scale, y * scale, camera=camera)
 

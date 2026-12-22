@@ -228,6 +228,8 @@ def test_model_tables_and_defaults_match_v1() -> None:
         (label, (model.slug, model.reasoning_required))
         for label, model in qwen_vlm.OPENROUTER_MODELS.items()
     ] == list(openrouter.items())
+    for label, model in qwen_vlm.OPENROUTER_MODELS.items():
+        assert model.reasoning_levels == tuple(v1_qwen.MODEL_REASONING_LEVELS[label])
     assert qwen_vlm.THINKING_MODEL_VERSIONS == tuple(
         v1_qwen.NATIVE_THINKING_MODEL_VERSIONS
     )
@@ -287,9 +289,18 @@ def test_openrouter_messages_equal_v1(task_type: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "label", ["Qwen 3.7 Plus", "Qwen 3.8 Max", "Qwen 3 VL 8B Thinking"]
+    "label, effort",
+    [
+        (label, effort)
+        for label in (
+            "Qwen 3.7 Plus",
+            "Qwen 3.8 Max",
+            "Qwen 3 VL 8B Thinking",
+            "Qwen 4 Max",
+        )
+        for effort in v1_qwen.MODEL_REASONING_LEVELS[label]
+    ],
 )
-@pytest.mark.parametrize("effort", ["none", "low", "medium", "high"])
 def test_reasoning_config_equals_v1(label: str, effort: str) -> None:
     server = _answering("ok")
 
@@ -487,7 +498,7 @@ def test_a_failed_request_raises_without_the_key_and_decodes_nothing() -> None:
         ({"temperature": True}, "temperature"),
         ({"api_key": None}, "resolved to None"),
         ({"prompt": 7}, "prompt must be text"),
-        ({"classes": ["car", "car"]}, "repeat"),
+        ({"classes": ["car", 17]}, "strings"),
         ({"classes": None}, "`classes` parameter required"),
     ],
 )
@@ -680,7 +691,7 @@ def test_classification_decodes_and_unreadable_answers_set_error_status(
             "system_prompt",
         ),
         ({"classes": ["car<system_prompt>"]}, {}, "system_prompt"),
-        ({"classes": ["car", "car"]}, {}, "repeat"),
+        ({"classes": ["car", 17]}, {}, "strings"),
         ({"prompt": 5}, {}, "prompt must be text"),
         ({"model_package_id": ""}, {}, "model_package_id"),
     ],
@@ -741,7 +752,7 @@ def test_a_models_mapping_serves_only_what_it_holds() -> None:
         ({"temperature": 2.5, "prompt": "Hi"}, "less than or equal to 2"),
         ({"prompt": 3}, "prompt"),
         ({"enable_thinking": "yes", "prompt": "Hi"}, "enable_thinking"),
-        ({"reasoning_effort": "xhigh", "prompt": "Hi"}, "reasoning_effort"),
+        ({"reasoning_effort": "invalid", "prompt": "Hi"}, "reasoning_effort"),
         ({"model_version": "Qwen 3.7 Plus", "prompt": "Hi"}, "model_version"),
         ({"max_concurrent_requests": 0, "prompt": "Hi"}, "greater than or equal to 1"),
     ],
@@ -749,6 +760,22 @@ def test_a_models_mapping_serves_only_what_it_holds() -> None:
 def test_params_reject_invalid_literals(raw: Dict[str, Any], message: str) -> None:
     with pytest.raises(ValueError, match=message):
         spec_of(QwenVLMBlock).validate_params({"images": "$inputs.images", **raw})
+
+
+@pytest.mark.parametrize(
+    "label, effort", [("Qwen 4 Max", "medium"), ("Qwen 3.8 Max", "xhigh")]
+)
+def test_invalid_reasoning_level_for_model_fails_validation(label, effort) -> None:
+    with pytest.raises(ValueError, match="reasoning_effort"):
+        spec_of(QwenVLMBlock).validate_params(
+            {
+                "images": "$inputs.images",
+                "backend": "openrouter",
+                "openrouter_model_version": label,
+                "reasoning_effort": effort,
+                "prompt": "Hi",
+            }
+        )
 
 
 def test_a_stale_fine_tuned_label_is_ignored_by_the_openrouter_backend() -> None:

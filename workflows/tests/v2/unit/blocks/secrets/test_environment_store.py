@@ -120,18 +120,23 @@ def test_environment_source_reads_the_environment_when_allowed(monkeypatch) -> N
     monkeypatch.delenv("V2_TEST_SECRET_UNSET", raising=False)
 
     # when
-    value = EnvironmentSecrets().lookup("V2_TEST_SECRET_TOKEN")
+    source = EnvironmentSecrets(
+        allowed_names={"V2_TEST_SECRET_TOKEN", "V2_TEST_SECRET_UNSET"}
+    )
+    value = source.lookup("V2_TEST_SECRET_TOKEN")
 
     # then
     assert value == SENTINEL
-    assert EnvironmentSecrets().lookup("V2_TEST_SECRET_UNSET") is None
+    assert source.lookup("V2_TEST_SECRET_UNSET") is None
 
 
 def test_environment_source_refuses_when_the_v1_flag_is_off(monkeypatch) -> None:
     # given
     monkeypatch.setattr(environment, FLAG, False)
     monkeypatch.setenv("V2_TEST_SECRET_TOKEN", SENTINEL)
-    block = EnvironmentSecretsStoreBlock()
+    block = EnvironmentSecretsStoreBlock(
+        secrets=EnvironmentSecrets(allowed_names={"V2_TEST_SECRET_TOKEN"})
+    )
 
     # when
     with pytest.raises(EnvironmentAccessError) as raised:
@@ -155,3 +160,19 @@ def test_static_secrets_work_when_the_environment_is_closed(monkeypatch) -> None
 
     # then
     assert outputs["slack_token"].reveal() == SENTINEL
+
+
+def test_environment_source_copies_exact_names(monkeypatch) -> None:
+    monkeypatch.setattr(environment, FLAG, True)
+    monkeypatch.setenv("V2_TEST_SECRET_TOKEN", SENTINEL)
+    allowed = ["*", "v2_test_secret_token"]
+    source = EnvironmentSecrets(allowed_names=allowed)
+    allowed.append("V2_TEST_SECRET_TOKEN")
+    with pytest.raises(EnvironmentAccessError):
+        source.lookup("V2_TEST_SECRET_TOKEN")
+
+
+@pytest.mark.parametrize("names", ["TOKEN", [123]])
+def test_invalid_environment_allow_list(names) -> None:
+    with pytest.raises(TypeError):
+        EnvironmentSecrets(allowed_names=names)

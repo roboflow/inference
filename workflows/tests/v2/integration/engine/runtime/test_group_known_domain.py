@@ -13,6 +13,7 @@ Survivor iteration and the default skip policy stay as they were.
 """
 
 from roboflow_workflows.v2.data.batch import Batch
+from roboflow_workflows.v2.data.kinds import INTEGER_KIND, Kind
 from roboflow_workflows.v2.engine.catalogue import Catalogue
 from roboflow_workflows.v2.engine.compilation import compile_workflow
 from roboflow_workflows.v2.engine.declaration import (
@@ -409,3 +410,58 @@ def test_parent_filtered_before_expansion_stays_absent() -> None:
     ]
     assert views(session, "anchored")[0] is None
     assert rows[0]["group"] is None
+
+
+def test_group_none_children_follow_the_consumer_kind_and_empty_policy():
+    nullable = Kind(
+        name="nullable_integer",
+        description="Integer or None.",
+        validate=lambda value: value is None or type(value) is int,
+    )
+
+    class Integers(Inspect):
+        type = "test/group_integers@v1"
+
+        class Params(BlockParams):
+            data: Group(INTEGER_KIND)
+
+    class Nonempty(Integers):
+        type = "test/group_nonempty@v1"
+        accepts_empty = False
+
+    class Nullable(Inspect):
+        type = "test/group_nullable@v1"
+
+        class Params(BlockParams):
+            data: Group(nullable)
+
+    consumers = {
+        "integers": Integers,
+        "nonempty": Nonempty,
+        "nullable": Nullable,
+        "wildcard": DefaultInspect,
+    }
+    definition = workflow(
+        ["sets"],
+        [
+            emit("$inputs.sets"),
+            *(
+                inspect("$steps.emit.children", name=name, block=block)
+                for name, block in consumers.items()
+            ),
+        ],
+        [(name, f"$steps.{name}.view") for name in consumers],
+    )
+    catalogue = Catalogue([Emit, *consumers.values()], kinds=[nullable])
+    session = compile_workflow(definition, catalogue=catalogue).create_session()
+    mixed, empty = session.run({"sets": [[10, None, 20, None], [None]]}).rows()
+
+    assert mixed["integers"]["indices"] == [(0, 0), (0, 2)]
+    assert mixed["integers"]["known"] == [(0, index) for index in range(4)]
+    assert mixed["nonempty"]["values"] == [10, 20]
+    assert mixed["nullable"]["values"] == [10, None, 20, None]
+    assert mixed["wildcard"]["values"] == [10, None, 20, None]
+    assert empty["integers"]["values"] == []
+    assert empty["integers"]["known"] == [(1, 0)]
+    assert empty["nonempty"] is None
+    assert empty["nullable"]["values"] == [None]

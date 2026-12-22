@@ -31,6 +31,8 @@ from typing import Any, Sequence, Tuple
 import cv2
 import numpy as np
 import torch
+from roboflow_workflows.v2.data._raster_budget import MAX_IMAGE_SIDE, check_image_size
+from roboflow_workflows.v2.data.errors import ContractError
 
 __all__ = [
     "ANCHORS",
@@ -234,8 +236,11 @@ def polygon_mask(polygon: Polygon) -> torch.Tensor:
         ``(H, W)`` bool CPU tensor.
     """
     vertices = np.asarray(polygon, dtype=np.float64)
+    if vertices.min() < -MAX_IMAGE_SIDE:
+        raise ContractError(f"polygon mask vertices must be at least {-MAX_IMAGE_SIDE}")
     width = max(int(vertices[:, 0].max() + 2), 1)
     height = max(int(vertices[:, 1].max() + 2), 1)
+    check_image_size(height, width, name="polygon mask")
     raster = np.zeros((height, width), dtype=np.uint8)
     cv2.fillPoly(raster, [vertices.astype(np.int32)], color=(1,))
     mask = torch.from_numpy(raster).bool()

@@ -344,6 +344,15 @@ class TwilioSmsNotificationBlock(Block):
             return _result(False, disabled)
 
         use_twilio = sms_provider == TWILIO_PROVIDER
+        if not use_twilio and (
+            self._platform_client is None
+            or self._platform_client is OFFLINE_PLATFORM_CLIENT
+        ):
+            return _result(
+                True,
+                "Host provided no platform client. Supply platform_client for managed notifications.",
+            )
+
         if use_twilio and not (
             twilio_account_sid and twilio_auth_token and sender_number
         ):
@@ -414,6 +423,7 @@ class TwilioSmsNotificationBlock(Block):
         http_client = self._twilio_http_client
 
         def send() -> EffectOutcome:
+            from twilio.http.http_client import TwilioHttpClient
             from twilio.rest import Client
 
             account_sid, auth_token = credentials.value
@@ -429,7 +439,10 @@ class TwilioSmsNotificationBlock(Block):
                 }
                 if media_urls:
                     parameters["media_url"] = media_urls
-                client = Client(account_sid, auth_token, http_client=http_client)
+                transport = http_client
+                if transport is None:
+                    transport = TwilioHttpClient(timeout=30.0)
+                client = Client(account_sid, auth_token, http_client=transport)
                 client.messages.create(**parameters)
             except Exception as error:
                 outcome = (True, FAILED_MESSAGE.format(credentials.scrub(str(error))))

@@ -9,12 +9,17 @@ from math import isfinite
 
 from fastapi import HTTPException
 from roboflow_workflows.errors import WorkflowSyntaxError
+from roboflow_workflows.v2.blocks.sinks.runtime import BackgroundEffects
 from roboflow_workflows.v2.engine.errors import ActiveRunError
 from roboflow_workflows.v2.engine.pipelining.options import PipelineOptions
+from streamvision.camera.buffer_strategies import BufferFillingStrategy
 from streamvision.camera.entities import StatusUpdate, UpdateSeverity, VideoFrame
 from streamvision.camera.exceptions import StreamOperationNotAllowedError
 from streamvision.camera.video_source import VideoSource
-from streamvision.stream.pipeline import INFERENCE_THREAD_FINISHED_EVENT
+from streamvision.stream.pipeline import (
+    INFERENCE_RESULTS_DISPATCHING_ERROR_EVENT,
+    INFERENCE_THREAD_FINISHED_EVENT,
+)
 
 from inference_server.workflows import v2
 from inference_server.workflows.compatibility import serialize_row
@@ -29,6 +34,14 @@ def _invalid():
     )
 
 
+def _is_file_reference(reference):
+    # Match the decoder's local-path convention without probing server files.
+    return isinstance(reference, str) and (
+        reference.lower().startswith("file://")
+        or ("://" not in reference and not reference.startswith("/dev/video"))
+    )
+
+
 def _bind(spec, *, options, references):
     # Only the manager's validated video_configuration may select cameras.
     # An active definition supplies its graph and layout, never a second URI.
@@ -36,6 +49,25 @@ def _bind(spec, *, options, references):
         not isfinite(options["max_fps"]) or options["max_fps"] <= 0
     ):
         raise _invalid()
+
+    # Explicit null selects the file decoder's WAIT default in V1. V2 can
+    # still evict frames at the reader handoff and at pipeline admission.
+    strategy = options.get(
+        "source_buffer_filling_strategy", BufferFillingStrategy.DROP_OLDEST
+    )
+    if (
+        strategy in (None, BufferFillingStrategy.WAIT)
+        and not callable(options.get("video_reference"))
+        and any(_is_file_reference(ref) for ref in references)
+    ):
+        raise WorkflowSyntaxError(
+            public_message=(
+                "Workflows V2 cannot guarantee lossless file processing with WAIT. "
+                "Use V1 with WAIT and LAZY or select DROP_OLDEST to allow frame loss."
+            ),
+            context="video",
+        )
+
     sources = spec.get("sources", [])
     outputs = spec.get("outputs", [])
     inputs = spec.get("inputs", [])
@@ -78,7 +110,16 @@ def _bind(spec, *, options, references):
 
         def substitute(value):
             if isinstance(value, dict):
-                return {k: substitute(v) for k, v in value.items()}
+                # Inline children own their own input scope. Only bindings
+                # into that scope can refer to this pipeline's camera.
+                child = value.get("type") in (
+                    "inner_workflow",
+                    "roboflow_core/inner_workflow@v1",
+                )
+                return {
+                    k: v if child and k == "workflow_definition" else substitute(v)
+                    for k, v in value.items()
+                }
             if isinstance(value, list):
                 return [substitute(v) for v in value]
             if value == f"$inputs.{name}":
@@ -109,6 +150,22 @@ def _bind(spec, *, options, references):
     camera = dict(
         name=source_name, buffer_size=options["decoding_buffer_size"], handoff_size=1
     )
+    if sources:
+        # Preserve acquisition policy, but keep camera selection and memory
+        # limits under manager control, including for a WebRTC producer.
+        for key in (
+            "decoder",
+            "stall_timeout",
+            "stop_timeout",
+            "on_failure",
+            "on_member_failure",
+            "end",
+            "batch_size",
+            "collection_timeout",
+        ):
+            if key in source:
+                camera[key] = source[key]
+
     if single:
         camera.update(type="video/stream@v1", reference=references[0])
     else:
@@ -124,6 +181,25 @@ def _bind(spec, *, options, references):
         outputs=[dict(group, outputs=[*fields, frame])],
     )
     return bound
+
+
+def _pipeline_options(plan):
+    # Stage gates serialize calls to each step separately. A read in the
+    # following pulse can therefore precede the previous pulse's write.
+    types = {step.spec.type for step in plan.steps}
+    cache_pair = {"roboflow_core/cache_get@v1", "roboflow_core/cache_set@v1"} <= types
+    state_pair = "roboflow_core/state_get@v1" in types and not types.isdisjoint(
+        {
+            "roboflow_core/state_set@v1",
+            "roboflow_core/state_increment@v1",
+            "roboflow_core/state_compare_and_set@v1",
+        }
+    )
+    options = PipelineOptions(
+        max_in_flight=1 if cache_pair or state_pair else 2, overload="latest"
+    )
+
+    return options
 
 
 def _frame(image):
@@ -211,9 +287,9 @@ class ActivePipeline:
 
     def __init__(self, **options):
         reference = options["video_reference"]
+        provider = options["workflow_init_parameters"]["workflows_core.model_manager"]
         resources = v2.resources(
-            options["workflow_init_parameters"]["workflows_core.model_manager"],
-            disable_sinks=options["disable_sinks"],
+            provider, disable_sinks=options["disable_sinks"], video=True
         )
         if callable(reference):
             resources["video_producer_factories"] = {"webrtc": reference}
@@ -223,13 +299,25 @@ class ActivePipeline:
             options["workflow_specification"], options=options, references=references
         )
         try:
-            self.plan = v2.prepare(definition, video=True)
+            self.plan = v2.prepare(
+                definition, video=True, api_key=getattr(provider, "api_key", None)
+            )
         except HTTPException as error:
             raise _invalid() from error
 
         self.control = _CameraControl(options, count=len(references))
         resources["video_source_control"] = self.control
-        self.session = self.plan.create_session(resources=resources)
+        self.effects = BackgroundEffects(
+            max_workers=options.get("workflows_thread_pool_workers", 4),
+            when_full="reject",
+            on_failure=self._sink_failure,
+        )
+        resources["sink_effects"] = self.effects
+        try:
+            self.session = self.plan.create_session(resources=resources)
+        except BaseException:
+            self.effects.close(timeout=0)
+            raise
         self.run = None
         self.options = options
         self.monitor = None
@@ -246,10 +334,19 @@ class ActivePipeline:
         self.run = self.session.start(
             parameters,
             handlers={self.plan.output_groups[0].name: self._deliver},
-            pipeline=PipelineOptions(max_in_flight=2, overload="latest"),
+            pipeline=_pipeline_options(self.plan),
         )
-        self.monitor = threading.Thread(target=self._observe, daemon=True)
-        self.monitor.start()
+        monitor = threading.Thread(target=self._monitor_run, daemon=True)
+        monitor.start()
+        self.monitor = monitor
+
+    def _monitor_run(self):
+        # A manager timeout must not strand the session. Only the monitor
+        # knows when all admitted work is finished and close() is legal.
+        try:
+            self._observe()
+        finally:
+            self._close()
 
     def _observe(self):
         try:
@@ -260,19 +357,45 @@ class ActivePipeline:
                 error.stage,
                 type(error.__cause__).__name__,
             )
-            self._notify("workflow_failure", UpdateSeverity.ERROR)
+            self._notify(
+                "workflow_failure",
+                UpdateSeverity.ERROR,
+                stage=error.stage,
+                error_type=type(error.__cause__ or error).__name__,
+                pulse=error.pulse,
+            )
         finally:
             self._notify(INFERENCE_THREAD_FINISHED_EVENT, UpdateSeverity.INFO)
 
-    def _notify(self, event, severity):
+    def _notify(self, event, severity, **payload):
         self.control.watchdog.on_status_update(
             StatusUpdate(
                 timestamp=datetime.now(),
                 severity=severity,
                 event_type=event,
-                payload={},
+                payload=payload,
                 context="workflow",
             )
+        )
+
+    def _delivery_failure(self, error, *, destination):
+        # Exception messages may contain source credentials or predictions.
+        error_type = type(error).__name__
+        logger.warning("V2 %s delivery failed (%s)", destination, error_type)
+        self._notify(
+            INFERENCE_RESULTS_DISPATCHING_ERROR_EVENT,
+            UpdateSeverity.ERROR,
+            error_type=error_type,
+            error_context=destination,
+        )
+
+    def _sink_failure(self, failure):
+        # A sink error may include a URL, message text or credentials.
+        self._notify(
+            INFERENCE_RESULTS_DISPATCHING_ERROR_EVENT,
+            UpdateSeverity.ERROR,
+            error_context="sink",
+            failed=self.effects.stats().failed,
         )
 
     def _deliver(self, result):
@@ -287,11 +410,14 @@ class ActivePipeline:
             frames[frame.source_id] = frame
             predictions[frame.source_id] = row
             if self.options["preview"]:
-                names = self.options["preview_fields"]()
-                preview = serialize_row(
-                    {k: v for k, v in row.items() if k in names}, preview=True
-                )
-                self.options["preview"](preview, frame)
+                try:
+                    names = self.options["preview_fields"]()
+                    preview = serialize_row(
+                        {k: v for k, v in row.items() if k in names}, preview=True
+                    )
+                    self.options["preview"](preview, frame)
+                except Exception as error:
+                    self._delivery_failure(error, destination="preview")
         ready = [frame for frame in frames if frame is not None]
         if ready:
             self.control.watchdog.on_model_prediction_ready(ready)
@@ -301,8 +427,12 @@ class ActivePipeline:
                 replace(frame, image=None) if frame is not None else None
                 for frame in frames
             ]
-            self.options["on_prediction"](predictions, metadata)
-            self.control.watchdog.on_model_prediction_completed(ready)
+            try:
+                self.options["on_prediction"](predictions, metadata)
+            except Exception as error:
+                self._delivery_failure(error, destination="on_prediction")
+            else:
+                self.control.watchdog.on_model_prediction_completed(ready)
 
     @staticmethod
     def serialize_result(result_element, *, excluded_fields=None):
@@ -332,11 +462,34 @@ class ActivePipeline:
 
     def join(self):
         """Wait for source closure before releasing the model gateway."""
-        if self.monitor is not None:
-            self.monitor.join(timeout=10)
-            if self.monitor.is_alive():
+        if self.monitor is None:
+            if self.run is not None:
                 self.run.cancel()
-                self.monitor.join(timeout=5)
-            if self.monitor.is_alive():
-                raise StreamOperationNotAllowedError("V2 session still draining.")
-        self.session.close()
+                self._monitor_run()
+            else:
+                self._close()
+            return
+
+        # Keep graceful stop + cancellation within the manager's 10s budget.
+        self.monitor.join(timeout=6)
+        if self.monitor.is_alive():
+            if not self.run.done:
+                self.run.cancel()
+            self.monitor.join(timeout=3)
+        if self.monitor.is_alive():
+            raise StreamOperationNotAllowedError("V2 session still draining.")
+
+    def _close(self):
+        try:
+            self.session.close()
+        finally:
+            timeout = 0 if self.options.get("cancel_thread_pool_tasks_on_exit") else 2
+            self.effects.close(timeout=timeout)
+            stats = self.effects.stats()
+            if stats.abandoned or stats.rejected or stats.pending:
+                logger.warning(
+                    "V2 sink effects at shutdown: %d rejected, %d abandoned, %d pending",
+                    stats.rejected,
+                    stats.abandoned,
+                    stats.pending,
+                )

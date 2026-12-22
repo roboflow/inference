@@ -136,7 +136,8 @@ def test_background_failures_are_counted_kept_logged_and_reported(caplog) -> Non
     assert (stats.failed, stats.completed, stats.pending) == (2, 0, 0)
     assert effects.failures() == (EffectFailure(label="v2/b@v1", message="HTTP 500"),)
     assert [failure.label for failure in reported] == ["v2/a@v1", "v2/b@v1"]
-    assert "disk full" in caplog.text and "HTTP 500" in caplog.text
+    assert "v2/a@v1" in caplog.text and "v2/b@v1" in caplog.text
+    assert "disk full" not in caplog.text and "HTTP 500" not in caplog.text
 
 
 def test_a_raising_failure_callback_is_logged_not_propagated(caplog) -> None:
@@ -149,6 +150,7 @@ def test_a_raising_failure_callback_is_logged_not_propagated(caplog) -> None:
 
     assert effects.stats().failed == 1
     assert "on_failure of BackgroundEffects raised" in caplog.text
+    assert "callback bug" not in caplog.text
 
 
 def test_full_queue_runs_the_effect_inline_by_default() -> None:

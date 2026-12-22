@@ -162,12 +162,13 @@ def test_filtered_scalar_output_is_none_and_absent_from_the_buffer() -> None:
     assert session.instances[("after",)].calls == []
 
 
-def test_none_payload_of_a_scalar_output_is_delivered_not_filtered() -> None:
+def test_none_scalar_output_is_present_but_skips_a_strict_consumer() -> None:
     plan = (
         PlanBuilder()
         .input("value", SCALAR)
         .step(Echo, "echo", value="$inputs.value")
         .step(Echo, "after", value="$steps.echo.value")
+        .output("echo", "$steps.echo.value")
         .output("after", "$steps.after.value")
         .build()
     )
@@ -175,6 +176,6 @@ def test_none_payload_of_a_scalar_output_is_delivered_not_filtered() -> None:
 
     result = session.run({"value": None})
 
-    assert result.statuses == {"after": "complete"}
-    assert result.outputs.data["after"] is None
-    assert session.instances[("after",)].calls == [{"value": None}]
+    assert result.statuses == {"echo": "complete", "after": "filtered"}
+    assert "after" not in result.outputs.data
+    assert session.instances[("after",)].calls == []

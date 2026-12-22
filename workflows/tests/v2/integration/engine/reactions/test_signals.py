@@ -431,3 +431,91 @@ def test_a_source_machine_cannot_follow_source_less_system_events():
     definition["state_machines"][-1]["scope"] = "source"
     with pytest.raises(WorkflowCompileError, match="source"):
         compile_workflow(definition, catalogue=CATALOGUE)
+
+
+def test_reaction_callback_cannot_block_on_its_own_full_queue():
+    journal = Journal()
+    gate = threading.Event()
+    release = journal.hold("later", "e0")
+    overflow = on_ack("later", "async")
+    overflow["execution"]["queue"] = {"max_depth": 1, "overflow": "synchronous"}
+    definition = inspection(handlers=(overflow,))
+    definition["outputs"] = [
+        {
+            "type": "OutputGroup",
+            "name": "receipts",
+            "anchor": "$handlers.later",
+            "outputs": [
+                {
+                    "type": "JsonField",
+                    "name": "value",
+                    "selector": "$handlers.later.out",
+                }
+            ],
+        }
+    ]
+    seen = []
+
+    def receipt(result):
+        seen.append(result.rows()[0]["value"])
+        if len(seen) == 1:
+            with pytest.raises(EventEmissionError, match="cannot wait"):
+                run.signal("ack", source_id="cam_a", note="e2")
+
+    run = start(
+        definition, journal, {"cam_a": [0.9, gate]}, handlers={"receipts": receipt}
+    )
+    try:
+        eventually(lambda: approved(run))
+        run.signal("ack", source_id="cam_a", note="e0")
+        assert journal.started("later", "e0").wait(WAIT)
+        run.signal("ack", source_id="cam_a", note="e1")
+        release.set()
+        eventually(lambda: len(seen) == 2)
+        gate.set()
+        assert run.wait(WAIT)
+        assert seen == ["e0", "e1"]
+        assert run.reaction_counters["$handlers.later"].emitted == 2
+    finally:
+        release.set()
+        gate.set()
+        if not run.done:
+            run.cancel()
+            run.wait(WAIT)
+
+
+def test_unexpected_async_handler_exit_aborts_and_releases_pending_work(monkeypatch):
+    journal = Journal()
+    gate = threading.Event()
+    run = start(
+        inspection(handlers=(on_ack("later", "async"),)),
+        journal,
+        {"cam_a": [0.9, gate]},
+    )
+    eventually(lambda: approved(run))
+    entered = threading.Event()
+    release = threading.Event()
+    original = run._reactions.execute
+
+    def execute(handler, cause, fields):
+        if handler.path == ("later",):
+            entered.set()
+            assert release.wait(WAIT)
+            raise SystemExit("worker exited")
+        return original(handler, cause, fields)
+
+    monkeypatch.setattr(run._reactions, "execute", execute)
+    try:
+        run.signal("ack", source_id="cam_a", note="e0")
+        assert entered.wait(WAIT)
+        run.signal("ack", source_id="cam_a", note="e1")
+    finally:
+        release.set()
+        gate.set()
+    with pytest.raises(ActiveRunError, match="worker exited") as caught:
+        run.wait(WAIT)
+    assert caught.value.stage == "handler"
+    assert isinstance(caught.value.__cause__, SystemExit)
+    counters = run.reaction_counters["$handlers.later"]
+    assert counters.running == counters.pending == 0
+    assert (counters.failed, counters.discarded) == (1, 1)

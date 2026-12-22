@@ -57,6 +57,16 @@ def _answering(content: str, **body: Any) -> FakeChatServer:
     return server
 
 
+def test_block_closes_only_its_own_http_client() -> None:
+    owned = OpenRouterBlock()
+    with _answering("unused").http_client() as borrowed:
+        block = OpenRouterBlock(openrouter_http_client=borrowed)
+        block.close()
+        owned.close()
+        assert not borrowed.is_closed
+        assert owned._http_client.is_closed
+
+
 def _run(block: OpenRouterBlock, images, resolved=None, **raw: Any):
     defaults = {
         "images": "$inputs.images",
@@ -427,3 +437,22 @@ def test_managed_openrouter_key_requires_host_key_before_proxy(host_key):
     assert platform.posts == []
     assert caught.value.__cause__ is None
     assert caught.value.__context__ is None
+
+
+def test_partial_answer_is_retained_and_marked_incomplete():
+    server = _answering("a partial answer", finish_reason="length")
+    result = _run(_block(server), [_image()])[0]
+    assert result["output"] == "a partial answer"
+    assert result["error_status"] is True
+
+
+def test_openrouter_does_not_encode_when_proxy_credentials_are_missing(monkeypatch):
+    from roboflow_workflows.v2.blocks.models.vision_language_models.openrouter import v3
+
+    server = _answering("unused")
+    monkeypatch.setattr(
+        v3, "openrouter_task_messages", lambda *a, **kw: pytest.fail("encoded")
+    )
+    with pytest.raises(ValueError, match="Roboflow API key"):
+        _run(_block(server), [_image()], api_key="rf_key:account")
+    assert server.requests == []

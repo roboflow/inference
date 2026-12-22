@@ -42,6 +42,8 @@ equal; an unknown id agrees with any of them.
 
 Differences from V1 (decision 044):
 
+* Merged mask boxes use half-open extents. Their maximum x and y are one
+  pixel beyond V1's inclusive bounds.
 * Rows are told apart by their row identity, else their ``detection_id``,
   else their source and position; V1 required a ``detection_id``.
 * Class names follow the V2 row rule (``bboxes_metadata[i]["class"]``, else

@@ -455,7 +455,7 @@ def start_session(
     *,
     inputs: Optional[Mapping[str, Any]] = None,
     handlers: Optional[Mapping[str, GroupHandler]] = None,
-    admission_bound: int = 2,
+    admission_bound: Optional[int] = None,
     pipeline: Optional[PipelineOptions] = None,
     finalize: Optional[Callable[[], None]] = None,
 ) -> "ActiveRun":
@@ -477,7 +477,8 @@ def start_session(
             result per completed run of its event handler, on the handler's
             thread, serialized with other reaction callbacks only.
         admission_bound: Pulses one source may have admitted but not yet
-            processed; at least 1.
+            processed; at least 1. Defaults to 2 or the pipeline worker count,
+            whichever is greater.
         pipeline: ``None`` runs serially (the reference). Options run the
             pulses on ``max_in_flight`` workers with per-stage order and the
             sources' overload policies.
@@ -506,12 +507,6 @@ def start_session(
             "The plan declares no sources; run it passively with session.run(inputs)"
         )
     registered = _register_handlers(plan, handlers or {})
-    if isinstance(admission_bound, bool) or not isinstance(admission_bound, int):
-        raise ContractError(f"admission_bound must be an int, got {admission_bound!r}")
-    if admission_bound < 1:
-        raise ContractError(
-            f"admission_bound must be at least 1, got {admission_bound}"
-        )
     if pipeline is not None:
         if not isinstance(pipeline, PipelineOptions):
             raise ContractError(
@@ -519,6 +514,15 @@ def start_session(
                 f"{type(pipeline).__name__}"
             )
         pipeline.check_sources(plan.sources)
+
+    if admission_bound is None:
+        admission_bound = 2 if pipeline is None else max(2, pipeline.max_in_flight)
+    if isinstance(admission_bound, bool) or not isinstance(admission_bound, int):
+        raise ContractError(f"admission_bound must be an int, got {admission_bound!r}")
+    if admission_bound < 1:
+        raise ContractError(
+            f"admission_bound must be at least 1, got {admission_bound}"
+        )
 
     with _ACTIVE_RUNS_LOCK:
         previous = _ACTIVE_RUNS.get(session)
@@ -1146,7 +1150,9 @@ class ActiveRun:
         Raises:
             EventEmissionError: For an undeclared signal, a per-source
                 machine subscription without a source, or a run that is
-                stopping, cancelled, failed or done.
+                stopping, cancelled, failed or done. Also raised if a reaction
+                callback or the target handler itself would wait for space
+                in a full asynchronous queue.
             EventPayloadError: For missing, unknown or ill-kinded fields.
             ContractError: When ``sample`` and ``source_id`` disagree.
             ReactionError: When a synchronous handler failed; the run
@@ -1805,6 +1811,10 @@ class ActiveRun:
                 callback(result)
 
         def fail(raised: BaseException, group: Optional[str]) -> None:
+            if isinstance(raised, ActiveRunError):
+                self._fail(raised)
+                return
+
             stage = "handler" if group is not None else "observer"
             failure = ActiveRunError(
                 f"{type(raised).__name__}: {raised}", stage=stage, group=group
@@ -1906,7 +1916,7 @@ class ActiveRun:
                     slot, emission, observed=engine_observation()
                 ):
                     break
-        except Exception as raised:
+        except BaseException as raised:
             error = attributed(raised, stage="observer", source=slot.name)
             self._fail(error)
         finally:
@@ -1915,7 +1925,7 @@ class ActiveRun:
                 self._observer.on_source_closed(
                     source=slot.name, error=error if error is not None else close_error
                 )
-            except Exception as raised:
+            except BaseException as raised:
                 self._fail(attributed(raised, stage="observer", source=slot.name))
             finally:
                 self._driver.reader_finished(slot.name)
@@ -1924,7 +1934,7 @@ class ActiveRun:
         slot.open_attempted = True
         try:
             returned = slot.instance.open(**slot.arguments)
-        except Exception as error:
+        except BaseException as error:
             raise ActiveRunError(
                 f"open raised {type(error).__name__}: {error}",
                 stage="open",
@@ -1943,7 +1953,7 @@ class ActiveRun:
     def _read_one(self, slot: _SourceSlot) -> Optional[Emission]:
         try:
             emission = slot.instance.read()
-        except Exception as error:
+        except BaseException as error:
             raise ActiveRunError(
                 f"read raised {type(error).__name__}: {error}",
                 stage="read",
@@ -1973,7 +1983,7 @@ class ActiveRun:
 
         try:
             returned = slot.instance.close()
-        except Exception as error:
+        except BaseException as error:
             failure = ActiveRunError(
                 f"close raised {type(error).__name__}: {error}",
                 stage="close",
@@ -2068,7 +2078,7 @@ class ActiveRun:
             self._observer.on_run_finished(
                 run_id=self.run_id, result=None, error=self._failure
             )
-        except Exception as raised:
+        except BaseException as raised:
             self._fail(attributed(raised, stage="observer"))
         finally:
             try:
@@ -2088,7 +2098,7 @@ class ActiveRun:
         self._releasing = True
         try:
             self._settle_resources()
-        except Exception as raised:
+        except BaseException as raised:
             self._fail(attributed(raised, stage="finalize"))
         finally:
             self._unregister()
@@ -2127,7 +2137,7 @@ class ActiveRun:
             status = "complete"
         try:
             self._capture.finish(status, error=error)
-        except Exception as raised:
+        except BaseException as raised:
             failure = ActiveRunError(
                 f"finishing the recording raised {type(raised).__name__}: {raised}",
                 stage="recording",
@@ -2139,7 +2149,7 @@ class ActiveRun:
         """Publish ``ended``, then drain; a failure of ``ended`` fails the run."""
         try:
             self._reactions.system("ended")
-        except Exception as raised:
+        except BaseException as raised:
             self._fail(attributed(raised, stage="handler"))
             return
 
@@ -2349,6 +2359,8 @@ class _SerialDriver:
                     try:
                         if not run.aborting:
                             executor.seal(item.source, run._termination(item.source))
+                    except BaseException as raised:
+                        run._fail(attributed(raised, stage="engine"))
                     finally:
                         self._ending = None
                         in_flight.leave(item.controls.version)
@@ -2359,17 +2371,19 @@ class _SerialDriver:
                             executor.count(slot.counters, "cancelled")
                         else:
                             executor.run_source_pulse(item, counters=slot.counters)
+                    except BaseException as raised:
+                        run._fail(attributed(raised, stage="engine"))
                     finally:
                         in_flight.leave(item.controls.version)
-                    with self._condition:
-                        slot.in_flight -= 1
-                    slot.admission.release()
+                        with self._condition:
+                            slot.in_flight -= 1
+                        slot.admission.release()
                 if run.aborting:
                     # Release what operators retain now, not after the readers.
                     executor.close_operators()
             self._reject_pending_barriers()
-        except Exception as raised:
-            run._fail(attributed(raised, stage="observer"))
+        except BaseException as raised:
+            run._fail(attributed(raised, stage="engine"))
         finally:
             run._conclude()
 

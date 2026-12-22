@@ -1112,3 +1112,19 @@ def test_sessions_of_machine_plans_get_managed_state() -> None:
         assert session.owned_state is session.managed_state
     finally:
         session.close()
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_deep_event_payload_and_cascade_in_either_declaration_order(reverse):
+    machines = []
+    on = "$steps.inspection.events.review_requested"
+    for index in range(1200):
+        transition = fixed("t", on, emit="next", fields={"frame": "$event.frame"})
+        machines.append(machine(f"m{index}", transitions=[transition]))
+        on = f"$state_machines.m{index}.events.next"
+    if reverse:
+        machines.reverse()
+
+    plan = compile_(passive(state_machines=machines))
+
+    assert len(plan.reactions.machines) == len(machines)

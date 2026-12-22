@@ -58,7 +58,6 @@ def _prediction(
             {
                 "detection_id": f"{image}-{i}",
                 "parent_id": f"parent-{image}",
-                "class": "row-override",
                 "tag": i,
             }
             for i in range(count)
@@ -127,6 +126,7 @@ def v1_functions():
         List=List,
         Optional=Optional,
         TensorNativeDetections=Union[Detections, InstanceDetections],
+        CLASS_NAME_KEY="class",
         CLASS_NAMES_KEY="class_names",
     )
     scope["Tuple"] = tuple
@@ -279,8 +279,12 @@ def test_class_name_precedence_unknown_fallback_and_strict_cost(device):
     assert _run(a, b, reject_cost=0.15)["removed_count"] == 0
     assert _run(a, b, reject_cost=0.14)["removed_count"] == 1
     assert _run(a, b, class_strict=True, reject_cost=float("inf"))["removed_count"] == 1
-    # Both row overrides say row-override; V1 map precedence still forbids it.
+    a.bboxes_metadata[0]["class"] = b.bboxes_metadata[0]["class"] = "override"
+    assert _run(a, b, class_strict=True)["removed_count"] == 0
     b.image_metadata["class_names"] = {}
+    assert _run(a, b, class_strict=True)["removed_count"] == 0
+    del b.bboxes_metadata[0]["class"]
+    del a.bboxes_metadata[0]["class"]
     assert _run(a, b, class_strict=True)["removed_count"] == 1
     a.image_metadata["class_names"] = {99: "unused"}
     b.image_metadata["class_names"] = {98: "unused"}

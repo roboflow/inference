@@ -551,10 +551,8 @@ def test_background_collects_while_workspace_is_pending_and_dates_completion():
         assert port.reports[1][0]["confidence"] == 0.9
 
 
-@pytest.mark.parametrize(
-    "failure,advances", [("workspace", False), ("upload", True), ("unavailable", False)]
-)
-def test_background_failure_outcomes_and_cache_order(failure, advances, caplog):
+@pytest.mark.parametrize("failure", ["workspace", "upload", "unavailable"])
+def test_background_failure_outcomes_and_cache_order(failure, caplog):
     from roboflow_workflows.v2.blocks.sinks.runtime import BackgroundEffects
 
     cache = Cache()
@@ -575,7 +573,9 @@ def test_background_failure_outcomes_and_cache_order(failure, advances, caplog):
             )
         invoke(block)
         assert effects.drain(5)
-        assert (cache.values != initial) is advances
+        assert cache.values != initial
+        clock.seconds = 6
+        assert invoke(block, detection())["message"] == SKIPPED_MESSAGE
         assert not block._pending
         assert effects.stats().failed == 1
         assert KEY not in repr(effects.failures()) + caplog.text

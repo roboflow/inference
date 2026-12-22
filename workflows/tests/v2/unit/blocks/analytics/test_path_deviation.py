@@ -9,7 +9,7 @@ import torch
 from roboflow_workflows.execution_engine.entities.base import VideoMetadata
 from roboflow_workflows.v2.blocks.analytics.path_deviation_analytics import v2 as module
 from roboflow_workflows.v2.blocks.analytics.path_deviation_analytics.v2 import PathDeviationBlock
-from roboflow_workflows.v2.blocks.tracking.byte_tracker.v3 import TrackerCapacityError
+from roboflow_workflows.v2.blocks.tracking.base import TrackerCapacityError
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.masks import MaskGridGeometry, SegmentationView
 from roboflow_workflows.v2.data.row_identity import row_record, with_row_identity
@@ -93,7 +93,7 @@ def test_track_shifted_from_the_path_reports_the_shift_at_the_end():
     assert values == pytest.approx([math.hypot(20, 3), math.hypot(10, 3), 3.0])
 
 
-def test_values_match_the_full_table_for_random_tracks_and_a_path_change():
+def test_values_match_the_full_table_and_a_path_change_restarts_the_track():
     generator = np.random.default_rng(7)
     first = generator.uniform(0, 100, (5, 2)).tolist()
     second = generator.uniform(0, 100, (3, 2)).tolist()
@@ -103,19 +103,38 @@ def test_values_match_the_full_table_for_random_tracks_and_a_path_change():
 
     for frame, (x, y) in enumerate(points, start=1):
         reference = first if frame <= 6 else second
+        start = 0 if frame <= 6 else 6
         value = _deviations(_measure(block, _image(frame), _rows((4, x, y)), reference))
-        assert value == [pytest.approx(_frechet(points[:frame], reference), abs=1e-9)]
+        expected = _frechet(points[start:frame], reference)
+        assert value == [pytest.approx(expected, abs=1e-9)]
 
 
-def test_long_tracks_do_not_hit_the_recursion_limit():
+def test_long_tracks_do_not_hit_the_recursion_limit_and_keep_no_points():
     block = PathDeviationBlock()
+    path = []
     for frame in range(1, 1501):
+        path.append((float(frame % 20), 1.0))
         output = _measure(block, _image(frame), _rows((1, frame % 20, 1.0)))
 
     track = block._sources["a"][1]
-    assert len(track.path) == 1500
+    assert not hasattr(track, "path")
+    assert track.points == 1500
     assert track.row.shape == (3,)
-    assert _deviations(output)[0] == pytest.approx(_frechet(track.path, LINE), abs=1e-9)
+    assert _deviations(output)[0] == pytest.approx(_frechet(path, LINE), abs=1e-9)
+
+
+def test_a_reference_changing_every_frame_measures_single_points():
+    # Regression: a jittering selected path used to replay the whole kept
+    # path every frame (quadratic in track age).
+    block = PathDeviationBlock()
+    for frame in range(1, 51):
+        reference = [[0.0, 0.0], [20.0, float(frame) / 100]]
+        output = _measure(block, _image(frame), _rows((1, 5.0, 0.0)), reference)
+
+    track = block._sources["a"][1]
+    assert track.points == 1
+    expected = _frechet([(5.0, 0.0)], reference)
+    assert _deviations(output) == [pytest.approx(expected, abs=1e-9)]
 
 
 @pytest.mark.parametrize(
@@ -155,8 +174,8 @@ def test_sources_and_tracks_are_separate_and_missing_frames_add_no_point():
     output = _measure(block, _image(3, "a"), _rows((1, 20.0, 0.0), (2, 20.0, 5.0)))
 
     tracks = block._sources["a"]
-    assert tracks[1].path == [(0.0, 0.0), (20.0, 0.0)]
-    assert block._sources["b"][1].path == [(20.0, 9.0)]
+    assert tracks[1].points == 2
+    assert block._sources["b"][1].points == 1
     # Track 1 skipped (10, 0): from (0, 0) to (20, 0), the middle reference
     # point is 10 px from either. Track 2 is 5 px off at every step.
     assert _deviations(output) == [10.0, 5.0]

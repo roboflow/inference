@@ -16,6 +16,30 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+- **V2 query diagnostics** — Explain how to map clip-local segments through `sampled_frames` when a V1 query requires the cumulative timeline used by `ActionRecognitionPropertyExtract`.
+
+- **V2 Dynamic Crop** — Validate predictions once per batch and use aligned row views to avoid repeated metadata scans and full-frame mask copies per crop.
+
+- **V1 enterprise Kafka** — Latest mode retains the newest matching key across both bounded backlog scans.
+
+- **V2 model blocks** — Classification v3 restores the confidence threshold at serialization. Action recognition accepts fractional frame periods and half-open spans, and budgets selected copies. The default model cache rejects local code packages and direct local storage loading unless the host explicitly enables them.
+
+- **V2 provider support** — Align Claude, Gemini, OpenAI and Muse model choices with V1, forward the OpenAI service tier, and preserve the first occurrence of duplicate class names.
+
+- **V2 credentials and sinks** — Environment secret access requires both the environment flag and a host-provided `EnvironmentSecrets(allowed_names=...)` resource. Hosts may use `StaticSecrets` instead. Managed email and SMS fail before queueing without a platform client. Twilio uses a 30-second timeout. Webhooks validate JSON and redact transport errors. Monitoring backs off after workspace failures.
+
+- **V2 tracking and geometry** — Rate Limiter v1 defaults to a shared cooldown. Use `scope: source` for independent cameras. Detection differences honor row labels, measured gaps are symmetric, class locks update keypoints, and custom skeletons fall back to vertices. Missing tracker frame rates default to 30 FPS with a warning.
+
+- **V2 image boundaries** — Hosts can restore native provenance after decoding with their image codec. Validate image and mask dimensions before allocating raster buffers. Collapsed predictions retain the requested output coordinate system.
+
+- **V2 server block policy** — The Inference server now uses V1 block categories and historical names when applying disabled block rules to V2 ports. Discovery and validation exclude blocks that require unsupported server resources. The standalone Python catalogue remains available.
+
+- **V2 segmentation** — Dynamic Crop preserves native instance masks in crop coordinates when prediction output is requested. Detections List Rollup merges masked children without losing their masks.
+
+- **V2 visualizations** — Halo Visualization uses the same per-pixel alpha as V1 with Supervision 0.30.
+
+- **V2 vision language models** — Qwen VLM v4 supports Qwen 4 Max on OpenRouter and checks reasoning levels per model. The Claude v5 default now matches V1 at `claude-sonnet-5-5`. Explicit model selections are unchanged.
+
 - V2 Dynamic Crop skips translating unused prediction outputs, and Detection Classes Replacement gathers winning scores across single-label crop classifications in a batch.
 
 - **Opt-in V2 model ownership** — Add `ManagedModels` for host-owned, pinned direct models from the optional in-process model manager. Native phased execution and the existing `ModelCache` default remain unchanged. Hosts must finish sessions and external output consumers before closing the owner. Untrusted packages require an explicit host opt-in, disabled by default.
@@ -59,6 +83,22 @@ for contributor and maintainer responsibilities.
 - **V2 Action recognition discovery** — Register `roboflow_core/roboflow_action_recognition_model@v1` in the opt-in catalogue and export `ActionRecognitionBlock`. Caller-loaded local models classify bounded clips; see development example 106.
 
 ### Execution engine
+
+- **V2 schemas** — Mark parameters accepting secret selectors as private, including fields that also accept literal credentials. This metadata guides clients and does not redact stored workflow definitions.
+
+- **V2 execution** — Speed up nested literal copies and plan lookups, serialize nested query parameters in workflow descriptions, normalize event validation failures and avoid a CUDA synchronization during mask materialization. Guard allocations for resize, perspective correction, mosaics, slicing and template matching.
+- **V2 processing** — Convert CPU images directly between OpenCV and CHW planes, draw square boxes directly on CPU canvases, bound mask counting and merging, and compare sparse CPU masks using their foreground bounds.
+- **V2 tracking** — Path deviation keeps the latest distance row and restarts on a changed reference path. Smoothing keeps individual track rows. Polygon raster caching is bounded. Skip unused event-log serialization and provide migration guidance for retired tracker IDs.
+
+- **V2 input and invocation behavior** — Missing values for required typed parameters fail before steps run. Strict consumers skip null scalar port payloads as they do null batch elements. Use `allow_none=True` to consume nulls. Typed groups keep known indices while omitting null children their kinds reject. Tuple literals containing mutable objects are private to each call.
+
+- **V2 session ownership** — Direct runs on the same session cannot overlap. Sessions close engine-created blocks and factory products with synchronous close hooks on shutdown, construction failure, and reset. Caller-provided objects stay open. Distinct implementation factories no longer share default resources.
+
+- **V2 compiler limits** — Bound input dimensionality to eight axes and window size to 10,000. Traverse deep step and state machine dependencies iteratively and reject malformed type fields with definition diagnostics.
+
+- **V2 active execution** — Settle failed worker runs, restore delivery gates after graph updates and use one control version for work selection. Per-source admission defaults to the larger of two or the pipeline's maximum in-flight count. Reaction callbacks reject self-blocking overflow. Incomplete recordings are withheld after write failures and replay cleanup attempts all releases.
+
+- **V2 compilation** — Workflows with repeated selectors no longer retrace every path through the graph during mutation checks. The compiler skips this analysis when no input is mutated and reuses results within each compilation otherwise. Conflict warnings and strict validation still apply.
 
 - **V2 workload discovery** — Built-in blocks now describe operations, resource dependencies and runtime restrictions before execution. Unresolved dataset project selectors remain visible. Custom blocks without declarations continue to report unknown work. No workflow migration is required.
 

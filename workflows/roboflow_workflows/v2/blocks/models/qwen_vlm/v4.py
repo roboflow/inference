@@ -48,7 +48,7 @@ Differences from V1:
 """
 
 import json
-from typing import Any, Dict, List, Literal, Mapping, Optional, Union
+from typing import Any, Dict, List, Literal, Mapping, Optional, Tuple, Union
 
 from pydantic import (
     Field,
@@ -148,14 +148,20 @@ FINE_TUNED_FAMILIES = ("qwen-pretrains/2",)
 
 THINKING_MODEL_VERSIONS = ("Qwen 3.5 VL 2B", "Qwen 3.8 VL 27B", FINE_TUNED_LABEL)
 
-REASONING_LEVELS = ("none", "low", "medium", "high")
+DEFAULT_REASONING_LEVELS = ("none", "low", "medium", "high")
+REASONING_LEVELS = (*DEFAULT_REASONING_LEVELS, "xhigh")
 
 
-def _openrouter_model(slug: str, *, reasoning_required: bool = False) -> VendorModel:
+def _openrouter_model(
+    slug: str,
+    *,
+    reasoning_required: bool = False,
+    reasoning_levels: Tuple[str, ...] = DEFAULT_REASONING_LEVELS,
+) -> VendorModel:
     model = VendorModel(
         slug,
         box_format=QWEN_BOX_FORMAT,
-        reasoning_levels=REASONING_LEVELS,
+        reasoning_levels=reasoning_levels,
         reasoning_required=reasoning_required,
     )
 
@@ -163,6 +169,9 @@ def _openrouter_model(slug: str, *, reasoning_required: bool = False) -> VendorM
 
 
 OPENROUTER_MODELS: Dict[str, VendorModel] = {
+    "Qwen 4 Max": _openrouter_model(
+        "qwen/qwen4-max", reasoning_levels=("none", "low", "high", "xhigh")
+    ),
     "Qwen 3.8 Max": _openrouter_model("qwen/qwen3.8-max", reasoning_required=True),
     "Qwen 3.8 Flash": _openrouter_model("qwen/qwen3.8-flash"),
     "Qwen 3.7 Plus": _openrouter_model("qwen/qwen3.7-plus"),
@@ -246,6 +255,13 @@ REASONING_EFFORT_METADATA = {
         "name": "High",
         "description": (
             "Large reasoning budget. Slowest and most expensive; consider raising "
+            "`max_tokens` so reasoning does not crowd out the answer."
+        ),
+    },
+    "xhigh": {
+        "name": "Extra high",
+        "description": (
+            "Largest reasoning budget. Only Qwen 4 Max supports it; raise "
             "`max_tokens` so reasoning does not crowd out the answer."
         ),
     },
@@ -584,6 +600,15 @@ class QwenVLMBlock(OpenRouterBlockBase):
                 classes=self.classes,
                 output_structure=self.output_structure,
             )
+            if self.backend == "openrouter":
+                check_reasoning_effort(
+                    self.openrouter_model_version,
+                    self.reasoning_effort,
+                    levels_by_model={
+                        label: model.reasoning_levels
+                        for label, model in OPENROUTER_MODELS.items()
+                    },
+                )
             fine_tuned = self.model_version == FINE_TUNED_LABEL
             if self.backend == "native" and fine_tuned and not self.fine_tuned_model_id:
                 raise ValueError(
@@ -798,7 +823,7 @@ class QwenVLMBlock(OpenRouterBlockBase):
             checked_classes(classes)
 
         # V1 Qwen v4 messages: one user message, the capped JPEG first.
-        prompts = [
+        prompts = (
             image_first_task_messages(
                 task_type,
                 upload=encode_capped_jpeg(image),
@@ -808,7 +833,7 @@ class QwenVLMBlock(OpenRouterBlockBase):
                 classes=classes,
             )
             for image in images
-        ]
+        )
         if model.reasoning_required and reasoning_effort == "none":
             reasoning_effort = ZAI_REQUIRED_REASONING_FALLBACK
         answers = self.ask_all(

@@ -14,6 +14,7 @@ from typing import Optional, Sequence, Tuple, Union
 
 import numpy as np
 import torch
+from roboflow_workflows.v2.data._raster_budget import check_mask_size
 from roboflow_workflows.v2.data.errors import ContractError
 
 from inference_models.models.base.types import InstancesRLEMasks
@@ -21,6 +22,21 @@ from inference_models.models.common.rle_utils import (
     coco_rle_masks_to_numpy_mask,
     coco_rle_masks_to_torch_mask,
 )
+
+
+def check_rle_sizes(masks: InstancesRLEMasks, *, rows: int) -> None:
+    """Bound the logical image and the independently encoded RLE grid.
+
+    Args:
+        masks: Masks with logical and optional encoded dimensions.
+        rows: Number of masks requested.
+
+    Raises:
+        ContractError: Invalid or excessive dimensions.
+    """
+    check_mask_size(masks.image_size, name="InstancesRLEMasks.image_size", rows=rows)
+    if masks.mask_size is not None:
+        check_mask_size(masks.mask_size, name="InstancesRLEMasks.mask_size", rows=rows)
 
 
 def check_rle_masks(
@@ -36,6 +52,7 @@ def check_rle_masks(
         ContractError: When a row's counts are not compressed COCO counts
             covering exactly ``H * W`` pixels. The message names the row.
     """
+    check_rle_sizes(masks, rows=len(masks.masks) if rows is None else len(rows))
     size = masks.mask_size or masks.image_size
     size_hw = (int(size[0]), int(size[1]))
     checked_rows = range(len(masks.masks)) if rows is None else rows

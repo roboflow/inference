@@ -28,6 +28,11 @@ ModelLoader = Callable[["ModelRequest"], Any]
 
 # Per-request values of AutoModel.from_pretrained; a loader option cannot fix them.
 _REQUEST_ARGUMENTS = ("model_id_or_path", "model_package_id")
+# Model ids come from definitions: no local paths or package code by default.
+_SAFE_LOADER_DEFAULTS = {
+    "allow_local_code_packages": False,
+    "allow_direct_local_storage_loading": False,
+}
 
 
 @dataclass(frozen=True)
@@ -83,6 +88,11 @@ def auto_model_loader(**options: Any) -> ModelLoader:
     passes the request's model id and package id; ``options`` are forwarded
     unchanged to every load and validated by ``AutoModel`` itself.
 
+    A model id comes from the workflow definition or its inputs, so loading
+    from a local path and importing a package's Python code are off unless
+    the host passes ``allow_direct_local_storage_loading=True`` or
+    ``allow_local_code_packages=True`` (V1 kept local loading off by default).
+
     Args:
         **options: Fixed ``AutoModel.from_pretrained`` keyword arguments, e.g.
             ``device`` or ``api_key``.
@@ -98,6 +108,8 @@ def auto_model_loader(**options: Any) -> ModelLoader:
         raise ValueError(
             f"{fixed} come from each ModelRequest; they cannot be loader options"
         )
+
+    options = {**_SAFE_LOADER_DEFAULTS, **options}
 
     def load(request: ModelRequest) -> Any:
         from inference_models import AutoModel

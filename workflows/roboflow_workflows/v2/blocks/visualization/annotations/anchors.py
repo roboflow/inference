@@ -11,6 +11,7 @@ An empty mask gives ``(0, 0)`` as in V1.
 
 import numpy as np
 import torch
+from roboflow_workflows.v2.blocks.geometry._mask_counts import mask_pixel_counts
 
 CENTER_OF_MASS = "CENTER_OF_MASS"
 
@@ -66,8 +67,8 @@ def mass_centres(masks: torch.Tensor) -> np.ndarray:
 
     # Doubled half-integer positions: sum(2 * index + 1) / (2 * count) is the
     # mean of index + 0.5, with every sum an exact integer.
-    per_column = masks.sum(dim=1, dtype=torch.int64)
-    per_row = masks.sum(dim=2, dtype=torch.int64)
+    per_column = mask_pixel_counts(masks, dim=1)
+    per_row = mask_pixel_counts(masks, dim=2)
     columns = 2 * torch.arange(width, dtype=torch.int64, device=masks.device) + 1
     rows = 2 * torch.arange(height, dtype=torch.int64, device=masks.device) + 1
     doubled_x = (per_column * columns).sum(dim=1)

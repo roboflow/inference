@@ -312,3 +312,55 @@ def test_http_client_refuses_loopback_by_default() -> None:
 
     assert result["error_status"] is True
     assert server.received == []
+
+
+@pytest.mark.parametrize("value", [b"raw", float("nan"), {"value": float("inf")}])
+def test_reject_invalid_json_before_enqueuing(value):
+    client = RecordingWebhookClient()
+    result = _send(
+        WebhookSinkBlock(webhook_client=client),
+        json_payload={"value": value},
+        fire_and_forget=True,
+    )
+
+    assert result["error_status"]
+    assert client.requests == []
+
+
+def test_multipart_still_accepts_bytes():
+    client = RecordingWebhookClient()
+    result = _send(
+        WebhookSinkBlock(webhook_client=client),
+        multi_part_encoded_files={"file": b"raw"},
+    )
+
+    assert not result["error_status"]
+    assert client.requests[0].files == {"file": b"raw"}
+
+
+def test_connection_error_does_not_expose_tokens_or_use_proxies(monkeypatch):
+    import requests
+    from roboflow_workflows.utils.url_input import SSRFProtectedHTTPAdapter
+
+    def fail(self, request, **kwargs):
+        assert kwargs["proxies"] == {}
+        raise requests.ConnectionError(request.url)
+
+    monkeypatch.setattr(SSRFProtectedHTTPAdapter, "send", fail)
+    result = _send(
+        WebhookSinkBlock(webhook_client=HttpWebhookClient()),
+        url="https://name:secret@example.com/path?token=hidden",
+    )
+    assert result["error_status"]
+    assert "ConnectionError" in result["message"]
+    assert "secret" not in result["message"]
+    assert "hidden" not in result["message"]
+
+
+def test_webhook_rejects_backslash_in_authority():
+    result = _send(
+        WebhookSinkBlock(webhook_client=HttpWebhookClient()),
+        url=r"https://example.com\@other.example/path",
+    )
+    assert result["error_status"]
+    assert "backslash" in result["message"]

@@ -26,9 +26,8 @@ The two stateful blocks keep one record per lane::
   ``SourceCapacityError`` and changes nothing. Records are never evicted by
   time; a processing reset replaces the block and its records.
 
-``rate_limiter`` differs from V1 on purpose: each lane has its own cooldown
-(``scope="global"`` keeps V1's single one), and without a usable video time
-it measures the observation time of the lane field's sample instead of the
+``rate_limiter`` defaults to V1's shared cooldown. With ``scope="source"``,
+each lane has its own cooldown. Without usable video time it measures the observation time of the lane field's sample instead of the
 wall clock when the block runs.
 """
 
@@ -167,8 +166,7 @@ def _check_clock(last_clock_id: str, *, clock_id: str, lane: Lane) -> None:
             f"roboflow_core/rate_limiter@v1: lane {lane!r} last passed on clock "
             f"{last_clock_id!r} and is now timed on {clock_id!r}; times of two "
             "clocks cannot be compared. Give every call of a lane the same "
-            "video_reference_image (with a finite positive fps) or none; with "
-            "scope='global', video time works only for one video."
+            "video_reference_image (with a finite positive fps) or none."
         )
 
 def _check_capacity(

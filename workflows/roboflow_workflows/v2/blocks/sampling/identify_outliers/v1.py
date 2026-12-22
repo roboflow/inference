@@ -39,9 +39,10 @@ Each call reads one scalar from the device for the finite check, and after
 warmup one more for the rank.
 """
 
+import warnings
 from typing import Any, Dict, List
 import torch
-from pydantic import Field, StrictInt
+from pydantic import Field, StrictInt, model_validator
 from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.sampling._state import (
     DEFAULT_MAX_SOURCES,
@@ -113,14 +114,16 @@ class IdentifyOutliersBlock(Block):
             default=3,
             description=(
                 "Sample number per source at which outlier scoring starts, "
-                "including the current sample. With 3, the first two warm up."
+                "including the current sample. With defaults, scoring starts at "
+                "sample 3 and the earliest possible outlier is sample 11."
             ),
             examples=[3, 10],
         )
         window_size: WindowSize | Ref(INTEGER_KIND) = Field(
             default=32,
             description=(
-                "Recent embeddings kept per source, at least 1. V1's "
+                "Recent embeddings kept per source, at least 1. An outlier "
+                "requires 1 / (2 * window_size) < threshold_percentile. V1's "
                 "'unlimited' null never worked and is not accepted."
             ),
             examples=[32, 100],
@@ -141,6 +144,25 @@ class IdentifyOutliersBlock(Block):
             ),
             examples=[DEFAULT_MAX_SOURCES],
         )
+
+        @model_validator(mode="after")
+        def _warn_unreachable_threshold(self) -> "IdentifyOutliersBlock.Params":
+            window = self.window_size
+            threshold = self.threshold_percentile
+            if (
+                isinstance(window, int)
+                and isinstance(threshold, (float, int))
+                and threshold <= 1 / (2 * window)
+            ):
+                warnings.warn(
+                    f"identify_outliers cannot flag an outlier with window_size={window} "
+                    f"and threshold_percentile={threshold}. Increase the window or "
+                    f"choose a threshold above {1 / (2 * window)}.",
+                    UserWarning,
+                    stacklevel=2,
+                )
+
+            return self
 
     def __init__(self) -> None:
         self._states: SourceStates[_Window] = SourceStates(self.type, create=_Window)

@@ -101,6 +101,7 @@ from roboflow_workflows.v2.data.batch import (
     TemporalContext,
 )
 from roboflow_workflows.v2.engine.errors import (
+    ActiveRunError,
     ContractError,
     EventEmissionError,
     ReactionCycleError,
@@ -167,8 +168,8 @@ class HandlerCounters:
 
     Totals: ``emitted`` events reached the handler; each then ends
     ``completed``, ``failed``, ``dropped`` (leaky overflow) or ``discarded``
-    (cancelled before it ran: queued, or its emitter still waiting for the
-    turn). ``overflow_sync`` counts events their emitter
+    (cancelled while queued, waiting for a turn or running).
+    ``overflow_sync`` counts events their emitter
     ran itself under ``synchronous`` overflow. Gauges: ``pending`` queued now
     (payloads retained, at most ``max_depth``), ``running`` executing now (0
     or 1), ``blocked`` emitters waiting under ``synchronous`` overflow. Peak:
@@ -303,15 +304,24 @@ class _Handler:
             self.counters.emitted += 1
         with self.lock:
             self.owner = threading.get_ident()
+            with self.condition:
+                self.counters.running = 1
             try:
-                with self.condition:
-                    self.counters.running = 1
                 result, error = self.runtime.execute(self.handler, cause, fields)
+            except BaseException as raised:
                 with self.condition:
-                    self.counters.running = 0
+                    if isinstance(raised, RunAborted):
+                        self.counters.discarded += 1
+                    else:
+                        self.counters.failed += 1
+                raise
+            else:
+                with self.condition:
                     self._count_inline(time.perf_counter() - started)
                     self._count_finished(error)
             finally:
+                with self.condition:
+                    self.counters.running = 0
                 self.owner = None
         self.runtime.report(self, cause, result=result, error=error, inline=True)
         if error is not None:
@@ -335,6 +345,19 @@ class _Handler:
         try:
             with self.condition:
                 self._check_open(cause)
+                # A report holds the run's callback lock until the host
+                # returns. Waiting for any handler to report its current
+                # turn from here would create a cycle (including self-wait).
+                if (
+                    self.counters.pending >= policy.max_depth
+                    and policy.overflow == "synchronous"
+                    and threading.get_ident() in (self.runtime._reporter, self.owner)
+                ):
+                    raise EventEmissionError(
+                        f"{self.selector}: cannot wait for a full asynchronous "
+                        "queue from a reaction callback or its own handler"
+                    )
+
                 self.counters.emitted += 1
                 self.counters.snapshots += 1
                 self.counters.snapshot_bytes += snapshot.known_bytes
@@ -470,7 +493,18 @@ class _Handler:
                 self.counters.pending -= 1
                 self.running = True
                 self.counters.running = 1
-            self._run_entry(entry, inline_since=None)
+            try:
+                self._run_entry(entry, inline_since=None)
+            except BaseException as error:
+                # A worker cannot propagate defects to the emitting thread.
+                # Abort the run so queued entries leave in-flight accounting.
+                failure = ActiveRunError(
+                    f"{self.selector}: worker raised {type(error).__name__}: {error}",
+                    stage="handler",
+                )
+                failure.__cause__ = error
+                self.runtime._callback_failed(failure, group=None)
+                return
             entry = None
 
     def _run_entry(self, entry: _Entry, *, inline_since: Optional[float]) -> None:
@@ -481,8 +515,21 @@ class _Handler:
         """
         inline = inline_since is not None
         fields, entry.fields = entry.fields, None
+        self.owner = threading.get_ident()
         try:
-            result, error = self.runtime.execute(self.handler, entry.cause, fields)
+            try:
+                result, error = self.runtime.execute(self.handler, entry.cause, fields)
+            except RunAborted:
+                with self.condition:
+                    self.counters.discarded += 1
+                self.runtime.report(
+                    self, entry.cause, result=None, error=None, status="discarded"
+                )
+                return
+            except BaseException:
+                with self.condition:
+                    self.counters.failed += 1
+                raise
             fields = None
             with self.condition:
                 if inline:
@@ -495,6 +542,7 @@ class _Handler:
                 _clear_frames(error)
         finally:
             with self.condition:
+                self.owner = None
                 self.running = False
                 self.counters.running = 0
                 self.condition.notify_all()
@@ -1123,15 +1171,15 @@ class ReactionRuntime:
     def execute(
         self, handler: Any, cause: EventCause, fields: Mapping[str, Any]
     ) -> Tuple[Optional[Any], Optional[BaseException]]:
-        """Run one event through the handler's plan; never raises."""
-        metadata = EntryMetadata(
-            sample={(): cause.sample}, temporal={(): cause.temporal}
-        )
-        inputs = {
-            name: InputValue(value, metadata=metadata)
-            for name, value in handler.inputs_for(fields).items()
-        }
+        """Return ordinary handler failures and propagate cancellation."""
         try:
+            metadata = EntryMetadata(
+                sample={(): cause.sample}, temporal={(): cause.temporal}
+            )
+            inputs = {
+                name: InputValue(value, metadata=metadata)
+                for name, value in handler.inputs_for(fields).items()
+            }
             result = self._execution.run_handler(
                 self._sessions[handler.path],
                 inputs=inputs,
@@ -1220,15 +1268,15 @@ class ReactionRuntime:
             self._observer.on_reaction_finished(
                 outcome=outcome, error=error, result=result
             )
-        except Exception as raised:
+        except BaseException as raised:
             failures.append((raised, None))
         for group in groups:
-            delivered = self._group_result(
-                state, group, cause=outcome.cause, result=result
-            )
             try:
+                delivered = self._group_result(
+                    state, group, cause=outcome.cause, result=result
+                )
                 self._deliver(group.name, delivered)
-            except Exception as raised:
+            except BaseException as raised:
                 failures.append((raised, group.name))
 
     def _callback_failed(self, raised: BaseException, *, group: Optional[str]) -> None:

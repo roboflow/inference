@@ -159,7 +159,13 @@ def test_remap_stays_on_its_device(device: str) -> None:
 
     assert on_device.device.type == device
     assert on_device.dtype == torch.uint8
-    assert torch.equal(on_device.cpu(), on_cpu)
+    # grid_sample can land on either side of an exact half-level tie.
+    # Check every pixel against the analytical quarter-pixel interpolation.
+    right = torch.zeros_like(pixels)
+    right[:, :, :-1] = pixels[:, :, 1:]
+    exact = 0.75 * pixels.float() + 0.25 * right.float()
+    for actual in (on_device.cpu(), on_cpu):
+        assert (actual.float() - exact).abs().max() <= 0.5
 
 
 @pytest.mark.parametrize(

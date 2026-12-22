@@ -37,6 +37,7 @@ including QR codes.
 
 from typing import Any, Dict, List, Sequence, Tuple
 from uuid import uuid4
+import cv2
 import numpy as np
 import torch
 import zxingcpp
@@ -81,6 +82,10 @@ def host_luminance(image: ImageData) -> np.ndarray:
     pixels = image.tensor_image
     if pixels.shape[0] == 1:
         luminance = pixels[0]
+    elif pixels.device.type == "cpu":
+        rgb = pixels.permute(1, 2, 0).numpy()
+        host = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+        return host
     else:
         weights = torch.tensor(
             _LUMINANCE_WEIGHTS, dtype=torch.int32, device=pixels.device

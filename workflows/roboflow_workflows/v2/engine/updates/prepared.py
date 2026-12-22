@@ -399,9 +399,14 @@ class PreparedUpdate:
         # State the candidate created is closed, once.
         self._state = DISCARDED
         owned = None if self._reset_parts is None else self._reset_parts.owned_state
+        resolver = self._resolver
         self._release()
-        if owned is not None:
-            owned.close()
+        try:
+            if resolver is not None:
+                resolver.close()
+        finally:
+            if owned is not None:
+                owned.close()
 
     def _release(self) -> None:
         self._instances = MappingProxyType({})
@@ -468,11 +473,15 @@ def prepare_update(
             )
     instances: Dict[StepPath, Any] = {}
     chosen: Dict[StepPath, Mapping[str, ResolvedResource]] = {}
-    for path in diff.added:
-        step = plan.step(path)
-        instances[path], chosen[path] = construct_step(
-            step, resolver=resolver, session_id=session.session_id
-        )
+    try:
+        for path in diff.added:
+            step = plan.step(path)
+            instances[path], chosen[path] = construct_step(
+                step, resolver=resolver, session_id=session.session_id
+            )
+    except BaseException:
+        resolver.close()
+        raise
 
     prepared = PreparedUpdate(
         session=session,

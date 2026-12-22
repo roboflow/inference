@@ -878,6 +878,13 @@ def test_frame_metadata_is_checked_before_snapping(monkeypatch, case, family):
         masks, image=image, family="rle" if family == "rle" else "dense"
     )
     predictions.image_metadata = _guard_metadata(image, case)
+
+    if family == "view" and case == "non-mapping":
+        # Views reject invalid metadata before the block can receive the row.
+        with pytest.raises(ValueError, match="image_metadata"):
+            SegmentationView.from_dense(predictions)
+        return
+
     segmentation = (
         SegmentationView.from_dense(predictions) if family == "view" else predictions
     )

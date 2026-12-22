@@ -29,7 +29,8 @@ failure aborts the coordination with it (``execute_step`` for step
 failures, the driver for handler and operator failures); every waiter then
 raises ``RunAborted`` and ``abort_cause`` names the failure.
 
-No lock is held while a block, operator or handler runs, and no gate is
+No gate condition lock is held while a block, operator or handler runs.
+Observer callbacks and handlers may hold the callbacks lock. No gate is
 held while waiting for another gate. A waiter only waits for an earlier
 ordinal of its own domain, or for a call in progress.
 """
@@ -291,20 +292,16 @@ class StageGate:
         self._busy = False
 
     def seed_frontiers(self, frontiers: Mapping[str, int]) -> None:
-        """Start every domain this gate has not seen yet at its frontier.
+        """Advance each domain to the quiescent update boundary.
 
-        A graph update calls this while no pulse runs. A domain that already
-        passed through the gate keeps its progress; one that never did (its
-        pulses did not reach this stage yet) starts at the next ordinal the
-        update boundary will admit, so a new stage never waits for ordinals
-        that completed before it existed.
+        A removed stage may return after missing several pulses. No pulse
+        is running here, so even an existing gate must skip those ordinals.
 
         Args:
             frontiers: Next ordinal per domain at the update boundary.
         """
         with self._condition:
-            for domain, ordinal in frontiers.items():
-                self._next.setdefault(domain, ordinal)
+            self._next.update(frontiers)
 
     def wait_turn(self, ticket: Ticket) -> None:
         """Wait until every earlier ordinal of the ticket's domain is done here.
@@ -708,8 +705,8 @@ class PipelinedCoordination(Coordination):
         """Start the stages a graph update adds at the domains' current ordinals.
 
         Called at an active update's boundary, while no pulse runs. Every
-        existing gate keeps the progress of the domains that passed it and
-        adopts the frontier of the ones that never did; every gate created
+        existing gate adopts the current frontier, including stages absent
+        during an earlier graph generation. Every gate created
         afterwards starts at these frontiers. Without this, a stage first
         reached by ordinal ``n`` of a domain would wait for ordinals
         ``0..n-1``, which completed before the stage existed.

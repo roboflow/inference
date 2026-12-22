@@ -10,10 +10,10 @@ reasoning retry and request concurrency; this module checks the inputs, builds
 the messages and reads the answers.
 """
 
-import uuid
 from typing import Any, Dict, List, Literal, Optional
 from pydantic import Field, StrictFloat, StrictInt, StrictStr, model_validator
 from roboflow_workflows.v2.blocks.models.vision_language_models._shared.openrouter_vendors import (
+    decode_answers,
     DECODING_TASKS,
     VendorModel,
     encode_capped_jpeg,
@@ -32,7 +32,6 @@ from roboflow_workflows.v2.blocks.models.vision_language_models.chat import (
 )
 from roboflow_workflows.v2.blocks.models.vision_language_models.decoding import (
     checked_classes,
-    decode_vlm_output,
     vlm_prediction_outputs,
 )
 from roboflow_workflows.v2.blocks.models.vision_language_models.openrouter.v3 import (
@@ -60,6 +59,16 @@ from roboflow_workflows.v2.engine.declaration import (
 MUSE_SPARK_LEVELS = ("minimal", "low", "medium", "high", "xhigh")
 
 META_MODELS: Dict[str, VendorModel] = {
+    "Muse Ember": VendorModel(
+        "meta/muse-ember",
+        box_format="named_0_1000",
+        reasoning_levels=MUSE_SPARK_LEVELS,
+    ),
+    "Muse Spark Open": VendorModel(
+        "meta/muse-spark-open",
+        box_format="named_0_1000",
+        reasoning_levels=MUSE_SPARK_LEVELS,
+    ),
     "Muse Spark 1.1": VendorModel(
         "meta/muse-spark-1.1",
         box_format="named_0_1000",
@@ -80,7 +89,14 @@ META_MODELS: Dict[str, VendorModel] = {
         box_format="named_0_1000",
         reasoning_levels=("low", "medium", "high", "xhigh"),
     ),
+    # V1 default since 2026-10-13; `none` is rejected, `minimal`..`xhigh` work.
+    "Muse Wonder": VendorModel(
+        "meta/muse-wonder",
+        box_format="named_0_1000",
+        reasoning_levels=MUSE_SPARK_LEVELS,
+    ),
 }
+DEFAULT_MODEL_VERSION = "Muse Wonder"
 
 MUSE_REASONING_METADATA = {
     "minimal": {
@@ -227,12 +243,12 @@ class MetaVlmBlock(OpenRouterBlockBase):
             examples=[0.2],
         )
         model_version: Literal[tuple(META_MODELS)] | Ref(STRING_KIND) = Field(
-            default="Muse Spark 1.3",
+            default=DEFAULT_MODEL_VERSION,
             description=(
-                "Muse model to run. Spark 1.1, Spark 1.2, Spark 1.3, and Glimmer "
-                "are the current image-capable Muse chat models on OpenRouter."
+                "Muse model to run: the image-capable Muse chat models on "
+                "OpenRouter, as in V1. Defaults to Muse Wonder, the V1 default."
             ),
-            examples=["Muse Spark 1.3", "Muse Glimmer"],
+            examples=["Muse Wonder", "Muse Glimmer"],
         )
         reasoning_effort: Literal[MUSE_SPARK_LEVELS] = Field(
             default="low",
@@ -372,7 +388,7 @@ class MetaVlmBlock(OpenRouterBlockBase):
             # Validates only; prompts and outputs use classes as given.
             checked_classes(classes)
 
-        prompts = [
+        prompts = (
             image_first_task_messages(
                 task_type,
                 upload=encode_capped_jpeg(image),
@@ -382,7 +398,7 @@ class MetaVlmBlock(OpenRouterBlockBase):
                 classes=classes,
             )
             for image in images
-        ]
+        )
         answers = self.ask_all(
             prompts,
             api_key=api_key,
@@ -394,28 +410,13 @@ class MetaVlmBlock(OpenRouterBlockBase):
             max_concurrent_requests=max_concurrent_requests,
         )
 
-        results = []
-        for image, answer in zip(images, answers):
-            inference_id = str(uuid.uuid4())
-            error_status, predictions = decode_vlm_output(
-                task_type,
-                answer.text,
-                image=image,
-                classes=classes,
-                inference_id=inference_id,
-                box_format=model.box_format,
-            )
-            results.append(
-                {
-                    "output": answer.text,
-                    "classes": classes,
-                    "thinking": answer.thinking,
-                    "input_tokens": answer.input_tokens,
-                    "output_tokens": answer.output_tokens,
-                    "predictions": predictions,
-                    "error_status": error_status,
-                    "inference_id": inference_id,
-                }
-            )
+        results = decode_answers(
+            images,
+            answers,
+            model=model,
+            task_type=task_type,
+            classes=classes,
+            with_reasoning=True,
+        )
 
         return results

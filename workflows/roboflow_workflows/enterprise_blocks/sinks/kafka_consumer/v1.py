@@ -991,9 +991,7 @@ class KafkaConsumerBlockV1(WorkflowBlock):
                 # first sequential run, or arriving from another positioning: start at
                 # the newest record (for the key, when filtered) like the first run
                 if self._mode != MODE_LATEST or not self._catch_up_until:
-                    self._reposition_at_newest(
-                        consumer, self._scan_window(key_filter, len(self._partitions))
-                    )
+                    self._reposition_at_newest(consumer, key_filter=key_filter)
                 self._mode = MODE_SEQUENTIAL
             self._raise_on_auth_failure()
             catch_up_deadline = (
@@ -1072,7 +1070,10 @@ class KafkaConsumerBlockV1(WorkflowBlock):
             newest = message
         return newest, error_message, False
 
-    def _reposition_at_newest(self, consumer: Any, window: int) -> None:
+    def _reposition_at_newest(
+        self, consumer: Any, *, key_filter: Optional[str]
+    ) -> None:
+        window = self._scan_window(key_filter, len(self._partitions))
         deadline = time.monotonic() + self._reposition_timeout
         positions, targets = [], {}
         for p in sorted(self._partitions):
@@ -1099,9 +1100,7 @@ class KafkaConsumerBlockV1(WorkflowBlock):
             if self._mode != MODE_LATEST:
                 # leaving pointer mode (or never positioned): back to the newest record
                 # on the topic, exactly like a first run
-                self._reposition_at_newest(
-                    consumer, self._scan_window(key_filter, len(self._partitions))
-                )
+                self._reposition_at_newest(consumer, key_filter=key_filter)
             self._mode = MODE_LATEST
             self._raise_on_auth_failure()
             newest = None
@@ -1113,10 +1112,14 @@ class KafkaConsumerBlockV1(WorkflowBlock):
                 else None
             )
             for attempt in range(2):
-                newest, polling_error, drained = self._poll_until_drained(
+                found, polling_error, drained = self._poll_until_drained(
                     consumer, timeout, key_filter, catch_up_deadline
                 )
                 error_message = polling_error or error_message
+                # The tail window may contain no record for the requested key.
+                # Preserve the first pass's match until a newer one is found.
+                if found is not None:
+                    newest = found
                 if drained or attempt == 1:
                     break
                 # more than MAX_MESSAGES_PER_RUN records queued since the last run:
@@ -1128,7 +1131,7 @@ class KafkaConsumerBlockV1(WorkflowBlock):
                     MAX_MESSAGES_PER_RUN,
                     self._topic,
                 )
-                self._reposition_at_newest(consumer, window=1)
+                self._reposition_at_newest(consumer, key_filter=key_filter)
                 catch_up_deadline = time.monotonic() + self._reposition_timeout
                 timeout = 0
             error_message = self._pop_auth_failure_message() or error_message

@@ -327,14 +327,14 @@ UNKNOWN_FPS = [None, 0, -30.0, math.nan, math.inf]
 
 
 @pytest.mark.parametrize("fps", UNKNOWN_FPS)
-def test_missing_fps_is_rejected_and_points_to_frame_rate(fps) -> None:
+def test_missing_fps_uses_v1_default_and_warns(fps, caplog) -> None:
     block = ByteTrackerBlock()
-
-    with pytest.raises(ValueError, match="fps") as caught:
-        _track(block, _image(0, 0, fps=fps), _detections(0, 0))
-
-    assert "frame_rate" in str(caught.value) and "cam_a" in str(caught.value)
-    assert block._trackers == {}
+    results = [
+        _summary(_track(block, _image(0, frame, fps=fps), _detections(0, frame)))
+        for frame in range(FRAMES)
+    ]
+    assert results == _v1_reference(0)
+    assert "using 30 fps" in caplog.text and "cam_a" in caplog.text
 
 
 @pytest.mark.parametrize("fps", UNKNOWN_FPS)
@@ -584,16 +584,17 @@ def test_workflow_frame_rate_tracks_sources_without_fps_independently() -> None:
         assert results[source] == _v1_reference(source)
 
 
-def test_workflow_without_frame_rate_fails_on_a_source_without_fps() -> None:
+def test_workflow_without_frame_rate_matches_v1_on_a_source_without_fps() -> None:
     session = _tracking_plan("run").create_session(
         {"models": {"fake": SourceKeyedModel()}}
     )
 
-    with pytest.raises(StepExecutionError) as caught:
-        session.run({"image": [_image(0, 0, fps=0)]})
-
-    assert isinstance(caught.value.__cause__, ValueError)
-    assert "frame_rate" in str(caught.value)
+    with session:
+        results = []
+        for frame in range(FRAMES):
+            row = session.run({"image": [_image(0, frame, fps=0)]}).rows()[0]
+            results.append(_summary(row["tracked_detections"]))
+    assert results == _v1_reference(0)
 
 
 @pytest.mark.parametrize("frame_rate", [0, -30.0, math.nan, math.inf, "30", True])

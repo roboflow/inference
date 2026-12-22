@@ -35,14 +35,14 @@ Policies shared by every tracker block:
   raises ``TrackerCapacityError`` before any state is created or updated.
   Live sources are never evicted: a block has no callback when a source ends.
 * The nominal frame rate is ``frame_rate`` when set, otherwise
-  ``video_metadata.fps``, which must then be finite and positive. No rate is
-  guessed.
+  ``video_metadata.fps``, with a 30 fps fallback for missing or invalid values.
 * Only processed frames advance a tracker. An empty prediction is a frame
   without detections and ages tracks; a skipped call is not seen.
 * The instance cache remembers at most ``instances_cache_size`` reported ids
   per source, evicting the oldest first; an evicted id counts as new again.
 """
 
+import logging
 import math
 from collections import deque
 from collections.abc import Mapping
@@ -256,9 +256,8 @@ class SourceTrackers(Mapping):
             The source's state.
 
         Raises:
-            ValueError: When the image has no video identifier, or a new
-                source has no finite positive frame rate, or the cache size is
-                below 1.
+            ValueError: When the image has no video identifier, the explicit
+                frame rate is invalid, or the cache size is below 1.
             TrackerCapacityError: When a new source would exceed
                 ``max_sources``.
         """
@@ -305,12 +304,13 @@ class SourceTrackers(Mapping):
 
         fps = image.video_metadata.fps
         if not _is_positive_finite(fps):
-            raise ValueError(
-                f"{self._block_type}: source {source!r} reports "
-                f"video_metadata.fps={fps!r}, not a finite positive nominal "
-                "rate (a live stream may not report one); set the step's "
-                "frame_rate to the source's nominal fps"
+            logging.getLogger(__name__).warning(
+                "%s: source %r reports fps=%r, using 30 fps",
+                self._block_type,
+                source,
+                fps,
             )
+            return 30.0
 
         return float(fps)
 

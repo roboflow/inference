@@ -11,12 +11,20 @@ Validate a literal query once, then evaluate it per runtime values::
     )
     kept = operations.apply(detections, parameters={"classes": ["car"]})
 
-Every current UQL literal is supported: 36 operations, 16 comparator
-spellings, 6 unary operators and 5 structural types. Detection operations
+V2 supports 36 UQL operations, 16 comparator spellings, 6 unary operators
+and 5 structural types. Detection operations
 accept native ``Detections``, ``InstanceDetections``, ``(KeyPoints,
 Detections)`` tuples, ``PredictionRows`` and ``SegmentationView``; image
 operations accept ``ImageData``. ``parameters`` reach nested filters and
 string ``class_map`` / ``strict`` names of ``DetectionsRename``.
+
+V1's ``ActionRecognitionPropertyExtract`` expects a cumulative source-frame
+timeline, analyzed bounds and an error status. V2 action recognition returns
+one clip at a time. Its ``predictions["segments"]`` contain inclusive indices
+into ``predictions["sampled_frames"]``. A caller combining clips must map these
+indices to source frames and decide how to handle overlap and gaps. Each
+sample records its timestamp and image ID. Its ``source_frame_number`` can
+be absent when no video metadata was supplied.
 """
 
 from roboflow_workflows.v2.blocks.query.conditions import (

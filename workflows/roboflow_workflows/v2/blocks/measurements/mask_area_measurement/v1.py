@@ -54,6 +54,7 @@ import torch
 from pycocotools import mask as mask_utils
 from pydantic import Field
 from roboflow_workflows.v2.blocks import workload as work
+from roboflow_workflows.v2.blocks.geometry._mask_counts import mask_areas
 from roboflow_workflows.v2.blocks.geometry.mask_inputs import (
     INSTANCE_SEGMENTATION_VIEW_KIND,
     boxes_of_view,
@@ -185,7 +186,7 @@ def _areas_px(predictions: Any) -> List[float]:
     _check_mask_raster(predictions, mask_size_hw=tuple(mask.shape[1:]))
     # Count, not sum: a uint8 mask may hold 255 for foreground, as V1's
     # cv2.countNonZero accepts.
-    counts = torch.count_nonzero(mask, dim=(1, 2))
+    counts = mask_areas(mask)
     # float64 holds every int64 count below 2**53 and every float32 box area
     # exactly, so one transfer carries both.
     areas = torch.where(

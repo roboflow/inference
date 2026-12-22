@@ -281,3 +281,15 @@ def test_calibration_is_checked_only_for_objects_apart() -> None:
     result = measure(detections([CUP, [40, 15, 80, 45]], [0, 1]), pixel_ratio=0.0)
 
     assert result == {"distance_cm": 0.0, "distance_pixel": 0}
+
+
+@pytest.mark.parametrize("axis", ["horizontal", "vertical"])
+@pytest.mark.parametrize("order", [[0, 1], [1, 0]])
+def test_boxes_touching_only_on_measured_axis_have_zero_gap(axis, order):
+    boxes = [[0, 0, 10, 10], [10, 20, 20, 30]]
+    if axis == "vertical":
+        boxes = [[y1, x1, y2, x2] for x1, y1, x2, y2 in boxes]
+
+    result = measure(detections(boxes, order), reference_axis=axis)
+
+    assert result == {"distance_pixel": 0, "distance_cm": 0.0}

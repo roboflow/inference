@@ -219,7 +219,7 @@ def _chain_text(error: Optional[BaseException]) -> str:
 def test_params_default_to_v1_model_and_managed_key() -> None:
     params = _params(prompt="Describe.")
 
-    assert params.model_version == "claude-sonnet-4-5"
+    assert params.model_version == "claude-sonnet-5-5"
     assert params.api_key == "rf_key:account"
     assert params.max_image_size == 1024
     assert params.task_type == "unconstrained"
@@ -273,7 +273,7 @@ def test_dependent_resource_names_the_exact_anthropic_model() -> None:
         _params(prompt="x", model_version="$inputs.model")
     )
 
-    assert by_label[0].identifier == "claude-sonnet-4-5-20250929"
+    assert by_label[0].identifier == "claude-sonnet-5-5"
     assert by_label[0].details == {
         "provider": "anthropic",
         "resource": "anthropic_http_client",
@@ -312,14 +312,14 @@ def test_normalize_model_id_strips_snapshot_and_latest_suffixes() -> None:
 
 def test_legacy_model_keeps_temperature_and_gets_a_half_limit_budget() -> None:
     plain = claude_options(
-        "claude-sonnet-4-5",
+        "claude-haiku-4-5",
         max_tokens=None,
         temperature=0.3,
         extended_thinking=None,
         thinking_budget_tokens=None,
     )
     thinking = claude_options(
-        "claude-sonnet-4-5",
+        "claude-haiku-4-5",
         max_tokens=None,
         temperature=None,
         extended_thinking=True,
@@ -327,7 +327,7 @@ def test_legacy_model_keeps_temperature_and_gets_a_half_limit_budget() -> None:
     )
 
     assert (plain.temperature, plain.thinking, plain.max_tokens) == (0.3, None, 64000)
-    assert plain.exact_version == "claude-sonnet-4-5-20250929"
+    assert plain.exact_version == "claude-haiku-4-5-20251001"
     assert thinking.thinking == {"type": "enabled", "budget_tokens": 32000}
 
 
@@ -523,10 +523,10 @@ def test_direct_request_streams_with_the_exact_model_and_key() -> None:
     request = server.requests[0]
     assert request["url"] == "https://anthropic.test/v1/messages"
     assert request["headers"]["x-api-key"] == ANTHROPIC_KEY
-    assert request["body"]["model"] == "claude-sonnet-4-5-20250929"
+    assert request["body"]["model"] == "claude-sonnet-5-5"
     assert request["body"]["stream"] is True
-    assert request["body"]["max_tokens"] == 64000
-    assert request["body"]["temperature"] == 0.4
+    assert request["body"]["max_tokens"] == 128000
+    assert "temperature" not in request["body"]
     assert request["body"]["system"].endswith("Caption should be short.")
     assert "thinking" not in request["body"]
     assert results[0]["output"] == "A cat."
@@ -717,7 +717,6 @@ def test_missing_key_fails_without_reading_the_environment(monkeypatch) -> None:
     [
         ({"max_concurrent_requests": 0}, "max_concurrent_requests must be at least 1"),
         ({"max_image_size": 0}, "max_image_size must be at least 1"),
-        ({"classes": ["car", "car"]}, "classes repeat"),
     ],
 )
 def test_invalid_run_values_fail_before_any_request(override, message) -> None:
@@ -796,13 +795,15 @@ def test_answers_keep_image_order_within_the_concurrency_limit() -> None:
 
 
 def test_model_table_matches_v1_labels_and_limits() -> None:
-    assert list(CLAUDE_MODELS)[:3] == [
+    assert list(CLAUDE_MODELS)[:5] == [
+        "claude-fable-5-2",
         "claude-opus-5-5",
         "claude-sonnet-5-5",
+        "claude-haiku-5-5",
         "claude-fable-5-1",
     ]
     assert CLAUDE_MODELS["claude-opus-4-1"].max_output_tokens == 32000
-    assert len(CLAUDE_MODELS) == 16
+    assert len(CLAUDE_MODELS) == 17
 
 
 @pytest.mark.parametrize("host_key", [None, "", Secret("", name="empty-host")])
@@ -841,3 +842,26 @@ def test_explicit_own_key_needs_no_host_key() -> None:
     assert results[0]["output"] == "Own key."
     assert len(server.requests) == 1 and platform.posts == []
     assert server.requests[0]["headers"]["x-api-key"] == ANTHROPIC_KEY
+
+
+def test_legacy_thinking_budget_never_exhausts_configured_token_limit():
+    settings = dict(
+        temperature=None,
+        extended_thinking=True,
+        thinking_budget_tokens=None,
+    )
+    options = claude_options("claude-haiku-4-5", max_tokens=2048, **settings)
+    assert options.thinking == {"type": "enabled", "budget_tokens": 2047}
+
+    with pytest.raises(ValueError, match="1024"):
+        claude_options("claude-haiku-4-5", max_tokens=1024, **settings)
+
+
+def test_retired_claude_is_unselectable_and_advertises_replacement():
+    retired = "claude-sonnet-4-5"
+    assert retired not in CLAUDE_MODELS
+    info = AnthropicClaudeBlock.metadata["retired_models"][retired]
+    assert info["discontinued"] is True
+    assert info["successor"] in CLAUDE_MODELS
+    with pytest.raises(ValidationError):
+        _params(prompt="test", model_version=retired)

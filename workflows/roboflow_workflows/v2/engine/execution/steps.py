@@ -591,10 +591,10 @@ def _execute_step(run: RunState, step: PlannedStep) -> None:
             reason = "filtered_input"
         if reason is None:
             resolved = [
-                resolve_leaf(binding, index, entry=entry)
+                resolve_leaf(binding, index, entry=entry, step=step)
                 for binding, entry in zip(step.bindings, entries)
             ]
-            reason = skip_reason(step, resolved)
+            reason = skip_reason(step, resolved, plan=run.plan)
         if reason is not None:
             skipped[index] = reason
             observer.on_invocation_skipped(step=step.path, index=index, reason=reason)

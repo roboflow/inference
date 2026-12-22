@@ -151,7 +151,8 @@ def test_meta_sends_one_image_first_user_message_with_low_reasoning() -> None:
     results = _run(_block(MetaVlmBlock, server), [_image()], prompt="Describe.")
 
     body = server.requests[0].body
-    assert body["model"] == "meta/muse-spark-1.3"
+    # V1 parity: the default is Muse Wonder (blocks-models-vlm-3).
+    assert body["model"] == "meta/muse-wonder"
     assert body["max_tokens"] == 2048
     assert "temperature" not in body
     assert body["reasoning"] == {"effort": "low"}
@@ -180,7 +181,8 @@ def test_meta_unset_max_tokens_means_2048_and_temperature_is_sent_when_set() -> 
     assert body["provider"]["quantizations"] == ["bf16", "fp32"]
 
 
-def test_meta_decodes_0_1000_named_boxes() -> None:
+@pytest.mark.parametrize("model", ["Muse Wonder", "Muse Ember", "Muse Spark Open"])
+def test_meta_decodes_0_1000_named_boxes(model: str) -> None:
     server = _answering(
         '[{"label": "dog", "x_min": 0, "y_min": 500, "x_max": 500, "y_max": 1000}]'
     )
@@ -188,6 +190,7 @@ def test_meta_decodes_0_1000_named_boxes() -> None:
     results = _run(
         _block(MetaVlmBlock, server),
         [_image(400, 200)],
+        model_version=model,
         task_type="object-detection",
         classes=["dog"],
     )
@@ -454,12 +457,6 @@ def test_answers_keep_image_order_under_concurrency() -> None:
             {"task_type": "object-detection", "classes": "$inputs.classes"},
             {"classes": None},
             "`classes` parameter required",
-        ),
-        (
-            KimiOpenRouterBlock,
-            {"task_type": "classification", "classes": "$inputs.classes"},
-            {"classes": ["car", "car"]},
-            "classes repeat",
         ),
     ],
 )

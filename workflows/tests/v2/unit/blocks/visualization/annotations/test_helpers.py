@@ -750,7 +750,16 @@ def test_painted_and_blended_masks_equal_sv_mask_annotator(seed: int) -> None:
     colored = paint_instances(canvas, torch.from_numpy(masks), torch.from_numpy(colors))
     blended = hwc(blend(canvas, colored, opacity=opacity))
 
-    expected = sv_masks(pixels, masks, colors, opacity)
+    areas = masks.sum(axis=(1, 2))
+    if len(set(areas)) == count:
+        expected = sv_masks(pixels, masks, colors, opacity)
+    else:
+        # Supervision uses an unstable argsort. Resolve ties by the V2
+        # contract on all platforms, including NumPy's SIMD sort.
+        layer = pixels.copy()
+        for index in np.argsort(areas, kind="stable")[::-1]:
+            layer[masks[index]] = colors[index]
+        expected = cv2.addWeighted(pixels, 1 - opacity, layer, opacity, 0)
     covered = masks.any(axis=0)
     np.testing.assert_array_equal(blended[~covered], pixels[~covered])
     if opacity == 0.3:  # not dyadic: <= 1 level at half ties, see blend tests

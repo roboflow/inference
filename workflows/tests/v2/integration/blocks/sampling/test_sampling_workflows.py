@@ -7,13 +7,13 @@ Two synthetic cameras send 4-dim embeddings; each changes scene once
     cam A     a0 a1 a2      a9 a10      a13
     cam B     b0 b1 b2      b9  -        -
 
-``V1_*`` are the outputs of V1's tensor blocks, recorded in float32 by the
-harness task ``ecosystem-e4-embedding-sampling/v1_trace``: camera A alone,
-camera B alone, and both cameras through V1's one shared state in pulse
-order (a0 b0 a1 b1 ...). The same embeddings run passively (with and
+The recorded V1 decisions cover camera A alone, camera B alone, and both
+cameras through V1's shared state in pulse order (a0 b0 a1 b1 ...).
+Change percentiles are computed with the V1 tensor block on this CPU so
+float32 reductions use the same platform as the workflow under test. The same embeddings run passively (with and
 without sample contexts) and actively, serially and pipelined, in both
-block execution modes. ``scope="source"`` must give V1_A and V1_B;
-``scope="global"`` must give V1_INTERLEAVED_*.
+block execution modes. ``scope="source"`` must match independent camera
+histories. ``scope="global"`` must match the interleaved history.
 
 identify_changes must match V1 exactly. identify_outliers ranks ties at
 their middle where V1 ranked from the left, so its expectations are derived
@@ -26,6 +26,9 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import pytest
 import torch
+from roboflow_workflows.core_steps.sampling.identify_changes.v1_tensor import (
+    IdentifyChangesBlockV1,
+)
 from roboflow_workflows.v2.blocks.sampling import (
     IdentifyChangesBlock,
     IdentifyOutliersBlock,
@@ -74,30 +77,31 @@ A = camera(0.0, 9, 14)
 B = camera(2.0, 6, 10)
 PULSES = [[a, b] for a, b in zip(A, B)] + [[a] for a in A[len(B) :]]
 
-# (is_outlier, percentile) of identify_changes, EMA, threshold 0.2, warmup 3.
-V1_CHANGES_A = [
-    (False, 0.5), (False, 0.5), (False, 0.999217298871),
-    (True, 0.999057853856), (False, 0.149371460106), (False, 0.11207926459),
-    (False, 0.194180085309), (False, 0.113777804982), (True, 0.917148729834),
-    (True, 0.999217053267), (True, 0.985127958211), (True, 0.909153523913),
-    (False, 0.753986812983), (False, 0.729011583959),
-]  # fmt: skip
-V1_CHANGES_B = [
-    (False, 0.5), (False, 0.5), (False, 0.999217298871),
-    (True, 0.00081357538409), (True, 0.042421596866), (False, 0.796071649883),
-    (True, 0.999217074563), (True, 0.960532730706), (True, 0.917166965079),
-    (False, 0.878789752042),
-]  # fmt: skip
-V1_CHANGES_INTERLEAVED = [
-    (False, 0.5), (False, 0.5), (False, 0.000782701129001),
-    (True, 0.916950981087), (True, 0.0195596092189), (False, 0.122557884851),
-    (False, 0.661774702272), (True, 0.0240424852372), (True, 0.0311205849383),
-    (True, 0.0813192526269), (False, 0.102269888058), (False, 0.323813461184),
-    (False, 0.198828879802), (True, 0.999217023912), (False, 0.382983486559),
-    (True, 0.970108236457), (False, 0.335200717396), (True, 0.942915267898),
-    (False, 0.848500672437), (False, 0.827478626722), (False, 0.714420171281),
-    (False, 0.536457422494), (False, 0.37266431741), (False, 0.394854605691),
-]  # fmt: skip
+# Zero-based change calls recorded from V1, independent of the live reference.
+CHANGE_CALLS_A = {3, 8, 9, 10, 11}
+CHANGE_CALLS_B = {3, 4, 6, 7, 8}
+CHANGE_CALLS_INTERLEAVED = {3, 4, 7, 8, 9, 13, 15, 17}
+
+
+def _change_trace(embeddings, recorded_calls):
+    reference = IdentifyChangesBlockV1()
+    trace = []
+    for index, embedding in enumerate(embeddings):
+        result = reference.run(
+            embedding=torch.tensor(embedding),
+            strategy="Exponential Moving Average (EMA)",
+            threshold_percentile=0.2,
+            warmup=3,
+            smoothing_factor=0.1,
+            window_size=4,
+        )
+        changed = index in recorded_calls
+        assert result["is_outlier"] == changed
+        trace.append((changed, result["percentile"]))
+
+    return trace
+
+
 # (is_outlier, percentile) of identify_outliers, threshold 0.2, warmup 3, window 5.
 V1_OUTLIERS_A = [
     (False, 0.5), (False, 0.5), (True, 0.0), (True, 0.0), (False, 0.8),
@@ -140,20 +144,25 @@ Rows = Dict[Tuple[int, int], Tuple[Tuple[bool, float], Tuple[bool, float]]]
 
 
 def _per_source() -> Rows:
+    changes_a = _change_trace(A, CHANGE_CALLS_A)
+    changes_b = _change_trace(B, CHANGE_CALLS_B)
     rows = {}
     for pulse, members in enumerate(PULSES):
-        rows[(pulse, 0)] = (V1_CHANGES_A[pulse], OUTLIERS_A[pulse])
+        rows[(pulse, 0)] = (changes_a[pulse], OUTLIERS_A[pulse])
         if len(members) == 2:
-            rows[(pulse, 1)] = (V1_CHANGES_B[pulse], OUTLIERS_B[pulse])
+            rows[(pulse, 1)] = (changes_b[pulse], OUTLIERS_B[pulse])
 
     return rows
 
 
 def _shared() -> Rows:
+    changes = _change_trace(
+        (row for pulse in PULSES for row in pulse), CHANGE_CALLS_INTERLEAVED
+    )
     rows, n = {}, 0
     for pulse, members in enumerate(PULSES):
         for cam in range(len(members)):
-            rows[(pulse, cam)] = (V1_CHANGES_INTERLEAVED[n], OUTLIERS_INTERLEAVED[n])
+            rows[(pulse, cam)] = (changes[n], OUTLIERS_INTERLEAVED[n])
             n += 1
 
     return rows

@@ -10,13 +10,13 @@ reasoning retry and request concurrency; this module checks the inputs, builds
 the messages and reads the answers.
 """
 
-import uuid
 from typing import Any, Dict, List, Literal, Optional
 from pydantic import Field, StrictFloat, StrictInt, StrictStr, model_validator
 from roboflow_workflows.v2.blocks.models.vision_language_models._shared import (
     openrouter_vendors,
 )
 from roboflow_workflows.v2.blocks.models.vision_language_models._shared.openrouter_vendors import (
+    decode_answers,
     DECODING_TASKS,
     VendorModel,
     encode_capped_jpeg,
@@ -35,7 +35,6 @@ from roboflow_workflows.v2.blocks.models.vision_language_models.chat import (
 )
 from roboflow_workflows.v2.blocks.models.vision_language_models.decoding import (
     checked_classes,
-    decode_vlm_output,
     vlm_prediction_outputs,
 )
 from roboflow_workflows.v2.blocks.models.vision_language_models.openrouter.v3 import (
@@ -367,7 +366,7 @@ class ZaiVlmBlock(OpenRouterBlockBase):
             # Validates only; prompts and outputs use classes as given.
             checked_classes(classes)
 
-        prompts = [
+        prompts = (
             image_first_task_messages(
                 task_type,
                 upload=encode_capped_jpeg(image),
@@ -377,7 +376,7 @@ class ZaiVlmBlock(OpenRouterBlockBase):
                 classes=classes,
             )
             for image in images
-        ]
+        )
 
         if model.reasoning_required and reasoning_effort == "none":
             # Read from the shared module at call time; qwen_vlm@v4 shares the value.
@@ -393,28 +392,13 @@ class ZaiVlmBlock(OpenRouterBlockBase):
             max_concurrent_requests=max_concurrent_requests,
         )
 
-        results = []
-        for image, answer in zip(images, answers):
-            inference_id = str(uuid.uuid4())
-            error_status, predictions = decode_vlm_output(
-                task_type,
-                answer.text,
-                image=image,
-                classes=classes,
-                inference_id=inference_id,
-                box_format=model.box_format,
-            )
-            results.append(
-                {
-                    "output": answer.text,
-                    "classes": classes,
-                    "thinking": answer.thinking,
-                    "input_tokens": answer.input_tokens,
-                    "output_tokens": answer.output_tokens,
-                    "predictions": predictions,
-                    "error_status": error_status,
-                    "inference_id": inference_id,
-                }
-            )
+        results = decode_answers(
+            images,
+            answers,
+            model=model,
+            task_type=task_type,
+            classes=classes,
+            with_reasoning=True,
+        )
 
         return results

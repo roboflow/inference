@@ -49,6 +49,13 @@ _CLIP_BYTES = 256 * 1024 * 1024
 
 _SAMPLED_FRAMES = 256
 
+# Cadence tolerance as a fraction of one source frame period.
+_CADENCE_TOLERANCE = 0.01
+
+# Relative tolerance between a frame's recorded fps and source_fps; 29.97
+# and 30000/1001 differ by 1e-6 relative.
+_FPS_RELATIVE_TOLERANCE = 1e-4
+
 class _PreparedClip(NamedTuple):
     model: Any
     request: ModelRequest
@@ -131,7 +138,6 @@ def _validate_clip(
     fps: float,
     max_raw_frames: int,
     max_frame_pixels: int,
-    max_clip_bytes: int,
 ) -> List[Dict[str, Any]]:
     if not isinstance(frames, Batch) or not 2 <= len(frames) <= max_raw_frames:
         raise ValueError(
@@ -173,7 +179,6 @@ def _validate_clip(
     first_stamp = None
     first_signature = None
     seen_images = set()
-    bytes_total = 0
     if any(not isinstance(frame, ImageData) for frame in frames):
         raise TypeError("action_recognition: raw clip members must be ImageData")
     video_present = [frame.video_metadata is not None for frame in frames]
@@ -198,11 +203,13 @@ def _validate_clip(
                 "action_recognition: contradictory source identities within one clip"
             )
         elapsed = float(stamp.seconds - first_stamp.seconds)
+        # 1% of a frame period: a typed rate such as 29.97 for 30000/1001
+        # drifts about 34 microseconds over 1024 frames and must still pass.
         if stamp.clock_id != first_stamp.clock_id or not math.isclose(
-            elapsed, row / fps, rel_tol=0, abs_tol=1e-6
+            elapsed, row / fps, rel_tol=0, abs_tol=_CADENCE_TOLERANCE / fps
         ):
             raise ValueError(
-                "action_recognition: timestamps must have uniform cadence matching source_fps (1 microsecond tolerance)"
+                "action_recognition: timestamps must have uniform cadence matching source_fps (1% of a frame period tolerance)"
             )
 
         tensor = frame.tensor_image
@@ -219,11 +226,6 @@ def _validate_clip(
             raise ValueError(
                 "action_recognition: raw frame exceeds max_frame_pixels before copying"
             )
-        bytes_total += tensor.numel() * tensor.element_size()
-        if bytes_total > max_clip_bytes:
-            raise ValueError(
-                "action_recognition: raw clip exceeds max_clip_bytes before copying"
-            )
         if frame.image_id in seen_images:
             raise ValueError(
                 "action_recognition: raw frames need distinct image identities"
@@ -238,8 +240,8 @@ def _validate_clip(
             if video.fps is not None and not math.isclose(
                 _positive_number(video.fps, name="image fps"),
                 fps,
-                rel_tol=0,
-                abs_tol=1e-9,
+                rel_tol=_FPS_RELATIVE_TOLERANCE,
+                abs_tol=0,
             ):
                 raise ValueError("action_recognition: image fps contradicts source_fps")
             if (
@@ -361,6 +363,59 @@ def _plan_clip(
 
     return window
 
+
+def _inclusive_span(segment: Any, *, frame_count: int) -> Optional[Tuple[int, int]]:
+    """Map a backend span to inclusive sampled-frame indices.
+
+    Backends may return integer or float indices, inclusive or half-open
+    (``end_exclusive``). The span keeps every sampled frame it touches:
+    ``start`` rounds down; an inclusive ``end`` rounds down and a half-open
+    ``end`` covers frames strictly below it. A half-open span that covers no
+    frame returns ``None``.
+
+    Raises:
+        ValueError: On non-numeric bounds or a span outside the clip.
+    """
+    start = getattr(segment, "start_frame_idx", None)
+    end = getattr(segment, "end_frame_idx", None)
+    end_exclusive = getattr(segment, "end_exclusive", False) is True
+    if any(
+        isinstance(i, bool) or not isinstance(i, Real) or not math.isfinite(i)
+        for i in (start, end)
+    ):
+        raise ValueError(
+            "action_recognition: backend segment bounds must be finite numbers"
+        )
+
+    if not 0 <= start <= end <= frame_count:
+        raise ValueError("action_recognition: invalid backend segment range")
+    if end_exclusive and start == end:
+        return None
+
+    first = math.floor(start)
+    last = math.ceil(end) - 1 if end_exclusive else math.floor(end)
+    if not 0 <= first <= last < frame_count:
+        raise ValueError(
+            "action_recognition: backend segment range is outside selected frames"
+        )
+
+    return first, last
+
+
+def _segment_confidence(segment: Any) -> Optional[float]:
+    """The backend's segment confidence, or ``None`` when it reports none."""
+    confidence = getattr(segment, "confidence", None)
+    if (
+        confidence is None
+        or isinstance(confidence, bool)
+        or not isinstance(confidence, Real)
+        or not math.isfinite(confidence)
+    ):
+        return None
+
+    return float(confidence)
+
+
 def _model_tensor(image: ImageData, *, max_side: Optional[int]) -> torch.Tensor:
     tensor = image.tensor_image
     if max_side is None or max(image.size_hw) <= max_side:
@@ -434,7 +489,7 @@ class ActionRecognitionBlock(Block):
         max_clip_bytes: StrictInt = Field(
             default=_CLIP_BYTES,
             gt=0,
-            description="Byte ceiling separately for retained raw tensors and selected pre-resize copies; excludes upstream/processor allocations.",
+            description="Byte ceiling for the selected pre-resize copies this block makes; raw input frames are already held upstream and are not counted. Excludes upstream/processor allocations.",
         )
         max_sampled_frames: StrictInt = Field(
             default=_SAMPLED_FRAMES,
@@ -494,7 +549,7 @@ class ActionRecognitionBlock(Block):
             class_filter: Output vocabulary subset or None.
             max_raw_frames: Raw arrival bound.
             max_frame_pixels: Per-raw-frame pixel bound.
-            max_clip_bytes: Raw and selected byte bounds.
+            max_clip_bytes: Byte bound for selected frame copies.
             max_sampled_frames: Additional model input count bound.
 
         Returns:
@@ -516,7 +571,6 @@ class ActionRecognitionBlock(Block):
             fps=fps,
             max_raw_frames=max_raw_frames,
             max_frame_pixels=max_frame_pixels,
-            max_clip_bytes=max_clip_bytes,
         )
         selected_filter = _names(class_filter, name="class_filter")
         request = ModelRequest(model_id, model_package_id)
@@ -617,15 +671,12 @@ class ActionRecognitionBlock(Block):
         )
         segments = []
         for segment in raw_output:
-            start = getattr(segment, "start_frame_idx", None)
-            end = getattr(segment, "end_frame_idx", None)
+            span = _inclusive_span(segment, frame_count=len(clip.mapping))
+            if span is None:
+                continue
+
+            start, end = span
             label = getattr(segment, "class_name", None)
-            if any(
-                isinstance(i, bool) or not isinstance(i, int) for i in (start, end)
-            ) or not 0 <= start <= end < len(clip.mapping):
-                raise ValueError(
-                    "action_recognition: backend inclusive segment range is outside selected frames"
-                )
             if (
                 not isinstance(label, str)
                 or not label.strip()
@@ -642,6 +693,7 @@ class ActionRecognitionBlock(Block):
                     "end_frame_idx": end,
                     "class_name": label,
                     "class_id": ids.get(label, -1),
+                    "confidence": _segment_confidence(segment),
                 }
             )
         predictions = {
@@ -682,7 +734,7 @@ class ActionRecognitionBlock(Block):
             class_filter: Optional exact output subset.
             max_raw_frames: Raw arrival ceiling.
             max_frame_pixels: Raw frame pixel ceiling.
-            max_clip_bytes: Raw and selected-copy byte ceilings.
+            max_clip_bytes: Byte bound for selected frame copies.
             max_sampled_frames: Selected count ceiling.
 
         Returns:

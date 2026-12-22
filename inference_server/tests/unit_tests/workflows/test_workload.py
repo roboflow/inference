@@ -531,7 +531,7 @@ def test_v2_shared_inventory_and_native_details(v2_client, registry_call, saved_
 
 
 def test_v2_dynamic_and_third_party_models_do_not_contact_registry(
-    v2_client, registry_call
+    v2_client, registry_call, monkeypatch
 ):
     definition = {
         "version": "2.0",
@@ -563,6 +563,15 @@ def test_v2_dynamic_and_third_party_models_do_not_contact_registry(
             {"name": "boxes", "selector": "$steps.detect.predictions"},
         ],
     }
+    monkeypatch.setattr(
+        workload.configuration, "ENABLE_WORKFLOWS_V2_EXTERNAL_SERVICES", False
+    )
+    assert _post_inline(v2_client, definition).status_code == 400
+    registry_call.assert_not_called()
+    monkeypatch.setattr(
+        workload.configuration, "ENABLE_WORKFLOWS_V2_EXTERNAL_SERVICES", True
+    )
+    monkeypatch.setattr(workload.configuration, "LEGACY_OFFLINE_MODE", False)
     response = _post_inline(v2_client, definition)
     assert response.status_code == 200, response.text
     body = response.json()
@@ -649,7 +658,9 @@ def test_v2_workload_scopes_handler_steps(v2_client, registry_call):
     registry_call.assert_not_called()
 
 
-def test_v2_workload_nested_control_and_runtime_restrictions(v2_client, registry_call):
+def test_v2_workload_nested_control_and_runtime_restrictions(
+    v2_client, registry_call, monkeypatch
+):
     definition = {
         "version": "2.0",
         "inputs": [
@@ -693,6 +704,15 @@ def test_v2_workload_nested_control_and_runtime_restrictions(v2_client, registry
             {"name": "message", "selector": "$steps.save.message"},
         ],
     }
+    # Force discovery of unavailable blocks to check reporting of disabled
+    # storage without granting this test access to the filesystem.
+    from roboflow_workflows.v2.blocks import create_catalogue
+
+    from inference_server.workflows import v2
+
+    assert _post_inline(v2_client, definition).status_code == 400
+    registry_call.assert_not_called()
+    monkeypatch.setattr(v2, "_deployment", lambda video: (create_catalogue(), None))
     response = _post_inline(v2_client, definition)
     assert response.status_code == 200, response.text
     body = response.json()

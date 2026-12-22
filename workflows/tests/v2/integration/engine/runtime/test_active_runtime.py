@@ -545,6 +545,9 @@ def test_read_failure_cancels_undelivered_work_and_closes_every_source() -> None
 
     def on_a(result: GroupResult) -> None:
         collected.handler("A")(result)
+        # The assertion below requires an in-flight read on b. Otherwise a
+        # fast failure on a can stop b before its reader thread starts.
+        harness.log.wait_for(lambda: harness.log.count("wait", "b") == 1)
         hold_a.set()  # a's read now fails, while this pulse is being delivered
         events.closed_event("a").wait(WAIT)
 

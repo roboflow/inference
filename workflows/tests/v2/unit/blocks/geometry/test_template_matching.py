@@ -119,3 +119,13 @@ def test_nms_threshold_outside_zero_to_one_is_rejected(value):
         TemplateMatchingBlock.Params.model_validate(
             {"image": "$inputs.image", "template": "$inputs.t", "nms_threshold": value}
         )
+
+
+def test_template_matching_rejects_excessive_candidates_before_pairwise_nms():
+    with pytest.raises(ContractError, match="Increase matching_threshold"):
+        match(scene_image(), template_image(), matching_threshold=-1)
+
+    result = match(
+        scene_image(), template_image(), matching_threshold=-1, apply_nms=False
+    )
+    assert result["number_of_matches"] == (100 - 12 + 1) * (160 - 20 + 1)

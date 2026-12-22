@@ -714,3 +714,31 @@ def test_pure_consumer_joining_the_closure_is_suspended_with_it_and_never_reset(
     assert field_of(scene, "ticks", "ticks") == [1, 1, 2]
     assert field_of(scene, "echoes", "out") == [1, 2]
     assert scene.collected.versions("echoes") == [1, 1]
+
+
+def test_removed_then_restored_delivery_gate_skips_the_absent_interval() -> None:
+    raw = group("raw", "$sources.a.value", value="$sources.a.value")
+    both = active(["a"], COUNTED, [COUNTS, raw])
+    second, third = threading.Event(), threading.Event()
+    scene = Scene(both, {"a": [emit(1), second, emit(2), third, emit(3), END]})
+    scene.release()
+    run = scene.start("counts", "raw", pipeline=PipelineOptions(max_in_flight=2))
+    try:
+        eventually(lambda: scene.collected.sequences("raw") == [0])
+        run.apply_update(scene.prepare(base()), timeout=WAIT)
+        second.set()
+        eventually(lambda: scene.collected.sequences("counts") == [0, 1])
+        run.apply_update(
+            scene.prepare(both),
+            handlers={"raw": scene.collected.handler("raw")},
+            timeout=WAIT,
+        )
+        third.set()
+        assert run.wait(WAIT)
+        assert scene.collected.sequences("raw") == [0, 2]
+    finally:
+        second.set()
+        third.set()
+        if not run.done:
+            run.cancel()
+            run.wait(WAIT)

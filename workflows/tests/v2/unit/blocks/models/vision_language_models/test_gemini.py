@@ -123,7 +123,8 @@ def test_params_default_to_v1_model_and_managed_key() -> None:
 def test_retired_model_ids_are_renamed() -> None:
     params = _params(prompt="x", model_version="gemini-2.5-pro-preview-06-05")
 
-    assert params.model_version == "gemini-2.5-pro"
+    resources = GoogleGeminiBlock.discover_dependent_resources(params)
+    assert resources[0].identifier == "gemini-2.5-pro"
 
 
 @pytest.mark.parametrize(
@@ -495,7 +496,6 @@ def test_missing_key_fails_before_any_request() -> None:
     "override, message",
     [
         ({"max_concurrent_requests": 0}, "max_concurrent_requests must be at least 1"),
-        ({"classes": ["car", "car"]}, "classes repeat"),
     ],
 )
 def test_invalid_run_values_fail_before_any_request(override, message) -> None:
@@ -582,7 +582,11 @@ def test_answers_keep_image_order_within_the_concurrency_limit() -> None:
 
 
 def test_model_table_matches_v1() -> None:
-    assert list(GEMINI_MODELS)[0] == "gemini-3.8-flash"
+    for suffix in ("hydrogen", "carbon", "neon"):
+        model = GEMINI_MODELS[f"gemini-4-{suffix}"]
+        assert model.thinking_levels == ("low", "medium", "high", "xhigh", "max")
+        assert not model.native_code_execution
+    assert GEMINI_MODELS["gemini-4-argon"].thinking_levels == ("low", "high")
     assert GEMINI_MODELS["gemini-3.6-flash"].thinking_levels == (
         "minimal",
         "low",
@@ -590,7 +594,7 @@ def test_model_table_matches_v1() -> None:
         "high",
     )
     assert not GEMINI_MODELS["gemini-2.5-flash-lite"].native_code_execution
-    assert len(GEMINI_MODELS) == 11
+    assert len(GEMINI_MODELS) == 15
 
 
 @pytest.mark.parametrize("host_key", [None, "", Secret("", name="empty-host")])

@@ -372,7 +372,7 @@ def test_sort_with_repeats_and_reordering_keeps_masks_aligned() -> None:
     ]
 
 
-def test_equal_confidence_keeps_input_order_in_both_directions() -> None:
+def test_descending_sort_preserves_ties_instead_of_reversing_like_v1() -> None:
     # given
     ascending = compile_operations([{"type": "SortDetections", "mode": "confidence"}])
     descending = compile_operations(

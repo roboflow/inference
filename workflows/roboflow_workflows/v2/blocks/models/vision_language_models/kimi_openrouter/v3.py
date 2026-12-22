@@ -10,10 +10,10 @@ reasoning retry and request concurrency; this module checks the inputs, builds
 the messages and reads the answers.
 """
 
-import uuid
 from typing import Any, Dict, List, Literal, Optional
 from pydantic import Field, StrictFloat, StrictInt, StrictStr, model_validator
 from roboflow_workflows.v2.blocks.models.vision_language_models._shared.openrouter_vendors import (
+    decode_answers,
     DECODING_TASKS,
     VendorModel,
     resolve_model,
@@ -28,7 +28,6 @@ from roboflow_workflows.v2.blocks.models.vision_language_models.chat import (
 )
 from roboflow_workflows.v2.blocks.models.vision_language_models.decoding import (
     checked_classes,
-    decode_vlm_output,
     vlm_prediction_outputs,
 )
 from roboflow_workflows.v2.blocks.models.vision_language_models.openrouter.v3 import (
@@ -269,7 +268,7 @@ class KimiOpenRouterBlock(OpenRouterBlockBase):
             # Validates only; prompts and outputs use classes as given.
             checked_classes(classes)
 
-        prompts = [
+        prompts = (
             openrouter_task_messages(
                 task_type,
                 image=image,
@@ -279,7 +278,7 @@ class KimiOpenRouterBlock(OpenRouterBlockBase):
                 detection_format=model.box_format,
             )
             for image in images
-        ]
+        )
         answers = self.ask_all(
             prompts,
             api_key=api_key,
@@ -291,25 +290,13 @@ class KimiOpenRouterBlock(OpenRouterBlockBase):
             max_concurrent_requests=max_concurrent_requests,
         )
 
-        results = []
-        for image, answer in zip(images, answers):
-            inference_id = str(uuid.uuid4())
-            error_status, predictions = decode_vlm_output(
-                task_type,
-                answer.text,
-                image=image,
-                classes=classes,
-                inference_id=inference_id,
-                box_format=model.box_format,
-            )
-            results.append(
-                {
-                    "output": answer.text,
-                    "classes": classes,
-                    "predictions": predictions,
-                    "error_status": error_status,
-                    "inference_id": inference_id,
-                }
-            )
+        results = decode_answers(
+            images,
+            answers,
+            model=model,
+            task_type=task_type,
+            classes=classes,
+            with_reasoning=False,
+        )
 
         return results

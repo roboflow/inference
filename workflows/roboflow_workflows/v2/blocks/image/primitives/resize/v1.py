@@ -6,6 +6,7 @@ Canonical type: ``roboflow_core/resize@v1``.
 from typing import Any, Dict, Literal
 from pydantic import Field, StrictInt
 from roboflow_workflows.v2.blocks import workload as work
+from roboflow_workflows.v2.data._raster_budget import MAX_IMAGE_SIDE
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
 from roboflow_workflows.v2.data.kinds import INTEGER_KIND
@@ -29,10 +30,10 @@ class ResizeBlock(Block):
     class Params(BlockParams):
         image: Ref(IMAGE_KIND) = Field(description="Image to resize.")
         width: StrictInt | Ref(INTEGER_KIND) = Field(
-            ge=1, description="Width of the result in pixels."
+            ge=1, le=MAX_IMAGE_SIDE, description="Width of the result in pixels."
         )
         height: StrictInt | Ref(INTEGER_KIND) = Field(
-            ge=1, description="Height of the result in pixels."
+            ge=1, le=MAX_IMAGE_SIDE, description="Height of the result in pixels."
         )
         interpolation: Literal["bilinear", "nearest"] = Field(
             default="bilinear",

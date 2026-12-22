@@ -307,6 +307,63 @@ class RowSelection:
         return selection
 
 
+class _RowView(RowSelection):
+    """Select a single row from a validated payload without gathering its mask."""
+
+    def __init__(
+        self, count: int, row: int, *, positions: Dict[torch.device, torch.Tensor]
+    ) -> None:
+        super().__init__(
+            count=count,
+            length=1,
+            is_identity=count == 1,
+            positions=None,
+            host_positions=[row],
+        )
+        self._row = row
+        self._all_positions = positions
+
+    def take(self, tensor: torch.Tensor) -> torch.Tensor:
+        return tensor[self._row : self._row + 1]
+
+    def positions_on(self, device: torch.device) -> torch.Tensor:
+        # Only needed for implicit row ids. Allocate one range on the rows'
+        # device instead of copying each position from the host.
+        if device not in self._all_positions:
+            self._all_positions[device] = torch.arange(self.count, device=device)
+
+        return self.take(self._all_positions[device])
+
+
+class PredictionRowViews:
+    """Read individual rows from a native prediction validated once.
+
+    Indexing selects all aligned fields as in ``select_predictions``, copying
+    row dictionaries but sharing tensor storage, including dense masks.
+    Treat both input and views as read-only for their lifetime.
+
+    Args:
+        prediction: Native payload supported by ``select_predictions``.
+
+    Raises:
+        ContractError: If the input is malformed or unsupported.
+    """
+
+    def __init__(self, prediction: Any) -> None:
+        self._count = validated_row_count(prediction)
+        self._prediction = prediction
+        self._positions: Dict[torch.device, torch.Tensor] = {}
+
+    def __getitem__(self, row: int) -> Any:
+        if not 0 <= row < self._count:
+            raise IndexError(row)
+
+        selection = _RowView(self._count, row, positions=self._positions)
+        selected = _take_prediction(self._prediction, selection)
+
+        return selected
+
+
 def select_predictions(
     prediction: Any,
     *,

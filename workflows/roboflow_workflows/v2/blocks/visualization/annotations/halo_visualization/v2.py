@@ -8,7 +8,7 @@ the older ``halo_visualization@v1`` is not ported. Per image::
     glow[union of masks] = 0                     # the glow stays outside objects
     gray    = cv2 BGR2GRAY of glow                # OpenCV's 15-bit fixed point
     alpha   = opacity * gray / max(gray)
-    output  = trunc(image * (1 - alpha) + glow * opacity)
+    output  = trunc(image * (1 - alpha) + glow * alpha)
 
 An image whose glow is all black (no rows, or ``max(gray) == 0``) is
 returned unchanged, as in V1. Pixels inside the masks never change.
@@ -23,13 +23,8 @@ the image's device::
     host    copy to CPU (waits for the device), cv2.blur, copy back
     device  clearing the masks, gray, blend
 
-Differences from V1:
-
-- V1 converts sums above 255 with NumPy's ``uint8`` cast, which wraps on
-  common platforms (357 becomes 101); this port saturates them at 255. Such
-  sums occur where a bright channel of the glow meets a bright image;
-- MPS has no float64 and blends in float32, so a pixel may be 1 level lower
-  or higher where the float64 sum is within float32 rounding of an integer.
+MPS has no float64 and blends in float32, so a pixel may be 1 level lower
+or higher where the float64 sum is within float32 rounding of an integer.
 
 Masks are dense full-image masks at ``mask_quality`` (``rows``); a mask view
 is materialized once.
@@ -308,7 +303,7 @@ def with_halo(
     # V1's float64 arithmetic, in V1's operation order; MPS lacks float64.
     dtype = torch.float32 if canvas.device.type == "mps" else torch.float64
     alpha = (opacity * gray.to(dtype)) / peak.clamp(min=1).to(dtype)
-    mixed = canvas.to(dtype) * (1 - alpha) + glow.to(dtype) * opacity
+    mixed = canvas.to(dtype) * (1 - alpha) + glow.to(dtype) * alpha
     blended = mixed.clamp(max=255).to(torch.uint8)
     halo = torch.where(peak > 0, blended, canvas).contiguous()
 

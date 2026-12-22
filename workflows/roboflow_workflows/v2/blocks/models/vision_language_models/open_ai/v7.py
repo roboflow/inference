@@ -4,11 +4,11 @@ Canonical type: ``roboflow_core/open_ai@v7``.
 """
 
 from functools import partial
-from typing import Annotated, Any, Dict, List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional
 import uuid
 import httpx
 from openai import DefaultHttpxClient, OpenAI
-from pydantic import Field, StrictFloat, StrictInt, StrictStr, model_validator
+from pydantic import Field, StrictInt, StrictStr, model_validator
 from roboflow_workflows.v2.blocks.models.vision_language_models._shared.openai import (
     DEFAULT_MODEL,
     DETECTION_TASK,
@@ -24,6 +24,8 @@ from roboflow_workflows.v2.blocks.models.vision_language_models._shared.openai i
     responses_options,
 )
 from roboflow_workflows.v2.blocks.models.vision_language_models.chat import (
+    OptionalTemperature,
+    DIRECT_TIMEOUT_SECONDS,
     DEFAULT_MANAGED_KEY,
     REASONING_EFFORT_OPTIONS,
     TASK_METADATA,
@@ -50,7 +52,6 @@ from roboflow_workflows.v2.blocks.platform import (
 from roboflow_workflows.v2.data.batch import Batch
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
 from roboflow_workflows.v2.data.kinds import (
-    FLOAT_KIND,
     LIST_OF_VALUES_KIND,
     STRING_KIND,
 )
@@ -74,6 +75,8 @@ PROVIDER = "OpenAI"
 OPENAI_API_URL = "https://api.openai.com/v1"
 
 OPENAI_PROXY_ENDPOINT = "apiproxy/openai/v2"
+
+SERVICE_TIERS = ("auto", "default", "flex", "priority", "ultrafast")
 
 OPENAI_TASKS = (
     "unconstrained",
@@ -222,6 +225,13 @@ class OpenAIBlock(Block):
             ),
             examples=["low"],
         )
+        service_tier: Optional[Literal[SERVICE_TIERS]] | Ref(
+            STRING_KIND, allow_none=True
+        ) = Field(
+            default=None,
+            description="Processing tier requested from OpenAI. Leave unset for the provider default.",
+            examples=["flex", "$inputs.service_tier"],
+        )
         image_detail: Literal["auto", "high", "low"] | Ref(STRING_KIND) = Field(
             default="auto",
             description="Image detail OpenAI processes; detection uploads ignore it, as in V1.",
@@ -233,9 +243,7 @@ class OpenAIBlock(Block):
             description="Most output tokens; None keeps OpenAI's limit.",
             examples=[2048],
         )
-        temperature: Optional[Annotated[StrictFloat, Field(ge=0.0, le=2.0)]] | Ref(
-            FLOAT_KIND, allow_none=True
-        ) = Field(
+        temperature: OptionalTemperature = Field(
             default=None,
             description="Sampling temperature; None keeps OpenAI's default.",
             examples=[0.2],
@@ -284,7 +292,13 @@ class OpenAIBlock(Block):
         self._platform_client = platform_client
         self._roboflow_api_key = api_key
         self._base_url = openai_base_url
+        self._owns_http_client = openai_http_client is None
         self._http_client = openai_http_client or DefaultHttpxClient()
+
+    def close(self) -> None:
+        """Release only the HTTP client created by this block."""
+        if self._owns_http_client:
+            self._http_client.close()
 
     @classmethod
     def describe_outputs(cls, params: BlockParams) -> Dict[str, Output]:
@@ -338,6 +352,7 @@ class OpenAIBlock(Block):
         max_tokens: Optional[int],
         temperature: Optional[float],
         max_concurrent_requests: Optional[int],
+        service_tier: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """Send one request per image and decode each answer.
 
@@ -351,6 +366,7 @@ class OpenAIBlock(Block):
             api_key: OpenAI key, secret or managed ``rf_key:`` reference.
             model_version: Model, ``None`` for the task's default.
             reasoning_effort: Reasoning level or ``None``.
+            service_tier: Optional OpenAI processing tier.
             image_detail: ``auto``, ``high`` or ``low``.
             max_tokens: Output token limit or ``None``.
             temperature: Sampling temperature or ``None``.
@@ -366,9 +382,8 @@ class OpenAIBlock(Block):
             SecretUnavailableError: When a key was read back from a recording.
             ChatRequestError: When a request fails; nothing is decoded.
         """
-        if temperature is not None and not 0.0 <= temperature <= 2.0:
-            raise ValueError("temperature must be between 0 and 2.")
-
+        if service_tier is not None and service_tier not in SERVICE_TIERS:
+            raise ValueError(f"service_tier must be one of {SERVICE_TIERS}.")
         model = default_model(model_version, task_type=task_type)
         labels = resolved_labels(classes, output_classes)
         keys = reveal_keys(api_key, roboflow_api_key=self._roboflow_api_key)
@@ -400,6 +415,8 @@ class OpenAIBlock(Block):
             max_tokens=max_tokens,
             temperature=temperature,
         )
+        if service_tier is not None:
+            options["service_tier"] = service_tier
         calls = [
             partial(self._ask, keys, {**request.payload, **options})
             for request in requests
@@ -455,6 +472,8 @@ class OpenAIBlock(Block):
             client = OpenAI(
                 api_key=keys.provider_key,
                 base_url=self._base_url,
+                timeout=DIRECT_TIMEOUT_SECONDS,
+                max_retries=0,
                 http_client=self._http_client,
             )
             data = client.responses.create(**payload).to_dict()

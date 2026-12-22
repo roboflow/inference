@@ -29,6 +29,7 @@ import importlib
 import inspect
 import threading
 import uuid
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
@@ -568,5 +569,6 @@ class _Release:
     def __call__(self) -> None:
         with self._lock:
             steps, self._steps = self._steps, []
-        for step in reversed(steps):
-            step()
+        with ExitStack() as cleanup:
+            for step in steps:
+                cleanup.callback(step)

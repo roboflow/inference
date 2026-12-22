@@ -489,7 +489,7 @@ PHASED_BLOCKS = {
         {"model_id": "m"},
         ("m", None, "best"),
     ),
-    "classification": (ClassificationBlock, {"model_id": "m"}, ("m", None)),
+    "classification": (ClassificationBlock, {"model_id": "m"}, ("m", None, "default")),
     "multi_label": (
         MultiLabelClassificationBlock,
         {"model_id": "m"},
@@ -499,6 +499,8 @@ PHASED_BLOCKS = {
     "easy_ocr": (EasyOCRBlock, {"language": "English"}, ("English", None)),
     "depth": (DepthEstimationBlock, {"model_id": "m"}, ("m", None)),
 }
+# Params a block's result phase reads besides raw_output, network_input, image.
+RESULT_ARGUMENTS = {"classification": ("default",)}
 
 
 @pytest.mark.parametrize("name", PHASED_BLOCKS)
@@ -514,7 +516,9 @@ def test_an_empty_batch_loads_no_model_and_runs_no_phase_work(name) -> None:
         # The same phases called one by one, as a pipelined run does.
         network_input = block.network_input(empty, *phase_arguments)
         raw_output = block.raw_output(network_input)
-        phased = block.result(raw_output, network_input, empty)
+        phased = block.result(
+            raw_output, network_input, empty, *RESULT_ARGUMENTS.get(name, ())
+        )
 
     assert results == phased == []
     assert network_input is None
@@ -556,10 +560,12 @@ def test_overlapping_classifier_calls_keep_their_own_model_without_metadata() ->
     early = Batch([_image(BRIGHT, "early")])
     late = Batch([_image(DARK, "late-0"), _image(MID, "late-1")])
 
-    early_input = block.network_input(early, "cls-1", None)
-    late_input = block.network_input(late, "cls-2", None)
-    late_results = block.result(block.raw_output(late_input), late_input, late)
-    early_results = block.result(block.raw_output(early_input), early_input, early)
+    early_input = block.network_input(early, "cls-1", None, "default")
+    late_input = block.network_input(late, "cls-2", None, 0.2)
+    late_results = block.result(block.raw_output(late_input), late_input, late, 0.2)
+    early_results = block.result(
+        block.raw_output(early_input), early_input, early, "default"
+    )
 
     # Classifiers' pre_process returns no metadata; none is invented.
     assert early_input.metadata is None and late_input.metadata is None
@@ -599,24 +605,52 @@ def test_single_label_batch_is_split_into_one_image_predictions() -> None:
 
     predictions = _predictions(results)
     assert model.batch_sizes == [3]
-    assert model.received == [{}]  # no confidence: top-1 does not depend on it
+    assert model.received == [{}]  # the threshold is applied at serialization
     assert [p.class_id.tolist() for p in predictions] == [[2], [0], [1]]
     assert all(p.confidence.shape == (1, len(CLASS_NAMES)) for p in predictions)
     for prediction, image_id in zip(predictions, ["a", "b", "c"]):
         metadata = prediction.images_metadata[0]
         assert metadata["class_names"] == dict(enumerate(CLASS_NAMES))
         assert metadata["prediction_type"] == "classification"
+        # V1 parity: "default" confidence is 0.5 (blocks-models-local-3).
+        assert metadata["classification_confidence_threshold"] == 0.5
         assert frame_of(prediction).image_id == image_id
         assert ROW_RECORD_KEY not in metadata
         assert classification_parent(prediction) is None
         CLASSIFICATION_PREDICTION_KIND.validate(prediction)
 
 
-def test_single_label_rejects_a_confidence_option() -> None:
-    with pytest.raises(TypeError):
-        ClassificationBlock(models={"cls": Classifier()}).run(
-            image=Batch([_image(MID, "a")]), model_id="cls", confidence=0.5
+@pytest.mark.parametrize("confidence, expected", [(0.0, 0.0), (0.8, 0.8)])
+def test_single_label_records_a_numeric_confidence_threshold(
+    confidence, expected
+) -> None:
+    model = Classifier()
+    block = ClassificationBlock(models={"cls": model})
+
+    (result,) = block.run(
+        image=Batch([_image(MID, "a")]), model_id="cls", confidence=confidence
+    )
+
+    metadata = result["predictions"].images_metadata[0]
+    assert metadata["classification_confidence_threshold"] == expected
+    assert model.received == [{}]
+
+
+@pytest.mark.parametrize("confidence", ["best", 1.5, -0.1])
+def test_single_label_rejects_an_invalid_confidence_before_loading(
+    confidence,
+) -> None:
+    loaded = []
+    block = ClassificationBlock(
+        models=ModelCache(lambda request: loaded.append(request))
+    )
+
+    with pytest.raises(PhaseFailure, match="confidence"):
+        block.run(
+            image=Batch([_image(MID, "a")]), model_id="cls", confidence=confidence
         )
+
+    assert loaded == []
 
 
 def test_a_crop_classification_carries_its_parent_row() -> None:

@@ -58,6 +58,7 @@ from roboflow_workflows.execution_engine.constants import (
     SCALING_RELATIVE_TO_PARENT_KEY,
     SCALING_RELATIVE_TO_ROOT_PARENT_KEY,
 )
+from roboflow_workflows.v2.data._raster_budget import check_mask_size
 from roboflow_workflows.v2.data.frames import (
     FRAME_RECORD_KEY,
     FrameRef,
@@ -774,6 +775,8 @@ def _masks_to_root(
     if mask is None:
         return None
 
+    count = len(mask.masks) if isinstance(mask, InstancesRLEMasks) else mask.shape[0]
+    check_mask_size(root.frame_size_hw, name="root frame", rows=count)
     local_height, local_width = _mask_canvas_hw(mask)
     root_height, root_width = root.frame_size_hw
     row_start, rows = _sample_source_indices(
@@ -802,8 +805,13 @@ def _masks_to_root(
         (mask.shape[0], root_height, root_width), dtype=mask.dtype, device=mask.device
     )
     if rows.size and columns.size:
-        window = mask[:, _as_index(rows, device=mask.device)]
-        window = window[:, :, _as_index(columns, device=mask.device)]
+        row_index = _as_index(rows, device=mask.device)
+        column_index = _as_index(columns, device=mask.device)
+        if isinstance(row_index, torch.Tensor) and isinstance(
+            column_index, torch.Tensor
+        ):
+            row_index = row_index[:, None]
+        window = mask[:, row_index, column_index]
         converted[
             :,
             row_start : row_start + rows.size,
@@ -860,7 +868,7 @@ def _rle_masks_to_root(
     # Explicit host boundary: RLE is host data, so only the local masks are
     # validated and decoded here. The root canvas is emitted as runs.
     local_masks = decode_rle_masks(masks)
-    windows = local_masks[:, rows][:, :, columns]
+    windows = local_masks[:, rows[:, None], columns]
     encoded = [
         _encode_window_on_canvas(
             window, origin_xy=window_origin_xy, canvas_size_hw=root_size_hw

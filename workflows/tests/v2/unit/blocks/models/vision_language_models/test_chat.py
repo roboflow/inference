@@ -273,3 +273,42 @@ def test_token_outputs_and_third_party_model() -> None:
         "provider": "openai",
         "resource": "openai_http_client",
     }
+
+
+def test_scrubbed_platform_error_preserves_only_type_for_http_status():
+    from roboflow_workflows.prototypes.platform_errors import (
+        RoboflowAPINotAuthorizedError,
+    )
+
+    keys = reveal_keys("rf_key:account", roboflow_api_key=ROBOFLOW_KEY)
+
+    def rejected():
+        raise RoboflowAPINotAuthorizedError(
+            f"Sensitive response containing {ROBOFLOW_KEY}"
+        )
+
+    with pytest.raises(ChatRequestError) as caught:
+        scrubbed_call(rejected, keys=keys, provider="Gemini")
+
+    assert caught.value.platform_error is RoboflowAPINotAuthorizedError
+    assert caught.value.__cause__ is caught.value.__context__ is None
+    assert "Sensitive" not in str(caught.value)
+    assert ROBOFLOW_KEY not in str(caught.value)
+
+
+def test_concurrent_calls_inherit_isolated_request_contexts():
+    import contextvars
+
+    request_id = contextvars.ContextVar("request_id")
+    request_id.set("parent")
+
+    def read():
+        value = request_id.get()
+        request_id.set("worker")
+        return value
+
+    assert run_concurrently([read, read], max_concurrent_requests=1) == [
+        "parent",
+        "parent",
+    ]
+    assert request_id.get() == "parent"

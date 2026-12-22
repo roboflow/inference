@@ -51,7 +51,9 @@ class PipelineOptions:
 
     Args:
         max_in_flight: Pulses (or passive submissions) executing at once; the
-            number of worker teams. At least 1.
+            number of worker teams. At least 1. An active source is also
+            limited by ``session.start(admission_bound=...)``, which defaults
+            to the larger of 2 and this value.
         overload: Default overload policy of every source of an active run.
         source_overload: Overload policy per source name, overriding
             ``overload``. Names are checked against the plan at ``start``.

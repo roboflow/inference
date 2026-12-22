@@ -746,16 +746,17 @@ class SegmentationView:
             masks_resolution_factor=masks_resolution_factor,
         )
         x, y, crop_w, crop_h = geometry.static_crop_xywh
-        scale = self._detections.xyxy.new_tensor(
-            [target_w / crop_w, target_h / crop_h] * 2, dtype=torch.float32
-        )
-        origin = scale.new_tensor([x, y] * 2)
-        offset = scale.new_tensor(
-            [round(x * target_w / crop_w), round(y * target_h / crop_h)] * 2
-        )
-        boxes = (self._detections.xyxy.float() - origin) * scale + offset
-        boxes[:, 0::2].clamp_(0, mask.shape[2])
-        boxes[:, 1::2].clamp_(0, mask.shape[1])
+        # Scalar kernel arguments avoid synchronizing host-to-device copies.
+        boxes = self._detections.xyxy.to(dtype=torch.float32, copy=True)
+        for axis, origin, target, crop in (
+            (0, x, target_w, crop_w),
+            (1, y, target_h, crop_h),
+        ):
+            coordinates = boxes[:, axis::2]
+            coordinates.sub_(origin).mul_(target / crop)
+            coordinates.add_(round(origin * target / crop)).clamp_(
+                0, mask.shape[2 - axis]
+            )
         if masks_resolution_factor == 1.0:
             boxes = boxes.round().int()
         object.__setattr__(self, "_materializations", self._materializations + 1)

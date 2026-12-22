@@ -294,7 +294,10 @@ def test_bounding_rect_of_a_valid_mask():
 
     (prediction,) = raw["predictions"][0]
     assert prediction.xyxy.tolist() == [[2.0, 2.0, 5.0, 5.0]]
-    assert prediction.bboxes_metadata[0]["rect"] == [[2, 2], [5, 2], [5, 5], [2, 5]]
+    # OpenCV may start at any corner. Preserve the cyclic winding check.
+    rect = prediction.bboxes_metadata[0]["rect"]
+    start = rect.index([2, 2])
+    assert rect[start:] + rect[:start] == [[2, 2], [5, 2], [5, 5], [2, 5]]
 
 
 @pytest.mark.parametrize("case", sorted(MALFORMED))

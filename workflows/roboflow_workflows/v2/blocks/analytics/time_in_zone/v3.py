@@ -25,7 +25,7 @@ masks (a segmentation view stays lazy) and row identity are unchanged.
 in a zone). It and ``triggering_anchor`` may change per frame: entries are
 kept per track, not per polygon or anchor, and each call tests the current
 anchor. Polygon masks are cached, the ``ZONE_CACHE_SIZE`` most recently
-added shared by all sources.
+added shared by all sources, within a total budget of 64 Mi pixels.
 
 State: each source, created on its first call (empty prediction included),
 remembers the entry time of at most ``MAX_TRACKS_PER_SOURCE`` tracks. A
@@ -81,6 +81,7 @@ from roboflow_workflows.v2.blocks.query.detections import (
     replace_boxes,
     select_rows,
 )
+from roboflow_workflows.v2.data._raster_budget import MAX_IMAGE_PIXELS
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
 from roboflow_workflows.v2.data.kinds import (
@@ -361,8 +362,10 @@ class TimeInZoneBlock(Block):
         if mask is None:
             mask = zones.polygon_mask(polygon)
             self._masks[polygon] = mask
-            if len(self._masks) > ZONE_CACHE_SIZE:
-                self._masks.popitem(last=False)
+            pixels = sum(item.numel() for item in self._masks.values())
+            while len(self._masks) > ZONE_CACHE_SIZE or pixels > MAX_IMAGE_PIXELS:
+                _, oldest = self._masks.popitem(last=False)
+                pixels -= oldest.numel()
 
         return mask
 

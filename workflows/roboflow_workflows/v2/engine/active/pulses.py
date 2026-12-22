@@ -312,7 +312,7 @@ class DomainProgress:
 
 
 def attributed(
-    raised: Exception,
+    raised: BaseException,
     *,
     stage: ActiveRunStage,
     source: Optional[str] = None,
@@ -353,7 +353,7 @@ def close_operator(slot: OperatorSlot) -> Optional[ActiveRunError]:
     slot.close_attempted = True
     try:
         slot.instance.close()
-    except Exception as error:
+    except BaseException as error:
         failure = ActiveRunError(
             f"close raised {type(error).__name__}: {error}",
             stage="operator",
@@ -682,7 +682,7 @@ class PulseExecutor:
                     outcome = _CANCELLED
             except RunAborted:
                 outcome = _CANCELLED
-            except Exception as raised:
+            except BaseException as raised:
                 error = attributed(raised, stage=stage, **self._where(key))
                 self._fail(error)
                 outcome = _Outcome(completed=False, error=error)
@@ -705,7 +705,7 @@ class PulseExecutor:
             self.observer.on_pulse_finished(
                 run_id=key.run_id, source=key.source, pulse=key, error=error
             )
-        except Exception as raised:
+        except BaseException as raised:
             self._fail(attributed(raised, stage="observer", **self._where(key)))
 
     def _feed_operators(self, run: RunState) -> _Outcome:
@@ -760,7 +760,7 @@ class PulseExecutor:
                 raise ContractError(
                     f"{method}() must return a list of OperatorPulse, got {returned!r}"
                 )
-        except Exception as error:
+        except BaseException as error:
             fed = ""
             where: Dict[str, Any] = {}
             if fed_by is not None and fed_by.source in self._sources:
@@ -889,7 +889,7 @@ class PulseExecutor:
                 slot.error = slot.error or close_error
             try:
                 self.observer.on_operator_finished(operator=slot.name, error=slot.error)
-            except Exception as raised:
+            except BaseException as raised:
                 self._fail(attributed(raised, stage="observer", operator=slot.name))
 
     # Route and delivery -----------------------------------------------------
@@ -1003,7 +1003,7 @@ class PulseExecutor:
                 pulse=run.pulse,
                 reason=reason,
             )
-        except Exception as error:
+        except BaseException as error:
             raise ActiveRunError(
                 f"on_group_omitted raised {type(error).__name__}: {error}",
                 stage="observer",
@@ -1053,7 +1053,7 @@ class PulseExecutor:
                     source=run.pulse.source,
                     pulse=run.pulse,
                 )
-            except Exception as error:
+            except BaseException as error:
                 raise ActiveRunError(
                     f"on_group_delivered raised {type(error).__name__}: {error}",
                     stage="observer",
@@ -1073,7 +1073,7 @@ class PulseExecutor:
         self.coordination.checkpoint()
         try:
             item.recorder(result)
-        except Exception as error:
+        except BaseException as error:
             raise ActiveRunError(
                 f"recording raised {type(error).__name__}: {error}",
                 stage="recording",
@@ -1090,7 +1090,9 @@ class PulseExecutor:
             called_ns = time.monotonic_ns()
             try:
                 returned = item.handler(result)
-            except Exception as error:
+            except RunAborted:
+                raise
+            except BaseException as error:
                 raise ActiveRunError(
                     f"handler raised {type(error).__name__}: {error}",
                     stage="handler",

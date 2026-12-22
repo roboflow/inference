@@ -14,8 +14,8 @@ Boxes are rounded to whole pixels first, as in V1. Per call::
     gap_cm   = gap_px / ratio
 
 The reference object is the first row of ``reference_object_class_name``.
-Boxes touching on the axis count as overlapping when the other axis overlaps
-too, so they measure 0. Pixels are pixels of the image the prediction
+Boxes touching on the measured axis have zero gap, regardless of the other
+axis. Pixels are pixels of the image the prediction
 describes: a crop keeps the scale of its source, a resized image does not.
 A ratio calibrated on one resolution does not hold on another.
 
@@ -213,9 +213,8 @@ class DistanceMeasurementBlock(Block):
                 f"'{object_2_class_name}' not found in predictions."
             )
 
-        if _boxes_overlap(box_1, box_2) or not _has_axis_gap(
-            box_1, box_2, axis=reference_axis
-        ):
+        distance_pixel = _gap_pixels(box_1, box_2, axis=reference_axis)
+        if distance_pixel == 0:
             return {"distance_cm": 0.0, "distance_pixel": 0}
 
         if calibration_method == "reference object":
@@ -232,7 +231,6 @@ class DistanceMeasurementBlock(Block):
                 f"got {pixel_ratio!r}."
             )
 
-        distance_pixel = _gap_pixels(box_1, box_2, axis=reference_axis)
         result = {
             "distance_cm": distance_pixel / pixels_per_cm,
             "distance_pixel": distance_pixel,
@@ -305,26 +303,9 @@ def _reference_pixels_per_cm(
 
     return pixels_per_cm
 
-def _boxes_overlap(box_1: Box, box_2: Box) -> bool:
-    # Inclusive: touching edges overlap.
-    x1_min, y1_min, x1_max, y1_max = box_1
-    x2_min, y2_min, x2_max, y2_max = box_2
-    apart_on_x = x1_max < x2_min or x2_max < x1_min
-    apart_on_y = y1_max < y2_min or y2_max < y1_min
-
-    return not (apart_on_x or apart_on_y)
-
-def _has_axis_gap(box_1: Box, box_2: Box, *, axis: Axis) -> bool:
-    low, high = (0, 2) if axis == "horizontal" else (1, 3)
-    intervals_overlap = box_1[low] < box_2[high] and box_1[high] > box_2[low]
-
-    return not intervals_overlap
 
 def _gap_pixels(box_1: Box, box_2: Box, *, axis: Axis) -> int:
     low, high = (0, 2) if axis == "horizontal" else (1, 3)
-    if box_2[low] > box_1[high]:
-        return abs(box_2[low] - box_1[high])
-
-    gap = abs(box_1[low] - box_2[high])
+    gap = max(0, box_1[low] - box_2[high], box_2[low] - box_1[high])
 
     return gap

@@ -8,15 +8,10 @@ Odd and even ``kernel_size`` values are exact: the block blurs with
 pixel sets ``max(gray)``, so any blur rounding difference would change the
 image by up to ~160 levels. Dim cases assert that their masks are not empty,
 except the explicit empty-mask case.
-
-One deliberate difference: sums above 255 saturate, where V1's ``uint8``
-cast wraps them. That case is checked against ``_saturating_v1_halo``, V1's
-formula recomputed here with OpenCV and NumPy and a clip before the cast.
 """
 
 from typing import Tuple
 
-import cv2
 import numpy as np
 import pytest
 import torch
@@ -48,7 +43,7 @@ from tests.v2.unit.blocks.visualization.annotations.support import (
 )
 
 # Two disjoint squares: a blue glow (low gray) beside a white one (high gray)
-# on a bright image drives V1's sum above 255.
+# on a bright image exercises spatially varying alpha.
 SQUARES = ((6.0, 10.0, 22.0, 26.0, 0, 0.9), (38.0, 10.0, 54.0, 26.0, 1, 0.8))
 BLUE_AND_WHITE = {
     "color_palette": "CUSTOM",
@@ -90,25 +85,6 @@ def _squares(image: ImageData) -> InstanceDetections:
     )
 
     return predictions
-
-
-def _saturating_v1_halo(
-    pixels: np.ndarray, masks: np.ndarray, colors_rgb, *, opacity: float, kernel: int
-) -> Tuple[np.ndarray, np.ndarray]:
-    # sv.HaloAnnotator on disjoint masks (paint order is irrelevant), in BGR.
-    # Returns the clipped result and the unclipped float sums.
-    scene_bgr = pixels[:, :, ::-1].astype(np.float64)
-    colored = np.zeros(pixels.shape, dtype=np.uint8)
-    for mask, (red, green, blue) in zip(masks, colors_rgb):
-        colored[mask] = (blue, green, red)
-    colored = cv2.blur(colored, (kernel, kernel))
-    colored[masks.any(axis=0)] = 0
-    gray = cv2.cvtColor(colored, cv2.COLOR_BGR2GRAY)
-    alpha = (opacity * gray / gray.max())[:, :, np.newaxis]
-    sums = scene_bgr * (1 - alpha) + colored * opacity
-    clipped = np.clip(sums, 0, 255).astype(np.uint8)[:, :, ::-1]
-
-    return clipped, sums[:, :, ::-1]
 
 
 def _halo_and_v1(opacity: float, kernel_size: int) -> Tuple[np.ndarray, np.ndarray]:
@@ -345,7 +321,7 @@ def test_track_colors_equal_v1() -> None:
     _assert_same_pixels(pixels_of(drawn), expected)
 
 
-def test_sums_above_255_saturate_where_v1_wraps() -> None:
+def test_bright_image_with_mixed_glow_intensities_matches_v1() -> None:
     pixels = np.full((HEIGHT, WIDTH, 3), 240, dtype=np.uint8)
     image = image_of(pixels)
     style = dict(opacity=0.8, kernel_size=9)
@@ -367,19 +343,7 @@ def test_sums_above_255_saturate_where_v1_wraps() -> None:
         **style,
         **{**V1_COLOR_DEFAULTS, **BLUE_AND_WHITE},
     )
-    saturated, sums = _saturating_v1_halo(
-        pixels,
-        _square_masks(),
-        [(0, 0, 255), (255, 255, 255)],
-        opacity=0.8,
-        kernel=9,
-    )
-    overflow = sums >= 256
-    assert overflow.any(), "the case must overflow"
-    _assert_same_pixels(drawn, saturated)
-    assert (drawn[overflow] == 255).all()
-    assert (drawn[~overflow] == v1[~overflow]).all(), "V1 pixels below 256 kept"
-    assert (v1[overflow] < 255).all(), "V1 wraps these sums"
+    _assert_same_pixels(drawn, v1)
 
 
 def test_pixels_inside_the_masks_never_change() -> None:

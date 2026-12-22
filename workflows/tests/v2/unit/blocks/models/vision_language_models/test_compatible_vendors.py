@@ -34,7 +34,6 @@ from roboflow_workflows.v2.data.predictions import (
     CLASSIFICATION_PREDICTION_KIND,
     OBJECT_DETECTION_PREDICTION_KIND,
 )
-from roboflow_workflows.v2.data.secrets import Secret, SecretUnavailableError
 from roboflow_workflows.v2.engine.declaration import spec_of
 from tests.v2.support.language.fake_chat import (
     FakeChatServer,
@@ -653,3 +652,20 @@ def test_xai_managed_key_ignores_ambient_key_without_sdk(monkeypatch) -> None:
 def test_only_active_compatible_vendor_blocks_are_discoverable() -> None:
     assert _v2_family_0.BLOCKS == (GoogleGemmaBlock, SpaceXAIBlock)
     assert all("qwen3_" not in block.type for block in _v2_family_0.BLOCKS)
+
+
+def test_xai_server_errors_are_not_retried_without_reasoning():
+    server = FakeChatServer(
+        lambda path, request: (503, error_body("unsupported reasoning"))
+    )
+
+    with pytest.raises(ChatRequestError):
+        _run(
+            SpaceXAIBlock,
+            _xai(server),
+            [_image()],
+            api_key=XAI_KEY,
+            task_type="ocr",
+            reasoning_effort="low",
+        )
+    assert len(server.requests) == 1

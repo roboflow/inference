@@ -335,6 +335,8 @@ ActiveRunStage = Literal[
     "operator",
     "close",
     "recording",
+    "engine",
+    "finalize",
 ]
 
 
@@ -353,8 +355,9 @@ class ActiveRunError(WorkflowExecutionError):
             emission violating the source's declaration), ``step``,
             ``handler``, ``observer`` (a session observer callback raised),
             ``operator`` (an operator rejected its arrivals, exceeded a bound
-            or failed to finish or close), ``close`` or ``recording`` (the
-            engine could not record a group or finalize its recording).
+            or failed to finish or close), ``close``, ``recording`` (the
+            engine could not record a group or finalize its recording),
+            ``engine`` (driver defect) or ``finalize`` (resource release).
         source: Declared name of the source involved, when any.
         pulse: Sequence number of the pulse involved, when any: a pulse of
             ``source`` when it is set, otherwise of ``operator``.

@@ -1,10 +1,9 @@
 """``roboflow_core/identify_changes@v1``: V1 statistics per source, bounded and checked.
 
 Calls run inside a hand-built execution context whose scope answers the
-call's source, as the engine's does. ``V1_CAMERA_A`` was recorded by running
-V1 ``identify_changes/v1_tensor.py`` on ``camera(0.0, 9, 14)`` in float32
-(threshold 0.2, warmup 3, smoothing 0.1, window 4); the recorder lives in the
-harness task ``ecosystem-e4-embedding-sampling/v1_trace``.
+call's source, as the engine's does. Recorded V1 flags pin the decisions.
+Numeric expectations come from V1 tensor operations on the current CPU because
+float32 reductions can round differently across architectures.
 """
 
 import math
@@ -13,6 +12,9 @@ from typing import Any, Dict, List, Optional
 import pytest
 import torch
 from pydantic import ValidationError
+from roboflow_workflows.core_steps.sampling.identify_changes.v1_tensor import (
+    IdentifyChangesBlockV1,
+)
 from roboflow_workflows.v2.blocks.sampling import (
     IdentifyChangesBlock,
     SamplingCapacityError,
@@ -54,143 +56,12 @@ def camera(phase: float, shift_at: int, steps: int) -> List[List[float]]:
 A = camera(0.0, 9, 14)
 B = camera(2.0, 6, 10)
 
-# (is_outlier, warming_up, percentile, z_score, average, std) per call.
-# fmt: off
-V1_CAMERA_A = {
-    EMA: [
-        (False, True, 0.5, 0.0,
-         [0.967595935, 0.19351919, 0.154815346, 0.0483797975],
-         [0.0, 0.0, 0.0, 0.0]),
-        (False, True, 0.5, 0.0,
-         [0.966335893, 0.200811654, 0.151462257, 0.0483167954],
-         [0.00358597329, 0.0207547415, 0.00954304449, 0.000179298906]),
-        (False, True, 0.999217298871, -3.16227766017,
-         [0.96780163, 0.198388353, 0.142692491, 0.048390083],
-         [0.00538289314, 0.0208626203, 0.0265504122, 0.000269144977]),
-        (True, False, 0.999057853856, -3.10788836663,
-         [0.970033407, 0.191025019, 0.132482737, 0.0485016704],
-         [0.00815011468, 0.0288252365, 0.0384547673, 0.000407505722]),
-        (False, False, 0.149371460106, 1.03913292486,
-         [0.9698475, 0.19515869, 0.127173483, 0.0484923758],
-         [0.00774995703, 0.0297693182, 0.0394869, 0.000387497828]),
-        (False, False, 0.11207926459, 1.21554438987,
-         [0.968529403, 0.200898811, 0.128136456, 0.0484264679],
-         [0.00825403724, 0.0326263346, 0.0375606865, 0.000412701454]),
-        (False, False, 0.194180085309, 0.862595017775,
-         [0.969364882, 0.19487606, 0.130659893, 0.0484682433],
-         [0.00818355475, 0.0353814214, 0.0363497362, 0.000409177504]),
-        (False, False, 0.113777804982, 1.20667946606,
-         [0.970619559, 0.190215319, 0.128296733, 0.0485309772],
-         [0.00854546297, 0.0360917225, 0.035134133, 0.000427273131]),
-        (True, False, 0.917148729834, -1.38614529983,
-         [0.969895899, 0.197108775, 0.120380312, 0.0484947935],
-         [0.00836445577, 0.0394621715, 0.0402317196, 0.000418222626]),
-        (True, False, 0.999217053267, -3.16218630463,
-         [0.885387838, 0.271955192, 0.131697923, 0.0247338545],
-         [0.240644917, 0.216281325, 0.0499424562, 0.0676259771]),
-        (True, False, 0.985127958211, -2.1734816747,
-         [0.799012184, 0.338809729, 0.146743149, 0.00345045328],
-         [0.335486263, 0.27982682, 0.0638618171, 0.0882332623]),
-        (True, False, 0.909153523913, -1.33556054885,
-         [0.727235973, 0.397258133, 0.164753437, -0.015360469],
-         [0.378187448, 0.313279599, 0.0793593004, 0.099361904]),
-        (False, False, 0.753986812983, -0.687089430944,
-         [0.670988679, 0.449067503, 0.180132329, -0.0321314558],
-         [0.392873466, 0.331770688, 0.0870852694, 0.105658717]),
-        (False, False, 0.729011583959, -0.609826368769,
-         [0.612441361, 0.498133868, 0.189371303, -0.047712937],
-         [0.40826422, 0.344333351, 0.0866998509, 0.109608062]),
-    ],
-    SMA: [
-        (False, True, 0.5, 0.0,
-         [0.967595935, 0.19351919, 0.154815346, 0.0483797975],
-         [0.0, 0.0, 0.0, 0.0]),
-        (False, True, 0.5, 0.0,
-         [0.961295962, 0.229981542, 0.13804993, 0.0480647981],
-         [0.00890944339, 0.0515655689, 0.0237098932, 0.000445472426]),
-        (False, True, 0.875893460505, -1.15470053838,
-         [0.967861772, 0.212180629, 0.113288142, 0.0483930893],
-         [0.0130007165, 0.0477506109, 0.0460490771, 0.00065003708]),
-        (True, False, 0.922630475523, -1.42299001797,
-         [0.973426282, 0.190324247, 0.0951148346, 0.0486713126],
-         [0.0153796682, 0.0585737675, 0.0522948839, 0.000768984028]),
-        (True, False, 0.0936722675075, 1.31847545902,
-         [0.972375929, 0.198731765, 0.0919699296, 0.0486187935],
-         [0.0135246813, 0.0540980287, 0.0458314121, 0.000676234253]),
-        (False, False, 0.305554110404, 0.508492181502,
-         [0.969757676, 0.207703114, 0.0994421542, 0.0484878793],
-         [0.0136918267, 0.0531430915, 0.0448934212, 0.000684590545]),
-        (False, False, 0.535400672178, -0.0888531015017,
-         [0.970775783, 0.198127151, 0.107146256, 0.0485387854],
-         [0.0127858343, 0.0547301024, 0.04577104, 0.000639291422]),
-        (False, False, 0.135145202506, 1.1023940319,
-         [0.97216779, 0.191894844, 0.107131518, 0.048608385],
-         [0.0124749718, 0.0536489114, 0.0423757695, 0.000623748871]),
-        (False, False, 0.641746156212, -0.363130117354,
-         [0.971191704, 0.199367642, 0.100687191, 0.04855958],
-         [0.0120310588, 0.0549637564, 0.0441022366, 0.000601552718]),
-        (True, False, 0.997786172504, -2.84596867703,
-         [0.886554122, 0.273988158, 0.113974124, 0.0247921646],
-         [0.26788789, 0.241593808, 0.0591127798, 0.0751613081]),
-        (True, False, 0.978381322757, -2.02140986365,
-         [0.807924807, 0.334580213, 0.129262865, 0.00543831848],
-         [0.364137083, 0.304821551, 0.0756048188, 0.0959405228]),
-        (True, False, 0.903918455877, -1.30420678169,
-         [0.747368574, 0.383639693, 0.145728126, -0.0104031041],
-         [0.405643135, 0.336676747, 0.0919222608, 0.10667339]),
-        (False, False, 0.774437874605, -0.753542053004,
-         [0.702552795, 0.424540639, 0.159021527, -0.023685202],
-         [0.420647204, 0.354475409, 0.100214027, 0.112802163]),
-        (False, False, 0.76897541268, -0.735476782819,
-         [0.658478737, 0.46133998, 0.167128712, -0.0354181379],
-         [0.436495513, 0.367349833, 0.100947984, 0.116930738]),
-    ],
-    SLIDING_WINDOW: [
-        (False, True, 0.5, 0.0,
-         [0.967595935, 0.19351919, 0.154815346, 0.0483797975],
-         [0.0, 0.0, 0.0, 0.0]),
-        (False, True, 0.5, 0.0,
-         [0.954996049, 0.266443908, 0.1212845, 0.0477498025],
-         [0.0, 0.0, 0.0, 0.0]),
-        (False, True, 0.5, 0.0,
-         [0.96799469, 0.221511364, 0.092524536, 0.048399739],
-         [0.0129986703, 0.0449325442, 0.0287599638, 0.000649934635]),
-        (False, False, 0.841344746069, -1.0,
-         [0.975369751, 0.189259276, 0.0752146617, 0.0487684906],
-         [0.0148803834, 0.058535032, 0.0339217819, 0.000744019169]),
-        (True, False, 0.0788328413812, 1.41296613119,
-         [0.973570943, 0.200034916, 0.0762585774, 0.0486785471],
-         [0.0132580791, 0.0540194958, 0.029432714, 0.000662903883]),
-        (False, False, 0.356479518, 0.367884932111,
-         [0.973988473, 0.1965639, 0.0801382661, 0.0486994237],
-         [0.0126802195, 0.0499323271, 0.0355079435, 0.000634010648]),
-        (False, False, 0.611132544106, -0.282272054697,
-         [0.972961187, 0.187587053, 0.102539837, 0.0486480594],
-         [0.0122295609, 0.0556219108, 0.0450856127, 0.000611477473]),
-        (False, False, 0.152907686605, 1.02404213615,
-         [0.970909238, 0.193465441, 0.11914821, 0.0485454611],
-         [0.0095799407, 0.0495859049, 0.0283305123, 0.000478996953]),
-        (False, False, 0.821981031593, -0.922941030547,
-         [0.969711423, 0.20016247, 0.111583754, 0.0484855697],
-         [0.0101307156, 0.0558058694, 0.039696008, 0.000506535755]),
-        (True, False, 0.958365709137, -1.73202797471,
-         [0.761748731, 0.373415709, 0.135772064, -0.0107514001],
-         [0.367795914, 0.333647102, 0.0674613193, 0.10297858]),
-        (False, False, 0.771047042662, -0.742299467022,
-         [0.52293551, 0.573373079, 0.167966902, -0.0699874908],
-         [0.451236755, 0.371740937, 0.0937749147, 0.118620858]),
-        (False, False, 0.281256818661, 0.579111949924,
-         [0.297769994, 0.767129362, 0.222921312, -0.128426075],
-         [0.386033505, 0.293398231, 0.105622031, 0.10197068]),
-        (True, False, 0.0978496445633, 1.29390195506,
-         [0.0981150791, 0.931179821, 0.290273786, -0.186235964],
-         [0.0531250387, 0.012316185, 0.0368085802, 0.00246323645]),
-        (False, False, 0.189678549049, 0.879081480903,
-         [0.0882900655, 0.929719448, 0.300015211, -0.185943887],
-         [0.0508644879, 0.0107725598, 0.023120217, 0.00215451187]),
-    ],
+# Zero-based outlier calls in the recorded V1 camera A trace.
+V1_OUTLIER_CALLS = {
+    EMA: {3, 8, 9, 10, 11},
+    SMA: {3, 4, 9, 10, 11},
+    SLIDING_WINDOW: {4, 9, 12},
 }
-# fmt: on
 
 
 class _Scope:
@@ -252,33 +123,29 @@ def _scalars(result: Dict[str, Any]) -> tuple:
 
 
 # ------------------------------------------------------------------ V1 trace
-def test_the_trace_flags_the_scene_shift():
-    flags = [row[0] for row in V1_CAMERA_A[EMA]]
-
-    assert flags[9:11] == [True, True]
-    assert not any(row[0] for row in V1_CAMERA_A[EMA][:3])
-
-
 @pytest.mark.parametrize("strategy", STRATEGIES)
 def test_matches_the_recorded_v1_trace(strategy):
     block = IdentifyChangesBlock()
+    reference = IdentifyChangesBlockV1()
 
-    for embedding, expected in zip(A, V1_CAMERA_A[strategy]):
-        result = _call(block, embedding, strategy=strategy)
-        is_outlier, warming_up, percentile, z_score, average, std = expected
-
-        assert (result["is_outlier"], result["warming_up"]) == (
-            is_outlier,
-            warming_up,
+    for index, embedding in enumerate(A):
+        expected = reference.run(
+            embedding=torch.tensor(embedding), strategy=strategy, **PARAMS
         )
-        assert result["percentile"] == pytest.approx(percentile, abs=1e-9)
-        assert result["z_score"] == pytest.approx(z_score, abs=1e-9)
+        result = _call(block, embedding, strategy=strategy)
+
+        assert result["is_outlier"] is (index in V1_OUTLIER_CALLS[strategy])
+        assert result["warming_up"] is (index < PARAMS["warmup"])
+        assert result["is_outlier"] == expected["is_outlier"]
+        assert result["warming_up"] == expected["warming_up"]
+        assert result["percentile"] == pytest.approx(expected["percentile"], abs=1e-9)
+        assert result["z_score"] == pytest.approx(expected["z_score"], abs=1e-9)
         assert type(result["z_score"]) is float
         assert result["average"].dtype == torch.float32
         torch.testing.assert_close(
-            result["average"], torch.tensor(average), atol=1e-7, rtol=0
+            result["average"], expected["average"], atol=0, rtol=0
         )
-        torch.testing.assert_close(result["std"], torch.tensor(std), atol=1e-7, rtol=0)
+        torch.testing.assert_close(result["std"], expected["std"], atol=0, rtol=0)
 
 
 def test_average_and_std_are_per_dimension_tensors_on_the_input_device():
@@ -389,7 +256,11 @@ def test_warmup_still_reports_the_percentile_as_v1_does():
     results = [_call(block, row, warmup=100) for row in A]
 
     assert all(r["warming_up"] and not r["is_outlier"] for r in results)
-    expected = [row[2] for row in V1_CAMERA_A[EMA]]
+    reference = IdentifyChangesBlockV1()
+    expected = [
+        reference.run(embedding=torch.tensor(row), strategy=EMA, **PARAMS)["percentile"]
+        for row in A
+    ]
     assert [r["percentile"] for r in results] == pytest.approx(expected, abs=1e-9)
 
 
@@ -475,20 +346,15 @@ def test_a_real_change_after_a_constant_scene_is_flagged(strategy):
     assert changed["percentile"] >= 1 - PARAMS["threshold_percentile"] / 2
 
 
-def test_the_cosine_is_clamped_to_one():
-    e = unit_vector(torch.randn(2, generator=torch.Generator().manual_seed(0)))
-    average = e.clone()
-    for _ in range(5):
-        average = 0.9 * average + 0.1 * e
-        raw = torch.dot(e, average) / torch.sqrt(
-            torch.dot(e, e) * torch.dot(average, average)
-        )
-        if raw.item() > 1:
-            break
-
-    # float32 rounding: this unclamped cosine is 1 + eps.
-    assert raw.item() == 1 + torch.finfo(torch.float32).eps
-    assert _cosine(e, average) == 1.0
+@pytest.mark.parametrize("sign", [1.0, -1.0])
+def test_the_cosine_is_clamped_to_one(sign, monkeypatch):
+    # Simulate the norm rounding one float below 1 on every CPU backend.
+    e = torch.ones(1, dtype=torch.float32)
+    average = sign * e
+    norm = torch.nextafter(torch.tensor(1.0), torch.tensor(0.0))
+    monkeypatch.setattr(torch, "sqrt", lambda value: norm)
+    assert abs((torch.dot(e, average) / norm).item()) > 1
+    assert _cosine(e, average) == sign
 
 
 def test_a_zero_vector_is_kept_as_a_new_zero_tensor():

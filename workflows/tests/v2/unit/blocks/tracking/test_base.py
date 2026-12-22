@@ -136,17 +136,19 @@ def test_fifo_cache_does_not_refresh_seen_ids_and_reports_positions():
 
 
 @pytest.mark.parametrize("fps", [None, 0, -1, float("nan"), float("inf"), True])
-def test_invalid_source_rate_creates_no_state(fps):
+def test_invalid_source_rate_defaults_to_30_once_per_source(fps, caplog):
     states = SourceTrackers(block_type="test")
-    with pytest.raises(ValueError, match="fps"):
+    rates = []
+    for _ in range(2):
         states.state_for(
             _image(fps=fps),
             max_sources=2,
             frame_rate=None,
             instances_cache_size=2,
-            create_tracker=lambda rate: object(),
+            create_tracker=rates.append,
         )
-    assert states == {}
+    assert rates == [30.0]
+    assert caplog.text.count("using 30 fps") == 1
 
 
 def test_source_capacity_mapping_first_frame_and_rate_override():

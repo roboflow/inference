@@ -9,12 +9,13 @@ Port of V1 ``roboflow_core/keypoint_visualization@v1``. Pixels equal V1::
 A keypoint at (0, 0) of its own image is not drawn, as in V1; models put
 keypoints below their threshold there. This is decided before keypoints of
 another frame are mapped into the image, so hidden points stay hidden. ``edges`` pairs are 1-based, the supervision skeleton
-convention V1 used; without ``edges`` the supervision skeleton for the
-keypoint count is used, and none is drawn when there is no such skeleton.
+convention V1 used. Without explicit edges, named non-COCO skeletons
+use vertices. Otherwise supervision selects the skeleton by keypoint count.
 
 Keypoint-only predictions ``(KeyPoints, None)`` are drawn like any other.
 Host boundary: one transfer of the keypoint coordinates; two when they are
-mapped from another frame (local and mapped).
+mapped from another frame (local and mapped). Named skeletons also read
+the object class IDs to choose a drawing mode.
 """
 
 from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple
@@ -22,6 +23,10 @@ import cv2
 import numpy as np
 import torch
 from pydantic import Field, StrictInt, model_validator
+from roboflow_workflows.core_steps.common.keypoints import (
+    KEYPOINT_PADDING_CLASS_NAME,
+    is_coco_skeleton,
+)
 from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.visualization.annotations.base import (
     annotated,
@@ -152,6 +157,7 @@ class KeypointVisualizationBlock(Block):
             default=None,
             description=(
                 "Connected keypoints as 1-based [a, b] pairs (edge). Unset: the "
+                "vertices for named non-COCO keypoints, otherwise the "
                 "supervision skeleton for the keypoint count."
             ),
             examples=[[[1, 2], [2, 3]], "$inputs.edges"],
@@ -230,6 +236,9 @@ class KeypointVisualizationBlock(Block):
         visible = _visible(local)
         rgb = parse_color(color, field="color")
 
+        if annotator_type == "edge" and not edges and _non_coco_skeleton(key_points):
+            annotator_type = "vertex"
+
         if annotator_type == "vertex_label":
             anchors, texts = [], []
             for skeleton, shown in zip(points, visible):
@@ -263,6 +272,32 @@ class KeypointVisualizationBlock(Block):
         result = annotated(image, canvas)
 
         return result
+
+
+def _non_coco_skeleton(points: KeyPoints) -> bool:
+    classes = (points.image_metadata or {}).get("key_points_classes")
+    if not classes or not len(points):
+        return False
+
+    for object_id in set(points.class_id.detach().cpu().tolist()):
+        if isinstance(classes, dict):
+            names = classes.get(object_id, classes.get(str(object_id)))
+        elif 0 <= object_id < len(classes):
+            names = classes[object_id]
+        else:
+            continue
+        slots = [
+            (index, name)
+            for index, name in enumerate(names or ())
+            if name != KEYPOINT_PADDING_CLASS_NAME
+        ]
+        if slots:
+            ids, labels = zip(*slots)
+            if not is_coco_skeleton(ids, labels):
+                return True
+
+    return False
+
 
 def _host_points(key_points: KeyPoints) -> np.ndarray:
     # One transfer, then float64 on the host (exact for float32/int

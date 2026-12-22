@@ -191,8 +191,11 @@ class EffectStats:
 class BackgroundEffects:
     """Host-owned, bounded runner of sink effects whose caller does not wait.
 
-    Pass it to sessions as the ``sink_effects`` resource; one instance may
-    serve many steps and sessions. Effects arrive through ``deliver``. At most
+    Pass it to sessions as the ``sink_effects`` resource. Keep queues separate
+    across tenants. For live video, start with four workers per runner and
+    ``when_full="reject"`` to keep slow network calls off the frame thread.
+    Bound network timeouts because shutdown cannot interrupt a running call.
+    Effects arrive through ``deliver``. At most
     ``max_pending`` effects are queued or running. When full, ``when_full``
     decides: ``run_inline`` makes the
     caller run the effect now (nothing is lost; the caller waits) and
@@ -365,7 +368,9 @@ class BackgroundEffects:
                 self._counts["completed"] += 1
             return
 
-        LOGGER.warning("Background sink effect of %s failed: %s", label, message)
+        # Transport errors can echo URLs, headers or message content. Only
+        # expose details through the host's own failure records and callback.
+        LOGGER.warning("Background sink effect of %s failed", label)
         failure = EffectFailure(label=label, message=message)
         with self._condition:
             self._counts["failed"] += 1
@@ -373,8 +378,10 @@ class BackgroundEffects:
         if self._on_failure is not None:
             try:
                 self._on_failure(failure)
-            except Exception:
-                LOGGER.exception("on_failure of BackgroundEffects raised")
+            except Exception as error:
+                LOGGER.warning(
+                    "on_failure of BackgroundEffects raised %s", type(error).__name__
+                )
 
     def _forget(self, future: Future) -> None:
         with self._condition:

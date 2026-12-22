@@ -493,7 +493,9 @@ class ModelMonitoringInferenceAggregatorBlock(Block):
     def _report(
         self, rows: List[Dict[str, Any]], *, api_key: Secret, key: str, background: bool
     ) -> tuple[bool, str]:
-        advance_time = False
+        # A failed background lookup consumes this window too. Otherwise
+        # every new frame retries immediately during an outage.
+        advance_time = background
         try:
             try:
                 workspace_id = self._port.get_workspace(api_key=api_key)

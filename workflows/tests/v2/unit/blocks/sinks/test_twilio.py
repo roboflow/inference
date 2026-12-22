@@ -407,3 +407,14 @@ def test_fire_and_forget_sends_in_the_background() -> None:
 
     assert result["message"] == BACKGROUND_MESSAGE
     assert len(http.requests) == 1
+
+
+def test_missing_managed_client_fails_before_queueing() -> None:
+    with BackgroundEffects() as effects:
+        block = TwilioSmsNotificationBlock(sink_effects=effects)
+        result = _send(
+            block, sms_provider="Roboflow Managed API Key", fire_and_forget=True
+        )
+        assert result["error_status"]
+        assert "platform_client" in result["message"]
+        assert effects.stats().submitted == 0

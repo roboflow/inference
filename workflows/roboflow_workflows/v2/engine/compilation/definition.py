@@ -154,6 +154,9 @@ OUTPUT_GROUP_TYPE = "OutputGroup"
 ROOT_AXIS = Axis(id="inputs", kind=AXIS_KIND_SAMPLE)
 """Sample axis shared by every batch-oriented workflow input."""
 
+# One axis is built per level; a caller-written value must not drive unbounded
+# allocation at compile time (compiler-schema-types-10).
+MAX_INPUT_DIMENSIONALITY = 8
 _BATCH_INPUT_KINDS: Mapping[str, Optional[Tuple[str, ...]]] = {
     "WorkflowImage": ("image",),
     "InferenceImage": ("image",),
@@ -1083,6 +1086,9 @@ def _parse_typed_input(
     raw: Mapping[str, Any], *, name: str, location: str
 ) -> WorkflowInputDeclaration:
     input_type = raw["type"]
+    if not isinstance(input_type, str):
+        raise WorkflowCompileError(f"{location}.type must be a string")
+
     if "axes" in raw:
         untyped = {
             key: value for key, value in raw.items() if key in _EXPLICIT_INPUT_KEYS
@@ -1131,10 +1137,14 @@ def _parse_typed_input(
                 "WorkflowBatchInput to choose it"
             )
     depth = raw.get("dimensionality", 1)
-    if isinstance(depth, bool) or not isinstance(depth, int) or depth < 1:
+    if (
+        isinstance(depth, bool)
+        or not isinstance(depth, int)
+        or not 1 <= depth <= MAX_INPUT_DIMENSIONALITY
+    ):
         raise WorkflowCompileError(
-            f"{location}: dimensionality must be an integer of at least 1, got "
-            f"{depth!r}"
+            f"{location}: dimensionality must be an integer of at least 1 and at most "
+            f"{MAX_INPUT_DIMENSIONALITY}, got {depth!r}"
         )
 
     nested_axes = tuple(
@@ -1438,10 +1448,21 @@ def _parse_outputs(raw_outputs: List[Any], *, location: str) -> Tuple[
 
     Groups anchored at ``$handlers.`` become handler groups.
     """
-    types = {
-        raw.get("type", JSON_FIELD_TYPE) if isinstance(raw, Mapping) else None
-        for raw in raw_outputs
-    }
+    types = set()
+    for position, raw in enumerate(raw_outputs):
+        if not isinstance(raw, Mapping):
+            raise WorkflowCompileError(
+                f"{location}outputs[{position}] must be a mapping"
+            )
+
+        output_type = raw.get("type", JSON_FIELD_TYPE)
+        if not isinstance(output_type, str):
+            raise WorkflowCompileError(
+                f"{location}outputs[{position}].type must be a string"
+            )
+
+        types.add(output_type)
+
     if types == {OUTPUT_GROUP_TYPE}:
         groups: List[OutputGroupDeclaration] = []
         handler_groups: List[HandlerGroupDeclaration] = []

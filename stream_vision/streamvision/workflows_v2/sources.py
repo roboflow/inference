@@ -108,8 +108,7 @@ def frame_to_image(frame: VideoFrame, *, member_id: str) -> ImageData:
     if isinstance(pixels, torch.Tensor):
         image = ImageData.from_tensor(pixels, video_metadata=metadata)
     else:
-        rgb = pixels[..., ::-1] if pixels.ndim == 3 else pixels
-        image = ImageData.from_numpy_rgb(rgb, video_metadata=metadata)
+        image = ImageData.from_numpy_bgr(pixels, video_metadata=metadata)
 
     return image
 

@@ -153,8 +153,8 @@ class ServerPipelineHost:
         if workflow_specification.get("version") == "2.0":
             if not configuration.ENABLE_WORKFLOWS_V2_VIDEO:
                 raise NotImplementedError("Workflows V2 video is disabled.")
-            self._video_gateway = os.getenv("WORKFLOWS_V2_VIDEO_GATEWAY", "direct")
-            if self._video_gateway not in ("direct", "mmp"):
+            self._video_gateway = configuration.WORKFLOWS_V2_VIDEO_GATEWAY
+            if self._video_gateway not in (None, "direct", "mmp"):
                 raise NotImplementedError("Unsupported video gateway.")
 
         bridge, loop_bridge, collector = self._ensure_started()

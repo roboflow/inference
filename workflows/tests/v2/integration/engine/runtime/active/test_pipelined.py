@@ -12,6 +12,7 @@ The harness here is shared with ``test_pipelined_lifecycle`` and
 import threading
 from collections import defaultdict
 from contextlib import contextmanager
+from dataclasses import replace
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 import pytest
@@ -377,7 +378,16 @@ def test_pipelined_results_equal_the_serial_reference(scenario) -> None:
     )
 
     assert pipelined == serial
-    assert pipelined_run.counters == serial_run.counters
+    # Peak occupancy depends on scheduling and the per-source admission limit.
+    assert pipelined_run.counters.keys() == serial_run.counters.keys()
+    for name, counters in pipelined_run.counters.items():
+        serial_counters = serial_run.counters[name]
+        assert 1 <= counters.peak_admitted <= PIPELINE.max_in_flight
+        assert 1 <= serial_counters.peak_admitted <= 2
+        assert (
+            replace(counters, peak_admitted=serial_counters.peak_admitted)
+            == serial_counters
+        )
     assert serial_run.pipeline_counters is None
     assert pipelined_run.pipeline_counters.peak("executing") <= PIPELINE.max_in_flight
 

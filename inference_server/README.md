@@ -348,6 +348,34 @@ submits the whole inference operation once post-processing options are known.
 Tensor transfers across steps may use host memory. The built-in gateway is
 `direct`. An installed enterprise gateway can provide `mmp`.
 
+### Optional V2 services
+
+The HTTP and video catalogues both apply the server's block denylist.
+Saved child workflows resolve with the caller's credential and share the
+parent's nesting limits. The gateway supports detection, classification,
+segmentation, action recognition, embeddings, OCR (including PP-OCR) and
+selected vision-language models. Interactive embedding sessions and stateful
+SAM video tracking are unavailable through the gateway.
+
+The following options default to off. Restart the server after changing them.
+
+* `ENABLE_WORKFLOWS_V2_EXTERNAL_SERVICES=true` permits outbound calls from
+  supported platform, OCR, chat, notification and webhook blocks. Enable it
+  only for trusted workflows. Private webhook destinations require an explicit
+  `ALLOW_WEBHOOK_WORKFLOWS_SINK_TO_NON_GLOBAL_ADDRESSES=true`.
+  Offline mode overrides this switch. Email and SMS
+  require managed providers. Vision Events supports cloud delivery only.
+  Visual search also requires URL inputs. Local file output separately
+  requires local storage access and a configured write directory.
+* `ENABLE_WORKFLOWS_V2_ENTERPRISE=true` with `LOAD_ENTERPRISE_BLOCKS=true`
+  loads the installed `workflows_enterprise` catalogue. PostgreSQL also
+  requires external services, `psycopg` and an active address policy
+  (for example `ALLOW_POSTGRESQL_WORKFLOWS_SINK_TO_NON_GLOBAL_ADDRESSES=false`).
+  Other industrial integrations without host resources remain unavailable.
+* `ENABLE_WORKFLOWS_V2_PLUGINS=true` activates implementations from the
+  installed `workflows_plugins` package for the filtered catalogue. Install
+  a matching package before enabling each extension.
+
 ### Video with either engine
 
 Install matching server, Workflows and Streamvision sources including the
@@ -356,7 +384,7 @@ Install matching server, Workflows and Streamvision sources including the
 
 ```bash
 export ENABLE_WORKFLOWS_V2=true ENABLE_STREAM_API=true
-export ENABLE_WORKFLOWS_V2_VIDEO=true WORKFLOWS_V2_VIDEO_GATEWAY=direct
+export ENABLE_WORKFLOWS_V2_VIDEO=true
 ```
 
 Use the existing SDK with an image-based V2 definition or a saved workflow.
@@ -392,6 +420,13 @@ adapter. Per-frame metadata travels on the image. Use static parameters for
 other inputs. Separate metadata selectors, per-frame parameter lists and
 multiple independent output groups are outside this preview.
 
+V2 retains the definition's decoder, timeouts and member failure policies.
+Automatic decoding probes hardware for tensor consumers independently of
+the V1 tensor setting. Explicit hardware decoders require a compatible host.
+For files, V2 rejects `WAIT` because scheduling can discard frames downstream.
+Choose `DROP_OLDEST` for live-style processing or V1 with `WAIT` and `LAZY`
+when every frame matters.
+
 The V2 session controls acquisition, frame scheduling and shutdown. Pause
 mutes capture while preserving the session. The bounded result buffer retains
 native outputs. Choose a small `results_buffer_size` for dense masks or large
@@ -401,7 +436,14 @@ materializes the selected preview and data outputs during delivery.
 Use `python -m inference_server.app` or the integrated enterprise launcher.
 With multiple HTTP workers the launcher owns a single stream manager. Each
 pipeline has its own process. Direct video loads models in that process.
-Use `WORKFLOWS_V2_VIDEO_GATEWAY=mmp` with a running enterprise manager for
-shared model placement. HTTP and video gateway selection are independent.
+V2 video inherits the host's `INFERENCE_GATEWAY`. To override placement for
+V2 video alone, set `WORKFLOWS_V2_VIDEO_GATEWAY=direct` or use `mmp` with a
+running enterprise manager for shared model placement.
+
+For supported fire-and-forget sinks, each V2 pipeline has its own queue of
+up to 64 pending or running effects. `workflows_thread_pool_workers` controls
+its workers (default 4). A full queue reports an error to the step. Shutdown
+cancels queued work by default. Set `cancel_thread_pool_tasks_on_exit=false`
+to allow up to two seconds for delivery. Running calls can still finish.
 
 See the [live HTTP and load suites](tests/server-workflows-integration-tests/README.md).

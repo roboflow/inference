@@ -119,6 +119,22 @@ def test_direct_request_uses_the_responses_api_with_the_step_options() -> None:
     assert results[0]["error_status"] is False
 
 
+@pytest.mark.parametrize(
+    "model", ["gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.2-astra", "gpt-6.2-sol"]
+)
+def test_service_tier_and_model_are_forwarded(model: str) -> None:
+    server = _answering("hi")
+    _run_openai(
+        _openai(server),
+        [_image()],
+        prompt="hi",
+        model_version=model,
+        service_tier="flex",
+    )
+    assert server.requests[0].body["service_tier"] == "flex"
+    assert server.requests[0].body["model"] == model
+
+
 def test_secret_key_is_revealed_only_for_the_request() -> None:
     server = _answering("ok")
 
@@ -147,7 +163,12 @@ def test_managed_key_goes_through_the_platform_client_only() -> None:
     block = _openai(server, platform_client=platform, api_key=ROBOFLOW_KEY)
 
     results = _run_openai(
-        block, [_image()], prompt="hi", api_key="rf_key:account", max_tokens=32
+        block,
+        [_image()],
+        prompt="hi",
+        api_key="rf_key:account",
+        max_tokens=32,
+        service_tier="priority",
     )
 
     assert server.requests == []
@@ -156,6 +177,7 @@ def test_managed_key_goes_through_the_platform_client_only() -> None:
     assert post["api_key"] == ROBOFLOW_KEY
     assert post["payload"]["openai_api_key"] == "rf_key:account"
     assert post["payload"]["model"] == "gpt-5.1"
+    assert post["payload"]["service_tier"] == "priority"
     assert post["payload"]["max_output_tokens"] == 32
     assert results[0]["output"] == "Proxied."
 

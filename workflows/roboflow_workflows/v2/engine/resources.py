@@ -25,6 +25,7 @@ ranked plugin initializers above the caller's unscoped values.
 """
 
 import inspect
+from contextlib import ExitStack
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Callable, Dict, Iterable, Literal, Mapping, Optional, Tuple
@@ -76,6 +77,9 @@ class ResourceSpec:
 @dataclass(frozen=True)
 class Factory:
     """A lazily created resource.
+
+    The session owns the product and invokes its synchronous ``close()``
+    hook, if present. Supply a plain value for an externally owned object.
 
     Args:
         create: Zero-argument callable creating the resource.
@@ -194,7 +198,26 @@ class ResourceResolver:
         self._providers = {
             namespace: dict(values) for namespace, values in (providers or {}).items()
         }
-        self._session_values: Dict[str, Any] = {}
+        self._session_values: Dict[Tuple[str, int], Tuple[Factory, Any]] = {}
+        self._closers: Dict[int, Callable[[], None]] = {}
+
+    def own(self, instance: Any) -> None:
+        """Track an engine-created object with a synchronous close hook."""
+        close = getattr(instance, "close", None)
+        if callable(close) and not inspect.iscoroutinefunction(close):
+            self._closers.setdefault(id(instance), close)
+
+    def inherit_ownership(self, previous: "ResourceResolver") -> None:
+        """Transfer cleanup only when a preserving update is published."""
+        self._closers = {**previous._closers, **self._closers}
+        previous._closers.clear()
+
+    def close(self) -> None:
+        """Attempt all hooks once in reverse construction order."""
+        with ExitStack() as stack:
+            for close in self._closers.values():
+                stack.callback(close)
+            self._closers.clear()
 
     def fork(
         self,
@@ -379,8 +402,11 @@ class ResourceResolver:
         # cache_key names the source; a session factory is created once per key.
         if not isinstance(value, Factory):
             return value
-        if value.scope == "session" and cache_key in self._session_values:
-            return self._session_values[cache_key]
+        # Implementations of the same block can supply different defaults.
+        # Retain the factory alongside the product so its identity stays unique.
+        key = (cache_key, id(value))
+        if value.scope == "session" and key in self._session_values:
+            return self._session_values[key][1]
 
         try:
             created = value.create()
@@ -391,7 +417,8 @@ class ResourceResolver:
                 block_type=block_type,
                 parameter=parameter,
             ) from error
+        self.own(created)
         if value.scope == "session":
-            self._session_values[cache_key] = created
+            self._session_values[key] = (value, created)
 
         return created

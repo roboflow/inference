@@ -337,8 +337,41 @@ def test_auto_model_loader_imports_on_load_and_forwards_request_and_options(
 
     assert model == "m"
     assert calls == [
-        (("yolo",), {"model_package_id": "pkg-a", "device": "cpu", "api_key": "key"})
+        (
+            ("yolo",),
+            {
+                "model_package_id": "pkg-a",
+                "allow_local_code_packages": False,
+                "allow_direct_local_storage_loading": False,
+                "device": "cpu",
+                "api_key": "key",
+            },
+        )
     ]
+
+
+def test_auto_model_loader_refuses_local_paths_and_code_unless_the_host_opts_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # blocks-models-local-7: a definition must not import code from a path.
+    calls = []
+    fake_package = types.ModuleType("inference_models")
+    fake_package.AutoModel = types.SimpleNamespace(
+        from_pretrained=lambda *args, **kwargs: calls.append(kwargs) or "m"
+    )
+    monkeypatch.setitem(sys.modules, "inference_models", fake_package)
+
+    ModelCache().get(ModelRequest("/srv/uploads/abc"))
+    ModelCache(
+        auto_model_loader(
+            allow_local_code_packages=True, allow_direct_local_storage_loading=True
+        )
+    ).get(ModelRequest("/srv/trusted"))
+
+    assert calls[0]["allow_local_code_packages"] is False
+    assert calls[0]["allow_direct_local_storage_loading"] is False
+    assert calls[1]["allow_local_code_packages"] is True
+    assert calls[1]["allow_direct_local_storage_loading"] is True
 
 
 def test_auto_model_loader_keeps_request_fields_out_of_its_options() -> None:

@@ -23,8 +23,6 @@ ids are all drawn.
 
 Different from V1, on purpose:
 
-* The region drawn is ``heat > 0``. V1 tested ``heat.astype(uint8) > 0``,
-  which hides pixels whose heat is a multiple of 256.
 * One heat per source, kept when a selected style value changes. V1 started an
   empty heat for every new parameter combination. A new ``position`` forgets
   the kept anchors (they are of the old position), not the heat.

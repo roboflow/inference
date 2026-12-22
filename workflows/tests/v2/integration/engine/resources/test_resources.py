@@ -302,6 +302,68 @@ class FactoryDefaults(Block):
         return {}
 
 
+class ClosingBlock(Block):
+    type = "test/closing@v1"
+
+    def __init__(self, *, audit):
+        self.audit = audit
+
+    def run(self) -> dict:
+        return {}
+
+    def close(self):
+        self.audit.append("block")
+
+
+class ClosingAudit(list):
+    def close(self):
+        self.append("audit")
+
+
+@pytest.mark.parametrize("fail", [False, True])
+@pytest.mark.parametrize("factory", [False, True])
+def test_close_releases_only_owned_objects_in_reverse_order(fail, factory) -> None:
+    audit = ClosingAudit()
+    resources = {"audit": Factory(lambda: audit) if factory else audit}
+    steps = [("a", ClosingBlock), ("b", ClosingBlock)]
+    if fail:
+        with pytest.raises(ResourceError, match="cannot connect"):
+            _plan(*steps, ("c", BrokenConstructor)).create_session(resources)
+    else:
+        session = _plan(*steps).create_session(resources)
+        session.close()
+        session.close()
+    assert audit == ["block", "block"] + (["audit"] if factory else [])
+
+
+def test_reset_releases_only_the_retired_generation() -> None:
+    audit = ClosingAudit()
+    plan = _plan(("a", ClosingBlock))
+    session = plan.create_session({"audit": audit})
+    candidate = session.prepare_update(plan, reset=True)
+    candidate.discard()
+    assert audit == ["block"]
+    session.apply_update(session.prepare_update(plan, reset=True))
+    assert audit == ["block", "block"]
+    session.close()
+    assert audit == ["block", "block", "block"]
+
+
+def test_distinct_implementation_defaults_do_not_share_a_product() -> None:
+    resolver = ResourceResolver()
+
+    def resolve(factory):
+        specs = (ResourceSpec(name="shared", required=False, default=factory),)
+        resolved = resolver.resolve(
+            specs, namespace="core", step_path=("s",), block_type="test/shared@v1"
+        )
+        return resolved["shared"].value
+
+    default = Factory(dict)
+    assert resolve(default) is resolve(default)
+    assert isinstance(resolve(Factory(list)), list)
+
+
 def test_factory_defaults_are_materialized_with_their_scope() -> None:
     plan = _plan(("a", FactoryDefaults), ("b", FactoryDefaults))
 

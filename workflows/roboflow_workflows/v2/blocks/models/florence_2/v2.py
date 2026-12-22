@@ -12,6 +12,7 @@ relative coordinates; native detection boxes keep their own pixels.
 
 import json
 import math
+import re
 import uuid
 from typing import Any, Dict, List, Literal, Mapping, NamedTuple, Optional, Union
 
@@ -48,6 +49,7 @@ from roboflow_workflows.v2.data.predictions import (
     OBJECT_DETECTION_PREDICTION_KIND,
 )
 from roboflow_workflows.v2.engine.declaration import (
+    DATA_SELECTOR_PATTERN,
     Block,
     BlockParams,
     DependentResource,
@@ -104,7 +106,11 @@ COORDINATE_SYSTEMS = ("auto", "pixels", "relative")
 
 
 def _is_selector(value: Any) -> bool:
-    return isinstance(value, str) and value.startswith(("$inputs.", "$steps."))
+    selector = isinstance(value, str) and bool(
+        re.fullmatch(DATA_SELECTOR_PATTERN, value)
+    )
+
+    return selector
 
 
 def _check_task(task: Any, *, classes: Any, default_task: bool = False) -> None:
