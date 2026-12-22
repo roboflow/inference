@@ -926,7 +926,7 @@ def test_own_key_request_calls_the_google_api_with_the_key_in_a_header() -> None
         f"{THINKING_MODEL}:generateContent",
         headers={"Content-Type": "application/json", "x-goog-api-key": "google-key"},
         json=PROMPT,
-        timeout=120,
+        timeout=300,
     )
 
 
