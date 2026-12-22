@@ -14,6 +14,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
+from inference.core.exceptions import InvalidNumpyInput
 from inference.core.models import roboflow
 from inference.core.models.roboflow import RoboflowInferenceModel
 from inference.core.utils.preprocess import is_shrink, stretch_antialiased
@@ -103,6 +104,15 @@ def test_with_the_flag_off_the_shrink_stays_cv2(
     image = thin_line_image()
     img_in, _ = stretch_model(cls).preproc_image(image)
     assert img_in.tobytes() == cv2_input(image).tobytes()
+
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.float32])
+@pytest.mark.parametrize("shape", [(0, 500, 3), (500, 0, 3)])
+def test_an_empty_image_is_rejected(shape, dtype, antialias_on) -> None:
+    # PIL resizes an empty image to an all-black one without an error.
+    image = np.zeros(shape, dtype=dtype)
+    with pytest.raises(InvalidNumpyInput):
+        stretch_model(VitClassification).preproc_image(image)
 
 
 def test_is_shrink_when_either_side_gets_smaller() -> None:
