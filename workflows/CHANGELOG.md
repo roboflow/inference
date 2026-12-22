@@ -18,7 +18,7 @@ for contributor and maintainer responsibilities.
 
 ### Added
 
-- Add Claude Opus 5.6 and Sonnet 5.6 to `roboflow_core/anthropic_claude@v6` for all existing tasks and instance segmentation.
+- Add Claude Opus 5.6 and Sonnet 5.6 to `roboflow_core/anthropic_claude@v6` for all existing tasks and instance segmentation with disconnected regions and holes.
 
 ## `0.8.2`
 

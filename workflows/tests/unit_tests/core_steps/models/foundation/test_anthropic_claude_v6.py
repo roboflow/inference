@@ -4,11 +4,12 @@ The block is a full copy of v5 plus ``on_selected_model_discontinuation``, so
 this file covers the whole module on its own: manifest, prompt builders, image
 preparation, both request paths, ``run()`` wiring and model discontinuation.
 
-Decoding of model answers is shared code tested in
-``common/test_vlm_decoding.py``; here only its wiring into ``run()`` is checked.
+Shared decoders are tested in ``common/test_vlm_decoding.py``. Claude's
+multipart masks are tested here through ``run()``.
 """
 
 import base64
+import json
 import logging
 from typing import Any, Dict, List, Optional
 from unittest.mock import MagicMock, Mock, patch
@@ -686,8 +687,16 @@ def test_own_key_request_raises_for_an_unusable_response(
 
 
 @pytest.mark.parametrize("model", ["claude-opus-5-6", "claude-sonnet-5-6"])
-def test_claude_56_segments_in_original_image_pixels(model: str) -> None:
-    answer = '{"segmentations":[{"label":"cat","polygon":[644,322,1288,322,1288,966,644,966]}]}'
+def test_claude_56_segments_disconnected_regions_in_original_pixels(model: str) -> None:
+    # The second region sits inside the first region's hole.
+    components = [
+        {
+            "outer": [322, 161, 1610, 161, 1610, 1127, 322, 1127],
+            "holes": [[644, 322, 1288, 322, 1288, 966, 644, 966]],
+        },
+        {"outer": [805, 483, 1127, 483, 1127, 805, 805, 805], "holes": []},
+    ]
+    answer = json.dumps({"segmentations": [{"label": "cat", "components": components}]})
     client = RecordingPlatformClient(
         post_response={**PROXY_RESPONSE, "content": [{"type": "text", "text": answer}]}
     )
@@ -704,13 +713,80 @@ def test_claude_56_segments_in_original_image_pixels(model: str) -> None:
     assert payload["max_tokens"] == 128000
     image, prompt = payload["messages"][0]["content"]
     assert image["source"]["media_type"] == "image/png"
-    assert "2576x1288" in prompt["text"] and "polygon" in prompt["text"]
+    assert prompt["text"].startswith(
+        "Segment every visible instance of these classes: cat."
+    )
+    assert "2576 pixels wide and 1288 pixels high" in prompt["text"]
+    assert 'Each instance has "label" and "components".' in prompt["text"]
+    assert 'Each component has "outer" and "holes".' in prompt["text"]
+    assert 'return {"segmentations": []}.' in prompt["text"]
     assert result["error_status"] is False
     assert detection_class_names(result["predictions"]) == ["cat"]
+    assert detection_boxes(result["predictions"]) == [[400, 200, 2000, 1400]]
     (mask,) = detection_masks(result["predictions"])
-    assert mask.shape == (1600, 3200)
-    assert mask[400:1200, 800:1600].all()
-    assert mask.sum() == 800 * 800
+    expected = np.zeros((1600, 3200), dtype=bool)
+    expected[200:1400, 400:2000] = True
+    expected[400:1200, 800:1600] = False
+    expected[600:1000, 1000:1400] = True
+    np.testing.assert_array_equal(mask, expected)
+
+
+@pytest.mark.parametrize(
+    "components",
+    [
+        [],
+        [{"outer": [0, 0, 20, 0, 0, 20]}],
+        [{"outer": [0, 0, 20, 0, 0, 20], "holes": [[40, 40, 50, 40, 40, 50]]}],
+        [{"outer": [0, 0, 65, 0, 0, 20], "holes": []}],
+        [{"outer": [0, 0, 20, 0, 0, 20], "holes": []}] * 167,
+    ],
+)
+def test_claude_rejects_an_invalid_mask(components: list) -> None:
+    answer = json.dumps({"segmentations": [{"label": "cat", "components": components}]})
+    client = RecordingPlatformClient(
+        post_response={**PROXY_RESPONSE, "content": [{"type": "text", "text": answer}]}
+    )
+    (result,) = _run_block(
+        client,
+        task_type="instance-segmentation",
+        model_version="claude-opus-5-6",
+        classes=["cat"],
+    )
+    assert result["error_status"] is True
+    assert result["predictions"] is None
+
+
+@pytest.mark.parametrize(
+    "entries, expected_labels",
+    [
+        ([], []),
+        (
+            [
+                {"label": "cat", "components": []},
+                {
+                    "label": "cat",
+                    "components": [{"outer": [0, 0, 20, 0, 0, 20], "holes": []}],
+                },
+            ],
+            ["cat"],
+        ),
+    ],
+)
+def test_claude_accepts_empty_or_partially_valid_segmentations(
+    entries: list, expected_labels: list
+) -> None:
+    answer = json.dumps({"segmentations": entries})
+    client = RecordingPlatformClient(
+        post_response={**PROXY_RESPONSE, "content": [{"type": "text", "text": answer}]}
+    )
+    (result,) = _run_block(
+        client,
+        task_type="instance-segmentation",
+        model_version="claude-sonnet-5-6",
+        classes=["cat"],
+    )
+    assert result["error_status"] is False
+    assert detection_class_names(result["predictions"]) == expected_labels
 
 
 def test_run_decodes_detections_into_pixels_of_the_original_image() -> None:

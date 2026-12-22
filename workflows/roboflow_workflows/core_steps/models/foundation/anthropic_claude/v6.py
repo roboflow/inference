@@ -51,7 +51,6 @@ from roboflow_workflows.core_steps.common.utils import (
 )
 from roboflow_workflows.core_steps.common.vlm_decoding import (
     actual_vlm_prediction_outputs,
-    build_instance_segmentation_prompt,
     build_object_detection_prompt,
     decode_vlm_output,
     describe_vlm_prediction_outputs,
@@ -60,6 +59,10 @@ from roboflow_workflows.core_steps.common.vlms import VLM_TASKS_METADATA
 from roboflow_workflows.core_steps.models.foundation.anthropic_claude.model_capabilities import (
     build_thinking_config,
     resolve_temperature,
+)
+from roboflow_workflows.core_steps.models.foundation.anthropic_claude.segmentation import (
+    SEGMENTATION_PROMPT,
+    decode_claude_segmentations,
 )
 from roboflow_workflows.environment import (
     WORKFLOWS_REMOTE_EXECUTION_MAX_STEP_CONCURRENT_REQUESTS,
@@ -301,6 +304,11 @@ SUPPORTED_TASK_TYPES = set(SUPPORTED_TASK_TYPES_LIST)
 RELEVANT_TASKS_METADATA = {
     k: v for k, v in VLM_TASKS_METADATA.items() if k in SUPPORTED_TASK_TYPES
 }
+RELEVANT_TASKS_METADATA["instance-segmentation"] = {
+    **VLM_TASKS_METADATA["instance-segmentation"],
+    "description": "Return one mask per visible object of the requested classes, "
+    "preserving disconnected regions and holes.",
+}
 RELEVANT_TASKS_DOCS_DESCRIPTION = "\n\n".join(
     f"* **{v['name']}** (`{k}`) - {v['description']}"
     for k, v in RELEVANT_TASKS_METADATA.items()
@@ -320,8 +328,8 @@ and sent as lossless PNG, matching the vlm-exam benchmark setup for Claude
 models; the `max_image_size` parameter is not applied to this task.
 Confidence scores are not requested, so decoded detections are assigned `1.0`.
 
-Claude Opus 5.6 and Sonnet 5.6 also support `instance-segmentation`. It uses
-the same image sizing as detection and requests one polygon per object.
+Claude Opus 5.6 and Sonnet 5.6 also support `instance-segmentation`, which
+uses the same image sizing as detection.
 
 ## Version Differences
 
@@ -739,16 +747,26 @@ class AnthropicClaudeBlockV6(WorkflowBlock):
             upload_width, upload_height = detection_upload_dimensions(
                 image=image, task_type=task_type
             )
-            error_status, predictions = decode_vlm_output(
-                task_type=task_type,
-                raw_output=content,
-                image=image,
-                classes=classes,
-                inference_id=inference_id,
-                box_format=DETECTION_BOX_FORMAT,
-                upload_width=upload_width,
-                upload_height=upload_height,
-            )
+            if task_type == "instance-segmentation":
+                error_status, predictions = decode_claude_segmentations(
+                    raw_output=content,
+                    image=image,
+                    classes=classes,
+                    inference_id=inference_id,
+                    upload_width=upload_width,
+                    upload_height=upload_height,
+                )
+            else:
+                error_status, predictions = decode_vlm_output(
+                    task_type=task_type,
+                    raw_output=content,
+                    image=image,
+                    classes=classes,
+                    inference_id=inference_id,
+                    box_format=DETECTION_BOX_FORMAT,
+                    upload_width=upload_width,
+                    upload_height=upload_height,
+                )
             results.append(
                 {
                     "output": content,
@@ -1428,8 +1446,11 @@ def _prepare_instance_segmentation_prompt(
     media_type: str,
     **kwargs: Any,
 ) -> Tuple[None, List[dict]]:
-    prompt_text = build_instance_segmentation_prompt(
-        classes=classes, upload_width=image_width, upload_height=image_height
+    if not image_width or not image_height:
+        raise ValueError("Instance segmentation requires the uploaded image dimensions")
+
+    prompt_text = SEGMENTATION_PROMPT.format(
+        class_list=", ".join(classes), width=image_width, height=image_height
     )
     return _spatial_messages(
         base64_image, media_type=media_type, prompt_text=prompt_text
