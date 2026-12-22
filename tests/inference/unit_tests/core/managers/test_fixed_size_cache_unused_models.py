@@ -287,3 +287,125 @@ def test_a_model_removed_during_its_load_leaves_no_protection_record() -> None:
     assert not load.is_alive() and not removal.is_alive()
     assert "slow/1" not in cache
     assert "slow/1" not in cache._unused_until
+
+
+class _InterleavingLock:
+    """Lock that lets another request act each time the thread under test holds no cache lock."""
+
+    def __init__(self, lock, interleave) -> None:
+        self._lock = lock
+        self._interleave = interleave
+
+    def acquire(self, *args, **kwargs) -> bool:
+        return self._lock.acquire(*args, **kwargs)
+
+    def release(self) -> None:
+        self._lock.release()
+        self._interleave()
+
+    def locked(self) -> bool:
+        return self._lock.locked()
+
+    def __enter__(self):
+        self.acquire()
+        return self
+
+    def __exit__(self, *args) -> None:
+        self.release()
+
+
+def _interleave_with(cache: WithFixedSizeCache, action) -> None:
+    acting = []
+
+    def interleave() -> None:
+        if acting or cache._queue_lock.locked() or cache._protection_lock.locked():
+            return
+        acting.append(True)
+        try:
+            action()
+        finally:
+            acting.pop()
+
+    cache._queue_lock = _InterleavingLock(cache._queue_lock, interleave)
+    cache._protection_lock = _InterleavingLock(cache._protection_lock, interleave)
+
+
+def test_a_second_add_of_an_unused_model_leaves_no_gap_in_its_protection(
+    memory_pressure,
+) -> None:
+    # given: a loaded model that waits for its first use
+    model_manager = ModelManager(model_registry=_FakeRegistry())
+    cache = WithFixedSizeCache(model_manager, max_size=4)
+    cache.add_model("first/1", api_key="key")
+    others = iter(range(100))
+    _interleave_with(
+        cache, lambda: cache.add_model(f"other/{next(others)}", api_key="key")
+    )
+
+    # when: other requests evict between the steps of a second add of the model
+    cache.add_model("first/1", api_key="key")
+
+    # then
+    assert next(others) > 0
+    assert "first/1" in model_manager
+
+
+def test_a_model_removed_during_its_second_add_leaves_no_protection_record() -> None:
+    # given
+    model_manager = ModelManager(model_registry=_FakeRegistry())
+    cache = WithFixedSizeCache(model_manager, max_size=4)
+    cache.add_model("first/1", api_key="key")
+    _interleave_with(cache, lambda: "first/1" in cache and cache.remove("first/1"))
+
+    # when
+    cache.add_model("first/1", api_key="key")
+
+    # then
+    assert "first/1" not in cache
+    assert "first/1" not in cache._unused_until
+
+
+def test_a_removal_does_not_end_the_protection_of_a_model_loaded_again(
+    memory_pressure,
+) -> None:
+    # given: another request loads the model again before its removal returns
+    model_manager = ModelManager(model_registry=_FakeRegistry())
+    cache = WithFixedSizeCache(model_manager, max_size=4)
+    cache.add_model("first/1", api_key="key")
+    remove = model_manager.remove
+
+    def remove_then_load_again(model_id, *args, **kwargs):
+        model_manager.remove = remove
+        remove(model_id, *args, **kwargs)
+        cache.add_model(model_id, api_key="key")
+
+    model_manager.remove = remove_then_load_again
+    cache.remove("first/1")
+
+    # when
+    cache.add_model("other/1", api_key="key")
+
+    # then
+    assert cache.infer_from_request_sync("first/1", _request()) == "answer of first/1"
+
+
+def test_a_model_is_protected_when_its_load_ends_during_a_slow_eviction() -> None:
+    # given: an eviction that holds the queue lock for longer than a load waits for it
+    registry = _FakeRegistry(slow_id="slow/1")
+    model_manager = ModelManager(model_registry=registry)
+    cache = WithFixedSizeCache(model_manager, max_size=4)
+    load = threading.Thread(target=lambda: cache.add_model("slow/1", api_key="key"))
+    load.start()
+    assert registry.slow_load_started.wait(timeout=10)
+
+    # when
+    with patch.object(fixed_size_cache, "HOT_MODELS_QUEUE_LOCK_ACQUIRE_TIMEOUT", 0.05):
+        with cache._queue_lock:
+            registry.end_slow_load.set()
+            load.join(timeout=20)
+
+    # then: the load did not wait for the eviction, and its model is protected
+    assert not load.is_alive()
+    assert cache._protected_from_eviction("slow/1")
+    cache.remove("slow/1")
+    assert "slow/1" not in cache._unused_until

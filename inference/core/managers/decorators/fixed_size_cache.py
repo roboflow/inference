@@ -102,8 +102,7 @@ class WithFixedSizeCache(ModelManagerDecorator):
             logger.debug(
                 f"Detected {queue_id} in WithFixedSizeCache models queue -> marking as most recently used."
             )
-            self._refresh_model_position_in_a_queue(model_id=queue_id)
-            self._keep_until_first_use(queue_id)
+            self._refresh_model_position_in_a_queue(model_id=queue_id, used=False)
             self.model_manager.record_request_metadata(
                 model_id=queue_id,
                 original_model_id=model_id,
@@ -233,12 +232,9 @@ class WithFixedSizeCache(ModelManagerDecorator):
                     "Could not acquire lock on Model Manager state to remove model from active models queue."
                 )
             self._safe_remove_model_from_queue(model_id=model_id)
-        try:
-            return super().remove(model_id, delete_from_disk=delete_from_disk)
-        finally:
-            # After the removal: a load that ends during it can still write the record.
             with self._protection_lock:
                 self._unused_until.pop(model_id, None)
+        return super().remove(model_id, delete_from_disk=delete_from_disk)
 
     async def infer_from_request(
         self, model_id: str, request: InferenceRequest, **kwargs
@@ -323,7 +319,9 @@ class WithFixedSizeCache(ModelManagerDecorator):
     ) -> str:
         return model_id if model_id_alias is None else model_id_alias
 
-    def _refresh_model_position_in_a_queue(self, model_id: str) -> None:
+    def _refresh_model_position_in_a_queue(
+        self, model_id: str, used: bool = True
+    ) -> None:
         with acquire_with_timeout(
             lock=self._queue_lock, timeout=HOT_MODELS_QUEUE_LOCK_ACQUIRE_TIMEOUT
         ) as acquired:
@@ -331,10 +329,13 @@ class WithFixedSizeCache(ModelManagerDecorator):
                 raise ModelManagerLockAcquisitionError(
                     "Could not acquire lock on Model Manager state to refresh model position in active models queue."
                 )
+            if not used and model_id in self._key_queue:
+                self._keep_until_first_use(model_id)
             self._safe_remove_model_from_queue(model_id=model_id)
             self._key_queue.append(model_id)
-        with self._protection_lock:
-            self._unused_until.pop(model_id, None)
+            if used:
+                with self._protection_lock:
+                    self._unused_until.pop(model_id, None)
 
     def _mark_loading(self, model_id: str) -> None:
         if NEW_MODEL_EVICTION_GRACE_SECONDS <= 0:
@@ -343,19 +344,27 @@ class WithFixedSizeCache(ModelManagerDecorator):
             self._loading_models[model_id] = self._loading_models.get(model_id, 0) + 1
 
     def _end_loading(self, model_id: str, loaded: bool) -> None:
+        if loaded and NEW_MODEL_EVICTION_GRACE_SECONDS > 0:
+            with acquire_with_timeout(
+                lock=self._queue_lock, timeout=HOT_MODELS_QUEUE_LOCK_ACQUIRE_TIMEOUT
+            ) as acquired:
+                # A slow eviction can hold the lock for longer than this waits. The model
+                # still needs its protection then: that eviction may look at it next.
+                if model_id in (self._key_queue if acquired else self):
+                    self._keep_until_first_use(model_id)
         with self._protection_lock:
             count = self._loading_models.get(model_id, 0) - 1
             if count > 0:
                 self._loading_models[model_id] = count
             else:
                 self._loading_models.pop(model_id, None)
-            # A model that was removed right after its load needs no protection record.
-            if loaded and NEW_MODEL_EVICTION_GRACE_SECONDS > 0 and model_id in self:
-                self._unused_until[model_id] = (
-                    monotonic() + NEW_MODEL_EVICTION_GRACE_SECONDS
-                )
 
     def _keep_until_first_use(self, model_id: str) -> None:
+        """Protects a loaded model. Callers hold the queue lock and check that it is in the queue.
+
+        A removal takes the model out of the queue and drops its record under the same lock,
+        so a removed model gets no new record.
+        """
         if NEW_MODEL_EVICTION_GRACE_SECONDS <= 0:
             return None
         with self._protection_lock:
