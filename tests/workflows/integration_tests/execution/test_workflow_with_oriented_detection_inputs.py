@@ -16,6 +16,7 @@ from roboflow_workflows.execution_engine.core import ExecutionEngine
         ("oriented", "bounding_box_visualization", True),
         ("oriented", "detection_offset", True),
         ("oriented", "oriented_box_visualization", False),
+        ("oriented", "detections_consensus", True),
         ("wildcard", "bounding_box_visualization", True),
         ("wildcard_json", "bounding_box_visualization", True),
         ("serialized", "bounding_box_visualization", True),
@@ -88,7 +89,10 @@ def test_native_obb_requires_a_compatible_consumer(source, consumer, blocked):
                 ],
             }
     step = {"type": f"roboflow_core/{consumer}@v1", "name": "consumer"}
-    if consumer == "detection_offset":
+    if consumer == "detections_consensus":
+        input_name, output_name = "predictions_batches", "predictions"
+        step.update({input_name: [prediction_selector], "required_votes": 1})
+    elif consumer == "detection_offset":
         input_name, output_name = "predictions", "predictions"
         step.update(predictions=prediction_selector, offset_width=10, offset_height=10)
     else:

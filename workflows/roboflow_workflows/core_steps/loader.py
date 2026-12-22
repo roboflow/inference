@@ -427,6 +427,10 @@ else:
         DetectionsConsensusBlockV1,
     )
 
+from roboflow_workflows.core_steps.fusion.oriented_detections_consensus.v1 import (
+    OrientedDetectionsConsensusBlockV1,
+)
+
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.fusion.detections_list_rollup.v1 import (
         DetectionsListRollUpBlockV1,
@@ -1996,6 +2000,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         CropVisualizationBlockV1,
         DecisionModelBlockV1,
         DetectionsConsensusBlockV1,
+        OrientedDetectionsConsensusBlockV1,
         DetectionsDifferenceBlockV1,
         DetectionsStitchBlockV1,
         OverlapAnalysisBlockV1,

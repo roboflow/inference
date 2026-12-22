@@ -19,6 +19,12 @@ for contributor and maintainer responsibilities.
 ### Added
 
 - `roboflow_core/decision_model@v1` answers a yes/no, multiple-choice or scoring question with GPT-6 Luna or Gemini Decision 2. A threshold turns the probability of yes into a boolean for Continue If and Expression. Gemini Decision 2 can also evaluate the preceding video from a Video Clip Recorder anchor.
+- Add Oriented Detections Consensus. Compare native footprints by rotated IoU
+  and preserve the ordered corners, front and identity of the selected contributor.
+  Each selected output votes once per object in a shared image frame. Select
+  independent outputs because a filtered copy can vote separately from its source.
+  For multiple sources, class IDs follow the sorted combined class names. Match
+  by class name when comparing the result with a model's original predictions.
 
 ### Fixed
 
