@@ -194,3 +194,96 @@ def test_without_memory_pressure_the_count_limit_keeps_the_newest_model() -> Non
     assert "new/1" in model_manager
     assert "used/0" not in model_manager
     assert cache.infer_from_request_sync("new/1", _request()) == "answer of new/1"
+
+
+@pytest.mark.parametrize("max_size", [2, 8])
+def test_models_that_are_added_and_never_used_do_not_exceed_the_count_limit(
+    max_size: int,
+) -> None:
+    # given
+    model_manager = ModelManager(model_registry=_FakeRegistry())
+    cache = WithFixedSizeCache(model_manager, max_size=max_size)
+    loaded_counts = []
+
+    # when: models are only added, as with POST /model/add
+    for i in range(20):
+        cache.add_model(f"unused/{i}", api_key="key")
+        loaded_counts.append(len(cache))
+
+    # then: the oldest ones go, and the newest ones stay usable
+    assert max(loaded_counts) == max_size
+    newest = [f"unused/{i}" for i in range(20 - max_size, 20)]
+    assert sorted(cache.keys()) == sorted(newest)
+    assert set(cache._unused_until) == set(newest)
+    assert (
+        cache.infer_from_request_sync("unused/19", _request()) == "answer of unused/19"
+    )
+
+
+def test_with_a_limit_of_one_the_newest_unused_model_is_kept() -> None:
+    # given: room for one model, which its request did not use yet
+    model_manager = ModelManager(model_registry=_FakeRegistry())
+    cache = WithFixedSizeCache(model_manager, max_size=1)
+
+    # when
+    for i in range(5):
+        cache.add_model(f"unused/{i}", api_key="key")
+
+    # then: one model above the limit, and no more
+    assert sorted(cache.keys()) == ["unused/3", "unused/4"]
+
+
+def test_a_full_cache_does_not_evict_loading_or_pinned_models() -> None:
+    # given: a full cache with a pinned, a loading and two unused models
+    registry = _FakeRegistry(slow_id="slow/1")
+    model_manager = ModelManager(model_registry=registry)
+    cache = WithFixedSizeCache(model_manager, max_size=3)
+    cache.add_model("pinned/1", api_key="key")
+    cache.pin_model("pinned/1")
+    slow = threading.Thread(target=lambda: cache.add_model("slow/1", api_key="key"))
+    slow.start()
+    try:
+        assert registry.slow_load_started.wait(timeout=10)
+        cache.add_model("unused/1", api_key="key")
+        cache.add_model("unused/2", api_key="key")
+
+        # when
+        cache.add_model("new/1", api_key="key")
+    finally:
+        registry.end_slow_load.set()
+        slow.join(timeout=20)
+
+    # then: only the oldest unused model is gone
+    assert not slow.is_alive()
+    assert sorted(cache.keys()) == ["new/1", "pinned/1", "slow/1", "unused/2"]
+
+
+def test_a_model_removed_during_its_load_leaves_no_protection_record() -> None:
+    # given: a slow load
+    registry = _FakeRegistry(slow_id="slow/1")
+    model_manager = ModelManager(model_registry=registry)
+    cache = WithFixedSizeCache(model_manager, max_size=4)
+    removal_started = threading.Event()
+    remove = model_manager.remove
+
+    def recording_remove(model_id, *args, **kwargs):
+        removal_started.set()
+        return remove(model_id, *args, **kwargs)
+
+    model_manager.remove = recording_remove
+    load = threading.Thread(target=lambda: cache.add_model("slow/1", api_key="key"))
+    load.start()
+    assert registry.slow_load_started.wait(timeout=10)
+
+    # when: the model is removed before its load ends
+    removal = threading.Thread(target=lambda: cache.remove("slow/1"))
+    removal.start()
+    assert removal_started.wait(timeout=10)
+    registry.end_slow_load.set()
+    load.join(timeout=20)
+    removal.join(timeout=20)
+
+    # then
+    assert not load.is_alive() and not removal.is_alive()
+    assert "slow/1" not in cache
+    assert "slow/1" not in cache._unused_until

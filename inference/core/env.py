@@ -1480,8 +1480,8 @@ DISK_CACHE_CLEANUP = str2bool(os.getenv("DISK_CACHE_CLEANUP", "True"))
 MEMORY_FREE_THRESHOLD = float(
     os.getenv("MEMORY_FREE_THRESHOLD", "0.0")
 )  # percentage of free memory, 0 disables memory pressure detection
-# The model cache does not evict a model that a request is loading, or that a request
-# loaded less than this many seconds ago and did not use yet. 0 turns this off.
+# The model cache keeps a model that is loading, or that loaded less than this many seconds
+# ago and is unused; if full, it may evict the oldest unused one. 0 turns this off.
 NEW_MODEL_EVICTION_GRACE_SECONDS = float(
     os.getenv("NEW_MODEL_EVICTION_GRACE_SECONDS", "10.0")
 )

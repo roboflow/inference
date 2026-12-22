@@ -46,6 +46,8 @@ class WithFixedSizeCache(ModelManagerDecorator):
         self._pinned_models: set = set()
         # A model that a request loads, or loaded and did not use yet, is not evicted
         # (see _protected_from_eviction): its id is in the queue before its load ends.
+        # Only a full cache with nothing else to evict gives up its oldest unused model
+        # (see _evict_oldest_unused_model), so unused models do not pile up past max_size.
         self._protection_lock = Lock()
         self._loading_models: Dict[str, int] = {}
         self._unused_until: Dict[str, float] = {}
@@ -159,6 +161,10 @@ class WithFixedSizeCache(ModelManagerDecorator):
                 # Put pinned models back at the front of the queue
                 for mid in reversed(skipped_pinned):
                     self._key_queue.appendleft(mid)
+                if evicted_count == 0 and cache_full:
+                    evicted_count = self._evict_oldest_unused_model(
+                        to_make_room_for=queue_id
+                    )
                 if evicted_count == 0:
                     logger.warning(
                         "Cannot free model cache space — all remaining models are pinned (preloaded), "
@@ -227,9 +233,12 @@ class WithFixedSizeCache(ModelManagerDecorator):
                     "Could not acquire lock on Model Manager state to remove model from active models queue."
                 )
             self._safe_remove_model_from_queue(model_id=model_id)
-        with self._protection_lock:
-            self._unused_until.pop(model_id, None)
-        return super().remove(model_id, delete_from_disk=delete_from_disk)
+        try:
+            return super().remove(model_id, delete_from_disk=delete_from_disk)
+        finally:
+            # After the removal: a load that ends during it can still write the record.
+            with self._protection_lock:
+                self._unused_until.pop(model_id, None)
 
     async def infer_from_request(
         self, model_id: str, request: InferenceRequest, **kwargs
@@ -340,7 +349,8 @@ class WithFixedSizeCache(ModelManagerDecorator):
                 self._loading_models[model_id] = count
             else:
                 self._loading_models.pop(model_id, None)
-            if loaded and NEW_MODEL_EVICTION_GRACE_SECONDS > 0:
+            # A model that was removed right after its load needs no protection record.
+            if loaded and NEW_MODEL_EVICTION_GRACE_SECONDS > 0 and model_id in self:
                 self._unused_until[model_id] = (
                     monotonic() + NEW_MODEL_EVICTION_GRACE_SECONDS
                 )
@@ -360,7 +370,8 @@ class WithFixedSizeCache(ModelManagerDecorator):
         request's add_model could pick it. Its removal then waits for the model lock and drops
         the model just after the load, and the request that loaded it gets InferenceModelNotFound.
         The time after the load is bounded by NEW_MODEL_EVICTION_GRACE_SECONDS, so a model that
-        is never used does not stay protected.
+        is never used does not stay protected. A full cache can end it earlier, see
+        _evict_oldest_unused_model.
         """
         with self._protection_lock:
             if self._loading_models.get(model_id, 0) > 0:
@@ -372,6 +383,38 @@ class WithFixedSizeCache(ModelManagerDecorator):
                 return True
             del self._unused_until[model_id]
             return False
+
+    def _evict_oldest_unused_model(self, to_make_room_for: str) -> int:
+        """Evicts the oldest loaded model that waits for its first use. Returns the number evicted.
+
+        For a full cache in which nothing else can be evicted; the caller holds the queue lock.
+        Models that are loading or pinned stay. The newest unused model stays too, because its
+        request is the most likely one to be about to use it, so a cache with room for only one
+        evictable model can hold one model above max_size.
+        """
+        with self._protection_lock:
+            unused = [
+                model_id
+                for model_id in self._key_queue
+                if model_id in self._unused_until
+                and model_id not in self._loading_models
+                and model_id not in self._pinned_models
+            ]
+            if len(unused) < 2:
+                return 0
+            oldest = unused[0]
+            del self._unused_until[oldest]
+        self._key_queue.remove(oldest)
+        super().remove(oldest, delete_from_disk=DISK_CACHE_CLEANUP)
+        logger.info(
+            "Unused model evicted from cache: model_id=%s, reason=cache_full, "
+            "loaded_models=%d, max_active_models=%d, evicted_to_make_room_for=%s",
+            oldest,
+            len(self),
+            self.max_size,
+            to_make_room_for,
+        )
+        return 1
 
     def _safe_remove_model_from_queue(self, model_id: str) -> None:
         try:
