@@ -4,8 +4,176 @@
 
 ### Fixed
 
+- SmolVLM's `prompt()` keeps an explicitly empty prompt and uses its default
+  sentence only when the prompt is omitted.
+
+- YOLOv5 instance segmentation models on the ONNX backend run when the ONNX graph
+  has more than two outputs (exports that keep the raw detection-head outputs next
+  to the predictions and the mask prototypes). The first two outputs are used.
+  Before, every inference on such a model failed with
+  `ValueError: too many values to unpack (expected 2)`.
+- The SAM 2 and SAM 3 video trackers (`sam2video`, `sam3trackervideo`, `sam3video`) leave out of each mask the parts with less than 1% of the area of its largest part. For a frame or two a tracker can mark a few pixels far from the object, and a box measured around the mask then covered them too. The tracking itself does not change.
+- `sam3video` measures `boxes` around the masks it returns. Before, a box was measured first and could cover pixels that the returned mask no longer has, because they were given to another object.
+
+- A cached package whose `recommended_parameters` changed in the provider's metadata
+  (for example after model evaluation) has its cached manifest updated on the next
+  online load that fetches the provider's metadata, instead of failing with
+  `CorruptedModelPackageError` until the cache is cleared. The package files are not
+  downloaded again. A model whose dependency's manifest was refreshed this way records
+  the dependency's new manifest identity; the refreshed manifest keeps the hashes it
+  was refreshed from (`refreshed_from_manifest_hashes`), and a dependency that changed
+  in any other way, including one materialized again under the same package id, is
+  still refused in caches this library maintains. A manifest published anew starts
+  without a refresh history. Other differences from the published manifest are still
+  refused, and the error names the changed fields.
+
+## `0.45.0`
+
+### Added
+
+- The Hugging Face streaming video tracker accepts a single pixel-space XYXY `box` with optional labeled points for the same object, or an exclusive binary `mask` matching the frame.
+- DINOv3 ViT-S/16 (`dinov3/vits16`) pretrained image embedding ONNX packages,
+  registered as `("dinov3", "embedding", "onnx")` and served by
+  `PretrainedImageEmbeddingOnnx`. The vector is the CLS token of
+  `last_hidden_state` (`dinov3-cls-token@v1`, 384 values). Preprocessing reads
+  `DINOv3ViTImageProcessor` configs, with or without the `Fast` suffix, and
+  rescales before resizing as that processor does. DINOv3 is under the
+  [DINOv3 License](https://github.com/facebookresearch/dinov3/blob/main/LICENSE.md);
+  a copy ships as `LICENSE.DINOv3.txt`. The graph uses ONNX opset 20, so
+  `AutoModel` loads the registered package only with onnxruntime 1.17 to 1.22,
+  the versions its opset table lists.
+
+### Fixed
+
+- SAM3 `segment_with_text_prompts` raises `ModelInputError` when a box prompt does not
+  have exactly one label per box. Before, boxes without labels failed with an
+  `AssertionError`, which the server answered with 500 instead of 400.
+
+- SAM3 `segment_with_visual_prompts` raises `ModelInputError` when it is given
+  `embeddings` without image features (`embeddings.embeddings` is `None`, as returned
+  with `return_embeddings=False`). Before, the call failed inside the model.
+
+- `AutoModel.from_pretrained(..., allow_vllm_proxy=True)` with `VLLM_PROXY_ENABLED`
+  set runs the same model access hooks as a regular load when the model is served
+  through the vLLM proxy (alias and dependency discovery, package access granted,
+  model loaded; access forbidden on an authorisation failure).
+
+- The vLLM proxy honours `model_package_id`; before, the pin was ignored on the
+  proxy path. Only the requested package is considered, also when the proxy
+  registers an adapter again after vLLM lost it. A pin to a package that the proxy
+  cannot serve (not a Hugging Face package) raises `NotServableOnVLLMError`. A pin
+  to a package id the model does not have goes through the regular package
+  selection. For the served base model itself the proxy selects no package, so a
+  pin to one of its packages changes nothing.
+
+- `Qwen25VLHF.prompt` now applies `pre_processing_overrides`; they were previously
+  passed under a wrong keyword and ignored.
+
+- SAM image embedding cache keys now include the image shape and dtype, so two
+  images with the same bytes but different shapes no longer share cached
+  embeddings.
+
+- SAM2, SAM3 and OWLv2 image cache keys now include the image shape and dtype as
+  well, so equal bytes with a different shape or dtype no longer share cached
+  embeddings or reference features.
+
+- SAM and SAM2 raise `ModelInputError` when a prompt given as a nested list cannot
+  be converted into an array because its rows differ in length; SAM also when a
+  `mask_input` list contains values that cannot be converted to `float32`. Before,
+  numpy's `ValueError` or `TypeError` escaped. `ModelInputError` is not a
+  `ValueError`: code that caught `ValueError` for such a prompt must catch
+  `ModelInputError`.
+
+- The vLLM proxy reuses a patched LoRA adapter from its cache only when the
+  adapter's `patch_report.json` still matches the deployment: the LoRA rank is
+  within `VLLM_MAX_LORA_RANK`, the key template equals `VLLM_ADAPTER_KEY_TEMPLATE`,
+  a declared base model matches the served base, and a DoRA source was patched
+  under the current `VLLM_DORA_POLICY`. Otherwise, and when the report is missing
+  or malformed, the adapter goes through preparation again: source files are
+  downloaded as needed and patched, or the adapter is refused when the current
+  settings forbid it. Before, a patched adapter was reused whenever its files
+  were present. An adapter that a running vLLM engine already holds under the
+  same name is not replaced.
+
+- The wheel now ships the licence files of every bundled model, and the `torch-cu126` extra pins `Mako>=1.4.2`.
+
+- When every model package fails to load, `ModelPackageAlternativesExhaustedError`
+  still lists the error of each package in `alternatives_errors`, but those errors
+  (and their causes) no longer carry tracebacks. Before, the frames of a failed load
+  stayed alive with the error and held the partly built model; a failed load of a
+  model that did not fit the GPU left its GPU memory in use, and later loads failed
+  until the process restarted.
+
+### Changed
+
+- `AutoModel.from_pretrained(..., allow_vllm_proxy=True)` with `VLLM_PROXY_ENABLED`
+  set consults the auto-resolution cache before it fetches the model metadata (the
+  offline warm-up pre-fetch still comes first), under a cache key of its own.
+  Resolution-cache entries written without the proxy do not match these requests: a
+  regular load that succeeds writes an entry under the new key, and the old entry
+  stays. Models served through the proxy are not written to the cache.
+  
+ 
+- Loading a newly downloaded package no longer reads each shared blob a second
+  time when its MD5 was already checked during the download. A blob found on disk
+  is still read and checked. `download_files_to_directory` and
+  `safe_download_file` take a new optional `on_file_verified` callback, called with
+  the final path of each file whose MD5 was checked while it was downloaded.
+  
+
+## `0.44.0`
+
+### Added
+
+- TRT compiler (`inference enterprise inference-compiler compile-model`):
+  - FP16 engines on TensorRT 11. TensorRT 11 has no FP16 builder flag, so the compiler converts the ONNX graph to FP16 with `onnxconverter-common` before parsing it. Inputs and outputs stay FP32. On TensorRT 10 the builder flag is used as before.
+  - `--verification-config <file.json>` runs the ONNX model and every compiled engine on the images from the file and compares their predictions with the tolerances from the file. An engine outside the tolerance fails the command and is neither installed nor uploaded. See [TRT compilation](getting-started/trt-compilation.md).
+  - `--no-platform-registration` compiles, verifies and installs locally without writing anything to the Roboflow platform.
+  - A failed compilation inside the container now fails the host command. Before, the host command exited with code 0.
+- CUDA 13 extras for Python 3.14: `onnx-cu13` (`onnxruntime-gpu>=1.27.0,<1.30.0`, the CUDA 13 builds on PyPI), `trt11-cu13` and `trt11-cu13-runtime` (`tensorrt-cu13` packages, `>=11.1.0,<12.0.0`). Use them with `torch-cu130`. On Python 3.11-3.13 they install no ONNX Runtime and no TensorRT. Do not combine `trt11-cu13` with `trt11`: both ship the `tensorrt` module. Registry TensorRT engines are built by TensorRT 10 for CUDA 12; only forward-compatible ones are eligible, and loading them under CUDA 13 is not validated yet.
+
+### Changed
+
+- RF-DETR `triton-universal-v1` preprocessing accepts a batch whose images have
+  different source dimensions, for example frames from cameras of different
+  resolutions. Such a batch previously used the base CPU preprocessor for every
+  image. The preprocessor keeps one set of staging buffers per source shape, bounded
+  by the new `INFERENCE_MODELS_RFDETR_TRITON_PREPROC_MAX_SOURCE_SHAPES` (default `4`)
+  and by `INFERENCE_MODELS_RFDETR_TRITON_PREPROC_MAX_SOURCE_PIXELS` across the
+  distinct shapes of a batch. Batches beyond either limit use the fallback as before,
+  and each image yields the same tensor as when it is preprocessed alone.
+- `torch` is limited to versions below 2.16.0. PyTorch 2.16 removed `torch.jit.load`
+  and `torch.jit.script`, so TorchScript model packages cannot be loaded with it.
+
+### Fixed
+
+- YOLACT ONNX packages load on `onnxruntime` 1.28.0 and newer. These packages come from an opset 9 export whose `Upsample` scales are `float32(output_size / input_size)`. For some sizes that value is slightly below the exact ratio (18 × `float32(35 / 18)` is 34.9999995). The ONNX Runtime kernel multiplies in float32 and gets 35; shape inference in 1.28.0+ gets 34 and failed the load with `ShapeInferenceError` on node `Add_244`. The loader now loads the file as it is and, only when ONNX Runtime refuses it with that error, moves such a scale up by one float32 step in memory and loads the repaired model. Runtimes that load the file (`onnxruntime` below 1.28.0) keep their outputs unchanged; on 1.28.0+ the outputs of the test package differ from 1.27.0 by at most 7e-6. The `onnx-cpu` bound (`<1.28.0`) is not changed here.
+- RF-DETR `triton-universal-v1` preprocessing allocates its output on the
+  preprocessing CUDA stream. Before, a `uint8` batch could be written to memory that
+  had just been freed on the caller's stream and was still in use there. When batches
+  ran in parallel and the images were decoded on the GPU, some of them returned no
+  detections or wrong ones.
 - RF-DETR Atto, Femto and Pico Torch packages and standalone checkpoints now load
   the learned position grid from the weights when its size differs from the input patch grid.
+- `get_driver_version()` reads the driver version from NVML when
+  `/proc/driver/nvidia/version` is missing on a host that is not a Jetson (WSL2,
+  native Windows). Before, it returned `None` there. The driver version is part of
+  the auto-negotiation hash, so on those hosts each cached auto-resolution misses
+  once after the upgrade. Local TRT packages compiled earlier on such hosts carry
+  `driverVersion: "None"`; they are still skipped and must be recompiled.
+- With `allow_untrusted_packages=True`, `AutoModel.from_pretrained` skips an
+  auto-resolution cache entry when a local TRT package of the same model was
+  installed after the entry was created. Before, a package compiled after the first
+  load stayed unused until the entry expired (24 hours by default). The full
+  resolution replaces the entry, so the skip happens once.
+- RF-DETR instance segmentation, keypoint detection and semantic segmentation
+  preprocessing reads a `uint8` image tensor whose first dimension is 3 as
+  channel-first, whatever its last dimension. Channel-first tensors 1, 3 or 4
+  pixels wide were read as channel-last: 1 pixel failed with `TypeError: Cannot
+  handle this data type: (1, 1, 1), |u1`, 4 pixels failed with a `RuntimeError`
+  in normalization, and 3 pixels gave a result computed from wrong pixels. A
+  channel-last `uint8` tensor that is 3 pixels high is now read as channel-first;
+  pass such an image as a numpy array.
 
 ## `0.43.0`
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import math
 from typing import Any, Dict, List, Tuple
 
 import cv2
@@ -26,6 +27,8 @@ DEFAULT_COLOR_PALETTE = [
 ]
 
 _FALLBACK_COLOR = "#4892EA"
+_OBB_OUTLINE_COLOR = "#A351FB"
+_OBB_HEADING_COLOR = "#FFB633"
 _JPEG_QUALITY = 90
 _NPY_MAGIC = b"\x93NUMPY"
 _IMAGE_ERROR = "Malformed base64 input image."
@@ -59,6 +62,10 @@ def render_visualization(
             predictions=response.predictions,
             colors=colors,
             thickness=1 if stroke_width is None else stroke_width,
+        )
+    if route.task_type == "oriented-object-detection":
+        return draw_oriented_predictions(
+            image=payload_to_rgb(payload), predictions=response.predictions
         )
     raise LegacyHTTPError(
         501,
@@ -134,6 +141,42 @@ def draw_detection_predictions(
     return encode_image_to_jpeg_bytes(image=image[:, :, ::-1])
 
 
+def draw_oriented_predictions(image: np.ndarray, predictions: List[Any]) -> bytes:
+    """Draw native oriented boxes and their fronts on an RGB image.
+
+    Args:
+        image: RGB image the predictions refer to.
+        predictions: Oriented predictions with ``obb`` and ``heading``.
+
+    Returns:
+        JPEG-encoded image with the rotated outlines drawn.
+    """
+    canvas = Image.fromarray(image)
+    draw = ImageDraw.Draw(canvas)
+    for prediction in predictions:
+        cx, cy, width, height, angle = prediction.obb
+        cos, sin = math.cos(angle), math.sin(angle)
+        corners = [
+            (cx + x * cos - y * sin, cy + x * sin + y * cos)
+            for x, y in (
+                (-width / 2, -height / 2),
+                (width / 2, -height / 2),
+                (width / 2, height / 2),
+                (-width / 2, height / 2),
+            )
+        ]
+        draw.line(corners + [corners[0]], fill=_OBB_OUTLINE_COLOR, width=2)
+        if prediction.heading:
+            front = (cx + cos * width / 2, cy + sin * width / 2)
+            draw.line([(cx, cy), front], fill=_OBB_HEADING_COLOR, width=3)
+
+    output = io.BytesIO()
+    canvas.save(output, format="JPEG")
+    encoded = output.getvalue()
+
+    return encoded
+
+
 def draw_bbox(
     image: np.ndarray, box: Any, color: Tuple[int, ...], thickness: int
 ) -> np.ndarray:
@@ -183,9 +226,7 @@ def draw_labels(image: np.ndarray, box: Any, color: Tuple[int, ...]) -> np.ndarr
         text, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1
     )
     button_size = (text_width + 20, text_height + 20)
-    button_img = np.full(
-        (button_size[1], button_size[0], 3), color[::-1], dtype=np.uint8
-    )
+    button_img = np.full((button_size[1], button_size[0], 3), color, dtype=np.uint8)
     cv2.putText(
         button_img,
         text,
