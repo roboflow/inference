@@ -31,6 +31,7 @@ def _wrapped(angle: float) -> float:
 
 @pytest.mark.flaky(retries=4, delay=1)
 def test_infer_from_rfdetr_oriented_object_detection_model_when_valid_response_expected(
+    platform_environment: PlatformEnvironment,
     object_detection_service_url: str,
     rfdetr_obb_model_id: str,
     auth_mode: str,
@@ -53,24 +54,22 @@ def test_infer_from_rfdetr_oriented_object_detection_model_when_valid_response_e
     # then
     _assert_oriented_predictions(response)
 
+    # Keep the dataset URL check on every deployment. Opt into the typed
+    # endpoint check only when the target also routes requests to it.
+    if platform_environment in {
+        PlatformEnvironment.ROBOFLOW_STAGING_SERVERLESS,
+        PlatformEnvironment.ROBOFLOW_PLATFORM_SERVERLESS,
+    } and str2bool(os.getenv("SERVERLESS_OBB_ENDPOINT_ENABLED", False)):
+        _check_oriented_endpoint(
+            object_detection_service_url, rfdetr_obb_model_id, auth_mode
+        )
 
-@pytest.mark.skipif(
-    not str2bool(os.getenv("SERVERLESS_OBB_ENDPOINT_ENABLED", False)),
-    reason="Run only against a deployment with the oriented endpoint enabled",
-)
-@pytest.mark.flaky(retries=4, delay=1)
-def test_serverless_oriented_detection_endpoint(
-    platform_environment: PlatformEnvironment,
+
+def _check_oriented_endpoint(
     object_detection_service_url: str,
     rfdetr_obb_model_id: str,
     auth_mode: str,
 ) -> None:
-    if platform_environment not in {
-        PlatformEnvironment.ROBOFLOW_STAGING_SERVERLESS,
-        PlatformEnvironment.ROBOFLOW_PLATFORM_SERVERLESS,
-    }:
-        pytest.skip("This endpoint check targets GCP Serverless")
-
     payload = {
         "model_id": rfdetr_obb_model_id,
         "api_key": ROBOFLOW_API_KEY,
