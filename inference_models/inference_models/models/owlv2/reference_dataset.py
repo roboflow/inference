@@ -191,7 +191,7 @@ class LazyImageWrapper:
                 reference = canonicalize_url_for_hashing(reference=reference)
             self._image_hash = hash_function(value=reference)
         else:
-            self._image_hash = hash_function(value=self.as_numpy().tobytes())
+            self._image_hash = compute_image_hash(image=self.as_numpy())
         return self._image_hash
 
     def unload_image(self) -> None:
@@ -379,7 +379,9 @@ def _get_from_url(url: str, timeout: int = 5) -> bytes:
 def compute_image_hash(image: Union[torch.Tensor, np.ndarray]) -> str:
     if isinstance(image, torch.Tensor):
         image = image.cpu().numpy()
-    return hash_function(value=image.tobytes())
+    digest = hashlib.sha1(f"{image.dtype.str}{image.shape}".encode())
+    digest.update(image.tobytes())
+    return digest.hexdigest()
 
 
 def hash_function(value: Union[str, bytes]) -> str:
