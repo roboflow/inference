@@ -107,7 +107,9 @@ def test_with_the_flag_off_the_shrink_stays_cv2(
 
 
 @pytest.mark.parametrize("dtype", [np.uint8, np.float32])
-@pytest.mark.parametrize("shape", [(0, 500, 3), (500, 0, 3)])
+@pytest.mark.parametrize(
+    "shape", [(0, 500, 3), (500, 0, 3), (0, 100, 3), (100, 0, 3), (0, 0, 3)]
+)
 def test_an_empty_image_is_rejected(shape, dtype, antialias_on) -> None:
     # PIL resizes an empty image to an all-black one without an error.
     image = np.zeros(shape, dtype=dtype)

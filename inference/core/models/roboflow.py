@@ -86,6 +86,7 @@ from inference.core.utils.preprocess import (
     is_shrink,
     letterbox_image,
     prepare,
+    reject_empty_image,
     stretch_antialiased,
 )
 from inference.core.utils.roboflow import get_model_id_chunks
@@ -576,11 +577,12 @@ class RoboflowInferenceModel(Model):
         if self.resize_method == "Stretch to":
             if isinstance(preprocessed_image, np.ndarray):
                 size = (self.img_size_w, self.img_size_h)
-                if (
-                    CLASSIFICATION_STRETCH_ANTIALIAS
-                    and self.antialias_stretch_shrink
-                    and is_shrink(preprocessed_image, size)
-                ):
+                antialias = (
+                    CLASSIFICATION_STRETCH_ANTIALIAS and self.antialias_stretch_shrink
+                )
+                if antialias:
+                    reject_empty_image(preprocessed_image)
+                if antialias and is_shrink(preprocessed_image, size):
                     resized = stretch_antialiased(preprocessed_image, size)
                 else:
                     preprocessed_image = preprocessed_image.astype(np.float32)

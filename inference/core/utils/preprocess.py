@@ -251,6 +251,16 @@ def downscale_image_keeping_aspect_ratio(
     return resize_image_keeping_aspect_ratio(image=image, desired_size=desired_size)
 
 
+def reject_empty_image(image: np.ndarray) -> None:
+    """Raise InvalidNumpyInput for zero width or height: PIL resizes such an image to black."""
+    if image.shape[0] == 0 or image.shape[1] == 0:
+        message = (
+            "Cannot resize an empty image: "
+            f"got width {image.shape[1]} and height {image.shape[0]}."
+        )
+        raise InvalidNumpyInput(message=message, public_message=message)
+
+
 def is_shrink(image: np.ndarray, size: Tuple[int, int]) -> bool:
     """True when a stretch of image to size (width, height) makes either side smaller."""
     return size[0] < image.shape[1] or size[1] < image.shape[0]
@@ -264,16 +274,7 @@ def stretch_antialiased(image: np.ndarray, size: Tuple[int, int]) -> np.ndarray:
     resize of the classification trainers: torchvision Resize and the transformers image
     processors both resize a PIL image with PIL bilinear. cv2 INTER_LINEAR reads only the four
     nearest pixels, so a large shrink drops thin lines that the model saw in training.
-
-    Raises:
-        InvalidNumpyInput: If the image has zero width or height. PIL would return a black image.
     """
-    if image.shape[0] == 0 or image.shape[1] == 0:
-        message = (
-            "Cannot resize an empty image: "
-            f"got width {image.shape[1]} and height {image.shape[0]}."
-        )
-        raise InvalidNumpyInput(message=message, public_message=message)
     width, height = size
     if image.dtype == np.uint8 and image.ndim == 3 and image.shape[2] == 3:
         resized = Image.fromarray(image).resize(
