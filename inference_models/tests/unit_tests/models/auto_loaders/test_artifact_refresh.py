@@ -346,6 +346,26 @@ def test_success_and_cached_artifacts_do_not_refresh(artifact_server, model_load
     assert len(artifact_server.requests) == 8
 
 
+def test_blob_verified_during_download_is_not_read_again(
+    artifact_server, model_load, monkeypatch
+):
+    artifact_server.mode = "success"
+    reads = []
+    md5_file = core._md5_file
+
+    def counted(path):
+        reads.append(path)
+        return md5_file(path=path)
+
+    monkeypatch.setattr(core, "_md5_file", counted)
+
+    model_load.load()
+    assert reads == []
+    model_load.load()
+    assert len(artifact_server.requests) == 8
+    assert len(reads) == 1
+
+
 def test_custom_provider_does_not_refresh_artifact_403(artifact_server, model_load):
     with pytest.raises(ModelPackageAlternativesExhaustedError):
         model_load.load(weights_provider="custom")

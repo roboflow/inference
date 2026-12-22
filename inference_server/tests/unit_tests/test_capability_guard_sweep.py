@@ -32,6 +32,7 @@ ROUTES_RESOLVING_THE_REQUEST_MODEL = {
     "/infer/semantic_segmentation",
     "/infer/classification",
     "/infer/embeddings",
+    "/infer/oriented_object_detection",
     "/infer/keypoints_detection",
     "/infer/lmm",
     "/infer/lmm/{model_id:path}",

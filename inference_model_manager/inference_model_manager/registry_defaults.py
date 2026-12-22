@@ -12,13 +12,15 @@ Usage:
 
 from __future__ import annotations
 
+import weakref
+
 from inference_model_manager.registry import ModelRegistry
 
 # Module-level singleton.
 registry = ModelRegistry()
 
-# Track which classes we've already registered (by id) to avoid re-scanning MRO.
-_registered_classes: set[int] = set()
+# Weak: an id reused by a new class cannot alias a dropped one.
+_registered_classes: "weakref.WeakSet[type]" = weakref.WeakSet()
 
 
 # ---------------------------------------------------------------------------
@@ -653,7 +655,7 @@ _ACTION_CONFIGS: dict[str, list[tuple[str, str, bool, dict, str, str, str]]] = {
             "prompt",
             "prompt",
             True,
-            _p(_P_VLM_PROMPT),
+            _p(_P_VLM_PROMPT, _K_PREPROC),
             "validate_images_and_prompt",
             "serialize_text",
             "roboflow-text-v1",
@@ -675,7 +677,7 @@ _ACTION_CONFIGS: dict[str, list[tuple[str, str, bool, dict, str, str, str]]] = {
             "prompt",
             "prompt",
             True,
-            _p(_P_VLM_PROMPT),
+            _p(_P_VLM_PROMPT, _K_PREPROC),
             "validate_images_and_prompt",
             "serialize_text",
             "roboflow-text-v1",
@@ -726,6 +728,7 @@ _ACTION_CONFIGS: dict[str, list[tuple[str, str, bool, dict, str, str, str]]] = {
                         "default": True,
                     }
                 },
+                _K_PREPROC,
             ),
             "validate_images_and_prompt",
             "serialize_text",
@@ -796,7 +799,7 @@ _ACTION_CONFIGS: dict[str, list[tuple[str, str, bool, dict, str, str, str]]] = {
             "prompt",
             "prompt",
             False,
-            _p(_P_VLM_PROMPT),
+            _p(_P_VLM_PROMPT, _K_PREPROC),
             "validate_images_and_prompt",
             "serialize_text",
             "roboflow-text-v1",
@@ -1153,10 +1156,9 @@ def lazy_register(model_class: type) -> None:
     # blocks until registration is complete, instead of returning early on the
     # dedup check and serving before the entries exist.
     with registry._lock:
-        cls_id = id(model_class)
-        if cls_id in _registered_classes:
+        if model_class in _registered_classes:
             return
-        _registered_classes.add(cls_id)
+        _registered_classes.add(model_class)
 
         for cls in model_class.__mro__:
             _register_from_config(cls)
