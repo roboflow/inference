@@ -76,9 +76,9 @@ def _eject_sam3_leaked_bf16_autocast(sam3_model) -> None:
     # state is per thread, so the server worker thread that loaded this model
     # keeps bfloat16 autocast on for every later request it serves, and other
     # models fail on it (Depth Anything V3: "expected scalar type Float but found
-    # BFloat16"). Exit it here, on the loading thread. Below, `embed_image` enters
-    # autocast in a scoped `with` block; the `predict_inst` call does not enter it.
-    # Same helper as inference_models models/sam3/sam3_torch.py.
+    # BFloat16"). Exit it here, on the loading thread; the `set_image` and
+    # `predict_inst` calls below enter autocast in scoped `with` blocks. Same fix
+    # as inference_models models/sam3/sam3_torch.py.
     inst_predictor = getattr(sam3_model, "inst_interactive_predictor", None)
     if inst_predictor is None:
         return
@@ -374,14 +374,15 @@ class Sam3ForInteractiveImageSegmentation(RoboflowCoreModel):
             # set (_is_image_set=True) and its _predict() check, causing
             # "An image must be set with .set_image(...)".
             with self._state_lock:
-                masks, scores, low_resolution_logits = self.sam_model.predict_inst(
-                    embedding,
-                    mask_input=mask_input,
-                    multimask_output=multimask_output,
-                    return_logits=True,
-                    normalize_coords=True,
-                    **args,
-                )
+                with torch.autocast(device_type="cuda", dtype=torch.bfloat16):
+                    masks, scores, low_resolution_logits = self.sam_model.predict_inst(
+                        embedding,
+                        mask_input=mask_input,
+                        multimask_output=multimask_output,
+                        return_logits=True,
+                        normalize_coords=True,
+                        **args,
+                    )
             masks, scores, low_resolution_logits = choose_most_confident_sam_prediction(
                 masks=masks,
                 scores=scores,

@@ -2,10 +2,12 @@
 
 import importlib
 import sys
+from threading import RLock
 from types import ModuleType, SimpleNamespace
 from typing import Generator
 from unittest.mock import MagicMock, patch
 
+import numpy as np
 import pytest
 import torch
 
@@ -251,3 +253,34 @@ def test_failed_build_keeps_the_autocast_of_the_caller(
         # then
         assert _autocast_state() == inside
     assert _autocast_state() == outside
+
+
+def test_segment_image_scopes_bf16_autocast_to_predict_inst(
+    legacy_module: ModuleType, cuda_autocast_state: None
+) -> None:
+    # given
+    before = _autocast_state()
+    seen = []
+
+    def predict_inst(embedding, **kwargs) -> tuple:
+        seen.append(_autocast_state()[:2])
+        return np.ones((1, 4, 4)), np.array([0.9]), np.ones((1, 2, 2))
+
+    cls = legacy_module.Sam3ForInteractiveImageSegmentation
+    model = cls.__new__(cls)
+    model._state_lock = RLock()
+    model.embedding_cache = {"image": {}}
+    model.low_res_logits_cache = {}
+    model.sam_model = SimpleNamespace(predict_inst=predict_inst)
+
+    # when
+    with patch.object(model, "embed_image", return_value=({}, (4, 4), "image")):
+        model.segment_image(
+            image=None,
+            image_id="image",
+            prompts={"prompts": [{"points": [{"x": 1, "y": 1, "positive": True}]}]},
+        )
+
+    # then
+    assert seen == [(True, torch.bfloat16)]
+    assert _autocast_state() == before
