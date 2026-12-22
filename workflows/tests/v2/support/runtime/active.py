@@ -71,10 +71,10 @@ class FeedSource(Source):
         self.items = iter(())
 
     def open(self, *, feed, scale, fail_open, fail_close) -> None:
-        self.started.wait(WAIT)
+        assert self.started.wait(WAIT)
         open_gate = self.feeds.get(f"{feed}:open")
         if open_gate is not None:
-            open_gate.wait(WAIT)
+            assert open_gate.wait(WAIT)
         self.feed = feed
         self.fail_close = fail_close
         self.log.append(("open", feed, scale, id(self)))
@@ -87,7 +87,7 @@ class FeedSource(Source):
         while isinstance(item, threading.Event) or item is UNTIL_STOP:
             gate = self.stop_event if item is UNTIL_STOP else item
             self.log.append(("wait", self.feed))
-            gate.wait(WAIT)
+            assert gate.wait(WAIT)
             item = next(self.items, None)
         if isinstance(item, Exception):
             raise item

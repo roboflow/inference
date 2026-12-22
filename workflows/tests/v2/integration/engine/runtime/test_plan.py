@@ -301,7 +301,7 @@ def test_item_binding_modes_match_layouts(
     step = _step(
         Scale,
         ("scale",),
-        raw={"value": "$inputs.values", "factor": "$inputs.values"},
+        raw={"value": "$inputs.values", "factor": "$inputs.values" if pinning else 2.0},
         bindings=(
             _value_binding("value", InputPort("values"), source_layout, mode),
             *pinning,
@@ -985,27 +985,21 @@ def test_one_block_emits_parent_and_child_layouts() -> None:
 
     assert step.outputs["stitched"].layout.axis_ids == ("N",)
     assert step.outputs["translated"].layout.axis_ids == ("N", "crop/children")
-    unbound = _step(
-        StitchAndTranslate,
-        ("stitch",),
-        raw={"image": "$inputs.values", "predictions": "$steps.expand.children"},
-        bindings=(
-            _leaf(
-                "predictions", (), StepPort(("expand",), "children"), NESTED, "group"
-            ),
-        ),
-        outputs={
-            "stitched": PlannedOutput("stitched", ("*",), BATCH, source_field="image")
-        },
-    )
+    with pytest.raises(ContractError, match="missing binding.*image"):
+        _step(
+            StitchAndTranslate,
+            ("stitch",),
+            raw={"image": "$inputs.values", "predictions": "$steps.expand.children"},
+            bindings=step.bindings[1:],
+            outputs=step.outputs,
+        )
 
-    assert unbound.outputs["stitched"].source_field == "image"  # no context (R4/B1)
     with pytest.raises(ContractError, match="not a data field"):
         _step(
             StitchAndTranslate,
             ("stitch",),
             raw={"image": "$inputs.values", "predictions": "$steps.expand.children"},
-            bindings=(_leaf("image", (), InputPort("values"), BATCH, "element"),),
+            bindings=step.bindings,
             outputs={
                 "stitched": PlannedOutput(
                     "stitched", ("*",), BATCH, source_field="missing"

@@ -229,6 +229,10 @@ class SourceTrackers(Mapping):
     def __len__(self) -> int:
         return len(self._states)
 
+    def clear(self) -> None:
+        """Forget every source's tracker and reported-id cache."""
+        self._states.clear()
+
     def state_for(
         self,
         image: ImageData,

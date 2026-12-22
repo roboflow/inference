@@ -270,3 +270,43 @@ def test_failing_future_input_names_the_input() -> None:
 
     with pytest.raises(WorkflowInputError, match="'items'.*camera offline"):
         echo_plan().create_session().run({"items": [failed]})
+
+
+def test_deep_input_names_depth_instead_of_reporting_a_failed_future():
+    data = 1
+    for _ in range(300):
+        data = [data]
+    with pytest.raises(WorkflowInputError, match="items.*nesting depth"):
+        echo_plan(layout=SCALAR).create_session().run({"items": data})
+
+
+@pytest.mark.parametrize(
+    "data, message",
+    [
+        ([Batch.of([1])], "Batch at index"),
+        ([1], "expects a list or Batch"),
+        ([Batch.of([1])], "nested groups need full logical indices"),
+    ],
+    ids=["below-axis", "missing-group", "wrong-index-depth"],
+)
+def test_malformed_nested_groups_name_the_input(data, message):
+    layout = BATCH if message == "Batch at index" else nested("children")
+    plan = PlanBuilder().input("items", layout).output("items", "$inputs.items").build()
+
+    with pytest.raises(WorkflowInputError, match="items.*" + message):
+        plan.create_session().run({"items": data})
+
+
+def test_non_mapping_session_inputs_are_rejected():
+    with pytest.raises(WorkflowInputError, match="inputs must be a mapping"):
+        echo_plan().create_session().run(["items"])
+
+
+def test_failed_decoder_union_names_each_failure_and_retains_last_cause():
+    strict = Kind(name="strict", deserialize=int)
+    alternate = Kind(name="alternate", deserialize=float)
+    plan = echo_plan(kinds=("strict", "alternate"), extra_kinds=(strict, alternate))
+
+    with pytest.raises(WorkflowInputError, match="items.*strict.*alternate") as failure:
+        plan.create_session().run({"items": ["invalid"]})
+    assert isinstance(failure.value.__cause__, ValueError)

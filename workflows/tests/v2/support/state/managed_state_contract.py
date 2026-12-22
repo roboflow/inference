@@ -309,7 +309,8 @@ def test_concurrent_first_use_seeds_before_any_operation(make_state):
     for thread in threads:
         thread.start()
     for thread in threads:
-        thread.join()
+        thread.join(timeout=15)
+        assert not thread.is_alive()
 
     assert sorted(results) == list(range(101, 109))
 
@@ -403,7 +404,7 @@ def test_invalid_declared_defaults_are_rejected(make_state):
 def test_concurrent_increments_are_exact(make_state):
     state = make_state()
     workers, per_worker = 8, 250
-    barrier = threading.Barrier(workers)
+    barrier = threading.Barrier(workers, timeout=10)
     errors = []
 
     def work():
@@ -419,7 +420,8 @@ def test_concurrent_increments_are_exact(make_state):
     for thread in threads:
         thread.start()
     for thread in threads:
-        thread.join()
+        thread.join(timeout=15)
+        assert not thread.is_alive()
 
     assert errors == []
     assert state.global_.get("total") == workers * per_worker
@@ -430,7 +432,7 @@ def test_concurrent_compare_and_set_has_one_winner(make_state):
     state = make_state()
     state.for_source("cam_a").set("machine", "idle")
     contenders = 16
-    barrier = threading.Barrier(contenders)
+    barrier = threading.Barrier(contenders, timeout=10)
     wins = []
 
     def contend(name):
@@ -445,7 +447,8 @@ def test_concurrent_compare_and_set_has_one_winner(make_state):
     for thread in threads:
         thread.start()
     for thread in threads:
-        thread.join()
+        thread.join(timeout=15)
+        assert not thread.is_alive()
 
     assert len(wins) == 1
     assert state.for_source("cam_a").get("machine") == wins[0]

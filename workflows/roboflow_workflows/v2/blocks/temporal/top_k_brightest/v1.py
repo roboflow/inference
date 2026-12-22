@@ -32,6 +32,7 @@ class TopKBrightestBlock(Block):
     """
 
     type = "roboflow_core/top_k_brightest@v1"
+    prunable = True
     workload = work.FRAME_SELECTION
     outputs = {
         "images": Output(

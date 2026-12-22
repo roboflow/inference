@@ -53,6 +53,8 @@ ContainerKind = Literal["list", "dict"]
 BATCH_MODES: Tuple[str, ...] = ("never", "always", "if_varying")
 
 SELECTOR_SEGMENT = r"[A-Za-z0-9_\-]+"
+SCOPED_SEGMENTS = rf"{SELECTOR_SEGMENT}(?:/{SELECTOR_SEGMENT})*"
+_SCOPED_STEP = re.compile(rf"\$steps\.({SCOPED_SEGMENTS})")
 DATA_SELECTOR = (
     rf"\$(?:inputs\.{SELECTOR_SEGMENT}"
     rf"|steps\.{SELECTOR_SEGMENT}\.(?:{SELECTOR_SEGMENT}|\*)"
@@ -60,6 +62,10 @@ DATA_SELECTOR = (
     rf"|operators\.{SELECTOR_SEGMENT}\.{SELECTOR_SEGMENT})"
 )
 STEP_SELECTOR = rf"\$steps\.{SELECTOR_SEGMENT}"
+DATA_SELECTOR_HINT = (
+    "$inputs.<name>, $steps.<step>.<output>, $steps.<step>.*, "
+    "$sources.<source>.<output> or $operators.<operator>.<output>"
+)
 DATA_SELECTOR_PATTERN = f"^{DATA_SELECTOR}$"
 STEP_SELECTOR_PATTERN = f"^{STEP_SELECTOR}$"
 SELECTOR_PREFIXES: Tuple[str, ...] = (
@@ -72,6 +78,15 @@ SELECTOR_PREFIXES: Tuple[str, ...] = (
 _SEGMENT = re.compile(SELECTOR_SEGMENT)
 _DATA = re.compile(DATA_SELECTOR)
 _STEP = re.compile(STEP_SELECTOR)
+
+
+def scoped_step_path(value: Any) -> Optional[Tuple[str, ...]]:
+    """Parse a control or quality selector, including nested workflow paths."""
+    match = _SCOPED_STEP.fullmatch(value) if isinstance(value, str) else None
+    if match is None:
+        return None
+
+    return tuple(match.group(1).split("/"))
 
 
 def is_selector_segment(value: Any) -> bool:
@@ -143,10 +158,8 @@ def parse_selector(text: Any) -> ParsedSelector:
         return parsed
 
     raise SelectorError(
-        f"Malformed selector {text!r}. Use $inputs.<name>, $steps.<step>.<output>, "
-        "$steps.<step>.*, $sources.<source>.<output>, "
-        "$operators.<operator>.<output> or, for control targets, "
-        "$steps.<step>."
+        f"Malformed selector {text!r}. Use {DATA_SELECTOR_HINT} "
+        "or, for control targets, $steps.<step>."
     )
 
 

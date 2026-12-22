@@ -1,6 +1,6 @@
 """Instance-segmentation inputs of the region blocks: predictions or a view.
 
-The region blocks accept both instance-segmentation kinds (decision 018). What
+The region blocks accept both instance-segmentation kinds. What
 they read from a ``SegmentationView`` depends on whether they need mask pixels:
 
     need                   InstanceDetections        SegmentationView

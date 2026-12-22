@@ -292,6 +292,21 @@ def failure(session, inputs) -> StepExecutionError:
 # Declarations -----------------------------------------------------------------
 
 
+def test_bare_selectors_check_kinds_without_constructing_models(monkeypatch):
+    spec = spec_of(Emit)
+    params = spec.validate_params({"seed": "$inputs.seed"})
+
+    def unexpected_construction(*args, **kwargs):
+        pytest.fail("bare selector validation should not construct a model per crop")
+
+    monkeypatch.setattr(
+        spec._validator.resolved_model, "model_construct", unexpected_construction
+    )
+    spec.validate_resolved_arguments(params, {"seed": 1.0})
+    with pytest.raises(ResolvedParameterError, match="seed"):
+        spec.validate_resolved_arguments(params, {"seed": "invalid"})
+
+
 def test_outer_field_constraints_are_declarable_on_selector_fields() -> None:
     spec = spec_of(Record)
 
@@ -847,3 +862,25 @@ def test_runtime_projection_preserves_frozen_author_model_and_validators() -> No
     assert "must be even" in str(error)
     assert FrozenRecord.Params.model_config == original_config
     assert FrozenRecord.Params.model_config["frozen"] is True
+
+
+def test_dict_literal_alternative_to_list_of_groups_is_not_cast_to_batches():
+    class UnionBlock(Block):
+        type = "test/literal_union@v1"
+        outputs = {"out": Output(DICTIONARY_KIND)}
+
+        class Params(BlockParams):
+            items: List[Group(FLOAT_KIND)] | Dict[str, float]
+
+        def run(self, *, items):
+            return {"out": items}
+
+    literal = {"a": 1.0, "b": 2.0}
+    definition = {
+        "version": "2.0",
+        "steps": [{"type": UnionBlock.type, "name": "u", "items": literal}],
+        "outputs": [{"name": "out", "selector": "$steps.u.out"}],
+    }
+    plan = compile_workflow(definition, catalogue=Catalogue([UnionBlock]))
+    assert plan.steps[0].bindings == ()
+    assert plan.create_session().run({}).rows() == [{"out": literal}]

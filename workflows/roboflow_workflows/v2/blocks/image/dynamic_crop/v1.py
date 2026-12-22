@@ -12,18 +12,18 @@ accepted::
             fade to background_color: op * colour + (1 - op) * pixel
 
 Both outputs share a new ``regions`` axis with one slot per detection row, so
-slot ``k`` belongs to row ``k`` (decision 016). An empty crop is a ``None``
+slot ``k`` belongs to row ``k``. An empty crop is a ``None``
 slot, also at the end, so the axis keeps the row count; steps on the crops skip
 ``None`` slots, and ``roboflow_core/dimension_collapse@v1`` reports them as ``None``. The
 slot position is lineage, not row identity: class replacement joins results to
 rows by their row keys, not by position.
 
 Each crop records the detection it was cut for as ``ImageData.parent_row``, the
-row key ``(namespace, id)`` of the input predictions (decision 015). Predictions
+row key ``(namespace, id)`` of the input predictions. Predictions
 without row identity give crops without a parent row; class replacement then
 refuses their classifications instead of guessing.
 
-Boxes are read in the frame of the image to crop (decision 021). Row identity
+Boxes are read in the frame of the image to crop. Row identity
 does not prove that; the prediction's frame metadata does::
 
     prediction metadata                       boxes used
@@ -39,13 +39,13 @@ and a rotation starts a new root. Legacy metadata without a root id cannot
 prove a shared input, so only its same-image case is accepted.
 
 Instance segmentation may arrive as ``InstanceDetections`` or as a
-``SegmentationView`` (decision 018). Cropping needs only boxes, so a view gives
+``SegmentationView``. Cropping needs only boxes, so a view gives
 box-only per-crop predictions and no masks are materialized, also when the
 boxes are mapped. Only the fade needs mask pixels; then the view's reference
 masks are computed once (``geometry.mask_inputs``) and mapped with the boxes.
 
 Keypoint predictions need their boxes: a ``(KeyPoints, None)`` tuple is a
-``ContractError`` (decision 018), unlike detections with zero rows, which give
+``ContractError``, unlike detections with zero rows, which give
 no crops.
 
 A crop's provenance places it in the image and its root; source and time are

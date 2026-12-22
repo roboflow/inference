@@ -6,8 +6,7 @@ Port of V1 ``roboflow_core/detections_merge@v1``::
     confidence = lowest row confidence
     class      = class_id 0, named class_name
 
-The merged row is a new detection, so it gets a fresh row identity
-(decision 015); its exported ``detection_id`` derives from it. The output is
+The merged row is a new detection, so it gets a fresh row identity; its exported ``detection_id`` derives from it. The output is
 box-only object detection, as in V1: masks and keypoints are not unioned.
 It keeps the input's frame, device and float dtypes. Everything runs on the
 input's device with no host read of tensor values.
@@ -58,6 +57,7 @@ class DetectionsMergeBlock(Block):
     """
 
     type = "roboflow_core/detections_merge@v1"
+    prunable = True
     workload = work.DETECTION_PROCESSING
     metadata = {
         "name": "Detections Merge",

@@ -25,7 +25,6 @@ are freed when the last reference goes, including references a caller
 keeps, e.g. in results.
 """
 
-import importlib
 import threading
 import time
 from types import MappingProxyType
@@ -46,7 +45,6 @@ from roboflow_workflows.v2.engine.errors import (
     UpdateConflictError,
 )
 from roboflow_workflows.v2.engine.plan import (
-    STATE_SESSION_MODULE,
     construct_step,
     create_session,
 )
@@ -293,7 +291,8 @@ def _prepare(
             assessment=assessment,
         )
 
-    state_session = importlib.import_module(STATE_SESSION_MODULE)
+    from roboflow_workflows.v2.engine.state import session as state_session
+
     state = state_session.configure_reset_state(
         plan,
         decision=decision,

@@ -43,6 +43,7 @@ class PerClassConfidenceFilterBlock(Block):
     """
 
     type = "roboflow_core/per_class_confidence_filter@v1"
+    prunable = True
     workload = work.DETECTION_PROCESSING
     metadata = {
         "name": "Per-Class Confidence Filter",

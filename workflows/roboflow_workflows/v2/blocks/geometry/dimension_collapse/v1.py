@@ -1,9 +1,9 @@
 """Collect the children of each parent into one list: ``roboflow_core/dimension_collapse@v1``.
 
 Port of V1 ``roboflow_core/dimension_collapse@v1``. The engine's ``Group``
-selector already removes the last nesting axis (decision 007), so the block
+selector already removes the last nesting axis, so the block
 only turns that group into a plain list. As in V1, a child that was filtered
-or skipped keeps its position as ``None`` (decision 016)::
+or skipped keeps its position as ``None``::
 
     known children 0..3, children 1 and 3 skipped   ->  [v0, None, v2, None]
     two children, both skipped                      ->  [None, None]

@@ -77,6 +77,7 @@ from roboflow_workflows.v2.data.batch import (
     EntryMetadata,
     Index,
 )
+from roboflow_workflows.v2.data.kinds import BOOLEAN_KIND
 from roboflow_workflows.v2.engine.errors import (
     OperatorError,
     OperatorInputError,
@@ -102,6 +103,7 @@ if TYPE_CHECKING:
     from roboflow_workflows.v2.engine.plan import PulseKey
 
 
+_TimeChildren = Dict[Tuple[Index, int], Tuple[Index, ...]]
 _Identity = Tuple[str, str]  # (source_id, source_type)
 
 _UNSTABLE = (
@@ -321,6 +323,7 @@ class Window(Operator):
         else:
             self._step = 1 if self._by_position else params.size
         self._time_axis = _time_axis(name)
+        self._time_children: _TimeChildren = {}
         self._tracks: Dict[Index, _Track] = {}
         self._hold_values: Mapping[str, Entry] = {}
         self._identities: Dict[Tuple[str, Index], Tuple[_Identity, "PulseKey"]] = {}
@@ -349,9 +352,8 @@ class Window(Operator):
             self.counters.dropped += 1
             return []
 
-        if self._by_position:
-            for row in rows.values():
-                self._remember_identities(row)
+        for row in rows.values():
+            self._remember_identities(row)
         ready = []
         for position, row in rows.items():
             track = self._tracks.setdefault(position, _Track())
@@ -405,6 +407,7 @@ class Window(Operator):
 
     def _release(self) -> None:
         self._tracks.clear()
+        self._time_children.clear()
         self._hold_values = {}
         self._identities.clear()
 
@@ -414,14 +417,23 @@ class Window(Operator):
             return
 
         entry = values[self.params.clear_when]
-        cleared = [
-            node
-            for node, value in entry.values.items()
-            if value is True and entry.has_value(node)
-        ]
+        cleared = []
+        for node, value in entry.values.items():
+            if not entry.has_value(node):
+                continue
+            if not isinstance(value, bool):
+                raise OperatorError(
+                    f"clear_when requires a boolean at {node}, got {type(value).__name__}",
+                    operator=self.name,
+                    input=self.params.clear_when,
+                )
+            if value:
+                cleared.append(node)
         for position in list(self._tracks):
             if any(position[: len(node)] == node for node in cleared):
                 self.counters.dropped += self._tracks.pop(position).fresh
+                if not self._by_position:
+                    self._identities.clear()
 
     def _rows_by_position(
         self, values: Mapping[str, Entry], *, pulse: "PulseKey"
@@ -461,14 +473,30 @@ class Window(Operator):
 
         track.filled = True
         for _ in range(self._step):
-            track.rows.popleft()
+            retired = track.rows.popleft()
+            if self._by_position:
+                continue
+            # Pulse alignment retains an identity only while its most recent
+            # observation belongs to the window. An absent sample never renews it.
+            for name, entry in retired.values.items():
+                for level in range(entry.layout.depth + 1):
+                    for node in entry.nodes_at(level):
+                        key = (name, node)
+                        known = self._identities.get(key)
+                        if known is not None and known[1] == retired.pulse:
+                            del self._identities[key]
 
     def _emit(self, positions: Sequence[Index]) -> OperatorPulse:
         windows = [self._slots(self._tracks[position]) for position in positions]
+        # Keep only immutable indices of the latest emission, never its payload.
+        time_children: _TimeChildren = {}
         ports = {
-            item.name: self._collected(item, windows, positions=positions)
+            item.name: self._collected(
+                item, windows, positions=positions, time_children=time_children
+            )
             for item in self._collect
         }
+        self._time_children = time_children
         ports.update(self._hold_values)
         rows = [row for slots in windows for row in slots if row is not None]
         causes = sorted(
@@ -494,9 +522,12 @@ class Window(Operator):
         windows: Sequence[Sequence[Optional[_Row]]],
         *,
         positions: Sequence[Index],
+        time_children: _TimeChildren,
     ) -> Entry:
         """One field's windows joined into one entry."""
-        parts = [self._collected_window(item, slots) for slots in windows]
+        parts = [
+            self._collected_window(item, slots, time_children) for slots in windows
+        ]
         if len(parts) == 1:
             return parts[0]
 
@@ -505,16 +536,16 @@ class Window(Operator):
         return joined
 
     def _collected_window(
-        self, item: OperatorInput, slots: Sequence[Optional[_Row]]
+        self,
+        item: OperatorInput,
+        slots: Sequence[Optional[_Row]],
+        time_children: _TimeChildren,
     ) -> Entry:
         """One track's rows as ``(parent..., j)``; holes stay filtered at ``j``."""
         entries = [None if row is None else row.values[item.name] for row in slots]
         present = [entry for entry in entries if entry is not None]
         depth = item.layout.depth
         known = _known_nodes(present, depth=depth)
-        if not self._by_position:
-            rows = [row for row in slots if row is not None]
-            self._check_identities(item.name, rows, known=known)
 
         children: Dict[Index, Tuple[Index, ...]] = {}
         filtered: Set[Index] = set()
@@ -522,21 +553,25 @@ class Window(Operator):
         sample = {(): _common_sample(present, ())}
         temporal = {(): None}
         for level in range(depth):
+            by_parent: Dict[Index, List[Index]] = {}
+            for child in known[level + 1]:
+                by_parent.setdefault(child[:-1], []).append(child)
             for node in known[level]:
                 if not any(_is_open(entry, node) for entry in present):
                     filtered.add(node)
                     continue
-                children[node] = tuple(
-                    child for child in known[level + 1] if child[:-1] == node
-                )
+                children[node] = tuple(by_parent.get(node, ()))
                 if node:
                     sample[node] = _common_sample(present, node)
         for parent in known[depth]:
             if parent:
                 sample[parent] = _common_sample(present, parent)
-            children[parent] = tuple(parent + (j,) for j in range(len(entries)))
-            for j, entry in enumerate(entries):
-                leaf = parent + (j,)
+            key = (parent, len(entries))
+            indices = time_children.get(key) or self._time_children.get(key)
+            if indices is None:
+                indices = tuple(parent + (j,) for j in range(len(entries)))
+            children[parent] = time_children[key] = indices
+            for leaf, entry in zip(indices, entries):
                 if entry is None or not entry.has_value(parent):
                     filtered.add(leaf)
                     continue
@@ -553,28 +588,6 @@ class Window(Operator):
         )
 
         return collected
-
-    def _check_identities(
-        self, name: str, rows: Sequence[_Row], *, known: Sequence[Sequence[Index]]
-    ) -> None:
-        """Fail when a stationary parent position changes its source identity.
-
-        Only rows that know the position with a sample context count; absence
-        neither proves nor erases an identity.
-        """
-        for node in (node for nodes in known for node in nodes):
-            first: Optional[Tuple[_Identity, "PulseKey"]] = None
-            for row in rows:
-                identity = _identity(row.values[name], node)
-                if identity is None:
-                    continue
-                if first is None:
-                    first = (identity, row.pulse)
-                    continue
-                if identity != first[0]:
-                    raise self._identity_error(
-                        name, node, first=first, found=(identity, row.pulse)
-                    )
 
     def _remember_identities(self, row: _Row) -> None:
         """Check a new row against every identity known for its positions.
@@ -596,6 +609,8 @@ class Window(Operator):
                         raise self._identity_error(
                             item.name, node, first=first, found=(identity, row.pulse)
                         )
+                    if not self._by_position:
+                        self._identities[item.name, node] = (identity, row.pulse)
 
     def _identity_error(
         self,
@@ -671,6 +686,11 @@ def _check_clear_when(
         raise WorkflowCompileError(
             f"{location}: clear_when {params.clear_when!r} is not a hold input; "
             f"declared holds: {sorted(holds)}",
+            step_path=operator_step_path(name),
+        )
+    if tuple(kind.name for kind in hold.kinds) != (BOOLEAN_KIND.name,):
+        raise WorkflowCompileError(
+            f"{location}: clear_when {params.clear_when!r} requires a boolean hold input",
             step_path=operator_step_path(name),
         )
     if params.align == "pulse" and hold.layout.depth:

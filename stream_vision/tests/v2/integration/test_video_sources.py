@@ -689,21 +689,20 @@ class Tracked:
 def test_evicted_and_cleared_frames_die_outside_the_shared_lock() -> None:
     condition = threading.Condition()
     deaths: List[bool] = []
+    conversions = []
     reader = MemberReader(
         "m",
-        reference=factory(value=0, frames=None, period=0.001, is_file=False),
+        reference=factory(value=0),
         condition=condition,
-        convert=lambda frame, acquired: Tracked(condition, deaths),
+        convert=lambda frame, acquired: conversions.append(frame) or frame,
         handoff_size=2,
     )
     collector = FrameCollector([reader], condition=condition, batch_size=1)
-    collector.start()
-    deadline = time.monotonic() + WAIT
-    while reader.statistics().evicted < 5 and time.monotonic() < deadline:
-        time.sleep(0.005)
-        with condition:
-            assert len(reader.handoff) <= 2
-
+    for _ in range(8):
+        reader._accept(Tracked(condition, deaths))
+    assert not conversions
+    collector.collect()
+    assert len(conversions) == 1
     collector.close()
 
     stats = reader.statistics()
@@ -726,7 +725,8 @@ def test_collector_rotates_ready_members_and_takes_one_frame_each() -> None:
         for index in range(3)
     ]
     for reader in readers:
-        reader.handoff.extend([f"{reader.member_id}:a", f"{reader.member_id}:b"])
+        reader._accept(f"{reader.member_id}:a")
+        reader._accept(f"{reader.member_id}:b")
     collector = FrameCollector(
         readers, condition=condition, batch_size=2, collection_timeout=0.0
     )

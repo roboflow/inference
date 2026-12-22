@@ -4,6 +4,8 @@ Backend-independent cases live in ``tests/v2/support/state/managed_state_contrac
 ``integration/external/redis/state/test_managed_state.py`` runs them on Redis.
 """
 
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
 
 import pytest
@@ -70,6 +72,27 @@ def make_state(request, namespace):
         backend.close()
 
 
+def test_blocked_seed_does_not_block_unrelated_keys():
+    entered, release = threading.Event(), threading.Event()
+
+    class HeldBackend(InMemoryStateBackend):
+        def set(self, key, value, *, only_if_absent):
+            if key == "slow":
+                entered.set()
+                assert release.wait(5)
+            return super().set(key, value, only_if_absent=only_if_absent)
+
+    state = ManagedState(HeldBackend(), namespace="seed")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        slow = pool.submit(state.initialize_once, "slow", 1)
+        try:
+            assert entered.wait(5)
+            pool.submit(state.initialize_once, "independent", 2).result(timeout=2)
+        finally:
+            release.set()
+        slow.result(timeout=5)
+
+
 def test_call_without_engine_sources_has_no_source_scope():
     state = ManagedState()
     context = ExecutionContext(("count",), "demo/count", "s", indices=((0,),))
@@ -77,6 +100,18 @@ def test_call_without_engine_sources_has_no_source_scope():
     with use_execution_context(context):
         with pytest.raises(StateScopeError, match="no single source"):
             state.source.get("k")
+
+
+def test_random_namespace_on_persistent_storage_warns_about_retention():
+    class PersistentBackend(InMemoryStateBackend):
+        persistent = True
+
+    backend = PersistentBackend()
+    with pytest.warns(RuntimeWarning, match="Keys survive close"):
+        state = ManagedState(backend)
+    state.global_.set("example", 2)
+    state.close()
+    assert ManagedState(backend, namespace=state.namespace).global_.get("example") == 2
 
 
 def test_default_state_is_private_and_needs_no_singleton():

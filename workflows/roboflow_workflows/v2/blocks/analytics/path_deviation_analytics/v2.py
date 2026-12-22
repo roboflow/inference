@@ -200,6 +200,10 @@ class PathDeviationBlock(Block):
     def __init__(self) -> None:
         self._sources: Dict[str, "OrderedDict[int, _Track]"] = {}
 
+    def reset_state(self) -> None:
+        """Forget every source's remembered track paths."""
+        self._sources.clear()
+
     def run(
         self,
         *,

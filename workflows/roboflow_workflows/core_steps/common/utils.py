@@ -1030,3 +1030,7 @@ def compute_anthropic_upload_dimensions(
         else:
             high = mid
     return (low, max(round(low / aspect_ratio), 1))
+
+
+# Shared with the V2 wire adapter. Preserve the V1 helper name for existing callers.
+dense_masks_to_coco_rle = _dense_masks_to_coco_rle

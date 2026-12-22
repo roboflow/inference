@@ -263,7 +263,9 @@ def _with_dynamic_blocks(
             )
         except dynamic_blocks.DynamicBlockError as error:
             raise dynamic_blocks.DynamicBlockError(
-                str(error), location=item.location
+                f"{error.location}: {error.detail}" if error.location else error.detail,
+                block_type=error.block_type,
+                location=item.location,
             ) from error
     try:
         merged = Catalogue.merge(catalogue, *dynamic_catalogues)

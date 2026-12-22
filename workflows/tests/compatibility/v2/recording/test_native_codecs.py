@@ -350,7 +350,7 @@ def test_every_native_carrier_has_a_codec() -> None:
 
     assert {f"v2/{name}@1" for name in NATIVE_CARRIERS} <= names
     assert {"v2/torch_tensor@1", "v2/image_data@1"} <= names
-    assert set(create_catalogue().codecs) == names
+    assert set(create_catalogue().codecs) == names | {"v2/secret@1"}
 
 
 def test_carrier_with_wrong_fields_is_corruption() -> None:

@@ -72,7 +72,6 @@ exception is retained after its report.
 """
 
 import dataclasses
-import importlib
 import itertools
 import threading
 import time
@@ -99,6 +98,7 @@ from roboflow_workflows.v2.data.batch import (
     InputValue,
     SampleContext,
     TemporalContext,
+    WorkflowsBuffer,
 )
 from roboflow_workflows.v2.engine.errors import (
     ActiveRunError,
@@ -133,12 +133,6 @@ __all__ = [
     "handler_selector",
     "session_reactions",
 ]
-
-EXECUTION_MODULE = "roboflow_workflows.v2.engine.execution"
-"""Runs handler plans; imported on first use to keep imports acyclic."""
-
-MACHINES_MODULE = "roboflow_workflows.v2.engine.reactions.machines"
-"""State machine records; imported only by plans with machines (it loads state)."""
 
 DEFAULT_OUTCOME_LIMIT = 256
 """Outcomes one runtime keeps for ``outcomes()``; older ones are forgotten."""
@@ -675,14 +669,16 @@ class ReactionRuntime:
         self._handlers: Dict[StepPath, _Handler] = {
             handler.path: _Handler(self, handler) for handler in reactions.handlers
         }
-        self._machines = (
-            importlib.import_module(MACHINES_MODULE).MachineRuntime(
+        from roboflow_workflows.v2.engine import execution
+
+        self._machines = None
+        if reactions.machines:
+            from roboflow_workflows.v2.engine.reactions.machines import MachineRuntime
+
+            self._machines = MachineRuntime(
                 reactions, managed_state, emit=self._publish_machine_event
             )
-            if reactions.machines
-            else None
-        )
-        self._execution = importlib.import_module(EXECUTION_MODULE)
+        self._execution = execution
 
     @property
     def counters(self) -> Mapping[str, HandlerCounters]:
@@ -1293,11 +1289,9 @@ class ReactionRuntime:
         Group fields rename handler outputs; entry keys follow output names,
         so every selected entry is re-keyed for its group field.
         """
-        outputs = importlib.import_module(
-            "roboflow_workflows.v2.engine.execution.outputs"
-        )
-        data = importlib.import_module("roboflow_workflows.v2.data.batch")
-        plan_module = importlib.import_module("roboflow_workflows.v2.engine.plan")
+        from roboflow_workflows.v2.engine.execution import outputs
+        from roboflow_workflows.v2.engine.plan import PulseKey
+
         plan = result.plan
         declared = {output.name: output for output in plan.outputs}
         originals = [declared[output] for output in group.fields.values()]
@@ -1316,7 +1310,7 @@ class ReactionRuntime:
         delivered = outputs.GroupResult(
             group=group.name,
             source=state.selector,
-            pulse=plan_module.PulseKey(
+            pulse=PulseKey(
                 active_run_id=self._active_run_id,
                 source=state.selector,
                 sequence=next(state.runs),
@@ -1324,7 +1318,7 @@ class ReactionRuntime:
             run_id=result.run_id,
             session_id=result.session_id,
             fields=fields,
-            outputs=data.WorkflowsBuffer(
+            outputs=WorkflowsBuffer(
                 lineage_id=buffer.lineage_id,
                 pulse_id=buffer.pulse_id,
                 data={

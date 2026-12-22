@@ -29,7 +29,7 @@ class names        ``class_id`` values are kept. The map is the union, and
                    the losing rows of ``prediction_two`` keep their name in
                    row metadata ``class``.
 row identity       Same namespace on both inputs: kept, ids concatenated.
-                   Otherwise a fresh namespace (decision 023): the rows are
+                   Otherwise a fresh namespace: the rows are
                    new semantic rows, so exports derive new ``detection_id``
                    values, and crops cut from an input do not join them.
 row metadata       Concatenated; a missing list is padded with ``{}``.
@@ -101,6 +101,7 @@ class DetectionsCombineBlock(Block):
     """
 
     type = BLOCK_TYPE
+    prunable = True
     workload = work.DETECTION_PROCESSING
     metadata = {
         "name": "Detections Combine",

@@ -196,6 +196,10 @@ class StabilizeDetectionsBlock(Block):
     def __init__(self) -> None:
         self._sources: Dict[str, _SourceRows] = {}
 
+    def reset_state(self) -> None:
+        """Forget every source's remembered rows and smoothing history."""
+        self._sources.clear()
+
     def run(
         self,
         *,

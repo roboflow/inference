@@ -733,7 +733,23 @@ def test_hand_built_plans_are_checked_for_source_references_and_domains() -> Non
         CompiledWorkflow(
             inputs={},
             steps=(
-                PlannedStep(**{**_fields(scale), "bindings": (), "domain": "temp"}),
+                replace(
+                    scale,
+                    bindings=(
+                        replace(
+                            scale.bindings[0],
+                            source=Constant(1),
+                            source_layout=EntryLayout(),
+                            mode="constant",
+                        ),
+                    ),
+                    invocation_layout=EntryLayout(),
+                    outputs={
+                        name: replace(output, layout=EntryLayout())
+                        for name, output in scale.outputs.items()
+                    },
+                    domain="temp",
+                ),
             ),
             outputs=(),
             catalogue=plan.catalogue,
@@ -863,7 +879,8 @@ def test_pulse_key_identifies_run_source_and_sequence() -> None:
 
     assert key.lineage_id == "run:run-1/source:temp"
     assert key.pulse_id == 0
-    assert key.run_id == "run-1:temp:0"
+    assert key.run_id == key.pulse_run_id == "run-1:temp:0"
+    assert key.domain == key.source == "temp"
     assert PulseKey("run-2", "temp", 0) != key
     for kwargs in (
         {"active_run_id": "", "source": "temp", "sequence": 0},

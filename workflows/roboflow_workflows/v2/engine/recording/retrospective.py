@@ -25,7 +25,6 @@ parameters, result directory). They are never merged. An explicit
 ``recording=`` overrides ``recording.directory``; pass one or the other.
 """
 
-import importlib
 import inspect
 import threading
 import uuid
@@ -43,7 +42,6 @@ from roboflow_workflows.v2.engine.compilation import (
 from roboflow_workflows.v2.engine.errors import ContractError
 from roboflow_workflows.v2.engine.pipelining.options import PipelineOptions
 from roboflow_workflows.v2.engine.plan import (
-    ACTIVE_RUNTIME_MODULE,
     MANAGED_STATE_RESOURCE,
     CompiledWorkflow,
     CompileOptions,
@@ -84,7 +82,6 @@ __all__ = ["CompiledRetrospective", "compile_retrospective"]
 
 STAGE_TYPES = ("workflow", "python")
 WORKFLOW_LOCATION = "retrospective.workflow."
-STATE_API_MODULE = "roboflow_workflows.v2.engine.state.api"
 _WORKFLOW_KEYS = frozenset({"type", "input_group", "workflow"})
 _PYTHON_KEYS = frozenset(
     {"type", "input_group", "access", "parameters", "result_directory"}
@@ -203,15 +200,17 @@ class CompiledRetrospective:
         _, group = self._open(recording, values=values)
         release = _Release()
         if requests_managed_state(self.plan):
-            state_api = importlib.import_module(STATE_API_MODULE)
-            state = state_api.ManagedState(namespace=f"replay-{uuid.uuid4().hex}")
+            from roboflow_workflows.v2.engine.state.api import ManagedState
+
+            state = ManagedState(namespace=f"replay-{uuid.uuid4().hex}")
             release.add(state.close)
             provided[MANAGED_STATE_RESOURCE] = state
         provided[RECORDING_RESOURCE] = group
         try:
             session = self.plan.create_session(provided, observer=observer)
             release.add(session.close)
-            runtime = importlib.import_module(ACTIVE_RUNTIME_MODULE)
+            from roboflow_workflows.v2.engine.active import runtime
+
             run = runtime.start_session(
                 session,
                 inputs=inputs if inputs is not None else {},
@@ -305,6 +304,14 @@ class CompiledRetrospective:
     ) -> Dict[str, Any]:
         directory_input = self.recording.directory.input
         needed = [*extra]
+        if (
+            recording is None
+            and directory_input is None
+            and "{run_id}" in self.recording.directory.value
+        ):
+            raise ContractError(
+                "Pass recording= with the concrete run directory for {run_id}"
+            )
         if recording is None and directory_input is not None:
             needed.append(directory_input)
         values = resolve_root_inputs(
@@ -332,8 +339,7 @@ class CompiledRetrospective:
         opened = open_recording(
             Path(directory), codecs=CodecRegistry(self.catalogue.codecs.values())
         )
-        group = opened.group(self.input_group)
-        group.schema.require_compatible(self.group_schema)
+        group = opened.group(self.input_group).select(self.group_schema)
 
         return opened, group
 

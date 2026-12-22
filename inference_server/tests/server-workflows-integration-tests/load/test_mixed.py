@@ -67,3 +67,21 @@ def test_mixed_workflows():
     print(
         f"{len(durations)} requests, {concurrency} clients, {len(durations)/elapsed:.2f} req/s, p50 {median(durations):.3f}s, p95 {p95:.3f}s"
     )
+
+    for left, right in zip(WORKFLOWS[::2], WORKFLOWS[1::2], strict=True):
+        assert left.__name__ == right.__name__
+        medians = []
+        for engine, workflow in (("V1", left), ("V2", right)):
+            samples = durations[WORKFLOWS.index(workflow) :: len(WORKFLOWS)]
+            midpoint = median(samples)
+            medians.append(midpoint)
+            upper = (
+                quantiles(samples, n=100, method="inclusive")[94]
+                if rounds > 1
+                else midpoint
+            )
+            print(
+                f"{workflow.__name__} {engine} n={rounds} p50={midpoint:.3f}s p95={upper:.3f}s"
+            )
+        if medians[0] > 0:
+            print(f"{left.__name__} V2/V1 p50={medians[1]/medians[0]:.2f}")

@@ -208,6 +208,16 @@ class DataAggregatorBlock(Block):
         self._started = aggregation_clock()
         self._compiled: Optional[Tuple[Any, Dict[str, CompiledOperations]]] = None
 
+    def reset_state(self) -> None:
+        """Drop the open interval's values and start a new interval now.
+
+        The compiled-operations cache is derived from configuration and kept.
+        """
+        with self._lock:
+            self._states = {}
+            self._runs = 0
+            self._started = self._clock()
+
     def run(
         self,
         *,

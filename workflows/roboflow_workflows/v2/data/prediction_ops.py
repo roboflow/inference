@@ -38,7 +38,7 @@ source metadata and record are left untouched. Ids cost no extra kernel on the
 first selection, because an implicit range becomes the selection's own
 positions; an explicit ids tensor is gathered once.
 
-Row class names (decision 025) follow one rule for query, thresholding and
+Row class names follow one rule for query, thresholding and
 drawing, on host metadata only::
 
     name = row["class"]                     if it is a string ("" included)

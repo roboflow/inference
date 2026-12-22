@@ -11,9 +11,8 @@ so far::
     device  copy of the image; one upload of the color layer and the region
             heat > 0; blend with opacity (``blend``)
 
-The host part is a naive reference: it reads and writes full-frame host
-arrays on every call, whatever the device. Heat colors equal V1; the blend is
-within 1 level of ``cv2.addWeighted`` (``blend``).
+Only the accumulated active rectangle and the blur margin need coloring.
+The blend stays within 1 level of ``cv2.addWeighted`` (``blend``).
 
 Stationary tracks, as V1: with ``ignore_stationary`` and a ``tracker_id`` on
 every row, a track is drawn only on a frame where its anchor is at least
@@ -109,6 +108,7 @@ class _Heat:
     """One source's heat counts and kept anchors of tracks."""
 
     def __init__(self) -> None:
+        self.bounds = None
         self.counts: Optional[np.ndarray] = None
         self.position: Optional[str] = None
         # tracker id -> (x, y) of its last drawn anchor, and when it was last seen
@@ -117,6 +117,7 @@ class _Heat:
     def fit(self, size_hw: Tuple[int, int], *, position: str) -> None:
         """Start a new heat for a new size; forget anchors of another position."""
         if self.counts is None or self.counts.shape != tuple(size_hw):
+            self.bounds = None
             self.counts = np.zeros(size_hw, dtype=np.int32)
             self.anchors.clear()
         if position != self.position:
@@ -161,10 +162,43 @@ class _Heat:
         if len(anchors) == 0:
             return
 
-        discs = np.zeros(self.counts.shape, dtype=np.uint8)
-        for x, y in anchors.tolist():
-            cv2.circle(discs, (int(x), int(y)), radius, 1, thickness=-1)
-        self.counts += discs
+        height, width = self.counts.shape
+        centers = [(int(x), int(y)) for x, y in anchors.tolist()]
+        left = max(0, min(x for x, _ in centers) - radius)
+        top = max(0, min(y for _, y in centers) - radius)
+        right = min(width, max(x for x, _ in centers) + radius + 1)
+        bottom = min(height, max(y for _, y in centers) + radius + 1)
+        if right <= left or bottom <= top:
+            return
+
+        discs = np.zeros((bottom - top, right - left), dtype=np.uint8)
+        for x, y in centers:
+            cv2.circle(discs, (x - left, y - top), radius, 1, thickness=-1)
+        self.counts[top:bottom, left:right] += discs
+        if self.bounds is not None:
+            x0, y0, x1, y1 = self.bounds
+            left, top = min(left, x0), min(top, y0)
+            right, bottom = max(right, x1), max(bottom, y1)
+        self.bounds = left, top, right, bottom
+
+    def region(self, kernel_size: int) -> Tuple[slice, slice]:
+        """Include blur neighbors and align horizontal OpenCV vector lanes.
+
+        Args:
+            kernel_size: Box filter side in pixels.
+
+        Returns:
+            Row and column slices covering every accumulated disc.
+        """
+        left, top, right, bottom = self.bounds
+        margin = kernel_size // 2
+        rows = slice(max(top - margin, 0), bottom + margin)
+        columns = slice(
+            max((left - margin) // 64 * 64, 0), (right + margin + 63) // 64 * 64
+        )
+
+        return rows, columns
+
 
 class HeatmapVisualizationBlock(Block):
     """Draw where detections have been, accumulated per video source.
@@ -372,16 +406,22 @@ class HeatmapVisualizationBlock(Block):
             anchors = anchors[moved]
         heat.add(anchors, radius=radius)
 
-        if heat.counts.max() > 0:
-            layer = heat_colors(
-                heat.counts, top_hue=top_hue, low_hue=low_hue, kernel_size=kernel_size
-            )
-            canvas = blend(
-                canvas,
-                torch.from_numpy(layer).permute(2, 0, 1).to(canvas.device),
-                opacity=opacity,
-                region=torch.from_numpy(heat.counts > 0).to(canvas.device),
-            )
+        if heat.bounds is not None:
+            rows, columns = heat.region(kernel_size)
+            counts = heat.counts[rows, columns]
+            if counts.max() > 0:
+                layer = heat_colors(
+                    counts, top_hue=top_hue, low_hue=low_hue, kernel_size=kernel_size
+                )
+                target = canvas[:, rows, columns]
+                target.copy_(
+                    blend(
+                        target,
+                        torch.from_numpy(layer).permute(2, 0, 1).to(canvas.device),
+                        opacity=opacity,
+                        region=torch.from_numpy(counts > 0).to(canvas.device),
+                    )
+                )
         result = annotated(image, canvas)
 
         return result

@@ -207,7 +207,6 @@ def test_unknown_backend_fails_before_any_preprocessing(backend_types):
         (lambda maps: [torch.ones(2, 3)], "floating depth map"),
         (lambda maps: [torch.ones(2, 2, dtype=torch.int32)], "floating depth map"),
         (lambda maps: [None], "floating depth map"),
-        (lambda maps: [torch.ones(2, 2)], "no variation"),
         (lambda maps: [torch.tensor([[1.0, float("nan")], [2.0, 3.0]])], "nonfinite"),
         (lambda maps: [torch.tensor([[1.0, float("inf")], [2.0, 3.0]])], "nonfinite"),
         (lambda maps: [torch.tensor([[1.0, -float("inf")], [2.0, 3.0]])], "nonfinite"),
@@ -220,15 +219,26 @@ def test_bad_results_are_explicit(backend_types, bad, match):
 
 def test_first_invalid_original_row_diagnostic(backend_types):
     # Rows 0 and 2 share a size chunk; its second map is the original row 2.
-    model = backend_types[0](output=lambda maps: [maps[0], torch.ones_like(maps[1])])
+    model = backend_types[0](
+        output=lambda maps: [maps[0], torch.full_like(maps[1], float("nan"))]
+    )
     block = depth.DepthEstimationBlock(models={"a": model})
     with block_call(block), pytest.raises(
-        PhaseFailure, match="row 2: Depth map has no variation"
+        PhaseFailure, match="row 2: depth map contains nonfinite values"
     ):
         block.run(
             image=Batch([make_image(), make_image(size=(1, 4)), make_image()]),
             model_id="a",
         )
+
+
+def test_constant_depth_map_normalizes_to_zeros_instead_of_failing(backend_types):
+    # A uniform frame (for example black at camera start) must not end the run.
+    model = backend_types[0](output=lambda maps: [torch.full_like(maps[0], 3.0)])
+    result = call(model, [make_image()])
+    normalized = result[0]["normalized_depth"]
+    assert torch.isfinite(normalized).all()
+    assert torch.count_nonzero(normalized) == 0
 
 
 def test_all_viridis_entries_match_v1_rgb_and_endpoint_truncation():

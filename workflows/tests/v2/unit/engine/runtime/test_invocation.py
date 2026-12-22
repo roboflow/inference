@@ -4,7 +4,7 @@ import pytest
 from pydantic import BaseModel, PrivateAttr
 from roboflow_workflows.v2.data.batch import Batch
 from roboflow_workflows.v2.engine.declaration import Block, BlockParams, Output
-from roboflow_workflows.v2.engine.errors import StepExecutionError
+from roboflow_workflows.v2.engine.errors import StepExecutionError, WorkflowInputError
 
 from tests.v2.support.execution.blocks import (
     AppendInPlace,
@@ -454,3 +454,18 @@ def test_nested_private_model_attributes_and_cycles_are_copied() -> None:
 
     assert copied["loop"] is copied
     assert not original["state"]._items
+
+
+def test_mutator_rejects_broadcast_before_changing_a_shared_input():
+    plan = (
+        PlanBuilder()
+        .input("items", BATCH)
+        .input("values", BATCH)
+        .step(AppendInPlace, "append", at=BATCH, items="$inputs.items")
+        .output("items", "$steps.append.items")
+        .build()
+    )
+    items = [[7]]
+    with pytest.raises(WorkflowInputError, match="cannot broadcast.*append.items"):
+        plan.create_session().run({"items": items, "values": [1, 2]})
+    assert items == [[7]]

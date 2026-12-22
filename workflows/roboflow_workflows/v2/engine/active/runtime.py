@@ -148,6 +148,8 @@ from roboflow_workflows.v2.engine.active.pulses import (
     SourcePulse,
     attributed,
     close_operator,
+    close_retired_operator,
+    construct_operators,
 )
 from roboflow_workflows.v2.engine.context import (
     ExecutionContext,
@@ -174,6 +176,7 @@ from roboflow_workflows.v2.engine.execution.outputs import GroupResult
 from roboflow_workflows.v2.engine.locking import acquired
 from roboflow_workflows.v2.engine.operators import (
     OperatorCounters,
+    OperatorPulse,
     TerminationReason,
 )
 from roboflow_workflows.v2.engine.pipelining.options import PipelineOptions
@@ -188,7 +191,6 @@ from roboflow_workflows.v2.engine.plan import (
     Binding,
     Constant,
     ExecutionSession,
-    PlannedOperator,
     PlannedSource,
     PulseKey,
 )
@@ -203,7 +205,6 @@ from roboflow_workflows.v2.engine.sources import (
 )
 
 if TYPE_CHECKING:
-    from roboflow_workflows.v2.engine.plan import SessionGeneration
     from roboflow_workflows.v2.engine.recording.compilation import Capture
     from roboflow_workflows.v2.engine.updates.prepared import (
         ActiveUpdateReceipt,
@@ -415,6 +416,14 @@ class _Driver(Protocol):
     def end_domain_later(self, domain: str, reason: TerminationReason) -> None:
         """The executor sealed and drained ``domain``: end it now or on a worker."""
 
+    def hand_off(
+        self,
+        slot: OperatorSlot,
+        emitted: Sequence[Tuple[PulseKey, OperatorPulse]],
+        controls: ControlSnapshot,
+    ) -> Optional[ActiveRunError]:
+        """Queue emitted pulses for pipelining; serial execution stays inline."""
+
     def wake(self) -> None:
         """``ActiveRun._abort``: wake driver threads to observe the abort."""
 
@@ -444,10 +453,29 @@ class _Driver(Protocol):
         """
 
 
-_ACTIVE_RUNS: "weakref.WeakKeyDictionary[ExecutionSession, ActiveRun]" = (
+class _RunRegistry:
+    """Serialize start, stop and graph replacement within a single session."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.run: Optional["ActiveRun"] = None
+
+
+_REGISTRIES: "weakref.WeakKeyDictionary[ExecutionSession, _RunRegistry]" = (
     weakref.WeakKeyDictionary()
 )
-_ACTIVE_RUNS_LOCK = threading.Lock()
+_REGISTRIES_LOCK = threading.Lock()
+
+
+def _registry(session: ExecutionSession) -> _RunRegistry:
+    """Only dictionary access is global. Source construction can block."""
+    with _REGISTRIES_LOCK:
+        registry = _REGISTRIES.get(session)
+        if registry is None:
+            registry = _RunRegistry()
+            _REGISTRIES[session] = registry
+
+    return registry
 
 
 def start_session(
@@ -481,7 +509,8 @@ def start_session(
             whichever is greater.
         pipeline: ``None`` runs serially (the reference). Options run the
             pulses on ``max_in_flight`` workers with per-stage order and the
-            sources' overload policies.
+            sources' overload policies. Static steps execute once per pulse
+            and share their stage gates across sources.
         finalize: Engine-internal release of what the caller created for
             this run alone (a replay's session state); called once, before
             the run is done.
@@ -524,8 +553,9 @@ def start_session(
             f"admission_bound must be at least 1, got {admission_bound}"
         )
 
-    with _ACTIVE_RUNS_LOCK:
-        previous = _ACTIVE_RUNS.get(session)
+    registry = _registry(session)
+    with registry.lock:
+        previous = registry.run
         if previous is not None and not previous.done:
             raise ContractError(
                 f"Session {session.session_id} already has active run "
@@ -555,8 +585,10 @@ def start_session(
             )
             for planned in plan.sources.values()
         }
-        operators = _prepare_operators(plan.operators.values())
-        capture = _start_capture(plan, entries=entries, operators=operators)
+        operators = construct_operators(plan.operators.values())
+        capture = _start_capture(
+            plan, entries=entries, operators=operators, run_id=run_id
+        )
         if capture is not None:
             registered = _with_recorders(plan, registered, recorders=capture.recorders)
         run = ActiveRun(
@@ -573,7 +605,7 @@ def start_session(
             capture=capture,
             finalize=finalize,
         )
-        _ACTIVE_RUNS[session] = run
+        registry.run = run
     run._launch()
 
     return run
@@ -600,8 +632,9 @@ def stop_session(session: ExecutionSession) -> None:
             "The plan declares no sources, so the session has no active run to stop"
         )
 
-    with _ACTIVE_RUNS_LOCK:
-        run = _ACTIVE_RUNS.get(session)
+    registry = _registry(session)
+    with registry.lock:
+        run = registry.run
     if run is not None:
         run.stop()
 
@@ -612,7 +645,7 @@ def holding_run_registry(
 ) -> Iterator[Optional["ActiveRun"]]:
     """Hold the run registry and yield the session's unfinished active run.
 
-    While the block runs, no ``start`` registers a run. A graph update and
+    While held, no ``start`` registers a run for this session. A graph update and
     ``close`` change the session inside it, so a start sees either the old
     session or the changed one.
 
@@ -627,8 +660,9 @@ def holding_run_registry(
     Raises:
         UpdateTimeoutError: When the registry was not free before ``deadline``.
     """
-    with acquired(_ACTIVE_RUNS_LOCK, deadline=deadline, what="the run registry"):
-        run = _ACTIVE_RUNS.get(session)
+    registry = _registry(session)
+    with acquired(registry.lock, deadline=deadline, what="the run registry"):
+        run = registry.run
         yield run if run is not None and not run.done else None
 
 
@@ -646,8 +680,9 @@ def reset_blockers(session: ExecutionSession) -> Tuple[Tuple[str, str], ...]:
     Returns:
         ``(reason, detail)`` pairs; empty when a reset can apply.
     """
-    with _ACTIVE_RUNS_LOCK:
-        run = _ACTIVE_RUNS.get(session)
+    registry = _registry(session)
+    with registry.lock:
+        run = registry.run
     if run is None or run.done:
         return ()
 
@@ -730,7 +765,11 @@ def _register_handlers(
 
 
 def _start_capture(
-    plan: Any, *, entries: Mapping[str, Entry], operators: Mapping[str, OperatorSlot]
+    plan: Any,
+    *,
+    entries: Mapping[str, Entry],
+    operators: Mapping[str, OperatorSlot],
+    run_id: str,
 ) -> Optional["Capture"]:
     """Create the plan's recording; close the constructed operators if that fails."""
     if plan.recording is None:
@@ -738,7 +777,7 @@ def _start_capture(
 
     capture_module = importlib.import_module(RECORDING_MODULE)
     try:
-        capture = capture_module.start_capture(plan, inputs=entries)
+        capture = capture_module.start_capture(plan, inputs=entries, run_id=run_id)
     except BaseException:
         for slot in operators.values():
             close_operator(slot)
@@ -828,42 +867,6 @@ def _prepare_source(
     )
 
     return slot
-
-
-def _prepare_operators(
-    planned_operators: Sequence[PlannedOperator],
-) -> Dict[str, OperatorSlot]:
-    """Construct a fresh instance of every operator; close them all on failure."""
-    prepared: Dict[str, OperatorSlot] = {}
-    for planned in planned_operators:
-        operator_class = planned.spec.operator_class
-        try:
-            instance = operator_class(
-                name=planned.name, params=planned.params, inputs=planned.inputs
-            )
-        except Exception as error:
-            failure = ActiveRunError(
-                f"constructor of {operator_class.__qualname__} failed: "
-                f"{type(error).__name__}: {error}",
-                stage="start",
-                operator=planned.name,
-            )
-            failure.__cause__ = error
-            for slot in prepared.values():
-                close_error = close_operator(slot)
-                if close_error is not None:
-                    failure.suppressed += (close_error,)
-            raise failure
-        prepared[planned.name] = OperatorSlot(planned=planned, instance=instance)
-
-    return prepared
-
-
-def _close_replaced_operator(slot: OperatorSlot) -> None:
-    """Close an operator a reset replaced; raise what its ``close`` raised."""
-    failure = close_operator(slot)
-    if failure is not None:
-        raise failure.__cause__
 
 
 def _retire_reactions(runtime: ReactionRuntime) -> None:
@@ -1073,11 +1076,15 @@ class ActiveRun:
 
     @property
     def state(self) -> str:
-        """``running``, ``stopping``, ``finished``, ``failed`` or ``cancelled``."""
+        """Report running, stopping, failing or cancelling until the terminal state."""
         if self._done.is_set():
             if self._failure is not None:
                 return "failed"
             return "cancelled" if self._cancelled else "finished"
+        if self._failure is not None:
+            return "failing"
+        if self._cancelled:
+            return "cancelling"
         if self.stop_event.is_set():
             return "stopping"
 
@@ -1490,7 +1497,7 @@ class ActiveRun:
         """Build a reset's operators and reactions; nothing pauses meanwhile."""
         parts = update._reset_parts
         try:
-            operators = _prepare_operators(update.plan.operators.values())
+            operators = construct_operators(update.plan.operators.values())
         except ActiveRunError as error:
             raise GraphUpdateError(
                 f"the reset was not applied; the run keeps its graph: {error}"
@@ -1563,7 +1570,7 @@ class ActiveRun:
         for name, slot in replacement.operators.items():
             slot.next_sequence = frontiers[name]
         retirement.run_operators = {
-            name: functools.partial(_close_replaced_operator, slot)
+            name: functools.partial(close_retired_operator, slot)
             for name, slot in self._executor.operators.items()
         }
         if self._reactions is not None:
@@ -1692,7 +1699,9 @@ class ActiveRun:
                 with self._lock:
                     self._raise_if_terminal()
                 raise self._timed_out("its reactions")
-        in_flight = self.session.controls.in_flight.describe()
+        with self._lock:
+            self._raise_if_terminal()
+            in_flight = self.session.controls.in_flight.describe()
         if in_flight:
             raise ContractError(
                 f"run {self.run_id} reached its update boundary with work still "
@@ -1894,9 +1903,10 @@ class ActiveRun:
                 raise self._failure from raised
 
     def _unregister(self) -> None:
-        with _ACTIVE_RUNS_LOCK:
-            if _ACTIVE_RUNS.get(self.session) is self:
-                del _ACTIVE_RUNS[self.session]
+        registry = _registry(self.session)
+        with registry.lock:
+            if registry.run is self:
+                registry.run = None
 
     # Reader threads -------------------------------------------------------
 
@@ -2222,6 +2232,14 @@ class _SerialDriver:
             name=f"workflows-v2-run-{run.run_id[:8]}",
             daemon=True,
         )
+
+    def hand_off(
+        self,
+        slot: OperatorSlot,
+        emitted: Sequence[Tuple[PulseKey, OperatorPulse]],
+        controls: ControlSnapshot,
+    ) -> Optional[ActiveRunError]:
+        raise ContractError("The serial driver executes emitted pulses inline")
 
     def start(self) -> None:
         self._processor.start()

@@ -1,10 +1,10 @@
 """Boxes then labels: ``roboflow_core/detection_visualization@v1``.
 
 One step for the common pair ``bounding_box_visualization@v1`` followed by
-``label_visualization@v2`` on the same predictions. Each implementation runs
-the two existing implementations of its quality in sequence::
+``label_visualization@v2`` on the same predictions. Each implementation uses
+the box and label painters of its quality on one canvas::
 
-    image ──▶ boxes (all rows, row order) ──▶ labels (all rows, row order) ──▶ image
+    image ──▶ one copy, one row read ──▶ boxes (row order) ──▶ labels (row order) ──▶ image
 
 Occlusion is global: every box is drawn before any label, so a later row's
 box never covers an earlier row's label. Labels, palette, text style, anchors
@@ -20,24 +20,54 @@ from typing import Any, Dict
 import torch
 from pydantic import Field, StrictInt, model_validator
 from roboflow_workflows.v2.blocks import workload as work
+from roboflow_workflows.v2.blocks.visualization.annotations.anchors import (
+    CENTER_OF_MASS,
+    box_anchors,
+    mass_centres,
+)
+from roboflow_workflows.v2.blocks.visualization.annotations.base import (
+    annotated,
+    canvas_of,
+)
 from roboflow_workflows.v2.blocks.visualization.annotations.bounding_box_visualization.v1 import (
     _CHECKS as _BOX_CHECKS,
+)
+from roboflow_workflows.v2.blocks.visualization.annotations.bounding_box_visualization.v1 import (
+    BLOCK_TYPE as BOX_BLOCK_TYPE,
 )
 from roboflow_workflows.v2.blocks.visualization.annotations.bounding_box_visualization.v1 import (
     AccurateBoundingBoxes,
     FastBoundingBoxes,
 )
+from roboflow_workflows.v2.blocks.visualization.annotations.colors import parse_color
 from roboflow_workflows.v2.blocks.visualization.annotations.label_visualization.v2 import (
     _CHECKS as _LABEL_CHECKS,
+)
+from roboflow_workflows.v2.blocks.visualization.annotations.label_visualization.v2 import (
+    BLOCK_TYPE as LABEL_BLOCK_TYPE,
 )
 from roboflow_workflows.v2.blocks.visualization.annotations.label_visualization.v2 import (
     AccurateLabels,
     FastLabels,
     LabelVisualizationBlock,
+    _effective_scale,
+    label_texts,
 )
 from roboflow_workflows.v2.blocks.visualization.annotations.params import (
     Number,
     check_literals,
+    row_colors,
+)
+from roboflow_workflows.v2.blocks.visualization.annotations.rows import (
+    boxes_of,
+    dense_masks_of,
+    has_masks,
+    placed_in,
+    read_rows,
+)
+from roboflow_workflows.v2.blocks.visualization.annotations.text import (
+    TextStyle,
+    detection_labels,
 )
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
@@ -123,34 +153,24 @@ class AccurateDetections(Implementation):
             thickness=thickness,
             roundness=roundness,
         )
-        for checks in (_BOX_CHECKS, _LABEL_CHECKS):
-            for name, check in checks.items():
-                check(values[name])
-        palette = dict(
-            color_palette=color_palette,
-            palette_size=palette_size,
-            custom_colors=custom_colors,
-            color_axis=color_axis,
-        )
+        for name, check in {**_BOX_CHECKS, **_LABEL_CHECKS}.items():
+            check(values[name])
 
-        # The reference primitives queue writes on the caller stream. Retain
-        # their intermediates and finish those writes even on a later error.
+        # The primitives queue writes on the caller stream. Retain their
+        # intermediates and finish those writes even on a later error.
         stream = (
             torch.cuda.current_stream(image.device)
             if image.device.type == "cuda"
             else None
         )
         try:
-            boxed = self._boxes.run(
-                image=image,
+            canvas = self._draw(
+                image,
                 predictions=predictions,
-                thickness=thickness,
-                roundness=roundness,
-                **palette,
-            )
-            result = self._labels.run(
-                image=boxed["image"],
-                predictions=predictions,
+                color_palette=color_palette,
+                palette_size=palette_size,
+                custom_colors=custom_colors,
+                color_axis=color_axis,
                 text=text,
                 text_position=text_position,
                 text_color=text_color,
@@ -160,13 +180,99 @@ class AccurateDetections(Implementation):
                 text_padding=text_padding,
                 border_radius=border_radius,
                 mask_quality=mask_quality,
-                **palette,
+                thickness=thickness,
+                roundness=roundness,
             )
         finally:
             if stream is not None:
                 stream.synchronize()
+        result = annotated(image, canvas)
 
         return result
+
+    def _draw(
+        self,
+        image: ImageData,
+        *,
+        predictions: Any,
+        color_palette: str,
+        palette_size: int,
+        custom_colors: Any,
+        color_axis: str,
+        text: str,
+        text_position: str,
+        text_color: str,
+        text_size_mode: str,
+        text_scale: float,
+        text_thickness: int,
+        text_padding: int,
+        border_radius: int,
+        mask_quality: str,
+        thickness: int,
+        roundness: float,
+    ) -> torch.Tensor:
+        # One canvas copy and one row read serve both layers. The steps and
+        # error messages mirror the box block's run, then the label block's.
+        canvas = canvas_of(image, block=BOX_BLOCK_TYPE)
+        boxes = placed_in(
+            boxes_of(predictions, block=BOX_BLOCK_TYPE), image, block=BOX_BLOCK_TYPE
+        )
+        rows = read_rows(boxes)
+
+        colors = row_colors(
+            rows.class_id,
+            rows.tracker_ids(),
+            color_palette=color_palette,
+            palette_size=palette_size,
+            custom_colors=custom_colors,
+            color_axis=color_axis,
+        )
+        if len(rows) == 0:
+            return canvas
+        self._boxes._draw_boxes(
+            canvas,
+            xyxy=rows.xyxy.astype(int),
+            colors=colors,
+            thickness=thickness,
+            roundness=roundness,
+        )
+
+        needs_masks = text_position == CENTER_OF_MASS or text == "Area"
+        masks = None
+        if needs_masks and has_masks(predictions):
+            dense = dense_masks_of(
+                predictions, quality=mask_quality, block=LABEL_BLOCK_TYPE
+            )
+            masks = placed_in(dense, image, block=LABEL_BLOCK_TYPE).mask
+        if text_position == CENTER_OF_MASS:
+            if masks is None:
+                raise ValueError(
+                    f"{LABEL_BLOCK_TYPE}: text_position CENTER_OF_MASS needs "
+                    "instance masks; these predictions have none"
+                )
+            anchors = mass_centres(masks)
+        else:
+            anchors = box_anchors(rows.xyxy, text_position)
+
+        style = TextStyle(
+            scale=_effective_scale(
+                text_scale, mode=text_size_mode, size_hw=image.size_hw
+            ),
+            thickness=text_thickness,
+            padding=text_padding,
+            border_radius=border_radius,
+        )
+        labels = detection_labels(
+            label_texts(rows, text, masks=masks, block=LABEL_BLOCK_TYPE),
+            anchors,
+            position=text_position,
+            style=style,
+            background_rgb=[tuple(color) for color in colors.tolist()],
+            text_rgb=parse_color(text_color, field="text_color"),
+        )
+        self._labels._paint_labels(canvas, labels)
+
+        return canvas
 
 
 class FastDetections(AccurateDetections):

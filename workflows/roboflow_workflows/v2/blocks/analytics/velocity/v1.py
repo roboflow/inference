@@ -190,6 +190,10 @@ class VelocityBlock(Block):
     def __init__(self) -> None:
         self._sources: Dict[str, _SourceTracks] = {}
 
+    def reset_state(self) -> None:
+        """Forget every source's remembered positions and velocities."""
+        self._sources.clear()
+
     def run(
         self,
         *,

@@ -58,7 +58,12 @@ from roboflow_workflows.v2.blocks.sinks.runtime import (
     deliver,
     disabled_sink_message,
 )
-from roboflow_workflows.v2.data.kinds import BOOLEAN_KIND, FLOAT_KIND, STRING_KIND
+from roboflow_workflows.v2.data.kinds import (
+    BOOLEAN_KIND,
+    FLOAT_KIND,
+    INTEGER_KIND,
+    STRING_KIND,
+)
 from roboflow_workflows.v2.engine.declaration import Block, BlockParams, Output, Ref
 
 
@@ -80,7 +85,7 @@ THROTTLED = {
 
 Scalar = Union[StrictStr, StrictInt, StrictFloat, StrictBool]
 
-SCALAR_KINDS = (STRING_KIND, FLOAT_KIND, BOOLEAN_KIND)
+SCALAR_KINDS = (STRING_KIND, FLOAT_KIND, INTEGER_KIND, BOOLEAN_KIND)
 
 PayloadValue = Union[Scalar, dict, list]
 
@@ -289,11 +294,13 @@ class WebhookSinkBlock(Block):
             description="UQL operations per form_data key.",
             examples=[{}],
         )
-        request_timeout: StrictFloat | StrictInt | Ref(FLOAT_KIND) = Field(
-            default=2,
-            gt=0,
-            description="Seconds to wait for the response.",
-            examples=[2],
+        request_timeout: StrictFloat | StrictInt | Ref(FLOAT_KIND, INTEGER_KIND) = (
+            Field(
+                default=2,
+                gt=0,
+                description="Seconds to wait for the response.",
+                examples=[2],
+            )
         )
         fire_and_forget: StrictBool | Ref(BOOLEAN_KIND) = Field(
             default=True,
@@ -308,14 +315,16 @@ class WebhookSinkBlock(Block):
             description="Skip sending; outputs say the sink was disabled.",
             examples=[False],
         )
-        cooldown_seconds: StrictFloat | StrictInt | Ref(FLOAT_KIND) = Field(
-            default=5,
-            ge=0,
-            description=(
-                "Least seconds between two sent requests of this step, over "
-                "all inputs. Calls inside the window are throttled."
-            ),
-            examples=[5],
+        cooldown_seconds: StrictFloat | StrictInt | Ref(FLOAT_KIND, INTEGER_KIND) = (
+            Field(
+                default=5,
+                ge=0,
+                description=(
+                    "Least seconds between two sent requests of this step, over "
+                    "all inputs. Calls inside the window are throttled."
+                ),
+                examples=[5],
+            )
         )
 
         # Not a model validator: the engine reruns those per invocation.

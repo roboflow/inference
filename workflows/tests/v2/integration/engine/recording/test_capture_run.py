@@ -102,6 +102,16 @@ def _plain(value: Any) -> Any:
     return value
 
 
+def test_literal_recording_directory_can_include_the_run_id(tmp_path):
+    definition = primary_definition()
+    definition["recording"]["directory"] = str(tmp_path / "{run_id}")
+    plan = compile_workflow(definition, catalogue=CATALOGUE)
+    for _ in range(2):
+        run = capture(plan, tmp_path, {"cam": feed_values(1.0)})
+        chunks = read_chunks(tmp_path / run.run_id, "frames")
+        assert chunks[0].pulse.active_run_id == run.run_id
+
+
 def test_capture_records_exactly_the_delivered_group_results(tmp_path: Path) -> None:
     plan = compile_workflow(primary_definition(), catalogue=CATALOGUE)
     delivered = []

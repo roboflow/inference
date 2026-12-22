@@ -457,3 +457,30 @@ def test_native_image_workflow_layouts_and_literal_errors() -> None:
     with pytest.raises(ParamsValidationError) as info:
         compile_workflow(bad, catalogue=create_catalogue())
     assert info.value.step_path == ("crop",) and info.value.field_path[0] == "regions"
+
+
+def test_ancestor_image_work_warns_per_child():
+    from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
+    from roboflow_workflows.v2.engine import Block, BlockParams, Catalogue, Output, Ref
+
+    class Draw(Block):
+        type = "test/draw@v1"
+        outputs = {"image": Output(IMAGE_KIND)}
+
+        class Params(BlockParams):
+            image: Ref(IMAGE_KIND)
+            child: Ref(IMAGE_KIND)
+
+        def run(self, *, image, child):
+            return {"image": image}
+
+    graph = workflow(
+        [step("draw", "draw", image="$inputs.frame", child="$inputs.crops")],
+        inputs=[
+            batch_input("frame", kind=["image"]),
+            batch_input("crops", kind=["image"], depth=2),
+        ],
+    )
+    plan = compile_workflow(graph, catalogue=Catalogue([Draw]))
+    assert len(plan.warnings) == 1
+    assert "draw.image broadcasts $inputs.frame" in plan.warnings[0]

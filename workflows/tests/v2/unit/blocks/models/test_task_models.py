@@ -367,7 +367,7 @@ def test_an_empty_selected_class_filter_is_rejected() -> None:
     block = ObjectDetectionBlock(models={"od": NmsDetector()})
 
     with pytest.raises(
-        PhaseFailure, match="omit class_filter or set it to null to keep every class"
+        PhaseFailure, match="V1 kept every class.*omit class_filter or set it to null"
     ):
         block.run(image=Batch([_image(BRIGHT, "a")]), model_id="od", class_filter=[])
 

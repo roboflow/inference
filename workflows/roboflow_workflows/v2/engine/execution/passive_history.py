@@ -24,6 +24,7 @@ of a cancelled or failed pipeline still stop as aborted.
 """
 
 import functools
+import threading
 from typing import Callable, Dict, List, Optional
 
 from roboflow_workflows.v2.engine.active.execution import (
@@ -31,8 +32,18 @@ from roboflow_workflows.v2.engine.active.execution import (
     continue_operator_pulse,
     operator_arrivals,
 )
-from roboflow_workflows.v2.engine.active.pulses import OperatorSlot, close_operator
-from roboflow_workflows.v2.engine.errors import ContractError, WorkflowExecutionError
+from roboflow_workflows.v2.engine.active.pulses import (
+    OperatorSlot,
+    check_operator_pulses,
+    close_operator,
+    close_retired_operator,
+    construct_operators,
+)
+from roboflow_workflows.v2.engine.errors import (
+    ActiveRunError,
+    ContractError,
+    WorkflowExecutionError,
+)
 from roboflow_workflows.v2.engine.execution.steps import RunState, execute_steps
 from roboflow_workflows.v2.engine.operators import Arrival, OperatorPulse
 from roboflow_workflows.v2.engine.pipelining.stages import PASSIVE_DOMAIN, Coordination
@@ -57,8 +68,13 @@ class PassiveHistory:
 
     def __init__(self, plan: CompiledWorkflow) -> None:
         self.slots: Dict[str, OperatorSlot] = _construct_slots(plan)
-        # The first failure of a submission; set once, cleared by a reset.
+        self._counting = threading.Lock()
         self.failure: Optional[BaseException] = None
+
+    def mark_processed(self, slot: OperatorSlot) -> None:
+        """Route completion happens outside the operator's push gate."""
+        with self._counting:
+            slot.counters.processed += 1
 
     def raise_if_failed(self, coordination: Coordination) -> None:
         """Refuse a submission after a failed one, until a processing reset.
@@ -109,7 +125,7 @@ class PassiveHistory:
             One closer per operator name; each raises what ``close`` raised.
         """
         closers = {
-            name: functools.partial(_close_retired, slot)
+            name: functools.partial(close_retired_operator, slot)
             for name, slot in self.slots.items()
         }
 
@@ -165,7 +181,7 @@ def _execute(run: RunState, *, history: PassiveHistory) -> None:
         continue_operator_pulse(run, pulse=pulse, emission=emission)
         emitted[name] = pulse
         execute_steps(run, run.plan.schedule(name))
-        slot.counters.processed += 1
+        history.mark_processed(slot)
 
     # The result keeps every entry's own sample and temporal contexts; it
     # claims no common clock for the domains it holds.
@@ -205,13 +221,7 @@ def _push(
 
 
 def _check_pulses(slot: OperatorSlot, pulses: object) -> None:
-    if not isinstance(pulses, (list, tuple)) or not all(
-        isinstance(pulse, OperatorPulse) for pulse in pulses
-    ):
-        raise ContractError(
-            f"$operators.{slot.name}.push() must return a list of OperatorPulse, "
-            f"got {pulses!r}"
-        )
+    check_operator_pulses(f"$operators.{slot.name}.push", pulses)
     if len(pulses) > 1:
         raise ContractError(
             f"$operators.{slot.name}.push() returned {len(pulses)} pulses, but "
@@ -224,7 +234,7 @@ def _skip_route(run: RunState, operator: PlannedOperator) -> None:
     for port_name, port in operator.outputs.items():
         run.ports[operator.port(port_name)] = absent_entry(port.layout)
     for step in run.plan.schedule(operator.name).steps:
-        run.coordination.step_stages(run, step, calls=0)
+        run.coordination.retire_step(run, step)
         for output_name, output in step.outputs.items():
             run.outputs[(step.path, output_name)] = absent_entry(output.layout)
         run.decisions[step.path] = absent_entry(step.invocation_layout)
@@ -233,28 +243,13 @@ def _skip_route(run: RunState, operator: PlannedOperator) -> None:
 
 
 def _construct_slots(plan: CompiledWorkflow) -> Dict[str, OperatorSlot]:
-    slots: Dict[str, OperatorSlot] = {}
-    for name, planned in plan.operators.items():
-        operator_class = planned.spec.operator_class
-        try:
-            instance = operator_class(
-                name=name, params=planned.params, inputs=planned.inputs
-            )
-        except Exception as error:
-            rollback = [close_operator(slot) for slot in slots.values()]
-            closing = [str(failure) for failure in rollback if failure is not None]
-            also = f"; closing the operators built before it failed: {closing}"
-            raise WorkflowExecutionError(
-                f"$operators.{name}: constructor of {operator_class.__qualname__} "
-                f"failed: {type(error).__name__}: {error}" + (also if closing else "")
-            ) from error
-        slots[name] = OperatorSlot(planned=planned, instance=instance)
+    try:
+        slots = construct_operators(plan.operators.values())
+    except ActiveRunError as failure:
+        closing = [str(error) for error in failure.suppressed]
+        also = f"; closing the operators built before it failed: {closing}"
+        raise WorkflowExecutionError(
+            f"$operators.{failure.operator}: {failure}" + (also if closing else "")
+        ) from failure.__cause__
 
     return slots
-
-
-def _close_retired(slot: OperatorSlot) -> None:
-    """Close an operator a reset replaced; raise what its ``close`` raised."""
-    failure = close_operator(slot)
-    if failure is not None:
-        raise failure.__cause__

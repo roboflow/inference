@@ -20,7 +20,6 @@ the definition text. The definition digest is provenance only.
 
 import dataclasses
 import hashlib
-import importlib
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -60,7 +59,6 @@ __all__ = [
 ]
 
 RECORDING_TYPES = ("file",)
-RETROSPECTIVE_MODULE = "roboflow_workflows.v2.engine.recording.retrospective"
 _RECORDING_KEYS = frozenset({"type", "directory", "groups"})
 _INPUT_PREFIX = "$inputs."
 
@@ -207,8 +205,11 @@ def compile_stages(
     recording_plan = compile_recording(recording, plan=plan, definition=definition)
     compiled_retrospective = None
     if retrospective is not None:
-        retrospective_module = importlib.import_module(RETROSPECTIVE_MODULE)
-        compiled_retrospective = retrospective_module.compile_retrospective(
+        from roboflow_workflows.v2.engine.recording.retrospective import (
+            compile_retrospective,
+        )
+
+        compiled_retrospective = compile_retrospective(
             retrospective,
             recording=recording_plan,
             root=plan,
@@ -414,12 +415,15 @@ def definition_digest(definition: Mapping[str, Any]) -> str:
     return digest
 
 
-def start_capture(plan: CompiledWorkflow, *, inputs: Mapping[str, Entry]) -> Capture:
+def start_capture(
+    plan: CompiledWorkflow, *, inputs: Mapping[str, Entry], run_id: str
+) -> Capture:
     """Create the run's recording at the plan's resolved directory.
 
     Args:
         plan: Active plan with ``recording``.
         inputs: The run's prepared static input entries.
+        run_id: Generated identifier for a literal ``{run_id}`` path placeholder.
 
     Returns:
         The open capture, status ``recording``.
@@ -437,6 +441,8 @@ def start_capture(plan: CompiledWorkflow, *, inputs: Mapping[str, Entry]) -> Cap
             f"{directory!r}; expected a non-empty path"
         )
 
+    if recording.directory.input is None:
+        directory = directory.replace("{run_id}", run_id)
     writer = RecordingWriter.create(
         Path(directory),
         schema=recording.schema,

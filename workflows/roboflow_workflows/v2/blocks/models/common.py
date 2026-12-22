@@ -51,7 +51,7 @@ from roboflow_workflows.v2.data.prediction_ops import select_predictions
 from roboflow_workflows.v2.data.row_identity import with_row_identity
 
 EMPTY_CLASS_FILTER_MESSAGE = (
-    "class_filter is an empty list, which would keep no class; omit "
+    "V1 kept every class for an empty list. In V2 omit "
     "class_filter or set it to null to keep every class"
 )
 

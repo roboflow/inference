@@ -708,7 +708,7 @@ def test_passive_pipeline_takes_the_snapshot_at_submission() -> None:
     session = make_session(definition)
     held = session.gates
 
-    with session.pipeline(options=PipelineOptions(max_in_flight=2)) as pipeline:
+    with session.pipeline(options=PipelineOptions(max_in_flight=3)) as pipeline:
         first = pipeline.submit({"value": 1.0})
         assert held["entered"].wait(WAIT)
         second = pipeline.submit({"value": 2.0})

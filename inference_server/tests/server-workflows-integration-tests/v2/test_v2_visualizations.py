@@ -392,6 +392,12 @@ def test_polygon_zone_overlay():
     assert set(row) == {"image"}
     changed = cv2.absdiff(decode_image(row["image"]), DOGS)
     assert changed[20:180, 20:290].mean() > 10
+    (legacy,) = request_workflow(
+        dict(definition, version="1.0"), inputs={"image": fixture_image("dogs")}
+    )
+    difference = cv2.absdiff(decode_image(legacy["image"]), decode_image(row["image"]))
+    assert difference.mean() < 1
+    assert difference[20:180, 20:290].mean() < 1
 
 
 def test_compare_models():

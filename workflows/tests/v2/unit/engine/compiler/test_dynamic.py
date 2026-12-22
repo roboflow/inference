@@ -178,6 +178,8 @@ def test_invalid_nested_dynamic_definition_names_its_location() -> None:
     location = "steps[0].workflow_definition.dynamic_blocks_definitions[0]"
     assert location in str(info.value)
     assert info.value.location == location
+    assert info.value.block_type == "Broken"
+    assert str(info.value).count("Dynamic block") == 1
     assert "run_function_code" in str(info.value)
 
 

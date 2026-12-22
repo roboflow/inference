@@ -29,7 +29,7 @@
   },
   "roboflow_core/bounding_box_visualization@v1": {
     "roboflow_workflows/core_steps/visualizations/bounding_box/v1.py": "525410452efc959085daa6e37c39bfa87e45b5025588104e00f6c369feed6ce4",
-    "roboflow_workflows/core_steps/visualizations/bounding_box/v1_tensor.py": "0e44fe376715457d15967c8c820e7f5b4910cbedf412e3d2969c5324a2baed1f"
+    "roboflow_workflows/core_steps/visualizations/bounding_box/v1_tensor.py": "aecd4216e1fc7c9d8d5daa185c1987adc7d79c6a7151eb23fa883bd6a4c6687e"
   },
   "roboflow_core/bounding_rect@v1": {
     "roboflow_workflows/core_steps/transformations/bounding_rect/v1.py": "91bac47fc42ba651e5a9c2b4d2c6aefb7595514a817c8f8acc443baaa8a0c497",
@@ -437,7 +437,7 @@
   },
   "roboflow_core/roboflow_keypoint_detection_model@v3": {
     "roboflow_workflows/core_steps/models/roboflow/keypoint_detection/v3.py": "a0ad186dfae44f3348dd95bbc0e3d3f35ef0aa19bcfc73c5521c3253a3c8b644",
-    "roboflow_workflows/core_steps/models/roboflow/keypoint_detection/v3_tensor.py": "63c67f0795fd9f412c7b46a5d2737802e3519cc42181f5402e1a9138b28ad575"
+    "roboflow_workflows/core_steps/models/roboflow/keypoint_detection/v3_tensor.py": "01af2f587cbc2a666e8210d2476dbffac999bae0dce118ad59bfafea9b4d7cc8"
   },
   "roboflow_core/roboflow_multi_label_classification_model@v3": {
     "roboflow_workflows/core_steps/models/roboflow/multi_label_classification/v3.py": "2ea7c5ffa4615432ddfe89ab78d9a5b19bff321d10137097b3cb34a4d3dc4984",

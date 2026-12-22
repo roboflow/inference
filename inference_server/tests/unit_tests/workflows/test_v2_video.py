@@ -243,8 +243,13 @@ def test_pipeline_owns_background_effects_and_reports_failure(monkeypatch):
         effects.deliver(lambda: (False, ""), label="closed")
 
 
-@pytest.mark.parametrize("compact", [True, False])
-def test_gateway_preserves_dense_masks_across_both_transports(compact):
+@pytest.mark.parametrize(
+    "compact,height,width,count",
+    [(True, 4, 4, 1), (False, 4, 4, 1), (True, 1080, 1920, 12)],
+)
+def test_gateway_preserves_dense_masks_across_both_transports(
+    compact, height, width, count
+):
     import numpy as np
     import torch
     from pycocotools import mask as coco
@@ -262,17 +267,26 @@ def test_gateway_preserves_dense_masks_across_both_transports(compact):
     model = v2._GatewayModel(
         SimpleNamespace(model_package_id=None, model_id="segment/1"), provider=provider
     )
-    expected = torch.eye(4, dtype=torch.bool).unsqueeze(0)
-    counts = coco.encode(np.asfortranarray(expected[0].numpy(), dtype=np.uint8))
-    encoded = InstancesRLEMasks(image_size=(4, 4), masks=[counts["counts"]])
+    expected = torch.zeros(count, height, width, dtype=torch.bool)
+    for index in range(count):
+        expected[index, index::32, index::32] = True
+    encoded = InstancesRLEMasks(
+        image_size=(height, width),
+        masks=[
+            coco.encode(np.asfortranarray(mask.numpy(), dtype=np.uint8))["counts"]
+            for mask in expected
+        ],
+    )
     predictions = InstanceDetections(
-        xyxy=torch.tensor([[0, 0, 4, 4]]),
-        confidence=torch.tensor([0.75]),
-        class_id=torch.tensor([0]),
+        xyxy=torch.tensor([[0, 0, width, height]]).repeat(count, 1),
+        confidence=torch.full((count,), 0.75),
+        class_id=torch.zeros(count, dtype=torch.long),
         mask=encoded if compact else expected,
     )
     provider.run_tensor_native_inference.return_value = [predictions]
-    result = model.post_process([torch.zeros(3, 4, 4)], mask_format="dense")
+    result = model.post_process(
+        [torch.zeros(3, height, width, dtype=torch.uint8)], mask_format="dense"
+    )
     options = provider.run_tensor_native_inference.call_args.kwargs
     assert options["enforce_dense_masks_in_inference_models"] is (not compact)
     assert torch.equal(result[0].mask, expected)
@@ -355,3 +369,20 @@ def test_monitor_closes_session_after_a_timed_out_join():
     pipeline._monitor_run()
     pipeline.session.close.assert_called_once()
     pipeline.effects.close.assert_called_once_with(timeout=2)
+
+
+@pytest.mark.parametrize("name", ["", "missing", "id"])
+def test_preview_keeps_first_image_for_fallback(name):
+    import torch
+
+    pipeline = _pipeline()
+    pipeline.options["preview_fields"] = lambda: (name, None)
+    result = _result()
+    for row in result.rows():
+        row["visual"] = v2.ImageData.from_tensor(
+            torch.zeros((3, 4, 4), dtype=torch.uint8)
+        )
+    pipeline._deliver(result)
+    assert pipeline.options["preview"].call_count == 2
+    preview = pipeline.options["preview"].call_args.args[0]
+    assert preview["visual"].numpy_image.shape == (4, 4, 3)

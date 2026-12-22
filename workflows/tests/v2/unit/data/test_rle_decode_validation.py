@@ -275,3 +275,26 @@ def test_dense_root_mask_checks_stack_budget_before_sampling(monkeypatch):
 
     with pytest.raises(ContractError, match="pixels per mask stack"):
         coordinates._masks_to_root(mask, root=root)
+
+
+def test_repeated_rle_checks_reuse_only_immutable_count_extents():
+    rle._cached_extent.cache_clear()
+    masks = InstancesRLEMasks(image_size=SIZE_HW, masks=[VALID])
+    rle.check_rle_masks(masks)
+    rle.check_rle_masks(masks)
+    assert rle._cached_extent.cache_info().hits == 1
+
+    masks.mask_size = (4, 4)
+    with pytest.raises(ContractError, match="needs 16"):
+        rle.check_rle_masks(masks)
+    masks.mask_size = SIZE_HW
+    masks.masks[0] = b"1!"
+    with pytest.raises(ContractError, match="RLE row 0: byte"):
+        rle.check_rle_masks(masks)
+    assert rle._cached_extent.cache_info().currsize == 1
+
+
+def test_oversized_count_strings_are_not_cached():
+    before = rle._cached_extent.cache_info()
+    check_rle_counts(b"0" * 17000 + b"1", size_hw=(1, 1), row=4)
+    assert rle._cached_extent.cache_info() == before

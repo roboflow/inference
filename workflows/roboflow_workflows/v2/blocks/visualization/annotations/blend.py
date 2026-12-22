@@ -91,11 +91,9 @@ def blend(
     Returns:
         New contiguous ``(3, H, W)`` uint8 image.
     """
-    alpha = torch.tensor(opacity, dtype=torch.float32)
-    beta = torch.tensor(1.0 - opacity, dtype=torch.float32)
-    mixed = colored.to(torch.float32) * alpha.to(canvas.device) + canvas.to(
-        torch.float32
-    ) * beta.to(canvas.device)
+    mixed = colored.to(torch.float32) * float(opacity) + canvas.to(torch.float32) * (
+        1.0 - float(opacity)
+    )
     blended = mixed.round().clamp(0, 255).to(torch.uint8)
     if region is not None:
         blended = torch.where(region, blended, canvas)

@@ -107,6 +107,7 @@ from roboflow_workflows.v2.data.kinds import (
     Kind,
     kinds_compatible,
 )
+from roboflow_workflows.v2.engine._selectors import parse_selector, scoped_step_path
 from roboflow_workflows.v2.engine._traversal import postorder
 from roboflow_workflows.v2.engine.catalogue import Catalogue, CatalogueEntry
 from roboflow_workflows.v2.engine.compilation.composition import (
@@ -142,6 +143,7 @@ from roboflow_workflows.v2.engine.declaration import (
     BlockParams,
     Output,
     SelectorMarker,
+    _container_items,
     SelectorUse,
 )
 from roboflow_workflows.v2.engine.errors import (
@@ -180,6 +182,7 @@ from roboflow_workflows.v2.engine.plan import (
     SourcePort,
     StepPort,
     derive_dependencies,
+    step_dependencies,
     derive_domain,
     is_operator_port,
     operator_step_path,
@@ -366,7 +369,9 @@ def compile_composition(
             child_outputs=boundaries.child_outputs(),
             catalogue=catalogue,
             options=options,
-            warnings=composition.warnings + mutation_warnings,
+            warnings=composition.warnings
+            + mutation_warnings
+            + _image_broadcast_warnings(steps),
             sources=sources,
             output_groups=output_groups,
             operators=operators,
@@ -389,7 +394,7 @@ def _quality_settings(
 
     steps: Dict[StepPath, str] = {}
     for selector, label in declared.step_quality.items():
-        path = tuple(selector[len("$steps.") :].split("/"))
+        path = scoped_step_path(selector)
         if path not in sites:
             known = [format_step_path(known_path) for known_path in sites]
             raise SelectorError(
@@ -464,17 +469,37 @@ def _check_input_kinds(scope: Scope, *, catalogue: Catalogue) -> None:
         _check_input_kinds(child, catalogue=catalogue)
 
 
+def _image_broadcast_warnings(steps: Iterable[PlannedStep]) -> Tuple[str, ...]:
+    warnings = []
+    for step in steps:
+        if not any("image" in output.kinds for output in step.outputs.values()):
+            continue
+        for binding in step.bindings:
+            if binding.mode != "ancestor":
+                continue
+            marker = step.spec.fields[binding.field].marker_at(binding.position)
+            if marker and "image" in marker.kind_names:
+                warnings.append(
+                    f"{format_step_path(step.path)}.{binding.field} broadcasts "
+                    f"{binding.selector} to a deeper batch. Full-frame image work "
+                    "may repeat for each child."
+                )
+
+    return tuple(warnings)
+
+
 def _unknown_block_hint(catalogue: Catalogue, identity: str) -> str:
     for block_type in sorted(catalogue.block_types):
         hints = catalogue.entry(block_type).spec.metadata.get("migration_hints")
         if isinstance(hints, Mapping) and isinstance(hints.get(identity), str):
             return f"consider {block_type!r}. {hints[identity]}"
 
-    return f"known types: {sorted(catalogue.block_types)}"
+    return catalogue.block_type_hint(identity)
 
 
 def _prepare_sites(root: Scope, *, catalogue: Catalogue) -> Dict[StepPath, _Site]:
     sites: Dict[StepPath, _Site] = {}
+    parameter_errors = []
     for scope, declaration in root.block_steps():
         path = scope.step_path(declaration.name)
         entry = catalogue.find(declaration.type)
@@ -485,7 +510,11 @@ def _prepare_sites(root: Scope, *, catalogue: Catalogue) -> Dict[StepPath, _Site
                 step_path=path,
             )
 
-        params = entry.spec.validate_params(declaration.params, step_path=path)
+        try:
+            params = entry.spec.validate_params(declaration.params, step_path=path)
+        except ParamsValidationError as error:
+            parameter_errors.append(error)
+            continue
         try:
             outputs = entry.spec.resolve_outputs(params)
         except ContractError as error:
@@ -504,7 +533,7 @@ def _prepare_sites(root: Scope, *, catalogue: Catalogue) -> Dict[StepPath, _Site
                     step_path=path,
                     field_path=use.field_path,
                 )
-                target_name = use.selector[len("$steps.") :]
+                target_name = parse_selector(use.selector).name
                 if target_name in scope.children:
                     site.child_targets[use.selector] = scope.children[target_name].path
                 continue
@@ -527,6 +556,16 @@ def _prepare_sites(root: Scope, *, catalogue: Catalogue) -> Dict[StepPath, _Site
                 site.dependencies.add(resolution.origin.step)
             site.data.append((use, resolution))
         sites[path] = site
+
+    if parameter_errors:
+        first = parameter_errors[0]
+        if len(parameter_errors) == 1:
+            raise first
+        raise ParamsValidationError(
+            "\n".join(str(error) for error in parameter_errors),
+            step_path=first.step_path,
+            field_path=first.field_path,
+        ) from first
 
     return sites
 
@@ -660,6 +699,14 @@ def _plan_step(
         )
     except ContractError as error:
         raise LineageError(str(error), step_path=site.path) from error
+
+    derived = step_dependencies(step, boundaries=boundaries.records)
+    if set(step.dependencies) != derived:
+        raise LineageError(
+            f"{site.location}: compiler dependencies {sorted(step.dependencies)} "
+            f"disagree with planned producers and controllers {sorted(derived)}",
+            step_path=site.path,
+        )
 
     return step
 
@@ -900,7 +947,7 @@ def _invocation_layout(
 def _literal_bindings(site: _Site, *, invocation: EntryLayout) -> List[Binding]:
     # V1 casts a literal written at a batch-only or Group position, like a
     # selected scalar: Batch([7]) for batch="always", a one-element group for
-    # Group (tasks/m1r-casting-check, artifacts/.../literal-batch-check).
+    # Group.
     # Literals at "never" and "if_varying" positions, and None, stay plain.
     bound = site.bound_positions()
     bindings = []
@@ -914,7 +961,9 @@ def _literal_bindings(site: _Site, *, invocation: EntryLayout) -> List[Binding]:
         elif _casts_literals(field_spec.leaves):
             leaves = [
                 ((position,), leaf, field_spec.leaves)
-                for position, leaf in _container_leaves(value)
+                for position, leaf in _container_items(
+                    value, container=field_spec.container
+                )
                 if leaf is not None and (name, (position,)) not in bound
             ]
         else:
@@ -945,15 +994,6 @@ def _casts_literals(marker: Optional[SelectorMarker]) -> bool:
     return marker is not None and (marker.role == "group" or marker.batch == "always")
 
 
-def _container_leaves(value: Any) -> List[Tuple[Any, Any]]:
-    if isinstance(value, list):
-        return list(enumerate(value))
-    if isinstance(value, dict):
-        return list(value.items())
-
-    return []
-
-
 def _in_declaration_order(site: _Site, bindings: List[Binding]) -> Tuple[Binding, ...]:
     fields = list(site.entry.spec.fields)
 
@@ -962,7 +1002,10 @@ def _in_declaration_order(site: _Site, bindings: List[Binding]) -> Tuple[Binding
             return fields.index(binding.field), -1
         positions = [
             position
-            for position, _ in _container_leaves(getattr(site.params, binding.field))
+            for position, _ in _container_items(
+                getattr(site.params, binding.field),
+                container=site.entry.spec.fields[binding.field].container,
+            )
         ]
         return fields.index(binding.field), positions.index(binding.position[0])
 
@@ -1032,7 +1075,12 @@ def _binding(site: _Site, *, item: _Bound, invocation: EntryLayout) -> Binding:
         raise LineageError(
             f"{site.where(use)} is passed once per call of a batch-accepting block, "
             f"so it must be constant, but {use.selector!r} varies over "
-            f"{list(source_ids)}; declare batch delivery for it or bind a constant",
+            f"{list(source_ids)}. Bind a literal or a WorkflowParameter. "
+            + (
+                "Use one step per model when model_id varies."
+                if use.field == "model_id"
+                else "Use separate steps for different values."
+            ),
             step_path=site.path,
             field_path=use.field_path,
         )
@@ -1283,7 +1331,7 @@ def _add_child_output_dependencies(
     child_gates: Mapping[StepPath, List[Tuple[StepPath, str]]],
 ) -> None:
     # A value leaving a gated child through a child output is ready only once
-    # every controller of that child has decided (decision 026); an operator
+    # every controller of that child has decided; an operator
     # reading such a value waits the same way.
     for site in nodes.values():
         for resolution in _resolutions(site):

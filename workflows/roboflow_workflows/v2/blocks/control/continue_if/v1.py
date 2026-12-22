@@ -211,6 +211,18 @@ class ContinueIfQueryBlock(Block):
 
             return value
 
+    @classmethod
+    def discover_restrictions(cls, params: BlockParams):
+        """Report when the session owns a hold timer.
+
+        Args:
+            params: Validated gate configuration.
+
+        Returns:
+            A reset warning for an enabled or dynamic hold.
+        """
+        return work.cooldown_restrictions(params.stop_delay)
+
     def __init__(self) -> None:
         self._compiled: Optional[
             Tuple[StatementGroup, Tuple[str, ...], CompiledCondition]

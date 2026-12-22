@@ -36,3 +36,8 @@ def test_strided_color_tensor_is_merged_in_bgr_order():
     expected = pixels.permute(1, 2, 0).numpy()[:, :, ::-1]
 
     np.testing.assert_array_equal(image.to_numpy_bgr(), expected)
+
+
+def test_bare_color_array_warns_about_the_rgb_bgr_migration():
+    with pytest.warns(UserWarning, match="from_numpy_bgr"):
+        IMAGE_KIND.to_payload(np.zeros((2, 3, 3), dtype=np.uint8))

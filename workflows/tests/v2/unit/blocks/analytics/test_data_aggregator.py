@@ -120,6 +120,28 @@ def test_empty_interval_keeps_v1_values() -> None:
     assert result == {**DONE, "x_count": 0, "x_distinct": []}
 
 
+def test_reset_state_drops_the_open_interval() -> None:
+    block = DataAggregatorBlock()
+    _run(block, 100, interval=2)
+
+    block.reset_state()
+    results = [_run(block, value, interval=2) for value in (1, 2)]
+
+    assert results == [{**OPEN, "x_sum": None}, {**DONE, "x_sum": 3}]
+
+
+def test_reset_state_restarts_the_time_interval() -> None:
+    clock = ManualClock()
+    block = DataAggregatorBlock(aggregation_clock=clock)
+    clock.advance(9)
+
+    block.reset_state()
+    clock.advance(9)
+    result = _run(block, 1, interval_unit="seconds", interval=10)
+
+    assert result == {**OPEN, "x_sum": None}
+
+
 def test_time_interval_uses_the_clock() -> None:
     clock = ManualClock()
     block = DataAggregatorBlock(aggregation_clock=clock)

@@ -80,7 +80,7 @@ def test_spec_without_a_hook_is_unchanged() -> None:
     assert "run_many" not in spec.describe()
 
 
-def test_hand_built_spec_and_ordinary_block_default_to_no_hook() -> None:
+def test_hand_built_spec_defaults_to_no_hook_and_plain_block_rejects_hook() -> None:
     class Ordinary(Block):
         """An ordinary block is its own default; it does not opt in."""
 
@@ -93,9 +93,6 @@ def test_hand_built_spec_and_ordinary_block_default_to_no_hook() -> None:
         def run(self, *, value) -> dict:
             return {"scaled": value}
 
-        def run_many(self, *, invocations) -> list:
-            return []
-
     hand_built = ImplementationSpec(
         name="hand",
         implementation_class=Ordinary,
@@ -105,7 +102,13 @@ def test_hand_built_spec_and_ordinary_block_default_to_no_hook() -> None:
     )
 
     assert hand_built.run_many is False
-    assert selected(Ordinary).run_many is False
+    with pytest.raises(DeclarationError, match="run_many belongs on an Implementation"):
+
+        class Invalid(Ordinary):
+            type = "test/run_many/invalid@v1"
+
+            def run_many(self, *, invocations) -> list:
+                return []
 
 
 def test_subclass_may_inherit_or_remove_the_hook() -> None:

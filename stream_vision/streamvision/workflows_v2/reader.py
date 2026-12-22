@@ -61,9 +61,7 @@ from streamvision.camera.exceptions import (
     EndOfStreamError,
     StreamOperationNotAllowedError,
 )
-from streamvision.camera.source_reference_sanitizer import (
-    sanitize_source_reference,
-)
+from streamvision.camera.source_reference_sanitizer import sanitize_source_reference
 from streamvision.camera.video_source import (
     FRAME_CAPTURED_EVENT,
     FRAME_DROPPED_EVENT,
@@ -518,30 +516,11 @@ class MemberReader:
             )
 
     def _accept(self, frame: VideoFrame) -> None:
-        acquired = engine_observation()
-        payload = None
-        failure = None
-        with self._condition:
-            self.read += 1
-            accepting = not self.ended
-            if not accepting:
-                self.discarded += 1
-        if accepting:
-            try:
-                payload = self._convert(frame, acquired)
-            except Exception as error:  # noqa: BLE001 - reported as end reason
-                failure = f"{type(error).__name__}: {error}"
-        if failure is not None:
-            with self._condition:
-                self.discarded += 1
-            self._end("frame_error", failure)
-            return
-
-        if payload is None:
-            return
-
+        # Keep the acquisition timestamp even when conversion is deferred.
+        payload = (frame, engine_observation())
         evicted = None
         with self._condition:
+            self.read += 1
             if self.ended:
                 self.discarded += 1
             else:
@@ -572,7 +551,9 @@ class MemberReader:
         """Record the first end reason, clear the handoff, stop the source."""
         cleared: List[Any] = []
         with self._condition:
-            if not self.ended:
+            if not self.ended or (
+                reason == "frame_error" and self.end_reason == END_OF_STREAM
+            ):
                 self.ended = True
                 self.end_reason = reason
                 self.end_detail = detail
@@ -713,19 +694,34 @@ class FrameCollector:
         Raises:
             VideoSourceFailure: When a member failed under policy ``fail``.
         """
-        with self._condition:
-            ready = self._wait_for_ready()
-            if not ready:
-                return None
+        while True:
+            with self._condition:
+                ready = self._wait_for_ready()
+                if not ready:
+                    return None
 
+                pending = []
+                for position in ready[: self.batch_size]:
+                    reader = self.readers[position]
+                    pending.append((position, reader.handoff.popleft()))
+                    reader.consumed += 1
+                self._next = (pending[-1][0] + 1) % len(self.readers)
+
+            # Conversion can allocate a tensor or touch a GPU. Do it only
+            # for surviving frames, outside the lock shared by all cameras.
             batch = []
-            for position in ready[: self.batch_size]:
+            for position, (frame, acquired) in pending:
                 reader = self.readers[position]
-                batch.append((position, reader.handoff.popleft()))
-                reader.consumed += 1
-            self._next = (batch[-1][0] + 1) % len(self.readers)
-
-        return batch
+                try:
+                    value = reader._convert(frame, acquired)
+                except Exception as error:
+                    reader.fail("frame_error", f"{type(error).__name__}: {error}")
+                    with self._condition:
+                        self._raise_on_failure()
+                    continue
+                batch.append((position, value))
+            if batch:
+                return batch
 
     def close(self) -> None:
         """Stop every member and wait for its threads up to ``stop_timeout``.

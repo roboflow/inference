@@ -23,7 +23,6 @@ advisory: preparation decides again, and the commit checks that the session
 is still at ``base_version``.
 """
 
-import importlib
 from dataclasses import dataclass
 from typing import (
     TYPE_CHECKING,
@@ -42,8 +41,6 @@ from roboflow_workflows.v2.engine.errors import (
     format_step_path,
 )
 from roboflow_workflows.v2.engine.plan import (
-    ACTIVE_RUNTIME_MODULE,
-    STATE_SESSION_MODULE,
     requests_managed_state,
 )
 from roboflow_workflows.v2.engine.resources import (
@@ -263,7 +260,8 @@ def assess_reset(
     generation = session.generation
     old = generation.plan
     diff = compare_plans(old, plan)
-    state_session = importlib.import_module(STATE_SESSION_MODULE)
+    from roboflow_workflows.v2.engine.state import session as state_session
+
     decision = state_session.plan_reset_state(
         plan,
         requested=requests_managed_state(plan),
@@ -291,7 +289,8 @@ def assess_reset(
             session, plan, provided=decision.resources
         )
     if old.is_active:
-        runtime = importlib.import_module(ACTIVE_RUNTIME_MODULE)
+        from roboflow_workflows.v2.engine.active import runtime
+
         blockers += tuple(
             PlanChange(
                 "run",

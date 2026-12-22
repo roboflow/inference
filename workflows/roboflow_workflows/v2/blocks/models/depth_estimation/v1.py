@@ -121,32 +121,23 @@ def _normalized_maps(
     maximum = depths.amax(dim=(1, 2), keepdim=True)
     # A single compact host transfer per chunk. Numeric reductions
     # stay on device; scan flags in original-row order for useful diagnostics.
-    flags = (
-        torch.stack(
-            (torch.isfinite(depths).all(dim=(1, 2)), (maximum != minimum).flatten()),
-            dim=1,
-        )
-        .detach()
-        .cpu()
-        .tolist()
-    )
-    for row, (finite, varying) in zip(chunk.rows, flags):
+    finite_rows = torch.isfinite(depths).all(dim=(1, 2)).detach().cpu().tolist()
+    for row, finite in zip(chunk.rows, finite_rows):
         if not finite:
             raise ValueError(
                 f"depth: model {str(request)!r}, row {row}: "
                 "depth map contains nonfinite values"
-            )
-        if not varying:
-            raise ValueError(
-                f"depth: model {str(request)!r}, row {row}: "
-                "Depth map has no variation (min equals max)"
             )
 
     # Metric models produce larger=farther; DA outputs already mean nearer.
     # Negate-then-normalize is V1's metric path; the algebraic form avoids
     # allocating that extra full-frame negation.
     numerator = maximum - depths if depth_input.metric else depths - minimum
-    normalized = numerator / (maximum - minimum)
+    # A constant map (for example a black frame) has no relative depth. It
+    # normalizes to all zeros instead of failing the run; V1 raised here.
+    span = maximum - minimum
+    span = torch.where(span == 0, torch.ones_like(span), span)
+    normalized = numerator / span
 
     return normalized
 

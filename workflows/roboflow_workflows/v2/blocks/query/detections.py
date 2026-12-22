@@ -16,7 +16,7 @@ their own dtype, as V1 does, then copied, so values match V1 bit for bit.
 Row-metadata properties read ``bboxes_metadata[i][name]``. The V2-only
 ``decoded_text`` reads the ``data`` key, where code detectors store the text.
 
-Row selection keeps the semantic row record (decision 015): ``take_rows`` and
+Row selection keeps the semantic row record: ``take_rows`` and
 ``SegmentationView.select`` gather its ids with the rows.
 """
 
@@ -35,6 +35,7 @@ from roboflow_workflows.v2.data.prediction_ops import (
     take_rows,
 )
 from roboflow_workflows.v2.data.row_identity import without_row_record
+from roboflow_workflows.v2.data.row_metadata import without_host_mirrors
 from roboflow_workflows.v2.data.rows import PredictionRows
 
 from inference_models.models.base.instance_segmentation import InstanceDetections
@@ -43,8 +44,6 @@ from inference_models.models.base.object_detection import Detections
 
 Boxes = Union[Detections, InstanceDetections]
 
-# Per-box host copies of xyxy/class_id/confidence; stale once those change.
-HOST_MIRROR_KEYS = ("_host_xyxy", "_host_class_id", "_host_confidence")
 _IMAGE_METADATA_PROPERTIES = ("image_dimensions", "prediction_type")
 # Property name -> row metadata key, for names that differ from their key.
 _ROW_METADATA_KEYS = {"decoded_text": "data"}
@@ -187,10 +186,7 @@ def without_host_mirror(rows: Optional[List[dict]]) -> Optional[List[dict]]:
     if rows is None:
         return None
 
-    stripped = [
-        {key: item for key, item in (row or {}).items() if key not in HOST_MIRROR_KEYS}
-        for row in rows
-    ]
+    stripped = [without_host_mirrors(row) for row in rows]
 
     return stripped
 

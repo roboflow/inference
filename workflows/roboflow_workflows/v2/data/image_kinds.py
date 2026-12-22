@@ -35,6 +35,7 @@ V1 crop ids never become a ``parent_row``.
 """
 
 import base64
+import warnings
 import binascii
 import uuid
 from dataclasses import replace
@@ -68,6 +69,14 @@ def _image_from_value(value: Any) -> ImageData:
     if isinstance(value, torch.Tensor):
         return ImageData.from_tensor(value)
     if isinstance(value, np.ndarray):
+        if value.ndim == 3 and value.shape[2] == 3:
+            warnings.warn(
+                "Workflows V2 interprets bare NumPy images as RGB. For OpenCV BGR "
+                "frames use ImageData.from_numpy_bgr, or pass ImageData.from_numpy_rgb "
+                "to make RGB explicit.",
+                UserWarning,
+                stacklevel=2,
+            )
         return ImageData.from_numpy_rgb(value)
     if isinstance(value, Mapping) and value.get("type") == SERIALIZED_IMAGE_TYPE:
         return _image_from_serialized(value)

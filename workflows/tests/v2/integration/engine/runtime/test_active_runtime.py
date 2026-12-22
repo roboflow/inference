@@ -9,6 +9,7 @@ import gc
 import threading
 import warnings
 import weakref
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Dict, List, Optional
 
 import pytest
@@ -68,12 +69,6 @@ from tests.v2.support.runtime.active import (  # noqa: F401  also imported from 
     group,
     source,
 )
-
-"""Upper bound of every wait, in seconds; the tests finish far earlier."""
-
-
-"""Feed item: block ``read`` until the run's ``stop_event`` is set."""
-
 
 class Pairs(FeedSource):
     """One grouped port: a batch of floats per pulse."""
@@ -751,6 +746,32 @@ def test_start_validates_handlers_bound_and_plan_kind_before_opening() -> None:
     )
     with pytest.raises(WorkflowInputError, match="no sources"):
         start_session(passive.create_session())
+
+
+def test_slow_source_start_does_not_block_an_unrelated_session(monkeypatch):
+    from roboflow_workflows.v2.engine.active import runtime
+
+    definition = doubling([source("a")], [])
+    slow = Harness(definition, {"a": []})
+    other = Harness(definition, {"a": []})
+    entered, release = threading.Event(), threading.Event()
+    prepare = runtime._prepare_source
+
+    def held(session, *args, **kwargs):
+        if session is slow.session:
+            entered.set()
+            assert release.wait(WAIT)
+        return prepare(session, *args, **kwargs)
+
+    monkeypatch.setattr(runtime, "_prepare_source", held)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(slow.start, {})
+        try:
+            assert entered.wait(WAIT)
+            assert pool.submit(other.start, {}).result(timeout=2).wait(WAIT)
+        finally:
+            release.set()
+        assert first.result(timeout=WAIT).wait(WAIT)
 
 
 def test_second_start_waits_for_the_first_and_block_state_continues() -> None:

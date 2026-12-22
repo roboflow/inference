@@ -461,3 +461,31 @@ def test_a_cuda_image_gets_the_same_pixels_on_its_device() -> None:
 
     assert output.tensor_image.device.type == "cuda"
     np.testing.assert_array_equal(pixels_of(output), pixels_of(expected))
+
+
+@pytest.mark.parametrize("kernel", [1, 4, 25])
+def test_active_region_matches_full_heat_including_edges_and_history(kernel):
+    from roboflow_workflows.v2.blocks.visualization.annotations.heatmap_visualization.v1 import (
+        _Heat,
+        heat_colors,
+    )
+
+    heat = _Heat()
+    heat.fit((240, 351), position="CENTER")
+    expected = np.zeros((240, 351), dtype=np.int32)
+    for x, y in [(160, 101), (164, 99), (1, 0), (350, 238)]:
+        heat.add(np.array([[x, y], [x, y]]), radius=7)
+        disc = np.zeros_like(expected)
+        cv2.circle(disc, (x, y), 7, 1, -1)
+        expected += disc
+        np.testing.assert_array_equal(heat.counts, expected)
+        region = heat.region(kernel)
+        if x == 160:
+            assert expected[region].size < expected.size // 4
+        options = dict(kernel_size=kernel, top_hue=14, low_hue=104)
+        full = heat_colors(expected, **options)
+        cropped = heat_colors(expected[region], **options)
+        active = expected[region] > 0
+        np.testing.assert_array_equal(cropped[active], full[region][active])
+    heat.fit((100, 100), position="CENTER")
+    assert heat.bounds is None

@@ -36,7 +36,7 @@ class RecordingWebhookClient:
 
     def __call__(self, request: Any) -> None:
         if self._gate is not None:
-            self._gate.wait(timeout=10)
+            assert self._gate.wait(timeout=10)
         with self._lock:
             self.requests.append(request)
         if self._error is not None:
@@ -143,3 +143,4 @@ class LoopbackHttpServer:
         self._httpd.shutdown()
         self._httpd.server_close()
         self._thread.join(timeout=5)
+        assert not self._thread.is_alive()

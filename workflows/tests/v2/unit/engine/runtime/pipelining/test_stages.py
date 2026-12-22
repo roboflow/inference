@@ -181,11 +181,14 @@ def test_unit_retires_right_after_its_nth_call_not_at_step_end() -> None:
     assert gates["second"]._next == {"a": 1}
 
 
-def test_zero_calls_retire_at_once_and_never_wait() -> None:
+def test_zero_calls_retire_explicitly_once_and_never_wait() -> None:
     gates = {"call": make_gate()}
 
     # Ordinal 1 with zero calls: no wait, even though ordinal 0 is not done.
-    stages_of(gates, 1, calls=0).finish()
+    skipped = stages_of(gates, 1, calls=0)
+    assert gates["call"]._finished == {}
+    skipped.finish()
+    skipped.finish()
     assert gates["call"]._finished == {"a": {1}}
 
     pulse0 = stages_of(gates, 0, calls=1)

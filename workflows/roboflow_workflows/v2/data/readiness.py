@@ -102,11 +102,16 @@ def _failure_of(future: Future) -> Optional[BaseException]:
     return failure
 
 
+class PayloadDepthError(ValueError):
+    """A container exceeds the supported nesting depth at a ready boundary."""
+
+
 class _Resolution:
     """State of one ``resolve_futures`` call: resolved containers by identity."""
 
     def __init__(self, *, reject_awaitables: bool):
         self.reject_awaitables = reject_awaitables
+        self.depth = 0
         # Originals stay referenced while their ids are keys.
         self.resolved: Dict[int, Tuple[Any, Any]] = {}
         self.awaitables: List[Any] = []
@@ -130,7 +135,13 @@ class _Resolution:
         if id(value) in self.resolved:
             return self.resolved[id(value)][1]
 
-        rebuilt = self._rebuild(value)
+        if self.depth >= 100:
+            raise PayloadDepthError("payload nesting depth exceeds 100 containers")
+        self.depth += 1
+        try:
+            rebuilt = self._rebuild(value)
+        finally:
+            self.depth -= 1
         self.resolved[id(value)] = (value, rebuilt)
 
         return rebuilt

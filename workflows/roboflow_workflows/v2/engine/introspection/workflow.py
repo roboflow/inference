@@ -4,7 +4,7 @@ Both read only the ``CompiledWorkflow``: nested workflows are already flattened
 into scoped step paths (``("child", "scale")`` is ``$steps.child/scale``), each
 used nested input is one child input port (``$steps.child: $inputs.x``), each
 child output that forwards a value past the child's steps is one gated child
-output port (``$steps.child.out``, decision 026), and every selector leaf
+output port (``$steps.child.out``), and every selector leaf
 already has a resolved source. Nothing is constructed and no kind decoder
 runs; constants are shown as written.
 """

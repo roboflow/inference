@@ -160,7 +160,7 @@ def _declared(
     """Layout and kinds of a non-step output source.
 
     A nested workflow input forwarded directly keeps the child's declared
-    kinds, so their output hooks apply (decision 021).
+    kinds, so their output hooks apply.
     """
     if isinstance(source, InputPort):
         planned_input = plan.inputs[source.name]
@@ -170,7 +170,7 @@ def _declared(
         return child_input.layout, child_input.kinds
     if isinstance(source, ChildOutputPort):
         # A gated child output keeps its source's kinds; only the layout is
-        # the effective one (decision 026).
+        # the effective one.
         child_output = plan.child_output(source)
         kind_names = _source_kinds(plan, child_output.source)
         return child_output.layout, kind_names
@@ -880,11 +880,19 @@ def _apply_kind_hook(
         return payload
 
     failures = []
+    accepted = False
     for kind in hooked:
         try:
             converted = call(kind, payload)
         except Exception as error:
             failures.append((kind.name, error))
+            if hook == "convert_output" and kind.validate is not None:
+                try:
+                    kind.check(payload)
+                except ContractError:
+                    pass
+                else:
+                    accepted = True
             continue
         return converted
 
@@ -897,7 +905,8 @@ def _apply_kind_hook(
         except ContractError as error:
             failures.append((kind.name, error))
             continue
-        return payload
+        if not accepted:
+            return payload
 
     details = "; ".join(
         f"{name}: {type(error).__name__}: {error}" for name, error in failures

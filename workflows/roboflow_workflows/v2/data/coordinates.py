@@ -67,6 +67,7 @@ from roboflow_workflows.v2.data.frames import (
 )
 from roboflow_workflows.v2.data.image import FrameMapping
 from roboflow_workflows.v2.data.rle import decode_rle_masks
+from roboflow_workflows.v2.data.row_metadata import without_host_mirrors
 from supervision.config import ORIENTED_BOX_COORDINATES
 
 from inference_models.models.base.classification import (
@@ -79,14 +80,15 @@ from inference_models.models.base.object_detection import Detections
 from inference_models.models.base.semantic_segmentation import (
     SemanticSegmentationResult,
 )
+from roboflow_workflows.v2.data._coordinate_systems import (
+    COORDINATES_SYSTEM_KEY,
+    COORDINATES_SYSTEMS,
+    DEFAULT_COORDINATES_SYSTEM,
+    OWN_COORDINATES,
+    PARENT_COORDINATES as PARENT_COORDINATES,
+    ROOT_COORDINATES as ROOT_COORDINATES,
+)
 from inference_models.models.base.types import InstancesRLEMasks
-
-COORDINATES_SYSTEM_KEY = "coordinates_system"
-OWN_COORDINATES = "own"
-PARENT_COORDINATES = "parent"
-ROOT_COORDINATES = "root"
-DEFAULT_COORDINATES_SYSTEM = PARENT_COORDINATES
-COORDINATES_SYSTEMS = (OWN_COORDINATES, PARENT_COORDINATES, ROOT_COORDINATES)
 
 # Image-carrier key for the actual ancestor frame. It is not a V1 key.
 PARENT_FRAME_ID_KEY = "parent_frame_id"
@@ -95,9 +97,6 @@ PARENT_FRAME_ID_KEY = "parent_frame_id"
 # integer rounding of resized sizes. Mask pixels beyond the canvas are clipped.
 FRAME_FIT_TOLERANCE_PX = 1.0
 
-# V1 per-box host copies of xyxy/class_id/confidence
-# (core_steps/common/tensor_native.py). They are stale once boxes move.
-_HOST_MIRROR_KEYS = ("_host_xyxy", "_host_class_id", "_host_confidence")
 
 _POINT_METADATA_KEYS = (
     KEYPOINTS_XY_KEY_IN_SV_DETECTIONS,
@@ -706,9 +705,7 @@ def _map_bboxes_metadata(
 
     mapped_metadata = []
     for entry in bboxes_metadata:
-        entry = {
-            key: value for key, value in entry.items() if key not in _HOST_MIRROR_KEYS
-        }
+        entry = without_host_mirrors(entry)
         for key in _POINT_METADATA_KEYS:
             if entry.get(key) is not None:
                 entry[key] = _map_point_payload(entry[key], root=root, key=key)

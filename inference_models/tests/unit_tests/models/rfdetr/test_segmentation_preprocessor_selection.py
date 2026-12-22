@@ -107,6 +107,19 @@ def test_float_dtype_and_device_guard(monkeypatch):
     ).supported
 
 
+def test_infer_hands_preprocessing_to_forward_without_host_wait(model_class):
+    model = object.__new__(model_class)
+    image, batch = torch.empty(1), torch.empty(1)
+    model.pre_process = Mock(return_value=(batch, "metadata"))
+    model.forward = Mock(return_value="raw")
+    model.post_process = Mock(return_value=["result"])
+
+    assert model.infer(image, independent_stage_execution=True) == ["result"]
+    model.pre_process.assert_called_once_with(image, independent_stage_execution=False)
+    model.forward.assert_called_once_with(batch)
+    model.post_process.assert_called_once_with("raw", "metadata")
+
+
 def test_preprocess_twice_then_forward_first_uses_its_event(model_class, monkeypatch):
     model = object.__new__(model_class)
     model._preprocess_readiness = PreprocessReadinessTracker()

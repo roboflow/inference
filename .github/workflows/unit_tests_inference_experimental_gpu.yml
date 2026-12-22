@@ -106,7 +106,7 @@ jobs:
           export CUDA_HOME=/usr/local/cuda-12.5
           export PATH=/usr/local/cuda-12.5/bin:$PATH
           export LD_LIBRARY_PATH=/usr/local/cuda-12.5/targets/x86_64-linux/lib64:$LD_LIBRARY_PATH
-          python -m pytest -v -m "gpu_only and trt_extras" tests/unit_tests
+          python -m pytest -v -m "gpu_only and trt_extras" tests/unit_tests tests/integration_tests/models/test_rfdetr_seg_universal_preprocess_cuda.py
       - name: 🧪 Run CUDA unit tests of inference-model-manager
         working-directory: inference_model_manager
         timeout-minutes: 5

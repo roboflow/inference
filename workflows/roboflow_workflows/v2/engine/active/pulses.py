@@ -118,6 +118,9 @@ __all__ = [
     "SourcePulse",
     "attributed",
     "close_operator",
+    "close_retired_operator",
+    "construct_operators",
+    "check_operator_pulses",
 ]
 
 GroupHandler = Callable[[GroupResult], None]
@@ -343,6 +346,53 @@ def attributed(
     error.__cause__ = raised
 
     return error
+
+
+def construct_operators(
+    planned_operators: Sequence[PlannedOperator],
+) -> Dict[str, OperatorSlot]:
+    """Build the operator slots and unwind all earlier slots if construction fails."""
+    prepared: Dict[str, OperatorSlot] = {}
+    for planned in planned_operators:
+        operator_class = planned.spec.operator_class
+        try:
+            instance = operator_class(
+                name=planned.name, params=planned.params, inputs=planned.inputs
+            )
+        except BaseException as error:
+            failure = ActiveRunError(
+                f"constructor of {operator_class.__qualname__} failed: "
+                f"{type(error).__name__}: {error}",
+                stage="start",
+                operator=planned.name,
+            )
+            for slot in prepared.values():
+                close_error = close_operator(slot)
+                if close_error is not None:
+                    failure.suppressed += (close_error,)
+            if not isinstance(error, Exception):
+                raise
+            raise failure from error
+        prepared[planned.name] = OperatorSlot(planned=planned, instance=instance)
+
+    return prepared
+
+
+def close_retired_operator(slot: OperatorSlot) -> None:
+    """Close a replaced operator, surfacing its original error during cleanup."""
+    failure = close_operator(slot)
+    if failure is not None:
+        raise failure.__cause__
+
+
+def check_operator_pulses(method: str, returned: object) -> None:
+    """Reject malformed operator output before executing any of its pulses."""
+    if not isinstance(returned, (list, tuple)) or not all(
+        isinstance(pulse, OperatorPulse) for pulse in returned
+    ):
+        raise ContractError(
+            f"{method}() must return a list of OperatorPulse, got {returned!r}"
+        )
 
 
 def close_operator(slot: OperatorSlot) -> Optional[ActiveRunError]:
@@ -664,7 +714,7 @@ class PulseExecutor:
         with use_pulse_run_id(key.run_id):
             try:
                 self.observer.on_pulse_started(
-                    run_id=key.run_id, source=key.source, pulse=key
+                    run_id=key.pulse_run_id, source=key.domain, pulse=key
                 )
                 stage = begin_stage
                 run = begin()
@@ -703,7 +753,7 @@ class PulseExecutor:
     ) -> None:
         try:
             self.observer.on_pulse_finished(
-                run_id=key.run_id, source=key.source, pulse=key, error=error
+                run_id=key.pulse_run_id, source=key.domain, pulse=key, error=error
             )
         except BaseException as raised:
             self._fail(attributed(raised, stage="observer", **self._where(key)))
@@ -754,12 +804,7 @@ class PulseExecutor:
         """
         try:
             returned = getattr(slot.instance, method)(argument)
-            if not isinstance(returned, (list, tuple)) or not all(
-                isinstance(pulse, OperatorPulse) for pulse in returned
-            ):
-                raise ContractError(
-                    f"{method}() must return a list of OperatorPulse, got {returned!r}"
-                )
+            check_operator_pulses(method, returned)
         except BaseException as error:
             fed = ""
             where: Dict[str, Any] = {}
@@ -917,17 +962,13 @@ class PulseExecutor:
                 continue
             activated = filtered or item.group.anchor.output in present
             omitted = activated and run.group_omitted(item.group)
-            turn = self.coordination.stages(
-                run,
-                {"deliver": item.stage},
-                calls=1 if activated and not omitted else 0,
-            )
-            if omitted:
-                # Every field reads a disabled control's steps: nothing to
-                # deliver, nothing to wait for; the turn retired above.
-                self._omit_group(run, item, counters=counters)
-            elif activated:
-                pending.append((item, turn))
+            if not activated or omitted:
+                self.coordination.retire_stages(run, {"deliver": item.stage})
+                if omitted:
+                    self._omit_group(run, item, counters=counters)
+                continue
+            turn = self.coordination.stages(run, {"deliver": item.stage}, calls=1)
+            pending.append((item, turn))
         executed: Set[StepPath] = set()
         delivery = _Delivery(
             counters=counters, executed=executed, filtered=filtered, observed=observed

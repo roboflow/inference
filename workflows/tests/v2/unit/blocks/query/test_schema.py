@@ -366,6 +366,7 @@ def test_query_modules_avoid_v1_engine_registry_and_supervision() -> None:
         "roboflow_workflows.v2.data.masks.providers",
         "roboflow_workflows.v2.data.prediction_ops",
         "roboflow_workflows.v2.data.row_identity",
+        "roboflow_workflows.v2.data.row_metadata",
         "roboflow_workflows.v2.data.rows",
         # Defines the V1 response dictionary; imported by DetectionsToDictionary only.
         "roboflow_workflows.core_steps.common.serializers_tensor",

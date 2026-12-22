@@ -412,9 +412,19 @@ class ActivePipeline:
             if self.options["preview"]:
                 try:
                     names = self.options["preview_fields"]()
-                    preview = serialize_row(
-                        {k: v for k, v in row.items() if k in names}, preview=True
-                    )
+                    selected = {k: v for k, v in row.items() if k in names}
+                    if (
+                        names
+                        and names[0] is not None
+                        and not isinstance(row.get(names[0]), v2.ImageData)
+                    ):
+                        # Preserve the manager's first-image fallback for
+                        # wildcard, absent and non-image preview selectors.
+                        for key, value in row.items():
+                            if isinstance(value, v2.ImageData):
+                                selected[key] = value
+                                break
+                    preview = serialize_row(selected, preview=True)
                     self.options["preview"](preview, frame)
                 except Exception as error:
                     self._delivery_failure(error, destination="preview")

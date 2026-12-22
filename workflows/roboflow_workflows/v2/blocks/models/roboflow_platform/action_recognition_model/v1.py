@@ -31,6 +31,7 @@ from roboflow_workflows.v2.engine.declaration import (
     Ref,
 )
 from roboflow_workflows.v2.engine.phases import phase
+from inference_models.models.base import action_recognition as planning
 from inference_models.models.base.action_recognition import (
     SLIDING_WINDOW_MODE,
     UNTRAINED_MAX_FRAMES,
@@ -304,24 +305,22 @@ def _plan_clip(
         raise ValueError(
             "action_recognition: insufficient raw content for untrained min_frames"
         )
-    # The pinned planner allocates its index tuple eagerly. Bound its count
-    # first using its public trained/untrained count policy; do not create a
-    # potentially enormous tuple and only then inspect its length.
-    rate = (
-        sampling.sample_fps
-        if sampling.max_frames is not None
-        else min(sampling.sample_fps, fps)
-    )
-    nominal_count = duration_us / 1_000_000 * rate
-    if not math.isfinite(nominal_count):
-        raise ValueError(
-            "action_recognition: model sampling count exceeds finite sample budget"
+    # Older inference-models releases lack the allocation-free count API.
+    # Bound their unrounded rate conservatively before allocating any indices.
+    if hasattr(planning, "planned_frame_count"):
+        count = planning.planned_frame_count(
+            duration_us=duration_us, source_fps=fps, sampling=sampling
         )
-    count = (
-        max(sampling.min_frames, min(ceiling, int(round(nominal_count))))
-        if sampling.max_frames is not None
-        else max(sampling.min_frames, int(round(nominal_count)))
-    )
+    else:
+        rate = sampling.sample_fps
+        if sampling.max_frames is None:
+            rate = min(rate, fps)
+        nominal = duration_us / 1_000_000 * rate
+        if not math.isfinite(nominal):
+            raise ValueError("action_recognition: nonfinite sample budget")
+        count = round(nominal)
+        if sampling.max_frames is not None:
+            count = min(count, sampling.max_frames)
     if count > budget:
         raise ValueError(
             "action_recognition: selected frame count exceeds sample budget before planning"

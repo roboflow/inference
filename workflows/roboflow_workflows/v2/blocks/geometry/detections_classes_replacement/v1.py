@@ -6,7 +6,7 @@
     detect -> roboflow_core/dynamic_crop@v1 -> classify each crop -> this block
               (crop k = row k)                            (row k <- child k)
 
-Results join rows by row key, never by position (decision 015)::
+Results join rows by row key, never by position::
 
     row key of row k        = (namespace, id) from the predictions' row record
     row key of a result     = classification metadata parent row, set by the
@@ -40,10 +40,10 @@ new ``detection_id``. ``image_metadata["class_names"]`` maps each new id to its
 first name; the per-row name decides when two names share an id (all strings
 share id 0).
 
-Empty and absent inputs (decision 016): absent targets give an absent output;
+Empty and absent inputs: absent targets give an absent output;
 present targets with no results (empty or absent group) take the fallback, or
 lose every row without one. Keypoints without boxes, ``(KeyPoints, None)``,
-have no classes to replace and are a ``ContractError`` (decision 018).
+have no classes to replace and are a ``ContractError``.
 
 Difference from V1: the fallback applies to every row without a result. V1
 dropped such rows when the inputs were classification predictions, and returned

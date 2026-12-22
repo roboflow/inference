@@ -844,6 +844,48 @@ def test_keeps_only_the_last_calls_embeddings() -> None:
     assert model.calls[3]["embedding"] is model.calls[1]["embedding"]
 
 
+def test_releases_unhit_embeddings_before_embedding_new_images() -> None:
+    import weakref
+
+    class ReleaseProbe(FakeSam3Interactive):
+        """Records which earlier embeddings are reachable at each embed call."""
+
+        def __init__(self):
+            super().__init__()
+            self.made: List[Any] = []
+            self.alive_at_embed: List[List[bool]] = []
+            self.fail = False
+
+        def embed_images(self, images, **options):
+            # Recorded calls hold embeddings; drop them so only the block can.
+            self.calls.clear()
+            self.alive_at_embed.append([ref() is not None for ref in self.made])
+            if self.fail:
+                raise RuntimeError("embed failed")
+
+            embeddings = super().embed_images(images, **options)
+            self.made.extend(weakref.ref(embedding) for embedding in embeddings)
+
+            return embeddings
+
+    model = ReleaseProbe()
+    block = _block(model)
+    a, b, c = _image("a"), _image("b"), _image("c")
+
+    _call(block, image=Batch([a, b]), points=POINT)
+    _call(block, image=Batch([b, c]), points=POINT)
+
+    # At the second embed_images, a (unhit) is gone and b (hit) is live.
+    assert model.alive_at_embed == [[], [False, True]]
+
+    model.fail = True
+    with pytest.raises(Exception, match="embed failed"):
+        _call(block, image=Batch([c, _image("d")]), points=POINT)
+
+    # A failed call keeps only its own hits (c), not the unhit b.
+    assert model.alive_at_embed[2] == [False, False, True]
+
+
 def test_reset_state_drops_embeddings_but_keeps_the_model() -> None:
     model = FakeSam3Interactive()
     block = _block(model)

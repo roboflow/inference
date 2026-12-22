@@ -209,7 +209,10 @@ from roboflow_workflows.v2.blocks.sampling import (
     IdentifyOutliersBlock,
     SamplingCapacityError,
 )
-from roboflow_workflows.v2.blocks.secrets import BLOCKS as SECRETS_BLOCKS
+from roboflow_workflows.v2.blocks.secrets import (
+    BLOCKS as SECRETS_BLOCKS,
+    SECRET_RECORDING_CODEC,
+)
 from roboflow_workflows.v2.blocks.secrets.environment_secrets_store.v1 import (
     EnvironmentSecretsStoreBlock,
 )
@@ -444,7 +447,7 @@ def create_catalogue() -> Catalogue:
             LANGUAGE_MODEL_OUTPUT_KIND,
             SECRET_KIND,
         ],
-        codecs=NATIVE_RECORDING_CODECS,
+        codecs=(*NATIVE_RECORDING_CODECS, SECRET_RECORDING_CODEC),
         providers={"object_cache": Factory(ObjectCache)},
     )
 

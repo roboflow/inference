@@ -70,7 +70,6 @@ reach the member before its reset for that epoch. Ordinary updates change no
 epoch and never wait.
 """
 
-import importlib
 import threading
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -115,8 +114,6 @@ __all__ = [
     "producers_of",
 ]
 
-DEMAND_MODULE = "roboflow_workflows.v2.engine.compilation.demand"
-INPUTS_MODULE = "roboflow_workflows.v2.engine.execution.inputs"
 
 STATE_CLASSES = ("pure", "local", "managed", "opaque")
 """How a member holds state: ``pure`` (prunable), ``local`` (declares
@@ -685,7 +682,8 @@ class ControlPanel:
         if problem is not None:
             raise ControlError(f"{rejected}: {problem}")
 
-        inputs = importlib.import_module(INPUTS_MODULE)
+        from roboflow_workflows.v2.engine.execution import inputs
+
         try:
             decoded = inputs.decode_payload(
                 value,
@@ -767,7 +765,8 @@ class ControlPanel:
                 roots.append(
                     (item.source, f"$operators.{operator.name} input {item.name!r}")
                 )
-        demand_module = importlib.import_module(DEMAND_MODULE)
+        from roboflow_workflows.v2.engine.compilation import demand as demand_module
+
         demand = demand_module.compute_demand(
             plan,
             root_sources=roots,

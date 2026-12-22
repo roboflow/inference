@@ -1,6 +1,6 @@
 """SAM3 interactive segmentation: one mask per prompt box or point set.
 
-The block gives the instance-segmentation outputs of decision 018: a
+The block gives the instance-segmentation outputs: a
 ``segmentation`` view to wire to blocks and ``predictions``, its dense
 serializable ``InstanceDetections``. Each output is built only when a reader
 wants it. Masks and boxes are on the image's device; boxes are half-open
@@ -60,7 +60,6 @@ Hosted execution is deferred, not ported: V1's inference-server mode
 A step that asks for another mode fails validation before any request.
 """
 
-import math
 import uuid
 from typing import (
     Annotated,
@@ -80,6 +79,7 @@ from inference_models.models.base.instance_segmentation import InstanceDetection
 from inference_models.models.base.object_detection import Detections
 from pydantic import Field, StrictBool, StrictFloat, StrictStr, model_validator
 from roboflow_workflows.v2.blocks import workload as work
+from roboflow_workflows.v2.blocks.models._shared.sam_points import labeled_points
 from roboflow_workflows.v2.blocks.geometry._rows import without_host_mirrors
 from roboflow_workflows.v2.blocks.models._shared.segment_anything import (
     FOREGROUND,
@@ -133,7 +133,6 @@ BLOCK_TYPE = "roboflow_core/sam3_interactive@v1"
 
 SAM3_INTERACTIVE_DEFAULT_MODEL_ID = "sam3/sam3_interactive"
 
-POINT_KEYS = frozenset({"x", "y", "positive"})
 
 class _PointPrompt(NamedTuple):
     """One object's labeled points, shaped as SAM3 reads one prompt."""
@@ -277,7 +276,7 @@ class SegmentAnything3InteractiveBlock(Block):
             if isinstance(self.points, str) and self.points.startswith("$"):
                 return self
 
-            has_points = bool(_labeled_points(self.points, block=BLOCK_TYPE))
+            has_points = bool(labeled_points(self.points, block=BLOCK_TYPE))
             if not has_points and self.boxes is None:
                 raise ValueError(f"{BLOCK_TYPE} needs points, boxes or both")
 
@@ -337,7 +336,7 @@ class SegmentAnything3InteractiveBlock(Block):
                 f"{multimask_output!r}"
             )
 
-        parsed_points = _labeled_points(points, block=self.type)
+        parsed_points = labeled_points(points, block=self.type)
         if boxes is None and not parsed_points:
             raise ValueError(
                 f"{self.type} needs points, boxes or both; the selected points "
@@ -413,7 +412,8 @@ class SegmentAnything3InteractiveBlock(Block):
 
         All missing images are embedded in one ``embed_images`` call, without
         the model's own embeddings cache. The kept set is replaced by this
-        call's embeddings.
+        call's embeddings. Unhit embeddings are released before that call, so
+        if it fails only this call's hits stay kept.
         """
         previous = self._embeddings
         kept: Dict[Tuple[ModelRequest, str], _Embedding] = {}
@@ -430,6 +430,11 @@ class SegmentAnything3InteractiveBlock(Block):
                 found[row] = entry.embeddings
             else:
                 missing.append(row)
+
+        # Release unhit embeddings before the model allocates new ones (as the
+        # SAM2 block does); the loop's ``entry`` may still hold a stale one.
+        self._embeddings = kept
+        previous = entry = None
 
         if missing:
             computed = model.embed_images(
@@ -451,66 +456,6 @@ class SegmentAnything3InteractiveBlock(Block):
         self._embeddings = kept
 
         return found
-
-def _labeled_points(
-    points: Optional[Sequence[Any]], *, block: str
-) -> List[Tuple[float, float, bool]]:
-    """The step's points as ``(x, y, positive)``; empty for ``None`` or ``[]``.
-
-    A point is ``{"x", "y", "positive"}`` (``positive`` optional) or an
-    ``[x, y]`` / ``[x, y, positive]`` list. Coordinates are finite numbers;
-    ``positive`` is a bool or the integer 1 or 0, and defaults to true.
-    """
-    if points is None:
-        return []
-
-    if not isinstance(points, (list, tuple)):
-        raise ValueError(
-            f"{block}: points must be a list of points, got {type(points).__name__}"
-        )
-
-    parsed = [_labeled_point(point, block=block) for point in points]
-
-    return parsed
-
-def _labeled_point(point: Any, *, block: str) -> Tuple[float, float, bool]:
-    if isinstance(point, Mapping):
-        if not {"x", "y"} <= set(point) <= POINT_KEYS:
-            raise ValueError(
-                f"{block}: a point object has the keys x, y and optionally "
-                f"positive, got {point!r}"
-            )
-        x, y, positive = point["x"], point["y"], point.get("positive", True)
-    elif isinstance(point, (list, tuple)) and len(point) in (2, 3):
-        x, y = point[0], point[1]
-        positive = point[2] if len(point) == 3 else True
-    else:
-        raise ValueError(
-            f"{block}: a point is an {{x, y, positive}} object or an [x, y] or "
-            f"[x, y, positive] list, got {point!r}"
-        )
-
-    for value in (x, y):
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            raise ValueError(f"{block}: point coordinates are numbers, got {point!r}")
-        if not math.isfinite(value):
-            raise ValueError(
-                f"{block}: point coordinates are finite numbers, got {point!r}"
-            )
-
-    # 1 == True in Python, so check the type before the value.
-    is_label = isinstance(positive, bool) or (
-        type(positive) is int and positive in (0, 1)
-    )
-    if not is_label:
-        raise ValueError(
-            f"{block}: a point's positive label is true, false, 1 or 0, got "
-            f"{point!r}"
-        )
-
-    parsed = (float(x), float(y), bool(positive))
-
-    return parsed
 
 def _point_prompt(
     points: Sequence[Tuple[float, float, bool]],

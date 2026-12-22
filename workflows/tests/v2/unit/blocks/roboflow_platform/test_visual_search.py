@@ -16,7 +16,10 @@ from roboflow_workflows.v2.blocks.platform import PlatformUnavailableError
 from roboflow_workflows.v2.blocks.roboflow_platform.ports import PlatformRequestError
 from roboflow_workflows.v2.blocks.roboflow_platform._shared.visual_search import CLASSIFIER_FIELDS, parse_visual_search_classification
 from roboflow_workflows.v2.blocks.roboflow_platform.visual_search.v1 import VisualSearchBlock
-from roboflow_workflows.v2.blocks.roboflow_platform.visual_search_classifier.v1 import VisualSearchClassifierBlock
+from roboflow_workflows.v2.blocks.roboflow_platform.visual_search_classifier.v1 import (
+    VisualSearchClassifierBlock,
+    VisualSearchClassifier,
+)
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.row_identity import RowRef, classification_parent
 from roboflow_workflows.v2.data.secrets import Secret, SecretUnavailableError
@@ -108,7 +111,7 @@ def _search(port: FakeSearchPort, *, wanted=None, **params: Any) -> Dict[str, An
 
 
 def _classify(port: FakeSearchPort, *, wanted=None, **params: Any) -> Dict[str, Any]:
-    block = VisualSearchClassifierBlock(visual_search_port=port, api_key=API_KEY)
+    block = VisualSearchClassifier(visual_search_port=port, api_key=API_KEY)
     arguments = {
         "image": _image(),
         "target_project": "refs",
@@ -117,7 +120,7 @@ def _classify(port: FakeSearchPort, *, wanted=None, **params: Any) -> Dict[str, 
         "max_image_size": 224,
         **params,
     }
-    with block_call(block, wanted=wanted):
+    with block_call(VisualSearchClassifierBlock, wanted=wanted):
         result = block.run(**arguments)
 
     return result
@@ -287,13 +290,18 @@ def test_missing_port_key_or_replayed_key_fail_the_step(block_class: type) -> No
     port = FakeSearchPort()
 
     # when / then
+    implementation = (
+        VisualSearchClassifier
+        if block_class is VisualSearchClassifierBlock
+        else block_class
+    )
     with block_call(block_class):
         with pytest.raises(PlatformUnavailableError, match="'visual_search_port'"):
-            block_class(api_key=API_KEY).run(**params)
+            implementation(api_key=API_KEY).run(**params)
         with pytest.raises(ValueError, match="without a Roboflow API key"):
-            block_class(visual_search_port=port).run(**params)
+            implementation(visual_search_port=port).run(**params)
         with pytest.raises(SecretUnavailableError):
-            block_class(
+            implementation(
                 visual_search_port=port, api_key=Secret.unavailable("RF_KEY")
             ).run(**params)
     assert port.calls == []
@@ -533,3 +541,42 @@ def test_workspace_is_required_only_for_plain_search() -> None:
     assert (params.workspace, params.top_k, params.max_image_size) == (None, 1, 224)
     with pytest.raises(ParamsValidationError):
         spec_of(VisualSearchBlock).validate_params(step)
+
+
+def test_concurrent_classifier_preserves_order_and_blames_failed_row():
+    from threading import Barrier
+    from roboflow_workflows.v2.engine.errors import InvocationBatchError
+
+    rendezvous = Barrier(2, timeout=5)
+
+    class Port(FakeSearchPort):
+        concurrent_search = True
+
+        def search_project_images(self, **arguments):
+            rendezvous.wait()
+            return {"results": [dict(CANDIDATE, id=arguments["project"])]}
+
+    block = VisualSearchClassifier(visual_search_port=Port(), api_key=API_KEY)
+    queries = [
+        dict(
+            image=_image(),
+            target_project=name,
+            top_k=1,
+            workspace="ws",
+            max_image_size=224,
+        )
+        for name in ("left", "right")
+    ]
+    with block_call(VisualSearchClassifierBlock):
+        outputs = block.run_many(invocations=queries)
+    assert [row["best_candidate_image"].image_id for row in outputs] == [
+        "left",
+        "right",
+    ]
+    queries[1]["top_k"] = 0
+    block = VisualSearchClassifier(visual_search_port=FakeSearchPort(), api_key=API_KEY)
+    with block_call(VisualSearchClassifierBlock), pytest.raises(
+        InvocationBatchError
+    ) as caught:
+        block.run_many(invocations=queries)
+    assert caught.value.position == 1

@@ -27,6 +27,7 @@ class DetectionsTransformationBlock(Block):
     """
 
     type = "roboflow_core/detections_transformation@v1"
+    prunable = True
     workload = work.DETECTION_QUERY
     metadata = {
         "name": "Detections Transformation",

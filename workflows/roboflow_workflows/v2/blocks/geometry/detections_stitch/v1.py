@@ -28,7 +28,7 @@ The stitched rows are a new result: they get a fresh row identity (decision
 ``SegmentationView`` values; stitching pastes masks, so a view gives its
 reference masks (``geometry.mask_inputs``).
 
-Empty and absent inputs (decision 016): an absent reference image gives an
+Empty and absent inputs: an absent reference image gives an
 absent output; a present reference with no children, an empty group or an
 absent group gives an empty result in the reference frame.
 """

@@ -25,7 +25,7 @@ Input declarations map onto explicit layouts:
 ======================================  ==========================================
 Declaration                             Layout
 ======================================  ==========================================
-``WorkflowImage``, ``WorkflowVideoMetadata``  ``(inputs,)``
+``WorkflowImage``, ``InferenceImage``  ``(inputs,)``
 ``WorkflowBatchInput``, dimensionality d  ``(inputs, inputs.<name>:1 … :d-1)``
 ``WorkflowParameter``                   ``()``
 ``{"name", "kind", "axes": [...]}``     exactly the declared axes
@@ -119,6 +119,12 @@ from roboflow_workflows.v2.data.batch import (
     EntryLayout,
 )
 from roboflow_workflows.v2.data.kinds import WILDCARD_KIND_NAME
+from roboflow_workflows.v2.data._coordinate_systems import COORDINATES_SYSTEMS
+from roboflow_workflows.v2.engine._selectors import (
+    DATA_SELECTOR_HINT,
+    SCOPED_SEGMENTS,
+    scoped_step_path,
+)
 from roboflow_workflows.v2.engine.declaration import (
     SELECTOR_SEGMENT,
     is_selector_segment,
@@ -157,19 +163,18 @@ ROOT_AXIS = Axis(id="inputs", kind=AXIS_KIND_SAMPLE)
 # One axis is built per level; a caller-written value must not drive unbounded
 # allocation at compile time (compiler-schema-types-10).
 MAX_INPUT_DIMENSIONALITY = 8
-_BATCH_INPUT_KINDS: Mapping[str, Optional[Tuple[str, ...]]] = {
+BATCH_INPUT_KINDS: Mapping[str, Optional[Tuple[str, ...]]] = {
     "WorkflowImage": ("image",),
     "InferenceImage": ("image",),
-    "WorkflowVideoMetadata": ("video_metadata",),
     "WorkflowBatchInput": None,
 }
-_PARAMETER_TYPES = ("WorkflowParameter", "InferenceParameter")
+PARAMETER_TYPES = ("WorkflowParameter", "InferenceParameter")
 _TYPED_INPUT_KEYS = frozenset(
     {"type", "name", "kind", "dimensionality", "default_value"}
 )
 _EXPLICIT_INPUT_KEYS = frozenset({"name", "kind", "axes", "default_value"})
 _AXIS_KEYS = frozenset({"id", "kind", "stationary"})
-_INPUT_AXIS_KINDS = (
+INPUT_AXIS_KINDS = (
     AXIS_KIND_SAMPLE,
     AXIS_KIND_STATIC_NESTING,
     AXIS_KIND_DYNAMIC_NESTING,
@@ -227,7 +232,31 @@ _MACHINE_KEYS = frozenset(
 )
 _TRANSITION_KEYS = frozenset({"name", "from", "to", "on", "handler", "emit"})
 _EMIT_KEYS = frozenset({"name", "fields"})
-_SEGMENTS = rf"{SELECTOR_SEGMENT}(?:/{SELECTOR_SEGMENT})*"
+# Structural schema consumers use the same immutable field sets as the
+# parser. A host may intentionally expose a subset (for example no recording).
+DECLARATION_KEYS = MappingProxyType(
+    {
+        "typed_input": _TYPED_INPUT_KEYS,
+        "explicit_input": _EXPLICIT_INPUT_KEYS,
+        "axis": _AXIS_KEYS,
+        "definition": _DEFINITION_KEYS,
+        "execution_settings": _EXECUTION_SETTINGS_KEYS,
+        "enable_control": _ENABLE_CONTROL_KEYS,
+        "input_control": _INPUT_CONTROL_KEYS,
+        "nested_step": _NESTED_STEP_KEYS,
+        "output": _OUTPUT_KEYS,
+        "output_group": _OUTPUT_GROUP_KEYS,
+        "handler": _HANDLER_KEYS,
+        "execution": _EXECUTION_KEYS,
+        "queue": _QUEUE_KEYS,
+        "signal": _SIGNAL_KEYS,
+        "state": _STATE_KEYS,
+        "machine": _MACHINE_KEYS,
+        "transition": _TRANSITION_KEYS,
+        "emit": _EMIT_KEYS,
+    }
+)
+_SEGMENTS = SCOPED_SEGMENTS
 _STEP_EVENT = re.compile(rf"\$steps\.({_SEGMENTS})\.events\.({EVENT_NAME.pattern})")
 _SIGNAL_EVENT = re.compile(rf"\$signals\.({EVENT_NAME.pattern})")
 _SYSTEM_EVENT = re.compile(rf"\$system\.events\.({EVENT_NAME.pattern})")
@@ -655,9 +684,8 @@ def parse_workflow(definition: Any, *, location: str = "") -> WorkflowDeclaratio
     misplaced = [key for key in _ROOT_ONLY_KEYS if key in definition]
     if location and misplaced:
         raise WorkflowCompileError(
-            f"{location}{misplaced[0]} is root-only: declare recording, "
-            "retrospective processing and execution settings in the root "
-            "definition"
+            f"{location}{misplaced[0]} is root-only: declare "
+            f"{', '.join(_ROOT_ONLY_KEYS)} in the root definition"
         )
     version = definition.get("version")
     if version != SUPPORTED_VERSION:
@@ -821,7 +849,7 @@ def _parse_enable_control(
             f"'$steps.painter', got {steps!r}"
         )
     for selector in steps:
-        if not isinstance(selector, str) or not selector.startswith("$steps."):
+        if scoped_step_path(selector) is None:
             raise WorkflowCompileError(
                 f"{where}.steps entries must be step selectors such as "
                 f"'$steps.painter' or '$steps.child/overlay', got {selector!r}"
@@ -873,9 +901,14 @@ def _parse_input_control(
             f"{where}.input must name a root input as '$inputs.<name>' or "
             f"'<name>', got {selected!r}"
         )
-    input_name = (
-        selected[len("$inputs.") :] if selected.startswith("$inputs.") else selected
-    )
+    input_name = selected
+    if selected.startswith("$"):
+        try:
+            parsed = parse_selector(selected)
+        except SelectorError:
+            parsed = None
+        if parsed is not None and parsed.target == "input":
+            input_name = parsed.name
     if not is_selector_segment(input_name):
         raise WorkflowCompileError(
             f"{where}.input names {selected!r}, which is not a root input name"
@@ -938,7 +971,7 @@ def _parse_execution_settings(
                 f"quality labels, got {type(raw_steps).__name__}"
             )
         for selector, label in raw_steps.items():
-            if not isinstance(selector, str) or not selector.startswith("$steps."):
+            if scoped_step_path(selector) is None:
                 raise WorkflowCompileError(
                     f"execution.step_quality keys must be step selectors such as "
                     f"'$steps.model' or '$steps.child/model', got {selector!r}"
@@ -1014,9 +1047,7 @@ def require_data_selector(
         is_data_selector = False
     if not is_data_selector:
         raise SelectorError(
-            f"{location} holds malformed selector {value!r}; use $inputs.<name>, "
-            "$steps.<step>.<output>, $steps.<step>.*, $sources.<source>.<output> "
-            "or $operators.<operator>.<output>",
+            f"{location} holds malformed selector {value!r}; use {DATA_SELECTOR_HINT}",
             step_path=step_path,
             field_path=field_path,
         )
@@ -1093,7 +1124,7 @@ def _parse_typed_input(
         untyped = {
             key: value for key, value in raw.items() if key in _EXPLICIT_INPUT_KEYS
         }
-        untyped.setdefault("kind", list(_BATCH_INPUT_KINDS.get(input_type) or ["*"]))
+        untyped.setdefault("kind", list(BATCH_INPUT_KINDS.get(input_type) or ["*"]))
         raise WorkflowCompileError(
             f"{location}: typed input {input_type} cannot declare axes; typed "
             "batch inputs share the non-stationary sample axis 'inputs'. Declare "
@@ -1101,7 +1132,7 @@ def _parse_typed_input(
             f"{json.dumps(untyped, default=repr)}"
         )
     _reject_unknown_keys(raw, allowed=_TYPED_INPUT_KEYS, location=location)
-    if input_type in _PARAMETER_TYPES:
+    if input_type in PARAMETER_TYPES:
         if raw.get("dimensionality", 0) != 0:
             raise WorkflowCompileError(
                 f"{location}: {input_type} is ungrouped; its dimensionality is 0"
@@ -1118,10 +1149,15 @@ def _parse_typed_input(
         )
         return declaration
 
-    if input_type not in _BATCH_INPUT_KINDS:
+    if input_type == "WorkflowVideoMetadata":
+        raise WorkflowCompileError(
+            f"{location}: WorkflowVideoMetadata is unsupported in V2. "
+            "Supply video metadata on the image via ImageData.video_metadata."
+        )
+    if input_type not in BATCH_INPUT_KINDS:
         raise WorkflowCompileError(
             f"{location}: unknown input type {input_type!r}; supported types: "
-            f"{sorted([*_BATCH_INPUT_KINDS, *_PARAMETER_TYPES])}, or the explicit "
+            f"{sorted([*BATCH_INPUT_KINDS, *PARAMETER_TYPES])}, or the explicit "
             "form with `axes`"
         )
     if "default_value" in raw:
@@ -1129,12 +1165,13 @@ def _parse_typed_input(
             f"{location}: batch input {input_type} cannot declare default_value"
         )
 
-    fixed_kinds = _BATCH_INPUT_KINDS[input_type]
-    for key in ("kind", "dimensionality"):
-        if fixed_kinds is not None and key in raw:
+    fixed_kinds = BATCH_INPUT_KINDS[input_type]
+    if fixed_kinds is not None:
+        if "kind" in raw and _kind_names(raw["kind"], location=location) != fixed_kinds:
+            raise WorkflowCompileError(f"{location}: {input_type} has a fixed kind")
+        if raw.get("dimensionality", 1) != 1:
             raise WorkflowCompileError(
-                f"{location}: {input_type} has a fixed {key}; use "
-                "WorkflowBatchInput to choose it"
+                f"{location}: {input_type} has a fixed dimensionality"
             )
     depth = raw.get("dimensionality", 1)
     if (
@@ -1201,9 +1238,9 @@ def _parse_axis(raw: Any, *, location: str) -> Axis:
     _reject_unknown_keys(raw, allowed=_AXIS_KEYS, location=location)
     axis_id = _require_name(raw.get("id"), location=f"{location}.id")
     kind = raw.get("kind")
-    if kind not in _INPUT_AXIS_KINDS:
+    if kind not in INPUT_AXIS_KINDS:
         raise WorkflowCompileError(
-            f"{location}.kind must be one of {list(_INPUT_AXIS_KINDS)}, got {kind!r}"
+            f"{location}.kind must be one of {list(INPUT_AXIS_KINDS)}, got {kind!r}"
         )
 
     try:
@@ -1999,6 +2036,14 @@ def _parse_json_fields(
         if name in names:
             raise WorkflowCompileError(f"{where}: duplicate workflow output {name!r}")
         names.add(name)
+        if (
+            "coordinates_system" in raw
+            and raw["coordinates_system"] not in COORDINATES_SYSTEMS
+        ):
+            raise WorkflowCompileError(
+                f"{where}.coordinates_system must be one of {list(COORDINATES_SYSTEMS)}, "
+                f"got {raw['coordinates_system']!r}"
+            )
         options = {key: raw[key] for key in _OUTPUT_OPTION_KEYS if key in raw}
         outputs.append(
             WorkflowOutputDeclaration(

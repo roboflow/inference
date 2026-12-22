@@ -22,7 +22,7 @@ from roboflow_workflows.v2.data.batch import (
     TemporalContext,
     Timestamp,
 )
-from roboflow_workflows.v2.data.kinds import Kind
+from roboflow_workflows.v2.data.kinds import BOOLEAN_KIND, Kind
 from roboflow_workflows.v2.engine.errors import (
     OperatorError,
     OperatorInputError,
@@ -59,7 +59,9 @@ def history(
         for name, layout in collect.items()
     ]
     inputs += [
-        OperatorInput(name, "hold", layout, (ITEM,))
+        OperatorInput(
+            name, "hold", layout, (BOOLEAN_KIND if name == "reset" else ITEM,)
+        )
         for name, layout in (hold or {}).items()
     ]
     spec.plan_ports("history", validated, inputs)
@@ -177,6 +179,25 @@ def test_position_alignment_rejects_another_step(step: int) -> None:
 
     with pytest.raises(ParamsValidationError, match="align='position'.*set it to 1"):
         spec.validate_params({"size": 3, "step": step, "align": "position"})
+
+
+def test_clear_when_rejects_non_boolean_kinds_and_values() -> None:
+    with pytest.raises(WorkflowCompileError, match="requires a boolean"):
+        history(
+            {"frames": CAMERAS}, {"other": EntryLayout()}, size=2, clear_when="other"
+        )
+
+    operator = history(
+        {"frames": CAMERAS}, {"reset": EntryLayout()}, size=2, clear_when="reset"
+    )
+    with pytest.raises(OperatorError, match="requires a boolean"):
+        operator.push(
+            pulse(
+                0,
+                frames=cameras(0, {0: "c0"}),
+                reset=scalar_entry(1, metadata=EntryMetadata()),
+            )
+        )
 
 
 def test_clear_when_must_name_a_hold_input_the_alignment_can_clear() -> None:

@@ -16,7 +16,7 @@ from roboflow_workflows.v2.data.batch import (
     TemporalContext,
     Timestamp,
 )
-from roboflow_workflows.v2.engine.active.runtime import _ACTIVE_RUNS
+from roboflow_workflows.v2.engine.active.runtime import _registry
 from roboflow_workflows.v2.engine.compilation import compile_workflow
 from roboflow_workflows.v2.engine.errors import (
     ActiveRunError,
@@ -247,7 +247,7 @@ def settled(run: Any, end: str) -> None:
         state.thread is None or not state.thread.is_alive()
         for state in reactions._handlers.values()
     )
-    assert _ACTIVE_RUNS.get(run.session) is None
+    assert _registry(run.session).run is None
     with pytest.raises(EventEmissionError, match="rejected"):
         run.signal("ack", source_id="cam_a", note="after")
 
@@ -280,7 +280,7 @@ def test_an_aborted_run_is_done_only_after_an_accepted_sync_signal_returned(end)
     with pytest.raises(EventEmissionError, match="rejected"):
         run.signal("ack", source_id="cam_a", note="late")
     assert not run.wait(0.05)
-    assert run.state == "stopping"
+    assert run.state == ("cancelling" if end == "cancel" else "failing")
     assert run._reactions._in_flight == 2  # the signal and the held worker event
     worker_gate.set()
     eventually(lambda: run.reaction_counters["$handlers.later"].running == 0)
@@ -322,7 +322,7 @@ def test_an_aborted_run_is_done_only_after_a_host_thread_overflow_run_returned(e
     with pytest.raises(EventEmissionError, match="rejected"):
         run.signal("ack", source_id="cam_a", note="late")
     assert not run.wait(0.05)
-    assert run.state == "stopping"
+    assert run.state == ("cancelling" if end == "cancel" else "failing")
     assert run._reactions._in_flight == 2  # e2's signal and its inline event
     assert caller.is_alive()
     caller_gate.set()

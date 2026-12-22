@@ -12,7 +12,11 @@ singleton list is broadcast to that size (V1 runtime input assembly). Inputs
 sharing deeper axes must have identical structure. Futures anywhere in a
 supplied value are resolved first. Each leaf then goes through the
 declared kinds' deserializers (V1 order: the first that succeeds) and then
-their validators. The caller's mapping and containers are never rewritten.
+their validators. Unlike V1, V2 rejects undeclared input names and enforces
+the declared parameter kinds. Supply only names declared by the workflow.
+Broadcast positions may share payloads. A declared mutator requires distinct
+values supplied explicitly for each position.
+The caller's mapping and containers are never rewritten.
 """
 
 import copy
@@ -36,6 +40,7 @@ from roboflow_workflows.v2.engine.execution.entries import (
     Entry,
     entry_from_tree,
 )
+from roboflow_workflows.v2.data.readiness import PayloadDepthError
 from roboflow_workflows.v2.engine.plan import (
     CompiledWorkflow,
     InputPort,
@@ -164,6 +169,13 @@ def prepare_inputs(
         data, metadata = supplied[name]
         kinds = kinds_named(plan, planned.kinds)
         top_size = top_sizes.get(planned.layout.axis_ids[:1])
+        if (
+            top_size is not None
+            and top_size > 1
+            and not isinstance(data, Batch)
+            and (not isinstance(data, list) or len(data) == 1)
+        ):
+            _check_broadcast_consumers(plan, name=name)
         tree = _build_tree(planned, data=data, kinds=kinds, top_size=top_size)
         try:
             validate_entry(tree, layout=planned.layout, metadata=metadata)
@@ -175,6 +187,18 @@ def prepare_inputs(
     _check_parameters(plan, entries=entries)
 
     return entries
+
+
+def _check_broadcast_consumers(plan: CompiledWorkflow, *, name: str) -> None:
+    for step in plan.steps:
+        for field in step.spec.mutates:
+            for binding in step.bindings_for(field):
+                if plan.origin(binding.source) == InputPort(name):
+                    raise WorkflowInputError(
+                        f"Workflow input {name!r} cannot broadcast to a mutating "
+                        f"consumer {'.'.join(step.path)}.{field}. Supply a distinct "
+                        "value for each batch position."
+                    )
 
 
 def _check_parameters(plan: CompiledWorkflow, *, entries: Mapping[str, Entry]) -> None:
@@ -244,6 +268,8 @@ def _supplied(name: str, value: Any) -> Tuple[Any, EntryMetadata]:
             data, metadata = resolve_futures(value.data), value.metadata
         else:
             data, metadata = value, EntryMetadata()
+    except PayloadDepthError as error:
+        raise WorkflowInputError(f"Workflow input {name!r}: {error}") from error
     except Exception as error:
         raise WorkflowInputError(
             f"Workflow input {name!r}: a future in the supplied value failed with "

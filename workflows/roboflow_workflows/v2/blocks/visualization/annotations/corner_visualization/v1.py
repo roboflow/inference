@@ -23,17 +23,23 @@ points them outward. Marks beyond the image are clipped by OpenCV, as in V1.
 Boxes are read from any box carrier; masks are never read.
 """
 
-from typing import Any, Dict, List, Literal, Tuple
+from typing import Any, Dict, List, Tuple
 import cv2
 from pydantic import Field, StrictInt, model_validator
+from roboflow_workflows.v2.blocks.visualization.annotations.params import (
+    ColorAxis,
+    ColorPalette,
+    CustomColors,
+    PaletteSize,
+    color_axis_field,
+    color_palette_field,
+    custom_colors_field,
+    palette_size_field,
+)
 from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.visualization.annotations.base import (
     annotated,
     canvas_of,
-)
-from roboflow_workflows.v2.blocks.visualization.annotations.colors import (
-    COLOR_AXES,
-    PALETTE_NAMES,
 )
 from roboflow_workflows.v2.blocks.visualization.annotations.params import (
     check_literals,
@@ -55,11 +61,7 @@ from roboflow_workflows.v2.blocks.visualization.annotations.strokes import (
 )
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
-from roboflow_workflows.v2.data.kinds import (
-    INTEGER_KIND,
-    LIST_OF_VALUES_KIND,
-    STRING_KIND,
-)
+from roboflow_workflows.v2.data.kinds import INTEGER_KIND
 from roboflow_workflows.v2.engine.declaration import Block, BlockParams, Output, Ref
 
 
@@ -99,33 +101,10 @@ class CornerVisualizationBlock(Block):
             ),
             examples=["$inputs.image", "$steps.mask_visualization.image"],
         )
-        color_palette: Literal[PALETTE_NAMES] | Ref(STRING_KIND) = Field(
-            default="DEFAULT",
-            description="Palette of the drawn elements.",
-            examples=["DEFAULT", "ROBOFLOW", "Matplotlib Viridis", "$inputs.palette"],
-        )
-        palette_size: StrictInt | Ref(INTEGER_KIND) = Field(
-            default=10,
-            description="Number of colors taken from a Matplotlib palette; >= 1.",
-            examples=[10, "$inputs.palette_size"],
-        )
-        custom_colors: List[str] | Ref(LIST_OF_VALUES_KIND) = Field(
-            default_factory=list,
-            description=(
-                "Colors of the CUSTOM palette: #RRGGBB, rgb(R, G, B), "
-                "bgr(B, G, R) or a color name such as WHITE."
-            ),
-            examples=[["#FF0000", "#00FF00", "#0000FF"], "$inputs.custom_colors"],
-        )
-        color_axis: Literal[COLOR_AXES] | Ref(STRING_KIND) = Field(
-            default="CLASS",
-            description=(
-                "How a row picks its palette color: CLASS (class id), INDEX (row "
-                "position) or TRACK (bboxes_metadata tracker_id). Negative ids are "
-                "grey."
-            ),
-            examples=["CLASS", "$inputs.color_axis"],
-        )
+        color_palette: ColorPalette = color_palette_field()
+        palette_size: PaletteSize = palette_size_field()
+        custom_colors: CustomColors = custom_colors_field()
+        color_axis: ColorAxis = color_axis_field()
         predictions: Ref(*BOX_KINDS) = Field(
             description=(
                 "Detections, instance segmentation (dense, RLE or view) or keypoint "

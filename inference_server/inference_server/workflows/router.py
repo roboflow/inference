@@ -5,6 +5,7 @@ from functools import lru_cache
 from typing import Any, Dict, List, Optional, Union
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request, Response
+from packaging.version import Version
 from pydantic import BaseModel
 from roboflow_workflows.execution_engine.core import (
     ExecutionEngine,
@@ -85,7 +86,10 @@ def _gzip_if_requested(
 def _interface(
     definition: dict, api_key: Optional[str] = None
 ) -> DescribeInterfaceResponse:
-    if configuration.ENABLE_WORKFLOWS_V2 and definition.get("version") == "2.0":
+    if configuration.ENABLE_WORKFLOWS_V2 and definition.get("version") in (
+        "2.0",
+        "2.0.0",
+    ):
         from inference_server.workflows import v2
 
         return v2.describe_interface(definition, api_key=api_key)
@@ -107,7 +111,10 @@ async def _run_workflow(
         if configuration.LAMBDA or configuration.GCP_SERVERLESS
         else background_tasks
     )
-    if configuration.ENABLE_WORKFLOWS_V2 and specification.get("version") == "2.0":
+    if configuration.ENABLE_WORKFLOWS_V2 and specification.get("version") in (
+        "2.0",
+        "2.0.0",
+    ):
         from inference_server.workflows import v2
 
         result = await run_in_threadpool(
@@ -483,6 +490,19 @@ async def _v2_document(request: Request, *, catalogue: bool) -> Response:
     return Response(content=raw, media_type="application/json", headers=headers)
 
 
+def _check_discovery_version(version: Optional[str]) -> None:
+    if version is None or not configuration.ENABLE_WORKFLOWS_V2:
+        return
+    try:
+        requested = Version(version)
+    except ValueError:
+        raise HTTPException(422, "Unknown workflow execution engine version.") from None
+    if requested.major != 1 or not any(
+        Version(candidate) >= requested for candidate in get_available_versions()
+    ):
+        raise HTTPException(422, "Unknown workflow execution engine version.")
+
+
 @router.get(
     "/workflows/definition/schema",
     response_model=WorkflowsBlocksSchemaDescription,
@@ -496,11 +516,13 @@ async def get_workflow_definition_schema(
         None, description="Execution engine version, for example 2.0."
     ),
 ) -> Union[WorkflowsBlocksSchemaDescription, Response]:
-    if execution_engine_version in ("2.0", "2.0.0"):
+    if configuration.ENABLE_WORKFLOWS_V2 and execution_engine_version in (
+        "2.0",
+        "2.0.0",
+    ):
         return await _v2_document(request, catalogue=False)
 
-    if execution_engine_version not in (None, "1.0", *get_available_versions()):
-        raise HTTPException(422, "Unknown workflow execution engine version.")
+    _check_discovery_version(execution_engine_version)
     schema = await run_in_threadpool(get_workflow_schema)
     return _gzip_if_requested(request, WorkflowsBlocksSchemaDescription(schema=schema))
 
@@ -519,14 +541,14 @@ async def get_dynamic_block_outputs(
         None, description="Select 2.0 for V2 output ports."
     ),
 ) -> Union[List[OutputDefinition], dict]:
-    if execution_engine_version in ("2.0", "2.0.0"):
-        if not configuration.ENABLE_WORKFLOWS_V2:
-            raise HTTPException(422, "Workflows V2 is disabled.")
+    if configuration.ENABLE_WORKFLOWS_V2 and execution_engine_version in (
+        "2.0",
+        "2.0.0",
+    ):
         from inference_server.workflows import v2
 
         return await run_in_threadpool(v2.dynamic_outputs, step_manifest)
-    if execution_engine_version not in (None, "1.0", *get_available_versions()):
-        raise HTTPException(422, "Unknown workflow execution engine version.")
+    _check_discovery_version(execution_engine_version)
 
     return await run_in_threadpool(_dynamic_block_outputs, step_manifest)
 
@@ -560,7 +582,10 @@ async def validate_workflow(
         description="Roboflow API Key that will be passed to the model during initialization for artifact retrieval",
     ),
 ) -> WorkflowValidationStatus:
-    if configuration.ENABLE_WORKFLOWS_V2 and specification.get("version") == "2.0":
+    if configuration.ENABLE_WORKFLOWS_V2 and specification.get("version") in (
+        "2.0",
+        "2.0.0",
+    ):
         from inference_server.workflows import v2
 
         await run_in_threadpool(

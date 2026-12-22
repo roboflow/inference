@@ -218,6 +218,10 @@ class OCSORTTrackerBlock(Block):
         self._tracker_class = trackers.OCSORTTracker
         self._trackers = SourceTrackers(block_type=self.type)
 
+    def reset_state(self) -> None:
+        """Forget every source's tracker and reported-id cache."""
+        self._trackers.clear()
+
     def run(
         self,
         *,

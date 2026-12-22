@@ -27,7 +27,7 @@ from roboflow_workflows.v2.blocks.models.cache import ModelCache
 from roboflow_workflows.v2.blocks.models.common import (
     models_cache,
 )
-from roboflow_workflows.v2.blocks.models.sam3_interactive.v1 import _labeled_points
+from roboflow_workflows.v2.blocks.models._shared.sam_points import labeled_points
 from roboflow_workflows.v2.data.batch import Batch
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
@@ -219,7 +219,7 @@ class SegmentAnything2VideoBlock(Block):
             if not _is_selector(self.prompt_interval):
                 _positive_int(self.prompt_interval, name="prompt_interval")
             if not _is_selector(self.points):
-                _labeled_points(self.points, block="SAM video")
+                labeled_points(self.points, block="SAM video")
             _session_frame_limit(self.max_session_frames)
 
             return self

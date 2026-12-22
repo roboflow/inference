@@ -250,7 +250,7 @@ def test_cancel_lets_the_running_call_return_before_closing_operators() -> None:
     assert session.probe.entered("slow", 1.0).wait(WAIT)
     session.log.wait_for(lambda: session.log.count("wait", "a") == 1)
     run.cancel()
-    assert run.state == "stopping" and not run.done
+    assert run.state == "cancelling" and not run.done
     assert ("operator_finished", "clip") not in session.probe.events
     release.set()
     assert run.wait(WAIT) is True

@@ -78,6 +78,8 @@ import ast
 import copy
 import json
 import linecache
+import weakref
+from uuid import uuid4
 import math
 import os
 import time
@@ -255,6 +257,7 @@ class DynamicBlockError(WorkflowCompileError):
         )
         where = f" ({location})" if location else ""
         super().__init__(f"{subject}{where}: {message}")
+        self.detail = message
         self.block_type = block_type
         self.location = location
 
@@ -507,7 +510,10 @@ class DynamicBlock(Block):
 
         code = block_class.dynamic_definition.code
         module = _load_code(
-            code, block_type=block_class.type, shared_state=self.shared_state
+            code,
+            block_type=block_class.type,
+            shared_state=self.shared_state,
+            owner=self,
         )
         self._run_function = getattr(module, code.run_function_name)
         # As in V1, a top-level function named like the init function is
@@ -1311,7 +1317,11 @@ def _checked_policy(policy: Any, *, block_type: str) -> Any:
 
 
 def _load_code(
-    code: PythonCode, *, block_type: str, shared_state: MutableMapping[str, Any]
+    code: PythonCode,
+    *,
+    block_type: str,
+    shared_state: MutableMapping[str, Any],
+    owner: Any,
 ) -> types.ModuleType:
     """Execute the submitted code into a new private module.
 
@@ -1321,8 +1331,10 @@ def _load_code(
     module = types.ModuleType(f"{BLOCK_SOURCE}.{block_type}")
     module.__dict__.update(PRELOADED_GLOBALS)
     module.__dict__["globals"] = shared_state
+    module_id = uuid4().hex
     for part, source in _code_parts(code):
-        filename = f"<dynamic block {block_type}: {part}>"
+        filename = f"<dynamic block {block_type}: {part} {module_id}>"
+        weakref.finalize(owner, linecache.cache.pop, filename, None)
         linecache.cache[filename] = (
             len(source),
             None,

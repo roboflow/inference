@@ -1,8 +1,8 @@
 """Naming and resolving plan sources, shared by the introspection modules.
 
 A source is a workflow input, a step output, a declared source's port, a
-compile-time constant, a nested workflow's input port (decision 021) or a
-gated child output port (decision 026). A port forwards another source,
+compile-time constant, a nested workflow's input port or a
+gated child output port. A port forwards another source,
 possibly another port for deeper nesting::
 
     $steps.outer/inner: $inputs.x --source--> $steps.outer: $inputs.x --source--> $inputs.x

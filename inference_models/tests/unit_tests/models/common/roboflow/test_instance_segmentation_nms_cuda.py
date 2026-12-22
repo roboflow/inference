@@ -26,7 +26,9 @@ from tests.unit_tests.models.common.roboflow.instance_segmentation_nms_cases imp
 )
 
 pytestmark = [
+    pytest.mark.torch_models,
     pytest.mark.gpu_only,
+    pytest.mark.torch_models,
     pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required"),
 ]
 

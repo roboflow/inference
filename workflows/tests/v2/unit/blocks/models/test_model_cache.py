@@ -382,3 +382,18 @@ def test_auto_model_loader_keeps_request_fields_out_of_its_options() -> None:
 def test_the_loader_must_be_callable() -> None:
     with pytest.raises(TypeError, match="callable"):
         ModelCache("AutoModel")
+
+
+def test_capacity_counts_pending_and_preserves_loaded_and_supplied_models():
+    def load(request):
+        with pytest.raises(ModelLoadError, match="max_models=1"):
+            cache.get(ModelRequest("second"))
+        return object()
+
+    supplied = object()
+    cache = ModelCache(load, max_models=1, supplied={"provided": supplied})
+    first = cache.get(ModelRequest("first"))
+    assert cache.get(ModelRequest("first")) is first
+    assert cache.get(ModelRequest("provided")) is supplied
+    with pytest.raises(ModelLoadError, match="max_models=1"):
+        cache.get(ModelRequest("second"))

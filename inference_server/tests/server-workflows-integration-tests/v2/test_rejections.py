@@ -1,4 +1,4 @@
-"""Invalid Workflows V2 requests must fail with HTTP 422."""
+"""Distinguish invalid inputs and definitions from unsupported server features."""
 
 from scenarios import fixture_image, request_workflow
 
@@ -27,7 +27,7 @@ def test_reject_block():
     request_workflow(
         definition,
         inputs={"image": fixture_image("dogs")},
-        expected=422,
+        expected=400,
         enable_profiling=False,
     )
 
@@ -56,7 +56,7 @@ def test_reject_selector():
     request_workflow(
         definition,
         inputs={"image": fixture_image("dogs")},
-        expected=422,
+        expected=400,
         enable_profiling=False,
     )
 
@@ -82,7 +82,7 @@ def test_reject_missing_image():
         ],
     }
 
-    request_workflow(definition, inputs={}, expected=422, enable_profiling=False)
+    request_workflow(definition, inputs={}, expected=400, enable_profiling=False)
 
 
 def test_reject_duplicate_step():
@@ -115,7 +115,7 @@ def test_reject_duplicate_step():
     request_workflow(
         definition,
         inputs={"image": fixture_image("dogs")},
-        expected=422,
+        expected=400,
         enable_profiling=False,
     )
 

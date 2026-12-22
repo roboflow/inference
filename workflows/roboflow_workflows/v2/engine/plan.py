@@ -31,7 +31,7 @@ Mode                Layout relation              Value per invocation at index `
 A ``constant_group`` binding keeps its true source layout ``()`` and declares
 ``cast_layout`` (``P`` plus a cast axis) as the layout of the delivered group.
 V1 performs this cast for scalar leaves of dict/list group parameters at any
-parent level (tasks/m1r-casting-check). For a whole-field scalar group beside a
+parent level. For a whole-field scalar group beside a
 batched parent, V1 fails in its compiler with a ``TypeError``; V2 applies the
 same cast there as a disclosed correction.
 
@@ -325,7 +325,7 @@ class ChildOutputPort:
     """A nested workflow output that does not come from a child step.
 
     Used for a child output that forwards a child input, a literal or a
-    default, or a deeper child's such output (decision 026). Its
+    default, or a deeper child's such output. Its
     ``PlannedChildOutput`` applies the whole-child gates. A child output read
     from a child step's output stays a ``StepPort``: that step is gated
     already.
@@ -402,7 +402,7 @@ BoundaryPort = Union[ChildInputPort, ChildOutputPort]
 
 @dataclass(frozen=True)
 class PlannedChildInput:
-    """A nested workflow input kept as one boundary node (decision 021).
+    """A nested workflow input kept as one boundary node.
 
     It introduces no axis and runs no block. At run time its value is
     materialized once per run: a ``Constant`` source (literal or child
@@ -620,7 +620,7 @@ class Gate:
 
 @dataclass(frozen=True)
 class PlannedChildOutput:
-    """A child output governed by the gates on its whole child (decision 026).
+    """A child output governed by the gates on its whole child.
 
     It introduces no axis and runs no block. At run time it is one entry per
     run: the source's values under the effective ``layout``, with every
@@ -792,8 +792,28 @@ class PlannedStep:
         )
 
         location = format_step_path(self.path)
+        if not isinstance(self.params, self.spec.params_model):
+            raise ContractError(
+                f"{location}: params must be an instance of {self.spec.params_model.__name__}"
+            )
         for binding in self.bindings:
             self._check_binding(binding, location=location)
+        bound = {binding.field_path for binding in self.bindings}
+        for use in self.spec.find_selectors(self.params):
+            if use.marker.role != "step" and use.field_path not in bound:
+                raise ContractError(
+                    f"{location}: missing binding for {use.field_path!r}"
+                )
+        for name, declaration in self.spec.outputs.items():
+            output = self.outputs.get(name)
+            if (
+                not self.spec.configured_outputs
+                and output is not None
+                and output.kinds != declaration.kind_names
+            ):
+                raise ContractError(
+                    f"{location}: output {name!r} has incorrect declared kinds"
+                )
         for output in self.outputs.values():
             self._check_output(output, location=location)
         if self.control_targets and not self.spec.is_control:
@@ -831,26 +851,33 @@ class PlannedStep:
         the selected implementation requests no ``managed_state``. Bindings,
         parameters and digests are the same either way (module doc).
         """
+        return self._coalescing_blocker() is None
+
+    def _coalescing_blocker(self) -> Optional[str]:
         spec = self.spec
         selected = self.selected
-        coalesces = (
-            selected.run_many
-            and self.execution == "run"
-            and not spec.accepts_batches
-            and not self.delivers_batches
-            and spec.prunable
-            and not spec.is_control
-            and not spec.mutates
-            and not spec.events
-            and not spec.retains_inputs
-            and not spec.retains_outputs
-            and not any(
-                resource.name == MANAGED_STATE_RESOURCE
-                for resource in selected.resources
-            )
-        )
+        if not selected.run_many:
+            return "implementation has no run_many"
+        if self.execution != "run":
+            return "phased execution"
+        if spec.accepts_batches or self.delivers_batches:
+            return "batch delivery"
+        if not spec.prunable:
+            return "block is not prunable"
+        if spec.is_control:
+            return "control block"
+        if spec.mutates:
+            return "mutates inputs"
+        if spec.events:
+            return "declares events"
+        if spec.retains_inputs or spec.retains_outputs:
+            return "retains inputs or outputs"
+        if any(
+            resource.name == MANAGED_STATE_RESOURCE for resource in selected.resources
+        ):
+            return "uses managed state"
 
-        return coalesces
+        return None
 
     def bindings_for(self, field_name: str) -> Tuple[Binding, ...]:
         """Return every binding of one parameter, in position order.
@@ -919,8 +946,12 @@ class PlannedStep:
             ),
             "execution": self.execution,
         }
-        if self.coalesces_invocations:
-            description["coalesces_invocations"] = True
+        if self.selected.run_many:
+            blocker = self._coalescing_blocker()
+            if blocker is None:
+                description["coalesces_invocations"] = True
+            else:
+                description["coalescing_blocker"] = blocker
 
         return description
 
@@ -1587,6 +1618,16 @@ class PulseKey:
             )
 
     @property
+    def domain(self) -> str:
+        """The producing source or operator, named ``source`` in observer callbacks."""
+        return self.source
+
+    @property
+    def pulse_run_id(self) -> str:
+        """The invocation ID passed as ``run_id`` to pulse callbacks."""
+        return self.run_id
+
+    @property
     def lineage_id(self) -> str:
         """Lineage carried by the pulse's buffers: ``run:<run>/source:<name>``."""
         return f"run:{self.active_run_id}/source:{self.source}"
@@ -1696,7 +1737,7 @@ class CompiledWorkflow:
         warnings: Non-fatal compile findings, e.g. mutation conflicts.
         child_inputs: Nested workflow inputs used by the plan.
         child_outputs: Gated nested workflow outputs that do not come from a
-            child step (decision 026).
+            child step.
         sources: Declared sources by name, in declaration order. A plan with
             sources is active: it has ``output_groups`` instead of flat
             ``outputs``, every input is ungrouped, and it runs through
@@ -3011,19 +3052,7 @@ def derive_dependencies(
     Returns:
         The required step paths in plan order, without repetition.
     """
-    required = set()
-
-    def visit(source: Source) -> None:
-        if isinstance(source, StepPort):
-            required.add(source.step)
-        elif isinstance(source, (ChildInputPort, ChildOutputPort)):
-            boundary = boundaries[source]
-            visit(boundary.source)
-            if isinstance(boundary, PlannedChildOutput):
-                required.update(gate.controller for gate in boundary.gates)
-
-    for source in sources:
-        visit(source)
+    required = _producer_paths(sources, boundaries=boundaries)
     ordered = tuple(path for path in steps if path in required)
 
     return ordered
@@ -3409,14 +3438,11 @@ def _build_schedules(plan: CompiledWorkflow) -> Mapping[Optional[str], StepSched
     return frozen_schedules
 
 
-def _direct_dependencies(
-    step: PlannedStep, *, boundaries: Mapping[BoundaryPort, "Boundary"]
+def _producer_paths(
+    sources: Iterable[Source], *, boundaries: Mapping[BoundaryPort, "Boundary"]
 ) -> Set[StepPath]:
-    """Producers and controllers a step waits for, plus its recorded paths."""
-    found = set(step.dependencies)
-    found.update(gate.controller for gate in step.gates)
-    for binding in step.bindings:
-        source = binding.source
+    found = set()
+    for source in sources:
         while isinstance(source, (ChildInputPort, ChildOutputPort)):
             boundary = boundaries[source]
             if isinstance(boundary, PlannedChildOutput):
@@ -3426,6 +3452,25 @@ def _direct_dependencies(
             found.add(source.step)
 
     return found
+
+
+def step_dependencies(
+    step: PlannedStep, *, boundaries: Mapping[BoundaryPort, "Boundary"]
+) -> Set[StepPath]:
+    """Derive direct producer and controller dependencies from planned bindings."""
+    found = _producer_paths(
+        (binding.source for binding in step.bindings), boundaries=boundaries
+    )
+    found.update(gate.controller for gate in step.gates)
+
+    return found
+
+
+def _direct_dependencies(
+    step: PlannedStep, *, boundaries: Mapping[BoundaryPort, "Boundary"]
+) -> Set[StepPath]:
+    """Include explicit ordering constraints of hand-built plans."""
+    return step_dependencies(step, boundaries=boundaries).union(step.dependencies)
 
 
 def _schedule(
@@ -3479,6 +3524,11 @@ class ExecutionObserver:
 
     All callbacks are keyword-only. Block arguments are passed as one mapping,
     so a parameter named like a callback argument cannot collide with it.
+
+    For active plans the run lifecycle receives the enclosing run ID.
+    Pulse callbacks receive ``run_id=pulse.pulse_run_id`` and
+    ``source=pulse.domain``. Use ``pulse.active_run_id`` to correlate
+    these callbacks with the run lifecycle.
     """
 
     def on_run_started(self, *, session_id: str, run_id: str) -> None:

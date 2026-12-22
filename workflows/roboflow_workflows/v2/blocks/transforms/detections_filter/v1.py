@@ -27,6 +27,7 @@ class DetectionsFilterBlock(Block):
     """
 
     type = "roboflow_core/detections_filter@v1"
+    prunable = True
     workload = work.DETECTION_QUERY
     metadata = {
         "name": "Detections Filter",

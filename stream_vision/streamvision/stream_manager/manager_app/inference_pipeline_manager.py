@@ -324,7 +324,7 @@ class InferencePipelineManager(Process):
 
             stream_output = None
             if parsed_payload.stream_output:
-                # TODO: UI sends None as stream_output for wildcard outputs
+                # A single null selects the first available image.
                 stream_output = parsed_payload.stream_output[0] or ""
             data_output = None
             if parsed_payload.data_output:
@@ -437,9 +437,10 @@ class InferencePipelineManager(Process):
                                 frame_output_key=k,
                             )
                             if frame is not None:
-                                errors.append(
-                                    f"'{peer_connection.stream_output}' not found in workflow outputs, using '{k}' instead"
-                                )
+                                if peer_connection.stream_output:
+                                    errors.append(
+                                        f"'{peer_connection.stream_output}' not found in workflow outputs, using '{k}' instead"
+                                    )
                                 frame = frame.copy()
                                 break
                     if frame is None:
@@ -466,7 +467,7 @@ class InferencePipelineManager(Process):
                             (0, 255, 0),
                             2,
                         )
-                    from_inference_queue.sync_put(frame)
+                    from_inference_queue.sync_put_latest(frame)
 
             buffer_sink = InMemoryBufferSink.init(
                 queue_size=parsed_payload.sink_configuration.results_buffer_size,
@@ -560,7 +561,7 @@ class InferencePipelineManager(Process):
         # A host may own a different execution runtime while reusing the
         # manager's command loop, watchdog, WebRTC transport and result buffer.
         self._serialize_result = serialise_single_workflow_result_element
-        if (options["workflow_specification"] or {}).get("version") == "2.0":
+        if (options["workflow_specification"] or {}).get("version") in ("2.0", "2.0.0"):
             factory = getattr(self._host, "build_active_pipeline", None)
             if factory is not None:
                 options["on_prediction"] = self._buffer_sink.on_prediction

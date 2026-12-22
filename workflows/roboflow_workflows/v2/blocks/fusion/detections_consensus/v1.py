@@ -40,7 +40,7 @@ sources must describe one image in one coordinate frame; predictions of a
 crop are rejected, not resized into the parent. All known image ids must be
 equal; an unknown id agrees with any of them.
 
-Differences from V1 (decision 044):
+Differences from V1:
 
 * Merged mask boxes use half-open extents. Their maximum x and y are one
   pixel beyond V1's inclusive bounds.
@@ -144,6 +144,7 @@ class DetectionsConsensusBlock(Block):
     """
 
     type = BLOCK_TYPE
+    prunable = True
     workload = work.DETECTION_MATCHING
     metadata = {
         "name": "Detections Consensus",

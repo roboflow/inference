@@ -287,7 +287,8 @@ class PipelinedDriver:
                 if ingress.pending is not None:
                     ingress.pending = None
                     ingress.slot.counters.unadmitted += 1
-                    self._seal_if_exhausted(ingress)
+                    if not self._paused:
+                        self._seal_if_exhausted(ingress)
             self._condition.notify_all()
 
         return True
@@ -430,7 +431,7 @@ class PipelinedDriver:
                         break
                 if self._exhausted():
                     return False
-                boundary = self._boundary()
+                boundary = self._take_boundary()
                 if boundary is not None:
                     break
                 self._condition.wait()
@@ -482,7 +483,7 @@ class PipelinedDriver:
 
         return ready
 
-    def _boundary(self) -> Optional["_UpdateToken"]:
+    def _take_boundary(self) -> Optional["_UpdateToken"]:
         """The token to acknowledge once, when paused with nothing left to run."""
         if self._paused and not self._acknowledged and self._running == 0:
             self._acknowledged = True
@@ -541,7 +542,7 @@ class PipelinedDriver:
                 continue
             if not ingress.queued and oldest != current:
                 continue  # a pending ``latest`` emission would be newer
-            pulse = self._next_pulse(ingress)
+            pulse = self._take_pulse(ingress)
             if pulse is not None:
                 self._next_source = (position + 1) % len(self._rotation)
                 return partial(self._run_pulse, ingress, pulse)
@@ -585,7 +586,7 @@ class PipelinedDriver:
 
         return head
 
-    def _next_pulse(self, ingress: _Ingress) -> Optional[SourcePulse]:
+    def _take_pulse(self, ingress: _Ingress) -> Optional[SourcePulse]:
         """The source's next pulse to run, admitting a pending one (condition held)."""
         if ingress.queued:
             self._counters.add("queued", -1)

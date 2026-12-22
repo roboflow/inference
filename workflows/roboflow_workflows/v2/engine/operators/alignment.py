@@ -84,6 +84,10 @@ class AlignParams(OperatorParams):
         description="Leader without a match on some follower: drop it, or emit "
         "with that follower absent.",
     )
+    late: Literal["drop", "fail"] = Field(
+        default="drop",
+        description="Count non-increasing timestamps and discard them or fail the operator.",
+    )
     consume: Literal["reuse", "once"] = Field(
         default="reuse",
         description="Whether one follower value may pair with several leaders.",
@@ -277,6 +281,13 @@ class Align(Operator):
         timeline = self._timelines[arrival.input]
         if timeline.reached is not None and time <= timeline.reached:
             self.counters.late += 1
+            if self.params.late == "fail":
+                raise OperatorError(
+                    f"non-increasing timestamp {time} after {timeline.reached} on "
+                    f"clock {self.params.clock!r}",
+                    operator=self.name,
+                    input=arrival.input,
+                )
             return
 
         timeline.reached = time

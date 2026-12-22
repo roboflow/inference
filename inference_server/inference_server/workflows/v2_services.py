@@ -10,7 +10,7 @@ from roboflow_workflows.v2.blocks.sinks.webhook_sink.v1 import HttpWebhookClient
 from roboflow_workflows.v2.data.secrets import Secret
 
 from inference_server import configuration
-from inference_server.workflows import compatibility, host
+from inference_server.workflows import host
 
 # Only constructor defaults with working, fixed vendor endpoints. Never
 # expose an arbitrary OpenAI-compatible base URL or the environment store.
@@ -39,6 +39,8 @@ EXTERNAL_DEFAULTS = frozenset(
 
 class _Platform:
     """Adapt V2's secret-aware operations to the existing platform client."""
+
+    concurrent_search = True
 
     @staticmethod
     def _call(operation, **kwargs):
@@ -150,7 +152,20 @@ class _DatasetClient:
         )
 
 
+class _UploadImage:
+    """Materialize pixels only after the registration operation reserves quota."""
+
+    def __init__(self, source):
+        self._source = source
+
+    @property
+    def numpy_image(self):
+        return self._source.to_numpy_bgr()
+
+
 class _Uploads:
+    borrow_inline = True
+
     def upload(self, request, *, api_key):
         from roboflow_workflows.core_steps.sinks.roboflow.dataset_upload.v1_tensor import (
             execute_registration,
@@ -160,7 +175,7 @@ class _Uploads:
         # operation owns reservation, duplicate handling, refund and encoding.
         failed, message = _Platform._call(
             execute_registration,
-            image=compatibility._image(request.image, stream=False),
+            image=_UploadImage(request.image),
             prediction=request.prediction,
             persist_predictions=request.prediction is not None,
             target_project=request.target_project,

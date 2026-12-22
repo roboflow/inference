@@ -74,7 +74,7 @@ class ModelRequestConflict(LookupError):
 
 
 class ModelLoadError(RuntimeError):
-    """A load this call waited for failed; the original error is the cause."""
+    """The cache is full or a load this call waited for failed."""
 
 
 class ModelLoadRecursionError(RuntimeError):
@@ -145,6 +145,8 @@ class ModelCache:
 
     Args:
         load: Loader of missing models; ``None`` uses ``auto_model_loader()``.
+        max_models: Optional positive limit for dynamically loaded and pending
+            models. Supplied instances are exempt. New keys fail at capacity.
         supplied: Caller-loaded models keyed by ``ModelRequest``, or by a bare
             model id meaning ``ModelRequest(model_id)``.
 
@@ -158,11 +160,15 @@ class ModelCache:
         self,
         load: Optional[ModelLoader] = None,
         *,
+        max_models: Optional[int] = None,
         supplied: Mapping[Union[str, ModelRequest], Any] = MappingProxyType({}),
     ):
         if load is not None and not callable(load):
             raise TypeError(f"load must be callable, got {load!r}")
 
+        if max_models is not None and (type(max_models) is not int or max_models < 1):
+            raise ValueError("max_models must be a positive integer or None")
+        self._max_models = max_models
         self._load = load if load is not None else auto_model_loader()
         self._supplied = _supplied_by_request(supplied)
         self._supplied_ids = frozenset(request.model_id for request in self._supplied)
@@ -188,7 +194,7 @@ class ModelCache:
         Raises:
             ModelRequestConflict: When the model id was supplied, but not for
                 this request.
-            ModelLoadError: When the load this call waited for failed.
+            ModelLoadError: At capacity or if a concurrent load failed.
             ModelLoadRecursionError: When called by the loader for the request
                 it is loading.
         """
@@ -204,6 +210,13 @@ class ModelCache:
             pending = self._pending.get(request)
             loads_here = pending is None
             if loads_here:
+                if (
+                    self._max_models is not None
+                    and len(self._loaded) + len(self._pending) >= self._max_models
+                ):
+                    raise ModelLoadError(
+                        f"ModelCache reached max_models={self._max_models} loading {request}"
+                    )
                 pending = self._pending[request] = _PendingLoad()
 
         if not loads_here:

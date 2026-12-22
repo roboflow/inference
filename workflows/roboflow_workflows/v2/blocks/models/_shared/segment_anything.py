@@ -1,6 +1,6 @@
 """Result building shared by the SAM2, SAM3, interactive and video blocks.
 
-Every SAM block gives the instance-segmentation outputs of decision 018: a
+Every SAM block gives the instance-segmentation outputs: a
 ``segmentation`` view to wire to blocks and ``predictions``, its dense
 serializable ``InstanceDetections``. Each output is built only when a reader
 wants it. Masks and boxes are on the image's device; boxes are half-open
@@ -173,7 +173,7 @@ def _prompt_boxes(prompt: Any, *, block: str) -> Optional[Detections]:
         _, detections = prompt
         if detections is None:
             raise ValueError(
-                f"{block}: the keypoint prediction has no boxes; SAM2 needs boxes "
+                f"{block}: the keypoint prediction has no boxes; SAM needs boxes "
                 "as prompts"
             )
         prompt = detections

@@ -113,7 +113,12 @@ class CustomMetadataPort(WorkspacePort, Protocol):
 
 
 class VisualSearchPort(WorkspacePort, Protocol):
-    """Roboflow project image search and candidate image loading."""
+    """Roboflow project image search and candidate image loading.
+
+    Set concurrent_search to True only if workspace lookup, search and
+    candidate loading are safe across up to eight simultaneous CPU queries.
+    Other ports keep sequential execution.
+    """
 
     def search_project_images(
         self,

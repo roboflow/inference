@@ -38,6 +38,15 @@ from tests.v2.integration.engine.reactions.test_runtime import (
 BOTH = {"value": "value", "payload": "payload"}
 
 
+@pytest.mark.parametrize("base", [dict, list])
+def test_unregistered_container_subclasses_are_not_silently_flattened(base):
+    class Payload(base):
+        pass
+
+    with pytest.raises(EventEmissionError, match="has no supported ownership snapshot"):
+        snapshot(Payload())
+
+
 def snapshot(value: Any) -> Any:
     return snapshot_fields({"field": value}, where="test").fields["field"]
 

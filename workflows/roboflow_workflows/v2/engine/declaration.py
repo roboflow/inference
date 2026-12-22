@@ -103,6 +103,7 @@ from roboflow_workflows.execution_engine.entities.workload import (
 from roboflow_workflows.v2.data.kinds import Kind, normalize_kinds
 from roboflow_workflows.v2.data.readiness import ResultWrapper
 from roboflow_workflows.v2.engine._selectors import (
+    DATA_SELECTOR_HINT,
     BATCH_MODES,
     DATA_SELECTOR_PATTERN,
     SELECTOR_PREFIXES,
@@ -1212,12 +1213,7 @@ def _validate_declared_params(
             continue
         if marker.matches(candidate):
             continue
-        expected = (
-            "$steps.<step>"
-            if marker.role == "step"
-            else "$inputs.<name>, $steps.<step>.<output> or "
-            "$sources.<source>.<output>"
-        )
+        expected = "$steps.<step>" if marker.role == "step" else DATA_SELECTOR_HINT
         raise SelectorError(
             f"{owner} parameter {'.'.join(str(part) for part in position_path)} "
             f"holds malformed selector {candidate!r}; expected {expected}",
@@ -1926,6 +1922,8 @@ def _read_implementations(
     block_class: type, *, fields: Mapping[str, FieldSpec], fail
 ) -> Tuple[ImplementationSpec, ...]:
     """The declared implementations, or the block itself as ``default``."""
+    if getattr(block_class, "run_many", None) is not None:
+        raise fail("run_many belongs on an Implementation class, not on a Block")
     declared = block_class.implementations
     own_init = block_class.__init__ is not Block.__init__
     own_phases = read_phase_graph(block_class, external=fields, fail=fail)

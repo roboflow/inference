@@ -40,6 +40,7 @@ pipeline worker (for example inside an observer callback) raise
 ``ContractError`` instead of waiting for themselves.
 """
 
+import contextvars
 import threading
 import time
 from concurrent.futures import Future
@@ -293,8 +294,12 @@ class PassivePipeline:
         future.set_running_or_notify_cancel()
         ticket = Ticket(PASSIVE_DOMAIN, self._next_ordinal)
 
+        context = contextvars.copy_context()
+
         def work() -> None:
-            self._execute(future, entries=entries, ticket=ticket, controls=controls)
+            context.run(
+                self._execute, future, entries=entries, ticket=ticket, controls=controls
+            )
 
         if block:
             remaining = (

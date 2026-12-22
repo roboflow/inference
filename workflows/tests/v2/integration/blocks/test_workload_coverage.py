@@ -1,5 +1,8 @@
 """Audit workload declarations for every installed core block implementation."""
 
+import ast
+
+from tests.v2.support.paths import WORKFLOWS_ROOT
 from roboflow_workflows.execution_engine.entities.workload import (
     DiscoveryProblemCode,
     WorkOperation,
@@ -53,3 +56,41 @@ def test_restrictions_follow_delivery_configuration():
     assert restrictions(0) == []
     assert restrictions(10) == ["cooldown_timer_resets_on_stateless_http"]
     assert restrictions("$inputs.interval") == restrictions(10)
+
+
+def test_control_and_state_modules_are_registered():
+    catalogue = create_catalogue()
+    root = WORKFLOWS_ROOT / "roboflow_workflows" / "v2" / "blocks"
+    for family in ("control", "state"):
+        for path in (root / family).glob("*/v[0-9]*.py"):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in tree.body:
+                if isinstance(node, ast.ClassDef) and node.name.endswith("Block"):
+                    identity = next(
+                        stmt.value.value
+                        for stmt in node.body
+                        if isinstance(stmt, ast.Assign)
+                        and isinstance(stmt.targets[0], ast.Name)
+                        and stmt.targets[0].id == "type"
+                        and isinstance(stmt.value, ast.Constant)
+                    )
+                    assert identity in catalogue.block_types, path
+
+
+def test_session_restrictions_for_control_cache_and_reporting():
+    catalogue = create_catalogue()
+    for block, overrides, expected in [
+        ("continue_if", {"stop_delay": 0}, set()),
+        ("continue_if", {"stop_delay": 1}, {"cooldown_timer_resets_on_stateless_http"}),
+        ("cache_get", {}, {"in_process_cache_not_shared_across_workers"}),
+        ("cache_set", {}, {"in_process_cache_not_shared_across_workers"}),
+        (
+            "model_monitoring_inference_aggregator",
+            {},
+            {"aggregation_buffer_resets_on_stateless_http"},
+        ),
+    ]:
+        spec = catalogue.entry(f"roboflow_core/{block}@v1").spec
+        params = spec.params_model.model_construct(**overrides)
+        facts = spec.describe_workload(params, node_id="$steps.test")
+        assert {item.code for item in facts.restrictions.items} == expected, block

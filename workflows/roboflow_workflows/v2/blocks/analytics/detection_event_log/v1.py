@@ -221,6 +221,10 @@ class DetectionEventLogBlock(Block):
     def __init__(self) -> None:
         self._sources: Dict[str, _SourceLog] = {}
 
+    def reset_state(self) -> None:
+        """Forget every source's logged events and frame counters."""
+        self._sources.clear()
+
     def run(
         self,
         *,

@@ -21,12 +21,15 @@ Palette blocks check literal ``palette_size`` and ``custom_colors`` with
 ``check_palette_literals`` before their own ``_CHECKS``.
 """
 
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, List, Literal, Mapping, Optional, Sequence
 
 import numpy as np
-from pydantic import StrictFloat, StrictInt, ValidationError
+from pydantic import Field, StrictFloat, StrictInt, ValidationError
+from pydantic.fields import FieldInfo
 from pydantic_core import PydanticCustomError
 from roboflow_workflows.v2.blocks.visualization.annotations.colors import (
+    COLOR_AXES,
+    PALETTE_NAMES,
     checked_palette_size,
     colors_of,
     palette_indices,
@@ -34,6 +37,12 @@ from roboflow_workflows.v2.blocks.visualization.annotations.colors import (
     resolve_palette,
 )
 from roboflow_workflows.v2.blocks.visualization.annotations.rows import MASK_QUALITIES
+from roboflow_workflows.v2.data.kinds import (
+    INTEGER_KIND,
+    LIST_OF_VALUES_KIND,
+    STRING_KIND,
+)
+from roboflow_workflows.v2.engine.declaration import Ref
 
 POSITIONS_WITH_MASS = (
     "CENTER",
@@ -211,6 +220,67 @@ def check_palette_literals(*, palette_size: Any, custom_colors: Any) -> None:
         for index, color in enumerate(custom_colors):
             if not is_selector(color):
                 parse_color(color, field=f"custom_colors[{index}]")
+
+
+# Shared palette parameters. Each palette block still declares the four
+# fields in its own ``Params`` (so field order and schemas do not change), but
+# takes the annotation and the ``Field`` from here, so a default or text
+# changes in one place.
+ColorPalette = Literal[PALETTE_NAMES] | Ref(STRING_KIND)
+PaletteSize = StrictInt | Ref(INTEGER_KIND)
+CustomColors = List[str] | Ref(LIST_OF_VALUES_KIND)
+ColorAxis = Literal[COLOR_AXES] | Ref(STRING_KIND)
+
+
+def color_palette_field() -> FieldInfo:
+    """Return a new ``Field`` for the shared ``color_palette`` parameter."""
+    field = Field(
+        default="DEFAULT",
+        description="Palette of the drawn elements.",
+        examples=["DEFAULT", "ROBOFLOW", "Matplotlib Viridis", "$inputs.palette"],
+    )
+
+    return field
+
+
+def palette_size_field() -> FieldInfo:
+    """Return a new ``Field`` for the shared ``palette_size`` parameter."""
+    field = Field(
+        default=10,
+        description="Number of colors taken from a Matplotlib palette; >= 1.",
+        examples=[10, "$inputs.palette_size"],
+    )
+
+    return field
+
+
+def custom_colors_field() -> FieldInfo:
+    """Return a new ``Field`` for the shared ``custom_colors`` parameter."""
+    field = Field(
+        default_factory=list,
+        description=(
+            "Colors of the CUSTOM palette: #RRGGBB, rgb(R, G, B), "
+            "bgr(B, G, R) or a color name such as WHITE."
+        ),
+        examples=[["#FF0000", "#00FF00", "#0000FF"], "$inputs.custom_colors"],
+    )
+
+    return field
+
+
+def color_axis_field() -> FieldInfo:
+    """Return a new ``Field`` for the shared ``color_axis`` parameter."""
+    field = Field(
+        default="CLASS",
+        description=(
+            "How a row picks its palette color: CLASS (class id), INDEX (row "
+            "position) or TRACK (bboxes_metadata tracker_id). Negative ids are "
+            "grey."
+        ),
+        examples=["CLASS", "$inputs.color_axis"],
+    )
+
+    return field
 
 
 def row_colors(

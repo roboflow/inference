@@ -17,6 +17,7 @@ from tests.v2.support.execution.blocks import (
     Expand,
     Scale,
     Source,
+    SplitMany,
     StitchAndTranslate,
     Sum,
     SumAcceptingEmpty,
@@ -433,3 +434,72 @@ def test_child_mask_of_one_lineage_does_not_reach_a_fresh_expansion() -> None:
     rows = plan.create_session().run({"values": [1]}).rows()
 
     assert rows == [{"masked": [None, None], "fresh": [2, 4]}]
+
+
+def test_expand_rejects_children_under_a_different_parent(monkeypatch):
+    def wrong_parent(self, *, value, mode):
+        return {"value": 1, "children": Batch([1], indices=[(2, 0)], parent_index=(2,))}
+
+    monkeypatch.setattr(Bad, "run", wrong_parent)
+    plan = (
+        PlanBuilder()
+        .input("values", BATCH)
+        .step(Bad, "bad", at=BATCH, value="$inputs.values")
+        .output("children", "$steps.bad.children")
+        .build()
+    )
+    with pytest.raises(StepExecutionError, match="expand output.*child index") as error:
+        plan.create_session().run({"values": [1]})
+    assert error.value.index == (0,)
+
+
+@pytest.mark.parametrize(
+    "returned, message",
+    [
+        ([1], "must return a Batch aligned"),
+        (Batch.of([]), "returned indices"),
+        (Batch([1], indices=[(9,)]), "returned indices"),
+    ],
+)
+def test_preserve_rejects_payloads_and_wrong_child_indices(
+    monkeypatch, returned, message
+):
+    def invalid(self, *, parent, children):
+        return {"stitched": parent, "translated": returned}
+
+    monkeypatch.setattr(StitchAndTranslate, "run", invalid)
+    plan = (
+        PlanBuilder()
+        .input("parents", BATCH)
+        .step(Expand, "expand", at=BATCH, value="$inputs.parents", count=1)
+        .step(
+            StitchAndTranslate,
+            "stitch",
+            at=BATCH,
+            parent="$inputs.parents",
+            children="$steps.expand.children",
+        )
+        .output("translated", "$steps.stitch.translated")
+        .build()
+    )
+    with pytest.raises(StepExecutionError, match=message) as error:
+        plan.create_session().run({"parents": [1]})
+    assert error.value.index == (0,)
+    assert error.value.step_path == ("stitch",)
+
+
+def test_batch_delivery_rejects_missing_result(monkeypatch):
+    def too_few(self, *, values):
+        return [{}, {}]
+
+    monkeypatch.setattr(SplitMany, "run", too_few)
+    plan = (
+        PlanBuilder()
+        .input("values", BATCH)
+        .step(SplitMany, "split", at=BATCH, values="$inputs.values")
+        .output("parts", "$steps.split.parts")
+        .build()
+    )
+    with pytest.raises(StepExecutionError, match="one result per invocation") as error:
+        plan.create_session().run({"values": [1, 2, 3]})
+    assert error.value.step_path == ("split",)

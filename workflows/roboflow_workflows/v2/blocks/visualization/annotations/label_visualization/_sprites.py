@@ -13,11 +13,11 @@ from functools import lru_cache
 from typing import Iterator, Sequence
 
 import torch
-from roboflow_workflows.core_steps.visualizations.label.v1_tensor import (
-    _measure_label,
-    _PinnedSlabRing,
-    _render_label_sprite,
-    _SceneDependentLabelError,
+from roboflow_workflows.core_steps.visualizations.common.label_sprites import (
+    measure_label as _measure_label,
+    PinnedSlabRing as _PinnedSlabRing,
+    render_label_sprite as _render_label_sprite,
+    SceneDependentLabelError as _SceneDependentLabelError,
     gpu_paste_label_sprites,
 )
 from roboflow_workflows.v2.blocks.visualization.annotations.text import (

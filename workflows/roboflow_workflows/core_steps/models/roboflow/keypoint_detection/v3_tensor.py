@@ -681,3 +681,7 @@ def _native_key_points_from_inference_predictions(
         per_instance_keypoint_class_names=per_instance_keypoint_class_names,
         device=device,
     )
+
+
+# Shared with the V2 wire adapter. Preserve the V1 helper name for existing callers.
+attach_keypoints_to_bboxes_metadata = _attach_keypoints_to_bboxes_metadata

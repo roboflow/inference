@@ -406,7 +406,7 @@ class StepStages:
     Args:
         gates: Gate of every unit, e.g. ``{"tensor": gate, "logits": gate}``.
         ticket: The pulse's ticket.
-        calls: Calls this pulse makes of every unit; ``0`` retires at once.
+        calls: Calls this pulse makes of every unit. Finish skipped turns explicitly.
     """
 
     def __init__(
@@ -420,9 +420,7 @@ class StepStages:
         self._ticket = ticket
         self._calls = calls
         self._uses = dict.fromkeys(self._gates, 0)
-        if calls == 0:
-            for gate in self._gates.values():
-                gate.done(ticket)
+        self._finished = False
 
     def wait_turn(self, unit: str) -> None:
         """Wait for this pulse's turn at ``unit`` without calling it yet.
@@ -483,6 +481,8 @@ class StepStages:
             RuntimeError: When a unit was called, but fewer than ``calls``
                 times; its turn is not silently given away.
         """
+        if self._finished:
+            return
         partial = [unit for unit, uses in self._uses.items() if 0 < uses < self._calls]
         if partial:
             raise RuntimeError(
@@ -491,9 +491,10 @@ class StepStages:
             )
 
         for unit, uses in self._uses.items():
-            if self._calls and not uses:
+            if not uses:
                 self._uses[unit] = self._calls
                 self._gates[unit].done(self._ticket)
+        self._finished = True
 
 
 class _NoStages:
@@ -570,6 +571,14 @@ class Coordination:
     """
 
     pipelined: bool = False
+
+    def retire_step(self, run: "RunState", step: "PlannedStep") -> None:
+        """Release a skipped step's turns without admitting a call."""
+        self.step_stages(run, step, calls=0).finish()
+
+    def retire_stages(self, run: "RunState", gates: Mapping[str, str]) -> None:
+        """Release the named turns of an inactive route."""
+        self.stages(run, gates, calls=0).finish()
 
     def gate(self, name: str) -> StageGate:
         """Return the gate of a named stage; serially a gate that never waits.

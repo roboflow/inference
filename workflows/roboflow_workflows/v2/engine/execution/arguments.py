@@ -24,7 +24,7 @@ Every invocation is assembled twice from the same leaves:
 
     validation_arguments   parsed literals + selected payloads by identity;
                            checked by BlockSpec.validate_resolved_arguments
-                           (decision 018) before any call of the step
+                           before any call of the step
     arguments_for          what the block receives: literals as private
                            copies, cast literals as their one-element group
 
@@ -111,7 +111,7 @@ def _group_leaf(
     binding: Binding, index: Index, *, entry: Entry, step: PlannedStep
 ) -> Leaf:
     if not has_group(entry, index):
-        # The parent never produced this group (decision 016): absent, not empty.
+        # The parent never produced this group: absent, not empty.
         leaf = Leaf(binding=binding, value=None, unavailable="filtered_input")
         return leaf
 

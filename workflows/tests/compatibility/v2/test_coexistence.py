@@ -70,7 +70,7 @@ def observe_v1():
         "block_count": len(load_blocks()),
         "discovered_count": len(identifiers),
         "discovered_digest": identifiers[:3] + identifiers[-3:],
-        "has_v2_identifiers": any(identifier.startswith("v2/") for identifier in identifiers),
+        "has_v2_identifiers": any(block.__module__.startswith("roboflow_workflows.v2.") for block in load_blocks()),
         "crop_shape": list(actual.shape),
         "pixel_equality": bool(np.array_equal(actual, image[1:5, 1:5])),
     }
@@ -113,13 +113,7 @@ def observe_v2():
     return {
         "doubled": [row["out"] for row in result.rows()],
         "complete": all(status == "complete" for status in result.statuses.values()),
-        "v2_blocks_loaded": any(
-            name in sys.modules
-            for name in (
-                "roboflow_workflows.v2.blocks",
-                "roboflow_workflows.execution_engine.v2.blocks",
-            )
-        ),
+        "v2_blocks_loaded": "roboflow_workflows.v2.blocks" in sys.modules,
     }
 
 

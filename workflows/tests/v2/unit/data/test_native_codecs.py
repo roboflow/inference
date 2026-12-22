@@ -16,7 +16,10 @@ from typing import Any
 import numpy as np
 import pytest
 import torch
+from roboflow_workflows.v2.data.boundaries import MEDIA_WILDCARD_KIND
 from roboflow_workflows.v2.data.payload_codec import (
+    CARRIER_FIELDS_V1,
+    NATIVE_CARRIERS,
     NATIVE_ENVELOPE_KEY,
     SUPPORTED_TENSOR_DTYPES,
     decode_native,
@@ -304,3 +307,108 @@ def test_only_dicts_with_the_discriminator_claim_to_be_envelopes() -> None:
     assert is_native_envelope({NATIVE_ENVELOPE_KEY: 7})
     assert not is_native_envelope({"type": "tensor", "dtype": "float32"})
     assert not is_native_envelope([NATIVE_ENVELOPE_KEY])
+
+
+def test_native_v1_carrier_fields_must_be_reviewed_on_upstream_changes():
+    assert CARRIER_FIELDS_V1.keys() == NATIVE_CARRIERS.keys()
+    for name, carrier in NATIVE_CARRIERS.items():
+        assert set(CARRIER_FIELDS_V1[name]) == {
+            f.name for f in dataclasses.fields(carrier)
+        }
+
+
+def test_pre_grid_rle_wire_defaults_to_the_image_size():
+    wire = {
+        "__workflows_v2_native__": 1,
+        "value": {
+            "carrier": {
+                "type": "InstancesRLEMasks",
+                "fields": {"image_size": {"tuple": [5, 6]}, "masks": []},
+            }
+        },
+    }
+    masks = decode_native(wire)
+    assert masks.image_size == masks.mask_size == (5, 6)
+
+
+# Historical v1 wire examples independent of the current native model fields.
+# Empty tensors keep these fixtures readable while pinning their shape and dtype.
+_EMPTY_IDS = {"tensor": {"dtype": "int64", "shape": [0], "data": ""}}
+_EMPTY_SCORES = {"tensor": {"dtype": "float32", "shape": [0], "data": ""}}
+_EMPTY_BOXES = {
+    "xyxy": {"tensor": {"dtype": "float32", "shape": [0, 4], "data": ""}},
+    "class_id": _EMPTY_IDS,
+    "confidence": _EMPTY_SCORES,
+    "image_metadata": None,
+    "bboxes_metadata": None,
+}
+_SIZE = {"tuple": [1, 1]}
+_V1_EXAMPLES = {
+    "Detections": _EMPTY_BOXES,
+    "InstanceDetections": {
+        **_EMPTY_BOXES,
+        "mask": {"tensor": {"dtype": "bool", "shape": [0, 1, 1], "data": ""}},
+        "mask_size": _SIZE,
+        "mask_frame_size": None,
+        "image_size": None,
+    },
+    "InstancesRLEMasks": {"image_size": _SIZE, "masks": [], "mask_size": _SIZE},
+    "KeyPoints": {
+        "xy": {"tensor": {"dtype": "float32", "shape": [0, 1, 2], "data": ""}},
+        "class_id": _EMPTY_IDS,
+        "confidence": {"tensor": {"dtype": "float32", "shape": [0, 1], "data": ""}},
+        "image_metadata": None,
+        "key_points_metadata": None,
+        "detection_confidence": None,
+        "covariance": None,
+    },
+    "ClassificationPrediction": {
+        "class_id": {
+            "tensor": {"dtype": "int64", "shape": [1], "data": "AAAAAAAAAAA="}
+        },
+        "confidence": {
+            "tensor": {"dtype": "float32", "shape": [1, 1], "data": "AACAPw=="}
+        },
+        "images_metadata": None,
+    },
+    "MultiLabelClassificationPrediction": {
+        "class_ids": _EMPTY_IDS,
+        "confidence": _EMPTY_SCORES,
+        "image_metadata": None,
+    },
+    "SemanticSegmentationResult": {
+        "segmentation_map": {
+            "tensor": {"dtype": "int64", "shape": [1, 1], "data": "AAAAAAAAAAA="}
+        },
+        "confidence": {
+            "tensor": {"dtype": "float32", "shape": [1, 1], "data": "AACAPw=="}
+        },
+        "image_metadata": None,
+    },
+}
+
+
+@pytest.mark.parametrize("name", sorted(NATIVE_CARRIERS))
+def test_native_v1_wire_fixtures(name):
+    wire = {
+        "__workflows_v2_native__": 1,
+        "value": {"carrier": {"type": name, "fields": _V1_EXAMPLES[name]}},
+    }
+    restored = decode_native(wire)
+
+    assert type(restored) is NATIVE_CARRIERS[name]
+    assert encode_native(restored) == wire
+
+
+def test_media_v1_detection_fixture_includes_native_envelope():
+    wire = {
+        "__workflows_v2_media__": 1,
+        "kind": "object_detection_prediction",
+        "value": {
+            "__workflows_v2_native__": 1,
+            "value": {"carrier": {"type": "Detections", "fields": _EMPTY_BOXES}},
+        },
+    }
+    restored = MEDIA_WILDCARD_KIND.to_payload(wire)
+    assert isinstance(restored, Detections)
+    assert MEDIA_WILDCARD_KIND.to_serialized(restored) == wire

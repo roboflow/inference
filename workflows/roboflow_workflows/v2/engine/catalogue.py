@@ -43,6 +43,7 @@ generic built-in codec are rejected.
 """
 
 import importlib
+from difflib import get_close_matches
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Dict, Iterable, Mapping, Optional, Tuple, Union
@@ -392,6 +393,14 @@ class Catalogue:
 
         return self._entries[canonical]
 
+    def block_type_hint(self, identity: str) -> str:
+        """Suggest a bounded set of known identities for an unknown block."""
+        matches = get_close_matches(identity, sorted(self._identities), n=3)
+        if matches:
+            return f"closest known types: {matches}"
+
+        return f"no close match among {len(self._identities)} known types"
+
     def entry(self, identity: str) -> CatalogueEntry:
         """Look up a block by canonical type or alias.
 
@@ -407,7 +416,7 @@ class Catalogue:
         found = self.find(identity)
         if found is None:
             raise CatalogueError(
-                f"Unknown block type {identity!r}; known types: {sorted(self._identities)}"
+                f"Unknown block type {identity!r}; {self.block_type_hint(identity)}"
             )
 
         return found

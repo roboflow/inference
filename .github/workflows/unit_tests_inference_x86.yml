@@ -86,6 +86,9 @@ jobs:
         timeout-minutes: 30
         # The CPU dependency profile does not install SAM3/SAM3D extras.
         run: python -m pytest -n auto --dist loadfile -m "not sam3_extras" tests/inference/unit_tests tests/unit/core/cache/test_air_gapped.py
+      - name: Development profiling tests
+        timeout-minutes: 5
+        run: python -m pytest tests/development/profiling
       - name: 🧪 Stream Pipeline Benchmark Harness Tests
         if: github.event_name == 'workflow_dispatch' && inputs.run_stream_benchmark_checks
         timeout-minutes: 10

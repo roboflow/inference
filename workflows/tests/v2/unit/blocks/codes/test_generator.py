@@ -133,3 +133,12 @@ def test_qr_color_reads_short_hex_like_v1() -> None:
 
     # then
     assert color == (0, 255, 0)
+
+
+def test_cached_code_returns_independent_pixels():
+    block = QRCodeGeneratorBlock()
+    first = block.run(text="cached", **DEFAULTS)["qr_code"]
+    first.tensor_image.zero_()
+    second = block.run(text="cached", **DEFAULTS)["qr_code"]
+    assert block._draw.cache_info().hits == 1
+    assert _decode(second) == "cached"

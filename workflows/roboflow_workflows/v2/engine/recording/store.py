@@ -919,8 +919,10 @@ class RecordedGroup:
         recording_directory: Path,
         counts: Mapping[str, Optional[int]],
         codecs: CodecRegistry,
+        recorded_keys: Optional[Tuple[str, ...]] = None,
     ):
         self._schema = schema
+        self._recorded_keys = recorded_keys or schema.keys
         self._directory = directory
         self._recording_directory = recording_directory
         self._counts = counts
@@ -941,6 +943,20 @@ class RecordedGroup:
 
     def __len__(self) -> int:
         return self._counts["chunks"]
+
+    def select(self, expected: RecordedGroupSchema) -> "RecordedGroup":
+        """Read only the requested entries, preserving the reader's field order."""
+        self.schema.require_compatible(expected)
+        selected = RecordedGroup(
+            schema=expected,
+            directory=self._directory,
+            recording_directory=self._recording_directory,
+            counts=self._counts,
+            codecs=self._codecs,
+            recorded_keys=self._recorded_keys,
+        )
+
+        return selected
 
     def iter_chunks(self) -> Iterator[RecordedChunk]:
         """Iterate the chunks in recording order.
@@ -1011,18 +1027,19 @@ class RecordedGroup:
         statuses = record["statuses"]
         if (
             type(statuses) is not dict
-            or list(statuses) != list(self._schema.keys)
+            or list(statuses) != list(self._recorded_keys)
             or not all(status in ENTRY_STATUSES for status in statuses.values())
         ):
             raise self._corrupt("record statuses do not match the schema", index)
 
         entries = record["entries"]
-        complete = [key for key in self._schema.keys if statuses[key] == "complete"]
-        if type(entries) is not dict or sorted(entries) != sorted(complete):
+        recorded = {key for key, status in statuses.items() if status == "complete"}
+        if type(entries) is not dict or set(entries) != recorded:
             raise self._corrupt("record entries do not match their statuses", index)
 
         values = {}
         metadata = {}
+        complete = [key for key in self._schema.keys if key in recorded]
         for key in complete:
             location = f"{self._schema.name}[{index}].{key}"
             decoder = self._codecs.decoder(blobs, location=location)
@@ -1051,6 +1068,7 @@ class RecordedGroup:
             metadata[key] = entry_metadata
 
         try:
+            paths = _filtered_paths(record["filtered_paths"], keys=self._recorded_keys)
             chunk = RecordedChunk(
                 group=self._schema.name,
                 index=index,
@@ -1059,9 +1077,11 @@ class RecordedGroup:
                     RecordedPulse.from_json(cause)
                     for cause in _list(record["causes"], what="causes")
                 ),
-                statuses=MappingProxyType(dict(statuses)),
+                statuses=MappingProxyType(
+                    {key: statuses[key] for key in self._schema.keys}
+                ),
                 filtered_paths=MappingProxyType(
-                    _filtered_paths(record["filtered_paths"], keys=self._schema.keys)
+                    {key: paths[key] for key in self._schema.keys}
                 ),
                 values=MappingProxyType(values),
                 layouts=MappingProxyType({key: self._layouts[key] for key in complete}),

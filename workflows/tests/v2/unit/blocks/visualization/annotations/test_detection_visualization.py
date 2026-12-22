@@ -675,3 +675,65 @@ def test_one_instance_draws_images_with_different_row_counts(
             **SMALL_TEXT,
         )
         assert torch.equal(drawn.tensor_image, expected.tensor_image)
+
+
+@pytest.mark.parametrize("implementation", IMPLEMENTATIONS)
+def test_fused_run_copies_the_image_and_reads_rows_once(
+    implementation: type, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from roboflow_workflows.v2.blocks.visualization.annotations.detection_visualization import (
+        v1 as module,
+    )
+
+    calls = {"canvas_of": 0, "read_rows": 0}
+
+    def counted(name: str, function: Any) -> Any:
+        def wrapper(*args: Any, **kwargs: Any) -> Any:
+            calls[name] += 1
+            result = function(*args, **kwargs)
+
+            return result
+
+        return wrapper
+
+    monkeypatch.setattr(module, "canvas_of", counted("canvas_of", module.canvas_of))
+    monkeypatch.setattr(module, "read_rows", counted("read_rows", module.read_rows))
+    image = image_of(scene())
+
+    _assert_matches_chain(
+        implementation,
+        image=image,
+        predictions=detections(image, OBJECTS),
+        **SMALL_TEXT,
+    )
+
+    assert calls == {"canvas_of": 1, "read_rows": 1}
+
+
+@pytest.mark.parametrize("implementation", IMPLEMENTATIONS)
+def test_grayscale_image_is_drawn_like_its_rgb_expansion(
+    implementation: type,
+) -> None:
+    rgb = image_of(scene())
+    gray = rgb.with_pixels(rgb.tensor_image[:1].clone())
+    expanded = gray.with_pixels(gray.tensor_image.expand(3, -1, -1).contiguous())
+    gray_before = gray.tensor_image.clone()
+
+    drawn = _run_with(
+        implementation,
+        DetectionVisualizationBlock,
+        image=gray,
+        predictions=detections(gray, OBJECTS),
+        **SMALL_TEXT,
+    )
+    expected = _run_with(
+        implementation,
+        DetectionVisualizationBlock,
+        image=expanded,
+        predictions=detections(expanded, OBJECTS),
+        **SMALL_TEXT,
+    )
+
+    assert drawn.channels == 3
+    assert torch.equal(drawn.tensor_image, expected.tensor_image)
+    assert torch.equal(gray.tensor_image, gray_before)

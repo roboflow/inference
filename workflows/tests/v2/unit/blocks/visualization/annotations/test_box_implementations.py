@@ -127,3 +127,56 @@ def test_fast_rounded_box_preserves_visible_arc_when_straight_edges_are_off_scre
     assert expected.tensor_image.count_nonzero() > 0
     assert torch.equal(actual.tensor_image, expected.tensor_image)
     assert image.tensor_image.count_nonzero() == 0
+
+
+def _painted(image):
+    painted = image.tensor_image.amax(dim=0) > 0
+
+    return painted
+
+
+@pytest.mark.parametrize("thickness", [1, 2, 3, 5])
+def test_fast_square_boxes_stay_within_documented_bound_of_accurate(thickness):
+    # Independent of gpu_draw_boxes: the bound is stated against the accurate
+    # (OpenCV) pixels, see FastBoundingBoxes.
+    image = image_of(np.zeros((96, 128, 3), dtype=np.uint8))
+    found = detections(
+        image,
+        (
+            (5, 6, 40, 50, 0, 0.9),
+            (30, 20, 100, 80, 0, 0.8),
+            (-10, 60, 20, 110, 0, 0.7),
+            (90, 2, 140, 30, 0, 0.6),
+        ),
+    )
+    style = dict(thickness=thickness, color_palette="CUSTOM", custom_colors=["#ff0000"])
+
+    accurate = _painted(_run(AccurateBoundingBoxes, image, found, **style))
+    fast = _painted(_run(FastBoundingBoxes, image, found, **style))
+    near_accurate = (
+        torch.nn.functional.max_pool2d(
+            accurate[None, None].float(), kernel_size=3, stride=1, padding=1
+        )[0, 0]
+        > 0
+    )
+    covered = (fast & accurate).sum().item() / accurate.sum().item()
+
+    assert accurate.any()
+    assert not (fast & ~near_accurate).any()
+    assert covered >= 0.6
+
+
+@pytest.mark.parametrize("implementation", [AccurateBoundingBoxes, FastBoundingBoxes])
+def test_grayscale_image_is_expanded_to_rgb_before_drawing(implementation):
+    gray_pixels = scene()[..., :1]
+    rgb = image_of(np.repeat(gray_pixels, 3, axis=-1))
+    gray = rgb.with_pixels(rgb.tensor_image[:1].clone())
+    found = detections(gray)
+
+    drawn = _run(implementation, gray, found)
+    expected = _run(implementation, rgb, detections(rgb))
+
+    assert gray.channels == 1
+    assert drawn.channels == 3
+    assert torch.equal(drawn.tensor_image, expected.tensor_image)
+    assert drawn.image_id == gray.image_id

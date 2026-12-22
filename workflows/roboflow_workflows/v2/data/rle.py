@@ -10,6 +10,7 @@ helper. ``decode_rle_masks`` validates and decodes on the host into one
 ``(rows, H, W)`` bool NumPy array; nothing is copied to an accelerator.
 """
 
+from functools import lru_cache
 from typing import Optional, Sequence, Tuple, Union
 
 import numpy as np
@@ -127,17 +128,37 @@ def check_rle_counts(
             f"RLE row {row}: counts must be bytes or str, got {type(counts).__name__}"
         )
 
+    # Never cache by carrier or list identity. The caller can replace a row
+    # or its grid after a successful check. Only immutable count strings are
+    # eligible, with a 4 MiB upper bound on the retained count bytes.
+    extent = (
+        _cached_extent if type(counts) is bytes and len(counts) <= 16384 else _extent
+    )
+    try:
+        covered = extent(counts)
+    except ContractError as error:
+        raise ContractError(f"RLE row {row}: {error}") from error
+
+    height, width = size_hw
+    if covered != height * width:
+        raise ContractError(
+            f"RLE row {row}: counts cover {covered} pixels; image_size "
+            f"{(height, width)} needs {height * width}"
+        )
+
+
+def _extent(counts: bytes) -> int:
     runs = []
     position = 0
     while position < len(counts):
         value, shift, more = 0, 0, True
         while more:
             if position >= len(counts):
-                raise ContractError(f"RLE row {row}: counts end inside a run length")
+                raise ContractError("counts end inside a run length")
             code = counts[position] - 48
             if not 0 <= code < 64:
                 raise ContractError(
-                    f"RLE row {row}: byte {counts[position]!r} at {position} is not "
+                    f"byte {counts[position]!r} at {position} is not "
                     "a compressed COCO count"
                 )
             value |= (code & 0x1F) << shift
@@ -149,15 +170,13 @@ def check_rle_counts(
         if len(runs) > 2:
             value += runs[-2]
         if value < 0:
-            raise ContractError(f"RLE row {row}: negative run length {value}")
+            raise ContractError(f"negative run length {value}")
         runs.append(value)
 
-    height, width = size_hw
-    if sum(runs) != height * width:
-        raise ContractError(
-            f"RLE row {row}: counts cover {sum(runs)} pixels; image_size "
-            f"{(height, width)} needs {height * width}"
-        )
+    return sum(runs)
+
+
+_cached_extent = lru_cache(maxsize=256)(_extent)
 
 
 __all__ = ["check_rle_counts", "check_rle_masks", "decode_rle_masks"]

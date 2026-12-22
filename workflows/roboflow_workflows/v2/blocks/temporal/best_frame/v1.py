@@ -40,6 +40,7 @@ class BestFrameBlock(Block):
     """
 
     type = "roboflow_core/best_frame@v1"
+    prunable = True
     workload = work.FRAME_SELECTION
     outputs = {
         "frame": Output(

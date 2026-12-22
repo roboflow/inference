@@ -88,7 +88,12 @@ class DatasetUploadRequest:
     metadata: Optional[Dict[str, Any]]
 
 class DatasetUploadPort(Protocol):
-    """One host operation owns shared reservation, upload and conditional refund."""
+    """One host operation owns shared reservation, upload and conditional refund.
+
+    Ports setting borrow_inline=True must consume image and prediction
+    synchronously without retaining or modifying either. Background delivery
+    always receives detached snapshots.
+    """
 
     def upload(
         self, request: DatasetUploadRequest, *, api_key: Secret
@@ -96,7 +101,7 @@ class DatasetUploadPort(Protocol):
         """Upload one image using the caller-owned quota cache.
 
         Args:
-            request: Detached image, predictions and collection policy.
+            request: Image, predictions and collection policy.
             api_key: Unrevealed credential.
 
         Returns:
@@ -132,7 +137,6 @@ class DatasetUploadBlock(Block):
 
     type = "roboflow_core/roboflow_dataset_upload@v2"
     workload = work.IMAGE_REQUEST
-    aliases = ("RoboflowDatasetUpload",)
     metadata = {
         "name": "Roboflow Dataset Upload",
         "port_of": "roboflow_core/roboflow_dataset_upload@v2",
@@ -282,7 +286,7 @@ class DatasetUploadBlock(Block):
         image_name: Any,
         metadata: Any
     ) -> List[Dict[str, Any]]:
-        """Sample rows and deliver detached registration callbacks.
+        """Sample rows and detach data before deferred delivery.
 
         Args:
             images: Engine image batch.
@@ -341,6 +345,10 @@ class DatasetUploadBlock(Block):
         if count and isinstance(self._port, _OfflineDatasetUploadPort):
             raise PlatformUnavailableError(_OFFLINE_MESSAGE)
 
+        borrow = (
+            (not fire_and_forget or self._effects is None)
+            and getattr(self._port, "borrow_inline", False) is True
+        )
         results = []
         for index, image in enumerate(images):
             if random.random() >= data_percentage / 100:
@@ -352,13 +360,10 @@ class DatasetUploadBlock(Block):
                 )
                 continue
 
+            prediction = prediction_rows[index] if persist_predictions else None
             request = DatasetUploadRequest(
-                image=image.copy(),
-                prediction=(
-                    copy.deepcopy(prediction_rows[index])
-                    if persist_predictions
-                    else None
-                ),
+                image=image if borrow else image.copy(device="cpu"),
+                prediction=prediction if borrow else copy.deepcopy(prediction),
                 target_project=target_project,
                 usage_quota_name=usage_quota_name,
                 minutely_usage_limit=minutely_usage_limit,

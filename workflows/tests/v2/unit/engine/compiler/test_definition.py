@@ -233,10 +233,10 @@ def test_malformed_definitions_fail_with_the_offending_part(
 
 def test_unknown_block_type_names_the_step_and_known_types() -> None:
     with pytest.raises(UnknownBlockError) as info:
-        compile_workflow(workflow([step("missing", "m")]), catalogue=CATALOGUE)
+        compile_workflow(workflow([step("scal", "m")]), catalogue=CATALOGUE)
 
     assert info.value.step_path == ("m",)
-    assert "'test/missing@v1'" in str(info.value)
+    assert "'test/scal@v1'" in str(info.value)
     assert "test/scale@v1" in str(info.value)
 
 
@@ -424,3 +424,63 @@ def test_unhashable_types_are_compile_errors(section, value):
     definition = {"version": "2.0", section: [{"name": "item", "type": value}]}
     with pytest.raises(WorkflowCompileError, match="type"):
         compile_workflow(definition, catalogue=CATALOGUE)
+
+
+def test_video_metadata_input_points_to_image_metadata():
+    with pytest.raises(WorkflowCompileError, match="ImageData.video_metadata"):
+        compile_workflow(
+            workflow([], inputs=[{"type": "WorkflowVideoMetadata", "name": "meta"}]),
+            catalogue=CATALOGUE,
+        )
+
+
+def test_fixed_image_accepts_matching_v1_defaults():
+    image = {
+        "type": "WorkflowImage",
+        "name": "x",
+        "kind": ["image"],
+        "dimensionality": 1,
+    }
+    plan = compile_workflow(workflow([], inputs=[image]), catalogue=_with_image_kind())
+    assert plan.inputs["x"].kinds == ("image",)
+
+
+@pytest.mark.parametrize("value", ["bogus", None, {}, 1])
+def test_bad_coordinate_option_fails_even_for_parameters(value):
+    definition = workflow([], {"x": "$inputs.x"}, inputs=[parameter("x")])
+    definition["outputs"][0]["coordinates_system"] = value
+    with pytest.raises(WorkflowCompileError, match="coordinates_system"):
+        compile_workflow(definition, catalogue=CATALOGUE)
+
+
+def test_malformed_operator_selector_hint_includes_the_operator_grammar():
+    with pytest.raises(SelectorError, match=r"\$operators\.<operator>\.<output>"):
+        compile_workflow(
+            workflow([step("echo", "e", value="$operators.clip")]),
+            catalogue=CATALOGUE,
+        )
+
+
+def test_bad_parameters_report_all_steps_and_keep_first_location():
+    graph = workflow(
+        [
+            step("scale", name, value="$inputs.values", factor=-1)
+            for name in ("left", "right")
+        ]
+    )
+    with pytest.raises(ParamsValidationError) as error:
+        compile_workflow(graph, catalogue=CATALOGUE)
+    assert error.value.step_path == ("left",)
+    assert error.value.field_path == ("factor",)
+    assert "$steps.left" in str(error.value)
+    assert "$steps.right" in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "target", ["$steps.a//b", "$steps.a.", "$steps.a/", "$steps.a\n"]
+)
+def test_scoped_step_targets_require_whole_segments(target):
+    graph = workflow([])
+    graph["execution"] = {"step_quality": {target: "fast"}}
+    with pytest.raises(WorkflowCompileError, match="step selectors"):
+        compile_workflow(graph, catalogue=CATALOGUE)

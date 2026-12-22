@@ -331,6 +331,15 @@ def test_inputs_of_one_upstream_pulse_are_ingested_before_deciding() -> None:
     assert emitted[0].causes == (key("both", 0),)
 
 
+@pytest.mark.parametrize("timestamp", [50, 40])
+def test_strict_alignment_reports_late_values(timestamp):
+    operator = aligner(late="fail")
+    operator.push([arrive("b", sample("b0", 50), 0)])
+    with pytest.raises(OperatorError, match="input 'b'.*non-increasing timestamp"):
+        operator.push([arrive("b", sample("late", timestamp), 1)])
+    assert operator.counters.late == 1
+
+
 def test_late_values_are_counted_and_discarded() -> None:
     operator = aligner(tolerance_ms=0)
 
@@ -768,6 +777,26 @@ def test_contradictory_parent_identity_fails_but_changing_metadata_does_not() ->
         match=r"position \[0\] is 'left' \(camera\) in pulse cam#2 but 'right'",
     ):
         operator.push(row(3, frames=_camera_batch(["right", "left"])))
+
+
+def test_sliding_windows_reuse_time_indices_but_not_payloads():
+    operator = windowed({"x": EntryLayout()}, size=2, step=1)
+    operator.push(row(0, x=sample("a", 0)))
+    first = operator.push(row(1, x=sample("b", 1)))[0].ports["x"]
+    second = operator.push(row(2, x=sample("c", 2)))[0].ports["x"]
+    assert first.children[()] is second.children[()]
+    assert first.values == {(0,): "a", (1,): "b"}
+    assert second.values == {(0,): "b", (1,): "c"}
+
+
+def test_sliding_pulse_window_forgets_only_identities_that_have_left():
+    operator = windowed({"frames": EntryLayout((N,))}, size=2, step=1)
+    operator.push(row(0, frames=_camera_batch(["left"])))
+    operator.push(row(1, frames=_camera_batch([None])))
+    operator.push(row(2, frames=_camera_batch(["right"])))
+    operator.push(row(3, frames=_camera_batch(["right"])))
+    with pytest.raises(OperatorError, match="'right' .* but 'left'"):
+        operator.push(row(4, frames=_camera_batch(["left"])))
 
 
 def test_unknown_identity_does_not_erase_a_known_one() -> None:

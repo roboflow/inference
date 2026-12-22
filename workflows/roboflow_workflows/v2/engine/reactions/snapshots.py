@@ -213,9 +213,9 @@ def _copy(value: Any, *, copies: "_Copies", where: str) -> Any:
             parent_index=value.parent_index,
         )
         return copied
-    if isinstance(value, list):
+    if type(value) is list:
         return [_snapshot(item, copies=copies, where=where) for item in value]
-    if isinstance(value, dict):
+    if type(value) is dict:
         return {
             key: _snapshot(item, copies=copies, where=where)
             for key, item in value.items()

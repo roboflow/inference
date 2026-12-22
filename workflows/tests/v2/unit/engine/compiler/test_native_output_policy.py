@@ -190,9 +190,9 @@ def _fail_conversion(value, options):
     raise ValueError("deliberate output failure")
 
 
-def _failing_kind(hook):
+def _failing_kind(hook, *, accepts=True):
     hooks = {hook: _fail_serialization if hook == "serialize" else _fail_conversion}
-    kind = Kind(name="failing", validate=lambda value: True, **hooks)
+    kind = Kind(name="failing", validate=lambda value: accepts, **hooks)
 
     return kind
 
@@ -215,7 +215,7 @@ def test_hook_free_union_alternative_must_validate_the_payload(hook):
     "fallback", [BOOLEAN_KIND, WILDCARD_KIND], ids=["validated", "neutral"]
 )
 def test_valid_or_unvalidated_neutral_fallback_keeps_payload(hook, fallback):
-    source = _source((_failing_kind(hook), fallback), payload=True)
+    source = _source((_failing_kind(hook, accepts=False), fallback), payload=True)
     _, plan = _plan(source)
 
     rows = plan.create_session().run({}).rows(serialize=hook == "serialize")
@@ -244,9 +244,18 @@ def test_first_successful_hook_precedes_hook_free_fallback(hook):
 @pytest.mark.parametrize("hook", ["serialize", "convert_output"])
 def test_rejected_hook_free_member_does_not_prevent_a_later_valid_fallback(hook):
     string = Kind(name="only-string", validate=lambda value: isinstance(value, str))
-    source = _source((_failing_kind(hook), string, BOOLEAN_KIND), payload=True)
+    source = _source(
+        (_failing_kind(hook, accepts=False), string, BOOLEAN_KIND), payload=True
+    )
     _, plan = _plan(source)
 
     rows = plan.create_session().run({}).rows(serialize=hook == "serialize")
 
     assert rows == [{"value0": True}]
+
+
+def test_failed_conversion_of_accepted_kind_does_not_fall_back_to_raw_payload():
+    source = _source((_failing_kind("convert_output"), WILDCARD_KIND), payload=True)
+    _, plan = _plan(source)
+    with pytest.raises(WorkflowExecutionError, match="deliberate output failure"):
+        plan.create_session().run({}).rows()

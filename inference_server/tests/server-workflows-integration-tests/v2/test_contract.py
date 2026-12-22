@@ -7,6 +7,7 @@ from scenarios import (
     assert_breed,
     assert_detections,
     assert_rendered,
+    decode_image,
     fixture_image,
     request_workflow,
 )
@@ -154,6 +155,10 @@ def test_parity_pose():
     for left, right in zip(legacy, native, strict=True):
         assert left.keys() == right.keys()
         _compare_boxes(left["pose"], right["pose"])
+        difference = cv2.absdiff(
+            decode_image(left["rendered"]), decode_image(right["rendered"])
+        )
+        assert difference.mean() < 5
 
 
 def test_parity_classification():
@@ -195,6 +200,7 @@ def test_parity_classification():
                 "type": "roboflow_core/roboflow_classification_model@v3",
                 "image": "$inputs.image",
                 "model_id": "dog-breed-xpaq6/1",
+                "confidence": 0.0,
             }
         ],
         "outputs": [
@@ -479,3 +485,14 @@ def _compare_boxes(left, right):
             assert old["rle_mask"] == new["rle_mask"]
         if "keypoints" in old:
             assert len(old["keypoints"]) == len(new["keypoints"])
+
+            for left_point, right_point in zip(
+                old["keypoints"], new["keypoints"], strict=True
+            ):
+                assert left_point["class_id"] == right_point["class_id"]
+                assert left_point["class"] == right_point["class"]
+                for axis in ("x", "y"):
+                    assert right_point[axis] == pytest.approx(left_point[axis], abs=1.0)
+                assert right_point["confidence"] == pytest.approx(
+                    left_point["confidence"], abs=0.01
+                )

@@ -4,6 +4,10 @@ Canonical type: ``roboflow_core/visual_search_classifier@v1``.
 """
 
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
+
+from roboflow_workflows.v2.engine.errors import InvocationBatchError
 from typing import Annotated, Any, Dict, List, Optional, Union
 from pydantic import Field
 from roboflow_workflows.v2.blocks import workload as work
@@ -44,98 +48,13 @@ from roboflow_workflows.v2.engine.declaration import (
 )
 
 
-class VisualSearchClassifierBlock(Block):
-    """Classify an image with the annotation of the nearest project image.
+from roboflow_workflows.v2.engine.implementations import Implementation
 
-    A single-label annotation gives a ``ClassificationPrediction``; several
-    labels give a ``MultiLabelClassificationPrediction``. Confidence is the
-    best candidate's ``score`` divided by 2, clipped to ``[0, 1]``, and 0.0
-    without a usable score.
 
-    Resources:
-        visual_search_port: Host adapter for the workspace lookup and search;
-            the default refuses with ``PlatformUnavailableError``.
-        api_key: Roboflow API key, a ``str`` or a ``Secret``. Only the port
-            reveals it.
-    """
+class VisualSearchClassifier(Implementation):
+    """Run project searches with bounded parallelism for capable ports."""
 
-    type = "roboflow_core/visual_search_classifier@v1"
-    workload = work.IMAGE_REQUEST
-    metadata = {
-        "name": "Roboflow Visual Search Classifier",
-        "port_of": "roboflow_core/visual_search_classifier@v1",
-        "section": "model",
-        "requires_rf_key": True,
-    }
-    outputs = {
-        "candidate_found": Output(
-            BOOLEAN_KIND, description="Whether the search returned any candidate."
-        ),
-        "best_candidate": Output(
-            DICTIONARY_KIND, description="Nearest candidate; {} when none."
-        ),
-        "candidates": Output(
-            LIST_OF_VALUES_KIND, description="Candidates, nearest first; [] when none."
-        ),
-        "best_candidate_image": Output(
-            IMAGE_KIND,
-            description=(
-                "Nearest candidate's image, downloaded when demanded; None without "
-                "a candidate or image_url."
-            ),
-        ),
-        "error_status": Output(
-            BOOLEAN_KIND, description="True when the search or its result failed."
-        ),
-        "message": Output(STRING_KIND, description="Human-readable outcome."),
-        "predictions": Output(
-            CLASSIFICATION_PREDICTION_KIND,
-            source="image",
-            description="Classification from the nearest candidate; None without one.",
-        ),
-        "inference_id": Output(
-            STRING_KIND, source="image", description="Fresh id of this result."
-        ),
-        "class_found": Output(
-            BOOLEAN_KIND,
-            description="Whether the nearest candidate carried a classification.",
-        ),
-        "visual_search_score": Output(
-            FLOAT_KIND,
-            description="The nearest candidate's finite score; None without one.",
-        ),
-    }
-
-    class Params(BlockParams):
-        image: Ref(IMAGE_KIND) = Field(
-            description="Query image.",
-            examples=["$inputs.image", "$steps.crop.crops"],
-        )
-        target_project: str | Ref(STRING_KIND) = Field(
-            description="Roboflow project URL slug to search.",
-            examples=["reference-images", "$inputs.target_project"],
-        )
-        top_k: Annotated[int, Field(ge=1, le=50)] | Ref(INTEGER_KIND) = Field(
-            default=1,
-            description="Number of candidates to request, 1 to 50.",
-            examples=[1, 5, "$inputs.top_k"],
-        )
-        workspace: Optional[str] | Ref(STRING_KIND) = Field(
-            default=None,
-            description=(
-                "Workspace URL slug that owns the project; None resolves it "
-                "from the API key."
-            ),
-            examples=["my-workspace", "$inputs.workspace"],
-        )
-        max_image_size: Annotated[int, Field(ge=1)] | Ref(INTEGER_KIND) = Field(
-            default=224,
-            description=(
-                "Longest query side in pixels; larger images are downscaled "
-                "keeping their aspect ratio before the search."
-            ),
-            examples=[224, 640, "$inputs.max_image_size"],
-        )
+    name = "default"
 
     def __init__(
         self,
@@ -146,19 +65,51 @@ class VisualSearchClassifierBlock(Block):
         self._port = visual_search_port
         self._api_key = api_key
 
-    @classmethod
-    def discover_dependent_resources(
-        cls, params: BlockParams
-    ) -> List[DependentResource]:
-        """Report the searched project."""
-        resources = [
-            DependentResource(
-                resource_type="roboflow_platform_project",
-                identifier=params.target_project,
-            )
-        ]
+    def run_many(self, *, invocations):
+        """Classify independent CPU queries concurrently on thread-safe ports.
 
-        return resources
+        Args:
+            invocations: Ordered keyword mappings for individual queries.
+
+        Returns:
+            One classification per query, in input order.
+
+        Raises:
+            InvocationBatchError: Identifies the first failed input in order.
+        """
+        workers = min(8, len(invocations))
+        if (
+            workers < 2
+            or getattr(self._port, "concurrent_search", False) is not True
+            or any(
+                row["image"].tensor_image.device.type != "cpu" for row in invocations
+            )
+        ):
+            results = []
+            for position, row in enumerate(invocations):
+                try:
+                    results.append(self.run(**row))
+                except Exception as error:
+                    raise InvocationBatchError(position) from error
+            return results
+
+        # Bound outstanding work as well as threads. Each worker inherits
+        # the caller's execution context, including requested outputs.
+        results = []
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for start in range(0, len(invocations), workers):
+                pending = [
+                    pool.submit(copy_context().run, self.run, **row)
+                    for row in invocations[start : start + workers]
+                ]
+                for position, future in enumerate(pending, start=start):
+                    try:
+                        results.append(future.result())
+                    except Exception as error:
+                        for other in pending:
+                            other.cancel()
+                        raise InvocationBatchError(position) from error
+        return results
 
     def run(
         self,
@@ -286,3 +237,113 @@ class VisualSearchClassifierBlock(Block):
         }
 
         return result
+
+
+class VisualSearchClassifierBlock(Block):
+    """Classify an image with the annotation of the nearest project image.
+
+    A single-label annotation gives a ``ClassificationPrediction``; several
+    labels give a ``MultiLabelClassificationPrediction``. Confidence is the
+    best candidate's ``score`` divided by 2, clipped to ``[0, 1]``, and 0.0
+    without a usable score.
+
+    Resources:
+        visual_search_port: Host adapter for the workspace lookup and search;
+            the default refuses with ``PlatformUnavailableError``.
+        api_key: Roboflow API key, a ``str`` or a ``Secret``. Only the port
+            reveals it.
+    """
+
+    type = "roboflow_core/visual_search_classifier@v1"
+    implementations = (VisualSearchClassifier,)
+    prunable = True
+    workload = work.IMAGE_REQUEST
+    metadata = {
+        "name": "Roboflow Visual Search Classifier",
+        "port_of": "roboflow_core/visual_search_classifier@v1",
+        "section": "model",
+        "requires_rf_key": True,
+    }
+    outputs = {
+        "candidate_found": Output(
+            BOOLEAN_KIND, description="Whether the search returned any candidate."
+        ),
+        "best_candidate": Output(
+            DICTIONARY_KIND, description="Nearest candidate; {} when none."
+        ),
+        "candidates": Output(
+            LIST_OF_VALUES_KIND, description="Candidates, nearest first; [] when none."
+        ),
+        "best_candidate_image": Output(
+            IMAGE_KIND,
+            description=(
+                "Nearest candidate's image, downloaded when demanded; None without "
+                "a candidate or image_url."
+            ),
+        ),
+        "error_status": Output(
+            BOOLEAN_KIND, description="True when the search or its result failed."
+        ),
+        "message": Output(STRING_KIND, description="Human-readable outcome."),
+        "predictions": Output(
+            CLASSIFICATION_PREDICTION_KIND,
+            source="image",
+            description="Classification from the nearest candidate; None without one.",
+        ),
+        "inference_id": Output(
+            STRING_KIND, source="image", description="Fresh id of this result."
+        ),
+        "class_found": Output(
+            BOOLEAN_KIND,
+            description="Whether the nearest candidate carried a classification.",
+        ),
+        "visual_search_score": Output(
+            FLOAT_KIND,
+            description="The nearest candidate's finite score; None without one.",
+        ),
+    }
+
+    class Params(BlockParams):
+        image: Ref(IMAGE_KIND) = Field(
+            description="Query image.",
+            examples=["$inputs.image", "$steps.crop.crops"],
+        )
+        target_project: str | Ref(STRING_KIND) = Field(
+            description="Roboflow project URL slug to search.",
+            examples=["reference-images", "$inputs.target_project"],
+        )
+        top_k: Annotated[int, Field(ge=1, le=50)] | Ref(INTEGER_KIND) = Field(
+            default=1,
+            description="Number of candidates to request, 1 to 50.",
+            examples=[1, 5, "$inputs.top_k"],
+        )
+        workspace: Optional[str] | Ref(STRING_KIND) = Field(
+            default=None,
+            description=(
+                "Workspace URL slug that owns the project; None resolves it "
+                "from the API key."
+            ),
+            examples=["my-workspace", "$inputs.workspace"],
+        )
+        max_image_size: Annotated[int, Field(ge=1)] | Ref(INTEGER_KIND) = Field(
+            default=224,
+            description=(
+                "Longest query side in pixels; larger images are downscaled "
+                "keeping their aspect ratio before the search."
+            ),
+            examples=[224, 640, "$inputs.max_image_size"],
+        )
+
+    @classmethod
+    def discover_dependent_resources(
+        cls, params: BlockParams
+    ) -> List[DependentResource]:
+        """Report the searched project."""
+        resources = [
+            DependentResource(
+                resource_type="roboflow_platform_project",
+                identifier=params.target_project,
+            )
+        ]
+
+        return resources

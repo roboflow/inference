@@ -1137,6 +1137,10 @@ class GatewayModelsProvider:
         model = resolved_model_for(self._route_for(model_id))
         return model.model_dump(exclude_none=True)
 
+    def model_class_name(self, model_id: str) -> Optional[str]:
+        """Return the backend class selected for an authorized model."""
+        return self._route_for(model_id).model_class_name
+
     def task_type(self, model_id: str) -> str:
         """Resolve the model task used to assemble native workflow batches.
 

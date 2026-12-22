@@ -193,7 +193,7 @@ def format_predictions_for_model_monitoring(
             metadata = metadata or {}
             names = metadata.get("class_names") or {}
             threshold = metadata.get("classification_confidence_threshold")
-            confidence = predictions.confidence[index].detach().cpu()
+            confidence = predictions.confidence[index].detach().cpu().tolist()
             per_class = []
             for class_id in sorted(names):
                 score = float(confidence[class_id])
@@ -207,7 +207,7 @@ def format_predictions_for_model_monitoring(
         metadata = predictions.image_metadata or {}
         names = metadata.get("class_names") or {}
         threshold = metadata.get("classification_confidence_threshold")
-        confidence = predictions.confidence.detach().cpu()
+        confidence = predictions.confidence.detach().cpu().tolist()
         for class_id in sorted(names):
             score = float(confidence[class_id])
             if threshold is not None and score < threshold:
@@ -405,15 +405,15 @@ class ModelMonitoringInferenceAggregatorBlock(Block):
         if isinstance(self._port, _OfflineMonitoringPort):
             raise PlatformUnavailableError(UNAVAILABLE_MESSAGE)
 
-        with self._lock:
-            rows = format_predictions_for_model_monitoring(
-                predictions, model_id=model_id, inference_id=inference_id
-            )
-            # NaN breaks the ordering required for an associative maximum.
-            # Reject explicitly rather than silently changing V1 sort behavior.
-            if any(isnan(row["confidence"]) for row in rows):
-                raise ValueError("Model monitoring does not accept NaN confidence")
+        rows = format_predictions_for_model_monitoring(
+            predictions, model_id=model_id, inference_id=inference_id
+        )
+        # NaN breaks the ordering required for an associative maximum.
+        # Reject explicitly rather than silently changing V1 sort behavior.
+        if any(isnan(row["confidence"]) for row in rows):
+            raise ValueError("Model monitoring does not accept NaN confidence")
 
+        with self._lock:
             if predictions:
                 existing = self._predictions.get(model_id, {})
                 added = len({row["class_name"] for row in rows} - existing.keys())

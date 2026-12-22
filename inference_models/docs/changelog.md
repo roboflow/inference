@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Use `planned_frame_count` to check the frame budget of a single action
+  recognition interval before allocating sample indices.
+
+- RF-DETR TensorRT instance segmentation accepts a preprocessing selector and
+  hands readiness directly to the inference stream during composed inference.
+  Independent preprocessing still waits for completion by default.
+- Instance segmentation can return a compact grid on supported models. Check
+  `supported_mask_formats` before requesting `mask_format="grid"`. Keep the
+  grid geometry with its scores when converting back to image coordinates.
+- Instance segmentation NMS preserves ordered indices across tensor layouts.
+
 ### Changed
 
 - RF-DETR `triton-universal-v1` preprocessing accepts a batch whose images have

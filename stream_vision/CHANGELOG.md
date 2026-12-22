@@ -4,6 +4,8 @@ This is the canonical changelog for the `streamvision` package.
 
 ## Unreleased
 
+- Defer V2 tensor conversion until frame selection, bound preview buffering and pair watchdog timings by frame.
+
 - Let a pipeline host run active Workflows V2 sessions through the existing
   stream manager and serialize buffered results on consumption. Video sources
   accept optional host controls for camera creation and frame pacing.

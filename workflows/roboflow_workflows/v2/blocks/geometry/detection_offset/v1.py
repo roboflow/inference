@@ -13,7 +13,7 @@ metadata stay aligned with their rows, unchanged. Like V1, a row that has a
 ``detection_id`` gets a new one and keeps the old one as ``parent_id``.
 
 Keypoint predictions need their boxes: a ``(KeyPoints, None)`` tuple is a
-``ContractError`` (decision 018), unlike detections with zero rows, which pass
+``ContractError``, unlike detections with zero rows, which pass
 through unchanged.
 """
 

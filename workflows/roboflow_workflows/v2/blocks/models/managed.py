@@ -178,6 +178,14 @@ class ManagedModels:
         try:
             session = plan.create_session(resources=supplied, **session_options)
             with self._condition:
+                # Keep ownership of every live session, even when its caller
+                # drops the last reference. Release completed sessions as
+                # the host rotates through requests.
+                self._sessions = [
+                    previous
+                    for previous in self._sessions
+                    if getattr(previous, "closed", False) is not True
+                ]
                 self._sessions.append(session)
             return session
         finally:

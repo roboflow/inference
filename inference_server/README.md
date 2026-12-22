@@ -305,8 +305,18 @@ graph and cannot predict the number of model calls.
 
 ### Discover Workflows V2
 
-The HTTP API defaults to V1. Select engine `2.0` or `2.0.0` for discovery
-and use `"version": "2.0"` in the workflow itself.
+The HTTP API defaults to V1. Select engine `2.0` or `2.0.0` for discovery.
+Use `"version": "2.0"` in workflow definitions. The server also accepts
+`"2.0.0"` at the request boundary and normalizes it before compilation.
+
+When migrating a V1 graph, check each block version in the V2 catalogue.
+
+| V1 configuration | V2 migration |
+|---|---|
+| Single-label classification with `confidence_mode: "custom"` and `custom_confidence` | Use a numeric `confidence`. The default threshold is 0.5. |
+| Dynamic Crop v2 outputs `source_image` and `source_prediction` | The V2 catalogue offers Dynamic Crop v1 with `crops` and crop-relative `predictions`. Keep the original selectors for source data and check batch alignment. |
+| Pixel Color Count v2 on grayscale inputs | Pixel Color Count v1 requires three RGB channels. Convert the input before running it. |
+| Trackers on a source reporting no frame rate | The fallback is 30 fps. Set `frame_rate` explicitly when the source runs at a different rate. |
 
 ```bash
 url=http://localhost:9001/workflows

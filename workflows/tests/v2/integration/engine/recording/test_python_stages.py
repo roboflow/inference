@@ -209,10 +209,32 @@ def test_python_stage_misuse_fails_before_reading(tmp_path: Path) -> None:
         plan.retrospective.start(recording=tmp_path / "rec")
 
 
+def test_reader_projects_a_reordered_subset_without_exposing_other_entries(tmp_path):
+    recorded_plan(tmp_path, "all")
+    changed = python_definition("all")
+    outputs = changed["outputs"][0]["outputs"]
+    changed["outputs"][0]["outputs"] = outputs[1::-1]
+    expected = tuple(output["name"] for output in outputs[1::-1])
+    plan = compile_workflow(changed, catalogue=CATALOGUE)
+
+    def verify(group, results, parameters):
+        assert group.schema.keys == expected
+        for chunk in group:
+            assert tuple(chunk.statuses) == tuple(chunk.filtered_paths) == expected
+            assert set(chunk.values) <= set(expected)
+            assert set(chunk.layouts) == set(chunk.metadata) == set(chunk.values)
+
+    plan.retrospective.run_python(
+        verify,
+        recording=tmp_path / "rec",
+        root_inputs={"results_dir": str(tmp_path / "out")},
+    )
+
+
 def test_a_changed_schema_is_rejected_before_the_function_runs(tmp_path: Path) -> None:
     recorded_plan(tmp_path, "all")
     changed = python_definition("all")
-    changed["outputs"][0]["outputs"].pop()
+    changed["outputs"][0]["outputs"][-1]["name"] = "missing_empty"
     plan = compile_workflow(changed, catalogue=CATALOGUE)
     called = []
 

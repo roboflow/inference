@@ -1,7 +1,7 @@
 """Validation of step parameters against the class-owned ``Params`` model.
 
 The author writes one ``Params`` model. Two cached Pydantic subclasses of it,
-built with public Pydantic APIs, apply the parameter policy (decision 018):
+built with public Pydantic APIs, apply the parameter policy:
 
 * The *definition* model validates the step as written. At a selector
   position, a string that looks like a selector skips the position's payload
@@ -12,8 +12,11 @@ built with public Pydantic APIs, apply the parameter policy (decision 018):
   itself and is tried before any literal alternative, so a selected payload is
   never narrowed to a literal type or copied. Constraints shared by the whole
   position (outer ``Field`` metadata) and the author's field/model validators
-  then run on the resolved values. Fields without selectors are not
-  revalidated, so literal normalization is not replayed.
+  then run on the resolved values. Pydantic assignment invokes model
+  validators once per selected top-level field. Unconstrained selector
+  models with no validators need only the explicit kind checks. Fields
+  without selectors are not revalidated, so literal normalization is
+  not replayed.
 * Constraints written on the selector alternative itself
   (``Annotated[Ref(...), Field(ge=2)] | int``) are checked on each selected
   payload first. A payload violating them cannot fall through to a literal
@@ -53,6 +56,7 @@ from pydantic import (
 )
 from pydantic_core import PydanticCustomError
 from roboflow_workflows.v2.engine._selectors import (
+    DATA_SELECTOR_HINT,
     SELECTOR_PREFIXES,
     Arm,
     SelectorMarker,
@@ -96,6 +100,7 @@ class ParamsValidator:
             runtime=True,
             config=ConfigDict(frozen=False, validate_assignment=True),
         )
+        self._kind_checks_only = _kind_checks_only(params_model, selector_fields)
         self._position_adapters = _position_adapters(selector_fields)
         self._arm_adapters = _arm_adapters(selector_fields)
 
@@ -151,6 +156,9 @@ class ParamsValidator:
                 ) from error
             if self._arm_adapters:
                 self._check_arm(path, value)
+
+        if self._kind_checks_only:
+            return
 
         field_names = list(dict.fromkeys(path[0] for path, _ in selected))
         if not field_names:
@@ -342,6 +350,41 @@ def _subclass(
     return subclass
 
 
+def _kind_checks_only(model: type, fields: Mapping[str, Any]) -> bool:
+    """Identify models whose selector assignments would only repeat kind checks.
+
+    Keep full validation for containers, unions, constrained arms, custom
+    hooks and any unrecognized Pydantic decorator metadata.
+    """
+    decorators = getattr(model, "__pydantic_decorators__", None)
+    if any(
+        getattr(decorators, name, None) != {}
+        for name in (
+            "validators",
+            "root_validators",
+            "field_validators",
+            "model_validators",
+        )
+    ):
+        return False
+    if (
+        model.model_post_init is not BaseModel.model_post_init
+        or model.__setattr__ is not BaseModel.__setattr__
+        or any(
+            "__get_pydantic_core_schema__" in cls.__dict__
+            for cls in model.__mro__
+            if cls is not BaseModel
+        )
+    ):
+        return False
+    for info in fields.values():
+        arm = selector_arm(field_annotation(info))
+        if arm is None or arm.constraints or info.frozen:
+            return False
+
+    return True
+
+
 def _position_adapters(
     fields: Mapping[str, Any],
 ) -> Dict[Tuple[str, bool], TypeAdapter]:
@@ -459,11 +502,7 @@ def _definition_arm(arm: Arm) -> Any:
 
 
 def _selector_check(marker: SelectorMarker) -> Callable[[Any], Any]:
-    expected = (
-        "$steps.<step>"
-        if marker.role == "step"
-        else "$inputs.<name> or $steps.<step>.<output>"
-    )
+    expected = "$steps.<step>" if marker.role == "step" else DATA_SELECTOR_HINT
 
     def check(value: Any) -> Any:
         if not marker.matches(value):

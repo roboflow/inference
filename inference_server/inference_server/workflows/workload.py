@@ -191,7 +191,10 @@ def describe_workload(
     bindings the compiler needs to inline saved inner workflows, and the
     optional model metadata lookup.
     """
-    if configuration.ENABLE_WORKFLOWS_V2 and definition.get("version") == "2.0":
+    if configuration.ENABLE_WORKFLOWS_V2 and definition.get("version") in (
+        "2.0",
+        "2.0.0",
+    ):
         from inference_server.workflows import v2
         from inference_server.workflows.v2_workload import describe_plan
 

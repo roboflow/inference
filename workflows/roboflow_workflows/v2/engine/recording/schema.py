@@ -1,8 +1,8 @@
 """Data contract of a recording: groups, entries, kinds and layouts.
 
 A recording stores one ``RecordedGroupSchema`` per recorded output group. It is
-the compatibility contract between capture and replay: two schemas are
-compatible exactly when they are equal. The capture definition digest is
+the compatibility contract between capture and replay. A reader can
+select a subset of entries in any order. The capture definition digest is
 provenance and is not part of the schema.
 
 ::
@@ -127,8 +127,8 @@ class RecordedEntrySchema:
 class RecordedGroupSchema:
     """Recorded contract of one output group.
 
-    Equality is compatibility: names, entry keys, ports, kinds and axis
-    structure (id, kind, stationarity) must all match.
+    Group name and domain must match. Every requested entry must have the
+    recorded field, port, kinds and axis structure (id, kind, stationarity).
 
     Args:
         name: Output group name.
@@ -216,9 +216,6 @@ class RecordedGroupSchema:
         for key in other.keys:
             if key not in mine:
                 differences.append(f"entry {key!r}: expected but not recorded")
-        for key in self.keys:
-            if key not in theirs:
-                differences.append(f"entry {key!r}: recorded but not expected")
         for key in other.keys:
             if key not in mine:
                 continue
@@ -229,15 +226,11 @@ class RecordedGroupSchema:
                         f"{_describe(getattr(mine[key], label))}, expected "
                         f"{_describe(getattr(theirs[key], label))}"
                     )
-        if not differences and self.keys != other.keys:
-            differences.append(
-                f"entry order: recorded {list(self.keys)}, expected {list(other.keys)}"
-            )
 
         return differences
 
     def require_compatible(self, expected: "RecordedGroupSchema") -> None:
-        """Raise unless this recorded schema equals the expected one.
+        """Raise unless every requested entry is compatible, in any order.
 
         Args:
             expected: Schema the reader was compiled against.
@@ -245,10 +238,9 @@ class RecordedGroupSchema:
         Raises:
             RecordingSchemaError: Listing every field-level difference.
         """
-        if self == expected:
-            return
-
         differences = self.differences(expected)
+        if not differences:
+            return
         raise RecordingSchemaError(
             "recorded schema is incompatible: " + "; ".join(differences),
             group=self.name,

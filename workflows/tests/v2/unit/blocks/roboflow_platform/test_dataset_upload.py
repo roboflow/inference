@@ -61,6 +61,14 @@ class Port:
         return False, "Successfully registered image"
 
 
+def test_v1_short_name_does_not_silently_change_upload_defaults():
+    from roboflow_workflows.v2.blocks import create_catalogue
+
+    catalogue = create_catalogue()
+    assert catalogue.entry("roboflow_core/roboflow_dataset_upload@v2")
+    assert "RoboflowDatasetUpload" not in catalogue
+
+
 def test_row_order_scalar_batch_values_and_snapshots():
     port = Port()
     args = arguments(
@@ -235,3 +243,18 @@ def test_background_calls_port_after_admission_and_drains():
         assert result[0]["error_status"] is False
     assert len(port.calls) == 1
     assert effects.stats().completed == 1
+
+
+def test_inline_quota_port_can_borrow_without_copying():
+    args = arguments(predictions=Batch.of([{"row": 42}]))
+
+    class BorrowingPort:
+        borrow_inline = True
+
+        def upload(self, request, *, api_key):
+            assert request.image is args["images"][0]
+            assert request.prediction is args["predictions"][0]
+            return False, "quota exhausted"
+
+    block = DatasetUploadBlock(dataset_upload_port=BorrowingPort(), api_key="fixture")
+    assert block.run(**args)[0]["message"] == "quota exhausted"

@@ -107,6 +107,18 @@ class PlanBuilder:
             self._literal_casts(spec, params, bindings, at=at, step_name=name)
         )
 
+        # Selectors and literal casts share declaration and container order.
+        def binding_order(binding):
+            index = list(spec.fields).index(binding.field)
+            if not binding.position:
+                return index, -1
+            container = getattr(params, binding.field)
+            position = binding.position[0]
+            if isinstance(container, Mapping):
+                position = list(container).index(position)
+            return index, position
+
+        bindings.sort(key=binding_order)
         outputs = {}
         for output_name, output in spec.resolve_outputs(params).items():
             if output.transform == "expand":
@@ -218,7 +230,7 @@ class PlanBuilder:
                             at.append_axis(
                                 Axis(
                                     id=f"{step_name}/{name}/cast",
-                                    kind="dynamic_nesting",
+                                    kind="static_nesting",
                                 )
                             )
                             if group
@@ -252,7 +264,7 @@ class PlanBuilder:
         if role == "group" and not source_ids:
             mode = "constant_group"
             cast_layout = at.append_axis(
-                Axis(id=f"{step_name}/{field}/cast", kind="dynamic_nesting")
+                Axis(id=f"{step_name}/{field}/cast", kind="static_nesting")
             )
         elif role == "group":
             mode = "group"

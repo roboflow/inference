@@ -6,7 +6,7 @@ woken by a producer on the other.
 """
 
 import asyncio
-from threading import Thread
+from threading import Lock, Thread
 from typing import Optional
 
 
@@ -24,6 +24,8 @@ class Queue:
         except RuntimeError:
             pass
 
+        self._latest_lock = Lock()
+        self._latest = []
         self._loop = loop
 
         if (
@@ -47,6 +49,31 @@ class Queue:
             self._queue = asyncio.run_coroutine_threadsafe(
                 create_async_queue(maxsize=maxsize), self._loop
             ).result()
+
+    def sync_put_latest(self, item):
+        """Schedule a preview, coalescing pending frames even if the loop stalls.
+
+        Args:
+            item: Most recent frame to deliver.
+        """
+        with self._latest_lock:
+            if self._latest:
+                self._latest[0] = item
+                return
+            self._latest.append(item)
+            try:
+                self._loop.call_soon_threadsafe(self._deliver_latest)
+            except RuntimeError:
+                self._latest.clear()
+                raise
+
+    def _deliver_latest(self):
+        with self._latest_lock:
+            item = self._latest.pop()
+        if self._queue.full():
+            self._queue.get_nowait()
+            self._queue.task_done()
+        self._queue.put_nowait(item)
 
     def sync_put_nowait(self, item):
         self._queue.put_nowait(item)

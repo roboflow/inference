@@ -346,6 +346,29 @@ class RFDetrForInstanceSegmentationTRT(
         """Return this thread's last completed preprocessing route, or None."""
         return getattr(self._thread_local_storage, "preprocessor_selection", None)
 
+    def infer(
+        self,
+        images: Union[torch.Tensor, List[torch.Tensor], np.ndarray, List[np.ndarray]],
+        **kwargs,
+    ) -> List[InstanceDetections]:
+        """Run segmentation with a stream-ordered preprocessing handoff.
+
+        Args:
+            images: Single image or batch of arrays or tensors.
+            **kwargs: Options forwarded to the three model stages.
+
+        Returns:
+            Instance detections in input order.
+        """
+        kwargs.pop("independent_stage_execution", None)
+        batch, metadata = self.pre_process(
+            images, independent_stage_execution=False, **kwargs
+        )
+        raw = self.forward(batch, **kwargs)
+        results = self.post_process(raw, metadata, **kwargs)
+
+        return results
+
     def pre_process(
         self,
         images: Union[torch.Tensor, List[torch.Tensor], np.ndarray, List[np.ndarray]],

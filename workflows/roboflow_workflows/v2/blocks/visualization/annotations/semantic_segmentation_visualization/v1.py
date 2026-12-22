@@ -1,7 +1,6 @@
 """Semantic class grids: ``roboflow_core/semantic_segmentation_visualization@v1``.
 
-The direct consumer of native ``SemanticSegmentationResult`` (decision 018
-F3): the label grid is colored as it is, without instance rows::
+The direct consumer of native ``SemanticSegmentationResult``: the label grid is colored as it is, without instance rows::
 
     colored = image; colored[grid == c] = palette[c]   for every painted class c
     output  = round(colored * opacity + image * (1 - opacity))

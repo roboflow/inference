@@ -69,11 +69,39 @@ def test_v2_disabled(legacy_client, monkeypatch):
         "2.0"
         not in client.get("/workflows/execution_engine/versions").json()["versions"]
     )
+    response = client.post(
+        "/workflows/run", json={"inputs": {"values": [1.0]}, "specification": GRAPH}
+    )
+    assert response.status_code == 400, response.text
+    assert response.json()["error_type"] == "NotSupportedExecutionEngineError"
+
+
+def test_v2_patch_version_and_requested_outputs(client):
+    graph = dict(
+        GRAPH,
+        version="2.0.0",
+        outputs=[*GRAPH["outputs"], dict(GRAPH["outputs"][0], name="omit")],
+    )
+    assert client.post("/workflows/validate", json=graph).status_code == 200
+    response = client.post(
+        "/workflows/run",
+        json=dict(
+            specification=graph, inputs={"values": [1.0]}, excluded_fields=["omit"]
+        ),
+    )
+    assert response.json()["outputs"] == [{"value": 1.0}]
+
+
+def test_v1_compatible_discovery(client, monkeypatch):
+    path = "/workflows/definition/schema"
     assert (
-        client.post(
-            "/workflows/run", json={"inputs": {"values": [1.0]}, "specification": GRAPH}
-        ).status_code
-        >= 400
+        client.get(path, params={"execution_engine_version": "1.0.0"}).status_code
+        == 200
+    )
+    monkeypatch.setattr(configuration, "ENABLE_WORKFLOWS_V2", False)
+    assert (
+        client.get(path, params={"execution_engine_version": "other"}).status_code
+        == 200
     )
 
 
@@ -93,7 +121,19 @@ def test_v2_discovery(client):
     "change, status",
     [
         (dict(dynamic_blocks_definitions=[{"code": "forbidden"}]), 422),
-        (dict(steps=[{"type": "roboflow_core/webhook_sink@v1", "name": "send"}]), 400),
+        (
+            dict(
+                steps=[
+                    {
+                        "type": "roboflow_core/webhook_sink@v1",
+                        "name": "send",
+                        "url": "https://example.com/hook",
+                        "method": "POST",
+                    }
+                ]
+            ),
+            400,
+        ),
         (
             dict(
                 steps=[
@@ -171,7 +211,7 @@ def test_v2_schema_versions(client, monkeypatch):
     )
     monkeypatch.setattr(configuration, "ENABLE_WORKFLOWS_V2", False)
     assert (
-        client.get(path, params={"execution_engine_version": "2.0"}).status_code == 422
+        client.get(path, params={"execution_engine_version": "2.0"}).status_code == 200
     )
 
 
@@ -412,12 +452,20 @@ def test_disabled_v2_discovery(client, monkeypatch):
         ).status_code
         == 422
     )
-    assert (
-        client.post(
-            "/workflows/blocks/dynamic_outputs?execution_engine_version=2.0", json={}
-        ).status_code
-        == 422
+    path = "/workflows/blocks/dynamic_outputs"
+    manifest = {
+        "type": "roboflow_core/roboflow_object_detection_model@v3",
+        "name": "model",
+        "image": "$inputs.image",
+        "model_id": "project/1",
+    }
+    legacy = client.post(path, json=manifest)
+    assert legacy.status_code == 200, legacy.text
+    ignored = client.post(
+        path, params={"execution_engine_version": "2.0"}, json=manifest
     )
+    assert ignored.status_code == legacy.status_code
+    assert ignored.json() == legacy.json()
 
 
 def _http_image_graph(*, input_type="WorkflowImage", steps=()):
@@ -685,3 +733,63 @@ def test_saved_child_without_key_or_with_disallowed_graph_is_rejected(
     )
     assert response.status_code == 400
     assert len(fetched) == 1
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_dynamic_definition_rejected_before_compilation(client, nested):
+    code = {
+        "type": "DynamicBlockDefinition",
+        "manifest": {
+            "type": "ManifestDescription",
+            "block_type": "Echo",
+            "inputs": {},
+            "outputs": {"out": {"type": "DynamicOutputDefinition", "kind": []}},
+        },
+        "code": {
+            "type": "PythonCode",
+            "run_function_code": "def run(self):\n    return {'out': 1}",
+        },
+    }
+    graph = {
+        "version": "2.0",
+        "dynamic_blocks_definitions": [code],
+        "steps": [{"type": "Echo", "name": "echo"}],
+    }
+    if nested:
+        graph = {
+            "version": "2.0",
+            "steps": [
+                {
+                    "type": "inner_workflow",
+                    "name": "child",
+                    "workflow_definition": graph,
+                }
+            ],
+        }
+    response = client.post("/workflows/validate", json=graph)
+    assert response.status_code == 422
+    assert response.json()["detail"] == "Dynamic code and recording are unavailable."
+
+
+def test_output_serialization_failure_reaches_usage_observer(client, monkeypatch):
+    from inference_server.workflows import v2
+
+    failures = []
+
+    def observe(*, run, **kwargs):
+        try:
+            return run()
+        except HTTPException as error:
+            failures.append(error.status_code)
+            raise
+
+    def reject(*args, **kwargs):
+        raise HTTPException(422, "Unsupported output")
+
+    monkeypatch.setattr(v2.request_observer(), "observe_workflow_run", observe)
+    monkeypatch.setattr(v2, "serialize_row", reject)
+    response = client.post(
+        "/workflows/run", json={"inputs": {"values": [1.0]}, "specification": GRAPH}
+    )
+    assert response.status_code == 422
+    assert failures == [422]

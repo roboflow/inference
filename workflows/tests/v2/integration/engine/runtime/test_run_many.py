@@ -6,6 +6,7 @@ physical call, so a test can compare what the engine passed. A step's
 """
 
 import dataclasses
+import contextvars
 import threading
 from concurrent.futures import Future
 from typing import Annotated, Any, Callable, Dict, List, Optional
@@ -400,6 +401,7 @@ def test_each_logical_constraint_alone_makes_a_step_ineligible(change: dict) -> 
 
     assert step.coalesces_invocations
     assert not changed.coalesces_invocations
+    assert changed.describe()["coalescing_blocker"]
 
 
 @pytest.mark.parametrize(
@@ -842,6 +844,30 @@ def test_unqueried_omission_is_still_an_error_at_its_row() -> None:
 
 
 # --- pipelined runs ------------------------------------------------------------
+
+
+def test_pipeline_captures_context_per_submission() -> None:
+    request = contextvars.ContextVar("request", default=None)
+    seen = []
+
+    def respond(block, invocations):
+        seen.append(request.get())
+        request.set("worker-only")
+        return [painted(row) for row in invocations]
+
+    with compiled(simple()).create_session() as session:
+        session.instances[PAINT].respond = respond
+        with session.pipeline(options=PipelineOptions(max_in_flight=1)) as pipeline:
+            token = request.set("host")
+            try:
+                first = pipeline.submit({"values": [1.0]})
+            finally:
+                request.reset(token)
+            second = pipeline.submit({"values": [2.0]})
+            first.result(timeout=5)
+            second.result(timeout=5)
+
+    assert seen == ["host", None]
 
 
 def test_pipelined_runs_take_one_whole_call_turn_per_admitting_run() -> None:

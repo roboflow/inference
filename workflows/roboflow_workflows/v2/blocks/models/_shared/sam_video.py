@@ -55,7 +55,7 @@ from roboflow_workflows.v2.blocks.models._shared.segment_anything import (
 )
 from roboflow_workflows.v2.blocks.models.cache import ModelCache, ModelRequest
 from roboflow_workflows.v2.blocks.models.common import one_per_call, require_rgb
-from roboflow_workflows.v2.blocks.models.sam3_interactive.v1 import _labeled_points
+from roboflow_workflows.v2.blocks.models._shared.sam_points import labeled_points
 from roboflow_workflows.v2.data.batch import Batch
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.prediction_ops import class_names_by_id
@@ -233,7 +233,7 @@ class VideoTracker:
 
         names = _concept_names(class_names) if mode == "concept" else []
         point_list = (
-            _labeled_points(points, block=self._block) if mode == "visual" else []
+            labeled_points(points, block=self._block) if mode == "visual" else []
         )
         # Reject an invalid model request before _start_pulse changes state.
         one_per_call(model_id, name="model_id", block=self._block)

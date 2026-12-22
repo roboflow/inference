@@ -5,7 +5,6 @@ from dataclasses import replace
 from functools import lru_cache
 from time import perf_counter
 from types import SimpleNamespace
-from uuid import uuid4
 
 from fastapi import HTTPException
 from roboflow_workflows.core_steps.common.deserializers import deserialize_image_kind
@@ -103,6 +102,11 @@ class _GatewayModel:
         self.class_names = provider.get_class_names(request.model_id)
         task = provider.task_type(request.model_id)
         self._classification = task in ("classification", "multi-label-classification")
+        backend = getattr(provider, "model_class_name", None)
+        if backend and backend(request.model_id) == "YOLONasForObjectDetectionTRT":
+            # The library checks the callable signature before executing
+            # any step. This backend names class_agnostic_nms but ignores it.
+            self.post_process = self._post_process_yolonas_trt
         if task == "keypoint-detection":
             self.key_points_classes = provider.get_keypoints_classes(request.model_id)
 
@@ -113,6 +117,24 @@ class _GatewayModel:
 
     def forward(self, batch):
         return batch
+
+    def _post_process_yolonas_trt(
+        self,
+        images,
+        metadata=None,
+        *,
+        confidence=None,
+        iou_threshold=None,
+        max_detections=None,
+    ):
+        return _GatewayModel.post_process(
+            self,
+            images,
+            metadata,
+            confidence=confidence,
+            iou_threshold=iou_threshold,
+            max_detections=max_detections,
+        )
 
     def post_process(
         self,
@@ -167,7 +189,6 @@ class _GatewayModel:
                 return {
                     **(original or {}),
                     "time": elapsed,
-                    "inference_id": str(uuid4()),
                     "resolved_model": resolved,
                 }
 
@@ -550,17 +571,20 @@ def _check_graph(definition, *, video):
                     pending.append(child)
 
 
-def prepare(definition, *, video=False, api_key=None):
+def prepare(definition, *, video=False, api_key=None, excluded_fields=None):
     """Compile a supported graph without constructing blocks or loading models.
 
     Args:
         definition: Resolved workflow JSON.
         video: Whether the caller owns an active run.
         api_key: Request credential for resolving saved child workflows.
+        excluded_fields: Flat HTTP output names omitted by the caller.
 
     Returns:
         The validated plan.
     """
+    if definition.get("version") == "2.0.0":
+        definition = dict(definition, version="2.0")
     if definition.get("version") != "2.0":
         raise HTTPException(422, "Expected workflow version 2.0.")
     engine = host.SERVER_WORKFLOWS_CONFIGURATION.engine
@@ -582,6 +606,22 @@ def prepare(definition, *, video=False, api_key=None):
         max_nested_depth=engine.max_inner_workflow_depth,
         max_nested_count=engine.max_inner_workflow_count,
     )
+    outputs = definition.get("outputs")
+    if (
+        excluded_fields
+        and isinstance(outputs, list)
+        and all(
+            isinstance(field, dict)
+            and isinstance(field.get("name"), str)
+            and field.get("type") != "OutputGroup"
+            for field in outputs
+        )
+    ):
+        requested = tuple(
+            field["name"] for field in outputs if field["name"] not in excluded_fields
+        )
+        if len(set(requested)) == len(requested):
+            options = replace(options, requested_outputs=requested)
     if activation is not None:
         options = replace(options, target=activation.target)
     try:
@@ -748,7 +788,11 @@ def execute(definition, *, payload, provider, background_tasks=None):
 def _execute(definition, *, payload, provider, effects):
     if payload.debug or payload.enable_profiling:
         raise HTTPException(422, "V2 debug and profiling are unavailable.")
-    plan = prepare(definition, api_key=getattr(provider, "api_key", None))
+    plan = prepare(
+        definition,
+        api_key=getattr(provider, "api_key", None),
+        excluded_fields=payload.excluded_fields,
+    )
     inputs = dict(payload.inputs)
     for name, port in plan.inputs.items():
         if port.kinds != ("image",) or name not in inputs:
@@ -763,13 +807,24 @@ def _execute(definition, *, payload, provider, effects):
         bindings = resources(provider, disable_sinks=payload.disable_sinks)
         bindings["sink_effects"] = effects
         with plan.create_session(resources=bindings) as session:
-            rows = request_observer().observe_workflow_run(
+
+            def run_and_serialize():
+                rows = _run(session, inputs=inputs, step_count=len(plan.steps))
+                outputs = [
+                    serialize_row(
+                        row, excluded_fields=payload.excluded_fields, stream=False
+                    )
+                    for row in rows
+                ]
+                return WorkflowInferenceResponse(outputs=outputs)
+
+            return request_observer().observe_workflow_run(
                 workflow=SimpleNamespace(workflow_json=definition),
                 runtime_parameters=inputs,
                 workflow_id=payload.workflow_id,
                 fps=0.0,
                 is_preview=getattr(payload, "is_preview", False),
-                run=lambda: _run(session, inputs=inputs, step_count=len(plan.steps)),
+                run=run_and_serialize,
             )
     except StepExecutionError as error:
         cause = error.__cause__
@@ -812,21 +867,26 @@ def _execute(definition, *, payload, provider, effects):
             error, status=500, message="Workflow step execution failed."
         ) from None
     except WorkflowInputError as error:
-        raise _failure(
-            error,
-            status=400,
-            message="Invalid workflow inputs. Check required inputs and their kinds.",
-        ) from None
+        # Use the compiled contract, never an exception message or caller data.
+        controlled = plan.controls.controlled_inputs
+        missing = sorted(
+            name
+            for name, port in plan.inputs.items()
+            if port.required and name not in inputs and name not in controlled
+        )
+        extra = len(inputs.keys() - plan.inputs.keys())
+        message = "Invalid workflow inputs."
+        if missing:
+            message += f" Missing required inputs: {', '.join(missing)}."
+        if extra:
+            message += f" Remove {extra} undeclared input(s)."
+        if not missing and not extra:
+            message += " Check the declared input kinds and batch dimensions."
+        raise _failure(error, status=400, message=message) from None
     except (ContractError, WorkflowExecutionError) as error:
         raise _failure(
             error, status=500, message="Workflow execution failed."
         ) from None
-
-    outputs = [
-        serialize_row(row, excluded_fields=payload.excluded_fields, stream=False)
-        for row in rows
-    ]
-    return WorkflowInferenceResponse(outputs=outputs)
 
 
 def _output_kinds(port, *, plan):

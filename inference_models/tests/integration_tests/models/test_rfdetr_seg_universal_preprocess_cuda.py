@@ -14,7 +14,11 @@ from tests.unit_tests.models.rfdetr.test_triton_universal_preprocess_runtime imp
     _network_input,
 )
 
-pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+pytestmark = [
+    pytest.mark.gpu_only,
+    pytest.mark.trt_extras,
+    pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required"),
+]
 
 
 def _model(network=None):

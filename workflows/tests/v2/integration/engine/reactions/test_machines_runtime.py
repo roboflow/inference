@@ -23,7 +23,10 @@ from roboflow_workflows.v2.engine.reactions.machines import (
     MachineStamp,
     TransitionCounters,
 )
-from roboflow_workflows.v2.engine.reactions.runtime import session_reactions
+from roboflow_workflows.v2.engine.reactions.runtime import (
+    ReactionRuntime,
+    session_reactions,
+)
 from roboflow_workflows.v2.engine.reactions.testing import block_call
 from roboflow_workflows.v2.engine.state import ManagedState
 
@@ -237,6 +240,37 @@ def test_source_machines_are_per_source_and_global_machines_are_shared(scope, ex
 
     for source_id, state in expected.items():
         assert run.machine_state("toggle", source_id=source_id) == state
+
+
+def test_cancel_after_async_setter_commit_discards_the_in_flight_event(monkeypatch):
+    entered, release = threading.Event(), threading.Event()
+    publish = ReactionRuntime._publish_machine_event
+
+    def hold_decision(self, origin, fields, *, parent, stamp):
+        if stamp.transition == "finish_review":
+            entered.set()
+            assert release.wait(WAIT)
+        publish(self, origin, fields, parent=parent, stamp=stamp)
+
+    monkeypatch.setattr(ReactionRuntime, "_publish_machine_event", hold_decision)
+    journal = Journal()
+    run = start(inspection(decide="async"), journal, {"cam_a": [0.9]})
+    try:
+        assert entered.wait(WAIT)
+        run.cancel()
+    finally:
+        release.set()
+    assert run.wait(WAIT)
+    assert run.state == "cancelled"
+    assert run.machine_state("inspection_state", source_id="cam_a") == ("approved", 2)
+    counts = run.reaction_counters["$handlers.decide"]
+    assert (counts.emitted, counts.discarded, counts.running, counts.pending) == (
+        1,
+        1,
+        0,
+        0,
+    )
+    assert journal.values("audit") == []
 
 
 def test_a_stamped_decision_is_stale_after_the_machine_went_a_b_a():

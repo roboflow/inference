@@ -39,6 +39,7 @@ that they are ordinary stored values (see ``ManagedState.with_defaults``).
 import copy
 import threading
 import uuid
+import warnings
 from typing import Any, Dict, Mapping, Optional, Protocol, Set, Tuple
 
 from roboflow_workflows.v2.engine.state import _resolution
@@ -333,6 +334,13 @@ class ManagedState:
         namespace: Optional[str] = None,
     ) -> None:
         if namespace is None:
+            if backend is not None and getattr(backend, "persistent", False):
+                warnings.warn(
+                    "ManagedState generated a random namespace on persistent storage. "
+                    "Keys survive close(). Pass an explicit namespace to reuse them.",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
             namespace = uuid.uuid4().hex
         validate_name(namespace, what="namespace")
 
@@ -523,25 +531,36 @@ class ManagedState:
 class _Seeding:
     """Storage keys one service has initialized, shared by its views.
 
-    The lock is held while a seeding write runs, so no operation of the same
-    service acts on a key before its initial value is written. It never
-    wraps user code.
+    Only first accesses to the same key wait for its seeding write.
+    The registry lock never wraps backend operations.
     """
 
     def __init__(self, backend: StateBackend) -> None:
         self._backend = backend
         self._seeded: Set[str] = set()
         self._lock = threading.Lock()
+        self._initializing: Dict[str, threading.Event] = {}
 
     def initialize(self, storage_key: str, encoded: str) -> None:
-        # A failed write leaves the key unmarked, so the next touch tries
-        # set-if-absent again.
-        with self._lock:
-            if storage_key in self._seeded:
-                return
+        while storage_key not in self._seeded:
+            with self._lock:
+                if storage_key in self._seeded:
+                    return
+                pending = self._initializing.get(storage_key)
+                if pending is None:
+                    self._initializing[storage_key] = threading.Event()
+                    break
+            pending.wait()
+        else:
+            return
 
+        try:
             self._backend.set(storage_key, encoded, only_if_absent=True)
             self._seeded.add(storage_key)
+        finally:
+            # Failed writes leave the key unmarked so a waiter can retry.
+            with self._lock:
+                self._initializing.pop(storage_key).set()
 
 
 class _SourceDefaults:

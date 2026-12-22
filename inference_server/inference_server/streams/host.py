@@ -150,7 +150,7 @@ class ServerPipelineHost:
                         raise
                     raise platform_error(str(error)) from error
 
-        if workflow_specification.get("version") == "2.0":
+        if workflow_specification.get("version") in ("2.0", "2.0.0"):
             if not configuration.ENABLE_WORKFLOWS_V2_VIDEO:
                 raise NotImplementedError("Workflows V2 video is disabled.")
             self._video_gateway = configuration.WORKFLOWS_V2_VIDEO_GATEWAY

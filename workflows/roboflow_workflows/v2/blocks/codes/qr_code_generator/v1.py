@@ -13,16 +13,15 @@ or a supervision color name (``BLACK``, ``WHITE``, ``GREEN`` = ``#00FF00``,
 
 Differences from V1:
 
-* No result cache. V1 handed the same image object to every call with the
-  same parameters for an hour; here every call returns a new image, so no
-  caller can change another's pixels. Generating a short text takes a few
-  milliseconds on a CPU.
+* Each block caches the most recent small code. Every call returns an
+  independent image so a consumer cannot mutate the cached pixels.
 * ``border`` must be in ``[0, 100]`` modules; V1 accepted any integer and
   failed inside ``qrcode`` (negative) or could allocate an unbounded image.
 * Too much text for the chosen error correction is a clear ``ValueError``
   naming the limit, not ``qrcode``'s "Invalid version".
 """
 
+from functools import lru_cache
 from typing import Annotated, Any, Dict, Literal, Tuple
 from uuid import uuid4
 import numpy as np
@@ -124,6 +123,9 @@ class QRCodeGeneratorBlock(Block):
             examples=["WHITE", "#FFFFFF", "$inputs.back_color"],
         )
 
+    def __init__(self) -> None:
+        self._draw = lru_cache(maxsize=1)(draw_qr_code)
+
     def run(
         self,
         *,
@@ -153,14 +155,18 @@ class QRCodeGeneratorBlock(Block):
         fill = qr_color(fill_color, field="fill_color")
         back = qr_color(back_color, field="back_color")
 
-        pixels = draw_qr_code(
+        # Large borders alone can add thousands of pixels per side.
+        draw = self._draw if len(text) <= 256 and border <= 8 else draw_qr_code
+        pixels = draw(
             text,
             error_correction=ERROR_CORRECTION_LEVELS[error_correct],
             border=border,
             fill=fill,
             back=back,
         )
-        image = ImageData.from_numpy_rgb(pixels, image_id=f"qr_code-{uuid4().hex}")
+        image = ImageData.from_numpy_rgb(
+            pixels.copy(), image_id=f"qr_code-{uuid4().hex}"
+        )
         result = {"qr_code": image}
 
         return result

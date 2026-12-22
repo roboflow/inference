@@ -328,7 +328,7 @@ class Scope:
 
         Returns:
             The governed plan paths: the step itself, or every block step of
-            a nested workflow (decision 007).
+            a nested workflow.
 
         Raises:
             SelectorError: When the step does not exist.

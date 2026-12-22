@@ -4,7 +4,7 @@ observability. Please consider them internal details of implementation.
 """
 
 from abc import ABC, abstractmethod
-from collections import deque
+from collections import OrderedDict, deque
 from datetime import datetime
 from threading import Lock
 from time import monotonic
@@ -94,22 +94,32 @@ class NullPipelineWatchdog(PipelineWatchDog):
 class LatencyMonitor:
     def __init__(self, source_id: Optional[int]):
         self._source_id = source_id
-        self._inference_start_event: Optional[ModelActivityEvent] = None
+        self._pending = OrderedDict()
+        self._pending_lock = Lock()
         self._prediction_ready_event: Optional[ModelActivityEvent] = None
         self._reports: Deque[LatencyMonitorReport] = deque(maxlen=MAX_LATENCY_CONTEXT)
 
     def register_inference_start(
         self, frame_timestamp: datetime, frame_id: int
     ) -> None:
-        self._inference_start_event = ModelActivityEvent(
+        start = ModelActivityEvent(
             event_timestamp=datetime.now(),
             frame_id=frame_id,
             frame_decoding_timestamp=frame_timestamp,
         )
 
+        # Acquisition can run ahead of dispatch. Keep only a bounded
+        # window of starts, including those for eventually dropped frames.
+        with self._pending_lock:
+            self._pending[frame_id] = start
+            if len(self._pending) > MAX_LATENCY_CONTEXT:
+                self._pending.popitem(last=False)
+
     def register_prediction_ready(
         self, frame_timestamp: datetime, frame_id: int
     ) -> None:
+        with self._pending_lock:
+            self._inference_start_event = self._pending.pop(frame_id, None)
         self._prediction_ready_event = ModelActivityEvent(
             event_timestamp=datetime.now(),
             frame_id=frame_id,

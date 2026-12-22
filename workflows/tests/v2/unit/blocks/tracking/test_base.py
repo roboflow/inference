@@ -188,6 +188,92 @@ def test_source_capacity_mapping_first_frame_and_rate_override():
     assert dict(states) == {"a": first} and rates == [15.0]
 
 
+def test_clear_drops_sources_and_frees_capacity():
+    states = SourceTrackers(block_type="test")
+    trackers = []
+
+    def create(rate):
+        trackers.append(object())
+        return trackers[-1]
+
+    first = states.state_for(
+        _image("a"),
+        max_sources=1,
+        frame_rate=None,
+        instances_cache_size=2,
+        create_tracker=create,
+    )
+    states.clear()
+    second = states.state_for(
+        _image("b"),
+        max_sources=1,
+        frame_rate=None,
+        instances_cache_size=2,
+        create_tracker=create,
+    )
+
+    assert list(states) == ["b"]
+    assert second is not first and len(trackers) == 2
+
+
+@pytest.mark.parametrize(
+    "module_path, class_name",
+    [
+        ("trackers_sort.v1", "SORTTrackerBlock"),
+        ("trackers_ocsort.v1", "OCSORTTrackerBlock"),
+        ("trackers_bytetrack.v1", "ByteTrackTrackerBlock"),
+        ("trackers_botsort.v1", "BoTSORTTrackerBlock"),
+        ("byte_tracker.v3", "ByteTrackerBlock"),
+    ],
+)
+def test_tracker_block_reset_state_forgets_every_source(module_path, class_name):
+    import importlib
+
+    module = importlib.import_module(
+        f"roboflow_workflows.v2.blocks.tracking.{module_path}"
+    )
+    block_class = getattr(module, class_name)
+    if module_path != "byte_tracker.v3":
+        pytest.importorskip("trackers")
+    block = block_class()
+    container = block._trackers
+    container.state_for(
+        _image("a"),
+        max_sources=1,
+        frame_rate=None,
+        instances_cache_size=2,
+        create_tracker=lambda rate: object(),
+    )
+
+    block.reset_state()
+
+    assert block._trackers is container and len(container) == 0
+
+
+@pytest.mark.parametrize(
+    "module_path, class_name",
+    [
+        ("tracking.stabilize_detections.v1", "StabilizeDetectionsBlock"),
+        ("tracking.track_class_lock.v1", "TrackClassLockBlock"),
+        ("analytics.velocity.v1", "VelocityBlock"),
+        ("analytics.path_deviation_analytics.v2", "PathDeviationBlock"),
+        ("analytics.detection_event_log.v1", "DetectionEventLogBlock"),
+    ],
+)
+def test_per_source_block_reset_state_forgets_every_source(module_path, class_name):
+    import importlib
+
+    module = importlib.import_module(f"roboflow_workflows.v2.blocks.{module_path}")
+    block = getattr(module, class_name)()
+    sources = block._sources
+    sources["a"] = object()
+    sources["b"] = object()
+
+    block.reset_state()
+
+    assert block._sources is sources and len(sources) == 0
+
+
 def test_missing_identifier_creates_no_state():
     states = SourceTrackers(block_type="test")
     with pytest.raises(ValueError, match="video_identifier"):

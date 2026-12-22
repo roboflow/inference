@@ -19,7 +19,7 @@ resize_linear          cv2.resize INTER_LINEAR             sample positions
 =====================  ==================================  =================
 
 All inputs are ``(C, H, W)`` uint8 (or bool for masks) tensors on any device;
-outputs stay there. Nothing reads tensor values on the host.
+outputs stay there. Nothing reads tensor values on the host. Uploading host tables can block.
 
 Resize index and weight tables are computed on the host (OpenCV's double
 arithmetic). A block resizing many rows builds every row's tables first and

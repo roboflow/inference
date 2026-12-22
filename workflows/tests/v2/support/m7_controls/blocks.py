@@ -112,7 +112,7 @@ class HeldPainter(Recording):
         )
         if value == hold:
             self.gates["entered"].set()
-            self.gates["release"].wait(WAIT)
+            assert self.gates["release"].wait(WAIT)
         return value * 10
 
     @phase

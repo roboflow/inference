@@ -33,7 +33,6 @@ with its ``repr``.
 
 import base64
 import binascii
-import dataclasses
 import math
 import sys
 from typing import Any, Dict, List, Optional, Tuple
@@ -95,6 +94,40 @@ NATIVE_CARRIERS: Dict[str, type] = {
         SemanticSegmentationResult,
     )
 }
+
+# Envelope v1 fields are explicit. A new upstream carrier attribute must not
+# silently change the wire format or invalidate an existing recording.
+_BOX_FIELDS = ("xyxy", "class_id", "confidence", "image_metadata", "bboxes_metadata")
+CARRIER_FIELDS_V1 = {
+    "Detections": _BOX_FIELDS,
+    "InstanceDetections": _BOX_FIELDS
+    + ("mask", "mask_size", "image_size", "mask_frame_size"),
+    "InstancesRLEMasks": ("image_size", "masks", "mask_size"),
+    "KeyPoints": (
+        "xy",
+        "class_id",
+        "confidence",
+        "image_metadata",
+        "key_points_metadata",
+        "covariance",
+        "detection_confidence",
+    ),
+    "ClassificationPrediction": ("class_id", "confidence", "images_metadata"),
+    "MultiLabelClassificationPrediction": ("class_ids", "confidence", "image_metadata"),
+    "SemanticSegmentationResult": ("segmentation_map", "confidence", "image_metadata"),
+}
+_OPTIONAL_FIELDS_V1 = frozenset(
+    {
+        "image_metadata",
+        "images_metadata",
+        "bboxes_metadata",
+        "key_points_metadata",
+        "mask_size",
+        "mask_frame_size",
+        "covariance",
+        "detection_confidence",
+    }
+)
 
 _TENSOR_DTYPE_NAMES = {dtype: name for name, dtype in SUPPORTED_TENSOR_DTYPES.items()}
 _CARRIER_NAMES = {carrier: name for name, carrier in NATIVE_CARRIERS.items()}
@@ -301,8 +334,8 @@ def _array_node(*, dtype: str, shape: Tuple[int, ...], raw: bytes) -> Dict[str, 
 def _encode_carrier(carrier: Any, *, path: str) -> Dict[str, Any]:
     carrier_type = _CARRIER_NAMES[type(carrier)]
     fields = {
-        field.name: _encode(getattr(carrier, field.name), path=f"{path}.{field.name}")
-        for field in dataclasses.fields(carrier)
+        name: _encode(getattr(carrier, name), path=f"{path}.{name}")
+        for name in CARRIER_FIELDS_V1[carrier_type]
     }
     encoded = {"type": carrier_type, "fields": fields}
 
@@ -454,8 +487,11 @@ def _decode_carrier(body: Any, *, path: str) -> Any:
             f"{sorted(NATIVE_CARRIERS)}"
         )
     fields = _require_type(body["fields"], dict, path=f"{path}.carrier.fields")
-    expected = {field.name for field in dataclasses.fields(carrier_class)}
-    if set(fields) != expected:
+    expected = set(CARRIER_FIELDS_V1[carrier_type])
+    optional = _OPTIONAL_FIELDS_V1
+    if carrier_type == "InstanceDetections":
+        optional = optional.union({"image_size"})
+    if not expected.difference(fields).issubset(optional) or set(fields) - expected:
         raise ContractError(
             f"{path}: {body['type']} fields must be {sorted(expected)}; missing "
             f"{sorted(expected - set(fields))}, unexpected {sorted(set(fields) - expected)}"

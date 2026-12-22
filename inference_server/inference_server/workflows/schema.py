@@ -2,6 +2,7 @@
 
 from roboflow_workflows.v2.engine.compilation import definition
 from roboflow_workflows.v2.engine.operators.contract import INPUT_MAP_ROLES
+from roboflow_workflows.v2.engine.reactions.plan import OVERFLOW_POLICIES, SYSTEM_EVENTS
 
 
 def _object(properties, *required):
@@ -43,8 +44,20 @@ def _components(entries, *, defs, category):
         props.update(name=_ref("Name"), type={"enum": entry["identities"]})
         required = schema.setdefault("required", [])
         required.extend(["type", "name"])
-        if "model_package_id" in props:
-            props["model_package_id"] = {"type": "null"}
+        for key_name in (
+            "model_package_id",
+            "text_detection_package_id",
+            "text_recognition_package_id",
+        ):
+            if key_name in props:
+                props[key_name] = {"type": "null"}
+        for field, allowed in (
+            ("sms_provider", "Roboflow Managed API Key"),
+            ("email_provider", "Roboflow Managed API Key"),
+            ("write_to_event_store", False),
+        ):
+            if field in props:
+                props[field] = {"const": allowed}
         if category == "Source":
             # The pipeline binds camera references from video_configuration.
             schema["required"] = [
@@ -74,7 +87,7 @@ def _inputs():
     axis = _object(
         {
             "id": name,
-            "kind": {"enum": list(definition._INPUT_AXIS_KINDS)},
+            "kind": {"enum": list(definition.INPUT_AXIS_KINDS)},
             "stationary": {"type": "boolean"},
         },
         "id",
@@ -86,15 +99,26 @@ def _inputs():
             "name",
         )
     ]
-    for identity, fixed in definition._BATCH_INPUT_KINDS.items():
+    for identity, fixed in definition.BATCH_INPUT_KINDS.items():
         fields = {"type": {"const": identity}, "name": name}
         if fixed is None:
-            fields.update(kind=kinds, dimensionality={"type": "integer", "minimum": 1})
+            fields.update(
+                kind=kinds,
+                dimensionality={
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": definition.MAX_INPUT_DIMENSIONALITY,
+                },
+            )
+        else:
+            fields.update(
+                kind={"enum": [fixed[0], list(fixed)]}, dimensionality={"const": 1}
+            )
         choices.append(_object(fields, "type", "name"))
     choices.append(
         _object(
             {
-                "type": {"enum": list(definition._PARAMETER_TYPES)},
+                "type": {"enum": list(definition.PARAMETER_TYPES)},
                 "name": name,
                 "kind": kinds,
                 "default_value": {},
@@ -112,12 +136,12 @@ def _reactions(segment):
     path = rf"{segment}(?:/{segment})*"
     event = {
         "type": "string",
-        "pattern": rf"^\$(?:(?:steps|state_machines)\.{path}\.events\.{segment}|signals\.{segment}|system\.events\.(?:started|ended))$",
+        "pattern": rf"^\$(?:(?:steps|state_machines)\.{path}\.events\.{segment}|signals\.{segment}|system\.events\.(?:{'|'.join(SYSTEM_EVENTS)}))$",
     }
     queue = _object(
         {
             "max_depth": {"type": "integer", "minimum": 1},
-            "overflow": {"enum": ["synchronous", "leaky"]},
+            "overflow": {"enum": list(OVERFLOW_POLICIES)},
         }
     )
     execution = {
@@ -255,21 +279,31 @@ def definition_schema(catalogue: dict) -> dict:
                 "execution_mode": {"const": "embedded"},
                 "parameter_bindings": {"type": "object"},
                 "workflow_definition": _ref("Embedded"),
+                "workflow_workspace_id": {"type": "string", "pattern": r"\S"},
+                "workflow_id": {"type": "string", "pattern": r"\S"},
+                "workflow_version_id": {"type": "string"},
             },
             "type",
             "name",
-            "workflow_definition",
         ),
         "JsonField": _object(
             {
                 "name": name,
                 "type": {"const": definition.JSON_FIELD_TYPE},
                 "selector": _ref("Selector"),
-                "coordinates_system": {"type": "string"},
+                "coordinates_system": {"enum": list(definition.COORDINATES_SYSTEMS)},
             },
             "name",
             "selector",
         ),
+    }
+    defs["Nested"]["oneOf"] = [
+        {"required": ["workflow_definition"]},
+        {"required": ["workflow_workspace_id", "workflow_id"]},
+    ]
+    defs["Nested"]["dependentRequired"] = {
+        "workflow_workspace_id": ["workflow_id"],
+        "workflow_id": ["workflow_workspace_id"],
     }
     flat = _array(_ref("JsonField"))
     handler = rf"\$handlers\.{segment}(?:/{segment})*"

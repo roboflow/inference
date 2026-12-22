@@ -4,10 +4,7 @@ from concurrent.futures import Future
 
 import pytest
 from roboflow_workflows.v2.data.batch import Batch
-from roboflow_workflows.v2.engine.errors import (
-    ContractError,
-    StepExecutionError,
-)
+from roboflow_workflows.v2.engine.errors import ContractError, StepExecutionError
 from roboflow_workflows.v2.engine.plan import resolve_futures
 
 from tests.v2.support.execution.blocks import (
@@ -315,3 +312,32 @@ def test_future_resolution_keeps_a_flat_view_and_its_full_indices() -> None:
     assert resolved.indices == ((0, 1), (2, 0))
     assert list(resolved) == ["kept", "done"]
     assert resolve_futures(resolved) is resolved
+
+
+@pytest.mark.parametrize(
+    "groups", [{"x": 1, "y": "$inputs.y"}, {"y": "$inputs.y", "x": 1}, {"x": 1, "z": 2}]
+)
+def test_group_cast_fixture_matches_compiler_bindings(groups):
+    from roboflow_workflows.v2.engine import Catalogue, compile_workflow
+
+    from tests.v2.support.execution.blocks import LiteralGroups
+
+    params = {"parent": "$inputs.parent", "groups": groups}
+    built = (
+        PlanBuilder()
+        .input("parent")
+        .input("y")
+        .step(LiteralGroups, "groups", **params)
+        .output("result", "$steps.groups.members")
+        .build()
+    )
+    compiled = compile_workflow(
+        {
+            "version": "2.0",
+            "inputs": [{"name": "parent"}, {"name": "y"}],
+            "steps": [{"type": LiteralGroups.type, "name": "groups", **params}],
+            "outputs": [{"name": "result", "selector": "$steps.groups.members"}],
+        },
+        catalogue=Catalogue([LiteralGroups]),
+    )
+    assert built.steps[0].bindings == compiled.steps[0].bindings

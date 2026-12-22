@@ -137,6 +137,8 @@ def test_values_key_separates_signed_zero_and_types():
     assert cache._values_key([0.5, 1]) == cache._values_key([0.5, 1])
 
 
+@pytest.mark.gpu_only
+@pytest.mark.torch_models
 @requires_cuda
 def test_cuda_hit_returns_the_same_exact_tensors():
     boxes = torch.zeros(3, 4, device="cuda")
@@ -151,6 +153,8 @@ def test_cuda_hit_returns_the_same_exact_tensors():
         assert torch.equal(actual, boxes.new_tensor(values))
 
 
+@pytest.mark.gpu_only
+@pytest.mark.torch_models
 @requires_cuda
 def test_cuda_entries_are_bounded_and_rebuilt_exactly(monkeypatch):
     monkeypatch.setattr(cache, "MAX_ENTRIES", 2)
@@ -165,6 +169,8 @@ def test_cuda_entries_are_bounded_and_rebuilt_exactly(monkeypatch):
     assert torch.equal(rebuilt[0], boxes.new_tensor([1.0] * 4))
 
 
+@pytest.mark.gpu_only
+@pytest.mark.torch_models
 @requires_cuda
 def test_cuda_entry_from_side_stream_is_ordered_for_the_caller():
     boxes = torch.zeros(1, 4, device="cuda")
@@ -180,6 +186,8 @@ def test_cuda_entry_from_side_stream_is_ordered_for_the_caller():
     assert torch.equal(copy, boxes.new_tensor(VALUES["offset"]))
 
 
+@pytest.mark.gpu_only
+@pytest.mark.torch_models
 @requires_cuda
 def test_cuda_builder_matches_uncached_expression_on_hits():
     for _ in range(2):
@@ -188,6 +196,8 @@ def test_cuda_builder_matches_uncached_expression_on_hits():
     assert cache.cached_entries() == 1
 
 
+@pytest.mark.gpu_only
+@pytest.mark.torch_models
 @requires_cuda
 def test_cuda_hit_survives_pending_consumer_eviction(monkeypatch):
     monkeypatch.setattr(cache, "MAX_ENTRIES", 1)
@@ -207,6 +217,8 @@ def test_cuda_hit_survives_pending_consumer_eviction(monkeypatch):
     del pressure
 
 
+@pytest.mark.gpu_only
+@pytest.mark.torch_models
 @requires_cuda
 def test_cuda_real_capture_bypasses_existing_entry(monkeypatch):
     boxes = torch.ones(1, 4, device="cuda")

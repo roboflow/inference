@@ -27,6 +27,16 @@ from typing import Any, Dict, List, Literal, Optional, Sequence
 import numpy as np
 import torch
 from pydantic import Field, StrictInt, model_validator
+from roboflow_workflows.v2.blocks.visualization.annotations.params import (
+    ColorAxis,
+    ColorPalette,
+    CustomColors,
+    PaletteSize,
+    color_axis_field,
+    color_palette_field,
+    custom_colors_field,
+    palette_size_field,
+)
 from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.geometry._mask_counts import mask_areas
 from roboflow_workflows.v2.blocks.visualization.annotations.anchors import (
@@ -38,11 +48,7 @@ from roboflow_workflows.v2.blocks.visualization.annotations.base import (
     annotated,
     canvas_of,
 )
-from roboflow_workflows.v2.blocks.visualization.annotations.colors import (
-    COLOR_AXES,
-    PALETTE_NAMES,
-    parse_color,
-)
+from roboflow_workflows.v2.blocks.visualization.annotations.colors import parse_color
 from roboflow_workflows.v2.blocks.visualization.annotations.label_visualization._sprites import (
     _LabelSprites,
 )
@@ -76,12 +82,7 @@ from roboflow_workflows.v2.blocks.visualization.annotations.text import (
 )
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
-from roboflow_workflows.v2.data.kinds import (
-    FLOAT_KIND,
-    INTEGER_KIND,
-    LIST_OF_VALUES_KIND,
-    STRING_KIND,
-)
+from roboflow_workflows.v2.data.kinds import FLOAT_KIND, INTEGER_KIND, STRING_KIND
 from roboflow_workflows.v2.data.prediction_ops import CLASS_NAMES_KEY, row_class_name
 from roboflow_workflows.v2.engine.declaration import Block, BlockParams, Output, Ref
 from roboflow_workflows.v2.engine.implementations import Implementation
@@ -255,6 +256,8 @@ class LabelVisualizationBlock(Block):
 
     Accurate rendering is the default. The fast implementation caches opaque
     single-line sprites and uses reference rendering for scene-dependent text.
+    The cache lives for one session. For isolated HTTP requests prefer accurate
+    rendering because the next request cannot reuse those sprites.
 
     Example: ``text="Class and Confidence"`` writes ``"car 0.93"`` in white
     on the class color above each box's top-left corner.
@@ -288,33 +291,10 @@ class LabelVisualizationBlock(Block):
             ),
             examples=["$inputs.image", "$steps.mask_visualization.image"],
         )
-        color_palette: Literal[PALETTE_NAMES] | Ref(STRING_KIND) = Field(
-            default="DEFAULT",
-            description="Palette of the drawn elements.",
-            examples=["DEFAULT", "ROBOFLOW", "Matplotlib Viridis", "$inputs.palette"],
-        )
-        palette_size: StrictInt | Ref(INTEGER_KIND) = Field(
-            default=10,
-            description="Number of colors taken from a Matplotlib palette; >= 1.",
-            examples=[10, "$inputs.palette_size"],
-        )
-        custom_colors: List[str] | Ref(LIST_OF_VALUES_KIND) = Field(
-            default_factory=list,
-            description=(
-                "Colors of the CUSTOM palette: #RRGGBB, rgb(R, G, B), "
-                "bgr(B, G, R) or a color name such as WHITE."
-            ),
-            examples=[["#FF0000", "#00FF00", "#0000FF"], "$inputs.custom_colors"],
-        )
-        color_axis: Literal[COLOR_AXES] | Ref(STRING_KIND) = Field(
-            default="CLASS",
-            description=(
-                "How a row picks its palette color: CLASS (class id), INDEX (row "
-                "position) or TRACK (bboxes_metadata tracker_id). Negative ids are "
-                "grey."
-            ),
-            examples=["CLASS", "$inputs.color_axis"],
-        )
+        color_palette: ColorPalette = color_palette_field()
+        palette_size: PaletteSize = palette_size_field()
+        custom_colors: CustomColors = custom_colors_field()
+        color_axis: ColorAxis = color_axis_field()
         predictions: Ref(*BOX_KINDS) = Field(
             description=(
                 "Detections, instance segmentation (dense, RLE or view) or keypoint "

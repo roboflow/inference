@@ -242,8 +242,6 @@ class TextDisplayBlock(Block):
             examples=[10, -20, "$inputs.offset_y"],
         )
 
-        # Not a model validator: the engine reruns those per invocation, and
-        # this literal-only field and the parameter names never change.
         @model_validator(mode="before")
         @classmethod
         def _reject_copy_image(cls, values: Any) -> Any:
@@ -251,6 +249,9 @@ class TextDisplayBlock(Block):
 
             return checked
 
+        # Not a model validator: the engine reruns those once per resolved
+        # selector on every invocation, and this literal-only field and the
+        # parameter names never change.
         @field_validator("text_parameters_operations")
         @classmethod
         def _operations_compile(

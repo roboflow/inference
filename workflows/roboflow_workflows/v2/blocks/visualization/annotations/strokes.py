@@ -16,8 +16,8 @@ as V1. Each stroke's scan rectangles must contain every pixel it can touch;
 callers pass the geometry's bounds and the stroke's reach beyond them.
 
 Cost per image: host work proportional to the scanned area, one host-to-
-device copy of ``2 x pixels`` int64 values, no device-to-host copy and no
-wait. The scratch mask is allocated per call (no shared state).
+device copy of ``2 x pixels`` int64 values, no device-to-host copy.
+Uploading the host buffer can block the caller. The scratch mask is allocated per call (no shared state).
 """
 
 from typing import Callable, List, Sequence, Tuple

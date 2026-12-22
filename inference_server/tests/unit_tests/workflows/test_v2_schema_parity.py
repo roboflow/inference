@@ -1,0 +1,216 @@
+"""Check common definition shapes against both the server and the engine."""
+
+import pytest
+from fastapi import HTTPException
+from jsonschema import Draft202012Validator
+from roboflow_workflows.v2.blocks import create_catalogue
+from roboflow_workflows.v2.engine._selectors import (
+    DATA_SELECTOR_PATTERN,
+    SELECTOR_SEGMENT,
+)
+from roboflow_workflows.v2.engine.compilation import compile_workflow
+from roboflow_workflows.v2.engine.compilation.definition import parse_workflow
+from roboflow_workflows.v2.engine.errors import WorkflowCompileError
+
+from inference_server.workflows import v2
+from inference_server.workflows.schema import definition_schema
+
+
+@pytest.mark.parametrize(
+    "input_fields, coordinates, valid",
+    [
+        (
+            {"type": "WorkflowImage", "kind": ["image"], "dimensionality": 1},
+            "own",
+            True,
+        ),
+        ({"type": "WorkflowImage", "kind": "float"}, "parent", False),
+        ({"type": "WorkflowVideoMetadata"}, "parent", False),
+        ({"type": "WorkflowParameter", "dimensionality": 0}, "root", True),
+        ({"type": "WorkflowParameter"}, "bogus", False),
+        ({"type": "WorkflowBatchInput", "dimensionality": 9}, "own", False),
+    ],
+)
+def test_schema_and_parser_agree_on_inputs_and_output_options(
+    input_fields, coordinates, valid
+):
+    schema = definition_schema(
+        {
+            "selector_grammar": {
+                "name_segment": SELECTOR_SEGMENT,
+                "data_selector": DATA_SELECTOR_PATTERN,
+            },
+            "blocks": [],
+            "sources": [],
+            "operators": [],
+        }
+    )
+    graph = {
+        "version": "2.0",
+        "inputs": [{"name": "x", **input_fields}],
+        "outputs": [
+            {"name": "y", "selector": "$inputs.x", "coordinates_system": coordinates}
+        ],
+    }
+    assert Draft202012Validator(schema).is_valid(graph) is valid
+    if valid:
+        parse_workflow(graph)
+    else:
+        with pytest.raises(WorkflowCompileError):
+            parse_workflow(graph)
+
+
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize("blocked", ["dynamic", "package"])
+def test_gateway_policy_blocks_otherwise_compilable_workflows(nested, blocked):
+    graph = {"version": "2.0"}
+    if blocked == "dynamic":
+        graph["dynamic_blocks_definitions"] = [
+            {
+                "type": "DynamicBlockDefinition",
+                "manifest": {
+                    "type": "ManifestDescription",
+                    "block_type": "Probe",
+                    "inputs": {},
+                    "outputs": {"out": {"type": "DynamicOutputDefinition", "kind": []}},
+                },
+                "code": {
+                    "type": "PythonCode",
+                    "run_function_code": "def run(self):\n    return {'out': 1}",
+                },
+            }
+        ]
+        graph["steps"] = [{"type": "Probe", "name": "probe"}]
+        message = "Dynamic code and recording are unavailable"
+    else:
+        graph["inputs"] = [{"type": "WorkflowImage", "name": "frame"}]
+        graph["steps"] = [
+            {
+                "type": "roboflow_core/roboflow_object_detection_model@v3",
+                "name": "detect",
+                "image": "$inputs.frame",
+                "model_id": "example/1",
+                "model_package_id": "explicit",
+            }
+        ]
+        message = "Explicit model packages are unavailable"
+    if nested:
+        graph = {
+            "version": "2.0",
+            "inputs": graph.get("inputs", []),
+            "steps": [
+                {
+                    "type": "inner_workflow",
+                    "name": "child",
+                    "workflow_definition": graph,
+                    "parameter_bindings": (
+                        {"frame": "$inputs.frame"} if blocked == "package" else {}
+                    ),
+                }
+            ],
+        }
+
+    compile_workflow(graph, catalogue=create_catalogue())
+    with pytest.raises(HTTPException) as error:
+        v2.prepare(graph)
+    assert error.value.status_code == 422
+    assert message in error.value.detail
+
+
+def test_schema_matches_public_parser_fields():
+    from roboflow_workflows.v2.engine.compilation.definition import DECLARATION_KEYS
+
+    schema = definition_schema(v2.catalogue_description(video=False))
+    root = schema["properties"]
+    defs = schema["$defs"]
+    inputs = defs["Input"]["oneOf"]
+    controls = root["controls"]["additionalProperties"]["oneOf"]
+    handler = root["handlers"]["items"]
+    asynchronous = handler["properties"]["execution"]["oneOf"][1]
+    shapes = {
+        "definition": schema,
+        "explicit_input": inputs[0],
+        "axis": inputs[0]["properties"]["axes"]["items"],
+        "nested_step": defs["Nested"],
+        "output": defs["JsonField"],
+        "output_group": defs["OutputGroup"],
+        "state": root["state"],
+        "handler": handler,
+        "signal": root["signals"]["items"],
+        "execution": asynchronous,
+        "queue": asynchronous["properties"]["queue"],
+        "execution_settings": root["execution"],
+        "enable_control": controls[0],
+        "input_control": controls[1],
+    }
+    active = definition_schema(v2.catalogue_description(video=True))
+    shapes["machine"] = active["properties"]["state_machines"]["items"]
+    shapes["transition"] = shapes["machine"]["properties"]["transitions"]["items"]
+    shapes["emit"] = shapes["transition"]["properties"]["emit"]
+    keys = {name: set(shape["properties"]) for name, shape in shapes.items()}
+    keys["typed_input"] = set().union(*(entry["properties"] for entry in inputs[1:]))
+    keys["definition"].update({"recording", "retrospective"})
+    assert keys == DECLARATION_KEYS
+
+
+@pytest.mark.parametrize(
+    "reference, valid",
+    [
+        ({"workflow_workspace_id": "site", "workflow_id": "child"}, True),
+        ({"workflow_workspace_id": "site"}, False),
+        ({"workflow_id": "child"}, False),
+        (
+            {
+                "workflow_id": "child",
+                "workflow_workspace_id": "site",
+                "workflow_definition": {
+                    "version": "2.0",
+                    "steps": [
+                        {
+                            "type": "roboflow_core/invert@v1",
+                            "name": "invert",
+                            "image": "$inputs.image",
+                        }
+                    ],
+                },
+            },
+            False,
+        ),
+    ],
+)
+def test_saved_nested_step_schema_matches_parser(reference, valid):
+    graph = {
+        "version": "2.0",
+        "steps": [{"name": "child", "type": "inner_workflow", **reference}],
+    }
+    schema = definition_schema(v2.catalogue_description(video=False))
+    assert Draft202012Validator(schema).is_valid(graph) is valid
+    if valid:
+        parse_workflow(graph)
+    else:
+        with pytest.raises(WorkflowCompileError):
+            parse_workflow(graph)
+
+
+def test_http_missing_and_unknown_names_use_only_trusted_declarations(
+    legacy_client, monkeypatch
+):
+    from inference_server import configuration
+    from tests.unit_tests.legacy.conftest import FakeGateway
+
+    monkeypatch.setattr(configuration, "ENABLE_WORKFLOWS_V2", True)
+    client = legacy_client(FakeGateway())
+    graph = {
+        "version": "2.0",
+        "inputs": [{"type": "WorkflowBatchInput", "name": "values", "kind": ["float"]}],
+        "outputs": [{"name": "value", "selector": "$inputs.values"}],
+    }
+    response = client.post(
+        "/workflows/run",
+        json={"specification": graph, "inputs": {"SECRET-KEY": "SECRET-VALUE"}},
+    )
+    assert response.status_code == 400
+    message = response.json()["detail"]["message"]
+    assert "Missing required inputs: values" in message
+    assert "1 undeclared input" in message
+    assert "SECRET" not in response.text

@@ -78,6 +78,8 @@ class RedisStateBackend:
         ValueError: When ``url`` cannot be parsed or a limit is not positive.
     """
 
+    persistent = True
+
     def __init__(
         self,
         url: str,

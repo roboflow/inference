@@ -246,6 +246,7 @@ def test_dataset_uses_host_quota_and_respects_disabled_sinks(monkeypatch, extern
     upload.assert_not_called()
     assert _run(graph, external, disable_sinks=False) == "done"
     options = upload.call_args.kwargs
+    assert options["image"].numpy_image.shape == (10, 10, 3)
     assert options["cache"] is host.WORKFLOWS_CACHE
     assert options["usage_quota_name"] == "quota"
     assert options["api_key"] == "caller-key"
@@ -463,3 +464,49 @@ def test_plugin_activation_runs_after_policy_and_supplies_session_resources(
         )
     finally:
         v2._compose.cache_clear()
+
+
+def test_classification_prediction_and_step_share_the_same_id():
+    from uuid import UUID
+
+    from inference_models.models.base.classification import ClassificationPrediction
+
+    provider = _provider("classification")
+    provider.resolved_model = lambda model_id: {"model_id": model_id}
+    provider.run_tensor_native_inference.return_value = ClassificationPrediction(
+        confidence=torch.tensor([[0.7]]), class_id=torch.tensor([0])
+    )
+    graph = _graph(
+        "roboflow_classification_model@v3", "image", "predictions", model_id="breed/1"
+    )
+    graph["outputs"].append({"name": "id", "selector": "$steps.model.inference_id"})
+    frame = ImageData.from_tensor(torch.zeros((3, 4, 4), dtype=torch.uint8))
+    with v2.prepare(graph).create_session(
+        resources=v2.resources(provider, disable_sinks=True)
+    ) as session:
+        row = v2.serialize_row(session.run({"frame": [frame]}).rows()[0])
+    assert row["value"]["inference_id"] == row["id"] == str(UUID(row["id"]))
+
+
+def test_gateway_rejects_ignored_yolonas_option_before_inference():
+    from roboflow_workflows.v2.blocks.models.cache import ModelRequest
+    from roboflow_workflows.v2.blocks.models.common import (
+        nms_options,
+        post_process_options,
+    )
+
+    provider = _provider("object-detection")
+    provider.model_class_name = lambda model_id: "YOLONasForObjectDetectionTRT"
+    request = ModelRequest("test/1")
+    model = v2.resources(provider, disable_sinks=True)["models"].get(request)
+    options = nms_options(
+        confidence="default",
+        iou_threshold=None,
+        max_detections=None,
+        class_agnostic_nms=True,
+    )
+    with pytest.raises(ValueError, match="class_agnostic_nms"):
+        post_process_options(
+            model.post_process, options, block="detect", request=request
+        )
+    provider.run_tensor_native_inference.assert_not_called()

@@ -2,7 +2,7 @@
 
 import os
 from concurrent.futures import ThreadPoolExecutor
-from statistics import quantiles
+from statistics import median, quantiles
 from threading import Barrier
 from time import perf_counter
 
@@ -96,4 +96,6 @@ def test_shared_model_across_engines(model_id, legacy, native):
             if len(samples) > 1
             else samples[0]
         )
-        print(f"{model_id} V{version}: {len(samples)} requests, HTTP p95 {p95:.3f}s")
+        print(
+            f"{model_id} V{version}: {len(samples)} requests, HTTP p50 {median(samples):.3f}s, p95 {p95:.3f}s"
+        )

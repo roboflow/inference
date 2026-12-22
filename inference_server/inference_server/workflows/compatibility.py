@@ -13,9 +13,9 @@ from roboflow_workflows.core_steps.common.serializers_tensor import (
     serialise_sv_detections,
     serialize_wildcard_kind,
 )
-from roboflow_workflows.core_steps.common.utils import _dense_masks_to_coco_rle
+from roboflow_workflows.core_steps.common.utils import dense_masks_to_coco_rle
 from roboflow_workflows.core_steps.models.roboflow.keypoint_detection.v3_tensor import (
-    _attach_keypoints_to_bboxes_metadata,
+    attach_keypoints_to_bboxes_metadata,
 )
 from roboflow_workflows.execution_engine.entities.base import (
     ImageParentMetadata,
@@ -91,7 +91,7 @@ def _detections(value, *, points=None):
         if metadata.get("key_points_classes") is None:
             raise HTTPException(500, "Keypoint model output is missing class metadata.")
 
-        _attach_keypoints_to_bboxes_metadata(
+        attach_keypoints_to_bboxes_metadata(
             detections=boxes,
             key_points=points,
             key_points_classes=metadata["key_points_classes"],
@@ -104,7 +104,7 @@ def _detections(value, *, points=None):
             dense = boxes.mask.detach().cpu().numpy()
             rle = InstancesRLEMasks.from_coco_rle_masks(
                 image_size=tuple(dense.shape[-2:]),
-                masks=_dense_masks_to_coco_rle(dense),
+                masks=dense_masks_to_coco_rle(dense),
             )
             boxes = replace(boxes, mask=rle)
         return serialise_native_rle_detections(boxes)

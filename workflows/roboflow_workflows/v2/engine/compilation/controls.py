@@ -18,6 +18,7 @@ from collections import deque
 from dataclasses import replace
 from typing import Any, Deque, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from roboflow_workflows.v2.engine._selectors import scoped_step_path
 from roboflow_workflows.v2.engine.compilation.definition import (
     ControlDeclaration,
 )
@@ -99,7 +100,7 @@ def control_members(
 def _resolve_step_selector(
     plan: CompiledWorkflow, selector: str, *, where: str
 ) -> List[StepPath]:
-    path = tuple(selector[len("$steps.") :].split("/"))
+    path = scoped_step_path(selector)
     exact = [step.path for step in plan.steps if step.path == path]
     if exact:
         return exact

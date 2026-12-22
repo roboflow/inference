@@ -6,6 +6,8 @@ check invocation counts and state, not only returned values.
 """
 
 import dataclasses
+import gc
+import linecache
 import traceback
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -471,7 +473,7 @@ class TestStateOfInitAndRun:
         assert error.step_path == ("child", "fails") and error.index == (1,)
         assert isinstance(error.__cause__, ValueError)
         frame = traceback.extract_tb(error.__cause__.__traceback__)[-1]
-        assert frame.filename == "<dynamic block Fails: run_function_code>"
+        assert frame.filename.startswith("<dynamic block Fails: run_function_code ")
         assert frame.lineno == 3
         assert frame.line == "raise ValueError(f'cannot handle {value}')"
 
@@ -2179,3 +2181,27 @@ class TestTensorNativeCarriersUnderTheDefaultPolicy:
         assert kept.frame == prediction_rows[0].frame
         assert kept.frame.root.map_xy(0, 0) == (2.0, 2.0)
         assert len(kept_empty) == 0 and kept_empty.frame == prediction_rows[1].frame
+
+
+def test_same_named_blocks_keep_separate_sources_for_their_lifetimes():
+    def instance(value):
+        definition = dynamic_block(
+            "Same",
+            inputs={},
+            outputs={"out": ["integer"]},
+            run=f"def run(self):\n    return {{'out': {value}}}\n",
+        )
+        return block_class(definition)()
+
+    first = instance(1)
+    second = instance(2)
+    name = first._run_function.__code__.co_filename
+    other = second._run_function.__code__.co_filename
+    assert name != other
+    assert linecache.getline(name, 2).strip() == "return {'out': 1}"
+    assert linecache.getline(other, 2).strip() == "return {'out': 2}"
+
+    del first
+    gc.collect()
+    assert name not in linecache.cache
+    assert other in linecache.cache

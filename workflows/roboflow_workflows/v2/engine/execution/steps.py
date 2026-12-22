@@ -9,7 +9,7 @@
     leaves    one value per binding (arguments.resolve_leaf); default blocks
               skip unavailable or None values, accepts_empty blocks do not
     validate  each admitted logical invocation with
-              BlockSpec.validate_resolved_arguments (decision 018), before
+              BlockSpec.validate_resolved_arguments, before
               batch packaging and before any call of the step
     call      per invocation, or once for a batch-delivering step, inside an
               ExecutionContext with the run id and the call's indices: the
@@ -27,7 +27,7 @@
               call including readiness; serially nothing waits
     ready     futures in the result, including Selected/Selection payloads,
               are resolved in one pass right after each call, in the same
-              context (decision 023)
+              context
     record    one Entry per output (or the controller's decisions), keeping
               skipped and denied indices as filtered positions; a
               ``selected`` output resolves Selected/Selection to the chosen
@@ -309,7 +309,7 @@ class RunState:
         return cached
 
     def _child_input_entry(self, port: ChildInputPort) -> Entry:
-        """Prepare a nested workflow input once per run (decision 021).
+        """Prepare a nested workflow input once per run.
 
         A literal or default (``Constant`` source) is privately copied,
         decoded by the first successful declared kind decoder and checked. Any
@@ -350,7 +350,7 @@ class RunState:
         return entry
 
     def _child_output_entry(self, port: ChildOutputPort) -> Entry:
-        """Apply the whole-child gates to a forwarded child output (decision 026).
+        """Apply the whole-child gates to a forwarded child output.
 
         The entry shares the source's payloads and metadata. Its structure is
         the source's, or, for a source shallower than the effective layout
@@ -409,7 +409,7 @@ class RunState:
         )
         # A gate denies the node at its own depth, and a broadcast keeps the
         # source's unavailable prefixes, so a denied or filtered group is
-        # filtered as a whole, even a genuinely empty one (decision 003).
+        # filtered as a whole, even a genuinely empty one.
         denied_nodes = {
             node
             for gate in planned.gates
@@ -573,7 +573,7 @@ def _execute_step(run: RunState, step: PlannedStep) -> None:
         # out "omitted". The pulse's turn at every stage retires at once.
         observer.on_step_omitted(step=step.path, reason=omitted)
         run.record("step_omitted", step=location, reason=omitted)
-        run.coordination.step_stages(run, step, calls=0)
+        run.coordination.retire_step(run, step)
         return
 
     observer.on_step_started(step=step.path, block_type=step.block_type)
@@ -797,7 +797,7 @@ def _invocation_structure(run: RunState, step: PlannedStep) -> _Structure:
 
     children, filtered, level = _merged_structure(providers, depth=depth)
 
-    # Decision 016: an item position exists even when filtered, but a group
+    # An item position exists even when filtered, but a group
     # whose parent was filtered before expansion never existed.
     item_positions = {index for item in items for index in item.nodes_at(depth)}
     invocable = {
@@ -877,7 +877,7 @@ def _denied(run: RunState, gates: Sequence[Gate], index: Index) -> bool:
 def _validate_invocations(
     run: RunState, step: PlannedStep, *, leaves: Mapping[Index, Sequence[Leaf]]
 ) -> None:
-    """Check every admitted logical invocation before any call (decision 018).
+    """Check every admitted logical invocation before any call.
 
     Runs before batch packaging, so a batch-delivering step is checked per
     logical invocation exactly like a per-invocation step.
@@ -1705,7 +1705,7 @@ def _preserved_children(
     leaf = leaves[position]
     group = leaf.value
     if group is None:
-        # An absent group (decision 016): nothing to preserve at this index.
+        # An absent group: nothing to preserve at this index.
         if value is not None and not (isinstance(value, Batch) and not len(value)):
             _fail(
                 run,

@@ -178,7 +178,7 @@ def test_clear_rejects_an_ambiguous_request_and_keeps_entries(options):
 def test_concurrent_writers_and_clearers_leave_a_consistent_cache():
     cache = ObjectCache()
     errors = []
-    start = threading.Barrier(9)
+    start = threading.Barrier(9, timeout=10)
 
     def write(worker: int) -> None:
         try:
@@ -200,7 +200,8 @@ def test_concurrent_writers_and_clearers_leave_a_consistent_cache():
     for thread in threads:
         thread.start()
     for thread in threads:
-        thread.join()
+        thread.join(timeout=15)
+        assert not thread.is_alive()
 
     assert errors == []
     for worker in range(1, 8):

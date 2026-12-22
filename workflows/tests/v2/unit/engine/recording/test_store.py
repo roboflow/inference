@@ -239,6 +239,17 @@ def assert_chunk_matches(chunk, expected: GroupResult) -> None:
 # Round trip ------------------------------------------------------------------------
 
 
+def test_reader_can_request_recorded_entries_by_key_in_any_order():
+    subset = RecordedGroupSchema(
+        name=ANALYSIS.name,
+        anchor_domain=ANALYSIS.anchor_domain,
+        entries=ANALYSIS.entries[1::-1],
+    )
+    ANALYSIS.require_compatible(subset)
+    with pytest.raises(RecordingSchemaError, match="expected but not recorded"):
+        subset.require_compatible(ANALYSIS)
+
+
 def test_recorded_chunks_keep_values_statuses_paths_metadata_and_identity(
     tmp_path: Path,
 ) -> None:

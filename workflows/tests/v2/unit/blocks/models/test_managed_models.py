@@ -387,3 +387,26 @@ def test_untrusted_package_policy_is_explicit_and_fixed_for_the_owner(manager):
     assert all(
         options["allow_untrusted_packages"] is True for _, options in manager.calls
     )
+
+
+def test_closed_sessions_are_released_when_creating_the_next_session(manager):
+    import gc
+    import weakref
+
+    class Session:
+        closed = False
+
+        def close(self):
+            self.closed = True
+
+    models = owner()
+    plan = SimpleNamespace(create_session=lambda **kw: Session())
+    old = models.create_session(plan)
+    ref = weakref.ref(old)
+    old.close()
+    del old
+    current = models.create_session(plan)
+    gc.collect()
+    assert ref() is None
+    models.close()
+    assert current.closed

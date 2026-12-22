@@ -10,6 +10,14 @@ from roboflow_workflows.execution_engine.entities.workload import (
 from roboflow_workflows.v2.engine.declaration import StaticWorkload
 
 _STATELESS = [Runtime.HOSTED_SERVERLESS, Runtime.DEDICATED_DEPLOYMENT]
+_CACHE = (
+    RuntimeRestriction(
+        code="in_process_cache_not_shared_across_workers",
+        severity=Severity.SOFT,
+        note="An in-process cache is local to its worker.",
+        applies_to_runtimes=_STATELESS,
+    ),
+)
 _TEMPORAL = (
     RuntimeRestriction(
         code="stateful_video_state_resets_on_stateless_http",
@@ -69,16 +77,17 @@ ACTION_RECOGNITION = StaticWorkload(
     restrictions=_TEMPORAL,
 )
 
-CACHE_READ = StaticWorkload((WorkOperation.CACHE_READ,))
+CACHE_READ = StaticWorkload((WorkOperation.CACHE_READ,), restrictions=_CACHE)
 
 CACHE_READ_AND_CACHE_WRITE = StaticWorkload(
     (
         WorkOperation.CACHE_READ,
         WorkOperation.CACHE_WRITE,
-    )
+    ),
+    restrictions=_CACHE,
 )
 
-CACHE_WRITE = StaticWorkload((WorkOperation.CACHE_WRITE,))
+CACHE_WRITE = StaticWorkload((WorkOperation.CACHE_WRITE,), restrictions=_CACHE)
 
 COMPOSITE_VISUALIZATION = StaticWorkload(
     (WorkOperation.VISUALIZATION, WorkOperation.IMAGE_COMPOSITION)
@@ -232,7 +241,15 @@ REPORTING = StaticWorkload(
         WorkOperation.TEMPORAL_BUFFERING,
         WorkOperation.EXTERNAL_REQUEST,
         WorkOperation.DATA_AGGREGATION,
-    )
+    ),
+    restrictions=(
+        RuntimeRestriction(
+            code="aggregation_buffer_resets_on_stateless_http",
+            severity=Severity.SOFT,
+            note="A new session starts with an empty aggregation buffer.",
+            applies_to_runtimes=_STATELESS,
+        ),
+    ),
 )
 
 STITCH_IMAGES = StaticWorkload(

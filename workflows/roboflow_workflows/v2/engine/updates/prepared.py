@@ -24,7 +24,6 @@ candidate created is closed when the candidate is discarded or goes stale.
 """
 
 import contextlib
-import importlib
 import threading
 from dataclasses import dataclass, field
 from types import MappingProxyType
@@ -47,7 +46,6 @@ from roboflow_workflows.v2.engine.errors import (
 )
 from roboflow_workflows.v2.engine.locking import acquired
 from roboflow_workflows.v2.engine.plan import (
-    STATE_SESSION_MODULE,
     construct_step,
 )
 from roboflow_workflows.v2.engine.resources import (
@@ -463,7 +461,8 @@ def prepare_update(
     resolver = generation.resolver.fork(provided=resources)
     if session.managed_state is not None:
         # Before any construction: new steps share the session's service.
-        state_session = importlib.import_module(STATE_SESSION_MODULE)
+        from roboflow_workflows.v2.engine.state import session as state_session
+
         state_keys = state_session.added_state_keys(
             plan, diff.added, resolver=resolver, service=session.managed_state
         )

@@ -121,7 +121,7 @@ class DrawRows:
         """Return each row's class name.
 
         ``prediction_ops.row_class_names``: a row's own ``"class"`` string
-        wins (decision 025); otherwise ``image_metadata["class_names"]
+        wins; otherwise ``image_metadata["class_names"]
         [class_id]`` (a dict or a list).
 
         Returns:
