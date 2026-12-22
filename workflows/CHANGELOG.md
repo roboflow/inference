@@ -16,8 +16,16 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Added
+
+- `roboflow_core/decision_model@v1` answers a yes/no, multiple-choice or scoring question with GPT-6 Luna or Gemini Decision 2. A threshold turns the probability of yes into a boolean for Continue If and Expression. Gemini Decision 2 can also evaluate the preceding video from a Video Clip Recorder anchor.
+
 ### Fixed
 
+- A clip whose window already ended when it is requested no longer waits for another frame if the frame after the window was skipped, either because the encoder's queue was full or because `clip_fps` left it out. The recorder closes the window once the frames queued before it are encoded. Decision Model asks for such a clip while the stream waits for its answer, so that frame could not arrive: the clip timed out after 5 seconds and the block returned no answer.
+- Google Gemini blocks (`roboflow_core/google_gemini@v4` to `@v8`) now wait up to 300 s, not 120 s, for an answer
+  when the step uses your own Google API key, so long generations no longer fail with a read timeout. Steps on the
+  Roboflow managed key are unchanged.
 - Gemini 4 Helium in the Google Gemini blocks (`roboflow_core/google_gemini@v6`, `@v7` and `@v8`) now uses `gemini-helium`, the id Google serves. `0.8.2` sent `gemini-4-helium`, so every run of that model failed with a 400. Workflows that select `gemini-4-helium` must select `gemini-helium`.
 
 ## `0.8.2`
