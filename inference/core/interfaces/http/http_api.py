@@ -207,6 +207,7 @@ from inference.core.env import (
     LEGACY_ROUTE_ENABLED,
     LMM_ENABLED,
     MAX_CONCURRENT_INFERENCE_REQUESTS,
+    MAX_IMAGES_PER_REQUEST,
     MAX_INFERENCE_MODELS_CACHE_SIZE_MB,
     METRICS_ENABLED,
     MOONDREAM2_ENABLED,
@@ -230,6 +231,7 @@ from inference.core.env import (
     SECURE_GATEWAY_HEALTH_ENDPOINT_ENABLED,
     SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED,
     SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE,
+    SERVERLESS_OBB_ENDPOINT_ENABLED,
     STRUCTURED_API_LOGGING,
     USE_INFERENCE_MODELS,
     WEBRTC_WORKER_ENABLED,
@@ -1590,6 +1592,7 @@ class HttpInterface(BaseInterface):
             api_key: Optional[str] = None,
             countinference: Optional[bool] = None,
             service_secret: Optional[str] = None,
+            expected_task_type: Optional[str] = None,
             **kwargs,
         ) -> InferenceResponse:
             """Processes an inference request by calling the appropriate model.
@@ -1598,6 +1601,7 @@ class HttpInterface(BaseInterface):
                 inference_request (InferenceRequest): The request containing model ID and other inference details.
                 countinference (Optional[bool]): Whether to count inference for usage.
                 service_secret (Optional[str]): The service secret.
+                expected_task_type: Reject other tasks before running the model.
 
             Returns:
                 InferenceResponse: The response containing the inference results.
@@ -1635,6 +1639,17 @@ class HttpInterface(BaseInterface):
                 if model_id_alias is not None
                 else de_aliased_model_id
             )
+
+            if expected_task_type is not None:
+                task = self.model_manager.get_task_type(
+                    model_id=inference_model_id, api_key=inference_request.api_key
+                )
+                if task != expected_task_type:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Model {inference_request.model_id!r} is a {task} model.",
+                    )
+
             resp = self.model_manager.infer_from_request_sync(
                 (
                     model_cache_key(
@@ -2225,27 +2240,6 @@ class HttpInterface(BaseInterface):
                 )
 
             @app.post(
-                "/infer/oriented_object_detection",
-                response_model=Union[
-                    OrientedObjectDetectionInferenceResponse,
-                    List[OrientedObjectDetectionInferenceResponse],
-                ],
-                summary="Native oriented object detection",
-            )
-            @with_route_exceptions
-            @usage_collector("request")
-            def infer_oriented_objects(
-                inference_request: OrientedObjectDetectionInferenceRequest,
-                countinference: Optional[bool] = None,
-                service_secret: Optional[str] = None,
-            ):
-                return process_inference_request(
-                    inference_request,
-                    countinference=countinference,
-                    service_secret=service_secret,
-                )
-
-            @app.post(
                 "/infer/keypoints_detection",
                 response_model=Union[KeypointsDetectionInferenceResponse, StubResponse],
                 summary="Keypoints detection infer",
@@ -2273,8 +2267,53 @@ class HttpInterface(BaseInterface):
                     service_secret=service_secret,
                 )
 
-        # Unlike the /infer/<task> routes above, this one can be enabled on
-        # GCP_SERVERLESS deployments.
+        if not LAMBDA and (not GCP_SERVERLESS or SERVERLESS_OBB_ENDPOINT_ENABLED):
+
+            @app.post(
+                "/infer/oriented_object_detection",
+                response_model=Union[
+                    OrientedObjectDetectionInferenceResponse,
+                    List[OrientedObjectDetectionInferenceResponse],
+                ],
+                summary="Native oriented object detection",
+            )
+            @with_route_exceptions
+            @usage_collector("request")
+            def infer_oriented_objects(
+                inference_request: OrientedObjectDetectionInferenceRequest,
+                request: Request,
+                countinference: Optional[bool] = None,
+                service_secret: Optional[str] = None,
+            ):
+                if not GCP_SERVERLESS:
+                    return process_inference_request(
+                        inference_request,
+                        countinference=countinference,
+                        service_secret=service_secret,
+                    )
+
+                if (
+                    MAX_IMAGES_PER_REQUEST > 0
+                    and isinstance(inference_request.image, list)
+                    and len(inference_request.image) > MAX_IMAGES_PER_REQUEST
+                ):
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"at most {MAX_IMAGES_PER_REQUEST} images per request",
+                    )
+
+                token = usage_failure_status.set(model_call_server_error_status)
+                try:
+                    return process_inference_request(
+                        inference_request,
+                        api_key=request.query_params.get("api_key") or None,
+                        expected_task_type="oriented-object-detection",
+                        countinference=countinference,
+                        service_secret=service_secret,
+                    )
+                finally:
+                    usage_failure_status.reset(token)
+
         if not LAMBDA and (
             not GCP_SERVERLESS or SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED
         ):

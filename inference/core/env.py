@@ -623,10 +623,19 @@ LAMBDA = str2bool(os.getenv("LAMBDA", False))
 # Whether is's GCP serverless service
 GCP_SERVERLESS = str2bool(os.getenv("GCP_SERVERLESS", "False"))
 
-# Serve POST /infer/embeddings on GCP_SERVERLESS deployments, where the other
-# /infer/<task> routes stay off
+# Enable embeddings and oriented detection independently on GCP Serverless.
 SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED = str2bool(
     os.getenv("SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED", "False")
+)
+
+SERVERLESS_OBB_ENDPOINT_ENABLED = str2bool(
+    os.getenv("SERVERLESS_OBB_ENDPOINT_ENABLED", "False")
+)
+# On the legacy server only GCP oriented detection uses this cap. Zero disables it.
+MAX_IMAGES_PER_REQUEST = (
+    int(os.getenv("INFERENCE_MAX_IMAGES_PER_REQUEST", 32))
+    if GCP_SERVERLESS and SERVERLESS_OBB_ENDPOINT_ENABLED and not LAMBDA
+    else 32
 )
 
 if OFFLINE_MODE and (LAMBDA or GCP_SERVERLESS):

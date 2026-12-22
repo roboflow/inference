@@ -140,16 +140,17 @@ All three are permissive legacy defaults on the input boundary. The rows exist
 because the plan requires self-hosted defaults to equal legacy defaults; hosted
 pools that want the stricter value set it in infra env.
 
+### Image limits
+
+Legacy limits only GCP Serverless oriented detection to 32 images per request.
+The new server applies that default to all image requests.
+Set `INFERENCE_MAX_IMAGES_PER_REQUEST=0` to disable the cap.
+
 ### Seed entries not carried
 
-The task seed listed `INFERENCE_MAX_IMAGES_PER_REQUEST: "0"` and
-`INFERENCE_INFER_TIMEOUT_S: "0"`. Neither name exists in `inference/core/env.py`,
-so neither is a default row under the ruling (same spelling, different default).
-`INFERENCE_MAX_IMAGES_PER_REQUEST=0` would be safe (`image_limits.py:20-21` treats
-`limit > 0` as the only enforcing case) but removes a request-count guard legacy
-never had, which is an infra-env decision. `INFERENCE_INFER_TIMEOUT_S=0` is not
-"unbounded": `gateway.py:441` passes it straight to `asyncio.wait_for`, so every
-inference would time out immediately. Legacy parity for these two is recorded
+The seed's `INFERENCE_INFER_TIMEOUT_S=0` is not "unbounded".
+`gateway.py:441` passes it straight to `asyncio.wait_for`, so every
+inference would time out immediately. Legacy timeout parity is recorded
 under "New-stack-only names" below.
 
 ## Infra table (rows (b) and (c))
@@ -401,8 +402,10 @@ definition; the last column is the new reader.
 | `WORKFLOWS_TENSOR_VISUALISATION_VALIDATE_OWNERS` | `env.py:1767` | `host.py:200` | `False` |
 | `WORKFLOWS_IMAGE_TENSOR_DEVICE` | `env.py:1771-1794` | `host.py:196-199` | unset (auto) |
 | `WORKFLOWS_SAM_VIDEO_MASK_REPRESENTATION` | `env.py:1814-1823` | `host.py:132-142` | `rle` |
-| `GCP_SERVERLESS` | `env.py:631` | `configuration.py:453`; `host.py:293` passes it to the engine platform configuration, which makes the blocks that refuse hosted serverless runs refuse them; `platform_http.py` (`build_platform_service_headers`) adds `x-enforce-internal-artefacts-urls: true` to the weights downloads of model loads of the default gateway and of the SAM2 and SAM3 video blocks, and to model metadata lookups | `False` |
-| `SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED` | `env.py:628-630` | `configuration.py:655-657`; `legacy/router.py` (`include_legacy_routers`): under `GCP_SERVERLESS`, `True` keeps `POST /infer/embeddings` registered (`/infer/object_detection`, `/infer/instance_segmentation`, `/infer/semantic_segmentation`, `/infer/classification`, `/infer/oriented_object_detection` and `/infer/keypoints_detection` stay off), and its requests record `/infer/embeddings/<model_id>` as their request path for valid model IDs; outside `LAMBDA` it has no effect otherwise | `False` |
+| `GCP_SERVERLESS` | `env.py:624` | `configuration.py:656`; `host.py:313` passes it to the engine platform configuration, which makes the blocks that refuse hosted serverless runs refuse them; `platform_http.py` (`build_platform_service_headers`) adds `x-enforce-internal-artefacts-urls: true` to the weights downloads of model loads of the default gateway and of the SAM2 and SAM3 video blocks, and to model metadata lookups | `False` |
+| `INFERENCE_MAX_IMAGES_PER_REQUEST` | `env.py:635` | Legacy limits oriented detection on GCP Serverless. The new server applies the cap to all image requests. Set to `0` for no limit. | `32` |
+| `SERVERLESS_OBB_ENDPOINT_ENABLED` | `env.py:631-633` | On GCP Serverless, set to `True` to serve `POST /infer/oriented_object_detection` on either HTTP server. Independent of embeddings. Self-hosted servers always serve this route and Lambda never does. | `False` |
+| `SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED` | `env.py:627-629` | `configuration.py:658-660`; `legacy/router.py` (`include_legacy_routers`): under `GCP_SERVERLESS`, `True` keeps `POST /infer/embeddings` registered (`/infer/object_detection`, `/infer/instance_segmentation`, `/infer/semantic_segmentation`, `/infer/classification` and `/infer/keypoints_detection` stay off), and its requests record `/infer/embeddings/<model_id>` as their request path for valid model IDs; outside `LAMBDA` it has no effect otherwise | `False` |
 | `LOAD_ENTERPRISE_BLOCKS` | `env.py:1360` | `configuration.py:415`; `host.py:382` prepends `roboflow_workflows.enterprise_blocks.loader` to `WORKFLOWS_PLUGINS` as legacy does with its own loader path (idempotent, empty entries dropped); `host.py:402` fails the import of the host module, naming the `enterprise` extra of `roboflow-workflows`, when the loader cannot be imported (legacy fails at the first blocks load) | `False` |
 | `MQTT_WORKFLOWS_BLOCKS_ALLOW_USER_PROVIDED_HOST` | `env.py:167` | `configuration.py:416`; `host.py:201` | `True` |
 | `MQTT_WORKFLOWS_BLOCKS_WHITELISTED_HOSTS` | `env.py:179` | `configuration.py:420` (comma list, entries trimmed, empties dropped, order kept; set but empty is an empty allowlist); `host.py:202` | unset |
@@ -699,7 +702,6 @@ because legacy parity depends on them and they are infra-env decisions:
 
 | name | new default | legacy behaviour | note |
 |---|---|---|---|
-| `INFERENCE_MAX_IMAGES_PER_REQUEST` | `32` (`configuration.py:46-48`) | no per-request image-count cap | `0` disables the cap (`image_limits.py:20-21`) |
 | `INFERENCE_INFER_TIMEOUT_S` | `30.0` (`configuration.py:34`) | plain legacy server: no per-inference timeout; adapter: 300 s | `0` is not "unbounded" (`gateway.py:441`); set a large value if parity is wanted; the `LEGACY_MMP_INFER_TIMEOUT_S` alias covers adapter deployments |
 | `INFERENCE_LEGACY_LOAD_TIMEOUT_S` | `300.0` (`configuration.py:161-163`) | plain legacy server: blocks until loaded; adapter: 600 s | the `LEGACY_MMP_LOAD_WAIT_S` alias covers adapter deployments |
 | `INFERENCE_MAX_BODY_BYTES` | 100 MiB (`configuration.py:39-41`) | no body cap | |

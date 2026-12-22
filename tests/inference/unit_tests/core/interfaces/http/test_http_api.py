@@ -315,6 +315,85 @@ def _build_serverless_embeddings_interface(monkeypatch, usage_check_result):
     return built
 
 
+@pytest.fixture
+def hosted_obb(monkeypatch):
+    monkeypatch.setattr(http_api, "SERVERLESS_OBB_ENDPOINT_ENABLED", True)
+    interface, manager, usage_check, _ = _build_serverless_interface(
+        monkeypatch=monkeypatch,
+        usage_check_result=ServerlessUsageCheckResponse(
+            status_code=200, workspace_id="rf-inference-benchmark", under_cap=True
+        ),
+    )
+    manager.get_task_type.return_value = "oriented-object-detection"
+    body = {
+        "model_id": "forklift/1",
+        "api_key": "body-api-key",
+        "image": {"type": "url", "value": "https://example.com/test.jpg"},
+        "confidence": 0,
+    }
+    with TestClient(interface.app) as client:
+        yield client, manager, usage_check, body
+
+
+@pytest.mark.parametrize(
+    "key,kwargs",
+    [
+        ("body-api-key", {}),
+        ("header-api-key", {"headers": {"Authorization": "Bearer header-api-key"}}),
+        (
+            "query-api-key",
+            {
+                "params": {"api_key": "query-api-key"},
+                "headers": {"Authorization": "Bearer header-api-key"},
+            },
+        ),
+    ],
+)
+def test_serverless_oriented_detection_uses_the_requested_model(
+    hosted_obb, key, kwargs
+):
+    client, manager, usage_check, body = hosted_obb
+    response = client.post(
+        "/infer/oriented_object_detection",
+        json=body,
+        **kwargs,
+    )
+
+    assert response.status_code == 200, response.text
+    usage_check.assert_awaited_once_with(api_key=key)
+    assert manager.add_model.call_args.args == ("forklift/1", key)
+    model_id, request = manager.infer_from_request_sync.call_args.args
+    assert model_id == "forklift/1"
+    assert request.confidence == 0
+    assert request.disable_active_learning is True
+    assert request.api_key == key
+
+
+def test_serverless_oriented_detection_rejects_other_tasks(hosted_obb):
+    client, manager, _, body = hosted_obb
+    manager.get_task_type.return_value = "object-detection"
+
+    response = client.post("/infer/oriented_object_detection", json=body)
+
+    assert response.status_code == 400
+    assert "forklift/1" in response.json()["detail"]
+    assert "object-detection" in response.json()["detail"].split()
+    manager.infer_from_request_sync.assert_not_called()
+
+
+def test_serverless_oriented_detection_limits_images_before_loading(
+    hosted_obb, monkeypatch
+):
+    client, manager, _, body = hosted_obb
+    monkeypatch.setattr(http_api, "MAX_IMAGES_PER_REQUEST", 1)
+    body["image"] = [body["image"]] * 2
+
+    response = client.post("/infer/oriented_object_detection", json=body)
+
+    assert response.status_code == 400
+    manager.add_model.assert_not_called()
+
+
 def test_serverless_embeddings_flag_opens_no_other_gated_infer_route(
     monkeypatch,
 ) -> None:
@@ -336,18 +415,20 @@ def test_serverless_embeddings_flag_opens_no_other_gated_infer_route(
             "/infer/semantic_segmentation",
             "/infer/classification",
             "/infer/keypoints_detection",
+            "/infer/oriented_object_detection",
         }
         & paths
     )
 
 
-def test_lambda_does_not_register_the_embeddings_route(monkeypatch) -> None:
+def test_lambda_excludes_embeddings_and_oriented_detection(monkeypatch) -> None:
     import inference.core.interfaces.http.http_api as http_api
 
     monkeypatch.setattr(http_api, "InferenceInstrumentator", _DummyInstrumentator)
     monkeypatch.setattr(http_api, "LAMBDA", True)
     monkeypatch.setattr(http_api, "GCP_SERVERLESS", False)
     monkeypatch.setattr(http_api, "SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED", True)
+    monkeypatch.setattr(http_api, "SERVERLESS_OBB_ENDPOINT_ENABLED", True)
     model_manager = MagicMock()
     model_manager.pingback = None
     model_manager.num_errors = 0
@@ -355,6 +436,7 @@ def test_lambda_does_not_register_the_embeddings_route(monkeypatch) -> None:
     interface = http_api.HttpInterface(model_manager=model_manager)
 
     assert "/infer/embeddings" not in _route_paths(interface)
+    assert "/infer/oriented_object_detection" not in _route_paths(interface)
 
 
 def test_serverless_embeddings_route_beats_the_legacy_model_route(monkeypatch) -> None:

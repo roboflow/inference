@@ -4,6 +4,7 @@ import fnmatch
 import logging
 import string
 import time
+from contextlib import nullcontext
 from typing import Any, List, Literal, Optional, Tuple, Union
 
 import numpy as np
@@ -196,6 +197,7 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["legacy"])
 infer_router = APIRouter(tags=["legacy"])
+oriented_detection_router = APIRouter(tags=["legacy"])
 embeddings_router = APIRouter(tags=["legacy"])
 control_plane_router = APIRouter(tags=["legacy"])
 registry_router = APIRouter(tags=["legacy"])
@@ -340,7 +342,11 @@ def include_legacy_routers(app: FastAPI) -> None:
     app.include_router(router)
     if not hosted:
         app.include_router(infer_router)
-    # Unlike infer_router, this one can be enabled on GCP_SERVERLESS deployments.
+    if not configuration.LAMBDA and (
+        not configuration.GCP_SERVERLESS
+        or configuration.SERVERLESS_OBB_ENDPOINT_ENABLED
+    ):
+        app.include_router(oriented_detection_router)
     if not configuration.LAMBDA and (
         not configuration.GCP_SERVERLESS
         or configuration.SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED
@@ -1054,7 +1060,7 @@ async def _embed_images(
     return response
 
 
-@infer_router.post(
+@oriented_detection_router.post(
     "/infer/oriented_object_detection",
     response_model=Union[
         OrientedObjectDetectionInferenceResponse,
@@ -1072,12 +1078,17 @@ async def infer_oriented_objects(
     service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Response:
-    response = await _run_cv_inference(
-        request,
-        inference_request,
-        bridge,
-        expected_task_types=("oriented-object-detection",),
-    )
+    with (
+        failure_status_reported_by(server_error_status)
+        if configuration.GCP_SERVERLESS
+        else nullcontext()
+    ):
+        response = await _run_cv_inference(
+            request,
+            inference_request,
+            bridge,
+            expected_task_types=("oriented-object-detection",),
+        )
 
     return response
 
