@@ -1515,7 +1515,7 @@ wheels = [
 
 [[package]]
 name = "inference-models"
-version = "0.44.0"
+version = "0.45.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "accelerate" },
@@ -1567,14 +1567,14 @@ dependencies = [
     { name = "transformers" },
     { name = "urllib3" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/70/90/201011f45e881c79ddabfe1071b0d8a7a3f790341dc74e0ee2fb599d9a4e/inference_models-0.44.0.tar.gz", hash = "sha256:7695ef9556c99af76b6b273395ec295abc4eb04c7807cc76b88e346290c01802", size = 2054237, upload-time = "2026-12-16T19:43:24.669Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/a7/d9/ae5f143ba2824b34d4f4b18282234f70715d63b546e8fa50a2cab1c08b79/inference_models-0.45.0.tar.gz", hash = "sha256:4276a55ceee85cfbadeb8b8aed0c1216d154dfd1e88a1f820ed0199beb464e1f", size = 2267845, upload-time = "2026-12-18T19:54:54.863Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/29/37/a40f73d4d04dec6fcc17a574071d4adb62064d30b486f74268c91906e06c/inference_models-0.44.0-py3-none-any.whl", hash = "sha256:b8c544722ce8ef8390c120053a3fb6fd7c0a54808199225a2afa4d930c7db7a9", size = 2325084, upload-time = "2026-12-16T19:43:22.716Z" },
+    { url = "https://files.pythonhosted.org/packages/3b/39/61edbaa691895e2a62e7c2a2c62f19c4995515394e5638c05bef3e4c400d/inference_models-0.45.0-py3-none-any.whl", hash = "sha256:13071f4bb6b03a56190f5e93984aaa152f2d96a0e7705de259cb7d95d3c2e953", size = 2570032, upload-time = "2026-12-18T19:54:53.006Z" },
 ]
 
 [[package]]
 name = "inference-sdk"
-version = "1.10.2"
+version = "1.11.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp" },
@@ -1590,7 +1590,7 @@ dependencies = [
     { name = "urllib3" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/da/b6/e071ce74a1d66c0bc8a5641afed933035540fa47e838207a713af7bda747/inference_sdk-1.10.2-py3-none-any.whl", hash = "sha256:5e2c309eb1aa37754a7a720b4b0e529daa125c67f67aa2bf1e15f5dd35a8fee1", size = 109925, upload-time = "2026-12-16T19:44:50.969Z" },
+    { url = "https://files.pythonhosted.org/packages/e3/ea/2eb0c0842d9a2207fabbd09d4fa5ffc31bd8cc1c10f81296b699fcc5a09a/inference_sdk-1.11.0-py3-none-any.whl", hash = "sha256:86e89e0e23b828b7158978d5cb353156242305b5d02ecd2f1d61a3fbf022ba81", size = 109925, upload-time = "2026-12-18T19:56:32.417Z" },
 ]
 
 [[package]]
@@ -4048,7 +4048,7 @@ wheels = [
 
 [[package]]
 name = "roboflow-workflows"
-version = "0.7.0"
+version = "0.8.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp" },
@@ -4092,9 +4092,9 @@ dependencies = [
     { name = "zxing-cpp", version = "2.3.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.13.*'" },
     { name = "zxing-cpp", version = "3.2.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.14'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/3b/33/c54597d7bfe29e278182d95164adea31d118aff15b6ef417b70992e2d43c/roboflow_workflows-0.7.0.tar.gz", hash = "sha256:e4730096bedc9e0f0561139d2da52ac0140cc2890b3ba9e2277d01698925ca34", size = 5794969, upload-time = "2026-12-16T19:51:19.869Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/7e/44/31f1768e65e9750a5c0d6ee81616d103be2a45127887d0b496f7cb6ce311/roboflow_workflows-0.8.1.tar.gz", hash = "sha256:c1e1bdde7c433c5ec025e07a25a7b7c5f15743c8da57543f461a475537c07317", size = 5805850, upload-time = "2026-12-18T20:28:03.292Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/b6/06/91a7cd5ca9d214e16d5184b69cca97fcc9e90dc361df339eec99ce49a292/roboflow_workflows-0.7.0-py3-none-any.whl", hash = "sha256:2f062bbd1bdd192cb0ec5ac1d0f5b556b6ac68a8723f479ecfe4d1639ca7e9ff", size = 6976292, upload-time = "2026-12-16T19:51:18.288Z" },
+    { url = "https://files.pythonhosted.org/packages/f3/9f/c02a521e85f43f4ae5cacf91627754da628b90c0132c885293bf9e8546cd/roboflow_workflows-0.8.1-py3-none-any.whl", hash = "sha256:8980a28c033d659f5df254704837acc163d8a352fbee959e61f707c66b143026", size = 6982279, upload-time = "2026-12-18T20:28:01.457Z" },
 ]
 
 [[package]]
@@ -4471,7 +4471,7 @@ wheels = [
 
 [[package]]
 name = "streamvision"
-version = "0.2.3"
+version = "0.2.4"
 source = { editable = "." }
 dependencies = [
     { name = "numpy" },
@@ -4524,7 +4524,7 @@ requires-dist = [
     { name = "pytest-timeout", marker = "extra == 'test'", specifier = ">=2.2.0" },
     { name = "requests", marker = "extra == 'webrtc'", specifier = ">=2.33.0,<3.0.0" },
     { name = "requests-mock", marker = "extra == 'test'", specifier = "~=1.12.1" },
-    { name = "roboflow-workflows", marker = "extra == 'workflows'", specifier = ">=0.7.0" },
+    { name = "roboflow-workflows", marker = "extra == 'workflows'", specifier = ">=0.8.1" },
     { name = "supervision", specifier = ">=0.30.6,<0.31.0" },
     { name = "torch", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'nvdec') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra == 'nvdec')", specifier = ">=2.0.1,<3.0.0" },
     { name = "torch", marker = "extra == 'workflows'", specifier = ">=2.0.1,<3.0.0" },

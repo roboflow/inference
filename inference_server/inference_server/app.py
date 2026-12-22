@@ -78,7 +78,6 @@ from inference_server.telemetry import (  # noqa: E402
     shutdown_telemetry,
 )
 from inference_server.usage.collector import UsageCollector  # noqa: E402
-from inference_server.usage.delivery import guarded  # noqa: E402
 
 setup_memory_logging()
 
@@ -374,7 +373,6 @@ async def _lifespan(app: FastAPI):
         usage_collector = getattr(app.state, "usage_collector", None)
         app.state.usage_collector = None
         if usage_collector is not None:
-            await asyncio.to_thread(guarded, usage_collector.flush)
             await asyncio.to_thread(usage_collector.stop)
         if stream_manager_watch is not None:
             stream_manager_watch.cancel()

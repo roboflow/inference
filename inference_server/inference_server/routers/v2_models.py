@@ -16,7 +16,10 @@ from inference_server.framework.dispatch import (
     model_access_refused_response,
 )
 from inference_server.framework.entities import CommonRequestParams
-from inference_server.framework.model_stat import stat_model_while_checking_auth
+from inference_server.framework.model_stat import (
+    model_family_actions,
+    stat_model_details_while_checking_auth,
+)
 from inference_server.framework.registry import (
     DYNAMIC_MODELS_HANDLERS,
     supported_actions_for,
@@ -129,6 +132,19 @@ async def v2_model_interface(
     )
 
 
+def _with_http_output_schema(model_type: str, action: str, spec: dict) -> dict:
+    output_schema = (
+        DYNAMIC_MODELS_HANDLERS[(model_type, action)].interface_provider().output_schema
+    )
+    described = {
+        **spec,
+        "response_type": output_schema.get("type"),
+        "output_schema": output_schema,
+    }
+
+    return described
+
+
 async def _interface_from_registry(
     common: CommonRequestParams,
     loaded: dict | None = None,
@@ -138,21 +154,35 @@ async def _interface_from_registry(
     The model manager also lists in-process actions, such as the Workflow
     bridge's, that have no HTTP handler; dispatch rejects those, so a loaded
     model advertises none of them. When the registry cannot resolve the
-    model, dispatch serves nothing, so a loaded model advertises no actions.
+    model, the loaded metadata is not returned: the answer is the 404 an
+    unloaded model gets. When the registry is unavailable, loaded and
+    unloaded models alike get the retryable 503 infer answers.
+    An unloaded model advertises its family's actions; when the family
+    cannot be known without loading, the task type's, marked by
+    ``actions_scope``.
     """
+    family = None
     try:
-        model_type, _action_default = await stat_model_while_checking_auth(common)
+        stat = await stat_model_details_while_checking_auth(common)
+        model_type = stat.task_type
+        family = model_family_actions(model_type, stat.model_architecture)
     except PermissionError as exc:
         logger.warning("Permission error: %s", exc)
         return error_response(401, "UNAUTHORIZED", "invalid api key")
     except LookupError:
         model_type = None
+        loaded = None
     except RuntimeError as exc:
         refused = model_access_refused_response(exc)
         if refused is not None:
             return refused
 
-        model_type = None
+        return error_response(
+            503,
+            "REGISTRY_UNAVAILABLE",
+            "model registry unreachable",
+            follow_up="retry shortly",
+        )
 
     actions = supported_actions_for(model_type) if model_type else []
     if loaded is not None:
@@ -160,12 +190,14 @@ async def _interface_from_registry(
         body = {
             **loaded,
             "actions": {
-                action: spec
+                action: _with_http_output_schema(model_type, action, spec)
                 for action, spec in loaded_actions.items()
                 if action in actions
             },
         }
     elif actions:
+        if family is not None:
+            actions = [action for action in actions if action in family]
         actions_payload: dict[str, dict] = {}
         for action in actions:
             desc = DYNAMIC_MODELS_HANDLERS.get((model_type, action))
@@ -182,6 +214,8 @@ async def _interface_from_registry(
             "model_type": model_type,
             "actions": actions_payload,
         }
+        if family is None:
+            body["actions_scope"] = "task_type"
     else:
         return None
 

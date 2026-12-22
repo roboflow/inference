@@ -201,6 +201,32 @@ def execute_compilation(
 ) -> Tuple[
     str, TRTConfig, TRTModelPackageV1, Optional[ModelPackageRegistrationResponse]
 ]:
+    """Build a TensorRT engine and request upload details when registration is active.
+
+    Args:
+        models_service_client: Client for package and timing cache requests.
+        model_id: Model identifier.
+        model_architecture: Architecture used to identify compatible timing caches.
+        task_type: Model task, if known.
+        model_variant: Architecture variant, if known.
+        file_handles_to_register: Names of files in the compiled package.
+        compilation_directory: Directory for the serialized engine.
+        onnx_path: Source ONNX graph.
+        precision: TensorRT precision.
+        model_input_size: Input height and width.
+        workspace_size_gb: TensorRT workspace limit in GiB.
+        min_batch_size: Minimum dynamic batch size.
+        opt_batch_size: Preferred dynamic batch size.
+        max_batch_size: Maximum dynamic batch size.
+        trt_version_compatible: Build a version-compatible engine.
+        same_compute_compatibility: Target GPUs with the same compute capability.
+        registered_model_features: Extra metadata for package registration.
+        console: Optional progress output.
+        platform_registration: Registration policy. Local builds skip the remote timing cache.
+
+    Returns:
+        Engine path, batch configuration, manifest and optional upload details.
+    """
     runtime_xray = x_ray_runtime_environment()
     logger.info(
         "Runtime environment: gpu=%s, cc=%s, cuda=%s, trt=%s, driver=%s, l4t=%s",
@@ -331,27 +357,29 @@ def execute_compilation(
             error,
         )
         skip_platform_registration = True
-    compilation_features = {
-        "modelArchitecture": model_architecture,
-        "taskType": task_type,
-        "modelVariant": model_variant,
-        "modelInputSize": model_input_size,
-        "precision": precision,
-        "workspaceSizeGb": workspace_size_gb,
-        "trtForwardCompatible": trt_version_compatible,
-        "sameCCCompatible": same_compute_compatibility,
-        "dynamicBatchSizes": dynamic_batch_sizes,
-        "cudaDeviceType": runtime_xray.gpu_devices[0],
-        "trtVersion": (
-            str(runtime_xray.trt_version) if runtime_xray.trt_version else None
-        ),
-    }
-    cache_manager = TimingCacheManager.init(
-        models_service_client=models_service_client,
-        compilation_features=compilation_features,
-        read_only=platform_registration == PlatformRegistrationPolicy.DISABLED,
-    )
-    engine_builder.set_timing_cache_manager(cache_manager=cache_manager)
+
+    if not skip_platform_registration:
+        compilation_features = {
+            "modelArchitecture": model_architecture,
+            "taskType": task_type,
+            "modelVariant": model_variant,
+            "modelInputSize": model_input_size,
+            "precision": precision,
+            "workspaceSizeGb": workspace_size_gb,
+            "trtForwardCompatible": trt_version_compatible,
+            "sameCCCompatible": same_compute_compatibility,
+            "dynamicBatchSizes": dynamic_batch_sizes,
+            "cudaDeviceType": runtime_xray.gpu_devices[0],
+            "trtVersion": (
+                str(runtime_xray.trt_version) if runtime_xray.trt_version else None
+            ),
+        }
+        cache_manager = TimingCacheManager.init(
+            models_service_client=models_service_client,
+            compilation_features=compilation_features,
+        )
+        engine_builder.set_timing_cache_manager(cache_manager=cache_manager)
+
     engine_path = os.path.join(compilation_directory, "engine.plan")
     engine_builder.create_engine(
         engine_path=engine_path,
