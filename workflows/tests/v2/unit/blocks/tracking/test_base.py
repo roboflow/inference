@@ -436,3 +436,34 @@ def test_output_construction_does_not_change_partition_inputs():
     assert rows.tolist() == [2, 0] and ids.tolist() == [12, 10]
     for name in TRACKER_OUTPUTS:
         assert first[name].bboxes_metadata == second[name].bboxes_metadata
+
+
+def test_new_connection_replaces_only_its_tracker_at_capacity(monkeypatch):
+    from unittest.mock import Mock
+
+    from roboflow_workflows.v2.blocks.tracking import base
+    from roboflow_workflows.v2.data.batch import SampleContext
+
+    context = Mock(indices=((),))
+    monkeypatch.setattr(base, "get_execution_context", lambda: context)
+    trackers = SourceTrackers(block_type="tracker")
+
+    def state(source, generation):
+        context.sample_at.return_value = SampleContext(
+            source_id=source, source_metadata={"connection_generation": generation}
+        )
+        return trackers.state_for(
+            _image(source),
+            max_sources=2,
+            frame_rate=30.0,
+            instances_cache_size=5,
+            create_tracker=lambda rate: object(),
+        )
+
+    old = state("a", 0)
+    peer = state("b", 0)
+    new = state("a", 2)
+    assert old.tracker is not new.tracker
+    assert old.instances is not new.instances
+    assert state("a", 2) is new
+    assert state("b", 0) is peer

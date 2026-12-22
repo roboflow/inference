@@ -128,6 +128,7 @@ from typing import (
     Mapping,
     Optional,
     Tuple,
+    Union,
 )
 
 from roboflow_workflows.v2.data.batch import (
@@ -194,6 +195,7 @@ from roboflow_workflows.v2.engine.reactions.runtime import (
     ReactionOutcome,
     ReactionRuntime,
 )
+from roboflow_workflows.v2.engine.events import SourceLifecycle
 from roboflow_workflows.v2.engine.sources import (
     Emission,
     engine_observation,
@@ -1796,6 +1798,18 @@ class ActiveRun:
                 if emission is None:
                     slot.counters.ended = True
                     break
+                if isinstance(emission, SourceLifecycle):
+                    self._observer.on_source_lifecycle(source=slot.name, event=emission)
+                    try:
+                        while not self.stop_event.is_set():
+                            reactions = self._reactions
+                            if reactions is None or reactions.source_event(emission):
+                                break
+                    except BaseException as raised:
+                        raise attributed(
+                            raised, stage="handler", source=slot.name
+                        ) from raised
+                    continue
                 slot.counters.read += 1
                 if not self._driver.admit(
                     slot, emission, observed=engine_observation()
@@ -1835,7 +1849,9 @@ class ActiveRun:
         slot.counters.opened = True
         self._observer.on_source_opened(source=slot.name)
 
-    def _read_one(self, slot: _SourceSlot) -> Optional[Emission]:
+    def _read_one(
+        self, slot: _SourceSlot
+    ) -> Optional[Union[Emission, SourceLifecycle]]:
         try:
             emission = slot.instance.read()
         except BaseException as error:
@@ -1851,9 +1867,11 @@ class ActiveRun:
                 stage="read",
                 source=slot.name,
             )
-        if emission is not None and not isinstance(emission, Emission):
+        if emission is not None and not isinstance(
+            emission, (Emission, SourceLifecycle)
+        ):
             raise ActiveRunError(
-                f"read() must return an Emission or None (end of source), got "
+                f"read() must return an Emission or None (end of source), or a SourceLifecycle, got "
                 f"{type(emission).__name__}",
                 stage="read",
                 source=slot.name,

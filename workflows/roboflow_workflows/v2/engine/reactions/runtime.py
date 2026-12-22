@@ -118,6 +118,7 @@ from roboflow_workflows.v2.engine.reactions.dispatch import (
     EventCause,
     publish,
 )
+from roboflow_workflows.v2.engine.events import SourceLifecycle
 from roboflow_workflows.v2.engine.reactions.plan import (
     SYSTEM_EVENTS,
     EventOrigin,
@@ -884,13 +885,42 @@ class ReactionRuntime:
         finally:
             self.leave()
 
-    def system(self, event: str) -> None:
-        """Publish a run lifecycle event (``started`` or ``ended``) here.
-
-        System events carry no fields and no source.
+    def source_event(self, event: SourceLifecycle) -> bool:
+        """Admit an out-of-band status change across graph update boundaries.
 
         Args:
-            event: ``"started"`` or ``"ended"``.
+            event: Status returned by the reader.
+
+        Returns:
+            False when a reset replaced this runtime and the caller must retry.
+        """
+        with self._admission:
+            while (
+                self._pause_token is not None and self._ingress and self._state == _OPEN
+            ):
+                self._admission.wait()
+            if self._replaced:
+                return False
+            if not self._ingress or self._state != _OPEN:
+                return True
+            self._in_flight += 1
+        try:
+            self.system(event.event, lifecycle=event)
+        finally:
+            self.leave()
+
+        return True
+
+    def system(
+        self, event: str, *, lifecycle: Optional[SourceLifecycle] = None
+    ) -> None:
+        """Publish a run or source lifecycle event.
+
+        Run start and end carry no fields or source.
+
+        Args:
+            event: System event name.
+            lifecycle: Source details for connection events.
 
         Raises:
             ReactionError: When a synchronous handler failed.
@@ -904,13 +934,13 @@ class ReactionRuntime:
             self,
             origin,
             declared=SYSTEM_EVENTS[event],
-            fields={},
+            fields=lifecycle.payload() if lifecycle else {},
             where=origin.selector,
             session_id=self._session_id,
             run_id=self._active_run_id,
             pulse=None,
             index=(),
-            sample=None,
+            sample=SampleContext(lifecycle.source_id) if lifecycle else None,
             temporal=None,
             parent=None,
         )

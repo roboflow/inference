@@ -6,10 +6,12 @@ never touch the primary workflow's model, sources or resources.
 """
 
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Dict, List
 
 import pytest
+from roboflow_workflows.v2.engine import SourceLifecycle
 from roboflow_workflows.v2.engine.compilation import compile_workflow
 from roboflow_workflows.v2.engine.errors import (
     ContractError,
@@ -639,3 +641,37 @@ def test_replay_release_attempts_every_step_once_even_on_failure():
         release()
     release()
     assert closed == ["session", "state"]
+
+
+def test_replay_preserves_recovery_metadata_without_inventing_pulses(tmp_path):
+    plan = compile_workflow(
+        with_retrospective(primary_definition(), passthrough_workflow()),
+        catalogue=CATALOGUE,
+    )
+    before, after = feed_values(1.0, 2.0)
+    status = SourceLifecycle(
+        event="source_reconnected",
+        source_id="cam",
+        connection_generation=2,
+        attempt=3,
+        disconnection_duration_ms=4000,
+        reason="live_stream_ended",
+    )
+    metadata = {
+        "connection_generation": 2,
+        "reconnected": True,
+        "disconnection_duration_ms": 4000,
+        "set_generation": 3,
+    }
+    directory = tmp_path / "rec"
+    capture(
+        plan,
+        directory,
+        {"cam": [before, status, replace(after, source_metadata=metadata)]},
+    )
+    results = replay(plan, directory)
+
+    assert [row.pulse.sequence for row in results] == [0, 1]
+    assert (
+        results[1].outputs.metadata["value"].sample_at(()).source_metadata == metadata
+    )

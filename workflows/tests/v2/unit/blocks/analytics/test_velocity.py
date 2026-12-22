@@ -303,3 +303,17 @@ def test_view_stays_lazy_and_keypoints_and_identity_are_kept(monkeypatch):
     assert measured_points[1].xyxy is boxes.xyxy
     assert row_record(measured_points[1]).namespace == "rows"
     assert boxes.bboxes_metadata == [{"tracker_id": 1, "custom": 1}]
+
+
+def test_velocity_does_not_bridge_connection_generations(monkeypatch):
+    from roboflow_workflows.v2.blocks.analytics.velocity import v1
+
+    generation = 0
+    monkeypatch.setattr(v1, "connection_generation", lambda source: generation)
+    block = VelocityBlock()
+    _measure(block, _image(0), _rows((1, 10, 10)), max_sources=1)
+    generation = 1
+    resumed = _measure(block, _image(1), _rows((1, 20, 10)), max_sources=1)
+    following = _measure(block, _image(2), _rows((1, 25, 10)), max_sources=1)
+    assert _values(resumed, "speed") == [0.0]
+    assert _values(following, "speed")[0] > 0

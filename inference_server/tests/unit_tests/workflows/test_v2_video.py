@@ -136,12 +136,14 @@ def test_failed_run_reports_stage_type_and_pulse_without_error_text(caplog):
     assert "secret" not in caplog.text
 
 
-def test_explicit_member_policies_survive_manager_binding_and_compilation():
+@pytest.mark.parametrize("policy", ["end_member", "reconnect"])
+def test_explicit_member_policies_survive_manager_binding_and_compilation(policy):
     source = {
         "type": "video/stream_set@v1",
         "name": "camera",
         "references": ["rtsp://ignored/live"],
-        "on_member_failure": "end_member",
+        "on_member_failure": policy,
+        "reconnection": {"max_attempts": 4},
         "end": "all",
         "stall_timeout": 4,
         "stop_timeout": 3,
@@ -163,7 +165,8 @@ def test_explicit_member_policies_survive_manager_binding_and_compilation():
 
     params = plan.sources["camera"].params
     assert list(params.references) == refs
-    assert params.on_member_failure == "end_member"
+    assert params.on_member_failure == policy
+    assert params.reconnection.max_attempts == 4
     assert params.end == "all"
     assert params.stall_timeout == 4
     assert params.stop_timeout == 3

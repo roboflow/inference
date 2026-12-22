@@ -51,7 +51,7 @@ from roboflow_workflows.v2.engine.errors import (
     StepPath,
     WorkflowCompileError,
 )
-from roboflow_workflows.v2.engine.events import Event
+from roboflow_workflows.v2.engine.events import SOURCE_EVENTS, Event
 
 if TYPE_CHECKING:
     from roboflow_workflows.v2.engine.plan import CompiledWorkflow
@@ -74,6 +74,7 @@ STATE_MACHINE_SET_TYPE = "roboflow_core/state_machine_set@v1"
 
 SYSTEM_EVENTS: Mapping[str, Event] = MappingProxyType(
     {
+        **SOURCE_EVENTS,
         "started": Event(
             description=(
                 "The active run started, before any source. Sent once per run, "
@@ -797,7 +798,12 @@ def _check_machine_transition(
             f"states are {list(machine.states)}"
         )
     trigger = transition.trigger
-    if machine.scope == "source" and trigger is not None and trigger.kind == "system":
+    if (
+        machine.scope == "source"
+        and trigger is not None
+        and trigger.kind == "system"
+        and trigger.event not in SOURCE_EVENTS
+    ):
         raise ReactionContractError(
             f"{where} is per source, but transition '{transition.name}' fires on "
             f"{trigger.selector}, which has no source. Declare the machine with "

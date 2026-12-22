@@ -159,6 +159,7 @@ def _bind(spec, *, options, references):
             "stop_timeout",
             "on_failure",
             "on_member_failure",
+            "reconnection",
             "end",
             "batch_size",
             "collection_timeout",

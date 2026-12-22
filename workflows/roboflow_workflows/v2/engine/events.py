@@ -24,9 +24,11 @@ the runtime can all import it without cycles.
 import re
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Any, Iterable, Mapping, Optional, Tuple
+from typing import Any, Dict, Iterable, Mapping, Optional, Tuple
 
 from roboflow_workflows.v2.data.kinds import (
+    INTEGER_KIND,
+    STRING_KIND,
     WILDCARD_KIND_NAME,
     Kind,
     normalize_kinds,
@@ -209,3 +211,65 @@ def validate_events(
         events[name] = event
 
     return MappingProxyType(events)
+
+
+SOURCE_EVENTS = MappingProxyType(
+    {
+        name: Event(
+            fields={
+                "source_id": STRING_KIND,
+                "connection_generation": INTEGER_KIND,
+                "attempt": INTEGER_KIND,
+                "disconnection_duration_ms": INTEGER_KIND,
+                "reason": STRING_KIND,
+            },
+            description=description,
+        )
+        for name, description in (
+            ("source_disconnected", "A source lost its connection."),
+            ("source_reconnecting", "A source is attempting to reconnect."),
+            ("source_reconnected", "A source received data on a new connection."),
+            ("source_reconnect_exhausted", "A source exhausted its recovery attempts."),
+        )
+    }
+)
+
+
+@dataclass(frozen=True)
+class SourceLifecycle:
+    """A source status change returned by read() independently of data pulses.
+
+    Args:
+        event: Name of one of the source system events.
+        source_id: Stable logical member identifier.
+        connection_generation: Number of successful recoveries in this run.
+        attempt: One-based retry number, or zero at disconnection.
+        disconnection_duration_ms: Elapsed outage in milliseconds.
+        reason: Non-sensitive reason code for the outage.
+    """
+
+    event: str
+    source_id: str
+    connection_generation: int
+    attempt: int
+    disconnection_duration_ms: int
+    reason: str
+
+    def __post_init__(self) -> None:
+        if self.event not in SOURCE_EVENTS or not self.source_id:
+            raise ContractError("Expected a source lifecycle event and source ID")
+        SOURCE_EVENTS[self.event].check_payload(self.event, self.payload())
+        if (
+            min(
+                self.connection_generation, self.attempt, self.disconnection_duration_ms
+            )
+            < 0
+        ):
+            raise ContractError("Source lifecycle counters cannot be negative")
+
+    def payload(self) -> Dict[str, Any]:
+        """Return the fields exposed to handlers and state transitions."""
+        fields = dict(vars(self))
+        del fields["event"]
+
+        return fields

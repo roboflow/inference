@@ -34,6 +34,7 @@ ENDED). VideoSource also reports a live stream whose ``grab`` fails as an
 ordinary end, so a live end is treated as the failure ``live_stream_ended``.
 """
 
+import random
 import threading
 import time
 from collections import deque
@@ -51,6 +52,8 @@ from typing import (
     get_args,
 )
 
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from roboflow_workflows.v2.engine.events import SourceLifecycle
 from roboflow_workflows.v2.engine.sources import engine_observation
 from streamvision.camera.buffer_strategies import (
     BufferConsumptionStrategy,
@@ -75,6 +78,7 @@ __all__ = [
     "DECODERS",
     "FrameCollector",
     "MemberReader",
+    "Reconnection",
     "VideoSourceFailure",
     "VideoStopError",
     "check_positive_int",
@@ -85,7 +89,7 @@ Decoder = Literal["auto", "opencv", "gstreamer_cuda", "jetson"]
 fallback); the others force one decoder without fallback."""
 
 EndPolicy = Literal["all", "any"]
-FailurePolicy = Literal["fail", "end_member"]
+FailurePolicy = Literal["fail", "end_member", "reconnect"]
 
 DECODERS = get_args(Decoder)
 END_POLICIES = get_args(EndPolicy)
@@ -119,6 +123,37 @@ POLL_SECONDS = 0.02
 TERMINATE_RETRY_SECONDS = 0.01
 
 VideoReference = Union[str, int, Callable[[], Any]]
+
+
+class Reconnection(BaseModel):
+    """Bounded backoff for one member. A good frame resets the attempt count."""
+
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, strict=True, allow_inf_nan=False
+    )
+    initial_delay_seconds: float = Field(
+        default=1.0,
+        gt=0,
+        description="Upper bound on the first retry delay in seconds.",
+    )
+    max_delay_seconds: float = Field(
+        default=30.0,
+        gt=0,
+        le=86400,
+        description="Maximum exponential retry delay in seconds.",
+    )
+    max_attempts: Optional[int] = Field(
+        default=None,
+        gt=0,
+        description="Retries per outage before ending that member. Null retries until stopped.",
+    )
+
+    @model_validator(mode="after")
+    def _check_delay(self) -> "Reconnection":
+        if self.initial_delay_seconds > self.max_delay_seconds:
+            raise ValueError("initial_delay_seconds exceeds max_delay_seconds")
+
+        return self
 
 
 class VideoSourceFailure(RuntimeError):
@@ -314,6 +349,15 @@ class MemberReader:
         if callable(reference):
             name = getattr(reference, "__name__", "?")
             reference, producer_factory = f"<producer factory {name}>", reference
+        # No source properties are available if the initial open fails.
+        self._local_reference = (
+            producer_factory is None
+            and isinstance(reference, str)
+            and (
+                reference.lower().startswith("file://")
+                or ("://" not in reference and not reference.startswith("/dev/video"))
+            )
+        )
         if producer_factory is None:
             producer_factory = forced_producer_factory(reference, decoder=decoder)
             self.decoder = decoder
@@ -347,7 +391,6 @@ class MemberReader:
 
         # Guarded by _lifecycle.
         self._lifecycle = threading.Lock()
-        self._stopping = False
         self._started = False
         self._terminator: Optional[threading.Thread] = None
         self.is_file: Optional[bool] = None
@@ -356,6 +399,20 @@ class MemberReader:
 
         self._video_source: Optional[VideoSource] = None
         self._thread: Optional[threading.Thread] = None
+        self._stop_requested = threading.Event()
+        self.recovery_timeout = DEFAULT_STOP_TIMEOUT
+        self.reconnection: Optional[Reconnection] = None
+        self.generation = 0
+        self._attempt = 0
+        self._delay = 0.0
+        self._disconnected_at: Optional[float] = None
+        self._duration_ms = 0
+        self._reason = ""
+        self._stalled = False
+        self._retrying = False
+        self.notification: Optional[SourceLifecycle] = None
+        self.delivered_generation = 0
+        self.frame_metadata: Dict[str, Any] = {}
 
     # Lifecycle ------------------------------------------------------------
 
@@ -370,9 +427,9 @@ class MemberReader:
     def stop(self) -> None:
         """Ask the member to stop; returns at once. Repeated calls are no-ops."""
         with self._lifecycle:
-            if self._stopping:
+            if self._stop_requested.is_set():
                 return
-            self._stopping = True
+            self._stop_requested.set()
             start_terminator = self._started
         if start_terminator:
             self._start_terminator()
@@ -405,10 +462,10 @@ class MemberReader:
 
     def native(self) -> Optional[Dict[str, int]]:
         """Bridge counters frozen at the last producer release, if it had any."""
-        if not self._producers:
-            return None
-
-        native = self._producers[-1].native
+        with self._lifecycle:
+            if not self._producers:
+                return None
+            native = self._producers[-1].native
 
         return native
 
@@ -440,6 +497,7 @@ class MemberReader:
             grabbed=self.grabbed,
             video_source_dropped=self.video_source_dropped,
             native=self.native(),
+            connection_generation=self.generation,
             closed=closed,
             close_errors=close_errors,
             **handoff,
@@ -452,13 +510,112 @@ class MemberReader:
     def _recorded(self, factory: Callable[[], Any]) -> Callable[[], _ProducerProxy]:
         def build() -> _ProducerProxy:
             producer = _ProducerProxy(factory())
-            self._producers.append(producer)
+            with self._lifecycle:
+                self._producers.append(producer)
 
             return producer
 
         return build
 
+    def _disconnect(self, reason: str) -> None:
+        if self._disconnected_at is None:
+            self._disconnected_at = time.monotonic()
+            self._reason = reason
+            self._notify("source_disconnected")
+
+    def _notify(self, event: str) -> None:
+        # One pending notification per member, independent of the leaky frame queue.
+        duration = int((time.monotonic() - self._disconnected_at) * 1000)
+        if event == "source_reconnected":
+            self._duration_ms = duration
+        with self._condition:
+            while self.notification is not None and not self._stop_requested.is_set():
+                self._condition.wait(POLL_SECONDS)
+            if self._stop_requested.is_set():
+                return
+            self.notification = SourceLifecycle(
+                event=event,
+                source_id=self.member_id,
+                connection_generation=self.generation,
+                attempt=self._attempt,
+                disconnection_duration_ms=duration,
+                reason=self._reason,
+            )
+            self._condition.notify_all()
+
     def _run(self) -> None:
+        while not self._stop_requested.is_set():
+            reason, detail = self._connect_and_read()
+            if (
+                self.reconnection is None
+                or self.is_file
+                or (reason == "open_failed" and self._local_reference)
+                or reason
+                not in ("live_stream_ended", "source_error", "open_failed", "stalled")
+                or self._stop_requested.is_set()
+            ):
+                self._end(reason, detail)
+                return
+            if not self._recover(reason):
+                return
+
+    def _recover(self, reason: str) -> bool:
+        with self._condition:
+            self._retrying = True
+            stale = list(self.handoff)
+            self.handoff.clear()
+            self.cleared += len(stale)
+        del stale
+
+        self._disconnect(reason)
+
+        # Never overlap producers, even when a stall triggered termination.
+        if self._started:
+            self._start_terminator()
+            self._terminator.join(self.recovery_timeout)
+            if self._terminator.is_alive():
+                self._end("source_error", "previous producer did not stop in time")
+                return False
+        if self.close_errors or (
+            self._video_source is not None
+            and self._video_source.release_error is not None
+        ):
+            self._end("source_error", "source cleanup failed")
+            return False
+
+        policy = self.reconnection
+        if policy.max_attempts is not None and self._attempt >= policy.max_attempts:
+            self._notify("source_reconnect_exhausted")
+            self._end("reconnect_exhausted", "retry limit reached")
+            return False
+
+        with self._lifecycle:
+            if self._stop_requested.is_set():
+                return False
+            self._started = False
+            self._terminator = None
+            self._video_source = None
+            self._producers.clear()
+            self._error_detail = None
+
+        if not self._attempt:
+            self._delay = policy.initial_delay_seconds
+        delay = random.uniform(self._delay / 2, self._delay)
+        self._delay = min(2 * self._delay, policy.max_delay_seconds)
+        if self._stop_requested.wait(delay):
+            self._end(STOPPED, "stopped during reconnection")
+            return False
+
+        self._attempt += 1
+        self._notify("source_reconnecting")
+        with self._condition:
+            self._stalled = False
+            self._retrying = False
+            self.last_arrival = time.monotonic()
+
+        return True
+
+    def _connect_and_read(self) -> Tuple[str, str]:
         try:
             self._video_source = self._source_factory(
                 video_reference=self._video_reference,
@@ -469,25 +626,23 @@ class MemberReader:
                 allow_tensor_frames=True,
             )
             with self._lifecycle:
-                stopping = self._stopping
+                stopping = self._stop_requested.is_set()
             if stopping:
-                self._end(STOPPED, "stopped before the source was opened")
-                return
+                return STOPPED, "stopped before the source was opened"
             self._video_source.start()
         except Exception as error:  # noqa: BLE001 - reported as the end reason
-            self._end("open_failed", f"{type(error).__name__}: {error}")
-            return
+            return "open_failed", f"{type(error).__name__}: {error}"
 
         properties = self._video_source.describe_source().source_properties
         with self._lifecycle:
             self.is_file = None if properties is None else properties.is_file
             self._started = True
-            start_terminator = self._stopping
+            start_terminator = self._stop_requested.is_set()
         if start_terminator:
             self._start_terminator()
-        self._read_until_end()
+        return self._read_until_end()
 
-    def _read_until_end(self) -> None:
+    def _read_until_end(self) -> Tuple[str, str]:
         source = self._video_source
         while True:
             try:
@@ -501,36 +656,45 @@ class MemberReader:
 
         state = source.get_state()
         with self._lifecycle:
-            stopping = self._stopping
+            stopping = self._stop_requested.is_set()
+        if self._stalled:
+            return "stalled", "source exceeded stall_timeout"
         if state is StreamState.ERROR:
-            self._end("source_error", self._error_detail or "VideoSource error")
-        elif stopping:
-            self._end(STOPPED, "stop requested")
-        elif self.is_file:
-            self._end(END_OF_STREAM, "the video file ended")
-        else:
-            self._end(
-                "live_stream_ended",
-                "a live stream ended; VideoSource cannot tell a disconnect "
-                "from a regular end",
-            )
+            return "source_error", self._error_detail or "VideoSource error"
+        if stopping:
+            return STOPPED, "stop requested"
+        if self.is_file:
+            return END_OF_STREAM, "the video file ended"
+
+        return (
+            "live_stream_ended",
+            "a live stream ended; VideoSource cannot tell a disconnect from a regular end",
+        )
 
     def _accept(self, frame: VideoFrame) -> None:
         # Keep the acquisition timestamp even when conversion is deferred.
-        payload = (frame, engine_observation())
+        acquired = engine_observation()
         evicted = None
         with self._condition:
             self.read += 1
-            if self.ended:
+            if self.ended or self._stalled:
                 self.discarded += 1
-            else:
-                if len(self.handoff) == self.handoff_size:
-                    evicted = self.handoff.popleft()
-                    self.evicted += 1
-                self.handoff.append(payload)
-                self.last_arrival = time.monotonic()
-                self._condition.notify_all()
-        # An evicted or discarded frame dies here, after the lock is left.
+                return
+
+            if self._disconnected_at is not None:
+                self.generation += 1
+                self._notify("source_reconnected")
+                self._disconnected_at = None
+                self._attempt = 0
+
+            payload = (frame, acquired, self.generation, self._duration_ms)
+            if len(self.handoff) == self.handoff_size:
+                evicted = self.handoff.popleft()
+                self.evicted += 1
+            self.handoff.append(payload)
+            self.last_arrival = time.monotonic()
+            self._condition.notify_all()
+        # Release the evicted frame outside the lock.
         del evicted, payload
 
     def _on_status_update(self, update: StatusUpdate) -> None:
@@ -585,7 +749,7 @@ class MemberReader:
                 daemon=True,
             )
             terminator = self._terminator
-        terminator.start()
+            terminator.start()
 
     def _terminate(self) -> None:
         source = self._video_source
@@ -623,7 +787,9 @@ class FrameCollector:
             were taken; ``"any"`` ends it as soon as one member ended, even
             while other members have frames ready (``close`` clears those).
         on_member_failure: ``"fail"`` raises ``VideoSourceFailure`` on the
-            first member failure; ``"end_member"`` ends that member only.
+            first member failure. ``"end_member"`` ends that member only.
+            ``"reconnect"`` retries live transport failures independently.
+        reconnection: Delay and retry limits for the reconnect policy.
         stall_timeout: Seconds without a new frame after which a member fails
             with ``stalled``; ``None`` disables the check.
         stop_timeout: Seconds ``close`` waits for all threads.
@@ -642,6 +808,7 @@ class FrameCollector:
         collection_timeout: float = DEFAULT_COLLECTION_TIMEOUT,
         end: str = DEFAULT_END,
         on_member_failure: str = DEFAULT_FAILURE_POLICY,
+        reconnection: Optional[Reconnection] = None,
         stall_timeout: Optional[float] = None,
         stop_timeout: float = DEFAULT_STOP_TIMEOUT,
         stop_event: Optional[threading.Event] = None,
@@ -671,6 +838,11 @@ class FrameCollector:
         self.collection_timeout = collection_timeout
         self.end = end
         self.on_member_failure = on_member_failure
+        self.set_generation = 0
+        if on_member_failure == "reconnect":
+            for reader in self.readers:
+                reader.reconnection = reconnection or Reconnection()
+                reader.recovery_timeout = stop_timeout
         self.stall_timeout = stall_timeout
         self.stop_timeout = stop_timeout
         self.stop_event = stop_event or threading.Event()
@@ -683,13 +855,14 @@ class FrameCollector:
         for reader in self.readers:
             reader.start()
 
-    def collect(self) -> Optional[List[Tuple[int, Any]]]:
+    def collect(self) -> Optional[Union[List[Tuple[int, Any]], SourceLifecycle]]:
         """Wait for the next batch.
 
         Returns:
             ``[(member position, payload), ...]`` in rotation order, at most
             one per member and at most ``batch_size`` items; ``None`` when the
-            source ended or the engine asked it to stop.
+            source ended or the engine asked it to stop. A lifecycle event
+            can arrive without a frame and does not occupy a batch position.
 
         Raises:
             VideoSourceFailure: When a member failed under policy ``fail``.
@@ -697,6 +870,18 @@ class FrameCollector:
         while True:
             with self._condition:
                 ready = self._wait_for_ready()
+                if (
+                    self.on_member_failure == "reconnect"
+                    and not self.stop_event.is_set()
+                ):
+                    for reader in self.readers:
+                        event = reader.notification
+                        if event is not None:
+                            reader.notification = None
+                            self._condition.notify_all()
+                            if event.event == "source_reconnected":
+                                self.set_generation += 1
+                            return event
                 if not ready:
                     return None
 
@@ -710,7 +895,7 @@ class FrameCollector:
             # Conversion can allocate a tensor or touch a GPU. Do it only
             # for surviving frames, outside the lock shared by all cameras.
             batch = []
-            for position, (frame, acquired) in pending:
+            for position, (frame, acquired, generation, duration) in pending:
                 reader = self.readers[position]
                 try:
                     value = reader._convert(frame, acquired)
@@ -719,6 +904,14 @@ class FrameCollector:
                     with self._condition:
                         self._raise_on_failure()
                     continue
+                if reader.reconnection is not None:
+                    reader.frame_metadata = {
+                        "connection_generation": generation,
+                        "reconnected": generation != reader.delivered_generation,
+                        "disconnection_duration_ms": duration,
+                        "set_generation": self.set_generation,
+                    }
+                    reader.delivered_generation = generation
                 batch.append((position, value))
             if batch:
                 return batch
@@ -792,6 +985,10 @@ class FrameCollector:
         if self.stop_event.is_set():
             return True
         self._expire_stalled_members()
+        if self.on_member_failure == "reconnect" and any(
+            reader.notification is not None for reader in self.readers
+        ):
+            return True
         self._raise_on_failure()
         finished = self._source_ended()
 
@@ -808,7 +1005,7 @@ class FrameCollector:
         return reader.ended and reader.end_reason in FAILURE_REASONS
 
     def _raise_on_failure(self) -> None:
-        if self.on_member_failure != "fail":
+        if self.on_member_failure == "end_member":
             return
 
         for reader in self.readers:
@@ -833,13 +1030,34 @@ class FrameCollector:
             return
 
         now = time.monotonic()
+        for reader in self.readers:
+            if (
+                reader._stalled
+                and not reader.ended
+                and not reader._retrying
+                and now - reader.last_arrival > self.stall_timeout + self.stop_timeout
+            ):
+                reader.fail("stalled", "stalled producer could not be interrupted")
+
         stalled = [
             reader
             for reader in self.readers
             if not reader.ended
             and not reader.handoff
+            and reader.notification is None
+            and not reader._retrying
+            and not reader._stalled
             and now - reader.last_arrival > self.stall_timeout
         ]
         for reader in stalled:
+            if (
+                reader.reconnection is not None
+                and reader.is_file is False
+                and reader._started
+            ):
+                reader._stalled = True
+                reader._disconnect("stalled")
+                reader._start_terminator()
+                continue
             # _end takes the (re-entrant) condition and starts the terminator.
             reader.fail("stalled", f"no frame for more than {self.stall_timeout} s")

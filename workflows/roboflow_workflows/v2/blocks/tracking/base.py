@@ -81,6 +81,7 @@ from roboflow_workflows.v2.data.predictions import (
     RLE_INSTANCE_SEGMENTATION_PREDICTION_KIND,
     KeyPointPrediction,
 )
+from roboflow_workflows.v2.engine import NoExecutionContextError, get_execution_context
 from roboflow_workflows.v2.engine.declaration import Output
 
 from inference_models.models.base.instance_segmentation import InstanceDetections
@@ -193,6 +194,31 @@ class InstanceCache:
         self._ids.add(tracker_id)
 
 
+def connection_generation(source: str) -> Optional[int]:
+    """Read the connection of this invocation's image, if supplied.
+
+    Args:
+        source: Logical video identifier being updated.
+
+    Returns:
+        The connection generation, or None for calls without matching context.
+    """
+    try:
+        context = get_execution_context()
+    except NoExecutionContextError:
+        return None
+
+    sample = context.sample_at(context.indices[0], field="image")
+    if sample is None or sample.source_id != source:
+        return None
+
+    generation = sample.source_metadata.get("connection_generation")
+    if type(generation) is not int or generation < 0:
+        return None
+
+    return generation
+
+
 @dataclass
 class SourceState:
     """State of one source: its tracker and its instance cache.
@@ -200,10 +226,12 @@ class SourceState:
     Attributes:
         tracker: The library tracker, created on the source's first frame.
         instances: Ids this source already reported.
+        generation: Connection on which the tracker was initialized.
     """
 
     tracker: Any
     instances: InstanceCache
+    generation: Optional[int] = None
 
 
 class SourceTrackers(Mapping):
@@ -244,7 +272,7 @@ class SourceTrackers(Mapping):
     ) -> SourceState:
         """Return the frame's source state, creating it on the first frame.
 
-        For a known source every argument except ``image`` is ignored. For a
+        For a known connection every argument except ``image`` is ignored. For a
         new source the checks run in this order and none leaves state behind:
         capacity, frame rate, cache size, tracker construction.
 
@@ -267,10 +295,11 @@ class SourceTrackers(Mapping):
         """
         source = self._source_of(image)
         state = self._states.get(source)
-        if state is not None:
+        generation = connection_generation(source)
+        if state is not None and (generation is None or state.generation == generation):
             return state
 
-        if len(self._states) >= max_sources:
+        if state is None and len(self._states) >= max_sources:
             raise TrackerCapacityError(
                 f"{self._block_type}: source {source!r} would be source "
                 f"{len(self._states) + 1} of max_sources={max_sources}; "
@@ -279,7 +308,9 @@ class SourceTrackers(Mapping):
 
         rate = self._frame_rate_of(image, source=source, frame_rate=frame_rate)
         instances = InstanceCache(instances_cache_size)
-        state = SourceState(tracker=create_tracker(rate), instances=instances)
+        state = SourceState(
+            tracker=create_tracker(rate), instances=instances, generation=generation
+        )
         self._states[source] = state
 
         return state

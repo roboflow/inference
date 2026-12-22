@@ -70,6 +70,7 @@ from roboflow_workflows.v2.blocks.tracking.base import (
     TRACKED_KINDS,
     TrackedPrediction,
     TrackerCapacityError,
+    connection_generation,
 )
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
@@ -109,6 +110,7 @@ class _SourceTracks:
     ordered from least to most recently seen.
     """
 
+    generation: Optional[int] = None
     rows: Dict[int, int] = field(default_factory=dict)
     times: Dict[int, float] = field(default_factory=dict)
     positions: Optional[torch.Tensor] = None  # (K, 2) px
@@ -269,17 +271,18 @@ class VelocityBlock(Block):
     def _source_state(self, image: ImageData, *, max_sources: int) -> _SourceTracks:
         source = _source_key(self, image)
         state = self._sources.get(source)
-        if state is not None:
+        generation = connection_generation(source)
+        if state is not None and (generation is None or state.generation == generation):
             return state
 
-        if len(self._sources) >= max_sources:
+        if state is None and len(self._sources) >= max_sources:
             raise TrackerCapacityError(
                 f"{self.type}: source {source!r} would be source "
                 f"{len(self._sources) + 1} of max_sources={max_sources}; "
                 "raise max_sources or reset processing to drop ended sources"
             )
 
-        state = _SourceTracks()
+        state = _SourceTracks(generation=generation)
         self._sources[source] = state
 
         return state

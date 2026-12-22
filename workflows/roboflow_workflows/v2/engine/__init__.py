@@ -156,7 +156,11 @@ from roboflow_workflows.v2.engine.errors import (
     WorkflowExecutionError,
     WorkflowInputError,
 )
-from roboflow_workflows.v2.engine.events import Event, EventPayloadError
+from roboflow_workflows.v2.engine.events import (
+    Event,
+    EventPayloadError,
+    SourceLifecycle,
+)
 from roboflow_workflows.v2.engine.implementations import (
     Implementation,
     ImplementationOrigin,
@@ -264,6 +268,7 @@ __all__ = [
     "DemandPlan",
     "DependentResource",
     "Emission",
+    "SourceLifecycle",
     "EntryLayout",
     "EntryMetadata",
     "Event",

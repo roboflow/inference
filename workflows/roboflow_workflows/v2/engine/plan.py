@@ -174,6 +174,7 @@ from roboflow_workflows.v2.engine.reactions.plan import (
     ReactionPlan,
     scoped_name,
 )
+from roboflow_workflows.v2.engine.events import SourceLifecycle
 from roboflow_workflows.v2.engine.resources import (
     ResolvedResource,
     ResourceResolver,
@@ -3635,6 +3636,14 @@ class ExecutionObserver:
 
     def on_source_opened(self, *, source: str) -> None:
         """A source of an active run finished ``open``."""
+
+    def on_source_lifecycle(self, *, source: str, event: SourceLifecycle) -> None:
+        """Observe a source status change before workflow handlers run.
+
+        Args:
+            source: Declared source name.
+            event: Status and logical member identity.
+        """
 
     def on_source_closed(self, *, source: str, error: Optional[BaseException]) -> None:
         """A source of an active run was closed; ``error`` is what ``close`` raised."""

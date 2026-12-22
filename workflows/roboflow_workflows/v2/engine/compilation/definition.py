@@ -97,8 +97,8 @@ emit a machine event (``$state_machines.<machine>.events.<name>``) built from
                               {"name": "close", "from": ["open"], "to": ["idle"],
                                "handler": "review"}]}]
 
-Handlers and transitions may also subscribe to ``$system.events.started`` and
-``$system.events.ended`` of an active run.
+Handlers and transitions may also subscribe to active run and source lifecycle
+events through ``$system.events.<name>``.
 
 This module only checks structure. Composition and compilation resolve
 selectors.

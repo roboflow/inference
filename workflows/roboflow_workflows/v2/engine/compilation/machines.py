@@ -5,7 +5,7 @@ and handlers alike, from the scope that declares the subscriber::
 
     $steps.<path>.events.<e>            the block step, walked downward
     $signals.<name>                     a root signal
-    $system.events.started|ended        active workflows only
+    $system.events.<event>              active workflows only
     $state_machines.<path>.events.<e>   the payload its transitions emit
 
 A machine's path is its declaring scope plus its name, so a child used twice

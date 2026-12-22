@@ -30,7 +30,8 @@ or a policy stopped the member), and the failures ``open_failed``,
 ``source_error`` (VideoSource capture thread error), ``live_stream_ended``
 (VideoSource cannot tell a live disconnect from a regular end), ``stalled``
 (no frame within ``stall_timeout``) and ``frame_error`` (a frame could not be
-converted). Nothing before VideoSource's grab
+converted). A finite retry limit ends a member with ``reconnect_exhausted``.
+Nothing before VideoSource's grab
 is counted: frames lost in the network, decoder or appsink are not visible
 here. ``native`` holds the hardware bridge's own counters, frozen when the
 producer was released, for forced CUDA decoders only.
@@ -68,6 +69,7 @@ class MemberStatistics:
         cleared: Frames waiting in the handoff when it was cleared.
         native: Counters of the hardware bridge at producer release; ``None``
             when the decoder has none or they could not be read.
+        connection_generation: Successful reconnects since opening.
         end_reason: Why the member ended; ``None`` while it runs.
         end_detail: Human-readable detail of ``end_reason``.
         closed: ``True`` once the member's threads ended, VideoSource
@@ -92,6 +94,7 @@ class MemberStatistics:
     end_detail: Optional[str]
     closed: bool
     close_errors: Tuple[str, ...]
+    connection_generation: int = 0
 
 
 class VideoStatistics:

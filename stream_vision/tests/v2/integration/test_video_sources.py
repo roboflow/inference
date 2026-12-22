@@ -20,7 +20,8 @@ import torch
 from roboflow_workflows.v2.data.batch import Batch
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
-from roboflow_workflows.v2.data.kinds import INTEGER_KIND
+from roboflow_workflows.v2.data.kinds import INTEGER_KIND, STRING_KIND
+from roboflow_workflows.v2.engine import ExecutionObserver
 from roboflow_workflows.v2.engine.catalogue import Catalogue
 from roboflow_workflows.v2.engine.compilation import compile_workflow
 from roboflow_workflows.v2.engine.declaration import (
@@ -1112,4 +1113,287 @@ def test_auto_decoder_release_failure_fails_close(
     assert stats.close_errors == (
         "producer release failed: RuntimeError: release broke",
     )
+    assert not video_threads()
+
+
+class CaptureDisconnect(Block):
+    type = "test/disconnect@v1"
+    outputs = {"member": Output(STRING_KIND)}
+
+    class Params(BlockParams):
+        member: Ref(STRING_KIND)
+
+    def __init__(self, *, disconnected):
+        self.disconnected = disconnected
+
+    def run(self, member):
+        self.disconnected.append(member)
+        return {"member": member}
+
+
+class ObserveLifecycle(ExecutionObserver):
+    def __init__(self):
+        self.events = []
+        self.disconnected = threading.Event()
+
+    def on_source_lifecycle(self, *, source, event):
+        self.events.append(event)
+        if event.event == "source_disconnected":
+            self.disconnected.set()
+
+
+def reconnecting(**policy):
+    return {
+        "type": VideoStream.type,
+        "name": "cam",
+        "reference": "live",
+        "on_failure": "reconnect",
+        "reconnection": {
+            "initial_delay_seconds": 0.01,
+            "max_delay_seconds": 0.02,
+            **policy,
+        },
+    }
+
+
+@pytest.mark.parametrize("mode", list(MODES))
+def test_set_recovery_is_per_member_and_survives_a_failed_retry(mode):
+    source = {
+        "type": VideoStreamSet.type,
+        "name": "cams",
+        "references": ["front", "back"],
+        "on_member_failure": "reconnect",
+        "reconnection": {
+            "initial_delay_seconds": 0.04,
+            "max_delay_seconds": 0.05,
+            "max_attempts": 2,
+        },
+    }
+    spec = definition(source, per_member=True)
+    spec["state_machines"] = [
+        {
+            "name": "health",
+            "scope": "source",
+            "initial_state": "online",
+            "states": ["online", "offline"],
+            "transitions": [
+                {
+                    "name": "lost",
+                    "from": ["online"],
+                    "to": "offline",
+                    "on": "$system.events.source_disconnected",
+                },
+                {
+                    "name": "back",
+                    "from": ["offline"],
+                    "to": "online",
+                    "on": "$system.events.source_reconnected",
+                },
+            ],
+        }
+    ]
+    spec["handlers"] = [
+        {
+            "name": "alert",
+            "on": "$system.events.source_disconnected",
+            "execution": {"mode": "async"},
+            "bindings": {"member": "$event.source_id"},
+            "workflow": {
+                "inputs": [{"name": "member", "kind": ["string"]}],
+                "steps": [
+                    {
+                        "type": CaptureDisconnect.type,
+                        "name": "capture",
+                        "member": "$inputs.member",
+                    }
+                ],
+                "outputs": [
+                    {
+                        "type": "JsonField",
+                        "name": "member",
+                        "selector": "$steps.capture.member",
+                    }
+                ],
+            },
+        }
+    ]
+    catalogue = Catalogue(
+        [PerMember, CaptureDisconnect], sources=list(WORKFLOWS_V2_SOURCES)
+    )
+    plan = compile_workflow(spec, catalogue=catalogue)
+    observer = ObserveLifecycle()
+    disconnected = []
+    first = FakeProducer(value=1, frames=5, period=0.02, is_file=False)
+    empty = FakeProducer(value=1, frames=0, is_file=False)
+    resume = threading.Event()
+    recovered = FakeProducer(value=2, is_file=False, gate=resume)
+    cameras = iter([first, empty, recovered])
+    session = plan.create_session(
+        {
+            "video_producer_factories": {
+                "front": lambda: next(cameras),
+                "back": factory(value=3, is_file=False),
+            },
+            "disconnected": disconnected,
+            "managed_state": ManagedState(),
+        },
+        observer=observer,
+    )
+    samples = []
+    enough = threading.Event()
+    peer_during_gap = threading.Event()
+
+    def consume(result):
+        metadata = result.outputs.metadata["image"]
+        for index, seen in result.outputs.data["seen"].iter_with_indices():
+            sample = metadata.sample_at(index)
+            info = sample.source_metadata
+            samples.append((sample.source_id, info, seen))
+            if (
+                index == (1,)
+                and observer.disconnected.is_set()
+                and info["set_generation"] == 0
+            ):
+                peer_during_gap.set()
+            if (
+                index == (0,)
+                and info["connection_generation"] == 1
+                and not info["reconnected"]
+            ):
+                enough.set()
+
+    run = session.start(handlers={"frames": consume}, **MODES[mode])
+    try:
+        deadline = time.monotonic() + WAIT
+        while not disconnected and time.monotonic() < deadline:
+            time.sleep(0.005)
+        assert disconnected == ["cams/0"]
+        assert run.machine_state("health", source_id="cams/0") == ("offline", 1)
+        resume.set()
+        assert enough.wait(WAIT)
+    finally:
+        run.stop()
+        assert run.wait(WAIT)
+
+    assert first.released and empty.released and recovered.released
+    assert disconnected == ["cams/0"]
+    assert run.machine_state("health", source_id="cams/0") == ("online", 2)
+    assert run.machine_state("health", source_id="cams/1") == ("online", 0)
+    assert peer_during_gap.is_set()
+    assert [event.event for event in observer.events] == [
+        "source_disconnected",
+        "source_reconnecting",
+        "source_reconnecting",
+        "source_reconnected",
+    ]
+    assert [event.attempt for event in observer.events] == [0, 1, 2, 2]
+    assert all(event.source_id == "cams/0" for event in observer.events)
+    assert all(
+        info["connection_generation"] == 0
+        for key, info, _ in samples
+        if key == "cams/1"
+    )
+    front = [(info, seen) for key, info, seen in samples if key == "cams/0"]
+    assert front[0][0]["connection_generation"] == 0
+    assert sum(info["reconnected"] for info, _ in front) == 1
+    assert front[-1][0]["set_generation"] == 1
+    assert front[-1][0]["disconnection_duration_ms"] > 0
+    assert [seen for _, seen in front] == list(range(1, len(front) + 1))
+    assert not video_threads()
+
+
+def test_retry_limit_includes_open_failures_and_needs_a_real_frame():
+    observer = ObserveLifecycle()
+    plan = compile_workflow(
+        definition(reconnecting(max_attempts=2)), catalogue=CATALOGUE
+    )
+    session = plan.create_session(
+        {"video_producer_factories": {"live": failing_factory}}, observer=observer
+    )
+    run = session.start(
+        handlers={"frames": lambda result: pytest.fail("unexpected frame")}
+    )
+    assert run.wait(WAIT)
+    assert [event.event for event in observer.events] == [
+        "source_disconnected",
+        "source_reconnecting",
+        "source_reconnecting",
+        "source_reconnect_exhausted",
+    ]
+    assert observer.events[-1].connection_generation == 0
+    assert not video_threads()
+
+
+def test_stop_interrupts_backoff_while_all_sources_are_offline():
+    observer = ObserveLifecycle()
+    plan = compile_workflow(
+        definition(reconnecting(initial_delay_seconds=60, max_delay_seconds=60)),
+        catalogue=CATALOGUE,
+    )
+    session = plan.create_session(
+        {"video_producer_factories": {"live": failing_factory}}, observer=observer
+    )
+    run = session.start(handlers={"frames": lambda result: None})
+    try:
+        assert observer.disconnected.wait(WAIT)
+        assert not run.done
+    finally:
+        run.stop()
+        assert run.wait(2)
+    assert len(observer.events) == 1
+    assert not video_threads()
+
+
+def test_file_end_never_reconnects():
+    producer = FakeProducer(1, frames=3)
+    outcome = run_session(reconnecting(max_attempts=1), {"live": lambda: producer})
+    assert outcome["failure"] is None
+    assert outcome["results"]
+    assert producer.released
+
+
+def test_stalled_live_member_restarts_after_release():
+    stalled = FakeProducer(1, is_file=False, gate=threading.Event())
+    recovered = FakeProducer(2, is_file=False)
+    members = iter([stalled, recovered])
+    outcome = run_session(
+        dict(reconnecting(max_attempts=1), stall_timeout=0.15),
+        {"live": lambda: next(members)},
+        stop_after=2,
+    )
+    assert outcome["failure"] is None
+    assert stalled.released and recovered.released
+    first = outcome["results"][0].outputs.metadata["image"].sample_at(())
+    assert first.source_metadata["reconnected"]
+    assert first.source_metadata["connection_generation"] == 1
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        {"max_attempts": 0},
+        {"max_attempts": True},
+        {"initial_delay_seconds": 0},
+        {"initial_delay_seconds": 2, "max_delay_seconds": 1},
+        {"initial_delay_seconds": float("inf")},
+        {"unknown": 1},
+    ],
+)
+def test_invalid_reconnect_configuration_is_rejected(config):
+    from roboflow_workflows.v2.engine.errors import WorkflowCompileError
+
+    with pytest.raises(WorkflowCompileError):
+        compile_workflow(definition(reconnecting(**config)), catalogue=CATALOGUE)
+
+
+def test_failed_producer_release_prevents_another_connection():
+    calls = []
+
+    def build():
+        calls.append(1)
+        return ReleaseFails(value=1, frames=2, is_file=False)
+
+    outcome = run_session(reconnecting(max_attempts=1), {"live": build})
+    assert outcome["failure"] is not None
+    assert len(calls) == 1
     assert not video_threads()

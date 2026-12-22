@@ -95,6 +95,11 @@ for contributor and maintainer responsibilities.
 
 ### Execution engine
 
+- **V2** — Sources can publish disconnect, retry, recovery and exhaustion
+  events to observers, handlers and source-scoped state machines without a
+  data pulse. The built-in tracker family and velocity block restart their
+  per-camera history on a new connection generation. Managed state persists.
+
 - **V2** — Add opt-in strict dynamic definition conflict handling, shared
   pipeline worker budgets, trace suppression and step settlement callbacks.
   Coordinate session updates with active resets and group CUDA recording

@@ -12,6 +12,7 @@ What each frame carries::
       .video_metadata    video_identifier = member id, frame_number = VideoSource
                          frame id, frame_timestamp = VideoSource host estimate
     SampleContext        source_id = member id, source_metadata {"stream": index}
+                         plus generation and outage fields under reconnect
     TemporalContext      observed = engine clock when the member thread took
                          the frame from VideoSource; media = None; capture = None
 
@@ -50,6 +51,7 @@ from roboflow_workflows.v2.data.batch import (
 )
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
+from roboflow_workflows.v2.engine.events import SourceLifecycle
 from roboflow_workflows.v2.engine.sources import (
     Emission,
     Source,
@@ -70,6 +72,7 @@ from streamvision.workflows_v2.reader import (
     FailurePolicy,
     FrameCollector,
     MemberReader,
+    Reconnection,
     check_non_negative_seconds,
     check_positive_int,
 )
@@ -116,6 +119,13 @@ def frame_to_image(frame: VideoFrame, *, member_id: str) -> ImageData:
 class _StreamParams(SourceParams):
     """Settings of every stream, shared by both sources' ``Params``."""
 
+    reconnection: Optional[Reconnection] = Field(
+        default=None,
+        description="Backoff and attempt limits when the failure policy is reconnect.",
+        examples=[
+            {"initial_delay_seconds": 1.0, "max_delay_seconds": 30.0, "max_attempts": 5}
+        ],
+    )
     decoder: Decoder = Field(
         default=DEFAULT_DECODER,
         description=(
@@ -179,6 +189,7 @@ class _VideoSourceBase(Source):
         decoder: str,
         buffer_size: int,
         handoff_size: int,
+        reconnection: Optional[Reconnection],
         **collector_settings: Any,
     ) -> None:
         condition = threading.Condition()
@@ -202,6 +213,11 @@ class _VideoSourceBase(Source):
             readers,
             condition=condition,
             stop_event=self.stop_event,
+            reconnection=(
+                Reconnection.model_validate(reconnection)
+                if reconnection is not None
+                else None
+            ),
             **collector_settings,
         )
         if self._statistics is not None:
@@ -223,12 +239,15 @@ def _converter(*, member_id: str, index: int):
 
 
 def _member_metadata(
-    source: Source, member_id: str, acquired: Timestamp, index: int
+    source: _VideoSourceBase, member_id: str, acquired: Timestamp, index: int
 ) -> Tuple[SampleContext, TemporalContext]:
     sample = SampleContext(
         source_id=member_id,
         source_type=source.type,
-        source_metadata={"stream": index},
+        source_metadata={
+            "stream": index,
+            **source._collector.readers[index].frame_metadata,
+        },
     )
     temporal = TemporalContext(
         observed_coverage=acquired, media_coverage=None, capture_coverage=None
@@ -261,7 +280,7 @@ class VideoStream(_VideoSourceBase):
         )
         on_failure: FailurePolicy = Field(
             default=DEFAULT_FAILURE_POLICY,
-            description="fail: the run fails; end_member: the source ends.",
+            description="fail: the run fails; end_member: the source ends; reconnect: retry live connections.",
         )
 
     def open(
@@ -274,6 +293,7 @@ class VideoStream(_VideoSourceBase):
         on_failure: str,
         stall_timeout: Optional[float],
         stop_timeout: float,
+        reconnection: Optional[Reconnection] = None,
     ) -> None:
         self._open_members(
             [reference],
@@ -285,12 +305,15 @@ class VideoStream(_VideoSourceBase):
             on_member_failure=on_failure,
             stall_timeout=stall_timeout,
             stop_timeout=stop_timeout,
+            reconnection=reconnection,
         )
 
-    def read(self) -> Optional[Emission]:
+    def read(self) -> Optional[Union[Emission, SourceLifecycle]]:
         if self._control is not None:
             self._control.before_read(self.stop_event)
         batch = self._collector.collect()
+        if isinstance(batch, SourceLifecycle):
+            return batch
         if batch and self._control is not None:
             self._control.on_batch(batch)
         if batch is None:
@@ -342,7 +365,7 @@ class VideoStreamSet(_VideoSourceBase):
         )
         on_member_failure: FailurePolicy = Field(
             default=DEFAULT_FAILURE_POLICY,
-            description="fail: the run fails; end_member: only that camera ends.",
+            description="fail: the run fails; end_member: only that camera ends; reconnect: retry independently.",
         )
 
         @field_validator("batch_size", mode="before")
@@ -373,6 +396,7 @@ class VideoStreamSet(_VideoSourceBase):
         handoff_size: int,
         stall_timeout: Optional[float],
         stop_timeout: float,
+        reconnection: Optional[Reconnection] = None,
     ) -> None:
         member_ids = [f"{self.source_name}/{index}" for index in range(len(references))]
         self._open_members(
@@ -387,12 +411,15 @@ class VideoStreamSet(_VideoSourceBase):
             on_member_failure=on_member_failure,
             stall_timeout=stall_timeout,
             stop_timeout=stop_timeout,
+            reconnection=reconnection,
         )
 
-    def read(self) -> Optional[Emission]:
+    def read(self) -> Optional[Union[Emission, SourceLifecycle]]:
         if self._control is not None:
             self._control.before_read(self.stop_event)
         batch = self._collector.collect()
+        if isinstance(batch, SourceLifecycle):
+            return batch
         if batch and self._control is not None:
             self._control.on_batch(batch)
         if batch is None:

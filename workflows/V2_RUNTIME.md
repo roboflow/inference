@@ -60,6 +60,66 @@ the run continues. The same failure during an ordinary step emission can end
 the run. Check `run.wait()` for terminal errors and inspect
 `run.reaction_counters` for asynchronous handler results.
 
+## Recover a live camera
+
+Recovery is opt-in. This source retries the affected member while other
+members continue to supply frames at their original indices.
+
+```json
+{
+  "type": "video/stream_set@v1",
+  "name": "gate",
+  "references": ["rtsp://front/live", "rtsp://back/live"],
+  "on_member_failure": "reconnect",
+  "reconnection": {
+    "initial_delay_seconds": 1,
+    "max_delay_seconds": 30,
+    "max_attempts": null
+  }
+}
+```
+
+For `video/stream@v1`, set `on_failure` to `"reconnect"`. Both policies
+default to `"fail"`. The optional settings above show the defaults. Each
+delay is sampled between half and all of the current bound. The bound
+doubles up to the configured maximum. A successful frame resets the retry
+budget. A finite limit ends only the exhausted member, subject to the set's
+existing `end` policy. With unlimited retries, the session can remain open
+without emitting frames until recovery or stop. File EOF remains terminal.
+Conversion errors and failures to shut down the old decoder still surface
+as errors. A stream set batches available cameras and does not guarantee
+timestamp alignment.
+
+Subscribe a handler or source-scoped state machine to any of these events.
+
+| Selector | When it fires |
+| --- | --- |
+| `$system.events.source_disconnected` | Once per outage, including a failed live open |
+| `$system.events.source_reconnecting` | At each retry |
+| `$system.events.source_reconnected` | On the first frame from a replacement connection |
+| `$system.events.source_reconnect_exhausted` | When the last permitted retry fails |
+
+For example, adapt the handler above by setting `on` to
+`"$system.events.source_disconnected"` and binding `zone` to
+`"$event.source_id"`. Other fields are `attempt`, `connection_generation`,
+`disconnection_duration_ms` and `reason`. The host can implement
+`ExecutionObserver.on_source_lifecycle(source=..., event=...)`. Events are
+dispatched on the source reader without waiting for a data pulse. Ordinary
+handler concurrency and overflow behavior apply.
+
+In reconnect mode, read the image's `SampleContext.source_metadata` for
+`connection_generation` (starts at zero), `reconnected` (first delivered
+source frame of the generation), `disconnection_duration_ms` (last outage)
+and `set_generation` (increments when any member recovers). Compare
+generations per logical source because downstream sampling can skip the
+first frame. Decoder frame numbers can restart. A recording preserves
+frame metadata. Retrospective processing does not reissue live notifications.
+
+Built-in trackers using `SourceTrackers` and Velocity discard their own
+temporal histories on a generation change. Tracker IDs may repeat, so key
+cross-connection associations by source, generation and tracker ID. The
+engine preserves managed state and does not cancel pending handler work.
+
 ## Share state and follow transitions
 
 ```json

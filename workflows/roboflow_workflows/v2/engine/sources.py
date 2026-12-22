@@ -42,7 +42,10 @@ reader thread::
     instance.stop_event = threading.Event()  # set by the engine before open
     instance.open(**params)                  # reader thread: open the file, connect
     while (emission := instance.read()) is not None:
-        ...                                  # one terminal pulse per emission
+        if isinstance(emission, SourceLifecycle):
+            ...                              # dispatch a system event without a pulse
+        else:
+            ...                              # one terminal pulse per data emission
     instance.close()                         # exactly once after open was attempted
 
 ``source_name`` is the declared name of the source in the workflow. It is not
@@ -86,7 +89,7 @@ import time
 from dataclasses import dataclass, field
 from fractions import Fraction
 from types import MappingProxyType
-from typing import Any, ClassVar, Dict, Mapping, Optional, Tuple, Type
+from typing import Any, ClassVar, Dict, Mapping, Optional, Tuple, Type, Union
 
 from roboflow_workflows.v2.data.batch import (
     Axis,
@@ -116,6 +119,7 @@ from roboflow_workflows.v2.engine.declaration import (
     is_selector_segment,
 )
 from roboflow_workflows.v2.engine.errors import ContractError, StepPath
+from roboflow_workflows.v2.engine.events import SourceLifecycle
 from roboflow_workflows.v2.engine.resources import (
     ResourceSpec,
     read_resource_specs,
@@ -124,6 +128,7 @@ from roboflow_workflows.v2.engine.resources import (
 __all__ = [
     "ENGINE_CLOCK_ID",
     "Emission",
+    "SourceLifecycle",
     "Source",
     "SourceDeclarationError",
     "SourceOutput",
@@ -528,11 +533,11 @@ class Source:
         """
         raise NotImplementedError(f"{type(self).__name__} does not implement open()")
 
-    def read(self) -> Optional[Emission]:
+    def read(self) -> Optional[Union[Emission, SourceLifecycle]]:
         """Block until the next emission; concrete sources must override it.
 
         Returns:
-            The next ``Emission``, or ``None`` at the end of the source.
+            The next ``Emission``, a ``SourceLifecycle`` notification, or ``None`` at the end of the source.
         """
         raise NotImplementedError(f"{type(self).__name__} does not implement read()")
 
