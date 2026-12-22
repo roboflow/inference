@@ -3265,16 +3265,72 @@ def _drop_tracebacks(error: BaseException, *, keep: Optional[BaseException]) -> 
 
 
 _REFRESHABLE_MANIFEST_FIELDS = frozenset({"recommended_parameters"})
+REFRESHED_FROM_MANIFEST_HASHES_KEY = "refreshed_from_manifest_hashes"
 
 
 class _RefusedCachedPackageChange(CorruptedModelPackageError):
-    def __init__(self, message: str, help_url: str, changed_fields: List[str]):
+    def __init__(
+        self,
+        message: str,
+        help_url: str,
+        changed_fields: List[str],
+        refreshed_values: dict,
+    ):
         super().__init__(message=message, help_url=help_url)
         self.changed_fields = changed_fields
+        self.refreshed_values = refreshed_values
 
 
 class _StaleCachedPackageManifest(_RefusedCachedPackageChange):
     pass
+
+
+def _dependency_manifests_only_refreshed(
+    existing: List[dict], incoming: List[dict]
+) -> bool:
+    if len(existing) != len(incoming):
+        return False
+
+    for old, new in zip(existing, incoming):
+        if {**old, "package_manifest_hash": None} != {
+            **new,
+            "package_manifest_hash": None,
+        }:
+            return False
+        if old["package_manifest_hash"] == new["package_manifest_hash"]:
+            continue
+        try:
+            dependency_manifest = read_json(
+                path=os.path.join(new["target_path"], MODEL_CONFIG_FILE_NAME)
+            )
+        except (OSError, ValueError):
+            return False
+        if not isinstance(dependency_manifest, dict):
+            return False
+        if (
+            hash_dict_content(content=dependency_manifest)
+            != new["package_manifest_hash"]
+        ):
+            return False
+        if old["package_manifest_hash"] not in _refreshed_from_manifest_hashes(
+            content=dependency_manifest
+        ):
+            return False
+
+    return True
+
+
+def _refreshed_from_manifest_hashes(content: dict) -> List[str]:
+    hashes = content.get(REFRESHED_FROM_MANIFEST_HASHES_KEY)
+    if not isinstance(hashes, list):
+        return []
+    valid_hashes = [
+        value
+        for value in hashes
+        if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)
+    ]
+
+    return valid_hashes
 
 
 def _validate_existing_cache_package_attribution(
@@ -3373,12 +3429,21 @@ def _validate_existing_cache_package_attribution(
         and existing_artifact_identities != materialized_package_artifacts
     ):
         changed_fields.append("package_artifacts")
+    refreshed_values = {
+        field_name: expected_manifest_fields[field_name]
+        for field_name in changed_fields
+        if field_name in _REFRESHABLE_MANIFEST_FIELDS
+    }
     if existing_dependency_paths != dependency_package_paths:
         changed_fields.append("dependency_package_paths")
+        if _dependency_manifests_only_refreshed(
+            existing=existing_dependency_paths, incoming=dependency_package_paths
+        ):
+            refreshed_values["dependency_package_paths"] = dependency_package_paths
     if changed_fields:
         error_class = (
             _StaleCachedPackageManifest
-            if set(changed_fields) <= _REFRESHABLE_MANIFEST_FIELDS
+            if set(changed_fields) == set(refreshed_values)
             else _RefusedCachedPackageChange
         )
         raise error_class(
@@ -3390,6 +3455,7 @@ def _validate_existing_cache_package_attribution(
             ),
             help_url="https://inference-models.roboflow.com/errors/model-loading/#corruptedmodelpackageerror",
             changed_fields=changed_fields,
+            refreshed_values=refreshed_values,
         )
 
 
@@ -3682,10 +3748,7 @@ def initialize_model(
                 config_path=os.path.join(
                     model_package_cache_dir, MODEL_CONFIG_FILE_NAME
                 ),
-                fields={
-                    field_name: expected_manifest_fields[field_name]
-                    for field_name in stale.changed_fields
-                },
+                fields=stale.refreshed_values,
                 file_lock_acquire_timeout=model_download_file_lock_acquire_timeout,
             )
         _remove_unattributed_unhashed_artifacts(
@@ -4074,6 +4137,7 @@ def dump_model_config_for_offline_use(
             # model_config.json is part of the immutable package, while the
             # alias-specific request hash belongs to its auto-resolution entry.
             return hash_dict_content(content=content)
+        content.pop(REFRESHED_FROM_MANIFEST_HASHES_KEY, None)
         content.update(published_fields)
         manifest_content_hash = _replace_manifest(
             config_path=config_path, content=content
@@ -4138,6 +4202,11 @@ def _refresh_published_manifest_fields(
                 help_url="https://inference-models.roboflow.com/errors/model-loading/#corruptedmodelpackageerror",
             )
         content = read_json(path=config_path)
+        previous_hashes = _refreshed_from_manifest_hashes(content=content)
+        content[REFRESHED_FROM_MANIFEST_HASHES_KEY] = [
+            *previous_hashes,
+            hash_dict_content(content=content),
+        ]
         content.update(fields)
         _replace_manifest(config_path=config_path, content=content)
 

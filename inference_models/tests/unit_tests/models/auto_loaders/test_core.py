@@ -2,12 +2,13 @@ import hashlib
 import inspect
 import json
 import os.path
+import shutil
 import weakref
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from threading import Event
-from typing import Optional
+from typing import List, Optional
 from unittest import mock
 from unittest.mock import MagicMock, call
 
@@ -2276,6 +2277,9 @@ def test_initialize_model_keeps_non_refreshable_manifest_fields_when_constructor
             current_manifest = json.load(manifest_file)
 
     assert current_manifest["recommended_parameters"]["confidence"] == 0.7
+    assert current_manifest.pop("refreshed_from_manifest_hashes") == [
+        core.hash_dict_content(content=original_manifest)
+    ]
     original_manifest.pop("recommended_parameters")
     current_manifest.pop("recommended_parameters")
     assert current_manifest == original_manifest
@@ -2388,10 +2392,436 @@ def test_initialize_model_refuses_tampered_unhashed_artefact_during_refresh(
             current_manifest = json.load(manifest_file)
 
     assert current_manifest["recommended_parameters"]["confidence"] == 0.7
+    assert current_manifest.pop("refreshed_from_manifest_hashes") == [
+        core.hash_dict_content(content=original_manifest)
+    ]
     original_manifest.pop("recommended_parameters")
     current_manifest.pop("recommended_parameters")
     assert current_manifest == original_manifest
     assert model_class.from_pretrained.call_count == 1
+
+
+def _load_package_with_dependency(
+    model_id: str,
+    package_id: str,
+    *,
+    confidence: Optional[float] = None,
+    dependencies: Optional[List[ModelDependency]] = None,
+    dependencies_directories: Optional[dict] = None,
+):
+    dependencies = dependencies or []
+    recommended_parameters = (
+        RecommendedParameters(confidence=confidence) if confidence is not None else None
+    )
+    result = initialize_model(
+        model_id=model_id,
+        model_architecture="yolov8",
+        task_type="object-detection",
+        model_package=ModelPackageMetadata(
+            package_id=package_id,
+            backend=BackendType.ONNX,
+            package_artefacts=[],
+            trusted_source=True,
+        ),
+        model_init_kwargs={},
+        auto_resolution_cache=MagicMock(),
+        auto_negotiation_hash="a" * 64,
+        model_dependencies=dependencies,
+        model_dependencies_instances={d.name: MagicMock() for d in dependencies},
+        model_dependencies_directories=dependencies_directories or {},
+        recommended_parameters=recommended_parameters,
+    )
+
+    return result
+
+
+def _read_manifest(package_dir: str) -> dict:
+    with open(os.path.join(package_dir, "model_config.json")) as manifest_file:
+        manifest = json.load(manifest_file)
+
+    return manifest
+
+
+@pytest.mark.parametrize("parent_confidence", [None, 0.9])
+def test_initialize_model_records_refreshed_dependency_manifest_identity(
+    empty_local_dir: str,
+    parent_confidence: Optional[float],
+) -> None:
+    dependencies = [
+        ModelDependency(
+            name="detector", model_id="ws/detector/1", model_package_id="detpkg"
+        )
+    ]
+    model_class = MagicMock()
+    with mock.patch.object(
+        model_cache_paths, "INFERENCE_HOME", empty_local_dir
+    ), mock.patch.object(
+        core, "download_files_to_directory", return_value={}
+    ), mock.patch.object(
+        core, "resolve_model_class", return_value=model_class
+    ):
+        _, dependency_dir = _load_package_with_dependency(
+            "ws/detector/1", "detpkg", confidence=0.3
+        )
+        _, parent_dir = _load_package_with_dependency(
+            "ws/twostage/1",
+            "parentpkg",
+            confidence=0.5 if parent_confidence is not None else None,
+            dependencies=dependencies,
+            dependencies_directories={"detector": dependency_dir},
+        )
+        original_hash = _read_manifest(parent_dir)["dependency_package_paths"][0][
+            "package_manifest_hash"
+        ]
+
+        _load_package_with_dependency("ws/detector/1", "detpkg", confidence=0.7)
+        _load_package_with_dependency(
+            "ws/twostage/1",
+            "parentpkg",
+            confidence=parent_confidence,
+            dependencies=dependencies,
+            dependencies_directories={"detector": dependency_dir},
+        )
+
+    parent_manifest = _read_manifest(parent_dir)
+    dependency_hash = core.hash_dict_content(content=_read_manifest(dependency_dir))
+    recorded_identity = parent_manifest["dependency_package_paths"][0]
+    assert recorded_identity["package_manifest_hash"] == dependency_hash
+    assert recorded_identity["package_manifest_hash"] != original_hash
+    assert recorded_identity["model_package_id"] == "detpkg"
+    if parent_confidence is not None:
+        assert parent_manifest["recommended_parameters"]["confidence"] == 0.9
+
+
+def test_initialize_model_refuses_dependency_on_another_package_after_refresh(
+    empty_local_dir: str,
+) -> None:
+    dependencies = [
+        ModelDependency(
+            name="detector", model_id="ws/detector/1", model_package_id="detpkg"
+        )
+    ]
+    other_dependencies = [
+        ModelDependency(
+            name="detector", model_id="ws/detector/1", model_package_id="otherpkg"
+        )
+    ]
+    with mock.patch.object(
+        model_cache_paths, "INFERENCE_HOME", empty_local_dir
+    ), mock.patch.object(
+        core, "download_files_to_directory", return_value={}
+    ), mock.patch.object(
+        core, "resolve_model_class", return_value=MagicMock()
+    ):
+        _, dependency_dir = _load_package_with_dependency(
+            "ws/detector/1", "detpkg", confidence=0.3
+        )
+        _, other_dir = _load_package_with_dependency(
+            "ws/detector/1", "otherpkg", confidence=0.7
+        )
+        _, parent_dir = _load_package_with_dependency(
+            "ws/twostage/1",
+            "parentpkg",
+            dependencies=dependencies,
+            dependencies_directories={"detector": dependency_dir},
+        )
+        original_manifest = _read_manifest(parent_dir)
+
+        with pytest.raises(
+            CorruptedModelPackageError, match="dependency_package_paths"
+        ):
+            _load_package_with_dependency(
+                "ws/twostage/1",
+                "parentpkg",
+                dependencies=other_dependencies,
+                dependencies_directories={"detector": other_dir},
+            )
+
+    assert _read_manifest(parent_dir) == original_manifest
+
+
+def test_initialize_model_refuses_wiped_and_rebuilt_dependency(
+    empty_local_dir: str,
+) -> None:
+    dependencies = [
+        ModelDependency(
+            name="detector", model_id="ws/detector/1", model_package_id="detpkg"
+        )
+    ]
+    with mock.patch.object(
+        model_cache_paths, "INFERENCE_HOME", empty_local_dir
+    ), mock.patch.object(
+        core, "download_files_to_directory", return_value={}
+    ), mock.patch.object(
+        core, "resolve_model_class", return_value=MagicMock()
+    ):
+        _, dependency_dir = _load_package_with_dependency(
+            "ws/detector/1", "detpkg", confidence=0.3
+        )
+        _, parent_dir = _load_package_with_dependency(
+            "ws/twostage/1",
+            "parentpkg",
+            dependencies=dependencies,
+            dependencies_directories={"detector": dependency_dir},
+        )
+        with open(os.path.join(parent_dir, "model_config.json")) as manifest_file:
+            original_manifest = manifest_file.read()
+        shutil.rmtree(dependency_dir)
+        initialize_model(
+            model_id="ws/detector/1",
+            model_architecture="yolov8",
+            task_type="object-detection",
+            model_package=ModelPackageMetadata(
+                package_id="detpkg",
+                backend=BackendType.ONNX,
+                package_artefacts=[],
+                trusted_source=False,
+            ),
+            model_init_kwargs={},
+            auto_resolution_cache=MagicMock(),
+            auto_negotiation_hash="a" * 64,
+            model_dependencies=[],
+            model_dependencies_instances={},
+            model_dependencies_directories={},
+        )
+        with pytest.raises(
+            CorruptedModelPackageError, match="dependency_package_paths"
+        ):
+            _load_package_with_dependency(
+                "ws/twostage/1",
+                "parentpkg",
+                dependencies=dependencies,
+                dependencies_directories={"detector": dependency_dir},
+            )
+        with open(os.path.join(parent_dir, "model_config.json")) as manifest_file:
+            current_manifest = manifest_file.read()
+
+    assert current_manifest == original_manifest
+
+
+def test_initialize_model_accepts_dependency_refreshed_twice(
+    empty_local_dir: str,
+) -> None:
+    dependencies = [
+        ModelDependency(
+            name="detector", model_id="ws/detector/1", model_package_id="detpkg"
+        )
+    ]
+    with mock.patch.object(
+        model_cache_paths, "INFERENCE_HOME", empty_local_dir
+    ), mock.patch.object(
+        core, "download_files_to_directory", return_value={}
+    ), mock.patch.object(
+        core, "resolve_model_class", return_value=MagicMock()
+    ):
+        _, dependency_dir = _load_package_with_dependency(
+            "ws/detector/1", "detpkg", confidence=0.3
+        )
+        _, parent_dir = _load_package_with_dependency(
+            "ws/twostage/1",
+            "parentpkg",
+            dependencies=dependencies,
+            dependencies_directories={"detector": dependency_dir},
+        )
+        first_hash = core.hash_dict_content(content=_read_manifest(dependency_dir))
+        _load_package_with_dependency("ws/detector/1", "detpkg", confidence=0.7)
+        second_hash = core.hash_dict_content(content=_read_manifest(dependency_dir))
+        _load_package_with_dependency("ws/detector/1", "detpkg", confidence=0.5)
+        _load_package_with_dependency(
+            "ws/twostage/1",
+            "parentpkg",
+            dependencies=dependencies,
+            dependencies_directories={"detector": dependency_dir},
+        )
+
+    dependency_manifest = _read_manifest(dependency_dir)
+    recorded_identity = _read_manifest(parent_dir)["dependency_package_paths"][0]
+    assert dependency_manifest["refreshed_from_manifest_hashes"] == [
+        first_hash,
+        second_hash,
+    ]
+    assert recorded_identity["package_manifest_hash"] == core.hash_dict_content(
+        content=dependency_manifest
+    )
+
+
+def test_dump_model_config_publishing_anew_drops_refresh_history(
+    empty_local_dir: str,
+) -> None:
+    config_path = os.path.join(empty_local_dir, "model_config.json")
+    with open(config_path, "w") as file:
+        json.dump(
+            {
+                "model_architecture": "yolov8",
+                "task_type": "object-detection",
+                "backend_type": "onnx",
+                "refreshed_from_manifest_hashes": ["a" * 64],
+            },
+            file,
+        )
+
+    dump_model_config_for_offline_use(
+        config_path=config_path,
+        model_architecture="yolov8",
+        task_type="object-detection",
+        backend_type=BackendType.ONNX,
+        file_lock_acquire_timeout=10,
+        model_id="workspace/project/3",
+        trusted_source=True,
+        model_dependencies=[],
+        canonical_model_id="workspace/project/3",
+    )
+
+    with open(config_path) as file:
+        decoded = json.load(file)
+    assert "refreshed_from_manifest_hashes" not in decoded
+    assert decoded["offline_manifest_version"] == core.OFFLINE_CACHE_MANIFEST_VERSION
+
+
+def test_initialize_model_refuses_dependency_published_anew_over_old_history(
+    empty_local_dir: str,
+) -> None:
+    dependencies = [
+        ModelDependency(
+            name="detector", model_id="ws/detector/1", model_package_id="detpkg"
+        )
+    ]
+    with mock.patch.object(
+        model_cache_paths, "INFERENCE_HOME", empty_local_dir
+    ), mock.patch.object(
+        core, "download_files_to_directory", return_value={}
+    ), mock.patch.object(
+        core, "resolve_model_class", return_value=MagicMock()
+    ):
+        _, dependency_dir = _load_package_with_dependency(
+            "ws/detector/1", "detpkg", confidence=0.3
+        )
+        _, parent_dir = _load_package_with_dependency(
+            "ws/twostage/1",
+            "parentpkg",
+            dependencies=dependencies,
+            dependencies_directories={"detector": dependency_dir},
+        )
+        recorded_hash = _read_manifest(parent_dir)["dependency_package_paths"][0][
+            "package_manifest_hash"
+        ]
+        config_path = os.path.join(dependency_dir, "model_config.json")
+        with open(config_path, "w") as file:
+            json.dump(
+                {
+                    "model_architecture": "yolov8",
+                    "task_type": "object-detection",
+                    "backend_type": "onnx",
+                    "refreshed_from_manifest_hashes": [recorded_hash],
+                },
+                file,
+            )
+        dump_model_config_for_offline_use(
+            config_path=config_path,
+            model_architecture="yolov8",
+            task_type="object-detection",
+            backend_type=BackendType.ONNX,
+            file_lock_acquire_timeout=10,
+            model_id="ws/detector/1",
+            trusted_source=False,
+            model_dependencies=[],
+            canonical_model_id="ws/detector/1",
+        )
+        with pytest.raises(
+            CorruptedModelPackageError, match="dependency_package_paths"
+        ):
+            _load_package_with_dependency(
+                "ws/twostage/1",
+                "parentpkg",
+                dependencies=dependencies,
+                dependencies_directories={"detector": dependency_dir},
+            )
+
+
+def _write_dependency_manifest(dependency_dir: str, content: dict) -> str:
+    os.makedirs(dependency_dir, exist_ok=True)
+    with open(os.path.join(dependency_dir, "model_config.json"), "w") as file:
+        json.dump(content, file)
+    manifest_hash = core.hash_dict_content(content=content)
+
+    return manifest_hash
+
+
+def test_cache_attribution_accepts_changed_dependency_hash_only_with_refresh_evidence(
+    empty_local_dir: str,
+) -> None:
+    old_hash = "a" * 64
+    dependency_dir = os.path.join(empty_local_dir, "dependency")
+    identity = {
+        "name": "detector",
+        "target_path": dependency_dir,
+        "cache_model_id": "ws/detector/1",
+        "canonical_model_id": "ws/detector/1",
+        "model_package_id": "detpkg",
+        "package_manifest_hash": old_hash,
+    }
+    content = _current_manifest_content()
+    content["dependency_package_paths"] = [identity]
+    with open(os.path.join(empty_local_dir, "model_config.json"), "w") as file:
+        json.dump(content, file)
+    expected_manifest_fields = _expected_manifest_fields_from_content(content)
+
+    def validate(incoming: list) -> None:
+        core._validate_existing_cache_package_attribution(
+            package_dir=empty_local_dir,
+            cache_model_id="workspace/project/3",
+            canonical_model_id="workspace/project/3",
+            expected_manifest_fields=expected_manifest_fields,
+            package_artifact_declarations=[],
+            dependency_package_paths=incoming,
+        )
+
+    def incoming_for(dependency_content: dict, **overrides) -> list:
+        manifest_hash = _write_dependency_manifest(
+            dependency_dir=dependency_dir, content=dependency_content
+        )
+
+        return [{**identity, "package_manifest_hash": manifest_hash, **overrides}]
+
+    refreshed = incoming_for(
+        {"trusted_source": True, "refreshed_from_manifest_hashes": [old_hash]}
+    )
+    with pytest.raises(core._StaleCachedPackageManifest) as stale:
+        validate(refreshed)
+    without_history = incoming_for({"trusted_source": False})
+    with pytest.raises(core._RefusedCachedPackageChange) as no_history:
+        validate(without_history)
+    other_history = incoming_for(
+        {"trusted_source": True, "refreshed_from_manifest_hashes": ["b" * 64]}
+    )
+    with pytest.raises(core._RefusedCachedPackageChange) as other_hash_history:
+        validate(other_history)
+    stale_snapshot = incoming_for(
+        {"trusted_source": True, "refreshed_from_manifest_hashes": [old_hash]},
+        package_manifest_hash="c" * 64,
+    )
+    with pytest.raises(core._RefusedCachedPackageChange) as snapshot_mismatch:
+        validate(stale_snapshot)
+    other_package = incoming_for(
+        {"trusted_source": True, "refreshed_from_manifest_hashes": [old_hash]},
+        model_package_id="otherpkg",
+    )
+    with pytest.raises(core._RefusedCachedPackageChange) as other_package_error:
+        validate(other_package)
+    with pytest.raises(core._RefusedCachedPackageChange) as more_entries:
+        validate([*refreshed, {**refreshed[0], "name": "second"}])
+
+    assert stale.value.refreshed_values == {"dependency_package_paths": refreshed}
+    assert stale.value.changed_fields == ["dependency_package_paths"]
+    for error in (
+        no_history,
+        other_hash_history,
+        snapshot_mismatch,
+        other_package_error,
+        more_entries,
+    ):
+        assert not isinstance(error.value, core._StaleCachedPackageManifest)
+        assert "(changed: dependency_package_paths)." in str(error.value)
 
 
 def test_cache_attribution_marks_only_recommended_parameters_change_as_refreshable(

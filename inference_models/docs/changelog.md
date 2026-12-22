@@ -17,8 +17,13 @@
   (for example after model evaluation) has its cached manifest updated on the next
   online load that fetches the provider's metadata, instead of failing with
   `CorruptedModelPackageError` until the cache is cleared. The package files are not
-  downloaded again. Other differences from the published manifest are still refused,
-  and the error names the changed fields.
+  downloaded again. A model whose dependency's manifest was refreshed this way records
+  the dependency's new manifest identity; the refreshed manifest keeps the hashes it
+  was refreshed from (`refreshed_from_manifest_hashes`), and a dependency that changed
+  in any other way, including one materialized again under the same package id, is
+  still refused in caches this library maintains. A manifest published anew starts
+  without a refresh history. Other differences from the published manifest are still
+  refused, and the error names the changed fields.
 
 ## `0.45.0`
 
