@@ -892,6 +892,43 @@ def test_full_queue_counts_queue_drops() -> None:
         recorder.close()
 
 
+@pytest.mark.parametrize("skipped_by", ["clip_fps", "full_queue"])
+def test_capture_before_a_skipped_frame_does_not_wait_for_another(skipped_by) -> None:
+    # given: the newest frame never reaches the encoder, either because it is off
+    # the 10 fps grid or because the queue behind a busy encoder is full
+    recorder = _GatedX264Ring(
+        "camera-1",
+        pre_roll_seconds=2.0,
+        budget=Budget(),
+        queue_depth=30 if skipped_by == "full_queue" else 1000,
+        clip_fps=10.0 if skipped_by == "clip_fps" else None,
+    )
+    try:
+        recorder.submit(_ts(0), 0, _image(0))
+        _wait_for(lambda: recorder.stats().queue_depth == 0)
+        for index in range(1, FPS + 2):
+            recorder.submit(_ts(index), index, _image(index))
+        stats = recorder.stats()
+        assert (stats.queue_drops == 1) is (skipped_by == "full_queue")
+
+        # when: the caller waits for the clip, so no later frame arrives
+        capture = recorder.capture(_ts(0), _ts(FPS + 1) - timedelta(milliseconds=1))
+        recorder.gate.set()
+        artifact = capture.future.result(timeout=5)
+
+        # then: the clip still has every frame queued before the skipped one
+        try:
+            assert artifact.report.partial is None
+            assert artifact.report.frames == (
+                FPS + 1 if skipped_by == "full_queue" else 11
+            )
+        finally:
+            artifact.release()
+    finally:
+        recorder.gate.set()
+        recorder.close()
+
+
 def test_released_pending_capture_frees_its_packets(ring) -> None:
     # given
     recorder = ring()

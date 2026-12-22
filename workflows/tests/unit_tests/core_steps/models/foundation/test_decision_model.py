@@ -380,9 +380,12 @@ def test_unusable_clip_releases_capture_and_budget_without_reading_bytes(partial
     assert default_budget().usage().ticket_bytes == before.ticket_bytes
 
 
-@pytest.mark.parametrize("enabled", [False, True])
+@pytest.mark.parametrize(
+    "enabled,clip_fps,clip_frames",
+    [(False, None, None), (True, None, [0, 100]), (True, 1, [0])],
+)
 def test_recorded_mp4_reaches_gemini_without_waiting_for_a_future_frame(
-    monkeypatch, enabled
+    monkeypatch, enabled, clip_fps, clip_frames
 ):
     av = pytest.importorskip("av")
     monkeypatch.setattr(
@@ -400,6 +403,8 @@ def test_recorded_mp4_reaches_gemini_without_waiting_for_a_future_frame(
                 "type": "roboflow_core/video_clip_recorder@v1",
                 "name": "recorder",
                 "image": "$inputs.image",
+                # At 1 fps the recorder skips the frame that triggers the decision.
+                "clip_fps": clip_fps,
             },
             {
                 "type": "roboflow_core/rate_limiter@v2",
@@ -454,4 +459,4 @@ def test_recorded_mp4_reaches_gemini_without_waiting_for_a_future_frame(
         frames = [
             frame.to_ndarray(format="bgr24").mean() for frame in video.decode(video=0)
         ]
-        assert frames == pytest.approx([0, 100], abs=5)
+        assert frames == pytest.approx(clip_frames, abs=5)

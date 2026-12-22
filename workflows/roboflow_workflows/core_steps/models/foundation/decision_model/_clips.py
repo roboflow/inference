@@ -10,9 +10,10 @@ from roboflow_workflows.core_steps.common.video_clips.capture import (
     ClipUnavailableError,
 )
 
-# The ring finalizes an inclusive window only after processing a later frame.
+# The ring finalizes an inclusive window only once the source is past its end.
 # Exclude the trigger by more than the ring's timestamp tolerance so the trigger
-# itself can close the window while the pipeline is waiting for this decision.
+# itself, recorded or skipped, can close the window while the pipeline is waiting
+# for this decision.
 _END_OFFSET_SECONDS = 0.001
 _CAPTURE_TIMEOUT_SECONDS = 5
 # Leave room for base64 expansion and the JSON envelope on the proxy path.
