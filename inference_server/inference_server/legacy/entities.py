@@ -565,6 +565,21 @@ class ObjectDetectionInferenceRequest(CVInferenceRequest):
     )
 
 
+class OrientedObjectDetectionInferenceRequest(ObjectDetectionInferenceRequest):
+    """Run a native OBB model using numeric confidence and shared image fields."""
+
+    confidence: float = Field(
+        default=0.5,
+        ge=0,
+        le=1,
+        description="Minimum sigmoid class confidence for native OBB.",
+    )
+    disable_active_learning: bool = Field(
+        default=True,
+        description="Native OBB writeback requires a compatible platform adapter.",
+    )
+
+
 class KeypointsDetectionInferenceRequest(ObjectDetectionInferenceRequest):
     keypoint_confidence: Optional[float] = Field(
         default=None,

@@ -101,6 +101,8 @@ from inference_server.legacy.entities import (
     ObjectDetectionInferenceRequest,
     ObjectDetectionInferenceResponse,
     OCRInferenceResponse,
+    OrientedObjectDetectionInferenceRequest,
+    OrientedObjectDetectionInferenceResponse,
     OwlV2InferenceRequest,
     OwlV2TextInferenceRequest,
     PerceptionEncoderCompareRequest,
@@ -1053,6 +1055,34 @@ async def _embed_images(
 
 
 @infer_router.post(
+    "/infer/oriented_object_detection",
+    response_model=Union[
+        OrientedObjectDetectionInferenceResponse,
+        List[OrientedObjectDetectionInferenceResponse],
+    ],
+    summary="Native oriented object detection",
+    response_model_exclude_none=True,
+)
+@with_legacy_errors
+@report_request_usage
+async def infer_oriented_objects(
+    request: Request,
+    inference_request: OrientedObjectDetectionInferenceRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
+    bridge: LegacyModelBridge = Depends(get_bridge),
+) -> Response:
+    response = await _run_cv_inference(
+        request,
+        inference_request,
+        bridge,
+        expected_task_types=("oriented-object-detection",),
+    )
+
+    return response
+
+
+@infer_router.post(
     "/infer/keypoints_detection",
     response_model=Union[
         KeypointsDetectionInferenceResponse,
@@ -1505,6 +1535,13 @@ async def legacy_infer_from_request(
 
         return http_response
 
+    if route.task_type == "vlm":
+        http_response = await _infer_vlm_without_prompt(
+            inference_request, bridge, route, resolved_key
+        )
+
+        return http_response
+
     return await _infer_and_repack(
         inference_request,
         bridge,
@@ -1513,6 +1550,32 @@ async def legacy_infer_from_request(
         image_format=format if format in _VISUALIZATION_FORMATS else None,
         active_learning_eligible=route.task_type != "oriented-object-detection",
     )
+
+
+async def _infer_vlm_without_prompt(
+    inference_request,
+    bridge: LegacyModelBridge,
+    route: Route,
+    api_key: Optional[str],
+) -> Response:
+    if inference_request.visualize_predictions:
+        raise LegacyHTTPError(
+            501, f"Visualization is not supported for task type '{route.task_type}'."
+        )
+
+    payloads, responses, is_batch = await _infer_vlm(
+        inference_request, bridge, route, api_key, default_prompt=""
+    )
+    http_response = orjson_response(responses if is_batch else responses[0])
+    await register_inference(
+        inference_request,
+        task_type=legacy_task_type(route, route.registry_id),
+        payloads=payloads,
+        responses=responses,
+        eligible=True,
+    )
+
+    return http_response
 
 
 def _core_model_api_key(request: Request, body_api_key: Optional[str]) -> Optional[str]:
@@ -2145,13 +2208,29 @@ async def _run_lmm(
             default_params=_lmm_model_defaults(route),
         )
 
+    _, responses, is_batch = await _infer_vlm(inference_request, bridge, route, api_key)
+
+    return responses if is_batch else responses[0]
+
+
+async def _infer_vlm(
+    inference_request,
+    bridge: LegacyModelBridge,
+    route: Route,
+    api_key: Optional[str],
+    *,
+    default_prompt: Optional[str] = None,
+) -> Tuple[list, list, bool]:
     ensure_request_supported(inference_request.model_id, inference_request, route)
     action = resolve_request_action(route, inference_request)
     if action == "detect":
-        params = {"classes": [getattr(inference_request, "prompt", None)]}
+        prompt = getattr(inference_request, "prompt", None)
+        params = {"classes": [default_prompt if prompt is None else prompt]}
     else:
         params = build_vlm_params(
-            inference_request, model_class_name=route.model_class_name
+            inference_request,
+            model_class_name=route.model_class_name,
+            default_prompt=default_prompt,
         )
     payloads, is_batch = await _load_images(inference_request, bridge, route, api_key)
     started = time.perf_counter()
@@ -2176,7 +2255,8 @@ async def _run_lmm(
         response.resolved_model = resolved_model_for(route)
         responses.append(response)
     pingback.record_inference(route.registry_id, inference_request, responses)
-    return responses if is_batch else responses[0]
+
+    return payloads, responses, is_batch
 
 
 @lmm_router.post(

@@ -253,12 +253,6 @@ A few legacy behaviours are not (yet) available here:
   `MODELS_AUTO_NEGOTIATION_OVERRIDES` entry for either id applies to both, and
   different parameters for the two stop startup. The `/v2` routes still load
   `sam3/sam3_interactive` separately.
-- For native oriented object detection, use `/{dataset_id}/{version_id}`.
-  This server does not expose `POST /infer/oriented_object_detection`.
-  The local Workflow model provider returns 501 for oriented detection, so the
-  Oriented Object Detection block is excluded from the local catalog and
-  compilation. Remote steps can call a compatible inference server. Oriented
-  Box Visualization can display native predictions supplied to Workflows.
 - `/infer/action_recognition` answers without `confidence_threshold` and
   `per_class_confidence_thresholds`, which the legacy response carries.
 - Prediction visualization (`format=image`, `visualize_predictions`) uses the

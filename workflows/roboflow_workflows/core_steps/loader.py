@@ -584,6 +584,9 @@ else:
         Florence2BlockV2,
     )
 
+from roboflow_workflows.core_steps.models.foundation.decision_model.v1 import (
+    DecisionModelBlockV1,
+)
 from roboflow_workflows.core_steps.models.foundation.fast_plate_ocr.v1 import (
     FastPlateOCRBlockV1,
 )
@@ -1995,6 +1998,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         ContrastEqualizationBlockV1,
         CornerVisualizationBlockV1,
         CropVisualizationBlockV1,
+        DecisionModelBlockV1,
         DetectionsConsensusBlockV1,
         OrientedDetectionsConsensusBlockV1,
         DetectionsDifferenceBlockV1,
@@ -2227,16 +2231,6 @@ def load_unavailable_blocks() -> Dict[str, str]:
     databricks_reason = databricks_unavailability_reason()
     if databricks_reason is not None:
         unavailable[DATABRICKS_SQL_IMAGE_SOURCE_TYPE] = databricks_reason
-
-    if (
-        WORKFLOWS_STEP_EXECUTION_MODE == StepExecutionMode.LOCAL.value
-        and RoboflowOrientedObjectDetectionModelBlockV1.__name__.lower()
-        in WORKFLOW_DISABLED_BLOCK_PATTERNS
-    ):
-        unavailable["roboflow_core/roboflow_oriented_object_detection_model@v1"] = (
-            "native oriented detection is disabled for local Workflow steps on this server. "
-            "Run this workflow with remote steps and a compatible remote inference server"
-        )
     return unavailable
 
 
