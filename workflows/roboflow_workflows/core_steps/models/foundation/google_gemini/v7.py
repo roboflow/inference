@@ -1130,7 +1130,7 @@ def _execute_direct_gemini_request(
             "x-goog-api-key": google_api_key,
         },
         json=prompt,
-        timeout=120,
+        timeout=300,
     )
     response_data = response.json()
     google_api_key_safe_raise_for_status(response=response)
