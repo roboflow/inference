@@ -2726,17 +2726,17 @@ def attempt_loading_model_with_auto_load_cache(
                 model_dependency.name
             )
             if resolved_dependency_directories and expected_dependency_path is not None:
-                if len(
-                    resolved_dependency_directories
-                ) != 1 or not _dependency_manifests_only_refreshed(
-                    existing=[expected_dependency_path],
-                    incoming=[
-                        _dependency_package_identity_for_path(
-                            dependency_name=model_dependency.name,
-                            dependency_directory=resolved_dependency_directories[0],
-                        )
-                    ],
-                ):
+                matches_parent_manifest = False
+                if len(resolved_dependency_directories) == 1:
+                    current_dependency_path = _dependency_package_identity_for_path(
+                        dependency_name=model_dependency.name,
+                        dependency_directory=resolved_dependency_directories[0],
+                    )
+                    matches_parent_manifest = _dependency_manifests_only_refreshed(
+                        existing=[expected_dependency_path],
+                        incoming=[current_dependency_path],
+                    )
+                if not matches_parent_manifest:
                     raise CorruptedModelPackageError(
                         message=(
                             f"Cached dependency `{model_dependency.name}` resolved "
