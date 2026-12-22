@@ -1383,6 +1383,12 @@ class InferenceHTTPClient:
 
         Raises:
             HTTPClientError: If the request fails or the server returns invalid reads.
+
+        Example:
+            ```python
+            reads = client.fast_plate_ocr("plate.jpg", return_region=True)
+            print(reads[0]["result"], reads[0]["region"])
+            ```
         """
         encoded_inputs = load_static_inference_input(inference_input)
         requests_data = self._prepare_fast_plate_ocr_requests(
@@ -1426,6 +1432,15 @@ class InferenceHTTPClient:
 
         Raises:
             HTTPClientError: If the request fails or the server returns invalid reads.
+
+        Example:
+            ```python
+            reads = await client.fast_plate_ocr_async(
+                ["first.jpg", "second.jpg"], return_confidence=True
+            )
+            for read in reads:
+                print(read["result"], read["char_probs"])
+            ```
         """
         encoded_inputs = await load_static_inference_input_async(inference_input)
         requests_data = self._prepare_fast_plate_ocr_requests(
