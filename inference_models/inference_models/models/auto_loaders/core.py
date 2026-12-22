@@ -1173,12 +1173,12 @@ def _validate_cached_dependency_package_paths(
                     ),
                     help_url="https://inference-models.roboflow.com/errors/model-loading/#corruptedmodelpackageerror",
                 )
-            if (
-                _dependency_package_identity_for_path(
-                    dependency_name=identity["name"],
-                    dependency_directory=target_path,
-                )
-                != identity
+            current_identity = _dependency_package_identity_for_path(
+                dependency_name=identity["name"],
+                dependency_directory=target_path,
+            )
+            if not _dependency_manifests_only_refreshed(
+                existing=[identity], incoming=[current_identity]
             ):
                 raise CorruptedModelPackageError(
                     message=(
@@ -2726,12 +2726,16 @@ def attempt_loading_model_with_auto_load_cache(
                 model_dependency.name
             )
             if resolved_dependency_directories and expected_dependency_path is not None:
-                if len(resolved_dependency_directories) != 1 or (
-                    _dependency_package_identity_for_path(
-                        dependency_name=model_dependency.name,
-                        dependency_directory=resolved_dependency_directories[0],
-                    )
-                    != expected_dependency_path
+                if len(
+                    resolved_dependency_directories
+                ) != 1 or not _dependency_manifests_only_refreshed(
+                    existing=[expected_dependency_path],
+                    incoming=[
+                        _dependency_package_identity_for_path(
+                            dependency_name=model_dependency.name,
+                            dependency_directory=resolved_dependency_directories[0],
+                        )
+                    ],
                 ):
                     raise CorruptedModelPackageError(
                         message=(
