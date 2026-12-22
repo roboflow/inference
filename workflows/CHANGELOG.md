@@ -16,6 +16,10 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Added
+
+- **FastPlateOCR** (`roboflow_core/fast_plate_ocr@v1`) supports remote step execution for both model sizes. The target server must provide `/ocr/fast-plate-ocr`. The block returns the same output fields as local execution, including the optional region and confidence scores.
+
 ### Fixed
 
 - Gemini 4 Helium in the Google Gemini blocks (`roboflow_core/google_gemini@v6`, `@v7` and `@v8`) now uses `gemini-helium`, the id Google serves. `0.8.2` sent `gemini-4-helium`, so every run of that model failed with a 400. Workflows that select `gemini-4-helium` must select `gemini-helium`.

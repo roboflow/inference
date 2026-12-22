@@ -21,7 +21,10 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 from starlette.datastructures import UploadFile
 
-from inference_model_manager.registry_defaults import IMAGE_EMBEDDINGS_ACTION
+from inference_model_manager.registry_defaults import (
+    FAST_PLATE_OCR_ACTION,
+    IMAGE_EMBEDDINGS_ACTION,
+)
 from inference_models.errors import ModelInputError
 from inference_sdk.http.utils.aliases import resolve_roboflow_model_alias
 from inference_server import (
@@ -84,6 +87,7 @@ from inference_server.legacy.entities import (
     DepthEstimationResponse,
     DoctrOCRInferenceRequest,
     EasyOCRInferenceRequest,
+    FastPlateOCRInferenceRequest,
     GroundingDINOInferenceRequest,
     ImageEmbeddingRequest,
     ImageEmbeddingResponse,
@@ -206,6 +210,7 @@ doctr_router = APIRouter(tags=["legacy"])
 easy_ocr_router = APIRouter(tags=["legacy"])
 trocr_router = APIRouter(tags=["legacy"])
 pp_ocr_router = APIRouter(tags=["legacy"])
+fast_plate_ocr_router = APIRouter(tags=["legacy"])
 yolo_world_router = APIRouter(tags=["legacy"])
 grounding_dino_router = APIRouter(tags=["legacy"])
 owlv2_router = APIRouter(tags=["legacy"])
@@ -225,6 +230,7 @@ _CORE_MODEL_ROUTER_GROUPS = (
     (("CORE_MODEL_EASYOCR_ENABLED",), easy_ocr_router),
     (("CORE_MODEL_TROCR_ENABLED",), trocr_router),
     (("CORE_MODEL_PPOCR_ENABLED",), pp_ocr_router),
+    (("CORE_MODELS_ENABLED",), fast_plate_ocr_router),
     (("CORE_MODEL_YOLO_WORLD_ENABLED",), yolo_world_router),
     (("CORE_MODEL_GROUNDINGDINO_ENABLED",), grounding_dino_router),
     (("CORE_MODEL_OWLV2_ENABLED",), owlv2_router),
@@ -1593,7 +1599,9 @@ async def _resolve_core_model(
 ) -> Tuple[Route, str, Optional[str]]:
     api_key = _core_model_api_key(request, inference_request.api_key)
     inference_request.api_key = api_key
-    if isinstance(inference_request, OwlV2TextInferenceRequest):
+    if isinstance(
+        inference_request, (OwlV2TextInferenceRequest, FastPlateOCRInferenceRequest)
+    ):
         core_model_id = inference_request.model_id
     else:
         core_model_id = f"{core}/{getattr(inference_request, f'{core}_version_id')}"
@@ -2045,6 +2053,39 @@ async def easy_ocr_retrieve_text(
         bridge,
         "easy_ocr",
         **_OCR_ROUTE_OPTIONS["easy_ocr"],
+    )
+
+
+@fast_plate_ocr_router.post("/ocr/fast-plate-ocr", summary="Read license plate crops")
+@with_legacy_errors
+@report_request_usage
+async def fast_plate_ocr(
+    request: Request,
+    inference_request: FastPlateOCRInferenceRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
+    bridge: LegacyModelBridge = Depends(get_bridge),
+) -> List[dict]:
+    images, _ = as_image_list(inference_request.image)
+    if not images:
+        return []
+    route, _, api_key = await _resolve_core_model(
+        request, inference_request, bridge, "fast-plate-ocr"
+    )
+    with bridge.image_load_usage(route, api_key, len(images)):
+        payloads = await load_request_images(images, ndarray_ok=bridge.accepts_ndarray)
+    return await bridge.infer(
+        route,
+        api_key,
+        FAST_PLATE_OCR_ACTION,
+        payloads,
+        {
+            "input_color_format": "bgr",
+            "return_region": inference_request.return_region,
+            "return_confidence": inference_request.return_confidence,
+            "remove_pad_char": inference_request.remove_pad_char,
+        },
+        model_monitoring=_model_monitoring_enabled(inference_request),
     )
 
 

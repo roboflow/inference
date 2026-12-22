@@ -63,6 +63,7 @@ from inference.core.entities.requests.groundingdino import GroundingDINOInferenc
 from inference.core.entities.requests.inference import (
     ClassificationInferenceRequest,
     DepthEstimationRequest,
+    FastPlateOCRInferenceRequest,
     InferenceRequest,
     InferenceRequestImage,
     InstanceSegmentationInferenceRequest,
@@ -381,6 +382,7 @@ from inference.core.utils.depth_encoding import (
     encode_normalized_depth_to_png8,
     encode_normalized_depth_to_png16,
 )
+from inference.core.utils.image_utils import load_image_bgr
 from inference.core.utils.notebooks import start_notebook
 from inference.core.utils.requests import (
     _redact_credentials,
@@ -4758,6 +4760,51 @@ class HttpInterface(BaseInterface):
                         ]["lambda"]["actor"]
                         trackUsage(model_id, actor)
                     return response
+
+            if USE_INFERENCE_MODELS:
+
+                @app.post("/ocr/fast-plate-ocr", summary="Read license plate crops")
+                @with_route_exceptions
+                @usage_collector("request")
+                def fast_plate_ocr(
+                    inference_request: FastPlateOCRInferenceRequest,
+                    request: Request,
+                    api_key: Optional[str] = None,
+                    countinference: Optional[bool] = None,
+                    service_secret: Optional[str] = None,
+                ) -> List[dict]:
+                    images = inference_request.image
+                    if not images:
+                        return []
+                    if not isinstance(images, list):
+                        images = [images]
+                    inference_request.api_key = (
+                        api_key_fallback(api_key) or inference_request.api_key
+                    )
+                    model_id = inference_request.model_id
+                    provider = ModelManagerModelsProvider(self.model_manager)
+                    provider.add_model(
+                        model_id=model_id,
+                        api_key=inference_request.api_key,
+                        endpoint_type=ModelEndpointType.CORE_MODEL,
+                        countinference=countinference,
+                        service_secret=service_secret,
+                    )
+                    reads = provider.run_fast_plate_ocr(
+                        model_id=model_id,
+                        api_key=inference_request.api_key,
+                        images=[load_image_bgr(image) for image in images],
+                        input_color_format="bgr",
+                        return_region=inference_request.return_region,
+                        return_confidence=inference_request.return_confidence,
+                        remove_pad_char=inference_request.remove_pad_char,
+                    )
+                    if LAMBDA:
+                        actor = request.scope["aws.event"]["requestContext"][
+                            "authorizer"
+                        ]["lambda"]["actor"]
+                        trackUsage(model_id, actor)
+                    return reads
 
             if CORE_MODEL_TROCR_ENABLED:
 
