@@ -214,3 +214,75 @@ def test_http_missing_and_unknown_names_use_only_trusted_declarations(
     assert "Missing required inputs: values" in message
     assert "1 undeclared input" in message
     assert "SECRET" not in response.text
+
+
+def test_recovery_settings_are_discoverable_and_step_settings_inherit():
+    from roboflow_workflows.v2.engine.introspection import describe_workflow
+
+    catalogue = v2.catalogue_description(video=False)
+    policies = catalogue["execution_policies"]
+    assert policies["workflow"]["on_error"]["default"] == "fail"
+    assert policies["workflow"]["recovery_mode"]["default"] == "best_effort"
+    assert policies["step"]["on_error"]["inherits"] == "workflow"
+    assert policies["handler"]["on_error"]["when_omitted"]["sync"] == "propagate"
+    assert catalogue["system_events"]["handler_failed"]["fields"]["handler"] == ["string"]
+    block = next(b for b in catalogue["blocks"] if b["type"] == "roboflow_core/invert@v1")
+    assert "run" in block["implementations"][0]["recovery"]
+    schema = definition_schema(catalogue)
+    validator = Draft202012Validator(schema)
+    graph = {
+        "version": "2.0",
+        "execution": {"on_error": "continue"},
+        "inputs": [{"type": "WorkflowImage", "name": "frame"}],
+        "steps": [
+            {
+                "name": "invert",
+                "type": block["type"],
+                "image": "$inputs.frame",
+                "execution": {"recovery_mode": "best_effort"},
+            }
+        ],
+        "outputs": [{"name": "out", "selector": "$steps.invert.image"}],
+    }
+    validator.validate(graph)
+    plan = compile_workflow(graph, catalogue=create_catalogue())
+    step = describe_workflow(plan)["steps"][0]
+    assert step["recovery"]["mode"] == "best_effort"
+    assert step["recovery"]["on_error"] == "continue"
+    graph["steps"][0]["execution"] = {"on_error": "unknown"}
+    assert not validator.is_valid(graph)
+    with pytest.raises(WorkflowCompileError, match="on_error"):
+        compile_workflow(graph, catalogue=create_catalogue())
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+@pytest.mark.parametrize("on_error", ["continue", "fail", "retry", None])
+def test_handler_policy_schema_matches_parser(mode, on_error):
+    schema = definition_schema(v2.catalogue_description(video=True))
+    workflow = {
+        "version": "2.0",
+        "handlers": [
+            {
+                "name": "monitor",
+                "on": "$system.events.handler_failed",
+                "execution": {"mode": mode, "on_error": on_error},
+                "workflow": {
+                    "inputs": [{"name": "frame", "type": "WorkflowImage"}],
+                    "steps": [
+                        {
+                            "type": "roboflow_core/invert@v1",
+                            "name": "invert",
+                            "image": "$inputs.frame",
+                        }
+                    ],
+                },
+            }
+        ],
+    }
+    allowed = on_error in {"continue", "fail"}
+    assert Draft202012Validator(schema).is_valid(workflow) is allowed
+    if allowed:
+        parse_workflow(workflow)
+    else:
+        with pytest.raises(WorkflowCompileError, match="execution.on_error"):
+            parse_workflow(workflow)

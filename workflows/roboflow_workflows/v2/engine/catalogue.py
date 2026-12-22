@@ -761,6 +761,7 @@ def _same_implementation(a: ImplementationSpec, b: ImplementationSpec) -> bool:
         and a.phases == b.phases
         and a.phase_overlap == b.phase_overlap
         and a.run_many == b.run_many
+        and a.recovery == b.recovery
         and len(a.resources) == len(b.resources)
         and all(map(_same_resource, a.resources, b.resources))
     )

@@ -213,6 +213,22 @@ def validate_events(
     return MappingProxyType(events)
 
 
+HANDLER_FAILED = Event(
+    fields={
+        "handler": STRING_KIND,
+        "mode": STRING_KIND,
+        "origin": STRING_KIND,
+        "category": STRING_KIND,
+        "sequence": INTEGER_KIND,
+    },
+    description=(
+        "An active workflow handler failed. The selector, scheduling mode, "
+        "origin selector, failure category and triggering event sequence "
+        "exclude exception text and input values."
+    ),
+)
+
+
 SOURCE_EVENTS = MappingProxyType(
     {
         name: Event(

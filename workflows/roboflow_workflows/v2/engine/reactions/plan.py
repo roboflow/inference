@@ -51,7 +51,7 @@ from roboflow_workflows.v2.engine.errors import (
     StepPath,
     WorkflowCompileError,
 )
-from roboflow_workflows.v2.engine.events import SOURCE_EVENTS, Event
+from roboflow_workflows.v2.engine.events import HANDLER_FAILED, SOURCE_EVENTS, Event
 
 if TYPE_CHECKING:
     from roboflow_workflows.v2.engine.plan import CompiledWorkflow
@@ -62,6 +62,7 @@ OriginKind = Literal["step", "signal", "system", "machine"]
 MachineScope = Literal["source", "global"]
 FieldSource = Literal["event", "transition", "literal"]
 
+HANDLER_ERROR_POLICIES = ("fail", "continue")
 HANDLER_MODES: Tuple[str, ...] = ("sync", "async")
 OVERFLOW_POLICIES: Tuple[str, ...] = ("leaky", "synchronous")
 ORIGIN_KINDS: Tuple[str, ...] = ("step", "signal", "system", "machine")
@@ -75,6 +76,7 @@ STATE_MACHINE_SET_TYPE = "roboflow_core/state_machine_set@v1"
 SYSTEM_EVENTS: Mapping[str, Event] = MappingProxyType(
     {
         **SOURCE_EVENTS,
+        "handler_failed": HANDLER_FAILED,
         "started": Event(
             description=(
                 "The active run started, before any source. Sent once per run, "
@@ -285,6 +287,7 @@ class PlannedHandler:
         mode: ``"sync"`` runs before ``emit`` returns; ``"async"`` uses
             ``queue``.
         queue: Queue policy; required for async handlers, ``None`` for sync.
+        on_error: Explicit failure policy, or ``None`` for mode defaults.
 
     Raises:
         ContractError: On an empty path, an active or reacting handler plan, an
@@ -301,6 +304,7 @@ class PlannedHandler:
     constants: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
     mode: HandlerMode = "sync"
     queue: Optional[QueuePolicy] = None
+    on_error: Optional[Literal["fail", "continue"]] = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "path", tuple(self.path))
@@ -313,6 +317,10 @@ class PlannedHandler:
             raise ContractError(f"{where} origin must be an EventOrigin")
         if not isinstance(self.event, Event):
             raise ContractError(f"{where} event must be an Event")
+        if self.on_error is not None and self.on_error not in HANDLER_ERROR_POLICIES:
+            raise ContractError(
+                f"{where} on_error must be one of {list(HANDLER_ERROR_POLICIES)}"
+            )
         if self.mode not in HANDLER_MODES:
             raise ContractError(
                 f"{where} mode must be one of {list(HANDLER_MODES)}, got {self.mode!r}"
@@ -363,6 +371,7 @@ class PlannedHandler:
         description = {
             "on": self.origin.selector,
             "mode": self.mode,
+            **({"on_error": self.on_error} if self.on_error is not None else {}),
             "queue": self.queue.describe() if self.queue is not None else None,
             "bindings": {
                 name: f"$event.{item}" for name, item in self.bindings.items()

@@ -519,3 +519,31 @@ def test_unexpected_async_handler_exit_aborts_and_releases_pending_work(monkeypa
     counters = run.reaction_counters["$handlers.later"]
     assert counters.running == counters.pending == 0
     assert (counters.failed, counters.discarded) == (1, 1)
+
+
+@pytest.mark.parametrize("policy", ["continue", "fail"])
+def test_explicit_sync_signal_policy_controls_run_lifetime(policy):
+    journal = Journal()
+    journal.failing.add("ack")
+    gate = threading.Event()
+    handler = on_ack("ack")
+    handler["execution"]["on_error"] = policy
+    run = start(inspection(handlers=(handler,)), journal, {"cam_a": [0.9, gate]})
+    try:
+        eventually(lambda: approved(run))
+        if policy == "fail":
+            with pytest.raises(ReactionError, match="ack fails"):
+                run.signal("ack", source_id="cam_a", note="ok")
+        else:
+            run.signal("ack", source_id="cam_a", note="ok")
+    finally:
+        gate.set()
+
+    if policy == "fail":
+        with pytest.raises(ActiveRunError, match="handlers.ack") as caught:
+            run.wait(WAIT)
+        assert caught.value.stage == "handler"
+    else:
+        assert run.wait(WAIT)
+        assert run.state == "finished"
+    assert run.reaction_counters["$handlers.ack"].failed == 1

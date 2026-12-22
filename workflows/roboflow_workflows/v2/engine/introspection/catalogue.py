@@ -16,6 +16,11 @@ from roboflow_workflows.v2.engine.declaration import (
     STEP_SELECTOR_PATTERN,
     BlockSpec,
 )
+from roboflow_workflows.v2.engine.reactions.plan import (
+    HANDLER_ERROR_POLICIES,
+    SYSTEM_EVENTS,
+)
+from roboflow_workflows.v2.engine.recovery import ERROR_POLICIES, RECOVERY_MODES, Policy
 from roboflow_workflows.v2.engine.resources import Factory
 from roboflow_workflows.v2.engine.sources import SourceSpec
 
@@ -79,10 +84,17 @@ def describe_catalogue(catalogue: Catalogue) -> Dict[str, Any]:
         resources and phase graph (``None`` when it only has ``run``). An
         ordinary block has the single implementation ``default``.
     """
+    defaults = Policy()
     described = catalogue.describe()
     specs = [catalogue.entry(block_type).spec for block_type in catalogue.block_types]
     for block, spec in zip(described["blocks"], specs):
         block["identities"] = list(spec.identities)
+        for implementation, owner in zip(
+            block["implementations"], spec.implementations, strict=True
+        ):
+            implementation["recovery"] = {"run": owner.recovery.run.value}
+            if owner.run_many:
+                implementation["recovery"]["run_many"] = owner.recovery.run_many.value
         for name, field in block["fields"].items():
             field["default"] = _describe_default(spec, field_name=name)
     source_specs = [
@@ -109,6 +121,28 @@ def describe_catalogue(catalogue: Catalogue) -> Dict[str, Any]:
     description = {
         "engine_version": described["engine_version"],
         "selector_grammar": SELECTOR_GRAMMAR,
+        "execution_policies": {
+            "workflow": {
+                "on_error": {"enum": list(ERROR_POLICIES), "default": defaults.on_error},
+                "recovery_mode": {
+                    "enum": list(RECOVERY_MODES),
+                    "default": defaults.recovery_mode,
+                },
+            },
+            "step": {
+                "on_error": {"enum": list(ERROR_POLICIES), "inherits": "workflow"},
+                "recovery_mode": {"enum": list(RECOVERY_MODES), "inherits": "workflow"},
+            },
+            "handler": {
+                "on_error": {
+                    "enum": list(HANDLER_ERROR_POLICIES),
+                    "when_omitted": {"sync": "propagate", "async": "continue"},
+                },
+            },
+        },
+        "system_events": {
+            name: event.describe() for name, event in SYSTEM_EVENTS.items()
+        },
         "kinds": described["kinds"],
         "blocks": described["blocks"],
         "sources": described["sources"],

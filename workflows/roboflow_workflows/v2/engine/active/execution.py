@@ -137,6 +137,8 @@ def begin_pulse(
         controls = session.controls.current
     inputs = _with_control_inputs(session, controls=controls, inputs=inputs)
     run = RunState(
+        failures=list(getattr(emission, "_recorded_failures", ())),
+        failed_ports=getattr(emission, "_failed_ports", {}),
         session=session,
         run_id=pulse.run_id,
         inputs=inputs,

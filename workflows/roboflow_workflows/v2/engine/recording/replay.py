@@ -21,6 +21,7 @@ replay source, so fields that shared an axis still share it. Replay pulses
 are numbered by chunk; the original pulse identity stays in the chunk.
 """
 
+from dataclasses import dataclass, field
 from typing import Any, Dict, Iterator, Optional, Tuple, Type
 
 from roboflow_workflows.v2.data.batch import EntryMetadata
@@ -140,6 +141,12 @@ def make_replay_source(
     return source_class
 
 
+@dataclass(frozen=True)
+class _RecordedEmission(Emission):
+    _recorded_failures: tuple = ()
+    _failed_ports: dict = field(default_factory=dict)
+
+
 def replay_emission(
     chunk: RecordedChunk, *, entries: Tuple[RecordedEntrySchema, ...]
 ) -> Emission:
@@ -169,5 +176,15 @@ def replay_emission(
     if all(port.filtered == ((),) for port in data.values()):
         data = {}
     emission = Emission(data)
+    if chunk.failures:
+        emission = _RecordedEmission(
+            data,
+            _recorded_failures=chunk.failures,
+            _failed_ports={
+                e.field: frozenset(chunk.failed_paths[e.key])
+                for e in entries
+                if chunk.failed_paths.get(e.key)
+            },
+        )
 
     return emission

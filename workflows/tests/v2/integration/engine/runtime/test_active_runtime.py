@@ -9,7 +9,7 @@ import gc
 import threading
 import warnings
 import weakref
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import CancelledError, ThreadPoolExecutor
 from typing import Any, Callable, Dict, List, Optional
 
 import pytest
@@ -23,6 +23,7 @@ from roboflow_workflows.v2.data.batch import (
     Timestamp,
 )
 from roboflow_workflows.v2.data.kinds import FLOAT_KIND, STRING_KIND
+from roboflow_workflows.v2.engine import DeliveryCounters, OutputHandler
 from roboflow_workflows.v2.engine.active.execution import ENGINE_CLOCK_ID
 from roboflow_workflows.v2.engine.active.runtime import (
     ActiveRun,
@@ -631,6 +632,32 @@ def test_step_failure_is_attributed_to_its_pulse_and_step() -> None:
     assert counters.closed
 
 
+@pytest.mark.parametrize("record_trace", [True, False])
+def test_plain_callback_failure_never_counts_as_success(record_trace: bool) -> None:
+    delivered = []
+    harness = Harness(
+        doubling(
+            [source("a")],
+            [group("A", "$sources.a.value", v="$sources.a.value")],
+        ),
+        {"a": [emit(value=1.0), emit(value=2.0)]},
+        record_trace=record_trace,
+    )
+
+    def reject(result: GroupResult) -> None:
+        delivered.append(result.pulse.sequence)
+        raise TimeoutError("preview unavailable")
+
+    run = harness.start({"A": reject})
+    with pytest.raises(ActiveRunError) as caught:
+        run.wait(WAIT)
+
+    assert isinstance(caught.value.__cause__, TimeoutError)
+    assert delivered == [0]
+    assert run.delivery_counters["A"] == DeliveryCounters(attempted=1, failed=1)
+    assert run.counters["a"].delivered == 0
+
+
 def test_handler_failure_is_terminal_and_a_close_failure_is_kept() -> None:
     # The reader reaches its failing close only once the handler failure has
     # set the stop event, so the close error is the secondary one.
@@ -690,7 +717,11 @@ def test_close_failure_alone_fails_the_run_after_delivery() -> None:
     assert collected.rows("A") == [{"v": 1.0}]
 
 
-def test_async_handlers_are_rejected_and_awaitables_never_leak() -> None:
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_async_handlers_are_rejected_and_awaitables_never_leak(wrapped) -> None:
+    def configured(callback):
+        return OutputHandler(callback, on_error="continue") if wrapped else callback
+
     definition = doubling(
         [source("a")], [group("A", "$sources.a.value", v="$sources.a.value")]
     )
@@ -700,7 +731,7 @@ def test_async_handlers_are_rejected_and_awaitables_never_leak() -> None:
         pass
 
     with pytest.raises(ContractError, match="coroutine function"):
-        harness.start({"A": coroutine_handler})
+        harness.start({"A": configured(coroutine_handler)})
     assert list(harness.log) == []  # rejected before any source opened
 
     async def later() -> None:
@@ -711,7 +742,7 @@ def test_async_handlers_are_rejected_and_awaitables_never_leak() -> None:
 
     with warnings.catch_warnings(record=True) as caught_warnings:
         warnings.simplefilter("always")
-        run = harness.start({"A": returns_awaitable})
+        run = harness.start({"A": configured(returns_awaitable)})
         with pytest.raises(ActiveRunError) as caught:
             run.wait(WAIT)
     assert caught.value.stage == "handler" and "awaitable" in str(caught.value)
@@ -1636,3 +1667,126 @@ def test_active_budget_covers_workers_and_helpers_without_trace_events() -> None
     assert run.wait(WAIT)
     assert observed == [(0, ())]
     assert budget.available == 4
+
+
+@pytest.mark.parametrize("pipeline", [None, PipelineOptions(max_in_flight=2)])
+@pytest.mark.parametrize("record_trace", [True, False])
+def test_host_continue_counts_attempts_without_retries_or_false_success(
+    pipeline, record_trace
+):
+    class Diagnostics(Events):
+        def on_delivery_failed(self, *, run_id, group, source, pulse, error):
+            failures.append((run_id, group, source, pulse, error))
+
+    diagnostics = Diagnostics()
+    failures = []
+    attempts = []
+    successful = []
+    failure = TimeoutError("preview unavailable")
+    harness = Harness(
+        doubling(
+            [source("a")],
+            [
+                group("preview", "$sources.a.value", v="$sources.a.value"),
+                group("audit", "$sources.a.value", v="$sources.a.value"),
+            ],
+        ),
+        {"a": [emit(value=value) for value in (1.0, 2.0, 3.0)]},
+        observer=diagnostics,
+        record_trace=record_trace,
+    )
+
+    def preview(result):
+        attempts.append(result)
+        if result.pulse.sequence == 1:
+            raise failure
+
+    run = harness.start(
+        {
+            "preview": OutputHandler(preview, on_error="continue"),
+            "audit": successful.append,
+        },
+        pipeline=pipeline,
+    )
+    assert run.wait(WAIT)
+    assert [r.pulse.sequence for r in attempts] == [0, 1, 2]
+    assert [r.pulse.sequence for r in successful] == [0, 1, 2]
+    failed = attempts[1]
+    assert failures == [(failed.run_id, "preview", "a", failed.pulse, failure)]
+    assert ("group_delivered", "preview", 1) not in diagnostics.events
+    assert ("group_delivered", "preview", 2) in diagnostics.events
+    assert run.counters["a"].delivered == 5
+    assert run.delivery_counters == {
+        "preview": DeliveryCounters(attempted=3, succeeded=2, failed=1),
+        "audit": DeliveryCounters(attempted=3, succeeded=3),
+    }
+    run.delivery_counters["audit"].failed = 99
+    assert run.delivery_counters["audit"].failed == 0
+
+
+@pytest.mark.parametrize(
+    "policy, failure",
+    [
+        ("fail", TimeoutError("timeout")),
+        ("continue", CancelledError()),
+        ("continue", ContractError("contract violation")),
+    ],
+)
+def test_host_failure_policy_never_swallows_cancellation_or_contract_errors(
+    policy, failure
+):
+    harness = Harness(
+        doubling(
+            [source("a")], [group("A", "$sources.a.value", v="$sources.a.value")]
+        ),
+        {"a": [emit(value=1.0), emit(value=2.0)]},
+    )
+
+    def reject(result):
+        raise failure
+
+    run = harness.start({"A": OutputHandler(reject, on_error=policy)})
+    with pytest.raises(ActiveRunError) as caught:
+        run.wait(WAIT)
+    assert caught.value.__cause__ is failure
+    assert caught.value.stage == "handler"
+    assert run.delivery_counters["A"] == DeliveryCounters(attempted=1, failed=1)
+
+
+def test_invalid_host_output_configuration_never_opens_the_source():
+    harness = Harness(
+        doubling(
+            [source("a")], [group("A", "$sources.a.value", v="$sources.a.value")]
+        ),
+        {"a": [emit(value=1.0)]},
+    )
+    with pytest.raises(ContractError, match="on_error"):
+        OutputHandler(print, on_error="retry")
+    with pytest.raises(ContractError, match="callable"):
+        OutputHandler(None)
+    with pytest.raises(ContractError, match="GroupResult"):
+        harness.start({"A": OutputHandler(lambda: None, on_error="continue")})
+    assert list(harness.log) == []
+
+
+def test_delivery_failure_observer_is_outside_the_continue_policy():
+    class Broken(ExecutionObserver):
+        def on_delivery_failed(self, **kwargs):
+            raise RuntimeError("diagnostics offline")
+
+    def reject(result):
+        raise TimeoutError("timeout")
+
+    harness = Harness(
+        doubling(
+            [source("a")], [group("A", "$sources.a.value", v="$sources.a.value")]
+        ),
+        {"a": [emit(value=1.0), emit(value=2.0)]},
+        observer=Broken(),
+    )
+    run = harness.start({"A": OutputHandler(reject, on_error="continue")})
+    with pytest.raises(ActiveRunError) as caught:
+        run.wait(WAIT)
+    assert caught.value.stage == "observer"
+    assert str(caught.value.__cause__) == "diagnostics offline"
+    assert run.delivery_counters["A"] == DeliveryCounters(attempted=1, failed=1)

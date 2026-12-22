@@ -53,6 +53,7 @@ from typing import (
     Union,
 )
 
+from roboflow_workflows.v2.engine import recovery as _recovery
 from roboflow_workflows.v2.data.batch import (
     Batch,
     EntryLayout,
@@ -178,6 +179,8 @@ class RecordedChunk:
         causes: Original upstream pulses of an operator pulse; empty for a
             source pulse.
         statuses: ``complete`` or ``filtered`` per entry key, in schema order.
+        failures: Recovered failures observed when this result was built.
+        failed_paths: Invalidated logical prefixes by selected entry key.
         filtered_paths: Minimal filtered index paths per entry key.
         values: Decoded value per complete entry key: a payload or a nested
             ``Batch`` with the entry's layout and metadata views attached.
@@ -197,6 +200,8 @@ class RecordedChunk:
     layouts: Mapping[str, EntryLayout]
     metadata: Mapping[str, EntryMetadata]
     schema: RecordedGroupSchema = field(repr=False, compare=False)
+    failures: Tuple[_recovery.FailureRecord, ...] = ()
+    failed_paths: Mapping[str, Tuple[Index, ...]] = field(default_factory=dict)
 
     @property
     def is_filtered(self) -> bool:
@@ -635,6 +640,14 @@ class _GroupWriter:
             },
             "entries": entries,
         }
+        if result.failures:
+            record["failures"] = [
+                {"step": item.step, "indices": item.indices, "code": item.code}
+                for item in result.failures
+            ]
+            record["failed_paths"] = {
+                key: result.failed_paths.get(key, ()) for key in self.schema.keys
+            }
         text = json.dumps(record, separators=(",", ":"), allow_nan=False).encode(
             "ascii"
         )
@@ -1027,9 +1040,10 @@ class RecordedGroup:
 
     def _iterate(self) -> Iterator[RecordedChunk]:
         expected = self._counts["chunks"]
-        with open(self._directory / RECORDS_NAME, "rb") as records, open(
-            self._directory / BLOBS_NAME, "rb"
-        ) as blobs:
+        with (
+            open(self._directory / RECORDS_NAME, "rb") as records,
+            open(self._directory / BLOBS_NAME, "rb") as blobs,
+        ):
             blob_reader = _BlobReader(blobs, size=self._counts["blob_bytes"])
             index = 0
             for line in records:
@@ -1059,7 +1073,10 @@ class RecordedGroup:
             record = json.loads(text)
         except ValueError as error:
             raise self._corrupt(f"record is not valid JSON: {error}", index) from error
-        if type(record) is not dict or set(record) != _RECORD_KEYS:
+        if type(record) is not dict or set(record) not in (
+            _RECORD_KEYS,
+            _RECORD_KEYS | {"failures", "failed_paths"},
+        ):
             raise self._corrupt(
                 f"record needs exactly the keys {sorted(_RECORD_KEYS)}", index
             )
@@ -1116,7 +1133,21 @@ class RecordedGroup:
 
         try:
             paths = _filtered_paths(record["filtered_paths"], keys=self._recorded_keys)
+            failures = _failure_records(record.get("failures", []))
+            failed_paths = {}
+            if "failed_paths" in record:
+                failed_paths = _filtered_paths(
+                    record["failed_paths"], keys=self._recorded_keys
+                )
             chunk = RecordedChunk(
+                failures=failures,
+                failed_paths=MappingProxyType(
+                    {
+                        key: failed_paths[key]
+                        for key in self._schema.keys
+                        if failed_paths.get(key)
+                    }
+                ),
                 group=self._schema.name,
                 index=index,
                 pulse=RecordedPulse.from_json(record["pulse"]),
@@ -1225,6 +1256,37 @@ def _attach_batch(
     )
 
     return batch
+
+
+def _failure_records(raw: Any) -> Tuple[_recovery.FailureRecord, ...]:
+    records = []
+    for item in _list(raw, what="failures"):
+        if not isinstance(item, dict) or set(item) != {"step", "indices", "code"}:
+            raise RecordingCorruptError("invalid failure record")
+
+        step = _list(item["step"], what="step")
+        indices = _list(item["indices"], what="indices")
+        if (
+            not step
+            or not all(isinstance(part, str) and part for part in step)
+            or not indices
+        ):
+            raise RecordingCorruptError("invalid failure location")
+
+        try:
+            _recovery._check_code(item["code"])
+        except ContractError as error:
+            raise RecordingCorruptError("invalid failure code") from error
+
+        records.append(
+            _recovery.FailureRecord(
+                step=tuple(step),
+                indices=tuple(tuple(_index_list(i)) for i in indices),
+                code=item["code"],
+            )
+        )
+
+    return tuple(records)
 
 
 def _filtered_paths(

@@ -69,6 +69,7 @@ from typing import (
     Tuple,
 )
 
+from roboflow_workflows.v2.engine import recovery as _recovery
 from roboflow_workflows.v2.data.batch import (
     Batch,
     EntryMetadata,
@@ -226,6 +227,9 @@ class RunState:
     child_inputs: Dict[ChildInputPort, Entry] = field(default_factory=dict)
     child_outputs: Dict[ChildOutputPort, Entry] = field(default_factory=dict)
     trace: List[Dict[str, Any]] = field(default_factory=list)
+    failures: List[_recovery.FailureRecord] = field(default_factory=list)
+    failed_ports: Dict[str, FrozenSet[Index]] = field(default_factory=dict)
+    failed_steps: Dict[StepPath, FrozenSet[Index]] = field(default_factory=dict)
     _filling: threading.RLock = field(
         default_factory=threading.RLock, init=False, repr=False, compare=False
     )
@@ -609,6 +613,31 @@ class _StepCounts:
     skipped: int = 0
 
 
+def _failed_inputs(run: RunState, step: PlannedStep) -> FrozenSet[Index]:
+    """Carry invalid prefixes through child boundaries, expansions and reductions."""
+    if not run.failed_steps and not run.failed_ports:
+        return frozenset()
+
+    paths = set()
+    for binding in step.bindings:
+        source = binding.source
+        while isinstance(source, (ChildInputPort, ChildOutputPort)):
+            if isinstance(source, ChildInputPort):
+                source = run.plan.child_input(source).source
+            else:
+                source = run.plan.child_output(source).source
+
+        invalid = (
+            run.failed_ports.get(source.output, ())
+            if isinstance(source, SourcePort)
+            else run.failed_steps.get(getattr(source, "step", None), ())
+        )
+        for path in invalid:
+            paths.add(path[: step.invocation_layout.depth])
+
+    return frozenset(paths)
+
+
 def _run_started_step(
     run: RunState, step: PlannedStep, *, counts: Optional[_StepCounts]
 ) -> None:
@@ -622,9 +651,15 @@ def _run_started_step(
     admitted: List[Index] = []
     leaves: Dict[Index, List[Leaf]] = {}
     skipped: Dict[Index, str] = {}
+    failed = set(_failed_inputs(run, step))
+    upstream = frozenset(failed)
     for index in structure.domain:
         resolved: List[Leaf] = []
         reason = _gate_denial(run, step, index)
+        if upstream and any(
+            index[:depth] in upstream for depth in range(len(index) + 1)
+        ):
+            reason = "failed_dependency"
         if reason is None and index not in structure.invocable:
             reason = "filtered_input"
         if reason is None:
@@ -657,16 +692,29 @@ def _run_started_step(
     results: Dict[Index, Any] = {}
     queried: Dict[Index, FrozenSet[str]] = {}
     with _guarded_calls(run, step, stages=stages, calls=len(calls)):
-        for call in calls:
+        for ordinal, call in enumerate(calls):
             if counts is not None:
                 counts.rows += len(call.indices)
                 counts.calls += 1
             split, asked = _invoke(
-                run, step, call, stages=stages, scope=scope, wanted=wanted
+                run,
+                step,
+                call,
+                stages=stages,
+                scope=scope,
+                wanted=wanted,
+                ordinal=ordinal,
             )
+            if len(split) != len(call.indices):
+                for index in call.indices:
+                    if index not in split:
+                        failed.add(index)
+                        skipped[index] = "execution_failed"
             results.update(split)
             queried.update(dict.fromkeys(split, asked))
     stages.finish()
+    if failed:
+        run.failed_steps[step.path] = frozenset(failed)
 
     _record_outputs(
         run,
@@ -682,7 +730,7 @@ def _run_started_step(
     observer.on_step_finished(
         step=step.path,
         invocations=len(admitted) if step.coalesces_invocations else len(calls),
-        skipped=len(skipped)
+        skipped=len(skipped),
     )
     run.record(
         "step_finished", step=location, invocations=len(calls), skipped=len(skipped)
@@ -1159,6 +1207,21 @@ def _pulse_origin(run: RunState) -> Tuple[Any, Any]:
     return origin
 
 
+def _recovered(run, step, *, indices, code):
+    record = _recovery.FailureRecord(step=step.path, indices=indices, code=code)
+    run.failures.append(record)
+    run.record(
+        "invocation_failed",
+        step=list(step.path),
+        indices=[list(i) for i in indices],
+        code=code,
+    )
+    for index in indices:
+        run.observer.on_invocation_skipped(
+            step=step.path, index=index, reason="execution_failed"
+        )
+
+
 def _invoke(
     run: RunState,
     step: PlannedStep,
@@ -1167,6 +1230,7 @@ def _invoke(
     stages: StepStages,
     scope: _StepScope,
     wanted: FrozenSet[str],
+    ordinal: int,
 ) -> Tuple[Dict[Index, Any], FrozenSet[str]]:
     """Call the block once, wait for its futures and split the result per index.
 
@@ -1205,6 +1269,19 @@ def _invoke(
             with stages.call(WHOLE_CALL):
                 result = _ready_result(run, step, call, context=context)
     except _BlockFailure as failure:
+        cause = failure.__cause__
+        if (
+            isinstance(cause, _recovery.RecoverableExecutionError)
+            and step.recovery_scope != _recovery.Recovery.NONE
+            and (
+                call.invocations is None
+                or step.recovery_scope == _recovery.Recovery.CALL
+            )
+        ):
+            stages.recover_call(ordinal)
+            _recovered(run, step, indices=call.indices, code=cause.code)
+            return {}, frozenset()
+
         if failure.position is not None:
             index = call.indices[failure.position]
         _fail(
@@ -1258,6 +1335,15 @@ def _split_rows(
 
     split = dict(zip(call.indices, result))
     for index, arguments in zip(call.indices, call.invocations):
+        row = split[index]
+        if isinstance(row, _recovery.InvocationFailure):
+            if step.recovery_scope != _recovery.Recovery.INVOCATION:
+                _fail(run, step, f"run_many invocation failed: {row.code}", index=index)
+
+            del split[index]
+            _recovered(run, step, indices=(index,), code=row.code)
+            continue
+
         run.observer.on_invocation(
             step=step.path, index=index, arguments=arguments, result=split[index]
         )

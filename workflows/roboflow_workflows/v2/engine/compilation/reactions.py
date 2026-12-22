@@ -240,6 +240,7 @@ def _plan_handler(
             constants=declaration.constants,
             mode=declaration.mode,
             queue=declaration.queue,
+            on_error=declaration.on_error,
         )
     except ContractError as error:
         raise as_compile_error(

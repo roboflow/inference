@@ -57,6 +57,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Callable, ClassVar, Dict, FrozenSet, Iterable, Optional, Tuple
 
+from roboflow_workflows.v2.engine import recovery as _recovery
 from roboflow_workflows.v2.engine.context import ExecutionContextReader
 from roboflow_workflows.v2.engine.errors import (
     ContractError,
@@ -261,6 +262,7 @@ class ImplementationSpec:
             implementation; ``None`` for the block's own implementations.
             Part of equality, so a plan comparison sees a provider or version
             change even when the class is the same.
+        recovery: Guaranteed failure isolation per execution method.
         run_many: Whether the class declares a validated ``run_many``
             method. ``False`` for an ordinary block's ``default`` and for a
             hand-built spec unless set.
@@ -275,6 +277,7 @@ class ImplementationSpec:
     quality: FrozenSet[str] = frozenset()
     origin: Optional[ImplementationOrigin] = None
     run_many: bool = False
+    recovery: _recovery.RecoveryCapabilities = _recovery.RecoveryCapabilities()
 
     def serves(self, label: str) -> bool:
         """Whether this implementation declares the quality ``label``."""
@@ -460,6 +463,7 @@ def _read_implementation(
         phases=read_phase_graph(implementation, external=fields, fail=fail_here),
         phase_overlap=read_phase_overlap(implementation, fail=fail_here),
         quality=read_quality_labels(implementation, fail=fail_here),
+        recovery=_recovery._capabilities(implementation, fail=fail_here),
         run_many=_read_run_many(implementation, fail=fail_here),
     )
 

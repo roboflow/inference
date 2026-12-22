@@ -10,6 +10,7 @@ from typing import Any, Dict, Optional
 
 import pytest
 from roboflow_workflows.v2.data.batch import Batch
+from roboflow_workflows.v2.engine import DeliveryCounters, OutputHandler
 from roboflow_workflows.v2.engine.catalogue import Catalogue
 from roboflow_workflows.v2.engine.compilation import compile_workflow
 from roboflow_workflows.v2.engine.errors import ActiveRunError
@@ -166,6 +167,9 @@ def test_a_recorded_group_needs_no_handler_and_handlers_still_get_every_result(
     assert len(clips) == len(clip_chunks) == 2
     assert clip_chunks[0].layouts["clip"].has_time
     assert _plain(clip_chunks[1].values["clip"]) == [((0,), 3.0), ((1,), 4.0)]
+    assert run.delivery_counters == {
+        "clips": DeliveryCounters(attempted=2, succeeded=2)
+    }
     assert run.recording_counters["frames"]["chunks"] == 4
     assert run.recording_counters["clips"]["chunks"] == 2
     assert run.counters["cam"].delivered == 4
@@ -326,7 +330,7 @@ def test_an_unrecordable_payload_fails_the_run_at_the_recording_stage(
             plan,
             tmp_path / "rec",
             {"cam": feed_values(1.0)},
-            handlers={"odd": handled.append},
+            handlers={"odd": OutputHandler(handled.append, on_error="continue")},
         )
 
     assert raised.value.stage == "recording"
@@ -425,3 +429,61 @@ def multi_source_definition(**sections: Any) -> Dict[str, Any]:
     definition.update(sections)
 
     return definition
+
+
+def test_failed_host_delivery_does_not_discard_recorded_operator_pulse(tmp_path):
+    plan = compile_workflow(primary_definition(), catalogue=CATALOGUE)
+    seen = []
+
+    def preview(result):
+        seen.append(result.pulse.sequence)
+        if len(seen) == 1:
+            raise TimeoutError("preview unavailable")
+
+    run = capture(
+        plan,
+        tmp_path / "rec",
+        {"cam": feed_values(1.0, 2.0, 3.0, 4.0)},
+        handlers={"clips": OutputHandler(preview, on_error="continue")},
+    )
+    assert seen == [0, 1]
+    assert run.delivery_counters["clips"] == DeliveryCounters(
+        attempted=2, succeeded=1, failed=1
+    )
+    assert len(read_chunks(tmp_path / "rec", "clips")) == 2
+
+
+def test_recovered_failure_survives_recording_and_replay(tmp_path):
+    from roboflow_workflows.v2.engine.recording.replay import replay_emission
+    from roboflow_workflows.v2.engine.recovery import (
+        RecoverableExecutionError,
+        Recovery,
+        RecoveryCapabilities,
+    )
+
+    class Unavailable(Model):
+        type = "test/unavailable@v1"
+        recovery = RecoveryCapabilities(run=Recovery.CALL)
+
+        def run(self, *, value):
+            raise RecoverableExecutionError("timeout")
+
+    definition = primary_definition()
+    definition["steps"][0].update(
+        type=Unavailable.type, execution={"on_error": "continue"}
+    )
+    catalogue = Catalogue.merge(CATALOGUE, Catalogue([Unavailable]))
+    plan = compile_workflow(definition, catalogue=catalogue)
+    delivered = []
+    capture(
+        plan,
+        tmp_path / "rec",
+        {"cam": feed_values(1.0)},
+        handlers={"frames": delivered.append},
+    )
+    (chunk,) = read_chunks(tmp_path / "rec", "frames", catalogue=catalogue)
+    assert chunk.failures == delivered[0].failures
+    assert chunk.failures[0].code == "timeout"
+    emission = replay_emission(chunk, entries=chunk.schema.entries)
+    assert emission._recorded_failures == chunk.failures
+    assert emission._failed_ports == {"score": frozenset({()})}

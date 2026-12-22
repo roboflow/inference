@@ -31,6 +31,73 @@ decreasing timestamps discarded by the operator named `pair`. Set
 `"late": "fail"` on the operator to stop on the first such timestamp.
 A window's `clear_when` must reference a boolean hold input.
 
+## Choose failure handling
+
+By default a block exception ends execution. To keep independent work running
+when an implementation can safely recover, set a workflow preference and
+override individual steps as needed. This example keeps the detector mandatory.
+
+```json
+{
+  "execution": {"on_error": "continue", "recovery_mode": "best_effort"},
+  "steps": [{
+    "type": "roboflow_core/roboflow_object_detection_model@v3",
+    "name": "detector",
+    "model_id": "example/1",
+    "image": "$inputs.image",
+    "execution": {"on_error": "fail"}
+  }]
+}
+```
+
+Both settings inherit independently. With `continue`, the default
+`best_effort` preserves implementation preferences. Check `plan.warnings`
+for unsupported steps that remain fatal or coalesced calls that can lose
+siblings. Use `strict` to require isolation of logical invocations. The
+compiler can select another compatible implementation, disable coalescing
+or reject the workflow. A native batch remains one invocation.
+
+Implementation authors import `RecoveryCapabilities`, `Recovery`,
+`InvocationFailure` and `RecoverableExecutionError` from
+`roboflow_workflows.v2.engine.recovery`. Declare capabilities on the
+implementation, or directly on an ordinary block with no alternatives.
+
+```python
+recovery = RecoveryCapabilities(run=Recovery.INVOCATION, run_many=Recovery.CALL)
+```
+
+Declare only methods that can remain consistent after a failure. Use
+`raise RecoverableExecutionError("provider_timeout")` for a recoverable call.
+A coalesced implementation promising `Recovery.INVOCATION` must instead
+return an `InvocationFailure("invalid_crop")` at each failed row and ordinary
+results elsewhere. Raising a whole-call exception in that case is fatal.
+Register separate implementations for fused and isolated strategies.
+Unexpected exceptions and invalid outputs remain fatal. No retries, state
+rollback or external effect compensation occur.
+
+Inspect `result.failures` for the step, indices and reason code and
+`result.failed_paths` for affected output prefixes. Required consumers skip
+failed positions. An aggregate depending on a failed member skips that group.
+Recorded chunks preserve these diagnostics. Use stable lowercase codes without
+customer data. Choose SAM session limits independently using the
+[SAM video lifecycle guide](roboflow_workflows/v2/blocks/models/SAM_VIDEO_EVENTS.md).
+
+Host callbacks have a separate policy. Plain callbacks remain fail-fast.
+
+```python
+from roboflow_workflows.v2.engine import OutputHandler
+
+run = session.start(handlers={
+    "preview": OutputHandler(callback=display_frame, on_error="continue"),
+    "results": save_results,
+})
+```
+
+Inspect `run.delivery_counters` per group or implement
+`ExecutionObserver.on_delivery_failed`. A failed preview counts as an attempt.
+Delivery continues with subsequent results. Recording failures, cancellation
+and invalid asynchronous callback returns remain terminal.
+
 ## Send events to handlers
 
 ```json
@@ -55,10 +122,28 @@ snapshots its own payload. Queue depth counts waiting events, excluding the
 running payload and blocked publishers. Bind only the fields you need.
 For example, passing a zone ID avoids retaining a frame per event.
 
-A synchronous handler error during `run.signal(...)` reaches the caller and
-the run continues. The same failure during an ordinary step emission can end
-the run. Check `run.wait()` for terminal errors and inspect
-`run.reaction_counters` for asynchronous handler results.
+Handler scheduling and error handling are independent. Set
+`execution.on_error` inside the handler declaration to choose a policy.
+
+| Policy | Synchronous handler | Asynchronous handler |
+| --- | --- | --- |
+| Omitted | Errors propagate to the emitter. A failed `run.signal(...)` raises to the caller and leaves the run active. | Report the failure and continue. |
+| `continue` | Report the failure and continue to later subscribers. | Report the failure and continue. |
+| `fail` | Propagate the error and terminate the active run, including for external signals. | Terminate the active run. |
+
+Check `run.wait()` for terminal errors and `run.reaction_counters` for
+per-handler outcomes. Failed invocations are never retried. Work already
+underway may finish. Effects and state changes are preserved.
+
+Active workflows can subscribe to `$system.events.handler_failed`.
+Bind `$event.handler` and `$event.origin` for the failing handler and the
+triggering event selectors, each limited to 256 characters. `$event.mode`
+is `sync` or `async`, `$event.category` is `step` or `handler`, and
+`$event.sequence` is the integer sequence of the triggering event. These
+fields exclude input values and exception text. The event inherits the
+original pulse and source context. Failures while processing this event
+or a descendant still reach host diagnostics without emitting another
+failure event. Delivery during fatal shutdown is best effort.
 
 ## Recover a live camera
 

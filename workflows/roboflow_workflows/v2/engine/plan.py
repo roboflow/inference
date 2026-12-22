@@ -117,6 +117,7 @@ from typing import (
     Union,
 )
 
+from roboflow_workflows.v2.engine import recovery as _recovery
 from roboflow_workflows.v2.data.batch import (
     AXIS_KIND_DYNAMIC_NESTING,
     AXIS_KIND_STATIC_NESTING,
@@ -197,6 +198,7 @@ from roboflow_workflows.v2.engine.targets import (
 )
 
 if TYPE_CHECKING:
+    from roboflow_workflows.v2.engine.active.delivery import GroupHandler
     from roboflow_workflows.v2.engine.compilation.demand import (
         DemandPlan,
     )
@@ -744,6 +746,7 @@ class PlannedStep:
         implementation: Implementation selected for the compile target. The
             compiler records it for every step; ``None`` is accepted only for an
             ordinary block, whose single implementation is the block itself.
+        policy: Inherited block failure policy with per-step overrides.
         execution: ``run`` calls the selected implementation's ``run``;
             ``phases`` executes its phase graph and needs one.
 
@@ -768,6 +771,7 @@ class PlannedStep:
     domain: Optional[str] = None
     implementation: Optional[ImplementationChoice] = None
     execution: BlockExecution = "run"
+    policy: _recovery.Policy = _recovery.Policy()
 
     def __post_init__(self) -> None:
         if not self.path or not all(is_selector_segment(part) for part in self.path):
@@ -817,6 +821,8 @@ class PlannedStep:
             raise ContractError(f"{location}: control_targets on a non-control block")
         self._check_invocation(location=location)
         self._check_implementation(location=location)
+        if self.policy.strict and self.recovery_scope == _recovery.Recovery.NONE:
+            raise ContractError(f"{location}: strict recovery unavailable")
 
     @property
     def block_type(self) -> str:
@@ -851,28 +857,48 @@ class PlannedStep:
         return self._coalescing_blocker() is None
 
     def _coalescing_blocker(self) -> Optional[str]:
-        spec = self.spec
-        selected = self.selected
-        if not selected.run_many:
-            return "implementation has no run_many"
-        if self.execution != "run":
-            return "phased execution"
-        if spec.accepts_batches or self.delivers_batches:
+        blocker = _recovery._coalescing_blocker(
+            self.spec, self.selected, phased=self.execution == "phases"
+        )
+        if blocker is not None:
+            return blocker
+
+        if self.delivers_batches:
             return "batch delivery"
-        if not spec.prunable:
-            return "block is not prunable"
-        if spec.is_control:
-            return "control block"
-        if spec.mutates:
-            return "mutates inputs"
-        if spec.events:
-            return "declares events"
-        if spec.retains_inputs or spec.retains_outputs:
-            return "retains inputs or outputs"
-        if any(
-            resource.name == MANAGED_STATE_RESOURCE for resource in selected.resources
+
+        if (
+            self.policy.strict
+            and self.selected.recovery.run_many != _recovery.Recovery.INVOCATION
         ):
-            return "uses managed state"
+            return "strict recovery requires scalar execution"
+
+        return None
+
+    @property
+    def recovery_scope(self) -> _recovery.Recovery:
+        """Return the selected execution method's effective recovery capability."""
+        if self.policy.on_error == "fail":
+            return _recovery.Recovery.NONE
+
+        capabilities = self.selected.recovery
+        return capabilities.run_many if self.coalesces_invocations else capabilities.run
+
+    @property
+    def recovery_warning(self) -> Optional[str]:
+        """Explain when recovery is unavailable or changes execution granularity."""
+        if self.policy.on_error == "fail":
+            return None
+
+        location = format_step_path(self.path)
+        if self.recovery_scope == _recovery.Recovery.NONE:
+            return f"{location} does not support recovery and remains fail-fast"
+        if (
+            self.coalesces_invocations
+            and self.recovery_scope == _recovery.Recovery.CALL
+        ):
+            return f"{location} may discard sibling results on a failed coalesced call"
+        if self._coalescing_blocker() == "strict recovery requires scalar execution":
+            return f"{location} disabled coalescing for strict recovery"
 
         return None
 
@@ -943,6 +969,12 @@ class PlannedStep:
             ),
             "execution": self.execution,
         }
+        if self.policy.on_error == "continue":
+            description["recovery"] = {
+                "on_error": self.policy.on_error,
+                "mode": self.policy.recovery_mode,
+                "scope": self.recovery_scope.value,
+            }
         if self.selected.run_many:
             blocker = self._coalescing_blocker()
             if blocker is None:
@@ -3666,6 +3698,21 @@ class ExecutionObserver:
     ) -> None:
         """A registered handler returned for one group of one pulse."""
 
+    def on_delivery_failed(
+        self,
+        *,
+        run_id: str,
+        group: str,
+        source: str,
+        pulse: PulseKey,
+        error: BaseException,
+    ) -> None:
+        """A host output callback raised.
+
+        Reaction groups use their handler selector as the source and their
+        handler run ID as run_id. Raising here fails the run.
+        """
+
     def on_operator_finished(
         self, *, operator: str, error: Optional[BaseException]
     ) -> None:
@@ -4001,7 +4048,7 @@ class ExecutionSession:
         self,
         inputs: Optional[Mapping[str, Any]] = None,
         *,
-        handlers: Optional[Mapping[str, Callable[[Any], None]]] = None,
+        handlers: Optional[Mapping[str, "GroupHandler"]] = None,
         admission_bound: Optional[int] = None,
         pipeline: Optional[PipelineOptions] = None,
     ) -> Any:
@@ -4017,9 +4064,12 @@ class ExecutionSession:
         Args:
             inputs: Values of the plan's ungrouped inputs (static
                 configuration); omitted optional inputs take their defaults.
-            handlers: Output group name to a synchronous callable receiving
+            handlers: Synchronous callback or OutputHandler per group, receiving
                 that group's ``GroupResult`` once per delivered pulse. Groups
-                without a handler are not built.
+                without a handler or recorder are not built. Plain callback errors
+                end the run.
+                OutputHandler(on_error="continue") counts and reports callback
+                exceptions without retrying the failed delivery.
             admission_bound: Emissions of one source admitted for processing
                 at a time. Defaults to 2 serially and the larger of 2 and
                 ``pipeline.max_in_flight`` when pipelined. A smaller explicit
@@ -4867,6 +4917,8 @@ class RunResult:
             filtered as a whole are absent.
         selections: Workflow output name to ``{port selector: entry key}``.
         statuses: ``complete``, ``filtered`` or ``omitted`` per entry key.
+        failures: Recovered failures observed when this result was built.
+        failed_paths: Invalidated logical prefixes by selected entry key.
         filtered_paths: Minimal filtered logical index paths per entry key;
             ``()`` means the whole entry was filtered.
         plan: The plan that produced the result.
@@ -4904,6 +4956,8 @@ class RunResult:
     graph_version: int = 0
     processing_version: int = 0
     unavailable: FrozenSet[str] = frozenset()
+    failures: Tuple[_recovery.FailureRecord, ...] = ()
+    failed_paths: Mapping[str, Tuple[Index, ...]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if (

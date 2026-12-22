@@ -3,6 +3,7 @@
 Canonical type: ``roboflow_core/segment_anything_2_video@v1``. Source
 sessions, episodes and their limits are ``VideoTracker``'s
 (``_shared/sam_video.py``).
+See SAM_VIDEO_EVENTS.md for step-scoped lifecycle events and reconnects.
 """
 
 from typing import Annotated, Any, Dict, List, Literal, Mapping, Optional
@@ -17,6 +18,7 @@ from pydantic import (
 )
 from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.models._shared.sam_video import (
+    SESSION_EVENTS,
     VideoTracker,
     _is_selector,
     _positive_int,
@@ -71,6 +73,7 @@ class SegmentAnything2VideoBlock(Block):
         "port_of": "roboflow_core/segment_anything_2_video@v1",
         "section": "video",
     }
+    events = SESSION_EVENTS
     outputs = {
         "predictions": Output(
             INSTANCE_SEGMENTATION_PREDICTION_KIND,

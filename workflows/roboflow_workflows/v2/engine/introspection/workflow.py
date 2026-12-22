@@ -480,6 +480,12 @@ def _describe_step(step: PlannedStep, *, plan: CompiledWorkflow) -> Dict[str, An
         "implementation": _describe_implementation(step),
         "execution": step.execution,
     }
+    if step.policy.on_error == "continue":
+        description["recovery"] = {
+            "on_error": step.policy.on_error,
+            "mode": step.policy.recovery_mode,
+            "scope": step.recovery_scope.value,
+        }
 
     return description
 

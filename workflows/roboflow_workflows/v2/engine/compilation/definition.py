@@ -110,6 +110,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Dict, List, Mapping, Optional, Tuple, Union
 
+from roboflow_workflows.v2.engine import recovery as _recovery
 from roboflow_workflows.v2.data.batch import (
     AXIS_KIND_DYNAMIC_NESTING,
     AXIS_KIND_SAMPLE,
@@ -140,6 +141,7 @@ from roboflow_workflows.v2.engine.errors import (
 from roboflow_workflows.v2.engine.events import EVENT_NAME
 from roboflow_workflows.v2.engine.operators.contract import INPUT_MAP_ROLES
 from roboflow_workflows.v2.engine.reactions.plan import (
+    HANDLER_ERROR_POLICIES,
     HANDLER_MODES,
     MACHINE_SCOPES,
     SYSTEM_EVENTS,
@@ -200,7 +202,9 @@ _DEFINITION_KEYS = frozenset(
     }
 )
 _ROOT_ONLY_KEYS = ("recording", "retrospective", "execution", "controls")
-_EXECUTION_SETTINGS_KEYS = frozenset({"quality", "step_quality"})
+_EXECUTION_SETTINGS_KEYS = frozenset(
+    {"quality", "step_quality", "on_error", "recovery_mode"}
+)
 _ENABLE_CONTROL_KEYS = frozenset(
     {"type", "steps", "enabled", "state", "suspends_effects"}
 )
@@ -223,7 +227,7 @@ _OUTPUT_KEYS = frozenset({"type", "name", "selector", "coordinates_system"})
 _OUTPUT_GROUP_KEYS = frozenset({"type", "name", "anchor", "outputs"})
 _OUTPUT_OPTION_KEYS = ("coordinates_system",)
 _HANDLER_KEYS = frozenset({"name", "on", "execution", "bindings", "workflow"})
-_EXECUTION_KEYS = frozenset({"mode", "queue"})
+_EXECUTION_KEYS = frozenset({"mode", "queue", "on_error"})
 _QUEUE_KEYS = frozenset({"max_depth", "overflow"})
 _SIGNAL_KEYS = frozenset({"name", "fields", "description"})
 _STATE_KEYS = frozenset({"global", "source"})
@@ -483,6 +487,7 @@ class HandlerDeclaration:
         constants: Handler workflow input to a literal value.
         workflow: The raw handler workflow definition; composed later.
         location: Definition path of the handler.
+        on_error: Failure policy override, if supplied.
     """
 
     name: str
@@ -493,6 +498,7 @@ class HandlerDeclaration:
     constants: Mapping[str, Any]
     workflow: Mapping[str, Any]
     location: str
+    on_error: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -940,11 +946,13 @@ class ExecutionSettingsDeclaration:
 
     Args:
         quality: Workflow-level label, or ``None``.
+        policy: Default failure policy for block steps.
         step_quality: Step-level labels by step selector, as written.
     """
 
     quality: Optional[str] = None
     step_quality: Mapping[str, str] = None  # type: ignore[assignment]
+    policy: _recovery.Policy = _recovery.Policy()
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -980,7 +988,9 @@ def _parse_execution_settings(
                 label, location=f"execution.step_quality[{selector!r}]"
             )
     declaration = ExecutionSettingsDeclaration(
-        quality=quality, step_quality=step_quality
+        quality=quality,
+        step_quality=step_quality,
+        policy=_recovery.Policy().override(raw, location="execution"),
     )
 
     return declaration
@@ -1652,7 +1662,7 @@ def _parse_handlers(
         if name in names:
             raise WorkflowCompileError(f"{where}: duplicate handler name {name!r}")
         names.add(name)
-        mode, queue = _parse_execution(raw.get("execution"), location=where)
+        mode, queue, on_error = _parse_execution(raw.get("execution"), location=where)
         bindings, constants = _parse_handler_bindings(
             raw.get("bindings"), location=f"{where}.bindings"
         )
@@ -1667,6 +1677,7 @@ def _parse_handlers(
                 on=_parse_event_selector(raw.get("on"), location=f"{where}.on"),
                 mode=mode,
                 queue=queue,
+                on_error=on_error,
                 bindings=MappingProxyType(bindings),
                 constants=MappingProxyType(constants),
                 workflow=workflow,
@@ -1711,10 +1722,12 @@ def _parse_event_selector(value: Any, *, location: str) -> EventSelector:
     return selector
 
 
-def _parse_execution(raw: Any, *, location: str) -> Tuple[str, Optional[QueuePolicy]]:
+def _parse_execution(
+    raw: Any, *, location: str
+) -> Tuple[str, Optional[QueuePolicy], Optional[str]]:
     where = f"{location}.execution"
     if raw is None:
-        return "sync", None
+        return "sync", None, None
     if not isinstance(raw, Mapping):
         raise WorkflowCompileError(f"{where} must be a mapping")
 
@@ -1724,6 +1737,12 @@ def _parse_execution(raw: Any, *, location: str) -> Tuple[str, Optional[QueuePol
         raise WorkflowCompileError(
             f"{where}.mode must be one of {list(HANDLER_MODES)}, got {mode!r}"
         )
+    on_error = raw.get("on_error")
+    if "on_error" in raw and on_error not in HANDLER_ERROR_POLICIES:
+        raise WorkflowCompileError(
+            f"{where}.on_error must be one of {list(HANDLER_ERROR_POLICIES)}",
+            field_path=("execution", "on_error"),
+        )
     raw_queue = raw.get("queue")
     if mode == "sync":
         if raw_queue is not None:
@@ -1731,7 +1750,7 @@ def _parse_execution(raw: Any, *, location: str) -> Tuple[str, Optional[QueuePol
                 f"{where} declares a queue for a sync handler; a sync handler "
                 "runs before emit returns and queues nothing"
             )
-        return mode, None
+        return mode, None, on_error
 
     raw_queue = {} if raw_queue is None else raw_queue
     if not isinstance(raw_queue, Mapping):
@@ -1742,7 +1761,7 @@ def _parse_execution(raw: Any, *, location: str) -> Tuple[str, Optional[QueuePol
     except ContractError as error:
         raise WorkflowCompileError(f"{where}.queue is invalid: {error}") from error
 
-    return mode, queue
+    return mode, queue, on_error
 
 
 def _parse_handler_bindings(

@@ -50,6 +50,7 @@ from roboflow_workflows.v2.data.batch import (
 )
 from roboflow_workflows.v2.data.frames import FrameRef, frame_of
 from roboflow_workflows.v2.data.image import ImageData
+from roboflow_workflows.v2.data.kinds import STRING_KIND
 from roboflow_workflows.v2.data.masks.grid import (
     INSTANCE_SEGMENTATION_VIEW_KIND,
     SegmentationView,
@@ -59,6 +60,7 @@ from roboflow_workflows.v2.data.predictions import NATIVE_KINDS
 from roboflow_workflows.v2.data.row_identity import row_record
 from roboflow_workflows.v2.engine.catalogue import Catalogue
 from roboflow_workflows.v2.engine.compilation import compile_workflow
+from roboflow_workflows.v2.engine.declaration import Block, BlockParams, Output, Ref
 from roboflow_workflows.v2.engine.errors import StepExecutionError
 from roboflow_workflows.v2.engine.plan import CompileOptions
 from roboflow_workflows.v2.engine.reactions.testing import block_call
@@ -316,6 +318,21 @@ def _direct(block, image, *, wanted=None, **kwargs):
     return result
 
 
+class _LifecycleRecord(Block):
+    type = "test/sam_episode@v1"
+    outputs = {
+        key: Output(STRING_KIND) for key in ("source_id", "episode_id", "reason")
+    }
+
+    class Params(BlockParams):
+        source_id: Ref(STRING_KIND)
+        episode_id: Ref(STRING_KIND)
+        reason: Ref(STRING_KIND)
+
+    def run(self, source_id, episode_id, reason):
+        return {"source_id": source_id, "episode_id": episode_id, "reason": reason}
+
+
 def _plan(
     *,
     sam3=False,
@@ -323,6 +340,7 @@ def _plan(
     crop_from=None,
     mode="run",
     outputs=("predictions", "segmentation"),
+    handlers=(),
     **params,
 ):
     block = SegmentAnything3VideoBlock if sam3 else SegmentAnything2VideoBlock
@@ -344,6 +362,8 @@ def _plan(
             for name in outputs
         ],
     }
+    if handlers:
+        definition["handlers"] = list(handlers)
     if params.get("reset_source") == "$inputs.reset":
         definition["inputs"].append(
             {"type": "WorkflowBatchInput", "name": "reset", "kind": ["boolean"]}
@@ -374,6 +394,7 @@ def _plan(
         )
     catalogue = Catalogue(
         [
+            _LifecycleRecord,
             DynamicCropBlock,
             ObjectDetectionBlock,
             SegmentAnything2VideoBlock,
@@ -706,7 +727,9 @@ def test_invalid_prompt_on_due_frame_discards_established_source(invalid):
     _direct(block, _image(frame=1), points=[], prompt_mode="every_frame")
     assert [c[0] for c in backend.calls] == ["prompt", "track"]
 
-    with pytest.raises(ValueError, match="outside image|Frame mismatch:.*image_id.*other:2.*a:2"):
+    with pytest.raises(
+        ValueError, match="outside image|Frame mismatch:.*image_id.*other:2.*a:2"
+    ):
         _direct(block, _image(frame=2), prompt_mode="every_frame", **invalid())
     after = _direct(block, _image(frame=3), points=[], prompt_mode="every_frame")
     # Discarded, so the source is unseeded again: no rows and no tracking call.
@@ -1610,3 +1633,189 @@ def test_workflow_host_cleanup_releases_expired_slot_and_preserves_peer_episode(
     assert _episode(later[0])["transition"] == "new_session"
     assert _episode(later[1])["episode_id"] == _episode(first[1])["episode_id"]
     assert b_ref() is not None
+
+
+def test_sam_video_lifecycle_v1_contracts_are_shared():
+    first = SegmentAnything2VideoBlock.events
+    second = SegmentAnything3VideoBlock.events
+    assert set(first) == {"session_started", "session_reset", "session_exhausted"}
+    for name, contract in first.items():
+        assert contract is second[name]
+        assert contract.description.startswith(f"sam_video/{name}@v1")
+        assert {k: contract.kind_names(k) for k in contract.fields} == {
+            "source_id": ("string",),
+            "episode_id": ("string",),
+            "episode_frame": ("integer",),
+            "reason": ("string",),
+        }
+
+
+@pytest.mark.parametrize("kind", IDLE_MODES)
+def test_session_events_keep_episode_ids_across_exhaustion_and_reset(kind):
+    block, _, options = _idle_block(kind)
+    with block_call(
+        block, indices=((0,), (1,)), sources={(0,): "a", (1,): "b"}
+    ) as call:
+        first, second = block.run(
+            Batch([_image("a"), _image("b")]), max_session_frames=1, **options
+        )
+    assert [(e.event, e.at) for e in call.events] == [
+        ("session_started", (0,)),
+        ("session_exhausted", (0,)),
+        ("session_started", (1,)),
+        ("session_exhausted", (1,)),
+    ]
+    for event in call.events:
+        assert event.fields["source_id"] == event.source_id
+        assert (
+            event.fields["episode_id"]
+            == _episode((first, second)[event.at[0]])["episode_id"]
+        )
+        assert event.fields["episode_frame"] == 1
+
+    with block_call(block, indices=((0,),)) as stopped:
+        with pytest.raises(VideoSessionLimitError):
+            block.run(Batch([_image("a", 1)]), max_session_frames=1, **options)
+    assert stopped.events == []
+    with block_call(block, indices=((0,),)) as reset:
+        (row,) = block.run(
+            Batch([_image("a", 2)]), max_session_frames=2, reset_source=True, **options
+        )
+    assert [event.event for event in reset.events] == [
+        "session_reset",
+        "session_started",
+    ]
+    assert reset.events[0].fields == {
+        "source_id": "a",
+        "episode_id": _episode(first)["episode_id"],
+        "episode_frame": 1,
+        "reason": "reset_source",
+    }
+    assert reset.events[1].fields["episode_id"] == _episode(row)["episode_id"]
+    assert reset.events[0].fields["episode_id"] != reset.events[1].fields["episode_id"]
+
+
+@pytest.mark.parametrize("kind", IDLE_MODES)
+def test_budget_restart_without_new_visual_prompts_only_resets(kind):
+    block, _, options = _idle_block(kind)
+    first = _direct(block, _image(), max_session_frames=1, **options)
+    options.pop("points", None)
+    with block_call(block, indices=((0,),)) as call:
+        (row,) = block.run(
+            Batch([_image("a", 1)]),
+            max_session_frames=1,
+            on_session_limit="restart",
+            **options,
+        )
+    assert call.events[0].fields["episode_id"] == _episode(first)["episode_id"]
+    assert call.events[0].fields["reason"] == "session_limit"
+    if kind == "sam3_concept":
+        assert [event.event for event in call.events] == [
+            "session_reset",
+            "session_started",
+            "session_exhausted",
+        ]
+        assert call.events[1].fields["episode_id"] == _episode(row)["episode_id"]
+    else:
+        assert [event.event for event in call.events] == ["session_reset"]
+        assert not len(row["predictions"])
+        assert _episode(row)["episode_id"] is None
+
+
+@pytest.mark.parametrize("kind", IDLE_MODES)
+def test_compiled_generation_reset_is_member_local_and_binds_prior_episode(kind):
+    _, backend, options = _idle_block(kind)
+    model = {
+        "sam2": SAM2_VIDEO_MODEL_ID,
+        "sam3_visual": SAM3_VISUAL_MODEL_ID,
+        "sam3_concept": SAM3_CONCEPT_MODEL_ID,
+    }[kind]
+    names = ("source_id", "episode_id", "reason")
+    handler = {
+        "name": "retired",
+        "on": "$steps.sam.events.session_reset",
+        "execution": {"mode": "sync"},
+        "bindings": {name: f"$event.{name}" for name in names},
+        "workflow": {
+            "version": "2.0",
+            "inputs": [{"type": "WorkflowParameter", "name": name} for name in names],
+            "steps": [
+                {
+                    "type": _LifecycleRecord.type,
+                    "name": "record",
+                    **{name: f"$inputs.{name}" for name in names},
+                }
+            ],
+            "outputs": [
+                {"type": "JsonField", "name": name, "selector": f"$steps.record.{name}"}
+                for name in names
+            ],
+        },
+    }
+    plan = _plan(sam3=kind != "sam2", handlers=[handler], **options)
+    events = []
+
+    class Outcomes:
+        def on_reaction_finished(self, *, outcome, result, error):
+            events.extend(result.rows())
+
+    def inputs(frame, sources):
+        sample = {
+            (i,): SampleContext(
+                key, source_metadata={"connection_generation": generation}
+            )
+            for i, (key, generation) in enumerate(sources)
+        }
+        images = [_image(key, frame) for key, _ in sources]
+        return {"image": InputValue(images, metadata=EntryMetadata(sample=sample))}
+
+    with plan.create_session(
+        {"models": {model: backend}}, reaction_observer=Outcomes()
+    ) as session:
+        a, b = session.run(inputs(0, [("a", 0), ("b", 0)])).rows()
+        b2, a2 = session.run(inputs(1, [("b", 0), ("a", 1)])).rows()
+        assert _episode(a2)["transition"] == "reset"
+        assert _episode(a)["episode_id"] != _episode(a2)["episode_id"]
+        assert _episode(b)["episode_id"] == _episode(b2)["episode_id"]
+        assert _episode(b2)["episode_frame"] == 2
+        assert events == [
+            {
+                "source_id": "a",
+                "episode_id": _episode(a)["episode_id"],
+                "reason": "connection_generation",
+            }
+        ]
+
+
+@pytest.mark.parametrize("kind", IDLE_MODES)
+def test_new_generation_recovers_stopped_source_and_preserves_input_order(kind):
+    _, backend, options = _idle_block(kind)
+    model = {
+        "sam2": SAM2_VIDEO_MODEL_ID,
+        "sam3_visual": SAM3_VISUAL_MODEL_ID,
+        "sam3_concept": SAM3_CONCEPT_MODEL_ID,
+    }[kind]
+    plan = _plan(sam3=kind != "sam2", max_session_frames=1, **options)
+
+    def inputs(*generations):
+        images = [_image("a", i) for i in range(len(generations))]
+        sample = {
+            (i,): SampleContext(
+                "a", source_metadata={"connection_generation": generation}
+            )
+            for i, generation in enumerate(generations)
+        }
+        return {"image": InputValue(images, metadata=EntryMetadata(sample=sample))}
+
+    with plan.create_session({"models": {model: backend}}) as session:
+        session.run(inputs(0))
+        with pytest.raises(StepExecutionError, match="reached"):
+            session.run(inputs(0))
+        with pytest.raises(StepExecutionError, match="stopped"):
+            session.run(inputs(0, 1))
+        first, second = session.run(inputs(1, 2)).rows()
+        assert (
+            _episode(first)["transition"] == _episode(second)["transition"] == "reset"
+        )
+        assert _episode(first)["episode_id"] != _episode(second)["episode_id"]
+        assert len(backend.calls) == 3

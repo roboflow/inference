@@ -162,3 +162,54 @@ def test_each_member_of_a_batch_call_moves_the_machine_of_its_own_source():
     with pytest.raises(StepExecutionError, match="has no source"):
         session.run(scores("b", None))
     assert machines.machine_state("toggle", source_id="b") == ("off", 2)
+
+
+def test_failure_event_does_not_repeat_after_an_async_machine_cascade():
+    from tests.v2.support.reactions.machines import recorder
+
+    journal = Journal()
+    journal.failing.update({"primary", "secondary"})
+    definition = inspection()
+    definition["handlers"].extend(
+        [
+            {
+                "name": label,
+                "on": event,
+                "bindings": {"value": label},
+                "execution": {"mode": "async", "on_error": "continue"},
+                "workflow": recorder(label),
+            }
+            for label, event in [
+                ("primary", "$system.events.started"),
+                ("secondary", "$state_machines.alarm.events.changed"),
+            ]
+        ]
+    )
+    definition["state_machines"].append(
+        {
+            "name": "alarm",
+            "scope": "global",
+            "initial_state": "ready",
+            "states": ["ready", "raised", "repeated"],
+            "transitions": [
+                {
+                    "name": "raise",
+                    "from": ["ready"],
+                    "to": "raised",
+                    "on": "$system.events.handler_failed",
+                    "emit": {"name": "changed", "fields": {"to": "$transition.to"}},
+                },
+                {
+                    "name": "repeat",
+                    "from": ["raised"],
+                    "to": "repeated",
+                    "on": "$system.events.handler_failed",
+                },
+            ],
+        }
+    )
+    run = start(definition, journal, {"cam_a": []})
+    assert run.wait(WAIT)
+    assert run.machine_state("alarm") == ("raised", 1)
+    assert run.reaction_counters["$handlers.primary"].failed == 1
+    assert run.reaction_counters["$handlers.secondary"].failed == 1

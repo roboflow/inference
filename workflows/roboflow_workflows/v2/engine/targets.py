@@ -61,6 +61,7 @@ from typing import (
     Tuple,
 )
 
+from roboflow_workflows.v2.engine import recovery as _recovery
 from roboflow_workflows.v2.engine.errors import (
     ContractError,
     StepPath,
@@ -360,6 +361,7 @@ class ImplementationChoice:
     request: QualityRequest = field(default_factory=QualityRequest)
     selected_quality: Optional[QualityChoice] = None
     ignored: Tuple[IgnoredQuality, ...] = ()
+    strict_execution: Optional[str] = None
 
     def __post_init__(self) -> None:
         considered = tuple((name, tuple(missing)) for name, missing in self.considered)
@@ -481,6 +483,7 @@ def select_implementation(
     target: Target,
     step_path: StepPath,
     quality_request: Optional[QualityRequest] = None,
+    strict_execution: Optional[str] = None,
 ) -> ImplementationChoice:
     """Select the implementation of ``block`` for ``target`` and ``quality_request``.
 
@@ -491,6 +494,7 @@ def select_implementation(
         block: Declaration of the logical block.
         target: Compile target.
         step_path: Step being compiled, for error messages.
+        strict_execution: Requested execution mode when isolation is mandatory.
         quality_request: Labels asked for at each level; ``None`` asks for
             none.
 
@@ -521,12 +525,42 @@ def select_implementation(
             step_path=step_path,
         )
 
+    def choose(candidates):
+        if strict_execution is None:
+            return candidates[0]
+
+        scalar = []
+        for candidate in candidates:
+            phased = strict_execution == "phases" and candidate.phases is not None
+            blocker = _recovery._coalescing_blocker(block, candidate, phased=phased)
+            if (
+                blocker is None
+                and candidate.recovery.run_many == _recovery.Recovery.INVOCATION
+            ):
+                return candidate
+
+            if candidate.recovery.run != _recovery.Recovery.NONE:
+                if blocker is not None:
+                    return candidate
+                scalar.append(candidate)
+
+        if scalar:
+            return scalar[0]
+
+        raise WorkflowCompileError(
+            f"{format_step_path(step_path)} ({block.type}) cannot satisfy strict "
+            "recovery with the requested target and quality. Choose a recovery-capable "
+            "implementation or override execution.on_error for this step.",
+            step_path=step_path,
+        )
+
     ignored: List[IgnoredQuality] = []
     for level, label in request.levels():
         serving = [item for item in fitting if item.serves(label)]
         if serving:
             choice = ImplementationChoice(
-                spec=serving[0],
+                spec=choose(serving),
+                strict_execution=strict_execution,
                 target=target,
                 considered=considered,
                 request=request,
@@ -551,7 +585,8 @@ def select_implementation(
         ignored.append(IgnoredQuality(label=label, level=level, reason=reason))
 
     choice = ImplementationChoice(
-        spec=fitting[0],
+        spec=choose(fitting),
+        strict_execution=strict_execution,
         target=target,
         considered=considered,
         request=request,
@@ -734,6 +769,7 @@ def check_choice(block: "BlockSpec", choice: Any) -> None:
             target=choice.target,
             step_path=(),
             quality_request=choice.request,
+            strict_execution=choice.strict_execution,
         )
     except UnsupportedTargetError as error:
         raise ContractError(

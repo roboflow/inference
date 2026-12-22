@@ -25,7 +25,7 @@ whose hook succeeds wins, as in V1. After all hooks fail, a hook-free kind
 only permits pass-through when its validator accepts the payload.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import (
     Any,
     Callable,
@@ -40,6 +40,7 @@ from typing import (
     Union,
 )
 
+from roboflow_workflows.v2.engine import recovery as _recovery
 from roboflow_workflows.v2.data.batch import (
     AXIS_KIND_SAMPLE,
     Batch,
@@ -212,6 +213,8 @@ class GroupResult:
             filtered as a whole are absent.
         selections: Field name to ``{port selector: entry key}``.
         statuses: ``complete``, ``filtered`` or ``omitted`` per entry key.
+        failures: Recovered failures observed when this result was built.
+        failed_paths: Invalidated logical prefixes by selected entry key.
         filtered_paths: Minimal filtered logical index paths per entry key.
         plan: The plan that produced the result.
         trace: Ordered JSON-friendly execution events of the pulse so far.
@@ -246,6 +249,8 @@ class GroupResult:
     controls: Optional[ControlView] = None
     graph_version: int = 0
     processing_version: int = 0
+    failures: Tuple[_recovery.FailureRecord, ...] = ()
+    failed_paths: Mapping[str, Tuple[Index, ...]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "fields", tuple(self.fields))
@@ -297,6 +302,7 @@ class _Selected:
     layouts: Dict[str, EntryLayout]
     metadata: Dict[str, EntryMetadata]
     input_row_count: int
+    failed_paths: Dict[str, Tuple[Index, ...]] = field(default_factory=dict)
 
     def buffer(self, *, lineage_id: str, pulse_id: int) -> WorkflowsBuffer:
         buffer = WorkflowsBuffer(
@@ -338,6 +344,12 @@ def _select(
             selected.filtered_paths[port.key] = ()
             continue
         entry = run.entry_for(port.port)
+        if run.failed_steps or run.failed_ports:
+            invalid = run.failed_steps.get(getattr(port.port, "step", None), ())
+            if isinstance(port.port, SourcePort):
+                invalid = run.failed_ports.get(port.port.output, ())
+            if invalid:
+                selected.failed_paths[port.key] = tuple(sorted(invalid))
         if port.layout.depth and _follows_rows(plan, port):
             known_rows = entry.children.get((), ())
             selected.input_row_count = max(
@@ -425,6 +437,8 @@ def build_result(run: RunState) -> RunResult:
     unavailable = _unavailable(run, selected) if run.silent_operators else frozenset()
     run.record("run_finished", statuses=dict(selected.statuses))
     result = RunResult(
+        failed_paths=selected.failed_paths,
+        failures=tuple(run.failures),
         outputs=selected.buffer(lineage_id=f"run:{run.run_id}", pulse_id=0),
         selections=selected.selections,
         statuses=selected.statuses,
@@ -510,6 +524,8 @@ def build_group_result(
     )
     run.record("group_built", group=group.name, statuses=dict(selected.statuses))
     result = GroupResult(
+        failed_paths=selected.failed_paths,
+        failures=tuple(run.failures),
         group=group.name,
         source=pulse.source,
         pulse=pulse,

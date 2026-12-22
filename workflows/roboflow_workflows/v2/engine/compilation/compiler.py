@@ -94,6 +94,7 @@ from typing import (
     Union,
 )
 
+from roboflow_workflows.v2.engine import recovery as _recovery
 from roboflow_workflows.v2.data.batch import (
     AXIS_KIND_DYNAMIC_NESTING,
     AXIS_KIND_STATIC_NESTING,
@@ -205,6 +206,7 @@ class _Site:
     entry: CatalogueEntry
     params: BlockParams
     outputs: Mapping[str, Output]
+    policy: _recovery.Policy = _recovery.Policy()
     data: List[Tuple[SelectorUse, Resolution]] = field(default_factory=list)
     targets: Dict[str, Tuple[StepPath, ...]] = field(default_factory=dict)
     child_targets: Dict[str, StepPath] = field(default_factory=dict)
@@ -371,7 +373,8 @@ def compile_composition(
             options=options,
             warnings=composition.warnings
             + mutation_warnings
-            + _image_broadcast_warnings(steps),
+            + _image_broadcast_warnings(steps)
+            + tuple(step.recovery_warning for step in steps if step.recovery_warning),
             sources=sources,
             output_groups=output_groups,
             operators=operators,
@@ -510,8 +513,27 @@ def _prepare_sites(root: Scope, *, catalogue: Catalogue) -> Dict[StepPath, _Site
                 step_path=path,
             )
 
+        policy = (
+            root.workflow.execution.policy
+            if root.workflow.execution
+            else _recovery.Policy()
+        )
+        params_in = dict(declaration.params)
+        if "execution" in params_in and "execution" not in entry.spec.fields:
+            local = params_in.pop("execution")
+            where = f"{format_step_path(path)}.execution"
+            if not isinstance(local, Mapping) or set(local) - {
+                "on_error",
+                "recovery_mode",
+            }:
+                raise ParamsValidationError(
+                    f"{where} expects on_error and/or recovery_mode", step_path=path
+                )
+
+            policy = policy.override(local, location=where)
+
         try:
-            params = entry.spec.validate_params(declaration.params, step_path=path)
+            params = entry.spec.validate_params(params_in, step_path=path)
         except ParamsValidationError as error:
             parameter_errors.append(error)
             continue
@@ -524,7 +546,9 @@ def _prepare_sites(root: Scope, *, catalogue: Catalogue) -> Dict[StepPath, _Site
                 step_path=path,
             ) from error
 
-        site = _Site(path=path, entry=entry, params=params, outputs=outputs)
+        site = _Site(
+            path=path, entry=entry, params=params, outputs=outputs, policy=policy
+        )
         for use in entry.spec.find_selectors(params):
             if use.marker.role == "step":
                 site.targets[use.selector] = scope.resolve_targets(
@@ -643,6 +667,7 @@ def _plan_step(
     implementation = select_implementation(
         site.entry.spec,
         target=options.target,
+        strict_execution=options.block_execution if site.policy.strict else None,
         step_path=site.path,
         quality_request=quality_settings.request_for(
             site.path, deployment=options.quality
@@ -694,6 +719,7 @@ def _plan_step(
                 if path in site.dependencies and path in boundaries.planned
             ),
             domain=domain,
+            policy=site.policy,
             implementation=implementation,
             execution=step_execution(implementation.spec, options=options),
         )

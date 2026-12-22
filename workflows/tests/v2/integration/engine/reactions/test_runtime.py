@@ -16,6 +16,12 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 
 import pytest
 from roboflow_workflows.v2.data.kinds import FLOAT_KIND, WILDCARD_KIND
+from roboflow_workflows.v2.engine import (
+    ActiveRunError,
+    DeliveryCounters,
+    ExecutionObserver,
+    OutputHandler,
+)
 from roboflow_workflows.v2.engine.catalogue import Catalogue
 from roboflow_workflows.v2.engine.compilation import compile_workflow
 from roboflow_workflows.v2.engine.declaration import (
@@ -726,3 +732,188 @@ def test_nested_handlers_keep_distinct_identities_on_diamond_reuse():
     ]  # fmt: skip
     assert [result.rows()[0]["out"] for result in delivered] == [10.0, 20.0]
     assert {result.source for result in delivered} == {"$handlers.audit"}
+
+
+def _failure_plan(mode, on_error, *, monitor="sync", field="handler"):
+    definition = active_definition()
+    definition["handlers"] = [
+        {
+            "name": "notify",
+            "on": "$steps.emitter.events.seen",
+            "execution": {"mode": mode, "on_error": on_error},
+            "bindings": {"value": "$event.value"},
+            "workflow": HANDLER,
+        },
+        {
+            "name": "audit",
+            "on": "$system.events.handler_failed",
+            "execution": {"mode": monitor, "on_error": "continue"},
+            "bindings": {"value": 99.0, "payload": f"$event.{field}"},
+            "workflow": PAYLOAD_HANDLER,
+        },
+    ]
+    return compile_workflow(definition, catalogue=CATALOGUE)
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+@pytest.mark.parametrize(
+    "field,expected",
+    [
+        ("handler", NOTIFY),
+        ("mode", None),
+        ("category", "step"),
+        ("origin", "$steps.emitter.events.seen"),
+        ("sequence", 0),
+    ],
+)
+def test_handler_continue_reports_a_sanitized_correlated_event(mode, field, expected):
+    probe = Probe()
+    probe.failing.add(1.0)
+    plan = _failure_plan(mode, "continue", field=field)
+    assert plan.reactions.handlers[0].describe()["on_error"] == "continue"
+    run = start(plan, probe, {"cam_a": [1, 2]})
+    assert run.wait(WAIT)
+    assert run.state == "finished"
+    assert probe.values("after") == [1.0, 2.0]
+    assert run.reaction_counters[NOTIFY].failed == 1
+    assert run.reaction_counters[NOTIFY].completed == 1
+    [(value, cause, _, payload)] = [item for item in probe.seen if item[0] == 99.0]
+    assert payload == (mode if expected is None else expected)
+    assert cause.origin_selector == "$system.events.handler_failed"
+    assert cause.parent.origin_selector == "$steps.emitter.events.seen"
+    assert cause.parent.sequence == 0
+    assert cause.pulse == cause.parent.pulse
+    assert cause.sample == cause.parent.sample
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+def test_failed_failure_observer_is_reported_once_and_never_reemitted(mode):
+    probe = Probe()
+    probe.failing.update({1.0, 99.0})
+    run = start(_failure_plan("sync", "continue", monitor=mode), probe, {"cam_a": [1]})
+    assert run.wait(WAIT)
+    assert run.state == "finished"
+    assert run.reaction_counters["$handlers.audit"].failed == 1
+    assert [item.status for item in run.reaction_outcomes()] == ["failed", "failed"]
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+def test_explicit_fail_terminates_the_active_run_after_reporting(mode):
+    from roboflow_workflows.v2.engine.errors import ActiveRunError
+
+    probe = Probe()
+    probe.failing.add(1.0)
+    run = start(_failure_plan(mode, "fail"), probe, {"cam_a": [1]})
+    with pytest.raises(ActiveRunError) as caught:
+        run.wait(WAIT)
+    assert caught.value.stage == "handler"
+    assert caught.value.step_path == ("react",)
+    assert isinstance(caught.value.__cause__, StepExecutionError)
+    assert run.reaction_counters[NOTIFY].failed == 1
+    assert run.reaction_counters["$handlers.audit"].completed == 1
+
+
+@pytest.mark.parametrize("invalid", [None, "ignore", "retry", False, {}])
+def test_failure_policy_is_validated_independently_of_queue_mode(invalid):
+    from roboflow_workflows.v2.engine.errors import WorkflowCompileError
+
+    with pytest.raises(WorkflowCompileError, match="execution.on_error"):
+        _failure_plan("sync", invalid)
+
+
+def test_passive_continue_preserves_emitter_and_later_handler():
+    probe = Probe()
+    probe.failing.add(1.0)
+    definition = dict(PASSIVE)
+    definition["handlers"] = [
+        {
+            "name": name,
+            "on": "$steps.emitter.events.seen",
+            "execution": {"on_error": "continue"},
+            "bindings": {"value": value},
+            "workflow": HANDLER,
+        }
+        for name, value in [("notify", "$event.value"), ("audit", 2.0)]
+    ]
+    plan = compile_workflow(definition, catalogue=CATALOGUE)
+    session = plan.create_session(resources={"probe": probe})
+    result = session.run({"value": 1.0})
+    assert result.rows()[0]["value"] == 1.0
+    assert probe.values("react") == [1.0, 2.0]
+    assert probe.values("reacted") == [2.0]
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+@pytest.mark.parametrize("policy", ["continue", "fail"])
+def test_group_callback_policy_is_independent_of_reaction_execution(mode, policy):
+    class Observer(ExecutionObserver):
+        def on_delivery_failed(self, *, run_id, group, source, pulse, error):
+            failures.append((run_id, group, source, pulse, error))
+
+    failure = TimeoutError("host unavailable")
+    failures = []
+    attempts = []
+
+    def reject_first(result):
+        attempts.append(result)
+        if len(attempts) == 1:
+            raise failure
+
+    group = PlannedHandlerGroup(
+        name="notifications", handler=("notify",), fields={"tenfold": "out"}
+    )
+    plan = reacting(active_definition(), handler(mode=mode, depth=4), groups=[group])
+    session = plan.create_session(
+        resources={"probe": Probe(), "feeds": {"cam_a": [1, 2]}},
+        observer=Observer(),
+    )
+    run = session.start(
+        handlers={"notifications": OutputHandler(reject_first, on_error=policy)}
+    )
+    if policy == "continue":
+        assert run.wait(WAIT)
+        assert [result.rows()[0]["tenfold"] for result in attempts] == [10, 20]
+        assert run.reaction_counters[NOTIFY].completed == 2
+    else:
+        with pytest.raises(ActiveRunError) as caught:
+            run.wait(WAIT)
+        assert caught.value.stage == "handler"
+        assert caught.value.group == "notifications"
+        assert caught.value.__cause__ is failure
+    first = attempts[0]
+    assert failures == [(first.run_id, "notifications", NOTIFY, first.pulse, failure)]
+    assert run.reaction_counters[NOTIFY].failed == 0
+    assert run.delivery_counters == {
+        "notifications": DeliveryCounters(
+            attempted=len(attempts), succeeded=len(attempts) - 1, failed=1
+        )
+    }
+
+
+def test_reaction_group_returning_coroutine_always_fails_and_closes_it():
+    pending = []
+
+    async def later():
+        raise AssertionError("coroutine must never run")
+
+    def invalid(result):
+        pending.append(later())
+        return pending[-1]
+
+    group = PlannedHandlerGroup(
+        name="notifications", handler=("notify",), fields={"tenfold": "out"}
+    )
+    plan = reacting(active_definition(), handler(), groups=[group])
+    run = start(
+        plan,
+        Probe(),
+        {"cam_a": [1]},
+        handlers={"notifications": OutputHandler(invalid, on_error="continue")},
+    )
+    with pytest.raises(ActiveRunError, match="awaitable") as caught:
+        run.wait(WAIT)
+    assert caught.value.group == "notifications"
+    assert pending[0].cr_frame is None
+    assert run.delivery_counters["notifications"] == DeliveryCounters(
+        attempted=1, failed=1
+    )

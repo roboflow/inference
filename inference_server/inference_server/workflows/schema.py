@@ -2,7 +2,12 @@
 
 from roboflow_workflows.v2.engine.compilation import definition
 from roboflow_workflows.v2.engine.operators.contract import INPUT_MAP_ROLES
-from roboflow_workflows.v2.engine.reactions.plan import OVERFLOW_POLICIES, SYSTEM_EVENTS
+from roboflow_workflows.v2.engine.reactions.plan import (
+    HANDLER_ERROR_POLICIES,
+    OVERFLOW_POLICIES,
+    SYSTEM_EVENTS,
+)
+from roboflow_workflows.v2.engine.recovery import ERROR_POLICIES, RECOVERY_MODES, Policy
 
 
 def _object(properties, *required):
@@ -58,6 +63,8 @@ def _components(entries, *, defs, category):
         ):
             if field in props:
                 props[field] = {"const": allowed}
+        if category == "Block" and "execution" not in entry.get("fields", {}):
+            props.setdefault("execution", _ref("StepExecution"))
         if category == "Source":
             # The pipeline binds camera references from video_configuration.
             schema["required"] = [
@@ -144,10 +151,14 @@ def _reactions(segment):
             "overflow": {"enum": list(OVERFLOW_POLICIES)},
         }
     )
+    on_error = {"enum": list(HANDLER_ERROR_POLICIES)}
     execution = {
         "oneOf": [
-            _object({"mode": {"const": "sync"}}),
-            _object({"mode": {"const": "async"}, "queue": queue}, "mode"),
+            _object({"mode": {"const": "sync"}, "on_error": on_error}),
+            _object(
+                {"mode": {"const": "async"}, "queue": queue, "on_error": on_error},
+                "mode",
+            ),
         ]
     }
     names = {"anyOf": [name, _array(name, minItems=1, uniqueItems=True)]}
@@ -214,6 +225,19 @@ def _reactions(segment):
     }
 
 
+def _failure_options(*, inherit):
+    fields = {
+        "on_error": {"enum": list(ERROR_POLICIES)},
+        "recovery_mode": {"enum": list(RECOVERY_MODES)},
+    }
+    if not inherit:
+        defaults = Policy()
+        fields["on_error"]["default"] = defaults.on_error
+        fields["recovery_mode"]["default"] = defaults.recovery_mode
+
+    return fields
+
+
 def _settings(segment):
     enable = _object(
         {
@@ -247,6 +271,7 @@ def _settings(segment):
         },
         "execution": _object(
             {
+                **_failure_options(inherit=False),
                 "quality": quality,
                 "step_quality": {"type": "object", "additionalProperties": quality},
             }
@@ -272,6 +297,10 @@ def definition_schema(catalogue: dict) -> dict:
         "Kinds": {"anyOf": [kind, _array(kind, minItems=1)]},
         "Selector": {"type": "string", "pattern": grammar["data_selector"]},
         "Input": _inputs(),
+        "StepExecution": {
+            **_object(_failure_options(inherit=True)),
+            "description": "Each omitted field inherits the workflow setting.",
+        },
         "Nested": _object(
             {
                 "type": {"enum": list(definition.NESTED_WORKFLOW_TYPES)},

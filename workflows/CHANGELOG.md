@@ -95,6 +95,13 @@ for contributor and maintainer responsibilities.
 
 ### Execution engine
 
+- **V2 failure isolation** — Configure block recovery globally or per step.
+  Strict mode checks invocation isolation during compilation. Best effort
+  reports limitations in plan warnings. Output groups and reaction handlers
+  have separate failure policies. Observe handler failures through system
+  events and SAM video session changes through step events. Existing defaults
+  remain in place. See [runtime behavior](V2_RUNTIME.md).
+
 - **V2** — Sources can publish disconnect, retry, recovery and exhaustion
   events to observers, handlers and source-scoped state machines without a
   data pulse. The built-in tracker family and velocity block restart their

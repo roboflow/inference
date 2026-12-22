@@ -94,8 +94,10 @@ from roboflow_workflows.v2.data.kinds import Kind
 from roboflow_workflows.v2.engine.active.runtime import (
     ActiveRun,
     ActiveRunError,
+    DeliveryCounters,
     GroupHandler,
     GroupResult,
+    OutputHandler,
     SourceCounters,
 )
 from roboflow_workflows.v2.engine.catalogue import Catalogue
@@ -264,6 +266,7 @@ __all__ = [
     "ControlReceipt",
     "ControlSnapshot",
     "ControlView",
+    "DeliveryCounters",
     "DemandError",
     "DemandPlan",
     "DependentResource",
@@ -307,6 +310,7 @@ __all__ = [
     "OperatorPulse",
     "OperatorSpec",
     "Output",
+    "OutputHandler",
     "OverloadPolicy",
     "PassivePipeline",
     "PayloadCodec",

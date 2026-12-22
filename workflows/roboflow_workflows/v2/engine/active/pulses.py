@@ -42,7 +42,6 @@ pulses is outstanding. It ends exactly once, when both hold, through
 pipeline. Nothing here holds a gate or lock while running a pulse.
 """
 
-import inspect
 import threading
 import time
 from dataclasses import dataclass, field
@@ -62,6 +61,11 @@ from typing import (
 )
 
 from roboflow_workflows.v2.data.batch import Timestamp
+from roboflow_workflows.v2.engine.active.delivery import (
+    Deliveries,
+    DeliveryFailure,
+    GroupHandler,
+)
 from roboflow_workflows.v2.engine.active.execution import (
     abandon_pulse,
     begin_operator_pulse,
@@ -123,7 +127,6 @@ __all__ = [
     "check_operator_pulses",
 ]
 
-GroupHandler = Callable[[GroupResult], None]
 Counters = Any
 """``SourceCounters`` or ``OperatorCounters``: both have the pulse fields."""
 
@@ -162,7 +165,7 @@ class Registered:
     group: PlannedOutputGroup
     handler: Optional[GroupHandler]
     prerequisites: FrozenSet[StepPath]
-    recorder: Optional[GroupHandler] = None
+    recorder: Optional[Callable[[GroupResult], None]] = None
 
     @property
     def stage(self) -> str:
@@ -426,6 +429,7 @@ class PulseExecutor:
         registered: Output groups with handlers, in plan order.
         operators: Constructed operators by name, in plan order.
         sources: Declared source names (for attribution).
+        deliveries: Host callback policies and counters shared by this run.
         coordination: ``SERIAL``, or the run's ``PipelinedCoordination``.
         fail: Records a failure as the run's (first) failure and aborts it.
         aborting: Whether the run failed or was cancelled.
@@ -445,6 +449,7 @@ class PulseExecutor:
         run_id: str,
         inputs: Mapping[str, Entry],
         registered: Sequence[Registered],
+        deliveries: Deliveries,
         operators: Mapping[str, OperatorSlot],
         sources: FrozenSet[str],
         coordination: Coordination,
@@ -466,6 +471,7 @@ class PulseExecutor:
         self.progress = DomainProgress([*sources, *operators])
         self._inputs = inputs
         self._registered = registered
+        self._deliveries = deliveries
         self.operators = operators
         self._sources = sources
         self._fail = fail
@@ -1082,7 +1088,14 @@ class PulseExecutor:
             if item.recorder is not None:
                 self._record(item, result, where=where)
             if item.handler is not None:
-                called_ns = self._call_handler(item, result, where=where)
+                try:
+                    with self.coordination.callbacks():
+                        self.coordination.checkpoint()
+                        called_ns = time.monotonic_ns()
+                        self._deliveries.call(item.handler, result, where=where)
+                except DeliveryFailure as failure:
+                    failure.report(self.observer)
+                    return
             else:
                 called_ns = time.monotonic_ns()
             self.count(delivery.counters, "delivered")
@@ -1122,35 +1135,6 @@ class PulseExecutor:
                 **where,
             ) from error
 
-    def _call_handler(
-        self, item: Registered, result: GroupResult, *, where: Dict[str, Any]
-    ) -> int:
-        """Call the host's handler under the callbacks lock; return the call time."""
-        with self.coordination.callbacks():
-            self.coordination.checkpoint()
-            called_ns = time.monotonic_ns()
-            try:
-                returned = item.handler(result)
-            except RunAborted:
-                raise
-            except BaseException as error:
-                raise ActiveRunError(
-                    f"handler raised {type(error).__name__}: {error}",
-                    stage="handler",
-                    group=item.group.name,
-                    **where,
-                ) from error
-        if _closed_awaitable(returned):
-            raise ActiveRunError(
-                "handler returned an awaitable; active runs call synchronous "
-                "handlers only and never await their results",
-                stage="handler",
-                group=item.group.name,
-                **where,
-            )
-
-        return called_ns
-
     def _record_age(
         self, item: Registered, *, observed: Optional[Timestamp], called_ns: int
     ) -> None:
@@ -1177,13 +1161,3 @@ class _Delivery:
     executed: Set[StepPath]
     filtered: bool
     observed: Optional[Timestamp]
-
-
-def _closed_awaitable(returned: Any) -> bool:
-    """Whether a handler returned an awaitable; a coroutine is closed unrun."""
-    if not inspect.isawaitable(returned):
-        return False
-    if inspect.iscoroutine(returned):
-        returned.close()
-
-    return True

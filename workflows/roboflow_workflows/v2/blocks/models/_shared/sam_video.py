@@ -22,8 +22,14 @@ that would exceed it is never made. on_session_limit="error" releases the
 handle and stops that source until reset_source; "restart" starts a new
 episode once the source can seed. Tracker ids are local to an episode. An
 invocation is one pulse; max_idle_pulses releases idle handles but retains
-expired entries until explicit reset or cleanup. Both stopped and expired
-entries count against max_sources.
+expired entries until reset or cleanup. Both stopped and expired entries
+count against max_sources. A new connection_generation in matching sample
+metadata resets only this source, including stopped and expired entries.
+
+Lifecycle events use the member index of each successful frame. An invocation
+can reset a previous episode, start a new one and exhaust its budget in that
+order. session_exhausted reports the last allowed frame so that a handler can
+request recovery before the next backend call. See SAM_VIDEO_EVENTS.md.
 
 All members are checked before any is processed: image, frame number, source
 identity and stopped/expired sources. Those errors change no state. Budget
@@ -38,6 +44,7 @@ Frame and source bounds do not bound bytes, objects per frame or the cache.
 import re
 import uuid
 from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Tuple
 
 import numpy as np
@@ -58,24 +65,57 @@ from roboflow_workflows.v2.blocks.models.common import one_per_call, require_rgb
 from roboflow_workflows.v2.blocks.models._shared.sam_points import labeled_points
 from roboflow_workflows.v2.data.batch import Batch
 from roboflow_workflows.v2.data.image import ImageData
+from roboflow_workflows.v2.data.kinds import INTEGER_KIND, STRING_KIND
 from roboflow_workflows.v2.data.prediction_ops import class_names_by_id
 from roboflow_workflows.v2.data.row_identity import with_row_identity
 from roboflow_workflows.v2.engine.context import NoExecutionContextError
 from roboflow_workflows.v2.engine.declaration import DATA_SELECTOR_PATTERN, Block
+from roboflow_workflows.v2.engine.events import Event
 
 
 UNBOUNDED = "unbounded"
 
 VIDEO_EPISODE_KEY = "video_episode"
 
+
+# Version each payload independently of the emitting SAM block. Publish new
+# constants when a payload or its meaning changes. Selectors stay step-scoped.
+_EPISODE_FIELDS = {
+    "source_id": STRING_KIND,
+    "episode_id": STRING_KIND,
+    "episode_frame": INTEGER_KIND,
+    "reason": STRING_KIND,
+}
+SESSION_STARTED_V1 = Event(
+    fields=_EPISODE_FIELDS,
+    description="sam_video/session_started@v1: first successful seeded frame.",
+)
+SESSION_EXHAUSTED_V1 = Event(
+    fields=_EPISODE_FIELDS,
+    description="sam_video/session_exhausted@v1: last allowed successful frame.",
+)
+SESSION_RESET_V1 = Event(
+    fields=_EPISODE_FIELDS,
+    description="sam_video/session_reset@v1: previous episode of a reset member.",
+)
+SESSION_EVENTS = MappingProxyType(
+    {
+        "session_started": SESSION_STARTED_V1,
+        "session_exhausted": SESSION_EXHAUSTED_V1,
+        "session_reset": SESSION_RESET_V1,
+    }
+)
+
+
 class VideoSourceCapacityError(RuntimeError):
     """A new source exceeds max_sources; release ended sources or raise the bound."""
+
 
 class VideoSessionLimitError(RuntimeError):
     """A source reached max_session_frames under on_session_limit="error".
 
     Its backend handle is already released. The source refuses frames until a
-    frame arrives with reset_source=true, or until it is released. source_id
+    frame arrives with reset_source=true, reconnects or is released. source_id
     names the stopped source.
     """
 
@@ -89,16 +129,21 @@ class VideoSessionLimitError(RuntimeError):
         super().__init__(message)
         self.source_id = source_id
 
+
 class _PromptObject(NamedTuple):
     class_id: int
     confidence: float
     row: dict
+
 
 @dataclass
 class _SourceSession:
     configuration: tuple
     size_hw: Tuple[int, int]
     last_pulse: int
+    generation: Optional[int] = None
+    # Retain only identity and count when a stopped or expired member awaits reset.
+    released: Optional[Tuple[str, int]] = None
     handle: Any = None
     last_frame: Optional[int] = None
     frames_since_prompt: int = 0
@@ -107,13 +152,24 @@ class _SourceSession:
     episode_id: Optional[str] = None
     # Successful backend frames in the current episode (backend session).
     episode_frames: int = 0
-    # Reached max_session_frames under "error"; only a reset or release clears it.
+    # A reset, new connection or release clears a stopped or expired member.
     stopped: bool = False
-    # Idle expiry retains the slot and refuses re-entry until reset or cleanup.
     expired: bool = False
 
-    def end_episode(self) -> None:
+    @property
+    def last_episode(self) -> Optional[Tuple[str, int]]:
+        """Return the last seeded episode, even after stop or idle expiry."""
+        if self.episode_id is None:
+            return self.released
+        return self.episode_id, self.episode_frames
+
+    def reconnected(self, generation: Optional[int]) -> bool:
+        """Whether the member is now on a different known connection."""
+        return generation is not None and generation != self.generation
+
+    def end_episode(self, *, retain_identity: bool = False) -> None:
         # Drop the handle before any new session is created for this source.
+        self.released = self.last_episode if retain_identity else None
         self.handle = None
         self.visual_metadata = {}
         self.class_names = {}
@@ -123,6 +179,7 @@ class _SourceSession:
 
     def start_episode(self, handle) -> None:
         self.handle = handle
+        self.released = None
         self.episode_id = str(uuid.uuid4())
         self.episode_frames = 1
         self.frames_since_prompt = 0
@@ -131,6 +188,7 @@ class _SourceSession:
         self.handle = handle
         self.episode_frames += 1
         self.frames_since_prompt += 1
+
 
 class VideoTracker:
     """Per-source backend sessions of one SAM video block and their frame steps.
@@ -242,7 +300,7 @@ class VideoTracker:
         resets = self._member_resets(reset_source, image=image)
         identities = self._preflight(image, resets=resets, reader=reader)
         self._start_pulse(
-            [key for key, _ in identities],
+            [key for key, _, _ in identities],
             max_idle_pulses=max_idle_pulses,
             max_sources=max_sources,
         )
@@ -250,29 +308,38 @@ class VideoTracker:
         configuration = (request, mode, tuple(names), prompt_mode, prompt_interval)
         results = []
         for position, member in enumerate(image):
-            key, frame = identities[position]
+            key, frame, generation = identities[position]
+            index = image.indices[position]
             transition = None
-            if resets[position]:
-                # Drops the old handle (and a stop) before any new session starts.
-                self._sources.pop(key, None)
-                transition = "reset"
             session = self._sources.get(key)
-            rolled_back = (
-                session is not None
-                and frame is not None
-                and session.last_frame is not None
-                and frame < session.last_frame
-            )
-            if (
-                session is None
-                or session.configuration != configuration
-                or session.size_hw != member.size_hw
-                or rolled_back
-            ):
+            reason = None
+            previous = None
+            if session is not None:
+                previous = session.last_episode
+                if session.reconnected(generation):
+                    reason = "connection_generation"
+                    transition = "reset"
+                elif session.configuration != configuration:
+                    reason = "configuration"
+                elif session.size_hw != member.size_hw:
+                    reason = "resolution"
+                elif (
+                    frame is not None
+                    and session.last_frame is not None
+                    and frame < session.last_frame
+                ):
+                    reason = "frame_rollback"
+                if generation is None:
+                    generation = session.generation
+            if resets[position]:
+                reason = "reset_source"
+                transition = "reset"
+            if session is None or reason is not None:
                 session = _SourceSession(
                     configuration=configuration,
                     size_hw=member.size_hw,
                     last_pulse=self._pulse,
+                    generation=generation,
                 )
                 self._sources[key] = session
 
@@ -303,7 +370,7 @@ class VideoTracker:
                 reprompts = scheduled and _has_prompts(prompt, member_points)
                 if at_limit and not reprompts:
                     if not restart:
-                        session.end_episode()
+                        session.end_episode(retain_identity=True)
                         session.stopped = True
                         raise VideoSessionLimitError(
                             f"{self._block}: source {key!r} reached max_session_frames="
@@ -313,6 +380,9 @@ class VideoTracker:
                         )
                     session.end_episode()
                     transition = "session_limit"
+                    reason = "session_limit"
+                elif reprompts and previous is not None and reason is None:
+                    reason = "reprompt"
 
                 if mode == "concept":
                     predictions = self._concept_frame(
@@ -349,6 +419,33 @@ class VideoTracker:
                     inference_id=inference_id,
                 )
                 results.append(result)
+                if reason is not None and previous is not None:
+                    reader.emit(
+                        "session_reset",
+                        at=index,
+                        source_id=key,
+                        episode_id=previous[0],
+                        episode_frame=previous[1],
+                        reason=reason,
+                    )
+                if session.episode_frames == 1:
+                    reader.emit(
+                        "session_started",
+                        at=index,
+                        source_id=key,
+                        episode_id=session.episode_id,
+                        episode_frame=1,
+                        reason=reason or "seed",
+                    )
+                if limit is not None and session.episode_frames == limit:
+                    reader.emit(
+                        "session_exhausted",
+                        at=index,
+                        source_id=key,
+                        episode_id=session.episode_id,
+                        episode_frame=limit,
+                        reason="max_session_frames",
+                    )
             except VideoSessionLimitError:
                 # Keep the stopped entry: it refuses frames until reset or release.
                 raise
@@ -373,17 +470,19 @@ class VideoTracker:
 
         return resets
 
-    def _preflight(self, image, *, resets, reader) -> List[Tuple[str, Optional[int]]]:
+    def _preflight(self, image, *, resets, reader) -> List[Tuple[str, Optional[int], Optional[int]]]:
         """Check every member before any is processed; changes no state."""
         stopped = {key for key, session in self._sources.items() if session.stopped}
         expired = {key for key, session in self._sources.items() if session.expired}
         identities = []
         for position, member in enumerate(image):
             require_rgb(member, block=self._block)
-            key, frame = self._source_identity(
+            key, frame, generation = self._source_identity(
                 member, index=image.indices[position], reader=reader
             )
-            if resets[position]:
+            prior = self._sources.get(key)
+            reconnected = prior is not None and prior.reconnected(generation)
+            if resets[position] or reconnected:
                 stopped.discard(key)
                 expired.discard(key)
             elif key in stopped:
@@ -397,7 +496,7 @@ class VideoTracker:
                     f"{self._block}: source {key!r} expired at max_idle_pulses; send "
                     "reset_source=true with its frame, or release the source"
                 )
-            identities.append((key, frame))
+            identities.append((key, frame, generation))
 
         return identities
 
@@ -416,7 +515,7 @@ class VideoTracker:
             ]
             for key in idle:
                 session = self._sources[key]
-                session.end_episode()
+                session.end_episode(retain_identity=True)
                 session.expired = True
         for key in present & self._sources.keys():
             self._sources[key].last_pulse = self._pulse
@@ -436,18 +535,20 @@ class VideoTracker:
             raise ValueError(
                 f"{self._block}: frame_number must be a non-negative integer or None"
             )
-        if metadata is not None and metadata.video_identifier:
-            return metadata.video_identifier, frame
-
+        key = metadata.video_identifier if metadata is not None else None
         try:
             context = reader.execution_context
         except NoExecutionContextError:
-            return "default", frame
+            return key or "default", frame, None
 
         sample = context.sample_at(index, field="image")
-        key = sample.source_id if sample is not None else "default"
+        if sample is None or (key and sample.source_id != key):
+            return key or "default", frame, None
+        generation = sample.source_metadata.get("connection_generation")
+        if type(generation) is not int or generation < 0:
+            generation = None
 
-        return key, frame
+        return sample.source_id, frame, generation
 
     def _visual_frame(
         self, session, image, *, request, prompt, points, due, confidence
@@ -564,6 +665,7 @@ class VideoTracker:
         )
 
         return predictions
+
 
 def _is_selector(value):
     selector = isinstance(value, str) and bool(

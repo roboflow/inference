@@ -332,6 +332,14 @@ def serial(supplied: type) -> ImplementationContribution:
     return declared
 
 
+def recoverable(supplied: type) -> ImplementationContribution:
+    from roboflow_workflows.v2.engine.recovery import Recovery, RecoveryCapabilities
+
+    supplied.recovery = RecoveryCapabilities(run=Recovery.CALL)
+    declared = contribution(supplied)
+    return declared
+
+
 def coalesced(supplied: type) -> ImplementationContribution:
     def run_many(self: Any, *, invocations: Any) -> list:
         return [{"value": 1} for _ in invocations]
@@ -378,6 +386,7 @@ CHANGES = {
     "phases": ([phased], DECLARED),
     "phase_overlap": ([serial], DECLARED),
     "run_many": ([coalesced], DECLARED),
+    "recovery": ([recoverable], DECLARED),
     "resources": ([other_default, other_annotation], DECLARED),
 }
 CASES = [

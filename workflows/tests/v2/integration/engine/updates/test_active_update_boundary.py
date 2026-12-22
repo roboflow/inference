@@ -9,6 +9,7 @@ import threading
 from typing import Any, Dict, List
 
 import pytest
+from roboflow_workflows.v2.engine import DeliveryCounters, OutputHandler
 from roboflow_workflows.v2.engine.errors import (
     EventEmissionError,
     UpdateConflictError,
@@ -142,6 +143,10 @@ def test_serial_update_lands_between_admitted_and_later_pulses() -> None:
     assert scene.collected.versions("counts") == [0, 0, 1, 1]
     assert scene.collected.sequences("scaled") == [2, 3]
     assert scene.collected.versions("scaled") == [1, 1]
+    assert run.delivery_counters == {
+        "counts": DeliveryCounters(attempted=4, succeeded=4),
+        "scaled": DeliveryCounters(attempted=2, succeeded=2),
+    }
     assert receipt.frontiers == {"a": 2}
     # Retained instance and state, one source open, no new Count.
     assert scene.session.instances[("count",)] is count and count.count == 4
@@ -742,3 +747,26 @@ def test_removed_then_restored_delivery_gate_skips_the_absent_interval() -> None
         if not run.done:
             run.cancel()
             run.wait(WAIT)
+
+
+def test_update_replaces_host_policy_without_resetting_group_counters():
+    resume = threading.Event()
+    scene = Scene(base(), {"a": [emit(1), resume, emit(2), END]})
+    run = scene.start("counts")
+
+    def reject(result):
+        raise TimeoutError("preview unavailable")
+
+    updater = scene.paused_update(
+        attached(), handlers={"counts": OutputHandler(reject, on_error="continue")}
+    )
+    scene.release()
+    receipt_ok(updater.result())
+    before = run.delivery_counters
+    resume.set()
+    assert run.wait(WAIT)
+    assert scene.collected.sequences("counts") == [0]
+    assert before == {"counts": DeliveryCounters(attempted=1, succeeded=1)}
+    assert run.delivery_counters == {
+        "counts": DeliveryCounters(attempted=2, succeeded=1, failed=1)
+    }

@@ -474,6 +474,17 @@ class StepStages:
         if uses + 1 == self._calls:
             gate.done(self._ticket)
 
+    def recover_call(self, ordinal: int) -> None:
+        """Retire a failed call's unused stage turns without invoking the block.
+
+        Args:
+            ordinal: Zero-based position of the physical call in this step.
+        """
+        for unit, used in self._uses.items():
+            if used == ordinal:
+                with self.call(unit):
+                    pass
+
     def finish(self) -> None:
         """Retire every unit this pulse never called.
 
@@ -505,6 +516,9 @@ class _NoStages:
 
     def call(self, unit: str) -> ContextManager[None]:
         return nullcontext()
+
+    def recover_call(self, ordinal: int) -> None:
+        pass
 
     def finish(self) -> None:
         pass

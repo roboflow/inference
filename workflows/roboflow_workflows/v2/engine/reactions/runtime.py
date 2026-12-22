@@ -8,7 +8,7 @@ serially: one event at a time, on a coordination of its own, never under
 the parent's stage tickets or callback lock::
 
     sync handler     emit() -> wait for the handler's lock -> run -> report
-                     -> return (raise ReactionError on failure); the emitting
+                     -> return (by default raise on failure); the emitting
                      step keeps its turn meanwhile (accepted backpressure)
     async handler    emit() -> admit to the handler's line -> return
                      one worker thread, started at the first admission,
@@ -63,7 +63,7 @@ thread, an emitter running its own event. It finishes and leaves the count;
 and ``join(timeout)`` can still report a worker running. Emissions
 after the seal raise ``EventEmissionError`` (late ingress), after
 ``cancel()`` ``RunAborted``. Async handler failures are counted and reported;
-the run continues (the M5.1 policy).
+the run continues unless the handler explicitly requests failure.
 
 Reports (``ReactionOutcome``, observer, handler output groups) are made
 outside every queue lock and serialized by the runtime's own callback lock.
@@ -320,6 +320,36 @@ class _Handler:
                 self.owner = None
         self.runtime.report(self, cause, result=result, error=error, inline=True)
         if error is not None:
+            self._failed(cause, error)
+
+    def _failed(self, cause: EventCause, error: BaseException) -> None:
+        """Apply handler policy after host diagnostics, outside the queue lock."""
+        policy = self.handler.on_error
+        synchronous = self.handler.mode == "sync"
+        propagate = synchronous and policy != "continue"
+        fatal = policy == "fail" and self.runtime._active_run_id is not None
+        try:
+            self.runtime.publish_failure(self, cause, error)
+        except RunAborted:
+            # A cancellation during admission of the failure notice is not
+            # a worker defect. The original handler outcome was recorded.
+            if synchronous:
+                raise
+        finally:
+            if fatal:
+                failure = ActiveRunError(
+                    f"{self.selector} failed during {cause.origin_selector}",
+                    stage="handler",
+                    source=cause.source_id,
+                    pulse=cause.pulse.sequence if cause.pulse is not None else None,
+                    step_path=getattr(error, "step_path", None),
+                )
+                failure.__cause__ = error
+                self.runtime._callback_failed(failure, group=None)
+            elif not propagate:
+                _clear_frames(error)
+
+        if propagate:
             raise ReactionError(
                 f"handler failed with {type(error).__name__}: {error}",
                 emitter=cause.emitter,
@@ -534,7 +564,7 @@ class _Handler:
                 self, entry.cause, result=result, error=error, inline=inline
             )
             if error is not None:
-                _clear_frames(error)
+                self._failed(entry.cause, error)
         finally:
             with self.condition:
                 self.owner = None
@@ -943,6 +973,47 @@ class ReactionRuntime:
             sample=SampleContext(lifecycle.source_id) if lifecycle else None,
             temporal=None,
             parent=None,
+        )
+
+    def publish_failure(
+        self, state: _Handler, cause: EventCause, error: BaseException
+    ) -> None:
+        """Emit one sanitized failure notice, never a notice about its descendants."""
+        if self._active_run_id is None or self._state in (_CLOSED, _CANCELLED):
+            return
+        origin = EventOrigin(kind="system", event="handler_failed")
+        if not self._reactions.subscribed(origin):
+            return
+
+        # Parent lineage survives worker hops and state-machine transitions.
+        # A thread-local recursion guard would miss both asynchronous cases.
+        ancestor = cause
+        while ancestor is not None:
+            if ancestor.kind == "system" and ancestor.event == "handler_failed":
+                return
+            ancestor = ancestor.parent
+
+        publish(
+            self,
+            origin,
+            declared=SYSTEM_EVENTS[origin.event],
+            fields={
+                "handler": state.selector[:256],
+                "mode": state.handler.mode,
+                "origin": cause.origin_selector[:256],
+                "category": (
+                    "step" if isinstance(error, StepExecutionError) else "handler"
+                ),
+                "sequence": cause.sequence,
+            },
+            where=origin.selector,
+            session_id=cause.session_id,
+            run_id=cause.run_id,
+            pulse=cause.pulse,
+            index=cause.index,
+            sample=cause.sample,
+            temporal=cause.temporal,
+            parent=cause,
         )
 
     def set_machine_state(

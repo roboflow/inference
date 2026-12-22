@@ -92,6 +92,7 @@ from pydantic import (
     ValidationError,
 )
 from pydantic.fields import FieldInfo
+from roboflow_workflows.v2.engine import recovery as _recovery
 from roboflow_workflows.execution_engine.entities.workload import (
     Discovery,
     RuntimeRestriction,
@@ -1965,6 +1966,7 @@ def _read_implementations(
     default = ImplementationSpec(
         name=DEFAULT_IMPLEMENTATION,
         implementation_class=block_class,
+        recovery=_recovery._capabilities(block_class, fail=fail),
         requires=frozenset(),
         resources=resources,
         phases=own_phases,

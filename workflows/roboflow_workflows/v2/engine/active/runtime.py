@@ -59,7 +59,9 @@ Lifecycle:
   and closes; a pending ``latest`` emission is discarded too. Admitted pulses
   are still processed and delivered exactly once; operators then finish with
   reason ``stop`` and apply their partial policies.
-* A failure (open, read, emission, step, handler, observer, operator or
+* OutputHandler(on_error="continue") isolates host callback exceptions.
+  The run reports failed calls and continues without retrying them.
+* A fatal failure (open, read, emission, step, handler, observer, operator or
   close) closes admission, cancels admitted pulses not yet processed and the
   remaining steps, deliveries and operator pulses of the pulses in flight,
   closes every source whose ``open`` was attempted and every operator
@@ -135,6 +137,13 @@ from roboflow_workflows.v2.data.batch import (
     SampleContext,
     TemporalContext,
     Timestamp,
+)
+from roboflow_workflows.v2.engine.active.delivery import (
+    Deliveries,
+    DeliveryCounters,
+    DeliveryFailure,
+    GroupHandler,
+    OutputHandler,
 )
 from roboflow_workflows.v2.engine.active.driver import _Driver, _UpdateToken
 from roboflow_workflows.v2.engine.active.pulses import (
@@ -212,9 +221,11 @@ if TYPE_CHECKING:
 __all__ = [
     "ActiveRun",
     "ActiveRunError",
+    "DeliveryCounters",
     "GroupHandler",
     "GroupResult",
     "OperatorCounters",
+    "OutputHandler",
     "SourceCounters",
     "start_session",
     "stop_session",
@@ -222,9 +233,6 @@ __all__ = [
 
 DEFAULT_UPDATE_TIMEOUT = 30.0
 """Seconds ``ActiveRun.apply_update`` waits for the run's update boundary."""
-
-GroupHandler = Callable[[GroupResult], None]
-"""Synchronous callback receiving one ``GroupResult`` per delivered pulse."""
 
 
 @dataclass
@@ -367,8 +375,9 @@ def start_session(
     Args:
         session: Session of an active plan (one with declared sources).
         inputs: Static input values by name; the plan's ungrouped inputs.
-        handlers: Synchronous callback per output group name. Groups without
-            a handler are neither built nor retained; their steps still run.
+        handlers: Synchronous callback or OutputHandler per output group.
+            Groups without a handler or recorder are neither built nor retained.
+            Their steps still run.
             A handler output group (``$handlers.<h>.<output>``) receives one
             result per completed run of its event handler, on the handler's
             thread, serialized with other reaction callbacks only.
@@ -578,9 +587,9 @@ def reset_blockers(session: ExecutionSession) -> Tuple[Tuple[str, str], ...]:
 
 def _is_async_callable(target: Any) -> bool:
     """Whether calling ``target`` would return a coroutine or async generator."""
-    call = target if inspect.isroutine(target) else getattr(target, "__call__", None)
-    is_async = call is not None and (
+    is_async = any(
         inspect.iscoroutinefunction(call) or inspect.isasyncgenfunction(call)
+        for call in (target, getattr(target, "__call__", None))
     )
 
     return is_async
@@ -608,16 +617,30 @@ def _register_handlers(
             f"declared groups: {list(declared) + sorted(reacting)}"
         )
     for name, handler in handlers.items():
-        if not callable(handler):
+        callback = handler.callback if isinstance(handler, OutputHandler) else handler
+        if not callable(callback):
             raise ContractError(
                 f"Handler for output group {name!r} must be callable, got "
                 f"{type(handler).__name__}"
             )
-        if _is_async_callable(handler):
+        if _is_async_callable(callback):
             raise ContractError(
                 f"Handler for output group {name!r} is a coroutine function; active "
                 "runs call synchronous handlers only"
             )
+
+        if isinstance(handler, OutputHandler):
+            try:
+                signature = inspect.signature(callback)
+            except (TypeError, ValueError):
+                # Extension callables may not expose a Python signature.
+                continue
+            try:
+                signature.bind(object())
+            except TypeError as error:
+                raise ContractError(
+                    f"Handler for output group {name!r} must accept a GroupResult"
+                ) from error
 
     registered = [
         Registered(
@@ -656,7 +679,10 @@ def _start_capture(
 
 
 def _with_recorders(
-    plan: Any, registered: List[Registered], *, recorders: Mapping[str, GroupHandler]
+    plan: Any,
+    registered: List[Registered],
+    *,
+    recorders: Mapping[str, Callable[[GroupResult], None]],
 ) -> List[Registered]:
     """Add the engine's recorders; a recorded group needs no host handler."""
     by_group = {item.group.name: item for item in registered}
@@ -820,6 +846,7 @@ class ActiveRun:
         # as a whole by every applied update. The reaction runtime reads it
         # at each delivery of a handler group.
         self._handlers: Dict[str, GroupHandler] = dict(handlers or {})
+        self._deliveries = Deliveries(self._handlers)
         self._coordination: Coordination = (
             PipelinedCoordination(session, options=pipeline)
             if pipeline is not None
@@ -833,6 +860,7 @@ class ActiveRun:
         )
         self._executor = PulseExecutor(
             session,
+            deliveries=self._deliveries,
             run_id=run_id,
             inputs=inputs,
             registered=registered,
@@ -881,6 +909,11 @@ class ActiveRun:
             return self._coordination.counters
 
         return None
+
+    @property
+    def delivery_counters(self) -> Mapping[str, DeliveryCounters]:
+        """Snapshot host callback totals by group across this run's graph updates."""
+        return self._deliveries.snapshot()
 
     @property
     def recording_counters(self) -> Mapping[str, Mapping[str, int]]:
@@ -1461,6 +1494,7 @@ class ActiveRun:
         )
         self._reactions = replacement.reactions
         self._handlers = dict(callbacks)
+        self._deliveries.register(self._handlers)
         self._driver.restart_domains()
         if isinstance(self._coordination, PipelinedCoordination):
             self._coordination.restart_gates(frontiers)
@@ -1646,6 +1680,7 @@ class ActiveRun:
         """
         self._executor.rebind(registered)
         self._handlers = dict(callbacks)
+        self._deliveries.register(self._handlers)
         if isinstance(self._coordination, PipelinedCoordination):
             self._coordination.seed_frontiers(frontiers)
 
@@ -1694,9 +1729,21 @@ class ActiveRun:
             # Read at delivery: an applied update replaces self._handlers.
             callback = self._handlers.get(group)
             if callback is not None:
-                callback(result)
+                self._deliveries.call(
+                    callback,
+                    result,
+                    where={"source": result.source, "pulse": result.pulse.sequence},
+                )
 
         def fail(raised: BaseException, group: Optional[str]) -> None:
+            # ReactionRuntime releases its callback lock before calling this
+            # hook. Never nest it with the pipeline's observer lock.
+            if isinstance(raised, DeliveryFailure):
+                try:
+                    raised.report(self._observer)
+                except ActiveRunError as failure:
+                    self._fail(failure)
+                return
             if isinstance(raised, ActiveRunError):
                 self._fail(raised)
                 return
