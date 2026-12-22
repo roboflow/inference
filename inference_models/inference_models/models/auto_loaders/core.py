@@ -3264,6 +3264,75 @@ def _drop_tracebacks(error: BaseException, *, keep: Optional[BaseException]) -> 
                 pending.append(linked)
 
 
+_REFRESHABLE_MANIFEST_FIELDS = frozenset({"recommended_parameters"})
+REFRESHED_FROM_MANIFEST_HASHES_KEY = "refreshed_from_manifest_hashes"
+
+
+class _RefusedCachedPackageChange(CorruptedModelPackageError):
+    def __init__(
+        self,
+        message: str,
+        help_url: str,
+        changed_fields: List[str],
+        refreshed_values: dict,
+    ):
+        super().__init__(message=message, help_url=help_url)
+        self.changed_fields = changed_fields
+        self.refreshed_values = refreshed_values
+
+
+class _StaleCachedPackageManifest(_RefusedCachedPackageChange):
+    pass
+
+
+def _dependency_manifests_only_refreshed(
+    existing: List[dict], incoming: List[dict]
+) -> bool:
+    if len(existing) != len(incoming):
+        return False
+
+    for old, new in zip(existing, incoming):
+        if {**old, "package_manifest_hash": None} != {
+            **new,
+            "package_manifest_hash": None,
+        }:
+            return False
+        if old["package_manifest_hash"] == new["package_manifest_hash"]:
+            continue
+        try:
+            dependency_manifest = read_json(
+                path=os.path.join(new["target_path"], MODEL_CONFIG_FILE_NAME)
+            )
+        except (OSError, ValueError):
+            return False
+        if not isinstance(dependency_manifest, dict):
+            return False
+        if (
+            hash_dict_content(content=dependency_manifest)
+            != new["package_manifest_hash"]
+        ):
+            return False
+        if old["package_manifest_hash"] not in _refreshed_from_manifest_hashes(
+            content=dependency_manifest
+        ):
+            return False
+
+    return True
+
+
+def _refreshed_from_manifest_hashes(content: dict) -> List[str]:
+    hashes = content.get(REFRESHED_FROM_MANIFEST_HASHES_KEY)
+    if not isinstance(hashes, list):
+        return []
+    valid_hashes = [
+        value
+        for value in hashes
+        if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)
+    ]
+
+    return valid_hashes
+
+
 def _validate_existing_cache_package_attribution(
     package_dir: str,
     cache_model_id: str,
@@ -3339,19 +3408,6 @@ def _validate_existing_cache_package_attribution(
         expected_manifest_fields is None
         or package_artifact_declarations is None
         or dependency_package_paths is None
-        or any(
-            content.get(field_name) != expected_value
-            for field_name, expected_value in expected_manifest_fields.items()
-        )
-        or _artifact_declarations_from_identities(
-            identities=existing_artifact_identities
-        )
-        != package_artifact_declarations
-        or (
-            materialized_package_artifacts is not None
-            and existing_artifact_identities != materialized_package_artifacts
-        )
-        or existing_dependency_paths != dependency_package_paths
     ):
         raise CorruptedModelPackageError(
             message=(
@@ -3360,6 +3416,46 @@ def _validate_existing_cache_package_attribution(
                 "does not match its published manifest."
             ),
             help_url="https://inference-models.roboflow.com/errors/model-loading/#corruptedmodelpackageerror",
+        )
+    changed_fields = [
+        field_name
+        for field_name, expected_value in expected_manifest_fields.items()
+        if content.get(field_name) != expected_value
+    ]
+    if _artifact_declarations_from_identities(
+        identities=existing_artifact_identities
+    ) != package_artifact_declarations or (
+        materialized_package_artifacts is not None
+        and existing_artifact_identities != materialized_package_artifacts
+    ):
+        changed_fields.append("package_artifacts")
+    refreshed_values = {
+        field_name: expected_manifest_fields[field_name]
+        for field_name in changed_fields
+        if field_name in _REFRESHABLE_MANIFEST_FIELDS
+    }
+    if existing_dependency_paths != dependency_package_paths:
+        changed_fields.append("dependency_package_paths")
+        if _dependency_manifests_only_refreshed(
+            existing=existing_dependency_paths, incoming=dependency_package_paths
+        ):
+            refreshed_values["dependency_package_paths"] = dependency_package_paths
+    if changed_fields:
+        error_class = (
+            _StaleCachedPackageManifest
+            if set(changed_fields) == set(refreshed_values)
+            else _RefusedCachedPackageChange
+        )
+        raise error_class(
+            message=(
+                "Refusing to mutate a current cached package because the "
+                "incoming provenance, selection metadata, or artefact identity "
+                "does not match its published manifest "
+                f"(changed: {', '.join(changed_fields)})."
+            ),
+            help_url="https://inference-models.roboflow.com/errors/model-loading/#corruptedmodelpackageerror",
+            changed_fields=changed_fields,
+            refreshed_values=refreshed_values,
         )
 
 
@@ -3631,14 +3727,30 @@ def initialize_model(
             model_id=cache_model_id,
             package_id=model_package.package_id,
         )
-        _validate_existing_cache_package_attribution(
-            package_dir=model_package_cache_dir,
-            cache_model_id=cache_model_id,
-            canonical_model_id=model_id,
-            expected_manifest_fields=expected_manifest_fields,
-            package_artifact_declarations=package_artifact_declarations,
-            dependency_package_paths=dependency_package_paths,
-        )
+        try:
+            _validate_existing_cache_package_attribution(
+                package_dir=model_package_cache_dir,
+                cache_model_id=cache_model_id,
+                canonical_model_id=model_id,
+                expected_manifest_fields=expected_manifest_fields,
+                package_artifact_declarations=package_artifact_declarations,
+                dependency_package_paths=dependency_package_paths,
+            )
+        except _StaleCachedPackageManifest as stale:
+            LOGGER.warning(
+                "Cached package %s of model %s no longer matches the provider's "
+                "metadata (changed: %s); updating its manifest.",
+                model_package.package_id,
+                cache_model_id,
+                ", ".join(stale.changed_fields),
+            )
+            _refresh_published_manifest_fields(
+                config_path=os.path.join(
+                    model_package_cache_dir, MODEL_CONFIG_FILE_NAME
+                ),
+                fields=stale.refreshed_values,
+                file_lock_acquire_timeout=model_download_file_lock_acquire_timeout,
+            )
         _remove_unattributed_unhashed_artifacts(
             package_dir=model_package_cache_dir,
             declarations=package_artifact_declarations,
@@ -4025,38 +4137,78 @@ def dump_model_config_for_offline_use(
             # model_config.json is part of the immutable package, while the
             # alias-specific request hash belongs to its auto-resolution entry.
             return hash_dict_content(content=content)
+        content.pop(REFRESHED_FROM_MANIFEST_HASHES_KEY, None)
         content.update(published_fields)
-        manifest_content_hash = hash_dict_content(content=content)
-
-        temporary_path = None
-        try:
-            with tempfile.NamedTemporaryFile(
-                mode="w",
-                dir=target_file_dir,
-                prefix=f".{target_file_name}.",
-                suffix=".tmp",
-                delete=False,
-            ) as file_handle:
-                temporary_path = file_handle.name
-                json.dump(content, file_handle)
-                file_handle.flush()
-                os.fsync(file_handle.fileno())
-            if os.path.islink(config_path):
-                raise CorruptedModelPackageError(
-                    message="Refusing to replace model metadata through a symbolic link.",
-                    help_url="https://inference-models.roboflow.com/errors/model-loading/#corruptedmodelpackageerror",
-                )
-            os.replace(temporary_path, config_path)
-            temporary_path = None
-        finally:
-            if temporary_path is not None:
-                try:
-                    os.unlink(temporary_path)
-                except OSError:
-                    pass
+        manifest_content_hash = _replace_manifest(
+            config_path=config_path, content=content
+        )
         if created and on_file_created:
             on_file_created(config_path)
         return manifest_content_hash
+
+
+def _replace_manifest(config_path: str, content: dict) -> str:
+    manifest_content_hash = hash_dict_content(content=content)
+    target_file_dir, target_file_name = os.path.split(config_path)
+    target_file_dir = target_file_dir or "."
+    temporary_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            dir=target_file_dir,
+            prefix=f".{target_file_name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as file_handle:
+            temporary_path = file_handle.name
+            json.dump(content, file_handle)
+            file_handle.flush()
+            os.fsync(file_handle.fileno())
+        if os.path.islink(config_path):
+            raise CorruptedModelPackageError(
+                message="Refusing to replace model metadata through a symbolic link.",
+                help_url="https://inference-models.roboflow.com/errors/model-loading/#corruptedmodelpackageerror",
+            )
+        os.replace(temporary_path, config_path)
+        temporary_path = None
+    finally:
+        if temporary_path is not None:
+            try:
+                os.unlink(temporary_path)
+            except OSError:
+                pass
+
+    return manifest_content_hash
+
+
+def _refresh_published_manifest_fields(
+    config_path: str, fields: dict, file_lock_acquire_timeout: int
+) -> None:
+    target_file_dir, target_file_name = os.path.split(config_path)
+    lock_path = os.path.join(target_file_dir, f".{target_file_name}.lock")
+    if (
+        os.path.islink(target_file_dir)
+        or os.path.islink(config_path)
+        or os.path.islink(lock_path)
+    ):
+        raise CorruptedModelPackageError(
+            message="Refusing to write model metadata through a symbolic link.",
+            help_url="https://inference-models.roboflow.com/errors/model-loading/#corruptedmodelpackageerror",
+        )
+    with FileLock(lock_path, timeout=file_lock_acquire_timeout):
+        if os.path.islink(config_path):
+            raise CorruptedModelPackageError(
+                message="Refusing to write model metadata through a symbolic link.",
+                help_url="https://inference-models.roboflow.com/errors/model-loading/#corruptedmodelpackageerror",
+            )
+        content = read_json(path=config_path)
+        previous_hashes = _refreshed_from_manifest_hashes(content=content)
+        content[REFRESHED_FROM_MANIFEST_HASHES_KEY] = [
+            *previous_hashes,
+            hash_dict_content(content=content),
+        ]
+        content.update(fields)
+        _replace_manifest(config_path=config_path, content=content)
 
 
 def handle_dependencies_directories_creation(
