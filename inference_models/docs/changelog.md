@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+### Fixed
+
+- SmolVLM's `prompt()` keeps an explicitly empty prompt and uses its default
+  sentence only when the prompt is omitted.
+
+- YOLOv5 instance segmentation models on the ONNX backend run when the ONNX graph
+  has more than two outputs (exports that keep the raw detection-head outputs next
+  to the predictions and the mask prototypes). The first two outputs are used.
+  Before, every inference on such a model failed with
+  `ValueError: too many values to unpack (expected 2)`.
+
+- A cached package whose `recommended_parameters` changed in the provider's metadata
+  (for example after model evaluation) has its cached manifest updated on the next
+  online load that fetches the provider's metadata, instead of failing with
+  `CorruptedModelPackageError` until the cache is cleared. The package files are not
+  downloaded again. A model whose dependency's manifest was refreshed this way records
+  the dependency's new manifest identity; the refreshed manifest keeps the hashes it
+  was refreshed from (`refreshed_from_manifest_hashes`), and a dependency that changed
+  in any other way, including one materialized again under the same package id, is
+  still refused in caches this library maintains. A manifest published anew starts
+  without a refresh history. Other differences from the published manifest are still
+  refused, and the error names the changed fields.
+
+## `0.45.0`
+
 ### Added
 
 - The Hugging Face streaming video tracker accepts a single pixel-space XYXY `box` with optional labeled points for the same object, or an exclusive binary `mask` matching the frame.

@@ -10,6 +10,7 @@ HIDDEN_ON_ANY_HOSTED_FLAG = (
     "/infer/instance_segmentation",
     "/infer/semantic_segmentation",
     "/infer/classification",
+    "/infer/oriented_object_detection",
     "/infer/keypoints_detection",
 )
 EMBEDDINGS_PATH = "/infer/embeddings"

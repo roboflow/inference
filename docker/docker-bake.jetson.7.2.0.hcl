@@ -6,6 +6,10 @@ variable "JETSON_WHEELS_TAGS" {
   default = "roboflow/roboflow-inference-wheels-jetson-7.2.0:local"
 }
 
+variable "JETSON_TENSORRT_VERSION" {
+  default = "11.4.1.31-1+cuda13.4"
+}
+
 variable "JETSON_WHEELS_IMAGE" {
   # Keep the server coupled to the immutable Torch 2.13 wheel bundle.  Torch
   # 2.13 pins Triton 3.7.1, so the older torch213 bundle (which contains 3.6)
@@ -35,6 +39,7 @@ target "jetson-wheels-jp72" {
   context    = "."
   dockerfile = "docker/dockerfiles/Dockerfile.wheels.jetson.7.2.0"
   platforms  = ["linux/arm64"]
+  args       = { TENSORRT_VERSION = JETSON_TENSORRT_VERSION }
   tags       = split(",", JETSON_WHEELS_TAGS)
 }
 
@@ -81,9 +86,11 @@ target "jetson-server-jp72" {
   context    = "."
   dockerfile = "docker/dockerfiles/Dockerfile.onnx.jetson.7.2.0"
   contexts = {
-    jetson-media  = JETSON_MEDIA_IMAGE != "" ? "docker-image://${JETSON_MEDIA_IMAGE}" : "target:jetson-media-jp72"
-    jetson-wheels = "docker-image://${JETSON_WHEELS_IMAGE}"
+    jetson-media      = JETSON_MEDIA_IMAGE != "" ? "docker-image://${JETSON_MEDIA_IMAGE}" : "target:jetson-media-jp72"
+    jetson-wheels     = "docker-image://${JETSON_WHEELS_IMAGE}"
+    jetson-ort-wheels = "target:jetson-wheels-ort-jp72"
   }
   platforms = ["linux/arm64"]
+  args      = { TENSORRT_VERSION = JETSON_TENSORRT_VERSION }
   tags      = split(",", JETSON_SERVER_TAGS)
 }
