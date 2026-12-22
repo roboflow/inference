@@ -13,6 +13,13 @@
   Before, every inference on such a model failed with
   `ValueError: too many values to unpack (expected 2)`.
 
+- A cached package whose `recommended_parameters` changed in the provider's metadata
+  (for example after model evaluation) has its cached manifest updated on the next
+  online load that fetches the provider's metadata, instead of failing with
+  `CorruptedModelPackageError` until the cache is cleared. The package files are not
+  downloaded again. Other differences from the published manifest are still refused,
+  and the error names the changed fields.
+
 ## `0.45.0`
 
 ### Added

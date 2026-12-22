@@ -414,6 +414,16 @@ This error occurs when the model package structure or contents violate expected 
 
    - Prevents infinite recursion
 
+**Scenario 9: Cached package no longer matches the provider's metadata**
+
+   - The provider's metadata for an already cached package differs from the manifest published in the cache
+
+   - Changed recommended parameters are refreshed automatically in the cached manifest on the next online load that fetches the provider's metadata
+
+   - Any other change (artefacts, trust, backend, dependencies) is refused for a package with a current manifest, and the message lists the changed fields
+
+   - Deleting that package's cache directory lets the next load download the package again
+
 
 
 ### What To Check
