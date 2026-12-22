@@ -301,6 +301,12 @@ class DecisionModelBlockV1(WorkflowBlock):
         api_key = api_key.strip() if api_key else ""
         if not api_key:
             raise ValueError("Provide a provider key or a managed key reference.")
+        # HTTP clients quote a header value they cannot send, key included, in the error.
+        if not (api_key.isascii() and api_key.isprintable()):
+            raise ValueError(
+                "The provider key contains characters that are not allowed. "
+                "Check it for line breaks or other stray characters."
+            )
         if api_key.startswith("rf_key:") and not api_key.startswith(
             ("rf_key:account", "rf_key:user:")
         ):

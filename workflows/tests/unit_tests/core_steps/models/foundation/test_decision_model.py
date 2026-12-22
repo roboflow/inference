@@ -22,6 +22,7 @@ from roboflow_workflows.core_steps.models.foundation.decision_model._clips impor
 from roboflow_workflows.core_steps.models.foundation.decision_model.v1 import (
     BlockManifest,
 )
+from roboflow_workflows.errors import StepExecutionError
 from roboflow_workflows.execution_engine.core import ExecutionEngine
 
 from tests.unit_tests.prototypes.platform_client_double import RecordingPlatformClient
@@ -342,6 +343,60 @@ def test_gemini_direct_key_stays_out_of_url_and_payload(requests_mock):
     assert (
         "direct-test-key" not in upstream.last_request.text + upstream.last_request.url
     )
+
+
+@pytest.mark.parametrize("model", ["gpt-6-luna", GEMINI])
+@pytest.mark.parametrize("bad", ["\n", "\r", "\r\n", "\x00", "\x7f", "\u201c", "\xe9"])
+@patch(
+    "roboflow_workflows.core_steps.models.foundation.openai_decisions.v1._get_openai_client"
+)
+def test_malformed_key_is_rejected_without_being_quoted(
+    get_client, requests_mock, caplog, bad, model
+):
+    client = RecordingPlatformClient()
+    with _engine(
+        client,
+        step={
+            **STEP,
+            "model_version": model,
+            "api_key": f"secret-head{bad}secret-tail",
+        },
+    ) as engine, pytest.raises(StepExecutionError) as error:
+        engine.run(runtime_parameters={"image": [IMAGE]})
+
+    chain, raised = "", error.value
+    while raised is not None:
+        chain += f"{raised!s} {raised!r}"
+        raised = raised.__cause__ or raised.__context__
+    assert "The provider key contains characters" in chain
+    for part in ("secret-head", "secret-tail"):
+        assert part not in chain + caplog.text
+    assert not get_client.called
+    assert not requests_mock.called
+    assert not client.posts
+
+
+def test_whitespace_around_a_key_is_ignored(requests_mock):
+    upstream = requests_mock.post(
+        "https://generativelanguage.googleapis.com/v1beta/decisions",
+        json={"answers": {"result": {"type": "noul", "noul": 0.99}}},
+    )
+    client = RecordingPlatformClient(
+        post_response={"answers": {"result": {"type": "noul", "noul": 0.99}}}
+    )
+    for key in (" direct-test-key\r\n", "\trf_key:account\n"):
+        with _engine(
+            client, step={**STEP, "model_version": GEMINI, "api_key": key}
+        ) as engine:
+            assert engine.run(runtime_parameters={"image": [IMAGE]}) == [
+                {"decision": True, "error_status": False}
+            ]
+
+    assert upstream.call_count == 1
+    assert upstream.last_request.headers["x-goog-api-key"] == "direct-test-key"
+    assert [post["payload"]["google_api_key"] for post in client.posts] == [
+        "rf_key:account"
+    ]
 
 
 @pytest.mark.parametrize("partial,size", [("stalled", 16), (None, 15 * 1024 * 1024)])
