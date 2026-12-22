@@ -85,6 +85,87 @@ def test_text_display_validation_when_invalid_image_is_given() -> None:
         _ = BlockManifest.model_validate(data)
 
 
+@pytest.mark.parametrize("selector", ["$inputs.value", "$steps.some_step.value"])
+@pytest.mark.parametrize(
+    "field_name", ["font_scale", "font_thickness", "padding", "border_radius"]
+)
+def test_text_display_validation_when_bounded_field_is_linked_to_selector(
+    field_name: str, selector: str
+) -> None:
+    # given
+    data = {
+        "type": "roboflow_core/text_display@v1",
+        "name": "text_display1",
+        "image": "$inputs.image",
+        "text": "Hello World",
+        field_name: selector,
+    }
+
+    # when
+    result = BlockManifest.model_validate(data)
+
+    # then
+    assert getattr(result, field_name) == selector
+
+
+@pytest.mark.parametrize(
+    "field_name, valid_value",
+    [
+        ("font_scale", 0.1),
+        ("font_scale", 10.0),
+        ("font_thickness", 1),
+        ("font_thickness", 10),
+        ("padding", 0),
+        ("border_radius", 0),
+    ],
+)
+def test_text_display_validation_when_bounded_field_is_at_limit(
+    field_name: str, valid_value: float
+) -> None:
+    # given
+    data = {
+        "type": "roboflow_core/text_display@v1",
+        "name": "text_display1",
+        "image": "$inputs.image",
+        "text": "Hello World",
+        field_name: valid_value,
+    }
+
+    # when
+    result = BlockManifest.model_validate(data)
+
+    # then
+    assert getattr(result, field_name) == valid_value
+
+
+@pytest.mark.parametrize(
+    "field_name, invalid_value",
+    [
+        ("font_scale", 0.09),
+        ("font_scale", 10.1),
+        ("font_thickness", 0),
+        ("font_thickness", 11),
+        ("padding", -1),
+        ("border_radius", -1),
+    ],
+)
+def test_text_display_validation_when_bounded_field_is_out_of_range(
+    field_name: str, invalid_value: float
+) -> None:
+    # given
+    data = {
+        "type": "roboflow_core/text_display@v1",
+        "name": "text_display1",
+        "image": "$inputs.image",
+        "text": "Hello World",
+        field_name: invalid_value,
+    }
+
+    # when
+    with pytest.raises(ValidationError):
+        _ = BlockManifest.model_validate(data)
+
+
 def test_text_display_visualization_block_basic() -> None:
     # given
     block = TextDisplayVisualizationBlockV1()

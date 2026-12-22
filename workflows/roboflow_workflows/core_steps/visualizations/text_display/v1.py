@@ -1,5 +1,5 @@
 import re
-from typing import Any, Dict, List, Literal, Optional, Tuple, Type, Union
+from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple, Type, Union
 
 import cv2
 import numpy as np
@@ -217,27 +217,28 @@ class BlockManifest(WorkflowBlockManifest):
         examples=[1.0, 0.5, 0.0, "$inputs.bg_opacity"],
     )
 
-    font_scale: Union[float, Selector(kind=[FLOAT_KIND])] = Field(
+    # Limits go on the numeric type, not on the whole field. Otherwise pydantic
+    # compares a linked selector (a string) with a number and raises TypeError.
+    font_scale: Union[
+        Annotated[float, Field(ge=0.1, le=10.0)], Selector(kind=[FLOAT_KIND])
+    ] = Field(
         default=1.0,
         description="Scale factor for the font size.",
         examples=[1.0, 2.0, "$inputs.font_scale"],
-        ge=0.1,
-        le=10.0,
     )
 
-    font_thickness: Union[int, Selector(kind=[INTEGER_KIND])] = Field(
+    font_thickness: Union[
+        Annotated[int, Field(ge=1, le=10)], Selector(kind=[INTEGER_KIND])
+    ] = Field(
         default=2,
         description="Thickness of the text strokes.",
         examples=[1, 2, 3, "$inputs.font_thickness"],
-        ge=1,
-        le=10,
     )
 
-    padding: Union[int, Selector(kind=[INTEGER_KIND])] = Field(
+    padding: Union[Annotated[int, Field(ge=0)], Selector(kind=[INTEGER_KIND])] = Field(
         default=10,
         description="Padding around the text in pixels.",
         examples=[5, 10, 20, "$inputs.padding"],
-        ge=0,
     )
 
     text_align: Union[
@@ -249,11 +250,12 @@ class BlockManifest(WorkflowBlockManifest):
         examples=["left", "center", "right"],
     )
 
-    border_radius: Union[int, Selector(kind=[INTEGER_KIND])] = Field(
-        default=0,
-        description="Radius for rounded corners on the background rectangle.",
-        examples=[0, 5, 10, "$inputs.border_radius"],
-        ge=0,
+    border_radius: Union[Annotated[int, Field(ge=0)], Selector(kind=[INTEGER_KIND])] = (
+        Field(
+            default=0,
+            description="Radius for rounded corners on the background rectangle.",
+            examples=[0, 5, 10, "$inputs.border_radius"],
+        )
     )
 
     # Positioning options
