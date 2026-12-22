@@ -3,6 +3,7 @@ import requests
 
 from inference_sdk import InferenceHTTPClient
 from inference_sdk.http.errors import HTTPCallErrorError
+from tests.inference.fast_plate_ocr_fixture import render_plate
 from tests.inference.hosted_platform_tests.conftest import (
     IMAGE_URL,
     ROBOFLOW_API_KEY,
@@ -115,6 +116,30 @@ def test_infer_from_easy_ocr_model_when_valid_input_given(
         "parent_id",
         "resolved_model",
     }, "Expected all fields to be present in output"
+
+
+@pytest.mark.flaky(retries=4, delay=1)
+def test_fast_plate_ocr(
+    core_models_service_url: str,
+    auth_mode: str,
+) -> None:
+    client = InferenceHTTPClient(
+        api_url=core_models_service_url,
+        api_key=ROBOFLOW_API_KEY,
+    ).select_api_v0()
+    client = apply_auth_mode(client, auth_mode)
+
+    reads = client.fast_plate_ocr(
+        render_plate("AB123CD"), return_region=True, return_confidence=True
+    )
+
+    assert len(reads) == 1
+    read = reads[0]
+    assert read["result"] == "AB123CD"
+    assert read["region"]
+    assert 0 < read["region_prob"] <= 1
+    assert len(read["char_probs"]) == 10
+    assert all(0 <= score <= 1 for score in read["char_probs"])
 
 
 @pytest.mark.flaky(retries=4, delay=1)

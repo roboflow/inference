@@ -1356,6 +1356,120 @@ class InferenceHTTPClient:
         )
         return unwrap_single_element_list(sequence=responses)
 
+    @wrap_errors
+    def fast_plate_ocr(
+        self,
+        inference_input: Union[ImagesReference, List[ImagesReference]],
+        *,
+        model_id: str = "fast-plate-ocr/xs-v2-global",
+        return_region: bool = False,
+        return_confidence: bool = False,
+        remove_pad_char: bool = True,
+    ) -> List[dict]:
+        """Read one license plate per crop with FastPlateOCR.
+
+        Args:
+            inference_input: One cropped plate image or a list of crops.
+            model_id: ``fast-plate-ocr/xs-v2-global`` or ``fast-plate-ocr/s-v2-global``.
+            return_region: Include the predicted region.
+            return_confidence: Include scores for all character slots, including
+                padding, and the region score when requesting a region.
+            remove_pad_char: Strip padding characters from the plate text.
+
+        Returns:
+            One dictionary per crop in input order, even for a single image.
+            Each has ``result``, ``region``, ``region_prob`` and ``char_probs``.
+            Unrequested fields are ``None``.
+
+        Raises:
+            HTTPClientError: If the request fails or the server returns invalid reads.
+        """
+        encoded_inputs = load_static_inference_input(inference_input)
+        requests_data = self._prepare_fast_plate_ocr_requests(
+            encoded_inputs,
+            model_id=model_id,
+            return_region=return_region,
+            return_confidence=return_confidence,
+            remove_pad_char=remove_pad_char,
+        )
+        responses = [
+            response.json()
+            for response in self._execute_infer_from_api_request(requests_data)
+        ]
+        reads = _unpack_fast_plate_ocr_responses(requests_data, responses)
+        return reads
+
+    @wrap_errors_async
+    async def fast_plate_ocr_async(
+        self,
+        inference_input: Union[ImagesReference, List[ImagesReference]],
+        *,
+        model_id: str = "fast-plate-ocr/xs-v2-global",
+        return_region: bool = False,
+        return_confidence: bool = False,
+        remove_pad_char: bool = True,
+    ) -> List[dict]:
+        """Read one license plate per crop asynchronously with FastPlateOCR.
+
+        Args:
+            inference_input: One cropped plate image or a list of crops.
+            model_id: ``fast-plate-ocr/xs-v2-global`` or ``fast-plate-ocr/s-v2-global``.
+            return_region: Include the predicted region.
+            return_confidence: Include scores for all character slots, including
+                padding, and the region score when requesting a region.
+            remove_pad_char: Strip padding characters from the plate text.
+
+        Returns:
+            One dictionary per crop in input order, even for a single image.
+            Each has ``result``, ``region``, ``region_prob`` and ``char_probs``.
+            Unrequested fields are ``None``.
+
+        Raises:
+            HTTPClientError: If the request fails or the server returns invalid reads.
+        """
+        encoded_inputs = await load_static_inference_input_async(inference_input)
+        requests_data = self._prepare_fast_plate_ocr_requests(
+            encoded_inputs,
+            model_id=model_id,
+            return_region=return_region,
+            return_confidence=return_confidence,
+            remove_pad_char=remove_pad_char,
+        )
+        responses = await execute_requests_packages_async(
+            requests_data=requests_data,
+            request_method=RequestMethod.POST,
+            max_concurrent_requests=self.__inference_configuration.max_concurrent_requests,
+        )
+        reads = _unpack_fast_plate_ocr_responses(requests_data, responses)
+        return reads
+
+    def _prepare_fast_plate_ocr_requests(
+        self,
+        encoded_inputs: List[Tuple[str, Optional[float]]],
+        *,
+        model_id: str,
+        return_region: bool,
+        return_confidence: bool,
+        remove_pad_char: bool,
+    ) -> List[RequestData]:
+        payload = self.__initialise_payload()
+        payload.update(
+            model_id=model_id,
+            return_region=return_region,
+            return_confidence=return_confidence,
+            remove_pad_char=remove_pad_char,
+        )
+        requests_data = prepare_requests_data(
+            url=self.__wrap_url_with_api_key(f"{self.__api_url}/ocr/fast-plate-ocr"),
+            encoded_inference_inputs=encoded_inputs,
+            headers=self.__headers_with_auth(DEFAULT_HEADERS),
+            parameters=None,
+            payload=payload,
+            max_batch_size=self.__inference_configuration.max_batch_size,
+            image_placement=ImagePlacement.JSON,
+        )
+        return requests_data
+
     def detect_gazes(
         self,
         inference_input: Union[ImagesReference, List[ImagesReference]],
@@ -3560,6 +3674,26 @@ class InferenceHTTPClient:
     def __ensure_v1_client_mode(self) -> None:
         if self.__client_mode is not HTTPClientMode.V1:
             raise WrongClientModeError("Use client mode `v1` to run this operation.")
+
+
+def _unpack_fast_plate_ocr_responses(
+    requests_data: List[RequestData], responses: list
+) -> List[dict]:
+    reads = []
+    for request, batch in zip(requests_data, responses, strict=True):
+        if (
+            not isinstance(batch, list)
+            or len(batch) != request.request_elements
+            or not all(
+                isinstance(read, dict) and isinstance(read.get("result"), str)
+                for read in batch
+            )
+        ):
+            raise HTTPClientError("FastPlateOCR expected one read per crop.")
+
+        reads.extend(batch)
+
+    return reads
 
 
 def _resolve_video_payload(video_reference: VideoReference) -> Tuple[str, str]:
