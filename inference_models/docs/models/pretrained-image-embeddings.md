@@ -33,7 +33,7 @@ A package holds the graph and `preprocessor_config.json` of a pinned revision of
 | `onnx` | `onnx-cpu`, `onnx-cu118`, `onnx-cu12`, `onnx-jp6-cu126` |
 
 !!! note "DINOv3 and onnxruntime 1.23 or newer"
-    The DINOv3 graph uses ONNX opset 20. `AutoModel` matches registry packages to the installed onnxruntime with an opset table that stops at 1.22, so it loads `dinov3/vits16` from the registry only with onnxruntime 1.17 to 1.22. Loading a package from a local directory skips that check. On macOS with onnxruntime 1.27, the CoreML execution provider cannot load the graph's external weights (`model.onnx_data`); pass `onnx_execution_providers=["CPUExecutionProvider"]`.
+    The DINOv3 graph uses ONNX opset 20. `AutoModel` matches registry packages to the installed onnxruntime with an opset table that stops at 1.22. In `inference-models` 0.45.0 it loads `dinov3/vits16` from the registry only with onnxruntime 1.17 to 1.22. Later releases also load it with onnxruntime newer than 1.22. Loading a package from a local directory skips that check. On macOS with onnxruntime 1.27, the CoreML execution provider cannot load the graph's external weights (`model.onnx_data`); pass `onnx_execution_providers=["CPUExecutionProvider"]`.
 
 ## Package Layout
 
