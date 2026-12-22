@@ -95,7 +95,7 @@ GEMINI_API_URL = "https://generativelanguage.googleapis.com/v1beta"
 
 GEMINI_PROXY_ENDPOINT = "apiproxy/gemini"
 
-REQUEST_TIMEOUT_S = 120
+REQUEST_TIMEOUT_S = 300
 
 DETECTION_TASK = "object-detection"
 
@@ -129,6 +129,7 @@ _GEMINI_4_LEVELS = ("low", "medium", "high", "xhigh", "max")
 _NO_MINIMAL = ("low", "medium", "high")
 
 GEMINI_MODELS: Dict[str, GeminiModel] = {
+    "gemini-helium": GeminiModel("Gemini 4 Helium", _GEMINI_4_LEVELS, False),
     "gemini-4-hydrogen": GeminiModel("Gemini 4 Hydrogen", _GEMINI_4_LEVELS, False),
     "gemini-4-carbon": GeminiModel("Gemini 4 Carbon", _GEMINI_4_LEVELS, False),
     "gemini-4-neon": GeminiModel("Gemini 4 Neon", _GEMINI_4_LEVELS, False),

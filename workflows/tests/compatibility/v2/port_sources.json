@@ -221,7 +221,7 @@
     "roboflow_workflows/core_steps/models/foundation/glm_ocr/v1.py": "6cff753f8ccaed4bbf4fc20b7d4fcb042ff408c73dfbb924e1c327a0a54b1396"
   },
   "roboflow_core/google_gemini@v6": {
-    "roboflow_workflows/core_steps/models/foundation/google_gemini/v6.py": "612db00ae7ce6d8eba37f0d3bf3e2db9ac526d7bd72d9462d06e915fd22a4dcc"
+    "roboflow_workflows/core_steps/models/foundation/google_gemini/v6.py": "7e2edfbbe81fbcbcbda533cd55740ac18403e53f736af0544b873be264b5cdd5"
   },
   "roboflow_core/google_gemma@v4": {
     "roboflow_workflows/core_steps/models/foundation/google_gemma/v4.py": "9b92214a7e84a2add273871eada45d826f46485b9d80e7b8e7dd7bd045018329"
@@ -467,16 +467,16 @@
     "roboflow_workflows/core_steps/models/foundation/segment_anything3_interactive/v1_tensor.py": "09f641e89c43c8897c553c2b00f1c11e36cdffe5dda149b381ff92cc322a6370"
   },
   "roboflow_core/sam3_video@v1": {
-    "roboflow_workflows/core_steps/models/foundation/segment_anything3_video/v1.py": "7fd20620612df26c66d5854e7df516ac8047a67625f39dbba812aea43810068a",
-    "roboflow_workflows/core_steps/models/foundation/segment_anything3_video/v1_tensor.py": "eb8c7e11c3c65ab7200884ad69ff0ab6b12b84cdc44962e88678cf7d178a5bac"
+    "roboflow_workflows/core_steps/models/foundation/segment_anything3_video/v1.py": "939eea20b11ad0ff3021c219b0c2d29b3f0901b4d3209b9eb5fb44d1ce0fc172",
+    "roboflow_workflows/core_steps/models/foundation/segment_anything3_video/v1_tensor.py": "14115a804440f104ff954b4e6f340d7ef86139101fdccda4500086e9b693b5d9"
   },
   "roboflow_core/segment_anything@v1": {
     "roboflow_workflows/core_steps/models/foundation/segment_anything2/v1.py": "a47b284b879eb48c1ebb0ef45bc96e913d81f324865d08afc83c278bfc24e7ae",
     "roboflow_workflows/core_steps/models/foundation/segment_anything2/v1_tensor.py": "5d1567fcfd8ce50d3f5f344ef1b256d0e53847d09d52d4598336f0a80b6515f8"
   },
   "roboflow_core/segment_anything_2_video@v1": {
-    "roboflow_workflows/core_steps/models/foundation/segment_anything2_video/v1.py": "bdc402a143c946c908ddd41abca7588a1fc8a8468db046026e5cb81580250497",
-    "roboflow_workflows/core_steps/models/foundation/segment_anything2_video/v1_tensor.py": "245ee5d33075addbdebe7a5f3d369e9fa829ccce9d623f482fb419557010bb5b"
+    "roboflow_workflows/core_steps/models/foundation/segment_anything2_video/v1.py": "642af65922cbc0f9d18359d662c3bb09016689236178216353eeca8948e57e15",
+    "roboflow_workflows/core_steps/models/foundation/segment_anything2_video/v1_tensor.py": "da33844c17bb09195edad80e85c6c6715c91ccf2be93f8369b4f90cbfb443c62"
   },
   "roboflow_core/sift@v1": {
     "roboflow_workflows/core_steps/classical_cv/sift/v1.py": "ffa05a8400c7f5616e8e2caa9780c3049d4aa4370b6b4c17e3f2959b19a18341"

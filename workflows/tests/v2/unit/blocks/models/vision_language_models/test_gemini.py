@@ -582,8 +582,13 @@ def test_answers_keep_image_order_within_the_concurrency_limit() -> None:
 
 
 def test_model_table_matches_v1() -> None:
-    for suffix in ("hydrogen", "carbon", "neon"):
-        model = GEMINI_MODELS[f"gemini-4-{suffix}"]
+    for model_id in (
+        "gemini-helium",
+        "gemini-4-hydrogen",
+        "gemini-4-carbon",
+        "gemini-4-neon",
+    ):
+        model = GEMINI_MODELS[model_id]
         assert model.thinking_levels == ("low", "medium", "high", "xhigh", "max")
         assert not model.native_code_execution
     assert GEMINI_MODELS["gemini-4-argon"].thinking_levels == ("low", "high")
@@ -594,7 +599,7 @@ def test_model_table_matches_v1() -> None:
         "high",
     )
     assert not GEMINI_MODELS["gemini-2.5-flash-lite"].native_code_execution
-    assert len(GEMINI_MODELS) == 15
+    assert len(GEMINI_MODELS) == 16
 
 
 @pytest.mark.parametrize("host_key", [None, "", Secret("", name="empty-host")])

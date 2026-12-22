@@ -169,3 +169,11 @@ still use the host environment.
 SAM3 interactive accepts points on the outer image boundary. Video prompts
 must fall within the pixel grid. To use one set of prompts for both, require
 `0 <= x < width` and `0 <= y < height`.
+
+## Migrating SAM video workflows
+
+The V1 SAM2 and SAM3 video blocks gained an `output_format` selector for
+serialized masks. V2 returns native predictions and does not accept this
+selector. V1 SAM3 visual workflows that use the new single `box` or `mask`
+inputs need adaptation before running in V2. The V2 visual inputs remain
+`points` and `boxes`.

@@ -16,6 +16,8 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+- **V2 Gemini** — Add `gemini-helium` to the existing v6 block and use a 300-second timeout for direct Google requests. Managed requests keep their existing timeout.
+
 - **V2 query diagnostics** — Explain how to map clip-local segments through `sampled_frames` when a V1 query requires the cumulative timeline used by `ActionRecognitionPropertyExtract`.
 
 - **V2 Dynamic Crop** — Validate predictions once per batch and use aligned row views to avoid repeated metadata scans and full-frame mask copies per crop.
@@ -184,6 +186,67 @@ for contributor and maintainer responsibilities.
 - **V2 tensor-native media** — The opt-in V2 catalogue accepts tensor-backed images and all eleven native prediction/tensor kinds. Crop and resize operations preserve image identity and spatial transforms through nested workflows; prediction outputs can retain own coordinates or restore workflow-root coordinates with anisotropic scaling. Faithful serialization preserves native dtype, shape and provenance, including empty values; wildcard outputs handle native carriers, and the legacy `numpy_array` label accepts tensor-native depth values. Composite mosaics retain source-tile provenance and reject ambiguous restoration to contributing roots. V2 image block authors use `ImageData.tensor_image` and explicit pixel export at visualization boundaries; existing RGB NumPy workflow inputs remain accepted. Existing V1 behavior, defaults and dependencies are unchanged.
 
 - **Opt-in Workflows V2 sequential engine** — Add class-owned block parameters and configuration selectors, pure compilation, persistent execution sessions, nested workflows, indexed batching and conditional execution. Selected values retain identity and are checked against kinds, shared field constraints and custom validators; literal normalization happens during compilation. Nested input boundaries retain kind checks and codecs; whole-child gates also govern forwarded outputs and their consumers. Configured outputs retain their declared kind validators and codecs. Resources support scoped factories, including constructor defaults. Dynamic blocks support session-shared state (explicitly shareable across sessions), execution context and input/output representation policies; `tensor_native` requires a capable policy. V2 has its own catalogue and structural/workload introspection. Development examples compare sequential V1/V2 behavior and exercise CPU image workflows. Select it through `roboflow_workflows.v2.engine`; existing V1 defaults, discovery and execution remain unchanged. The earlier V2 draft's detached registry and `inputs`/`config` syntax are replaced by class-owned parameters and flat steps.
+
+### Added
+
+- `roboflow_core/decision_model@v1` answers a yes/no, multiple-choice or scoring question with GPT-6 Luna or Gemini Decision 2. A threshold turns the probability of yes into a boolean for Continue If and Expression. Gemini Decision 2 can also evaluate the preceding video from a Video Clip Recorder anchor.
+
+### Fixed
+
+- A clip whose window already ended when it is requested no longer waits for another frame if the frame after the window was skipped, either because the encoder's queue was full or because `clip_fps` left it out. The recorder closes the window once the frames queued before it are encoded. Decision Model asks for such a clip while the stream waits for its answer, so that frame could not arrive: the clip timed out after 5 seconds and the block returned no answer.
+- Google Gemini blocks (`roboflow_core/google_gemini@v4` to `@v8`) now wait up to 300 s, not 120 s, for an answer
+  when the step uses your own Google API key, so long generations no longer fail with a read timeout. Steps on the
+  Roboflow managed key are unchanged.
+- Gemini 4 Helium in the Google Gemini blocks (`roboflow_core/google_gemini@v6`, `@v7` and `@v8`) now uses `gemini-helium`, the id Google serves. `0.8.2` sent `gemini-4-helium`, so every run of that model failed with a 400. Workflows that select `gemini-4-helium` must select `gemini-helium`.
+
+## `0.8.2`
+
+Bundled execution engine: `1.21.0`.
+
+### Added
+
+- Add Gemini 4 Helium (`gemini-4-helium`) to the Google Gemini blocks (`roboflow_core/google_gemini@v6`, `@v7` and `@v8`) with `low`, `medium`, `high`, `xhigh` and `max` thinking levels and instance segmentation.
+
+## `0.8.1`
+
+Bundled execution engine: `1.21.0`.
+
+### Removed
+
+- Withdrew Action Recognition Model v3 (`roboflow_core/roboflow_action_recognition_model@v3`) and the `ActionRecognitionPredictionsPropertyExtract` and `ActionRecognitionPredictionsToDictionaries` query operations, which `0.8.0` shipped, because a stream reset could report an interrupted action on new footage. Existing v1 and v2 workflows keep their behavior.
+
+## `0.8.0`
+
+Bundled execution engine: `1.21.0`.
+
+### Added
+
+- Add Qwen4-35B-A3B via FP8-only OpenRouter routing to the Qwen VLM block (`roboflow_core/qwen_vlm@v5`) with `none`, `low`, `high` and `xhigh` reasoning levels.
+- SAM2 and SAM3 Video Tracker blocks accept `output_format="rle"` to preserve holes and disconnected regions in serialized masks. The default `"polygons"` emits the largest contour. Both formats connect to blocks that accept instance segmentation predictions.
+- SAM3 Video Tracker (`roboflow_core/sam3_video@v1`) can start visual tracking from a single XYXY pixel box or a COCO RLE mask in the workflow JSON or a workflow parameter. Labeled points can refine the single box. Both literal and parameter-supplied single-object seeds require `first_frame`. A box must overlap the frame by at least one pixel on each axis. A mask must match the frame size, include foreground pixels and be used on its own. For each video, the block checks the seed against the frame that consumes it before it loads weights; a bad seed is a runtime input error (HTTP 400). When a restarted stream rejects the seed or fails to prompt, the block drops that video's previous session, so later frames prompt again instead of tracking from the previous stream. These inputs require the corresponding `inference-models` update (`0.44.0` and earlier lack both arguments).
+
+### Fixed
+
+- The default in-memory workflows cache now sweeps expired entries periodically on writes, so entries that are never read again no longer accumulate.
+- Muse Ember 1.1 in the Meta VLM block (`roboflow_core/meta_vlm@v4`) now calls `meta/muse-ember-1.1`. OpenRouter withdrew the `meta/muse-ember-1.1:free` endpoint on 2026-12-16, so every run of that model failed with a 404, or was refused by the Roboflow managed proxy. The model is now billed at OpenRouter's paid rate.
+
+## `0.7.0`
+
+Bundled execution engine: `1.21.0`.
+
+### Added
+
+- Add GPT-6.3 Astra to the OpenAI block (`roboflow_core/open_ai@v9`).
+
+### Execution engine
+
+- `ExecutionEngine.init` has a new parameter, `run_single_step_waves_inline` (default `False`). With `True` and a host-provided `executor`, a wave of one step runs on the thread that calls `run()` instead of being submitted to the executor. The engine submits every step to the host's executor and waits for it, also when the wave holds a single step, so a linear workflow pays two thread hand-offs per step; the parameter removes them. It is for a host that runs one workflow run at a time on a pool of its own, such as a video stream pipeline. With the default nothing changes: every step of every wave goes through the host's executor, whose size keeps bounding how many steps run at once across concurrent runs. A host that shares its executor between concurrent runs to bound them, such as an HTTP server, should leave the parameter off. With the parameter on, results, step errors and `contextvars` propagation are the same as through the executor: the step still runs inside its own copy of the caller's context. What differs is the thread: a block in a one-step wave runs on the thread that called `run()`, so raw `threading.local` state it sets lands there, `ExecutionObserver.step_scope()` is entered there, the profiler records the same events, but the `step_execution` event of that step and the events recorded inside it carry the calling thread's id (`tid`) instead of a pool worker's, and the executor does not bound how many one-step waves run at once across concurrent runs. Waves of two or more steps, and runs without a host executor (the engine's own per-run pool), are dispatched as before, with or without the parameter.
+- The order in which a compiled workflow's steps run is established once and reused by every run. Each run used to copy the execution graph and derive the order again. The order depends only on the compiled graph, which does not change between runs; what each run owns (its position in the order, step outputs, branch masks) is still created per run. Results are unchanged. A host that modifies a compiled workflow's `execution_graph` in place between runs is not supported: the order established on the first run is kept.
+
+### Changed
+
+- `WorkflowImageData.numpy_image` is much faster for an image held as a tensor with more than one channel, which is what every block that reads pixels pays once per frame when `ENABLE_TENSOR_DATA_REPRESENTATION` is on. The tensor is now copied to host memory as it is and OpenCV interleaves the colour planes; before, numpy reversed the channels three bytes at a time. In a local measurement with a CPU tensor, a 1920x1920 frame converts in 0.2 ms instead of 7.3 ms. The returned array holds the same bytes as before and is still contiguous, writeable and independent of the tensor. Single-channel images already took a fast path and are unchanged.
+- Visualization blocks with a colour palette (Bounding Box, Label, Mask, Dot and the other blocks built on `ColorableVisualizationBlock`) resolve the palette once per `(color_palette, palette_size, custom_colors)` and keep it; the 64 most recently used combinations are kept. supervision builds `sv.ColorPalette.DEFAULT`, `ROBOFLOW` and `LEGACY` from hex strings on every access, the blocks read the attribute twice, and the tensor-native Bounding Box and Label blocks asked for the palette on every frame. The colours are unchanged. `getPalette` still returns a new palette object on every call, with its own list of colours; the `sv.Color` objects in that list are now shared between calls, so a caller must not modify one in place.
 
 ## `0.6.0`
 

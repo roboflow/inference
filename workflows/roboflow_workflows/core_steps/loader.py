@@ -580,6 +580,9 @@ else:
         Florence2BlockV2,
     )
 
+from roboflow_workflows.core_steps.models.foundation.decision_model.v1 import (
+    DecisionModelBlockV1,
+)
 from roboflow_workflows.core_steps.models.foundation.fast_plate_ocr.v1 import (
     FastPlateOCRBlockV1,
 )
@@ -1997,6 +2000,7 @@ def _registered_blocks() -> List[Type[WorkflowBlock]]:
         ContrastEqualizationBlockV1,
         CornerVisualizationBlockV1,
         CropVisualizationBlockV1,
+        DecisionModelBlockV1,
         DetectionsConsensusBlockV1,
         DetectionsDifferenceBlockV1,
         DetectionsStitchBlockV1,

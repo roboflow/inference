@@ -1,6 +1,6 @@
 import threading
 from collections import OrderedDict
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from itertools import product
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -978,6 +978,38 @@ def test_mixed_size_uint8_batch_matches_each_image_alone_on_cpu(
             assert mixed.metadata[index] == expected_metadata[0]
 
 
+def test_uint8_output_is_allocated_with_the_preprocessing_stream_selected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runtime = _runtime_executing_on_cpu(monkeypatch)
+    stream = object()
+    selected_streams = [None]
+    output_streams = []
+    allocate = torch.empty
+
+    @contextmanager
+    def select_stream(selected):
+        selected_streams.append(selected)
+        yield
+        selected_streams.pop()
+
+    def allocate_and_record_stream(size, *args, **kwargs):
+        if tuple(size) == (1, 3, 64, 64):
+            output_streams.append(selected_streams[-1])
+        buffer = allocate(size, *args, **kwargs)
+
+        return buffer
+
+    monkeypatch.setattr(torch.cuda, "stream", select_stream)
+    monkeypatch.setattr(torch, "empty", allocate_and_record_stream)
+
+    _preprocess_on_cpu(
+        np.zeros((48, 80, 3), dtype=np.uint8), runtime=runtime, stream=stream
+    )
+
+    assert output_streams == [stream]
+
+
 def test_mixed_size_float_batch_with_channel_swap_matches_each_image_alone_on_cpu(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1063,6 +1095,30 @@ def test_mixed_source_dimensions_match_each_image_preprocessed_alone(
             (item.original_size.height, item.original_size.width)
             for item in mixed.metadata
         ] == shapes
+
+
+@pytest.mark.gpu_only
+@pytest.mark.trt_extras
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
+def test_uint8_output_does_not_reuse_memory_freed_on_the_caller_stream() -> None:
+    device = torch.device("cuda")
+    runtime = UniversalFastPreprocessRuntime(device=device)
+    torch.cuda.empty_cache()
+    freed = torch.empty((1, 3, 64, 64), dtype=torch.float32, device=device)
+    freed_address = freed.data_ptr()
+    del freed
+
+    result = runtime.preprocess(
+        images=np.zeros((48, 80, 3), dtype=np.uint8),
+        input_color_format=ColorMode.BGR,
+        image_pre_processing=ImagePreProcessing(),
+        network_input=_network_input(),
+        pre_processing_overrides=None,
+        stream=torch.cuda.Stream(device=device),
+    )
+    result.ready_event.synchronize()
+
+    assert result.tensor.data_ptr() != freed_address
 
 
 @pytest.mark.gpu_only

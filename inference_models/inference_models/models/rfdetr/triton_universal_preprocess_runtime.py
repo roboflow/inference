@@ -390,11 +390,13 @@ class UniversalFastPreprocessRuntime:
                     self._normalization_luts[key] = lut
                 normalization_options["normalization_lut"] = lut
 
-            output = torch.empty(
-                (len(batch.items), 3, target_h, target_w),
-                dtype=torch.float32,
-                device=self._device,
-            )
+            # Memory freed on the caller's stream may still be in use there.
+            with torch.cuda.stream(stream):
+                output = torch.empty(
+                    (len(batch.items), 3, target_h, target_w),
+                    dtype=torch.float32,
+                    device=self._device,
+                )
             try:
                 for index, (item, shape) in enumerate(zip(batch.items, batch.shapes)):
                     state = states[shape]

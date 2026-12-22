@@ -1,6 +1,7 @@
 import copy
 import dataclasses
-from typing import Any
+from functools import lru_cache
+from typing import Any, List, Optional, Tuple
 
 import numpy as np
 import pycocotools.mask as mask_utils
@@ -136,6 +137,129 @@ def wrap_color_palette(palette: sv.ColorPalette) -> NegativeSafeColorPalette:
     if isinstance(palette, NegativeSafeColorPalette):
         return palette
     return NegativeSafeColorPalette(colors=list(palette.colors))
+
+
+# Palettes with a Matplotlib colormap name that is capitalized, not lower-cased.
+_CAPITALIZED_MATPLOTLIB_PALETTES = frozenset(
+    {
+        "Greys_R",
+        "Purples_R",
+        "Blues_R",
+        "Greens_R",
+        "Oranges_R",
+        "Reds_R",
+        "Wistia",
+        "Pastel1",
+        "Pastel2",
+        "Paired",
+        "Accent",
+        "Dark2",
+        "Set1",
+        "Set2",
+        "Set3",
+    }
+)
+
+_NOT_A_SUPERVISION_PALETTE = object()
+
+# Custom colors are workflow input, so the number of distinct palettes a
+# process may be asked for is not bounded. The number it keeps is.
+COLOR_PALETTE_CACHE_SIZE = 64
+
+
+def resolve_color_palette(
+    color_palette: str,
+    palette_size: Any,
+    custom_colors: Any,
+) -> NegativeSafeColorPalette:
+    """Build the palette a colorable visualization block draws with.
+
+    Args:
+        color_palette: ``"CUSTOM"``, the name of a supervision palette
+            (``"DEFAULT"``, ``"ROBOFLOW"``, ``"LEGACY"``) or
+            ``"Matplotlib <colormap>"``.
+        palette_size: Number of colors, used for Matplotlib palettes only.
+        custom_colors: Colors of a ``"CUSTOM"`` palette, in any format
+            ``str_to_color`` accepts.
+
+    Returns:
+        The palette, wrapped so negative ids are painted gray.
+    """
+    if color_palette == "CUSTOM":
+        palette = sv.ColorPalette(
+            colors=[str_to_color(color) for color in custom_colors]
+        )
+    else:
+        # read the attribute once: supervision builds its named palettes anew
+        # on every access, so ``hasattr`` followed by ``getattr`` builds two
+        palette = getattr(sv.ColorPalette, color_palette, _NOT_A_SUPERVISION_PALETTE)
+
+        if palette is _NOT_A_SUPERVISION_PALETTE:
+            palette_name = color_palette.replace("Matplotlib ", "")
+
+            if palette_name in _CAPITALIZED_MATPLOTLIB_PALETTES:
+                palette_name = palette_name.capitalize()
+            else:
+                palette_name = palette_name.lower()
+
+            palette = sv.ColorPalette.from_matplotlib(palette_name, int(palette_size))
+    wrapped_palette = wrap_color_palette(palette)
+
+    return wrapped_palette
+
+
+@lru_cache(maxsize=COLOR_PALETTE_CACHE_SIZE)
+def _resolved_palette_colors(
+    color_palette: str,
+    palette_size: Any,
+    custom_colors: Optional[Tuple[Any, ...]],
+) -> Tuple[sv.Color, ...]:
+    palette = resolve_color_palette(color_palette, palette_size, custom_colors)
+
+    return tuple(palette.colors)
+
+
+def get_color_palette(
+    color_palette: str,
+    palette_size: Any,
+    custom_colors: Any,
+) -> NegativeSafeColorPalette:
+    """Return the palette for these settings, resolving it only the first time.
+
+    Supervision builds ``sv.ColorPalette.DEFAULT`` (and ``ROBOFLOW``, ``LEGACY``)
+    from hex strings on every access, and blocks ask for their palette on every
+    frame. The resolved colors are kept per
+    ``(color_palette, palette_size, custom_colors)``, for the most recently used
+    ``COLOR_PALETTE_CACHE_SIZE`` combinations. Failed resolutions are not kept.
+
+    Every call returns a new palette object with its own list of colors, so a
+    caller that edits the palette it got does not change what later calls
+    return. The ``sv.Color`` objects in it are shared: treat them as read-only.
+
+    Args:
+        color_palette: See ``resolve_color_palette``.
+        palette_size: See ``resolve_color_palette``.
+        custom_colors: See ``resolve_color_palette``.
+
+    Returns:
+        The same palette ``resolve_color_palette`` returns for these arguments.
+    """
+    try:
+        key = (
+            color_palette,
+            palette_size,
+            tuple(custom_colors) if custom_colors is not None else None,
+        )
+        hash(key)
+    except TypeError:
+        # arguments that cannot be a cache key: resolve them as before
+        palette = resolve_color_palette(color_palette, palette_size, custom_colors)
+
+        return palette
+
+    colors: List[sv.Color] = list(_resolved_palette_colors(*key))
+
+    return NegativeSafeColorPalette(colors=colors)
 
 
 def str_to_color(color: str) -> sv.Color:

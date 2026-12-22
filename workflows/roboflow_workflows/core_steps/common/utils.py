@@ -20,6 +20,7 @@ from typing import (
 import cv2
 import numpy as np
 import supervision as sv
+from pycocotools import mask as mask_utils
 from roboflow_workflows.core_steps.common.keypoints import (
     KEYPOINT_PADDING_CLASS_NAME,
     validate_keypoints_padding,
@@ -567,7 +568,7 @@ def sv_detections_to_root_coordinates(
             # predictions (`mask=None`) pass through untouched, as in
             # `scale_sv_detections`.
             detections_copy.data[RLE_MASK_KEY_IN_SV_DETECTIONS] = (
-                _dense_masks_to_coco_rle(masks=detections_copy.mask)
+                dense_masks_to_coco_rle(masks=detections_copy.mask)
             )
     new_root_metadata = ImageParentMetadata(
         parent_id=root_parent_id,
@@ -652,16 +653,17 @@ def _resize_compact_masks(
     return result
 
 
-def _dense_masks_to_coco_rle(
+def dense_masks_to_coco_rle(
     masks: Union[np.ndarray, sv.CompactMask],
 ) -> np.ndarray:
-    """Encode each ``(H, W)`` mask as COCO RLE with string counts, empty masks
-    included, so the result stays aligned with the detections."""
-    # pycocotools is not a base dependency - it ships with the extras that
-    # produce RLE predictions - so keep the import deferred and only reach it
-    # when RLE masks are actually involved.
-    from pycocotools import mask as mask_utils
+    """Encode binary instance masks as JSON-compatible COCO RLE.
 
+    Args:
+        masks: Binary masks in detection order.
+
+    Returns:
+        One RLE dictionary per detection, including empty masks.
+    """
     rle_masks = []
     for mask in masks:
         rle_mask = mask_utils.encode(np.asfortranarray(mask.astype(np.uint8)))
@@ -828,7 +830,7 @@ def scale_sv_detections(
                 # arithmetically. Re-encode every resized mask, including valid
                 # all-zero masks, to preserve detection-to-RLE alignment.
                 detections_copy.data[RLE_MASK_KEY_IN_SV_DETECTIONS] = (
-                    _dense_masks_to_coco_rle(masks=resized_masks)
+                    dense_masks_to_coco_rle(masks=resized_masks)
                 )
 
     if POLYGON_KEY_IN_SV_DETECTIONS in detections_copy.data:
@@ -1030,7 +1032,3 @@ def compute_anthropic_upload_dimensions(
         else:
             high = mid
     return (low, max(round(low / aspect_ratio), 1))
-
-
-# Shared with the V2 wire adapter. Preserve the V1 helper name for existing callers.
-dense_masks_to_coco_rle = _dense_masks_to_coco_rle

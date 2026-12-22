@@ -21,6 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, contextmanager
 from functools import partial
 from typing import Any
+from urllib.parse import parse_qsl
 
 from inference_server.legacy_env import apply_legacy_env
 
@@ -77,7 +78,6 @@ from inference_server.telemetry import (  # noqa: E402
     shutdown_telemetry,
 )
 from inference_server.usage.collector import UsageCollector  # noqa: E402
-from inference_server.usage.delivery import guarded  # noqa: E402
 
 setup_memory_logging()
 
@@ -386,7 +386,6 @@ async def _lifespan(app: FastAPI):
         usage_collector = getattr(app.state, "usage_collector", None)
         app.state.usage_collector = None
         if usage_collector is not None:
-            await asyncio.to_thread(guarded, usage_collector.flush)
             await asyncio.to_thread(usage_collector.stop)
         if stream_manager_watch is not None:
             stream_manager_watch.cancel()
@@ -478,6 +477,16 @@ _CONTROL_PLANE_ROUTES = frozenset(
 )
 
 
+def _query_api_key_differs(scope, token: str) -> bool:
+    query = scope.get("query_string", b"").decode("latin-1")
+    differs = any(
+        name == "api_key" and value != token
+        for name, value in parse_qsl(query, keep_blank_values=True)
+    )
+
+    return differs
+
+
 def _route_path(scope) -> str:
     path = scope.get("path", "")
     root_path = scope.get("root_path", "")
@@ -543,6 +552,15 @@ class _AuthMiddleware:
             response = Response(
                 status_code=401,
                 content=b"Authorization: Bearer <api_key> header required",
+            )
+            await response(scope, receive, send)
+            return
+
+        if _query_api_key_differs(scope, token):
+            response = Response(
+                status_code=400,
+                content=b"api_key query parameter differs from the "
+                b"Authorization Bearer token",
             )
             await response(scope, receive, send)
             return

@@ -136,8 +136,8 @@ MAX_CONCURRENT_IMAGES_PER_REQUEST = get_integer_from_env(
 # ── URL image inputs (framework/input_parsers/url_fetch.py) ───────────────
 # Destination guarding for ?image=<url>. Env names match the legacy inference
 # package so one deployment configures both the same way.
-# When set, only these hosts may be fetched — and they are trusted, so the
-# non-global address check does not apply to them.
+# When set, only these hosts may be fetched; on the v2 routes they are also
+# trusted, so the non-global address check does not apply to them there.
 WHITELISTED_DESTINATIONS_FOR_URL_INPUT = _host_set(
     os.environ.get("WHITELISTED_DESTINATIONS_FOR_URL_INPUT")
 )

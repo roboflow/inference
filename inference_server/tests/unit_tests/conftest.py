@@ -1,4 +1,5 @@
 import logging
+import sys
 
 import pytest
 
@@ -38,10 +39,17 @@ class _InertUsageCollector:
 
 @pytest.fixture(autouse=True)
 def _usage_reporting_off(monkeypatch):
-    monkeypatch.setattr("inference_server.app._start_usage_collector", lambda: None)
-    monkeypatch.setattr(
-        "inference_server.usage.collector.UsageCollector", _InertUsageCollector
-    )
+    from inference_server.usage import collector as collector_module
+
+    app_module = sys.modules.get("inference_server.app")
+    if app_module is not None:
+        monkeypatch.setattr(app_module, "_start_usage_collector", lambda: None)
+    monkeypatch.setattr(collector_module, "UsageCollector", _InertUsageCollector)
+
+
+@pytest.fixture(autouse=True)
+def _pingback_off(monkeypatch):
+    monkeypatch.setattr("inference_server.pingback.start_sender", lambda: None)
 
 
 @pytest.fixture

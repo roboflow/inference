@@ -75,9 +75,9 @@ def _remote_response(headers):
 
 @pytest.fixture
 def serverless_client(monkeypatch):
+    app_mod = importlib.import_module("inference_server.app")
     from roboflow_workflows.core_steps.common.entities import StepExecutionMode
 
-    import inference_server.app as app_mod
     from inference_server.workflows import execution
 
     monkeypatch.setattr(
