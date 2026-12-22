@@ -1,5 +1,6 @@
 import copy
 import hashlib
+from contextlib import contextmanager
 from io import BytesIO
 from threading import RLock
 from time import perf_counter
@@ -91,6 +92,30 @@ def _eject_sam3_leaked_bf16_autocast(sam3_model) -> None:
         tracker.bf16_context = None
 
 
+@contextmanager
+def _restore_autocast_on_error():
+    # When the sam3 build raises after the tracker entered autocast, there is no
+    # model to take the leaked context from, so put this thread's autocast state
+    # back as it was, including a context that the caller has open.
+    enabled = torch.is_autocast_enabled("cuda")
+    dtype = torch.get_autocast_dtype("cuda")
+    cache_enabled = torch.is_autocast_cache_enabled()
+    nesting = torch.autocast_increment_nesting()
+    torch.autocast_decrement_nesting()
+    try:
+        yield
+    except BaseException:
+        torch.autocast_increment_nesting()
+        while torch.autocast_decrement_nesting() >= nesting:
+            pass
+        if nesting == 1:
+            torch.clear_autocast_cache()
+        torch.set_autocast_enabled("cuda", enabled)
+        torch.set_autocast_dtype("cuda", dtype)
+        torch.set_autocast_cache_enabled(cache_enabled)
+        raise
+
+
 class LogitsCacheType(TypedDict):
     logits: np.ndarray
     prompt_set: Sam2PromptSet
@@ -120,14 +145,15 @@ class Sam3ForInteractiveImageSegmentation(RoboflowCoreModel):
         checkpoint = self.cache_file("weights.pt")
         bpe_path = self.cache_file("bpe_simple_vocab_16e6.txt.gz")
 
-        self.sam_model = build_sam3_image_model(
-            bpe_path=bpe_path,
-            checkpoint_path=checkpoint,
-            device="cuda" if torch.cuda.is_available() else "cpu",
-            load_from_HF=False,
-            compile=False,
-            enable_inst_interactivity=True,
-        )
+        with _restore_autocast_on_error():
+            self.sam_model = build_sam3_image_model(
+                bpe_path=bpe_path,
+                checkpoint_path=checkpoint,
+                device="cuda" if torch.cuda.is_available() else "cpu",
+                load_from_HF=False,
+                compile=False,
+                enable_inst_interactivity=True,
+            )
         _eject_sam3_leaked_bf16_autocast(self.sam_model)
         self.image_size = int(SAM3_IMAGE_SIZE)
         self.low_res_logits_cache_size = low_res_logits_cache_size

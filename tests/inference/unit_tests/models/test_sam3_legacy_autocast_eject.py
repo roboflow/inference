@@ -168,3 +168,86 @@ def test_init_ejects_the_context_of_the_built_model(
     assert model.sam_model is built_model
     assert ctx.exit_calls == [(None, None, None)]
     assert built_model.inst_interactive_predictor.model.bf16_context is None
+
+
+@pytest.fixture()
+def cuda_autocast_state(monkeypatch: pytest.MonkeyPatch) -> Generator[None, None, None]:
+    """Lets `torch.autocast("cuda")` set this thread's state without a GPU."""
+    monkeypatch.setattr(
+        torch.cuda.amp.common, "amp_definitely_not_available", lambda: False
+    )
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda *a, **k: True)
+    before = _autocast_state()
+    yield
+    while _autocast_state()[-1] > before[-1]:
+        torch.autocast_decrement_nesting()
+    torch.set_autocast_enabled("cuda", before[0])
+    torch.set_autocast_dtype("cuda", before[1])
+    torch.set_autocast_cache_enabled(before[2])
+
+
+def _autocast_state() -> tuple:
+    torch.autocast_increment_nesting()
+    return (
+        torch.is_autocast_enabled("cuda"),
+        torch.get_autocast_dtype("cuda"),
+        torch.is_autocast_cache_enabled(),
+        torch.autocast_decrement_nesting(),
+    )
+
+
+def _load_with_failing_build(legacy_module: ModuleType, enter_autocast: bool) -> None:
+    error = RuntimeError("build failed")
+
+    def failing_build(**kwargs) -> None:
+        if enter_autocast:
+            torch.autocast("cuda", dtype=torch.bfloat16).__enter__()
+            assert torch.is_autocast_enabled("cuda")
+        raise error
+
+    cls = legacy_module.Sam3ForInteractiveImageSegmentation
+    with patch.object(
+        legacy_module.RoboflowCoreModel, "__init__", return_value=None
+    ), patch.object(cls, "cache_file", return_value="/tmp/weights"), patch.object(
+        legacy_module, "build_sam3_image_model", failing_build
+    ):
+        with pytest.raises(RuntimeError) as raised:
+            cls(model_id="sam3/sam3_final", api_key="k")
+    assert raised.value is error
+
+
+@pytest.mark.parametrize(
+    "enter_autocast", [True, False], ids=["after-tracker", "before-tracker"]
+)
+def test_failed_build_leaves_autocast_as_it_was(
+    legacy_module: ModuleType, cuda_autocast_state: None, enter_autocast: bool
+) -> None:
+    # given
+    before = _autocast_state()
+    assert before[0] is False
+
+    # when
+    _load_with_failing_build(legacy_module, enter_autocast=enter_autocast)
+
+    # then
+    assert _autocast_state() == before
+
+
+@pytest.mark.parametrize(
+    "enter_autocast", [True, False], ids=["after-tracker", "before-tracker"]
+)
+def test_failed_build_keeps_the_autocast_of_the_caller(
+    legacy_module: ModuleType, cuda_autocast_state: None, enter_autocast: bool
+) -> None:
+    # given
+    outside = _autocast_state()
+    with torch.autocast("cuda", dtype=torch.float16, cache_enabled=False):
+        inside = _autocast_state()
+        assert inside[:3] == (True, torch.float16, False)
+
+        # when
+        _load_with_failing_build(legacy_module, enter_autocast=enter_autocast)
+
+        # then
+        assert _autocast_state() == inside
+    assert _autocast_state() == outside
