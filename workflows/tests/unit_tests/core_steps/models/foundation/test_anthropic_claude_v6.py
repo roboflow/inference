@@ -45,6 +45,7 @@ from roboflow_workflows.execution_engine.v1.executor.runtime_input_validator imp
 from tests.unit_tests.core_steps._vlm_prediction_readers import (
     detection_boxes,
     detection_class_names,
+    detection_masks,
 )
 from tests.unit_tests.prototypes.platform_client_double import RecordingPlatformClient
 
@@ -273,6 +274,36 @@ def test_manifest_accepts_tasks_that_need_no_extra_field() -> None:
 
     # then
     assert [m.task_type for m in manifests] == ["ocr", "caption", "detailed-caption"]
+
+
+@pytest.mark.parametrize("model", ["claude-opus-5-6", "claude-sonnet-5-6"])
+def test_claude_56_supports_all_tasks(model: str) -> None:
+    for task in PROMPT_BUILDERS:
+        BlockManifest.model_validate(
+            _specification(
+                task_type=task,
+                model_version=model,
+                classes=["cat"],
+                output_structure={"color": "color of the cat"},
+            )
+        )
+
+    _, request = _request_with_own_key(
+        _anthropic_response(), model_version=model, max_tokens=None
+    )
+    assert request["model"] == model
+    assert request["max_tokens"] == 128000
+
+
+def test_segmentation_rejects_unsupported_models_before_request() -> None:
+    task = "instance-segmentation"
+    with pytest.raises(ValidationError, match="Instance segmentation"):
+        BlockManifest.model_validate(_specification(task_type=task, classes=["cat"]))
+
+    client = RecordingPlatformClient(post_response=PROXY_RESPONSE)
+    with pytest.raises(ValueError, match="Instance segmentation"):
+        _run_block(client, task_type=task, classes=["cat"], model_version=LEGACY_MODEL)
+    assert not client.posts
 
 
 def test_manifest_rejects_temperature_combined_with_extended_thinking() -> None:
@@ -652,6 +683,34 @@ def test_own_key_request_raises_for_an_unusable_response(
 # --------------------------------------------------------------------------
 # run(): wiring of the request and the shared decoder
 # --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("model", ["claude-opus-5-6", "claude-sonnet-5-6"])
+def test_claude_56_segments_in_original_image_pixels(model: str) -> None:
+    answer = '{"segmentations":[{"label":"cat","polygon":[644,322,1288,322,1288,966,644,966]}]}'
+    client = RecordingPlatformClient(
+        post_response={**PROXY_RESPONSE, "content": [{"type": "text", "text": answer}]}
+    )
+    (result,) = _run_block(
+        client,
+        task_type="instance-segmentation",
+        model_version=model,
+        classes=["cat"],
+        image=_workflow_image(width=3200, height=1600),
+    )
+
+    payload = client.posts[0]["payload"]
+    assert payload["model"] == model
+    assert payload["max_tokens"] == 128000
+    image, prompt = payload["messages"][0]["content"]
+    assert image["source"]["media_type"] == "image/png"
+    assert "2576x1288" in prompt["text"] and "polygon" in prompt["text"]
+    assert result["error_status"] is False
+    assert detection_class_names(result["predictions"]) == ["cat"]
+    (mask,) = detection_masks(result["predictions"])
+    assert mask.shape == (1600, 3200)
+    assert mask[400:1200, 800:1600].all()
+    assert mask.sum() == 800 * 800
 
 
 def test_run_decodes_detections_into_pixels_of_the_original_image() -> None:

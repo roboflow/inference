@@ -51,6 +51,7 @@ from roboflow_workflows.core_steps.common.utils import (
 )
 from roboflow_workflows.core_steps.common.vlm_decoding import (
     actual_vlm_prediction_outputs,
+    build_instance_segmentation_prompt,
     build_object_detection_prompt,
     decode_vlm_output,
     describe_vlm_prediction_outputs,
@@ -105,6 +106,18 @@ from roboflow_workflows.utils.images import (
 )
 
 CLAUDE_MODELS = [
+    {
+        "id": "claude-opus-5-6",
+        "name": "Claude Opus 5.6",
+        "exact_version": "claude-opus-5-6",
+        "max_output_tokens": 128000,
+    },
+    {
+        "id": "claude-sonnet-5-6",
+        "name": "Claude Sonnet 5.6",
+        "exact_version": "claude-sonnet-5-6",
+        "max_output_tokens": 128000,
+    },
     {
         "id": "claude-fable-5-2",
         "name": "Claude Fable 5.2",
@@ -269,6 +282,9 @@ and the decoder need the dimensions the upload path resized the image to (see
 ``compute_anthropic_upload_dimensions``).
 """
 
+SEGMENTATION_MODEL_IDS = {"claude-opus-5-6", "claude-sonnet-5-6"}
+ABSOLUTE_PIXEL_TASKS = {"object-detection", "instance-segmentation"}
+
 SUPPORTED_TASK_TYPES_LIST = [
     "unconstrained",
     "ocr",
@@ -279,6 +295,7 @@ SUPPORTED_TASK_TYPES_LIST = [
     "caption",
     "detailed-caption",
     "object-detection",
+    "instance-segmentation",
 ]
 SUPPORTED_TASK_TYPES = set(SUPPORTED_TASK_TYPES_LIST)
 RELEVANT_TASKS_METADATA = {
@@ -303,6 +320,9 @@ and sent as lossless PNG, matching the vlm-exam benchmark setup for Claude
 models; the `max_image_size` parameter is not applied to this task.
 Confidence scores are not requested, so decoded detections are assigned `1.0`.
 
+Claude Opus 5.6 and Sonnet 5.6 also support `instance-segmentation`. It uses
+the same image sizing as detection and requests one polygon per object.
+
 ## Version Differences
 
 This version (v6) adds `on_selected_model_discontinuation`. Anthropic retires
@@ -316,7 +336,8 @@ Like v5, this version decodes the model answer inside the block, adding
 `predictions`, `error_status` and `inference_id` outputs next to the raw
 `output` string:
 
-* `predictions` holds object detections for the `object-detection` task and a
+* `predictions` holds object detections for `object-detection`,
+RLE masks for `instance-segmentation` and a
 classification prediction for the `classification` /
 `multi-label-classification` tasks - the kind of the output follows the
 selected task type.
@@ -352,7 +373,7 @@ TASKS_REQUIRING_PROMPT = {
 TASKS_REQUIRING_CLASSES = {
     "classification",
     "multi-label-classification",
-    "object-detection",
+    *ABSOLUTE_PIXEL_TASKS,
 }
 
 TASKS_REQUIRING_OUTPUT_STRUCTURE = {
@@ -504,7 +525,7 @@ class BlockManifest(WorkflowBlockManifest):
     )
     max_image_size: Union[int, Selector(kind=[INTEGER_KIND])] = Field(
         description="Maximum size of the image - if input has larger side, it will be downscaled, keeping aspect ratio. "
-        "Not applied to the `object-detection` task, which pre-resizes images to Claude's native resolution instead.",
+        "Object detection and instance segmentation use Claude's native resolution.",
         default=1024,
     )
     max_concurrent_requests: Optional[int] = Field(
@@ -517,7 +538,10 @@ class BlockManifest(WorkflowBlockManifest):
     @model_validator(mode="after")
     def validate(self) -> "BlockManifest":
         # Raises when the model is discontinued and may not be substituted.
-        self._effective_model_and_parameters()
+        effective_model, _ = self._effective_model_and_parameters()
+        if not is_workflow_selector(effective_model):
+            _validate_segmentation_model(self.task_type, model_version=effective_model)
+
         if self.task_type in TASKS_REQUIRING_PROMPT and self.prompt is None:
             raise ValueError(
                 f"`prompt` parameter required to be set for task `{self.task_type}`"
@@ -558,7 +582,7 @@ class BlockManifest(WorkflowBlockManifest):
     def describe_outputs(cls) -> List[OutputDefinition]:
         return [
             *cls._describe_raw_outputs(),
-            *describe_vlm_prediction_outputs(),
+            *describe_vlm_prediction_outputs(SUPPORTED_TASK_TYPES_LIST),
         ]
 
     def get_actual_outputs(self) -> List[OutputDefinition]:
@@ -745,10 +769,8 @@ def detection_upload_dimensions(
 ) -> Tuple[Optional[int], Optional[int]]:
     """Resolve the dimensions the detection upload path resized an image to.
 
-    The ``xyxy_absolute`` contract returns coordinates in pixels of the
-    uploaded image, so decoding has to repeat the resize arithmetic
-    ``encode_image_for_task`` applied. Tasks other than object detection do
-    not decode boxes and need no dimensions.
+    Boxes and polygons use absolute pixels of the uploaded image, so decoding
+    has to repeat the resize arithmetic ``encode_image_for_task`` applied.
 
     Args:
         image: Workflow image passed to the block.
@@ -756,12 +778,20 @@ def detection_upload_dimensions(
 
     Returns:
         Tuple of the uploaded ``(width, height)``, or ``(None, None)`` for
-        tasks that do not decode boxes.
+        tasks that do not decode coordinates.
     """
-    if task_type != "object-detection":
+    if task_type not in ABSOLUTE_PIXEL_TASKS:
         return None, None
     height, width = image.get_height_and_width()
     return compute_anthropic_upload_dimensions(width, height)
+
+
+def _validate_segmentation_model(task_type: TaskType, *, model_version: str) -> None:
+    if (
+        task_type == "instance-segmentation"
+        and model_version not in SEGMENTATION_MODEL_IDS
+    ):
+        raise ValueError("Instance segmentation requires Claude Opus 5.6 or Sonnet 5.6")
 
 
 def run_claude_prompting(
@@ -783,6 +813,8 @@ def run_claude_prompting(
 ) -> List[Tuple[str, Optional[int], Optional[int]]]:
     if task_type not in PROMPT_BUILDERS:
         raise ValueError(f"Task type: {task_type} not supported.")
+    _validate_segmentation_model(task_type, model_version=model_version)
+
     prompts = []
     for image in images:
         loaded_image, _ = load_image(image)
@@ -815,10 +847,10 @@ def run_claude_prompting(
 
 def encode_image_for_task(
     image: np.ndarray, *, task_type: TaskType, max_image_size: int
-) -> Tuple[str, int, int]:
+) -> Tuple[str, str, int, int]:
     """Encode an image as base64 using task-appropriate preprocessing.
 
-    The ``object-detection`` task pre-resizes the image to the exact
+    Object detection and instance segmentation pre-resize the image to the exact
     dimensions Claude's internal resize would produce (high-resolution tier)
     and encodes it as lossless PNG, so pixel coordinates returned by the
     model map one-to-one onto the uploaded image - matching the vlm-exam
@@ -835,7 +867,7 @@ def encode_image_for_task(
         Tuple of the base64-encoded image payload (without a data URL prefix),
         its media type, and the ``(width, height)`` of the encoded image.
     """
-    if task_type == "object-detection":
+    if task_type in ABSOLUTE_PIXEL_TASKS:
         encoded_image = _resize_image_to_anthropic_upload_dimensions(image)
         image_bytes = _encode_image_to_png_bytes(encoded_image)
         media_type = "image/png"
@@ -1382,6 +1414,31 @@ def prepare_object_detection_prompt(
         upload_width=image_width,
         upload_height=image_height,
     )
+    return _spatial_messages(
+        base64_image, media_type=media_type, prompt_text=prompt_text
+    )
+
+
+def _prepare_instance_segmentation_prompt(
+    base64_image: str,
+    *,
+    classes: List[str],
+    image_width: int,
+    image_height: int,
+    media_type: str,
+    **kwargs: Any,
+) -> Tuple[None, List[dict]]:
+    prompt_text = build_instance_segmentation_prompt(
+        classes=classes, upload_width=image_width, upload_height=image_height
+    )
+    return _spatial_messages(
+        base64_image, media_type=media_type, prompt_text=prompt_text
+    )
+
+
+def _spatial_messages(
+    base64_image: str, *, media_type: str, prompt_text: str
+) -> Tuple[None, List[dict]]:
     messages = [
         {
             "role": "user",
@@ -1414,4 +1471,5 @@ PROMPT_BUILDERS = {
     "multi-label-classification": prepare_multi_label_classification_prompt,
     "structured-answering": prepare_structured_answering_prompt,
     "object-detection": prepare_object_detection_prompt,
+    "instance-segmentation": _prepare_instance_segmentation_prompt,
 }
