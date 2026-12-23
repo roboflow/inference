@@ -78,3 +78,13 @@ def test_direct_request_returns_usage(mock_post: Mock) -> None:
     )
 
     assert result == ("ok", 8, 2)
+    mock_post.assert_called_once_with(
+        "https://generativelanguage.googleapis.com/v1beta/models/"
+        "gemini-2.5-pro:generateContent",
+        headers={
+            "Content-Type": "application/json",
+            "x-goog-api-key": "user-google-key",
+        },
+        json={"contents": {"parts": [{"text": "test"}]}},
+        timeout=300,
+    )
