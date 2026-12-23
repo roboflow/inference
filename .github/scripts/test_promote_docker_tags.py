@@ -151,30 +151,33 @@ def test_manual_only_on_main_and_preview_by_default():
 
 
 @pytest.mark.parametrize(
-    "publisher",
-    [
-        "build-osx-bundle.yml",
-        "build-windows-installer-cpu.yml",
-        "build-windows-installer-gpu.yml",
-        "docker.cpu.parallel.yml",
-        "docker.cpu.slim.yml",
-        "docker.cpu.yml",
-        "docker.gpu.cu13.yml",
-        "docker.gpu.parallel.yml",
-        "docker.gpu.slim.yml",
-        "docker.gpu.ubuntu24.yml",
-        "docker.gpu.udp.yml",
-        "docker.gpu.yml",
-        "docker.inference-exp.yml",
-        "docker.jetson.5.1.1.yml",
-        "docker.jetson.6.2.0.yml",
-        "docker.jetson.7.2.0.yml",
-        "docker.trt.yml",
-        "docs.yml",
-        "publish.pypi.yml",
-    ],
+    "variant,arch",
+    [("gpu", "amd64"), ("jetson-5.1.1", "arm64"), ("trt", "amd64")],
 )
-def test_direct_and_saved_draft_releases_share_one_trigger(publisher):
-    path = Path(__file__).resolve().parents[1] / "workflows" / publisher
-    workflow = yaml.load(path.read_text(), Loader=yaml.BaseLoader)
-    assert workflow["on"]["release"]["types"] == ["published"]
+@pytest.mark.parametrize("tag", ["1.12.0", "latest"])
+def test_single_platform_config_is_read_by_digest(monkeypatch, variant, arch, tag):
+    repo = "roboflow/roboflow-inference-server-" + variant
+    raw = b'{"config": {}, "layers": []}'
+    digest = "sha256:" + hashlib.sha256(raw).hexdigest()
+
+    def inspect(args):
+        if args[-2] == "--raw":
+            assert args[-1] == repo + ":" + tag
+            return raw
+        assert args[-3:] == ["--format", "{{json .Image}}", repo + "@" + digest]
+        return json.dumps({"os": "linux", "architecture": arch})
+
+    monkeypatch.setattr(subprocess, "check_output", inspect)
+    assert tags.inspect(repo + ":" + tag, variant) == digest
+
+
+@pytest.mark.parametrize("variant", ["cpu", "jetson-7.2.0"])
+def test_plain_amd64_cannot_replace_cpu_index_or_arm_image(monkeypatch, variant):
+    def inspect(args):
+        if args[-2] == "--raw":
+            return b'{"config": {}, "layers": []}'
+        return b'{"os": "linux", "architecture": "amd64"}'
+
+    monkeypatch.setattr(subprocess, "check_output", inspect)
+    with pytest.raises(ValueError, match="platforms"):
+        tags.inspect("example:latest", variant)

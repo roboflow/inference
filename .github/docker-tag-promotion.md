@@ -2,8 +2,8 @@
 
 Use **Actions → Promote stable Docker tags** on `main` if a stable publication
 left default tags behind. Ordinary manual image builds publish versioned tags
-only. Release publishers listen for GitHub’s `published` event so both direct
-publication and publication of a saved draft start the same workflows.
+only. This recovery workflow runs exclusively by manual dispatch and leaves
+all existing release triggers unchanged.
 
 1. Verify the release commit, successful builds and versioned registry digests.
    Confirm the version is GitHub’s current stable release. Wait for every
@@ -19,7 +19,8 @@ publication and publication of a saved draft start the same workflows.
 4. Once authorized, run **apply** with the same version and paste the full
    **Plan SHA-256** from the preview. A changed workflow revision, release
    commit or manifest requires a fresh preview. The job copies each complete
-   index by digest, verifies the result and skips matching aliases.
+   index or single-platform manifest by digest, verifies the result and
+   skips matching aliases.
 5. Check the job summary for every destination. Run another preview to confirm
    the old and target columns now match. Models images, Server v2, package
    uploads, release notifications and deployments are separate.

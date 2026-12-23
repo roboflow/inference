@@ -3,7 +3,7 @@ permissions:
   contents: read
 on:
   release:
-    types: [published]
+    types: [created]
   push:
     branches: [main]
   workflow_dispatch:

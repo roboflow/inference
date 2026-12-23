@@ -41,13 +41,28 @@ def release(version):
 
 
 def inspect(ref, variant):
-    # --raw preserves the exact bytes of the multi-platform index.
+    # --raw preserves the exact bytes of the registry object.
     data = subprocess.check_output([*BUILDX, "inspect", "--raw", ref])
-    platforms = {
-        entry["platform"]["architecture"]
-        for entry in json.loads(data)["manifests"]
-        if entry.get("platform", {}).get("os") == "linux"
-    }
+    digest = "sha256:" + hashlib.sha256(data).hexdigest()
+    manifest = json.loads(data)
+    if "manifests" in manifest:
+        platforms = {
+            entry["platform"]["architecture"]
+            for entry in manifest["manifests"]
+            if entry.get("platform", {}).get("os") == "linux"
+        }
+    elif "config" in manifest and "layers" in manifest:
+        # Plain manifests carry platform details in the image config. Inspect
+        # the digest we just read so a concurrent tag change cannot mix images.
+        pinned = ref.rsplit(":", 1)[0] + "@" + digest
+        config = json.loads(
+            subprocess.check_output(
+                [*BUILDX, "inspect", "--format", "{{json .Image}}", pinned]
+            )
+        )
+        platforms = {config["architecture"]} if config.get("os") == "linux" else set()
+    else:
+        raise ValueError(f"Unrecognized manifest for {variant}")
     expected = {"amd64"}
     if variant.startswith("cpu"):
         expected.add("arm64")
@@ -55,7 +70,7 @@ def inspect(ref, variant):
         expected = {"arm64"}
     if platforms != expected:
         raise ValueError(f"Unexpected platforms for {variant}: {sorted(platforms)}")
-    return "sha256:" + hashlib.sha256(data).hexdigest()
+    return digest
 
 
 def inventory(version, mirror):
