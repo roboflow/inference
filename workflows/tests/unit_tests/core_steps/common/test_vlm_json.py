@@ -224,6 +224,59 @@ def test_extract_json_payload_when_objects_end_with_stray_closing_bracket() -> N
     assert payload == [{"a": 1}, {"a": 2}]
 
 
+@pytest.mark.parametrize(
+    "answer, expected",
+    [
+        ("[]", []),
+        (
+            '[{"box_2d": [10, 20, 30, 40], "label": "cat"}, '
+            '{"box_2d": [50, 60, 70, 80], "label": "cat"}]',
+            [
+                {"box_2d": [10, 20, 30, 40], "label": "cat"},
+                {"box_2d": [50, 60, 70, 80], "label": "cat"},
+            ],
+        ),
+        ('{"class_name": "cat"}', {"class_name": "cat"}),
+        ('{"segmentations": []}', {"segmentations": []}),
+    ],
+)
+def test_extract_json_payload_when_note_with_coordinates_follows(
+    answer: str, expected: object
+) -> None:
+    # given
+    raw = f"{answer}\n\nNote: the animal at [94, 245, 638, 773] is a fox."
+
+    # when
+    error_status, payload = extract_json_payload(raw)
+
+    # then
+    assert error_status is False
+    assert payload == expected
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        # a second answer
+        '[]\n\nOn a second look: [{"a": 1}, {"a": 2}]',
+        '[{"a": 1}, {"a": 2}]\n\nOn a second look there is nothing: []',
+        # a second answer truncated at max_tokens
+        '[]\n\nOn a second look: [{"box": [1, 2]}, {"box": [3, 4]}, {"box": [5',
+        # bare coordinates are not an answer
+        "[94, 245, 638, 773] is a fox and [1, 2, 3, 4] is a dog.",
+    ],
+)
+def test_extract_json_payload_when_it_is_unclear_which_value_is_the_answer(
+    raw: str,
+) -> None:
+    # when
+    error_status, payload = extract_json_payload(raw)
+
+    # then
+    assert error_status is True
+    assert payload == {}
+
+
 def test_coerce_classification_payload_when_dict_given() -> None:
     # when
     result = coerce_classification_payload({"class_name": "cat", "confidence": 0.9})
