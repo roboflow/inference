@@ -9,6 +9,7 @@ from pydantic import (
     Field,
     StrictBool,
     ValidationError,
+    model_serializer,
     model_validator,
 )
 
@@ -300,6 +301,16 @@ class NetworkInputDefinition(BaseModel):
     input_channels: int
     scaling_factor: Optional[Number] = Field(default=None)
     normalization: Optional[Tuple[List[Number], List[Number]]] = Field(default=None)
+    # Antialias a stretch that makes the image smaller, as PIL-based trainers do.
+    antialias_stretch_shrink: bool = Field(default=False)
+
+    @model_serializer(mode="wrap")
+    def _leave_out_disabled_antialiasing(self, handler):
+        # Embedding space ids hash this dump: an unused option must not change them.
+        dumped = handler(self)
+        if not self.antialias_stretch_shrink:
+            dumped.pop("antialias_stretch_shrink", None)
+        return dumped
 
     @model_validator(mode="after")
     def _training_input_size_may_only_be_omitted_for_any_size_models(self):
@@ -384,6 +395,7 @@ def parse_inference_config(
         Dict[ResizeMode, Tuple[ResizeMode, Optional[int], Optional[str]]]
     ] = None,
     max_allowed_input_size: Optional[Union[int, Tuple[int, int]]] = None,
+    antialias_stretch_shrink: bool = False,
 ) -> InferenceConfig:
     """Load and validate a Roboflow model package inference configuration.
 
@@ -394,6 +406,8 @@ def parse_inference_config(
             modes to supported substitutes, padding values, and warning messages.
         max_allowed_input_size: Optional environment limit for training input
             height and width, or a single limit for both dimensions.
+        antialias_stretch_shrink: Antialias shrinks for a package that declares
+            the stretch resize mode, even if the package does not ask for it.
 
     Returns:
         The validated inference configuration.
@@ -425,6 +439,11 @@ def parse_inference_config(
             message=f"Could not parse the inference config from the model package.",
             help_url="https://inference-models.roboflow.com/errors/model-loading/#corruptedmodelpackageerror",
         ) from error
+    if (
+        antialias_stretch_shrink
+        and parsed_config.network_input.resize_mode is ResizeMode.STRETCH_TO
+    ):
+        parsed_config.network_input.antialias_stretch_shrink = True
     if implicit_resize_mode_substitutions is None:
         implicit_resize_mode_substitutions = {}
     if parsed_config.network_input.resize_mode in implicit_resize_mode_substitutions:

@@ -474,6 +474,14 @@ USE_PYTORCH_FOR_PREPROCESSING = str2bool(
     os.getenv("USE_PYTORCH_FOR_PREPROCESSING", False)
 )
 
+# Whether a "Stretch to" shrink of a ViT, ResNet or DINOv3 classifier input uses PIL
+# bilinear (the resize of their trainers), not cv2 INTER_LINEAR; default is False. Needs
+# USE_INFERENCE_MODELS=False and USE_PYTORCH_FOR_PREPROCESSING=False; models served through
+# inference_models read INFERENCE_MODELS_CLASSIFICATION_STRETCH_ANTIALIAS instead
+CLASSIFICATION_STRETCH_ANTIALIAS = str2bool(
+    os.getenv("CLASSIFICATION_STRETCH_ANTIALIAS", False)
+)
+
 # Flag to disable inference cache, default is False
 DISABLE_INFERENCE_CACHE = str2bool(os.getenv("DISABLE_INFERENCE_CACHE", False))
 

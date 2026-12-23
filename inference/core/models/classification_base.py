@@ -145,19 +145,23 @@ class ClassificationBaseOnnxRoboflowInferenceModel(OnnxRoboflowInferenceModel):
                 features.append(session.run(None, {self.input_name: inputs})[0][:size])
 
         features = np.concatenate(features)
+        preprocessing = {
+            "image_pre_processing": self.preproc,
+            "means": self.preprocess_means,
+            "stds": self.preprocess_stds,
+            "overrides": {
+                key: value
+                for key, value in request.model_dump().items()
+                if key.startswith("disable_preproc_")
+            },
+        }
+        if self.uses_antialiased_stretch:
+            # Only when it applies, so the space_id of existing vectors stays the same.
+            preprocessing["stretch_shrink"] = "pil-bilinear"
         info = make_embedding_info(
             model_id=self.endpoint,
             feature_info=feature_info,
-            preprocessing={
-                "image_pre_processing": self.preproc,
-                "means": self.preprocess_means,
-                "stds": self.preprocess_stds,
-                "overrides": {
-                    key: value
-                    for key, value in request.model_dump().items()
-                    if key.startswith("disable_preproc_")
-                },
-            },
+            preprocessing=preprocessing,
             backend="onnx",
             precision=str(features.dtype),
             dimension=features.shape[1],

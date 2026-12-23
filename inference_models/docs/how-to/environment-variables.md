@@ -316,6 +316,16 @@ RF-DETR's separate Pillow resize are unaffected by this flag. Matching resize va
 guarantee identical predictions across different model backends or devices.
 Default: `true`
 
+**`INFERENCE_MODELS_CLASSIFICATION_STRETCH_ANTIALIAS`**
+Antialias the resize when a ViT, ResNet or DINOv3 classifier with the stretch resize mode gets an
+image larger than its input size. The result is within one pixel value of Pillow's bilinear resize,
+which the trainers of these models use. It changes model inputs, so predictions, confidences and
+embeddings can change; embeddings get a new `space_id`. Read when the model is loaded. A model
+package can also ask for this with `antialias_stretch_shrink` in the `network_input` section of
+`inference_config.json`. The legacy `inference` server with `USE_INFERENCE_MODELS=False` does not
+use `inference_models` for these classifiers; it reads `CLASSIFICATION_STRETCH_ANTIALIAS` instead.
+Default: `false`
+
 ## Prediction Parameter Defaults
 
 These environment variables control the default values for prediction parameters across all models. Individual models may override these defaults. See [Prediction Parameters](prediction-parameters.md) for detailed information about each parameter.

@@ -18,6 +18,8 @@ class DinoV3Classification(ClassificationBaseOnnxRoboflowInferenceModel):
 
     preprocess_means = [0.485, 0.456, 0.406]
     preprocess_stds = [0.229, 0.224, 0.225]
+    # The trainer resizes with torchvision Resize on a PIL image: PIL bilinear.
+    antialias_stretch_shrink = True
 
     def __init__(self, *args, **kwargs):
         """Initializes the DinoV3Classification instance.

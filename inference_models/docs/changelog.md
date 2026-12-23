@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Added
+
+- `INFERENCE_MODELS_CLASSIFICATION_STRETCH_ANTIALIAS` (default `false`) antialiases the
+  stretch resize of ViT, ResNet and DINOv3 classifiers when the image is made smaller,
+  as Pillow does in training. A model package can also ask for it with
+  `antialias_stretch_shrink` in its `network_input` configuration.
+
 ### Fixed
 
 - SmolVLM's `prompt()` keeps an explicitly empty prompt and uses its default
