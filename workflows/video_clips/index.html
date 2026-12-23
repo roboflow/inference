@@ -796,6 +796,9 @@ Events it sends. Two blocks work together:</p>
 </ul>
 <p>This page describes what a clip contains, how to wire the blocks, where they run,
 what they cost and how to configure them.</p>
+<p>To ask a model about the video leading up to a frame, connect the recorder's
+<code>anchor</code> to <a href="../decision_model/#ask-about-the-preceding-video">Decision Model</a>.
+That path works independently of Vision Events and uses only the pre-roll.</p>
 <h2 id="enabling-recording">Enabling recording<a class="headerlink" href="#enabling-recording" title="Permanent link">&para;</a></h2>
 <p>Recording is off by default. The operator of the process that runs the Workflow (an
 Inference server, a WebRTC worker, or a script that builds an <code>InferencePipeline</code>)
