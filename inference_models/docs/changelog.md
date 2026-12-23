@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## `0.45.1`
+
 ### Fixed
 
 - SmolVLM's `prompt()` keeps an explicitly empty prompt and uses its default
