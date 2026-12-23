@@ -73,10 +73,10 @@ usage_workflow_is_preview: ContextVar[bool] = ContextVar(
     "usage_workflow_is_preview", default=False
 )
 
-# Gives the status a failed call's row reports when its error carries none of
-# its own. A route binds the function that tells which status it answers an
-# error with around the calls whose rows should report it, so the platform can
-# leave a server error out of billing. Unbound, those rows report no status.
+# Gives the status a failed call's model row reports when its error carries
+# none of its own. Routes bind the function that tells which errors of a model
+# call are server errors while they run, so the platform can leave a server
+# error out of billing. Unbound, those rows report no status.
 usage_failure_status: ContextVar[Optional[Callable[[BaseException], Optional[int]]]] = (
     ContextVar("usage_failure_status", default=None)
 )
