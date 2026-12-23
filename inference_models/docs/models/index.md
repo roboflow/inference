@@ -65,6 +65,7 @@ The `inference-models` library supports a wide range of computer vision models a
 | [YOLOv8 Keypoint](yolov8-keypoint-detection.md) | `onnx`, `torch-script`, `trt` | AGPL-3.0 | Enterprise add-on | ✅ | ✅ |
 | [YOLOv11 Keypoint](yolov11-keypoint-detection.md) | `onnx`, `torch-script`, `trt` | AGPL-3.0 | Enterprise add-on | ✅ | ✅ |
 | [YOLO26 Keypoint](yolo26-keypoint-detection.md) | `onnx`, `torch-script`, `trt` | AGPL-3.0 | Enterprise add-on | ✅ | ✅ |
+| [ViTPose Keypoint](vitpose-keypoint-detection.md) | `hugging-face` | Apache 2.0 | N/A | 🚧 registration pending (HF Hub supported) | ❌ |
 
 ### Classification
 

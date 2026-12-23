@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Added
+
+- ViTPose and ViTPose++ two-stage human pose estimation (`ViTPoseHF`), registered
+  as `("vitpose", "keypoint-detection", BackendType.HF)`. Pairs an
+  `inference_models` person detector (`rfdetr-large` by default, or a supplied
+  `detector` dependency / per-call `boxes` override / detector-less full-image
+  fallback) with Hugging Face `VitPoseForPoseEstimation`, auto-detecting
+  Mixture-of-Experts `dataset_index` routing for `vitpose-plus-*` checkpoints
+  and emitting 17 COCO keypoints with skeleton edges.
+
 ## `0.45.1`
 
 ### Fixed
