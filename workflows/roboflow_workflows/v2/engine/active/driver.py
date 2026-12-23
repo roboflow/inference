@@ -72,6 +72,9 @@ class _Driver(Protocol):
     ) -> bool:
         """A reader read ``emission``; ``False`` once admission is closed."""
 
+    def source_status(self, source: str, status: str) -> None:
+        """Sequence a connection transition between this reader's emissions."""
+
     def reader_finished(self, source: str) -> None:
         """Exactly once per reader: it closed its source or never started."""
 

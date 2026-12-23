@@ -95,6 +95,10 @@ for contributor and maintainer responsibilities.
 
 ### Execution engine
 
+- **V2 alignment** — Select a shared timestamp with ordered `align_by`
+  preferences and optional tolerance overrides. Live runs can bound waits,
+  resolve overflow and switch reference inputs during outages. Observe
+  alignment lifecycle events through handlers, machines and observers.
 - **V2 failure isolation** — Configure block recovery globally or per step.
   Strict mode checks invocation isolation during compilation. Best effort
   reports limitations in plan warnings. Output groups and reaction handlers

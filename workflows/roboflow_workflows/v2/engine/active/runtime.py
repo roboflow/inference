@@ -870,6 +870,7 @@ class ActiveRun:
             fail=self._fail,
             aborting=lambda: self.aborting,
             schedule_end=self._end_domain_later,
+            deadline_changed=None if pipeline is None else lambda: self._driver.wake(),
             reactions=self._reactions,
             hand_off=None if pipeline is None else self._hand_off,
         )
@@ -1847,6 +1848,8 @@ class ActiveRun:
                     break
                 if isinstance(emission, SourceLifecycle):
                     self._observer.on_source_lifecycle(source=slot.name, event=emission)
+                    if emission.event != "source_reconnecting":
+                        self._driver.source_status(slot.name, emission.event)
                     try:
                         while not self.stop_event.is_set():
                             reactions = self._reactions

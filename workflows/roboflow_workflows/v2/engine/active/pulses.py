@@ -73,6 +73,7 @@ from roboflow_workflows.v2.engine.active.execution import (
     group_result,
     operator_arrivals,
 )
+from roboflow_workflows.v2.engine.active.lifecycle import drain_alignment_events
 from roboflow_workflows.v2.engine.context import use_pulse_run_id
 from roboflow_workflows.v2.engine.controls import ControlSnapshot
 from roboflow_workflows.v2.engine.errors import (
@@ -116,6 +117,7 @@ from roboflow_workflows.v2.engine.sources import Emission
 
 __all__ = [
     "DomainProgress",
+    "OperatorSignal",
     "OperatorSlot",
     "PulseExecutor",
     "Registered",
@@ -171,6 +173,16 @@ class Registered:
     def stage(self) -> str:
         """Name of the group's delivery stage."""
         return f"$groups.{self.group.name}#deliver"
+
+
+@dataclass(frozen=True)
+class OperatorSignal:
+    """An admitted source status or timer tick, without a fabricated source pulse."""
+
+    controls: ControlSnapshot
+    source: Optional[str] = None
+    status: Optional[str] = None
+    done: threading.Event = field(default_factory=threading.Event)
 
 
 @dataclass
@@ -435,6 +447,7 @@ class PulseExecutor:
         aborting: Whether the run failed or was cancelled.
         schedule_end: Ends a sealed, drained domain: inline when serial,
             as worker work when pipelined.
+        deadline_changed: Wake the dispatcher when an operator changes its timer.
         reactions: The run's reaction runtime; ``None`` without handlers.
         hand_off: Takes the pulses one operator call returned, with the
             snapshot they run under, while the operator's stage is held
@@ -456,6 +469,7 @@ class PulseExecutor:
         fail: Callable[[ActiveRunError], None],
         aborting: Callable[[], bool],
         schedule_end: Callable[[str, TerminationReason], None],
+        deadline_changed: Optional[Callable[[], None]] = None,
         reactions: Optional[Any] = None,
         hand_off: Optional[
             Callable[
@@ -479,6 +493,9 @@ class PulseExecutor:
         self._schedule_end = schedule_end
         self._hand_off_to = hand_off
         self._counting = threading.Lock()
+        self._deadline_changed = deadline_changed
+        self._deadlines: Dict[str, int] = {}
+        self._next_deadline: Optional[int] = None
         self._gauges: Optional[PipelineCounters] = (
             coordination.counters
             if isinstance(coordination, PipelinedCoordination)
@@ -516,6 +533,8 @@ class PulseExecutor:
         self._registered = list(registered)
         self.operators = operators
         self.reactions = reactions
+        self._deadlines.clear()
+        self._next_deadline = None
         self.progress = DomainProgress([*self._sources, *operators])
 
     # Counters ---------------------------------------------------------------
@@ -566,6 +585,81 @@ class PulseExecutor:
                 ):
                     return
                 if not self._finish_if_ended(slot, planned, controls=controls):
+                    return
+        except RunAborted:
+            return
+
+    def tracks_status(self, source: str) -> bool:
+        """Whether the current graph aligns any input of this source domain."""
+        return any(
+            slot.instance.type == "roboflow_core/align@v1"
+            and source in slot.planned.upstream_domains
+            for slot in self.operators.values()
+        )
+
+    def deadline_delay(self) -> Optional[float]:
+        """Seconds to the next tick, or None for an unbounded idle wait."""
+        # No lock on the dispatcher's hot path. Changes wake the dispatcher
+        # under its condition. A tick rechecks each deadline inside the stage.
+        deadline = self._next_deadline
+        if deadline is None:
+            return None
+
+        remaining = max(0, deadline - time.monotonic_ns())
+
+        return min(int(threading.TIMEOUT_MAX) * 10**9, remaining) / 1e9
+
+    def _refresh_deadline(self, slot: OperatorSlot) -> None:
+        """Publish the deadline under the operator stage, never waiting with it."""
+        deadline = None if slot.finish_called else slot.instance.next_deadline_ns()
+        with self._counting:
+            if self._deadlines.get(slot.name) == deadline:
+                return
+            if deadline is None:
+                self._deadlines.pop(slot.name, None)
+            else:
+                self._deadlines[slot.name] = deadline
+            earliest = min(self._deadlines.values(), default=None)
+            if self._next_deadline == earliest:
+                return
+            self._next_deadline = earliest
+        if self._deadline_changed is not None:
+            self._deadline_changed()
+
+    def run_signal(self, signal: OperatorSignal) -> None:
+        """Serialize expiry or status with pushes and finish on each affected stage."""
+        try:
+            self._drain_before_operator(signal.controls)
+            for slot in self.operators.values():
+                if self._aborting():
+                    return
+                if slot.instance.type != "roboflow_core/align@v1":
+                    continue
+                names = ()
+                if signal.source is not None:
+                    names = tuple(
+                        item.name for item in slot.planned.inputs_from(signal.source)
+                    )
+                    if not names:
+                        continue
+                with self._exclusive(slot):
+                    if slot.finish_called:
+                        continue
+                    if signal.source is None:
+                        # A push may already have satisfied this deadline.
+                        now = time.monotonic_ns()
+                        with self._counting:
+                            deadline = self._deadlines.get(slot.name)
+                        if deadline is None or deadline > now:
+                            continue
+                        emitted = self._call_operator(slot, "expire", now)
+                    else:
+                        emitted = self._call_operator(
+                            slot, "source_status", names, signal.status
+                        )
+                    emitted = self._hand_off(slot, emitted, controls=signal.controls)
+                outcome = self._run_emissions(slot, emitted, controls=signal.controls)
+                if not outcome.completed:
                     return
         except RunAborted:
             return
@@ -794,11 +888,10 @@ class PulseExecutor:
         self,
         slot: OperatorSlot,
         method: str,
-        argument: Any,
-        *,
+        *arguments: Any,
         fed_by: Optional[PulseKey] = None,
     ) -> Optional[_Emitted]:
-        """Call ``push``, ``end_input`` or ``finish``; number what it returned.
+        """Call an operator method and number what it returned.
 
         The caller holds the operator's stage, so returned pulses get their
         sequences and are counted outstanding before another call of this
@@ -809,8 +902,24 @@ class PulseExecutor:
         operator built but did not return were never emitted.
         """
         try:
-            returned = getattr(slot.instance, method)(argument)
+            returned = getattr(slot.instance, method)(*arguments)
             check_operator_pulses(method, returned)
+            if slot.instance.type == "roboflow_core/align@v1":
+                self._refresh_deadline(slot)
+                try:
+                    drain_alignment_events(
+                        slot.instance,
+                        operator=slot.name,
+                        observer=self.observer,
+                        reactions=self.reactions,
+                        pulse=fed_by,
+                    )
+                except ActiveRunError as failure:
+                    slot.error = failure
+                    self._fail(failure)
+                    return None
+        except RunAborted:
+            raise
         except BaseException as error:
             fed = ""
             where: Dict[str, Any] = {}

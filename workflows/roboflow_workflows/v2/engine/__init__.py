@@ -159,6 +159,7 @@ from roboflow_workflows.v2.engine.errors import (
     WorkflowInputError,
 )
 from roboflow_workflows.v2.engine.events import (
+    AlignmentLifecycle,
     Event,
     EventPayloadError,
     SourceLifecycle,
@@ -246,6 +247,7 @@ from roboflow_workflows.v2.engine.targets import (
 __all__ = [
     "ActiveRun",
     "ActiveRunError",
+    "AlignmentLifecycle",
     "Arrival",
     "Axis",
     "Batch",

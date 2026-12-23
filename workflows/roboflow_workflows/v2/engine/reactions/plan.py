@@ -51,7 +51,12 @@ from roboflow_workflows.v2.engine.errors import (
     StepPath,
     WorkflowCompileError,
 )
-from roboflow_workflows.v2.engine.events import HANDLER_FAILED, SOURCE_EVENTS, Event
+from roboflow_workflows.v2.engine.events import (
+    ALIGNMENT_EVENTS,
+    HANDLER_FAILED,
+    SOURCE_EVENTS,
+    Event,
+)
 
 if TYPE_CHECKING:
     from roboflow_workflows.v2.engine.plan import CompiledWorkflow
@@ -76,6 +81,7 @@ STATE_MACHINE_SET_TYPE = "roboflow_core/state_machine_set@v1"
 SYSTEM_EVENTS: Mapping[str, Event] = MappingProxyType(
     {
         **SOURCE_EVENTS,
+        **ALIGNMENT_EVENTS,
         "handler_failed": HANDLER_FAILED,
         "started": Event(
             description=(

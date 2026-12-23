@@ -8,6 +8,7 @@ from roboflow_workflows.v2.data.batch import Timestamp
 from roboflow_workflows.v2.data.kinds import FLOAT_KIND, STRING_KIND
 from roboflow_workflows.v2.engine.active.runtime import GroupResult
 from roboflow_workflows.v2.engine.declaration import Ref
+from roboflow_workflows.v2.engine.events import SourceLifecycle
 from roboflow_workflows.v2.engine.sources import (
     Emission,
     Source,
@@ -82,13 +83,15 @@ class FeedSource(Source):
             raise RuntimeError(f"cannot open {feed}")
         self.items = iter(self.feeds[feed])
 
-    def read(self) -> Optional[Emission]:
+    def read(self) -> Optional[Emission | SourceLifecycle]:
         item = next(self.items, None)
         while isinstance(item, threading.Event) or item is UNTIL_STOP:
             gate = self.stop_event if item is UNTIL_STOP else item
             self.log.append(("wait", self.feed))
             assert gate.wait(WAIT)
             item = next(self.items, None)
+        if isinstance(item, SourceLifecycle):
+            return item
         if isinstance(item, Exception):
             raise item
         self.log.append(

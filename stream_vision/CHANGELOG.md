@@ -4,6 +4,9 @@ This is the canonical changelog for the `streamvision` package.
 
 ## Unreleased
 
+- Declare the observation clock of V2 video sources so alignment can reject
+  unsupported timestamp requirements during compilation.
+
 - Support opt-in V2 live stream recovery with capped exponential backoff,
   per-camera lifecycle events and connection generations. Finite files still
   end at EOF. Use the matching Workflows package with SourceLifecycle support.

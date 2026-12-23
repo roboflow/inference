@@ -31,6 +31,76 @@ decreasing timestamps discarded by the operator named `pair`. Set
 `"late": "fail"` on the operator to stop on the first such timestamp.
 A window's `clear_when` must reference a boolean hold input.
 
+## Align two live sources
+
+The leader is the input whose frames determine when to produce an aligned
+result. Each leader frame gets the closest available frame from each other
+input within tolerance. The earlier frame wins a tie. Use one ungrouped
+input per camera. The following example assumes two sources named `front`
+and `back`.
+
+```json
+{
+  "operators": [{
+    "type": "roboflow_core/align@v1",
+    "name": "pair",
+    "inputs": {"front": "$sources.front.image", "back": "$sources.back.image"},
+    "leader": ["front", "back"],
+    "align_by": [
+      {"source": "capture", "tolerance_ms": 10},
+      "media",
+      {"source": "observation", "tolerance_ms": 250}
+    ],
+    "tolerance_ms": 40,
+    "max_wait_ms": 250,
+    "missing": "partial",
+    "on_overflow": "resolve_oldest",
+    "layout": "batch"
+  }]
+}
+```
+
+Use `"align_by": "capture"` to require capture time or an ordered list
+such as `["media", "observation"]` to allow fallback. The first compatible
+choice applies to all inputs. Each entry inherits the operator's
+`tolerance_ms` and optional `clock` unless overridden. Legacy `coverage`
+and `clock` definitions still work. Omitting both `coverage` and `align_by`
+selects media time.
+
+Capture time describes acquisition at the camera. Media time locates a
+frame on a playback timeline. Both require a shared clock and time origin.
+Observation time measures when the engine saw the frame and includes
+transport and decoding delays. Streamvision currently advertises only
+`observation` on `engine.monotonic`. This example therefore uses 250 ms
+tolerance with those sources. The compiler checks declared capabilities.
+The operator checks actual timestamps and fails if no allowed clock works.
+
+By default the operator waits until each other input reaches the end of
+the tolerance interval or ends. Set `max_wait_ms` to decide using available
+frames after that much host time from admission, even if readers are idle.
+Late arrivals cannot revise a result. The default `max_pending` is 32 samples
+per input. Overflow fails unless `resolve_oldest` is selected, which resolves
+the oldest leader or evicts excess follower samples. Missing matches drop
+the result by default. With `partial`, unavailable members are filtered.
+
+During a reported outage the operator settles pending work and stops
+waiting for the disconnected input. Losing the sole leader suspends new
+results. The default leader is the first input. An ordered list enables
+failover and restores priority on the first returning frame. A silent
+reader alone does not trigger failover. Use `$operators.pair.samples` as
+the batch output anchor so delivery continues when either camera is absent.
+The batch retains declared input order across leader changes.
+
+The operator keeps a compatible clock on reconnect. A rollback or clock
+change triggers a search among the allowed choices. Leader and clock
+changes clear buffered frames and advance the alignment generation.
+Handlers and global machines can subscribe to
+`$system.events.alignment_initialized`, `alignment_degraded`,
+`alignment_reset` and `alignment_restored` under the same prefix.
+Observers receive `on_alignment_lifecycle`. Inspect the operator, generation,
+leader, timestamp source, clock and reason to distinguish a camera returning
+from a clock change.
+
 ## Choose failure handling
 
 By default a block exception ends execution. To keep independent work running

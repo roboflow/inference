@@ -80,6 +80,7 @@ import weakref
 from collections import deque
 from dataclasses import dataclass
 from typing import (
+    TYPE_CHECKING,
     Any,
     Callable,
     Deque,
@@ -91,6 +92,7 @@ from typing import (
     Optional,
     Sequence,
     Tuple,
+    Union,
 )
 
 from roboflow_workflows.v2.data.batch import (
@@ -118,13 +120,16 @@ from roboflow_workflows.v2.engine.reactions.dispatch import (
     EventCause,
     publish,
 )
-from roboflow_workflows.v2.engine.events import SourceLifecycle
+from roboflow_workflows.v2.engine.events import AlignmentLifecycle, SourceLifecycle
 from roboflow_workflows.v2.engine.reactions.plan import (
     SYSTEM_EVENTS,
     EventOrigin,
     scoped_name,
 )
 from roboflow_workflows.v2.engine.reactions.snapshots import Snapshot
+
+if TYPE_CHECKING:
+    from roboflow_workflows.v2.engine.plan import PulseKey
 
 __all__ = [
     "DEFAULT_OUTCOME_LIMIT",
@@ -942,15 +947,20 @@ class ReactionRuntime:
         return True
 
     def system(
-        self, event: str, *, lifecycle: Optional[SourceLifecycle] = None
+        self,
+        event: str,
+        *,
+        lifecycle: Optional[Union[SourceLifecycle, AlignmentLifecycle]] = None,
+        pulse: Optional["PulseKey"] = None,
     ) -> None:
-        """Publish a run or source lifecycle event.
+        """Publish a run, source or alignment lifecycle event.
 
         Run start and end carry no fields or source.
 
         Args:
             event: System event name.
-            lifecycle: Source details for connection events.
+            lifecycle: Source connection or shared alignment details.
+            pulse: Input pulse that triggered an operator notification, if any.
 
         Raises:
             ReactionError: When a synchronous handler failed.
@@ -967,10 +977,14 @@ class ReactionRuntime:
             fields=lifecycle.payload() if lifecycle else {},
             where=origin.selector,
             session_id=self._session_id,
-            run_id=self._active_run_id,
-            pulse=None,
+            run_id=pulse.run_id if pulse is not None else self._active_run_id,
+            pulse=pulse,
             index=(),
-            sample=SampleContext(lifecycle.source_id) if lifecycle else None,
+            sample=(
+                SampleContext(lifecycle.source_id)
+                if isinstance(lifecycle, SourceLifecycle)
+                else None
+            ),
             temporal=None,
             parent=None,
         )

@@ -73,6 +73,13 @@ member's own arrival with ``engine_observation()`` in that member's
 ``TemporalContext``; the time is on ``ENGINE_CLOCK_ID``, the same clock as
 the pulse's.
 
+A source can declare all possible point clocks for alignment in class metadata,
+for example ``metadata = {"alignment_clocks": {"observation": (ENGINE_CLOCK_ID,)}}``.
+Keys are ``observation``, ``capture`` and ``media``. Omitted keys are unavailable.
+A value of ``None`` means the clock ID is only known at runtime. Omit the
+entire declaration for sources whose coverage types are dynamic. Preflight
+rules out impossible alignments only. Runtime checks still apply to each arrival.
+
 Emitted payloads are handed over to the engine: a source must not mutate or
 reuse them after ``read`` returns.
 

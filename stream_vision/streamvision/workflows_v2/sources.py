@@ -53,6 +53,7 @@ from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
 from roboflow_workflows.v2.engine.events import SourceLifecycle
 from roboflow_workflows.v2.engine.sources import (
+    ENGINE_CLOCK_ID,
     Emission,
     Source,
     SourceOutput,
@@ -168,6 +169,8 @@ class _StreamParams(SourceParams):
 
 class _VideoSourceBase(Source):
     """Shared lifecycle of the two video sources."""
+
+    metadata = {"alignment_clocks": {"observation": (ENGINE_CLOCK_ID,)}}
 
     def __init__(
         self,

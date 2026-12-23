@@ -175,7 +175,7 @@ from roboflow_workflows.v2.engine.reactions.plan import (
     ReactionPlan,
     scoped_name,
 )
-from roboflow_workflows.v2.engine.events import SourceLifecycle
+from roboflow_workflows.v2.engine.events import AlignmentLifecycle, SourceLifecycle
 from roboflow_workflows.v2.engine.resources import (
     ResolvedResource,
     ResourceResolver,
@@ -3675,6 +3675,17 @@ class ExecutionObserver:
         Args:
             source: Declared source name.
             event: Status and logical member identity.
+        """
+
+    def on_alignment_lifecycle(
+        self, *, operator: str, event: AlignmentLifecycle, pulse: Optional[PulseKey]
+    ) -> None:
+        """Observe a timeline change before workflow handlers run.
+
+        Args:
+            operator: Declared alignment operator name.
+            event: Status and generation of the alignment timeline.
+            pulse: Triggering input pulse, if any.
         """
 
     def on_source_closed(self, *, source: str, error: Optional[BaseException]) -> None:

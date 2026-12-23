@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Dict, List, Optional, Sequence, Set, Tuple, Un
 from roboflow_workflows.v2.data.batch import Timestamp
 from roboflow_workflows.v2.engine.active.driver import _UpdateToken
 from roboflow_workflows.v2.engine.active.pulses import (
+    OperatorSignal,
     OperatorSlot,
     SourcePulse,
     attributed,
@@ -39,6 +40,9 @@ class _Barrier:
     token: _UpdateToken
 
 
+_QueueItem = Union[SourcePulse, _ReaderDone, _Barrier, OperatorSignal]
+
+
 class _SerialDriver:
     """Readers queue admitted pulses; one processor thread runs them in order.
 
@@ -57,14 +61,13 @@ class _SerialDriver:
         # Guards admission, the pause and the processor's parking.
         self._condition = threading.Condition()
         self._admission_open = True
+        self._tick: Optional[OperatorSignal] = None
         self._paused = False
         self._token: Optional[_UpdateToken] = None
         self._finished: Set[str] = set()
         self._deferred: List[str] = []
         self._replayed: List[str] = []
-        self._queue: "queue.Queue[Union[SourcePulse, _ReaderDone, _Barrier]]" = (
-            queue.Queue()
-        )
+        self._queue: "queue.Queue[_QueueItem]" = queue.Queue()
         # Snapshot of the source end being processed; chained domain ends
         # (an operator finishing) run under it.
         self._ending: Optional[ControlSnapshot] = None
@@ -109,6 +112,46 @@ class _SerialDriver:
             self._queue.put(self._run._admitted(slot, emission, observed=observed))
 
         return True
+
+    def source_status(self, source: str, status: str) -> None:
+        with self._condition:
+            while self._paused and self._admission_open:
+                self._condition.wait()
+            if not self._admission_open or not self._run._executor.tracks_status(
+                source
+            ):
+                return
+            signal = self._queue_signal(source, status)
+        # One outstanding transition per reader, ordered behind its admitted frames.
+        signal.done.wait()
+
+    def _queue_signal(
+        self, source: Optional[str] = None, status: Optional[str] = None
+    ) -> OperatorSignal:
+        controls = self._run.session.controls.current
+        self._run.session.controls.in_flight.enter(controls.version)
+        signal = OperatorSignal(controls=controls, source=source, status=status)
+        self._queue.put(signal)
+
+        return signal
+
+    def _next_item(self) -> _QueueItem:
+        """Wait for data or expiry, sequencing ticks behind earlier admissions."""
+        while True:
+            delay = None if self._tick else self._run._executor.deadline_delay()
+            if delay == 0:
+                with self._condition:
+                    if (
+                        not self._paused
+                        and self._admission_open
+                        and len(self._finished) < len(self._run._slots)
+                    ):
+                        self._tick = self._queue_signal()
+                delay = None
+            try:
+                return self._queue.get(timeout=delay)
+            except queue.Empty:
+                continue
 
     def reader_finished(self, source: str) -> None:
         with self._condition:
@@ -208,11 +251,22 @@ class _SerialDriver:
             remaining = len(run._slots)
             in_flight = run.session.controls.in_flight
             while remaining:
-                item = self._queue.get()
+                item = self._next_item()
                 if isinstance(item, _Barrier):
                     self._park(item.token)
                     continue
-                if isinstance(item, _ReaderDone):
+                if isinstance(item, OperatorSignal):
+                    try:
+                        if not run.aborting:
+                            executor.run_signal(item)
+                    except BaseException as raised:
+                        run._fail(attributed(raised, stage="engine"))
+                    finally:
+                        if item is self._tick:
+                            self._tick = None
+                        in_flight.leave(item.controls.version)
+                        item.done.set()
+                elif isinstance(item, _ReaderDone):
                     remaining -= 0 if item.replay else 1
                     self._ending = item.controls
                     try:

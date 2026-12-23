@@ -1211,3 +1211,51 @@ def test_source_and_operator_namespaces_cannot_be_forged() -> None:
     )
     with pytest.raises(ContractError, match="Plan has no source 'pair'"):
         _rebuilt(plan, steps=(forged,))
+
+
+def _compile_clock_pair(left, right, **timing):
+    class Left(Frames):
+        type = "test/clocked_left@v1"
+        metadata = {"alignment_clocks": left} if left is not None else {}
+
+    class Right(Probe):
+        type = "test/clocked_right@v1"
+        metadata = {"alignment_clocks": right} if right is not None else {}
+
+    pair = {key: value for key, value in PAIR.items() if key != "clock"}
+    workflow = definition(
+        operators=[{**pair, **timing}],
+        outputs=[
+            group("paired", "$operators.pair.left", value="$operators.pair.right")
+        ],
+        sources=[dict(CAM, type=Left.type), dict(PROBE, type=Right.type)],
+    )
+    plan = compile_workflow(
+        workflow, catalogue=Catalogue([], sources=[Left, Right], operators=[Align])
+    )
+
+    return plan
+
+
+def test_alignment_preflight_preserves_sources_with_undeclared_or_dynamic_clocks():
+    _compile_clock_pair(None, {"media": None}, clock="camera-pts")
+    _compile_clock_pair({"media": "pts"}, {"media": ["pts"]}, clock="pts")
+    with pytest.raises(WorkflowCompileError, match="must contain clock IDs"):
+        _compile_clock_pair({"media": [True]}, None, clock="pts")
+    _compile_clock_pair({"capture": ("utc",)}, None, coverage="capture", clock="utc")
+    with pytest.raises(WorkflowCompileError, match="no common alignment clock"):
+        _compile_clock_pair({"capture": ("utc",)}, None, clock="utc")
+    with pytest.raises(WorkflowCompileError, match="no common alignment clock"):
+        _compile_clock_pair({"media": ("cam-a",)}, {"media": None}, clock="cam-b")
+
+
+def test_alignment_preflight_requires_one_clock_shared_by_every_known_input():
+    left = {"media": ("cam-a",), "capture": ("utc",)}
+    right = {"media": ("cam-b",), "capture": ("utc",)}
+    with pytest.raises(WorkflowCompileError, match="no common alignment clock"):
+        _compile_clock_pair(left, right, align_by="media")
+    _compile_clock_pair(left, right, align_by=["media", "capture"])
+    with pytest.raises(WorkflowCompileError, match="no common alignment clock"):
+        _compile_clock_pair(
+            left, right, align_by=[{"source": "capture", "clock": "gps"}]
+        )

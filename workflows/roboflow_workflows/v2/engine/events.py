@@ -289,3 +289,63 @@ class SourceLifecycle:
         del fields["event"]
 
         return fields
+
+
+ALIGNMENT_EVENTS = MappingProxyType(
+    {
+        name: Event(
+            fields={
+                "operator": STRING_KIND,
+                "reason": STRING_KIND,
+                "timestamp_source": STRING_KIND,
+                "clock": STRING_KIND,
+                "leader": STRING_KIND,
+                "generation": INTEGER_KIND,
+            },
+            description=description,
+        )
+        for name, description in (
+            ("alignment_initialized", "The operator established an alignment timeline."),
+            ("alignment_degraded", "The operator cannot maintain its alignment policy."),
+            ("alignment_reset", "The operator reset its alignment timeline."),
+            ("alignment_restored", "The operator recovered from degraded alignment."),
+        )
+    }
+)
+
+
+@dataclass(frozen=True)
+class AlignmentLifecycle:
+    """A change to the shared timeline of an alignment operator.
+
+    Args:
+        event: Name of one of the alignment system events.
+        operator: Declared operator name.
+        reason: Non-sensitive reason code for the change.
+        timestamp_source: Timestamp selection used to compare inputs.
+        clock: Clock of the alignment timeline.
+        leader: Input driving the timeline.
+        generation: Non-negative alignment generation.
+    """
+
+    event: str
+    operator: str
+    reason: str
+    timestamp_source: str
+    clock: str
+    leader: str
+    generation: int
+
+    def __post_init__(self) -> None:
+        if self.event not in ALIGNMENT_EVENTS or not self.operator:
+            raise ContractError("Expected an alignment lifecycle event and operator")
+        ALIGNMENT_EVENTS[self.event].check_payload(self.event, self.payload())
+        if self.generation < 0:
+            raise ContractError("Alignment generation cannot be negative")
+
+    def payload(self) -> Dict[str, Any]:
+        """Return the fields exposed to handlers and global state machines."""
+        fields = dict(vars(self))
+        del fields["event"]
+
+        return fields

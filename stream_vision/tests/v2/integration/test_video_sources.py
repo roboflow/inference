@@ -1,4 +1,4 @@
-"""The video sources run in real sessions over fake producers.
+"""Video sources in real sessions over test producers and local video files.
 
 ``FakeProducer`` stands in for a decoder; VideoSource calls the factory
 registered in the ``video_producer_factories`` resource instead of choosing a
@@ -1396,4 +1396,187 @@ def test_failed_producer_release_prevents_another_connection():
     outcome = run_session(reconnecting(max_attempts=1), {"live": build})
     assert outcome["failure"] is not None
     assert len(calls) == 1
+    assert not video_threads()
+
+
+def _aligned_streams(*, files=None, **timing):
+    from roboflow_workflows.v2.engine.operators.alignment import Align
+
+    names = ("front", "back")
+    workflow = {
+        "version": "2.0",
+        "inputs": [],
+        "sources": [
+            {
+                "type": VideoStream.type,
+                "name": name,
+                "reference": name if files is None else str(files[name]),
+                "decoder": "auto" if files is None else "opencv",
+                # The decoder can finish all three frames before the first read.
+                "buffer_size": 4,
+                "handoff_size": 4,
+            }
+            for name in names
+        ],
+        "operators": [
+            {
+                "type": Align.type,
+                "name": "pair",
+                "inputs": {name: f"$sources.{name}.image" for name in names},
+                **timing,
+            }
+        ],
+        "steps": [],
+        "outputs": [
+            {
+                "type": "OutputGroup",
+                "name": "paired",
+                "anchor": "$operators.pair.front",
+                "outputs": [
+                    {
+                        "type": "JsonField",
+                        "name": name,
+                        "selector": f"$operators.pair.{name}",
+                    }
+                    for name in names
+                ],
+            }
+        ],
+    }
+    catalogue = Catalogue([], sources=list(WORKFLOWS_V2_SOURCES), operators=[Align])
+    plan = compile_workflow(workflow, catalogue=catalogue)
+
+    return plan
+
+
+def test_alignment_observes_two_decoded_files_on_the_same_engine_clock(tmp_path):
+    import cv2
+
+    files = {name: tmp_path / f"{name}.avi" for name in ("front", "back")}
+    for name, path in files.items():
+        writer = cv2.VideoWriter(
+            str(path), cv2.VideoWriter_fourcc(*"MJPG"), 10, (64, 48)
+        )
+        if not writer.isOpened():
+            pytest.skip("OpenCV has no MJPEG writer")
+        try:
+            frame = np.full((48, 64, 3), 30 if name == "front" else 210, np.uint8)
+            for _ in range(3):
+                writer.write(frame)
+        finally:
+            writer.release()
+
+    plan = _aligned_streams(
+        files=files,
+        align_by=[
+            {"source": "observation", "clock": ENGINE_CLOCK_ID, "tolerance_ms": 5000}
+        ],
+    )
+    delivered = []
+    with plan.create_session() as session:
+        run = session.start(handlers={"paired": delivered.append})
+        assert run.wait(WAIT)
+
+    assert len(delivered) == 3
+    for result in delivered:
+        for name, expected in (("front", 30), ("back", 210)):
+            image = result.outputs.data[name]
+            assert image.video_metadata.comes_from_video_file
+            assert int(image.tensor_image[0, 0, 0]) == pytest.approx(expected, abs=2)
+            temporal = result.outputs.metadata[name].temporal_at(())
+            assert temporal.observed_coverage.clock_id == ENGINE_CLOCK_ID
+            assert temporal.media_coverage is None and temporal.capture_coverage is None
+
+
+@pytest.mark.parametrize("coverage", ["media", "capture"])
+def test_stream_alignment_rejects_unavailable_clock_before_open(coverage):
+    from roboflow_workflows.v2.engine.errors import WorkflowCompileError
+
+    with pytest.raises(
+        WorkflowCompileError, match="no common alignment clock"
+    ) as error:
+        _aligned_streams(coverage=coverage, clock="pts")
+    assert "$operators.pair" in str(error.value)
+    assert "$sources.front" in str(error.value)
+    assert ENGINE_CLOCK_ID in str(error.value)
+
+
+@pytest.mark.parametrize("source", [VideoStream, VideoStreamSet])
+def test_video_sources_advertise_only_member_observation(source):
+    spec = CATALOGUE.source_entry(source.type).spec
+    assert spec.metadata["alignment_clocks"] == {"observation": (ENGINE_CLOCK_ID,)}
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_two_shipped_streams_align_by_observation_without_synthetic_timestamps(mode):
+    plan = _aligned_streams(
+        align_by=["capture", "media", "observation"], tolerance_ms=5000
+    )
+    producers = {
+        "front": factory(value=3, frames=1),
+        "back": factory(value=9, frames=1),
+    }
+    delivered = []
+    with plan.create_session({"video_producer_factories": producers}) as session:
+        run = session.start(handlers={"paired": delivered.append}, **MODES[mode])
+        assert run.wait(WAIT)
+
+    (pair,) = delivered
+    for name, value in (("front", 3), ("back", 9)):
+        metadata = pair.outputs.metadata[name]
+        assert metadata.sample_at(()).source_id == name
+        temporal = metadata.temporal_at(())
+        assert temporal.observed_coverage.clock_id == ENGINE_CLOCK_ID
+        assert temporal.media_coverage is None and temporal.capture_coverage is None
+        assert int(pair.outputs.data[name].tensor_image[0, 0, 0]) == value
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize(
+    "frames,policy",
+    [
+        (4, {"max_pending": 1, "on_overflow": "resolve_oldest"}),
+        (1, {"max_wait_ms": 25}),
+    ],
+    ids=["overflow", "deadline"],
+)
+def test_stream_alignment_resolves_while_follower_has_no_frames(mode, frames, policy):
+    plan = _aligned_streams(
+        align_by="observation",
+        missing="partial",
+        **policy,
+    )
+    release = threading.Event()
+    first = threading.Event()
+
+    class HoldBeforeEnd(FakeProducer):
+        def grab(self):
+            # Neither another pulse nor EOF can advance the deadline case.
+            if self.count == frames:
+                self.gate = release
+            return super().grab()
+
+    producers = {
+        "front": lambda: HoldBeforeEnd(value=3, frames=frames),
+        "back": factory(value=9, frames=1, gate=release),
+    }
+    delivered = []
+
+    def observe(result):
+        delivered.append(result)
+        first.set()
+
+    with plan.create_session({"video_producer_factories": producers}) as session:
+        run = session.start(handlers={"paired": observe}, **MODES[mode])
+        try:
+            assert first.wait(WAIT)
+            assert delivered[0].statuses["back"] == "filtered"
+            assert (
+                delivered[0].outputs.metadata["front"].sample_at(()).source_id
+                == "front"
+            )
+        finally:
+            release.set()
+            assert run.wait(WAIT)
+    assert len(delivered) == frames
     assert not video_threads()

@@ -10,6 +10,7 @@ from typing import Any, List, Optional
 
 import pytest
 from pydantic import Field
+from roboflow_workflows.v2.engine import AlignmentLifecycle
 from roboflow_workflows.v2.engine.catalogue import Catalogue
 from roboflow_workflows.v2.engine.compilation import compile_workflow
 from roboflow_workflows.v2.engine.errors import ActiveRunError
@@ -21,6 +22,7 @@ from roboflow_workflows.v2.engine.operators import (
 )
 from roboflow_workflows.v2.engine.operators.alignment import Align
 from roboflow_workflows.v2.engine.operators.window import Window
+from roboflow_workflows.v2.engine.pipelining import PipelineOptions
 from roboflow_workflows.v2.engine.plan import PulseKey
 
 from tests.v2.integration.engine.runtime.test_active_runtime import (
@@ -830,3 +832,148 @@ def test_observer_and_handler_failures_on_operator_pulses_keep_accounting(
     assert run.counters["s"].admitted == (
         run.counters["s"].processed + run.counters["s"].cancelled
     )
+
+
+def alignment_with_fallback():
+    return with_operators(
+        active(
+            [source("a"), source("b")],
+            [],
+            [
+                group(
+                    "P",
+                    "$operators.pair.a",
+                    a="$operators.pair.a",
+                    b="$operators.pair.b",
+                )
+            ],
+        ),
+        operator(
+            Align,
+            "pair",
+            inputs={"a": "$sources.a.value", "b": "$sources.b.value"},
+            align_by=["capture", "media"],
+        ),
+    )
+
+
+@pytest.mark.parametrize("pipeline", [None, PipelineOptions(max_in_flight=2)])
+def test_alignment_lifecycle_reaches_observer_machine_and_handler(pipeline):
+    notices = []
+
+    class Observer(Events):
+        def on_alignment_lifecycle(self, *, operator, event, pulse):
+            notices.append((operator, event, pulse))
+
+    definition = alignment_with_fallback()
+    events = [
+        "alignment_initialized",
+        "alignment_degraded",
+        "alignment_reset",
+        "alignment_restored",
+    ]
+    states = ["waiting", "ready", "degraded", "reset", "restored"]
+    definition["state_machines"] = [
+        {
+            "name": "timeline",
+            "scope": "global",
+            "initial_state": states[0],
+            "states": states,
+            "transitions": [
+                {
+                    "name": event,
+                    "from": [states[i]],
+                    "to": states[i + 1],
+                    "on": f"$system.events.{event}",
+                }
+                for i, event in enumerate(events)
+            ],
+        }
+    ]
+    expected = {
+        "operator": "pair",
+        "reason": "fallback_clock",
+        "timestamp_source": "media",
+        "clock": "media",
+        "leader": "a",
+        "generation": 0,
+    }
+    definition["handlers"] = [
+        {
+            "name": "fallback",
+            "on": "$system.events.alignment_degraded",
+            "execution": {"mode": "sync"},
+            "bindings": {key: f"$event.{key}" for key in expected},
+            "workflow": {
+                "version": "2.0",
+                "inputs": [
+                    {
+                        "type": "WorkflowParameter",
+                        "name": key,
+                        "kind": ["integer" if key == "generation" else "string"],
+                    }
+                    for key in expected
+                ],
+                "steps": [step(Echo, key, value=f"$inputs.{key}") for key in expected],
+                "outputs": [
+                    {
+                        "type": "JsonField",
+                        "name": key,
+                        "selector": f"$steps.{key}.value",
+                    }
+                    for key in expected
+                ],
+            },
+        }
+    ]
+    definition["outputs"].append(
+        group(
+            "notice",
+            "$handlers.fallback",
+            **{key: f"$handlers.fallback.{key}" for key in expected},
+        )
+    )
+    feeds = {"a": [emit(value=1.0, pts=0)], "b": [emit(value=2.0, pts=0)]}
+    harness = OperatorHarness(definition, feeds, observer=Observer())
+    collected = Collector()
+    run = harness.start(collected.handlers("P", "notice"), pipeline=pipeline)
+    assert run.wait(WAIT)
+
+    assert collected.rows("P") == [{"a": 1.0, "b": 2.0}]
+    assert collected.rows("notice") == [expected]
+    assert run.machine_state("timeline") == ("degraded", 2)
+    assert [event.event for _, event, _ in notices] == events[:2]
+    operator_name, event, trigger = notices[1]
+    assert operator_name == "pair"
+    assert event == AlignmentLifecycle(event=events[1], **expected)
+    assert trigger in (pulse("a", 0, run), pulse("b", 0, run))
+    (outcome,) = run.reaction_outcomes()
+    assert outcome.cause.origin_selector == "$system.events.alignment_degraded"
+    assert outcome.cause.pulse == trigger
+    assert outcome.cause.sample is None
+
+
+def test_alignment_observer_failure_names_operator():
+    class Observer(Events):
+        def on_alignment_lifecycle(self, *, operator, event, pulse):
+            raise RuntimeError("observer failed")
+
+    feeds = {"a": [emit(value=1.0, pts=0)], "b": [emit(value=2.0, pts=0)]}
+    harness = OperatorHarness(alignment_with_fallback(), feeds, observer=Observer())
+    run = harness.start(Collector().handlers("P"))
+    with pytest.raises(ActiveRunError, match="observer failed") as failure:
+        run.wait(WAIT)
+    assert failure.value.stage == "observer"
+    assert failure.value.operator == "pair"
+
+
+def test_alignment_without_subscribers_only_emits_aligned_results():
+    feeds = {"a": [emit(value=1.0, pts=0)], "b": [emit(value=2.0, pts=0)]}
+    harness = OperatorHarness(alignment_with_fallback(), feeds)
+    collected = Collector()
+    run = harness.start(collected.handlers("P"))
+    assert run.wait(WAIT)
+
+    assert collected.rows("P") == [{"a": 1.0, "b": 2.0}]
+    assert run.reaction_outcomes() == ()
+    assert run.reaction_counters == {}

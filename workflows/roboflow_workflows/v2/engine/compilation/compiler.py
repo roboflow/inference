@@ -127,6 +127,7 @@ from roboflow_workflows.v2.engine.compilation.machines import (
 )
 from roboflow_workflows.v2.engine.compilation.operators import (
     OperatorSite,
+    check_alignment_clocks,
     check_operator_kinds,
     plan_operator,
     prepare_operator_sites,
@@ -329,6 +330,7 @@ def compile_composition(
             quality_settings=quality_settings,
         )
     check_operator_kinds(operators, catalogue=catalogue)
+    check_alignment_clocks(operators, sources=sources)
     steps = tuple(planned.values())
     if not handler_workflow:
         reject_main_flow_setters(steps)

@@ -86,10 +86,12 @@ from typing import (
     Optional,
     Sequence,
     Tuple,
+    Union,
 )
 
 from roboflow_workflows.v2.data.batch import Timestamp
 from roboflow_workflows.v2.engine.active.pulses import (
+    OperatorSignal,
     OperatorSlot,
     SourcePulse,
     attributed,
@@ -160,6 +162,7 @@ class _Ingress:
         pending: The newest read, unadmitted emission (``latest`` only).
         reading: Whether the reader may still admit.
         sealed: Whether the source's domain was sealed.
+        awaiting_status: Whether the reader is waiting for its earlier frames.
     """
 
     slot: "_SourceSlot"
@@ -168,6 +171,7 @@ class _Ingress:
     pending: Optional[Tuple[Emission, Timestamp]] = None
     reading: bool = True
     sealed: bool = False
+    awaiting_status: bool = False
 
 
 class PipelinedDriver:
@@ -192,13 +196,14 @@ class PipelinedDriver:
         # Reentrant: sealing a source under it queues the source's end.
         self._condition = threading.Condition(threading.RLock())
         self._admission_open = True
+        self._tick: Optional[OperatorSignal] = None
         self._ingress: Dict[str, _Ingress] = {
             name: _Ingress(slot=slot, latest=options.overload_for(name) == "latest")
             for name, slot in run._slots.items()
         }
         self._rotation: List[str] = list(self._ingress)
         self._next_source = 0
-        self._ends: Deque[_End] = deque()
+        self._ends: Deque[Union[_End, OperatorSignal]] = deque()
         # Per operator, in ordinal order; only heads are dispatched.
         self._emitted: Dict[str, Deque[_Emitted]] = {}
         self._pending_emitted = 0
@@ -268,6 +273,44 @@ class PipelinedDriver:
             self._condition.notify_all()
 
         return True
+
+    def source_status(self, source: str, status: str) -> None:
+        """Fence this reader across the transition, including a pending latest frame."""
+        with self._condition:
+            ingress = self._ingress[source]
+            while self._admission_open:
+                if not self._paused:
+                    if not self._executor.tracks_status(source):
+                        return
+                    if ingress.slot.in_flight == 0 and ingress.pending is None:
+                        signal = self._queue_signal(source, status)
+                        break
+                ingress.awaiting_status = True
+                try:
+                    self._condition.wait()
+                finally:
+                    ingress.awaiting_status = False
+            else:
+                return
+        signal.done.wait()
+
+    def _queue_signal(
+        self, source: Optional[str] = None, status: Optional[str] = None
+    ) -> OperatorSignal:
+        """Schedule alongside ends in control version order (condition held)."""
+        controls = self._run.session.controls.current
+        self._in_flight.enter(controls.version)
+        signal = OperatorSignal(controls=controls, source=source, status=status)
+        self._ends.append(signal)
+        self._condition.notify_all()
+
+        return signal
+
+    def _timer_delay(self) -> Optional[float]:
+        if self._paused or not self._admission_open or self._tick is not None:
+            return None
+
+        return self._executor.deadline_delay()
 
     def reader_finished(self, source: str) -> None:
         with self._condition:
@@ -435,7 +478,7 @@ class PipelinedDriver:
                 boundary = self._take_boundary()
                 if boundary is not None:
                     break
-                self._condition.wait()
+                self._condition.wait(timeout=self._timer_delay())
         if self._run.aborting:
             self._release_operators()
             return True
@@ -458,6 +501,9 @@ class PipelinedDriver:
         """Whether a domain end or an eligible pulse waits (condition held)."""
         if self._run.aborting:
             return False
+
+        if self._timer_delay() == 0:
+            self._tick = self._queue_signal()
 
         eligible = (
             bool(self._ends)
@@ -615,7 +661,10 @@ class PipelinedDriver:
     def _cancel_unstarted(self) -> None:
         """Cancel admitted and emitted work that never started (condition held)."""
         while self._ends:
-            self._in_flight.leave(self._ends.popleft().controls.version)
+            end = self._ends.popleft()
+            self._in_flight.leave(end.controls.version)
+            if isinstance(end, OperatorSignal):
+                end.done.set()
         for queue in self._emitted.values():
             while queue:
                 emitted = queue.popleft()
@@ -688,8 +737,18 @@ class PipelinedDriver:
 
         return following
 
-    def _run_end(self, end: "_End") -> Optional[Work]:
+    def _run_end(self, end: Union[_End, OperatorSignal]) -> Optional[Work]:
         def run() -> None:
+            if isinstance(end, OperatorSignal):
+                try:
+                    self._executor.run_signal(end)
+                finally:
+                    with self._condition:
+                        end.done.set()
+                        if end is self._tick:
+                            self._tick = None
+                            self._condition.notify_all()
+                return
             self._counters.count("end_tasks")
             self._executor.end_domain(end.domain, end.reason, controls=end.controls)
 
@@ -756,8 +815,14 @@ class PipelinedDriver:
                     following = self._take_work()
                 except BaseException as raised:
                     defect = raised
-            if following is None or (
-                self._running < self._options.max_in_flight and self._has_work()
+            if (
+                following is None
+                or (
+                    ingress is not None
+                    and ingress.awaiting_status
+                    and not ingress.slot.in_flight
+                )
+                or (self._running < self._options.max_in_flight and self._has_work())
             ):
                 self._condition.notify_all()
         if defect is not None:

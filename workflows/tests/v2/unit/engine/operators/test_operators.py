@@ -120,7 +120,8 @@ def test_builtin_specs_are_class_owned() -> None:
 
     assert (align.type, align.input_roles) == ("roboflow_core/align@v1", ("input",))
     assert (window.type, window.input_roles) == ("roboflow_core/window@v1", ("collect", "hold"))
-    assert align.describe()["params_schema"]["required"] == ["clock"]
+    assert "clock" not in align.describe()["params_schema"].get("required", [])
+    assert "align_by" in align.describe()["params_schema"]["properties"]
     assert align.identities == ("roboflow_core/align@v1",)
 
 

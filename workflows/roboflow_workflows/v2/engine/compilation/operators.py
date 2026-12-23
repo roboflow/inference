@@ -57,6 +57,7 @@ from roboflow_workflows.v2.engine.plan import (
     InputPort,
     PlannedOperator,
     PlannedOperatorInput,
+    PlannedSource,
     PlannedStep,
     SourcePort,
     StepPort,
@@ -428,6 +429,73 @@ def _producer(origin: Any) -> str:
         return f"${origin.origin}s.{origin.source}"
 
     return format_step_path(origin.step)
+
+
+def check_alignment_clocks(
+    operators: Mapping[str, PlannedOperator], *, sources: Mapping[str, PlannedSource]
+) -> None:
+    """Reject alignment when no preferred clock can span known source domains.
+
+    Args:
+        operators: Planned operators.
+        sources: Sources whose optional metadata advertises possible clocks.
+
+    Raises:
+        WorkflowCompileError: No common clock among the declared alternatives.
+    """
+    for operator in operators.values():
+        if operator.spec.type != "roboflow_core/align@v1":
+            continue
+        known = {}
+        for item in operator.inputs:
+            source = sources.get(item.domain)
+            if source is None:
+                # A preceding operator can construct its own temporal context.
+                continue
+            clocks = source.spec.metadata.get("alignment_clocks")
+            if isinstance(clocks, Mapping):
+                known[item.domain] = clocks
+        if not known:
+            continue
+
+        preferences = [
+            (choice.source, choice.clock) for choice in operator.params.preferences
+        ]
+        for kind, requested in preferences:
+            common = {requested} if requested is not None else None
+            for clocks in known.values():
+                offered = clocks.get(kind, ())
+                if offered is None:
+                    # Declared coverage with a clock determined only at runtime.
+                    continue
+                if isinstance(offered, str):
+                    offered = (offered,)
+                if not isinstance(offered, (tuple, list)) or not all(
+                    isinstance(clock, str) and clock for clock in offered
+                ):
+                    raise WorkflowCompileError(
+                        f"$operators.{operator.name}: alignment_clocks[{kind!r}] "
+                        "must contain clock IDs or be None",
+                        step_path=operator.step_path,
+                    )
+                common = (
+                    set(offered) if common is None else common.intersection(offered)
+                )
+            if common is None or common:
+                break
+        else:
+            wanted = ", ".join(
+                f"{kind} on {clock!r}" if clock is not None else kind
+                for kind, clock in preferences
+            )
+            available = "; ".join(
+                f"$sources.{name}: {dict(clocks)!r}" for name, clocks in known.items()
+            )
+            raise WorkflowCompileError(
+                f"$operators.{operator.name} has no common alignment clock for "
+                f"{wanted}. Declared alignment clocks: {available}",
+                step_path=operator.step_path,
+            )
 
 
 def check_operator_kinds(
