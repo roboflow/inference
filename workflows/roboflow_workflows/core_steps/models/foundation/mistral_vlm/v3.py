@@ -473,7 +473,7 @@ def _validate_model_settings(
     model: str,
     *,
     reasoning_effort: Optional[str],
-    temperature: Optional[Union[float, str]],
+    temperature: Optional[float],
 ) -> None:
     """Validate fixed settings and repeat the checks after selectors resolve."""
     validate_reasoning_level(
@@ -489,7 +489,7 @@ def _validate_model_settings(
         raise ValueError(
             f"{model} does not support temperature on OpenRouter. Leave it unset."
         )
-    if not isinstance(temperature, str) and not 0.0 <= temperature <= 2.0:
+    if not 0.0 <= temperature <= 2.0:
         raise ValueError("temperature must be between 0.0 and 2.0.")
 
 
@@ -526,7 +526,11 @@ class BlockManifest(OpenRouterBlockManifestMixin):
     images: Selector(kind=[IMAGE_KIND]) = ImageInputField
     model_version: Union[Selector(kind=[STRING_KIND]), ModelVersion] = Field(
         default=DEFAULT_MODEL_VERSION,
-        description=f"Mistral AI model to run. {MODEL_FIELD_DISCONTINUATION_NOTE}",
+        description=(
+            "Mistral AI model to run. Clear temperature before switching to Nano "
+            "or Flash. Clear low or max reasoning effort before switching to "
+            f"Large 4. {MODEL_FIELD_DISCONTINUATION_NOTE}"
+        ),
         examples=[DEFAULT_MODEL_VERSION, "Mistral 5 Nano", "Mistral 5 Flash"],
         json_schema_extra={
             "values_metadata": MODEL_VERSION_METADATA,
@@ -606,7 +610,19 @@ class BlockManifest(OpenRouterBlockManifestMixin):
             "accept low (default), high and max. Leave unset to use the "
             "default for the selected model."
         ),
-        json_schema_extra={"values_metadata": REASONING_EFFORT_METADATA},
+        json_schema_extra={
+            "values_metadata": REASONING_EFFORT_METADATA,
+            "relevant_for": {
+                "model_version": {
+                    "values": [
+                        model
+                        for model, levels in MODEL_REASONING_LEVELS.items()
+                        if len(levels) > 1
+                    ],
+                    "required": False,
+                },
+            },
+        },
     )
     max_tokens: Optional[int] = Field(
         default=None,
@@ -668,10 +684,14 @@ class BlockManifest(OpenRouterBlockManifestMixin):
             classes=self.classes,
             output_structure=self.output_structure,
         )
+        # The engine validates input selectors independently. A temperature
+        # selector may still resolve to None when run() receives both inputs.
         _validate_model_settings(
             effective_model,
             reasoning_effort=effective_parameters["reasoning_effort"],
-            temperature=self.temperature,
+            temperature=(
+                None if is_workflow_selector(self.temperature) else self.temperature
+            ),
         )
         return self
 
@@ -823,6 +843,10 @@ class MistralVlmBlockV3(OpenRouterWorkflowBlockBase):
         # Choose the default only once a selector or substitution has resolved.
         if reasoning_effort is None:
             reasoning_effort = variant["default_reasoning_effort"]
+        # Input validation coerces a manifest copy. The original workflow
+        # parameter can still arrive here as a numeric string.
+        if temperature is not None:
+            temperature = float(temperature)
         _validate_model_settings(
             model_version, reasoning_effort=reasoning_effort, temperature=temperature
         )
