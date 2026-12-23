@@ -819,6 +819,10 @@ REGISTERED_MODELS: Dict[
         module_name="inference_models.models.sam3.sam3_torch",
         class_name="SAM3Torch",
     ),
+    ("dart", OBJECT_DETECTION_TASK, BackendType.HF): LazyClass(
+        module_name="inference_models.models.dart.dart_hf",
+        class_name="DARTHF",
+    ),
 }
 
 # Quantization loaded when the caller passes neither `quantization` nor

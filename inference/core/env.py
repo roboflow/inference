@@ -414,6 +414,9 @@ CORE_MODEL_YOLO_WORLD_ENABLED = str2bool(
     os.getenv("CORE_MODEL_YOLO_WORLD_ENABLED", True)
 )
 
+# Flag to enable DART (SAM3-backed fixed-class zero-shot detector), default is True
+CORE_MODEL_DART_ENABLED = str2bool(os.getenv("CORE_MODEL_DART_ENABLED", True))
+
 # Enable experimental RFDETR backend (inference_models) rollout, default is True
 _PLATFORM_SPECIFIC_USE_INFERENCE_MODELS_DEFAULT = (
     "False" if platform.system() == "Windows" else "True"
