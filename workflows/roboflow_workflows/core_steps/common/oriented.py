@@ -242,7 +242,8 @@ def serialise_native_obb(detections):
         detections: Native supervision transport after transformations/selection.
 
     Returns:
-        Native response; nonrectangular warps explicitly emit quadrilaterals.
+        Native response with the source mapping for crop-local coordinates.
+        Nonrectangular warps explicitly emit quadrilaterals.
 
     Raises:
         ValueError: If front metadata or geometry has been dropped.
@@ -295,6 +296,16 @@ def serialise_native_obb(detections):
         result[PERSPECTIVE_TRANSFORM_KEY] = (
             None if perspective is None else list(perspective)
         )
+    elif ROOT_PARENT_DIMENSIONS_KEY in detections.metadata:
+        # A crop at (0, 0) still needs its source size when replayed from JSON.
+        original = _original_image(detections.metadata)
+        if original != result["image"] or any(
+            detections.metadata.get(ROOT_PARENT_COORDINATES_KEY, ())
+        ):
+            result["original_image"] = original
+            result[PERSPECTIVE_TRANSFORM_KEY] = list(
+                _source_projection(detections.metadata)
+            )
 
     return result
 
@@ -592,6 +603,18 @@ def _combined_native_header(first: dict, second: dict, *, class_heading: dict) -
     header = {**first, "class_heading": class_heading}
     left, right = _original_image(first), _original_image(second)
     if left and right and left != right:
+        # Older crop JSON only reported local dimensions. For matching projections
+        # and canvases, use the known source rather than treating that size as a root.
+        if first["image_dimensions"] == second["image_dimensions"]:
+            for local, known in ((first, second), (second, first)):
+                if (
+                    ROOT_PARENT_DIMENSIONS_KEY not in local
+                    and PERSPECTIVE_TRANSFORM_KEY not in local
+                ):
+                    header["original_image"] = _original_image(known)
+                    header[PERSPECTIVE_TRANSFORM_KEY] = _source_projection(known)
+                    return header
+
         raise RuntimeInputError(
             public_message="Both sets of oriented detections must have the same original image dimensions.",
             context="workflow_execution | native_obb",

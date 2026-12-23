@@ -37,6 +37,9 @@ for contributor and maintainer responsibilities.
 - After Camera Calibration or Stability AI Outpainting, an explicit null
   `perspective_transform` means the original coordinates are unavailable.
   Use `coordinates_system: own` to draw on the processed image.
+- Dynamic Crop v2 keeps the source prediction in the input image's coordinates.
+  Saving oriented detections with `coordinates_system: own` now preserves the
+  crop offset and original size so Detections Combine can reuse them.
 - Detections Combine keeps `original_image` when either input provides it.
   It reports an input error if the original dimensions disagree or if it
   cannot verify that both sets of oriented detections use the same image

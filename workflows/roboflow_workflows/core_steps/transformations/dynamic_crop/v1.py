@@ -241,6 +241,7 @@ def crop_image(
         mask_opacity: Background-removal strength when masks are available.
         background_color: RGB color used for background removal.
         detection_id_key: Per-detection identifier used to identify each crop.
+        include_source: Return the source image and unmodified detection too.
 
     Returns:
         One result per detection, in input order. Non-intersecting or empty
@@ -309,6 +310,7 @@ def crop_image(
         translated_detection = replace(
             selected_detection,
             data=selected_detection.data.copy(),
+            metadata=selected_detection.metadata.copy(),
             xyxy=sv.move_boxes(xyxy=selected_detection.xyxy, offset=(-x_min, -y_min)),
             mask=selected_mask,
         )

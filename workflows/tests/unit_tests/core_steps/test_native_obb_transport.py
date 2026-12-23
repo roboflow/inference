@@ -130,6 +130,73 @@ def test_combine_reconciles_original_dimensions(first_width, second_width, confl
         assert result["original_image"] == {"width": 202, "height": 158}
 
 
+@pytest.mark.parametrize("upload_first", [True, False])
+@pytest.mark.parametrize("offset,legacy", [(0, False), (20, False), (0, True)])
+@pytest.mark.parametrize("empty", [True, False])
+def test_combine_replays_crop_in_own_coordinates(upload_first, offset, legacy, empty):
+    from roboflow_workflows.core_steps.common.oriented import deserialize_native_obb
+    from roboflow_workflows.core_steps.common.utils import (
+        attach_parents_coordinates_to_sv_detections,
+    )
+    from roboflow_workflows.core_steps.transformations.detections_combine import (
+        v1,
+        v1_tensor,
+    )
+    from roboflow_workflows.environment import ENABLE_TENSOR_DATA_REPRESENTATION
+    from roboflow_workflows.execution_engine.entities.base import (
+        ImageParentMetadata,
+        WorkflowImageData,
+    )
+
+    pixels = np.zeros((158, 202, 3), dtype=np.uint8)
+    image = WorkflowImageData(
+        parent_metadata=ImageParentMetadata("image"), numpy_image=pixels
+    )
+    crop = WorkflowImageData.create_crop(
+        origin_image_data=image,
+        crop_identifier="crop",
+        cropped_image=pixels[:79, offset : offset + 101],
+        offset_x=offset,
+        offset_y=0,
+    )
+    payload = response()
+    if empty:
+        payload["predictions"] = []
+    direct = attach_parents_coordinates_to_sv_detections(
+        native_obb_from_inference(payload), crop
+    )
+    if ENABLE_TENSOR_DATA_REPRESENTATION:
+        direct = native_obb_to_tensor(direct)
+    saved = serialise_native_obb(direct)
+    if legacy:
+        saved.pop("perspective_transform", None)
+        saved.pop("original_image", None)
+    replay = deserialize_native_obb("saved", saved)
+    module = v1_tensor if ENABLE_TENSOR_DATA_REPRESENTATION else v1
+    first, second = (replay, direct) if upload_first else (direct, replay)
+    combined = module.DetectionsCombineBlockV1().run(first, second)["predictions"]
+
+    result = serialise_native_obb(combined)
+    assert result["image"] == payload["image"]
+    assert result["original_image"] == {"width": 202, "height": 158}
+    restore = (
+        native_detections_to_root_coordinates
+        if ENABLE_TENSOR_DATA_REPRESENTATION
+        else sv_detections_to_root_coordinates
+    )
+    expected = result["image"] if upload_first else result["original_image"]
+    assert serialise_native_obb(restore(combined))["image"] == expected
+    if empty:
+        assert result["predictions"] == []
+        return
+
+    assert len(result["predictions"]) == 4
+    matrix = np.asarray(result["perspective_transform"]).reshape(3, 3)
+    for row in result["predictions"][::2]:
+        x, y, w = np.linalg.solve(matrix, [*row["obb"][:2], 1])
+        assert (x / w, y / w) == pytest.approx((40.25 + offset, 30.75))
+
+
 @pytest.mark.parametrize("explicit_first", [True, False])
 @pytest.mark.parametrize("conflict", [True, False])
 def test_combine_uses_crop_source_dimensions(explicit_first, conflict):
@@ -1144,7 +1211,13 @@ def test_dynamic_crop_replays_uploaded_projection(tensor, mapped):
     module = v1_tensor if tensor else v1
     if tensor:
         predictions = native_obb_to_tensor(predictions)
-    cropped = module.crop_image(image, predictions, 0, "black")[0]["predictions"]
+    source = serialise_native_obb(predictions)
+    result = module.crop_image(image, predictions, 0, "black", include_source=True)[0]
+    assert serialise_native_obb(result["source_prediction"]) == {
+        **source,
+        "predictions": source["predictions"][:1],
+    }
+    cropped = result["predictions"]
     parent = (
         native_detections_to_root_coordinates
         if tensor
