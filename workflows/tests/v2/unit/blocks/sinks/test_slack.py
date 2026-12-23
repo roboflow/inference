@@ -365,3 +365,18 @@ def test_params_reject_unknown_operation_keys_and_negative_cooldown() -> None:
         )
     with pytest.raises(ValidationError, match="greater than or equal to 0"):
         SlackNotificationBlock.Params.model_validate({**base, "cooldown_seconds": -1})
+
+
+def test_tensor_attachment_is_detached_before_delivery(monkeypatch):
+    import torch
+    from roboflow_workflows.v2.blocks.sinks.slack_notification import v1
+
+    data = torch.tensor([0, 255], dtype=torch.uint8)
+
+    def capture(token, *, files, **kwargs):
+        data.zero_()
+        assert files[0]["content"] == b"\x00\xff"
+        return False, SENT["message"]
+
+    monkeypatch.setattr(v1, "send_slack_message", capture)
+    assert _send(SlackNotificationBlock(), attachments={"data": data}) == SENT

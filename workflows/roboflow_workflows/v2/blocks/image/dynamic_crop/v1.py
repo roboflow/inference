@@ -11,6 +11,9 @@ accepted::
         mask_opacity > 0 with instance masks: pixels outside the row's mask
             fade to background_color: op * colour + (1 - op) * pixel
 
+Oriented predictions use the enclosing axis-aligned rectangle for the crop.
+The prediction in crop coordinates retains the original corners and heading.
+
 Both outputs share a new ``regions`` axis with one slot per detection row, so
 slot ``k`` belongs to row ``k``. An empty crop is a ``None``
 slot, also at the end, so the axis keeps the row count; steps on the crops skip
@@ -86,6 +89,10 @@ from roboflow_workflows.v2.data.frames import (
 from roboflow_workflows.v2.data.image import FrameMapping, ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
 from roboflow_workflows.v2.data.kinds import FLOAT_KIND, STRING_KIND
+from roboflow_workflows.v2.data.oriented import (
+    ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
+    bounds as box_bounds,
+)
 from roboflow_workflows.v2.data.prediction_ops import PredictionRowViews
 from roboflow_workflows.v2.data.predictions import (
     INSTANCE_SEGMENTATION_PREDICTION_KIND,
@@ -102,6 +109,7 @@ from inference_models.models.base.types import InstancesRLEMasks
 
 PREDICTION_KINDS = (
     OBJECT_DETECTION_PREDICTION_KIND,
+    ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
     INSTANCE_SEGMENTATION_PREDICTION_KIND,
     KEYPOINT_DETECTION_PREDICTION_KIND,
 )
@@ -239,7 +247,7 @@ class DynamicCropBlock(Block):
         """
         boxes_input = boxes_of_view(predictions)
         detections = _boxes_of(boxes_input)
-        if detections is None or len(detections.xyxy) == 0:
+        if detections is None or len(detections) == 0:
             return {"crops": Batch.of([]), "predictions": Batch.of([])}
 
         try:
@@ -281,7 +289,7 @@ class DynamicCropBlock(Block):
                 )
 
         parent_rows, boxes = _parent_rows_and_boxes(
-            predictions, rounded=detections.xyxy.round().to(torch.int64)
+            predictions, rounded=box_bounds(detections).round().to(torch.int64)
         )
         crops: List[Optional[ImageData]] = []
         rows: List[Any] = []

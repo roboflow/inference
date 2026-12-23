@@ -38,6 +38,11 @@ import numpy as np
 import torch
 from pycocotools import mask as mask_utils
 from pydantic import Field, StrictFloat, StrictInt
+from roboflow_workflows.v2.data.oriented import (
+    ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
+    is_oriented,
+    concatenate_oriented,
+)
 from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.geometry.frames import (
     offset_between,
@@ -74,6 +79,7 @@ from inference_models.models.base.types import InstancesRLEMasks
 
 
 PREDICTION_KINDS = (
+    ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
     OBJECT_DETECTION_PREDICTION_KIND,
     INSTANCE_SEGMENTATION_PREDICTION_KIND,
 )
@@ -191,7 +197,7 @@ class DetectionsStitchBlock(Block):
                 target=reference_image,
             )
             for child in children
-            if len(child.xyxy) > 0
+            if len(child) > 0 or is_oriented(child)
         ]
         with_masks = any(isinstance(child, InstanceDetections) for child in children)
         if overlap_by == "mask" and not with_masks and children:
@@ -239,6 +245,18 @@ def concatenate(
         raise ValueError(
             "roboflow_core/detections_stitch@v1 cannot mix object detection and instance "
             "segmentation predictions in one group"
+        )
+
+    if any(is_oriented(p) for p in predictions):
+        rows = [
+            dict(row)
+            for p in predictions
+            for row in (p.bboxes_metadata or [{} for _ in range(len(p))])
+        ]
+        return concatenate_oriented(
+            predictions,
+            image_metadata=image_metadata,
+            bboxes_metadata=rows if any(rows) else None,
         )
 
     device = reference_image.device

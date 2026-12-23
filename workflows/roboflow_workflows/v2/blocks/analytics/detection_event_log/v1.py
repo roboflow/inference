@@ -67,6 +67,9 @@ from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
 from roboflow_workflows.v2.data.kinds import DICTIONARY_KIND, FLOAT_KIND, INTEGER_KIND
 from roboflow_workflows.v2.data.masks import INSTANCE_SEGMENTATION_VIEW_KIND
+from roboflow_workflows.v2.data.oriented import (
+    ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
+)
 from roboflow_workflows.v2.data.prediction_ops import class_names_by_id, row_class_names
 from roboflow_workflows.v2.data.predictions import (
     INSTANCE_SEGMENTATION_PREDICTION_KIND,
@@ -90,6 +93,7 @@ TRACKER_ID_KEY = "tracker_id"
 
 TRACKED_KINDS = (
     OBJECT_DETECTION_PREDICTION_KIND,
+    ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
     INSTANCE_SEGMENTATION_PREDICTION_KIND,
     RLE_INSTANCE_SEGMENTATION_PREDICTION_KIND,
     INSTANCE_SEGMENTATION_VIEW_KIND,

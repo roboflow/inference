@@ -20,6 +20,7 @@ _SAM3_SEGMENT_ACTIONS = frozenset(
 _ROBOFLOW_TASK_TYPES = frozenset(
     {
         "object-detection",
+        "oriented-object-detection",
         "instance-segmentation",
         "keypoint-detection",
         "classification",
@@ -47,6 +48,8 @@ _PER_IMAGE_LIST_FIELDS = frozenset({"images_metadata"})
 
 NATIVE_PARAMS: Dict[str, frozenset] = {
     "object-detection": _DETECTION_PARAMS | _COLOR_FORMAT_PARAM,
+    "oriented-object-detection": frozenset({"confidence", "max_detections"})
+    | _COLOR_FORMAT_PARAM,
     "instance-segmentation": _DETECTION_PARAMS | _COLOR_FORMAT_PARAM,
     "keypoint-detection": _DETECTION_PARAMS | _COLOR_FORMAT_PARAM,
     # Anomaly detection models (PatchCore, FoundAD) are served as classification;

@@ -20,6 +20,9 @@ from roboflow_workflows.v2.blocks.models.roboflow_platform.multi_label_classific
 from roboflow_workflows.v2.blocks.models.roboflow_platform.object_detection_model.v3 import (
     ObjectDetectionBlock,
 )
+from roboflow_workflows.v2.blocks.models.roboflow_platform.oriented_object_detection_model.v1 import (
+    OrientedObjectDetectionBlock,
+)
 from roboflow_workflows.v2.blocks.models.roboflow_platform.instance_segmentation_model.v4 import (
     InstanceSegmentationBlock,
 )
@@ -59,8 +62,8 @@ BLOCKS = (
     GoogleVisionOCRBlock,
     Moondream2Block,
     QwenVLMBlock,
-
     ObjectDetectionBlock,
+    OrientedObjectDetectionBlock,
     ClassificationBlock,
     MultiLabelClassificationBlock,
     KeypointDetectionBlock,
@@ -102,6 +105,7 @@ __all__ = [
     "ModelRequestConflict",
     "MultiLabelClassificationBlock",
     "ObjectDetectionBlock",
+    "OrientedObjectDetectionBlock",
     "SemanticSegmentationBlock",
     "auto_model_loader",
     "SegmentAnything2Block",

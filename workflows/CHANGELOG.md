@@ -95,6 +95,11 @@ for contributor and maintainer responsibilities.
 
 ### Execution engine
 
+- **V2 typed inputs and predictions** — Add geometry, binary, image keypoint,
+  frame metadata and credential kinds. Support native oriented detection,
+  polygon suppression, exact transformed corners, explicit axis projection
+  and oriented visualization. Managed references require an opted-in port.
+
 - **V2 scalar kinds** — Added `float_zero_to_one`, `roboflow_model_id`,
   `roboflow_project`, `roboflow_solution`, `inference_id`, `parent_id`,
   `prediction_type` and `top_class`. These can feed their respective

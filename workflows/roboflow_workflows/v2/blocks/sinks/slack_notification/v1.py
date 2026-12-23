@@ -52,6 +52,7 @@ from roboflow_workflows.v2.blocks.sinks.runtime import (
     EffectOutcome,
     deliver,
 )
+from roboflow_workflows.v2.data.binary import BYTES_KIND, as_bytes, is_binary
 from roboflow_workflows.v2.data.kinds import BOOLEAN_KIND, INTEGER_KIND, STRING_KIND
 from roboflow_workflows.v2.data.secrets import (
     SECRET_KIND,
@@ -153,7 +154,7 @@ class SlackNotificationBlock(Block):
                 }
             ],
         )
-        attachments: Dict[str, Ref(STRING_KIND)] = Field(  # noqa: F821
+        attachments: Dict[str, Ref(STRING_KIND, BYTES_KIND)] = Field(  # noqa: F821
             default_factory=dict,
             description=(
                 "Files by name, e.g. a CSV report; text or bytes. The message "
@@ -216,7 +217,7 @@ class SlackNotificationBlock(Block):
         message: str,
         message_parameters: Dict[str, Any],
         message_parameters_operations: Dict[str, List[Any]],
-        attachments: Dict[str, Union[str, bytes]],
+        attachments: Dict[str, Any],
         fire_and_forget: bool,
         disable_sink: bool,
         cooldown_seconds: int,
@@ -256,7 +257,11 @@ class SlackNotificationBlock(Block):
         text = render_message(message, {name: str(values[name]) for name in names})
         revealed = reveal_secrets(to_secret(slack_token, name="slack_token"))
         files = [
-            {"title": name, "filename": name, "content": content}
+            {
+                "title": name,
+                "filename": name,
+                "content": as_bytes(content) if is_binary(content) else content,
+            }
             for name, content in attachments.items()
         ]
         api_url = self._slack_api_url
@@ -285,6 +290,7 @@ class SlackNotificationBlock(Block):
         result = _result(error_status, outcome)
 
         return result
+
 
 def send_slack_message(
     token: Revealed,

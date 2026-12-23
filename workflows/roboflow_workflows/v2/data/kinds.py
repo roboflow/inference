@@ -241,7 +241,12 @@ _STRING_KINDS = (
     TOP_CLASS_KIND,
 )
 SPECIALIZED_SCALAR_KINDS = (FLOAT_ZERO_TO_ONE_KIND, *_STRING_KINDS)
-_SCALAR_BASES = {
+_BASE_KINDS = {
+    "image_keypoints": "tensor",
+    "roboflow_api_key": "secret",
+    "point": "list_of_values",
+    "zone": "list_of_values",
+    "labeled_points": "list_of_values",
     FLOAT_ZERO_TO_ONE_KIND.name: FLOAT_KIND.name,
     **{kind.name: STRING_KIND.name for kind in _STRING_KINDS},
 }
@@ -309,8 +314,6 @@ def kinds_compatible(produced: Iterable[str], accepted: Iterable[str]) -> bool:
     if produced_names & accepted_names:
         return True
 
-    compatible = any(
-        _SCALAR_BASES.get(name) in accepted_names for name in produced_names
-    )
+    compatible = any(_BASE_KINDS.get(name) in accepted_names for name in produced_names)
 
     return compatible

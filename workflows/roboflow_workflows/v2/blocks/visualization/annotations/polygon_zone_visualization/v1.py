@@ -26,6 +26,7 @@ from roboflow_workflows.v2.blocks.visualization.annotations.params import (
     reject_copy_image,
 )
 from roboflow_workflows.v2.blocks.visualization.annotations.strokes import bounds_scan
+from roboflow_workflows.v2.data.geometry_kinds import ZONE_KIND
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
 from roboflow_workflows.v2.data.kinds import (
@@ -70,7 +71,7 @@ class PolygonZoneVisualizationBlock(Block):
             ),
             examples=["$inputs.image", "$steps.mask_visualization.image"],
         )
-        zone: list | Ref(LIST_OF_VALUES_KIND) = Field(
+        zone: list | tuple | Ref(ZONE_KIND, LIST_OF_VALUES_KIND) = Field(
             description=(
                 "One polygon [[x, y], ...] with >= 3 points, or a list of "
                 "polygons, in image pixels. Read by the zone blocks' parser, so "

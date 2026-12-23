@@ -238,6 +238,7 @@ _GATEWAY_BLOCKS = {
     "roboflow_core/florence_2@v2",
     "roboflow_core/sam3@v3",
     "roboflow_core/roboflow_object_detection_model@v3",
+    "roboflow_core/roboflow_oriented_object_detection_model@v1",
     "roboflow_core/roboflow_classification_model@v3",
     "roboflow_core/roboflow_multi_label_classification_model@v3",
     "roboflow_core/roboflow_keypoint_detection_model@v3",
@@ -680,6 +681,8 @@ def _check_outputs(plan):
         for names in ports:
             if {
                 "secret",
+                "roboflow_api_key",
+                "ROBOFLOW_MANAGED_KEY",
                 "semantic_segmentation_prediction",
                 "native_semantic_segmentation",
                 "instance_segmentation_view",

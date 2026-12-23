@@ -79,6 +79,7 @@ from roboflow_workflows.v2.blocks.sinks.runtime import (
     EffectOutcome,
     deliver,
 )
+from roboflow_workflows.v2.data.binary import BYTES_KIND, as_bytes, is_binary
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
 from roboflow_workflows.v2.data.kinds import (
@@ -309,13 +310,15 @@ class EmailNotificationBlock(Block):
             description="SMTP server port; the connection uses implicit TLS.",
             examples=[465],
         )
-        attachments: Dict[str, Ref(STRING_KIND, IMAGE_KIND)] = Field(  # noqa: F821
-            default_factory=dict,
-            description=(
-                "Files by name: text (e.g. CSV), bytes or images. Images are "
-                "sent as JPEG; '.jpg' is appended to names without it."
-            ),
-            examples=[{"report.csv": "$steps.csv_formatter.csv_content"}],
+        attachments: Dict[str, Ref(STRING_KIND, IMAGE_KIND, BYTES_KIND)] = (
+            Field(  # noqa: F821
+                default_factory=dict,
+                description=(
+                    "Files by name: text (e.g. CSV), bytes or images. Images are "
+                    "sent as JPEG; '.jpg' is appended to names without it."
+                ),
+                examples=[{"report.csv": "$steps.csv_formatter.csv_content"}],
+            )
         )
         fire_and_forget: StrictBool | Ref(BOOLEAN_KIND) = Field(
             default=True,
@@ -667,8 +670,8 @@ def attachment_bytes(attachments: Dict[str, Any]) -> Dict[str, bytes]:
             if not name.lower().endswith((".jpg", ".jpeg")):
                 name = f"{name}.jpg"
             files[name] = image_to_jpeg(value)
-        elif isinstance(value, bytes):
-            files[name] = value
+        elif is_binary(value):
+            files[name] = as_bytes(value)
         else:
             files[name] = str(value).encode("utf-8")
 

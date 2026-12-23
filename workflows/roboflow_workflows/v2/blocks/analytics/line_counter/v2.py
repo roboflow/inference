@@ -1,5 +1,8 @@
 """``roboflow_core/line_counter@v2``: count tracked rows crossing a line, per source.
 
+For oriented predictions, anchors refer to the enclosing axis-aligned box.
+Selected rows keep the original oriented geometry.
+
 Port of V1 ``roboflow_core/line_counter@v2``; its tensor variant is the
 reference. The V1 ``detections`` input is ``predictions`` here. Per source
 and tracker id, on every call::
@@ -79,6 +82,10 @@ from roboflow_workflows.v2.data.kinds import (
     STRING_KIND,
 )
 from roboflow_workflows.v2.data.masks import INSTANCE_SEGMENTATION_VIEW_KIND
+from roboflow_workflows.v2.data.oriented import (
+    ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
+    bounds as box_bounds,
+)
 from roboflow_workflows.v2.data.prediction_ops import RowSelection
 from roboflow_workflows.v2.data.predictions import (
     INSTANCE_SEGMENTATION_PREDICTION_KIND,
@@ -107,6 +114,7 @@ TRACKER_ID_KEY = "tracker_id"
 
 COUNTED_KINDS = (
     OBJECT_DETECTION_PREDICTION_KIND,
+    ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
     INSTANCE_SEGMENTATION_PREDICTION_KIND,
     RLE_INSTANCE_SEGMENTATION_PREDICTION_KIND,
     INSTANCE_SEGMENTATION_VIEW_KIND,
@@ -279,7 +287,7 @@ class LineCounterBlock(Block):
             return _result(state, crossed_in=predictions, crossed_out=predictions)
 
         # Copy, then cast: MPS returns zeros for a combined cpu + float64 .to().
-        xyxy = boxes.xyxy.detach().to("cpu").to(torch.float64)
+        xyxy = box_bounds(boxes).detach().to("cpu").to(torch.float64)
         sides = zones.line_sides(zones.anchor_points(xyxy, anchors), line).tolist()
         crossings = [
             _record(state, tracker_id=tracker_id, side=side)

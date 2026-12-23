@@ -28,6 +28,7 @@ import uuid
 from typing import Any, Callable, Dict, List, Mapping, Optional
 
 import torch
+from roboflow_workflows.v2.data.oriented import is_oriented, OrientedDetections
 from roboflow_workflows.v2.blocks.query.detections import (
     CLASS_NAME_KEY,
     CLASS_NAMES_KEY,
@@ -148,6 +149,25 @@ def shift_detections(operation, value: Any) -> Any:
 def _move_boxes(value: Any, delta: List[float]) -> Any:
     # Only boxes move; keypoints and masks stay, as in V1.
     boxes = boxes_of(value)
+    if is_oriented(boxes):
+        dx, dy, right, bottom = delta
+        metadata = without_host_mirror(boxes.bboxes_metadata)
+        if isinstance(boxes, OrientedDetections):
+            shift = [(dx + right) / 2, (dy + bottom) / 2, right - dx, bottom - dy, 0]
+            obb = boxes.obb + boxes.obb.new_tensor(shift)
+            moved_boxes = dataclasses.replace(boxes, obb=obb, bboxes_metadata=metadata)
+        else:
+            if dx != right or dy != bottom:
+                raise OperationFailure(
+                    "A quadrilateral has no unique width and height for padding"
+                )
+            points = boxes.xyxyxyxy
+            moved_boxes = dataclasses.replace(
+                boxes,
+                xyxyxyxy=points + points.new_tensor([dx, dy]),
+                bboxes_metadata=metadata,
+            )
+        return replace_boxes(value, moved_boxes)
     xyxy = boxes.xyxy + torch.tensor(
         delta, dtype=boxes.xyxy.dtype, device=boxes.xyxy.device
     )

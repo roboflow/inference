@@ -44,6 +44,7 @@ from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.geometry.sift.v1 import DESCRIPTOR_SIZE, SiftFeatures, detect_sift, draw_keypoints
 from roboflow_workflows.v2.data.errors import ContractError
 from roboflow_workflows.v2.data.image import CompositeSource, ImageData
+from roboflow_workflows.v2.data.image_keypoints import IMAGE_KEYPOINTS_KIND
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
 from roboflow_workflows.v2.data.kinds import (
     BOOLEAN_KIND,
@@ -93,7 +94,7 @@ class SiftComparisonBlock(Block):
             INTEGER_KIND, description="Matches that pass the ratio test."
         ),
         "keypoints_1": Output(
-            TENSOR_KIND,
+            IMAGE_KEYPOINTS_KIND,
             source="input_1",
             description="(N, 7) keypoints of image 1; None for descriptors.",
         ),
@@ -103,7 +104,7 @@ class SiftComparisonBlock(Block):
             description="(N, 128) descriptors of input 1.",
         ),
         "keypoints_2": Output(
-            TENSOR_KIND,
+            IMAGE_KEYPOINTS_KIND,
             source="input_2",
             description="(N, 7) keypoints of image 2; None for descriptors.",
         ),

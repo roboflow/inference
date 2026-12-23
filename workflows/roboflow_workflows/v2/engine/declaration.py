@@ -230,7 +230,11 @@ def _accepts_secret(schema: Any) -> bool:
     if not isinstance(schema, dict):
         return False
     selector = schema.get("selector")
-    if isinstance(selector, dict) and "secret" in selector.get("kinds", ()):
+    if isinstance(selector, dict) and {
+        "secret",
+        "roboflow_api_key",
+        "ROBOFLOW_MANAGED_KEY",
+    }.intersection(selector.get("kinds", ())):
         return True
     return (
         _accepts_secret(schema.get("items"))

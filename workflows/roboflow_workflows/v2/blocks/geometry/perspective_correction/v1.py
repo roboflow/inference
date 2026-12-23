@@ -56,6 +56,11 @@ from pydantic import AliasChoices, Field, StrictBool, StrictInt
 from roboflow_workflows.execution_engine.constants import (
     KEYPOINTS_XY_KEY_IN_SV_DETECTIONS,
 )
+from roboflow_workflows.v2.data.oriented import (
+    ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
+    is_oriented,
+    QuadrilateralDetections,
+)
 from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.geometry._mask_counts import (
     mask_pixel_counts as _pixel_counts,
@@ -92,6 +97,7 @@ from inference_models.models.common.rle_utils import torch_mask_to_coco_rle
 
 
 PREDICTION_KINDS = (
+    ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
     OBJECT_DETECTION_PREDICTION_KIND,
     INSTANCE_SEGMENTATION_PREDICTION_KIND,
     KEYPOINT_DETECTION_PREDICTION_KIND,
@@ -748,6 +754,17 @@ def _correct_detections(
     if detections is None:
         return None
 
+    if is_oriented(detections):
+        points = detections.xyxyxyxy
+        mapped = _map_points(points, matrix=plane.matrix).to(points.dtype)
+        return QuadrilateralDetections(
+            xyxyxyxy=mapped,
+            class_id=detections.class_id,
+            confidence=detections.confidence,
+            heading=detections.heading,
+            image_metadata=_frame_metadata(detections.image_metadata, frame=frame),
+            bboxes_metadata=_corrected_rows(detections.bboxes_metadata, plane=plane),
+        )
     xyxy = detections.xyxy
     corners = torch.round(xyxy).reshape(-1, 2, 2)
     x_min, y_min = corners[:, 0, 0], corners[:, 0, 1]

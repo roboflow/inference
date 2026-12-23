@@ -24,12 +24,12 @@ from roboflow_workflows.v2.blocks.models.vision_language_models.chat import (
     DEFAULT_MANAGED_KEY,
     TASK_METADATA,
     WORK_OPERATIONS,
-    ApiKey,
+    ProxyApiKey,
     ChatAnswer,
     ChatKeys,
     check_reasoning_effort,
     check_task_fields,
-    reveal_keys,
+    reveal_proxy_keys,
     run_concurrently,
     scrubbed_call,
     third_party_model,
@@ -180,7 +180,7 @@ class SpaceXAIBlock(Block):
             description="Class names for classification and detection.",
             examples=[["class-a", "class-b"], "$inputs.classes"],
         )
-        api_key: ApiKey = Field(
+        api_key: ProxyApiKey = Field(
             default=DEFAULT_MANAGED_KEY,
             description=(
                 "xAI key as a secret or string, or 'rf_key:account' / "
@@ -341,7 +341,7 @@ class SpaceXAIBlock(Block):
             max_tokens=max_tokens,
             temperature=temperature,
         )
-        keys = reveal_keys(api_key, roboflow_api_key=self._roboflow_api_key)
+        keys = reveal_proxy_keys(api_key, roboflow_api_key=self._roboflow_api_key)
         if keys.provider_key is None:
             raise ValueError(f"{self.type} requires an xAI API key.")
 

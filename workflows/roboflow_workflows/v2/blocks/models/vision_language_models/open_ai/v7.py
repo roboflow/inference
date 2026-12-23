@@ -30,12 +30,12 @@ from roboflow_workflows.v2.blocks.models.vision_language_models.chat import (
     REASONING_EFFORT_OPTIONS,
     TASK_METADATA,
     WORK_OPERATIONS,
-    ApiKey,
+    ProxyApiKey,
     ChatAnswer,
     ChatKeys,
     check_reasoning_effort,
     check_task_fields,
-    reveal_keys,
+    reveal_proxy_keys,
     run_concurrently,
     scrubbed_call,
     third_party_model,
@@ -197,7 +197,7 @@ class OpenAIBlock(Block):
             ),
             examples=[["car", "person"]],
         )
-        api_key: ApiKey = Field(
+        api_key: ProxyApiKey = Field(
             default=DEFAULT_MANAGED_KEY,
             description=(
                 "OpenAI key as a secret or string, or 'rf_key:account' / "
@@ -386,7 +386,7 @@ class OpenAIBlock(Block):
             raise ValueError(f"service_tier must be one of {SERVICE_TIERS}.")
         model = default_model(model_version, task_type=task_type)
         labels = resolved_labels(classes, output_classes)
-        keys = reveal_keys(api_key, roboflow_api_key=self._roboflow_api_key)
+        keys = reveal_proxy_keys(api_key, roboflow_api_key=self._roboflow_api_key)
         if keys.provider_key is None:
             raise ValueError("OpenAI API key is required.")
 

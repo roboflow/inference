@@ -48,6 +48,12 @@ without per-row names, and mixed masks are encoded to RLE on the host.
 from typing import Any, Dict, List, Optional, Tuple
 import torch
 from pydantic import Field
+from roboflow_workflows.v2.data.oriented import (
+    ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
+    is_oriented,
+    concatenate_oriented,
+    geometry,
+)
 from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.query.detections import (
     CLASS_NAME_KEY,
@@ -83,6 +89,7 @@ from inference_models.models.base.types import InstancesRLEMasks
 BLOCK_TYPE = "roboflow_core/detections_combine@v1"
 
 COMBINE_KINDS = (
+    ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
     OBJECT_DETECTION_PREDICTION_KIND,
     INSTANCE_SEGMENTATION_PREDICTION_KIND,
     RLE_INSTANCE_SEGMENTATION_PREDICTION_KIND,
@@ -178,7 +185,9 @@ def combine_predictions(prediction_one: Any, prediction_two: Any) -> Any:
         ("prediction_one", prediction_one),
         ("prediction_two", prediction_two),
     ):
-        if not isinstance(value, (Detections, InstanceDetections, SegmentationView)):
+        if not is_oriented(value) and not isinstance(
+            value, (Detections, InstanceDetections, SegmentationView)
+        ):
             raise ValueError(
                 f"{BLOCK_TYPE}: {name} must be Detections, InstanceDetections or a "
                 f"SegmentationView, got {type(value).__name__}"
@@ -192,6 +201,8 @@ def combine_predictions(prediction_one: Any, prediction_two: Any) -> Any:
     boxes_one, boxes_two = boxes_of(prediction_one), boxes_of(prediction_two)
     _check_same_frame(boxes_one, boxes_two)
     _check_same_device(boxes_one, boxes_two)
+    if is_oriented(prediction_one) or is_oriented(prediction_two):
+        return _combined_boxes(boxes_one, boxes_two)
     if isinstance(prediction_one, Detections) != isinstance(prediction_two, Detections):
         raise ValueError(
             f"{BLOCK_TYPE}: cannot combine object detection with instance "
@@ -265,10 +276,16 @@ def _known_frame(boxes: Any) -> Optional[FrameRef]:
     return frame
 
 def _check_same_device(boxes_one: Any, boxes_two: Any) -> None:
-    if boxes_one.xyxy.device != boxes_two.xyxy.device:
+    first = (
+        geometry(boxes_one).device if is_oriented(boxes_one) else boxes_one.xyxy.device
+    )
+    second = (
+        geometry(boxes_two).device if is_oriented(boxes_two) else boxes_two.xyxy.device
+    )
+    if first != second:
         raise ValueError(
-            f"{BLOCK_TYPE}: prediction_one is on {boxes_one.xyxy.device} and "
-            f"prediction_two on {boxes_two.xyxy.device}. Combine needs both on "
+            f"{BLOCK_TYPE}: prediction_one is on {first} and "
+            f"prediction_two on {second}. Combine needs both on "
             "one device and does not copy between devices. Choose model packages "
             "for the same device: set model_package_id on the model steps that "
             "produced these predictions"
@@ -300,10 +317,18 @@ def _combined_boxes(boxes_one: Any, boxes_two: Any) -> Detections:
     )
     if same_namespace:
         image_metadata[ROW_RECORD_KEY] = _concatenated_record(
-            record_one, record_two, device=boxes_one.xyxy.device
+            record_one, record_two, device=boxes_one.class_id.device
         )
 
     rows = rows_one + rows_two
+    if is_oriented(boxes_one) or is_oriented(boxes_two):
+        combined = concatenate_oriented(
+            [boxes_one, boxes_two],
+            image_metadata=image_metadata,
+            bboxes_metadata=rows if any(rows) else None,
+        )
+        return combined if same_namespace else with_row_identity(combined)
+
     combined = Detections(
         xyxy=torch.cat([boxes_one.xyxy, boxes_two.xyxy]),
         class_id=torch.cat([boxes_one.class_id, boxes_two.class_id]),

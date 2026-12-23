@@ -56,7 +56,7 @@ class ModelSelectionParams(BlockParams):
         return value
 
 
-class DetectionParams(ModelSelectionParams):
+class ClassFilteredModelParams(ModelSelectionParams):
     class_filter: Optional[List[StrictStr]] | Ref(
         LIST_OF_VALUES_KIND, allow_none=True
     ) = Field(
@@ -69,6 +69,17 @@ class DetectionParams(ModelSelectionParams):
         ),
         examples=[["person", "car"], "$inputs.class_filter"],
     )
+
+    @field_validator("class_filter")
+    @classmethod
+    def _reject_empty_filter(cls, value: Any) -> Any:
+        if isinstance(value, list) and not value:
+            raise ValueError(EMPTY_CLASS_FILTER_MESSAGE)
+
+        return value
+
+
+class DetectionParams(ClassFilteredModelParams):
     iou_threshold: Optional[StrictFloat] | Ref(FLOAT_KIND) = Field(
         default=None,
         ge=0,
@@ -98,14 +109,6 @@ class DetectionParams(ModelSelectionParams):
         ),
         examples=[True, "$inputs.class_agnostic_nms"],
     )
-
-    @field_validator("class_filter")
-    @classmethod
-    def _reject_empty_filter(cls, value: Any) -> Any:
-        if isinstance(value, list) and not value:
-            raise ValueError(EMPTY_CLASS_FILTER_MESSAGE)
-
-        return value
 
 
 def model_dependencies(

@@ -26,6 +26,7 @@ from types import MappingProxyType
 from typing import Any, Mapping, Optional
 
 import torch
+from roboflow_workflows.v2.data.oriented import geometry, is_oriented, ORIENTED_TYPES
 from roboflow_workflows.v2.data.coordinates import convert_prediction_output
 from roboflow_workflows.v2.data.errors import ContractError
 from roboflow_workflows.v2.data.frames import FrameRef, frame_of
@@ -49,7 +50,7 @@ from inference_models.models.base.object_detection import Detections
 
 _NATIVE_FIELD_NAMES = frozenset(
     native_field
-    for carrier in (Detections, InstanceDetections, KeyPoints)
+    for carrier in (Detections, InstanceDetections, KeyPoints, *ORIENTED_TYPES)
     for native_field in carrier.__dataclass_fields__
 )
 _ENVELOPE_TAG = "prediction_rows"
@@ -162,6 +163,8 @@ def _native_row_count(native: Any) -> int:
 def _native_device(native: Any) -> torch.device:
     if isinstance(native, tuple):
         native = native[0]
+    if is_oriented(native):
+        return geometry(native).device
     tensor = native.xy if isinstance(native, KeyPoints) else native.xyxy
 
     return tensor.device

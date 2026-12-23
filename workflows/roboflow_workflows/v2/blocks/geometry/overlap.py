@@ -16,7 +16,9 @@ later row comes first. Mask overlaps use the full-resolution masks; supervision
 first resizes masks to at most 640 pixels, so decisions can differ for masks
 that overlap near the threshold.
 
-Overlaps are computed on the predictions' device; the boolean decision matrix
+Oriented inputs use exact convex intersections on the host. NMM keeps the
+winning geometry and heading while pooling confidence by polygon area.
+For axis-aligned inputs overlaps are computed on the predictions' device; the boolean decision matrix
 or one count per merge step goes to the host, where the greedy loop runs.
 """
 
@@ -30,6 +32,7 @@ import torchvision
 from pycocotools import mask as mask_utils
 from roboflow_workflows.v2.blocks.geometry._mask_counts import mask_areas
 from roboflow_workflows.v2.blocks.geometry._rows import without_host_mirrors
+from roboflow_workflows.v2.data.oriented import is_oriented
 from roboflow_workflows.v2.data.prediction_ops import select_predictions
 from roboflow_workflows.v2.data.rle import decode_rle_masks
 
@@ -52,9 +55,15 @@ def non_max_suppression(detections: Any, *, threshold: float, use_masks: bool) -
     Returns:
         The surviving rows, all fields aligned, in input order.
     """
-    rows = len(detections.xyxy)
+    rows = len(detections)
     if rows == 0:
         return detections
+
+    if is_oriented(detections):
+        groups, _ = _oriented_groups(detections, threshold=threshold, merge=False)
+        return select_predictions(
+            detections, indices=sorted(group[0] for group in groups)
+        )
 
     overlaps = _overlaps(detections, use_masks=use_masks)
     overlapping = (overlaps > threshold) & _same_class(detections)
@@ -82,8 +91,10 @@ def non_max_merge(detections: Any, *, threshold: float, use_masks: bool) -> Any:
     Returns:
         One row per group, ordered by class id, then by group confidence.
     """
-    if len(detections.xyxy) == 0:
+    if len(detections) == 0:
         return detections
+    if is_oriented(detections):
+        return _oriented_merge(detections, threshold)
 
     # One decode of RLE masks serves both the grouping and the mask union.
     masks = _dense_masks(detections) if use_masks else None
@@ -330,3 +341,68 @@ def _dense_masks(detections: Any) -> Any:
         return torch.from_numpy(decode_rle_masks(mask))
 
     return mask.to(torch.bool)
+
+
+def _oriented_groups(detections, *, threshold: float, merge: bool):
+    """Greedy polygon IoU with linear temporary storage.
+
+    The host owns greedy selection. Transfer corners once and reject disjoint
+    envelopes before invoking the convex polygon intersection kernel.
+    """
+    corners = (
+        detections.xyxyxyxy.detach()
+        .to(device="cpu", dtype=torch.float32)
+        .contiguous()
+        .numpy()
+    )
+    labels = detections.class_id.detach().cpu().numpy()
+    order = np.asarray(_by_confidence(detections.confidence.detach())[::-1])
+    if merge:
+        order = order[np.argsort(labels[order], kind="stable")]
+    low, high = corners.min(axis=1), corners.max(axis=1)
+    areas = np.array([cv2.contourArea(p) for p in corners])
+    groups = []
+    while order.size:
+        winner = order[0]
+        rest = order[1:]
+        same = labels[rest] == labels[winner]
+        if merge and threshold == 0:
+            joined = same
+        else:
+            joined = np.zeros(len(rest), dtype=bool)
+            candidates = (
+                same
+                & (high[rest] > low[winner]).all(1)
+                & (low[rest] < high[winner]).all(1)
+            )
+            for position in np.flatnonzero(candidates):
+                row = rest[position]
+                intersection, _ = cv2.intersectConvexConvex(
+                    corners[winner], corners[row]
+                )
+                intersection = max(0.0, min(intersection, areas[winner], areas[row]))
+                union = areas[winner] + areas[row] - intersection
+                iou = intersection / union if union else 0.0
+                joined[position] = iou >= threshold if merge else iou > threshold
+        groups.append([int(winner), *rest[joined].tolist()])
+        order = rest[~joined]
+
+    return groups, areas
+
+
+def _oriented_merge(detections, threshold):
+    """Keep the winning oriented geometry and pool scores by polygon area."""
+    groups, areas = _oriented_groups(detections, threshold=threshold, merge=True)
+    selected = select_predictions(detections, indices=[group[0] for group in groups])
+    scores = (
+        detections.confidence.detach().to(device="cpu", dtype=torch.float64).numpy()
+    )
+    pooled = []
+    for group in groups:
+        weights = areas[group]
+        pooled.append(
+            np.average(scores[group], weights=weights)
+            if weights.sum()
+            else scores[group[0]]
+        )
+    return replace(selected, confidence=detections.confidence.new_tensor(pooled))

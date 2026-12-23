@@ -4,6 +4,9 @@ This is the canonical changelog for the `streamvision` package.
 
 ## Unreleased
 
+- Expose per-frame V2 image and video metadata alongside images on individual
+  and grouped video sources, retaining camera indices and available clocks.
+
 - Declare the observation clock of V2 video sources so alignment can reject
   unsupported timestamp requirements during compilation.
 

@@ -23,6 +23,49 @@ Compatibility is directional. A generic `string` output cannot feed a
 A custom catalogue can include these kinds via `kinds=BUILTIN_KINDS`
 from `roboflow_workflows.v2.data`.
 
+## Using typed inputs and frame metadata
+
+Use `point` for a finite coordinate pair, `zone` for one polygon with at least
+three points and `labeled_points` for SAM prompts. These use immutable tuples
+in memory. A labeled point carries x, y and a foreground flag. The
+`image_keypoints` kind stores SIFT features in a float32 tensor with columns
+x, y, size, angle, response, octave and class ID.
+
+A `bytes` input takes Python bytes, a one-dimensional uint8 tensor or base64
+text. Binary sinks materialize tensor bytes on the host. A
+`serialised_payloads` list can mix binary entries, text and JSON values.
+Binary entries serialize as base64. Strings in a mixed list remain text on
+input because there is no tag to distinguish base64 from ordinary text.
+
+A `roboflow_api_key` can feed a `secret` port. A `ROBOFLOW_MANAGED_KEY`
+identifies an account or user credential for a proxy-enabled block. Only
+ports explicitly declaring this kind can accept the reference as a credential.
+Authorization and credential resolution belong to the proxy.
+
+Use the `image_metadata` and `video_metadata` outputs of a video source or
+stream set, or pass an image to `roboflow_core/image_metadata@v1` or
+`roboflow_core/video_metadata@v1`. Each record belongs to the contributing
+frame and holds no pixels. Missing clocks remain unset. Stream sets preserve
+camera indices. Use the execution and temporal context for aggregate timing.
+
+## Working with rotated objects
+
+Use `roboflow_core/roboflow_oriented_object_detection_model@v1` with a
+model implementing oriented detection. Its `oriented_object_detection_prediction`
+output keeps the native center x, center y, width, height and clockwise
+angle in radians. A boolean heading, when available, selects the front edge.
+Nonuniform scaling or perspective correction can produce a quadrilateral.
+The transformed prediction retains all four corners in order.
+
+- Use `roboflow_core/oriented_nms@v1` to suppress same-class duplicates.
+  Polygon comparison runs on the CPU and synchronizes GPU inputs. Oriented
+  non-max merging keeps the winning geometry and pools scores by polygon area.
+- Use `roboflow_core/oriented_box_visualization@v1` to draw the corners and
+  optional heading. Combining rectangles with quadrilaterals preserves corners.
+  Both inputs must agree on whether heading is available.
+- Use `roboflow_core/oriented_to_axis_aligned@v1` for consumers requiring
+  ordinary boxes. This loses orientation and can increase measured overlap.
+
 ## Discovering plugins
 
 Use `Catalogue.from_modules(["my_plugin"])` to load a plugin catalogue.

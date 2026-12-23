@@ -53,14 +53,14 @@ from roboflow_workflows.v2.blocks.models.vision_language_models.chat import (
     REASONING_EFFORT_OPTIONS,
     TASK_METADATA,
     WORK_OPERATIONS,
-    ApiKey,
+    ProxyApiKey,
     ChatAnswer,
     ChatKeys,
     ChatPrompt,
     ChatRequestError,
     check_task_fields,
     encode_image,
-    reveal_keys,
+    reveal_proxy_keys,
     run_concurrently,
     scrubbed_call,
     third_party_model,
@@ -511,7 +511,7 @@ class OpenRouterBlockBase(Block):
             SecretUnavailableError: When a key was read back from a recording.
             ChatRequestError: When a request fails.
         """
-        keys = reveal_keys(api_key, roboflow_api_key=self._roboflow_api_key)
+        keys = reveal_proxy_keys(api_key, roboflow_api_key=self._roboflow_api_key)
         if keys.provider_key is None:
             raise ValueError("OpenRouter API key is required.")
 
@@ -787,7 +787,7 @@ class OpenRouterBlock(OpenRouterBlockBase):
             description="Box format object-detection asks for and decodes.",
             examples=["xyxy_0_1000"],
         )
-        api_key: ApiKey = Field(
+        api_key: ProxyApiKey = Field(
             default=DEFAULT_MANAGED_KEY,
             description=(
                 "OpenRouter key as a secret or string, or 'rf_key:account' / "

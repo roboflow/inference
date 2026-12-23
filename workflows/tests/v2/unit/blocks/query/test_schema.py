@@ -364,6 +364,7 @@ def test_query_modules_avoid_v1_engine_registry_and_supervision() -> None:
         "roboflow_workflows.v2.data.image",
         "roboflow_workflows.v2.data.masks",
         "roboflow_workflows.v2.data.masks.providers",
+        "roboflow_workflows.v2.data.oriented",
         "roboflow_workflows.v2.data.prediction_ops",
         "roboflow_workflows.v2.data.row_identity",
         "roboflow_workflows.v2.data.row_metadata",

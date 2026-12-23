@@ -44,6 +44,7 @@ from numbers import Integral
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 import torch
+from roboflow_workflows.v2.data.oriented import geometry, is_oriented
 from roboflow_workflows.v2.data.errors import ContractError
 
 from inference_models.models.base.classification import (
@@ -482,7 +483,9 @@ def checked_parent_row(
 
 def _carriers(prediction: Any) -> Tuple[Any, ...]:
     # Carriers in tuple order; the authority carrier is last.
-    if isinstance(prediction, (Detections, InstanceDetections, KeyPoints)):
+    if is_oriented(prediction) or isinstance(
+        prediction, (Detections, InstanceDetections, KeyPoints)
+    ):
         return (prediction,)
 
     if isinstance(prediction, tuple) and len(prediction) == 2:
@@ -517,6 +520,8 @@ def _with_authority(prediction: Any, authority: Any) -> Any:
 
 
 def _row_tensor(carrier: Any) -> torch.Tensor:
+    if is_oriented(carrier):
+        return geometry(carrier)
     tensor = carrier.xy if isinstance(carrier, KeyPoints) else carrier.xyxy
     if not isinstance(tensor, torch.Tensor) or tensor.ndim == 0:
         raise ContractError(

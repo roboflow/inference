@@ -75,6 +75,10 @@ from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
 from roboflow_workflows.v2.data.kinds import LIST_OF_VALUES_KIND, STRING_KIND
 from roboflow_workflows.v2.data.masks import INSTANCE_SEGMENTATION_VIEW_KIND
+from roboflow_workflows.v2.data.oriented import (
+    ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
+    bounds as box_bounds,
+)
 from roboflow_workflows.v2.data.predictions import (
     INSTANCE_SEGMENTATION_PREDICTION_KIND,
     OBJECT_DETECTION_PREDICTION_KIND,
@@ -103,6 +107,7 @@ PATH_DEVIATION_KEY = "path_deviation"
 
 TRACKED_KINDS = (
     OBJECT_DETECTION_PREDICTION_KIND,
+    ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
     INSTANCE_SEGMENTATION_PREDICTION_KIND,
     RLE_INSTANCE_SEGMENTATION_PREDICTION_KIND,
     INSTANCE_SEGMENTATION_VIEW_KIND,
@@ -248,7 +253,7 @@ class PathDeviationBlock(Block):
         if not tracker_ids:
             return {"path_deviation_detections": predictions}
 
-        xyxy = boxes.xyxy.detach().cpu().numpy().astype(np.float64)
+        xyxy = box_bounds(boxes).detach().cpu().numpy().astype(np.float64)
         anchors = _anchors(xyxy, edges)
         key = reference.tobytes()
         for row, tracker_id, point in zip(rows_metadata, tracker_ids, anchors):

@@ -552,3 +552,13 @@ def test_missing_managed_client_fails_before_queueing() -> None:
         assert result["error_status"]
         assert "platform_client" in result["message"]
         assert effects.stats().submitted == 0
+
+
+def test_tensor_attachment_is_detached_before_delivery():
+    import torch
+    from roboflow_workflows.v2.blocks.sinks.email_notification.v2 import attachment_bytes
+
+    data = torch.tensor([0, 255], dtype=torch.uint8)
+    files = attachment_bytes({"data": data})
+    data.zero_()
+    assert files == {"data": b"\x00\xff"}

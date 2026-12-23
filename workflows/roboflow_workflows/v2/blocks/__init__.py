@@ -312,6 +312,20 @@ from roboflow_workflows.v2.blocks.visualization.annotations.rich_label_visualiza
 from roboflow_workflows.v2.blocks.visualization.annotations.text_display.v1 import (
     TextDisplayBlock,
 )
+from roboflow_workflows.v2.blocks.image.media_metadata import (
+    ImageMetadataBlock,
+    VideoMetadataBlock,
+)
+from roboflow_workflows.v2.data.media_metadata import (
+    IMAGE_METADATA_KIND,
+    VIDEO_METADATA_KIND,
+)
+from roboflow_workflows.v2.blocks.geometry.oriented import (
+    OrientedNMS,
+    OrientedToAxisAligned,
+)
+from roboflow_workflows.v2.blocks.visualization.oriented import OrientedBoxVisualization
+from roboflow_workflows.v2.data.image_keypoints import IMAGE_KEYPOINTS_KIND
 from roboflow_workflows.v2.data.boundaries import MEDIA_WILDCARD_KIND, NUMPY_ARRAY_KIND
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.image_kinds import CROP_SUMMARY_KIND, IMAGE_KIND
@@ -339,7 +353,13 @@ from roboflow_workflows.v2.data.predictions import (
     TENSOR_KIND,
 )
 from roboflow_workflows.v2.data.rows import PREDICTION_ROWS_KIND
-from roboflow_workflows.v2.data.secrets import SECRET_KIND
+from roboflow_workflows.v2.data.secrets import (
+    SECRET_KIND,
+    ROBOFLOW_API_KEY_KIND,
+    ROBOFLOW_MANAGED_KEY,
+)
+from roboflow_workflows.v2.data.binary import BYTES_KIND, SERIALISED_PAYLOADS_KIND
+from roboflow_workflows.v2.data.geometry_kinds import GEOMETRY_KINDS
 from roboflow_workflows.v2.engine.catalogue import Catalogue
 from roboflow_workflows.v2.engine.operators.alignment import Align
 from roboflow_workflows.v2.engine.operators.window import Window
@@ -373,6 +393,11 @@ def create_catalogue() -> Catalogue:
     """
     catalogue = Catalogue(
         [
+            ImageMetadataBlock,
+            VideoMetadataBlock,
+            OrientedNMS,
+            OrientedToAxisAligned,
+            OrientedBoxVisualization,
             CropBlock,
             StaticCropBlock,
             ResizeBlock,
@@ -441,6 +466,9 @@ def create_catalogue() -> Catalogue:
             IMAGE_KIND,
             CROP_SUMMARY_KIND,
             *NATIVE_KINDS,
+            IMAGE_KEYPOINTS_KIND,
+            IMAGE_METADATA_KIND,
+            VIDEO_METADATA_KIND,
             *SPECIALIZED_SCALAR_KINDS,
             PREDICTION_ROWS_KIND,
             INSTANCE_SEGMENTATION_VIEW_KIND,
@@ -448,6 +476,11 @@ def create_catalogue() -> Catalogue:
             NUMPY_ARRAY_KIND,
             LANGUAGE_MODEL_OUTPUT_KIND,
             SECRET_KIND,
+            ROBOFLOW_API_KEY_KIND,
+            ROBOFLOW_MANAGED_KEY,
+            BYTES_KIND,
+            SERIALISED_PAYLOADS_KIND,
+            *GEOMETRY_KINDS,
         ],
         codecs=(*NATIVE_RECORDING_CODECS, SECRET_RECORDING_CODEC),
         providers={"object_cache": Factory(ObjectCache)},

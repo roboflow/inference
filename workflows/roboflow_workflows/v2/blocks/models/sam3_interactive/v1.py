@@ -99,6 +99,7 @@ from roboflow_workflows.v2.blocks.models.common import (
     models_cache,
     require_rgb,
 )
+from roboflow_workflows.v2.data.geometry_kinds import LABELED_POINTS_KIND
 from roboflow_workflows.v2.data.batch import Batch
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
@@ -206,7 +207,9 @@ class SegmentAnything3InteractiveBlock(Block):
         image: Ref(IMAGE_KIND, batch="always") = Field(  # noqa: F821
             description="RGB images to segment; delivered as one batch."
         )
-        points: Optional[List[Any]] | Ref(LIST_OF_VALUES_KIND, allow_none=True) = Field(
+        points: Optional[List[Any] | tuple] | Ref(
+            LABELED_POINTS_KIND, LIST_OF_VALUES_KIND, allow_none=True
+        ) = Field(
             default=None,
             description=(
                 "Labeled points of one object, the same for every image, in "

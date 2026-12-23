@@ -345,6 +345,22 @@ _EMPTY_BOXES = {
 _SIZE = {"tuple": [1, 1]}
 _V1_EXAMPLES = {
     "Detections": _EMPTY_BOXES,
+    "OrientedDetections": {
+        "obb": {"tensor": {"dtype": "float32", "shape": [0, 5], "data": ""}},
+        "heading": None,
+        "class_id": _EMPTY_IDS,
+        "confidence": _EMPTY_SCORES,
+        "image_metadata": None,
+        "bboxes_metadata": None,
+    },
+    "QuadrilateralDetections": {
+        "xyxyxyxy": {"tensor": {"dtype": "float32", "shape": [0, 4, 2], "data": ""}},
+        "heading": None,
+        "class_id": _EMPTY_IDS,
+        "confidence": _EMPTY_SCORES,
+        "image_metadata": None,
+        "bboxes_metadata": None,
+    },
     "InstanceDetections": {
         **_EMPTY_BOXES,
         "mask": {"tensor": {"dtype": "bool", "shape": [0, 1, 1], "data": ""}},

@@ -12,6 +12,9 @@ Every transform returns the carrier type it received::
 
 from typing import Any
 
+from roboflow_workflows.v2.data.oriented import (
+    ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
+)
 from roboflow_workflows.v2.data.masks import (
     INSTANCE_SEGMENTATION_VIEW_KIND,
     SegmentationView,
@@ -29,6 +32,7 @@ from inference_models.models.base.keypoints_detection import KeyPoints
 from inference_models.models.base.object_detection import Detections
 
 PREDICTION_KINDS = (
+    ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
     OBJECT_DETECTION_PREDICTION_KIND,
     INSTANCE_SEGMENTATION_PREDICTION_KIND,
     RLE_INSTANCE_SEGMENTATION_PREDICTION_KIND,

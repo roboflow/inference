@@ -39,6 +39,10 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 import torch
+from roboflow_workflows.v2.data.oriented import (
+    QuadrilateralDetections,
+    OrientedDetections,
+)
 from roboflow_workflows.v2.data.errors import ContractError
 
 from inference_models.models.base.classification import (
@@ -86,6 +90,8 @@ NATIVE_CARRIERS: Dict[str, type] = {
     carrier.__name__: carrier
     for carrier in (
         Detections,
+        OrientedDetections,
+        QuadrilateralDetections,
         InstanceDetections,
         InstancesRLEMasks,
         KeyPoints,
@@ -100,6 +106,8 @@ NATIVE_CARRIERS: Dict[str, type] = {
 _BOX_FIELDS = ("xyxy", "class_id", "confidence", "image_metadata", "bboxes_metadata")
 CARRIER_FIELDS_V1 = {
     "Detections": _BOX_FIELDS,
+    "OrientedDetections": ("obb", "heading", *_BOX_FIELDS[1:]),
+    "QuadrilateralDetections": ("xyxyxyxy", "heading", *_BOX_FIELDS[1:]),
     "InstanceDetections": _BOX_FIELDS
     + ("mask", "mask_size", "image_size", "mask_frame_size"),
     "InstancesRLEMasks": ("image_size", "masks", "mask_size"),

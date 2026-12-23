@@ -16,18 +16,24 @@ from typing import Any, Dict, List
 import pytest
 import torch
 from roboflow_workflows.v2.blocks.formatters.json_parser.v1 import JsonParserBlock
-from roboflow_workflows.v2.blocks.geometry.detection_offset.v1 import DetectionOffsetBlock
+from roboflow_workflows.v2.blocks.geometry.detection_offset.v1 import (
+    DetectionOffsetBlock,
+)
 from roboflow_workflows.v2.blocks.models.vision_language_models.anthropic_claude.v5 import (
     AnthropicClaudeBlock,
 )
 from roboflow_workflows.v2.blocks.models.vision_language_models.google_gemini.v6 import (
     GoogleGeminiBlock,
 )
+from roboflow_workflows.v2.blocks.models.vision_language_models.openai_compatible.v1 import (
+    OpenAICompatibleBlock,
+)
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.language import LANGUAGE_MODEL_OUTPUT_KIND
-from roboflow_workflows.v2.data.secrets import SECRET_KIND, Secret
+from roboflow_workflows.v2.data.secrets import ROBOFLOW_MANAGED_KEY, SECRET_KIND, Secret
 from roboflow_workflows.v2.engine.catalogue import Catalogue
 from roboflow_workflows.v2.engine.compilation import compile_workflow
+from roboflow_workflows.v2.engine.errors import KindMismatchError
 from roboflow_workflows.v2.engine.introspection import discover_workload
 
 from inference_models.models.base.classification import ClassificationPrediction
@@ -46,11 +52,12 @@ CATALOGUE = Catalogue(
     [
         AnthropicClaudeBlock,
         GoogleGeminiBlock,
+        OpenAICompatibleBlock,
         DetectionOffsetBlock,
         JsonParserBlock,
         Gate,
     ],
-    kinds=[SECRET_KIND, LANGUAGE_MODEL_OUTPUT_KIND],
+    kinds=[SECRET_KIND, ROBOFLOW_MANAGED_KEY, LANGUAGE_MODEL_OUTPUT_KIND],
 )
 IMAGE_INPUT = {"type": "WorkflowBatchInput", "name": "image", "kind": ["image"]}
 KEY_INPUT = {"type": "WorkflowParameter", "name": "vendor_key", "kind": ["secret"]}
@@ -252,7 +259,9 @@ def test_a_gated_image_sends_no_request() -> None:
 def test_a_failed_request_fails_the_step_without_the_key(vendor) -> None:
     key = ANTHROPIC_KEY if vendor == "claude" else GOOGLE_KEY
     block_type = (
-        "roboflow_core/anthropic_claude@v5" if vendor == "claude" else "roboflow_core/google_gemini@v6"
+        "roboflow_core/anthropic_claude@v5"
+        if vendor == "claude"
+        else "roboflow_core/google_gemini@v6"
     )
     plan = _compile(
         [
@@ -374,8 +383,9 @@ def test_managed_session_requires_nonempty_host_key(
         ),
     ],
 )
+@pytest.mark.parametrize("kind", ["secret", "ROBOFLOW_MANAGED_KEY"])
 def test_managed_session_reveals_a_valid_host_secret(
-    block_class, response, resource: str, endpoint: str, payload_key: str
+    kind, block_class, response, resource: str, endpoint: str, payload_key: str
 ) -> None:
     plan = _compile(
         [
@@ -388,6 +398,7 @@ def test_managed_session_reveals_a_valid_host_secret(
             }
         ],
         [_output("answer", "$steps.vendor.output")],
+        inputs=[IMAGE_INPUT, dict(KEY_INPUT, kind=[kind])],
     )
     platform = FakePlatformClient(lambda endpoint, payload: response)
     server = FakeChatServer(lambda path, body: (200, response))
@@ -408,3 +419,21 @@ def test_managed_session_reveals_a_valid_host_secret(
     assert (post["endpoint"], post["api_key"]) == (endpoint, ROBOFLOW_KEY)
     assert post["payload"][payload_key] == managed_key
     assert ROBOFLOW_KEY not in json.dumps(rows)
+
+
+def test_managed_references_cannot_be_sent_to_arbitrary_openai_servers():
+    with pytest.raises(KindMismatchError):
+        _compile(
+            [
+                {
+                    "type": OpenAICompatibleBlock.type,
+                    "name": "vendor",
+                    "model_name": "example",
+                    "base_url": "https://example.test/v1",
+                    "api_key": "$inputs.vendor_key",
+                    "prompt": "Describe.",
+                }
+            ],
+            [_output("answer", "$steps.vendor.output")],
+            inputs=[dict(KEY_INPUT, kind=["ROBOFLOW_MANAGED_KEY"])],
+        )

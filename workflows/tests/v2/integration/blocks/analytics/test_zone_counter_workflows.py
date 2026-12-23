@@ -421,3 +421,72 @@ def test_each_counter_bounds_sources(step):
             _run(session, 1, _frame(1))
     finally:
         session.close()
+
+
+@pytest.mark.parametrize("quadrilateral", [False, True])
+def test_oriented_tracking_zone_and_dynamic_crop_preserve_corners(quadrilateral):
+    from roboflow_workflows.v2.data.oriented import QuadrilateralDetections
+    from roboflow_workflows.v2.data.row_identity import with_row_identity
+    from inference_models.models.base.object_detection import OrientedDetections
+
+    definition = _definition(line={"triggering_anchor": "CENTER"})
+    definition["inputs"][1]["kind"] = ["oriented_object_detection_prediction"]
+    definition["steps"].append(
+        {
+            "type": "roboflow_core/dynamic_crop@v1",
+            "name": "crop",
+            "image": "$inputs.image",
+            "predictions": "$steps.zone.timed_detections",
+        }
+    )
+    for name in ("crops", "predictions"):
+        definition["outputs"].append(
+            {
+                "type": "JsonField",
+                "name": name,
+                "selector": f"$steps.crop.{name}",
+                "coordinates_system": "own",
+            }
+        )
+    fields = {
+        "class_id": torch.tensor([0, 1]),
+        "confidence": torch.tensor([0.9, 0.8]),
+        "heading": torch.tensor([False, True]),
+        "bboxes_metadata": [{"label": "outside"}, {"label": "inside"}],
+    }
+    source = OrientedDetections(
+        obb=torch.tensor([[10, 10, 8, 6, 0.5], [60, 90, 20, 10, 0.4]]), **fields
+    )
+    if quadrilateral:
+        corners = source.xyxyxyxy
+        corners[:, :, 0] += 0.1 * corners[:, :, 1]
+        source = QuadrilateralDetections(xyxyxyxy=corners, **fields)
+    source = with_row_identity(source, namespace="test")
+    inputs = {name: source for name in SOURCES}
+    plan = compile_workflow(definition, catalogue=_catalogue())
+    with plan.create_session() as session:
+        _create_tracks(session, predictions=inputs)
+        result = _run(session, 1, inputs)["cam-a"]
+        later = _run(session, 2, inputs)["cam-a"]
+
+    assert result["in_zone"] == 1
+    timed = result["timed"]
+    assert isinstance(timed, type(source))
+    assert timed.heading.tolist() == [True]
+    assert timed.bboxes_metadata[0]["label"] == "inside"
+    assert later["timed"].bboxes_metadata[0]["time_in_zone"] == pytest.approx(0.1)
+    assert "tracker_id" not in source.bboxes_metadata[1]
+    torch.testing.assert_close(timed.xyxyxyxy, source.xyxyxyxy[1:])
+    (crop,) = result["crops"]
+    (shifted,) = result["predictions"]
+    x0, y0, x1, y1 = source.xyxy[1].round().int().tolist()
+    assert crop.size_hw == (y1 - y0, x1 - x0)
+    assert crop.parent_row.namespace == "test"
+    assert shifted.heading.tolist() == [True]
+    assert (
+        shifted.bboxes_metadata[0]["tracker_id"]
+        == timed.bboxes_metadata[0]["tracker_id"]
+    )
+    torch.testing.assert_close(
+        shifted.xyxyxyxy, source.xyxyxyxy[1:] - torch.tensor([x0, y0])
+    )

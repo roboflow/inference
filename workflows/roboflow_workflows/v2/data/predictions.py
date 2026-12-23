@@ -64,6 +64,9 @@ from numbers import Integral, Real
 from typing import Any, Callable, Optional, Sequence, Tuple
 
 import torch
+from roboflow_workflows.v2.data.oriented import (
+    ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
+)
 from roboflow_workflows.v2.data._raster_budget import MAX_IMAGE_PIXELS, check_mask_size
 from roboflow_workflows.v2.data.coordinates import (
     convert_prediction_output,
@@ -213,8 +216,12 @@ def _check_boxes(payload: Any, *, device: Optional[torch.device] = None) -> int:
         device=device,
     )
     rows = payload.xyxy.shape[0]
-    device = payload.xyxy.device
+    _check_box_fields(payload, rows=rows, device=payload.xyxy.device)
+    return rows
 
+
+def _check_box_fields(payload: Any, *, rows: int, device: torch.device) -> None:
+    family = type(payload).__name__
     _check_tensor(
         payload.class_id,
         name=f"{family}.class_id",
@@ -239,8 +246,6 @@ def _check_boxes(payload: Any, *, device: Optional[torch.device] = None) -> int:
         device=device,
         name=f"{family}.image_metadata",
     )
-
-    return rows
 
 
 def _check_rle_masks(masks: InstancesRLEMasks, *, rows: int) -> None:
@@ -860,6 +865,7 @@ NATIVE_KINDS: Tuple[Kind, ...] = (
     CLASSIFICATION_PREDICTION_KIND,
     DETECTION_KIND,
     OBJECT_DETECTION_PREDICTION_KIND,
+    ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
     QR_CODE_DETECTION_KIND,
     BAR_CODE_DETECTION_KIND,
     INSTANCE_SEGMENTATION_PREDICTION_KIND,
@@ -881,6 +887,7 @@ __all__ = [
     "NATIVE_KINDS",
     "NATIVE_SEMANTIC_SEGMENTATION_KIND",
     "OBJECT_DETECTION_PREDICTION_KIND",
+    "ORIENTED_OBJECT_DETECTION_PREDICTION_KIND",
     "QR_CODE_DETECTION_KIND",
     "RLE_INSTANCE_SEGMENTATION_PREDICTION_KIND",
     "SEMANTIC_SEGMENTATION_PREDICTION_KIND",

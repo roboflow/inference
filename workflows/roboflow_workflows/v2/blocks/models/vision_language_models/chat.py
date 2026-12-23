@@ -59,7 +59,9 @@ from roboflow_workflows.prototypes.platform_errors import RoboflowAPIRequestErro
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.kinds import FLOAT_KIND, INTEGER_KIND, STRING_KIND
 from roboflow_workflows.v2.data.secrets import (
+    ROBOFLOW_MANAGED_KEY,
     SECRET_KIND,
+    ManagedKey,
     Revealed,
     Secret,
     reveal_secrets,
@@ -82,6 +84,12 @@ JPEG_QUALITY = 90
 ApiKeyValue = StrictStr | Ref(SECRET_KIND, STRING_KIND)
 ApiKey = Annotated[ApiKeyValue, Field(json_schema_extra={"private": True})]
 """A provider key parameter: a literal, or a secret or string selector."""
+
+ProxyApiKey = Annotated[
+    StrictStr | Ref(SECRET_KIND, STRING_KIND, ROBOFLOW_MANAGED_KEY),
+    Field(json_schema_extra={"private": True}),
+]
+"""A provider key for blocks that also support the Roboflow proxy."""
 
 
 # Bound literals for schema generation and check resolved numeric selectors
@@ -335,6 +343,18 @@ def is_managed_key(api_key: Optional[str]) -> bool:
     managed = isinstance(api_key, str) and api_key.startswith(MANAGED_KEY_PREFIXES)
 
     return managed
+
+
+def reveal_proxy_keys(
+    api_key: Union[None, str, Secret, ManagedKey],
+    *,
+    roboflow_api_key: Union[None, str, Secret],
+) -> ChatKeys:
+    """Resolve a typed reference only for a proxy-capable block."""
+    if isinstance(api_key, ManagedKey):
+        api_key = api_key.reference
+
+    return reveal_keys(api_key, roboflow_api_key=roboflow_api_key)
 
 
 def reveal_keys(

@@ -119,7 +119,7 @@ def test_old_per_class_rle_kind_is_unchanged_and_distinct():
     with pytest.raises(ContractError):
         KIND.check(_rle_semantic())
     assert KIND in NATIVE_KINDS
-    assert len(NATIVE_KINDS) == 12
+    assert len(NATIVE_KINDS) == 13
 
 
 @pytest.mark.parametrize("confidence_dtype", [torch.float32, torch.float16])

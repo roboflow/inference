@@ -52,6 +52,12 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Union
 
 import numpy as np
 import torch
+from roboflow_workflows.v2.data.oriented import (
+    ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
+    is_oriented,
+    geometry,
+    OrientedDetections,
+)
 from roboflow_workflows.v2.data.errors import ContractError
 from roboflow_workflows.v2.data.predictions import (
     INSTANCE_SEGMENTATION_PREDICTION_KIND,
@@ -446,6 +452,10 @@ def validated_row_count(prediction: Any) -> int:
     Raises:
         ContractError: When the payload is malformed or unsupported.
     """
+    if is_oriented(prediction):
+        ORIENTED_OBJECT_DETECTION_PREDICTION_KIND.check(prediction)
+        return len(prediction)
+
     if isinstance(prediction, Detections):
         OBJECT_DETECTION_PREDICTION_KIND.check(prediction)
         return len(prediction)
@@ -570,6 +580,25 @@ def _take_prediction(prediction: Any, selection: RowSelection) -> Any:
         selected = _take_key_points(prediction, selection, record=record)
         return selected
 
+    if is_oriented(prediction):
+        tensor = geometry(prediction)
+        record = _selected_row_record(
+            prediction.image_metadata, selection, device=tensor.device
+        )
+        field = "obb" if isinstance(prediction, OrientedDetections) else "xyxyxyxy"
+        return replace(
+            prediction,
+            **{field: selection.take(tensor)},
+            class_id=selection.take(prediction.class_id),
+            confidence=selection.take(prediction.confidence),
+            heading=(
+                None
+                if prediction.heading is None
+                else selection.take(prediction.heading)
+            ),
+            image_metadata=_with_row_record(prediction.image_metadata, record),
+            bboxes_metadata=_take_row_dicts(prediction.bboxes_metadata, selection),
+        )
     record = _selected_row_record(
         prediction.image_metadata, selection, device=prediction.xyxy.device
     )

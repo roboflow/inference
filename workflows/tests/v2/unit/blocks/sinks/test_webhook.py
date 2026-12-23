@@ -364,3 +364,12 @@ def test_webhook_rejects_backslash_in_authority():
     )
     assert result["error_status"]
     assert "backslash" in result["message"]
+
+
+def test_tensor_attachment_is_detached_before_delivery():
+    from roboflow_workflows.v2.blocks.sinks.webhook_sink.v1 import detached_json
+
+    data = torch.tensor([0, 255], dtype=torch.uint8)
+    files = detached_json({"data": data}, allow_bytes=True)
+    data.zero_()
+    assert files == {"data": b"\x00\xff"}

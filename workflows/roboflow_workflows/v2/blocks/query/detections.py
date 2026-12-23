@@ -23,6 +23,7 @@ Row selection keeps the semantic row record: ``take_rows`` and
 from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Union
 
 import torch
+from roboflow_workflows.v2.data.oriented import is_oriented
 from roboflow_workflows.v2.blocks.query.errors import OperationFailure
 from roboflow_workflows.v2.data.masks import SegmentationView
 from roboflow_workflows.v2.data.prediction_ops import (
@@ -81,10 +82,14 @@ def native_of(value: Any) -> Any:
 def is_detections(value: Any) -> bool:
     """Tell whether ``value`` is a carrier this module reads (boxes may be missing)."""
     native = native_of(value)
-    is_carrier = isinstance(native, (Detections, InstanceDetections)) or (
-        isinstance(native, tuple)
-        and len(native) == 2
-        and isinstance(native[0], KeyPoints)
+    is_carrier = (
+        is_oriented(native)
+        or isinstance(native, (Detections, InstanceDetections))
+        or (
+            isinstance(native, tuple)
+            and len(native) == 2
+            and isinstance(native[0], KeyPoints)
+        )
     )
 
     return is_carrier

@@ -793,3 +793,15 @@ def test_output_serialization_failure_reaches_usage_observer(client, monkeypatch
     )
     assert response.status_code == 422
     assert failures == [422]
+
+
+@pytest.mark.parametrize("kind", ["roboflow_api_key", "ROBOFLOW_MANAGED_KEY"])
+def test_v2_prevents_credential_outputs(client, kind):
+    graph = dict(GRAPH, inputs=[dict(GRAPH["inputs"][0], kind=[kind])])
+    response = client.post(
+        "/workflows/run",
+        json={"inputs": {"values": ["rf_key:account"]}, "specification": graph},
+    )
+    assert response.status_code == 422, response.text
+    assert "Output cannot be serialized" in response.text
+    assert "rf_key:account" not in response.text

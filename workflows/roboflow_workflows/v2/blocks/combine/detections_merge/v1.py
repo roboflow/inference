@@ -15,6 +15,9 @@ input's device with no host read of tensor values.
 from typing import Any, Dict
 import torch
 from pydantic import Field
+from roboflow_workflows.v2.data.oriented import (
+    ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
+)
 from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.query.detections import (
     CLASS_NAMES_KEY,
@@ -42,6 +45,7 @@ MERGED_CLASS_ID = 0
 PREDICTION_TYPE_KEY = "prediction_type"
 
 MERGE_INPUT_KINDS = (
+    ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
     OBJECT_DETECTION_PREDICTION_KIND,
     INSTANCE_SEGMENTATION_PREDICTION_KIND,
     RLE_INSTANCE_SEGMENTATION_PREDICTION_KIND,

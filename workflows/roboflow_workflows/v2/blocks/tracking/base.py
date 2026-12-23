@@ -69,6 +69,13 @@ from roboflow_workflows.v2.data.masks import (
     INSTANCE_SEGMENTATION_VIEW_KIND,
     SegmentationView,
 )
+from roboflow_workflows.v2.data.oriented import (
+    ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
+    QuadrilateralDetections,
+    axis_aligned,
+    is_oriented,
+    with_tracking,
+)
 from roboflow_workflows.v2.data.prediction_ops import (
     RowSelection,
     select_predictions,
@@ -85,13 +92,14 @@ from roboflow_workflows.v2.engine import NoExecutionContextError, get_execution_
 from roboflow_workflows.v2.engine.declaration import Output
 
 from inference_models.models.base.instance_segmentation import InstanceDetections
-from inference_models.models.base.object_detection import Detections
+from inference_models.models.base.object_detection import Detections, OrientedDetections
 
 DEFAULT_MAX_SOURCES = 256
 DEFAULT_INSTANCES_CACHE_SIZE = 16384
 
 TRACKED_KINDS = (
     OBJECT_DETECTION_PREDICTION_KIND,
+    ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
     INSTANCE_SEGMENTATION_PREDICTION_KIND,
     RLE_INSTANCE_SEGMENTATION_PREDICTION_KIND,
     INSTANCE_SEGMENTATION_VIEW_KIND,
@@ -130,7 +138,12 @@ TRACKER_OUTPUTS = MappingProxyType(
 ROW_INDEX_KEY = "input_row"
 
 TrackedPrediction = Union[
-    Detections, InstanceDetections, SegmentationView, KeyPointPrediction
+    Detections,
+    OrientedDetections,
+    QuadrilateralDetections,
+    InstanceDetections,
+    SegmentationView,
+    KeyPointPrediction,
 ]
 
 _HOST_BOX_DTYPES = (torch.float32, torch.float64)
@@ -353,6 +366,9 @@ class SourceTrackers(Mapping):
 def host_boxes(prediction: TrackedPrediction) -> sv.Detections:
     """Copy the boxes a tracker needs to the host, tagged with input rows.
 
+    Oriented predictions use their enclosing bounds for association. Row
+    selection uses the original geometry, including heading.
+
     One device-to-host copy each for ``xyxy``, ``class_id`` and
     ``confidence``. Masks and keypoints stay where they are. Boxes in a
     reduced float precision are cast to float32 on their device first.
@@ -370,7 +386,9 @@ def host_boxes(prediction: TrackedPrediction) -> sv.Detections:
         ContractError: When the prediction is malformed or unsupported.
     """
     rows = _row_count(prediction)
-    boxes = _boxes_of(prediction)
+    boxes = (
+        axis_aligned(prediction) if is_oriented(prediction) else _boxes_of(prediction)
+    )
     host = sv.Detections(
         xyxy=_to_host_float(boxes.xyxy),
         class_id=boxes.class_id.detach().cpu().numpy(),
@@ -464,6 +482,9 @@ def _tracked_rows(
 
     # A fresh selection: setting its metadata cannot reach the input.
     tracked = select_predictions(prediction, indices=rows)
+    if is_oriented(tracked):
+        return with_tracking(tracked, ids)
+
     boxes = _boxes_of(tracked)
     boxes.bboxes_metadata = _with_tracker_ids(boxes.bboxes_metadata, ids)
 
@@ -482,7 +503,7 @@ def _row_count(prediction: TrackedPrediction) -> int:
 
 def _boxes_of(
     prediction: TrackedPrediction,
-) -> Union[Detections, InstanceDetections]:
+) -> Union[Detections, InstanceDetections, OrientedDetections, QuadrilateralDetections]:
     if isinstance(prediction, SegmentationView):
         return prediction.detections
 

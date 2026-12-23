@@ -305,3 +305,53 @@ SECRET_KIND = Kind(
     deserialize=_secret_from_input,
     serialize=_serialize_secret,
 )
+
+
+ROBOFLOW_API_KEY_KIND = Kind(
+    name="roboflow_api_key",
+    description="A Roboflow API credential with the same redaction and recording rules as secret.",
+    validate=_is_secret,
+    deserialize=_secret_from_input,
+    serialize=_serialize_secret,
+)
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class ManagedKey:
+    """Reference to a provider credential held by the Roboflow proxy."""
+
+    reference: str
+
+    def __post_init__(self) -> None:
+        import re
+
+        if type(self.reference) is not str or not re.fullmatch(
+            r"rf_key:(?:account|user:[A-Za-z0-9._-]+)", self.reference
+        ):
+            raise ValueError("Expected rf_key:account or rf_key:user:<id>")
+
+    def __repr__(self) -> str:
+        return "<managed key>"
+
+
+def _managed_from_input(value: Any) -> ManagedKey:
+    if isinstance(value, ManagedKey):
+        return value
+
+    return ManagedKey(value)
+
+
+def _serialize_managed(value: Any) -> str:
+    if not isinstance(value, ManagedKey):
+        raise TypeError("Expected a managed key reference")
+
+    return str(value)
+
+
+ROBOFLOW_MANAGED_KEY = Kind(
+    name="ROBOFLOW_MANAGED_KEY",
+    description="A managed provider key reference for Roboflow proxy requests.",
+    validate=lambda value: isinstance(value, ManagedKey),
+    deserialize=_managed_from_input,
+    serialize=_serialize_managed,
+)

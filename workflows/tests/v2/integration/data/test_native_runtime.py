@@ -148,7 +148,7 @@ def test_semantic_grid_has_faithful_compiled_wire_roundtrip():
 
 def test_catalogue_has_complete_native_inventory_and_legacy_array_boundary():
     catalogue = create_catalogue()
-    assert len(NATIVE_KINDS) == 12
+    assert len(NATIVE_KINDS) == 13
     for kind in (*NATIVE_KINDS,):
         assert catalogue.kinds[kind.name] is kind
     plan = compile_workflow(_forwarding("numpy_array"), catalogue=catalogue)

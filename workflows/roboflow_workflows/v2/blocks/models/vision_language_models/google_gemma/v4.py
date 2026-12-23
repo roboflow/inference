@@ -14,7 +14,7 @@ from roboflow_workflows.v2.blocks.models.vision_language_models.chat import (
     REASONING_EFFORT_OPTIONS,
     TASK_METADATA,
     WORK_OPERATIONS,
-    ApiKey,
+    ProxyApiKey,
     check_task_fields,
     third_party_model,
     token_outputs,
@@ -120,7 +120,7 @@ class GoogleGemmaBlock(OpenRouterBlockBase):
             description="Gemma model served by OpenRouter.",
             examples=["Gemma 4 31B - OpenRouter", "$inputs.gemma_model"],
         )
-        api_key: ApiKey = Field(
+        api_key: ProxyApiKey = Field(
             default=DEFAULT_MANAGED_KEY,
             description=(
                 "OpenRouter key as a secret or string, or 'rf_key:account' / "

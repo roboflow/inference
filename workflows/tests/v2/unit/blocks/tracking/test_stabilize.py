@@ -288,3 +288,38 @@ def test_input_is_not_changed_and_box_dtype_is_kept():
     assert current.xyxy.tolist() == [[10.0, 0.0, 20.0, 10.0]]
     assert "_host_xyxy" in current.bboxes_metadata[0]
     assert "_host_xyxy" not in output.bboxes_metadata[0]
+
+
+@pytest.mark.parametrize("quadrilateral", [False, True])
+def test_oriented_gap_fill_preserves_shape_and_heading(quadrilateral):
+    from roboflow_workflows.v2.data.oriented import QuadrilateralDetections
+    from roboflow_workflows.v2.data.prediction_ops import select_predictions
+    from inference_models.models.base.object_detection import OrientedDetections
+
+    def frame(x):
+        fields = {
+            "class_id": torch.tensor([2]),
+            "confidence": torch.tensor([0.9]),
+            "heading": torch.tensor([True]),
+            "bboxes_metadata": [{"tracker_id": 1}],
+        }
+        boxes = OrientedDetections(obb=torch.tensor([[x, 20, 10, 4, 0.6]]), **fields)
+        if quadrilateral:
+            corners = boxes.xyxyxyxy
+            corners[:, 1, 0] += 1
+            return QuadrilateralDetections(xyxyxyxy=corners, **fields)
+
+        return boxes
+
+    block = StabilizeDetectionsBlock()
+    _run(block, frame(10))
+    current = frame(20)
+    original = current.xyxyxyxy.clone()
+    smoothed = _run(block, current)
+    gap = _run(block, select_predictions(current, indices=[]))
+    for result, shift in [(smoothed, -5), (gap, 5)]:
+        assert type(result) is type(current)
+        assert _ids(result) == [1]
+        assert result.heading.tolist() == [True]
+        torch.testing.assert_close(result.xyxyxyxy, original + torch.tensor([shift, 0]))
+    torch.testing.assert_close(current.xyxyxyxy, original)

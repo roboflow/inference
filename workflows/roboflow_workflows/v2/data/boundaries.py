@@ -25,6 +25,10 @@ from typing import Any, Callable, Mapping, Optional
 
 import numpy as np
 import torch
+from roboflow_workflows.v2.data.oriented import (
+    ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
+    is_oriented,
+)
 from roboflow_workflows.v2.data.errors import ContractError
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
@@ -78,6 +82,8 @@ def _native_kind(value: Any) -> Optional[Kind]:
         value, (ClassificationPrediction, MultiLabelClassificationPrediction)
     ):
         return CLASSIFICATION_PREDICTION_KIND
+    if is_oriented(value):
+        return ORIENTED_OBJECT_DETECTION_PREDICTION_KIND
     if isinstance(value, (InstanceDetections, Detections)):
         metadata = value.image_metadata
         prediction_type = (

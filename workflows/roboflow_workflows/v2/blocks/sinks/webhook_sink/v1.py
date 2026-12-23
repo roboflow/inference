@@ -60,6 +60,7 @@ from roboflow_workflows.v2.blocks.sinks.runtime import (
     EffectOutcome,
     deliver,
 )
+from roboflow_workflows.v2.data.binary import as_bytes, is_binary
 from roboflow_workflows.v2.data.kinds import (
     BOOLEAN_KIND,
     FLOAT_KIND,
@@ -523,8 +524,8 @@ def detached_json(
     """
     copy = {
         name: (
-            value
-            if allow_bytes and isinstance(value, bytes)
+            as_bytes(value)
+            if allow_bytes and is_binary(value)
             else copy_json(value, allow_nan=False)
         )
         for name, value in values.items()

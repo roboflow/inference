@@ -70,6 +70,7 @@ import torch
 from pydantic import Field, StrictBool, StrictInt, field_validator
 from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.analytics.background_subtraction.v1 import DEFAULT_HISTORY, DEFAULT_MAX_SOURCES, DEFAULT_THRESHOLD, PositiveInt, SourceModels, check_positive_int, source_key
+from roboflow_workflows.v2.data.geometry_kinds import ZONE_KIND
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
 from roboflow_workflows.v2.data.kinds import (
@@ -191,23 +192,23 @@ class MotionDetectionBlock(Block):
             ),
             examples=[DEFAULT_HISTORY],
         )
-        detection_zone: Optional[List[Any]] | Ref(LIST_OF_VALUES_KIND, STRING_KIND) = (
-            Field(
-                default=None,
-                description=(
-                    "Region where motion counts; regions are clipped to it. One "
-                    "polygon of at least 3 [x, y] image points, or a list of "
-                    "polygons used as their union (null entries skipped), e.g. "
-                    "a dynamic zone's zones. Null watches the whole image; [] "
-                    "or a list without polygons watches nothing (V1: [] was "
-                    "the whole image). A selected value may also be JSON text."
-                ),
-                examples=[
-                    None,
-                    [[0, 0], [640, 0], [640, 360]],
-                    "$steps.dynamic_zone.zones",
-                ],
-            )
+        detection_zone: Optional[List[Any] | tuple] | Ref(
+            ZONE_KIND, LIST_OF_VALUES_KIND, STRING_KIND
+        ) = Field(
+            default=None,
+            description=(
+                "Region where motion counts; regions are clipped to it. One "
+                "polygon of at least 3 [x, y] image points, or a list of "
+                "polygons used as their union (null entries skipped), e.g. "
+                "a dynamic zone's zones. Null watches the whole image; [] "
+                "or a list without polygons watches nothing (V1: [] was "
+                "the whole image). A selected value may also be JSON text."
+            ),
+            examples=[
+                None,
+                [[0, 0], [640, 0], [640, 360]],
+                "$steps.dynamic_zone.zones",
+            ],
         )
         suppress_first_detections: StrictBool | Ref(BOOLEAN_KIND) = Field(
             default=True,

@@ -34,12 +34,14 @@ import torch
 from pydantic import Field
 from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.data.image import ImageData
+from roboflow_workflows.v2.data.image_keypoints import (
+    IMAGE_KEYPOINTS_KIND,
+    KEYPOINT_COLUMNS,
+)
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
 from roboflow_workflows.v2.data.predictions import TENSOR_KIND
 from roboflow_workflows.v2.engine.declaration import Block, BlockParams, Output, Ref
 
-
-KEYPOINT_COLUMNS = ("x", "y", "size", "angle", "response", "octave", "class_id")
 
 DESCRIPTOR_SIZE = 128
 
@@ -75,7 +77,7 @@ class SiftBlock(Block):
             description="Gray input as RGB with the keypoints drawn.",
         ),
         "keypoints": Output(
-            TENSOR_KIND,
+            IMAGE_KEYPOINTS_KIND,
             source="image",
             description=(
                 "(N, 7) float32 CPU tensor: x, y, size, angle, response, "

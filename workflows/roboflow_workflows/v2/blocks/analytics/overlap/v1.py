@@ -43,6 +43,10 @@ from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.query.detections import boxes_of, select_rows
 from roboflow_workflows.v2.data.kinds import STRING_KIND
 from roboflow_workflows.v2.data.masks import INSTANCE_SEGMENTATION_VIEW_KIND
+from roboflow_workflows.v2.data.oriented import (
+    ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
+    bounds as box_bounds,
+)
 from roboflow_workflows.v2.data.prediction_ops import (
     RowSelection,
     class_names_by_id,
@@ -67,6 +71,7 @@ OverlapType = Literal["Center Overlap", "Any Overlap"]
 
 FILTERED_KINDS = (
     OBJECT_DETECTION_PREDICTION_KIND,
+    ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
     INSTANCE_SEGMENTATION_PREDICTION_KIND,
     RLE_INSTANCE_SEGMENTATION_PREDICTION_KIND,
     INSTANCE_SEGMENTATION_VIEW_KIND,
@@ -155,7 +160,7 @@ class OverlapFilterBlock(Block):
             )
 
         boxes = boxes_of(predictions)
-        xyxy = boxes.xyxy.detach()
+        xyxy = box_bounds(boxes).detach()
         dtype = torch.float32 if xyxy.device.type == "mps" else torch.float64
         xyxy = xyxy.to(dtype)
         is_reference = [name == overlap_class_name for name in _class_names(boxes)]

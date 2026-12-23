@@ -15,6 +15,8 @@ names the centre; for a rigid shift it moves exactly as the centre does. A
 track missing from a frame loses its oldest shift; once none are left it
 leaves the filter, and the frame after its last gap row it leaves the cache.
 A track seen once has no shift yet, so it is never gap-filled.
+For oriented rows the smoothed envelope centre determines translation while
+the detected shape and heading stay unchanged.
 
 Output rows: this frame's rows in input order (a tracker id seen twice keeps
 its first position and its last row, as V1), then one gap row per missing
@@ -66,6 +68,13 @@ from roboflow_workflows.v2.blocks.tracking.base import (
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
 from roboflow_workflows.v2.data.kinds import FLOAT_KIND, INTEGER_KIND
+from roboflow_workflows.v2.data.oriented import (
+    ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
+    bounds as box_bounds,
+    QuadrilateralDetections,
+    geometry as geometry_of,
+    is_oriented,
+)
 from roboflow_workflows.v2.data.prediction_ops import (
     PredictionRowViews,
     select_predictions,
@@ -82,7 +91,7 @@ from roboflow_workflows.v2.data.row_identity import (
 from roboflow_workflows.v2.engine import NoExecutionContextError
 from roboflow_workflows.v2.engine.declaration import Block, BlockParams, Output, Ref
 from inference_models.models.base.instance_segmentation import InstanceDetections
-from inference_models.models.base.object_detection import Detections
+from inference_models.models.base.object_detection import Detections, OrientedDetections
 from inference_models.models.base.types import InstancesRLEMasks
 
 
@@ -95,6 +104,7 @@ __all__ = [
 DEFAULT_SOURCE = "default"
 
 STABILIZED_KINDS = (
+    ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
     OBJECT_DETECTION_PREDICTION_KIND,
     INSTANCE_SEGMENTATION_PREDICTION_KIND,
     RLE_INSTANCE_SEGMENTATION_PREDICTION_KIND,
@@ -102,7 +112,9 @@ STABILIZED_KINDS = (
 
 TRACKER_ID_KEY = "tracker_id"
 
-Boxes = Union[Detections, InstanceDetections]
+Boxes = Union[
+    Detections, InstanceDetections, OrientedDetections, QuadrilateralDetections
+]
 
 @dataclass
 class _CachedRow:
@@ -240,7 +252,7 @@ class StabilizeDetectionsBlock(Block):
             image, max_sources=max_sources, window=smoothing_window_size
         )
         alpha = bbox_smoothing_coefficient
-        xyxy = predictions.xyxy.detach().cpu().double().numpy()
+        xyxy = box_bounds(predictions).detach().cpu().double().numpy()
         cached = source.rows
         # A missing track gets one last gap row before its filter expires.
         # Reject incompatible frames before advancing any filter or cached box.
@@ -365,9 +377,16 @@ class _VelocityKalmanFilter:
 def _own_row(row: Boxes) -> Boxes:
     # The output always receives the current frame metadata and fresh row IDs.
     # Clone tensor views to release the original frame's storage.
+    if is_oriented(row):
+        field = "obb" if isinstance(row, OrientedDetections) else "xyxyxyxy"
+        geometry = {field: getattr(row, field).detach().clone()}
+        if row.heading is not None:
+            geometry["heading"] = row.heading.detach().clone()
+    else:
+        geometry = {"xyxy": row.xyxy.detach().clone()}
     owned = replace(
         row,
-        xyxy=row.xyxy.detach().clone(),
+        **geometry,
         class_id=row.class_id.detach().clone(),
         confidence=row.confidence.detach().clone(),
         image_metadata=None,
@@ -404,13 +423,17 @@ def _stabilized_rows(
         parts.append(select_predictions(current, indices=[]))
 
     boxes = np.stack([box for _, _, box in output]) if output else np.empty((0, 4))
-    xyxy = torch.as_tensor(boxes, dtype=current.xyxy.dtype, device=current.xyxy.device)
+    bounds = geometry_of(current) if is_oriented(current) else current.xyxy
+    xyxy = torch.as_tensor(boxes, dtype=bounds.dtype, device=bounds.device)
     rows_metadata = without_host_mirror(
         [dict(row or {}) for part in parts for row in _rows_of(part)]
     )
+    geometry = (
+        _stabilized_geometry(parts, xyxy) if is_oriented(current) else {"xyxy": xyxy}
+    )
     joined = replace(
         parts[0],
-        xyxy=xyxy,
+        **geometry,
         class_id=torch.cat([part.class_id for part in parts]),
         confidence=torch.cat([part.confidence for part in parts]),
         image_metadata=without_row_record(current.image_metadata),
@@ -421,6 +444,26 @@ def _stabilized_rows(
     stabilized = with_row_identity(joined)
 
     return stabilized
+
+
+def _stabilized_geometry(parts: List[Boxes], bounds: torch.Tensor) -> Dict[str, Any]:
+    """Move each oriented row to its smoothed centre without distorting its shape."""
+    heading = None
+    if parts[0].heading is not None:
+        heading = torch.cat([part.heading for part in parts])
+
+    centre = (bounds[:, :2] + bounds[:, 2:]) * 0.5
+    if isinstance(parts[0], OrientedDetections):
+        obb = torch.cat([part.obb for part in parts])
+        obb[:, :2] = centre
+        return {"obb": obb, "heading": heading}
+
+    corners = torch.cat([part.xyxyxyxy for part in parts])
+    previous = (corners.amin(dim=1) + corners.amax(dim=1)) * 0.5
+    translated = corners + (centre - previous)[:, None, :]
+
+    return {"xyxyxyxy": translated, "heading": heading}
+
 
 def _rows_of(part: Boxes) -> List[Optional[dict]]:
     rows = part.bboxes_metadata or [None] * len(part)
@@ -438,6 +481,9 @@ def _check_layouts(current: Boxes, parts: List[Boxes]) -> None:
         )
 
 def _layout(prediction: Boxes) -> Tuple[Any, ...]:
+    if is_oriented(prediction):
+        return (type(prediction).__name__, prediction.heading is not None)
+
     # Rows of one output need one family and one mask size.
     if not isinstance(prediction, InstanceDetections):
         return ("boxes",)

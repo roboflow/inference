@@ -188,7 +188,10 @@ def failing_factory() -> FakeProducer:
 
 def definition(source: Dict[str, Any], *, per_member: bool = False) -> dict:
     image = f"$sources.{source['name']}.image"
-    fields = [{"type": "JsonField", "name": "image", "selector": image}]
+    fields = [
+        {"type": "JsonField", "name": name, "selector": f"$sources.{source['name']}.{name}"}
+        for name in ("image", "image_metadata", "video_metadata")
+    ]
     steps = []
     if per_member:
         steps = [{"type": PerMember.type, "name": "member", "image": image}]
@@ -313,8 +316,16 @@ def test_stream_delivers_tensor_images_with_member_identity_and_timing(mode) -> 
         assert metadata.total_frames == 6
         assert int(image.tensor_image[1, 0, 0]) == metadata.frame_number
         frame_numbers.append(metadata.frame_number)
+        geometry = result.outputs.data["image_metadata"]
+        video = result.outputs.data["video_metadata"]
+        assert geometry.image_id == image.image_id
+        assert (geometry.height, geometry.width, geometry.channels) == (4, 6, 3)
+        assert video.source_id == "cam" and video.frame_index == metadata.frame_number
+        assert video.duration_seconds == 6 / 30
+        assert video.capture is video.media is None
         sample = result.outputs.metadata["image"].sample_at(())
         temporal = result.outputs.metadata["image"].temporal_at(())
+        assert video.observation == temporal.observed_coverage
         assert (sample.source_id, sample.source_type) == ("cam", VideoStream.type)
         assert temporal.observed_coverage.clock_id == ENGINE_CLOCK_ID
         assert temporal.capture_coverage is None
@@ -420,7 +431,10 @@ def test_stream_set_emits_partial_batches_with_stable_sparse_indices(mode) -> No
         assert len(set(indices)) == len(indices)
         metadata = result.outputs.metadata["image"]
         pulse = metadata.temporal_at(())
-        for (camera,), image in images.iter_with_indices():
+        videos = result.outputs.data["video_metadata"]
+        geometry = result.outputs.data["image_metadata"]
+        assert videos.indices == geometry.indices == indices
+        for position, ((camera,), image) in enumerate(images.iter_with_indices()):
             member_id = f"cams/{camera}"
             assert int(image.tensor_image[0, 0, 0]) == 10 + camera
             assert image.video_metadata.video_identifier == member_id
@@ -431,6 +445,10 @@ def test_stream_set_emits_partial_batches_with_stable_sparse_indices(mode) -> No
             assert sample.source_id == member_id
             assert sample.source_metadata == {"stream": camera}
             member = metadata.temporal_at((camera,))
+            assert geometry[position].image_id == image.image_id
+            assert videos[position].source_id == member_id
+            assert videos[position].frame_index == image.video_metadata.frame_number
+            assert videos[position].observation == member.observed_coverage
             assert member.observed_coverage.clock_id == ENGINE_CLOCK_ID
             assert member.observed_coverage.ticks <= pulse.observed_coverage.ticks
             assert member.capture_coverage is None and member.media_coverage is None
@@ -1366,6 +1384,8 @@ def test_stalled_live_member_restarts_after_release():
     first = outcome["results"][0].outputs.metadata["image"].sample_at(())
     assert first.source_metadata["reconnected"]
     assert first.source_metadata["connection_generation"] == 1
+    video = outcome["results"][0].outputs.data["video_metadata"]
+    assert video.connection_generation == 1 and video.reconnected
 
 
 @pytest.mark.parametrize(

@@ -11,7 +11,10 @@ import pickle
 import pytest
 from roboflow_workflows.v2.data.kinds import STRING_KIND
 from roboflow_workflows.v2.data.secrets import (
+    ROBOFLOW_API_KEY_KIND,
+    ROBOFLOW_MANAGED_KEY,
     SECRET_KIND,
+    ManagedKey,
     Revealed,
     Secret,
     SecretUnavailableError,
@@ -295,3 +298,34 @@ def test_record_codec_rejects_malformed_nodes(node) -> None:
     # when / then
     with pytest.raises(ValueError, match="recorded secret"):
         decode_secret_record(node, None, None)
+
+
+def test_roboflow_key_keeps_secret_redaction_and_recording():
+    value = ROBOFLOW_API_KEY_KIND.deserialize(SENTINEL)
+    assert SECRET_KIND.validate(value)
+    assert value.reveal() == SENTINEL
+    assert ROBOFLOW_API_KEY_KIND.serialize(value) == "<secret input>"
+    assert encode_secret_record(value, None, None) == {"name": "input"}
+
+
+@pytest.mark.parametrize("reference", ["rf_key:account", "rf_key:user:test-123"])
+def test_managed_reference_is_distinct_immutable_and_redacted(reference):
+    value = ROBOFLOW_MANAGED_KEY.deserialize(reference)
+    assert isinstance(value, ManagedKey)
+    assert value.reference == reference
+    assert not SECRET_KIND.validate(value)
+    assert not ROBOFLOW_API_KEY_KIND.validate(value)
+    assert reference not in repr(value) + ROBOFLOW_MANAGED_KEY.serialize(value)
+    with pytest.raises(AttributeError):
+        value.reference = SENTINEL
+    with pytest.raises(TypeError):
+        to_secret(value, name="key")
+
+
+@pytest.mark.parametrize(
+    "bad", [SENTINEL, "rf_key:accountx", "rf_key:user:", "rf_key:user:a/b", 123, None]
+)
+def test_managed_reference_rejects_plaintext_and_malformed_inputs(bad):
+    with pytest.raises(ValueError) as caught:
+        ROBOFLOW_MANAGED_KEY.deserialize(bad)
+    assert SENTINEL not in str(caught.value)

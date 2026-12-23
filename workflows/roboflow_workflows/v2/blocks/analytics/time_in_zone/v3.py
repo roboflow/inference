@@ -1,5 +1,8 @@
 """``roboflow_core/time_in_zone@v3``: how long each tracked row has been in a zone.
 
+For oriented predictions, anchors refer to the enclosing axis-aligned box.
+Selected rows keep the original oriented geometry.
+
 Port of V1 ``roboflow_core/time_in_zone@v3``; its tensor variant is the
 reference. The V1 ``detections`` input is ``predictions`` here. Per source
 and tracker id, on every call::
@@ -81,6 +84,7 @@ from roboflow_workflows.v2.blocks.query.detections import (
     replace_boxes,
     select_rows,
 )
+from roboflow_workflows.v2.data.geometry_kinds import ZONE_KIND
 from roboflow_workflows.v2.data._raster_budget import MAX_IMAGE_PIXELS
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
@@ -91,6 +95,10 @@ from roboflow_workflows.v2.data.kinds import (
     STRING_KIND,
 )
 from roboflow_workflows.v2.data.masks import INSTANCE_SEGMENTATION_VIEW_KIND
+from roboflow_workflows.v2.data.oriented import (
+    ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
+    bounds as box_bounds,
+)
 from roboflow_workflows.v2.data.prediction_ops import RowSelection
 from roboflow_workflows.v2.data.predictions import (
     INSTANCE_SEGMENTATION_PREDICTION_KIND,
@@ -124,6 +132,7 @@ TIME_IN_ZONE_KEY = "time_in_zone"
 
 TIMED_KINDS = (
     OBJECT_DETECTION_PREDICTION_KIND,
+    ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
     INSTANCE_SEGMENTATION_PREDICTION_KIND,
     RLE_INSTANCE_SEGMENTATION_PREDICTION_KIND,
     INSTANCE_SEGMENTATION_VIEW_KIND,
@@ -181,7 +190,7 @@ class TimeInZoneBlock(Block):
             ),
             examples=["$steps.byte_tracker.tracked_detections"],
         )
-        zone: list | Ref(LIST_OF_VALUES_KIND) = Field(
+        zone: list | tuple | Ref(ZONE_KIND, LIST_OF_VALUES_KIND) = Field(
             description=(
                 "One polygon [[x, y], ...] of at least 3 pixel points, a list "
                 "of polygons (a row in any of them is in zone), or []."
@@ -285,7 +294,7 @@ class TimeInZoneBlock(Block):
         if not tracker_ids:
             return {"timed_detections": predictions, "count_in_zone": 0}
 
-        in_zone = self._in_any_zone(boxes.xyxy, polygons=polygons, anchor=anchor)
+        in_zone = self._in_any_zone(box_bounds(boxes), polygons=polygons, anchor=anchor)
         times = []
         for tracker_id, inside in zip(tracker_ids, in_zone):
             if inside:

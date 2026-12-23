@@ -51,6 +51,12 @@ from roboflow_workflows.v2.data.batch import (
 )
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
+from roboflow_workflows.v2.data.media_metadata import (
+    IMAGE_METADATA_KIND,
+    VIDEO_METADATA_KIND,
+    ImageMetadata,
+    VideoMetadata as FrameVideoMetadata,
+)
 from roboflow_workflows.v2.engine.events import SourceLifecycle
 from roboflow_workflows.v2.engine.sources import (
     ENGINE_CLOCK_ID,
@@ -274,7 +280,11 @@ class VideoStream(_VideoSourceBase):
     """
 
     type = "video/stream@v1"
-    outputs = {"image": SourceOutput(IMAGE_KIND)}
+    outputs = {
+        "image": SourceOutput(IMAGE_KIND),
+        "image_metadata": SourceOutput(IMAGE_METADATA_KIND),
+        "video_metadata": SourceOutput(VIDEO_METADATA_KIND),
+    }
 
     class Params(_StreamParams):
         reference: Union[str, int] = Field(
@@ -324,10 +334,15 @@ class VideoStream(_VideoSourceBase):
 
         _, (image, acquired, index) = batch[0]
         sample, temporal = _member_metadata(self, self.source_name, acquired, index)
-        value = InputValue(
-            image, EntryMetadata(sample={(): sample}, temporal={(): temporal})
+        metadata = EntryMetadata(sample={(): sample}, temporal={(): temporal})
+        video = FrameVideoMetadata.from_image(image, sample=sample, temporal=temporal)
+        emission = Emission(
+            {
+                "image": InputValue(image, metadata),
+                "image_metadata": InputValue(ImageMetadata.from_image(image), metadata),
+                "video_metadata": InputValue(video, metadata),
+            }
         )
-        emission = Emission({"image": value})
 
         return emission
 
@@ -343,7 +358,11 @@ class VideoStreamSet(_VideoSourceBase):
     """
 
     type = "video/stream_set@v1"
-    outputs = {"image": SourceOutput(IMAGE_KIND, layout=CAMERAS)}
+    outputs = {
+        "image": SourceOutput(IMAGE_KIND, layout=CAMERAS),
+        "image_metadata": SourceOutput(IMAGE_METADATA_KIND, layout=CAMERAS),
+        "video_metadata": SourceOutput(VIDEO_METADATA_KIND, layout=CAMERAS),
+    }
 
     class Params(_StreamParams):
         references: List[Union[str, int]] = Field(
@@ -428,19 +447,28 @@ class VideoStreamSet(_VideoSourceBase):
         if batch is None:
             return None
 
-        images, indices, sample, temporal = [], [], {}, {}
+        outputs = {"image": [], "image_metadata": [], "video_metadata": []}
+        indices, sample, temporal = [], {}, {}
         for _, (image, acquired, index) in batch:
             member_id = f"{self.source_name}/{index}"
             position = (index,)
-            images.append(image)
+            outputs["image"].append(image)
             indices.append(position)
             sample[position], temporal[position] = _member_metadata(
                 self, member_id, acquired, index
             )
-        value = InputValue(
-            Batch.of(images, indices=indices),
-            EntryMetadata(sample=sample, temporal=temporal),
+            outputs["image_metadata"].append(ImageMetadata.from_image(image))
+            outputs["video_metadata"].append(
+                FrameVideoMetadata.from_image(
+                    image, sample=sample[position], temporal=temporal[position]
+                )
+            )
+        metadata = EntryMetadata(sample=sample, temporal=temporal)
+        emission = Emission(
+            {
+                name: InputValue(Batch.of(values, indices=indices), metadata)
+                for name, values in outputs.items()
+            }
         )
-        emission = Emission({"image": value})
 
         return emission

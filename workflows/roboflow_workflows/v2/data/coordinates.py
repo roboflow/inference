@@ -58,6 +58,11 @@ from roboflow_workflows.execution_engine.constants import (
     SCALING_RELATIVE_TO_PARENT_KEY,
     SCALING_RELATIVE_TO_ROOT_PARENT_KEY,
 )
+from roboflow_workflows.v2.data.oriented import (
+    OrientedDetections,
+    QuadrilateralDetections,
+    is_oriented,
+)
 from roboflow_workflows.v2.data._raster_budget import check_mask_size
 from roboflow_workflows.v2.data.frames import (
     FRAME_RECORD_KEY,
@@ -209,7 +214,9 @@ def prediction_to_root(prediction: Any) -> Any:
         prediction, (ClassificationPrediction, MultiLabelClassificationPrediction)
     ):
         return prediction
-    if isinstance(prediction, (Detections, InstanceDetections)):
+    if is_oriented(prediction) or isinstance(
+        prediction, (Detections, InstanceDetections)
+    ):
         converted = _detections_to_root(prediction, placement=None)
         return converted
     if isinstance(prediction, KeyPoints):
@@ -280,7 +287,9 @@ def prediction_to_frame(
         prediction, (ClassificationPrediction, MultiLabelClassificationPrediction)
     ):
         return prediction
-    if isinstance(prediction, (Detections, InstanceDetections)):
+    if is_oriented(prediction) or isinstance(
+        prediction, (Detections, InstanceDetections)
+    ):
         _check_row_counts(prediction, mask=getattr(prediction, "mask", None))
         converted = _map_detections(
             prediction,
@@ -368,8 +377,24 @@ def _map_detections(
         from roboflow_workflows.v2.data.masks.grid import image_predictions_of
 
         detections = image_predictions_of(detections)
-    xyxy = _map_points(detections.xyxy.reshape(-1, 2), root=mapping).reshape(-1, 4)
     bboxes_metadata = _map_bboxes_metadata(detections.bboxes_metadata, root=mapping)
+    if is_oriented(detections):
+        sx, sy = mapping.scale_xy
+        fields = dict(
+            class_id=detections.class_id,
+            confidence=detections.confidence,
+            heading=detections.heading,
+            image_metadata=image_metadata,
+            bboxes_metadata=bboxes_metadata,
+        )
+        if isinstance(detections, OrientedDetections) and sx == sy and sx > 0:
+            boxes = detections.obb
+            center = _map_points(boxes[:, :2], root=mapping)
+            obb = torch.cat((center, boxes[:, 2:4] * sx, boxes[:, 4:]), dim=1)
+            return OrientedDetections(obb=obb, **fields)
+        points = _map_points(detections.xyxyxyxy, root=mapping)
+        return QuadrilateralDetections(xyxyxyxy=points, **fields)
+    xyxy = _map_points(detections.xyxy.reshape(-1, 2), root=mapping).reshape(-1, 4)
     if isinstance(detections, InstanceDetections):
         converted = InstanceDetections(
             xyxy=xyxy,
@@ -937,7 +962,7 @@ def _check_row_counts(
     *,
     mask: Union[torch.Tensor, InstancesRLEMasks, None],
 ) -> None:
-    rows = int(detections.xyxy.shape[0])
+    rows = len(detections)
     if isinstance(mask, InstancesRLEMasks):
         mask_rows = len(mask.masks)
     elif isinstance(mask, torch.Tensor):

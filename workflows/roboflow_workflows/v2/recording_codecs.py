@@ -30,6 +30,7 @@ import math
 from typing import Any, Callable, Dict, Tuple
 
 import torch
+from roboflow_workflows.v2.data.media_metadata import ImageMetadata, VideoMetadata
 from roboflow_workflows.v2.data.errors import ContractError
 from roboflow_workflows.v2.data.image import (
     CompositeSource,
@@ -445,6 +446,23 @@ def _codec(
     return codec
 
 
+def _metadata_codec(record: type) -> PayloadCodec:
+    """Store metadata without holding pixels or other native payloads."""
+
+    def encode(value, sink, encoder):
+        return value.to_dict()
+
+    def decode(node, source, decoder):
+        try:
+            if not isinstance(node, dict):
+                raise TypeError("expected an object")
+            return record.from_dict(node)
+        except (ValueError, KeyError, TypeError) as error:
+            raise RecordingCorruptError(f"invalid {record.__name__}") from error
+
+    return _codec(f"v2/{record.__name__}@1", record, encode, decode)
+
+
 TENSOR_CODEC = _codec(TENSOR_CODEC_NAME, torch.Tensor, encode_tensor, decode_tensor)
 IMAGE_DATA_CODEC = _codec(
     IMAGE_DATA_CODEC_NAME, ImageData, encode_image_data, decode_image_data
@@ -475,6 +493,8 @@ PREDICTION_ROWS_CODEC = _codec(
 NATIVE_RECORDING_CODECS: Tuple[PayloadCodec, ...] = (
     TENSOR_CODEC,
     IMAGE_DATA_CODEC,
+    _metadata_codec(ImageMetadata),
+    _metadata_codec(VideoMetadata),
     *CARRIER_CODECS.values(),
     PREDICTION_ROWS_CODEC,
 )
