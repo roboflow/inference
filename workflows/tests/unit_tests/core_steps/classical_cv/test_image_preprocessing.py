@@ -1,12 +1,26 @@
 import numpy as np
 import pytest
+import supervision as sv
 from pydantic import ValidationError
 from roboflow_workflows.core_steps.classical_cv.image_preprocessing.v1 import (
     ImagePreprocessingBlockV1,
     ImagePreprocessingManifest,
 )
+from roboflow_workflows.core_steps.common.oriented import (
+    native_obb_from_inference,
+    native_obb_to_tensor,
+    serialise_native_obb,
+)
+from roboflow_workflows.core_steps.common.tensor_native import (
+    native_detections_to_root_coordinates,
+)
+from roboflow_workflows.core_steps.common.utils import (
+    attach_parents_coordinates_to_sv_detections,
+    sv_detections_to_root_coordinates,
+)
 from roboflow_workflows.execution_engine.entities.base import (
     ImageParentMetadata,
+    OriginCoordinatesSystem,
     WorkflowImageData,
 )
 
@@ -77,6 +91,42 @@ def test_image_preprocessing_resize_to_exact_dimensions() -> None:
     # then
     assert result.numpy_image.shape == (24, 32, 3)
     assert result.numpy_image.dtype == np.uint8
+
+
+def test_resize_keeps_segmentation_mask_in_the_resized_frame():
+    image = _numpy_born_image(np.zeros((48, 64, 3), dtype=np.uint8))
+    resized = _run_v1(image, task_type="resize", width=128, height=96)
+    detections = sv.Detections(
+        xyxy=np.array([[0.0, 0.0, 128.0, 96.0]]),
+        mask=np.ones((1, 96, 128), dtype=bool),
+    )
+
+    attached = attach_parents_coordinates_to_sv_detections(detections, resized)
+    output = sv_detections_to_root_coordinates(attached)
+
+    np.testing.assert_array_equal(output.mask, detections.mask)
+    assert output["image_dimensions"].tolist() == [[96, 128]]
+
+
+def test_outpainting_cannot_reuse_the_flipped_image_projection(monkeypatch):
+    from unittest.mock import Mock
+
+    from roboflow_workflows.core_steps.models.foundation.stability_ai.outpainting import (
+        v1,
+    )
+
+    image = _numpy_born_image(np.zeros((48, 64, 3), dtype=np.uint8))
+    flipped = _run_v1(image, task_type="flip", flip_type="horizontal")
+    assert flipped.perspective_transform is not None
+    expanded = np.zeros((48, 80, 3), dtype=np.uint8)
+    reply = Mock(status_code=200, content=v1.numpy_array_to_jpeg_bytes(expanded))
+    monkeypatch.setattr(v1.requests, "post", Mock(return_value=reply))
+
+    result = v1.StabilityAIOutpaintingBlockV1().run(
+        image=flipped, api_key="", creativity=0.5, left=16
+    )["image"]
+    assert result.perspective_transform is None
+    assert result.source_projection_unavailable
 
 
 def test_image_preprocessing_rotate_by_right_angle() -> None:
@@ -154,6 +204,96 @@ def _run_tensor(
     }
     kwargs.update(overrides)
     return block_class().run(image=image, **kwargs)["image"]
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+@pytest.mark.parametrize("crop_again", [False, True])
+def test_native_projection_maps_preprocessed_crop_back_to_source(
+    tensor: bool, crop_again: bool
+) -> None:
+    pixels = np.zeros((24, 32, 3), dtype=np.uint8)
+    pixels[5:9, 6:10, 0] = 255
+    source = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(
+            parent_id="source", origin_coordinates=OriginCoordinatesSystem(0, 0, 32, 24)
+        ),
+        numpy_image=pixels,
+    )
+    image = WorkflowImageData.create_crop(
+        source,
+        crop_identifier="crop",
+        cropped_image=pixels[3:11, 4:16],
+        offset_x=4,
+        offset_y=3,
+    )
+    if tensor:
+        _, tensor_block = _tensor_preprocessing_imports()
+        image = WorkflowImageData.copy_and_replace(
+            image, tensor_image=image.tensor_image
+        )
+
+    for operation in (
+        {"task_type": "flip", "flip_type": "horizontal"},
+        {"task_type": "rotate", "rotation_degrees": 180},
+        {"task_type": "resize", "width": 6, "height": 4},
+        {"task_type": "rotate", "rotation_degrees": 0},
+    ):
+        image = (
+            _run_tensor(tensor_block, image, **operation)
+            if tensor
+            else _run_v1(image, **operation)
+        )
+
+    if crop_again:
+        image = WorkflowImageData.create_crop(
+            image,
+            crop_identifier="second",
+            cropped_image=image.numpy_image[:, 1:],
+            offset_x=1,
+            offset_y=0,
+        )
+    width = 5 if crop_again else 6
+    # The synthetic object tracks the transformed pixels, like a detector would.
+    ys, xs = np.indices(image.numpy_image.shape[:2])
+    mask = image.numpy_image[:, :, 0]
+    x, y = np.average(xs, weights=mask), np.average(ys, weights=mask)
+    predictions = native_obb_from_inference(
+        {
+            "task_type": "oriented-object-detection",
+            "image": {"width": width, "height": 4},
+            "class_heading": {"plane": True},
+            "predictions": [
+                {
+                    "obb": [x, y, 2, 1, 0],
+                    "class": "plane",
+                    "class_id": 0,
+                    "confidence": 0.9,
+                    "heading": True,
+                    "detection_id": "plane",
+                }
+            ],
+        }
+    )
+    predictions = attach_parents_coordinates_to_sv_detections(predictions, image)
+    root_predictions = (
+        native_detections_to_root_coordinates(native_obb_to_tensor(predictions))
+        if tensor
+        else sv_detections_to_root_coordinates(predictions)
+    )
+
+    for result, parent_id, expected_width, expected_x in (
+        (predictions, "second" if crop_again else "crop", width, x),
+        (root_predictions, "source", 6, x + int(crop_again)),
+    ):
+        envelope = serialise_native_obb(result)
+        [row] = envelope["predictions"]
+        assert envelope["image"] == {"width": expected_width, "height": 4}
+        assert row["obb"][0] == pytest.approx(expected_x)
+        assert envelope["original_image"] == {"width": 32, "height": 24}
+        assert row["parent_id"] == parent_id
+        projection = np.asarray(envelope["perspective_transform"]).reshape(3, 3)
+        sx, sy, w = np.linalg.solve(projection, [*row["obb"][:2], 1])
+        assert (sx / w, sy / w) == pytest.approx((7.5, 6.5))
 
 
 def _case_image(case: str) -> np.ndarray:

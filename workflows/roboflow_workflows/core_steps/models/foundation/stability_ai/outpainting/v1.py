@@ -292,6 +292,8 @@ class StabilityAIOutpaintingBlockV1(WorkflowBlock):
             "image": WorkflowImageData.copy_and_replace(
                 origin_image_data=image,
                 numpy_image=result_image,
+                # Generated pixels can shift the original content on the new canvas.
+                source_projection_unavailable=True,
             ),
         }
 

@@ -15,7 +15,12 @@ from typing import Any, Dict, List, Literal, Optional, Tuple, Type, Union
 import numpy as np
 import torch
 from pydantic import AliasChoices, ConfigDict, Field
-from roboflow_workflows.core_steps.common.oriented import _NATIVE_FRAME_KEYS, NATIVE_OBB
+from roboflow_workflows.core_steps.common.oriented import (
+    _NATIVE_FRAME_KEYS,
+    NATIVE_OBB,
+    copy_native_source_projection,
+    image_with_prediction_projection,
+)
 from roboflow_workflows.core_steps.common.tensor_native import (
     HOST_MIRROR_KEYS,
     build_native_image_metadata,
@@ -260,6 +265,9 @@ def crop_image(
     bbox_detections = _bbox_carrier(predictions)
     if bbox_detections is None or len(bbox_detections) == 0:
         return []
+    image = image_with_prediction_projection(
+        image, bbox_detections.image_metadata or {}
+    )
     bboxes_metadata = bbox_detections.bboxes_metadata
     if bboxes_metadata is None or any(
         detection_id_key not in (entry or {}) for entry in bboxes_metadata
@@ -332,6 +340,7 @@ def crop_image(
                     prediction_type="oriented-object-detection",
                 )
             )
+            copy_native_source_projection(translated_prediction.image_metadata, cropped)
             for entry in translated_prediction.bboxes_metadata or []:
                 for key in _NATIVE_FRAME_KEYS:
                     if key in translated_prediction.image_metadata:

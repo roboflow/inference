@@ -16,6 +16,49 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Added
+
+- Oriented Object Detection Model and Oriented Box Visualization now appear
+  in their respective Workflow Builder categories. Search for `OBB` or
+  `rotated bounding boxes` to find both blocks.
+
+### Fixed
+
+- Workflow JSON now preserves `perspective_transform` for oriented detections
+  after resizing, rotation, flipping, deskew or perspective correction,
+  including after a crop. With both `coordinates_system: parent`
+  (the default) and `coordinates_system: own`, `image` gives the dimensions
+  used by the returned boxes. Projected detections include `original_image`
+  when the original dimensions are known. To draw boxes on the original
+  image, apply the inverse of `perspective_transform` to each corner.
+- In legacy local tensor execution, the Object Detection Model block now
+  rejects oriented models because it cannot preserve box angles. Use the
+  Oriented Object Detection Model block instead.
+- After Camera Calibration or Stability AI Outpainting, an explicit null
+  `perspective_transform` means the original coordinates are unavailable.
+  Use `coordinates_system: own` to draw on the processed image.
+- Dynamic Crop v2 keeps the source prediction in the input image's coordinates.
+  Saving oriented detections with `coordinates_system: own` now preserves the
+  crop offset and original size so Detections Combine can reuse them.
+  Older results without an offset can still match a top-left crop of the
+  same size. For other crops, regenerate the results to include the offset.
+- Detections Combine keeps `original_image` when either input provides it.
+  It reports an input error if the original dimensions disagree or if it
+  cannot verify that both sets of oriented detections use the same image
+  coordinate system.
+
+### Execution engine
+
+- **Breaking change**. A Workflow can compile when an output allows several
+  prediction types or uses a wildcard. If that output sends oriented detections
+  to a block input that does not support them, execution now raises
+  `RuntimeInputError`. This includes serialized predictions. Dictionary inputs
+  can still read the response as data.
+  For example, Detections Filter could previously pass oriented detections to
+  Bounding Box Visualization, Label Visualization, Byte Tracker or Detection
+  Offset. Use Oriented Box Visualization to draw rotated boxes. For other
+  operations, choose a block that accepts oriented detections.
+
 ## `0.9.0`
 
 Bundled execution engine: `1.21.0`.
