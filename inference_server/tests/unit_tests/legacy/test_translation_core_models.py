@@ -184,6 +184,24 @@ def test_vlm_params_require_prompt_for_families_without_a_default(model_class_na
     assert error.value.status_code == 400
 
 
+def test_vlm_params_use_the_default_prompt_when_the_request_has_none():
+    params = build_vlm_params(
+        LMMInferenceRequest(model_id="m/1", image=IMG),
+        model_class_name="Florence2HF",
+        default_prompt="",
+    )
+    assert params == {"prompt": "", "task": ">"}
+
+
+def test_vlm_params_prefer_the_request_prompt_over_the_default_prompt():
+    params = build_vlm_params(
+        LMMInferenceRequest(model_id="m/1", image=IMG, prompt="<OD>"),
+        model_class_name="Florence2HF",
+        default_prompt="",
+    )
+    assert params == {"prompt": "<OD>", "task": "<OD>"}
+
+
 @pytest.mark.parametrize(
     "model_class_name,expected",
     [

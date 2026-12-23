@@ -2,6 +2,39 @@
 
 ## Unreleased
 
+### Fixed
+
+- SmolVLM's `prompt()` keeps an explicitly empty prompt and uses its default
+  sentence only when the prompt is omitted.
+
+- YOLOv5 instance segmentation models on the ONNX backend run when the ONNX graph
+  has more than two outputs (exports that keep the raw detection-head outputs next
+  to the predictions and the mask prototypes). The first two outputs are used.
+  Before, every inference on such a model failed with
+  `ValueError: too many values to unpack (expected 2)`.
+- The SAM 2 and SAM 3 video trackers (`sam2video`, `sam3trackervideo`, `sam3video`) leave out of each mask the parts with less than 1% of the area of its largest part. For a frame or two a tracker can mark a few pixels far from the object, and a box measured around the mask then covered them too. The tracking itself does not change.
+- `sam3video` measures `boxes` around the masks it returns. Before, a box was measured first and could cover pixels that the returned mask no longer has, because they were given to another object.
+
+- A cached package whose `recommended_parameters` changed in the provider's metadata
+  (for example after model evaluation) has its cached manifest updated on the next
+  online load that fetches the provider's metadata, instead of failing with
+  `CorruptedModelPackageError` until the cache is cleared. The package files are not
+  downloaded again. A model whose dependency's manifest was refreshed this way records
+  the dependency's new manifest identity, and stays loadable from the cache until then;
+  the refreshed manifest keeps the hashes it was refreshed from
+  (`refreshed_from_manifest_hashes`), and a dependency that changed
+  in any other way, including one materialized again under the same package id, is
+  still refused in caches this library maintains. A manifest published anew starts
+  without a refresh history. Other differences from the published manifest are still
+  refused, and the error names the changed fields.
+
+- `AutoModel` accepts ONNX packages up to opset 23 on onnxruntime 1.23 and newer.
+  Before, those versions were limited to opset 19, so packages with opset 20 to 23
+  (for example `dinov3/vits16`) were rejected with `NoModelPackagesAvailableError`.
+
+- `AutoModel` no longer selects ONNX packages with opset 23 on onnxruntime 1.22.
+  That version supports opsets up to 22 and refuses to load them.
+
 ## `0.45.0`
 
 ### Added
