@@ -132,7 +132,7 @@ def test_native_obb_requires_a_compatible_consumer(source, consumer, blocked):
         if blocked:
             with pytest.raises(
                 RuntimeInputError,
-                match=f"consumer.*{input_name}.*does not support native oriented detections",
+                match=f"{input_name}.*consumer.*does not support oriented detections",
             ):
                 engine.run(runtime_parameters=inputs)
         else:
@@ -198,7 +198,7 @@ def test_serialized_response_on_a_non_batch_workflow_parameter(monkeypatch, kind
             ]
         else:
             with pytest.raises(
-                RuntimeInputError, match="does not support native oriented"
+                RuntimeInputError, match="does not support oriented detections"
             ):
                 engine.run(runtime_parameters={"response": payload})
     finally:

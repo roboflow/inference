@@ -20,8 +20,9 @@ for contributor and maintainer responsibilities.
 
 - Add Claude Opus 5.6 and Sonnet 5.6 to `roboflow_core/anthropic_claude@v6` for all existing tasks and instance segmentation with disconnected regions and holes.
 - `roboflow_core/decision_model@v1` answers a yes/no, multiple-choice or scoring question with GPT-6 Luna or Gemini Decision 2. A threshold turns the probability of yes into a boolean for Continue If and Expression. Gemini Decision 2 can also evaluate the preceding video from a Video Clip Recorder anchor.
-- Include the OBB model and visualization blocks in their Workflow Builder
-  categories using the block catalog metadata.
+- Oriented Object Detection Model and Oriented Box Visualization now appear
+  in their respective Workflow Builder categories. Search for `OBB` or
+  `rotated bounding boxes` to find both blocks.
 
 ### Fixed
 
@@ -34,22 +35,22 @@ for contributor and maintainer responsibilities.
   error, without first waiting for requests whose answers it would discard. Requests already running are not interrupted.
 - Gemini 4 Helium in the Google Gemini blocks (`roboflow_core/google_gemini@v6`, `@v7` and `@v8`) now uses `gemini-helium`, the id Google serves. `0.8.2` sent `gemini-4-helium`, so every run of that model failed with a 400. Workflows that select `gemini-4-helium` must select `gemini-helium`.
 - Bounding Rectangle (`roboflow_core/bounding_rect@v1`) passes an empty prediction set through. A frame where the segmentation model found nothing comes with no mask, and the block used to raise `ValueError: Mask missing`, which stopped the workflow.
-- Preserve the perspective transform of native oriented detections across
-  Workflow JSON so exported coordinates stay aligned with their image frame.
-- Preserve the source coordinate mapping for native oriented detections after
-  resize, rotation, flip, and deskew, including when they follow a crop.
-  For both the default `coordinates_system: parent` and `own`, `image`
-  describes the pixel grid of the returned boxes. Projected detections
-  report known source dimensions separately in `original_image`. Apply the
-  inverse of `perspective_transform` to draw corners on the original.
-- In legacy local tensor execution, direct an oriented model to the Oriented
-  Object Detection Model block when an ordinary Object Detection Model block
-  would drop its angles.
+- Workflow JSON now preserves `perspective_transform` for oriented detections
+  after resizing, rotation, flipping, deskew or perspective correction,
+  including after a crop. With both `coordinates_system: parent`
+  (the default) and `coordinates_system: own`, `image` gives the dimensions
+  used by the returned boxes. Projected detections include `original_image`
+  when the original dimensions are known. To draw boxes on the original
+  image, apply the inverse of `perspective_transform` to each corner.
+- Segmentation masks retain the dimensions of the resized image.
+- In legacy local tensor execution, the Object Detection Model block now
+  rejects oriented models because it cannot preserve box angles. Use the
+  Oriented Object Detection Model block instead.
 - After Camera Calibration or Stability AI Outpainting, an explicit null
   `perspective_transform` means the original coordinates are unavailable.
   Use `coordinates_system: own` to draw on the processed image.
-- Detections Combine reports an input error for incompatible projections.
-  Ordinary segmentation masks keep their output canvas.
+- Detections Combine reports an input error when it cannot verify that
+  both sets of oriented detections use the same image coordinate system.
 
 ### Execution engine
 

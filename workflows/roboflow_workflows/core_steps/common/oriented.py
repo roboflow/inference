@@ -205,9 +205,7 @@ def native_obb_from_inference(response):
     elif perspective is not None:
         coefficients = np.asarray(perspective, dtype=np.float64)
         if coefficients.shape != (9,) or not np.isfinite(coefficients).all():
-            raise ValueError(
-                "Native OBB perspective transform requires nine finite values"
-            )
+            raise ValueError("perspective_transform must contain nine finite numbers.")
 
         transform = compose_perspective_transform(
             coefficients.reshape(3, 3), previous=None
@@ -218,7 +216,7 @@ def native_obb_from_inference(response):
             np.linalg.slogdet(np.asarray(matrix).reshape(3, 3))[0] not in (-1, 1)
             for matrix in (coefficients, transform)
         ):
-            raise ValueError("Native OBB perspective transform must be invertible")
+            raise ValueError("perspective_transform must be invertible.")
         result.metadata[PERSPECTIVE_TRANSFORM_KEY] = transform
         original = response.get("original_image")
         if original is not None:
@@ -227,7 +225,7 @@ def native_obb_from_inference(response):
                 for key in ("width", "height")
             ):
                 raise ValueError(
-                    "Native OBB original image dimensions must be positive integers"
+                    "original_image.width and original_image.height must be positive integers."
                 )
             result.metadata["original_image"] = {
                 key: original[key] for key in ("width", "height")
@@ -612,12 +610,13 @@ def merge_native_semantics(first, second):
             or local_frames[0] != local_frames[1]
         ):
             raise RuntimeInputError(
-                public_message="Native OBB inputs must share the same image frame. Their source mapping is unavailable.",
+                public_message="Both sets of oriented detections must use the same image coordinate system. "
+                "The original image coordinates are unavailable for one or both inputs.",
                 context="workflow_execution | native_obb",
             )
     elif not np.allclose(a, b, rtol=1e-9, atol=1e-12):
         raise RuntimeInputError(
-            public_message="Native OBB inputs must share the same image frame",
+            public_message="Both sets of oriented detections must use the same image coordinate system.",
             context="workflow_execution | native_obb",
         )
 

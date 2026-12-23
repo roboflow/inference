@@ -566,8 +566,8 @@ def validate_native_obb_inputs(step_node: StepNode, parameters: Dict[str, Any]) 
             values = (value,)
         if any(_contains_native_obb(element, check_wire_format) for element in values):
             raise RuntimeInputError(
-                public_message=f"Step {step_node.name} input {name} does not support "
-                "native oriented detections. Use a block that accepts oriented detections.",
+                public_message=f"Input '{name}' of step '{step_node.name}' does not support "
+                "oriented detections. Send these predictions to a block that supports rotated bounding boxes.",
                 context="workflow_execution | step_input_assembling",
             )
 

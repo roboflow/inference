@@ -90,18 +90,18 @@ class OrientedWorkflowInferenceResponse(CvInferenceResponse):
     )
     original_image: Optional[InferenceResponseImage] = Field(
         default=None,
-        description="Source dimensions before projection. The image field always "
-        "describes the pixel coordinates of the returned predictions.",
+        description="Original image dimensions before transformation, when known. "
+        "The image field gives the dimensions used by the returned predictions.",
     )
     perspective_transform: Optional[List[FiniteFloat]] = Field(
         default=None,
         min_length=9,
         max_length=9,
         description=(
-            "Row-major 3x3 matrix from source pixels to prediction coordinates. "
-            "To draw corners on the source, apply the inverse to each [x, y, 1] "
+            "Row-major 3x3 matrix from original image coordinates to prediction coordinates. "
+            "To draw boxes on the original image, apply the inverse to each corner [x, y, 1] "
             "and divide by the third component. "
             "Image preprocessing maps pixel centers using zero-based OpenCV coordinates. "
-            "An explicit null means no projective mapping is available."
+            "An explicit null means the original image coordinates cannot be recovered."
         ),
     )

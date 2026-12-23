@@ -1017,9 +1017,9 @@ def test_combine_compares_implicit_crop_with_explicit_projection(tensor):
         merge_native_semantics(direct, prediction(0, explicit=True))
         == response()["class_heading"]
     )
-    with pytest.raises(RuntimeInputError, match="share the same image frame"):
+    with pytest.raises(RuntimeInputError, match="same image coordinate system"):
         merge_native_semantics(direct, prediction(21))
-    with pytest.raises(RuntimeInputError, match="share the same image frame"):
+    with pytest.raises(RuntimeInputError, match="same image coordinate system"):
         merge_native_semantics(prediction(21), prediction(0, explicit=True))
 
 
@@ -1076,7 +1076,9 @@ def test_combine_subsets_of_one_unprojectable_input(tensor, warp):
         take_detections_by_indices(value, [i]) if tensor else value[i] for i in (0, 1)
     )
     assert merge_native_semantics(first, second) == response()["class_heading"]
-    with pytest.raises(RuntimeInputError, match="share the same image frame"):
+    with pytest.raises(
+        RuntimeInputError, match="original image coordinates are unavailable"
+    ):
         merge_native_semantics(first, replay())
 
 
@@ -1394,7 +1396,9 @@ def test_native_camera_calibration_preserves_local_boxes_without_a_source_mappin
     # Equal parent IDs and dimensions do not make two unprojectable carriers the same frame.
     from roboflow_workflows.errors import RuntimeInputError
 
-    with pytest.raises(RuntimeInputError, match="share the same image frame"):
+    with pytest.raises(
+        RuntimeInputError, match="original image coordinates are unavailable"
+    ):
         merge_native_semantics(local, other)
 
 
