@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from datetime import datetime, timedelta
 from functools import wraps
+from threading import Event
 from typing import (
     Any,
     Callable,
@@ -913,10 +914,60 @@ def post_process_ocr_result(
     return predictions
 
 
-def run_in_parallel(tasks: List[Callable[[], T]], max_workers: int = 1) -> List[T]:
+def run_in_parallel(
+    tasks: List[Callable[[], T]],
+    max_workers: int = 1,
+    *,
+    stop_on_first_failure: bool = False,
+) -> List[T]:
+    """Run tasks in a thread pool and return their results in task order.
+
+    When tasks fail, the exception of the first failed task in task order is
+    raised, after the tasks that already started have finished.
+
+    Args:
+        tasks: Callables to run. Each one sees a snapshot of the caller's context.
+        max_workers: Maximum number of tasks running at the same time.
+        stop_on_first_failure: If True, tasks still queued when any task fails are
+            never started. Tasks already running are not interrupted.
+
+    Returns:
+        Results of all tasks, in the order of ``tasks``.
+    """
+    if stop_on_first_failure:
+        tasks = _skip_tasks_after_first_failure(tasks)
+
     tasks = [wrap_with_context_snapshot(task) for task in tasks]
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         return list(executor.map(lambda f: f(), tasks))
+
+
+def _skip_tasks_after_first_failure(
+    tasks: List[Callable[[], T]],
+) -> List[Callable[[], Optional[T]]]:
+    """Make tasks return None without running once any of them has failed.
+
+    The failure is recorded in the worker thread: cancelling futures from the
+    calling thread is too late, as the worker takes the next queued task at once.
+    The None never reaches the caller of ``run_in_parallel``, because the failure
+    that caused it is raised instead of returning results.
+    """
+    failed = Event()
+
+    def guard(task: Callable[[], T]) -> Callable[[], Optional[T]]:
+        def run() -> Optional[T]:
+            if failed.is_set():
+                return None
+
+            try:
+                return task()
+            except BaseException:
+                failed.set()
+                raise
+
+        return run
+
+    return [guard(task) for task in tasks]
 
 
 DETECTION_MAX_EDGE_PIXELS = 2048

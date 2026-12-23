@@ -9,7 +9,7 @@ the block from Gemini's native ``yxyx_0_1000`` boxes.
 import base64
 import json
 from typing import List, Optional
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 import cv2
 import numpy as np
@@ -39,6 +39,7 @@ from roboflow_workflows.core_steps.models.foundation.google_gemini.v6 import (
     SEGMENTATION_MODEL_IDS,
     BlockManifest,
     GoogleGeminiBlockV6,
+    execute_gemini_request,
     prepare_generation_config,
     prepare_instance_segmentation_prompt,
     prepare_object_detection_prompt,
@@ -594,7 +595,7 @@ def test_segmentation_models_are_gemini_4() -> None:
     assert SEGMENTATION_MODEL_IDS == {
         "gemini-4-argon",
         "gemini-4-carbon",
-        "gemini-4-helium",
+        "gemini-helium",
         "gemini-4-hydrogen",
         "gemini-4-neon",
     }
@@ -757,15 +758,15 @@ def test_run_gemini_prompting_accepts_segmentation_for_hydrogen() -> None:
 
 
 def test_helium_is_first_listed_model() -> None:
-    assert GEMINI_MODELS[0]["id"] == "gemini-4-helium"
-    assert MODEL_VERSION_IDS[0] == "gemini-4-helium"
-    assert MODEL_VERSION_METADATA["gemini-4-helium"]["name"] == "Gemini 4 Helium"
+    assert GEMINI_MODELS[0]["id"] == "gemini-helium"
+    assert MODEL_VERSION_IDS[0] == "gemini-helium"
+    assert MODEL_VERSION_METADATA["gemini-helium"]["name"] == "Gemini 4 Helium"
 
 
 @pytest.mark.parametrize("level", CARBON_THINKING_LEVELS)
 def test_helium_accepts_its_thinking_levels(level: str) -> None:
     manifest = BlockManifest.model_validate(
-        _manifest_data("gemini-4-helium", thinking_level=level)
+        _manifest_data("gemini-helium", thinking_level=level)
     )
 
     assert manifest.thinking_level == level
@@ -774,22 +775,22 @@ def test_helium_accepts_its_thinking_levels(level: str) -> None:
 def test_helium_rejects_minimal_thinking_level() -> None:
     with pytest.raises(ValueError):
         BlockManifest.model_validate(
-            _manifest_data("gemini-4-helium", thinking_level="minimal")
+            _manifest_data("gemini-helium", thinking_level="minimal")
         )
 
 
 def test_helium_does_not_support_native_code_execution() -> None:
-    assert "gemini-4-helium" not in MODELS_SUPPORTING_NATIVE_CODE_EXECUTION
+    assert "gemini-helium" not in MODELS_SUPPORTING_NATIVE_CODE_EXECUTION
 
 
 def test_helium_segmentation_manifest_and_request() -> None:
     manifest = BlockManifest.model_validate(
-        _segmentation_manifest_data("gemini-4-helium")
+        _segmentation_manifest_data("gemini-helium")
     )
     outputs = {output.name: output.kind for output in manifest.get_actual_outputs()}
     assert RLE_INSTANCE_SEGMENTATION_PREDICTION_KIND in outputs["predictions"]
 
-    payload = _run_segmentation("gemini-4-helium")
+    payload = _run_segmentation("gemini-helium")
 
     assert "response_schema" in payload["generationConfig"]
 
@@ -1346,3 +1347,37 @@ def test_keypoint_workflow_feeds_a_keypoint_consumer() -> None:
         EXPECTED_KEYPOINTS
     ]
     assert result[0]["visualization"]["type"] == "base64"
+
+
+@patch("roboflow_workflows.core_steps.models.foundation.google_gemini.v6.requests.post")
+def test_own_key_request_calls_the_google_api_with_the_key_in_a_header(
+    mock_post: Mock,
+) -> None:
+    # given
+    prompt = {"contents": {"parts": [{"text": "test"}]}}
+    mock_post.return_value = Mock(status_code=200)
+    mock_post.return_value.json.return_value = {
+        "candidates": [
+            {"content": {"parts": [{"text": "ok"}]}, "finishReason": "STOP"}
+        ],
+        "usageMetadata": {"promptTokenCount": 11, "candidatesTokenCount": 7},
+    }
+
+    # when
+    result = execute_gemini_request(
+        roboflow_api_key=None,
+        platform_client=MagicMock(),
+        google_api_key="google-key",
+        prompt=prompt,
+        model_version="gemini-2.5-pro",
+    )
+
+    # then
+    assert result == ("ok", 11, 7)
+    mock_post.assert_called_once_with(
+        "https://generativelanguage.googleapis.com/v1beta/models/"
+        "gemini-2.5-pro:generateContent",
+        headers={"Content-Type": "application/json", "x-goog-api-key": "google-key"},
+        json=prompt,
+        timeout=300,
+    )
