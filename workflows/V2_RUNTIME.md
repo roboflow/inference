@@ -446,7 +446,7 @@ settings govern processing state. Temporal history has its own lifecycle.
 An explicitly supplied `ManagedState` service retains its own namespace.
 Use different namespaces for independent tenants and deployments. With
 Redis, use a stable namespace for restart continuity and plan key cleanup.
-There is no automatic expiration. Closing the session leaves persistent
+Expiration is disabled by default. Closing the session leaves persistent
 keys intact. Reusing the same namespace and source ID can restore old records.
 
 A block implementation declares `StateRequirements` with a source or global
@@ -485,6 +485,33 @@ ordering within a batch and synchronization of device work. A failure
 inside the interval discards touched private state by default. Choose
 `StateOnError.PRESERVE` only if the implementation leaves usable state.
 A failure after the interval does not undo earlier changes.
+
+### Configure Redis expiration at runtime
+
+The host sets one lifetime per Redis backend, applying independently to
+each key, including machine records and serialized processing state.
+Workflow definitions and in-memory stores have no expiration setting.
+
+```python
+from roboflow_workflows.v2.engine.state.redis import ExpirationPolicy, RedisStateBackend
+
+backend = RedisStateBackend(
+    redis_url,
+    ttl_seconds=3600,
+    expiration_policy=ExpirationPolicy.AFTER_ACCESS,
+)
+```
+
+With a positive whole-second TTL, successful sets, increments and
+compare-and-set writes renew the full lifetime. Failed conditions do
+not renew it. The default `AFTER_WRITE` leaves reads unchanged.
+`AFTER_ACCESS` also renews successful reads, including inspections.
+A frame alone does not extend the lifetime of unrelated keys.
+Existing keys receive the policy on the next qualifying operation.
+Use consistent settings across workers sharing a namespace.
+A machine that loses its record after initialization follows
+`on_state_loss`. A private serialized partition missing on load starts
+fresh. Choose a lifetime longer than the expected processing interval.
 
 ### Restore and recover machine instances
 

@@ -18,6 +18,9 @@ Each operation is one Redis command, so it is atomic on the server:
     incr                         INCRBY
     compare_and_set              short Lua script: GET, compare, SET or DEL
 
+With a TTL, writes renew expiry atomically. Increment and optional
+read renewal use single-key scripts to keep one round trip per operation.
+
 Failures never fall back to memory and are never retried::
 
     could not get a connection     StateBackendError         (nothing was sent)
@@ -30,6 +33,7 @@ opens on the first operation. Addresses in messages and ``repr`` never
 include credentials.
 """
 
+from enum import Enum
 from typing import Any, Optional
 from urllib.parse import urlsplit
 
@@ -40,9 +44,33 @@ from roboflow_workflows.v2.engine.state.errors import (
     StateTypeError,
 )
 
-__all__ = ["RedisStateBackend"]
+__all__ = ["ExpirationPolicy", "RedisStateBackend"]
 
-# ARGV: has_expected, expected, has_new, new.
+
+class ExpirationPolicy(str, Enum):
+    """Choose whether successful reads also renew a Redis key's lifetime."""
+
+    AFTER_WRITE = "after_write"
+    AFTER_ACCESS = "after_access"
+
+
+_GET_AND_RENEW = """
+local value = redis.call('GET', KEYS[1])
+if value then
+  redis.call('EXPIRE', KEYS[1], ARGV[1])
+end
+return value
+"""
+
+# Read back the decimal string to preserve integers above Lua's exact range.
+_INCREMENT_AND_RENEW = """
+redis.call('INCRBY', KEYS[1], ARGV[1])
+redis.call('EXPIRE', KEYS[1], ARGV[2])
+return redis.call('GET', KEYS[1])
+"""
+
+
+# ARGV: has_expected, expected, has_new, new, optional TTL in seconds.
 _COMPARE_AND_SET = """
 local current = redis.call('GET', KEYS[1])
 if ARGV[1] == '1' then
@@ -53,7 +81,11 @@ elseif current then
   return 0
 end
 if ARGV[3] == '1' then
-  redis.call('SET', KEYS[1], ARGV[4])
+  if ARGV[5] then
+    redis.call('SET', KEYS[1], ARGV[4], 'EX', ARGV[5])
+  else
+    redis.call('SET', KEYS[1], ARGV[4])
+  end
 else
   redis.call('DEL', KEYS[1])
 end
@@ -72,6 +104,10 @@ class RedisStateBackend:
             hanging the workflow.
         max_connections: Pool size; size it to at least the number of threads
             using state at once (pipeline workers plus handler workers).
+        ttl_seconds (int | None): Lifetime per key in whole seconds. Omit
+            to leave expiration disabled.
+        expiration_policy (ExpirationPolicy): Renew on successful writes
+            or also on reads that find a value.
 
     Raises:
         ImportError: When the ``redis`` package is not installed.
@@ -86,11 +122,25 @@ class RedisStateBackend:
         *,
         timeout: float = 2.0,
         max_connections: int = 32,
+        ttl_seconds: Optional[int] = None,
+        expiration_policy: ExpirationPolicy = ExpirationPolicy.AFTER_WRITE,
     ) -> None:
         if timeout <= 0:
             raise ValueError(f"timeout must be positive, got {timeout}")
         if max_connections <= 0:
             raise ValueError(f"max_connections must be positive, got {max_connections}")
+
+        # Limit the duration so Redis can safely compute the absolute
+        # millisecond deadline, including after a scripted increment.
+        if ttl_seconds is not None and (
+            type(ttl_seconds) is not int or not 1 <= ttl_seconds <= 2**53 - 1
+        ):
+            raise ValueError(
+                "ttl_seconds must be a positive whole number up to 2**53 - 1"
+            )
+
+        self._ttl = ttl_seconds
+        self._policy = ExpirationPolicy(expiration_policy)
 
         try:
             import redis
@@ -119,7 +169,13 @@ class RedisStateBackend:
 
     def get(self, key: str) -> Optional[str]:
         """Return the stored text of ``key`` or ``None`` (``GET``)."""
-        response = self._execute("GET", key, mutation=False)
+        if self._ttl is not None and self._policy is ExpirationPolicy.AFTER_ACCESS:
+            response = self._execute(
+                "EVAL", _GET_AND_RENEW, "1", key, self._ttl, mutation=True
+            )
+        else:
+            response = self._execute("GET", key, mutation=False)
+
         stored = None if response is None else response.decode("utf-8")
 
         return stored
@@ -127,6 +183,9 @@ class RedisStateBackend:
     def set(self, key: str, value: str, *, only_if_absent: bool) -> bool:
         """Store ``value`` (``SET``, with ``NX`` when ``only_if_absent``)."""
         arguments = ("SET", key, value, "NX") if only_if_absent else ("SET", key, value)
+        if self._ttl is not None:
+            arguments += ("EX", self._ttl)
+
         response = self._execute(*arguments, mutation=True)
         stored = response is not None
 
@@ -141,7 +200,19 @@ class RedisStateBackend:
 
     def incr(self, key: str, amount: int) -> int:
         """Add ``amount`` to the stored integer (``INCRBY``)."""
-        result = self._execute("INCRBY", key, str(amount), mutation=True)
+        if self._ttl is None:
+            result = self._execute("INCRBY", key, str(amount), mutation=True)
+        else:
+            raw = self._execute(
+                "EVAL",
+                _INCREMENT_AND_RENEW,
+                "1",
+                key,
+                str(amount),
+                self._ttl,
+                mutation=True,
+            )
+            result = int(raw)
 
         return result
 
@@ -159,6 +230,7 @@ class RedisStateBackend:
             key,
             *_optional_argument(expected),
             *_optional_argument(new),
+            *((self._ttl,) if self._ttl is not None else ()),
             mutation=True,
         )
         applied = response == 1

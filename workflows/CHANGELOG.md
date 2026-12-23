@@ -95,6 +95,9 @@ for contributor and maintainer responsibilities.
 
 ### Execution engine
 
+- V2 hosts can set a sliding TTL on Redis state keys. Renewal happens on
+  successful writes or optionally reads. Expiration remains disabled by default.
+
 - V2 passive submissions now start with fresh engine-owned state. Use
   `plan.create_session(state_lifetime="session")` for continuity across calls.
   Active sessions retain state. Stateful implementations can declare ordered
