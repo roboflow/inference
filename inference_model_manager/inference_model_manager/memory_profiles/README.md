@@ -1,68 +1,46 @@
-# Memory template admission
+# Estimate memory for one new model worker
 
-The optional memory profile reader estimates the peak GPU and host memory of a new, dedicated model worker.
-[The producer](https://github.com/roboflow/inference-memory-template-producer) validates and publishes the measurements.
-Only a trusted serving adapter can choose a catalog, normalize a package candidate and supply the request.
+A trusted serving adapter resolves the authorized package, normalizes effective inputs and selects the worker batch
+limit. It uses this client only for a prospective load. The Models API owns storage, policy selection and matching.
+Serving needs a read credential and the target project. The Python package requires no Firestore client.
 
 ```python
-from inference_model_manager.memory_profiles.firestore import FirestoreCatalog
-from inference_model_manager.memory_profiles.matching import resolve
+from inference_model_manager.memory_profiles.client import MemoryProfilesClient
 
-store = FirestoreCatalog(client, project=project)
-estimate = resolve(store.read_active(deployment_group), request=request)
+# Set INFERENCE_MEMORY_TEMPLATE_PROJECT and INFERENCE_MEMORY_RESOLVER_TOKEN in the serving environment.
+client = MemoryProfilesClient.from_env()
+estimate = client.resolve(request, deployment_group="pilot", batch_limit=4)
 gpu_bytes = estimate["estimatedGpuPeakBytes"]
 rss_bytes = estimate["estimatedHostRssPeakBytes"]
 ```
 
-## Selecting an estimate
+Use a trusted deployment group and an authorized candidate. Never accept these from a user request. The API checks
+a single package and selected device. The client verifies the request and package identities, positive independent
+peaks and the references for their contributing measurements. It does not download the evidence at admission.
 
-Each template declares the family, structural key, GPU environment, common source runtime and allowed deployment policy.
-Each workload range supplies both positive byte counts and pinned evidence. The two peaks can come from different
-repetitions, workloads or compatible templates. For example, two ranges could have these measurements.
+## What counts as coverage
 
-| Range | Process GPU peak | Worker RSS high-water mark |
-| --- | ---: | ---: |
-| A | 900 MiB | 1,500 MiB |
-| B | 800 MiB | 2,100 MiB |
+- The family defines required execution fields, dependency probes, behavior keys and workload axes. The package
+  and registered artifacts identify its spatial defaults. For static and dynamic inputs alike, preserve source
+  dimensions and independent overrides. Unreviewed overrides cannot silently disappear from the effective workload.
+- A complete known workload needs joint coverage, including the effective batch limit. Missing request context
+  selects the maximum and still needs batch coverage. A preload cannot infer safety for arbitrary future inputs.
+- The API chooses the most specific deployment binding from package, model, family and default. Multiple policies
+  can use the same measurements. Tightest coverage retains equal or incomparable minimal ranges. A broader policy
+  requires an additional enclosing range. Maximum coverage may use separate witnesses for each resource.
+- `MemoryProfileError.fallback_allowed` is possible only for a policy-authorized missing template or device.
+  Serving decides whether to use its configured floor and warn. Credential failures, invalid responses and
+  known coverage gaps never grant fallback.
 
-With `maximum`, the result is 900 MiB GPU and 2,100 MiB host RAM. The two peaks need not occur simultaneously.
-`contributingRanges` lists each relevant range with both estimates and its manifest hashes. `evidenceRefs` contains
-the corresponding bucket, object name, generation and SHA-256 digest. The producer's manifest identifies the
-individual captures and repetitions behind the estimates.
+For example, measurements of 900 MiB GPU and 1,500 MiB RAM in one contributing range and 800 MiB GPU and
+2,100 MiB RAM in another yield 900 MiB GPU and 2,100 MiB RAM. Both estimates describe one dedicated worker.
+Peak RSS includes shared pages and may overstate incremental cost, especially with forkserver preloading.
+Neither peak guarantees an upper bound. Never sum worker RSS peaks to calculate machine usage. Account for
+observed capacity, outstanding reservations and margins locally. Sampled USS is diagnostic only.
 
-- A family declares every workload parameter as `higher`, `lower` or `exact`. Ranges have inclusive joint bounds.
-  A supplied workload must include effective values for all axes, including defaults. All modes reject a supplied
-  workload outside coverage with `outside_profile_envelope`. Separate measurements of each axis cannot establish
-  joint coverage.
-- `first_containing` uses the first compatible range covering the entire workload, in catalog and then envelope order.
-- `next_containing` requires a subsequent strictly broader range covering the *entire* first range. It takes the higher
-  value for each metric across both ranges. If no such range exists, the lookup reports a coverage gap.
-- `maximum` takes each maximum across all compatible ranges. Omitting the workload selects this mode automatically.
-- The GPU claim must match exactly. Used-library versions match exactly unless a reviewed directional rule allows
-  transfer. Denies win. Explicit ranges include prereleases, while same-minor patch operators exclude prereleases.
-  Inference Models build and version coverage is observe-only by default. Gaps add a limitation. An explicit
-  incompatibility, unknown execution behavior or unsupported process layout prevents matching.
+## Publish incremental measurements
 
-These values are estimates for admission. RSS includes shared pages and can overstate the incremental cost of another
-worker, especially with forkserver preloading. Decoding, concurrency and other serving differences can also make memory
-use higher than measured. Neither estimate guarantees an upper bound. Never sum worker RSS peaks to calculate machine
-usage. The serving layer accounts for observed capacity, outstanding reservations, margins and eviction. Deployment
-settings stay outside template identity. A changed effective workload still requires coverage.
-
-## Firestore
-
-Install the `memory-profiles` extra. Pass an authenticated client and its explicit project to `FirestoreCatalog`.
-Templates live under `memory_profile_templates/{id}/versions/{version}`. Catalogs embed bounded envelope and family
-definitions and pin templates by content hash. Policies live under `memory_profile_policies/{id}`.
-
-1. The producer validates capture integrity, package and runtime consistency, coverage and per-metric provenance. It
-   stores immutable evidence in GCS. `stage(snapshot)` creates immutable Firestore objects and a draft in one transaction.
-2. `mark_ready(id, approval=...)` requires an operator's review reference. Restrict writer credentials to authorized
-   publication tooling.
-3. `activate(..., expected_revision=...)` switches catalog and policy together with compare-and-swap.
-4. `withdraw(id)` prevents future lookups. Restaging or marking ready cannot restore a withdrawn catalog.
-
-Each lookup reads readiness, active revision and immutable definitions in a read-only transaction. Firestore object
-hashes use sorted compact UTF-8 JSON. The manager checks the full template digest, including both peaks and each
-manifest reference. Serving requires no GCS access or knowledge of profiler artifacts. The repository ships no active
-catalog. Synthetic test fixtures must never be published as measurements.
+The [producer](https://github.com/roboflow/inference-memory-template-producer) validates captures, stores immutable
+evidence and calls the staging API using a separate publisher credential. Register a new package, device or measured
+range independently. Review and approve it by manifest hash. Use explicit supersession to replace existing evidence
+or withdraw a template with a reason. The platform manages deployment policy separately. No catalog rebuild is needed.
