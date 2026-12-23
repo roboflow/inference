@@ -15,6 +15,11 @@ from inference_models.models.common.roboflow.opencv_resize import (
 )
 
 OPENCV_HAS_CAROTENE_RESIZE = "carotene" in cv2.getBuildInformation().lower()
+# From OpenCV 5, ARM builds round 2- and 3-channel resizes differently from the
+# generic arithmetic the eager port reproduces: values are off by at most 1.
+OPENCV_RESIZE_TOLERANCE = (
+    1 if OPENCV_HAS_CAROTENE_RESIZE and int(cv2.__version__.split(".")[0]) >= 5 else 0
+)
 CUDA_AVAILABLE = torch.cuda.is_available()
 TRITON_AVAILABLE = importlib.util.find_spec("triton") is not None
 PARITY_SIZES = [
@@ -48,6 +53,13 @@ def _opencv_resize(image: np.ndarray, target_hw: tuple) -> torch.Tensor:
     return torch.from_numpy(resized).permute(2, 0, 1).unsqueeze(0)
 
 
+def _matches_opencv(result: torch.Tensor, expected: torch.Tensor) -> bool:
+    if result.shape != expected.shape or result.dtype != expected.dtype:
+        return False
+    difference = (result.to(torch.int16) - expected.to(torch.int16)).abs()
+    return int(difference.max()) <= OPENCV_RESIZE_TOLERANCE
+
+
 def _random_image(source_hw: tuple, channels: int, seed: int) -> np.ndarray:
     return np.random.default_rng(seed).integers(
         0, 256, (source_hw[0], source_hw[1], channels), dtype=np.uint8
@@ -75,7 +87,7 @@ def test_eager_resize_matches_opencv_for_parity_sizes(
     )
 
     # then
-    assert torch.equal(result, _opencv_resize(image, target_hw))
+    assert _matches_opencv(result, _opencv_resize(image, target_hw))
 
 
 @pytest.mark.parametrize("channels", _channel_counts())
@@ -90,7 +102,7 @@ def test_eager_resize_matches_opencv_on_random_size_sweep(channels: int) -> None
         result = resize_uint8_tensor_like_opencv_eager(
             tensor, height=target_hw[0], width=target_hw[1]
         )
-        if not torch.equal(result, _opencv_resize(image, target_hw)):
+        if not _matches_opencv(result, _opencv_resize(image, target_hw)):
             mismatches.append((source_hw, target_hw))
 
     # then
