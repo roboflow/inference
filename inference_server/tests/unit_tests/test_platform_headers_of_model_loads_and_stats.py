@@ -1,3 +1,5 @@
+import logging
+import traceback
 import urllib.parse
 from unittest.mock import patch
 
@@ -6,7 +8,7 @@ import requests_mock as rm
 
 from inference_models.errors import ModelNotFoundError
 from inference_models.weights_providers import roboflow as roboflow_provider
-from inference_server import configuration, gateway_resolver
+from inference_server import configuration, gateway_resolver, platform_http
 from inference_server.framework.entities import CommonRequestParams
 from inference_server.framework.model_stat import (
     _reset_cache_for_tests,
@@ -14,6 +16,8 @@ from inference_server.framework.model_stat import (
     stat_model_while_checking_auth,
 )
 from inference_server.gateway import ModelManagerGateway
+from inference_server.legacy.errors import legacy_error_response
+from inference_server.legacy.router import _sam3_remote_headers
 
 DUMMY_INTERNAL_SECRET = "dummy-internal-service-secret"
 EXTRA_HEADERS = '{"X-Extra-Dummy": "extra-value"}'
@@ -398,3 +402,127 @@ async def test_stat_route_redirect_keeps_the_secrets_on_their_origin(
     for name, value in secrets.items():
         assert first.headers.get(name) == value
         assert redirected.headers.get(name) == (value if keeps_secrets else None)
+
+
+PADDED_SECRETS = [
+    f" {DUMMY_INTERNAL_SECRET}",
+    f"{DUMMY_INTERNAL_SECRET}\n",
+    f"\t{DUMMY_INTERNAL_SECRET} \r\n",
+]
+UNSENDABLE_SECRETS = [
+    f"{DUMMY_INTERNAL_SECRET}\nx",
+    f"{DUMMY_INTERNAL_SECRET}\r\nX-Injected: 1",
+    f"{DUMMY_INTERNAL_SECRET}\u4e2d",
+]
+BLANK_SECRETS = ["", " ", "\r\n"]
+
+
+def _set_secret(monkeypatch, secret: str) -> None:
+    monkeypatch.setattr(configuration, "ROBOFLOW_INTERNAL_SERVICE_SECRET", secret)
+
+
+async def _look_up_model(via_stat_route: bool):
+    stat = await stat_model_details_while_checking_auth(
+        CommonRequestParams(model_id="acme/1", api_key="dummy-key"),
+        via_stat_route=via_stat_route,
+    )
+
+    return stat
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("via_stat_route", [True, False])
+@pytest.mark.parametrize("secret", PADDED_SECRETS)
+async def test_model_lookup_sends_the_secret_without_surrounding_whitespace(
+    platform_flags, monkeypatch, secret, via_stat_route
+):
+    platform_flags(False, True)
+    _set_secret(monkeypatch, secret)
+
+    with rm.Mocker() as mocker:
+        mocker.get(rm.ANY, json=_registry_body())
+        stat = await _look_up_model(via_stat_route)
+
+    assert stat.task_type == "object-detection"
+    assert mocker.request_history[0].headers[SECRET_HEADER] == DUMMY_INTERNAL_SECRET
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("via_stat_route", [True, False])
+@pytest.mark.parametrize("secret", UNSENDABLE_SECRETS + BLANK_SECRETS)
+async def test_model_lookup_does_not_send_an_unsendable_secret(
+    platform_flags, monkeypatch, secret, via_stat_route
+):
+    platform_flags(False, True)
+    _set_secret(monkeypatch, secret)
+
+    with rm.Mocker() as mocker:
+        mocker.get(rm.ANY, json=_registry_body())
+        stat = await _look_up_model(via_stat_route)
+
+    assert stat.task_type == "object-detection"
+    assert SECRET_HEADER not in mocker.request_history[0].headers
+    assert "X-Injected" not in mocker.request_history[0].headers
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("via_stat_route", [True, False])
+@pytest.mark.parametrize("secret", PADDED_SECRETS + UNSENDABLE_SECRETS)
+async def test_failed_model_lookup_never_exposes_the_secret(
+    platform_flags, monkeypatch, caplog, secret, via_stat_route
+):
+    platform_flags(False, True)
+    _set_secret(monkeypatch, secret)
+    caplog.set_level(logging.DEBUG)
+
+    with rm.Mocker() as mocker:
+        mocker.get(rm.ANY, status_code=404, json={})
+        with pytest.raises(Exception) as caught:
+            await _look_up_model(via_stat_route)
+    response = legacy_error_response(caught.value)
+
+    assert response.status_code == 404
+    assert DUMMY_INTERNAL_SECRET not in caplog.text
+    assert DUMMY_INTERNAL_SECRET not in response.body.decode()
+    assert DUMMY_INTERNAL_SECRET not in "".join(
+        traceback.format_exception(caught.value)
+    )
+
+
+@pytest.mark.parametrize("secret", UNSENDABLE_SECRETS)
+def test_unsendable_secret_is_warned_about_once_without_its_value(
+    monkeypatch, caplog, secret
+):
+    _set_secret(monkeypatch, secret)
+    platform_http._sendable_secret.cache_clear()
+    caplog.set_level(logging.DEBUG)
+
+    for _ in range(3):
+        assert platform_http.sendable_internal_service_secret() is None
+
+    (record,) = caplog.records
+    assert record.levelname == "WARNING"
+    assert "ROBOFLOW_INTERNAL_SERVICE_SECRET" in record.getMessage()
+    assert DUMMY_INTERNAL_SECRET not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "build_headers",
+    [
+        platform_http.build_platform_service_headers,
+        lambda: platform_http.internal_service_secret_headers(direct_to_api=True),
+        _sam3_remote_headers,
+    ],
+    ids=["model-load-and-lookup", "usage-check", "sam3-proxy"],
+)
+@pytest.mark.parametrize(
+    ("secret", "expected"),
+    [(secret, DUMMY_INTERNAL_SECRET) for secret in PADDED_SECRETS]
+    + [(secret, None) for secret in UNSENDABLE_SECRETS + BLANK_SECRETS],
+)
+def test_every_platform_header_builder_sends_only_a_sendable_secret(
+    monkeypatch, build_headers, secret, expected
+):
+    _set_secret(monkeypatch, secret)
+
+    assert build_headers().get(SECRET_HEADER) == expected

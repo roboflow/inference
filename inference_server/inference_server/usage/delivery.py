@@ -212,16 +212,12 @@ def usage_secret_headers(url: str) -> Dict[str, str]:
         url: URL that will be requested, after any secure gateway wrapping.
 
     Returns:
-        The secret header, without whitespace around the value, which would
-        make ``requests`` reject it; no header when the secret is unset or
-        blank, or when it may not be sent to ``url``.
+        The secret header; no header when the secret is unset or not sendable,
+        or when it may not be sent to ``url``.
     """
     headers = internal_service_secret_headers(direct_to_api=is_api_origin(url))
-    secret = headers.get(INTERNAL_SERVICE_SECRET_HEADER, "").strip()
-    if not secret:
-        return {}
 
-    return {INTERNAL_SERVICE_SECRET_HEADER: secret}
+    return headers
 
 
 def usage_request_headers(
