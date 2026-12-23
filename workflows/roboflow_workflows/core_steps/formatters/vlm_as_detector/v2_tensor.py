@@ -634,9 +634,9 @@ def parse_florence2_object_detection_response(
     florence_task_type: str,
 ):
     image_height, image_width = image._read_shape_without_materialization()
-    # sv.Detections.from_lmm is used purely as the Florence-2 parsing algorithm;
+    # sv.Detections.from_vlm is used purely as the Florence-2 parsing algorithm;
     # the output is built natively from the arrays it returns.
-    detections = sv.Detections.from_lmm(
+    detections = sv.Detections.from_vlm(
         "florence_2",
         result={florence_task_type: parsed_data},
         resolution_wh=(image_width, image_height),

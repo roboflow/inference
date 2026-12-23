@@ -75,6 +75,7 @@ jobs:
           pip install --find-links "${{ github.workspace }}/dist" \
             "$(ls "${{ github.workspace }}"/dist/streamvision-*.whl)[test,webrtc]" \
             "$(ls "${{ github.workspace }}"/dist/roboflow_workflows-*.whl)" \
+            "${{ github.workspace }}"/dist/inference_sdk-*.whl \
             "${{ github.workspace }}"/dist/inference_models-*.whl
           pip check
       - name: Package unit tests

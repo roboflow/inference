@@ -3,6 +3,7 @@ import numpy as np
 import supervision as sv
 
 from inference import get_model
+from inference_sdk._compat.bytetrack import ByteTrack
 
 
 def test_basic_object_detection_visualization(reference_image: np.ndarray) -> None:
@@ -98,7 +99,7 @@ def test_basic_pose_estimation_visualization(reference_image: np.ndarray) -> Non
 def test_basic_tracking(reference_image: np.ndarray) -> None:
     # given
     model = get_model("yolov8n-pose-640")
-    tracker = sv.ByteTrack()
+    tracker = ByteTrack()
     tracker.reset()
     tracker_annotator = sv.TraceAnnotator()
     box_annotator = sv.BoxAnnotator(

@@ -1575,7 +1575,7 @@ wheels = [
 [[package]]
 name = "inference-sdk"
 version = "1.11.0"
-source = { registry = "https://pypi.org/simple" }
+source = { directory = "../.release/pypi/sdk" }
 dependencies = [
     { name = "aiohttp" },
     { name = "backoff" },
@@ -1585,13 +1585,32 @@ dependencies = [
     { name = "pillow" },
     { name = "py-cpuinfo" },
     { name = "requests" },
+    { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "supervision" },
     { name = "tldextract" },
     { name = "urllib3" },
 ]
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/e3/ea/2eb0c0842d9a2207fabbd09d4fa5ffc31bd8cc1c10f81296b699fcc5a09a/inference_sdk-1.11.0-py3-none-any.whl", hash = "sha256:86e89e0e23b828b7158978d5cb353156242305b5d02ecd2f1d61a3fbf022ba81", size = 109925, upload-time = "2026-12-18T19:56:32.417Z" },
+
+[package.metadata]
+requires-dist = [
+    { name = "aiohttp", specifier = "~=3.14.4" },
+    { name = "aiortc", marker = "extra == 'webrtc'", specifier = ">=1.14.0,<1.17" },
+    { name = "av", marker = "extra == 'webrtc'", specifier = "==15.1.0" },
+    { name = "backoff", specifier = "~=2.2.0" },
+    { name = "cryptography", marker = "extra == 'webrtc'", specifier = "<51" },
+    { name = "dataclasses-json", specifier = "~=0.6.0" },
+    { name = "numpy", specifier = ">=2.0.0,<2.4.0" },
+    { name = "opencv-python", specifier = ">=4.8.1.78,<4.14.0" },
+    { name = "pillow", specifier = ">=13.0.0,<14.0.0" },
+    { name = "py-cpuinfo", specifier = "~=9.0.0" },
+    { name = "requests", specifier = ">=2.33.0,<3.0.0" },
+    { name = "scipy", specifier = ">=1.10.0" },
+    { name = "supervision", specifier = ">=0.33.2,<0.34.0" },
+    { name = "tldextract", specifier = "~=5.1.2" },
+    { name = "urllib3", specifier = ">=1.26,<3.0.0" },
 ]
+provides-extras = ["webrtc"]
 
 [[package]]
 name = "iniconfig"
@@ -2970,15 +2989,6 @@ wheels = [
 ]
 
 [[package]]
-name = "pkgconfig"
-version = "1.6.0"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/52/fd/0adde075cd3bfecd557bc7d757e00e231d34d8a6edb4c8d1642759254c21/pkgconfig-1.6.0.tar.gz", hash = "sha256:4a5a6631ce937fafac457104a40d558785a658bbdca5c49b6295bc3fd651907f", size = 5691, upload-time = "2026-03-06T11:26:01.194Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/75/6f/f7ec07fba48f07c555cc4099481df644fbbc12067879072c17ac229f6556/pkgconfig-1.6.0-py3-none-any.whl", hash = "sha256:98e71754855e9563838d952a160eb577edabb57782e49853edb5381927e6bea1", size = 7086, upload-time = "2026-03-06T11:26:07.688Z" },
-]
-
-[[package]]
 name = "platformdirs"
 version = "4.12.1"
 source = { registry = "https://pypi.org/simple" }
@@ -3324,11 +3334,11 @@ wheels = [
 
 [[package]]
 name = "pydeprecate"
-version = "0.9.0"
+version = "0.16.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/d4/1e/b069ea704e42fefeb523835ba3d712347ff672743e5fa9428f4201525328/pydeprecate-0.9.0.tar.gz", hash = "sha256:ed49a36506f63a8d4ae84ffedff1e2879733d536c7a6aaafdf8bfcd39520059b", size = 151667, upload-time = "2026-06-05T19:51:17.43Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/8f/3d/c8a084167b29db4650079de4f2a687bdce4bc968967cb1f64cdcf783914c/pydeprecate-0.16.0.tar.gz", hash = "sha256:0254907094f656ad950772c02dce1395e51108b348ae827075f1436e7f6bff41", size = 413939, upload-time = "2026-11-23T09:25:36.845Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/47/87/a155f16c1c17adccaa2ed2256484fe1c6ad37b925e8e39695ed8860bc0b5/pydeprecate-0.9.0-py3-none-any.whl", hash = "sha256:c9501dae1a2567a3c7f7b04221ad5a97d1ad972a02ddb729a04299b435fedd7c", size = 102725, upload-time = "2026-06-05T19:51:16.235Z" },
+    { url = "https://files.pythonhosted.org/packages/b2/7f/c11515a1f150227a5b79f8ae73187193258ae9066252dfc1901393668875/pydeprecate-0.16.0-py3-none-any.whl", hash = "sha256:22481535fd81309250f7b73fd06b1d2f36f439b87f853f6b28ee7a643c639a5a", size = 385074, upload-time = "2026-11-23T09:25:35.125Z" },
 ]
 
 [[package]]
@@ -3672,7 +3682,6 @@ version = "2.2.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cffi" },
-    { name = "pkgconfig" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/7b/88/f73dae807ec68b228fba72507105e3ba80a561dc0bade0004ce24fd118fc/pyvips-2.2.3.tar.gz", hash = "sha256:43bceced0db492654c93008246a58a508e0373ae1621116b87b322f2ac72212f", size = 56626, upload-time = "2024-04-28T11:19:58.158Z" }
 
@@ -4048,8 +4057,8 @@ wheels = [
 
 [[package]]
 name = "roboflow-workflows"
-version = "0.8.1"
-source = { registry = "https://pypi.org/simple" }
+version = "0.8.2"
+source = { editable = "../workflows" }
 dependencies = [
     { name = "aiohttp" },
     { name = "anthropic" },
@@ -4092,10 +4101,62 @@ dependencies = [
     { name = "zxing-cpp", version = "2.3.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.13.*'" },
     { name = "zxing-cpp", version = "3.2.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.14'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/7e/44/31f1768e65e9750a5c0d6ee81616d103be2a45127887d0b496f7cb6ce311/roboflow_workflows-0.8.1.tar.gz", hash = "sha256:c1e1bdde7c433c5ec025e07a25a7b7c5f15743c8da57543f461a475537c07317", size = 5805850, upload-time = "2026-12-18T20:28:03.292Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/f3/9f/c02a521e85f43f4ae5cacf91627754da628b90c0132c885293bf9e8546cd/roboflow_workflows-0.8.1-py3-none-any.whl", hash = "sha256:8980a28c033d659f5df254704837acc163d8a352fbee959e61f707c66b143026", size = 6982279, upload-time = "2026-12-18T20:28:01.457Z" },
+
+[package.metadata]
+requires-dist = [
+    { name = "aiohttp", specifier = "~=3.14.4" },
+    { name = "anthropic", specifier = "~=0.49.0" },
+    { name = "asyncua", marker = "extra == 'enterprise'", specifier = "~=1.1.5" },
+    { name = "aws-msk-iam-sasl-signer-python", marker = "extra == 'enterprise'", specifier = ">=1.0.2,<2" },
+    { name = "boto3", specifier = ">=1.40.0,<=1.41.5" },
+    { name = "botocore", specifier = ">=1.40.0,<=1.41.5" },
+    { name = "confluent-kafka", marker = "extra == 'enterprise'", specifier = ">=2.5,<3" },
+    { name = "databricks-sql-connector", marker = "extra == 'databricks'", specifier = "==4.8.0" },
+    { name = "fastapi", marker = "extra == 'enterprise'", specifier = ">=0.134,<0.142" },
+    { name = "filelock", specifier = ">=4.2.1,<5.0.0" },
+    { name = "httpx", specifier = "~=0.28.1" },
+    { name = "inference-models", specifier = ">=0.45.0" },
+    { name = "inference-sdk", directory = "../.release/pypi/sdk" },
+    { name = "matplotlib" },
+    { name = "msgpack", specifier = ">=1.2.3" },
+    { name = "networkx", specifier = ">=3.0.0,<4.0.0" },
+    { name = "numpy", specifier = ">=1.26,<2.4" },
+    { name = "onvif-zeep-async", specifier = "==2.0.0" },
+    { name = "openai", specifier = ">=3.32.0,<4.0.0" },
+    { name = "opencv-python", specifier = ">=4.8.1.78,<4.14.0" },
+    { name = "packaging", specifier = "~=24.0" },
+    { name = "paho-mqtt", marker = "extra == 'enterprise'", specifier = "~=1.6.1" },
+    { name = "pandas", specifier = ">=2.2.3,<3.0.0" },
+    { name = "pillow", specifier = ">=13.0.0,<14.0.0" },
+    { name = "psycopg", extras = ["binary"], marker = "extra == 'enterprise'", specifier = ">=3.2,<4" },
+    { name = "pybase64", specifier = ">=1.0.0,<2.0.0" },
+    { name = "pycocotools", specifier = ">=2.0.10,<2.1.0" },
+    { name = "pydantic", specifier = ">=2.8.0,<2.13.0" },
+    { name = "pylogix", marker = "extra == 'enterprise'", specifier = "==1.0.5" },
+    { name = "pymodbus", marker = "extra == 'enterprise'", specifier = ">=3.6.9,<=3.8.3" },
+    { name = "pytest", marker = "extra == 'test'", specifier = ">=9.0.3,<10.0.0" },
+    { name = "pytest-xdist", marker = "extra == 'test'", specifier = ">=3.6,<4.0.0" },
+    { name = "qrcode", specifier = "~=8.0.0" },
+    { name = "requests", specifier = ">=2.33.0,<3.0.0" },
+    { name = "requests-mock", marker = "extra == 'test'", specifier = "~=1.12.1" },
+    { name = "scikit-image", specifier = ">=0.19.0,<0.27.0" },
+    { name = "shapely", specifier = ">=2.0.4,<2.2.0" },
+    { name = "simple-pid", specifier = "~=2.0.1" },
+    { name = "slack-sdk", specifier = "~=3.33.4" },
+    { name = "supervision", specifier = ">=0.33.2,<0.34.0" },
+    { name = "torch", specifier = ">=2.0.1,<3.0.0" },
+    { name = "torchvision" },
+    { name = "trackers", specifier = "~=2.4.0" },
+    { name = "twilio", specifier = "~=9.3.7" },
+    { name = "typing-extensions", specifier = ">=4.8.0,<=4.15.0" },
+    { name = "urllib3", specifier = ">=2.7.0,<3.0.0" },
+    { name = "websocket-client", specifier = "~=1.9.0" },
+    { name = "zeep", specifier = ">=4.0,<5.0" },
+    { name = "zxing-cpp", marker = "python_full_version < '3.13'", specifier = "~=2.2.0" },
+    { name = "zxing-cpp", marker = "python_full_version == '3.13.*'", specifier = "==2.3.0" },
+    { name = "zxing-cpp", marker = "python_full_version >= '3.14'", specifier = ">=3.0.0,<4.0.0" },
 ]
+provides-extras = ["enterprise", "databricks", "test"]
 
 [[package]]
 name = "s3transfer"
@@ -4524,8 +4585,8 @@ requires-dist = [
     { name = "pytest-timeout", marker = "extra == 'test'", specifier = ">=2.2.0" },
     { name = "requests", marker = "extra == 'webrtc'", specifier = ">=2.33.0,<3.0.0" },
     { name = "requests-mock", marker = "extra == 'test'", specifier = "~=1.12.1" },
-    { name = "roboflow-workflows", marker = "extra == 'workflows'", specifier = ">=0.8.1" },
-    { name = "supervision", specifier = ">=0.30.6,<0.31.0" },
+    { name = "roboflow-workflows", marker = "extra == 'workflows'", editable = "../workflows" },
+    { name = "supervision", specifier = ">=0.33.2,<0.34.0" },
     { name = "torch", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'nvdec') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra == 'nvdec')", specifier = ">=2.0.1,<3.0.0" },
     { name = "torch", marker = "extra == 'workflows'", specifier = ">=2.0.1,<3.0.0" },
 ]
@@ -4533,7 +4594,7 @@ provides-extras = ["webrtc", "workflows", "nvdec", "test"]
 
 [[package]]
 name = "supervision"
-version = "0.30.6"
+version = "0.33.4"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "av" },
@@ -4548,9 +4609,9 @@ dependencies = [
     { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "tqdm" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/98/20/4f519117a529bd35724ab3fa578e96539f96e0a3fabf30ea3556697e6fae/supervision-0.30.6.tar.gz", hash = "sha256:7fc29bd04a6b045c8f0b102371b2acabb81bd09f49d6d92313a47cedc0eb00b8", size = 356972, upload-time = "2026-09-29T11:08:05.157Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/94/33/9af99913d9bdcb686c54c2753b8f808dac0b6babc0bbd10feff075c823c5/supervision-0.33.4.tar.gz", hash = "sha256:c0951b4e26b5e2e342745ca4bed6c5a5e9c0027c29df43644133c7b6a1754f01", size = 692401, upload-time = "2026-12-14T23:29:52.467Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/69/32/ec4c7465e2fd88bac2590d1883951ea0933bdfb6992854863bd5d401bded/supervision-0.30.6-py3-none-any.whl", hash = "sha256:a3ed50fee54448146ebaf4c158a34285db618c1271484dec806b1142a8872f12", size = 395535, upload-time = "2026-09-29T11:08:03.626Z" },
+    { url = "https://files.pythonhosted.org/packages/ca/a7/c2e982d97523f9e7a638f0abbbf76fbfd9d034ce8a3d431ea2fcf2347d1a/supervision-0.33.4-py3-none-any.whl", hash = "sha256:08e7386c82f20415bb5bd84c2b0bf6f8fe799b1d169eb53a1a1b58092930def3", size = 753904, upload-time = "2026-12-14T23:29:50.865Z" },
 ]
 
 [[package]]

@@ -37,6 +37,8 @@ from roboflow_workflows.prototypes.block import (
     actual_restrictions_of,
 )
 
+from inference_sdk._compat.bytetrack import ByteTrack
+
 OUTPUT_KEY: str = "tracked_detections"
 SHORT_DESCRIPTION = (
     "Track and update object positions across video frames using ByteTrack."
@@ -231,7 +233,7 @@ class ByteTrackerBlockV3(WorkflowBlock):
     def __init__(
         self,
     ):
-        self._trackers: Dict[str, sv.ByteTrack] = {}
+        self._trackers: Dict[str, ByteTrack] = {}
         self._per_video_cache: Dict[str, InstanceCache] = {}
 
     @classmethod
@@ -251,7 +253,7 @@ class ByteTrackerBlockV3(WorkflowBlock):
         metadata = image.video_metadata
         if metadata.video_identifier not in self._trackers:
             fps = resolve_byte_track_fps(metadata, self.__class__.__name__)
-            self._trackers[metadata.video_identifier] = sv.ByteTrack(
+            self._trackers[metadata.video_identifier] = ByteTrack(
                 track_activation_threshold=track_activation_threshold,
                 lost_track_buffer=lost_track_buffer,
                 minimum_matching_threshold=minimum_matching_threshold,

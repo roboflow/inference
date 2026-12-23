@@ -16,6 +16,10 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Changed
+
+- Upgrade Supervision to 0.33.2 or later in the 0.33 series for compact NMM unions. Stitch adopts the new overlap rules for NMM. Mask NMS can also change at threshold boundaries in the standard path. Tensor NMS still uses boxes. Pending tracks use the configured label text color. ByteTrack v1–v3 retain their previous behavior. Florence-2 uses the supported parser.
+
 ### Added
 
 - Add Claude Opus 5.6 and Sonnet 5.6 to `roboflow_core/anthropic_claude@v6` for all existing tasks and instance segmentation with disconnected regions and holes.

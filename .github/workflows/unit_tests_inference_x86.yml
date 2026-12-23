@@ -80,8 +80,8 @@ jobs:
         run: python -m pytest tests/docker/test_build_opencv.py tests/docker/test_verify_no_orjson.py -q
       - name: 🏗️ Build and install roboflow-workflows and streamvision wheels
         run: |
-          make create_workflows_wheel create_streamvision_wheel
-          pip install --find-links "${{ github.workspace }}/dist" "$(ls "${{ github.workspace }}"/dist/roboflow_workflows-*.whl)[enterprise,databricks]"
+          make create_isolation_wheels
+          pip install --find-links "${{ github.workspace }}/dist" "${{ github.workspace }}"/dist/inference_sdk-*.whl "$(ls "${{ github.workspace }}"/dist/roboflow_workflows-*.whl)[enterprise,databricks]"
           pip install --find-links "${{ github.workspace }}/dist" "$(ls "${{ github.workspace }}"/dist/streamvision-*.whl)[webrtc]"
       - name: 🧪 Unit Tests of Inference
         timeout-minutes: 30

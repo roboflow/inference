@@ -178,7 +178,7 @@ def test_detector_v2_llm_scales_coords_without_materialization() -> None:
 @pytest.mark.parametrize("block_cls", [VLMAsDetectorBlockV1, VLMAsDetectorBlockV2])
 def test_detector_florence_reads_shape_without_materialization(block_cls) -> None:
     # given - the florence-2 parser passes (W, H) as resolution_wh to
-    # sv.Detections.from_lmm; exercises the florence changed site in each block.
+    # sv.Detections.from_vlm; exercises the florence changed site in each block.
     image = _tensor_source_image()
     vlm_output = '{"bboxes": [[10.0, 20.0, 90.0, 120.0]], "bboxes_labels": ["cat"]}'
 

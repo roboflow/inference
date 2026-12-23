@@ -13,24 +13,11 @@ ROOT = Path(__file__).resolve().parents[2]
 
 @pytest.mark.parametrize("allow_system_install", [False, True])
 def test_jetson_standalone_build_preserves_system_python_policy(
-    tmp_path, allow_system_install
+    tmp_path, allow_system_install, pypi_build_checkout
 ):
     assert Path(sysconfig.get_path("stdlib"), "EXTERNALLY-MANAGED").exists()
     assert shutil.which("uv") is not None
-    checkout = tmp_path / "checkout"
-    checkout.mkdir()
-    for relative in ["Makefile", ".release/pypi/build-requirements.txt"]:
-        destination = checkout / relative
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(ROOT / relative, destination)
-    for project in ["workflows", "stream_vision"]:
-        shutil.copytree(
-            ROOT / project,
-            checkout / project,
-            ignore=shutil.ignore_patterns(
-                ".venv", "dist", "build", "*.egg-info", "tests"
-            ),
-        )
+    checkout = pypi_build_checkout
     dockerfile = (ROOT / "docker/dockerfiles/Dockerfile.onnx.jetson.7.2.0").read_text()
     command = next(
         line.strip().removesuffix("&& \\").strip()

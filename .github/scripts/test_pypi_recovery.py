@@ -290,7 +290,9 @@ def _first_party_requirements(requirements):
     }
 
 
-def _assert_floor_contract(project, locked, wheel):
+def _assert_floor_contract(project, locked, wheel, *, local_versions=None):
+    from packaging.specifiers import SpecifierSet
+
     declared = _first_party_requirements(
         project["dependencies"]
         + [
@@ -305,7 +307,16 @@ def _assert_floor_contract(project, locked, wheel):
         + entry.get("specifier", "")
         for entry in locked["metadata"]["requires-dist"]
     ]
-    assert _first_party_requirements(lock_requirements) == declared
+    # uv records a directory instead of a specifier for a checkout dependency.
+    # Check its resolved version against the floor, and still require the exact
+    # declared specifier in the published wheel.
+    expected = set()
+    for name, specifier, extras in declared:
+        if local_versions and name in local_versions:
+            assert local_versions[name] in SpecifierSet(specifier)
+            specifier = ""
+        expected.add((name, specifier, extras))
+    assert _first_party_requirements(lock_requirements) == expected
     assert _first_party_requirements(wheel["requires_dist"]) == declared
 
 
@@ -317,9 +328,20 @@ def test_real_dependency_floors_match_manifest_lock_and_built_wheel(tmp_path, pr
 
     directory = dependencies.PROJECTS[profile][0]
     source = ROOT / directory
-    project = tomllib.loads((source / "pyproject.toml").read_text())["project"]
+    manifest = tomllib.loads((source / "pyproject.toml").read_text())
+    project = manifest["project"]
     lock = tomllib.loads((source / "uv.lock").read_text())
     locked = next(p for p in lock["package"] if p["name"] == profile)
+    local_versions = {}
+    for name, entry in manifest["tool"]["uv"]["sources"].items():
+        package = next(p for p in lock["package"] if p["name"] == name)
+        kind = "editable" if entry.get("editable") else "directory"
+        assert package["source"] == {kind: entry["path"]}
+        assert any(
+            req["name"] == name and req.get(kind) == entry["path"]
+            for req in locked["metadata"]["requires-dist"]
+        )
+        local_versions[name] = package["version"]
     shutil.copytree(
         source,
         tmp_path / directory,
@@ -341,7 +363,28 @@ def test_real_dependency_floors_match_manifest_lock_and_built_wheel(tmp_path, pr
     )
     wheel_path = next((tmp_path / "dist").glob("*.whl"))
     wheel = dependencies._wheel(wheel_path.read_bytes(), filename=wheel_path.name)
-    _assert_floor_contract(project, locked, wheel)
+    _assert_floor_contract(project, locked, wheel, local_versions=local_versions)
+
+
+def test_checkout_cannot_hide_stale_package_or_published_floor():
+    project = {"dependencies": ["inference-sdk>=1.11.0"]}
+    locked = {
+        "metadata": {
+            "requires-dist": [{"name": "inference-sdk", "directory": "../sdk"}]
+        }
+    }
+    wheel = {"requires_dist": ["inference-sdk>=1.11.0"]}
+    with pytest.raises(AssertionError):
+        _assert_floor_contract(
+            project, locked, wheel, local_versions={"inference-sdk": "1.10.0"}
+        )
+    with pytest.raises(AssertionError):
+        _assert_floor_contract(
+            project,
+            locked,
+            {"requires_dist": ["inference-sdk"]},
+            local_versions={"inference-sdk": "1.11.0"},
+        )
 
 
 @pytest.mark.parametrize("floor", [">=0.39.9rc1", ">=0.39.10", ">=99.4"])

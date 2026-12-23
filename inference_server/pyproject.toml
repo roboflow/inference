@@ -58,6 +58,7 @@ test = [
 ]
 
 [tool.uv.sources]
+inference-sdk = { path = "../.release/pypi/sdk" }
 inference-model-manager = { path = "../inference_model_manager", editable = true }
 inference-models = { path = "../inference_models", editable = true }
 roboflow-workflows = { path = "../workflows", editable = true }

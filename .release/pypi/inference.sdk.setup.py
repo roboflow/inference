@@ -71,9 +71,12 @@ setuptools.setup(
             "inference_model_manager",
             "inference_model_manager.*",
             "inference_server",
-            "inference_server.*"
+            "inference_server.*",
         ),
     ),
+    package_data={
+        "inference_sdk._compat.bytetrack": ["LICENSE.md", "README.md"],
+    },
     install_requires=read_requirements(["requirements/requirements.sdk.http.txt"]),
     extras_require={
         "webrtc": read_requirements(["requirements/requirements.sdk.webrtc.txt"]),

@@ -12,7 +12,7 @@ dependencies = [
   "pillow>=13.0.0,<14.0.0",
   "pydantic>=2.8.0,<2.13.0",
   "psutil>=7.0.0",
-  "supervision>=0.30.6,<0.31.0",
+  "supervision>=0.33.2,<0.34.0",
 ]
 
 [project.optional-dependencies]
@@ -46,3 +46,7 @@ build-backend = "setuptools.build_meta"
 [tool.setuptools.packages.find]
 include = ["streamvision*"]
 exclude = ["tests*", "build_scripts*", "scripts*"]
+
+# Resolve sibling packages from this checkout without pinning local paths in wheels.
+[tool.uv.sources]
+roboflow-workflows = { path = "../workflows", editable = true }

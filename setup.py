@@ -48,6 +48,7 @@ setuptools.setup(
         ),
     ),
     package_data={
+        "inference_sdk._compat.bytetrack": ["LICENSE.md", "README.md"],
         "inference.models.perception_encoder.vision_encoder": [
             "bpe_simple_vocab_16e6.txt.gz"
         ],

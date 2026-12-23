@@ -352,7 +352,7 @@ def test_gpu_labels_match_sv_for_multiline_custom_text() -> None:
 @pytest.mark.parametrize("color_axis", ["INDEX", "TRACK"])
 def test_gpu_labels_match_sv_for_other_color_axes(color_axis: str) -> None:
     # given: non-contiguous tracker ids incl. sv's pending track (-1), whose
-    # resolve_color turns BOTH the background and the text gray
+    # label keeps its configured text color on a gray background
     scene = _make_scene(73)
     boxes = np.array(
         [[40, 60, 200, 200], [250, 90, 420, 260], [90, 260, 300, 430]],

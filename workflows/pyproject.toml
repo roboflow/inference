@@ -11,7 +11,7 @@ dependencies = [
   "networkx>=3.0.0,<4.0.0",
   "packaging~=24.0",
   "numpy>=1.26,<2.4",
-  "supervision>=0.30.6,<0.31.0",
+  "supervision>=0.33.2,<0.34.0",
   # 4.13 is the first opencv-python that accepts numpy>=2.3 (needed on Python 3.14)
   "opencv-python>=4.8.1.78,<4.14.0",
   "pillow>=13.0.0,<14.0.0",
@@ -85,3 +85,7 @@ roboflow_workflows = [
   "core_steps/visualizations/common/fonts/assets/*/*",
   "core_steps/visualizations/common/fonts/README.md",
 ]
+
+# Resolve sibling packages from this checkout without pinning local paths in wheels.
+[tool.uv.sources]
+inference-sdk = { path = "../.release/pypi/sdk" }
