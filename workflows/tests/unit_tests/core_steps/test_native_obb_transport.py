@@ -142,6 +142,12 @@ def test_combine_replays_crop_in_own_coordinates(upload_first, offset, legacy, e
         v1,
         v1_tensor,
     )
+    from roboflow_workflows.core_steps.transformations.dynamic_crop import (
+        v1 as numpy_crop,
+    )
+    from roboflow_workflows.core_steps.transformations.dynamic_crop import (
+        v1_tensor as tensor_crop,
+    )
     from roboflow_workflows.environment import ENABLE_TENSOR_DATA_REPRESENTATION
     from roboflow_workflows.execution_engine.entities.base import (
         ImageParentMetadata,
@@ -168,9 +174,10 @@ def test_combine_replays_crop_in_own_coordinates(upload_first, offset, legacy, e
     if ENABLE_TENSOR_DATA_REPRESENTATION:
         direct = native_obb_to_tensor(direct)
     saved = serialise_native_obb(direct)
+    assert saved["original_image"] == {"width": 202, "height": 158}
+    assert saved["perspective_transform"] is not None
     if legacy:
-        saved.pop("perspective_transform", None)
-        saved.pop("original_image", None)
+        del saved["perspective_transform"], saved["original_image"]
     replay = deserialize_native_obb("saved", saved)
     module = v1_tensor if ENABLE_TENSOR_DATA_REPRESENTATION else v1
     first, second = (replay, direct) if upload_first else (direct, replay)
@@ -195,6 +202,13 @@ def test_combine_replays_crop_in_own_coordinates(upload_first, offset, legacy, e
     for row in result["predictions"][::2]:
         x, y, w = np.linalg.solve(matrix, [*row["obb"][:2], 1])
         assert (x / w, y / w) == pytest.approx((40.25 + offset, 30.75))
+
+    # A replay on the live crop must not turn it into a new root for later crops.
+    cropper = tensor_crop if ENABLE_TENSOR_DATA_REPRESENTATION else numpy_crop
+    nested = cropper.crop_image(crop, combined, 0, "black")[0]["predictions"]
+    parent = serialise_native_obb(restore(nested))
+    assert parent["image"] == result["original_image"]
+    assert parent["predictions"][0]["obb"][:2] == pytest.approx((40.25 + offset, 30.75))
 
 
 @pytest.mark.parametrize("explicit_first", [True, False])

@@ -40,6 +40,8 @@ for contributor and maintainer responsibilities.
 - Dynamic Crop v2 keeps the source prediction in the input image's coordinates.
   Saving oriented detections with `coordinates_system: own` now preserves the
   crop offset and original size so Detections Combine can reuse them.
+  Older results without an offset can still match a top-left crop of the
+  same size. For other crops, regenerate the results to include the offset.
 - Detections Combine keeps `original_image` when either input provides it.
   It reports an input error if the original dimensions disagree or if it
   cannot verify that both sets of oriented detections use the same image

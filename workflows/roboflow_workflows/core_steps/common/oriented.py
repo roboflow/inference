@@ -524,6 +524,18 @@ def image_with_prediction_projection(
         return image
     projection = metadata[PERSPECTIVE_TRANSFORM_KEY]
     original = metadata.get("original_image")
+    if projection is not None and original is not None:
+        # Replaying a live crop's own translation must not start a new pixel
+        # grid. A subsequent Dynamic Crop still belongs to the full image.
+        root = image.workflow_root_ancestor_metadata.origin_coordinates
+        size = (root.origin_height, root.origin_width)
+        if (
+            size != image.get_height_and_width()
+            and size == (original["height"], original["width"])
+            and projection == image.compose_source_transform(np.eye(3))
+        ):
+            return image
+
     return WorkflowImageData.copy_and_replace(
         image,
         perspective_transform=projection,
