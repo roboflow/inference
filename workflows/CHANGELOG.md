@@ -27,6 +27,9 @@ for contributor and maintainer responsibilities.
 - Google Gemini blocks (`roboflow_core/google_gemini@v4` to `@v8`) now wait up to 300 s, not 120 s, for an answer
   when the step uses your own Google API key, so long generations no longer fail with a read timeout. Steps on the
   Roboflow managed key are unchanged.
+- Google Gemini blocks (`roboflow_core/google_gemini@v4` to `@v8`) no longer start the queued requests of a step after
+  one of its requests fails, on both your own Google API key and the Roboflow managed key. The step fails with the same
+  error, without first waiting for requests whose answers it would discard. Requests already running are not interrupted.
 - Gemini 4 Helium in the Google Gemini blocks (`roboflow_core/google_gemini@v6`, `@v7` and `@v8`) now uses `gemini-helium`, the id Google serves. `0.8.2` sent `gemini-4-helium`, so every run of that model failed with a 400. Workflows that select `gemini-4-helium` must select `gemini-helium`.
 - Bounding Rectangle (`roboflow_core/bounding_rect@v1`) passes an empty prediction set through. A frame where the segmentation model found nothing comes with no mask, and the block used to raise `ValueError: Mask missing`, which stopped the workflow.
 
