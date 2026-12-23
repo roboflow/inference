@@ -41,6 +41,8 @@ from roboflow_workflows.v2.engine.errors import (
     format_step_path,
 )
 from roboflow_workflows.v2.engine.plan import (
+    DEFAULT_STATE_COMPATIBILITY,
+    StateCompatibilityPolicy,
     requests_managed_state,
 )
 from roboflow_workflows.v2.engine.resources import (
@@ -218,12 +220,14 @@ def assess_update(
     plan: "CompiledWorkflow",
     *,
     resources: Optional[Mapping[str, Any]] = None,
+    state_compatibility: StateCompatibilityPolicy | str = DEFAULT_STATE_COMPATIBILITY,
 ) -> UpdateAssessment:
     """Tell whether an update to ``plan`` preserves, resets or cannot apply.
 
     Args:
         session: The session to update.
         plan: The new compiled plan.
+        state_compatibility: Machine schema check for retained caller state.
         resources: Caller values a reset would get; a reset may give an
             existing key a new value, e.g. an isolated ``managed_state``.
 
@@ -233,7 +237,9 @@ def assess_update(
     Raises:
         SessionClosedError: When the session was closed.
     """
-    assessment, _ = assess_reset(session, plan, resources=resources)
+    assessment, _ = assess_reset(
+        session, plan, resources=resources, state_compatibility=state_compatibility
+    )
 
     return assessment
 
@@ -243,6 +249,7 @@ def assess_reset(
     plan: "CompiledWorkflow",
     *,
     resources: Optional[Mapping[str, Any]],
+    state_compatibility: StateCompatibilityPolicy | str = DEFAULT_STATE_COMPATIBILITY,
 ) -> Tuple[UpdateAssessment, "ResetState"]:
     """``assess_update`` plus the managed-state decision a reset carries out.
 
@@ -265,9 +272,8 @@ def assess_reset(
     decision = state_session.plan_reset_state(
         plan,
         requested=requests_managed_state(plan),
-        schema_changed=not (
-            same_value(old.reactions.state, plan.reactions.state)
-            and same_value(old.reactions.machines, plan.reactions.machines)
+        schema_mismatch=_schema_mismatch(
+            old, plan, policy=StateCompatibilityPolicy.parse(state_compatibility)
         ),
         service=session.managed_state,
         owned=session.owned_state,
@@ -327,6 +333,36 @@ def assess_reset(
     )
 
     return assessment, decision
+
+
+def _schema_mismatch(
+    old: "CompiledWorkflow",
+    new: "CompiledWorkflow",
+    *,
+    policy: StateCompatibilityPolicy,
+) -> Optional[str]:
+    """Explain a retained-record incompatibility without inspecting live state."""
+    if not same_value(old.reactions.state, new.reactions.state):
+        return "the plan changes managed-state defaults"
+    if policy is StateCompatibilityPolicy.REQUIRE_EXACT:
+        if not same_value(old.reactions.machines, new.reactions.machines):
+            return "require_exact forbids changes to state machine declarations"
+        return None
+
+    # A persisted record holds a state name and version. Check every possible
+    # state, including ones only inactive sources might still have stored.
+    by_path = {machine.path: machine for machine in new.reactions.machines}
+    for previous in old.reactions.machines:
+        current = by_path.get(previous.path)
+        if current is None:
+            return f"the plan removes state machine {previous.label!r}"
+        if previous.scope != current.scope:
+            return f"state machine {previous.label!r} changes scope"
+        removed = sorted(set(previous.states).difference(current.states))
+        if removed:
+            return f"state machine {previous.label!r} removes states {removed}"
+
+    return None
 
 
 def _source_resource_blockers(

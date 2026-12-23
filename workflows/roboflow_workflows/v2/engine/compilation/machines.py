@@ -405,6 +405,8 @@ def _plan_machine(events: EventResolver, path: StepPath) -> PlannedMachine:
             path=path,
             scope=declaration.scope,
             initial=declaration.initial,
+            on_state_loss=declaration.on_state_loss,
+            recovery_state=declaration.recovery_state,
             states=declaration.states,
             transitions=transitions,
             events=emitted_events,

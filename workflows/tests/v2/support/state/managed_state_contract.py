@@ -6,7 +6,9 @@ tests and provide the ``make_state`` fixture with one backend each.
 """
 
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from typing import Mapping, Optional, Tuple
+from uuid import UUID
 
 import pytest
 from roboflow_workflows.v2.data.batch import SampleContext
@@ -16,7 +18,10 @@ from roboflow_workflows.v2.engine.context import (
 )
 from roboflow_workflows.v2.engine.state import (
     MISSING,
+    ManagedState,
     StateOverflowError,
+    StateRestoreError,
+    StateRestorePolicy,
     StateScopeError,
     StateTypeError,
     StateValueError,
@@ -313,6 +318,71 @@ def test_concurrent_first_use_seeds_before_any_operation(make_state):
         assert not thread.is_alive()
 
     assert sorted(results) == list(range(101, 109))
+
+
+def test_restore_policy_is_per_machine_and_leaves_defaults_alone(make_state):
+    service = make_state()
+    assert service.restore_policy is StateRestorePolicy.INITIALIZE_OR_RESTORE
+    existing = ManagedState(
+        service.backend, namespace=service.namespace, restore_policy="require_existing"
+    )
+    view = existing.with_defaults(global_={"count": 7}, source={"count": 3})
+    assert view.restore_policy is StateRestorePolicy.REQUIRE_EXISTING
+    assert view.global_.get("count") == 7
+    assert view.for_source("front").get("count") == 3
+
+    key = machine_storage_key(service.namespace, "front", "gate")
+    with pytest.raises(StateRestoreError, match="require_existing"):
+        view.initialize_machine_once(key, "idle")
+    assert service.backend.get(key) is None
+    service.initialize_machine_once(key, "open")
+    stored = service.backend.get(key)
+    record = decode_value(stored)
+    assert record["state"] == "open" and record["version"] == 0
+    assert UUID(record["generation"]).version == 4
+
+    view.initialize_machine_once(key, "idle")
+    make_state().initialize_machine_once(key, "idle")
+    assert service.backend.get(key) == stored
+    for source, machine in [("back", "gate"), (None, "gate"), ("front", "other")]:
+        missing = machine_storage_key(service.namespace, source, machine)
+        with pytest.raises(StateRestoreError):
+            existing.initialize_machine_once(missing, "idle")
+        assert service.backend.get(missing) is None
+
+
+def test_require_new_has_one_winner_across_services(make_state):
+    first = make_state()
+    key = machine_storage_key(first.namespace, None, "machine")
+    contenders = [
+        ManagedState(
+            make_state().backend,
+            namespace=first.namespace,
+            restore_policy=StateRestorePolicy.REQUIRE_NEW,
+        )
+        for _ in range(4)
+    ]
+    barrier = threading.Barrier(len(contenders), timeout=10)
+
+    def start(index):
+        barrier.wait()
+        try:
+            contenders[index].initialize_machine_once(key, str(index))
+        except StateRestoreError:
+            return False
+
+        return True
+
+    with ThreadPoolExecutor(max_workers=len(contenders)) as pool:
+        results = list(pool.map(start, range(len(contenders))))
+    assert results.count(True) == 1
+    winner = results.index(True)
+    stored = first.backend.get(key)
+    assert decode_value(stored)["state"] == str(winner)
+    contenders[winner].with_defaults().initialize_machine_once(key, "other")
+    with pytest.raises(StateRestoreError, match="require_new"):
+        contenders[results.index(False)].initialize_machine_once(key, "other")
+    assert first.backend.get(key) == stored
 
 
 def test_initialize_once_shares_bookkeeping_with_defaults(make_state):

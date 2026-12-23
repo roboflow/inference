@@ -46,6 +46,8 @@ from roboflow_workflows.v2.engine.errors import (
 )
 from roboflow_workflows.v2.engine.locking import acquired
 from roboflow_workflows.v2.engine.plan import (
+    DEFAULT_STATE_COMPATIBILITY,
+    StateCompatibilityPolicy,
     construct_step,
 )
 from roboflow_workflows.v2.engine.resources import (
@@ -419,12 +421,14 @@ def prepare_update(
     plan: "CompiledWorkflow",
     *,
     resources: Optional[Mapping[str, Any]],
+    state_compatibility: StateCompatibilityPolicy | str = DEFAULT_STATE_COMPATIBILITY,
 ) -> PreparedUpdate:
     """Compare ``plan`` with the session's graph and construct its added steps.
 
     Args:
         session: The session to update.
         plan: The new compiled plan.
+        state_compatibility: Machine schema check for retained caller state.
         resources: Caller values for new resource keys only.
 
     Returns:
@@ -442,6 +446,8 @@ def prepare_update(
             f"Session {session.session_id} is closed; it cannot be updated"
         )
 
+    # Preserving updates already require identical reaction declarations.
+    StateCompatibilityPolicy.parse(state_compatibility)
     generation = session.generation
     diff = compare_plans(generation.plan, plan)
     if not diff.compatible:

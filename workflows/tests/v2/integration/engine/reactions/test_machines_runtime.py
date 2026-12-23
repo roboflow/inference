@@ -15,7 +15,7 @@ import numpy as np
 import pytest
 from roboflow_workflows.v2.blocks.state.state_machine_set.v1 import StateMachineSetBlock
 from roboflow_workflows.v2.engine.compilation import compile_workflow
-from roboflow_workflows.v2.engine.errors import ContractError
+from roboflow_workflows.v2.engine.errors import ContractError, WorkflowCompileError
 from roboflow_workflows.v2.engine.reactions import EventOrigin
 from roboflow_workflows.v2.engine.reactions.dispatch import EventCause
 from roboflow_workflows.v2.engine.reactions.machines import (
@@ -91,6 +91,7 @@ def test_draft_inspection_cascade_reaches_the_audit_with_its_full_cause(decide):
         from_state="reviewing",
         to_state="approved",
         version=2,
+        generation=cause.parent.stamp.generation,
     )
     assert cause.parent.stamp.transition == "start_review"
     assert cause.source_id == "cam_a" and cause.pulse.source == "cam_a"
@@ -271,6 +272,46 @@ def test_cancel_after_async_setter_commit_discards_the_in_flight_event(monkeypat
         0,
     )
     assert journal.values("audit") == []
+
+
+@pytest.mark.parametrize(
+    "policy",
+    [
+        "recover",
+        None,
+        {},
+        {"action": "recover", "state": "missing"},
+        {"action": "recover", "state": "idle", "extra": True},
+    ],
+)
+def test_machine_rejects_invalid_loss_policy(policy):
+    definition = inspection()
+    definition["state_machines"][0]["on_state_loss"] = policy
+    with pytest.raises(WorkflowCompileError, match="on_state_loss"):
+        compile_workflow(definition, catalogue=CATALOGUE)
+
+
+def test_reset_rejects_in_flight_decision_at_identical_state_and_version():
+    journal = Journal()
+    held = journal.hold("pick", 0.9)
+    gate = threading.Event()
+    run = start(inspection(decide="async"), journal, {"cam_a": [0.9, gate, 0.8]})
+    try:
+        assert journal.started("pick", 0.9).wait(WAIT)
+        assert run.reset_machine("inspection_state", source_id="cam_a") == ("idle", 0)
+        gate.set()
+        eventually(
+            lambda: run.machine_state("inspection_state", source_id="cam_a")
+            == ("reviewing", 1)
+        )
+    finally:
+        held.set()
+        gate.set()
+    assert run.wait(WAIT)
+    assert run.machine_counters()[
+        "inspection_state.finish_review"
+    ] == TransitionCounters(applied=1, stale=1)
+    assert run.machine_state("inspection_state", source_id="cam_a") == ("approved", 2)
 
 
 def test_a_stamped_decision_is_stale_after_the_machine_went_a_b_a():

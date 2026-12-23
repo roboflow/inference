@@ -14,6 +14,7 @@ from roboflow_workflows.v2.engine.state.api import (
     MISSING,
     ManagedState,
     StateBackend,
+    StateRestorePolicy,
     StateScope,
 )
 from roboflow_workflows.v2.engine.state.errors import (
@@ -21,6 +22,7 @@ from roboflow_workflows.v2.engine.state.errors import (
     StateError,
     StateOutcomeUnknownError,
     StateOverflowError,
+    StateRestoreError,
     StateScopeError,
     StateTypeError,
     StateValueError,
@@ -37,6 +39,8 @@ __all__ = [
     "StateError",
     "StateOutcomeUnknownError",
     "StateOverflowError",
+    "StateRestoreError",
+    "StateRestorePolicy",
     "StateScope",
     "StateScopeError",
     "StateTypeError",

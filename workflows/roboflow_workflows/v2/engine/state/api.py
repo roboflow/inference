@@ -40,7 +40,8 @@ import copy
 import threading
 import uuid
 import warnings
-from typing import Any, Dict, Mapping, Optional, Protocol, Set, Tuple
+from enum import Enum
+from typing import Any, Callable, Dict, Mapping, Optional, Protocol, Set, Tuple
 
 from roboflow_workflows.v2.engine.state import _resolution
 from roboflow_workflows.v2.engine.state.codec import (
@@ -51,6 +52,7 @@ from roboflow_workflows.v2.engine.state.codec import (
     validate_amount,
     validate_name,
 )
+from roboflow_workflows.v2.engine.state.errors import StateRestoreError, StateValueError
 from roboflow_workflows.v2.engine.state.memory import InMemoryStateBackend
 
 __all__ = [
@@ -58,6 +60,7 @@ __all__ = [
     "MISSING",
     "ManagedState",
     "StateBackend",
+    "StateRestorePolicy",
     "StateScope",
 ]
 
@@ -301,6 +304,19 @@ class StateScope:
         return storage_key
 
 
+class StateRestorePolicy(str, Enum):
+    """First access policy per machine instance in a managed state service.
+
+    INITIALIZE_OR_RESTORE creates absent records and preserves existing ones.
+    REQUIRE_EXISTING refuses to seed missing records. REQUIRE_NEW reserves a
+    fresh record atomically and refuses any record already in the store.
+    """
+
+    INITIALIZE_OR_RESTORE = "initialize_or_restore"
+    REQUIRE_EXISTING = "require_existing"
+    REQUIRE_NEW = "require_new"
+
+
 class ManagedState:
     """Engine-managed state shared by the blocks and handlers of an execution.
 
@@ -322,9 +338,11 @@ class ManagedState:
             owns and closes.
         namespace: Name isolating this state inside the backend; ``None``
             generates a unique one.
+        restore_policy: First access to each state-machine record by this
+            service and its views. Ordinary key-value defaults are unaffected.
 
     Raises:
-        StateValueError: When ``namespace`` is not a non-empty ``str``.
+        StateValueError: When the namespace or restore policy is invalid.
     """
 
     def __init__(
@@ -332,7 +350,17 @@ class ManagedState:
         backend: Optional[StateBackend] = None,
         *,
         namespace: Optional[str] = None,
+        restore_policy: (
+            StateRestorePolicy | str
+        ) = StateRestorePolicy.INITIALIZE_OR_RESTORE,
     ) -> None:
+        try:
+            self._restore_policy = StateRestorePolicy(restore_policy)
+        except (TypeError, ValueError) as error:
+            raise StateValueError(
+                "restore_policy must be initialize_or_restore, require_existing or require_new"
+            ) from error
+
         if namespace is None:
             if backend is not None and getattr(backend, "persistent", False):
                 warnings.warn(
@@ -352,6 +380,11 @@ class ManagedState:
         self._seeding = _Seeding(self._backend)
         self._source_defaults: Optional[_SourceDefaults] = None
         self._build_scopes()
+
+    @property
+    def restore_policy(self) -> StateRestorePolicy:
+        """Policy applied lazily to each global or per-source machine record."""
+        return self._restore_policy
 
     @property
     def namespace(self) -> str:
@@ -480,15 +513,43 @@ class ManagedState:
 
         return view
 
+    def initialize_machine_once(self, storage_key: str, initial_state: str) -> None:
+        """Check or seed one machine instance on its first use by this service.
+
+        Args:
+            storage_key: Global or source-specific machine storage key.
+            initial_state: Initial state declared by the machine.
+
+        Raises:
+            StateRestoreError: A record violates the requested restore policy.
+            StateBackendError: The backend read or set-if-absent failed.
+            StateValueError: The initial state cannot be encoded.
+        """
+
+        def initial_record() -> str:
+            record = {
+                "state": initial_state,
+                "version": 0,
+                "generation": uuid.uuid4().hex,
+            }
+
+            return encode_value(record)
+
+        self._seeding.initialize(
+            storage_key, initial_record, policy=self._restore_policy
+        )
+
     def initialize_once(self, storage_key: str, value: Any) -> None:
-        """Write an initial value once per service, with set-if-absent.
+        """Apply the restore policy once per service and machine record.
 
         Engine-internal seam for state-machine records
         (``codec.machine_storage_key``); blocks use ``with_defaults``. The
         bookkeeping is the one ``with_defaults`` uses, shared by this object
         and all its views and kept across session restarts: once initialized,
         a key is never written again by this call, even after it was deleted.
-        A new service on the same namespace writes it if absent.
+        A new service checks the policy again on its first access. The
+        backend operation is one atomic read for REQUIRE_EXISTING and one
+        set-if-absent for both policies that permit creation.
 
         Args:
             storage_key: Full storage key, e.g. from ``machine_storage_key``.
@@ -496,12 +557,13 @@ class ManagedState:
 
         Raises:
             StateValueError: When ``value`` is not portable JSON.
-            StateBackendError: When the write fails; retried on the next call.
-            StateOutcomeUnknownError: When the reply was lost; the next call
-                tries set-if-absent again.
+            StateRestoreError: The record violates this service's restore policy.
+            StateBackendError: A backend operation failed.
+            StateOutcomeUnknownError: The reply was lost. A later REQUIRE_NEW
+                attempt refuses any existing record, even after a lost reply.
         """
         encoded = encode_value(value)
-        self._seeding.initialize(storage_key, encoded)
+        self._seeding.initialize(storage_key, encoded, policy=self._restore_policy)
 
     def close(self) -> None:
         """Close the backend if this object created it; otherwise do nothing."""
@@ -541,7 +603,13 @@ class _Seeding:
         self._lock = threading.Lock()
         self._initializing: Dict[str, threading.Event] = {}
 
-    def initialize(self, storage_key: str, encoded: str) -> None:
+    def initialize(
+        self,
+        storage_key: str,
+        encoded: str | Callable[[], str],
+        *,
+        policy: StateRestorePolicy = StateRestorePolicy.INITIALIZE_OR_RESTORE,
+    ) -> None:
         while storage_key not in self._seeded:
             with self._lock:
                 if storage_key in self._seeded:
@@ -555,7 +623,18 @@ class _Seeding:
             return
 
         try:
-            self._backend.set(storage_key, encoded, only_if_absent=True)
+            if policy is StateRestorePolicy.REQUIRE_EXISTING:
+                if self._backend.get(storage_key) is None:
+                    raise StateRestoreError(
+                        "require_existing refused a missing state-machine record"
+                    )
+            else:
+                payload = encoded() if callable(encoded) else encoded
+                created = self._backend.set(storage_key, payload, only_if_absent=True)
+                if policy is StateRestorePolicy.REQUIRE_NEW and not created:
+                    raise StateRestoreError(
+                        "require_new refused an existing state-machine record"
+                    )
             self._seeded.add(storage_key)
         finally:
             # Failed writes leave the key unmarked so a waiter can retry.

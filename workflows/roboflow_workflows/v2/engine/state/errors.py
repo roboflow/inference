@@ -16,6 +16,7 @@ __all__ = [
     "StateError",
     "StateOutcomeUnknownError",
     "StateOverflowError",
+    "StateRestoreError",
     "StateScopeError",
     "StateTypeError",
     "StateValueError",
@@ -36,6 +37,10 @@ class StateTypeError(StateError, TypeError):
 
 class StateOverflowError(StateError, OverflowError):
     """``incr`` would leave the signed 64-bit integer range; nothing changed."""
+
+
+class StateRestoreError(StateError):
+    """A machine record is missing or already exists contrary to restore policy."""
 
 
 class StateScopeError(StateError, LookupError):

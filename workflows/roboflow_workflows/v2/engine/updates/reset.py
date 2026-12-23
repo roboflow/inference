@@ -45,6 +45,8 @@ from roboflow_workflows.v2.engine.errors import (
     UpdateConflictError,
 )
 from roboflow_workflows.v2.engine.plan import (
+    DEFAULT_STATE_COMPATIBILITY,
+    StateCompatibilityPolicy,
     construct_step,
     create_session,
 )
@@ -233,6 +235,7 @@ def prepare_reset(
     plan: "CompiledWorkflow",
     *,
     resources: Optional[Mapping[str, Any]],
+    state_compatibility: StateCompatibilityPolicy | str = DEFAULT_STATE_COMPATIBILITY,
 ) -> PreparedUpdate:
     """Build a candidate that replaces the session's whole processing.
 
@@ -242,6 +245,7 @@ def prepare_reset(
     Args:
         session: The session to reset.
         plan: The new compiled plan.
+        state_compatibility: Machine schema check for retained caller state.
         resources: Caller values for the reset; they may give an existing
             key a new value.
 
@@ -265,7 +269,13 @@ def prepare_reset(
         )
 
     try:
-        prepared = _prepare(session, plan, resources=resources, started=started)
+        prepared = _prepare(
+            session,
+            plan,
+            resources=resources,
+            state_compatibility=state_compatibility,
+            started=started,
+        )
     finally:
         session._reset_preparation.release()
 
@@ -277,9 +287,12 @@ def _prepare(
     plan: "CompiledWorkflow",
     *,
     resources: Optional[Mapping[str, Any]],
+    state_compatibility: StateCompatibilityPolicy | str,
     started: float,
 ) -> PreparedUpdate:
-    assessment, decision = assess_reset(session, plan, resources=resources)
+    assessment, decision = assess_reset(
+        session, plan, resources=resources, state_compatibility=state_compatibility
+    )
     if assessment.reset is None:
         reasons = "; ".join(
             f"{reason.name}: {reason.reason}" for reason in assessment.reset_blocked_by

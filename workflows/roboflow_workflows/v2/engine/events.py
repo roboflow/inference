@@ -29,6 +29,7 @@ from typing import Any, Dict, Iterable, Mapping, Optional, Tuple
 from roboflow_workflows.v2.data.kinds import (
     INTEGER_KIND,
     STRING_KIND,
+    WILDCARD_KIND,
     WILDCARD_KIND_NAME,
     Kind,
     normalize_kinds,
@@ -305,8 +306,14 @@ ALIGNMENT_EVENTS = MappingProxyType(
             description=description,
         )
         for name, description in (
-            ("alignment_initialized", "The operator established an alignment timeline."),
-            ("alignment_degraded", "The operator cannot maintain its alignment policy."),
+            (
+                "alignment_initialized",
+                "The operator established an alignment timeline.",
+            ),
+            (
+                "alignment_degraded",
+                "The operator cannot maintain its alignment policy.",
+            ),
             ("alignment_reset", "The operator reset its alignment timeline."),
             ("alignment_restored", "The operator recovered from degraded alignment."),
         )
@@ -345,6 +352,78 @@ class AlignmentLifecycle:
 
     def payload(self) -> Dict[str, Any]:
         """Return the fields exposed to handlers and global state machines."""
+        fields = dict(vars(self))
+        del fields["event"]
+
+        return fields
+
+
+MACHINE_EVENTS = MappingProxyType(
+    {
+        name: Event(
+            fields={
+                "machine": STRING_KIND,
+                # The kind vocabulary has no nullable string. Validate this
+                # field explicitly, preserving None for global instances.
+                "source_id": WILDCARD_KIND,
+                "state": STRING_KIND,
+                "version": INTEGER_KIND,
+                "generation": STRING_KIND,
+                "reason": STRING_KIND,
+            },
+            description=description,
+        )
+        for name, description in (
+            ("machine_state_lost", "An initialized machine lost its stored state."),
+            (
+                "machine_state_recovered",
+                "A machine recovered according to its loss policy.",
+            ),
+            ("machine_state_reset", "A machine instance was explicitly reset."),
+            (
+                "machine_state_incompatible",
+                "A stored record is incompatible with its machine.",
+            ),
+        )
+    }
+)
+
+
+@dataclass(frozen=True)
+class MachineLifecycle:
+    """A machine record status change without the underlying record.
+
+    Args:
+        event: Name of one of the machine system events.
+        machine: Scoped machine name.
+        source_id: Logical source of the instance, or None for a global one.
+        state: State name, empty when unknown.
+        version: Transition version, zero when unknown.
+        generation: Record generation, empty when unknown.
+        reason: Non-sensitive reason code for the change.
+    """
+
+    event: str
+    machine: str
+    source_id: Optional[str]
+    state: str
+    version: int
+    generation: str
+    reason: str
+
+    def __post_init__(self) -> None:
+        if self.event not in MACHINE_EVENTS or not self.machine:
+            raise ContractError("Expected a machine lifecycle event and machine name")
+        MACHINE_EVENTS[self.event].check_payload(self.event, self.payload())
+        if self.source_id is not None and (
+            not isinstance(self.source_id, str) or not self.source_id
+        ):
+            raise ContractError("Machine source ID must be a non-empty string or None")
+        if self.version < 0:
+            raise ContractError("Machine version cannot be negative")
+
+    def payload(self) -> Dict[str, Any]:
+        """Return fields exposed to handlers and global state machines."""
         fields = dict(vars(self))
         del fields["event"]
 

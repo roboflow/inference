@@ -54,6 +54,7 @@ from roboflow_workflows.v2.engine.errors import (
 from roboflow_workflows.v2.engine.events import (
     ALIGNMENT_EVENTS,
     HANDLER_FAILED,
+    MACHINE_EVENTS,
     SOURCE_EVENTS,
     Event,
 )
@@ -82,6 +83,7 @@ SYSTEM_EVENTS: Mapping[str, Event] = MappingProxyType(
     {
         **SOURCE_EVENTS,
         **ALIGNMENT_EVENTS,
+        **MACHINE_EVENTS,
         "handler_failed": HANDLER_FAILED,
         "started": Event(
             description=(
@@ -693,6 +695,8 @@ class PlannedMachine:
             state for the whole execution.
         initial: State of a fresh record.
         states: Declared states.
+        on_state_loss: Action after loss of an initialized record.
+        recovery_state: Target when the recovery action is selected.
         transitions: Transitions in declaration order.
         events: Emitted event name to its payload declaration.
 
@@ -710,6 +714,9 @@ class PlannedMachine:
     transitions: Tuple[PlannedTransition, ...] = ()
     events: Mapping[str, Event] = field(default_factory=lambda: MappingProxyType({}))
 
+    on_state_loss: str = "fail"
+    recovery_state: Optional[str] = None
+
     def __post_init__(self) -> None:
         object.__setattr__(self, "path", tuple(self.path))
         object.__setattr__(self, "states", tuple(self.states))
@@ -725,6 +732,12 @@ class PlannedMachine:
             )
         if not self.states or len(set(self.states)) != len(self.states):
             raise ContractError(f"{where} needs distinct states, got {self.states}")
+        if self.on_state_loss not in ("fail", "reinitialize", "recover") or (
+            self.recovery_state not in self.states
+            if self.on_state_loss == "recover"
+            else self.recovery_state is not None
+        ):
+            raise ContractError(f"{where} has invalid on_state_loss settings")
         if self.initial not in self.states:
             raise ContractError(
                 f"{where} initial state {self.initial!r} is not one of {self.states}"
@@ -791,6 +804,13 @@ class PlannedMachine:
             "transitions": {item.name: item.describe() for item in self.transitions},
             "events": {name: event.describe() for name, event in self.events.items()},
         }
+
+        if self.on_state_loss != "fail":
+            description["on_state_loss"] = (
+                {"action": "recover", "state": self.recovery_state}
+                if self.on_state_loss == "recover"
+                else self.on_state_loss
+            )
 
         return description
 

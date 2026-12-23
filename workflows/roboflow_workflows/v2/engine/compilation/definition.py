@@ -110,7 +110,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Dict, List, Mapping, Optional, Tuple, Union
 
-from roboflow_workflows.v2.engine import recovery as _recovery
+from roboflow_workflows.v2.data._coordinate_systems import COORDINATES_SYSTEMS
 from roboflow_workflows.v2.data.batch import (
     AXIS_KIND_DYNAMIC_NESTING,
     AXIS_KIND_SAMPLE,
@@ -120,7 +120,7 @@ from roboflow_workflows.v2.data.batch import (
     EntryLayout,
 )
 from roboflow_workflows.v2.data.kinds import WILDCARD_KIND_NAME
-from roboflow_workflows.v2.data._coordinate_systems import COORDINATES_SYSTEMS
+from roboflow_workflows.v2.engine import recovery as _recovery
 from roboflow_workflows.v2.engine._selectors import (
     DATA_SELECTOR_HINT,
     SCOPED_SEGMENTS,
@@ -232,7 +232,15 @@ _QUEUE_KEYS = frozenset({"max_depth", "overflow"})
 _SIGNAL_KEYS = frozenset({"name", "fields", "description"})
 _STATE_KEYS = frozenset({"global", "source"})
 _MACHINE_KEYS = frozenset(
-    {"name", "scope", "initial_state", "states", "transitions", "description"}
+    {
+        "name",
+        "scope",
+        "initial_state",
+        "states",
+        "transitions",
+        "description",
+        "on_state_loss",
+    }
 )
 _TRANSITION_KEYS = frozenset({"name", "from", "to", "on", "handler", "emit"})
 _EMIT_KEYS = frozenset({"name", "fields"})
@@ -538,6 +546,8 @@ class MachineDeclaration:
         states: Declared states.
         transitions: Transitions in declaration order.
         location: Definition path of the machine.
+        on_state_loss: Action after confirmed deletion of an initialized record.
+        recovery_state: Declared target for the recover action.
     """
 
     name: str
@@ -546,6 +556,8 @@ class MachineDeclaration:
     states: Tuple[str, ...]
     transitions: Tuple[TransitionDeclaration, ...]
     location: str
+    on_state_loss: str = "fail"
+    recovery_state: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -1866,6 +1878,21 @@ def _parse_machines(
             raise WorkflowCompileError(
                 f"{where}.initial_state {initial!r} is not one of the states {states}"
             )
+        loss = raw.get("on_state_loss", "fail")
+        recovery_state = None
+        if (
+            isinstance(loss, dict)
+            and set(loss) == {"action", "state"}
+            and loss["action"] == "recover"
+            and loss["state"] in states
+        ):
+            recovery_state = loss["state"]
+            loss = "recover"
+        elif loss not in ("fail", "reinitialize"):
+            raise WorkflowCompileError(
+                f"{where}.on_state_loss must be 'fail', 'reinitialize' or "
+                "an object with action 'recover' and a declared state"
+            )
         raw_transitions = raw.get("transitions")
         if not isinstance(raw_transitions, list):
             raise WorkflowCompileError(f"{where}.transitions must be a list")
@@ -1883,6 +1910,8 @@ def _parse_machines(
                 scope=scope,
                 initial=initial,
                 states=states,
+                on_state_loss=loss,
+                recovery_state=recovery_state,
                 transitions=transitions,
                 location=where,
             )

@@ -302,6 +302,78 @@ the session. With Redis, provide an explicit stable namespace and plan key
 cleanup. There is no automatic expiration and closing the session leaves
 persistent keys intact.
 
+### Restore and recover machine instances
+
+The caller selects a `StateRestorePolicy` when creating the managed-state
+service. For example, a replacement worker that expects persisted records
+can require them on first access.
+
+```python
+from roboflow_workflows.v2.engine.state import ManagedState, StateRestorePolicy
+from roboflow_workflows.v2.engine.state.redis import RedisStateBackend
+
+state = ManagedState(
+    RedisStateBackend(redis_url),
+    namespace=deployment_namespace,
+    restore_policy=StateRestorePolicy.REQUIRE_EXISTING,
+)
+session = plan.create_session(resources={"managed_state": state})
+```
+
+| First access policy | Missing record | Existing record |
+|---|---|---|
+| `INITIALIZE_OR_RESTORE` (default) | Create | Restore |
+| `REQUIRE_EXISTING` | Raise `StateRestoreError` | Restore |
+| `REQUIRE_NEW` | Create atomically | Raise `StateRestoreError` |
+
+This check happens once per machine instance per service, including each
+new source ID. It runs lazily on inspection or transition. It does not
+reserve an entire namespace or change the handling of ordinary block state
+defaults. A fresh service cannot tell a first installation from a deleted
+record. Use separate namespaces for independent deployments.
+
+After initialization a confirmed missing record uses the machine's
+`on_state_loss` setting. The default `"fail"` raises `MachineStateError`.
+Use `"reinitialize"` to resume from the initial state. For a gate that
+needs to inspect the scene before admitting another visit, declare a
+recovery state and provide a transition out of it.
+
+```json
+{
+  "state_machines": [{
+    "name": "gate",
+    "scope": "global",
+    "initial_state": "idle",
+    "states": ["idle", "occupied", "unknown"],
+    "on_state_loss": {"action": "recover", "state": "unknown"},
+    "transitions": [
+      {"name": "enter", "from": ["idle"], "to": "occupied", "on": "$steps.zone.events.entered"},
+      {"name": "clear", "from": ["occupied", "unknown"], "to": "idle", "on": "$steps.zone.events.cleared"}
+    ]
+  }]
+}
+```
+
+This example assumes a `zone` step emitting `entered` and `cleared`.
+Recovery creates a record only if the key is still absent. The triggering
+operation then proceeds against the current record. Corrupt records,
+undeclared stored states, connection failures and uncertain writes raise
+errors. None triggers automatic reinitialization.
+
+Call `run.reset_machine("gate")` during an active run to explicitly replace
+the current record with the initial state at version zero. For source scope
+pass `source_id`. Each reset or recovery starts a new generation. A handler
+carrying a stamp for this machine and source must still match the generation,
+version and state. Older stamped decisions return `stale`. Unstamped
+transitions continue to use current state. Running handlers continue and
+external effects already performed remain in place.
+
+Subscribe to `$system.events.machine_state_lost`, `machine_state_recovered`,
+`machine_state_reset` or `machine_state_incompatible` under the same prefix.
+Observers receive `on_machine_lifecycle`. The event identifies the machine,
+source, reason and available state, version and generation. A terminal
+failure can end the run before asynchronous reporting finishes.
+
 ## Adjust controls and replace a graph
 
 For a declared parameter named `threshold`, add this control.
@@ -318,6 +390,20 @@ call `update = session.prepare_update(new_plan)` and then
 `session.apply_update(update)` while idle. An active update pauses admissions
 and drains accepted work. A concurrent stop rejects the update. A reset
 requires explicit `reset=True` at preparation and can discard state.
+
+For machine declaration changes, use `reset=True` to rebuild the reaction
+runtime. If the caller retains its managed-state service, the default
+`StateCompatibilityPolicy.REQUIRE_COMPATIBLE` requires existing machine
+paths, scopes and all previously declared state names to survive. Adding
+states or machines and changing transitions or initial states is allowed.
+Check that existing states still have appropriate outgoing transitions.
+Pass `state_compatibility=StateCompatibilityPolicy.REQUIRE_EXACT` to
+`session.assess_update`, `prepare_update` or `update` to require identical
+machine declarations. Both policies preserve the existing check for
+unchanged managed-state defaults. An incompatible update needs isolated
+replacement storage. These checks compare the two plans in a session.
+Starting a new process with a persistent namespace validates individual
+records on access and has no previous plan for comparison.
 
 ## Record and replay
 

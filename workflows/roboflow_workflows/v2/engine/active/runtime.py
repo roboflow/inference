@@ -133,11 +133,7 @@ from typing import (
     Union,
 )
 
-from roboflow_workflows.v2.data.batch import (
-    SampleContext,
-    TemporalContext,
-    Timestamp,
-)
+from roboflow_workflows.v2.data.batch import SampleContext, TemporalContext, Timestamp
 from roboflow_workflows.v2.engine.active.delivery import (
     Deliveries,
     DeliveryCounters,
@@ -157,10 +153,7 @@ from roboflow_workflows.v2.engine.active.pulses import (
     construct_operators,
 )
 from roboflow_workflows.v2.engine.active.serial import _SerialDriver
-from roboflow_workflows.v2.engine.context import (
-    ExecutionContext,
-    use_execution_context,
-)
+from roboflow_workflows.v2.engine.context import ExecutionContext, use_execution_context
 from roboflow_workflows.v2.engine.controls import ControlSnapshot
 from roboflow_workflows.v2.engine.errors import (
     ActiveRunError,
@@ -172,6 +165,7 @@ from roboflow_workflows.v2.engine.errors import (
     UpdateTimeoutError,
     WorkflowInputError,
 )
+from roboflow_workflows.v2.engine.events import SourceLifecycle
 from roboflow_workflows.v2.engine.execution.arguments import (
     arguments_for,
     validation_arguments,
@@ -180,10 +174,7 @@ from roboflow_workflows.v2.engine.execution.entries import Entry
 from roboflow_workflows.v2.engine.execution.inputs import prepare_inputs
 from roboflow_workflows.v2.engine.execution.outputs import GroupResult
 from roboflow_workflows.v2.engine.locking import acquired
-from roboflow_workflows.v2.engine.operators import (
-    OperatorCounters,
-    TerminationReason,
-)
+from roboflow_workflows.v2.engine.operators import OperatorCounters, TerminationReason
 from roboflow_workflows.v2.engine.pipelining.options import PipelineOptions
 from roboflow_workflows.v2.engine.pipelining.stages import (
     SERIAL,
@@ -204,11 +195,7 @@ from roboflow_workflows.v2.engine.reactions.runtime import (
     ReactionOutcome,
     ReactionRuntime,
 )
-from roboflow_workflows.v2.engine.events import SourceLifecycle
-from roboflow_workflows.v2.engine.sources import (
-    Emission,
-    engine_observation,
-)
+from roboflow_workflows.v2.engine.sources import Emission, engine_observation
 
 if TYPE_CHECKING:
     from roboflow_workflows.v2.engine.recording.compilation import Capture
@@ -995,6 +982,29 @@ class ActiveRun:
 
         return "running"
 
+    def reset_machine(
+        self, machine: str, *, source_id: Optional[str] = None
+    ) -> Tuple[str, int]:
+        """Explicitly reset a machine and invalidate its outstanding stamped decisions.
+
+        Args:
+            machine: Scoped machine name such as "child/gate".
+            source_id: Required for source-scoped machines only.
+
+        Returns:
+            Initial state and version zero at the reset.
+
+        Raises:
+            ContractError: If the machine is unknown.
+            EventEmissionError: If the run no longer accepts external requests.
+        """
+        reactions = self._reactions
+        if reactions is None:
+            raise ContractError(f"Unknown state machine {machine!r}")
+
+        result = reactions.reset_machine(machine, source_id=source_id)
+        return result
+
     def machine_state(
         self, machine: str, *, source_id: Optional[str] = None
     ) -> Tuple[str, int]:
@@ -1762,6 +1772,7 @@ class ActiveRun:
             session_id=self.session.session_id,
             managed_state=managed_state,
             observer=getattr(self.session, "reaction_observer", None),
+            execution_observer=self._observer,
             owned=self._owned,
             active_run_id=self.run_id,
             deliver=deliver if reactions.groups else None,

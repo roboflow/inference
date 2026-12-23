@@ -3,7 +3,7 @@
 Each machine instance (one per source for ``scope="source"``, one for
 ``scope="global"``) is a single managed-state record under a reserved key::
 
-    {"state": "reviewing", "version": 3}
+    {"state": "reviewing", "version": 3, "generation": "<uuid hex>"}
 
 A record is initialized lazily at the initial state, version 0, on the first
 inspection or transition of that machine instance.
@@ -27,6 +27,7 @@ No transaction or exactly-once delivery is promised.
 """
 
 import threading
+import uuid
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import (
@@ -55,10 +56,7 @@ from roboflow_workflows.v2.engine.state.codec import (
     machine_storage_key,
     validate_name,
 )
-from roboflow_workflows.v2.engine.state.errors import (
-    StateError,
-    StateScopeError,
-)
+from roboflow_workflows.v2.engine.state.errors import StateError, StateScopeError
 
 if TYPE_CHECKING:
     from roboflow_workflows.v2.engine.reactions.dispatch import EventCause
@@ -82,11 +80,18 @@ TransitionOutcome = Literal["applied", "ignored", "stale"]
 _MAX_CAS_ATTEMPTS = 64
 
 
+def _valid_generation(value: Any) -> bool:
+    return (
+        type(value) is str
+        and len(value) == 32
+        and all(ch in "0123456789abcdef" for ch in value)
+    )
+
+
 class MachineStateError(StateError):
     """A machine record is corrupt, missing or cannot be updated.
 
-    Raised for a stored record that is not ``{"state": <declared state>,
-    "version": <int>}``, a record deleted after initialization, a version
+    Raised for invalid records, unexpected loss after initialization, a version
     that would leave the signed 64-bit range and a transition that lost the
     compare-and-set race too many times in a row.
     """
@@ -103,6 +108,7 @@ class MachineStamp:
         from_state: State before the transition.
         to_state: State after the transition.
         version: Record version after the transition.
+        generation: Lifetime of the machine record, independent of version.
     """
 
     machine: StepPath
@@ -111,6 +117,7 @@ class MachineStamp:
     from_state: str
     to_state: str
     version: int
+    generation: str
 
 
 @dataclass(frozen=True)
@@ -158,6 +165,7 @@ class MachineRuntime:
         managed_state: State service holding the records.
         emit: Callback receiving every applied transition that emits an
             event, called without any controller lock held.
+        lifecycle: Receives state loss, recovery, incompatibility and reset events.
     """
 
     def __init__(
@@ -166,10 +174,12 @@ class MachineRuntime:
         managed_state: ManagedState,
         *,
         emit: EmitMachineEvent,
+        lifecycle: Optional[Callable[[str, Dict[str, Any]], None]] = None,
     ) -> None:
         self._plan = plan
         self._state = managed_state
         self._emit = emit
+        self._lifecycle = lifecycle
         self._machines: Dict[StepPath, "PlannedMachine"] = {
             machine.path: machine for machine in plan.machines
         }
@@ -301,6 +311,51 @@ class MachineRuntime:
             StateValueError: When ``source_id`` is not a non-empty ``str``;
                 no record is created.
         """
+        planned, key = self._instance(machine, source_id)
+        state, version, _, _ = self._read(planned, key=key, source_id=source_id)
+
+        return state, version
+
+    def reset(
+        self, machine: StepPath, *, source_id: Optional[str] = None
+    ) -> Tuple[str, int]:
+        """Replace one instance with a fresh generation at its initial state.
+
+        Args:
+            machine: Machine path.
+            source_id: Source of a source machine.
+
+        Returns:
+            Initial state and version zero.
+
+        Raises:
+            MachineStateError: When another writer changed the record.
+        """
+        planned, key = self._instance(machine, source_id)
+        raw = self._state.backend.get(key)
+        generation = uuid.uuid4().hex
+        value = encode_value(
+            {"state": planned.initial, "version": 0, "generation": generation}
+        )
+        if not self._state.backend.compare_and_set(key, raw, value):
+            raise MachineStateError(
+                f"State machine {planned.label!r} changed during reset"
+            )
+        self._notify(
+            planned,
+            source_id,
+            "machine_state_reset",
+            "explicit_reset",
+            planned.initial,
+            0,
+            generation,
+        )
+
+        return planned.initial, 0
+
+    def _instance(
+        self, machine: StepPath, source_id: Optional[str]
+    ) -> Tuple["PlannedMachine", str]:
         planned = self._machines.get(tuple(machine))
         if planned is None:
             raise ContractError(f"Unknown state machine {'/'.join(machine)!r}")
@@ -314,9 +369,7 @@ class MachineRuntime:
             )
 
         key = self._ensure_record(planned, source_id=source_id)
-        state, version, _ = self._read(planned, key=key)
-
-        return state, version
+        return planned, key
 
     def counters(self) -> Mapping[str, TransitionCounters]:
         """Snapshot the per-transition counters.
@@ -345,7 +398,9 @@ class MachineRuntime:
         # a lost CAS re-reads and picks again.
         key = self._ensure_record(machine, source_id=source_id)
         for _ in range(_MAX_CAS_ATTEMPTS):
-            state, version, raw = self._read(machine, key=key)
+            state, version, generation, raw = self._read(
+                machine, key=key, source_id=source_id
+            )
             chosen = next((t for t in candidates if state in t.sources), None)
             if chosen is None:
                 self._count(candidates, outcome="ignored")
@@ -361,6 +416,7 @@ class MachineRuntime:
                 from_state=state,
                 to_state=to_state,
                 version=version,
+                generation=generation,
             )
             if stamp is not None:
                 self._count((chosen,), outcome="applied")
@@ -383,8 +439,14 @@ class MachineRuntime:
     ) -> Tuple[TransitionResult, Optional[MachineStamp]]:
         # Stamped mode: only the exact stamped record may change; no retry.
         key = self._ensure_record(machine, source_id=stamp.source_id)
-        state, version, raw = self._read(machine, key=key)
-        if (state, version) != (stamp.to_state, stamp.version):
+        state, version, generation, raw = self._read(
+            machine, key=key, source_id=stamp.source_id
+        )
+        if (state, version, generation) != (
+            stamp.to_state,
+            stamp.version,
+            stamp.generation,
+        ):
             self._count((transition,), outcome="stale")
             return TransitionResult("stale", state=state), None
         if state not in transition.sources:
@@ -400,10 +462,13 @@ class MachineRuntime:
             from_state=state,
             to_state=target,
             version=version,
+            generation=generation,
         )
         if applied is None:
             self._count((transition,), outcome="stale")
-            current_state, _, _ = self._read(machine, key=key)
+            current_state, _, _, _ = self._read(
+                machine, key=key, source_id=stamp.source_id
+            )
             return TransitionResult("stale", state=current_state), None
 
         self._count((transition,), outcome="applied")
@@ -421,6 +486,7 @@ class MachineRuntime:
         from_state: str,
         to_state: str,
         version: int,
+        generation: str,
     ) -> Optional[MachineStamp]:
         if version >= INT64_MAX:
             raise MachineStateError(
@@ -429,7 +495,11 @@ class MachineRuntime:
             )
 
         new_version = version + 1
-        new_raw = encode_value({"state": to_state, "version": new_version})
+        # Legacy two-field records acquire their generation on first write.
+        generation = generation or uuid.uuid4().hex
+        new_raw = encode_value(
+            {"state": to_state, "version": new_version, "generation": generation}
+        )
         # An unknown outcome raises here and is never retried.
         if not self._state.backend.compare_and_set(key, raw, new_raw):
             return None
@@ -441,17 +511,69 @@ class MachineRuntime:
             from_state=from_state,
             to_state=to_state,
             version=new_version,
+            generation=generation,
         )
 
         return stamp
 
-    def _read(self, machine: "PlannedMachine", *, key: str) -> Tuple[str, int, str]:
+    def _notify(
+        self,
+        machine: "PlannedMachine",
+        source_id: Optional[str],
+        event: str,
+        reason: str,
+        state: str = "",
+        version: int = 0,
+        generation: str = "",
+    ) -> None:
+        if self._lifecycle is not None:
+            self._lifecycle(
+                event,
+                {
+                    "machine": "/".join(machine.path),
+                    "source_id": source_id,
+                    "reason": reason,
+                    "state": state,
+                    "version": version,
+                    "generation": generation,
+                },
+            )
+
+    def _read(
+        self,
+        machine: "PlannedMachine",
+        *,
+        key: str,
+        source_id: Optional[str],
+    ) -> Tuple[str, int, str, str]:
         raw = self._state.backend.get(key)
         if raw is None:
-            raise MachineStateError(
-                f"State machine {'/'.join(machine.path)!r} record is missing; it "
-                "was deleted after initialization"
+            self._notify(machine, source_id, "machine_state_lost", "record_missing")
+            if machine.on_state_loss == "fail":
+                raise MachineStateError(
+                    f"State machine {machine.label!r} record is missing after initialization"
+                )
+            target = machine.recovery_state or machine.initial
+            generation = uuid.uuid4().hex
+            value = encode_value(
+                {"state": target, "version": 0, "generation": generation}
             )
+            if self._state.backend.compare_and_set(key, None, value):
+                self._notify(
+                    machine,
+                    source_id,
+                    "machine_state_recovered",
+                    machine.on_state_loss,
+                    target,
+                    0,
+                    generation,
+                )
+            # Another writer or a lifecycle reaction may already have advanced it.
+            raw = self._state.backend.get(key)
+            if raw is None:
+                raise MachineStateError(
+                    f"State machine {machine.label!r} record is missing during recovery"
+                )
 
         try:
             record = decode_value(raw)
@@ -459,16 +581,36 @@ class MachineRuntime:
             record = None
         if (
             type(record) is not dict
-            or set(record) != {"state", "version"}
-            or record["state"] not in machine.states
+            or record.keys()
+            not in ({"state", "version"}, {"state", "version", "generation"})
+            or type(record["state"]) is not str
             or type(record["version"]) is not int
             or not 0 <= record["version"] <= INT64_MAX
+            or ("generation" in record and not _valid_generation(record["generation"]))
         ):
+            self._notify(
+                machine, source_id, "machine_state_incompatible", "corrupt_record"
+            )
             raise MachineStateError(
-                f"State machine {'/'.join(machine.path)!r} record is corrupt: {raw!r}"
+                f"State machine {machine.label!r} record is corrupt"
+            )
+        generation = record.get("generation", "")
+        if record["state"] not in machine.states:
+            self._notify(
+                machine,
+                source_id,
+                "machine_state_incompatible",
+                "unknown_state",
+                record["state"],
+                record["version"],
+                generation,
+            )
+            raise MachineStateError(
+                f"State machine {machine.label!r} record is incompatible: "
+                f"state {record['state']!r} is absent from {machine.states}"
             )
 
-        return record["state"], record["version"], raw
+        return record["state"], record["version"], generation, raw
 
     def _ensure_record(
         self, machine: "PlannedMachine", *, source_id: Optional[str]
@@ -479,7 +621,7 @@ class MachineRuntime:
         key = machine_storage_key(
             self._state.namespace, source_id, "/".join(machine.path)
         )
-        self._state.initialize_once(key, {"state": machine.initial, "version": 0})
+        self._state.initialize_machine_once(key, machine.initial)
 
         return key
 

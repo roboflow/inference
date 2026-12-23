@@ -95,6 +95,11 @@ for contributor and maintainer responsibilities.
 
 ### Execution engine
 
+- **V2 state machines** — Choose first-use restore and retained-state update
+  policies, recover a deleted record into a declared state, and observe
+  machine lifecycle events. Explicit resets and recovery rotate the record
+  generation so previous stamped decisions become stale. Older two-field
+  records remain readable and acquire a generation on their next transition.
 - **V2 alignment** — Select a shared timestamp with ordered `align_by`
   preferences and optional tolerance overrides. Live runs can bound waits,
   resolve overflow and switch reference inputs during outages. Observe

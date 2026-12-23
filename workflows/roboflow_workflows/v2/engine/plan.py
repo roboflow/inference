@@ -98,6 +98,7 @@ import logging
 import threading
 import uuid
 from dataclasses import dataclass, field
+from enum import Enum
 from types import MappingProxyType, TracebackType
 from typing import (
     TYPE_CHECKING,
@@ -175,7 +176,11 @@ from roboflow_workflows.v2.engine.reactions.plan import (
     ReactionPlan,
     scoped_name,
 )
-from roboflow_workflows.v2.engine.events import AlignmentLifecycle, SourceLifecycle
+from roboflow_workflows.v2.engine.events import (
+    AlignmentLifecycle,
+    MachineLifecycle,
+    SourceLifecycle,
+)
 from roboflow_workflows.v2.engine.resources import (
     ResolvedResource,
     ResourceResolver,
@@ -226,6 +231,32 @@ EXECUTION_MODULE = "roboflow_workflows.v2.engine.execution"
 # Reserved constructor resource name of managed state
 # (``state.MANAGED_STATE_RESOURCE``).
 MANAGED_STATE_RESOURCE = "managed_state"
+
+
+class StateCompatibilityPolicy(str, Enum):
+    """Machine declaration checks when an update retains caller-owned state.
+
+    REQUIRE_COMPATIBLE keeps each existing machine path, scope and every
+    previously declared state. It allows new machines and states, edited
+    transitions and new initial states. REQUIRE_EXACT keeps every declaration.
+    Both modes require unchanged managed-state defaults.
+    """
+
+    REQUIRE_COMPATIBLE = "require_compatible"
+    REQUIRE_EXACT = "require_exact"
+
+    @classmethod
+    def parse(cls, value: str) -> "StateCompatibilityPolicy":
+        """Normalize an enum member or its wire spelling."""
+        try:
+            return cls(value)
+        except (ValueError, TypeError) as error:
+            raise ContractError(
+                "state_compatibility must be 'require_compatible' or 'require_exact'"
+            ) from error
+
+
+DEFAULT_STATE_COMPATIBILITY = StateCompatibilityPolicy.REQUIRE_COMPATIBLE
 
 BlockExecution = Literal["run", "phases"]
 BLOCK_EXECUTIONS: Tuple[str, ...] = ("run", "phases")
@@ -3677,6 +3708,13 @@ class ExecutionObserver:
             event: Status and logical member identity.
         """
 
+    def on_machine_lifecycle(self, *, event: MachineLifecycle) -> None:
+        """Observe a machine state change even without workflow subscribers.
+
+        Args:
+            event: Machine identity and status of the affected record.
+        """
+
     def on_alignment_lifecycle(
         self, *, operator: str, event: AlignmentLifecycle, pulse: Optional[PulseKey]
     ) -> None:
@@ -4225,6 +4263,9 @@ class ExecutionSession:
         plan: CompiledWorkflow,
         *,
         resources: Optional[Mapping[str, Any]] = None,
+        state_compatibility: (
+            StateCompatibilityPolicy | str
+        ) = DEFAULT_STATE_COMPATIBILITY,
     ) -> "UpdateAssessment":
         """Tell whether an update to ``plan`` preserves, resets or cannot apply.
 
@@ -4234,6 +4275,8 @@ class ExecutionSession:
 
         Args:
             plan: The new compiled plan.
+            state_compatibility: Machine schema check for retained caller state.
+                Changes to reactions still require an explicit reset.
             resources: Caller values a reset would get (see
                 ``prepare_update``).
 
@@ -4246,7 +4289,9 @@ class ExecutionSession:
         """
         from roboflow_workflows.v2.engine import updates
 
-        assessment = updates.assess_update(self, plan, resources=resources)
+        assessment = updates.assess_update(
+            self, plan, resources=resources, state_compatibility=state_compatibility
+        )
 
         return assessment
 
@@ -4255,6 +4300,9 @@ class ExecutionSession:
         plan: CompiledWorkflow,
         *,
         resources: Optional[Mapping[str, Any]] = None,
+        state_compatibility: (
+            StateCompatibilityPolicy | str
+        ) = DEFAULT_STATE_COMPATIBILITY,
         reset: bool = False,
     ) -> "PreparedUpdate":
         """Compare ``plan`` with the current graph and construct its new steps.
@@ -4275,6 +4323,8 @@ class ExecutionSession:
 
         Args:
             plan: The new compiled plan.
+            state_compatibility: Machine schema check for retained caller state.
+                Changes to reactions still require an explicit reset.
             resources: Caller values for resource keys the session does not
                 have yet, e.g. for a new step's constructor. A reset may also
                 give an existing key a new value, e.g. an isolated
@@ -4300,10 +4350,10 @@ class ExecutionSession:
         """
         from roboflow_workflows.v2.engine import updates
 
-        if reset:
-            prepared = updates.prepare_reset(self, plan, resources=resources)
-        else:
-            prepared = updates.prepare_update(self, plan, resources=resources)
+        prepare = updates.prepare_reset if reset else updates.prepare_update
+        prepared = prepare(
+            self, plan, resources=resources, state_compatibility=state_compatibility
+        )
 
         return prepared
 
@@ -4365,12 +4415,17 @@ class ExecutionSession:
         plan: CompiledWorkflow,
         *,
         resources: Optional[Mapping[str, Any]] = None,
+        state_compatibility: (
+            StateCompatibilityPolicy | str
+        ) = DEFAULT_STATE_COMPATIBILITY,
         reset: bool = False,
     ) -> "UpdateReceipt":
         """Prepare and apply a graph update in one call.
 
         Args:
             plan: The new compiled plan.
+            state_compatibility: Machine schema check for retained caller state.
+                Changes to reactions still require an explicit reset.
             resources: Caller values for new resource keys (see
                 ``prepare_update``).
             reset: Whether the update resets the processing.
@@ -4386,7 +4441,12 @@ class ExecutionSession:
         """
         from roboflow_workflows.v2.engine import updates
 
-        prepared = self.prepare_update(plan, resources=resources, reset=reset)
+        prepared = self.prepare_update(
+            plan,
+            resources=resources,
+            state_compatibility=state_compatibility,
+            reset=reset,
+        )
         try:
             receipt = self.apply_update(prepared)
         except BaseException:

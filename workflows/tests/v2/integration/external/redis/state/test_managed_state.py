@@ -30,6 +30,8 @@ from tests.v2.support.state.managed_state_contract import (  # noqa: F401  colle
     test_namespaces_are_isolated_with_unusual_names,
     test_new_service_on_the_same_namespace_seeds_only_absent_defaults,
     test_rejected_values_change_nothing,
+    test_require_new_has_one_winner_across_services,
+    test_restore_policy_is_per_machine_and_leaves_defaults_alone,
     test_same_backend_and_namespace_share_state,
     test_set_only_if_absent_and_delete,
     test_source_defaults_seed_through_the_current_call,

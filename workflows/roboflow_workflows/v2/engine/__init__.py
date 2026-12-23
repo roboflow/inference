@@ -162,6 +162,7 @@ from roboflow_workflows.v2.engine.events import (
     AlignmentLifecycle,
     Event,
     EventPayloadError,
+    MachineLifecycle,
     SourceLifecycle,
 )
 from roboflow_workflows.v2.engine.implementations import (
@@ -210,6 +211,7 @@ from roboflow_workflows.v2.engine.plan import (
     PulseKey,
     RunResult,
     SourcePort,
+    StateCompatibilityPolicy,
 )
 from roboflow_workflows.v2.engine.reactions import (
     SYSTEM_EVENTS,
@@ -273,6 +275,7 @@ __all__ = [
     "DemandPlan",
     "DependentResource",
     "Emission",
+    "MachineLifecycle",
     "SourceLifecycle",
     "EntryLayout",
     "EntryMetadata",
@@ -370,8 +373,11 @@ __all__ = [
     "SourceParams",
     "SourcePort",
     "SourceSpec",
+    "StateCompatibilityPolicy",
     "StateDefaults",
     "StateError",
+    "StateRestoreError",
+    "StateRestorePolicy",
     "StateScope",
     "StepExecutionError",
     "StepRef",
@@ -419,6 +425,8 @@ _LAZY = {
     "MISSING": _STATE_MODULE,
     "ManagedState": _STATE_MODULE,
     "StateError": _STATE_MODULE,
+    "StateRestoreError": _STATE_MODULE,
+    "StateRestorePolicy": _STATE_MODULE,
     "StateScope": _STATE_MODULE,
     "PassivePipeline": "roboflow_workflows.v2.engine.pipelining.passive",
     "PipelineAbortedError": "roboflow_workflows.v2.engine.pipelining.passive",

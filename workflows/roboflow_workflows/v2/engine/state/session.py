@@ -215,7 +215,7 @@ def plan_reset_state(
     plan: "CompiledWorkflow",
     *,
     requested: bool,
-    schema_changed: bool,
+    schema_mismatch: Optional[str],
     service: Any,
     owned: Any,
     provided: Mapping[str, Any],
@@ -235,7 +235,7 @@ def plan_reset_state(
 
     Blockers rule the reset out instead of splitting or sharing state:
 
-        retained         the plan changes state defaults or machines
+        retained         defaults change or machine declarations are incompatible
         replaced, fresh  a source uses the current service; a supplied
                          service stores where the current one does; the
                          engine cannot tell where a supplied one stores;
@@ -246,8 +246,8 @@ def plan_reset_state(
         plan: The new plan.
         requested: Whether ``plan`` needs managed state
             (``plan.requests_managed_state``).
-        schema_changed: Whether ``plan`` declares other state defaults or
-            machines than the session's plan.
+        schema_mismatch: Why retaining stored records would violate the
+            requested policy, or ``None`` for compatible declarations.
         service: The session's managed state; ``None`` when it has none.
         owned: The engine-owned state of the session; ``None`` when the
             service is a caller's.
@@ -283,11 +283,11 @@ def plan_reset_state(
     supplies_another = any(relation != _SAME for relation in relations)
     if service is not None and owned is None and not supplies_another:
         blockers = []
-        if schema_changed:
+        if schema_mismatch is not None:
             blockers.append(
                 (
                     RETAINED_STATE_SCHEMA_CHANGED,
-                    "the plan changes state defaults or machines, but the caller's "
+                    f"{schema_mismatch}, but the caller's "
                     "managed state stays with its stored values and machine "
                     "records; pass an isolated replacement under managed_state, "
                     "e.g. ManagedState(backend, namespace=<new name>)",

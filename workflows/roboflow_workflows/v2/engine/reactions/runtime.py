@@ -111,16 +111,18 @@ from roboflow_workflows.v2.engine.errors import (
     StepExecutionError,
     StepPath,
 )
+from roboflow_workflows.v2.engine.events import (
+    MACHINE_EVENTS,
+    AlignmentLifecycle,
+    MachineLifecycle,
+    SourceLifecycle,
+)
 from roboflow_workflows.v2.engine.observer import (
     NULL_REACTION_OBSERVER,
     ReactionObserver,
 )
 from roboflow_workflows.v2.engine.pipelining.stages import RunAborted
-from roboflow_workflows.v2.engine.reactions.dispatch import (
-    EventCause,
-    publish,
-)
-from roboflow_workflows.v2.engine.events import AlignmentLifecycle, SourceLifecycle
+from roboflow_workflows.v2.engine.reactions.dispatch import EventCause, publish
 from roboflow_workflows.v2.engine.reactions.plan import (
     SYSTEM_EVENTS,
     EventOrigin,
@@ -129,7 +131,7 @@ from roboflow_workflows.v2.engine.reactions.plan import (
 from roboflow_workflows.v2.engine.reactions.snapshots import Snapshot
 
 if TYPE_CHECKING:
-    from roboflow_workflows.v2.engine.plan import PulseKey
+    from roboflow_workflows.v2.engine.plan import ExecutionObserver, PulseKey
 
 __all__ = [
     "DEFAULT_OUTCOME_LIMIT",
@@ -576,7 +578,10 @@ class _Handler:
                 self.running = False
                 self.counters.running = 0
                 self.condition.notify_all()
-            self.runtime.leave()
+            try:
+                self.runtime._flush_machine_lifecycle(entry.cause)
+            finally:
+                self.runtime.leave()
 
     def _count_inline(self, seconds: float) -> None:
         self.counters.inline += 1
@@ -617,7 +622,8 @@ class ReactionRuntime:
         session_id: Session the events belong to.
         managed_state: State service holding machine records; required when
             the plan has state machines.
-        observer: Receives one ``on_reaction_finished`` per outcome.
+        observer: Receives one outcome per handler run.
+        execution_observer: Receives machine lifecycle changes.
         owned: Threads of the active run; handler workers mark themselves
             owned, so ``ActiveRun.wait()`` from a handler raises. ``None``
             for a passive session.
@@ -647,6 +653,7 @@ class ReactionRuntime:
         session_id: str = "",
         managed_state: Optional[Any] = None,
         observer: Optional[ReactionObserver] = None,
+        execution_observer: Optional["ExecutionObserver"] = None,
         owned: Optional[Any] = None,
         active_run_id: Optional[str] = None,
         deliver: Optional[Callable[[str, Any], None]] = None,
@@ -676,6 +683,8 @@ class ReactionRuntime:
         self._sessions = sessions
         self._session_id = session_id
         self._observer = observer if observer is not None else NULL_REACTION_OBSERVER
+        self._execution_observer = execution_observer
+        self._machine_notices = threading.local()
         self._active_run_id = active_run_id
         self._deliver = deliver
         self._fail = fail
@@ -712,7 +721,10 @@ class ReactionRuntime:
             from roboflow_workflows.v2.engine.reactions.machines import MachineRuntime
 
             self._machines = MachineRuntime(
-                reactions, managed_state, emit=self._publish_machine_event
+                reactions,
+                managed_state,
+                emit=self._publish_machine_event,
+                lifecycle=self._machine_lifecycle,
             )
         self._execution = execution
 
@@ -740,6 +752,44 @@ class ReactionRuntime:
         recent = kept if limit is None else kept[max(len(kept) - limit, 0) :]
 
         return recent
+
+    def reset_machine(
+        self, machine: str, *, source_id: Optional[str] = None
+    ) -> Tuple[str, int]:
+        """Reset a machine under the same admission boundary as external signals.
+
+        Args:
+            machine: Scoped machine name.
+            source_id: Source of a source-scoped machine.
+
+        Returns:
+            Initial state and version zero.
+        """
+        if (
+            self._machines is None
+            or not isinstance(machine, str)
+            or not all(machine.split("/"))
+        ):
+            raise ContractError(f"Unknown state machine {machine!r}")
+        with self._admission:
+            if (
+                self._replaced
+                or not self._ingress
+                or self._state != _OPEN
+                or self._pause_token is not None
+            ):
+                raise EventEmissionError(
+                    "Machine reset rejected while stopping or updating the graph"
+                )
+            self._in_flight += 1
+        try:
+            result = self._machines.reset(
+                tuple(machine.split("/")), source_id=source_id
+            )
+        finally:
+            self.leave()
+
+        return result
 
     def machine_state(
         self, machine: str, *, source_id: Optional[str] = None
@@ -845,7 +895,12 @@ class ReactionRuntime:
                 continue
             if self._state in (_CLOSED, _CANCELLED):
                 _reject(self._state, cause=cause, selector=state.selector)
-            state.run_sync(cause, {name: fields[name] for name in handler.bound_fields})
+            try:
+                state.run_sync(
+                    cause, {name: fields[name] for name in handler.bound_fields}
+                )
+            finally:
+                self._flush_machine_lifecycle(cause)
 
     # Ingress -------------------------------------------------------------------
 
@@ -950,17 +1005,21 @@ class ReactionRuntime:
         self,
         event: str,
         *,
-        lifecycle: Optional[Union[SourceLifecycle, AlignmentLifecycle]] = None,
+        lifecycle: Optional[
+            Union[SourceLifecycle, AlignmentLifecycle, MachineLifecycle]
+        ] = None,
         pulse: Optional["PulseKey"] = None,
+        parent: Optional[EventCause] = None,
     ) -> None:
-        """Publish a run, source or alignment lifecycle event.
+        """Publish a run, source, alignment or machine lifecycle event.
 
         Run start and end carry no fields or source.
 
         Args:
             event: System event name.
-            lifecycle: Source connection or shared alignment details.
+            lifecycle: Source connection, alignment or machine record details.
             pulse: Input pulse that triggered an operator notification, if any.
+            parent: Enclosing machine lifecycle event for a nested notification.
 
         Raises:
             ReactionError: When a synchronous handler failed.
@@ -982,11 +1041,12 @@ class ReactionRuntime:
             index=(),
             sample=(
                 SampleContext(lifecycle.source_id)
-                if isinstance(lifecycle, SourceLifecycle)
+                if isinstance(lifecycle, (SourceLifecycle, MachineLifecycle))
+                and lifecycle.source_id is not None
                 else None
             ),
             temporal=None,
-            parent=None,
+            parent=parent,
         )
 
     def publish_failure(
@@ -1072,6 +1132,73 @@ class ReactionRuntime:
         )
 
         return result
+
+    def _machine_lifecycle(self, event: str, fields: Mapping[str, Any]) -> None:
+        """Queue a backend notification until this thread holds no handler turn."""
+        local = self._machine_notices
+        notice = MachineLifecycle(event=event, **fields)
+        if not hasattr(local, "pending"):
+            local.pending = deque()
+        local.pending.append(notice)
+        self._flush_machine_lifecycle()
+
+    def _flush_machine_lifecycle(self, cause: Optional[EventCause] = None) -> None:
+        """Leave callbacks and handler locks before dispatching new work.
+
+        A lifecycle listener may itself access a lost record. Guard synchronous
+        re-entry on this thread and break asynchronous cycles by checking the
+        listener's cause chain before publishing another system event.
+        """
+        local = self._machine_notices
+        if not getattr(local, "pending", None) or getattr(local, "delivering", False):
+            return
+        owner = threading.get_ident()
+        if self._reporter == owner or any(
+            handler.owner == owner for handler in self._handlers.values()
+        ):
+            return
+
+        parent = None
+        ancestors = set()
+        while cause is not None:
+            if cause.kind == "system" and cause.event in MACHINE_EVENTS:
+                parent = parent or cause
+                ancestors.add(cause.event)
+            cause = cause.parent
+
+        local.delivering = True
+        seen = set()
+        original_count = len(local.pending)
+        try:
+            while local.pending:
+                notice = local.pending.popleft()
+                identity = (notice.event, notice.machine, notice.source_id)
+                # Independent changes from one handler must all be delivered.
+                # Only collapse repeats caused by processing those changes.
+                if original_count:
+                    original_count -= 1
+                elif identity in seen:
+                    continue
+                seen.add(identity)
+                hook = getattr(self._execution_observer, "on_machine_lifecycle", None)
+                if hook is not None:
+                    try:
+                        hook(event=notice)
+                    except BaseException as error:
+                        self._callback_failed(error, group=None)
+                if notice.event in ancestors or self._active_run_id is None:
+                    continue
+                with self._admission:
+                    if self._state in (_CLOSED, _CANCELLED) or self._replaced:
+                        continue
+                    self._in_flight += 1
+                try:
+                    self.system(notice.event, lifecycle=notice, parent=parent)
+                finally:
+                    self.leave()
+        finally:
+            local.pending.clear()
+            local.delivering = False
 
     def _publish_machine_event(
         self,
@@ -1361,6 +1488,7 @@ class ReactionRuntime:
                     self._deferred.clear()
             finally:
                 self._reporter = None
+        self._flush_machine_lifecycle(cause)
         for raised, group in failures:
             self._callback_failed(raised, group=group)
 
@@ -1511,6 +1639,7 @@ def session_reactions(session: Any) -> Optional[ReactionRuntime]:
                 session_id=session.session_id,
                 managed_state=getattr(session, "managed_state", None),
                 observer=getattr(session, "reaction_observer", None),
+                execution_observer=getattr(session, "observer", None),
             )
             _SESSION_RUNTIMES[session] = runtime
 

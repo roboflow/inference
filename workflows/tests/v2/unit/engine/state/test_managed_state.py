@@ -19,6 +19,9 @@ from roboflow_workflows.v2.engine.state import (
     InMemoryStateBackend,
     ManagedState,
     StateBackendError,
+    StateOutcomeUnknownError,
+    StateRestoreError,
+    StateRestorePolicy,
     StateScopeError,
     StateValueError,
 )
@@ -44,6 +47,8 @@ from tests.v2.support.state.managed_state_contract import (  # noqa: F401  colle
     test_namespaces_are_isolated_with_unusual_names,
     test_new_service_on_the_same_namespace_seeds_only_absent_defaults,
     test_rejected_values_change_nothing,
+    test_require_new_has_one_winner_across_services,
+    test_restore_policy_is_per_machine_and_leaves_defaults_alone,
     test_same_backend_and_namespace_share_state,
     test_set_only_if_absent_and_delete,
     test_source_defaults_seed_through_the_current_call,
@@ -150,3 +155,57 @@ def test_invalid_namespace_is_rejected():
         ManagedState(namespace="")
     with pytest.raises(StateValueError):
         ManagedState().for_source("")
+
+
+@pytest.mark.parametrize("policy", [None, "allow", True, [], 1])
+def test_invalid_restore_policy_is_rejected(policy):
+    with pytest.raises(StateValueError, match="restore_policy"):
+        ManagedState(restore_policy=policy)
+
+
+def test_require_new_does_not_claim_record_after_unknown_write():
+    class LostReply(InMemoryStateBackend):
+        def set(self, key, value, *, only_if_absent):
+            created = super().set(key, value, only_if_absent=only_if_absent)
+            if created:
+                raise StateOutcomeUnknownError("reply lost")
+            return created
+
+    service = ManagedState(LostReply(), namespace="test", restore_policy="require_new")
+    with pytest.raises(StateOutcomeUnknownError):
+        service.initialize_machine_once("gate", "idle")
+    stored = service.backend.get("gate")
+    with pytest.raises(StateRestoreError):
+        service.initialize_machine_once("gate", "open")
+    assert service.backend.get("gate") == stored
+
+
+def test_concurrent_views_encode_once_and_existing_policy_never_encodes(monkeypatch):
+    from roboflow_workflows.v2.engine.state import api
+
+    encoded = []
+    encode = api.encode_value
+
+    def track(record):
+        encoded.append(record)
+        return encode(record)
+
+    monkeypatch.setattr(api, "encode_value", track)
+    service = ManagedState(restore_policy=StateRestorePolicy.REQUIRE_NEW)
+    views = [service.with_defaults() for _ in range(4)]
+    barrier = threading.Barrier(len(views), timeout=5)
+
+    def initialize(view):
+        barrier.wait()
+        view.initialize_machine_once("gate", "idle")
+
+    with ThreadPoolExecutor(max_workers=len(views)) as pool:
+        list(pool.map(initialize, views))
+    existing = ManagedState(
+        service.backend,
+        namespace=service.namespace,
+        restore_policy=StateRestorePolicy.REQUIRE_EXISTING,
+    )
+    existing.initialize_machine_once("gate", "idle")
+    service.initialize_machine_once("gate", "idle")
+    assert len(encoded) == 1

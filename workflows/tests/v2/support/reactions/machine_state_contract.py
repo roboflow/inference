@@ -12,6 +12,7 @@ import these tests and provide the ``state`` fixture with one backend each.
 """
 
 import threading
+from dataclasses import replace
 from typing import Any, Dict, List, Optional, Tuple
 
 import pytest
@@ -20,12 +21,7 @@ from roboflow_workflows.v2.data.batch import SampleContext
 from roboflow_workflows.v2.data.kinds import FLOAT_KIND, STRING_KIND
 from roboflow_workflows.v2.engine.catalogue import Catalogue
 from roboflow_workflows.v2.engine.compilation import compile_workflow
-from roboflow_workflows.v2.engine.declaration import (
-    Block,
-    BlockParams,
-    Output,
-    Ref,
-)
+from roboflow_workflows.v2.engine.declaration import Block, BlockParams, Output, Ref
 from roboflow_workflows.v2.engine.errors import (
     ContractError,
     EventEmissionError,
@@ -52,10 +48,7 @@ from roboflow_workflows.v2.engine.state import (
     StateScopeError,
     StateValueError,
 )
-from roboflow_workflows.v2.engine.state.codec import (
-    INT64_MAX,
-    machine_storage_key,
-)
+from roboflow_workflows.v2.engine.state.codec import INT64_MAX, machine_storage_key
 
 MACHINE: StepPath = ("inspection",)
 HANDLER: StepPath = ("decide",)
@@ -188,7 +181,15 @@ def test_fixed_transition_applies_once_and_emits_exact_event(state) -> None:
     runtime.on_event(REQUESTED, cause, {"frame": "F1", "unused": 1})
 
     assert runtime.current(MACHINE, source_id="cam-1") == ("reviewing", 1)
-    stamp = MachineStamp(MACHINE, "cam-1", "start_review", "idle", "reviewing", 1)
+    stamp = MachineStamp(
+        MACHINE,
+        "cam-1",
+        "start_review",
+        "idle",
+        "reviewing",
+        1,
+        recorder.calls[0][3].generation,
+    )
     assert recorder.calls == [
         (
             _origin(MACHINE, "decision_requested"),
@@ -297,7 +298,15 @@ def test_handler_decision_with_matching_stamp_applies_and_emits(state) -> None:
         next_state="approved",
     )
 
-    stamp = MachineStamp(MACHINE, "cam-1", "finish_review", "reviewing", "approved", 2)
+    stamp = MachineStamp(
+        MACHINE,
+        "cam-1",
+        "finish_review",
+        "reviewing",
+        "approved",
+        2,
+        recorder.calls[0][3].generation,
+    )
     assert result == TransitionResult("applied", state="approved", stamp=stamp)
     assert recorder.calls[-1] == (
         _origin(MACHINE, "decided"),
@@ -402,7 +411,7 @@ def test_global_stamp_is_matched_through_source_causes(state) -> None:
     assert stamp.source_id is None
     assert applied.outcome == "applied"
     assert applied.stamp == MachineStamp(
-        ("plant",), None, "finish_review", "reviewing", "approved", 2
+        ("plant",), None, "finish_review", "reviewing", "approved", 2, stamp.generation
     )
     assert stale == TransitionResult("stale", state="reviewing")
     assert runtime.current(("plant",)) == ("reviewing", 3)
@@ -644,7 +653,8 @@ def test_restart_keeps_record_and_deleted_record_is_explicit(state) -> None:
         "not json",
         '"idle"',
         '{"state":"idle"}',
-        '{"state":"unknown","version":1}',
+        '{"state":"idle","version":1,"generation":""}',
+        '{"state":"idle","version":1,"generation":true}',
         '{"state":"idle","version":true}',
         '{"state":"idle","version":-1}',
         '{"extra":1,"state":"idle","version":1}',
@@ -660,6 +670,68 @@ def test_corrupt_record_raises_explicitly(state, stored: str) -> None:
         runtime.on_event(REQUESTED, _cause(), {"frame": 0})
 
     assert recorder.calls == []
+
+
+@pytest.mark.parametrize("policy", ["reinitialize", "recover"])
+def test_loss_recovers_once_and_rejects_old_stamp(state, policy):
+    machine = replace(
+        _review_machine(),
+        on_state_loss=policy,
+        recovery_state="reviewing" if policy == "recover" else None,
+    )
+    runtime, recorder = _runtime(state, machine)
+    runtime.on_event(REQUESTED, _cause(), {"frame": 0})
+    previous = recorder.calls[0][3]
+    key = machine_storage_key(state.namespace, "cam-1", "inspection")
+    state.backend.delete(key)
+    target = machine.recovery_state or machine.initial
+    assert runtime.current(MACHINE, source_id="cam-1") == (target, 0)
+    if policy == "reinitialize":
+        runtime.on_event(REQUESTED, _cause(), {"frame": 1})
+        assert runtime.current(MACHINE, source_id="cam-1") == ("reviewing", 1)
+        assert recorder.calls[-1][3].generation != previous.generation
+    review = _cause(event="decision_requested", stamp=previous)
+    assert _finish(runtime, review, "approved").outcome == "stale"
+    assert runtime.current(MACHINE, source_id="cam-1")[0] == "reviewing"
+
+
+def test_recovery_does_not_replace_a_concurrent_writer(state):
+    key = machine_storage_key(state.namespace, "cam-1", "inspection")
+    stored = '{"state":"approved","version":8}'
+    service, _ = _interfered(
+        state, before_cas=lambda: state.backend.set(key, stored, only_if_absent=True)
+    )
+    runtime, _ = _runtime(
+        service, replace(_review_machine(), on_state_loss="reinitialize")
+    )
+    runtime.current(MACHINE, source_id="cam-1")
+    state.backend.delete(key)
+    assert runtime.current(MACHINE, source_id="cam-1") == ("approved", 8)
+    assert state.backend.get(key) == stored
+
+
+def test_incompatible_state_never_reinitialized(state):
+    key = machine_storage_key(state.namespace, "cam-1", "inspection")
+    stored = '{"state":"removed","version":8}'
+    state.backend.set(key, stored, only_if_absent=True)
+    runtime, _ = _runtime(
+        state, replace(_review_machine(), on_state_loss="reinitialize")
+    )
+    with pytest.raises(MachineStateError, match="incompatible.*removed"):
+        runtime.current(MACHINE, source_id="cam-1")
+    assert state.backend.get(key) == stored
+
+
+def test_legacy_record_acquires_generation_on_transition(state):
+    key = machine_storage_key(state.namespace, "cam-1", "inspection")
+    state.backend.set(key, '{"state":"idle","version":8}', only_if_absent=True)
+    runtime, recorder = _runtime(state)
+    runtime.on_event(REQUESTED, _cause(), {"frame": 1})
+    stamp = recorder.calls[0][3]
+    assert stamp.version == 9 and len(stamp.generation) == 32
+    restored, _ = _runtime(ManagedState(state.backend, namespace=state.namespace))
+    review = _cause(event="decision_requested", stamp=stamp)
+    assert _finish(restored, review, "approved").stamp.generation == stamp.generation
 
 
 def test_version_overflow_raises_without_change(state) -> None:
@@ -807,7 +879,13 @@ def test_compiled_plan_matches_stamps_by_machine_and_source(state) -> None:
 
     assert recorder.calls[0][0] == plan.machine(machine).origin("decision_requested")
     assert applied.stamp == MachineStamp(
-        machine, "cam-b", "finish_review", "reviewing", "approved", 2
+        machine,
+        "cam-b",
+        "finish_review",
+        "reviewing",
+        "approved",
+        2,
+        stamp_b.generation,
     )
     assert repeated == TransitionResult("stale", state="approved")
     assert runtime.current(machine, source_id="cam-a") == ("reviewing", 1)
