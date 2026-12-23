@@ -40,11 +40,64 @@ def release(version):
     return commit
 
 
-def inspect(ref, variant):
+def _check_provenance(pinned, *, platforms, commit):
+    """Validate BuildKit's Git context or local-checkout metadata on every platform."""
+    provenance = json.loads(
+        subprocess.check_output(
+            [*BUILDX, "inspect", "--format", "{{json .Provenance}}", pinned]
+        )
+    )
+
+    if not isinstance(provenance, dict):
+        raise ValueError("Missing source provenance")
+
+    if "SLSA" in provenance and len(platforms) == 1:
+        provenance = {next(iter(platforms)): provenance}
+
+    if set(provenance) != platforms:
+        raise ValueError("Provenance does not cover the release platforms")
+
+    for platform, record in provenance.items():
+        predicate = record.get("SLSA") or {}
+        source = predicate.get("invocation", {}).get("configSource", {})
+        metadata = predicate.get("metadata", {}).get(
+            "https://mobyproject.org/buildkit@v1#metadata", {}
+        )
+        vcs = metadata.get("vcs", {})
+        claims = []
+        if source.get("uri") or source.get("digest"):
+            claims.append((source.get("uri"), source.get("digest", {}).get("sha1")))
+        if vcs.get("source") or vcs.get("revision"):
+            claims.append((vcs.get("source"), vcs.get("revision")))
+
+        if not claims:
+            raise ValueError(f"Missing Git provenance for {platform}")
+
+        for url, revision in claims:
+            repo = (url or "").partition("#")[0].removesuffix(".git")
+            if repo != "https://github.com/roboflow/inference" or revision != commit:
+                raise ValueError(f"Wrong source repository or revision for {platform}")
+
+
+def inspect(ref, variant, *, commit=None):
+    """Read a tag and optionally verify its immutable source provenance.
+
+    Args:
+        ref: Registry tag to read.
+        variant: Image variant determining the expected Linux platforms.
+        commit: Release commit for a source image.
+
+    Returns:
+        The complete registry object digest.
+
+    Raises:
+        ValueError: The image or its source metadata fails validation.
+    """
     # --raw preserves the exact bytes of the registry object.
     data = subprocess.check_output([*BUILDX, "inspect", "--raw", ref])
     digest = "sha256:" + hashlib.sha256(data).hexdigest()
     manifest = json.loads(data)
+    pinned = ref.rsplit(":", 1)[0] + "@" + digest
     if "manifests" in manifest:
         platforms = {
             entry["platform"]["architecture"]
@@ -54,7 +107,6 @@ def inspect(ref, variant):
     elif "config" in manifest and "layers" in manifest:
         # Plain manifests carry platform details in the image config. Inspect
         # the digest we just read so a concurrent tag change cannot mix images.
-        pinned = ref.rsplit(":", 1)[0] + "@" + digest
         config = json.loads(
             subprocess.check_output(
                 [*BUILDX, "inspect", "--format", "{{json .Image}}", pinned]
@@ -70,48 +122,91 @@ def inspect(ref, variant):
         expected = {"arm64"}
     if platforms != expected:
         raise ValueError(f"Unexpected platforms for {variant}: {sorted(platforms)}")
+    if commit is not None:
+        names = {"linux/" + arch for arch in platforms}
+        if "manifests" not in manifest or len(names) != sum(
+            entry.get("platform", {}).get("os") == "linux"
+            for entry in manifest["manifests"]
+        ):
+            raise ValueError("Release sources require one attested image per platform")
+
+        _check_provenance(pinned, platforms=names, commit=commit)
+
     return digest
 
 
-def inventory(version, mirror):
+def _inventory(version, *, mirror, commit, selection, summary):
     if not re.fullmatch(r"us-docker\.pkg\.dev/[a-z0-9-]+/", mirror):
         raise ValueError("Invalid publisher mirror")
     rows = []
+    failures = []
     variants = [(name, "") for name in IMAGES] + [("gpu", "-ubuntu24.04")]
+    if selection != "all":
+        variants = [v for v in variants if "".join(v) == selection]
+        if not variants:
+            raise ValueError("Unknown image selection")
+
     for variant, suffix in variants:
         image = "roboflow/roboflow-inference-server-" + variant
         source = version + suffix
         alias = "latest" + suffix
-        target = inspect(f"{image}:{source}", variant)
+        target = None
         prefixes = ("", mirror) if variant in {"cpu", "gpu", "gpu-cu13"} else ("",)
         for prefix in prefixes:
+            registry = "Mirror" if prefix else "Docker Hub"
             repo = prefix + image
-            if prefix and inspect(f"{repo}:{source}", variant) != target:
-                raise ValueError(f"Mirror differs for {variant}:{source}")
-            current = inspect(f"{repo}:{alias}", variant)
+            try:
+                if not prefix:
+                    target = inspect(f"{repo}:{source}", variant, commit=commit)
+                elif not target or inspect(f"{repo}:{source}", variant) != target:
+                    raise ValueError("Mirror source cannot be matched to Docker Hub")
+
+                current = inspect(f"{repo}:{alias}", variant)
+            except (ValueError, subprocess.CalledProcessError) as error:
+                reason = (
+                    "Registry read failed"
+                    if isinstance(error, subprocess.CalledProcessError)
+                    else str(error)
+                )
+                failures.append(f"{registry} {variant}:{source} or {alias} — {reason}")
+                continue
+
             rows.append((repo, variant, source, alias, current, target))
+            print(
+                f"| {registry} | {variant}:{alias} | `{current}` | `{target}` |",
+                file=summary,
+            )
+
+    if failures:
+        print("\n### Blocked before any writes", file=summary)
+        for problem in failures:
+            print(f"- {problem}", file=summary)
+        raise ValueError("\n".join(failures))
+
     return rows
 
 
-def promote(version, mirror, mode, confirmation, summary):
+def _promote(version, mirror, mode, confirmation, summary, selection):
     if mode not in {"preview", "apply"}:
         raise ValueError("Choose preview or apply")
+
     commit = release(version)
-    rows = inventory(version, mirror)
-    # Bind approval to this workflow revision, release and all source/old digests.
-    plan = [os.environ["GITHUB_SHA"], version, commit, rows]
-    digest = hashlib.sha256(json.dumps(plan).encode()).hexdigest()
-    print(f"## Docker aliases for v{version} at `{commit}`", file=summary)
-    print(f"\nPlan SHA-256 `{digest}`\n", file=summary)
+    print(f"## Docker aliases for v{version} at `{commit}`\n", file=summary)
     print("| Registry | Image | Previous digest | Target digest |", file=summary)
     print("|---|---|---|---|", file=summary)
-    for repo, variant, source, alias, old, new in rows:
-        registry = "Mirror" if repo.startswith(mirror) else "Docker Hub"
-        print(f"| {registry} | {variant}:{alias} | `{old}` | `{new}` |", file=summary)
-    print(file=summary, flush=True)
+    rows = _inventory(
+        version, mirror=mirror, commit=commit, selection=selection, summary=summary
+    )
+    # Bind approval to this workflow revision, release and all source/old digests.
+    # Only the very next dispatch can apply a preview, even after rollback.
+    number = int(os.environ["GITHUB_RUN_NUMBER"])
+    apply_number = number + 1 if mode == "preview" else number
+    plan = [os.environ["GITHUB_SHA"], apply_number, version, commit, rows]
+    digest = hashlib.sha256(json.dumps(plan).encode()).hexdigest()
     if mode == "preview":
+        print(f"\nPlan SHA-256 `{digest}` for run #{apply_number}\n", file=summary)
         return digest
-    if confirmation != digest:
+    if os.environ["GITHUB_RUN_ATTEMPT"] != "1" or confirmation != digest:
         raise ValueError("The preview is missing or stale. Review a new preview.")
 
     # Registry updates are not transactional. Stop on drift and retain receipts
@@ -151,6 +246,36 @@ def promote(version, mirror, mode, confirmation, summary):
     return digest
 
 
+def promote(version, mirror, mode, confirmation, summary, *, selection="all"):
+    """Preview a release plan or apply an approved plan.
+
+    Args:
+        version: Stable release version.
+        mirror: Prefix of the release publisher's mirror.
+        mode: Preview or apply.
+        confirmation: Reviewed plan digest for apply.
+        summary: Workflow summary stream.
+        selection: A classic variant with its mirrors, or all variants.
+
+    Returns:
+        The plan digest.
+
+    Raises:
+        ValueError: Safety checks did not pass.
+    """
+    try:
+        result = _promote(version, mirror, mode, confirmation, summary, selection)
+    except Exception as error:
+        reason = str(error) if isinstance(error, ValueError) else type(error).__name__
+        print(
+            f"\n**Stopped** — {reason}. Check completed rows before retrying.",
+            file=summary,
+        )
+        raise
+
+    return result
+
+
 if __name__ == "__main__":
     with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as output:
         promote(
@@ -159,4 +284,5 @@ if __name__ == "__main__":
             os.environ["MODE"],
             os.environ["PREVIEW_DIGEST"],
             output,
+            selection=os.environ["SELECTION"],
         )

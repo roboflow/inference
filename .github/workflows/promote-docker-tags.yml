@@ -7,6 +7,26 @@ on:
         description: Current stable release version (X.Y.Z without v)
         required: true
         type: string
+      selection:
+        description: Recover all images or one variant and its mirrors
+        type: choice
+        required: true
+        default: all
+        options:
+          - all
+          - cpu
+          - gpu
+          - gpu-ubuntu24.04
+          - gpu-cu13
+          - cpu-slim
+          - gpu-slim
+          - cpu-parallel
+          - gpu-parallel
+          - udp-gpu
+          - trt
+          - jetson-5.1.1
+          - jetson-6.2.0
+          - jetson-7.2.0
       mode:
         description: Preview or apply the reviewed manifest changes
         required: true
@@ -14,7 +34,7 @@ on:
         default: preview
         options: [preview, apply]
       preview_digest:
-        description: Paste the plan SHA-256 from the preview to apply
+        description: Use the plan SHA-256 from the immediately preceding preview
         type: string
         required: false
 
@@ -26,6 +46,16 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  reject-invalid-ref:
+    if: github.repository != 'roboflow/inference' || github.ref != 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Explain the required ref
+        run: |
+          echo "Run this workflow on main in roboflow/inference." >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+
   promote:
     if: github.repository == 'roboflow/inference' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
@@ -78,6 +108,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
+          SELECTION: ${{ inputs.selection }}
           MODE: ${{ inputs.mode }}
           PREVIEW_DIGEST: ${{ inputs.preview_digest }}
           MIRROR: ${{ steps.config.outputs.mirror }}
