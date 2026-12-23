@@ -1,9 +1,8 @@
 """Mistral AI vision-language block, v2.
 
-Same surface as ``mistral_vlm@v1``, plus
-``on_selected_model_discontinuation``: a model OpenRouter stops serving stays
-a valid ``model_version`` value and is either run on its
-successor from ``DISCONTINUED_MODEL_TRANSITIONS`` or rejected.
+Supports Mistral Large 4, Mistral 5 Nano and Mistral 5 Flash. The
+``on_selected_model_discontinuation`` policy chooses whether to substitute a
+successor or reject a model OpenRouter stops serving.
 
 OpenRouter-only. Uses the request contract validated for Mistral Large 4 in
 the vlm-exam benchmarks: a single user message with the image part before
@@ -96,9 +95,9 @@ RECOMMENDED_PARSERS = {
 # sibling of that format for both the prompt and the coordinate conversion.
 DETECTION_BOX_FORMAT = "xyxy_0_999"
 
-# Keep `none` as a legacy alias so saved v1 workflows remain valid. Mistral
-# no longer supports disabling reasoning; normalize the alias before sending.
-REASONING_EFFORT_OPTIONS = ["low", "medium", "high", "none"]
+# The manifest accepts the union. Only Large 4 has saved workflows using
+# `none`, which is normalized to low before sending the request.
+REASONING_EFFORT_OPTIONS = ["low", "medium", "high", "max", "none"]
 ReasoningEffort = Literal[tuple(REASONING_EFFORT_OPTIONS)]
 DEFAULT_REASONING_EFFORT = "low"
 
@@ -109,23 +108,40 @@ REASONING_EFFORT_METADATA = {
     },
     "medium": {
         "name": "Medium",
-        "description": "Request medium reasoning effort.",
+        "description": "Request medium reasoning effort on Mistral Large 4.",
     },
     "high": {
         "name": "High",
         "description": "Request high reasoning effort. Allow enough tokens for the answer after reasoning.",
     },
+    "max": {
+        "name": "Max",
+        "description": (
+            "Request maximum reasoning effort on Mistral 5 Nano or Flash. "
+            "Complex tasks can exhaust the managed token limit before answering."
+        ),
+    },
     "none": {
         "name": "Low (legacy alias)",
-        "description": "Legacy setting, sent as low. Mistral no longer supports disabling reasoning.",
+        "description": "Legacy Mistral Large 4 setting, sent as low.",
     },
 }
 
-# One row per model; add future Mistral models here. A row may override
-# `reasoning_levels` if a model diverges from the shared set.
 MODEL_VARIANTS: Dict[str, Dict[str, Any]] = {
     "Mistral Large 4": {
         "model_id": "mistralai/mistral-large-4-0",
+        "reasoning_levels": ["low", "medium", "high", "none"],
+        "supports_temperature": True,
+    },
+    "Mistral 5 Nano": {
+        "model_id": "mistralai/mistral-5-nano",
+        "reasoning_levels": ["low", "high", "max"],
+        "supports_temperature": False,
+    },
+    "Mistral 5 Flash": {
+        "model_id": "mistralai/mistral-5-flash",
+        "reasoning_levels": ["low", "high", "max"],
+        "supports_temperature": False,
     },
 }
 
@@ -163,8 +179,7 @@ DEFAULT_MODEL_VERSION = "Mistral Large 4"
 TaskType = Literal[tuple(SUPPORTED_TASK_TYPES_LIST)]
 
 MODEL_REASONING_LEVELS = {
-    label: variant.get("reasoning_levels", REASONING_EFFORT_OPTIONS)
-    for label, variant in MODEL_VARIANTS.items()
+    label: variant["reasoning_levels"] for label, variant in MODEL_VARIANTS.items()
 }
 
 MODEL_VERSION_METADATA = attach_reasoning_levels(
@@ -416,7 +431,7 @@ RELEVANT_TASKS_DOCS_DESCRIPTION = "\n\n".join(
 LONG_DESCRIPTION = f"""
 Run Mistral AI vision-language models via [OpenRouter](https://openrouter.ai/).
 
-Supported models: Mistral Large 4.
+Choose Mistral Large 4 (default), Mistral 5 Nano or Mistral 5 Flash.
 
 You can specify arbitrary text prompts or predefined ones. The block supports:
 
@@ -440,13 +455,18 @@ captioning, structured answering, visual question answering).
 * `inference_id` is generated per image.
 
 Every request sends the image before the instruction text in a single user
-message. `reasoning_effort` supports `low` (default), `medium`, and `high`.
-The legacy `none` value is accepted for saved workflows and sent as `low`,
-since Mistral no longer supports disabling reasoning. Historical benchmarks
-with reasoning disabled do not describe this new default.
+message. The block defaults to `low` reasoning effort on all models.
+
+* Mistral Large 4 supports `low`, `medium` and `high`. Saved workflows
+  using `none` continue to send `low`.
+* Mistral 5 Nano and Flash support `low`, `high` and `max`. Leave
+  `temperature` unset for these models on OpenRouter.
+
 `max_tokens` is unset by default: your own OpenRouter key gets the model's
 own output limit, the managed key gets the Roboflow proxy maximum of 16384.
-When setting a token cap, leave room for both reasoning and the final answer.
+Reasoning and the final answer share that budget. If `max` leaves no room
+for an answer on a busy image, try `low` or `high`, or use your own key
+with a larger token budget.
 
 This version (v2) adds `on_selected_model_discontinuation`. OpenRouter retires
 models over time. From this version on, a retired model stays a valid
@@ -459,6 +479,23 @@ By default the block uses the Roboflow-managed OpenRouter key and bills
 your Roboflow credits. Paste your own `sk-or-...` key to call OpenRouter
 directly.
 """
+
+
+def _validate_model_settings(
+    model: str, *, reasoning_effort: str, temperature: Optional[Union[float, str]]
+) -> None:
+    validate_reasoning_level(
+        model=model,
+        level=reasoning_effort,
+        levels_by_model=MODEL_REASONING_LEVELS,
+    )
+
+    # Selector-fed models are checked again once the model is known at runtime.
+    variant = MODEL_VARIANTS.get(model)
+    if variant and not variant["supports_temperature"] and temperature is not None:
+        raise ValueError(
+            f"{model} does not support temperature on OpenRouter. Leave it unset."
+        )
 
 
 class BlockManifest(OpenRouterBlockManifestMixin):
@@ -475,6 +512,8 @@ class BlockManifest(OpenRouterBlockManifestMixin):
                 "VLM",
                 "Mistral",
                 "Mistral Large",
+                "Mistral 5 Nano",
+                "Mistral 5 Flash",
                 "Mistral AI",
                 "OpenRouter",
             ],
@@ -493,7 +532,7 @@ class BlockManifest(OpenRouterBlockManifestMixin):
     model_version: Union[Selector(kind=[STRING_KIND]), ModelVersion] = Field(
         default=DEFAULT_MODEL_VERSION,
         description=f"Mistral AI model to run. {MODEL_FIELD_DISCONTINUATION_NOTE}",
-        examples=[DEFAULT_MODEL_VERSION],
+        examples=[DEFAULT_MODEL_VERSION, "Mistral 5 Nano", "Mistral 5 Flash"],
         json_schema_extra={
             "values_metadata": MODEL_VERSION_METADATA,
         },
@@ -568,9 +607,9 @@ class BlockManifest(OpenRouterBlockManifestMixin):
     reasoning_effort: ReasoningEffort = Field(
         default=DEFAULT_REASONING_EFFORT,
         description=(
-            "Reasoning effort: low (default), medium, or high. "
-            "Legacy none is accepted and sent as low because Mistral "
-            "no longer supports disabling reasoning."
+            "All models support low (default) and high. Mistral 5 Nano and Flash "
+            "also support max. Mistral Large 4 also accepts medium and the "
+            "legacy none alias for low."
         ),
         json_schema_extra={"values_metadata": REASONING_EFFORT_METADATA},
     )
@@ -588,8 +627,8 @@ class BlockManifest(OpenRouterBlockManifestMixin):
     temperature: Optional[Union[float, Selector(kind=[FLOAT_KIND])]] = Field(
         default=None,
         description=(
-            "Sampling temperature. Left unset by default so the provider "
-            "default applies. Range 0.0-2.0."
+            "Sampling temperature for Mistral Large 4, from 0.0 to 2.0. "
+            "Leave unset for the provider default or when using Mistral 5."
         ),
     )
     api_key: Union[
@@ -622,10 +661,10 @@ class BlockManifest(OpenRouterBlockManifestMixin):
             classes=self.classes,
             output_structure=self.output_structure,
         )
-        validate_reasoning_level(
-            model=effective_model,
-            level=effective_parameters["reasoning_effort"],
-            levels_by_model=MODEL_REASONING_LEVELS,
+        _validate_model_settings(
+            effective_model,
+            reasoning_effort=effective_parameters["reasoning_effort"],
+            temperature=self.temperature,
         )
         return self
 
@@ -787,10 +826,8 @@ class MistralVlmBlockV2(OpenRouterWorkflowBlockBase):
                 f"Unknown Mistral AI model '{model_version}'. "
                 f"Pick one of: {list(MODEL_VARIANTS)}"
             )
-        validate_reasoning_level(
-            model=model_version,
-            level=reasoning_effort,
-            levels_by_model=MODEL_REASONING_LEVELS,
+        _validate_model_settings(
+            model_version, reasoning_effort=reasoning_effort, temperature=temperature
         )
 
         prompts = build_mistral_openrouter_prompts(

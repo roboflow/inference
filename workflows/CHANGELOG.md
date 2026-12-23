@@ -16,6 +16,10 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Added
+
+- Add Mistral 5 Nano and Mistral 5 Flash to `roboflow_core/mistral_vlm@v2` via OpenRouter with `low`, `high` and `max` reasoning effort. Mistral Large 4 remains the default.
+
 ## `0.8.2`
 
 Bundled execution engine: `1.21.0`.
