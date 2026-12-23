@@ -724,6 +724,8 @@ def correct_detections(
     perspective_transformer: np.array,
     transformed_rect_width: float,
     transformed_rect_height: float,
+    *,
+    image: Optional[WorkflowImageData] = None,
 ) -> sv.Detections:
     """Warp detections into the destination perspective frame.
 
@@ -732,6 +734,7 @@ def correct_detections(
         perspective_transformer: Source-to-destination homography.
         transformed_rect_width: Destination width in pixels.
         transformed_rect_height: Destination height in pixels.
+        image: Source image for oriented predictions supplied in local pixels.
 
     Returns:
         Warped predictions; native outputs retain policy and destination dimensions.
@@ -746,7 +749,11 @@ def correct_detections(
             int(round(transformed_rect_width)),
         ]
         set_native_projection(
-            detections.metadata, source_metadata, perspective_transformer, dimensions
+            detections.metadata,
+            source_metadata,
+            perspective_transformer,
+            dimensions,
+            image=image,
         )
         detections.data["image_dimensions"] = np.tile(dimensions, (len(detections), 1))
         if not len(detections):
@@ -945,6 +952,7 @@ class PerspectiveCorrectionBlockV1(WorkflowBlock):
 
             corrected_detections = correct_detections(
                 detections=detections,
+                image=image,
                 perspective_transformer=perspective_transformer,
                 transformed_rect_width=width + int(round(extended_width)),
                 transformed_rect_height=height + int(round(extended_height)),

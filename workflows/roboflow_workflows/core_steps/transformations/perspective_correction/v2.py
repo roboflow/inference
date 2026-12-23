@@ -54,6 +54,8 @@ def correct_detections(
     perspective_transformer: np.array,
     transformed_rect_width: float,
     transformed_rect_height: float,
+    *,
+    image: Optional[WorkflowImageData] = None,
 ) -> sv.Detections:
     """Transform each detection into the destination coordinate space.
 
@@ -62,6 +64,7 @@ def correct_detections(
         perspective_transformer (np.ndarray): Homography from source to destination.
         transformed_rect_width (float): Width of the destination canvas.
         transformed_rect_height (float): Height of the destination canvas.
+        image: Source image for oriented predictions supplied in local pixels.
 
     Returns:
         sv.Detections: Transformed detections in their original row order.
@@ -72,6 +75,7 @@ def correct_detections(
             perspective_transformer,
             transformed_rect_width,
             transformed_rect_height,
+            image=image,
         )
 
     resolution_wh = (
@@ -265,6 +269,7 @@ class PerspectiveCorrectionBlockV2(PerspectiveCorrectionBlockV1):
 
             corrected_detections = correct_detections(
                 detections=detections,
+                image=image,
                 perspective_transformer=perspective_transformer,
                 transformed_rect_width=width + int(round(extended_width)),
                 transformed_rect_height=height + int(round(extended_height)),

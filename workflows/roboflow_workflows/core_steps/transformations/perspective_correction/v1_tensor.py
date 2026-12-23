@@ -1132,6 +1132,7 @@ def _correct_native_detections(
             detections.image_metadata,
             perspective_transformer,
             dimensions,
+            image=image,
         )
     elif corrected.image_metadata is not None:
         corrected.image_metadata[IMAGE_DIMENSIONS_KEY] = dimensions

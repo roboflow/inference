@@ -533,8 +533,21 @@ def _source_projection(metadata):
     )
 
 
+def _original_image(source: dict):
+    if PERSPECTIVE_TRANSFORM_KEY in source:
+        return source.get("original_image")
+
+    height, width = source.get(ROOT_PARENT_DIMENSIONS_KEY, source["image_dimensions"])
+    return {"height": int(height), "width": int(width)}
+
+
 def set_native_projection(
-    metadata: dict, source: dict, transform: np.ndarray, dimensions: list[int]
+    metadata: dict,
+    source: dict,
+    transform: np.ndarray,
+    dimensions: list[int],
+    *,
+    image: WorkflowImageData | None = None,
 ) -> None:
     """Start a warped canvas, preserving the mapping to the original pixels.
 
@@ -543,7 +556,21 @@ def set_native_projection(
         source: Prediction header before the warp.
         transform: Homography from current to destination pixels.
         dimensions: Destination height and width, in that order.
+        image: Source of the mapping for predictions supplied in local pixels.
     """
+    if (
+        image is not None
+        and PERSPECTIVE_TRANSFORM_KEY not in source
+        and ROOT_PARENT_COORDINATES_KEY not in source
+    ):
+        # An uploaded prediction can describe only the pixels of the supplied image.
+        source = dict(source)
+        copy_native_source_projection(source, image)
+        if PERSPECTIVE_TRANSFORM_KEY not in source:
+            root = image.workflow_root_ancestor_metadata.origin_coordinates
+            source[ROOT_PARENT_COORDINATES_KEY] = [root.left_top_x, root.left_top_y]
+            source[ROOT_PARENT_DIMENSIONS_KEY] = [root.origin_height, root.origin_width]
+
     metadata["image_dimensions"] = dimensions
     metadata[ROOT_PARENT_DIMENSIONS_KEY] = dimensions
     metadata[ROOT_PARENT_COORDINATES_KEY] = [0, 0]
@@ -552,15 +579,9 @@ def set_native_projection(
         metadata[PERSPECTIVE_TRANSFORM_KEY] = None
         metadata[UNPROJECTABLE_FRAME_ID_KEY] = str(uuid4())
         return
-    if "original_image" in source:
-        metadata["original_image"] = source["original_image"]
-    elif PERSPECTIVE_TRANSFORM_KEY not in source:
-        height, width = (
-            source[ROOT_PARENT_DIMENSIONS_KEY]
-            if ROOT_PARENT_DIMENSIONS_KEY in source
-            else source["image_dimensions"]
-        )
-        metadata["original_image"] = {"height": int(height), "width": int(width)}
+    original = _original_image(source)
+    if original is not None:
+        metadata["original_image"] = original
     metadata[PERSPECTIVE_TRANSFORM_KEY] = compose_perspective_transform(
         transform, previous=previous
     )
@@ -569,19 +590,19 @@ def set_native_projection(
 def _combined_native_header(first: dict, second: dict, *, class_heading: dict) -> dict:
     """Keep the first input's lineage and reconcile the shared source dimensions."""
     header = {**first, "class_heading": class_heading}
-    original = second.get("original_image")
-    if original is None:
-        return header
-
-    if "original_image" in first and first["original_image"] != original:
+    left, right = _original_image(first), _original_image(second)
+    if left and right and left != right:
         raise RuntimeInputError(
             public_message="Both sets of oriented detections must have the same original image dimensions.",
             context="workflow_execution | native_obb",
         )
 
-    header["original_image"] = original
-    # An implicit crop offset must survive JSON replay alongside original_image.
-    header.setdefault(PERSPECTIVE_TRANSFORM_KEY, second[PERSPECTIVE_TRANSFORM_KEY])
+    # A crop can carry its offset implicitly while a replay carries the same
+    # mapping explicitly. Keep the explicit mapping for JSON in either order.
+    if PERSPECTIVE_TRANSFORM_KEY in second:
+        header.setdefault(PERSPECTIVE_TRANSFORM_KEY, second[PERSPECTIVE_TRANSFORM_KEY])
+    if header.get(PERSPECTIVE_TRANSFORM_KEY) is not None and (left or right):
+        header["original_image"] = left or right
     return header
 
 
@@ -633,7 +654,12 @@ def merge_native_semantics(first, second):
                 "The original image coordinates are unavailable for one or both inputs.",
                 context="workflow_execution | native_obb",
             )
-    elif not np.allclose(a, b, rtol=1e-9, atol=1e-12):
+    # A tie in the largest coefficient can make equivalent normalized
+    # homographies differ by a global sign after floating-point rounding.
+    elif not (
+        np.allclose(a, b, rtol=1e-9, atol=1e-12)
+        or np.allclose(a, np.negative(b), rtol=1e-9, atol=1e-12)
+    ):
         raise RuntimeInputError(
             public_message="Both sets of oriented detections must use the same image coordinate system.",
             context="workflow_execution | native_obb",
