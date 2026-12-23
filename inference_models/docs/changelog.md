@@ -42,6 +42,10 @@
 - `AutoModel` no longer selects ONNX packages with opset 23 on onnxruntime 1.22.
   That version supports opsets up to 22 and refuses to load them.
 
+- A SAM 3 load that fails after its tracker was built no longer leaves CUDA bf16
+  autocast on in the thread that ran it. Before, other models that later ran on
+  that thread could run in bf16.
+
 ## `0.45.0`
 
 ### Added
