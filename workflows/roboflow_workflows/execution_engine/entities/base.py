@@ -437,7 +437,10 @@ class WorkflowImageData:
         # Reading the lazy root property here would pin ordinary segmentation
         # masks to the pre-resize canvas. Only projected detections need that size.
         dimensions = origin_image_data._projection_root_dimensions
-        if projection is not None and dimensions is None:
+        if "projection_root_dimensions" in kwargs:
+            # A replay can supply a mapping without knowing the original size.
+            dimensions = kwargs["projection_root_dimensions"]
+        elif projection is not None and origin_image_data.perspective_transform is None:
             root = workflow_root_ancestor_metadata.origin_coordinates
             dimensions = (
                 (root.origin_height, root.origin_width)
@@ -454,9 +457,7 @@ class WorkflowImageData:
             tensor_image=tensor_image,
             video_metadata=video_metadata,
             perspective_transform=projection,
-            projection_root_dimensions=kwargs.get(
-                "projection_root_dimensions", dimensions
-            ),
+            projection_root_dimensions=dimensions,
             projected_crop=(
                 origin_image_data._projected_crop
                 if "perspective_transform" not in kwargs

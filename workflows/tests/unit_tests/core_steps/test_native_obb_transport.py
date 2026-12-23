@@ -913,6 +913,48 @@ def test_compiled_native_perspective_roundtrip_preserves_ordered_subpixel_quad(e
 
 
 @pytest.mark.parametrize("tensor", [False, True])
+def test_warp_preserves_unknown_original_size_for_replayed_projection(tensor):
+    from roboflow_workflows.core_steps.common.utils import (
+        attach_parents_coordinates_to_sv_detections,
+    )
+    from roboflow_workflows.core_steps.transformations.perspective_correction import (
+        v1,
+        v1_tensor,
+    )
+    from roboflow_workflows.execution_engine.entities.base import (
+        ImageParentMetadata,
+        WorkflowImageData,
+    )
+
+    payload = response()
+    payload["perspective_transform"] = [0.5, 0, -0.25, 0, 0.5, -0.25, 0, 0, 1]
+    predictions = native_obb_from_inference(payload)
+    image = WorkflowImageData(
+        parent_metadata=ImageParentMetadata("pixels"),
+        numpy_image=np.zeros((79, 101, 3), dtype=np.uint8),
+    )
+    module = v1_tensor if tensor else v1
+    [result] = module.PerspectiveCorrectionBlockV1().run(
+        images=[image],
+        predictions=[native_obb_to_tensor(predictions) if tensor else predictions],
+        perspective_polygons=[[0, 0], [100, 0], [100, 78], [0, 78]],
+        transformed_rect_width=101,
+        transformed_rect_height=79,
+        extend_perspective_polygon_by_detections_anchor="",
+        warp_image=True,
+    )
+    detected = attach_parents_coordinates_to_sv_detections(
+        native_obb_from_inference(response()), result["warped_image"]
+    )
+    for value in (result["corrected_coordinates"], detected):
+        envelope = serialise_native_obb(value)
+        assert "original_image" not in envelope
+        assert envelope["perspective_transform"] == pytest.approx(
+            payload["perspective_transform"]
+        )
+
+
+@pytest.mark.parametrize("tensor", [False, True])
 @pytest.mark.parametrize("mapped", [False, True])
 def test_dynamic_crop_replays_uploaded_projection(tensor, mapped):
     from roboflow_workflows.core_steps.transformations.dynamic_crop import v1, v1_tensor

@@ -77,8 +77,14 @@ def test_native_obb_blocks_are_available_in_both_execution_modes(monkeypatch, mo
     assert "example_disabled" in disabled
     monkeypatch.setattr(loader, "WORKFLOW_DISABLED_BLOCK_PATTERNS", disabled)
     available = loader.load_blocks()
-    assert RoboflowOrientedObjectDetectionModelBlockV1 in available
-    assert NativeOBBVisualizationBlockV1 in available
+    for block, section in (
+        (RoboflowOrientedObjectDetectionModelBlockV1, "model"),
+        (NativeOBBVisualizationBlockV1, "visualization"),
+    ):
+        assert block in available
+        schema = block.get_manifest().model_json_schema()
+        assert schema["ui_manifest"]["section"] == section
+        assert "obb" in schema["search_keywords"]
 
 
 def test_offline_modal_execution_is_refused(monkeypatch):

@@ -293,8 +293,8 @@ def build_auto_rotate_matrix(
     """
     Build the canvas-expanding rotation matrix used to deskew an image.
 
-    This mirrors `apply_rotate_image` in
-    `inference/core/workflows/core_steps/classical_cv/image_preprocessing/v1.py`
+    This mirrors `_rotation_transform` in
+    `roboflow_workflows/core_steps/classical_cv/image_preprocessing/v1.py`
     EXACTLY (same center computed via integer `//` division, same
     `cv2.getRotationMatrix2D` call, same canvas-expansion math using `int()`
     truncation). This function is the single source of truth for that math:

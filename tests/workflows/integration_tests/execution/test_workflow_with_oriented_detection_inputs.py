@@ -142,10 +142,10 @@ def test_native_obb_requires_a_compatible_consumer(source, consumer, blocked):
         engine.close()
 
 
-@pytest.mark.parametrize("kinds", [["dictionary"], ["dictionary", "string"]])
-def test_dictionary_input_can_read_the_task_type_of_a_serialized_response(
-    monkeypatch, kinds
-):
+@pytest.mark.parametrize(
+    "kinds", [["dictionary"], ["dictionary", "string"], ["object_detection_prediction"]]
+)
+def test_serialized_response_on_a_non_batch_workflow_parameter(monkeypatch, kinds):
     from roboflow_workflows.execution_engine.v1.dynamic_blocks import block_assembler
 
     monkeypatch.setattr(
@@ -192,8 +192,14 @@ def test_dictionary_input_can_read_the_task_type_of_a_serialized_response(
             "class_heading": {"plane": True},
             "predictions": [],
         }
-        assert engine.run(runtime_parameters={"response": payload}) == [
-            {"task": payload["task_type"]}
-        ]
+        if "dictionary" in kinds:
+            assert engine.run(runtime_parameters={"response": payload}) == [
+                {"task": payload["task_type"]}
+            ]
+        else:
+            with pytest.raises(
+                RuntimeInputError, match="does not support native oriented"
+            ):
+                engine.run(runtime_parameters={"response": payload})
     finally:
         engine.close()
