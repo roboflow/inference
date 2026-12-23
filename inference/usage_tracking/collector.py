@@ -100,7 +100,11 @@ from .plan_details import PlanDetails
 from .redis_queue import RedisQueue
 from .sqlite_queue import SQLiteQueue
 from .stream_session import stream_session_id as stream_session_id_var
-from .utils import collect_func_params, ssl_verify_for_endpoint
+from .utils import (
+    collect_func_params,
+    internal_service_secret_headers,
+    ssl_verify_for_endpoint,
+)
 
 T = TypeVar("T")
 P = ParamSpec("P")
@@ -802,6 +806,9 @@ class UsageCollector:
         if OFFLINE_MODE:
             return
         ssl_verify = ssl_verify_for_endpoint(self._settings.api_usage_endpoint_url)
+        secret_headers = internal_service_secret_headers(
+            self._settings.api_usage_endpoint_url
+        )
 
         hashes_to_api_keys = dict(a[::-1] for a in self._hashed_api_keys.items())
 
@@ -827,7 +834,9 @@ class UsageCollector:
                 api_usage_endpoint_url=self._settings.api_usage_endpoint_url,
                 hashes_to_api_keys=hashes_to_api_keys,
                 ssl_verify=ssl_verify,
-                extra_headers=build_roboflow_api_headers(),
+                extra_headers=build_roboflow_api_headers(
+                    explicit_headers=secret_headers
+                ),
             )
             if api_keys_hashes_failed:
                 logger.debug(
@@ -838,6 +847,10 @@ class UsageCollector:
                 if api_key_hash not in api_keys_hashes_failed:
                     del payload[api_key_hash]
             if payload:
+                # Rows queued by earlier versions can hold the API key.
+                for resource_payloads in payload.values():
+                    for resource_payload in resource_payloads.values():
+                        resource_payload.pop("api_key", None)
                 logger.debug("Enqueuing back unsent payload")
                 self._enqueue_payload(payload=payload)
 

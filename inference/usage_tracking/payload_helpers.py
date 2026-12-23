@@ -29,6 +29,8 @@ else:
     )
 os.environ[_OFFLINE_MODE_PROCESS_LATCH_ENV] = str(OFFLINE_MODE)
 
+INTERNAL_SERVICE_SECRET_HEADER = "X-Roboflow-Internal-Service-Secret"
+
 
 ResourceID = str
 Usage = Union[DefaultDict[str, Any], Dict[str, Any]]
@@ -212,6 +214,16 @@ def zip_usage_payloads(usage_payloads: List[APIKeyUsage]) -> List[APIKeyUsage]:
     return zipped_payloads
 
 
+def _outbound_row(row: Usage, api_key: APIKey) -> Dict[str, Any]:
+    """Return a copy of a usage row to post, with the API key instead of its hash."""
+    outbound_row = {key: value for key, value in row.items() if key != "api_key_hash"}
+    stream_session_id = outbound_row.pop("stream_session_id", None)
+    if stream_session_id:
+        outbound_row["exec_session_id"] = stream_session_id
+    outbound_row["api_key"] = api_key
+    return outbound_row
+
+
 def send_usage_payload(
     payload: UsagePayload,
     api_usage_endpoint_url: str,
@@ -219,6 +231,14 @@ def send_usage_payload(
     ssl_verify: bool = False,
     extra_headers: Optional[Dict[str, str]] = None,
 ) -> Set[APIKeyHash]:
+    """Post usage rows, one request per API key.
+
+    As in the API key checks of ``roboflow_api.py``, redirects are not followed
+    when the internal service secret header is sent.
+
+    ``payload`` is left untouched: callers queue rows that were not accepted, and
+    the API key must not be written to that queue.
+    """
     if OFFLINE_MODE:
         # Report every hash as failed so callers that delete on "no failures"
         # (including the Redis usage offloader) retain the payload instead of
@@ -234,17 +254,12 @@ def send_usage_payload(
         if not api_key:
             api_keys_hashes_failed.add(api_key_hash)
             continue
-        complete_workflow_payloads = [
-            w for w in workflow_payloads.values() if "processed_frames" in w
-        ]
         try:
-            for workflow_payload in complete_workflow_payloads:
-                if "api_key_hash" in workflow_payload:
-                    del workflow_payload["api_key_hash"]
-                stream_session_id = workflow_payload.pop("stream_session_id", None)
-                if stream_session_id:
-                    workflow_payload["exec_session_id"] = stream_session_id
-                workflow_payload["api_key"] = api_key
+            complete_workflow_payloads = [
+                _outbound_row(w, api_key=api_key)
+                for w in workflow_payloads.values()
+                if "processed_frames" in w
+            ]
             if not extra_headers:
                 extra_headers = {}
             response = requests.post(
@@ -253,6 +268,7 @@ def send_usage_payload(
                 verify=ssl_verify,
                 headers={"Authorization": f"Bearer {api_key}", **extra_headers},
                 timeout=1,
+                allow_redirects=INTERNAL_SERVICE_SECRET_HEADER not in extra_headers,
             )
         except Exception:
             api_keys_hashes_failed.add(api_key_hash)

@@ -1191,6 +1191,7 @@ def test_sender_posts_rows_as_legacy(collector, monkeypatch):
             "X-Allow-Chunked": "true",
         },
         "timeout": 1,
+        "allow_redirects": True,
     }
     assert set(post_mock.call_args.kwargs["json"][0]) == {
         "timestamp_start",

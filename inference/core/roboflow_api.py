@@ -2,6 +2,7 @@ import asyncio
 import base64
 import binascii
 import contextvars
+import functools
 import hashlib
 import hmac
 import json
@@ -305,6 +306,14 @@ def wrap_roboflow_api_errors(
                     # service_secret, in the text of these errors.
                     safe_error = RoboflowAPIConnectionError(
                         "Could not build a valid Roboflow API URL. Check API_BASE_URL."
+                    )
+                    record_error(safe_error)
+                    raise safe_error from None
+                except requests.exceptions.InvalidHeader:
+                    # requests puts the header value, which can be the internal
+                    # service secret, in the text of this error.
+                    safe_error = requests.exceptions.InvalidHeader(
+                        "Could not build valid Roboflow API request headers."
                     )
                     record_error(safe_error)
                     raise safe_error from None
@@ -2216,6 +2225,28 @@ def send_inference_results_to_model_monitoring(
     api_key_safe_raise_for_status(response=response)
 
 
+@functools.lru_cache(maxsize=1)
+def sendable_service_secret(raw_secret: str) -> Optional[str]:
+    """Return the secret without surrounding whitespace, or None if not sendable.
+
+    ``requests`` puts a header value it rejects in the text of its error, and
+    ``inference_models`` chains that error, so the value would reach the logs.
+    """
+    secret = raw_secret.strip()
+    if not secret:
+        return None
+    try:
+        requests.utils.check_header_validity((INTERNAL_SERVICE_SECRET_HEADER, secret))
+        secret.encode("latin-1")
+    except (requests.exceptions.InvalidHeader, UnicodeEncodeError):
+        logger.warning(
+            "ROBOFLOW_INTERNAL_SERVICE_SECRET is not a valid header value and is "
+            "left out of usage and model weights requests"
+        )
+        return None
+    return secret
+
+
 def get_extra_weights_provider_headers(
     countinference: Optional[bool] = None,
     service_secret: Optional[str] = None,
@@ -2227,8 +2258,9 @@ def get_extra_weights_provider_headers(
         skip = countinference is False and service_secret_is_valid(service_secret)
         if not skip:
             headers[ENFORCE_CREDITS_VERIFICATION_HEADER] = "true"
-    if ROBOFLOW_INTERNAL_SERVICE_SECRET:
-        headers["X-Roboflow-Internal-Service-Secret"] = ROBOFLOW_INTERNAL_SERVICE_SECRET
+    internal_secret = sendable_service_secret(ROBOFLOW_INTERNAL_SERVICE_SECRET or "")
+    if internal_secret:
+        headers[INTERNAL_SERVICE_SECRET_HEADER] = internal_secret
     return build_roboflow_api_headers(explicit_headers=headers)
 
 

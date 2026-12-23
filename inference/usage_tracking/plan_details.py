@@ -10,7 +10,10 @@ from inference.core.env import MODEL_CACHE_DIR, OFFLINE_MODE
 from inference.core.logger import logger
 from inference.core.utils.sqlite_wrapper import SQLiteWrapper
 from inference.usage_tracking.payload_helpers import APIKey, APIKeyHash, sha256_hash
-from inference.usage_tracking.utils import ssl_verify_for_endpoint
+from inference.usage_tracking.utils import (
+    internal_service_secret_headers,
+    ssl_verify_for_endpoint,
+)
 
 
 class WebRTCPlan(BaseModel):
@@ -139,11 +142,15 @@ class PlanDetails(SQLiteWrapper):
         try:
             if OFFLINE_MODE:
                 raise ConnectionError("OFFLINE_MODE is enabled")
+            secret_headers = internal_service_secret_headers(
+                self._api_plan_endpoint_url
+            )
             response = requests.get(
                 self._api_plan_endpoint_url,
                 verify=ssl_verify,
-                headers={"Authorization": f"Bearer {api_key}"},
+                headers={"Authorization": f"Bearer {api_key}", **secret_headers},
                 timeout=1,
+                allow_redirects=not secret_headers,
             )
             if response.status_code != 200:
                 logger.debug(
@@ -180,10 +187,11 @@ class PlanDetails(SQLiteWrapper):
         except requests.exceptions.JSONDecodeError:
             logger.debug("Could not parse api key plan '%s'", response.content)
         except Exception as exc:
+            # The text of a rejected header error holds the header value.
             logger.debug(
                 "Could not obtain api key plan from %s - %s",
                 self._api_plan_endpoint_url,
-                exc,
+                type(exc).__name__,
             )
 
         api_key_hash = api_key_plan[self._api_key_hash_col_name]
