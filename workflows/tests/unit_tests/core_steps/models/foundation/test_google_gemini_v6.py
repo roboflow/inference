@@ -9,7 +9,7 @@ the block from Gemini's native ``yxyx_0_1000`` boxes.
 import base64
 import json
 from typing import List, Optional
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 import cv2
 import numpy as np
@@ -39,6 +39,7 @@ from roboflow_workflows.core_steps.models.foundation.google_gemini.v6 import (
     SEGMENTATION_MODEL_IDS,
     BlockManifest,
     GoogleGeminiBlockV6,
+    execute_gemini_request,
     prepare_generation_config,
     prepare_instance_segmentation_prompt,
     prepare_object_detection_prompt,
@@ -1346,3 +1347,37 @@ def test_keypoint_workflow_feeds_a_keypoint_consumer() -> None:
         EXPECTED_KEYPOINTS
     ]
     assert result[0]["visualization"]["type"] == "base64"
+
+
+@patch("roboflow_workflows.core_steps.models.foundation.google_gemini.v6.requests.post")
+def test_own_key_request_calls_the_google_api_with_the_key_in_a_header(
+    mock_post: Mock,
+) -> None:
+    # given
+    prompt = {"contents": {"parts": [{"text": "test"}]}}
+    mock_post.return_value = Mock(status_code=200)
+    mock_post.return_value.json.return_value = {
+        "candidates": [
+            {"content": {"parts": [{"text": "ok"}]}, "finishReason": "STOP"}
+        ],
+        "usageMetadata": {"promptTokenCount": 11, "candidatesTokenCount": 7},
+    }
+
+    # when
+    result = execute_gemini_request(
+        roboflow_api_key=None,
+        platform_client=MagicMock(),
+        google_api_key="google-key",
+        prompt=prompt,
+        model_version="gemini-2.5-pro",
+    )
+
+    # then
+    assert result == ("ok", 11, 7)
+    mock_post.assert_called_once_with(
+        "https://generativelanguage.googleapis.com/v1beta/models/"
+        "gemini-2.5-pro:generateContent",
+        headers={"Content-Type": "application/json", "x-goog-api-key": "google-key"},
+        json=prompt,
+        timeout=300,
+    )
