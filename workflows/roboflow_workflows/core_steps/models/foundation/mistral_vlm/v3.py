@@ -149,13 +149,11 @@ MODEL_PROVIDER_NAME = "OpenRouter"
 #   4. If the successor rejects a setting the retired model accepted, add
 #      `adapt_parameters`. The function receives `task_type` and `reasoning_effort`.
 #      It may change `reasoning_effort`. A task can only be refused: raise
-#      ModelDiscontinuationError; a changed `task_type` is ignored. The test
-#      suite tells you when this is needed.
+#      ModelDiscontinuationError. A changed `task_type` is ignored.
 #   5. Every entry must point at a served model. If an older entry points at the
 #      model you are retiring now, repoint it and re-check its `adapt_parameters`.
 #   6. If the retired model is a default (`default=`, default-model constants),
 #      move the default to a served model in the same commit.
-#   7. Run tests/unit_tests/core_steps/models/foundation/test_mistral_vlm_v3.py.
 # Do not add models retired before this block version existed.
 DISCONTINUED_MODEL_TRANSITIONS: Dict[str, ModelTransition] = {}
 

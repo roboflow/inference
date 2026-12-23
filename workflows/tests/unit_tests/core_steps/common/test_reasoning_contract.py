@@ -24,9 +24,6 @@ from roboflow_workflows.core_steps.models.foundation.mistral_vlm import (
 from roboflow_workflows.core_steps.models.foundation.mistral_vlm import (
     v2 as mistral_vlm_v2,
 )
-from roboflow_workflows.core_steps.models.foundation.mistral_vlm import (
-    v3 as mistral_vlm_v3,
-)
 from roboflow_workflows.core_steps.models.foundation.openai import v6 as openai_v6
 from roboflow_workflows.core_steps.models.foundation.openai import v8 as openai_v8
 from roboflow_workflows.core_steps.models.foundation.openai import v9 as openai_v9
@@ -190,12 +187,6 @@ BLOCK_CONTRACTS = {
         mistral_vlm_v2.REASONING_EFFORT_OPTIONS,
         mistral_vlm_v2.MODEL_VERSION_METADATA,
         mistral_vlm_v2.DEFAULT_REASONING_EFFORT,
-    ),
-    "mistral_vlm@v3": (
-        mistral_vlm_v3.MODEL_REASONING_LEVELS,
-        mistral_vlm_v3.REASONING_EFFORT_OPTIONS,
-        mistral_vlm_v3.MODEL_VERSION_METADATA,
-        None,
     ),
 }
 
