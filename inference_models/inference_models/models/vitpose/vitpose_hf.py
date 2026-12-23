@@ -8,6 +8,9 @@ of the box, while also accepting caller-supplied ``boxes`` overrides or
 operating in detector-less single-person crop mode.
 """
 
+import hashlib
+import os
+from contextlib import nullcontext
 from pathlib import Path
 from threading import Lock
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple, Union
@@ -15,6 +18,7 @@ from typing import Any, Dict, List, Optional, Sequence, Set, Tuple, Union
 import cv2
 import numpy as np
 import torch
+from filelock import FileLock
 from PIL import Image
 from transformers import AutoImageProcessor, VitPoseForPoseEstimation
 
@@ -100,6 +104,29 @@ def _resolve_confidence_threshold(confidence: Optional[Confidence]) -> float:
         return DEFAULT_CONFIDENCE
 
     return float(confidence)
+
+
+def _resolve_download_lock(
+    *,
+    model_name_or_path: str,
+    cache_dir: Optional[Union[str, Path]],
+    local_files_only: bool,
+) -> Any:
+    if local_files_only:
+        return nullcontext()
+
+    base_cache_dir = (
+        Path(cache_dir)
+        if cache_dir is not None
+        else Path(os.getenv("HF_HOME", Path.home() / ".cache" / "huggingface"))
+    )
+    lock_dir = base_cache_dir / ".locks"
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    digest = hashlib.sha256(str(model_name_or_path).encode("utf-8")).hexdigest()[:16]
+    lock_path = lock_dir / f"vitpose-{digest}.lock"
+    download_lock = FileLock(str(lock_path))
+
+    return download_lock
 
 
 def _resolve_person_class_ids(
@@ -412,22 +439,29 @@ class ViTPoseHF(
         if token is not None:
             hf_kwargs["token"] = token
 
-        with torch_default_dtype_lock():
-            pose_model = VitPoseForPoseEstimation.from_pretrained(
+        download_lock = _resolve_download_lock(
+            model_name_or_path=model_name_or_path,
+            cache_dir=cache_dir,
+            local_files_only=local_files_only,
+        )
+
+        with download_lock:
+            with torch_default_dtype_lock():
+                pose_model = VitPoseForPoseEstimation.from_pretrained(
+                    model_name_or_path,
+                    **hf_kwargs,
+                )
+                pose_model = (
+                    pose_model.to(device=device, dtype=dtype)
+                    if dtype is not None
+                    else pose_model.to(device)
+                )
+                pose_model.eval()
+
+            pose_processor = AutoImageProcessor.from_pretrained(
                 model_name_or_path,
                 **hf_kwargs,
             )
-            pose_model = (
-                pose_model.to(device=device, dtype=dtype)
-                if dtype is not None
-                else pose_model.to(device)
-            )
-            pose_model.eval()
-
-        pose_processor = AutoImageProcessor.from_pretrained(
-            model_name_or_path,
-            **hf_kwargs,
-        )
 
         instance = cls(
             pose_model=pose_model,

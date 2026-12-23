@@ -21,6 +21,7 @@ from inference_models.models.vitpose.vitpose_hf import (
     COCO_PERSON_KEYPOINT_NAMES,
     COCO_PERSON_SKELETON,
     ViTPoseHF,
+    _resolve_download_lock,
     _xyxy_to_xywh,
 )
 
@@ -350,3 +351,23 @@ def test_from_pretrained_accepts_detector_dependency_and_rejects_invalid() -> No
                 device=torch.device("cpu"),
                 model_dependencies={"detector": object()},
             )
+
+
+def test_resolve_download_lock_uses_filelock_only_when_online(tmp_path) -> None:
+    from filelock import FileLock
+
+    offline_lock = _resolve_download_lock(
+        model_name_or_path="usyd-community/vitpose-base-simple",
+        cache_dir=tmp_path / "readonly-cache",
+        local_files_only=True,
+    )
+    assert not isinstance(offline_lock, FileLock)
+    assert not (tmp_path / "readonly-cache").exists()
+
+    online_lock = _resolve_download_lock(
+        model_name_or_path="usyd-community/vitpose-base-simple",
+        cache_dir=tmp_path / "writable-cache",
+        local_files_only=False,
+    )
+    assert isinstance(online_lock, FileLock)
+    assert (tmp_path / "writable-cache" / ".locks").is_dir()
