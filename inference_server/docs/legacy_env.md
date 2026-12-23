@@ -577,7 +577,7 @@ No new package reads these. They never get an alias or a default row.
 | `AWS_SECRET_ACCESS_KEY` | `env.py:235` | legacy AWS-era setting |
 | `CACHE_METADATA_LOCK_TIMEOUT` | `env.py:1458` | legacy model cache lock; `inference_models` uses `INFERENCE_MODELS_FILE_LOCK_ACQUIRE_TIMEOUT` with different semantics |
 | `CELERY_LOG_LEVEL` | `env.py:994` | legacy celery; none in the new stack |
-| `CLASSIFICATION_STRETCH_ANTIALIAS` | `env.py:481` | legacy ORT preprocessing; no effect unless `USE_INFERENCE_MODELS=False` and `USE_PYTORCH_FOR_PREPROCESSING=False` |
+| `CLASSIFICATION_STRETCH_ANTIALIAS` | `env.py:481` | legacy ORT preprocessing; no effect unless `USE_INFERENCE_MODELS=False` and `USE_PYTORCH_FOR_PREPROCESSING=False`; `inference_models` has its own `INFERENCE_MODELS_CLASSIFICATION_STRETCH_ANTIALIAS`, also off by default |
 | `CORE_MODEL_BUCKET` | `env.py:932` | legacy AWS-era setting |
 | `DEDICATED_DEPLOYMENT_ID` | `env.py:1334` | legacy dedicated-deployment auth; the new `auth.py` validates keys against `API_BASE_URL` only; `configuration.py` reads it for the `hostname` and `dedicated_deployment_id` of usage rows |
 | `DEDICATED_DEPLOYMENT_WORKSPACE_URL` | `env.py:1230` | legacy dedicated-deployment auth |

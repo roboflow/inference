@@ -12,6 +12,7 @@ from inference_models import (
 )
 from inference_models.configuration import (
     DEFAULT_DEVICE,
+    INFERENCE_MODELS_CLASSIFICATION_STRETCH_ANTIALIAS,
     INFERENCE_MODELS_DINOV3_DEFAULT_CONFIDENCE,
 )
 from inference_models.developer_tools import align_device_with_onnx_session
@@ -107,6 +108,7 @@ class DinoV3ForClassificationOnnx(
         )
         inference_config = parse_inference_config(
             config_path=model_package_content["inference_config.json"],
+            antialias_stretch_shrink=INFERENCE_MODELS_CLASSIFICATION_STRETCH_ANTIALIAS,
             allowed_resize_modes={
                 ResizeMode.STRETCH_TO,
                 ResizeMode.LETTERBOX,
@@ -302,6 +304,7 @@ class DinoV3ForMultiLabelClassificationOnnx(
         )
         inference_config = parse_inference_config(
             config_path=model_package_content["inference_config.json"],
+            antialias_stretch_shrink=INFERENCE_MODELS_CLASSIFICATION_STRETCH_ANTIALIAS,
             allowed_resize_modes={
                 ResizeMode.STRETCH_TO,
                 ResizeMode.LETTERBOX,

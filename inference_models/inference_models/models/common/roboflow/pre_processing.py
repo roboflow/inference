@@ -322,6 +322,7 @@ def pre_process_images_tensor(
         network_input_channels=network_input.input_channels,
         input_color_mode=input_color_mode,
         pre_processing_overrides=pre_processing_overrides,
+        reject_empty_image=network_input.antialias_stretch_shrink,
     )
     target_dimensions = resolve_target_dimensions(
         network_input,
@@ -343,6 +344,14 @@ def pre_process_images_tensor(
     )
 
 
+def _ensure_image_not_empty(width: int, height: int) -> None:
+    if width == 0 or height == 0:
+        raise ModelInputError(
+            message=f"Cannot resize an empty image: got width {width} and height {height}.",
+            help_url="https://inference-models.roboflow.com/errors/input-validation/#modelinputerror",
+        )
+
+
 def apply_pre_processing_to_torch_image(
     image: torch.Tensor,
     image_pre_processing: ImagePreProcessing,
@@ -350,6 +359,7 @@ def apply_pre_processing_to_torch_image(
     pre_processing_overrides: Optional[PreProcessingOverrides] = None,
     *,
     input_color_mode: Optional[ColorMode] = None,
+    reject_empty_image: bool = False,
 ) -> Tuple[torch.Tensor, StaticCropOffset]:
     if input_color_mode is None:
         input_color_mode = ColorMode.RGB
@@ -372,6 +382,8 @@ def apply_pre_processing_to_torch_image(
             image=image,
             config=image_pre_processing.static_crop,
         )
+    if reject_empty_image:
+        _ensure_image_not_empty(width=image.shape[3], height=image.shape[2])
     grayscale_overridden = (
         pre_processing_overrides is not None
         and pre_processing_overrides.disable_grayscale
@@ -511,9 +523,26 @@ def _apply_scaling_factor(
     return scaled_tensor
 
 
+def _should_antialias(
+    network_input: NetworkInputDefinition,
+    source_size: ImageDimensions,
+    target_size: ImageDimensions,
+) -> bool:
+    return network_input.antialias_stretch_shrink and (
+        target_size.width < source_size.width or target_size.height < source_size.height
+    )
+
+
 def _resize_image_tensor(
-    image: torch.Tensor, *, height: int, width: int
+    image: torch.Tensor, *, height: int, width: int, antialias: bool = False
 ) -> torch.Tensor:
+    if antialias:
+        # PIL returns whole pixel values for uint8 images, so round to match it.
+        resized = torch.nn.functional.interpolate(
+            image.float(), size=[height, width], mode="bilinear", antialias=True
+        )
+        return resized.round() if image.dtype == torch.uint8 else resized
+
     if INFERENCE_MODELS_TENSOR_RESIZE_MATCH_OPENCV and image.dtype == torch.uint8:
         image = resize_uint8_tensor_like_opencv(image, height=height, width=width)
         if image.device.type == "cuda":
@@ -542,7 +571,12 @@ def handle_tensor_input_preparation_with_stretch(
         height=image.shape[2], width=image.shape[3]
     )
     image = _resize_image_tensor(
-        image, height=target_size.height, width=target_size.width
+        image,
+        height=target_size.height,
+        width=target_size.width,
+        antialias=_should_antialias(
+            network_input, size_after_pre_processing, target_size
+        ),
     )
     if input_color_mode != network_input.color_mode:
         image = image[:, [2, 1, 0], :, :]
@@ -821,6 +855,7 @@ def pre_process_images_tensor_list(
             target_device=target_device,
             input_color_mode=input_color_mode,
             pre_processing_overrides=pre_processing_overrides,
+            reject_empty_image=network_input.antialias_stretch_shrink,
         )
     )
     return TORCH_LIST_IMAGES_PREPARATION_HANDLERS[network_input.resize_mode](
@@ -842,6 +877,7 @@ def apply_pre_processing_to_list_of_torch_image(
     pre_processing_overrides: Optional[PreProcessingOverrides] = None,
     *,
     input_color_mode: Optional[ColorMode] = None,
+    reject_empty_image: bool = False,
 ) -> Tuple[List[torch.Tensor], List[StaticCropOffset], List[ImageDimensions]]:
     result_images, result_offsets, original_sizes = [], [], []
     for image in images:
@@ -862,6 +898,7 @@ def apply_pre_processing_to_list_of_torch_image(
             network_input_channels=network_input_channels,
             input_color_mode=input_color_mode,
             pre_processing_overrides=pre_processing_overrides,
+            reject_empty_image=reject_empty_image,
         )
         result_images.append(result_image)
         result_offsets.append(result_offset)
@@ -886,7 +923,12 @@ def handle_tensor_list_input_preparation_with_stretch(
         if input_color_mode != network_input.color_mode:
             img = img[:, [2, 1, 0], :, :]
         img = _resize_image_tensor(
-            img, height=target_size.height, width=target_size.width
+            img,
+            height=target_size.height,
+            width=target_size.width,
+            antialias=_should_antialias(
+                network_input, size_after_pre_processing, target_size
+            ),
         )
         if network_input.scaling_factor is not None:
             img = _apply_scaling_factor(
@@ -1078,6 +1120,7 @@ def pre_process_numpy_image(
         network_input_channels=network_input.input_channels,
         input_color_mode=input_color_mode,
         pre_processing_overrides=pre_processing_overrides,
+        reject_empty_image=network_input.antialias_stretch_shrink,
     )
     target_dimensions = resolve_target_dimensions(
         network_input,
@@ -1106,6 +1149,7 @@ def apply_pre_processing_to_numpy_image(
     network_input_channels: int,
     input_color_mode: Optional[ColorMode] = None,
     pre_processing_overrides: Optional[PreProcessingOverrides] = None,
+    reject_empty_image: bool = False,
 ) -> Tuple[np.ndarray, StaticCropOffset]:
     if input_color_mode is None:
         input_color_mode = ColorMode.BGR
@@ -1128,6 +1172,8 @@ def apply_pre_processing_to_numpy_image(
             image=image,
             config=image_pre_processing.static_crop,
         )
+    if reject_empty_image:
+        _ensure_image_not_empty(width=image.shape[1], height=image.shape[0])
     grayscale_overridden = (
         pre_processing_overrides is not None
         and pre_processing_overrides.disable_grayscale
@@ -1221,10 +1267,19 @@ def handle_numpy_input_preparation_with_stretch(
     size_after_pre_processing = ImageDimensions(
         height=image.shape[0], width=image.shape[1]
     )
-    resized_image = cv2.resize(image, (target_size.width, target_size.height))
-    tensor = torch.from_numpy(resized_image).to(device=target_device)
-    tensor = torch.unsqueeze(tensor, 0)
-    tensor = tensor.permute(0, 3, 1, 2)
+    if _should_antialias(network_input, size_after_pre_processing, target_size):
+        tensor = torch.from_numpy(np.ascontiguousarray(image)).to(device=target_device)
+        tensor = _resize_image_tensor(
+            tensor.permute(2, 0, 1).unsqueeze(0),
+            height=target_size.height,
+            width=target_size.width,
+            antialias=True,
+        )
+    else:
+        resized_image = cv2.resize(image, (target_size.width, target_size.height))
+        tensor = torch.from_numpy(resized_image).to(device=target_device)
+        tensor = torch.unsqueeze(tensor, 0)
+        tensor = tensor.permute(0, 3, 1, 2)
     if input_color_mode != network_input.color_mode:
         tensor = tensor[:, [2, 1, 0], :, :]
     if network_input.scaling_factor is not None:
