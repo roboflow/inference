@@ -133,7 +133,7 @@ def test_openai_v2_returns_selector_fed_model_version_verbatim() -> None:
 
 
 # ---------------------------------------------------------------------------
-# v3 — api_key defaults to "rf_key:account", default model is gpt-5
+# v3 — api_key defaults to "rf_key:account", default model is gpt-5.1
 # ---------------------------------------------------------------------------
 
 
@@ -148,7 +148,23 @@ def test_openai_v3_declares_default_model_version() -> None:
     )
 
     assert manifest.discover_dependent_resources() == [
-        third_party_model(provider="openai", model_id="gpt-5"),
+        third_party_model(provider="openai", model_id="gpt-5.1"),
+    ]
+
+
+def test_openai_v3_accepts_gpt_5_1_model_version() -> None:
+    manifest = OpenAIV3Manifest.model_validate(
+        {
+            "type": "roboflow_core/open_ai@v3",
+            "name": "vlm",
+            "images": "$inputs.image",
+            "prompt": "What is in the image?",
+            "model_version": "gpt-5.1",
+        }
+    )
+
+    assert manifest.discover_dependent_resources() == [
+        third_party_model(provider="openai", model_id="gpt-5.1"),
     ]
 
 

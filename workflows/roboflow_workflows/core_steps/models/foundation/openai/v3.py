@@ -188,6 +188,7 @@ class BlockManifest(WorkflowBlockManifest):
             "gpt-5",
             "gpt-5-mini",
             "gpt-5-nano",
+            "gpt-5.1",
             "gpt-5.4",
             "gpt-5.4-mini",
             "gpt-5.4-nano",
@@ -196,9 +197,9 @@ class BlockManifest(WorkflowBlockManifest):
             "o4-mini",
         ],
     ] = Field(
-        default="gpt-5",
+        default="gpt-5.1",
         description="Model to be used",
-        examples=["gpt-5", "$inputs.openai_model"],
+        examples=["gpt-5.1", "$inputs.openai_model"],
     )
     image_detail: Union[
         Selector(kind=[STRING_KIND]), Literal["auto", "high", "low"]
