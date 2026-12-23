@@ -1,7 +1,7 @@
 name: Publish Wheels to PyPi
 on:
   release:
-    types: [created]
+    types: [published]
   workflow_dispatch:
     inputs:
       packages:
