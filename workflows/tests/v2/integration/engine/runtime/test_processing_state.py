@@ -4,9 +4,11 @@ import threading
 from dataclasses import replace
 
 import pytest
-from roboflow_workflows.v2.data.kinds import INTEGER_KIND
+from roboflow_workflows.v2.data.kinds import FLOAT_KIND, INTEGER_KIND
 from roboflow_workflows.v2.engine import (
     Block,
+    BlockParams,
+    Ref,
     Catalogue,
     CompileOptions,
     Output,
@@ -27,6 +29,10 @@ from roboflow_workflows.v2.engine.state import (
     StateOnError,
     StateScopeError,
 )
+from roboflow_workflows.v2.engine.state.codec import processing_storage_key
+
+from tests.v2.support.reactions.feeds import Feed, WAIT
+from tests.v2.support.reactions.machines import Journal, Record, recorder
 
 
 class Counter(Block):
@@ -140,3 +146,79 @@ def test_phase_interval_is_one_ordered_turn_with_other_phases_free(lifetime, exp
             pending = [pipeline.submit({}) for _ in range(2)]
             assert entered.wait(5)
             assert [f.result(timeout=5).outputs.data["n"] for f in pending] == expected
+
+
+def test_missing_record_reinitializes_only_the_lost_source_and_emits_once():
+    counts = []
+
+    class CameraCounter(Counter):
+        type = "test/camera_counter@v1"
+        state_requirements = replace(
+            Counter.state_requirements, partition=StatePartition.SOURCE
+        )
+
+        class Params(BlockParams):
+            tick: Ref(FLOAT_KIND)
+
+        def run(self, tick):
+            if tick == 3:
+                assert self.state.backend.delete(key)
+
+            for source in ("front", "back"):
+                state = self.state.current(source_id=source)
+                state["n"] = state.get("n", 0) + 1
+            counts.append(
+                tuple(
+                    self.state.current(source_id=name)["n"]
+                    for name in ("front", "back")
+                )
+            )
+            return {"out": len(counts)}
+
+    handlers = [
+        {
+            "name": "observe_" + field,
+            "on": "$system.events.processing_state_lost",
+            "execution": {"mode": "sync"},
+            "bindings": {"value": "$event." + field},
+            "workflow": recorder(field),
+        }
+        for field in ("step", "reason", "source_id")
+    ]
+    plan = compile_workflow(
+        {
+            "version": "2.0",
+            "inputs": [],
+            "sources": [{"type": Feed.type, "name": "cam", "feed": "cam"}],
+            "steps": [
+                {
+                    "type": CameraCounter.type,
+                    "name": "count",
+                    "tick": "$sources.cam.value",
+                }
+            ],
+            "handlers": handlers,
+            "outputs": [],
+        },
+        catalogue=Catalogue([CameraCounter, Record], sources=[Feed]),
+        options=CompileOptions(state_storage=StateStorage.PERSISTENT),
+    )
+    service = ManagedState()
+    journal = Journal()
+    key = processing_storage_key(service.namespace, ("count",), ("source", "front"))
+    try:
+        with plan.create_session(
+            {
+                "managed_state": service,
+                "journal": journal,
+                "feeds": {"cam": [1, 2, 3, 4]},
+            }
+        ) as session:
+            run = session.start()
+            assert run.wait(WAIT)
+            assert counts == [(1, 1), (2, 2), (1, 3), (2, 4)]
+            assert journal.values("step") == ["count"]
+            assert journal.values("reason") == ["record_missing"]
+            assert journal.values("source_id") == ["front"]
+    finally:
+        service.close()

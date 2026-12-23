@@ -513,6 +513,19 @@ A machine that loses its record after initialization follows
 `on_state_loss`. A private serialized partition missing on load starts
 fresh. Choose a lifetime longer than the expected processing interval.
 
+If the current state owner previously loaded or saved that partition, the
+next access reports `processing_state_lost` with `reason="record_missing"`.
+Active workflows can subscribe to `$system.events.processing_state_lost`
+and bind `$event.step`, `$event.reason` and `$event.source_id`. Global and
+unnamed partitions have a null source ID. A loss inside a handler is
+recorded in diagnostics only to avoid triggering recursive handlers.
+
+The engine cannot distinguish expiration from deletion or eviction.
+First use, a new owner and explicit discard do not trigger a missing-record
+notification. If the record disappears between load and save, the existing
+compare-and-set conflict check still applies. The engine does not replay
+the block.
+
 ### Restore and recover machine instances
 
 The caller selects a `StateRestorePolicy` when creating the managed-state

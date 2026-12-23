@@ -86,6 +86,8 @@ class _Slot:
     key: Optional[str]
     local: Any = _EMPTY
     fallback: bool = False
+    persisted: bool = False
+    source_id: Optional[str] = None
 
 
 @dataclass(slots=True)
@@ -104,7 +106,7 @@ class ProcessingState:
         *,
         on_storage_failure: StorageFailure = StorageFailure.FAIL,
         prefix: Path = (),
-        diagnostic: Optional[Callable[[Path, str], None]] = None,
+        diagnostic: Optional[Callable[[Path, str, Optional[str]], None]] = None,
     ):
         self.service = managed_state
         self.prefix = tuple(prefix)
@@ -179,7 +181,9 @@ class ProcessingState:
                 if persistent
                 else None
             )
-            slot = slots[partition] = _Slot(key)
+            slot = slots[partition] = _Slot(
+                key, source_id=partition[1] if partition[:1] == ("source",) else None
+            )
 
         return slot
 
@@ -192,7 +196,7 @@ class ProcessingState:
     def _restart(self, path: Path, slot: _Slot, reason: str) -> None:
         slot.fallback = True
         if self.diagnostic is not None:
-            self.diagnostic(path, reason)
+            self.diagnostic(path, reason, slot.source_id)
 
     def discard(self, step_path: Path) -> None:
         """Forget all partitions touched by a step, including persistent records."""
@@ -292,7 +296,7 @@ class _Call:
                 rep = requirements.representation(self.selected.state_storage)
                 self.requests[partition] = self._load(slot, rep)
             except BaseException:
-                if not slot.fallback:
+                if not slot.fallback and not slot.persisted:
                     self.owner._forget(self.path, partition, slot)
                 raise
 
@@ -308,6 +312,13 @@ class _Call:
                 self.owner._restart(self.path, slot, "read_failed")
             else:
                 if raw is None:
+                    if slot.persisted:
+                        slot.persisted = False
+                        if self.owner.diagnostic is not None:
+                            self.owner.diagnostic(
+                                self.path, "record_missing", slot.source_id
+                            )
+
                     return _Borrow(slot, rep.factory(), None)
                 record = decode_value(raw)
                 if (
@@ -319,7 +330,10 @@ class _Call:
                     raise StateRestoreError(
                         "Invalid processing state record or incompatible schema version"
                     )
-                return _Borrow(slot, rep.deserialize(record["value"]), raw)
+                value = rep.deserialize(record["value"])
+                slot.persisted = True
+
+                return _Borrow(slot, value, raw)
 
         if slot.local is _EMPTY:
             if slot.fallback:
@@ -362,7 +376,7 @@ class _Call:
                 if not slot.fallback:
                     self.owner._forget(self.path, partition, slot)
                 _close(request.value)
-                self._notify_discard()
+                self._notify_discard(slot)
             return
         try:
             if failed and not discard:
@@ -387,12 +401,13 @@ class _Call:
                 return
             if not applied:
                 raise StateBackendError("Concurrent processing state update")
+            slot.persisted = not discard
             if discard:
                 self.owner._forget(self.path, partition, slot)
-                self._notify_discard()
+                self._notify_discard(slot)
         finally:
             _close(request.value)
 
-    def _notify_discard(self) -> None:
+    def _notify_discard(self, slot) -> None:
         if self.owner.diagnostic is not None:
-            self.owner.diagnostic(self.path, "call_failed")
+            self.owner.diagnostic(self.path, "call_failed", slot.source_id)

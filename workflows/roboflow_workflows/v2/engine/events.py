@@ -359,8 +359,8 @@ class AlignmentLifecycle:
 
 
 PROCESSING_EVENT = Event(
-    fields={"step": STRING_KIND, "reason": STRING_KIND},
-    description="A step lost private state after a failed call or backend fallback.",
+    fields={"step": STRING_KIND, "reason": STRING_KIND, "source_id": WILDCARD_KIND},
+    description="A step lost private state after a failed call, backend fallback or missing record.",
 )
 
 
@@ -370,10 +370,15 @@ class ProcessingLifecycle:
 
     step: str
     reason: str
+    source_id: Optional[str] = None
 
     def payload(self) -> Dict[str, Any]:
-        """Return the affected step and reason code."""
-        return {"step": self.step, "reason": self.reason}
+        """Return the step, loss reason and source ID when known.
+
+        Returns:
+            Event fields without the storage key or state contents.
+        """
+        return {"step": self.step, "reason": self.reason, "source_id": self.source_id}
 
 
 MACHINE_EVENTS = MappingProxyType(

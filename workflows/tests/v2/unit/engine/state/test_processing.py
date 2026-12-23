@@ -241,7 +241,7 @@ def test_restart_local_is_opt_in_diagnostic_and_sticky(operation, monkeypatch):
     owner = ProcessingState(
         state,
         on_storage_failure=StorageFailure.RESTART_LOCAL,
-        diagnostic=lambda path, reason: events.append((path, reason)),
+        diagnostic=lambda *event: events.append(event),
     )
     with _call(owner, step, _context()):
         state.current().append(1)
@@ -253,7 +253,7 @@ def test_restart_local_is_opt_in_diagnostic_and_sticky(operation, monkeypatch):
         assert state.current()[-1] == 2
     assert state.backend.get(owner.storage_key(("count",), index=())) is None
     assert events == [
-        (("count",), "read_failed" if operation == "get" else "write_failed")
+        (("count",), "read_failed" if operation == "get" else "write_failed", None)
     ]
 
 
@@ -275,6 +275,32 @@ def test_global_partition_failure_reports_loss_without_credential_values(rep):
     with _call(owner, step, context) as call:
         service.current().append("private value")
         call.failed((1,))
-    assert events == [(("count",), "call_failed")]
+    assert events == [(("count",), "call_failed", None)]
     with _call(owner, step, context):
         assert service.current() == []
+
+
+def test_missing_global_record_after_restore_is_distinct_from_explicit_discard():
+    service = ManagedState()
+    step = _step(_representation(), partition=StatePartition.GLOBAL)
+    events = []
+    first = ProcessingState(service)
+    with _call(first, step, _context()):
+        service.current().append(1)
+    first.close()
+
+    owner = ProcessingState(service, diagnostic=lambda *event: events.append(event))
+    with _call(owner, step, _context()):
+        assert service.current() == [1]
+
+    assert service.backend.delete(owner.storage_key(("count",)))
+    with _call(owner, step, _context()):
+        assert service.current() == []
+
+    owner.discard(("count",))
+    with _call(owner, step, _context()):
+        assert service.current() == []
+
+    assert events == [(("count",), "record_missing", None)]
+    owner.close()
+    service.close()

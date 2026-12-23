@@ -95,6 +95,11 @@ for contributor and maintainer responsibilities.
 
 ### Execution engine
 
+- V2 reinitializes a missing private processing record and reports
+  `processing_state_lost` with reason `record_missing` when the current
+  state owner previously loaded or stored that record. The event includes
+  the source ID for named partitions.
+
 - V2 hosts can set a sliding TTL on Redis state keys. Renewal happens on
   successful writes or optionally reads. Expiration remains disabled by default.
 

@@ -1079,7 +1079,9 @@ class ReactionRuntime:
             index=(),
             sample=(
                 SampleContext(lifecycle.source_id)
-                if isinstance(lifecycle, (SourceLifecycle, MachineLifecycle))
+                if isinstance(
+                    lifecycle, (SourceLifecycle, MachineLifecycle, ProcessingLifecycle)
+                )
                 and lifecycle.source_id is not None
                 else None
             ),

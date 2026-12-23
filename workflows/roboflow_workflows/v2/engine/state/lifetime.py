@@ -15,11 +15,11 @@ from roboflow_workflows.v2.engine.state.local import ProcessingState
 from roboflow_workflows.v2.engine.processing import StateLifetime, StateStorage
 
 
-def _diagnostic(path, reason):
+def _diagnostic(path, reason, source_id):
     context = get_execution_context()
     scope = context.call_scope
     if scope is not None:
-        scope.processing_event(ProcessingLifecycle("/".join(path), reason))
+        scope.processing_event(ProcessingLifecycle("/".join(path), reason, source_id))
 
 
 class Ownership:
