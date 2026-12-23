@@ -31,7 +31,6 @@ for contributor and maintainer responsibilities.
   used by the returned boxes. Projected detections include `original_image`
   when the original dimensions are known. To draw boxes on the original
   image, apply the inverse of `perspective_transform` to each corner.
-- Segmentation masks retain the dimensions of the resized image.
 - In legacy local tensor execution, the Object Detection Model block now
   rejects oriented models because it cannot preserve box angles. Use the
   Oriented Object Detection Model block instead.
@@ -45,14 +44,15 @@ for contributor and maintainer responsibilities.
 
 ### Execution engine
 
-- **Breaking change**. Workflows that passed oriented detections through
-  Detections Filter to Bounding Box Visualization, Label Visualization,
-  Byte Tracker or Detection Offset could previously run. They now raise
-  `RuntimeInputError` because those blocks do not support oriented detections.
-  Use Oriented Box Visualization to draw rotated boxes. For other operations,
-  choose a block that accepts oriented detections. The check also applies to
-  serialized detections passed through mixed or wildcard inputs. Dictionary
-  inputs can still read the response as data.
+- **Breaking change**. A Workflow can compile when an output allows several
+  prediction types or uses a wildcard. If that output sends oriented detections
+  to a block input that does not support them, execution now raises
+  `RuntimeInputError`. This includes serialized predictions. Dictionary inputs
+  can still read the response as data.
+  For example, Detections Filter could previously pass oriented detections to
+  Bounding Box Visualization, Label Visualization, Byte Tracker or Detection
+  Offset. Use Oriented Box Visualization to draw rotated boxes. For other
+  operations, choose a block that accepts oriented detections.
 
 ## `0.9.0`
 
