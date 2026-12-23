@@ -292,6 +292,11 @@ TINY_CACHE = str2bool(os.getenv("TINY_CACHE", True))
 # Maximum batch size for CLIP, default is 8
 CLIP_MAX_BATCH_SIZE = int(os.getenv("CLIP_MAX_BATCH_SIZE", 8))
 
+# Max images in one POST /infer/embeddings request on GCP Serverless, 0 for no limit.
+SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE = int(
+    os.getenv("SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE", 0)
+)
+
 # Class agnostic NMS flag, default is False
 CLASS_AGNOSTIC_NMS_ENV = "CLASS_AGNOSTIC_NMS"
 DEFAULT_CLASS_AGNOSTIC_NMS = False
@@ -313,7 +318,7 @@ CORE_MODEL_CLIP_ENABLED = str2bool(os.getenv("CORE_MODEL_CLIP_ENABLED", True))
 # Flag to enable PE core model, default is True
 CORE_MODEL_PE_ENABLED = str2bool(os.getenv("CORE_MODEL_PE_ENABLED", True))
 
-# Flag to enable pretrained image embedding models (DINOv2, SigLIP2) on
+# Flag to enable pretrained image embedding models (DINOv2, DINOv3, SigLIP2) on
 # /infer/embeddings. They require USE_INFERENCE_MODELS. Default is True
 CORE_MODEL_PRETRAINED_IMAGE_EMBEDDINGS_ENABLED = str2bool(
     os.getenv("CORE_MODEL_PRETRAINED_IMAGE_EMBEDDINGS_ENABLED", True)
@@ -892,6 +897,12 @@ ROBOFLOW_SERVER_UUID = os.getenv("ROBOFLOW_SERVER_UUID", str(uuid.uuid4()))
 
 # Roboflow service secret, default is None
 ROBOFLOW_SERVICE_SECRET = os.getenv("ROBOFLOW_SERVICE_SECRET", None)
+# Optional secondary value accepted alongside ROBOFLOW_SERVICE_SECRET, default is None
+ROBOFLOW_SERVICE_SECRET_SECONDARY = os.getenv("ROBOFLOW_SERVICE_SECRET_SECONDARY", None)
+if ROBOFLOW_SERVICE_SECRET_SECONDARY and not ROBOFLOW_SERVICE_SECRET:
+    raise ValueError(
+        "ROBOFLOW_SERVICE_SECRET_SECONDARY is set but ROBOFLOW_SERVICE_SECRET is not"
+    )
 
 # Maximum embedding cache size for SAM, default is 10
 SAM_MAX_EMBEDDING_CACHE_SIZE = int(os.getenv("SAM_MAX_EMBEDDING_CACHE_SIZE", 10))
@@ -1365,6 +1376,15 @@ WORKFLOW_BLOCKS_WRITE_DIRECTORY = os.getenv("WORKFLOW_BLOCKS_WRITE_DIRECTORY")
 DEDICATED_DEPLOYMENT_ID = os.getenv("DEDICATED_DEPLOYMENT_ID")
 
 ROBOFLOW_INTERNAL_SERVICE_SECRET = os.getenv("ROBOFLOW_INTERNAL_SERVICE_SECRET")
+# Optional secondary value accepted alongside ROBOFLOW_INTERNAL_SERVICE_SECRET
+ROBOFLOW_INTERNAL_SERVICE_SECRET_SECONDARY = os.getenv(
+    "ROBOFLOW_INTERNAL_SERVICE_SECRET_SECONDARY"
+)
+if ROBOFLOW_INTERNAL_SERVICE_SECRET_SECONDARY and not ROBOFLOW_INTERNAL_SERVICE_SECRET:
+    raise ValueError(
+        "ROBOFLOW_INTERNAL_SERVICE_SECRET_SECONDARY is set but "
+        "ROBOFLOW_INTERNAL_SERVICE_SECRET is not"
+    )
 ROBOFLOW_INTERNAL_SERVICE_NAME = os.getenv("ROBOFLOW_INTERNAL_SERVICE_NAME")
 ROBOFLOW_ASSUME_IDENTITY_SERVICE_ACCESS_TOKEN = os.getenv(
     "ROBOFLOW_ASSUME_IDENTITY_SERVICE_ACCESS_TOKEN"
@@ -1855,3 +1875,28 @@ if WORKFLOWS_SAM_VIDEO_MASK_REPRESENTATION not in {"rle", "dense"}:
         "and 'dense'. Falling back to 'rle'."
     )
     WORKFLOWS_SAM_VIDEO_MASK_REPRESENTATION = "rle"
+
+# Per-model overrides of `inference-models` auto-negotiation - JSON object mapping model ID
+# (or alias) into parameters to apply, for example:
+# {"yolov8n-640": {"backend": ["onnx"]}, "my-project/3": {"model_package_id": "abc"}}
+# Supported parameters: `backend`, `quantization`, `model_package_id`. Invalid value stops
+# the server at start, and so do two keys which name the same model with parameters of
+# different meaning. Precedence, weakest first: server-wide defaults (including
+# `DISABLED_INFERENCE_MODELS_BACKENDS`), this variable, explicit arguments of a model load.
+# An override `backend` is used even if that backend is listed in
+# `DISABLED_INFERENCE_MODELS_BACKENDS`. A `model_package_id` override loads exactly that
+# package; `backend`, `quantization` and `DISABLED_INFERENCE_MODELS_BACKENDS` are not
+# checked against it.
+# Keys for Perception Encoder must use `perception-encoder/...` - the `perception_encoder/`
+# prefix is renamed in the adapter, not through the alias table.
+MODELS_AUTO_NEGOTIATION_OVERRIDES = {}
+if os.getenv("MODELS_AUTO_NEGOTIATION_OVERRIDES"):
+    # Imported only on demand - validation needs `inference-models` enums. Must stay the last
+    # statement of this module: the parser imports `inference.models`, which imports this module.
+    from inference.core.utils.auto_negotiation_overrides import (
+        parse_models_auto_negotiation_overrides,
+    )
+
+    MODELS_AUTO_NEGOTIATION_OVERRIDES = parse_models_auto_negotiation_overrides(
+        value=os.environ["MODELS_AUTO_NEGOTIATION_OVERRIDES"]
+    )

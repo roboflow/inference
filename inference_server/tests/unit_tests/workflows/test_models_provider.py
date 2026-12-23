@@ -7,12 +7,14 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 import torch
+from roboflow_workflows.core_steps.common.oriented import native_obb_from_inference
 from roboflow_workflows.prototypes.models_provider import (
     InferenceResultsDC,
     ModelsProvider,
 )
 
 from inference_models.errors import ModelInputError, ModelNotFoundError
+from inference_models.models.base.object_detection import OrientedDetections
 from inference_server.gateway import ModelManagerGateway
 from inference_server.legacy.bridge import (
     LegacyModelBridge,
@@ -91,6 +93,146 @@ def _od_bridge():
     return b
 
 
+def _oriented_bridge(bridge_class=FakeSyncBridge):
+    bridge = bridge_class()
+    bridge.routes["obb/1"] = Route(
+        model_id="obb/1",
+        registry_id="obb/1",
+        task_type="oriented-object-detection",
+        action="infer",
+        actions={"infer"},
+        class_names=["forklift", "scissor-lift"],
+    )
+    bridge.predictions[("obb/1", "infer")] = OrientedDetections(
+        obb=np.array(
+            [[4.0, 3.0, 2.5, 1.5, 0.25], [2.0, 1.0, 1.5, 0.5, -2.5]],
+            dtype=np.float32,
+        ),
+        class_id=np.array([1, 0], dtype=np.int32),
+        confidence=np.array([0.75, 0.5], dtype=np.float32),
+        heading=np.array([False, True]),
+        image_metadata={
+            "native_obb": True,
+            "class_heading": {"forklift": True, "scissor-lift": False},
+        },
+    )
+
+    return bridge
+
+
+def _oriented_images(shapes=((4, 6),)):
+    images = [
+        {"type": "numpy_object", "value": np.zeros((height, width, 3), dtype=np.uint8)}
+        for height, width in shapes
+    ]
+
+    return images
+
+
+def _without_detection_ids(predictions):
+    stripped = [
+        {key: value for key, value in prediction.items() if key != "detection_id"}
+        for prediction in predictions
+    ]
+
+    return stripped
+
+
+def test_run_oriented_object_detection_returns_native_dicts():
+    provider = GatewayModelsProvider(_oriented_bridge(), api_key="req-key")
+    provider.add_model("obb/1", "k")
+
+    out = provider.run_oriented_object_detection(
+        "obb/1", _oriented_images(((4, 6), (8, 10))), api_key="k"
+    )
+
+    assert len(out) == 2
+    assert out[0]["task_type"] == "oriented-object-detection"
+    assert out[0]["class_heading"] == {"forklift": True, "scissor-lift": False}
+    assert [answer["image"] for answer in out] == [
+        {"width": 6, "height": 4},
+        {"width": 10, "height": 8},
+    ]
+    assert _without_detection_ids(out[0]["predictions"]) == [
+        {
+            "obb": [4.0, 3.0, 2.5, 1.5, 0.25],
+            "confidence": 0.75,
+            "class": "scissor-lift",
+            "class_id": 1,
+            "heading": False,
+        },
+        {
+            "obb": [2.0, 1.0, 1.5, 0.5, -2.5],
+            "confidence": 0.5,
+            "class": "forklift",
+            "class_id": 0,
+            "heading": True,
+        },
+    ]
+
+
+def test_run_oriented_object_detection_resolves_the_model_with_the_call_key():
+    class RecordingBridge(FakeSyncBridge):
+        def resolve(self, model_id, api_key, **row):
+            self.calls.append(("resolve", model_id, api_key))
+            return super().resolve(model_id, api_key, **row)
+
+    bridge = _oriented_bridge(RecordingBridge)
+    provider = GatewayModelsProvider(bridge, api_key="req-key")
+
+    provider.run_oriented_object_detection(
+        "obb/1", _oriented_images(), api_key="call-key"
+    )
+
+    assert ("resolve", "obb/1", "call-key") in bridge.calls
+
+
+def test_run_oriented_object_detection_forwards_confidence_and_cap():
+    bridge = _oriented_bridge()
+    provider = GatewayModelsProvider(bridge, api_key="req-key")
+    provider.add_model("obb/1", "k")
+
+    provider.run_oriented_object_detection("obb/1", _oriented_images(), api_key="k")
+    provider.run_oriented_object_detection(
+        "obb/1",
+        _oriented_images(),
+        api_key="k",
+        confidence=0.3,
+        max_detections=7,
+    )
+
+    defaults, explicit = bridge.calls[0][2], bridge.calls[1][2]
+    assert (defaults["confidence"], defaults["max_detections"]) == (0.5, 300)
+    assert (explicit["confidence"], explicit["max_detections"]) == (0.3, 7)
+
+
+def test_run_oriented_object_detection_applies_the_class_filter():
+    provider = GatewayModelsProvider(_oriented_bridge(), api_key="req-key")
+    provider.add_model("obb/1", "k")
+
+    out = provider.run_oriented_object_detection(
+        "obb/1", _oriented_images(), api_key="k", class_filter=["forklift"]
+    )
+
+    assert [prediction["class"] for prediction in out[0]["predictions"]] == ["forklift"]
+
+
+def test_run_oriented_object_detection_answer_is_readable_by_the_block():
+    provider = GatewayModelsProvider(_oriented_bridge(), api_key="req-key")
+    provider.add_model("obb/1", "k")
+
+    out = provider.run_oriented_object_detection(
+        "obb/1", _oriented_images(), api_key="k"
+    )
+
+    detections = native_obb_from_inference(out[0])
+    assert len(detections) == 2
+    assert sorted(detections.data["class_name"].tolist()) == [
+        "forklift",
+        "scissor-lift",
+    ]
+
+
 def test_run_object_detection_returns_legacy_dicts():
     bridge = _od_bridge()
     provider = GatewayModelsProvider(bridge, api_key="req-key")
@@ -118,6 +260,31 @@ def test_run_owlv2_text_uses_the_requested_prompts_to_label_detections():
     assert (model_id, action) == ("ds/1", "infer")
     assert params["classes"] == ["bus", "bicycle"] and params["confidence"] == 0.4
     assert result[0]["predictions"][0]["class"] == "bus"
+
+
+def test_run_owlv2_text_sends_legacy_iou_and_default_max_detections():
+    bridge = _od_bridge()
+    bridge.routes["ds/1"].task_type = "open-vocabulary-object-detection"
+    provider = GatewayModelsProvider(bridge, api_key="key")
+    image = {"type": "numpy_object", "value": np.zeros((4, 6, 3), dtype=np.uint8)}
+
+    provider.run_owlv2_text("ds/1", [image], ["bus"], 0.4, "key")
+
+    params = bridge.calls[0][2]
+    assert params["iou_threshold"] == 0.3
+    assert params["max_detections"] == 300
+
+
+def test_run_owlv2_text_max_detections_follows_configured_cap(monkeypatch):
+    monkeypatch.setattr("inference_server.configuration.MAX_DETECTIONS", 50)
+    bridge = _od_bridge()
+    bridge.routes["ds/1"].task_type = "open-vocabulary-object-detection"
+    provider = GatewayModelsProvider(bridge, api_key="key")
+    image = {"type": "numpy_object", "value": np.zeros((4, 6, 3), dtype=np.uint8)}
+
+    provider.run_owlv2_text("ds/1", [image], ["bus"], 0.4, "key")
+
+    assert bridge.calls[0][2]["max_detections"] == 50
 
 
 def test_a_step_batch_above_the_http_image_cap_is_not_refused(monkeypatch):
@@ -686,6 +853,37 @@ def test_sam2_segmentation_returns_rle_masks_when_asked():
     assert np.array_equal(mask_utils.decode(prediction.masks).astype(bool), mask[0])
 
 
+def test_sam2_segmentation_takes_last_of_tied_top_scores():
+    from pycocotools import mask as mask_utils
+
+    b = FakeSyncBridge()
+    b.routes["sam2/hiera_large"] = Route(
+        model_id="sam2/hiera_large",
+        registry_id="sam2/hiera_large",
+        task_type="interactive-instance-segmentation",
+        action="embed",
+        actions={"embed", "segment_with_visual_prompts"},
+    )
+    masks = np.zeros((1, 3, 4, 6), dtype=bool)
+    masks[0, 0, 0:2, 0:2] = True
+    masks[0, 1, 1:3, 2:5] = True
+    b.predictions[("sam2/hiera_large", "segment_with_visual_prompts")] = (
+        SimpleNamespace(masks=masks, scores=np.array([[0.8, 0.8, 0.1]]))
+    )
+
+    out = GatewayModelsProvider(b, api_key=None).run_sam2_segmentation(
+        "sam2/hiera_large",
+        {"type": "numpy_object", "value": np.zeros((4, 6, 3), np.uint8)},
+        [{"points": [{"x": 2, "y": 2, "positive": True}]}],
+        version_id="hiera_large",
+        multimask_output=True,
+        format="rle",
+    )
+
+    (prediction,) = out[0].predictions
+    assert np.array_equal(mask_utils.decode(prediction.masks).astype(bool), masks[0, 1])
+
+
 def test_sam3_3d_objects_is_501():
     from inference_server.legacy.errors import LegacyHTTPError
 
@@ -931,6 +1129,58 @@ def test_run_tensor_image_embeddings_lands_on_the_workflow_tensor_device(monkeyp
 
     assert result["embeddings"].device.type == "meta"
     assert result["embeddings"].shape == (1, 2)
+
+
+_RGB_CROP = torch.tensor([10, 20, 30], dtype=torch.uint8).view(3, 1, 1).repeat(1, 4, 6)
+_BGR_CROP = np.tile(np.array([30, 20, 10], dtype=np.uint8), (4, 6, 1))
+
+
+@pytest.mark.parametrize(
+    "image, input_color_format, expected_first_pixel",
+    [(_RGB_CROP, "rgb", [10, 20, 30]), (_BGR_CROP, "bgr", [30, 20, 10])],
+)
+def test_run_fast_plate_ocr_sends_crops_with_their_color_format(
+    image, input_color_format, expected_first_pixel
+):
+    bridge = _PerImageBridge()
+    bridge.routes["fast-plate-ocr/xs-v2-global"] = Route(
+        model_id="fast-plate-ocr/xs-v2-global",
+        registry_id="fast-plate-ocr/xs-v2-global",
+        task_type="text-only-ocr",
+        action="infer",
+        actions={"infer", "recognize_plates"},
+    )
+    reads = iter(
+        [
+            {"result": "AB12", "char_probs": None, "region": "X", "region_prob": None},
+            {"result": "", "char_probs": None, "region": "Y", "region_prob": None},
+        ]
+    )
+    bridge.predictions[("fast-plate-ocr/xs-v2-global", "recognize_plates")] = (
+        lambda: next(reads)
+    )
+    provider = GatewayModelsProvider(bridge, api_key="req-key")
+
+    result = provider.run_fast_plate_ocr(
+        "fast-plate-ocr/xs-v2-global",
+        [image, image],
+        input_color_format=input_color_format,
+        api_key="key",
+        return_region=True,
+    )
+
+    assert [read["result"] for read in result] == ["AB12", ""]
+    assert [read["region"] for read in result] == ["X", "Y"]
+    assert bridge.calls[0][1] == "recognize_plates"
+    assert bridge.calls[0][2] == {
+        "input_color_format": input_color_format,
+        "return_region": True,
+        "return_confidence": False,
+        "remove_pad_char": True,
+    }
+    for data in bridge.calls[0][3]:
+        assert data.shape == (4, 6, 3)
+        assert data[0, 0].tolist() == expected_first_pixel
 
 
 def test_run_image_embeddings_time_includes_image_loading(monkeypatch):
@@ -1763,3 +2013,19 @@ def test_submit_unload_reload_cycles_leave_a_bounded_frame_map(monkeypatch):
         assert list(_recorded_frames(provider)) == [f"c{10 + cycle}"]
 
     assert len(provider._stream_frames) == 1
+
+
+def test_instance_segmentation_step_ignores_an_unknown_mask_decode_mode(monkeypatch):
+    provider, _, _, _ = _pipelined_provider(monkeypatch)
+
+    result = provider.run_instance_segmentation(
+        "seg/1",
+        [_numpy_image(0)],
+        api_key="k",
+        confidence=0.4,
+        mask_decode_mode="bogus",
+        tradeoff_factor=2.0,
+        stream_pipeline_context_id="c0",
+    )
+
+    assert result is not None

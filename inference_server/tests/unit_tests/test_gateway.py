@@ -2,12 +2,15 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import threading
+import time
 import weakref
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from inference_model_manager.errors import ModelNotLoadedError
 from inference_models.errors import (
     ModelNotFoundError,
     ModelPackageAlternativesExhaustedError,
@@ -563,7 +566,7 @@ def test_remembered_load_failures_bound_is_256():
 @pytest.mark.asyncio
 async def test_unload_drops_the_remembered_load_failure():
     class _Manager(_FailingManager):
-        def unload(self, model_id):
+        def unload(self, model_id, **kwargs):
             raise KeyError(model_id)
 
     wrapper = ModelManagerGateway(_Manager(RuntimeError("boom")))
@@ -733,11 +736,25 @@ async def test_last_load_failure_is_dropped_when_a_new_load_starts():
 @pytest.mark.asyncio
 async def test_unload_missing_model_maps_to_not_loaded_code():
     class _Manager:
-        def unload(self, model_id):
+        def unload(self, model_id, **kwargs):
             raise KeyError(model_id)
 
     wrapper = ModelManagerGateway(_Manager())
     assert await wrapper.unload("ghost") == ("error", 6)
+
+
+@pytest.mark.asyncio
+async def test_unload_drains_the_model():
+    class _Manager:
+        calls: list = []
+
+        def unload(self, model_id, **kwargs):
+            self.calls.append((model_id, kwargs))
+
+    manager = _Manager()
+
+    assert await ModelManagerGateway(manager).unload("m") == ("ok",)
+    assert manager.calls == [("m", {"drain": True})]
 
 
 @pytest.mark.asyncio
@@ -972,8 +989,9 @@ async def test_infer_translates_pool_exhaustion_to_server_busy():
     wrapper = ModelManagerGateway(
         _RaisingManager(TimeoutError("No free SHM slots (pool size=8)"))
     )
-    with pytest.raises(ServerBusyError):
+    with pytest.raises(ServerBusyError) as raised:
         await wrapper.infer(model_id="m", image=b"x")
+    assert raised.value.refusal is None
 
 
 @pytest.mark.asyncio
@@ -1525,7 +1543,7 @@ class _PinTrackingManager:
         if kwargs.get("pinned"):
             self.pinned.add(model_id)
 
-    def unload(self, model_id):
+    def unload(self, model_id, **kwargs):
         self.loaded.discard(model_id)
         self.pinned.discard(model_id)
 
@@ -1748,7 +1766,7 @@ class _EvictingManager:
 class TestInferRetriesLostModel:
     @pytest.mark.asyncio
     async def test_infer_reloads_and_retries_once_after_key_error(self):
-        mgr = _VanishingManager([KeyError("Model 'm' is not loaded")])
+        mgr = _VanishingManager([ModelNotLoadedError("Model 'm' is not loaded")])
         wrapper = ModelManagerGateway(mgr)
 
         assert await wrapper.infer(model_id="m", image=b"x") == {"served": "m"}
@@ -1770,7 +1788,7 @@ class TestInferRetriesLostModel:
     @pytest.mark.parametrize(
         "second_error",
         [
-            KeyError("gone again"),
+            ModelNotLoadedError("Model 'm' is not loaded"),
             RuntimeError("Backend 'm' not accepting requests (state=unhealthy)"),
         ],
     )
@@ -1779,12 +1797,15 @@ class TestInferRetriesLostModel:
     ):
         from inference_server.errors import ServerBusyError
 
-        mgr = _VanishingManager([KeyError("gone"), second_error])
+        mgr = _VanishingManager(
+            [ModelNotLoadedError("Model 'm' is not loaded"), second_error]
+        )
         wrapper = ModelManagerGateway(mgr)
 
         with pytest.raises(ServerBusyError) as raised:
             await wrapper.infer(model_id="m", image=b"x")
         assert raised.value.__cause__ is second_error
+        assert raised.value.refusal is None
         assert mgr.process_calls == 2
 
     @pytest.mark.asyncio
@@ -1797,18 +1818,24 @@ class TestInferRetriesLostModel:
                 self.load_calls += 1
                 raise ModelCapacityExhaustedError("every loaded model is busy")
 
-        mgr = _RefusingReloadManager([KeyError("gone")])
+        mgr = _RefusingReloadManager([ModelNotLoadedError("Model 'm' is not loaded")])
         wrapper = ModelManagerGateway(mgr)
 
-        with pytest.raises(ServerBusyError):
+        with pytest.raises(ServerBusyError) as raised:
             await wrapper.infer(model_id="m", image=b"x")
+        assert raised.value.refusal == "no_room"
         assert mgr.process_calls == 1
         assert mgr.load_calls == 1
         assert wrapper.last_load_failure("m") is None
 
     @pytest.mark.asyncio
     async def test_infer_propagates_unrelated_second_failure(self):
-        mgr = _VanishingManager([KeyError("gone"), RuntimeError("model failed")])
+        mgr = _VanishingManager(
+            [
+                ModelNotLoadedError("Model 'm' is not loaded"),
+                RuntimeError("model failed"),
+            ]
+        )
         wrapper = ModelManagerGateway(mgr)
 
         with pytest.raises(RuntimeError, match="model failed"):
@@ -1852,7 +1879,7 @@ class TestInferRetriesLostModel:
 
     @pytest.mark.asyncio
     async def test_infer_reload_reuses_original_load_context(self):
-        mgr = _EvictingManager(KeyError("Model 'm' is not loaded"))
+        mgr = _EvictingManager(ModelNotLoadedError("Model 'm' is not loaded"))
         wrapper = ModelManagerGateway(mgr)
 
         loaded = await wrapper.ensure_loaded("m", "", "authorized-key", "cuda:1")
@@ -1869,29 +1896,31 @@ class TestInferRetriesLostModel:
     async def test_infer_raises_server_busy_when_reload_times_out(self):
         from inference_server.errors import ServerBusyError
 
-        mgr = _VanishingManager([KeyError("Model 'm' is not loaded")])
+        mgr = _VanishingManager([ModelNotLoadedError("Model 'm' is not loaded")])
         wrapper = ModelManagerGateway(mgr)
         wrapper.ensure_loaded = AsyncMock(return_value=("load_timeout", 5))
 
-        with pytest.raises(ServerBusyError):
+        with pytest.raises(ServerBusyError) as raised:
             await wrapper.infer(model_id="m", image=b"x")
+        assert raised.value.refusal == "load_timeout"
         assert mgr.process_calls == 1
 
     @pytest.mark.asyncio
     async def test_infer_raises_server_busy_when_reload_reports_server_full(self):
         from inference_server.errors import ServerBusyError
 
-        mgr = _VanishingManager([KeyError("Model 'm' is not loaded")])
+        mgr = _VanishingManager([ModelNotLoadedError("Model 'm' is not loaded")])
         wrapper = ModelManagerGateway(mgr)
         wrapper.ensure_loaded = AsyncMock(return_value=("server_full", 1))
 
-        with pytest.raises(ServerBusyError, match="reload refused"):
+        with pytest.raises(ServerBusyError, match="reload refused") as raised:
             await wrapper.infer(model_id="m", image=b"x")
+        assert raised.value.refusal == "no_room"
         assert mgr.process_calls == 1
 
     @pytest.mark.asyncio
     async def test_infer_raises_runtime_error_when_reload_fails(self):
-        mgr = _VanishingManager([KeyError("Model 'm' is not loaded")])
+        mgr = _VanishingManager([ModelNotLoadedError("Model 'm' is not loaded")])
         wrapper = ModelManagerGateway(mgr)
         wrapper.ensure_loaded = AsyncMock(return_value=("error", 5))
 
@@ -1973,3 +2002,230 @@ async def test_stream_pipeline_methods_run_on_model_executor():
     for thread_name, model_id in threads.values():
         assert thread_name.startswith("model-exec")
         assert model_id == "seg/1"
+
+
+class _SlowPinTrackingManager(_PinTrackingManager):
+    def load(self, model_id, api_key, **kwargs):
+        time.sleep(0.6)
+        super().load(model_id, api_key, **kwargs)
+
+
+@pytest.mark.asyncio
+async def test_pinned_load_and_its_reload_after_eviction_share_one_deadline():
+    wrapper = ModelManagerGateway(_SlowPinTrackingManager(evictions_before_pin=1))
+    started = time.monotonic()
+
+    with pytest.raises(asyncio.TimeoutError):
+        await wrapper.load("m", "key", timeout_s=1.0)
+
+    assert time.monotonic() - started < 1.15
+
+
+@pytest.mark.asyncio
+async def test_unload_waits_for_an_in_flight_load_of_the_same_model():
+    mgr = _PinTrackingManager()
+    mgr.release = threading.Event()
+    wrapper = ModelManagerGateway(mgr)
+    try:
+        ensure = asyncio.create_task(wrapper.ensure_loaded("m", "", "key"))
+        await asyncio.sleep(0.05)
+        unload = asyncio.create_task(wrapper.unload("m"))
+        await asyncio.sleep(0.05)
+        assert not unload.done()
+    finally:
+        mgr.release.set()
+
+    assert (await ensure)[0] == "model_ready"
+    assert await unload == ("ok",)
+    assert mgr.loaded == set()
+
+
+class _SlowUnloadManager(_PinTrackingManager):
+    def unload(self, model_id, **kwargs):
+        time.sleep(1.0)
+        super().unload(model_id, **kwargs)
+
+
+async def _while_unloading(wrapper, call):
+    assert (await wrapper.ensure_loaded("m", "", "key"))[0] == "model_ready"
+    unload = asyncio.create_task(wrapper.unload("m"))
+    await asyncio.sleep(0.05)
+    started = time.monotonic()
+    try:
+        return await call(), time.monotonic() - started
+    except asyncio.TimeoutError as error:
+        return error, time.monotonic() - started
+    finally:
+        await unload
+
+
+@pytest.mark.asyncio
+async def test_load_waiting_for_an_unload_keeps_to_its_deadline():
+    wrapper = ModelManagerGateway(_SlowUnloadManager())
+
+    outcome, elapsed = await _while_unloading(
+        wrapper, lambda: wrapper.load("m", "key", timeout_s=0.3)
+    )
+
+    assert isinstance(outcome, asyncio.TimeoutError)
+    assert elapsed < 0.45
+
+
+@pytest.mark.asyncio
+async def test_ensure_loaded_waiting_for_an_unload_keeps_to_its_load_wait():
+    wrapper = ModelManagerGateway(_SlowUnloadManager(), load_wait_s=0.3)
+
+    outcome, elapsed = await _while_unloading(
+        wrapper, lambda: wrapper.ensure_loaded("m", "", "key")
+    )
+
+    assert outcome == ("load_timeout", 0)
+    assert elapsed < 0.45
+
+
+class _SlowPinEvictingManager(_SlowUnloadManager):
+    def pin(self, model_id):
+        if self._evictions_left:
+            time.sleep(0.3)
+        super().pin(model_id)
+
+
+@pytest.mark.asyncio
+async def test_reload_after_eviction_does_not_wait_for_the_lock_once_the_budget_is_spent():
+    wrapper = ModelManagerGateway(_SlowPinEvictingManager(evictions_before_pin=1))
+    assert (await wrapper.ensure_loaded("m", "", "key"))[0] == "model_ready"
+
+    async def _hold_briefly():
+        async with wrapper._model_lock("m"):
+            await asyncio.sleep(0.02)
+
+    holder = asyncio.create_task(_hold_briefly())
+    await asyncio.sleep(0)
+    started = time.monotonic()
+    load = asyncio.create_task(wrapper.load("m", "key", timeout_s=0.3))
+    await asyncio.sleep(0.005)
+    unload = asyncio.create_task(wrapper.unload("m"))
+
+    with pytest.raises(asyncio.TimeoutError):
+        await load
+    elapsed = time.monotonic() - started
+    await holder
+    await unload
+
+    assert elapsed < 0.45
+
+
+@pytest.mark.asyncio
+async def test_load_keeps_to_its_deadline_while_the_lock_passes_to_a_queued_waiter():
+    wrapper = ModelManagerGateway(_PinTrackingManager())
+
+    async def _hold(seconds):
+        async with wrapper._model_lock("m"):
+            await asyncio.sleep(seconds)
+
+    async def _release_then_load():
+        await _hold(0.02)
+        started = time.monotonic()
+        with pytest.raises(asyncio.TimeoutError):
+            await wrapper.load("m", "key", timeout_s=0.05)
+        return time.monotonic() - started
+
+    first = asyncio.create_task(_release_then_load())
+    await asyncio.sleep(0)
+    queued = asyncio.create_task(_hold(0.5))
+
+    elapsed = await first
+    await queued
+
+    assert elapsed < 0.3
+
+
+@pytest.mark.asyncio
+async def test_zero_timeout_load_returns_at_once_during_an_unload_and_loads_after_it():
+    wrapper = ModelManagerGateway(_SlowUnloadManager())
+
+    outcome, elapsed = await _while_unloading(
+        wrapper, lambda: wrapper.load("m", "key", timeout_s=0)
+    )
+    for _ in range(100):
+        if "m" in wrapper.manager:
+            break
+        await asyncio.sleep(0.02)
+
+    assert isinstance(outcome, asyncio.TimeoutError)
+    assert elapsed < 0.3
+    assert "m" in wrapper.manager
+
+
+@pytest.mark.asyncio
+async def test_repeated_timeouts_behind_one_unload_leave_a_single_deferred_start():
+    mgr = _SlowUnloadManager()
+    wrapper = ModelManagerGateway(mgr, load_wait_s=0)
+
+    async def _timed_out_calls():
+        tasks_before = len(asyncio.all_tasks())
+        for _ in range(5):
+            assert await wrapper.ensure_loaded("m", "", "key") == ("load_timeout", 0)
+        return len(asyncio.all_tasks()) - tasks_before
+
+    deferred, _ = await _while_unloading(wrapper, _timed_out_calls)
+    for _ in range(100):
+        if "m" in mgr:
+            break
+        await asyncio.sleep(0.02)
+
+    assert deferred == 1
+    assert mgr.load_calls == 2
+
+
+async def _hold_the_model_lock(wrapper, release):
+    async with wrapper._model_lock("m"):
+        await release.wait()
+
+
+@pytest.mark.asyncio
+async def test_unload_queued_before_a_load_timed_out_is_not_undone_by_its_deferred_start():
+    mgr = _PinTrackingManager()
+    wrapper = ModelManagerGateway(mgr)
+    assert (await wrapper.ensure_loaded("m", "", "key"))[0] == "model_ready"
+    release = asyncio.Event()
+    holder = asyncio.create_task(_hold_the_model_lock(wrapper, release))
+    await asyncio.sleep(0)
+    load = asyncio.create_task(wrapper.load("m", "other-key", timeout_s=0.1))
+    await asyncio.sleep(0)
+    unload = asyncio.create_task(wrapper.unload("m"))
+    await asyncio.sleep(0)
+    with pytest.raises(asyncio.TimeoutError):
+        await load
+    deferred_start, _ = wrapper._deferred_load_starts["m"]
+    release.set()
+    await holder
+
+    assert await unload == ("ok",)
+    await asyncio.wait([deferred_start])
+    await asyncio.gather(*wrapper._pending_loads.values())
+    assert "m" not in mgr
+    assert mgr.load_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_deferred_load_start_loads_nothing_once_shutdown_has_begun():
+    class _Manager(_PinTrackingManager):
+        def shutdown(self):
+            pass
+
+    mgr = _Manager()
+    wrapper = ModelManagerGateway(mgr)
+    release = asyncio.Event()
+    holder = asyncio.create_task(_hold_the_model_lock(wrapper, release))
+    await asyncio.sleep(0)
+    with pytest.raises(asyncio.TimeoutError):
+        await wrapper.load("m", "key", timeout_s=0)
+    deferred_start, _ = wrapper._deferred_load_starts["m"]
+    await wrapper.shutdown()
+    release.set()
+    await holder
+
+    await deferred_start
+    await asyncio.gather(*wrapper._pending_loads.values())
+    assert mgr.load_calls == 0

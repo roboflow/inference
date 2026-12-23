@@ -2,7 +2,6 @@ from copy import deepcopy
 from typing import Dict, List, Literal, Optional, Type
 
 import supervision as sv
-from inference_sdk._compat.bytetrack import ByteTrack
 from pydantic import Field
 
 from inference.core.workflows.execution_engine.entities.base import (
@@ -23,6 +22,7 @@ from inference.core.workflows.prototypes.block import (
     WorkflowBlock,
     WorkflowBlockManifest,
 )
+from inference_sdk._compat.bytetrack import ByteTrack
 
 
 class VideoMetadataBlockManifest(WorkflowBlockManifest):

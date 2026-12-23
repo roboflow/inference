@@ -926,7 +926,7 @@ def test_own_key_request_calls_the_google_api_with_the_key_in_a_header() -> None
         f"{THINKING_MODEL}:generateContent",
         headers={"Content-Type": "application/json", "x-goog-api-key": "google-key"},
         json=PROMPT,
-        timeout=120,
+        timeout=300,
     )
 
 
@@ -1079,6 +1079,38 @@ def test_reference_examples_are_sent_before_the_image_to_label() -> None:
     assert parts[3] == {"text": "Target image:"}
     assert parts[4]["inline_data"]["mime_type"] == "image/jpeg"
     assert parts[5]["text"].startswith("Detect all objects in the target image. ")
+
+
+@pytest.mark.parametrize(
+    "obb",
+    [
+        [[40, 40], [60, 40], [60, 60], [40, 60]],
+        [40, 40, 60, 40, 60, 60, 40, 60],
+    ],
+)
+def test_reference_examples_read_the_horizontal_box_of_an_annotation_with_an_extra_obb(
+    obb,
+) -> None:
+    # given: this version never read `obb`, and workflows pin it with that input
+    plain_example = _reference_example()
+    example_with_obb = _reference_example()
+    example_with_obb["annotations"][0]["obb"] = obb
+    sent_requests = []
+
+    # when
+    for example in (plain_example, example_with_obb):
+        client = RecordingPlatformClient(post_response=_answer("[]"))
+        _prompt_with_managed_key(
+            client,
+            task_type="object-detection",
+            classes=["cat", "dog"],
+            reference_examples=[example],
+        )
+        sent_requests.append(client.posts[0]["payload"]["contents"]["parts"])
+
+    # then
+    assert len(sent_requests[0]) == 6
+    assert sent_requests[1] == sent_requests[0]
 
 
 def test_request_without_reference_examples_holds_the_image_and_the_prompt() -> None:
@@ -1609,3 +1641,71 @@ def test_fixed_thinking_level_is_adapted_for_the_successor(
     assert post["payload"]["generationConfig"]["thinking_config"] == {
         "thinking_level": "low"
     }
+
+
+HELIUM_MODEL = "gemini-helium"
+
+
+def test_helium_is_the_first_listed_model() -> None:
+    assert v7.MODEL_VERSION_IDS[0] == HELIUM_MODEL
+    assert v7.MODEL_VERSION_IDS[1] == "gemini-4-hydrogen"
+    assert v7.MODEL_VERSION_METADATA[HELIUM_MODEL]["name"] == "Gemini 4 Helium"
+    assert HELIUM_MODEL in v7.SELECTABLE_MODEL_VERSIONS
+    assert HELIUM_MODEL in v7.MODELS_SUPPORTING_THINKING_LEVEL
+    assert HELIUM_MODEL not in v7.MODELS_SUPPORTING_NATIVE_CODE_EXECUTION
+
+
+@pytest.mark.parametrize("level", ["low", "medium", "high", "xhigh", "max"])
+def test_helium_accepts_its_thinking_levels(level: str) -> None:
+    manifest = BlockManifest.model_validate(
+        _specification(model_version=HELIUM_MODEL, thinking_level=level)
+    )
+
+    assert manifest.thinking_level == level
+
+
+def test_helium_rejects_minimal_thinking_level() -> None:
+    with pytest.raises(ValidationError):
+        BlockManifest.model_validate(
+            _specification(model_version=HELIUM_MODEL, thinking_level="minimal")
+        )
+
+
+def test_helium_supports_instance_segmentation() -> None:
+    manifest = BlockManifest.model_validate(
+        _specification(
+            task_type="instance-segmentation",
+            prompt=None,
+            classes=["cat"],
+            model_version=HELIUM_MODEL,
+        )
+    )
+    outputs = {output.name: output.kind for output in manifest.get_actual_outputs()}
+    assert outputs["predictions"] == [
+        RLE_INSTANCE_SEGMENTATION_PREDICTION_KIND,
+        INSTANCE_SEGMENTATION_PREDICTION_KIND,
+    ]
+    image = _workflow_image(width=2400, height=1200)
+    with patch(
+        "roboflow_workflows.core_steps.models.foundation.google_gemini.v7"
+        ".execute_gemini_requests",
+        return_value=[],
+    ) as execute:
+        run_gemini_prompting(
+            roboflow_api_key=None,
+            platform_client=None,
+            images=[image.to_inference_format()],
+            task_type="instance-segmentation",
+            prompt=None,
+            output_structure=None,
+            classes=["cat"],
+            google_api_key="key",
+            model_version=HELIUM_MODEL,
+            max_tokens=32768,
+            temperature=0,
+            thinking_level="low",
+            google_code_execution=False,
+            max_concurrent_requests=1,
+        )
+    (prompt,) = execute.call_args.kwargs["gemini_prompts"]
+    assert "response_schema" in prompt["generationConfig"]

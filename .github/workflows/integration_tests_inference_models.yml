@@ -58,8 +58,8 @@ jobs:
           pip install --no-deps './inference_models[torch-cpu,onnx-cpu]'
       - name: 🏗️ Build and install roboflow-workflows and streamvision wheels
         run: |
-          make create_workflows_wheel create_streamvision_wheel
-          pip install --find-links "${{ github.workspace }}/dist" "${{ github.workspace }}"/dist/roboflow_workflows-*.whl
+          make create_isolation_wheels
+          pip install --find-links "${{ github.workspace }}/dist" "${{ github.workspace }}"/dist/inference_sdk-*.whl "${{ github.workspace }}"/dist/roboflow_workflows-*.whl
           pip install --find-links "${{ github.workspace }}/dist" "$(ls "${{ github.workspace }}"/dist/streamvision-*.whl)[webrtc]"
       - name: 🧪 Integration Tests of Inference models
         timeout-minutes: 45

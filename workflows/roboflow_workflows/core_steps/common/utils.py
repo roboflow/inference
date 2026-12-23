@@ -4,6 +4,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from functools import wraps
+from threading import Event
 from typing import (
     Any,
     Callable,
@@ -20,6 +21,7 @@ from typing import (
 import cv2
 import numpy as np
 import supervision as sv
+from pycocotools import mask as mask_utils
 from roboflow_workflows.core_steps.common.keypoints import (
     KEYPOINT_PADDING_CLASS_NAME,
     validate_keypoints_padding,
@@ -74,6 +76,10 @@ from supervision.config import CLASS_NAME_DATA_FIELD, ORIENTED_BOX_COORDINATES
 from inference_models.errors import ModelInputError
 
 T = TypeVar("T")
+
+# _detections_from_inference reproduces from_inference of exactly this release
+_VERIFIED_SUPERVISION_VERSION = "0.30.9"
+_SUPERVISION_VERSION = sv.__version__
 
 # Brittle but necessary: CLIP models signal a text prompt exceeding the context
 # length only via ModelInputError with this message (inference_models
@@ -170,6 +176,55 @@ def _get_or_create_detection_id(prediction: dict) -> object:
     return str(uuid.uuid4())
 
 
+def _detections_from_inference(response: dict) -> sv.Detections:
+    predictions = response["predictions"]
+    if (
+        _SUPERVISION_VERSION != _VERIFIED_SUPERVISION_VERSION
+        or not predictions
+        or not all(_is_polygon_prediction(p) for p in predictions)
+    ):
+        return sv.Detections.from_inference(response)
+    detections = sv.Detections.from_inference(
+        {
+            **response,
+            "predictions": [
+                {key: value for key, value in p.items() if key != "points"}
+                for p in predictions
+            ],
+        }
+    )
+    try:
+        polygons = [
+            np.array(
+                [[point["x"], point["y"]] for point in p["points"]], dtype=np.float64
+            )
+            for p in predictions
+        ]
+    except Exception:
+        return sv.Detections.from_inference(response)
+    if not all(
+        polygon.ndim == 2 and polygon.shape[1] == 2 and np.isfinite(polygon).all()
+        for polygon in polygons
+    ):
+        return sv.Detections.from_inference(response)
+    width = int(response["image"]["width"])
+    height = int(response["image"]["height"])
+    masks = np.zeros((len(polygons), height, width), dtype=bool)
+    for mask, polygon in zip(masks, polygons):
+        cv2.fillPoly(
+            mask.view(np.uint8), [np.round(polygon).astype(np.int32)], color=(1,)
+        )
+    detections.mask = masks
+    return detections
+
+
+def _is_polygon_prediction(prediction: Any) -> bool:
+    if not isinstance(prediction, dict) or _has_valid_rle_payload(prediction):
+        return False
+    points = prediction.get("points")
+    return isinstance(points, (list, tuple)) and len(points) >= 3
+
+
 def attach_prediction_type_info_to_sv_detections_batch(
     predictions: List[sv.Detections],
     prediction_type: str,
@@ -209,7 +264,7 @@ def convert_inference_detections_batch_to_sv_detections(
                 "Oriented Object Detection model block."
             )
 
-        detections = sv.Detections.from_inference({**p, "predictions": raw_predictions})
+        detections = _detections_from_inference({**p, "predictions": raw_predictions})
         parent_ids = [d.get(PARENT_ID_KEY, "") for d in raw_predictions]
         detection_ids = [_get_or_create_detection_id(d) for d in raw_predictions]
         detections[DETECTION_ID_KEY] = np.array(detection_ids)
@@ -302,7 +357,7 @@ def empty_detections_with_image_metadata(image: WorkflowImageData) -> sv.Detecti
     """Keep image/parent metadata for zero-row results and retain the empty
     confidence/class_id arrays expected by downstream blocks.
     """
-    image_height, image_width = image.numpy_image.shape[:2]
+    image_height, image_width = image.get_height_and_width()
     detections = sv.Detections.empty()
     detections.metadata[IMAGE_DIMENSIONS_KEY] = [image_height, image_width]
     return attach_parents_coordinates_to_sv_detections(detections, image)
@@ -514,7 +569,7 @@ def sv_detections_to_root_coordinates(
             # predictions (`mask=None`) pass through untouched, as in
             # `scale_sv_detections`.
             detections_copy.data[RLE_MASK_KEY_IN_SV_DETECTIONS] = (
-                _dense_masks_to_coco_rle(masks=detections_copy.mask)
+                dense_masks_to_coco_rle(masks=detections_copy.mask)
             )
     new_root_metadata = ImageParentMetadata(
         parent_id=root_parent_id,
@@ -599,16 +654,17 @@ def _resize_compact_masks(
     return result
 
 
-def _dense_masks_to_coco_rle(
+def dense_masks_to_coco_rle(
     masks: Union[np.ndarray, sv.CompactMask],
 ) -> np.ndarray:
-    """Encode each ``(H, W)`` mask as COCO RLE with string counts, empty masks
-    included, so the result stays aligned with the detections."""
-    # pycocotools is not a base dependency - it ships with the extras that
-    # produce RLE predictions - so keep the import deferred and only reach it
-    # when RLE masks are actually involved.
-    from pycocotools import mask as mask_utils
+    """Encode binary instance masks as JSON-compatible COCO RLE.
 
+    Args:
+        masks: Binary masks in detection order.
+
+    Returns:
+        One RLE dictionary per detection, including empty masks.
+    """
     rle_masks = []
     for mask in masks:
         rle_mask = mask_utils.encode(np.asfortranarray(mask.astype(np.uint8)))
@@ -775,7 +831,7 @@ def scale_sv_detections(
                 # arithmetically. Re-encode every resized mask, including valid
                 # all-zero masks, to preserve detection-to-RLE alignment.
                 detections_copy.data[RLE_MASK_KEY_IN_SV_DETECTIONS] = (
-                    _dense_masks_to_coco_rle(masks=resized_masks)
+                    dense_masks_to_coco_rle(masks=resized_masks)
                 )
 
     if POLYGON_KEY_IN_SV_DETECTIONS in detections_copy.data:
@@ -856,10 +912,60 @@ def post_process_ocr_result(
     return predictions
 
 
-def run_in_parallel(tasks: List[Callable[[], T]], max_workers: int = 1) -> List[T]:
+def run_in_parallel(
+    tasks: List[Callable[[], T]],
+    max_workers: int = 1,
+    *,
+    stop_on_first_failure: bool = False,
+) -> List[T]:
+    """Run tasks in a thread pool and return their results in task order.
+
+    When tasks fail, the exception of the first failed task in task order is
+    raised, after the tasks that already started have finished.
+
+    Args:
+        tasks: Callables to run. Each one sees a snapshot of the caller's context.
+        max_workers: Maximum number of tasks running at the same time.
+        stop_on_first_failure: If True, tasks still queued when any task fails are
+            never started. Tasks already running are not interrupted.
+
+    Returns:
+        Results of all tasks, in the order of ``tasks``.
+    """
+    if stop_on_first_failure:
+        tasks = _skip_tasks_after_first_failure(tasks)
+
     tasks = [wrap_with_context_snapshot(task) for task in tasks]
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         return list(executor.map(lambda f: f(), tasks))
+
+
+def _skip_tasks_after_first_failure(
+    tasks: List[Callable[[], T]],
+) -> List[Callable[[], Optional[T]]]:
+    """Make tasks return None without running once any of them has failed.
+
+    The failure is recorded in the worker thread: cancelling futures from the
+    calling thread is too late, as the worker takes the next queued task at once.
+    The None never reaches the caller of ``run_in_parallel``, because the failure
+    that caused it is raised instead of returning results.
+    """
+    failed = Event()
+
+    def guard(task: Callable[[], T]) -> Callable[[], Optional[T]]:
+        def run() -> Optional[T]:
+            if failed.is_set():
+                return None
+
+            try:
+                return task()
+            except BaseException:
+                failed.set()
+                raise
+
+        return run
+
+    return [guard(task) for task in tasks]
 
 
 DETECTION_MAX_EDGE_PIXELS = 2048

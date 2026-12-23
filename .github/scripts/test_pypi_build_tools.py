@@ -202,7 +202,9 @@ def test_gpu_runtime_cleanup_removes_pip_installed_uv(tmp_path):
         ("create_models_wheel", "inference_models"),
     ],
 )
-def test_standalone_make_bootstraps_uv_and_preserves_caller(tmp_path, target, project):
+def test_standalone_make_bootstraps_uv_and_preserves_caller(
+    tmp_path, target, project, pypi_build_checkout
+):
     python, env = _environment(tmp_path)
     # Model an installed caller with the repository's runtime dependency bounds.
     caller_wheel = tmp_path / "caller_contract-1.0-py3-none-any.whl"
@@ -231,15 +233,15 @@ def test_standalone_make_bootstraps_uv_and_preserves_caller(tmp_path, target, pr
         capture_output=True,
     )
     before = _versions(python)
-    checkout = tmp_path / "checkout"
-    (checkout / MANIFEST).parent.mkdir(parents=True)
-    shutil.copyfile(ROOT / MANIFEST, checkout / MANIFEST)
-    shutil.copyfile(ROOT / "Makefile", checkout / "Makefile")
-    shutil.copytree(
-        ROOT / project,
-        checkout / project,
-        ignore=shutil.ignore_patterns(".venv", "dist", "build", "*.egg-info", "tests"),
-    )
+    checkout = pypi_build_checkout
+    if project == "inference_models":
+        shutil.copytree(
+            ROOT / project,
+            checkout / project,
+            ignore=shutil.ignore_patterns(
+                ".venv", "dist", "build", "*.egg-info", "tests"
+            ),
+        )
     # Font downloads are unrelated to installer isolation and require network.
     result = subprocess.run(
         ["make", "--old-file=download_fonts", target, f"PYTHON={python}"],

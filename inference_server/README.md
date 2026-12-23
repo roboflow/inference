@@ -9,7 +9,7 @@ JetPack 6.0 users need to upgrade to JetPack 6.2 for new builds.
 
 ## Install
 
-Requires Python 3.11–3.13. From this directory:
+Requires Python 3.11–3.14. From this directory:
 
 ```bash
 python -m venv .venv
@@ -70,6 +70,12 @@ accepts `confidence=best` or `confidence=default`, those pass through; any other
 confidence must be a number. A value that does
 not match its declared type is answered with 400 `INVALID_PARAM`.
 
+`GET /v2/models/interface?model_id=...` lists the actions `/v2/models/infer`
+serves for the model. When the model's family cannot be known without loading
+it, the list is every action of its task type and the response carries
+`"actions_scope": "task_type"`; loading the model narrows the list to its own
+actions. The field is omitted when the list is already the model's own.
+
 ## Extension points
 
 `inference-server` and `inference-model-manager` resolve additional
@@ -84,6 +90,8 @@ without a code change here:
 
 ## Environment variables
 
+Settings are also read from a `.env` file in the working directory (in the CPU, GPU and Jetson 6.2.0 images `/app/.env`, as in the legacy images); a variable set in the process environment, under its legacy or its new name, beats the same setting in `.env`, which beats the legacy defaults of `legacy_env.py`; `ROBOFLOW_API_KEY` beats `API_KEY` wherever each is set, as on the legacy server. Limits: relative paths in `.env` (for example `MODEL_CACHE_DIR=./cache`) resolve against `/app/inference_server`, not `/app`, and the Jetson 5.1.1 image does not read `/app/.env`.
+
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `HOST` | `0.0.0.0` | HTTP bind address (`__main__` dev runner) |
@@ -91,6 +99,8 @@ without a code change here:
 | `NUM_WORKERS` | `1` | uvicorn worker processes (`__main__` dev runner) |
 | `ENABLE_PROMETHEUS` | `true` | Serves Prometheus metrics at `/metrics` |
 | `PROMETHEUS_MULTIPROC_DIR` | | Folder where every uvicorn worker writes its Prometheus metrics, so `/metrics` adds them up. Use it only for this server, and empty it before the workers start. `docker/entrypoint/run_uvicorn.sh` does both, and creates a new folder per launch when `NUM_WORKERS` > 1 |
+| `MAX_CONCURRENT_INFERENCE_REQUESTS` | `0` | Requests each uvicorn worker executes at once; the excess waits in a queue. `0` turns the limit off. With Prometheus on, `/metrics` adds `inference_concurrency_limit`, `inference_requests_in_flight` and `inference_requests_queued` (summed over live workers), `inference_request_queue_wait_seconds{outcome}` and `inference_requests_rejected_total{reason}`. `outcome` is `acquired`, `rejected` or `cancelled` (the server task was cancelled while waiting; a client disconnect while queued is not detected and ends as `acquired`) |
+| `CONCURRENT_INFERENCE_REQUESTS_QUEUE_TIMEOUT` | `30` | Seconds a request waits for a slot before a 503; `0` rejects at once when every slot is busy |
 | `INFERENCE_GATEWAY` | `direct` | Gateway resolved by `gateway_resolver.resolve_gateway()` |
 | `INFERENCE_PRELOAD_MODELS` | | Comma-separated model IDs loaded unpinned at server startup, two at a time; an entry may carry its own key as `model_id:api_key`. `/readiness` and `/v2/server/ready` report not-ready until the startup loads have finished, whether or not these unpinned loads succeeded |
 | `PINNED_MODELS` | | Comma-separated model IDs loaded at startup like `INFERENCE_PRELOAD_MODELS` but pinned against eviction; same `model_id:api_key` form; a failed pinned load is retried every 15 s within `PINNED_PRELOAD_MAX_WAIT_S` while both readiness routes stay not-ready |
@@ -101,7 +111,13 @@ without a code change here:
 | `INFERENCE_INFER_TIMEOUT_S` | `30.0` (with `VLLM_PROXY_ENABLED`: `max(30.0, VLLM_REQUEST_TIMEOUT_S)`) | Per-request inference timeout |
 | `INFERENCE_MAX_BODY_BYTES` | `100MB` | Max request body / aggregate URL-image size |
 | `INFERENCE_MAX_IMAGES_PER_REQUEST` | `32` | Max images per request (body, multipart, or `?image=<url>` params) |
+| `INFERENCE_MAX_CONCURRENT_IMAGES_PER_REQUEST` | `8` | Max images of one request processed concurrently; `0` unbounded |
+| `WHITELISTED_DESTINATIONS_FOR_URL_INPUT` | unset | Comma-separated hosts; when set, `?image=<url>` and URL image inputs may fetch only these hosts. On the v2 routes the non-global address check does not apply to them; the legacy routes keep that check unless `ALLOW_URL_TO_NON_GLOBAL_ADDRESSES` is set |
+| `INFERENCE_DECODE_MAX_MEGAPIXELS` | `512.0` | Decompression-bomb ceiling: images above this many megapixels are refused before or after decode; `0` disables this ceiling. The legacy routes also apply Pillow's own pixel limit (`Image.MAX_IMAGE_PIXELS`) when they read an encoded image, and `0` does not lift it |
 | `API_BASE_URL` | `https://api.roboflow.com` | Roboflow API for auth |
+| `AUTH_CACHE_TTL_S` | `3600` | Seconds a key the Roboflow API accepted stays cached per server process; a revoked key keeps working on a server for up to this long. It governs the shared validation cache only: the hosted serverless middleware adds its own cache of accepted keys, keyed by the key itself with a fixed 3600 s lifetime, so a revoked key can keep working there for up to this long plus 3600 s |
+| `AUTH_CACHE_FAIL_TTL_S` | `60` | Seconds a key the Roboflow API rejected stays cached, so repeated requests with an invalid key do not call the API again; API outages and 5xx/429 answers are never cached |
+| `AUTH_CACHE_MAX_SIZE` | `10000` | Max cached keys in the shared validation cache (stored as hashes; the limit is applied before an insert, so it can hold one additional entry); on overflow expired entries go first, then those expiring soonest, whether the key is valid or not |
 | `ENABLE_CONTROL_PLANE_ROUTES` | `false` | Enables model list/load/unload and server info/metrics routes; they accept any valid key without workspace scoping |
 | `INFERENCE_MAX_ACTIVE_MODELS` | `8` | Max concurrently loaded models (direct gateway); LRU drain-unload on overflow, `<=0` unbounded |
 | `INFERENCE_MEMORY_FREE_THRESHOLD` | `0` | Free-VRAM fraction below which loads evict LRU models first; `0` off |
@@ -113,6 +129,19 @@ without a code change here:
 | `INFERENCE_MODELS_CACHE_WATCHDOG_INTERVAL_MINUTES` | `60` | Disk cache watchdog interval |
 | `ENABLE_CUDA_MEMORY_RECLAMATION_WATCHDOG` | `false` | Periodic CUDA cache reclamation daemon |
 | `CUDA_MEMORY_RECLAMATION_WATCHDOG_INTERVAL_SECONDS` | `300` | Reclamation interval |
+
+## Refused model requests
+
+A 503 that refuses a model request can carry an `X-Inference-Refusal` header
+with the reason. The status, body and `Retry-After` do not depend on it.
+
+| Value | Meaning | What to do |
+|-------|---------|------------|
+| `no_room` | No room for the model: every loaded model that could be evicted is busy | Retry later, or send the request to another server |
+| `load_timeout` | The server stopped waiting for the model to load; the load keeps running | Retry on the same server |
+
+A 503 without the header has no reason code; its body may still explain it, as
+it does when the server is at its concurrent request limit.
 
 ## Legacy and Workflows routes
 
@@ -140,7 +169,7 @@ are dropped at startup instead of registered.
 | `ALLOW_LOADING_IMAGES_FROM_LOCAL_FILESYSTEM` | `false` | Allow images to be loaded from a local path |
 | `ALLOW_ORIGINS` | `*` | Comma-separated CORS origins |
 | `CORRELATION_ID_HEADER` | `X-Request-ID` | Request header read as the correlation id and echoed on every response; generated when absent. Honoured only with `API_LOGGING_ENABLED=true`; otherwise the header is always `X-Request-ID`, like the legacy server's library defaults |
-| `API_LOGGING_ENABLED` | `false` | When `true`, the correlation id comes from `CORRELATION_ID_HEADER` and any non-empty value is accepted, and application logs are one JSON object per line carrying `CORRELATION_ID_LOG_KEY`, `execution_id`, `trace_id` and `span_id` when present; when `false`, it comes from `X-Request-ID`, a value that is not a UUID is replaced, and logs are plain lines |
+| `API_LOGGING_ENABLED` | `false` | When `true`, the correlation id comes from `CORRELATION_ID_HEADER` and any non-empty value is accepted, and application logs are one JSON object per line carrying `CORRELATION_ID_LOG_KEY`, `execution_id`, `trace_id` and `span_id` when present; when `false`, it comes from `X-Request-ID`, a value that is not a version 4 UUID is replaced, and logs are plain lines |
 | `LOG_LEVEL` | `WARNING` | Level of the `inference_server` logger; uvicorn's own loggers keep uvicorn's defaults |
 | `STRUCTURED_API_LOGGING` | `false` | With `API_LOGGING_ENABLED=true`, replaces uvicorn's access line with one JSON object per response logged at `INFO` through the application logger (`method`, `path`, `status`, `duration_ms`, the correlation key and the legacy `processing_time`, `model_*`, `workflow_id`, `workspace_id`, `execution_id` and `trace_id` fields read from the response headers); health paths log at `DEBUG` |
 | `CORRELATION_ID_LOG_KEY` | `request_id` | JSON log field carrying the correlation id with `API_LOGGING_ENABLED=true` |
@@ -172,12 +201,21 @@ workspace `local`; the model picker lists models loaded in the model manager,
 models present in the `inference_models` cache (`INFERENCE_HOME/models-cache`),
 and cached foundation models.
 
-Authentication differs by surface: `/v2/*` keeps Bearer-token auth plus
-`ENABLE_CONTROL_PLANE_ROUTES` gating. Legacy routes instead take an API key
+Authentication differs by surface: the `/v2/models` and `/v2/server` routes keep
+Bearer-token auth plus `ENABLE_CONTROL_PLANE_ROUTES` gating, and their Bearer check
+answers 400 when the request also carries an `api_key` query parameter with a
+different value; other paths under
+`/v2/`, such as those of a project or workspace named `v2`, are legacy routes.
+Legacy routes instead take an API key
 from, in order, the `api_key` query parameter, the `Authorization: Bearer`
 header, the request body, then the `API_KEY` / `ROBOFLOW_API_KEY` env vars,
 and are authorised per model by the Roboflow registry rather than by a single
-workspace check.
+workspace check. On the local `/sam3/embed_image`, `/sam3/concept_segment` and
+`/sam3/visual_segment` routes the body key is not used for model access or for
+loading weights: access is checked with the query or header key, and weights
+load with it or the env key. With `MODELS_CACHE_AUTH_ENABLED` off, a model that
+is already loaded keeps the order above for its check, and core `sam3/` ids are
+checked with the load key.
 
 A few legacy behaviours are not (yet) available here:
 
@@ -197,20 +235,26 @@ A few legacy behaviours are not (yet) available here:
   use, so `X-Model-Id` and the `/model/registry` row read `clip/<version>`;
   legacy loads a separate `clip/<version>:capabilities=image_embeddings`
   instance. The `roboflow_core/embedding_model@v1` Workflow block embeds
-  classifiers and the pretrained embedding models (DINOv2, SigLIP2), but
+  classifiers and the pretrained embedding models (DINOv2, DINOv3, SigLIP2), but
   not CLIP. Pretrained embedding models sent to another inference route are
   refused like any model of another task, not with legacy's 501 pointing to
   `/infer/embeddings`. On `/v2/models/infer` their `embed_images` answers
   `roboflow-image-embeddings-v1`, the vectors with the manager's
-  `embedding_info`. Until one is loaded, `/v2/models/interface` describes the
-  generic `embedding` task, including `embed_text`, which they lack. A loaded
+  `embedding_info`. `/v2/models/interface` lists only `embed_images` for
+  them, loaded or not. A loaded
   CLIP model also lists `embed_images_with_info`, the model-manager action
   `/infer/embeddings` uses; `/v2/models/infer` does not serve it.
-- Native oriented object detection is not served here: `POST
-  /infer/oriented_object_detection` is not ported (it is listed in
-  `scripts/openapi_allowlist.txt`), `oriented-object-detection` models are not
-  supported on `/{dataset_id}/{version_id}`, and the Oriented Object Detection
-  workflow block (`run_oriented_object_detection`) answers 501.
+- With `SAM3_EXEC_MODE=local`, the default, the legacy and Workflows routes
+  serve `sam3/sam3_interactive` and `sam3/sam3_final` from one loaded model,
+  `sam3/sam3_final`; legacy loads each id on its own. Usage rows, `X-Model-Id`
+  and `/model/registry` keep the requested id. With `OFFLINE_MODE`, a cache
+  that holds only `sam3/sam3_interactive` is not used: `/sam3/embed_image` and
+  `/sam3/visual_segment` answer 500 until `sam3/sam3_final` is cached. A
+  `MODELS_AUTO_NEGOTIATION_OVERRIDES` entry for either id applies to both, and
+  different parameters for the two stop startup. The `/v2` routes still load
+  `sam3/sam3_interactive` separately.
+- `/infer/action_recognition` answers without `confidence_threshold` and
+  `per_class_confidence_thresholds`, which the legacy response carries.
 - Prediction visualization (`format=image`, `visualize_predictions`) uses the
   class colours the model manager reports, else the legacy default palette; the
   per-model colour mapping is not fetched from the Roboflow API.
@@ -218,8 +262,9 @@ A few legacy behaviours are not (yet) available here:
   model routes and `/{dataset_id}/{version_id}`) and the workflow run routes
   (`/workflows/run`, `/infer/workflows`, `/{workspace_name}/workflows/{workflow_id}`,
   `/infer/workflows/{workspace_name}/{workflow_id}`): one `request` row per
-  request, carrying the models it invoked and, for workflows, the steps and the
-  custom Python blocks it ran, is posted to `TELEMETRY_API_USAGE_ENDPOINT_URL`;
+  request, carrying the models it invoked and, for runs whose request body
+  carries a workflow specification, the steps of that specification, is posted
+  to `TELEMETRY_API_USAGE_ENDPOINT_URL`;
   the per-model, `workflows` and `workflow_block` rows of the legacy server are
   not sent, and stream routes report nothing yet. Other
   telemetry side effects of the legacy server are not ported. Active learning is ported for

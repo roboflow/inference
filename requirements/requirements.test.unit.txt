@@ -10,6 +10,8 @@ pytest-timeout>=2.2.0
 httpx~=0.28.1
 uvicorn<=0.22.0
 aioresponses>=0.7.6
-supervision>=0.33.0,<0.34.0
+supervision>=0.33.2,<0.34.0
 pycocotools>=2.0.10
 pytest-xdist>=3.0.0
+# FP16 conversion of ONNX graphs in the TRT compiler (inference_cli); same range as requirements.gpu.txt
+onnxconverter-common>=1.16.0,<2.0.0

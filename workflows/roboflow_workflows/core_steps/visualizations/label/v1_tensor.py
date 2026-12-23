@@ -92,11 +92,8 @@ The annotated image from this block can be connected to:
 #: (``supervision/annotators/core.py`` ``CV2_FONT``).
 _CV2_FONT = cv2.FONT_HERSHEY_SIMPLEX
 
-#: ``supervision.annotators.utils.PENDING_TRACK_ID`` / ``PENDING_TRACK_COLOR``:
-#: with ``ColorLookup.TRACK``, ``resolve_color`` (utils.py:139) returns the
-#: pending gray for BOTH the background and the text color whenever the
-#: resolved id is -1 — before it ever consults the palette or the configured
-#: text color.
+#: Since Supervision 0.33.2 a pending track has a gray label background
+#: and retains the configured text color.
 _PENDING_TRACK_ID = -1
 _PENDING_TRACK_COLOR_BGR = (128, 128, 128)
 
@@ -1040,13 +1037,9 @@ class LabelVisualizationBlockV1(ColorableVisualizationBlock):
                 canvas_origins: List[Tuple[int, int]] = []
                 for idx, label in enumerate(labels):
                     if color_axis == "TRACK" and int(ids[idx]) == _PENDING_TRACK_ID:
-                        # sv resolve_color returns the pending-track gray for
-                        # BOTH background and text color (utils.py:139).
                         background_bgr = _PENDING_TRACK_COLOR_BGR
-                        line_color_bgr = _PENDING_TRACK_COLOR_BGR
                     else:
                         background_bgr = palette.by_idx(int(ids[idx])).as_bgr()
-                        line_color_bgr = text_color_bgr
                     measurement = _measure_label(
                         label,
                         float(text_scale),
@@ -1069,7 +1062,7 @@ class LabelVisualizationBlockV1(ColorableVisualizationBlock):
                     sprite = self._get_sprite(
                         label=label,
                         measurement=measurement,
-                        text_color_bgr=line_color_bgr,
+                        text_color_bgr=text_color_bgr,
                         background_color_bgr=background_bgr,
                         text_scale=text_scale,
                         text_thickness=text_thickness,
@@ -1113,7 +1106,7 @@ class LabelVisualizationBlockV1(ColorableVisualizationBlock):
                         sprite = self._get_sprite(
                             label=label,
                             measurement=measurement,
-                            text_color_bgr=line_color_bgr,
+                            text_color_bgr=text_color_bgr,
                             background_color_bgr=background_bgr,
                             text_scale=text_scale,
                             text_thickness=text_thickness,

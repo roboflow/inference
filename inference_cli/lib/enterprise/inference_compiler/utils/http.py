@@ -7,6 +7,7 @@ from requests import Response, Timeout
 
 from inference_cli.lib.enterprise.inference_compiler.constants import (
     HTTP_CODES_TO_RETRY,
+    HTTP_TIMEOUT,
 )
 from inference_cli.lib.enterprise.inference_compiler.errors import (
     RequestError,
@@ -25,10 +26,20 @@ def upload_file_to_cloud(
     url: str,
     headers: Dict[str, str],
 ) -> None:
+    """Upload a compiler artifact with bounded socket waits and three attempts.
+
+    Args:
+        file_path: Local artifact to upload. Each retry reopens it from the start.
+        url: Signed upload URL.
+        headers: Headers required by the storage service.
+
+    Raises:
+        RetryError: When all attempts fail on connectivity or a retryable status.
+        RequestError: When the storage service returns a non-retryable error.
+    """
     try:
         with open(file_path, "rb") as f:
-            response = requests.put(url, headers=headers, data=f)
-            response.raise_for_status()
+            response = requests.put(url, headers=headers, data=f, timeout=HTTP_TIMEOUT)
     except (ConnectionError, Timeout, requests.exceptions.ConnectionError):
         raise RetryError("Connectivity error")
     handle_response_errors(response=response)

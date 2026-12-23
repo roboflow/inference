@@ -14,6 +14,7 @@ import numpy as np
 import pytest
 import requests
 
+from inference.core import roboflow_api
 from inference.core.env import LAMBDA
 from inference.core.version import __version__ as inference_version
 from inference.core.workflows.errors import (
@@ -23,9 +24,11 @@ from inference.core.workflows.errors import (
 from inference.models.vllm_proxy.errors import VLLMConnectionError, VLLMHTTPError
 from inference.models.vllm_proxy.vllm_client import VLLMClient
 from inference.usage_tracking import payload_helpers
+from inference.usage_tracking.collector import UsageCollector
 from inference.usage_tracking.decorator_helpers import (
     record_fixed_model_input_for_request,
     usage_billing_suppressed,
+    usage_failure_status,
 )
 from inference.usage_tracking.megapixel_buckets import (
     clear_measured_model_input,
@@ -1588,6 +1591,31 @@ def test_authenticated_opt_out_marks_request_workflow_and_model_rows_non_billabl
         is False
     )
     assert seen["outbound_in_workflow"] == configured_service_secret
+    assert outbound_service_secret.get() is None
+
+
+def test_opt_out_with_the_secondary_value_forwards_the_primary_value(
+    usage_collector_with_mocked_threads,
+    configured_service_secret,
+    monkeypatch,
+):
+    monkeypatch.setattr(roboflow_api, "ROBOFLOW_SERVICE_SECRET_SECONDARY", "n3w")
+    usage_collector = usage_collector_with_mocked_threads
+    seen = {}
+
+    @usage_collector(category="request")
+    def handler(
+        inference_request,
+        countinference=None,
+        service_secret=None,
+        api_key="test_key",
+    ):
+        seen["outbound_inside"] = outbound_service_secret.get()
+        return "ok"
+
+    handler(_FakeRequest(), countinference=False, service_secret="n3w")
+
+    assert seen["outbound_inside"] == configured_service_secret
     assert outbound_service_secret.get() is None
 
 
@@ -3250,3 +3278,38 @@ def test_push_usage_payloads_waits_for_payload_being_persisted(
     # then
     assert not pushed_early
     assert "fake" in offload_to_api.call_args.kwargs["payloads"][0]
+
+
+class _UpstreamUnavailableError(Exception):
+    status_code = 503
+
+
+def _server_error_status(error):
+    return None if isinstance(error, ValueError) else 500
+
+
+@pytest.mark.parametrize(
+    "error, expected_status_code",
+    [
+        (RuntimeError("out of memory"), 500),
+        (ValueError("bad input"), None),
+        (_UpstreamUnavailableError("down"), 503),
+    ],
+    ids=["server_error", "client_error", "own_status"],
+)
+def test_a_bound_failure_status_fills_in_only_a_missing_status(
+    error, expected_status_code
+):
+    token = usage_failure_status.set(_server_error_status)
+    try:
+        details = UsageCollector._exception_error_details(error)
+    finally:
+        usage_failure_status.reset(token)
+
+    assert details.get("error_status_code") == expected_status_code
+
+
+def test_an_error_without_a_status_has_none_unless_a_route_binds_one():
+    details = UsageCollector._exception_error_details(RuntimeError("out of memory"))
+
+    assert "error_status_code" not in details

@@ -1,6 +1,8 @@
 import asyncio
 import base64
+import fnmatch
 import logging
+import string
 import time
 from typing import Any, List, Literal, Optional, Tuple, Union
 
@@ -20,6 +22,7 @@ from pydantic import ValidationError
 from starlette.datastructures import UploadFile
 
 from inference_model_manager.registry_defaults import IMAGE_EMBEDDINGS_ACTION
+from inference_models.errors import ModelInputError
 from inference_sdk.http.utils.aliases import resolve_roboflow_model_alias
 from inference_server import (
     configuration,
@@ -28,29 +31,39 @@ from inference_server import (
     server_identity,
     telemetry,
 )
+from inference_server.auth import extract_bearer
 from inference_server.dependencies import get_model_manager
 from inference_server.hosted.common import service_secret_is_valid
 from inference_server.legacy.action_recognition import (
     ACTION_RECOGNITION_TASK,
     classify_video,
+    ensure_action_recognition_response_fits,
     ensure_action_recognition_route,
 )
-from inference_server.legacy.active_learning_registration import register_inference
+from inference_server.legacy.active_learning_registration import (
+    register_inference,
+    registration_possible,
+)
 from inference_server.legacy.bridge import (
     LegacyModelBridge,
     Route,
+    _cache_auth_applies,
     is_pretrained_image_embedding_model,
+    legacy_task_type,
+    registry_id_for,
     request_alias_for,
     requested_model_id_for,
     resolved_model_for,
 )
 from inference_server.legacy.common import (
+    _NUMPY_UNSUPPORTED_ERROR,
     as_image_list,
     image_load_error,
     keep_image_orientation,
     load_request_images,
     orjson_response,
     resolve_api_key,
+    resolve_core_model_api_key,
 )
 from inference_server.legacy.cuda_health import check_cuda_health
 from inference_server.legacy.entities import (
@@ -88,6 +101,8 @@ from inference_server.legacy.entities import (
     ObjectDetectionInferenceRequest,
     ObjectDetectionInferenceResponse,
     OCRInferenceResponse,
+    OrientedObjectDetectionInferenceRequest,
+    OrientedObjectDetectionInferenceResponse,
     OwlV2InferenceRequest,
     OwlV2TextInferenceRequest,
     PerceptionEncoderCompareRequest,
@@ -116,10 +131,13 @@ from inference_server.legacy.entities import (
     YOLOWorldInferenceRequest,
 )
 from inference_server.legacy.errors import (
+    FINE_TUNED_SAM3_DEPLOYMENT_ERROR,
     SERVICE_MISCONFIGURATION_MESSAGE,
+    InvalidImageTypeDeclared,
     LegacyHTTPError,
     MissingServiceSecretError,
     redact_text,
+    server_error_status,
     with_legacy_errors,
 )
 from inference_server.legacy.telemetry_recording import record_telemetry
@@ -135,6 +153,7 @@ from inference_server.legacy.translation import (
     build_vlm_params,
     encode_normalized_depth_to_png8,
     encode_normalized_depth_to_png16,
+    ensure_mask_decode_arguments_valid,
     ensure_ocr_request_supported,
     ensure_request_supported,
     few_shot_class_names,
@@ -167,12 +186,17 @@ from inference_server.routing import (
     routed_instance,
     routed_model_id,
 )
-from inference_server.usage.request_hook import report_request_usage
+from inference_server.usage.request_hook import (
+    attribute_request_usage,
+    report_request_usage,
+)
+from inference_server.usage.rows import failure_status_reported_by
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["legacy"])
 infer_router = APIRouter(tags=["legacy"])
+embeddings_router = APIRouter(tags=["legacy"])
 control_plane_router = APIRouter(tags=["legacy"])
 registry_router = APIRouter(tags=["legacy"])
 catch_all_router = APIRouter(tags=["legacy"])
@@ -236,16 +260,32 @@ SAM3_BINARY_REMOTE_UNSUPPORTED_MESSAGE = (
     "Binary SAM3 masks are not supported in remote execution mode."
 )
 _DEPTH_SINGLE_IMAGE_MESSAGE = "Depth estimation accepts a single image."
+_EMBEDDINGS_CACHE_MISS_MESSAGE = "no embeddings were found in the cache"
+_LMM_NATIVE_BODY_TASK_TYPES = frozenset(
+    [
+        "object-detection",
+        "instance-segmentation",
+        "keypoint-detection",
+        "classification",
+        "multi-label-classification",
+        "semantic-segmentation",
+    ]
+)
+_ROBOFLOW_INSTANT_MODEL_CLASS = "RoboflowInstantHF"
 _IMAGE_EMBEDDINGS_UNSUPPORTED_MESSAGE = (
     "Image embeddings require a ResNet, ConvNeXt, ViT or DINOv3 "
     "classifier, or a pretrained embedding model (CLIP, "
-    "DINOv2, SigLIP2)."
+    "DINOv2, DINOv3, SigLIP2)."
 )
-FINE_TUNED_SAM3_DEPLOYMENT_ERROR = (
-    "Fine-tuned SAM 3 models are not supported on Serverless. "
-    "Use the base SAM 3 model (sam3/sam3_final), a Dedicated Deployment, "
-    "or self-hosted Inference."
+# Model IDs that legacy's body_routed_request_path accepts in a request path.
+_BODY_ROUTED_MODEL_ID_MAX_LENGTH = 200
+_BODY_ROUTED_MODEL_ID_MAX_SEGMENTS = 4
+_BODY_ROUTED_MODEL_ID_CHARACTERS = frozenset(
+    string.ascii_letters + string.digits + "._-"
 )
+# Paths that legacy's body_routed_request_path leaves on the route's own path:
+# async-serverless's producer keeps them on the endpoint's queue.
+_BODY_ROUTED_EXCLUDED_PATH_PATTERNS = ("*/workflows/*",)
 SAM3_INTERACTIVE_MODEL_ID = "sam3/sam3_interactive"
 _GAZE_DEPRECATION_BODY = {
     "message": (
@@ -260,10 +300,39 @@ _GAZE_DEPRECATION_BODY = {
     "replacement": None,
     "reason": "MediaPipe dependency removed from inference; endpoint is a 410 stub.",
 }
+_OCR_ROUTE_OPTIONS: dict[str, dict[str, Any]] = {
+    "easy_ocr": {
+        "structured": True,
+        "generate_bounding_boxes": True,
+        "class_from_text": True,
+        "params": {"confidence": 0.0},
+    },
+    "trocr": {"structured": False},
+    "pp_ocr": {
+        "structured": True,
+        "generate_bounding_boxes": True,
+        "class_from_text": True,
+    },
+}
+_OCR_FAMILY_ROUTERS = {
+    "easy_ocr": easy_ocr_router,
+    "trocr": trocr_router,
+    "pp_ocr": pp_ocr_router,
+}
 
 
 def get_bridge(request: Request) -> LegacyModelBridge:
     return request.app.state.legacy_bridge
+
+
+def _router_group_enabled(group_router: APIRouter) -> bool:
+    enabled = any(
+        any(getattr(configuration, name) for name in flag_names)
+        for flag_names, candidate in _CORE_MODEL_ROUTER_GROUPS
+        if candidate is group_router
+    )
+
+    return enabled
 
 
 def include_legacy_routers(app: FastAPI) -> None:
@@ -271,13 +340,19 @@ def include_legacy_routers(app: FastAPI) -> None:
     app.include_router(router)
     if not hosted:
         app.include_router(infer_router)
+    # Unlike infer_router, this one can be enabled on GCP_SERVERLESS deployments.
+    if not configuration.LAMBDA and (
+        not configuration.GCP_SERVERLESS
+        or configuration.SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED
+    ):
+        app.include_router(embeddings_router)
     if not configuration.LAMBDA and (
         configuration.LMM_ENABLED or configuration.MOONDREAM2_ENABLED
     ):
         app.include_router(lmm_router)
     if configuration.CORE_MODELS_ENABLED:
-        for flag_names, group_router in _CORE_MODEL_ROUTER_GROUPS:
-            if any(getattr(configuration, name) for name in flag_names):
+        for _, group_router in _CORE_MODEL_ROUTER_GROUPS:
+            if _router_group_enabled(group_router):
                 app.include_router(group_router)
     if configuration.LEGACY_CONTROL_PLANE_ROUTES_ENABLED:
         if not hosted:
@@ -378,7 +453,7 @@ def _model_description(
 ) -> ModelDescriptionEntity:
     return ModelDescriptionEntity(
         model_id=model_id,
-        task_type=route.task_type,
+        task_type=legacy_task_type(route, model_id),
         input_height=route.input_height,
         input_width=route.input_width,
         vram_bytes=route.vram_bytes,
@@ -408,10 +483,12 @@ async def registry(bridge: LegacyModelBridge = Depends(get_bridge)):
 async def model_add(
     request: Request,
     add_model_request: AddModelRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ):
     api_key = resolve_api_key(
-        request, request.query_params.get("api_key"), add_model_request.api_key
+        request, request.query_params.get("api_key") or None, add_model_request.api_key
     )
     row_key = resolve_roboflow_model_alias(add_model_request.model_id)
     route = await bridge.load(
@@ -480,7 +557,11 @@ async def model_add_legacy(
     model_id = f"{dataset_id}/{version_id}"
     resolved_key = resolve_api_key(request, api_key, None)
     route = await bridge.load(
-        model_id, resolved_key, row_key=model_id, path=request.scope["path"]
+        model_id,
+        resolved_key,
+        row_key=model_id,
+        path=request.scope["path"],
+        refuse_gaze=False,
     )
     bridge.record_request(route, model_id, request.scope["path"])
     return JSONResponse(
@@ -497,8 +578,9 @@ async def _run_cv_inference(
     active_learning_eligible: bool = False,
 ) -> Response:
     api_key = resolve_api_key(
-        request, request.query_params.get("api_key"), inference_request.api_key
+        request, request.query_params.get("api_key") or None, inference_request.api_key
     )
+    attribute_request_usage(request, api_key)
     inference_request.api_key = api_key
     alias = request_alias_for(inference_request.model_id)
     route = await bridge.resolve(
@@ -515,7 +597,16 @@ async def _run_cv_inference(
         alias=alias,
     )
     if route.is_stub:
-        return orjson_response(_stub_response(inference_request, route))
+        stub_response = _stub_response(inference_request, route)
+        await _register_stub_inference(
+            inference_request,
+            bridge,
+            route,
+            stub_response,
+            active_learning_eligible=active_learning_eligible,
+        )
+
+        return orjson_response(stub_response)
 
     if route.task_type not in expected_task_types:
         raise LegacyHTTPError(
@@ -553,6 +644,52 @@ def _stub_response(inference_request, route: Route) -> StubResponse:
     return response
 
 
+async def _register_stub_inference(
+    inference_request,
+    bridge: LegacyModelBridge,
+    route: Route,
+    stub_response: StubResponse,
+    *,
+    active_learning_eligible: bool,
+) -> None:
+    if not active_learning_eligible or not registration_possible(inference_request):
+        return None
+
+    try:
+        images, _ = as_image_list(inference_request.image)
+        payloads = await load_request_images(
+            images,
+            ndarray_ok=bridge.accepts_ndarray,
+            keep_orientation=bool(
+                getattr(inference_request, "disable_preproc_auto_orient", False)
+            ),
+        )
+    except Exception:
+        return None
+
+    await register_inference(
+        inference_request,
+        task_type=route.task_type,
+        payloads=payloads,
+        responses=[stub_response] * len(payloads),
+        eligible=active_learning_eligible,
+    )
+
+
+def _ensure_mask_decode_arguments(
+    bridge: LegacyModelBridge,
+    route: Route,
+    api_key: Optional[str],
+    inference_request,
+    payloads: list,
+) -> None:
+    try:
+        ensure_mask_decode_arguments_valid(inference_request)
+    except LegacyHTTPError:
+        with bridge.usage_call(route, api_key, images=payloads):
+            raise
+
+
 async def _infer_and_repack(
     inference_request,
     bridge: LegacyModelBridge,
@@ -560,6 +697,7 @@ async def _infer_and_repack(
     api_key: Optional[str],
     image_format: Optional[str] = None,
     active_learning_eligible: bool = False,
+    default_params: Optional[dict] = None,
 ) -> Response:
     ensure_request_supported(inference_request.model_id, inference_request, route)
     visualize = image_format in _VISUALIZATION_FORMATS or bool(
@@ -574,7 +712,11 @@ async def _infer_and_repack(
                 getattr(inference_request, "disable_preproc_auto_orient", False)
             ),
         )
-    params = build_task_params(route.task_type, route.action, inference_request, route)
+    _ensure_mask_decode_arguments(bridge, route, api_key, inference_request, payloads)
+    params = {
+        **(default_params or {}),
+        **build_task_params(route.task_type, route.action, inference_request, route),
+    }
     started = time.perf_counter()
     predictions = await bridge.infer(
         route,
@@ -643,6 +785,8 @@ async def _infer_and_repack(
 async def infer_object_detection(
     request: Request,
     inference_request: ObjectDetectionInferenceRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Response:
     return await _run_cv_inference(
@@ -670,6 +814,8 @@ async def infer_object_detection(
 async def infer_instance_segmentation(
     request: Request,
     inference_request: InstanceSegmentationInferenceRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Response:
     return await _run_cv_inference(
@@ -697,6 +843,8 @@ async def infer_instance_segmentation(
 async def infer_semantic_segmentation(
     request: Request,
     inference_request: SemanticSegmentationInferenceRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Response:
     inference_request.response_mask_format = "base64_png"
@@ -729,6 +877,8 @@ async def infer_semantic_segmentation(
 async def infer_classification(
     request: Request,
     inference_request: ClassificationInferenceRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Response:
     return await _run_cv_inference(
@@ -740,13 +890,13 @@ async def infer_classification(
     )
 
 
-@infer_router.post(
+@embeddings_router.post(
     "/infer/embeddings",
     response_model=ImageEmbeddingResponse,
     summary="Image embeddings",
     description="Extract raw features or logits from a ResNet, ConvNeXt, ViT or "
     "DINOv3 classification model, or raw features from a pretrained embedding "
-    "model (CLIP, DINOv2, SigLIP2)",
+    "model (CLIP, DINOv2, DINOv3, SigLIP2)",
     response_model_exclude_none=True,
 )
 @with_legacy_errors
@@ -755,8 +905,23 @@ async def infer_embeddings(
     request: Request,
     inference_request: ImageEmbeddingRequest,
     api_key: Optional[str] = Query(default=None, description="Roboflow API key"),
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Response:
+    if (
+        configuration.GCP_SERVERLESS
+        and configuration.SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE > 0
+        and isinstance(inference_request.image, list)
+        and len(inference_request.image)
+        > configuration.SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE
+    ):
+        raise LegacyHTTPError(
+            413,
+            "The maximum number of images that can be embedded at once is "
+            f"{configuration.SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE}",
+        )
+
     api_key = resolve_api_key(request, api_key, inference_request.api_key)
     inference_request.api_key = api_key
 
@@ -790,23 +955,64 @@ async def infer_embeddings(
 
     alias = request_alias_for(inference_request.model_id)
     row_key = registration_key(inference_request.model_id, instance)
+    request_path = _embeddings_request_path(
+        request, model_id=inference_request.model_id
+    )
     route = await bridge.resolve(
         inference_request.model_id,
         api_key,
         row_key=row_key,
-        path=request.scope["path"],
+        path=request_path,
         alias=alias,
         instance=instance,
     )
-    bridge.record_request(route, row_key, request.scope["path"], alias=alias)
+    bridge.record_request(route, row_key, request_path, alias=alias)
     if route.is_stub or (text_image is not None and action not in route.actions):
         raise LegacyHTTPError(501, _IMAGE_EMBEDDINGS_UNSUPPORTED_MESSAGE)
 
-    response = await _embed_images(
-        inference_request, bridge, route, api_key, action=action
-    )
+    # The model row of a call that fails with a server error reports its status,
+    # so the platform does not bill it.
+    with failure_status_reported_by(server_error_status):
+        response = await _embed_images(
+            inference_request, bridge, route, api_key, action=action
+        )
 
     return orjson_response(response)
+
+
+def _embeddings_request_path(request: Request, *, model_id: str) -> str:
+    """Path recorded for an embeddings request, as legacy records it.
+
+    On GCP Serverless it is ``/infer/embeddings/<model_id>``, the queue
+    async-serverless puts each model's requests on. Elsewhere, for a model ID
+    that is not one to four segments of letters, digits, ``.``, ``_`` and ``-``,
+    and for a path the producer keeps on the route's queue (``*/workflows/*``),
+    it is the route's own path.
+    """
+    path = request.scope["path"]
+    if not configuration.GCP_SERVERLESS:
+        return path
+
+    if len(model_id) > _BODY_ROUTED_MODEL_ID_MAX_LENGTH:
+        return path
+
+    segments = model_id.split("/")
+    if len(segments) > _BODY_ROUTED_MODEL_ID_MAX_SEGMENTS:
+        return path
+
+    for segment in segments:
+        if segment in {"", ".", ".."}:
+            return path
+
+        if not _BODY_ROUTED_MODEL_ID_CHARACTERS.issuperset(segment):
+            return path
+
+    model_path = f"{path}/{model_id}"
+    for pattern in _BODY_ROUTED_EXCLUDED_PATH_PATTERNS:
+        if fnmatch.fnmatchcase(model_path, pattern):
+            return path
+
+    return model_path
 
 
 async def _embed_images(
@@ -849,6 +1055,34 @@ async def _embed_images(
 
 
 @infer_router.post(
+    "/infer/oriented_object_detection",
+    response_model=Union[
+        OrientedObjectDetectionInferenceResponse,
+        List[OrientedObjectDetectionInferenceResponse],
+    ],
+    summary="Native oriented object detection",
+    response_model_exclude_none=True,
+)
+@with_legacy_errors
+@report_request_usage
+async def infer_oriented_objects(
+    request: Request,
+    inference_request: OrientedObjectDetectionInferenceRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
+    bridge: LegacyModelBridge = Depends(get_bridge),
+) -> Response:
+    response = await _run_cv_inference(
+        request,
+        inference_request,
+        bridge,
+        expected_task_types=("oriented-object-detection",),
+    )
+
+    return response
+
+
+@infer_router.post(
     "/infer/keypoints_detection",
     response_model=Union[
         KeypointsDetectionInferenceResponse,
@@ -864,6 +1098,8 @@ async def _embed_images(
 async def infer_keypoints(
     request: Request,
     inference_request: KeypointsDetectionInferenceRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Response:
     return await _run_cv_inference(
@@ -897,6 +1133,8 @@ async def infer_keypoints(
 async def infer_action_recognition(
     request: Request,
     inference_request: ActionRecognitionInferenceRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Response:
     api_key = resolve_api_key(
@@ -921,12 +1159,15 @@ async def infer_action_recognition(
         return orjson_response(_stub_response(inference_request, route))
 
     ensure_action_recognition_route(inference_request.model_id, route)
-    http_response = await _classify_and_repack(inference_request, bridge, route)
+    http_response = await _classify_and_repack(
+        request, inference_request, bridge, route
+    )
 
     return http_response
 
 
 async def _classify_and_repack(
+    request: Request,
     inference_request: ActionRecognitionInferenceRequest,
     bridge: LegacyModelBridge,
     route: Route,
@@ -940,12 +1181,16 @@ async def _classify_and_repack(
         video_value=inference_request.video.value,
         class_filter=inference_request.class_filter or None,
         confidence=inference_request.confidence,
+        include_candidates=inference_request.include_candidates,
+        model_monitoring=_model_monitoring_enabled(inference_request),
+        is_disconnected=request.is_disconnected,
     )
     response.time = time.perf_counter() - started
     response.inference_id = inference_request.id
     response.resolved_model = resolved_model_for(route)
     pingback.record_inference(route.registry_id, inference_request, response)
-    http_response = orjson_response(response)
+    http_response = await asyncio.to_thread(orjson_response, response)
+    ensure_action_recognition_response_fits(len(http_response.body))
 
     return http_response
 
@@ -960,7 +1205,11 @@ def _parse_legacy_class_filter(class_filter: Optional[str]) -> Optional[List[str
 @sam3_3d_router.post("/sam3_3d/infer")
 @with_legacy_errors
 @report_request_usage
-async def infer_sam3_3d(request: Request) -> Response:
+async def infer_sam3_3d(
+    request: Request,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
+) -> Response:
     try:
         sam3_3d_request = Sam3_3D_Objects_InferenceRequest.model_validate(
             await request.json()
@@ -968,7 +1217,9 @@ async def infer_sam3_3d(request: Request) -> Response:
     except ValueError:
         sam3_3d_request = None
     if sam3_3d_request is not None:
-        api_key = resolve_api_key(request, None, sam3_3d_request.api_key)
+        api_key = resolve_api_key(
+            request, request.query_params.get("api_key"), sam3_3d_request.api_key
+        )
         await get_bridge(request).record_model_access(sam3_3d_request.model_id, api_key)
     raise LegacyHTTPError(501, _TASK_UNAVAILABLE_MESSAGE.format(route="/sam3_3d/infer"))
 
@@ -986,6 +1237,8 @@ async def infer_sam3_3d(request: Request) -> Response:
 async def infer_owlv2(
     request: Request,
     inference_request: Union[OwlV2InferenceRequest, OwlV2TextInferenceRequest],
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Any:
     if isinstance(inference_request, OwlV2TextInferenceRequest):
@@ -995,16 +1248,21 @@ async def infer_owlv2(
     return await _run_few_shot_detection(request, inference_request, bridge, "owlv2")
 
 
+async def _require_multipart_file_part(request: Request) -> None:
+    content_type = request.headers.get("Content-Type")
+    if content_type is not None and "multipart/form-data" in content_type:
+        form = await request.form()
+        if "file" not in form:
+            raise image_load_error(_MULTIPART_PART_MISSING_MESSAGE)
+
+
 async def _catch_all_image(
     request: Request, image: Optional[str], image_type: Optional[str]
 ) -> InferenceRequestImage:
     content_type = request.headers.get("Content-Type")
     part = None
     if content_type is not None and "multipart/form-data" in content_type:
-        form = await request.form()
-        if "file" not in form:
-            raise image_load_error(_MULTIPART_PART_MISSING_MESSAGE)
-        part = form["file"]
+        part = (await request.form())["file"]
     if image is not None:
         return InferenceRequestImage(type="url", value=image)
     if content_type is None:
@@ -1021,8 +1279,12 @@ async def _catch_all_image(
     return InferenceRequestImage(type=image_type, value=body)
 
 
-@catch_all_router.get("/{dataset_id}/{version_id}")
-@catch_all_router.post("/{dataset_id}/{version_id}")
+@catch_all_router.get(
+    "/{dataset_id}/{version_id}", dependencies=[Depends(_require_multipart_file_part)]
+)
+@catch_all_router.post(
+    "/{dataset_id}/{version_id}", dependencies=[Depends(_require_multipart_file_part)]
+)
 @with_legacy_errors
 @report_request_usage
 async def legacy_infer_from_request(
@@ -1068,6 +1330,10 @@ async def legacy_infer_from_request(
             "fine-tuned model's classes to report."
         ),
     ),
+    include_candidates: bool = Query(
+        False,
+        description="Action recognition only: return raw scored candidates",
+    ),
     labels: Optional[bool] = Query(
         False,
         description="If true, labels will be include in any inference visualization.",
@@ -1075,6 +1341,11 @@ async def legacy_infer_from_request(
     mask_decode_mode: Optional[str] = Query(
         "accurate",
         description="One of 'accurate' or 'fast'. If 'accurate' the mask will be decoded using the original image size.",
+    ),
+    allow_reduced_mask_resolution: bool = Query(
+        False,
+        description="Opt into mask_decode_mode and tradeoff_factor. Otherwise masks "
+        "stay at image resolution.",
     ),
     tradeoff_factor: Optional[float] = Query(
         0.0, description="The amount to tradeoff between 0='fast' and 1='accurate'"
@@ -1146,6 +1417,12 @@ async def legacy_infer_from_request(
     request_image = await _catch_all_image(request, image, image_type)
     if not countinference and not service_secret_is_valid(service_secret):
         raise MissingServiceSecretError()
+    ocr_family = registry_id_for(model_id).partition("/")[0]
+    if ocr_family in _OCR_FAMILY_ROUTERS and not _router_group_enabled(
+        _OCR_FAMILY_ROUTERS[ocr_family]
+    ):
+        raise LegacyHTTPError(500, SERVICE_MISCONFIGURATION_MESSAGE)
+
     route = await bridge.resolve(
         model_id, resolved_key, row_key=model_id, path=request.scope["path"]
     )
@@ -1163,11 +1440,14 @@ async def legacy_infer_from_request(
                 ),
                 class_filter=_parse_legacy_class_filter(class_filter),
                 confidence=confidence if "confidence" in request.query_params else None,
+                include_candidates=include_candidates,
             )
         except ValidationError as error:
             raise LegacyHTTPError(400, str(error)) from error
 
-        http_response = await _classify_and_repack(inference_request, bridge, route)
+        http_response = await _classify_and_repack(
+            request, inference_request, bridge, route
+        )
 
         return http_response
 
@@ -1185,6 +1465,7 @@ async def legacy_infer_from_request(
         extra_args = {
             "mask_decode_mode": mask_decode_mode,
             "tradeoff_factor": tradeoff_factor,
+            "allow_reduced_mask_resolution": allow_reduced_mask_resolution,
         }
         if response_mask_format:
             extra_args["response_mask_format"] = response_mask_format
@@ -1226,11 +1507,40 @@ async def legacy_infer_from_request(
         raise LegacyHTTPError(400, str(error)) from error
     if route.is_stub:
         stub_response = _stub_response(inference_request, route)
+        await _register_stub_inference(
+            inference_request,
+            bridge,
+            route,
+            stub_response,
+            active_learning_eligible=route.task_type != "oriented-object-detection",
+        )
         if format == "image":
             return Response(
                 content=stub_response.visualization, media_type="image/jpeg"
             )
         return orjson_response(stub_response)
+
+    ocr_options = _OCR_ROUTE_OPTIONS.get(ocr_family)
+    if ocr_options is not None and format != "image":
+        http_response = await _infer_ocr(
+            inference_request,
+            bridge,
+            route,
+            resolved_key,
+            ocr_family,
+            keep_parent_id=False,
+            active_learning_eligible=True,
+            **ocr_options,
+        )
+
+        return http_response
+
+    if route.task_type == "vlm":
+        http_response = await _infer_vlm_without_prompt(
+            inference_request, bridge, route, resolved_key
+        )
+
+        return http_response
 
     return await _infer_and_repack(
         inference_request,
@@ -1238,8 +1548,41 @@ async def legacy_infer_from_request(
         route,
         resolved_key,
         image_format=format if format in _VISUALIZATION_FORMATS else None,
-        active_learning_eligible=True,
+        active_learning_eligible=route.task_type != "oriented-object-detection",
     )
+
+
+async def _infer_vlm_without_prompt(
+    inference_request,
+    bridge: LegacyModelBridge,
+    route: Route,
+    api_key: Optional[str],
+) -> Response:
+    if inference_request.visualize_predictions:
+        raise LegacyHTTPError(
+            501, f"Visualization is not supported for task type '{route.task_type}'."
+        )
+
+    payloads, responses, is_batch = await _infer_vlm(
+        inference_request, bridge, route, api_key, default_prompt=""
+    )
+    http_response = orjson_response(responses if is_batch else responses[0])
+    await register_inference(
+        inference_request,
+        task_type=legacy_task_type(route, route.registry_id),
+        payloads=payloads,
+        responses=responses,
+        eligible=True,
+    )
+
+    return http_response
+
+
+def _core_model_api_key(request: Request, body_api_key: Optional[str]) -> Optional[str]:
+    api_key = resolve_core_model_api_key(request, body_api_key)
+    attribute_request_usage(request, api_key)
+
+    return api_key
 
 
 async def _resolve_core_model(
@@ -1248,9 +1591,7 @@ async def _resolve_core_model(
     bridge: LegacyModelBridge,
     core: str,
 ) -> Tuple[Route, str, Optional[str]]:
-    api_key = resolve_api_key(
-        request, request.query_params.get("api_key"), inference_request.api_key
-    )
+    api_key = _core_model_api_key(request, inference_request.api_key)
     inference_request.api_key = api_key
     if isinstance(inference_request, OwlV2TextInferenceRequest):
         core_model_id = inference_request.model_id
@@ -1264,7 +1605,7 @@ async def _resolve_core_model(
         and route.model_architecture != "owlv2"
         and route.model_class_name != "OWLv2HF"
     ):
-        raise LegacyHTTPError(400, "Expected an OWLv2 model.")
+        raise HTTPException(status_code=400, detail="Expected an OWLv2 model.")
     bridge.record_request(route, core_model_id, request.scope["path"])
     return route, core_model_id, api_key
 
@@ -1363,13 +1704,48 @@ async def _run_ocr(
     structured: bool,
     generate_bounding_boxes: Optional[bool] = None,
     class_from_text: bool = False,
+    constant_confidence: Optional[float] = None,
     params: Optional[dict] = None,
 ) -> Response:
     ensure_ocr_request_supported(inference_request)
     route, _, api_key = await _resolve_core_model(
         request, inference_request, bridge, core
     )
-    payloads, is_batch = await _load_images(inference_request, bridge, route, api_key)
+    http_response = await _infer_ocr(
+        inference_request,
+        bridge,
+        route,
+        api_key,
+        core,
+        keep_parent_id=True,
+        structured=structured,
+        generate_bounding_boxes=generate_bounding_boxes,
+        class_from_text=class_from_text,
+        constant_confidence=constant_confidence,
+        params=params,
+    )
+
+    return http_response
+
+
+async def _infer_ocr(
+    inference_request,
+    bridge: LegacyModelBridge,
+    route: Route,
+    api_key: Optional[str],
+    core: str,
+    *,
+    keep_parent_id: bool,
+    structured: bool,
+    generate_bounding_boxes: Optional[bool] = None,
+    class_from_text: bool = False,
+    constant_confidence: Optional[float] = None,
+    params: Optional[dict] = None,
+    active_learning_eligible: bool = False,
+) -> Response:
+    images, is_batch = as_image_list(inference_request.image)
+    with bridge.image_load_usage(route, api_key, len(images)):
+        payloads = await load_request_images(images, ndarray_ok=bridge.accepts_ndarray)
     started = time.perf_counter()
     predictions = await bridge.infer(
         route,
@@ -1378,6 +1754,7 @@ async def _run_ocr(
         payloads,
         params or {},
         model_monitoring=_model_monitoring_enabled(inference_request),
+        runs_per_image=core != "trocr",
     )
     elapsed = time.perf_counter() - started
     responses = []
@@ -1391,6 +1768,7 @@ async def _run_ocr(
                 inference_request,
                 generate_bounding_boxes=generate_bounding_boxes,
                 class_from_text=class_from_text,
+                constant_confidence=constant_confidence,
             )
         else:
             response = repack_text_ocr_response(prediction, dims)
@@ -1399,7 +1777,18 @@ async def _run_ocr(
             response.resolved_model = resolved_model_for(route)
         responses.append(response)
     pingback.record_inference(route.registry_id, inference_request, responses)
-    return orjson_response(responses if is_batch else responses[0], keep_parent_id=True)
+    http_response = orjson_response(
+        responses if is_batch else responses[0], keep_parent_id=keep_parent_id
+    )
+    await register_inference(
+        inference_request,
+        task_type=legacy_task_type(route, route.registry_id),
+        payloads=payloads,
+        responses=responses,
+        eligible=active_learning_eligible,
+    )
+
+    return http_response
 
 
 async def _run_open_vocabulary_detection(
@@ -1408,10 +1797,14 @@ async def _run_open_vocabulary_detection(
     bridge: LegacyModelBridge,
     core: str,
 ) -> Any:
+    _core_model_api_key(request, inference_request.api_key)
     params = build_open_vocabulary_params(inference_request)
     route, core_model_id, api_key = await _resolve_core_model(
         request, inference_request, bridge, core
     )
+    if core == "grounding_dino" and isinstance(inference_request.image, list):
+        with bridge.image_load_usage(route, api_key, len(inference_request.image)):
+            raise image_load_error(_NUMPY_UNSUPPORTED_ERROR, InvalidImageTypeDeclared)
     ensure_request_supported(core_model_id, inference_request, route)
     class_names = requested_open_vocabulary_classes(inference_request)
     payloads, is_batch = await _load_images(inference_request, bridge, route, api_key)
@@ -1466,22 +1859,28 @@ async def _run_few_shot_detection(
         model_monitoring=_model_monitoring_enabled(inference_request),
     )
     elapsed = time.perf_counter() - started
-    responses = []
-    for prediction, payload in zip(predictions, payloads):
-        response = repack_object_detection_response(
-            prediction,
-            (payload.width, payload.height),
-            few_shot_class_names(prediction, inference_request),
-            inference_request,
-        )
-        response.time = elapsed
-        response.inference_id = inference_request.id
-        response.resolved_model = resolved_model_for(route)
-        if inference_request.visualize_predictions:
-            response.visualization = render_visualization(
-                route, inference_request, response, payload
+
+    def _repack_all():
+        repacked = []
+        for prediction, payload in zip(predictions, payloads):
+            response = repack_object_detection_response(
+                prediction,
+                (payload.width, payload.height),
+                few_shot_class_names(prediction, inference_request),
+                inference_request,
             )
-        responses.append(response)
+            response.time = elapsed
+            response.inference_id = inference_request.id
+            response.resolved_model = resolved_model_for(route)
+            if inference_request.visualize_predictions:
+                response.visualization = render_visualization(
+                    route, inference_request, response, payload
+                )
+            repacked.append(response)
+
+        return repacked
+
+    responses = await asyncio.to_thread(_repack_all)
     pingback.record_inference(route.registry_id, inference_request, responses)
     return responses if is_batch else responses[0]
 
@@ -1497,6 +1896,8 @@ async def _run_few_shot_detection(
 async def clip_embed_image(
     request: Request,
     inference_request: ClipImageEmbeddingRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Any:
     return await _run_embedding(request, inference_request, bridge, "clip")
@@ -1513,6 +1914,8 @@ async def clip_embed_image(
 async def clip_embed_text(
     request: Request,
     inference_request: ClipTextEmbeddingRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Any:
     return await _run_embedding(request, inference_request, bridge, "clip")
@@ -1529,6 +1932,8 @@ async def clip_embed_text(
 async def clip_compare(
     request: Request,
     inference_request: ClipCompareRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Any:
     return await _run_embedding(request, inference_request, bridge, "clip")
@@ -1545,6 +1950,8 @@ async def clip_compare(
 async def perception_encoder_embed_image(
     request: Request,
     inference_request: PerceptionEncoderImageEmbeddingRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Any:
     return await _run_embedding(
@@ -1563,6 +1970,8 @@ async def perception_encoder_embed_image(
 async def perception_encoder_embed_text(
     request: Request,
     inference_request: PerceptionEncoderTextEmbeddingRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Any:
     return await _run_embedding(
@@ -1581,6 +1990,8 @@ async def perception_encoder_embed_text(
 async def perception_encoder_compare(
     request: Request,
     inference_request: PerceptionEncoderCompareRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Any:
     return await _run_embedding(
@@ -1599,9 +2010,18 @@ async def perception_encoder_compare(
 async def doctr_retrieve_text(
     request: Request,
     inference_request: DoctrOCRInferenceRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Response:
-    return await _run_ocr(request, inference_request, bridge, "doctr", structured=True)
+    return await _run_ocr(
+        request,
+        inference_request,
+        bridge,
+        "doctr",
+        structured=True,
+        constant_confidence=1.0,
+    )
 
 
 @easy_ocr_router.post(
@@ -1615,6 +2035,8 @@ async def doctr_retrieve_text(
 async def easy_ocr_retrieve_text(
     request: Request,
     inference_request: EasyOCRInferenceRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Response:
     return await _run_ocr(
@@ -1622,10 +2044,7 @@ async def easy_ocr_retrieve_text(
         inference_request,
         bridge,
         "easy_ocr",
-        structured=True,
-        generate_bounding_boxes=True,
-        class_from_text=True,
-        params={"confidence": 0.0},
+        **_OCR_ROUTE_OPTIONS["easy_ocr"],
     )
 
 
@@ -1640,9 +2059,13 @@ async def easy_ocr_retrieve_text(
 async def trocr_retrieve_text(
     request: Request,
     inference_request: TrOCRInferenceRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Response:
-    return await _run_ocr(request, inference_request, bridge, "trocr", structured=False)
+    return await _run_ocr(
+        request, inference_request, bridge, "trocr", **_OCR_ROUTE_OPTIONS["trocr"]
+    )
 
 
 @pp_ocr_router.post(
@@ -1656,6 +2079,8 @@ async def trocr_retrieve_text(
 async def pp_ocr_retrieve_text(
     request: Request,
     inference_request: PPOCRInferenceRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Response:
     return await _run_ocr(
@@ -1663,9 +2088,7 @@ async def pp_ocr_retrieve_text(
         inference_request,
         bridge,
         "pp_ocr",
-        structured=True,
-        generate_bounding_boxes=True,
-        class_from_text=True,
+        **_OCR_ROUTE_OPTIONS["pp_ocr"],
     )
 
 
@@ -1683,8 +2106,11 @@ async def pp_ocr_retrieve_text(
 async def yolo_world_infer(
     request: Request,
     inference_request: YOLOWorldInferenceRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Any:
+    _core_model_api_key(request, inference_request.api_key)
     raise LegacyHTTPError(404, _YOLO_WORLD_UNSUPPORTED_MESSAGE)
 
 
@@ -1701,6 +2127,8 @@ async def yolo_world_infer(
 async def grounding_dino_infer(
     request: Request,
     inference_request: GroundingDINOInferenceRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Any:
     return await _run_open_vocabulary_detection(
@@ -1719,6 +2147,19 @@ async def grounding_dino_infer(
 )
 async def gaze_detection_deprecated() -> Response:
     return JSONResponse(status_code=410, content=_GAZE_DEPRECATION_BODY)
+
+
+def _lmm_model_defaults(route: Route) -> dict:
+    if route.model_class_name != _ROBOFLOW_INSTANT_MODEL_CLASS:
+        return {}
+
+    defaults = {
+        "confidence": 0.95,
+        "iou_threshold": 0.3,
+        "max_detections": configuration.MAX_DETECTIONS,
+    }
+
+    return defaults
 
 
 async def _run_lmm(
@@ -1758,13 +2199,38 @@ async def _run_lmm(
         request.scope["path"],
         alias=alias,
     )
+    if route.task_type in _LMM_NATIVE_BODY_TASK_TYPES and not route.is_stub:
+        return await _infer_and_repack(
+            inference_request,
+            bridge,
+            route,
+            api_key,
+            default_params=_lmm_model_defaults(route),
+        )
+
+    _, responses, is_batch = await _infer_vlm(inference_request, bridge, route, api_key)
+
+    return responses if is_batch else responses[0]
+
+
+async def _infer_vlm(
+    inference_request,
+    bridge: LegacyModelBridge,
+    route: Route,
+    api_key: Optional[str],
+    *,
+    default_prompt: Optional[str] = None,
+) -> Tuple[list, list, bool]:
     ensure_request_supported(inference_request.model_id, inference_request, route)
     action = resolve_request_action(route, inference_request)
     if action == "detect":
-        params = {"classes": [getattr(inference_request, "prompt", None)]}
+        prompt = getattr(inference_request, "prompt", None)
+        params = {"classes": [default_prompt if prompt is None else prompt]}
     else:
         params = build_vlm_params(
-            inference_request, model_class_name=route.model_class_name
+            inference_request,
+            model_class_name=route.model_class_name,
+            default_prompt=default_prompt,
         )
     payloads, is_batch = await _load_images(inference_request, bridge, route, api_key)
     started = time.perf_counter()
@@ -1789,7 +2255,8 @@ async def _run_lmm(
         response.resolved_model = resolved_model_for(route)
         responses.append(response)
     pingback.record_inference(route.registry_id, inference_request, responses)
-    return responses if is_batch else responses[0]
+
+    return payloads, responses, is_batch
 
 
 @lmm_router.post(
@@ -1809,6 +2276,8 @@ async def _run_lmm(
 async def infer_lmm(
     request: Request,
     inference_request: LMMInferenceRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Any:
     return await _run_lmm(request, inference_request, bridge)
@@ -1835,6 +2304,8 @@ async def infer_lmm_with_model_id(
     request: Request,
     inference_request: LMMInferenceRequest,
     model_id: str = Path(description="Identifier of the model to run"),
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Any:
     return await _run_lmm(request, inference_request, bridge, model_id=model_id)
@@ -1908,6 +2379,8 @@ async def _run_depth_estimation(
     response.inference_id = inference_request.id
     response.resolved_model = resolved_model_for(route)
     pingback.record_inference(route.registry_id, inference_request, response)
+    response.time = None
+    response.inference_id = None
     return response
 
 
@@ -1922,6 +2395,8 @@ async def _run_depth_estimation(
 async def depth_estimation(
     request: Request,
     inference_request: DepthEstimationRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Any:
     return await _run_depth_estimation(request, inference_request, bridge)
@@ -1942,6 +2417,8 @@ async def depth_estimation_with_model_id(
     request: Request,
     inference_request: DepthEstimationRequest,
     model_id: str = Path(description="Identifier of the model to run"),
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Any:
     return await _run_depth_estimation(
@@ -1971,7 +2448,12 @@ def _post_sam3_remote(
         f"{configuration.API_BASE_URL}/inferenceproxy/{proxy_path}?api_key={api_key}"
     )
     response = platform_http._platform_request(
-        "post", url, headers=_sam3_remote_headers(), json=payload, timeout=60
+        "post",
+        url,
+        headers=_sam3_remote_headers(),
+        json=payload,
+        timeout=60,
+        verify=True,
     )
     if response.status_code >= 400:
         raise RuntimeError(f"platform answered {response.status_code}")
@@ -2001,7 +2483,9 @@ async def _sam3_remote(
 def _sam3_concept_remote_payload(inference_request: Sam3SegmentationRequest) -> dict:
     # The proxy answers JSON, which cannot carry binary masks.
     if inference_request.format == "binary":
-        raise LegacyHTTPError(501, SAM3_BINARY_REMOTE_UNSUPPORTED_MESSAGE)
+        raise HTTPException(
+            status_code=501, detail=SAM3_BINARY_REMOTE_UNSUPPORTED_MESSAGE
+        )
 
     prompts = []
     for prompt in inference_request.prompts:
@@ -2028,7 +2512,9 @@ def _sam3_concept_remote_payload(inference_request: Sam3SegmentationRequest) -> 
 def _sam3_visual_remote_payload(inference_request: Sam2SegmentationRequest) -> dict:
     # The proxy answers JSON, which cannot carry binary masks.
     if inference_request.format == "binary":
-        raise LegacyHTTPError(501, SAM3_BINARY_REMOTE_UNSUPPORTED_MESSAGE)
+        raise HTTPException(
+            status_code=501, detail=SAM3_BINARY_REMOTE_UNSUPPORTED_MESSAGE
+        )
 
     prompts = (
         inference_request.prompts.model_dump(exclude_none=True)
@@ -2050,18 +2536,99 @@ def _sam3_visual_remote_payload(inference_request: Sam2SegmentationRequest) -> d
     return payload
 
 
+def _sam3_model_api_keys(
+    request: Request,
+    model_id: str,
+    *,
+    body_api_key: Optional[str],
+    bridge: LegacyModelBridge,
+) -> tuple[Optional[str], str]:
+    query_key = request.query_params.get("api_key")
+    load_api_key = resolve_api_key(request, query_key, None) or ""
+    access_api_key = query_key
+    if access_api_key is None and configuration.ALLOW_API_KEY_FROM_HEADERS:
+        access_api_key = extract_bearer(request.headers.get("authorization", ""))
+    if not _cache_auth_applies():
+        if model_id in bridge:
+            access_api_key = resolve_core_model_api_key(request, body_api_key)
+        elif model_id.partition("/")[0] == "sam3":
+            access_api_key = load_api_key
+
+    return access_api_key or None, load_api_key
+
+
+async def _segment_with_cached_embeddings(
+    bridge: LegacyModelBridge,
+    route: Route,
+    api_key: Optional[str],
+    action: str,
+    params: dict,
+    image: Any,
+    *,
+    model_monitoring: bool,
+    load_api_key: Optional[str],
+) -> Any:
+    started = time.perf_counter()
+    with measure_inference(
+        route.registry_id,
+        responses=1,
+        monitoring=model_monitoring,
+    ), bridge.usage_call(route, api_key):
+        try:
+            prediction = await bridge.infer_params_only(
+                route,
+                api_key,
+                action,
+                params,
+                model_monitoring=model_monitoring,
+                record=False,
+                load_api_key=load_api_key,
+            )
+        except ModelInputError as error:
+            if _EMBEDDINGS_CACHE_MISS_MESSAGE not in str(error):
+                raise
+
+            payloads = await load_request_images(
+                [image], ndarray_ok=bridge.accepts_ndarray
+            )
+            prediction = (
+                await bridge.infer(
+                    route,
+                    api_key,
+                    action,
+                    payloads,
+                    params,
+                    model_monitoring=model_monitoring,
+                    record=False,
+                    load_api_key=load_api_key,
+                )
+            )[0]
+    record_telemetry(
+        telemetry.record_inference,
+        requested_model_id_for(route.registry_id),
+        time.perf_counter() - started,
+    )
+
+    return prediction
+
+
 async def _run_interactive_segmentation(
     request: Request,
     inference_request,
     bridge: LegacyModelBridge,
     model_id: str,
+    *,
+    model_api_keys: Optional[tuple[Optional[str], str]] = None,
 ) -> Any:
-    api_key = resolve_api_key(
-        request, request.query_params.get("api_key"), inference_request.api_key
-    )
+    api_key = _core_model_api_key(request, inference_request.api_key)
     inference_request.api_key = api_key
+    access_api_key, load_api_key = model_api_keys or (api_key, None)
     route = await bridge.resolve(
-        model_id, api_key, row_key=model_id, path=request.scope["path"]
+        model_id,
+        access_api_key,
+        row_key=model_id,
+        path=request.scope["path"],
+        load_api_key=load_api_key,
     )
     bridge.record_request(route, model_id, request.scope["path"])
     action = resolve_request_action(route, inference_request)
@@ -2073,7 +2640,26 @@ async def _run_interactive_segmentation(
     started = time.perf_counter()
     if image is None:
         prediction = await bridge.infer_params_only(
-            route, api_key, action, params, model_monitoring=model_monitoring
+            route,
+            api_key,
+            action,
+            params,
+            model_monitoring=model_monitoring,
+            load_api_key=load_api_key,
+        )
+    elif (
+        isinstance(inference_request, Sam2SegmentationRequest)
+        and inference_request.image_id is not None
+    ):
+        prediction = await _segment_with_cached_embeddings(
+            bridge,
+            route,
+            api_key,
+            action,
+            params,
+            image,
+            model_monitoring=model_monitoring,
+            load_api_key=load_api_key,
         )
     else:
         images, _ = as_image_list(image)
@@ -2089,6 +2675,7 @@ async def _run_interactive_segmentation(
                 payloads,
                 params,
                 model_monitoring=model_monitoring,
+                load_api_key=load_api_key,
             )
         )[0]
     elapsed = time.perf_counter() - started
@@ -2117,6 +2704,8 @@ async def _run_interactive_segmentation(
 async def sam_embed_image(
     request: Request,
     inference_request: SamEmbeddingRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Any:
     response = await _run_interactive_segmentation(
@@ -2147,6 +2736,8 @@ async def sam_embed_image(
 async def sam_segment_image(
     request: Request,
     inference_request: SamSegmentationRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Any:
     return await _run_interactive_segmentation(
@@ -2168,6 +2759,8 @@ async def sam_segment_image(
 async def sam2_embed_image(
     request: Request,
     inference_request: Sam2EmbeddingRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Any:
     return await _run_interactive_segmentation(
@@ -2192,6 +2785,8 @@ async def sam2_embed_image(
 async def sam2_segment_image(
     request: Request,
     inference_request: Sam2SegmentationRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Any:
     return await _run_interactive_segmentation(
@@ -2213,14 +2808,26 @@ async def sam2_segment_image(
 async def sam3_embed_image(
     request: Request,
     inference_request: Sam2EmbeddingRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     bridge: LegacyModelBridge = Depends(get_bridge),
 ) -> Any:
     if configuration.SAM3_EXEC_MODE == "remote":
+        _core_model_api_key(request, inference_request.api_key)
         raise HTTPException(
             status_code=501, detail=SAM3_EMBEDDING_REMOTE_UNSUPPORTED_MESSAGE
         )
     return await _run_interactive_segmentation(
-        request, inference_request, bridge, SAM3_INTERACTIVE_MODEL_ID
+        request,
+        inference_request,
+        bridge,
+        SAM3_INTERACTIVE_MODEL_ID,
+        model_api_keys=_sam3_model_api_keys(
+            request,
+            SAM3_INTERACTIVE_MODEL_ID,
+            body_api_key=inference_request.api_key,
+            bridge=bridge,
+        ),
     )
 
 
@@ -2238,6 +2845,8 @@ async def sam3_embed_image(
 async def sam3_concept_segment(
     request: Request,
     inference_request: Sam3SegmentationRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     request_source: Optional[str] = Query(
         None, alias="source", description="The source of the inference request"
     ),
@@ -2254,11 +2863,10 @@ async def sam3_concept_segment(
         inference_request.source_info = request_source_info
     if not configuration.SAM3_FINE_TUNED_MODELS_ENABLED:
         if not inference_request.model_id.startswith("sam3/"):
+            _core_model_api_key(request, inference_request.api_key)
             raise LegacyHTTPError(501, FINE_TUNED_SAM3_DEPLOYMENT_ERROR)
     if configuration.SAM3_EXEC_MODE == "remote":
-        api_key = resolve_api_key(
-            request, request.query_params.get("api_key"), inference_request.api_key
-        )
+        api_key = _core_model_api_key(request, inference_request.api_key)
         inference_request.api_key = api_key
         return await _sam3_remote(
             "seg-preview",
@@ -2268,7 +2876,16 @@ async def sam3_concept_segment(
             SAM3_CONCEPT_REMOTE_FAILURE_MESSAGE,
         )
     return await _run_interactive_segmentation(
-        request, inference_request, bridge, inference_request.model_id
+        request,
+        inference_request,
+        bridge,
+        inference_request.model_id,
+        model_api_keys=_sam3_model_api_keys(
+            request,
+            inference_request.model_id,
+            body_api_key=inference_request.api_key,
+            bridge=bridge,
+        ),
     )
 
 
@@ -2286,6 +2903,8 @@ async def sam3_concept_segment(
 async def sam3_visual_segment(
     request: Request,
     inference_request: Sam2SegmentationRequest,
+    countinference: Optional[bool] = None,
+    service_secret: Optional[str] = None,
     request_source: Optional[str] = Query(
         None, alias="source", description="The source of the inference request"
     ),
@@ -2301,9 +2920,7 @@ async def sam3_visual_segment(
     if request_source_info is not None:
         inference_request.source_info = request_source_info
     if configuration.SAM3_EXEC_MODE == "remote":
-        api_key = resolve_api_key(
-            request, request.query_params.get("api_key"), inference_request.api_key
-        )
+        api_key = _core_model_api_key(request, inference_request.api_key)
         inference_request.api_key = api_key
         return await _sam3_remote(
             "sam3-pvs",
@@ -2313,5 +2930,14 @@ async def sam3_visual_segment(
             SAM3_VISUAL_REMOTE_FAILURE_MESSAGE,
         )
     return await _run_interactive_segmentation(
-        request, inference_request, bridge, SAM3_INTERACTIVE_MODEL_ID
+        request,
+        inference_request,
+        bridge,
+        SAM3_INTERACTIVE_MODEL_ID,
+        model_api_keys=_sam3_model_api_keys(
+            request,
+            SAM3_INTERACTIVE_MODEL_ID,
+            body_api_key=inference_request.api_key,
+            bridge=bridge,
+        ),
     )

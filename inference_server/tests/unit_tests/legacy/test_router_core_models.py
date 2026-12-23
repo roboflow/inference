@@ -46,6 +46,23 @@ def test_clip_embed_text_is_params_only_call(legacy_client, fake_stat):
     assert call[4] is None
 
 
+def test_clip_embed_text_is_not_capped_by_the_batch_size(
+    legacy_client, fake_stat, monkeypatch
+):
+    monkeypatch.setattr("inference_server.configuration.CLIP_MAX_BATCH_SIZE", 1)
+    gw = FakeGateway(
+        predictions={
+            ("clip/ViT-B-16", "embed_text"): np.array([[1.0, 2.0], [3.0, 4.0]])
+        },
+        model_info={"clip/ViT-B-16": {"actions": {"embed_text": {}}}},
+    )
+    r = legacy_client(gw).post(
+        "/clip/embed_text", json={"text": ["a", "b"], "api_key": "k"}
+    )
+    assert r.status_code == 200, r.text
+    assert [c[3] for c in gw.calls if c[0] == "infer"] == [{"texts": ["a", "b"]}]
+
+
 def test_clip_embed_image_sends_decoded_image(legacy_client, fake_stat):
     gw = FakeGateway(
         predictions={("clip/ViT-B-16", "embed_images"): np.array([[0.5, 0.5]])},
@@ -430,6 +447,8 @@ def test_owlv2_few_shot_calls_infer_with_reference_examples(
             }
         ],
         "confidence": 0.95,
+        "iou_threshold": 0.3,
+        "max_detections": 300,
     }
     assert isinstance(call[4], bytes)
 
@@ -1022,12 +1041,12 @@ def test_sam3_visual_segment_binary_returns_compressed_npz(legacy_client, fake_s
     logits = np.zeros((1, 1, 256, 256), dtype=np.float32)
     gw = FakeGateway(
         predictions={
-            ("sam3/sam3_interactive", "segment_with_visual_prompts"): [
+            ("sam3/sam3_final", "segment_with_visual_prompts"): [
                 SimpleNamespace(masks=masks, scores=np.array([0.9]), logits=logits)
             ]
         },
         model_info={
-            "sam3/sam3_interactive": {"actions": {"segment_with_visual_prompts": {}}}
+            "sam3/sam3_final": {"actions": {"segment_with_visual_prompts": {}}}
         },
     )
     r = legacy_client(gw).post(
@@ -1055,7 +1074,7 @@ def test_lmm_missing_prompt_is_sent_as_none_for_families_with_a_default(
         "/infer/lmm", json={"model_id": "qwen25vl/x", "image": _image()}
     )
     assert r.status_code == 200, r.text
-    assert _infer_params(gw) == {"prompt": None}
+    assert _infer_params(gw) == {"prompt": None, "skip_special_tokens": False}
 
 
 def test_lmm_missing_prompt_is_400_for_florence2(legacy_client, fake_stat):
@@ -1094,6 +1113,38 @@ def test_lmm_florence2_prompt_carries_the_task_token(legacy_client, fake_stat):
     assert _infer_params(gw) == {"prompt": "<OD>", "task": "<OD>"}
 
 
+def test_lmm_forwards_disabled_preprocessing_steps(legacy_client, fake_stat):
+    fake_stat["florence-2/x"] = ("vlm", "prompt")
+    gw = FakeGateway(
+        predictions={("florence-2/x", "prompt"): [{"<OD>": {"bboxes": []}}]},
+        model_info={
+            "florence-2/x": {
+                "actions": {"prompt": {}},
+                "model_class_name": "Florence2HF",
+            }
+        },
+    )
+    r = legacy_client(gw).post(
+        "/infer/lmm",
+        json={
+            "model_id": "florence-2/x",
+            "image": _image(),
+            "prompt": "<OD>",
+            "disable_preproc_contrast": True,
+            "disable_preproc_grayscale": True,
+            "disable_preproc_static_crop": True,
+        },
+    )
+    assert r.status_code == 200, r.text
+    assert _infer_params(gw) == {
+        "prompt": "<OD>",
+        "task": "<OD>",
+        "disable_preproc_contrast": True,
+        "disable_preproc_grayscale": True,
+        "disable_preproc_static_crop": True,
+    }
+
+
 def test_sam3_concept_segment_rejects_fine_tuned_model_id(
     legacy_client, fake_stat, monkeypatch
 ):
@@ -1112,20 +1163,20 @@ def test_sam3_concept_segment_rejects_fine_tuned_model_id(
     assert "Fine-tuned SAM 3 models are not supported" in r.json()["message"]
 
 
-def test_sam3_embed_image_resolves_interactive_model(legacy_client, fake_stat):
+def test_sam3_embed_image_runs_on_the_shared_sam3_model(legacy_client, fake_stat):
     gw = FakeGateway(
         predictions={
-            ("sam3/sam3_interactive", "embed_images"): [
+            ("sam3/sam3_final", "embed_images"): [
                 SimpleNamespace(image_hash="server-hash")
             ]
         },
-        model_info={"sam3/sam3_interactive": {"actions": {"embed_images": {}}}},
+        model_info={"sam3/sam3_final": {"actions": {"embed_images": {}}}},
     )
     r = legacy_client(gw).post("/sam3/embed_image", json={"image": _image()})
     assert r.status_code == 200, r.text
     assert r.json()["image_id"] == "server-hash"
     call = next(c for c in gw.calls if c[0] == "infer")
-    assert call[1] == "sam3/sam3_interactive"
+    assert call[1] == "sam3/sam3_final"
     assert call[3]["return_embeddings"] is False
 
 

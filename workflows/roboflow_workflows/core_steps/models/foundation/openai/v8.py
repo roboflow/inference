@@ -1277,11 +1277,11 @@ def detection_upload_dimensions(
         the format does not need them.
     """
     if task_type in (INSTANCE_SEGMENTATION_TASK, KEYPOINT_DETECTION_TASK):
-        height, width = image.numpy_image.shape[:2]
+        height, width = image.get_height_and_width()
         return width, height
     if task_type != "object-detection" or box_format != ABSOLUTE_BOX_FORMAT:
         return None, None
-    height, width = image.numpy_image.shape[:2]
+    height, width = image.get_height_and_width()
     return scale_dimensions_to_max_edge(width, height, DETECTION_MAX_EDGE_PIXELS)
 
 

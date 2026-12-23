@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 import torch
 
+from inference_models.errors import ModelInputError
 from inference_models.models.sam3.entities import SAM3ImageEmbeddings
 
 # Meta's `sam3` package ships only with the CUDA extras (torch-cu*), so it is
@@ -260,6 +261,141 @@ def test_from_pretrained_rejects_malformed_sam_configuration(
         )
 
 
+@pytest.fixture()
+def cuda_autocast_state(monkeypatch: pytest.MonkeyPatch) -> Generator[None, None, None]:
+    """Lets `torch.autocast("cuda")` set this thread's state without a GPU."""
+    monkeypatch.setattr(
+        torch.cuda.amp.common, "amp_definitely_not_available", lambda: False
+    )
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda *a, **k: True)
+    before = _autocast_state()
+    yield
+    while _autocast_state()[-1] > before[-1]:
+        torch.autocast_decrement_nesting()
+    torch.set_autocast_enabled("cuda", before[0])
+    torch.set_autocast_dtype("cuda", before[1])
+    torch.set_autocast_cache_enabled(before[2])
+
+
+def _autocast_state() -> tuple:
+    torch.autocast_increment_nesting()
+    return (
+        torch.is_autocast_enabled("cuda"),
+        torch.get_autocast_dtype("cuda"),
+        torch.is_autocast_cache_enabled(),
+        torch.autocast_decrement_nesting(),
+    )
+
+
+def _enter_bf16_autocast() -> torch.autocast:
+    # what sam3's tracker does in its constructor, without ever exiting
+    context = torch.autocast("cuda", dtype=torch.bfloat16)
+    context.__enter__()
+    assert torch.is_autocast_enabled("cuda")
+    return context
+
+
+def _load_with_failing_build(
+    sam3_torch_module: ModuleType, package_dir, enter_autocast: bool
+) -> None:
+    (package_dir / "weights.pt").touch()
+    (package_dir / "bpe_simple_vocab_16e6.txt.gz").touch()
+    error = RuntimeError("build failed")
+
+    def failing_build(**kwargs) -> None:
+        if enter_autocast:
+            _enter_bf16_autocast()
+        raise error
+
+    with patch.object(sam3_torch_module, "build_sam3_image_model", failing_build):
+        with pytest.raises(RuntimeError) as raised:
+            sam3_torch_module.SAM3Torch.from_pretrained(
+                model_name_or_path=str(package_dir), device=torch.device("cpu")
+            )
+    assert raised.value is error
+
+
+@pytest.mark.parametrize(
+    "enter_autocast", [True, False], ids=["after-tracker", "before-tracker"]
+)
+def test_from_pretrained_leaves_autocast_as_it_was_when_build_fails(
+    sam3_torch_module: ModuleType,
+    cuda_autocast_state: None,
+    tmp_path,
+    enter_autocast: bool,
+) -> None:
+    # given
+    before = _autocast_state()
+    assert before[0] is False
+
+    # when
+    _load_with_failing_build(sam3_torch_module, tmp_path, enter_autocast=enter_autocast)
+
+    # then
+    assert _autocast_state() == before
+
+
+@pytest.mark.parametrize(
+    "enter_autocast", [True, False], ids=["after-tracker", "before-tracker"]
+)
+def test_from_pretrained_keeps_the_autocast_of_the_caller_when_build_fails(
+    sam3_torch_module: ModuleType,
+    cuda_autocast_state: None,
+    tmp_path,
+    enter_autocast: bool,
+) -> None:
+    # given
+    outside = _autocast_state()
+    with torch.autocast("cuda", dtype=torch.float16, cache_enabled=False):
+        inside = _autocast_state()
+        assert inside[:3] == (True, torch.float16, False)
+
+        # when
+        _load_with_failing_build(
+            sam3_torch_module, tmp_path, enter_autocast=enter_autocast
+        )
+
+        # then
+        assert _autocast_state() == inside
+    assert _autocast_state() == outside
+
+
+def test_from_pretrained_leaves_autocast_off_after_successful_build(
+    sam3_torch_module: ModuleType, cuda_autocast_state: None, tmp_path
+) -> None:
+    # given
+    (tmp_path / "weights.pt").touch()
+    (tmp_path / "bpe_simple_vocab_16e6.txt.gz").touch()
+    before = _autocast_state()
+    built_model = MagicMock()
+
+    def build(**kwargs) -> MagicMock:
+        tracker = built_model.inst_interactive_predictor.model
+        tracker.bf16_context = _enter_bf16_autocast()
+        return built_model
+
+    # when
+    with patch.object(sam3_torch_module, "build_sam3_image_model", build):
+        sam3_torch_module.SAM3Torch.from_pretrained(
+            model_name_or_path=str(tmp_path), device=torch.device("cpu")
+        )
+
+    # then
+    assert _autocast_state() == before
+    assert built_model.inst_interactive_predictor.model.bf16_context is None
+
+
+def test_from_pretrained_raises_the_build_error_when_autocast_state_is_not_queryable(
+    sam3_torch_module: ModuleType, tmp_path
+) -> None:
+    # given - torch without per-device autocast getters
+    with patch.object(
+        sam3_torch_module, "_autocast_state_queryable", return_value=False
+    ):
+        # when / then - the build error itself reaches the caller
+        _load_with_failing_build(sam3_torch_module, tmp_path, enter_autocast=False)
+
+
 def _bgr_image() -> np.ndarray:
     image = np.zeros((4, 4, 3), dtype=np.uint8)
     image[:, :, 0] = 255
@@ -271,6 +407,7 @@ def _model_for_embedding(sam3_torch_module: ModuleType):
     model._sam3_allow_client_generated_hash_ids = False
     model._max_batch_size = 1
     model._model = MagicMock()
+    model._predict_inst_lock = RLock()
     return model
 
 
@@ -296,6 +433,43 @@ def test_segment_with_text_prompts_honours_the_input_colour_order(
 
     pil_image = image_datapoint.call_args.kwargs["data"]
     assert np.asarray(pil_image)[0, 0, 0] == expected_red
+
+
+@pytest.mark.parametrize(
+    "labels", [{}, {"box_labels": None}, {"box_labels": []}, {"box_labels": [1, 0]}]
+)
+def test_segment_with_text_prompts_rejects_boxes_without_one_label_each(
+    sam3_torch_module: ModuleType, labels: dict
+) -> None:
+    model = sam3_torch_module.SAM3Torch.__new__(sam3_torch_module.SAM3Torch)
+    model._model = MagicMock()
+    model._transform = MagicMock()
+    model._device = "cpu"
+
+    with pytest.raises(ModelInputError, match="one label per box"):
+        model.segment_with_text_prompts(
+            images=_bgr_image(), prompts=[{"boxes": [[0, 0, 2, 2]], **labels}]
+        )
+
+    model._model.assert_not_called()
+
+
+def test_segment_with_text_prompts_accepts_boxes_with_one_label_each(
+    sam3_torch_module: ModuleType,
+) -> None:
+    model = sam3_torch_module.SAM3Torch.__new__(sam3_torch_module.SAM3Torch)
+    model._model = MagicMock()
+    model._transform = MagicMock()
+    model._device = "cpu"
+
+    model.segment_with_text_prompts(
+        images=_bgr_image(),
+        prompts=[{"boxes": [[0, 0, 2, 2], [1, 1, 3, 3]], "box_labels": [1, 0]}],
+    )
+
+    query = sam3_torch_module.FindQueryLoaded.call_args.kwargs
+    assert query["input_bbox"].tolist() == [[0, 0, 2, 2], [1, 1, 3, 3]]
+    assert query["input_bbox_label"].tolist() == [True, False]
 
 
 @pytest.mark.parametrize(
@@ -362,3 +536,27 @@ def test_bgr_embedding_normalizes_the_image_once(
     assert tuple(chw_image.shape) == (3, 3, 5)
     assert chw_image[2, 0, 0].item() == 1
     assert chw_image[0, 0, 0].item() == 0
+
+
+def test_segment_with_visual_prompts_rejects_embeddings_without_features(
+    sam3_torch_module: ModuleType,
+) -> None:
+    model = _model_for_embedding(sam3_torch_module)
+    stripped = SAM3ImageEmbeddings(
+        image_hash="image-hash", image_size_hw=(8, 8), embeddings=None
+    )
+
+    with pytest.raises(ModelInputError, match="embeddings.embeddings"):
+        model.segment_with_visual_prompts(embeddings=stripped)
+
+
+def test_segment_with_visual_prompts_rejects_any_stripped_embeddings_in_a_list(
+    sam3_torch_module: ModuleType,
+) -> None:
+    model = _model_for_embedding(sam3_torch_module)
+    stripped = SAM3ImageEmbeddings(
+        image_hash="other-hash", image_size_hw=(8, 8), embeddings=None
+    )
+
+    with pytest.raises(ModelInputError, match="embeddings.embeddings"):
+        model.segment_with_visual_prompts(embeddings=[_example_embeddings(), stripped])

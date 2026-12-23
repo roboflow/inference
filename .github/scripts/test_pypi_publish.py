@@ -259,7 +259,7 @@ def _wheel(
         f"{name.replace('-', '_')}/__init__.py": b"payload\n",
         f"{stem}.dist-info/METADATA": (
             f"Metadata-Version: 2.4\nName: {name}\nVersion: {version}\n"
-            f"Requires-Dist: inference-sdk=={version}\nRequires-Python: >=3.11,<3.14\n\n"
+            f"Requires-Dist: inference-sdk=={version}\nRequires-Python: >=3.11,<3.15\n\n"
         ).encode(),
         f"{stem}.dist-info/WHEEL": b"Wheel-Version: 1.0\nTag: py3-none-any\n",
         f"{stem}.dist-info/RECORD": b"record\n",

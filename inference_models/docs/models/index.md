@@ -84,7 +84,7 @@ The `inference-models` library supports a wide range of computer vision models a
 |-------|----------|---------|-------------------------------|---------------------|-----------------|
 | [CLIP](clip.md) | `torch`, `onnx` | MIT | N/A | ✅ | ❌ |
 | [Perception Encoder](perception-encoder.md) | `torch` | FAIR Noncommercial | ❌ | ✅ | ❌ |
-| [DINOv2, SigLIP2](pretrained-image-embeddings.md) | `onnx` | Apache 2.0 | N/A | ✅ | ❌ |
+| [DINOv2, DINOv3, SigLIP2](pretrained-image-embeddings.md) | `onnx` | Apache 2.0, Meta DINO | N/A | ✅ | ❌ |
 
 ### Semantic Segmentation
 
@@ -102,6 +102,7 @@ The `inference-models` library supports a wide range of computer vision models a
 | [TrOCR](trocr.md) | `hugging-face` | MIT | N/A | 🔑 | ❌ |
 | [GLM-OCR](glm-ocr.md) | `torch` | MIT | N/A | 🔑 | ❌ |
 | [PP-OCRv6](pp-ocrv6.md) | `onnx` | Apache 2.0 | N/A | 🔑 | ❌ |
+| [FastPlateOCR](fast-plate-ocr.md) | `onnx`, `trt` | MIT | N/A | 🔑 | ❌ |
 
 ### Interactive Segmentation
 

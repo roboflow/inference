@@ -17,6 +17,7 @@ import pytest
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
+from inference_model_manager.errors import ModelNotLoadedError
 from inference_models.errors import (
     ModelNotFoundError,
     ModelPackageAlternativesExhaustedError,
@@ -36,6 +37,7 @@ from inference_server.framework.entities import (
     ModelHandlerDescription,
     ModelInterfaceDescription,
 )
+from inference_server.framework.model_stat import ModelStat
 from inference_server.framework.registry import _HANDLERS
 from inference_server.gateway import ModelManagerGateway
 from inference_server.hosted import serverless_auth
@@ -150,7 +152,7 @@ class _Manager:
         if self.evict_next:
             self.evict_next = False
             self.loaded.discard(key)
-            raise KeyError(key)
+            raise ModelNotLoadedError(f"Model '{key}' is not loaded")
         return _det()
 
 
@@ -674,8 +676,8 @@ async def test_v2_inference_answers_every_load_failure_the_same(error):
     )
     try:
         with patch(
-            "inference_server.framework.dispatch.stat_model_while_checking_auth",
-            new=AsyncMock(return_value=("fake-task", "infer")),
+            "inference_server.framework.dispatch.stat_model_details_while_checking_auth",
+            new=AsyncMock(return_value=ModelStat("fake-task", "infer")),
         ):
             response = await handle_model_inference_request(
                 Request(scope, _receive),
@@ -826,8 +828,8 @@ async def test_v2_dispatch_records_the_model_id_before_a_failed_load(
     token = MODEL_LOAD_EVENTS.set(events)
     try:
         with patch(
-            "inference_server.framework.dispatch.stat_model_while_checking_auth",
-            new=AsyncMock(return_value=("fake-task", "infer")),
+            "inference_server.framework.dispatch.stat_model_details_while_checking_auth",
+            new=AsyncMock(return_value=ModelStat("fake-task", "infer")),
         ):
             response = await handle_model_inference_request(
                 Request(scope, _receive), proxy
@@ -1264,6 +1266,7 @@ def test_cors_exposes_legacy_response_headers():
         "X-Workflow-Id",
         "X-Workspace-Id",
         "X-Trace-Id",
+        "X-Inference-Refusal",
         "execution_id",
         "traceparent",
         "tracestate",

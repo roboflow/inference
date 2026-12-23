@@ -73,27 +73,18 @@ python -c "import runpy; runpy.run_path('tests/inference_sdk/unit_tests/test_leg
 The generator rejects other Supervision versions. Never regenerate snapshots
 with the implementation being tested.
 
-## Publication order / draft blocker
+## Validation and publication order
 
-The published `inference-sdk==1.10.0` still requires Supervision below 0.31 and
-does not contain the legacy tracker module. Local validation uses SDK, models,
-Workflows and Streamvision wheels built from this checkout, resolved together
-with their real dependencies in a disposable environment outside the repository.
-These same-version wheels are **local test artifacts**, not publishable releases.
+The benchmark above used 0.33.0. The runtime requires 0.33.2 or newer within
+0.33 so pending tracks keep their configured label text color in both paths.
 
-Before merging/releasing the consumers:
+The released SDK 1.11.0 and Workflows 0.8.2 require Supervision below 0.31.
+The uv locks use checkout sources. CI builds the SDK and consumers together.
+Built wheels retain their normal package requirements, with no local paths.
+The release tests check that the locked versions satisfy those requirements.
 
-1. Assign a new SDK release version and publish its updated dependency metadata
-   and compatibility module through the existing SDK release process.
-2. Raise Workflows' SDK floor to that actual released version, regenerate
-   `workflows/uv.lock`, and release the new Workflows package.
-3. Raise Streamvision's optional Workflows floor to that release and regenerate
-   `stream_vision/uv.lock`; release Streamvision and the Inference runtime with
-   their normal version bumps.
-4. Run the ten-minute preview on the same 8-GiB worker before enabling it broadly.
-
-The two consumer lockfiles cannot currently resolve against PyPI because all
-published SDK/Workflows candidates cap Supervision below 0.31. They are left
-unchanged rather than committing a local wheel path or overriding incompatible
-published metadata. Their lock/build checks remain a merge blocker. No packages,
-images or services are published by this PR.
+1. Release the SDK with the new Supervision range and ByteTrack module.
+2. Raise the Workflows SDK floor to that version, refresh its lock and release Workflows.
+3. Raise Streamvision's optional Workflows floor, refresh its lock and release Streamvision.
+4. Update the Inference runtime pins and release it with the matching SDK.
+5. Validate a ten-minute preview on the same 8 GiB worker before broad rollout.
