@@ -49,4 +49,4 @@ exclude = ["tests*", "build_scripts*", "scripts*"]
 
 # Resolve sibling packages from this checkout without pinning local paths in wheels.
 [tool.uv.sources]
-roboflow-workflows = { path = "../workflows" }
+roboflow-workflows = { path = "../workflows", editable = true }

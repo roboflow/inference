@@ -335,9 +335,10 @@ def test_real_dependency_floors_match_manifest_lock_and_built_wheel(tmp_path, pr
     local_versions = {}
     for name, entry in manifest["tool"]["uv"]["sources"].items():
         package = next(p for p in lock["package"] if p["name"] == name)
-        assert package["source"] == {"directory": entry["path"]}
+        kind = "editable" if entry.get("editable") else "directory"
+        assert package["source"] == {kind: entry["path"]}
         assert any(
-            req["name"] == name and req.get("directory") == entry["path"]
+            req["name"] == name and req.get(kind) == entry["path"]
             for req in locked["metadata"]["requires-dist"]
         )
         local_versions[name] = package["version"]

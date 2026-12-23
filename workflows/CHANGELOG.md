@@ -18,7 +18,7 @@ for contributor and maintainer responsibilities.
 
 ### Changed
 
-- Upgrade Supervision to 0.33.2 or later in the 0.33 series for compact NMM unions. Tensor execution follows the new NMS/NMM overlap rules and keeps label text readable on pending tracks. ByteTrack v1–v3 retain their previous behavior. Florence-2 uses the supported parser.
+- Upgrade Supervision to 0.33.2 or later in the 0.33 series for compact NMM unions. Stitch adopts the new overlap rules for NMM. Mask NMS can also change at threshold boundaries in the standard path. Tensor NMS still uses boxes. Pending tracks use the configured label text color. ByteTrack v1–v3 retain their previous behavior. Florence-2 uses the supported parser.
 
 ### Added
 

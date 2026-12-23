@@ -5,11 +5,10 @@ Supervision 0.33.0 includes the compact NMM union optimization from
 `ByteTrack` and `Detections.from_lmm`. It also changes overlap decisions at zero
 and at floating-point boundaries.
 
-This upgrade keeps the 0.30.9 ByteTrack implementation in the SDK and uses
-`Detections.from_vlm` for Florence-2. Stitch uses Supervision's native NMS/NMM;
-the tensor implementation follows 0.33's overlap rules as well. There are no
-NMS/NMM compatibility overrides. Future minor upgrades need another API and
-tensor-parity check, so the dependency stays below 0.34.
+This upgrade requires Supervision >=0.33.2 and <0.34. It keeps the 0.30.9
+ByteTrack implementation in the SDK and uses `Detections.from_vlm` for Florence-2.
+Stitch uses native NMS and NMM in the standard path. Tensor NMM follows the
+new overlap rules. Tensor NMS still uses boxes, even for masked detections.
 
 ## Intentional overlap changes
 
@@ -28,8 +27,9 @@ identical outputs for every workflow. Existing tracker IDs remain unchanged.
 
 ## Reproduce the memory comparison
 
-Run this same script in two environments: one with `supervision==0.30.9`, the
-other with this branch and `supervision==0.33.0` installed. Keep NumPy identical.
+Run this script with Supervision 0.30.9 and again with a supported 0.33 release.
+Keep NumPy identical. The original 0.33.0 measurement used the standalone script
+and can be reproduced with just NumPy and Supervision.
 
 ```sh
 PYTHONPATH=.:workflows python development/benchmarks/supervision_upgrade/benchmark.py
