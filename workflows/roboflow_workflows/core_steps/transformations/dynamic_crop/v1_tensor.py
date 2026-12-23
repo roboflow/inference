@@ -21,6 +21,9 @@ from roboflow_workflows.core_steps.common.tensor_native import (
     build_native_image_metadata,
     take_prediction_by_indices,
 )
+from roboflow_workflows.core_steps.transformations.dynamic_crop.v1 import (
+    _resolve_video_crop_identifier,
+)
 from roboflow_workflows.execution_engine.constants import (
     DETECTION_ID_KEY,
     KEYPOINTS_XY_KEY_IN_SV_DETECTIONS,
@@ -295,6 +298,8 @@ def crop_image(
         x_max = max(0, min(x_max, image_width))
         y_max = max(0, min(y_max, image_height))
         detection_id = bboxes_metadata[idx][detection_id_key]
+        tracker_id = (bboxes_metadata[idx] or {}).get("tracker_id")
+        video_crop_identifier = _resolve_video_crop_identifier(tracker_id=tracker_id)
         cropped = _crop_region(
             image=image,
             use_tensor=use_tensor,
@@ -305,6 +310,7 @@ def crop_image(
             want_overlay=want_overlay,
             mask_opacity=mask_opacity,
             background_color=background_color,
+            video_crop_identifier=video_crop_identifier,
         )
         if cropped is None:
             empty = {"crops": None, "predictions": None}
@@ -359,11 +365,13 @@ def _crop_region(
     want_overlay: bool,
     mask_opacity: float,
     background_color: Union[str, Tuple[int, int, int]],
+    video_crop_identifier: Optional[str] = None,
 ) -> Optional[WorkflowImageData]:
     """Crop one detection's region from whichever image representation is
     materialised (CHW tensor on-device, else HWC numpy on host — no forced
     numpy->device conversion). Returns None for an empty (out-of-bounds) box."""
     x_min, y_min, x_max, y_max = box
+    preserve_video_metadata = video_crop_identifier is not None
     if use_tensor:
         cropped_tensor_image = image.tensor_image[:, y_min:y_max, x_min:x_max]
         if cropped_tensor_image.numel() == 0:
@@ -380,13 +388,16 @@ def _crop_region(
                 mask_opacity=mask_opacity,
                 background_color=background_color,
             )
-        return WorkflowImageData.create_crop_from_tensor(
+        cropped_result = WorkflowImageData.create_crop_from_tensor(
             origin_image_data=image,
             crop_identifier=detection_id,
             cropped_tensor_image=cropped_tensor_image,
             offset_x=x_min,
             offset_y=y_min,
+            preserve_video_metadata=preserve_video_metadata,
+            video_crop_identifier=video_crop_identifier,
         )
+        return cropped_result
     cropped_image = image.numpy_image[y_min:y_max, x_min:x_max]
     if cropped_image.size == 0:
         return None
@@ -400,13 +411,16 @@ def _crop_region(
             mask_opacity=mask_opacity,
             background_color=background_color,
         )
-    return WorkflowImageData.create_crop(
+    cropped_result = WorkflowImageData.create_crop(
         origin_image_data=image,
         crop_identifier=detection_id,
         cropped_image=cropped_image,
         offset_x=x_min,
         offset_y=y_min,
+        preserve_video_metadata=preserve_video_metadata,
+        video_crop_identifier=video_crop_identifier,
     )
+    return cropped_result
 
 
 def _bbox_carrier(
