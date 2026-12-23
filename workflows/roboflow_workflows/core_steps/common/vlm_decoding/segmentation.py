@@ -198,7 +198,6 @@ def build_instance_segmentations(
             "image, but none were provided."
         )
     entries = extract_segmentation_entries(parsed_data)
-    class_name2id = create_classes_index(classes=classes)
     image_height, image_width = image._read_shape_without_materialization()
     scale_x = image_width / upload_width
     scale_y = image_height / upload_height
@@ -250,7 +249,7 @@ def build_instance_segmentations(
             f"none of {len(entries)} segmentation entries carried a usable polygon"
         )
 
-    xyxy, rle_masks, class_id, class_name = [], [], [], []
+    instances = []
     for entry, vertices in valid:
         rle = polygon_to_rle(
             vertices, image_width=image_width, image_height=image_height
@@ -261,17 +260,45 @@ def build_instance_segmentations(
                 entry,
             )
             continue
-        x, y, w, h = mask_utils.toBbox(rle)
-        xyxy.append([x, y, x + w, y + h])
-        rle_masks.append(rle)
-        label = get_detection_class_name(entry)
-        class_id.append(class_name2id.get(label, -1))
-        class_name.append(label)
+        instances.append((get_detection_class_name(entry), rle))
 
-    if valid and not xyxy:
+    if valid and not instances:
         raise ValueError(
             f"none of {len(entries)} segmentation entries covered any pixels"
         )
+
+    return build_rle_detections(
+        instances, image=image, classes=classes, inference_id=inference_id
+    )
+
+
+def build_rle_detections(
+    instances: List[Tuple[str, dict]],
+    *,
+    image: WorkflowImageData,
+    classes: List[str],
+    inference_id: str,
+) -> sv.Detections:
+    """Build detections from labeled COCO masks in original image pixels.
+
+    Args:
+        instances: Pairs of class label and nonempty RLE mask.
+        image: Original image and parent metadata.
+        classes: Requested labels used to assign class IDs.
+        inference_id: Identifier attached to every prediction.
+
+    Returns:
+        Detections with boxes derived from their masks and confidence 1.0.
+    """
+    image_height, image_width = image._read_shape_without_materialization()
+    class_name2id = create_classes_index(classes=classes)
+    xyxy, rle_masks, class_id, class_name = [], [], [], []
+    for label, rle in instances:
+        x, y, w, h = mask_utils.toBbox(rle)
+        xyxy.append([x, y, x + w, y + h])
+        rle_masks.append(rle)
+        class_id.append(class_name2id.get(label, -1))
+        class_name.append(label)
 
     count = len(xyxy)
     data = {
