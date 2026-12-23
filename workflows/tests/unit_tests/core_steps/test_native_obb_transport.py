@@ -1251,7 +1251,10 @@ def test_combine_subsets_of_one_unprojectable_input(tensor, warp):
 
 
 @pytest.mark.parametrize("tensor", [False, True])
-def test_perspective_correction_maps_cropped_predictions_to_the_source_image(tensor):
+@pytest.mark.parametrize("upload", [False, True])
+def test_perspective_correction_maps_cropped_predictions_to_the_source_image(
+    tensor, upload
+):
     from roboflow_workflows.core_steps.common.utils import (
         attach_parents_coordinates_to_sv_detections,
     )
@@ -1275,9 +1278,9 @@ def test_perspective_correction_maps_cropped_predictions_to_the_source_image(ten
         offset_x=20,
         offset_y=13,
     )
-    predictions = attach_parents_coordinates_to_sv_detections(
-        native_obb_from_inference(response()), crop
-    )
+    predictions = native_obb_from_inference(response())
+    if not upload:
+        predictions = attach_parents_coordinates_to_sv_detections(predictions, crop)
     module = v1_tensor if tensor else v1
     if tensor:
         predictions = native_obb_to_tensor(predictions)
