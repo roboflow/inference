@@ -7,7 +7,7 @@ and their graphs executed by the generic primitive.
 import gc
 import inspect
 import weakref
-from concurrent.futures import CancelledError, Future
+from concurrent.futures import Future
 from typing import Any, List
 
 import pytest
@@ -17,7 +17,7 @@ from roboflow_workflows.execution_engine.entities.workload import (
 )
 from roboflow_workflows.v2.data.batch import Batch
 from roboflow_workflows.v2.data.kinds import FLOAT_KIND
-from roboflow_workflows.v2.data.readiness import resolve_futures
+from roboflow_workflows.v2.data.readiness import require_ready
 from roboflow_workflows.v2.engine.context import (
     ExecutionContext,
     NoExecutionContextError,
@@ -322,17 +322,28 @@ def test_phase_stays_directly_callable_with_its_signature() -> None:
     assert block.calls == ["base", "left", "right", "total"]
 
 
-def test_phase_resolves_futures_before_the_caller_sees_them() -> None:
+@pytest.mark.parametrize(
+    "wrap",
+    [
+        lambda value: value,
+        lambda value: {"items": [(value,)]},
+        lambda value: Batch.of([value]),
+    ],
+)
+def test_phase_rejects_completed_futures_before_the_next_phase(wrap) -> None:
     class Deferred(Diamond):
         type = "test/phases/deferred@v1"
 
         def left(self, *, base):
-            return done(base.value * 2)
+            return wrap(done(base.value * 2))
 
-        def total(self, *, left, right):
-            return {"total": done(left + right)}
+    block = Deferred()
+    with pytest.raises(PhaseFailure, match="must be ready") as caught:
+        block.run(value=3.0, offset=1.0)
 
-    assert Deferred().run(value=3.0, offset=1.0) == {"total": 10.0}
+    assert caught.value.phase == "left"
+    assert isinstance(caught.value.__cause__, TypeError)
+    assert block.calls == ["base"]
 
 
 def test_phase_failure_names_the_phase_and_keeps_the_original_cause() -> None:
@@ -364,7 +375,7 @@ def test_failed_future_and_inner_phase_failure_are_attributed() -> None:
         Outer().outer(x=1)
 
     assert caught.value.phase == "inner"
-    assert isinstance(caught.value.__cause__, KeyError)
+    assert isinstance(caught.value.__cause__, TypeError)
 
 
 async def _never_awaited() -> int:
@@ -376,10 +387,9 @@ async def _never_awaited() -> int:
     [
         lambda coroutine: coroutine,
         lambda coroutine: {"private": [coroutine]},
-        lambda coroutine: done(coroutine),
         lambda coroutine: Batch.of([1.0, coroutine]),
     ],
-    ids=["top-level", "nested", "future-result", "batch"],
+    ids=["top-level", "nested", "batch"],
 )
 def test_phase_rejects_and_closes_coroutines_anywhere_in_its_result(wrap) -> None:
     coroutine = _never_awaited()
@@ -389,9 +399,7 @@ def test_phase_rejects_and_closes_coroutines_anywhere_in_its_result(wrap) -> Non
         def value(self):
             return wrap(coroutine)
 
-    with pytest.raises(
-        PhaseFailure, match="coroutine, which V2 does not await"
-    ) as caught:
+    with pytest.raises(PhaseFailure, match="must be ready") as caught:
         Async().value()
 
     assert caught.value.phase == "value"
@@ -401,6 +409,23 @@ def test_phase_rejects_and_closes_coroutines_anywhere_in_its_result(wrap) -> Non
 class _Pause:
     def __await__(self):
         yield "paused"
+
+
+def test_phase_rejects_custom_awaitables_without_advancing_them() -> None:
+    class Awaitable:
+        def __await__(self):
+            pytest.fail("A phase must never advance an awaitable")
+
+    class Deferred:
+        @phase
+        def value(self):
+            return {"nested": (Awaitable(),)}
+
+    with pytest.raises(PhaseFailure, match="must be ready") as caught:
+        Deferred().value()
+
+    assert caught.value.phase == "value"
+    assert isinstance(caught.value.__cause__, TypeError)
 
 
 def test_started_coroutine_is_rejected_but_left_to_its_owner() -> None:
@@ -420,7 +445,7 @@ def test_started_coroutine_is_rejected_but_left_to_its_owner() -> None:
         def value(self):
             return {"borrowed": coroutine}
 
-    with pytest.raises(PhaseFailure, match="coroutine, which V2 does not await"):
+    with pytest.raises(PhaseFailure, match="must be ready"):
         Borrowing().value()
 
     # Not advanced, closed or cancelled: the caller still owns it.
@@ -440,8 +465,8 @@ def test_async_phase_is_rejected_when_decorated() -> None:
 
 def test_readiness_keeps_aliases_and_leaves_borrowed_containers_unchanged() -> None:
     payload = Holder(1.0)
-    shared = [done(payload)]
-    batch = Batch.of([done(2.0)])
+    shared = [payload]
+    batch = Batch.of([2.0])
     result = {
         "left": shared,
         "right": shared,
@@ -450,22 +475,13 @@ def test_readiness_keeps_aliases_and_leaves_borrowed_containers_unchanged() -> N
         "plain": [payload],
     }
 
-    ready = resolve_futures(result)
+    require_ready(result)
 
-    assert ready["left"] is ready["right"] and ready["left"] == [payload]
-    assert ready["left"][0] is payload
-    assert ready["a"] is ready["b"] and list(ready["a"]) == [2.0]
-    assert ready["a"].indices == batch.indices
-    assert ready["plain"] is result["plain"]
-    assert isinstance(shared[0], Future) and isinstance(batch.content[0], Future)
-    assert resolve_futures(result["plain"]) is result["plain"]
-
-
-def test_ordinary_readiness_passes_coroutines_through() -> None:
-    coroutine = _never_awaited()
-
-    assert resolve_futures({"value": coroutine})["value"] is coroutine
-    coroutine.close()
+    assert result["left"] is result["right"] and result["left"] == [payload]
+    assert result["left"][0] is payload
+    assert result["a"] is result["b"] and list(result["a"]) == [2.0]
+    assert result["a"].indices == batch.indices
+    assert result["left"] is shared and result["a"] is batch
 
 
 # run_phases -------------------------------------------------------------------
@@ -569,7 +585,8 @@ def test_failed_future_in_a_returned_result_does_not_keep_the_result_alive() -> 
     # The exception is still held, the phase returned normally: no user frame
     # holds the result, and the framework holds none either.
     assert watched[0]() is None
-    assert caught.value.__cause__ is original
+    assert isinstance(caught.value.__cause__, TypeError)
+    assert borrowed[0].exception() is original
     assert isinstance(borrowed[0], Future)
 
 
@@ -616,7 +633,7 @@ def test_run_phases_failure_keeps_neither_inputs_nor_results_and_recovers() -> N
             watched.append(weakref.ref(reply))
             if prepared.value < 0:
                 return {"y": failed(ValueError("negative")), "reply": reply}
-            return {"y": done(prepared.value), "reply": reply}
+            return {"y": prepared.value, "reply": reply}
 
         @phase
         def output(self, *, answered):
@@ -646,27 +663,27 @@ def test_failed_future_beside_awaitables_closes_only_unstarted_ones() -> None:
     started.send(None)
     result = {"waiting": [unstarted, started], "failed": failed(KeyError("lost"))}
 
-    with pytest.raises(KeyError):
-        resolve_futures(result, reject_awaitables=True)
+    with pytest.raises(TypeError, match="must be ready"):
+        require_ready(result)
 
     assert inspect.getcoroutinestate(unstarted) == inspect.CORO_CLOSED
     assert inspect.getcoroutinestate(started) == inspect.CORO_SUSPENDED
     started.close()
 
 
-def test_cancelled_future_raises_cancelled_error() -> None:
+def test_cancelled_future_rejected_without_reading_result() -> None:
     cancelled: Future = Future()
     cancelled.cancel()
 
-    with pytest.raises(CancelledError):
-        resolve_futures({"value": cancelled})
+    with pytest.raises(TypeError, match="must be ready"):
+        require_ready({"value": cancelled})
 
 
 # Result wrappers (Selected / Selection) ----------------------------------------
 
 
 def test_readiness_keeps_aliases_across_and_inside_result_wrappers() -> None:
-    shared = [done(2.0)]
+    shared = [2.0]
     same = Selected((1,))
     result = {
         "a": Selected((0,), shared),
@@ -676,16 +693,15 @@ def test_readiness_keeps_aliases_across_and_inside_result_wrappers() -> None:
         "members": Selection([(1,)]),
     }
 
-    ready = resolve_futures(result)
+    require_ready(result)
 
-    a, b, many = ready["a"], ready["b"], ready["many"]
+    a, b, many = result["a"], result["b"], result["many"]
     assert a.value is b.value is many.values[0] is many.values[1]
     assert a.value == [2.0] and (a.index, many.indices) == ((0,), ((0,), (1,)))
     a.value.append("seen")
     assert many.values[1] == [2.0, "seen"]
-    # Borrowed storage and wrappers without futures are untouched.
-    assert isinstance(shared[0], Future) and result["a"].value is shared
-    assert ready["same"] is same and ready["members"] is result["members"]
+    assert result["a"].value is shared
+    assert result["same"] is same
 
 
 class _Chooser:
@@ -699,27 +715,30 @@ class _Chooser:
         return {"result": self.make()}
 
 
-def test_direct_phase_resolves_wrapper_payloads() -> None:
-    ready = _Chooser(lambda: Selected((0,), done(3.0))).chosen()
-    many = _Chooser(lambda: Selection([(0,)], values=[done(4.0)])).chosen()
+def test_phase_rejects_pending_future_without_waiting_or_cancelling() -> None:
+    class Pending(Future):
+        def result(self, timeout=None):
+            pytest.fail("A phase must never wait for a future")
 
-    assert ready["result"].value == 3.0
-    assert many["result"].values == (4.0,)
+    pending = Pending()
+    with pytest.raises(PhaseFailure, match="must be ready") as caught:
+        _Chooser(lambda: Selected((0,), pending)).chosen()
+    assert caught.value.phase == "chosen"
+    assert not pending.done()
 
 
 @pytest.mark.parametrize(
     "wrap",
     [
         lambda coroutine: Selected((0,), coroutine),
-        lambda coroutine: Selected((0,), done([coroutine])),
         lambda coroutine: Selection([(0,)], values=[{"nested": coroutine}]),
     ],
-    ids=["selected", "selected-future", "selection-nested"],
+    ids=["selected", "selection-nested"],
 )
 def test_phase_rejects_coroutines_inside_wrappers(wrap) -> None:
     unstarted = _never_awaited()
 
-    with pytest.raises(PhaseFailure, match="coroutine") as caught:
+    with pytest.raises(PhaseFailure, match="must be ready") as caught:
         _Chooser(lambda: wrap(unstarted)).chosen()
 
     assert caught.value.phase == "chosen"
@@ -733,7 +752,7 @@ def test_started_coroutine_inside_a_wrapper_stays_with_its_owner() -> None:
     started = caller_owned()
     started.send(None)
 
-    with pytest.raises(PhaseFailure, match="coroutine"):
+    with pytest.raises(PhaseFailure, match="must be ready"):
         _Chooser(lambda: Selected((0,), started)).chosen()
 
     assert inspect.getcoroutinestate(started) == inspect.CORO_SUSPENDED
@@ -746,7 +765,9 @@ def test_failed_future_inside_a_wrapper_names_the_phase() -> None:
     with pytest.raises(PhaseFailure) as caught:
         _Chooser(lambda: Selection([(0,)], values=[failed(original)])).chosen()
 
-    assert caught.value.phase == "chosen" and caught.value.__cause__ is original
+    assert caught.value.phase == "chosen" and isinstance(
+        caught.value.__cause__, TypeError
+    )
 
 
 def test_run_phases_reports_missing_arguments() -> None:

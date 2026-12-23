@@ -696,8 +696,8 @@ def failing_future(implementation: Any, invocations: Any) -> list:
         (unindexed, "block raised RuntimeError", RuntimeError),
         (
             failing_future,
-            "a future returned by the block failed",
-            InvocationBatchError,
+            "must be ready",
+            TypeError,
         ),
     ],
 )
@@ -720,7 +720,7 @@ def test_unindexed_and_future_failures_belong_to_the_whole_call(
 # --- readiness, context and demand ---------------------------------------------
 
 
-def test_rows_are_observed_and_read_downstream_only_after_every_future() -> None:
+def test_ready_rows_are_observed_before_downstream_consumers() -> None:
     log: List[tuple] = []
     definition = workflow(
         [
@@ -733,26 +733,9 @@ def test_rows_are_observed_and_read_downstream_only_after_every_future() -> None
     observer = Observed(log=log)
     session = compiled(definition).create_session(observer=observer)
 
-    def respond(implementation: Any, invocations: Any) -> list:
-        ready: Future = Future()
-        late: Future = Future()
-        ready.set_result(painted(invocations[0]))
-        log.append(("resolved", (0,)))
-
-        def finish() -> None:
-            log.append(("resolved", (1,)))
-            late.set_result(painted(invocations[1]))
-
-        threading.Timer(0.05, finish).start()
-        return [ready, late]
-
-    session.instances[PAINT].respond = respond
-
     rows = session.run({"values": [1.0, 2.0]}).rows()
 
     assert log == [
-        ("resolved", (0,)),
-        ("resolved", (1,)),
         ("observed", PAINT, (0,)),
         ("observed", PAINT, (1,)),
         ("observed", ("echo",), (0,)),
@@ -996,7 +979,7 @@ def test_pending_batch_holds_the_stage_and_observer_failure_releases_waiters(
         wait_for,
     )
 
-    ready = Future()
+    ready = threading.Event()
     entered = threading.Event()
     failure = RuntimeError("observer refused second row")
 
@@ -1013,7 +996,7 @@ def test_pending_batch_holds_the_stage_and_observer_failure_releases_waiters(
         def respond(implementation, invocations):
             if invocations[0]["value"] == 1.0:
                 entered.set()
-                return [{"painted": ready}, {"painted": 2.0}]
+                assert ready.wait(5)
             return rows_of(implementation, invocations)
 
         recording.respond = respond
@@ -1030,7 +1013,7 @@ def test_pending_batch_holds_the_stage_and_observer_failure_releases_waiters(
                 assert not first.done() and not second.done()
                 assert observer.of(PAINT) == []
             finally:
-                ready.set_result(1.0)
+                ready.set()
 
         assert first.done() and second.done()
         assert recording.scalar == []

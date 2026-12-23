@@ -233,46 +233,70 @@ def test_float_kind_accepts_integers_and_rejects_strings() -> None:
         plan.create_session().run({"items": ["x"]})
 
 
-def ready(value):
-    future = Future()
-    future.set_result(value)
-
-    return future
-
-
-def test_future_inputs_are_resolved_before_checks_consumers_and_outputs() -> None:
-    plan = (
-        PlanBuilder(kinds=(INTEGER_KIND,))
-        .input("value", SCALAR, kinds=("integer",))
-        .input("items", BATCH)
-        .step(Echo, "echo", value="$inputs.value")
-        .step(Echo, "each", at=BATCH, value="$inputs.items")
-        .output("direct", "$inputs.value")
-        .output("echo", "$steps.echo.value")
-        .output("each", "$steps.each.value")
-        .build()
-    )
+def test_future_input_rejected_before_kind_checks_and_consumers() -> None:
+    plan = echo_plan(layout=SCALAR, kinds=("integer",), extra_kinds=(INTEGER_KIND,))
     session = plan.create_session()
-    kept = {"id": 1}
+    completed = Future()
+    completed.set_result(7)
 
-    rows = session.run({"value": ready(7), "items": [ready("a"), kept]}).rows()
+    with pytest.raises(WorkflowInputError, match="'items'.*must be ready"):
+        session.run({"items": completed})
 
-    assert rows == [
-        {"direct": 7, "echo": 7, "each": "a"},
-        {"direct": 7, "echo": 7, "each": kept},
-    ]
-    assert session.instances[("each",)].calls[1]["value"] is kept
+    assert session.instances[("echo",)].calls == []
+    assert session.run({"items": 7}).rows() == [{"items": 7}]
 
 
-def test_failing_future_input_names_the_input() -> None:
+def test_pending_work_is_neither_awaited_nor_cancelled() -> None:
+    class Pending(Future):
+        def result(self, timeout=None):
+            pytest.fail("the engine attempted to retrieve a pending result")
+
+        def exception(self, timeout=None):
+            pytest.fail("the engine attempted to wait for an exception")
+
+    pending = Pending()
+    with pytest.raises(WorkflowInputError, match="'items'.*must be ready"):
+        echo_plan().create_session().run({"items": [pending]})
+
+    assert not pending.done()
+
+
+def test_failing_future_input_is_never_unwrapped() -> None:
     failed = Future()
     failed.set_exception(RuntimeError("camera offline"))
 
-    with pytest.raises(WorkflowInputError, match="'items'.*camera offline"):
+    with pytest.raises(WorkflowInputError, match="'items'.*must be ready") as caught:
         echo_plan().create_session().run({"items": [failed]})
 
+    assert "camera offline" not in str(caught.value)
 
-def test_deep_input_names_depth_instead_of_reporting_a_failed_future():
+
+def test_nested_coroutine_in_batch_input_is_rejected() -> None:
+    async def load():
+        return 1
+
+    pending = load()
+    try:
+        value = InputValue(data=Batch.of([{"nested": (pending,)}]))
+        with pytest.raises(WorkflowInputError, match="'items'.*must be ready"):
+            echo_plan().create_session().run({"items": value})
+    finally:
+        pending.close()
+
+
+def test_unready_default_rejected_before_copying() -> None:
+    plan = (
+        PlanBuilder()
+        .input("items", required=False, default={"value": Future()})
+        .output("items", "$inputs.items")
+        .build()
+    )
+
+    with pytest.raises(WorkflowInputError, match="'items'.*must be ready"):
+        plan.create_session().run({})
+
+
+def test_deep_input_names_depth():
     data = 1
     for _ in range(300):
         data = [data]

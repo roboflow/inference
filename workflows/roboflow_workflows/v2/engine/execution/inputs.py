@@ -9,8 +9,8 @@ Turns the caller's mapping into one ``Entry`` per declared input::
 
 All inputs sharing a top axis must agree on its size; a plain scalar or
 singleton list is broadcast to that size (V1 runtime input assembly). Inputs
-sharing deeper axes must have identical structure. Futures anywhere in a
-supplied value are resolved first. Each leaf then goes through the
+sharing deeper axes must have identical structure. Payloads must be ready
+before shape and kind validation. Each leaf then goes through the
 declared kinds' deserializers (V1 order: the first that succeeds) and then
 their validators. Unlike V1, V2 rejects undeclared input names and enforces
 the declared parameter kinds. Supply only names declared by the workflow.
@@ -31,6 +31,7 @@ from roboflow_workflows.v2.data.batch import (
     validate_entry,
 )
 from roboflow_workflows.v2.data.kinds import BUILTIN_KINDS, Kind
+from roboflow_workflows.v2.data.readiness import PayloadDepthError, require_ready
 from roboflow_workflows.v2.engine.controls import ControlSnapshot
 from roboflow_workflows.v2.engine.errors import (
     ContractError,
@@ -40,12 +41,10 @@ from roboflow_workflows.v2.engine.execution.entries import (
     Entry,
     entry_from_tree,
 )
-from roboflow_workflows.v2.data.readiness import PayloadDepthError
 from roboflow_workflows.v2.engine.plan import (
     CompiledWorkflow,
     InputPort,
     PlannedInput,
-    resolve_futures,
 )
 
 _BUILTIN_KINDS_BY_NAME = {kind.name: kind for kind in BUILTIN_KINDS}
@@ -256,32 +255,27 @@ def control_input_entries(
 
 
 def _supplied(name: str, value: Any) -> Tuple[Any, EntryMetadata]:
-    """Unwrap ``InputValue`` and wait for futures anywhere in the value.
-
-    Futures are resolved before any shape, codec or kind check; containers
-    without futures, and ready payloads, keep their identity. Readiness does
-    not look into an ``InputValue``, so only its data needs a second pass.
-    """
-    try:
-        value = resolve_futures(value)
-        if isinstance(value, InputValue):
-            data, metadata = resolve_futures(value.data), value.metadata
-        else:
-            data, metadata = value, EntryMetadata()
-    except PayloadDepthError as error:
-        raise WorkflowInputError(f"Workflow input {name!r}: {error}") from error
-    except Exception as error:
-        raise WorkflowInputError(
-            f"Workflow input {name!r}: a future in the supplied value failed with "
-            f"{type(error).__name__}: {error}"
-        ) from error
+    """Unwrap input metadata and reject unresolved payloads without waiting."""
+    if isinstance(value, InputValue):
+        data, metadata = value.data, value.metadata
+    else:
+        data, metadata = value, EntryMetadata()
+    _check_ready(name, data)
 
     return data, metadata
+
+
+def _check_ready(name: str, data: Any) -> None:
+    try:
+        require_ready(data)
+    except (PayloadDepthError, TypeError) as error:
+        raise WorkflowInputError(f"Workflow input {name!r}: {error}") from error
 
 
 def _default_of(planned: PlannedInput) -> Tuple[Any, EntryMetadata]:
     # A private copy per run: blocks may mutate payloads in place, and the
     # default belongs to the plan.
+    _check_ready(planned.name, planned.default)
     default = copy.deepcopy(planned.default)
 
     return default, EntryMetadata()

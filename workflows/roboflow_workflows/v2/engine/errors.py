@@ -259,7 +259,7 @@ class InvocationBatchError(Exception):
     ``raise InvocationBatchError(position) from error``. The engine fails the
     step at that row's logical index with the original exception as the
     cause. A position outside the call's invocations, or this error raised
-    later (from a future) or from ``run``, fails the whole call instead.
+    from ``run``, fails the whole call instead.
 
     Args:
         position: Position in the ``invocations`` sequence, from 0.

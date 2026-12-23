@@ -69,7 +69,6 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import (
     Any,
-    Callable,
     ClassVar,
     Dict,
     Iterable,
@@ -508,22 +507,9 @@ class Selected(ResultWrapper):
         object.__setattr__(self, "index", _member_index(index))
         object.__setattr__(self, "value", value)
 
-    def map_payloads(self, function: Callable[[Any], Any]) -> "Selected":
-        """Return the selection with ``function`` applied to its value.
-
-        Args:
-            function: Maps the value; ``SAME_PAYLOAD`` must map to itself.
-
-        Returns:
-            ``self`` when the value is unchanged, otherwise a new ``Selected``.
-        """
-        value = function(self.value)
-        if value is self.value:
-            return self
-
-        mapped = Selected(self.index, value)
-
-        return mapped
+    def result_payload(self) -> Any:
+        """Return the selected value for readiness validation."""
+        return self.value
 
 
 @dataclass(frozen=True, init=False)
@@ -572,26 +558,9 @@ class Selection(ResultWrapper):
         object.__setattr__(self, "indices", normalized)
         object.__setattr__(self, "values", chosen_values)
 
-    def map_payloads(self, function: Callable[[Any], Any]) -> "Selection":
-        """Return the selection with ``function`` applied to its values tuple.
-
-        Args:
-            function: Maps the tuple of values; not called without values.
-
-        Returns:
-            ``self`` when the values are unchanged, otherwise a new
-            ``Selection`` with the same indices.
-        """
-        if self.values is None:
-            return self
-
-        values = function(self.values)
-        if values is self.values:
-            return self
-
-        mapped = Selection(self.indices, values=values)
-
-        return mapped
+    def result_payload(self) -> Any:
+        """Return the selected values for readiness validation."""
+        return self.values
 
     def chosen(self) -> List[Selected]:
         """Return one ``Selected`` per chosen member, in the requested order."""
@@ -1319,7 +1288,7 @@ class Block(ExecutionContextReader):
         phase_overlap: Whether a pipelined run may execute different phases
             of this block's one instance at once, for different pulses
             (default ``True``); see ``Implementation``. ``False`` holds the
-            whole call, every phase and its futures, per pulse.
+            whole call, including every phase, per pulse.
         quality: Quality labels an ordinary block (its own single
             implementation) serves; see ``Implementation.quality``.
 
@@ -1337,8 +1306,8 @@ class Block(ExecutionContextReader):
     in pulse sequence order within a domain. An ordinary ``run`` step has one
     call stage; a phased implementation has one stage per phase, so eligible
     different phases of that instance can overlap across pulses when
-    ``phase_overlap=True``. ``False`` serializes its whole invocation, including
-    futures. Different steps and pulses may execute concurrently; W > 1 also
+    ``phase_overlap=True``. ``False`` serializes its whole invocation.
+    Different steps and pulses may execute concurrently; W > 1 also
     permits independent graph units of one pulse to overlap. W does not
     parallelize members within a step's batch and does not apply to ordinary
     serial ``session.run()``. These gates belong to one pipeline/run, not to
@@ -1351,8 +1320,8 @@ class Block(ExecutionContextReader):
     mapping of output name to value, or a ``Select`` for control blocks. A
     step that actually receives batches (see ``PlannedStep.delivers_batches``)
     is called once and returns a list with one such result per invocation.
-    Values may be ``concurrent.futures.Future`` objects; the engine waits for
-    them before dependent work and before returning results. A call may leave
+    All values must be ready when returned. Futures and awaitables are
+    rejected. A call may leave
     out an output only after ``self.wants(name)`` returned ``False`` for it
     in that call (``ExecutionContextReader.wants``).
     """

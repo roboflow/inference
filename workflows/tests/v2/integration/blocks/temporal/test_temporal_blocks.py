@@ -666,25 +666,24 @@ def _broken() -> Future:
     return future
 
 
-def test_future_values_of_selected_and_selection_are_resolved() -> None:
-    # given: transformed values arrive as futures, like other block results
+def test_ready_selection_values_keep_frame_context() -> None:
     replacement = _image(99, name="replacement")
     delivered = {}
 
     def answer(frames: Batch) -> Dict[str, Any]:
         delivered["frames"] = frames
         return {
-            "chosen": Selected(frames.indices[2], value=_done(replacement)),
+            "chosen": Selected(frames.indices[2], value=replacement),
             "ranked": Selection(
                 [frames.indices[1], frames.indices[0]],
-                values=[_done(replacement), frames[0]],
+                values=[replacement, frames[0]],
             ),
         }
 
     # when
     result = _probe(answer)
 
-    # then: resolved payloads, each with its chosen frame's context
+    # then: ready payloads, each with its chosen frame's context
     frames = delivered["frames"]
     assert _data(result, "chosen")[0] is replacement
     assert _ms(_metadata(result, "chosen").temporal_at((0,))) == 200
@@ -698,13 +697,13 @@ def test_future_values_of_selected_and_selection_are_resolved() -> None:
     ]
 
 
-def test_unchanged_chosen_payloads_keep_their_identity_next_to_futures() -> None:
+def test_unchanged_chosen_payloads_keep_their_identity() -> None:
     # given
     def answer(frames: Batch) -> Dict[str, Any]:
         return {
             "chosen": Selected(frames.indices[1]),
             "ranked": Selection([frames.indices[0]]),
-            "plain": _done(3),
+            "plain": 3,
         }
 
     # when
@@ -718,21 +717,22 @@ def test_unchanged_chosen_payloads_keep_their_identity_next_to_futures() -> None
 @pytest.mark.parametrize(
     "answer",
     [
-        lambda frames: {"chosen": Selected(frames.indices[0], value=_broken())},
+        lambda frames: {"chosen": Selected(frames.indices[0], value=_done(1))},
         lambda frames: {"ranked": Selection([frames.indices[0]], values=[_broken()])},
     ],
     ids=["Selected", "Selection"],
 )
-def test_a_failed_future_inside_a_choice_names_the_step_and_its_error(
+def test_future_inside_a_choice_is_rejected_at_the_step(
     answer: Any,
 ) -> None:
     # when / then
     with pytest.raises(StepExecutionError) as caught:
         _probe(answer)
 
-    assert "a future returned by the block failed with ValueError" in str(caught.value)
+    assert "must be ready" in str(caught.value)
+    assert "model server went away" not in str(caught.value)
     assert caught.value.step_path == ("probe",)
-    assert isinstance(caught.value.__cause__, ValueError)
+    assert isinstance(caught.value.__cause__, TypeError)
 
 
 @pytest.mark.parametrize(

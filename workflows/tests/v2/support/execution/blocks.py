@@ -214,7 +214,7 @@ class Counter(Recording):
 
 
 class Deferred(Recording):
-    """Returns futures: in a mapping, inside a list payload and in a Batch."""
+    """Optionally hides a completed future in one output."""
 
     type = "test/deferred@v1"
     outputs = {
@@ -225,21 +225,26 @@ class Deferred(Recording):
 
     class Params(BlockParams):
         value: Ref(FLOAT_KIND)
+        defer: str = "doubled"
         fail: bool = False
 
-    def run(self, *, value, fail) -> dict:
+    def run(self, *, value, defer, fail) -> dict:
         self.remember(value=value)
-        doubled, first, child = Future(), Future(), Future()
-        if fail:
-            doubled.set_exception(RuntimeError(f"remote failure on {value}"))
-        else:
-            doubled.set_result(value * 2)
-        first.set_result(value)
-        child.set_result(value + 0.5)
+
+        def field(name, item):
+            if name != defer:
+                return item
+            future = Future()
+            if fail:
+                future.set_exception(RuntimeError(f"remote failure on {value}"))
+            else:
+                future.set_result(item)
+            return future
+
         return {
-            "doubled": doubled,
-            "pair": [first, "fixed"],
-            "children": Batch.of([child]),
+            "doubled": field("doubled", value * 2),
+            "pair": [field("pair", value), "fixed"],
+            "children": Batch.of([field("children", value + 0.5)]),
         }
 
 
@@ -692,26 +697,17 @@ class ContextProbeMany(Recording):
         return [{"value": value} for value in values]
 
 
-class ContextFuture(Future):
-    """A completed future that reads the execution context when resolved."""
+class ContextStep(Recording):
+    """Reads the step path while the execution context is active."""
 
-    def result(self, timeout=None):
-        return get_execution_context().step_path
-
-
-class DeferredContext(Recording):
-    """Returns a future resolved by the engine."""
-
-    type = "test/deferred_context@v1"
+    type = "test/context_step@v1"
     outputs = {"step": Output()}
 
     class Params(BlockParams):
         value: Ref()
 
     def run(self, *, value) -> dict:
-        future = ContextFuture()
-        future.set_result(None)
-        return {"step": future}
+        return {"step": get_execution_context().step_path}
 
 
 class RunsInner(Recording):

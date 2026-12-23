@@ -160,11 +160,11 @@ def test_error_handler_may_translate_the_error() -> None:
     assert ("error", ("check",), (0,)) in observer.events
 
 
-def test_futures_are_resolved_before_consumers_and_before_the_result() -> None:
+def test_ready_outputs_reach_consumers_and_results() -> None:
     plan = (
         PlanBuilder()
         .input("values", BATCH)
-        .step(Deferred, "deferred", at=BATCH, value="$inputs.values")
+        .step(Deferred, "deferred", at=BATCH, value="$inputs.values", defer="")
         .step(Scale, "consumer", at=BATCH, value="$steps.deferred.doubled", factor=1)
         .output("doubled", "$steps.deferred.doubled")
         .output("pair", "$steps.deferred.pair")
@@ -188,20 +188,38 @@ def test_futures_are_resolved_before_consumers_and_before_the_result() -> None:
     )
 
 
-def test_failing_future_is_a_step_error_with_index_and_cause() -> None:
+@pytest.mark.parametrize("defer", ["doubled", "pair", "children"])
+@pytest.mark.parametrize("fail", [False, True])
+def test_future_outputs_are_rejected_before_observers_and_consumers(
+    defer, fail
+) -> None:
     plan = (
         PlanBuilder()
         .input("values", BATCH)
-        .step(Deferred, "deferred", at=BATCH, value="$inputs.values", fail=True)
-        .output("doubled", "$steps.deferred.doubled")
+        .step(
+            Deferred,
+            "deferred",
+            at=BATCH,
+            value="$inputs.values",
+            defer=defer,
+            fail=fail,
+        )
+        .step(Scale, "consumer", at=BATCH, value="$steps.deferred.doubled", factor=1)
+        .output("result", f"$steps.deferred.{defer}")
+        .output("consumed", "$steps.consumer.scaled")
         .build()
     )
+    observer = RecordingObserver()
+    session = plan.create_session(observer=observer)
 
-    with pytest.raises(StepExecutionError, match="future") as caught:
-        plan.create_session().run({"values": [3]})
+    with pytest.raises(StepExecutionError, match="must be ready") as caught:
+        session.run({"values": [3]})
 
     assert caught.value.index == (0,)
-    assert isinstance(caught.value.__cause__, RuntimeError)
+    assert caught.value.step_path == ("deferred",)
+    assert isinstance(caught.value.__cause__, TypeError)
+    assert not session.instances[("consumer",)].calls
+    assert not any(event[0] == "invocation" for event in observer.events)
 
 
 def test_declared_mutation_is_visible_downstream_and_payload_identity_is_kept() -> None:

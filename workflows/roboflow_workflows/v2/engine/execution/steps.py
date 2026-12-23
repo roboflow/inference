@@ -25,9 +25,8 @@
               step's stages (pipelining.stages): one per phase when the
               implementation allows phase_overlap, else one for the whole
               call including readiness; serially nothing waits
-    ready     futures in the result, including Selected/Selection payloads,
-              are resolved in one pass right after each call, in the same
-              context
+    ready     check each call for deferred values, including payloads of
+              Selected and Selection
     record    one Entry per output (or the controller's decisions), keeping
               skipped and denied indices as filtered positions; a
               ``selected`` output resolves Selected/Selection to the chosen
@@ -77,7 +76,7 @@ from roboflow_workflows.v2.data.batch import (
     SampleContext,
     TemporalContext,
 )
-from roboflow_workflows.v2.data.readiness import resolve_futures
+from roboflow_workflows.v2.data.readiness import require_ready
 from roboflow_workflows.v2.engine.context import (
     ExecutionContext,
     answer_wants,
@@ -558,7 +557,7 @@ def execute_step(run: RunState, step: PlannedStep) -> None:
 
     Raises:
         StepExecutionError: When an argument violates the declaration, the
-            block raises, a future fails or the result violates the outputs.
+            block raises or the result violates the outputs.
         RunAborted: When the run's pipelined coordination aborts.
     """
     run.coordination.checkpoint()
@@ -1031,7 +1030,7 @@ def _prepare_calls(
 
 
 class _BlockFailure(Exception):
-    """A block call or one of its futures failed; the cause is chained.
+    """A block call failed; the cause is chained.
 
     ``position`` names the failing row of a coalesced call, already checked
     against its invocations; ``None`` fails the whole call.
@@ -1232,7 +1231,7 @@ def _invoke(
     wanted: FrozenSet[str],
     ordinal: int,
 ) -> Tuple[Dict[Index, Any], FrozenSet[str]]:
-    """Call the block once, wait for its futures and split the result per index.
+    """Call the block once and split the result per index.
 
     Returns the results by index and the outputs the call asked ``wants`` about.
     A coalesced call is traced once (physical), but reported to the observer
@@ -1359,7 +1358,7 @@ def _ready_result(
     context: ExecutionContext,
     around_phase: Optional[Callable[[str], ContextManager[None]]] = None,
 ) -> Any:
-    """Call the block and wait for its futures, inside the call's context."""
+    """Call the block and check its result inside the call's context."""
     with use_execution_context(context):
         try:
             raw = _call_block(run, step, call, around_phase=around_phase)
@@ -1374,16 +1373,15 @@ def _ready_result(
                 f"block raised {type(error).__name__}: {error}"
             ) from error
         try:
-            result = resolve_futures(raw)
+            require_ready(raw)
         except Exception as error:
             # The failure's traceback keeps this frame; it must not keep the result.
             raw = None
             raise _BlockFailure(
-                f"a future returned by the block failed with "
-                f"{type(error).__name__}: {error}"
+                f"invalid block result, {type(error).__name__}: {error}"
             ) from error
 
-    return result
+    return raw
 
 
 def _invocation_failure(

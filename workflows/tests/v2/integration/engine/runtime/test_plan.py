@@ -14,6 +14,7 @@ from roboflow_workflows.v2.data.batch import (
     WorkflowsBuffer,
 )
 from roboflow_workflows.v2.data.kinds import FLOAT_KIND, INTEGER_KIND
+from roboflow_workflows.v2.data.readiness import require_ready
 from roboflow_workflows.v2.engine.catalogue import Catalogue
 from roboflow_workflows.v2.engine.context import NoExecutionContextError
 from roboflow_workflows.v2.engine.declaration import (
@@ -47,7 +48,6 @@ from roboflow_workflows.v2.engine.plan import (
     PlannedWorkflowOutput,
     RunResult,
     StepPort,
-    resolve_futures,
 )
 
 SAMPLES = Axis(id="N", kind="sample")
@@ -666,28 +666,37 @@ def test_observer_defaults_are_no_ops() -> None:
     observer.on_run_finished(run_id="r", result=None, error=None)
 
 
-def test_resolve_futures_waits_inside_results_without_copying_payloads() -> None:
+def test_ready_results_keep_sparse_indices_and_payload_identity() -> None:
     payload = {"large": [1, 2, 3]}
-    future = Future()
-    future.set_result(payload)
-    batch = Batch([1, future], indices=[(0,), (2,)])
-    plain = {"a": [1, 2], "b": payload}
+    batch = Batch(["kept", payload], indices=[(0, 1), (2, 0)])
+    result = {"value": payload, "items": [payload, 3], "batch": batch}
 
-    resolved = resolve_futures({"value": future, "items": [future, 3], "batch": batch})
+    require_ready(result)
 
-    assert resolved["value"] is payload
-    assert resolved["items"] == [payload, 3]
-    assert resolved["batch"].indices == ((0,), (2,))
-    assert resolved["batch"][1] is payload
-    assert resolve_futures(plain) is plain
+    assert result["value"] is result["items"][0] is batch[1] is payload
+    assert result["batch"] is batch
+    assert batch.indices == ((0, 1), (2, 0))
 
 
-def test_resolve_futures_propagates_failures() -> None:
-    future = Future()
-    future.set_exception(RuntimeError("remote failure"))
+@pytest.mark.parametrize("status", ["pending", "done", "cancelled", "failed"])
+def test_nested_futures_are_rejected_without_fetching_the_result(status) -> None:
+    class NoWait(Future):
+        def result(self, timeout=None):
+            pytest.fail("the engine attempted to read a future")
 
-    with pytest.raises(RuntimeError, match="remote failure"):
-        resolve_futures({"value": future})
+    future = NoWait()
+    if status == "done":
+        future.set_result("done")
+    elif status == "failed":
+        future.set_exception(RuntimeError("remote failure"))
+    elif status == "cancelled":
+        future.cancel()
+    view = Batch(["kept", future], indices=[(0, 1), (2, 0)])
+
+    with pytest.raises(TypeError, match="must be ready"):
+        require_ready({"items": [view]})
+
+    assert view[1] is future
 
 
 def test_compile_options_and_step_errors() -> None:

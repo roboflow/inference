@@ -16,13 +16,14 @@ from typing import Any, Callable, Dict, Iterator, List
 
 import pytest
 from roboflow_workflows.v2.data.batch import Batch, InputValue
-from roboflow_workflows.v2.data.readiness import resolve_futures
+from roboflow_workflows.v2.data.readiness import require_ready
 from roboflow_workflows.v2.engine.declaration import (
     Block,
     BlockParams,
     Output,
     Ref,
 )
+from roboflow_workflows.v2.engine.errors import WorkflowInputError
 from roboflow_workflows.v2.engine.execution.inputs import _supplied
 from roboflow_workflows.v2.engine.plan import CompiledWorkflow
 
@@ -65,36 +66,37 @@ Mapping.register(VirtualMapping)
         lambda items: VirtualMapping(items),
     ],
 )
-def test_readiness_resolves_futures_in_any_mapping(container: Any) -> None:
+def test_readiness_rejects_futures_in_any_mapping(container: Any) -> None:
     original = container({"value": done(1.0)})
 
-    resolved = resolve_futures(original)
+    with pytest.raises(TypeError, match="must be ready"):
+        require_ready(original)
 
-    assert resolved == {"value": 1.0}
     assert isinstance(original["value"], Future)
 
 
-def test_readiness_returns_future_free_mappings_unchanged() -> None:
+def test_supplied_ready_mapping_keeps_identity() -> None:
     original = VirtualMapping({"value": 1.0})
 
-    assert resolve_futures(original) is original
+    data, _ = _supplied("image", original)
+
+    assert data is original
 
 
-def test_supplied_input_value_resolves_futures_in_its_data() -> None:
-    supplied = done(InputValue(data=[done(1.0), 2.0]))
+def test_supplied_input_value_rejects_futures_in_its_data() -> None:
+    supplied = InputValue(data=[done(1.0), 2.0])
 
-    data, _ = _supplied("image", supplied)
+    with pytest.raises(WorkflowInputError, match="image.*must be ready"):
+        _supplied("image", supplied)
 
-    assert data == [1.0, 2.0]
 
+def test_supplied_plain_value_rejects_nested_futures_without_rewriting() -> None:
+    plain = [{"value": done(3.0)}]
 
-def test_supplied_plain_value_resolves_nested_futures_once() -> None:
-    plain = [done({"value": done(3.0)})]
+    with pytest.raises(WorkflowInputError, match="image.*must be ready"):
+        _supplied("image", plain)
 
-    data, _ = _supplied("image", plain)
-
-    assert data == [{"value": 3.0}]
-    assert isinstance(plain[0], Future)
+    assert isinstance(plain[0]["value"], Future)
 
 
 class Payload:

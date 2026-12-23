@@ -27,9 +27,8 @@ parent's reaction runtime. Events of the handler plan's own steps reach no
 subscriber.
 
 The session owns the block instances, so state persists across runs of one
-session; every run starts with fresh entries. Futures are resolved before any
-dependent step and before the result is returned (ready boundary); no
-deferred-output mode is offered.
+session; every run starts with fresh entries. Block and phase calls must
+return ready results before dependent steps can execute.
 """
 
 import uuid

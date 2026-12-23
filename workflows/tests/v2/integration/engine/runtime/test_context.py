@@ -15,7 +15,7 @@ from roboflow_workflows.v2.engine.errors import StepExecutionError
 from tests.v2.support.execution.blocks import (
     ContextProbe,
     ContextProbeMany,
-    DeferredContext,
+    ContextStep,
     RunsInner,
 )
 from tests.v2.support.execution.plans import BATCH, SCALAR, PlanBuilder, nested
@@ -78,18 +78,18 @@ def test_context_is_reset_after_a_failing_call() -> None:
         get_execution_context()
 
 
-def test_futures_are_resolved_inside_the_call_context() -> None:
+def test_block_can_return_the_current_step_path() -> None:
     plan = (
         PlanBuilder()
         .input("value", SCALAR)
-        .step(DeferredContext, "deferred", value="$inputs.value")
-        .output("step", "$steps.deferred.step")
+        .step(ContextStep, "current", value="$inputs.value")
+        .output("step", "$steps.current.step")
         .build()
     )
 
     rows = plan.create_session().run({"value": 1}).rows()
 
-    assert rows == [{"step": ("deferred",)}]
+    assert rows == [{"step": ("current",)}]
 
 
 def test_nested_engine_call_restores_the_outer_context() -> None:

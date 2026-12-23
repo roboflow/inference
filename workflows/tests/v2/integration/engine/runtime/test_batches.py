@@ -1,11 +1,8 @@
 """Batch-delivering calls, shared expand axes, casts and parent broadcast."""
 
-from concurrent.futures import Future
-
 import pytest
 from roboflow_workflows.v2.data.batch import Batch
 from roboflow_workflows.v2.engine.errors import ContractError, StepExecutionError
-from roboflow_workflows.v2.engine.plan import resolve_futures
 
 from tests.v2.support.execution.blocks import (
     ContinueIf,
@@ -288,7 +285,7 @@ def test_batch_delivering_control_and_consumer_are_one_call_each_across_parents(
     assert rows == [{"echo": [20, None]}, {"echo": [10]}]
 
 
-def test_futures_in_a_cross_parent_batch_call_are_resolved_per_invocation() -> None:
+def test_completed_futures_in_a_cross_parent_batch_are_rejected() -> None:
     plan = (
         PlanBuilder()
         .input("values", nested("c"))
@@ -297,21 +294,12 @@ def test_futures_in_a_cross_parent_batch_call_are_resolved_per_invocation() -> N
         .build()
     )
 
-    rows = plan.create_session().run({"values": [[1, 2], [3]]}).rows()
+    with pytest.raises(StepExecutionError, match="must be ready") as caught:
+        plan.create_session().run({"values": [[1, 2], [3]]})
 
-    assert rows == [{"value": [10, 20]}, {"value": [30]}]
-
-
-def test_future_resolution_keeps_a_flat_view_and_its_full_indices() -> None:
-    future = Future()
-    future.set_result("done")
-    view = Batch(["kept", future], indices=[(0, 1), (2, 0)])
-
-    resolved = resolve_futures(view)
-
-    assert resolved.indices == ((0, 1), (2, 0))
-    assert list(resolved) == ["kept", "done"]
-    assert resolve_futures(resolved) is resolved
+    assert caught.value.step_path == ("deferred",)
+    assert caught.value.index is None
+    assert isinstance(caught.value.__cause__, TypeError)
 
 
 @pytest.mark.parametrize(

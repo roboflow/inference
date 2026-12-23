@@ -95,6 +95,10 @@ for contributor and maintainer responsibilities.
 
 ### Execution engine
 
+- **V2 requires ready values** — Workflow inputs, bound event fields and
+  block and phase results reject futures and awaitables, even when complete.
+  Resolve deferred work inside the producer. Pipeline submissions still
+  return futures.
 - **V2 handler input ownership** — Async handlers now share read-only
   snapshots of overlapping event bindings by default. Set
   `execution.input_ownership` to `"private"` for the previous per-handler

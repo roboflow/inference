@@ -214,6 +214,7 @@ def test_pipeline_results_and_stateful_order_equal_serial_runs() -> None:
     with session.pipeline(options=PipelineOptions(max_in_flight=3)) as pipeline:
         futures = [pipeline.submit({"value": float(value)}) for value in range(6)]
 
+    assert all(isinstance(future, Future) and future.done() for future in futures)
     assert [_out(future) for future in futures] == expected
     for step in ("load", "save"):
         assert session.instances[(step,)].order == [

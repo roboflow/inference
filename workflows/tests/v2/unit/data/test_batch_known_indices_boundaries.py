@@ -1,6 +1,6 @@
-"""``Batch.known_indices`` survives the two engine boundaries that rebuild batches.
+"""``Batch.known_indices`` survives readiness validation and event snapshots.
 
-resolve_futures   block/phase result  -> Batch(resolved content, same domain)
+require_ready     block/phase result  -> validate in place
 snapshot_fields   event field values  -> Batch(copied content, same domain)
 
 known_indices   (0, 0) (0, 1) (0, 2) (0, 3)    every known child
@@ -11,8 +11,9 @@ from concurrent.futures import Future
 from typing import Any
 
 import numpy as np
+import pytest
 from roboflow_workflows.v2.data.batch import Batch
-from roboflow_workflows.v2.data.readiness import resolve_futures
+from roboflow_workflows.v2.data.readiness import require_ready
 from roboflow_workflows.v2.engine.reactions.snapshots import snapshot_fields
 
 KNOWN = ((0, 0), (0, 1), (0, 2), (0, 3))
@@ -43,37 +44,26 @@ def snapshot(value: Any) -> Any:
     return copied
 
 
-def test_resolved_batch_keeps_survivors_and_the_wider_domain() -> None:
-    original = survivor_batch([done(10), done(20)])
+@pytest.mark.parametrize("future", [Future(), done(10)])
+def test_nested_futures_rejected_without_touching_work(future: Future) -> None:
+    original = survivor_batch([future, 20])
+    with pytest.raises(TypeError, match="must be ready"):
+        require_ready({"group": Batch([original])})
 
-    resolved = resolve_futures({"group": original})["group"]
-
-    assert resolved is not original
-    assert list(resolved) == [10, 20]
-    assert resolved.indices == SURVIVORS
-    assert resolved.known_indices == KNOWN
-    assert resolved.parent_index == (0,)
+    assert original[0] is future
+    assert not future.cancelled()
+    assert original.indices == SURVIVORS
+    assert original.known_indices == KNOWN
+    assert original.parent_index == (0,)
 
 
-def test_resolved_nested_batches_keep_each_domain() -> None:
-    inner = Batch(
-        [done("a")],
-        indices=[(1, 2)],
-        known_indices=[(1, 0), (1, 1), (1, 2)],
-        parent_index=(1,),
-    )
-    outer = Batch([survivor_batch([done(10), done(20)]), inner])
-
-    resolved = resolve_futures([outer])[0]
-
-    first, second = list(resolved)
-    assert list(first) == [10, 20]
-    assert first.known_indices == KNOWN
-    assert list(second) == ["a"]
-    assert second.indices == ((1, 2),)
-    assert second.known_indices == ((1, 0), (1, 1), (1, 2))
-    # The outer batch had no wider domain and still has none.
-    assert resolved.known_indices is resolved.indices
+def test_validation_handles_aliases_and_cycles() -> None:
+    batch = survivor_batch([10, 20])
+    items = [batch, batch]
+    items.append(items)
+    require_ready(items)
+    assert items[0] is items[1] is batch
+    assert batch.known_indices == KNOWN
 
 
 def test_snapshot_copies_content_and_keeps_the_wider_domain() -> None:
@@ -102,11 +92,11 @@ def test_snapshot_keeps_an_all_filtered_group_distinct_from_a_true_empty() -> No
 
 
 def test_batches_without_a_wider_domain_keep_the_default() -> None:
-    plain = Batch([done(1), done(2)], indices=[(4, 0), (4, 1)], parent_index=(4,))
+    plain = Batch([1, 2], indices=[(4, 0), (4, 1)], parent_index=(4,))
 
-    resolved = resolve_futures(plain)
-    copied = snapshot(resolved)
+    require_ready(plain)
+    copied = snapshot(plain)
 
-    assert resolved.known_indices is resolved.indices
+    assert plain.known_indices is plain.indices
     assert copied.known_indices == ((4, 0), (4, 1))
     assert copied.known_indices == copied.indices

@@ -58,11 +58,8 @@ and index, only after the whole result is ready. A failure fails the step at
 the row ``errors.InvocationBatchError`` names, else for the whole call; no
 row is retried with ``run``.
 
-Readiness: futures in block results are resolved before dependent steps and
-before a ``RunResult`` is returned (the accepted ready-boundary design). V1
-additionally lets callers defer output future resolution
-(``resolve_output_futures=False``). That option is deliberately not offered
-here; it is a disclosed boundary difference pending human review.
+Block and phase calls must return ready values. The engine rejects
+deferred work before passing results to dependent steps.
 
 Active plans: a definition with ``sources`` compiles to the same one plan with
 ``PlannedSource`` records, ``PlannedOutputGroup`` records and a causal
@@ -129,9 +126,6 @@ from roboflow_workflows.v2.data.batch import (
     WorkflowsBuffer,
 )
 from roboflow_workflows.v2.data.kinds import Kind, kinds_compatible
-from roboflow_workflows.v2.data.readiness import (  # noqa: F401
-    resolve_futures,
-)
 from roboflow_workflows.v2.engine.catalogue import Catalogue
 from roboflow_workflows.v2.engine.context import (
     ExecutionContext,

@@ -360,12 +360,17 @@ def test_source_axis_and_wildcard_output_rows() -> None:
     }
 
 
-def test_state_persists_per_session_and_futures_are_ready() -> None:
+def test_state_persists_per_session_across_ready_outputs() -> None:
     definition = workflow(
         [batch("values")],
         [
             {"type": "test/counter@v1", "name": "count", "value": "$inputs.values"},
-            {"type": "test/deferred@v1", "name": "deferred", "value": "$inputs.values"},
+            {
+                "type": "test/deferred@v1",
+                "name": "deferred",
+                "value": "$inputs.values",
+                "defer": "",
+            },
             {
                 "type": "test/scale@v1",
                 "name": "consumer",

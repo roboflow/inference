@@ -16,7 +16,7 @@ Every run ends with nothing pending, live or in flight and no thread left.
 
 import threading
 import time
-from typing import Any, Callable, List
+from typing import Any, Callable
 
 import pytest
 from roboflow_workflows.v2.engine.catalogue import Catalogue
@@ -224,7 +224,7 @@ def test_a_failed_future_of_an_emitted_pulse_fails_the_run_and_settles(
     session = Session(definition, {"a": [emit(value=1.0)]}, catalogue=CATALOGUE)
     run = session.start(Collector().handlers("B"), pipeline=options)
 
-    with pytest.raises(ActiveRunError, match="remote failure on 10.0") as raised:
+    with pytest.raises(ActiveRunError, match="must be ready") as raised:
         run.wait(WAIT)
     assert (raised.value.operator, raised.value.pulse) == ("burst", 0)
     settled(run, session)

@@ -50,9 +50,8 @@ Obligations of a contributed implementation, which the engine cannot check:
   deterministic work (pixel identity for drawing), or a declared numerical
   tolerance where the block's floating-point contract allows one. It never
   lowers fidelity silently. Approximate implementations are not supported yet.
-- **Readiness and lifetime.** The engine waits only for
-  ``concurrent.futures.Future`` results and orders no CUDA stream or event.
-  A returned value, or a returned future's result, must be safe for any
+- **Readiness and lifetime.** The engine orders no CUDA stream or event.
+  Each result must be safe for any
   consumer on any thread when the engine receives it: complete, or carrying an
   explicit readiness that the public data types and their consumers honour.
   Prefer stream- or event-scoped completion to device-wide synchronisation.

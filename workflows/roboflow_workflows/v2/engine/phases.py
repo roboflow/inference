@@ -34,19 +34,10 @@ forbids that. Phase results are private values of that call; they are never
 workflow outputs or selectors, and each is released after its last consumer,
 or when a phase fails.
 
-A phase behaves the same when ``run`` calls it and when ``run_phases`` does:
-
-    returns a Future (also inside lists, dicts, tuples, Batch)
-                         -> resolved before the caller or a consumer sees it
-                            (``readiness.resolve_futures``)
-    returns a coroutine  -> rejected, also nested, never awaited: phases are
-                            synchronous; an unstarted one is closed, a started
-                            one is left to its owner
-    raises               -> PhaseFailure(phase=name), original as __cause__
-
-Waiting on a Future does not cancel anything: work a phase or its caller
-submitted stays owned by whoever submitted it. A resolved host Future is not
-evidence that device work behind it completed.
+Direct calls and graph execution both require ready results. Phases reject
+futures and awaitables even inside containers or result wrappers. The caller
+owns any submitted work. Unstarted coroutines are closed. Failures retain
+the name of the innermost phase and the original exception as their cause.
 """
 
 import functools
@@ -65,7 +56,7 @@ from typing import (
     Tuple,
 )
 
-from roboflow_workflows.v2.data.readiness import resolve_futures
+from roboflow_workflows.v2.data.readiness import require_ready
 from roboflow_workflows.v2.engine.errors import ContractError
 
 __all__ = [
@@ -83,7 +74,7 @@ _MARKER = "__workflows_phase__"
 
 
 class PhaseFailure(Exception):
-    """A phase raised, or one of its futures failed.
+    """A phase raised or returned a deferred value.
 
     The original exception is the ``__cause__``. A failure inside a phase
     that another phase called keeps the innermost phase's name.
@@ -102,8 +93,7 @@ def phase(function: Callable[..., Any]) -> Callable[..., Any]:
     """Mark an instance method as a phase of its class.
 
     The method stays directly callable with its own signature. Each call
-    returns a ready value: futures are resolved, coroutines rejected, and
-    failures become ``PhaseFailure`` naming the phase (see module doc).
+    requires a ready result. Failures become ``PhaseFailure`` naming the phase.
 
     Args:
         function: Method defined with ``def`` taking keyword-passable
@@ -119,8 +109,8 @@ def phase(function: Callable[..., Any]) -> Callable[..., Any]:
         raise TypeError(f"@phase decorates a method defined with def, got {function!r}")
     if inspect.iscoroutinefunction(function) or inspect.isasyncgenfunction(function):
         raise TypeError(
-            f"@phase {function.__name__!r} is async; phases are synchronous and may "
-            "return a concurrent.futures.Future instead"
+            f"@phase {function.__name__!r} is async, but phases are synchronous and "
+            "must return ready values"
         )
 
     name = function.__name__
@@ -128,11 +118,12 @@ def phase(function: Callable[..., Any]) -> Callable[..., Any]:
     @functools.wraps(function)
     def call_phase(*args: Any, **kwargs: Any) -> Any:
         try:
-            result = resolve_futures(function(*args, **kwargs), reject_awaitables=True)
+            result = function(*args, **kwargs)
+            require_ready(result)
         except Exception as error:
             # The failure's traceback keeps this frame; it must not keep the
-            # phase inputs (other phases' results) too.
-            args = kwargs = None
+            # inputs from earlier phases or a rejected result.
+            args = kwargs = result = None
             if isinstance(error, PhaseFailure):
                 raise
             raise PhaseFailure(name, error) from error
@@ -425,15 +416,15 @@ def run_phases(
         arguments: Call arguments by name; extra names are ignored.
         on_phase: Called with each phase name before the phase runs.
         around_phase: Context manager factory entered with each phase name
-            around that phase's call, which includes resolving its futures;
-            a pipelined run holds the phase's stage with it.
+            around the phase call and readiness check. A pipelined run
+            holds the phase stage for both.
 
     Returns:
         The result phase's ready value.
 
     Raises:
         ContractError: When ``arguments`` lack a name a phase needs.
-        PhaseFailure: When a phase raises or returns a failing future.
+        PhaseFailure: When a phase raises or returns a deferred value.
     """
     missing = sorted(
         {name for spec in graph.phases for name in spec.external} - set(arguments)

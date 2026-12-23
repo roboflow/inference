@@ -31,9 +31,8 @@ video metadata are kept.
 Device completion contract: a tensor field must be complete as seen from the
 emitting thread's current device stream when ``emit`` is called. The clone
 is queued on that stream, so it follows work the producer queued there.
-Work on another stream must be synchronized, or returned as a ``Future``
-that resolves when complete, before ``emit``; the engine does not probe
-side streams. Futures are resolved before snapshotting.
+Synchronize work on other streams before ``emit``. The engine does not probe
+side streams. Bound fields must already be ready for snapshotting.
 
 Shared consumers of an emission reuse copies and must treat them as read-only.
 Private consumers have separate copies. Borrowed consumers keep the original
@@ -191,7 +190,7 @@ def snapshot_fields(fields: Mapping[str, Any], *, where: str) -> Snapshot:
     """Return owned copies of event field values for an asynchronous handler.
 
     Args:
-        fields: Ready field values (futures already resolved).
+        fields: Ready field values.
         where: Emission description used in error messages.
 
     Returns:

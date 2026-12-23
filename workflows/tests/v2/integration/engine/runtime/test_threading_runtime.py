@@ -618,17 +618,16 @@ def deferred_branches(*, fail: bool) -> dict:
     return definition
 
 
-def test_futures_resolve_in_their_branch_and_their_failure_is_the_steps() -> None:
-    session, _ = passive_session(deferred_branches(fail=False))
+@pytest.mark.parametrize("fail", [False, True])
+def test_branch_future_is_rejected_by_the_producing_step(fail) -> None:
+    session, _ = passive_session(deferred_branches(fail=fail))
     with session.pipeline(options=options(2, 2)) as pipeline:
         future = pipeline.submit({"value": 2.0})
-        assert future.result(WAIT).rows() == [{"join": 6.0}]
-
-    failing, _ = passive_session(deferred_branches(fail=True))
-    with failing.pipeline(options=options(2, 2)) as pipeline:
-        future = pipeline.submit({"value": 2.0})
-        with pytest.raises(StepExecutionError, match="a future returned by the block"):
+        with pytest.raises(StepExecutionError, match="must be ready") as raised:
             future.result(WAIT)
+
+    assert raised.value.step_path == ("deferred",)
+    assert isinstance(raised.value.__cause__, TypeError)
 
 
 def test_every_unit_of_a_submission_sees_its_run_id() -> None:

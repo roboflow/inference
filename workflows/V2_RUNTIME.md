@@ -6,6 +6,21 @@ example uses the test catalogue in
 It assumes a step named `zone` that emits `entered` and an implementation
 of `test/note@v1`.
 
+## Returning results from blocks
+
+Return ready values from `run`, `run_many` and every phase. This also applies
+to workflow inputs and event fields selected by handlers. EE rejects futures
+and awaitables even when complete or nested in mappings, lists, tuples, sets,
+batches or selection payloads.
+
+If a block submits work to an executor, collect the results inside the block
+before returning. The block owns any timeouts and cleanup of outstanding work.
+An exception raised while collecting results follows the normal block error
+policy. Returning a future violates the contract even with `on_error: continue`.
+
+Async event handlers and pipelined submissions remain available. The caller
+can still use `pipeline.submit(inputs).result()` to retrieve a complete run.
+
 ## Choose a run mode
 
 Use `session.run(inputs)` for a single passive call. A second overlapping

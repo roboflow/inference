@@ -127,7 +127,7 @@ class BatchedDiamond(Block):
 
 
 class Aliases(Block):
-    """A phase result holding one list twice, behind futures, mutated downstream."""
+    """A phase result holding one list twice, mutated downstream."""
 
     type = "test/aliases@v1"
     outputs = {"same": Output(), "seen": Output()}
@@ -137,7 +137,7 @@ class Aliases(Block):
 
     @phase
     def pair(self, *, value):
-        shared: List[Any] = [_done(value)]
+        shared: List[Any] = [value]
         return {"a": shared, "b": shared}
 
     @phase
@@ -154,7 +154,7 @@ class Aliases(Block):
 
 
 class Largest(Block):
-    """Chooses the largest member of a group; the value arrives as a future."""
+    """Chooses the largest member of a group."""
 
     type = "test/largest@v1"
     outputs = {
@@ -170,16 +170,14 @@ class Largest(Block):
 
     @phase
     def chosen(self, *, values, position):
-        return {
-            "largest": Selected(values.indices[position], value=_done(values[position]))
-        }
+        return {"largest": Selected(values.indices[position], value=values[position])}
 
     def run(self, *, values):
         return self.chosen(values=values, position=self.position(values=values))
 
 
 class SharedChoice(Block):
-    """Two selected outputs and one Selection holding one list behind a future."""
+    """Two selected outputs and one Selection holding one list."""
 
     type = "test/shared_choice@v1"
     outputs = {
@@ -193,7 +191,7 @@ class SharedChoice(Block):
 
     @phase
     def shared(self, *, values):
-        return [_done(values[0])]
+        return [values[0]]
 
     @phase
     def chosen(self, *, values, shared):
@@ -226,6 +224,17 @@ class CoroutineChoice(Largest):
         return {"largest": Selected(values.indices[position], value=coroutine)}
 
 
+class FutureChoice(Largest):
+    """A completed future is still outside the synchronous phase contract."""
+
+    type = "test/future_choice@v1"
+
+    def chosen(self, *, values, position):
+        future = Future()
+        future.set_result(values[position])
+        return {"largest": Selected(values.indices[position], value=future)}
+
+
 class Remote(Block):
     """Unphased: returns a private payload next to a failing future."""
 
@@ -244,12 +253,6 @@ class Remote(Block):
         failed: Future = Future()
         failed.set_exception(ValueError("server went away"))
         return {"reply": [private, failed]}
-
-
-def _done(value: Any) -> Future:
-    future: Future = Future()
-    future.set_result(value)
-    return future
 
 
 class Fast(Implementation):
@@ -301,6 +304,7 @@ CATALOGUE = Catalogue(
         Largest,
         SharedChoice,
         CoroutineChoice,
+        FutureChoice,
         Remote,
         Multiply,
         Gate,
@@ -509,7 +513,7 @@ def test_consumers_see_ready_values_and_shared_mutable_aliases() -> None:
         ]
 
 
-def test_selected_results_of_the_result_phase_are_resolved_like_run_results() -> None:
+def test_selected_results_of_the_result_phase_match_run_results() -> None:
     definition = workflow(
         [{"type": Largest.type, "name": "largest", "values": "$inputs.groups"}],
         {"largest": "$steps.largest.largest"},
@@ -541,7 +545,7 @@ GROUPS = [
 ]
 
 
-def test_wrapper_payloads_share_one_resolution_across_outputs() -> None:
+def test_wrapper_payloads_preserve_aliases_across_outputs() -> None:
     definition = workflow(
         [{"type": SharedChoice.type, "name": "choice", "values": "$inputs.groups"}],
         {
@@ -561,9 +565,10 @@ def test_wrapper_payloads_share_one_resolution_across_outputs() -> None:
 
 
 @pytest.mark.parametrize("mode", MODES)
-def test_coroutine_inside_a_selected_result_fails_with_the_phase_named(mode) -> None:
+@pytest.mark.parametrize("block", [CoroutineChoice, FutureChoice])
+def test_deferred_selected_result_fails_with_the_phase_named(mode, block) -> None:
     definition = workflow(
-        [{"type": CoroutineChoice.type, "name": "choice", "values": "$inputs.groups"}],
+        [{"type": block.type, "name": "choice", "values": "$inputs.groups"}],
         {"largest": "$steps.choice.largest"},
         inputs=GROUPS,
     )
@@ -573,9 +578,11 @@ def test_coroutine_inside_a_selected_result_fails_with_the_phase_named(mode) -> 
         session.run({"groups": [[1.0, 3.0]]})
 
     assert (caught.value.phase, caught.value.index) == ("chosen", (0,))
-    assert "coroutine" in str(caught.value)
-    (coroutine,) = session.instances[("choice",)].coroutines
-    assert inspect.getcoroutinestate(coroutine) == inspect.CORO_CLOSED
+    assert "must be ready" in str(caught.value)
+    assert isinstance(caught.value.__cause__, TypeError)
+    if block is CoroutineChoice:
+        (coroutine,) = session.instances[("choice",)].coroutines
+        assert inspect.getcoroutinestate(coroutine) == inspect.CORO_CLOSED
 
 
 # Errors ------------------------------------------------------------------------------
@@ -604,7 +611,7 @@ def test_phase_failure_names_step_index_and_phase_and_the_session_recovers(
     assert session.run({"values": [2.0]}).rows() == [{"total": 7.0}]
 
 
-def test_failed_future_error_keeps_the_failure_but_not_the_returned_result() -> None:
+def test_rejected_future_error_does_not_keep_the_returned_result() -> None:
     definition = workflow(
         [{"type": Remote.type, "name": "remote", "value": "$inputs.values"}],
         {"reply": "$steps.remote.reply"},
@@ -615,7 +622,8 @@ def test_failed_future_error_keeps_the_failure_but_not_the_returned_result() -> 
         session.run({"values": [1.0]})
     gc.collect()
 
-    assert isinstance(caught.value.__cause__, ValueError)
+    assert isinstance(caught.value.__cause__, TypeError)
+    assert "must be ready" in str(caught.value)
     assert [reference() for reference in session.instances[("remote",)].private] == [
         None
     ]

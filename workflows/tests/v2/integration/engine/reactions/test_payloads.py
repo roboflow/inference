@@ -10,7 +10,11 @@ import pytest
 import torch
 from roboflow_workflows.v2.data.batch import Batch, EntryMetadata, SampleContext
 from roboflow_workflows.v2.data.image import ImageData
-from roboflow_workflows.v2.engine.errors import EventEmissionError, StepExecutionError
+from roboflow_workflows.v2.engine.errors import (
+    ActiveRunError,
+    EventEmissionError,
+    StepExecutionError,
+)
 from roboflow_workflows.v2.engine.reactions.snapshots import (
     prepare_snapshots,
     register_snapshot,
@@ -288,23 +292,41 @@ def test_unbound_fields_are_not_retained_and_dropped_events_are_released_at_once
     assert all(ref() is None for ref in Tracked.copies)
 
 
-def test_futures_in_bound_fields_resolve_before_the_handler_and_failures_fail_the_step():  # noqa: E501
+@pytest.mark.parametrize("mode", ["sync", "async"])
+def test_unready_bound_field_rejected_before_handler_dispatch(mode):
     probe = Probe()
-    ready, failed = Future(), Future()
-    ready.set_result(np.ones(2))
-    failed.set_exception(RuntimeError("decode failed"))
+    completed = Future()
+    completed.set_result(np.ones(2))
+    probe.payloads[1.0] = {"nested": (completed,)}
     plan = reacting(
-        PASSIVE, handler(mode="sync", bindings=BOTH, workflow=PAYLOAD_HANDLER)
+        PASSIVE if mode == "sync" else active_definition(),
+        handler(mode=mode, bindings=BOTH, workflow=PAYLOAD_HANDLER),
     )
-    session = plan.create_session(resources={"probe": probe})
-    probe.payloads.update({1.0: ready, 2.0: failed})
 
-    session.run({"value": 1.0})
-    with pytest.raises(StepExecutionError, match="a future in a bound field failed"):
-        session.run({"value": 2.0})
+    if mode == "sync":
+        session = plan.create_session(resources={"probe": probe})
+        with pytest.raises(
+            StepExecutionError, match="bound event fields.*must be ready"
+        ):
+            session.run({"value": 1.0})
+    else:
+        run = start(plan, probe, {"cam_a": [1.0]})
+        with pytest.raises(ActiveRunError, match="bound event fields.*must be ready"):
+            run.wait(WAIT)
 
-    assert probe.seen[0][3].tolist() == [1.0, 1.0]
+    assert probe.values("react") == []
+
+
+def test_unbound_future_is_dropped_before_readiness_check():
+    probe = Probe()
+    pending = Future()
+    probe.payloads[1.0] = pending
+    plan = reacting(active_definition(), handler())
+
+    run = start(plan, probe, {"cam_a": [1.0]})
+    assert run.wait(WAIT)
     assert probe.values("react") == [1.0]
+    assert not pending.done()
 
 
 class Tagged:

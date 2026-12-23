@@ -9,8 +9,8 @@ One step emission, on the emitting thread, inside the block call::
     subscribed?   ReactionPlan.subscribed(origin): a handler or a fixed
                   transition listens; none -> return here
     publish       shared by every origin kind (step, signal, system, machine):
-      ready         futures of the demanded fields resolved (readiness
-                    boundary), their kinds checked; the demand is the union of
+      ready         demanded fields checked for readiness and kinds;
+                    the demand is the union of
                     handler bindings and fixed-transition ``$event`` fields;
                     other fields are dropped
       snapshot      shared or private copies of bound fields, all taken
@@ -40,7 +40,7 @@ from typing import (
 
 from roboflow_workflows.v2.data.batch import Index, SampleContext, TemporalContext
 from roboflow_workflows.v2.data.kinds import WILDCARD_KIND_NAME
-from roboflow_workflows.v2.data.readiness import resolve_futures
+from roboflow_workflows.v2.data.readiness import PayloadDepthError, require_ready
 from roboflow_workflows.v2.engine.context import ExecutionContext
 from roboflow_workflows.v2.engine.errors import (
     EventEmissionError,
@@ -215,8 +215,8 @@ def emit_event(
         parent: Cause of the handler run that emits, when it is one.
 
     Raises:
-        EventEmissionError: For an undeclared event, a bad ``at``, a failed
-            future, a field without a snapshot or closed reactions.
+        EventEmissionError: For an undeclared event, a bad ``at``, an unready
+            field, a field without a snapshot or closed reactions.
         EventPayloadError: For missing, unknown or ill-kinded fields.
         ReactionError: When a synchronous handler failed.
     """
@@ -280,7 +280,7 @@ def publish(
         stamp: Applied transition of a machine event.
 
     Raises:
-        EventEmissionError: For a failed future, a field without a snapshot
+        EventEmissionError: For an unready field, a field without a snapshot
             or closed reactions.
         EventPayloadError: For an ill-kinded retained field.
         ReactionError: When a synchronous handler failed.
@@ -377,14 +377,11 @@ def _event_index(
 def _ready(
     fields: Mapping[str, Any], *, bound: FrozenSet[str], where: str
 ) -> Dict[str, Any]:
-    """Bound fields with every future resolved; the others are dropped here."""
+    """Check readiness only for fields retained by subscribers."""
     retained = {name: fields[name] for name in fields if name in bound}
     try:
-        ready = resolve_futures(retained)
-    except Exception as error:
-        raise EventEmissionError(
-            f"{where}: a future in a bound field failed with "
-            f"{type(error).__name__}: {error}"
-        ) from error
+        require_ready(retained)
+    except (PayloadDepthError, TypeError) as error:
+        raise EventEmissionError(f"{where}: bound event fields: {error}") from error
 
-    return ready
+    return retained

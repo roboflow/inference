@@ -163,8 +163,8 @@ class Implementation(ExecutionContextReader):
             different pulses: pulse 1 may run ``tensor`` while pulse 0 runs
             ``logits``. One phase never runs twice at once. Set ``False``
             when phases share mutable state on ``self`` across a call; a
-            pipelined run then holds the whole call, all phases and their
-            futures, before the next pulse enters. Serial runs and
+            pipelined run then holds the whole call, including all
+            phases, before the next pulse enters. Serial runs and
             ``run``-mode steps always execute one whole call at a time.
             Phase signatures describe data flow, not the safety of ``self``;
             a resource shared with other steps needs its own lock.
@@ -176,15 +176,13 @@ class Implementation(ExecutionContextReader):
     An implementation may also define ``run_many(self, *, invocations)``, a
     plain (not async, not generator) method. ``invocations`` is an ordered
     sequence of complete ``run`` keyword mappings; it returns a list or
-    tuple with one ``run`` result per mapping, in order; futures inside are
-    allowed. To attribute a failure to one mapping, raise
+    tuple with one ready ``run`` result per mapping, in order.
+    To attribute a failure to one mapping, raise
     ``errors.InvocationBatchError(position) from error``. The engine calls it
     only for steps where ``PlannedStep.coalesces_invocations`` holds, and
     never retries ``run`` after it started; ``run`` remains required.
-    The hook must preserve the ordered scalar results and keep submitted work
-    and its resources alive through readiness, including on failure. Future
-    resolution stops at the first failure; the engine does not drain other
-    submitted futures.
+    The hook must preserve ordered scalar results and manage any internal
+    asynchronous work and its resources, including on failure.
 
     The call context is batched, even for one row: use ``source_id_at(index)``
     rather than ``source_id``. A ``wants`` query applies to all returned rows.
@@ -488,7 +486,7 @@ def _read_run_many(owner: type, *, fail: Callable[[str], Exception]) -> bool:
     ):
         raise fail(
             f"{RUN_MANY_METHOD}() must return its results, not a coroutine or "
-            "generator; return Futures inside the result list for asynchronous work"
+            "generator"
         )
     check_keyword_signature(
         method, name=RUN_MANY_METHOD, fields=("invocations",), fail=fail

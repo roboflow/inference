@@ -1239,10 +1239,8 @@ class ActiveRun:
         event, as at start.
 
         The boundary is host-quiescent, not device-quiescent: every admitted
-        pulse finished, including the futures its blocks returned, so the
-        engine honors the completion each block declares. Device work a
-        block queued without a future or a result that waits for it may
-        still run; the engine adds no device synchronization. A reset's
+        pulse finished. Device work may still run because the engine adds no
+        device synchronization. A reset's
         replaced instances are released on the cleanup thread after the
         resume, so their memory can be freed while the new processing runs.
 
