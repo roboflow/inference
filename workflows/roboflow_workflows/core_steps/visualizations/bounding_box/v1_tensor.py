@@ -23,6 +23,18 @@ from roboflow_workflows.core_steps.visualizations.common.base_tensor import (
     resolve_overlap_winners,
     to_supervision_for_annotation,
 )
+from roboflow_workflows.core_steps.visualizations.common.device_staging import (
+    PinnedSlabRing,
+    staged_upload,
+)
+from roboflow_workflows.core_steps.visualizations.common.triton_launch import (
+    TRITON_AVAILABLE,
+    FusedKernelLauncher,
+    frame_fits_fused_kernel,
+    overlap_bit_words,
+    tl,
+    triton,
+)
 from roboflow_workflows.execution_engine.entities.base import WorkflowImageData
 from roboflow_workflows.execution_engine.entities.types import (
     FLOAT_ZERO_TO_ONE_KIND,
@@ -98,12 +110,310 @@ def _quarter_arc_offsets(radius: int, thickness: int) -> Tuple[np.ndarray, np.nd
     return yy[ring].astype(np.int64), xx[ring].astype(np.int64)
 
 
+#: Pixels one kernel program covers along a band's long side.
+_BAND_BLOCK = 256
+
+#: Thickest border the fused kernel draws (one grid layer per border line);
+#: thicker borders keep the torch painter.
+_FUSED_MAX_THICKNESS = 64
+
+#: Most boxes the fused kernel takes in one frame; larger frames keep the
+#: torch painter. Bounds the overlap bit matrix (boxes x boxes / 64 table
+#: entries) and the loop a kernel program runs over it.
+_FUSED_MAX_BOXES = 1024
+
+#: Table entries per box ahead of the overlap bits: 4 bands x 4 coordinates
+#: and 3 color channels.
+_BOX_TABLE_ENTRIES = 19
+
+#: Initial slab capacity (int64 elements) of the block's staging ring: 53
+#: boxes (overlapping or not) before the first regrow.
+_BOX_TABLE_MIN_CAPACITY = 1024
+
+#: For each band (top, bottom, left, right) and each of its coordinates
+#: (first row, first column, last row, last column): the box corner
+#: coordinate it is measured from, as an index into (x1, y1, x2, y2).
+_BAND_CORNER = np.array([[1, 0, 1, 2], [3, 0, 3, 2], [1, 0, 3, 0], [1, 2, 3, 2]])
+
+_NOTHING_TO_PAINT = object()
+
+_BOX_BAND_LAUNCHER: Optional[FusedKernelLauncher] = None
+
+if TRITON_AVAILABLE:
+    try:
+
+        @triton.jit(do_not_specialize=["num_boxes", "height", "width", "overlap_words"])
+        def _draw_box_bands_kernel(
+            scene_ptr,
+            table_ptr,
+            num_boxes,
+            height,
+            width,
+            overlap_words,
+            BLOCK: tl.constexpr,
+        ):
+            # One program paints up to BLOCK pixels of one line of one band.
+            # grid = (4 * num_boxes, chunks along the band, thickness).
+            band = tl.program_id(0)
+            chunk = tl.program_id(1)
+            line = tl.program_id(2)
+            kind = band // num_boxes  # 0 top, 1 bottom, 2 left, 3 right
+            box = band - kind * num_boxes
+            rect = table_ptr + kind * 4 * num_boxes + box
+            # The host validated these; clamping again keeps every store
+            # inside the frame whatever the table holds.
+            top = tl.maximum(tl.load(rect).to(tl.int32), 0)
+            left = tl.maximum(tl.load(rect + num_boxes).to(tl.int32), 0)
+            bottom = tl.minimum(tl.load(rect + 2 * num_boxes).to(tl.int32), height - 1)
+            right = tl.minimum(tl.load(rect + 3 * num_boxes).to(tl.int32), width - 1)
+            # The segment of the band this program paints: one pixel wide
+            # across the band, up to BLOCK pixels along it.
+            along_x = (kind < 2).to(tl.int32)
+            along_y = 1 - along_x
+            start = chunk * BLOCK
+            seg_top = top + line * along_x + start * along_y
+            seg_left = left + start * along_x + line * along_y
+            seg_bottom = tl.minimum(bottom, seg_top + (BLOCK - 1) * along_y)
+            seg_right = tl.minimum(right, seg_left + (BLOCK - 1) * along_x)
+            if (seg_top <= seg_bottom) & (seg_left <= seg_right):
+                steps = tl.arange(0, BLOCK)
+                rows = seg_top + steps * along_y
+                cols = seg_left + steps * along_x
+                visible = (rows <= seg_bottom) & (cols <= seg_right)
+                # Later box wins: drop every pixel that a band of a later,
+                # overlapping box covers. That box paints it, so no two
+                # programs ever store different values to one pixel and the
+                # result does not depend on the order the programs run in.
+                overlap_row = table_ptr + 19 * num_boxes + box * overlap_words
+                # Set once one later band hides the whole segment; the rest
+                # of the scan is then skipped (nothing is left to drop).
+                hidden = line * 0
+                for word_index in range((box + 1) // 64, overlap_words):
+                    word = tl.load(overlap_row + word_index)
+                    if word != 0:
+                        for bit in range(64):
+                            later = word_index * 64 + bit
+                            overlaps = ((word >> bit) & 1) != 0
+                            if (
+                                overlaps
+                                & (later > box)
+                                & (later < num_boxes)
+                                & (hidden == 0)
+                            ):
+                                # The later box's outer rectangle: top and
+                                # left of its top band, bottom and right of
+                                # its bottom band.
+                                other = table_ptr + later
+                                o_top = tl.load(other).to(tl.int32)
+                                o_left = tl.load(other + num_boxes).to(tl.int32)
+                                o_bottom = tl.load(other + 6 * num_boxes).to(tl.int32)
+                                o_right = tl.load(other + 7 * num_boxes).to(tl.int32)
+                                if (
+                                    (o_top <= seg_bottom)
+                                    & (o_bottom >= seg_top)
+                                    & (o_left <= seg_right)
+                                    & (o_right >= seg_left)
+                                ):
+                                    for other_kind in tl.static_range(4):
+                                        o_rect = other + other_kind * 4 * num_boxes
+                                        b_top = tl.load(o_rect).to(tl.int32)
+                                        b_left = tl.load(o_rect + num_boxes).to(
+                                            tl.int32
+                                        )
+                                        b_bottom = tl.load(o_rect + 2 * num_boxes).to(
+                                            tl.int32
+                                        )
+                                        b_right = tl.load(o_rect + 3 * num_boxes).to(
+                                            tl.int32
+                                        )
+                                        visible = visible & (
+                                            (rows < b_top)
+                                            | (rows > b_bottom)
+                                            | (cols < b_left)
+                                            | (cols > b_right)
+                                        )
+                                        hides_segment = (
+                                            (b_top <= seg_top)
+                                            & (b_bottom >= seg_bottom)
+                                            & (b_left <= seg_left)
+                                            & (b_right >= seg_right)
+                                        )
+                                        hidden = hidden | hides_segment.to(tl.int32)
+                pixel = rows * width + cols
+                plane = height * width
+                color = table_ptr + 16 * num_boxes + box
+                zeros = tl.zeros([BLOCK], dtype=tl.uint8)
+                for channel in tl.static_range(3):
+                    value = tl.load(color + channel * num_boxes).to(tl.uint8)
+                    tl.store(
+                        scene_ptr + channel * plane + pixel,
+                        zeros + value,
+                        mask=visible,
+                    )
+
+        _BOX_BAND_LAUNCHER = FusedKernelLauncher(
+            _draw_box_bands_kernel, {"BLOCK": _BAND_BLOCK, "num_warps": 1}
+        )
+    except Exception as kernel_error:  # pragma: no cover - needs Triton
+        logger.warning(
+            "Bounding Box Visualization: the fused Triton box kernel could not "
+            "be defined (%s); the torch painter is used instead.",
+            kernel_error,
+        )
+
+
+@lru_cache(maxsize=64)
+def _band_constants(
+    thickness: int, height: int, width: int
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Per (thickness, frame size): the offset of every band coordinate from
+    its box corner, and the bounds every band coordinate is clipped to.
+
+    A band extends ``thickness // 2`` outward from the box edge and the rest
+    inward — the geometry of ``_draw_boxes_torch`` with square corners. First
+    rows / columns are clipped to ``[0, size]`` and last rows / columns to
+    ``[-1, size - 1]``: a band with any pixel in the frame is clipped exactly
+    as the torch painter clips it, and a band without one stays empty (first
+    past last) with every coordinate small enough for the device table.
+    """
+    outer = thickness // 2
+    inner = thickness - 1 - outer
+    offsets = np.array(
+        [
+            [-outer, -outer, inner, outer],  # top
+            [-inner, -outer, outer, outer],  # bottom
+            [0, -outer, 0, inner],  # left
+            [0, -inner, 0, outer],  # right
+        ],
+        dtype=np.int64,
+    ).reshape(4, 4, 1)
+    lowest = np.array([0, 0, -1, -1], dtype=np.int64).reshape(4, 1)
+    highest = np.array([height, width, height - 1, width - 1], dtype=np.int64).reshape(
+        4, 1
+    )
+    for constant in (offsets, lowest, highest):
+        constant.setflags(write=False)
+    return offsets, lowest, highest
+
+
+def _pack_box_bands(
+    xyxy: np.ndarray,
+    colors_rgb: np.ndarray,
+    thickness: int,
+    height: int,
+    width: int,
+):
+    """Host half of the fused box painter: the int64 table the kernel reads.
+
+    Layout, ``n`` boxes:
+
+    * ``[0, 16n)`` band rectangles as ``[band, coordinate, box]``: bands are
+      top, bottom, left, right; coordinates are first row, first column, last
+      row, last column, inclusive and clipped to the frame;
+    * ``[16n, 19n)`` colors as ``[channel, box]``;
+    * ``[19n, 19n + n * words)`` overlap bits, present only when two boxes
+      overlap: bit ``j`` of box ``i``'s ``words`` 64-bit words is set when
+      the clipped outer rectangles of boxes ``i`` and ``j`` intersect.
+
+    Returns ``(table, words, longest band side in pixels)``, or
+    ``_NOTHING_TO_PAINT`` when no band has a pixel in the frame. Needs at
+    least one box.
+    """
+    n = int(xyxy.shape[0])
+    offsets, lowest, highest = _band_constants(thickness, height, width)
+    given = np.asarray(xyxy, dtype=np.int64).T
+    corners = np.empty((4, n), dtype=np.int64)  # x1, y1, x2, y2 with 1 <= 2
+    np.minimum(given[:2], given[2:4], out=corners[:2])
+    np.maximum(given[:2], given[2:4], out=corners[2:])
+    rects = corners[_BAND_CORNER]
+    rects += offsets
+    np.maximum(rects, lowest, out=rects)
+    np.minimum(rects, highest, out=rects)
+    longest = int((rects[:, 2:] - rects[:, :2]).max()) + 1
+    if longest <= 0:
+        return _NOTHING_TO_PAINT
+    # Every band that contributes pixels must lie inside the frame — the
+    # clips above guarantee it for any input geometry (negative, inverted,
+    # off-frame, degenerate), so a violation here means broken host-side
+    # geometry that would become an out-of-range device store. Checked
+    # against the frame size itself, not the clip bounds; raising routes the
+    # frame to the block's sv fallback.
+    if (
+        int(rects[:, :2].min()) < 0
+        or int(rects[:, 2].max()) >= height
+        or int(rects[:, 3].max()) >= width
+    ):
+        raise ValueError("bounding-box band escaped the frame after clipping")
+
+    # Pairwise test on the clipped outer rectangles (the top band's first
+    # row / column, the bottom band's last row / column): every pixel a box
+    # paints lies inside its own, so boxes that do not intersect here never
+    # contest a pixel. int32 halves the cost of the n x n comparison.
+    words = 0
+    if n > 1:
+        firsts = rects[0, :2].astype(np.int32)
+        lasts = rects[1, 2:].astype(np.int32)
+        begins_before = firsts[:, :, None] <= lasts[:, None, :]
+        touching = begins_before[0] & begins_before[1]
+        overlapping = touching & touching.T
+        if np.count_nonzero(overlapping) > np.count_nonzero(overlapping.diagonal()):
+            words = (n + 63) // 64
+
+    first_bits = _BOX_TABLE_ENTRIES * n
+    table = np.empty(first_bits + n * words, dtype=np.int64)
+    table[: 16 * n] = rects.reshape(-1)
+    table[16 * n : first_bits].reshape(3, n)[:] = np.asarray(colors_rgb).reshape(n, 3).T
+    if words:
+        table[first_bits:] = overlap_bit_words(overlapping)
+    return table, words, longest
+
+
+def _fused_box_draw_applies(
+    scene_chw: torch.Tensor, boxes: int, thickness: int, roundness: float
+) -> bool:
+    """True when the fused kernel covers this call: square corners on a
+    contiguous CHW uint8 frame on the current CUDA device."""
+    launcher = _BOX_BAND_LAUNCHER
+    if launcher is None or not launcher.usable:
+        return False
+    if roundness > 0 or not 1 <= boxes <= _FUSED_MAX_BOXES:
+        return False
+    if not isinstance(thickness, int) or not 1 <= thickness <= _FUSED_MAX_THICKNESS:
+        return False
+    return frame_fits_fused_kernel(scene_chw)
+
+
+def _draw_boxes_fused(
+    scene_chw: torch.Tensor,
+    table: np.ndarray,
+    words: int,
+    longest: int,
+    boxes: int,
+    thickness: int,
+    staging_ring: Optional[PinnedSlabRing],
+    launcher: FusedKernelLauncher,
+) -> None:
+    """Device half of the fused box painter: one staged non-blocking table
+    upload and one kernel launch, both on the current stream."""
+    if staging_ring is not None:
+        table_dev = staging_ring.upload_int64(table, scene_chw.device)
+    else:
+        table_dev = staged_upload(table, scene_chw.device)
+    grid = (4 * boxes, (longest + _BAND_BLOCK - 1) // _BAND_BLOCK, thickness)
+    launcher.launch(
+        grid,
+        (scene_chw, table_dev),
+        (boxes, int(scene_chw.shape[1]), int(scene_chw.shape[2]), words),
+    )
+
+
 def gpu_draw_boxes(
     scene_chw: torch.Tensor,
     xyxy: np.ndarray,
     colors_rgb: np.ndarray,
     thickness: int,
     roundness: float = 0.0,
+    staging_ring: Optional[PinnedSlabRing] = None,
 ) -> torch.Tensor:
     """Draw box borders on a CHW RGB uint8 device tensor, in place.
 
@@ -113,6 +423,67 @@ def gpu_draw_boxes(
     (``int(min_side // 2 * roundness)``). cv2 (the sv path) rasterises
     joins/caps/arcs slightly differently, so output is visually equivalent,
     not bit-identical.
+
+    Two painters produce the same bytes:
+
+    * The fused painter — square corners on a CUDA frame when Triton is
+      installed. The host packs the clipped band rectangles, the colors and
+      a bit matrix of the overlapping boxes into one small table
+      (``_pack_box_bands``); one staged non-blocking upload and one kernel
+      launch paint every band, with no GPU->CPU sync. Every kernel launch
+      costs host CPU (most of all in a sandboxed runtime), so one launch
+      instead of about 25 is most of the saving. ``staging_ring`` is the
+      caller's pinned upload ring; without it each call pins a one-shot
+      staging buffer.
+    * The torch painter (``_draw_boxes_torch``) — everything else: no Triton,
+      CPU or other devices, rounded corners, borders thicker than
+      ``_FUSED_MAX_THICKNESS``, more than ``_FUSED_MAX_BOXES`` boxes, and any
+      failure to compile or launch the kernel (logged once; the fused
+      painter is then left off).
+    """
+    height, width = int(scene_chw.shape[1]), int(scene_chw.shape[2])
+    if height * width >= 2**31:
+        raise ValueError("frame too large for int32 pixel indexing")
+    boxes = int(xyxy.shape[0])
+    if _fused_box_draw_applies(scene_chw, boxes, thickness, roundness):
+        packed = _pack_box_bands(xyxy, colors_rgb, thickness, height, width)
+        if packed is _NOTHING_TO_PAINT:
+            return scene_chw
+        table, words, longest = packed
+        launcher = _BOX_BAND_LAUNCHER
+        try:
+            _draw_boxes_fused(
+                scene_chw,
+                table,
+                words,
+                longest,
+                boxes,
+                thickness,
+                staging_ring,
+                launcher,
+            )
+            return scene_chw
+        except Exception as fused_error:
+            # Either nothing was painted or the torch painter stores the same
+            # opaque pixels again: falling back is always safe.
+            launcher.disable(f"{type(fused_error).__name__}: {fused_error}")
+            logger.warning(
+                "Bounding Box Visualization: the fused Triton box painter "
+                "failed (%s); the torch painter is used from now on.",
+                fused_error,
+            )
+    return _draw_boxes_torch(scene_chw, xyxy, colors_rgb, thickness, roundness)
+
+
+def _draw_boxes_torch(
+    scene_chw: torch.Tensor,
+    xyxy: np.ndarray,
+    colors_rgb: np.ndarray,
+    thickness: int,
+    roundness: float = 0.0,
+) -> torch.Tensor:
+    """The torch painter behind ``gpu_draw_boxes``: every device, rounded
+    corners, and the reference the fused kernel must match byte for byte.
 
     Painted with a fixed number of torch ops regardless of box count — a
     per-box loop is dispatch-bound on Jetson (measured 43 ms @ 50 boxes):
@@ -363,6 +734,10 @@ class BoundingBoxVisualizationBlockV1(ColorableVisualizationBlock):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.annotatorCache = {}
+        # Pinned staging ring for the fused painter's per-frame table: the
+        # steady-state path pins nothing per frame and its single upload
+        # never blocks the stream (see PinnedSlabRing).
+        self._table_ring = PinnedSlabRing(min_capacity=_BOX_TABLE_MIN_CAPACITY)
         # One-shot latch so a permanently broken GPU fast path is visible in
         # production logs (WARNING) without emitting one record per frame.
         # Deliberately unsynchronised: a benign race can only cost a duplicate
@@ -488,7 +863,12 @@ class BoundingBoxVisualizationBlockV1(ColorableVisualizationBlock):
                 if copy_image:
                     scene_t = scene_t.clone()
                 annotated_tensor = gpu_draw_boxes(
-                    scene_t, xyxy, colors_rgb, int(thickness), float(roundness)
+                    scene_t,
+                    xyxy,
+                    colors_rgb,
+                    int(thickness),
+                    float(roundness),
+                    staging_ring=self._table_ring,
                 )
                 if not copy_image:
                     # The painter mutated `image.tensor_image` storage in
