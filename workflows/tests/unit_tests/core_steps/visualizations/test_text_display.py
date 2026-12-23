@@ -1,3 +1,5 @@
+from typing import Any, Type
+
 import numpy as np
 import pytest
 from pydantic import ValidationError
@@ -9,10 +11,23 @@ from roboflow_workflows.core_steps.visualizations.text_display.v1 import (
     TextDisplayVisualizationBlockV1,
     format_text_with_parameters,
 )
+from roboflow_workflows.errors import RuntimeInputError, StepExecutionError
+from roboflow_workflows.execution_engine.core import ExecutionEngine
 from roboflow_workflows.execution_engine.entities.base import (
     ImageParentMetadata,
     WorkflowImageData,
 )
+
+OUT_OF_RANGE_VALUES = [
+    ("font_scale", 0.09),
+    ("font_scale", 10.1),
+    ("font_scale", float("nan")),
+    ("font_scale", float("inf")),
+    ("font_thickness", 0),
+    ("font_thickness", 11),
+    ("padding", -1),
+    ("border_radius", -1),
+]
 
 
 def test_text_display_validation_when_valid_manifest_is_given() -> None:
@@ -138,17 +153,7 @@ def test_text_display_validation_when_bounded_field_is_at_limit(
     assert getattr(result, field_name) == valid_value
 
 
-@pytest.mark.parametrize(
-    "field_name, invalid_value",
-    [
-        ("font_scale", 0.09),
-        ("font_scale", 10.1),
-        ("font_thickness", 0),
-        ("font_thickness", 11),
-        ("padding", -1),
-        ("border_radius", -1),
-    ],
-)
+@pytest.mark.parametrize("field_name, invalid_value", OUT_OF_RANGE_VALUES)
 def test_text_display_validation_when_bounded_field_is_out_of_range(
     field_name: str, invalid_value: float
 ) -> None:
@@ -545,3 +550,103 @@ def test_text_display_all_alignments(text_align: str) -> None:
     # then
     assert output is not None
     assert "image" in output
+
+
+@pytest.mark.parametrize(
+    "selector, expected_error",
+    [
+        ("$inputs.value", RuntimeInputError),
+        ("$steps.source.output", StepExecutionError),
+    ],
+)
+@pytest.mark.parametrize("field_name, invalid_value", OUT_OF_RANGE_VALUES)
+def test_text_display_workflow_when_linked_value_is_out_of_range(
+    field_name: str,
+    invalid_value: float,
+    selector: str,
+    expected_error: Type[Exception],
+) -> None:
+    # given
+    image = np.zeros((200, 400, 3), dtype=np.uint8)
+    # with copy_image=False the block draws on the input, so a late check would show
+    settings = {field_name: selector, "copy_image": False}
+
+    # when
+    with pytest.raises(expected_error, match=field_name):
+        _ = _run_text_display_workflow(image, settings=settings, value=invalid_value)
+
+    # then
+    assert not image.any()
+
+
+@pytest.mark.parametrize("selector", ["$inputs.value", "$steps.source.output"])
+@pytest.mark.parametrize(
+    "field_name, linked_value, fixed_value",
+    [
+        ("font_scale", "2.5", 2.5),
+        ("font_thickness", 4.0, 4),
+        ("padding", "4", 4),
+        ("border_radius", 4.0, 4),
+    ],
+)
+def test_text_display_workflow_when_linked_value_needs_conversion(
+    field_name: str, linked_value: Any, fixed_value: float, selector: str
+) -> None:
+    # given
+    image = np.zeros((200, 400, 3), dtype=np.uint8)
+
+    # when
+    linked_result = _run_text_display_workflow(
+        image, settings={field_name: selector}, value=linked_value
+    )
+    fixed_result = _run_text_display_workflow(
+        image, settings={field_name: fixed_value}, value=None
+    )
+
+    # then
+    assert fixed_result.any()
+    np.testing.assert_array_equal(linked_result, fixed_result)
+
+
+def _run_text_display_workflow(
+    image: np.ndarray, *, settings: dict, value: Any
+) -> np.ndarray:
+    """Run Text Display with `value` available as an input and as a step output."""
+    engine = ExecutionEngine.init(
+        workflow_definition={
+            "version": "1.0",
+            "inputs": [
+                {"type": "WorkflowImage", "name": "image"},
+                {"type": "WorkflowParameter", "name": "value"},
+            ],
+            "steps": [
+                {
+                    "type": "roboflow_core/first_non_empty_or_default@v1",
+                    "name": "source",
+                    "data": ["$inputs.value"],
+                },
+                {
+                    "type": "roboflow_core/text_display@v1",
+                    "name": "text_display",
+                    "image": "$inputs.image",
+                    "text": "Hello World",
+                    "background_color": "BLUE",
+                    **settings,
+                },
+            ],
+            "outputs": [
+                {
+                    "type": "JsonField",
+                    "name": "result",
+                    "selector": "$steps.text_display.image",
+                }
+            ],
+        },
+        init_parameters={},
+    )
+    try:
+        result = engine.run(runtime_parameters={"image": image, "value": value})
+    finally:
+        engine.close()
+
+    return result[0]["result"].numpy_image

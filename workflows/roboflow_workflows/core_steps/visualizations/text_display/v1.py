@@ -3,7 +3,7 @@ from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple, Type, U
 
 import cv2
 import numpy as np
-from pydantic import ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, NonNegativeInt
 from roboflow_workflows.core_steps.common.query_language.entities.operations import (
     AllOperationsType,
 )
@@ -48,6 +48,11 @@ from roboflow_workflows.prototypes.block import (
 TYPE: str = "roboflow_core/text_display@v1"
 
 PARAMETER_REGEX = re.compile(r"({{\s*\$parameters\.(\w+)\s*}})")
+
+# Limits go on the numeric type, not on the whole field. Otherwise pydantic
+# compares a linked selector (a string) with a number and raises TypeError.
+FontScale = Annotated[float, Field(ge=0.1, le=10.0, allow_inf_nan=False)]
+FontThickness = Annotated[int, Field(ge=1, le=10)]
 
 SHORT_DESCRIPTION = (
     "Display customizable text on an image with styling and positioning options."
@@ -217,25 +222,19 @@ class BlockManifest(WorkflowBlockManifest):
         examples=[1.0, 0.5, 0.0, "$inputs.bg_opacity"],
     )
 
-    # Limits go on the numeric type, not on the whole field. Otherwise pydantic
-    # compares a linked selector (a string) with a number and raises TypeError.
-    font_scale: Union[
-        Annotated[float, Field(ge=0.1, le=10.0)], Selector(kind=[FLOAT_KIND])
-    ] = Field(
+    font_scale: Union[FontScale, Selector(kind=[FLOAT_KIND])] = Field(
         default=1.0,
         description="Scale factor for the font size.",
         examples=[1.0, 2.0, "$inputs.font_scale"],
     )
 
-    font_thickness: Union[
-        Annotated[int, Field(ge=1, le=10)], Selector(kind=[INTEGER_KIND])
-    ] = Field(
+    font_thickness: Union[FontThickness, Selector(kind=[INTEGER_KIND])] = Field(
         default=2,
         description="Thickness of the text strokes.",
         examples=[1, 2, 3, "$inputs.font_thickness"],
     )
 
-    padding: Union[Annotated[int, Field(ge=0)], Selector(kind=[INTEGER_KIND])] = Field(
+    padding: Union[NonNegativeInt, Selector(kind=[INTEGER_KIND])] = Field(
         default=10,
         description="Padding around the text in pixels.",
         examples=[5, 10, 20, "$inputs.padding"],
@@ -250,12 +249,10 @@ class BlockManifest(WorkflowBlockManifest):
         examples=["left", "center", "right"],
     )
 
-    border_radius: Union[Annotated[int, Field(ge=0)], Selector(kind=[INTEGER_KIND])] = (
-        Field(
-            default=0,
-            description="Radius for rounded corners on the background rectangle.",
-            examples=[0, 5, 10, "$inputs.border_radius"],
-        )
+    border_radius: Union[NonNegativeInt, Selector(kind=[INTEGER_KIND])] = Field(
+        default=0,
+        description="Radius for rounded corners on the background rectangle.",
+        examples=[0, 5, 10, "$inputs.border_radius"],
     )
 
     # Positioning options
@@ -374,6 +371,19 @@ class BlockManifest(WorkflowBlockManifest):
         return []
 
 
+class TextSizing(BaseModel):
+    """Sizes passed to `run()`, checked against the same limits as the manifest.
+
+    The engine does not check step outputs against the manifest, and it passes
+    workflow inputs to the block unconverted.
+    """
+
+    font_scale: FontScale
+    font_thickness: FontThickness
+    padding: NonNegativeInt
+    border_radius: NonNegativeInt
+
+
 class TextDisplayVisualizationBlockV1(WorkflowBlock):
     @classmethod
     def get_manifest(cls) -> Type[WorkflowBlockManifest]:
@@ -401,6 +411,13 @@ class TextDisplayVisualizationBlockV1(WorkflowBlock):
         offset_y: int,
         copy_image: bool,
     ) -> BlockResult:
+        sizing = TextSizing(
+            font_scale=font_scale,
+            font_thickness=font_thickness,
+            padding=padding,
+            border_radius=border_radius,
+        )
+
         formatted_text = format_text_with_parameters(
             text=text,
             text_parameters=text_parameters,
@@ -425,9 +442,9 @@ class TextDisplayVisualizationBlockV1(WorkflowBlock):
         layout = compute_layout(
             formatted_text=formatted_text,
             font=font,
-            font_scale=font_scale,
-            font_thickness=font_thickness,
-            padding=padding,
+            font_scale=sizing.font_scale,
+            font_thickness=sizing.font_thickness,
+            padding=sizing.padding,
             position_mode=position_mode,
             position_x=position_x,
             position_y=position_y,
@@ -452,16 +469,16 @@ class TextDisplayVisualizationBlockV1(WorkflowBlock):
             y2=y2,
             bg_color_bgr=bg_color_bgr,
             background_opacity=background_opacity,
-            border_radius=border_radius,
+            border_radius=sizing.border_radius,
         )
         draw_text_lines(
             output_image,
             layout=layout,
-            padding=padding,
+            padding=sizing.padding,
             text_align=text_align,
             font=font,
-            font_scale=font_scale,
-            font_thickness=font_thickness,
+            font_scale=sizing.font_scale,
+            font_thickness=sizing.font_thickness,
             color_bgr=text_color_bgr,
         )
 
