@@ -134,7 +134,6 @@ def test_unsendable_secret_does_not_stop_plan_and_usage_requests(
     monkeypatch, caplog, value
 ):
     monkeypatch.setattr(utils, "ROBOFLOW_INTERNAL_SERVICE_SECRET", value)
-    monkeypatch.setattr(roboflow_api.logger, "propagate", True)
     roboflow_api.sendable_service_secret.cache_clear()
     caplog.set_level(logging.DEBUG)
     queue = _sqlite_queue()
