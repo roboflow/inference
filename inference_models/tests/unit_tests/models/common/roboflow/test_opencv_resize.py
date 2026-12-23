@@ -15,11 +15,16 @@ from inference_models.models.common.roboflow.opencv_resize import (
 )
 
 OPENCV_HAS_CAROTENE_RESIZE = "carotene" in cv2.getBuildInformation().lower()
+OPENCV_VERSION = tuple(int(part) for part in cv2.__version__.split(".")[:2])
 # From OpenCV 5, ARM builds round 2- and 3-channel resizes differently from the
-# generic arithmetic the eager port reproduces: values are off by at most 1.
-OPENCV_RESIZE_TOLERANCE = (
-    1 if OPENCV_HAS_CAROTENE_RESIZE and int(cv2.__version__.split(".")[0]) >= 5 else 0
-)
+# generic arithmetic the eager port reproduces. Largest measured difference: 2 on
+# 5.0, 1 on 5.1. OpenCV 4 on ARM and all other builds match exactly.
+if not OPENCV_HAS_CAROTENE_RESIZE or OPENCV_VERSION < (5, 0):
+    OPENCV_RESIZE_TOLERANCE = 0
+elif OPENCV_VERSION == (5, 0):
+    OPENCV_RESIZE_TOLERANCE = 2
+else:
+    OPENCV_RESIZE_TOLERANCE = 1
 CUDA_AVAILABLE = torch.cuda.is_available()
 TRITON_AVAILABLE = importlib.util.find_spec("triton") is not None
 PARITY_SIZES = [
