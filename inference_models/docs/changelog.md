@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Added
+
+- An `executorch` backend runs RF-DETR object detection from local ExecuTorch packages
+  (`weights.pte`, plus `weights.ptd` when the program keeps data outside it). The program takes the
+  same normalized input as the ONNX export, and the backend reuses the ONNX path's pre- and
+  post-processing. Programs lowered to TensorRT, alone or with ExecuTorch's CUDA backend, run on
+  NVIDIA GPUs, and XNNPACK programs run on the CPU. A program exported for one batch size runs larger
+  batches in chunks. ExecuTorch is not a dependency of any extra: install
+  `torch_tensorrt[executorch]>=2.15` for TensorRT programs or `executorch>=1.6` for XNNPACK programs
+  (ExecuTorch 1.6 pins `torch==2.15.0`). The new backend type is part of the cached
+  package-resolution key of models loaded with `disabled_backends`, so those models re-resolve once
+  after the upgrade.
+
 ### Fixed
 
 - SmolVLM's `prompt()` keeps an explicitly empty prompt and uses its default
