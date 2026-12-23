@@ -357,14 +357,42 @@ def _flip_transform(width: int, height: int, flip_type: str) -> np.ndarray:
 def apply_resize_image(
     np_image: np.ndarray, width: Optional[int], height: Optional[int]
 ) -> np.ndarray:
+    """Resize an image to the requested dimensions.
+
+    Args:
+        np_image: Input pixels.
+        width: Target width in pixels, or None to preserve aspect ratio.
+        height: Target height in pixels, or None to preserve aspect ratio.
+
+    Returns:
+        Resized pixels, or a copy when neither dimension is set.
+    """
     return _apply_resize_image(np_image, width, height)[0]
 
 
 def apply_rotate_image(
     np_image: np.ndarray, rotation_degrees: Optional[int]
 ) -> np.ndarray:
+    """Rotate around the image center and expand the canvas to fit.
+
+    Args:
+        np_image: Input pixels.
+        rotation_degrees: Counterclockwise angle in degrees.
+
+    Returns:
+        Rotated pixels, or a copy for zero or no rotation.
+    """
     return _apply_rotate_image(np_image, rotation_degrees)[0]
 
 
 def apply_flip_image(np_image: np.ndarray, flip_type: Optional[str]) -> np.ndarray:
+    """Mirror image pixels.
+
+    Args:
+        np_image: Input pixels.
+        flip_type: Horizontal, vertical, or both axes.
+
+    Returns:
+        Flipped pixels, or the input for an unknown direction.
+    """
     return _apply_flip_image(np_image, flip_type)[0]

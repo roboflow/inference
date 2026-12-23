@@ -142,7 +142,10 @@ def test_native_obb_requires_a_compatible_consumer(source, consumer, blocked):
         engine.close()
 
 
-def test_dictionary_input_can_read_the_task_type_of_a_serialized_response(monkeypatch):
+@pytest.mark.parametrize("kinds", [["dictionary"], ["dictionary", "string"]])
+def test_dictionary_input_can_read_the_task_type_of_a_serialized_response(
+    monkeypatch, kinds
+):
     from roboflow_workflows.execution_engine.v1.dynamic_blocks import block_assembler
 
     monkeypatch.setattr(
@@ -157,7 +160,7 @@ def test_dictionary_input_can_read_the_task_type_of_a_serialized_response(monkey
                 "data": {
                     "type": "DynamicInputDefinition",
                     "selector_types": ["input_parameter"],
-                    "selector_data_kind": {"input_parameter": ["dictionary"]},
+                    "selector_data_kind": {"input_parameter": kinds},
                 }
             },
             "outputs": {

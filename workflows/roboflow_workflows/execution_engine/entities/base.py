@@ -398,6 +398,7 @@ class WorkflowImageData:
         * tensor_image
         * video_metadata
         * perspective_transform
+        * projection_root_dimensions
         * source_projection_unavailable
 
         When more than one from ["numpy_image", "base64_image", "image_reference", "tensor_image"]
@@ -453,7 +454,9 @@ class WorkflowImageData:
             tensor_image=tensor_image,
             video_metadata=video_metadata,
             perspective_transform=projection,
-            projection_root_dimensions=dimensions,
+            projection_root_dimensions=kwargs.get(
+                "projection_root_dimensions", dimensions
+            ),
             projected_crop=(
                 origin_image_data._projected_crop
                 if "perspective_transform" not in kwargs

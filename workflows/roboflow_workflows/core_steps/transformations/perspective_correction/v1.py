@@ -8,6 +8,7 @@ from pydantic import AliasChoices, ConfigDict, Field
 from roboflow_workflows.core_steps.common.oriented import (
     NATIVE_OBB,
     UNPROJECTABLE_FRAME_ID_KEY,
+    image_with_prediction_projection,
     set_native_projection,
 )
 from roboflow_workflows.execution_engine.constants import (
@@ -693,6 +694,17 @@ def generate_transformation_matrix(
     )
 
 
+def _share_warped_frame(image: WorkflowImageData, metadata: Optional[dict]) -> None:
+    # The image and its corrected detections share one destination even if
+    # the original camera coordinates cannot be recovered.
+    if (
+        image.source_projection_unavailable
+        and metadata
+        and UNPROJECTABLE_FRAME_ID_KEY in metadata
+    ):
+        metadata[UNPROJECTABLE_FRAME_ID_KEY] = image.unprojectable_frame_id
+
+
 def _warp_image(
     image: WorkflowImageData, *, transform: np.ndarray, width: int, height: int
 ) -> WorkflowImageData:
@@ -910,8 +922,9 @@ class PerspectiveCorrectionBlockV1(WorkflowBlock):
             )
             result_image = image
             if warp_image:
+                header = detections.metadata if detections is not None else None
                 result_image = _warp_image(
-                    image,
+                    image_with_prediction_projection(image, header or {}),
                     transform=perspective_transformer,
                     width=int(round(width)) + int(round(extended_width)),
                     height=int(round(height)) + int(round(extended_height)),
@@ -936,6 +949,9 @@ class PerspectiveCorrectionBlockV1(WorkflowBlock):
                 transformed_rect_width=width + int(round(extended_width)),
                 transformed_rect_height=height + int(round(extended_height)),
             )
+
+            if warp_image:
+                _share_warped_frame(result_image, corrected_detections.metadata)
 
             result.append(
                 {

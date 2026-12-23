@@ -913,6 +913,132 @@ def test_compiled_native_perspective_roundtrip_preserves_ordered_subpixel_quad(e
 
 
 @pytest.mark.parametrize("tensor", [False, True])
+@pytest.mark.parametrize("mapped", [False, True])
+def test_dynamic_crop_replays_uploaded_projection(tensor, mapped):
+    from roboflow_workflows.core_steps.transformations.dynamic_crop import v1, v1_tensor
+    from roboflow_workflows.execution_engine.entities.base import (
+        ImageParentMetadata,
+        WorkflowImageData,
+    )
+
+    payload = response()
+    payload["perspective_transform"] = None
+    if mapped:
+        payload["original_image"] = {"width": 202, "height": 158}
+        payload["perspective_transform"] = [0.5, 0, -0.25, 0, 0.5, -0.25, 0, 0, 1]
+    predictions = native_obb_from_inference(payload)
+    image = WorkflowImageData(
+        parent_metadata=ImageParentMetadata("pixels"),
+        numpy_image=np.zeros((79, 101, 3), dtype=np.uint8),
+    )
+    module = v1_tensor if tensor else v1
+    if tensor:
+        predictions = native_obb_to_tensor(predictions)
+    cropped = module.crop_image(image, predictions, 0, "black")[0]["predictions"]
+    parent = (
+        native_detections_to_root_coordinates
+        if tensor
+        else sv_detections_to_root_coordinates
+    )(cropped)
+    for result in (cropped, parent):
+        envelope = serialise_native_obb(result)
+        if not mapped:
+            assert envelope["perspective_transform"] is None
+            continue
+        assert envelope["original_image"] == payload["original_image"]
+        matrix = np.asarray(envelope["perspective_transform"]).reshape(3, 3)
+        sx, sy, w = np.linalg.solve(matrix, [*envelope["predictions"][0]["obb"][:2], 1])
+        assert (sx / w, sy / w) == pytest.approx((81, 62))
+    assert image.perspective_transform is None
+    assert (
+        serialise_native_obb(predictions)["perspective_transform"]
+        == payload["perspective_transform"]
+    )
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+def test_combine_compares_implicit_crop_with_explicit_projection(tensor):
+    from roboflow_workflows.core_steps.common.oriented import merge_native_semantics
+    from roboflow_workflows.errors import RuntimeInputError
+
+    def prediction(dx, explicit=False):
+        payload = response()
+        if explicit:
+            payload["perspective_transform"] = [1, 0, -20, 0, 1, -13, 0, 0, 1]
+        value = native_obb_from_inference(payload)
+        value.metadata["root_parent_coordinates"] = [dx, 13]
+        return native_obb_to_tensor(value) if tensor else value
+
+    # Two horizontal flips restore the same crop and leave its translation explicit.
+    direct = prediction(20)
+    assert (
+        merge_native_semantics(direct, prediction(0, explicit=True))
+        == response()["class_heading"]
+    )
+    with pytest.raises(RuntimeInputError, match="share the same image frame"):
+        merge_native_semantics(direct, prediction(21))
+    with pytest.raises(RuntimeInputError, match="share the same image frame"):
+        merge_native_semantics(prediction(21), prediction(0, explicit=True))
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+@pytest.mark.parametrize("warp", [None, False, True])
+def test_combine_subsets_of_one_unprojectable_input(tensor, warp):
+    from roboflow_workflows.core_steps.common.oriented import merge_native_semantics
+    from roboflow_workflows.core_steps.transformations.perspective_correction import (
+        v1,
+        v1_tensor,
+    )
+    from roboflow_workflows.errors import RuntimeInputError
+    from roboflow_workflows.execution_engine.entities.base import (
+        ImageParentMetadata,
+        WorkflowImageData,
+    )
+
+    def replay():
+        value = native_obb_from_inference(dict(response(), perspective_transform=None))
+        if tensor:
+            value = native_obb_to_tensor(value)
+        if warp is None:
+            return value
+        module = v1_tensor if tensor else v1
+        [warped] = module.PerspectiveCorrectionBlockV1().run(
+            images=[
+                WorkflowImageData(
+                    parent_metadata=ImageParentMetadata("image"),
+                    numpy_image=np.zeros((79, 101, 3), dtype=np.uint8),
+                )
+            ],
+            predictions=[value],
+            perspective_polygons=[[0, 0], [100, 0], [100, 78], [0, 78]],
+            transformed_rect_width=201,
+            transformed_rect_height=157,
+            extend_perspective_polygon_by_detections_anchor="",
+            warp_image=warp,
+        )
+        if warp:
+            from roboflow_workflows.core_steps.common.oriented import (
+                UNPROJECTABLE_FRAME_ID_KEY,
+            )
+
+            corrected = warped["corrected_coordinates"]
+            header = corrected.image_metadata if tensor else corrected.metadata
+            assert (
+                header[UNPROJECTABLE_FRAME_ID_KEY]
+                == warped["warped_image"].unprojectable_frame_id
+            )
+        return warped["corrected_coordinates"]
+
+    value = replay()
+    first, second = (
+        take_detections_by_indices(value, [i]) if tensor else value[i] for i in (0, 1)
+    )
+    assert merge_native_semantics(first, second) == response()["class_heading"]
+    with pytest.raises(RuntimeInputError, match="share the same image frame"):
+        merge_native_semantics(first, replay())
+
+
+@pytest.mark.parametrize("tensor", [False, True])
 def test_perspective_correction_maps_cropped_predictions_to_the_source_image(tensor):
     from roboflow_workflows.core_steps.common.utils import (
         attach_parents_coordinates_to_sv_detections,

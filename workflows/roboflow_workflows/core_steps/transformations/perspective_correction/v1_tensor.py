@@ -48,6 +48,7 @@ from pydantic import AliasChoices, ConfigDict, Field
 from roboflow_workflows.core_steps.common.oriented import (
     NATIVE_OBB,
     UNPROJECTABLE_FRAME_ID_KEY,
+    image_with_prediction_projection,
     set_native_projection,
 )
 from roboflow_workflows.core_steps.common.tensor_native import (
@@ -55,6 +56,7 @@ from roboflow_workflows.core_steps.common.tensor_native import (
     instance_mask_to_numpy,
 )
 from roboflow_workflows.core_steps.transformations.perspective_correction.v1 import (
+    _share_warped_frame,
     _warp_image,
 )
 from roboflow_workflows.execution_engine.constants import (
@@ -1313,8 +1315,10 @@ class PerspectiveCorrectionBlockV1(WorkflowBlock):
             )
             result_image = image
             if warp_image:
+                boxes = _bbox_component(prediction)
+                header = boxes.image_metadata if boxes is not None else None
                 result_image = _warp_image(
-                    image,
+                    image_with_prediction_projection(image, header or {}),
                     transform=perspective_transformer,
                     width=int(round(width)) + int(round(extended_width)),
                     height=int(round(height)) + int(round(extended_height)),
@@ -1340,6 +1344,11 @@ class PerspectiveCorrectionBlockV1(WorkflowBlock):
                 transformed_rect_width=width + int(round(extended_width)),
                 transformed_rect_height=height + int(round(extended_height)),
             )
+
+            if warp_image:
+                boxes = _bbox_component(corrected_detections)
+                if boxes is not None:
+                    _share_warped_frame(result_image, boxes.image_metadata)
 
             result.append(
                 {

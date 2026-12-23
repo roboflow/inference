@@ -5,7 +5,10 @@ import cv2
 import numpy as np
 import supervision as sv
 from pydantic import AliasChoices, ConfigDict, Field
-from roboflow_workflows.core_steps.common.oriented import NATIVE_OBB
+from roboflow_workflows.core_steps.common.oriented import (
+    NATIVE_OBB,
+    image_with_prediction_projection,
+)
 from roboflow_workflows.core_steps.common.utils import (
     attach_parents_coordinates_to_sv_detections,
 )
@@ -256,6 +259,7 @@ def crop_image(
             f"in data dictionary."
         )
 
+    image = image_with_prediction_projection(image, detections.metadata)
     source_image = image.numpy_image
     image_height, image_width = source_image.shape[:2]
     crops = []
