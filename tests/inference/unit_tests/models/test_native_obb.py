@@ -764,8 +764,8 @@ def test_letterbox_pads_with_the_declared_value(tmp_path, padding):
     assert rgb[0, 0].tolist() == [padding] * 3 and rgb[32, 32].tolist() == [77] * 3
 
 
-def test_center_crop_crops_and_pads_without_scaling(tmp_path):
-    """Fill (with center crop) in: the 80 x 48 image keeps its scale, 8 px are cut left and right, 8 px padded black."""
+def test_center_crop_without_version_dimensions_uses_model_size(tmp_path):
+    """Without version dimensions, Fill crops and pads directly to the model size."""
     model = package(
         tmp_path, network_input={"resize_mode": "center-crop", "padding_value": None}
     )
@@ -785,6 +785,45 @@ def test_center_crop_crops_and_pads_without_scaling(tmp_path):
         0,
         0,
     ]
+
+
+def test_center_crop_uses_version_size_before_model_resize(tmp_path):
+    model = package(
+        tmp_path,
+        box=(0.25, 0.5, 0.25, 0.125, 0.3),
+        network_input={
+            "resize_mode": "center-crop",
+            "padding_value": None,
+            "dataset_version_resize_dimensions": {"width": 80, "height": 61},
+        },
+    )
+    # Odd differences crop 5 columns on the left and pad 7 rows at the top.
+    image = np.zeros((46, 91, 3), np.uint8)
+    image[:, 5] = 255
+    version = np.zeros((61, 80, 3), np.uint8)
+    version[7:53] = image[:, 5:85]
+
+    rgb, _ = model_input_pixels(model, image)
+    result = model(image)[0]
+
+    np.testing.assert_array_equal(rgb, producer_letterbox(version, 64))
+    # The 80x61 crop rounds to 64x49 with 7 rows above it. Sides use the mean scale.
+    mean_scale = (64 / 80 + 49 / 61) / 2
+    assert result.obb[0].tolist() == pytest.approx(
+        [25.0, (32 - 7) * 61 / 49 - 7, 16 / mean_scale, 8 / mean_scale, 0.3], abs=1e-5
+    )
+
+
+@pytest.mark.parametrize("width,height", [(0, 64), (64, 0), (10**9, 64)])
+def test_invalid_fill_dimensions_fail_at_load(tmp_path, width, height):
+    with pytest.raises(ValueError, match="Fill"):
+        package(
+            tmp_path,
+            network_input={
+                "resize_mode": "center-crop",
+                "dataset_version_resize_dimensions": {"width": width, "height": height},
+            },
+        )
 
 
 def test_center_crop_maps_boxes_back_to_the_image(tmp_path):

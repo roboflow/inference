@@ -44,9 +44,12 @@ training images went through:
   `round(h*S/max(w,h))`, with each dimension at least one pixel, and pads to a
   centered square in the declared value. Pillow bilinear resizing and integer
   centered padding match the producer's training transform.
-- `center-crop` (Fill (with center crop) in): no scaling; the image is centered on
-  the `S` x `S` input, cut where larger and padded black where smaller, with the
-  odd pixel on the right/bottom, as the version's crop.
+- `center-crop` (Fill) crops the center of the image to
+  `dataset_version_resize_dimensions`, padding smaller images with black.
+  An odd extra pixel falls on the right or bottom. The runtime then letterboxes
+  that crop to the model input with gray padding (114), just as training does.
+  A 650 × 650 version crop therefore scales down to a 640 × 640 model input.
+  If the package omits the version dimensions, the crop uses the model size.
 
 Other resize modes change the aspect ratio, which a rotated rectangle cannot
 follow, and are refused.

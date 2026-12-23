@@ -19,6 +19,7 @@ from inference_models.models.common.roboflow.model_packages import (
     ColorMode,
     ImagePreProcessing,
     InferenceConfig,
+    NetworkInputDefinition,
     ResizeMode,
     align_training_input_size_with_model,
     ensure_input_size_within_limit,
@@ -30,6 +31,7 @@ from inference_models.models.common.roboflow.pre_processing import (
 )
 from inference_models.models.rfdetr.class_remapping import prepare_class_remapping
 
+TRAINING_LETTERBOX_PADDING = 114
 OUTPUT_NAMES = ("dets", "labels", "heading")
 
 
@@ -37,8 +39,8 @@ OUTPUT_NAMES = ("dets", "labels", "heading")
 class OrientedPreprocessingMetadata:
     """Realized input transform: per-axis scale, then the offset of the image's origin in the model input.
 
-    A letterbox scales and pads (offsets >= 0); a center crop keeps the scale at 1 and offsets by the crop (< 0) or
-    the padding (> 0).
+    A letterbox scales and pads (offsets >= 0); a center crop also scales the crop or padding offset
+    from version pixels to model pixels.
     """
 
     original_size: ImageDimensions
@@ -116,9 +118,14 @@ def check_model_input(
 ) -> None:
     """Check the declared preprocessing against the model's own square input size.
 
+    Args:
+        package: Loaded oriented detection package with its preprocessing settings.
+        resolution: Side length of the model input in pixels.
+        max_input_resolution: Optional upper bound on the model input size.
+
     Raises:
         ValueError: When the declared preprocessing is not the training one (RGB, /255, ImageNet normalization, a
-            letterbox padding value in [0, 255]).
+            letterbox padding value in [0, 255]) or the Fill crop dimensions are invalid or exceed the pixel limit.
     """
     config = align_training_input_size_with_model(
         package.inference_config,
@@ -129,6 +136,16 @@ def check_model_input(
         inference_config=config, max_allowed_input_size=max_input_resolution
     )
     network = config.network_input
+    dims = network.dataset_version_resize_dimensions
+    if network.resize_mode == ResizeMode.CENTER_CROP and dims is not None:
+        if dims.width <= 0 or dims.height <= 0:
+            raise ValueError(
+                f"Fill requires positive dimensions, got {dims.width}x{dims.height}"
+            )
+        if Image.MAX_IMAGE_PIXELS and dims.width * dims.height > Image.MAX_IMAGE_PIXELS:
+            raise ValueError(
+                f"Fill crop {dims.width}x{dims.height} exceeds the {Image.MAX_IMAGE_PIXELS} pixel limit"
+            )
     if (
         network.color_mode != ColorMode.RGB
         or network.input_channels != 3
@@ -161,8 +178,7 @@ def check_output_shapes(shapes: Dict[str, Tuple], output_indices: List[int]) -> 
 def pre_process_images(
     images: Union[torch.Tensor, np.ndarray, List[torch.Tensor], List[np.ndarray]],
     image_pre_processing: ImagePreProcessing,
-    resize_mode: ResizeMode,
-    padding_value: Optional[int],
+    network_input: NetworkInputDefinition,
     resolution: int,
     input_color_format: Optional[str] = None,
     pre_processing_overrides=None,
@@ -170,14 +186,13 @@ def pre_process_images(
     """Apply the package's resize (letterbox or center crop) and ImageNet normalization, as in training.
 
     ``letterbox`` is the training Letterbox (rounded max-side resize, integer centered padding in *padding_value*).
-    ``center-crop`` is the version's Fill (with center crop) in: no scaling, centered crop, black padding when the
-    image is smaller. Angles are unchanged by either.
+    ``center-crop`` is the version's Fill (with center crop) in: crop or pad black to the version dimensions
+    before letterboxing to the model input. Angles are unchanged by either.
 
     Args:
         images: uint8 HWC NumPy images (BGR, as cv2 reads them) or CHW tensors (RGB); lists/batches accepted.
         image_pre_processing: The package's static image pre-processing.
-        resize_mode: ``ResizeMode.LETTERBOX`` or ``ResizeMode.CENTER_CROP``.
-        padding_value: Letterbox padding value.
+        network_input: Package resize mode, version dimensions and padding value.
         resolution: Side of the model's square input.
         input_color_format: "rgb" or "bgr"; overrides the default channel order of the input type.
         pre_processing_overrides: Optional overrides of the static pre-processing.
@@ -209,26 +224,34 @@ def pre_process_images(
             input_color_mode=ColorMode.RGB,
             pre_processing_overrides=pre_processing_overrides,
         )
-        h, w = image.shape[:2]
-        size = resolution
-        if resize_mode == ResizeMode.CENTER_CROP:
-            # The version's Fill (with center crop) in: no scaling; the image is centered on the input, cropped
-            # where larger and padded black where smaller, with the extra odd pixel on the right / bottom.
-            resized_width, resized_height = w, h
-            left = (size - w) // 2 if size >= w else -((w - size) // 2)
-            top = (size - h) // 2 if size >= h else -((h - size) // 2)
-            resized = Image.fromarray(image)
-            fill = (0, 0, 0)
-        else:
-            scale = size / max(h, w)
-            resized_width = max(1, round(w * scale))
-            resized_height = max(1, round(h * scale))
-            left, top = (size - resized_width) // 2, (size - resized_height) // 2
-            resized = Image.fromarray(image).resize(
-                (resized_width, resized_height), resample=Image.Resampling.BILINEAR
+        source = Image.fromarray(image)
+        offset_x = offset_y = 0
+        padding_value = network_input.padding_value
+        if network_input.resize_mode == ResizeMode.CENTER_CROP:
+            # Fill crops the dataset version first. Training then letterboxes that image.
+            dims = network_input.dataset_version_resize_dimensions
+            width, height = (
+                (dims.width, dims.height) if dims else (resolution, resolution)
             )
-            fill = (padding_value,) * 3
-        canvas = Image.new("RGB", (size, size), fill)
+            # Truncate towards zero so the odd pixel falls on the right or bottom.
+            offset_x = int((width - source.width) / 2)
+            offset_y = int((height - source.height) / 2)
+            source = source.crop(
+                (-offset_x, -offset_y, width - offset_x, height - offset_y)
+            )
+            padding_value = TRAINING_LETTERBOX_PADDING
+
+        w, h = source.size
+        scale = resolution / max(h, w)
+        resized_width = max(1, round(w * scale))
+        resized_height = max(1, round(h * scale))
+        left, top = (resolution - resized_width) // 2, (
+            resolution - resized_height
+        ) // 2
+        resized = source.resize(
+            (resized_width, resized_height), resample=Image.Resampling.BILINEAR
+        )
+        canvas = Image.new("RGB", (resolution, resolution), (padding_value,) * 3)
         canvas.paste(resized, (left, top))
         array = np.asarray(canvas).astype(np.float32) / 255.0
         array = (array - np.array([0.485, 0.456, 0.406], dtype=np.float32)) / np.array(
@@ -242,9 +265,9 @@ def pre_process_images(
                 ),
                 scale_width=resized_width / w,
                 scale_height=resized_height / h,
-                pad_left=left,
-                pad_top=top,
-                inference_size=ImageDimensions(height=size, width=size),
+                pad_left=left + offset_x * resized_width / w,
+                pad_top=top + offset_y * resized_height / h,
+                inference_size=ImageDimensions(height=resolution, width=resolution),
                 crop_offset_x=crop.offset_x,
                 crop_offset_y=crop.offset_y,
             )
