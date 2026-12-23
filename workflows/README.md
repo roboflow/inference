@@ -74,6 +74,8 @@ work without a checkout.
 list of class names emitted **on that frame**. Pass one list per image, e.g.
 `runtime_parameters={"image": [frame], "events": [["A", "A"]]}`.
 Run every frame through the same engine, including frames with an empty list.
+Pass the list directly. Its length would count as one numeric input, and a
+growing timeline would count earlier events again.
 
 | New events | JSON total and Text Display count |
 | --- | --- |
@@ -83,13 +85,30 @@ Run every frame through the same engine, including frames with an empty list.
 | [B, C] | 3 |
 | [] | 3 |
 
-For a step emitting completed action instances, remove the `events` workflow
-input and set `"data": {"events": "$steps.model.completed_actions"}` in Data
-Aggregator. Supply the list directly. Taking its length first turns the list
-into a single number. Feeding the full timeline counts old events again.
+To count new tracks in a video without a model, remove the `events` input
+from the example and prepend both entries below to the `steps` array.
 
-Choose **Cumulative** under **Interval Unit** and connect the stream image
-to **Video Reference Image**. The builder hides **Interval** in this mode.
+```json
+[
+  {"type": "roboflow_core/motion_detection@v1", "name": "motion", "image": "$inputs.image"},
+  {"type": "roboflow_core/byte_tracker@v3", "name": "tracker", "image": "$inputs.image", "detections": "$steps.motion.detections"}
+]
+```
+
+In `totals`, set `"data": {"events": "$steps.tracker.new_instances"}` and keep
+`"aggregation_mode": {"events": ["count"]}`. Pass only `{"image": [frame]}` to
+each run. Allow 30 frames for Motion Detection to learn the background.
+ByteTrack emits detections with new track IDs in `new_instances`. An object
+can receive another ID if tracking is lost.
+
+Choosing **Cumulative** under **Interval Unit** hides **Interval**.
+Set **Video Reference Image** to the original stream image (`$inputs.image`).
+Images from `$steps.crop.crops` have separate identifiers, so the total
+would restart for each crop. To count one result per crop, group the results
+by frame with a Dimension Collapse step named `collapse`. In `totals`, use
+`"data": {"events": "$steps.collapse.output"}`. Frames with no crops can skip
+the step and return `null` instead of the running total.
+
 Use a periodic interval for `distinct`, `count_distinct` and `values_counts`
 because they retain unique values.
 

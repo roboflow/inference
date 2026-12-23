@@ -46,7 +46,11 @@ Aggregate workflow data periodically or display running totals on every video fr
 
 ## Cumulative mode
 
-Set `interval_unit` to `cumulative` and `video_reference_image` to the stream image.
+Set `interval_unit` to `cumulative` and `video_reference_image` to the original
+stream image (`$inputs.image`). Each crop from Dynamic Crop has its own identifier.
+For per-crop results, use Dimension Collapse to group them by frame and pass
+its `output` to `data` while keeping the original image as the reference.
+
 Use `count` on a list of new events per frame. An empty list keeps the previous
 total (initially zero). Two events add two, even when their labels match.
 Pass only the events emitted on this frame. With raw detections, the same
@@ -279,8 +283,9 @@ class BlockManifest(WorkflowBlockManifest):
     video_reference_image: Optional[Selector(kind=[IMAGE_KIND])] = Field(
         default=None,
         description=(
-            "Required for Cumulative. Select the stream image that supplies "
-            "the video identifier and frame number."
+            "Required for Cumulative. Use the original stream image ($inputs.image). "
+            "Crops are unsupported as a reference. Use Dimension Collapse to group "
+            "per-crop results by frame before passing them to Data."
         ),
         examples=["$inputs.image"],
         json_schema_extra={
