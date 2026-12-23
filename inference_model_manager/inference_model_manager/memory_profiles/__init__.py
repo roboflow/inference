@@ -1,1 +1,1 @@
-"""Versioned, local memory-template publication and matching contracts."""
+"""Wire contracts and client for the authenticated Models API."""
