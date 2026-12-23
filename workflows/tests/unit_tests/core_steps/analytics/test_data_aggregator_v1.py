@@ -301,6 +301,10 @@ def test_periodic_counts_and_collections_reset_together():
 
 def test_builder_shows_only_the_required_field_for_each_interval_unit():
     fields = BlockManifest.model_json_schema()["properties"]
+    assert fields["interval_unit"]["default"] == "seconds"
+    assert fields["interval_unit"]["enum"][:2] == ["seconds", "cumulative"]
+    # The editor uses the first field example as a placeholder for an unset value.
+    assert not fields["interval"].get("examples")
     assert fields["interval"]["relevant_for"]["interval_unit"] == {
         "values": ["seconds", "minutes", "hours", "runs"],
         "required": True,
@@ -313,6 +317,8 @@ def test_builder_shows_only_the_required_field_for_each_interval_unit():
 
 def test_interval_configuration():
     assert _manifest(["count"], interval=2).interval_unit == "seconds"
+    with pytest.raises(ValueError, match="greater than 0"):
+        _manifest(["count"], interval=0)
     with pytest.raises(ValueError, match="requires interval"):
         _manifest(["count"])
     with pytest.raises(ValueError, match="video_reference_image"):

@@ -2,7 +2,7 @@ from abc import ABC, abstractmethod
 from collections import defaultdict
 from copy import copy
 from datetime import datetime
-from typing import Any, Dict, Iterable, List, Literal, Optional, Type, Union
+from typing import Annotated, Any, Dict, Iterable, List, Literal, Optional, Type, Union
 
 from pydantic import ConfigDict, Field, model_validator
 from roboflow_workflows.core_steps.common.query_language.entities.operations import (
@@ -49,7 +49,9 @@ Aggregate workflow data periodically or display running totals on every video fr
 Set `interval_unit` to `cumulative` and `video_reference_image` to the stream image.
 Use `count` on a list of new events per frame. An empty list keeps the previous
 total (initially zero). Two events add two, even when their labels match.
-Pass only the events emitted on this frame.
+Pass only the events emitted on this frame. With raw detections, the same
+object counts again on every frame where it appears. To count each track once,
+use ByteTrack's `new_instances` output (for example, `$steps.tracker.new_instances`).
 A growing timeline repeats old events and a sequence length is a single number.
 
 Each video identifier has its own state. A lower frame number starts a new
@@ -94,7 +96,7 @@ This block receives data from workflow steps and outputs aggregated statistics p
 """
 
 
-IntervalUnit = Literal["seconds", "minutes", "hours", "runs", "cumulative"]
+IntervalUnit = Literal["seconds", "cumulative", "minutes", "hours", "runs"]
 
 AggregationType = Literal[
     "sum",
@@ -140,7 +142,11 @@ class BlockManifest(WorkflowBlockManifest):
     )
     type: Literal["roboflow_core/data_aggregator@v1"]
     data: Dict[str, Selector()] = Field(
-        description="Dictionary mapping variable names to data sources from workflow steps. Each key becomes a variable name for aggregation, and each value is a selector referencing workflow step outputs (e.g., predictions, metrics, computed values). These variables are used in aggregation_mode to specify which aggregations to compute. Example: {'predictions': '$steps.model.predictions', 'count': '$steps.counter.total'}.",
+        description=(
+            "Use new_instances to count each track once. Map each variable name "
+            "to a step output, such as $steps.tracker.new_instances from ByteTrack "
+            "or $steps.model.predictions for all detections."
+        ),
         examples=[
             {
                 "predictions": "$steps.model.predictions",
@@ -165,7 +171,8 @@ class BlockManifest(WorkflowBlockManifest):
     )
     aggregation_mode: Dict[str, List[AggregationType]] = Field(
         description=(
-            "Map each variable to statistics. Each output is named "
+            "count includes repeats across frames. Map each variable to statistics. "
+            "Each output is named "
             "'{variable_name}_{aggregation_mode}'. Use count for list items, or "
             "sum, avg, min, max and values_difference for numeric inputs. "
             "Only periodic reports support distinct, count_distinct and values_counts."
@@ -194,8 +201,8 @@ class BlockManifest(WorkflowBlockManifest):
                 },
                 "count": {
                     "name": "Count Values",
-                    "description": "Counts the encountered values - for list-like data, "
-                    "operation will add length of the list into aggregated state",
+                    "description": "Adds the number of items on each frame. Use ByteTrack's "
+                    "new_instances to count each track once.",
                 },
                 "distinct": {
                     "name": "Take Distinct Values",
@@ -221,26 +228,29 @@ class BlockManifest(WorkflowBlockManifest):
     )
     interval_unit: IntervalUnit = Field(
         default="seconds",
-        description="Emit and reset after a time interval or number of runs, or use cumulative to emit every frame without clearing.",
+        description=(
+            "Cumulative reports every frame. Other units report and reset after "
+            "a number of runs or a period of wall-clock time, independent of video timestamps."
+        ),
         examples=["seconds", "hours"],
         json_schema_extra={
             "always_visible": True,
             "values_metadata": {
                 "cumulative": {
                     "name": "Cumulative",
-                    "description": "Report running statistics for each video on every frame.",
+                    "description": "Running totals per video. Use new_instances to count each track once.",
                 },
                 "seconds": {
                     "name": "Seconds",
-                    "description": "Interval based on number of seconds elapsed",
+                    "description": "Measure wall-clock time in seconds.",
                 },
                 "minutes": {
                     "name": "Minutes",
-                    "description": "Interval based on number of minutes elapsed",
+                    "description": "Measure wall-clock time in minutes.",
                 },
                 "hours": {
                     "name": "Hours",
-                    "description": "Interval based on number of hours elapsed",
+                    "description": "Measure wall-clock time in hours.",
                 },
                 "runs": {
                     "name": "Step runs",
@@ -250,11 +260,13 @@ class BlockManifest(WorkflowBlockManifest):
             },
         },
     )
-    interval: Optional[int] = Field(
+    # Keep examples on the integer type so the editor leaves an unset interval blank.
+    interval: Optional[Annotated[int, Field(gt=0, examples=[10, 100])]] = Field(
         default=None,
-        description="Positive number of time units or runs between reports. Required except in cumulative mode, where it is ignored.",
-        examples=[10, 100],
-        gt=0,
+        description=(
+            "Required. Enter a positive whole number of time units or runs "
+            "between periodic reports. Cumulative ignores this field."
+        ),
         json_schema_extra={
             "relevant_for": {
                 "interval_unit": {
@@ -266,7 +278,10 @@ class BlockManifest(WorkflowBlockManifest):
     )
     video_reference_image: Optional[Selector(kind=[IMAGE_KIND])] = Field(
         default=None,
-        description="Image carrying the video identifier and frame number. Required for cumulative mode.",
+        description=(
+            "Required for Cumulative. Select the stream image that supplies "
+            "the video identifier and frame number."
+        ),
         examples=["$inputs.image"],
         json_schema_extra={
             "relevant_for": {
