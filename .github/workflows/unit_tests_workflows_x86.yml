@@ -122,3 +122,13 @@ jobs:
         run: |
           WORKFLOWS_ISOLATION_WHEEL="$(ls "${{ github.workspace }}"/dist/roboflow_workflows-*.whl)" \
             python -m pytest -n auto --dist loadfile tests/isolation tests/unit_tests
+      - name: Workflows V2 unit and static integration tests
+        working-directory: workflows
+        run: python -m pytest -c pytest-v2.ini -n auto --dist loadfile
+      - name: Workflows V1 and V2 compatibility in both tensor modes
+        working-directory: workflows
+        run: |
+          for mode in False True; do
+            ENABLE_TENSOR_DATA_REPRESENTATION="$mode" python -m pytest -c pytest.ini \
+              --confcutdir=tests/compatibility/v2 tests/compatibility/v2
+          done

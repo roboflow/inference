@@ -1,0 +1,8 @@
+"""Output coordinates shared by definition parsing and native conversion."""
+
+COORDINATES_SYSTEM_KEY = "coordinates_system"
+OWN_COORDINATES = "own"
+PARENT_COORDINATES = "parent"
+ROOT_COORDINATES = "root"
+DEFAULT_COORDINATES_SYSTEM = PARENT_COORDINATES
+COORDINATES_SYSTEMS = (OWN_COORDINATES, PARENT_COORDINATES, ROOT_COORDINATES)

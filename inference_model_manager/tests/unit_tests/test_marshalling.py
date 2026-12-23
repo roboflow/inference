@@ -197,3 +197,21 @@ def test_tensors_to_numpy_does_not_mutate_a_nested_dataclass_in_a_list():
 
     assert isinstance(source.state, torch.Tensor)
     assert isinstance(converted[0].state, np.ndarray)
+
+
+def test_post_process_metadata_is_explicit_and_json_compatible():
+    import json
+
+    from inference_model_manager.marshalling import post_process_capabilities
+
+    class Model:
+        supported_mask_formats = {"rle", "grid"}
+
+        def post_process(self, batch, /, *, confidence, **kwargs):
+            pass
+
+    metadata = json.loads(json.dumps(post_process_capabilities(Model())))
+    assert metadata["parameters"] == ["confidence"]
+    assert metadata["mask_formats"] == ["grid", "rle"]
+    assert metadata["method"].endswith(".Model.post_process")
+    assert post_process_capabilities(object()) is None

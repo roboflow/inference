@@ -170,6 +170,30 @@ print(f"Masks shape: {detections.mask.shape}")  # (N, H, W)
 print(f"Has masks: {detections.mask is not None}")
 ```
 
+#### Compact mask grids
+
+For a model that supports compact masks, request a grid when the consumer
+can work with native scores. Check the loaded implementation first.
+
+```python
+if "grid" in model.supported_mask_formats:
+    detections = model.infer(image, mask_format="grid")[0]
+    grid = detections.mask
+    print(grid.scores.shape, grid.score_type, grid.threshold)
+    print(grid.grid_padding_ltrb, grid.image_crop_xywh)
+```
+
+With this format, `InstanceDetections.mask` holds an `InstanceSegmentationGrid`.
+The first dimension of `scores` follows detection order. The remaining two
+dimensions describe score storage. Boxes and `mask_size` stay in original
+image coordinates. Keep the geometry and scores together and treat the
+tensors as read-only.
+
+To reconstruct a mask, remove the signed grid padding (extend with zeros for
+negative padding), resize scores bilinearly to the destination crop, apply
+`scores > threshold`, then place the binary crop on the image canvas.
+For `to_supervision()`, request `mask_format="dense"` on a supporting model.
+
 ## Filtering Predictions
 
 ### By Confidence Threshold

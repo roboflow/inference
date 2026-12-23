@@ -10,6 +10,7 @@ from inference_models.models.base.action_recognition import (
     effective_max_frame_side,
     merge_segment,
     plan_windows,
+    planned_frame_count,
 )
 
 
@@ -438,3 +439,17 @@ def test_an_untrained_model_reads_at_the_1080p_ceiling() -> None:
 def test_a_trained_model_that_declared_no_side_reads_frames_whole() -> None:
     # Absent means absent for a contract training wrote.
     assert effective_max_frame_side(VideoSampling(max_frames=64)) is None
+
+
+@pytest.mark.parametrize("maximum", [None, 4, 30])
+@pytest.mark.parametrize("minimum", [0, 1, 3])
+@pytest.mark.parametrize("fps", [2.0, 25.0, 1000.0])
+def test_interval_count_matches_indices(maximum, minimum, fps):
+    sampling = VideoSampling(
+        sample_fps=5.0, min_frames=minimum, max_frames=maximum, mode=WHOLE_VIDEO_MODE
+    )
+    count = planned_frame_count(
+        duration_us=round(8 / fps * 1_000_000), source_fps=fps, sampling=sampling
+    )
+    (window,) = plan_windows(frame_count=8, source_fps=fps, sampling=sampling)
+    assert count == len(window.frame_indices)

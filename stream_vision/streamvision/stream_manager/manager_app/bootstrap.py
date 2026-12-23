@@ -47,6 +47,7 @@ def run_stream_manager(
     configuration: StreamsConfiguration,
     host_descriptor: PipelineHostDescriptor,
     expected_warmed_up_pipelines: int = 0,
+    ready_event=None,
 ) -> None:
     """Configure this process, import the host, then run the stream manager.
 
@@ -59,6 +60,7 @@ def run_stream_manager(
         configuration: Stream configuration of the manager and its pipelines.
         host_descriptor: Descriptor of the pipeline host.
         expected_warmed_up_pipelines: Number of idle pipeline processes kept ready.
+        ready_event: Optional parent event set after binding the manager socket.
 
     Raises:
         StreamsConfigurationError: A configuration differing from `configuration`
@@ -74,6 +76,7 @@ def run_stream_manager(
     from streamvision.stream_manager.manager_app.app import start
 
     start(
+        **({"ready_event": ready_event} if ready_event is not None else {}),
         expected_warmed_up_pipelines=expected_warmed_up_pipelines,
         host_descriptor=host_descriptor,
     )

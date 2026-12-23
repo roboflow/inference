@@ -219,14 +219,10 @@ checked with the load key.
 
 A few legacy behaviours are not (yet) available here:
 
-- Inference pipelines (`/inference_pipelines/*`) are served when
-  `ENABLE_STREAM_API=true`: the lifespan starts one `streamvision` stream
-  manager process per uvicorn worker (`STREAM_API_PRELOADED_PROCESSES` idle
-  pipeline processes, reached through `STREAM_MANAGER_HOST` /
-  `STREAM_MANAGER_PORT` / `STREAM_MANAGER_OPERATIONS_TIMEOUT`) and stops it on
-  shutdown; with `NUM_WORKERS` above 1 only the first manager can bind the port.
-  The WebRTC worker routes (`/initialise_webrtc_worker`, `/webrtc/session/*`)
-  are not ported; requests to these paths 404.
+- The server supports the pipeline WebRTC route
+  `/inference_pipelines/initialise_webrtc` with `ENABLE_STREAM_API=true`.
+  The separate WebRTC worker routes `/initialise_webrtc_worker` and
+  `/webrtc/session/*` remain unavailable.
 - Several routes and parameters that legacy accepted now return 501 instead
   of the real behaviour: `/sam3_3d/infer`; `/sam3/embed_image` with
   `SAM3_EXEC_MODE=remote` (concept and visual segmentation are proxied to the
@@ -289,3 +285,210 @@ make stop_test_docker
 ```
 
 The nine key variables are the ones the CI workflows pass (`tests/inference/integration_tests/README.md` explains the `<project_slug>_API_KEY` convention). `USE_INFERENCE_MODELS=true` on the client side selects the `*_inference_models.json` expectation files. `test_video_processing_endpoints.py` targets `/inference_pipelines/*`, which this server serves only with `ENABLE_STREAM_API=true`. Failures elsewhere are parity findings; do not regenerate the expectation files from this server.
+
+## Self-hosted Workflows V2 preview
+
+Use matching source checkouts of the server and `roboflow-workflows` with
+`roboflow_workflows.v2` available. Enable `ENABLE_WORKFLOWS_V2=true` before
+starting the server. Keep workflow routes enabled. Lambda and GCP serverless
+deployments exclude this preview. With the flag off, existing routes keep their
+original behavior.
+
+Inline `POST /workflows/run` and saved `POST /{workspace_name}/workflows/{workflow_id}`
+requests select V2 from the resolved specification's `"version": "2.0"`.
+The corresponding `/infer/workflows` aliases also work. The existing API returns the same
+`outputs` row structure for both engines. Detection boxes use center coordinates
+and dimensions. Instance masks use COCO RLE. Classifications, keypoints, images
+and crop relationships use V1 fields. The server converts native results only
+for requested fields. Standalone V2 sessions keep their native result objects.
+
+Validation and interface discovery compile passive graphs and active video
+graphs without opening a camera or loading model weights.
+
+### Inspect workload before execution
+
+POST a workflow in `specification` to `/workflows/describe_workload` or use
+`/{workspace_name}/workflows/{workflow_id}/describe_workload` for a saved
+definition. Both routes require a key in the body or Bearer header. They
+dispatch by definition version. Fetching the saved definition and resolving
+Roboflow model metadata can contact Roboflow. Discovery never runs a block,
+loads weights, starts a camera or sends a sink request.
+
+Both engines return `nodes`, `edges`, `steps` and `summary`. Read
+`summary.models.items` for unique model references, referring steps,
+dimensionality counts and metadata status. An unavailable metadata lookup
+retains the reference. Runtime selectors remain in step resources. Check
+`complete` and `unknown_reasons` before using any inventory for planning.
+For example, Google Vision OCR selects a vendor feature whose underlying
+model identity is unknown.
+
+V2 keeps the `workflow_introspection_v2` discriminator and native `report`.
+The report identifies the selected implementation, constructor resources,
+operations, restrictions and source dependencies. Handler plans have separate
+reports under `report.handlers`. The top-level steps and model inventory
+include handlers with scoped identifiers. V2 also represents source,
+operator, nested boundary, event, handler and output group vertices. Graph
+edges describe connectivity. Conditional work may never run.
+
+For V2, input dimensionality is the greatest depth among the invocation
+and its data bindings. Output dimensionality is the greatest output depth,
+falling back to the invocation depth for steps without ports. Use
+`describe_interface` for individual port axes. These counts describe the
+graph and cannot predict the number of model calls.
+
+### Discover Workflows V2
+
+The HTTP API defaults to V1. Select engine `2.0` or `2.0.0` for discovery.
+Use `"version": "2.0"` in workflow definitions. The server also accepts
+`"2.0.0"` at the request boundary and normalizes it before compilation.
+
+When migrating a V1 graph, check each block version in the V2 catalogue.
+The [model migration table](../workflows/V2_RUNTIME.md#moving-model-workflows-from-v1)
+covers renamed inputs, threshold modes, mask formats and clip sources.
+
+| V1 configuration | V2 migration |
+|---|---|
+| Single-label classification with `confidence_mode: "custom"` and `custom_confidence` | Use a numeric `confidence`. The default threshold is 0.5. |
+| Dynamic Crop v2 outputs `source_image` and `source_prediction` | The V2 catalogue offers Dynamic Crop v1 with `crops` and crop-relative `predictions`. Keep the original selectors for source data and check batch alignment. |
+| Pixel Color Count v2 on grayscale inputs | Pixel Color Count v1 requires three RGB channels. Convert the input before running it. |
+| Trackers on a source reporting no frame rate | The fallback is 30 fps. Set `frame_rate` explicitly when the source runs at a different rate. |
+
+```bash
+url=http://localhost:9001/workflows
+curl -fsS --compressed "$url/definition/schema?execution_engine_version=2.0" \
+  | python -c 'import json, sys; json.dump(json.load(sys.stdin)["schema"], sys.stdout, indent=2)' \
+  > workflows_v2.schema.json
+curl -fsS --compressed "$url/blocks/describe" -H 'Content-Type: application/json' \
+  -d '{"execution_engine_version":"2.0"}' > workflows_v2.catalogue.json
+```
+
+The GET endpoint returns a self-contained Draft 2020-12 JSON Schema in
+`schema`. The native catalogue previously in this field is now returned
+directly by POST. Its `catalogue_version` evolves independently of
+`engine_version`. It includes selector grammar, kinds, aliases, parameter
+schemas, metadata, sources, operators and candidate connections. Each block's
+`resources_satisfied` indicates whether at least one implementation has all
+required bindings. Inspect `missing_required_resources` on each implementation
+to identify missing bindings. Video sources require both the stream API and
+V2 video. The pipeline binds camera references from its video configuration.
+
+For a configured step, POST its manifest to
+`/workflows/blocks/dynamic_outputs?execution_engine_version=2.0` to resolve
+ports by name. POST the whole graph to `/workflows/validate` to check selector
+references, kind compatibility and batch lineage. A successful response is
+`{"status":"ok"}`. POST the graph under `specification` with the usual API key
+to `/workflows/describe_interface` for resolved `step_outputs`, `connections`,
+`output_groups` and compiler warnings alongside the V1 interface fields.
+Wire hints and schemas are included for kinds known to the V1 registry.
+
+The compiler resolves block types directly from this catalogue. A declaration
+does not guarantee that the host provides all required resources, optional
+dependencies, credentials or model actions. The HTTP API can serialize only
+results supported by the existing wire format. Requests can disable sink
+effects with `disable_sinks`. Submitted dynamic code, recording, retrospective
+execution, explicit model packages and V2 debug/profiling remain unsupported.
+A request or video session owns its model adapters.
+The configured gateway owns model weights, authorization and eviction. V2
+submits the whole inference operation once post-processing options are known.
+Tensor transfers across steps may use host memory. The built-in gateway is
+`direct`. An installed enterprise gateway can provide `mmp`.
+
+### Optional V2 services
+
+The HTTP and video catalogues both apply the server's block denylist.
+Saved child workflows resolve with the caller's credential and share the
+parent's nesting limits. The gateway supports detection, classification,
+segmentation, action recognition, embeddings, OCR (including PP-OCR) and
+selected vision-language models. Interactive embedding sessions and stateful
+SAM video tracking are unavailable through the gateway.
+
+The following options default to off. Restart the server after changing them.
+
+* `ENABLE_WORKFLOWS_V2_EXTERNAL_SERVICES=true` permits outbound calls from
+  supported platform, OCR, chat, notification and webhook blocks. Enable it
+  only for trusted workflows. Private webhook destinations require an explicit
+  `ALLOW_WEBHOOK_WORKFLOWS_SINK_TO_NON_GLOBAL_ADDRESSES=true`.
+  Offline mode overrides this switch. Email and SMS
+  require managed providers. Vision Events supports cloud delivery only.
+  Visual search also requires URL inputs. Local file output separately
+  requires local storage access and a configured write directory.
+* `ENABLE_WORKFLOWS_V2_ENTERPRISE=true` with `LOAD_ENTERPRISE_BLOCKS=true`
+  loads the installed `workflows_enterprise` catalogue. PostgreSQL also
+  requires external services, `psycopg` and an active address policy
+  (for example `ALLOW_POSTGRESQL_WORKFLOWS_SINK_TO_NON_GLOBAL_ADDRESSES=false`).
+  Other industrial integrations without host resources remain unavailable.
+* `ENABLE_WORKFLOWS_V2_PLUGINS=true` activates implementations from the
+  installed `workflows_plugins` package for the filtered catalogue. Install
+  a matching package before enabling each extension.
+
+### Video with either engine
+
+Install matching server, Workflows and Streamvision sources including the
+`webrtc` and `workflows` extras. For an enterprise server, also use the matching
+`rf-serving` launcher. On a trusted, access-controlled server set
+
+```bash
+export ENABLE_WORKFLOWS_V2=true ENABLE_STREAM_API=true
+export ENABLE_WORKFLOWS_V2_VIDEO=true
+```
+
+Use the existing SDK with an image-based V2 definition or a saved workflow.
+
+```python
+response = client.start_inference_pipeline_with_workflow(
+    video_reference="rtsp://relay:8554/entrance",
+    workflow_specification=specification,
+    image_input_name="image",
+    results_buffer_size=2,
+    max_fps=5,
+)
+pipeline_id = response["context"]["pipeline_id"]
+try:
+    result = client.consume_inference_pipeline_result(pipeline_id=pipeline_id)
+    # A poll before the first frame returns empty outputs and frame metadata.
+finally:
+    client.terminate_inference_pipeline(pipeline_id=pipeline_id)
+```
+
+The `/inference_pipelines` routes retain their list, initialise,
+initialise_webrtc, status, pause, resume, consume and terminate commands.
+Keep the manager socket private. Pipeline control uses the existing pipeline
+ID and access policy. Configure access to the API accordingly.
+
+V1 runs on InferencePipeline. V2 maps the configured image input to a native
+source and groups outputs by frame. A list of camera references creates a
+stream set. A definition that already has one video source and one output
+group may also run. The request's validated references and camera settings
+take precedence over source settings in the definition. A WebRTC session
+uses its incoming track. Reserve the output name `manager_frame` for the
+adapter. Per-frame metadata travels on the image. Use static parameters for
+other inputs. Separate metadata selectors, per-frame parameter lists and
+multiple independent output groups are outside this preview.
+
+V2 retains the definition's decoder, timeouts and member failure policies.
+Automatic decoding probes hardware for tensor consumers independently of
+the V1 tensor setting. Explicit hardware decoders require a compatible host.
+For files, V2 rejects `WAIT` because scheduling can discard frames downstream.
+Choose `DROP_OLDEST` for live-style processing or V1 with `WAIT` and `LAZY`
+when every frame matters.
+
+The V2 session controls acquisition, frame scheduling and shutdown. Pause
+mutes capture while preserving the session. The bounded result buffer retains
+native outputs. Choose a small `results_buffer_size` for dense masks or large
+images. The consume endpoint converts requested fields on demand. WebRTC also
+materializes the selected preview and data outputs during delivery.
+
+Use `python -m inference_server.app` or the integrated enterprise launcher.
+With multiple HTTP workers the launcher owns a single stream manager. Each
+pipeline has its own process. Direct video loads models in that process.
+V2 video inherits the host's `INFERENCE_GATEWAY`. To override placement for
+V2 video alone, set `WORKFLOWS_V2_VIDEO_GATEWAY=direct` or use `mmp` with a
+running enterprise manager for shared model placement.
+
+For supported fire-and-forget sinks, each V2 pipeline has its own queue of
+up to 64 pending or running effects. `workflows_thread_pool_workers` controls
+its workers (default 4). A full queue reports an error to the step. Shutdown
+cancels queued work by default. Set `cancel_thread_pool_tasks_on_exit=false`
+to allow up to two seconds for delivery. Running calls can still finish.
+
+See the [live HTTP and load suites](tests/server-workflows-integration-tests/README.md).

@@ -196,6 +196,38 @@ def split_batched_result(
     return [raw_out]
 
 
+def post_process_capabilities(model: Any) -> Optional[dict]:
+    """Describe the loaded model's postprocessing interface across a gateway.
+
+    Only named keywords count. Variadic kwargs often absorb silently ignored
+    options. Missing metadata stays distinct from a known empty option list.
+    """
+    method = getattr(model, "post_process", None)
+    if not callable(method):
+        return None
+    try:
+        parameters = inspect.signature(method).parameters.values()
+    except (TypeError, ValueError):
+        return None
+
+    formats = getattr(model, "supported_mask_formats", ())
+    if not isinstance(formats, (set, frozenset, tuple, list)):
+        formats = ()
+    function = getattr(method, "__func__", method)
+    result = {
+        "method": f"{getattr(function, '__module__', '')}.{getattr(function, '__qualname__', '')}",
+        "parameters": [
+            param.name
+            for param in parameters
+            if param.kind
+            in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+        ],
+        "mask_formats": sorted(value for value in formats if isinstance(value, str)),
+    }
+
+    return result
+
+
 def model_supports_rle(model: Any) -> bool:
     """True if the model's instance masks can be requested in RLE format."""
     return "rle" in getattr(model, "supported_mask_formats", set())

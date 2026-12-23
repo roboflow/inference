@@ -397,7 +397,7 @@ def execute_termination(
             logger.info(f"Pipeline: {pipeline_id} joined.")
             managed_pipeline.command_queue.close()
             managed_pipeline.responses_queue.close()
-        logger.info(f"Termination handler completed.")
+        logger.info("Termination handler completed.")
         sys.exit(0)
 
 
@@ -656,11 +656,13 @@ def _get_process_memory_usage_mb(process: Process) -> int:
 def start(
     expected_warmed_up_pipelines: int = 0,
     host_descriptor: Optional[PipelineHostDescriptor] = None,
+    ready_event=None,
 ) -> None:
     """Run the stream manager in this process until it is terminated.
 
     Args:
         expected_warmed_up_pipelines: Number of idle pipeline processes kept ready.
+        ready_event: Optional startup notification for the owner process.
         host_descriptor: Descriptor of the pipeline host; the default installed
             for this process is used when `None`.
 
@@ -678,19 +680,6 @@ def start(
         signal.SIGTERM, partial(execute_termination, processes_table=PROCESSES_TABLE)
     )
 
-    # check process health in daemon thread
-    Thread(target=check_process_health, daemon=True).start()
-
-    # keep expected number of processes ready for processing
-    Thread(
-        target=partial(
-            ensure_idle_pipelines_warmed_up,
-            expected_warmed_up_pipelines=expected_warmed_up_pipelines,
-            host_descriptor=host_descriptor,
-        ),
-        daemon=True,
-    ).start()
-
     with RoboflowTCPServer(
         server_address=(HOST, PORT),
         handler_class=partial(
@@ -700,9 +689,24 @@ def start(
         ),
         socket_operations_timeout=SOCKET_TIMEOUT,
     ) as tcp_server:
+        # check process health in daemon thread
+        Thread(target=check_process_health, daemon=True).start()
+
+        # keep expected number of processes ready for processing
+        Thread(
+            target=partial(
+                ensure_idle_pipelines_warmed_up,
+                expected_warmed_up_pipelines=expected_warmed_up_pipelines,
+                host_descriptor=host_descriptor,
+            ),
+            daemon=True,
+        ).start()
+
         logger.info(
             f"Inference Pipeline Processes Manager is ready to accept connections at {(HOST, PORT)}"
         )
+        if ready_event is not None:
+            ready_event.set()
         tcp_server.serve_forever()
 
 

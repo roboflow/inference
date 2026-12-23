@@ -18,7 +18,7 @@ import multiprocessing
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from functools import partial
 from typing import Any
 from urllib.parse import parse_qsl
@@ -196,16 +196,29 @@ def _start_stream_manager(
 ) -> multiprocessing.Process:
     from streamvision.stream_manager.manager_app.bootstrap import run_stream_manager
 
-    process = multiprocessing.get_context("spawn").Process(
+    context = multiprocessing.get_context("spawn")
+    wait_for_manager = _cfg.ENABLE_WORKFLOWS_V2_VIDEO or _cfg.NUM_WORKERS > 1
+    ready = context.Event() if wait_for_manager else None
+    process = context.Process(
         target=partial(
             run_stream_manager,
             configuration=streams_configuration,
             host_descriptor=host_descriptor,
             expected_warmed_up_pipelines=expected_warmed_up_pipelines,
+            **({"ready_event": ready} if ready is not None else {}),
         ),
         name="stream-manager",
     )
     process.start()
+    if ready is not None:
+        deadline = time.monotonic() + 60
+        try:
+            while not ready.wait(timeout=0.2):
+                if not process.is_alive() or time.monotonic() >= deadline:
+                    raise RuntimeError("The stream manager failed to bind its socket.")
+        except BaseException:
+            _stop_stream_manager(process)
+            raise
 
     return process
 
@@ -232,8 +245,7 @@ def _warn_if_stream_manager_died(process: Any) -> None:
 
     logger.warning(
         "The stream manager process exited with code %s right after start; the "
-        "/inference_pipelines routes will fail until the server restarts. With "
-        "NUM_WORKERS > 1 only one worker's manager can bind STREAM_MANAGER_PORT.",
+        "/inference_pipelines routes will fail until the server restarts.",
         process.exitcode,
     )
 
@@ -323,17 +335,18 @@ async def _lifespan(app: FastAPI):
                 StreamManagerClient,
             )
 
-            stream_manager_process = _start_stream_manager(
-                streams_configuration,
-                host_descriptor=SERVER_PIPELINE_HOST_DESCRIPTOR,
-                expected_warmed_up_pipelines=_cfg.STREAM_API_PRELOADED_PROCESSES,
-            )
-            stream_manager_watch = app.state.loop.call_later(
-                STREAM_MANAGER_STARTUP_GRACE_S,
-                _warn_if_stream_manager_died,
-                stream_manager_process,
-            )
-            app.state.stream_manager_process = stream_manager_process
+            if _cfg.NUM_WORKERS == 1:
+                stream_manager_process = _start_stream_manager(
+                    streams_configuration,
+                    host_descriptor=SERVER_PIPELINE_HOST_DESCRIPTOR,
+                    expected_warmed_up_pipelines=_cfg.STREAM_API_PRELOADED_PROCESSES,
+                )
+                stream_manager_watch = app.state.loop.call_later(
+                    STREAM_MANAGER_STARTUP_GRACE_S,
+                    _warn_if_stream_manager_died,
+                    stream_manager_process,
+                )
+                app.state.stream_manager_process = stream_manager_process
             app.state.stream_manager_client = StreamManagerClient.init(
                 host=_cfg.STREAM_MANAGER_HOST,
                 port=_cfg.STREAM_MANAGER_PORT,
@@ -376,8 +389,9 @@ async def _lifespan(app: FastAPI):
             await asyncio.to_thread(usage_collector.stop)
         if stream_manager_watch is not None:
             stream_manager_watch.cancel()
-        if stream_manager_process is not None:
+        if _cfg.ENABLE_STREAM_API:
             app.state.stream_manager_client = None
+        if stream_manager_process is not None:
             app.state.stream_manager_process = None
             await asyncio.to_thread(_stop_stream_manager, stream_manager_process)
         shutdown_telemetry()
@@ -726,7 +740,6 @@ if _WORKFLOWS_ROUTES_ENABLED:
     from inference_server.workflows import router as workflows_router
 
     app.include_router(workflows_router.router)
-
 if _cfg.ENABLE_BUILDER:
     from inference_server.builder.routes import router as builder_router
 
@@ -751,6 +764,32 @@ _LANDING_ROOT_MOUNTED = mount_landing_root(app)
 # ---------------------------------------------------------------------------
 
 
+@contextmanager
+def shared_stream_manager():
+    """Own one manager in the uvicorn parent for all HTTP workers.
+
+    Yields:
+        Control to the launcher until all workers exit. Single-worker servers
+        keep their existing application lifespan ownership.
+    """
+    if not _cfg.ENABLE_STREAM_API or _cfg.NUM_WORKERS == 1:
+        yield
+        return
+
+    from inference_server.streams.configuration import install_streams_configuration
+    from inference_server.streams.host import SERVER_PIPELINE_HOST_DESCRIPTOR
+
+    process = _start_stream_manager(
+        install_streams_configuration(),
+        host_descriptor=SERVER_PIPELINE_HOST_DESCRIPTOR,
+        expected_warmed_up_pipelines=_cfg.STREAM_API_PRELOADED_PROCESSES,
+    )
+    try:
+        yield
+    finally:
+        _stop_stream_manager(process)
+
+
 def main() -> None:
     """Serve the application with uvicorn on ``HOST`` and ``PORT`` with ``NUM_WORKERS``.
 
@@ -761,13 +800,14 @@ def main() -> None:
 
     port = int(os.environ.get(_cfg.PORT_ENV, str(_cfg.APP_PORT_DEFAULT)))
     workers = _cfg.NUM_WORKERS
-    uvicorn.run(
-        "inference_server.app:app",
-        host=_cfg.HOST,
-        port=port,
-        workers=workers,
-        log_config=None,
-    )
+    with shared_stream_manager():
+        uvicorn.run(
+            "inference_server.app:app",
+            host=_cfg.HOST,
+            port=port,
+            workers=workers,
+            log_config=None,
+        )
 
 
 if __name__ == "__main__":

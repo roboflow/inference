@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Advertise SAM3Torch support for RLE text-prompt masks so compatible
+  callers can defer dense mask decoding until after selection.
+
+- Use `planned_frame_count` to check the frame budget of a single action
+  recognition interval before allocating sample indices.
+
+- RF-DETR TensorRT instance segmentation accepts a preprocessing selector and
+  hands readiness directly to the inference stream during composed inference.
+  Independent preprocessing still waits for completion by default.
+- Instance segmentation can return a compact grid on supported models. Check
+  `supported_mask_formats` before requesting `mask_format="grid"`. Keep the
+  grid geometry with its scores when converting back to image coordinates.
+- Instance segmentation NMS preserves ordered indices across tensor layouts.
+
 ### Fixed
 
 - SmolVLM's `prompt()` keeps an explicitly empty prompt and uses its default
@@ -124,14 +138,12 @@
   Resolution-cache entries written without the proxy do not match these requests: a
   regular load that succeeds writes an entry under the new key, and the old entry
   stays. Models served through the proxy are not written to the cache.
-  
- 
+
 - Loading a newly downloaded package no longer reads each shared blob a second
   time when its MD5 was already checked during the download. A blob found on disk
   is still read and checked. `download_files_to_directory` and
   `safe_download_file` take a new optional `on_file_verified` callback, called with
   the final path of each file whose MD5 was checked while it was downloaded.
-  
 
 ## `0.44.0`
 

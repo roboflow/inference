@@ -460,3 +460,271 @@ def test_dedicated_switch_removes_only_the_workload_routes(monkeypatch) -> None:
         monkeypatch.undo()
         importlib.reload(router_mod)
         importlib.reload(app_mod)
+
+
+@pytest.fixture
+def v2_client(client, monkeypatch):
+    monkeypatch.setattr(workload.configuration, "ENABLE_WORKFLOWS_V2", True)
+    return client
+
+
+def test_v2_shared_inventory_and_native_details(v2_client, registry_call, saved_fetch):
+    definition = {
+        "version": "2.0",
+        "inputs": [{"type": "WorkflowImage", "name": "image"}],
+        "steps": [
+            {
+                "type": OBJECT_DETECTION_MODEL,
+                "name": "detect",
+                "image": "$inputs.image",
+                "model_id": "my-project/3",
+            },
+            {
+                "type": DYNAMIC_CROP,
+                "name": "crop",
+                "image": "$inputs.image",
+                "predictions": "$steps.detect.predictions",
+            },
+            {
+                "type": OBJECT_DETECTION_MODEL,
+                "name": "second",
+                "image": "$steps.crop.crops",
+                "model_id": "my-project/3",
+            },
+        ],
+        "outputs": [{"name": "result", "selector": "$steps.second.predictions"}],
+    }
+    response = _post_inline(v2_client, definition)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["type"] == "workflow_introspection_v2"
+    assert body["summary"]["steps_by_dimensionality"] == {"1": 2, "2": 1}
+    assert body["summary"]["max_dimensionality"] == 2
+    assert body["summary"]["models"]["complete"]
+    (model,) = body["summary"]["models"]["items"]
+    assert model["metadata"]["model_type"] == "yolov8n"
+    assert model["used_by_steps"] == ["$steps.detect", "$steps.second"]
+    assert model["steps_by_dimensionality"] == {"1": 1, "2": 1}
+    assert body["report"]["steps"]["$steps.detect"]["implementation"]
+    assert body["report"]["operations"]["complete"]
+    assert set(body["report"]["operations"]["items"]) == {
+        "image_crop",
+        "model_inference",
+    }
+    assert body["report"]["restrictions"]["complete"]
+    assert {(e["source"], e["target"]) for e in body["edges"]} == {
+        ("$inputs.image", "$steps.detect"),
+        ("$inputs.image", "$steps.crop"),
+        ("$steps.detect", "$steps.crop"),
+        ("$steps.crop", "$steps.second"),
+        ("$steps.second", "$outputs.result"),
+    }
+    saved_fetch.return_value = definition
+    saved = v2_client.post(
+        SAVED_ROUTE, headers={"Authorization": f"Bearer {API_KEY}"}, json={}
+    )
+    assert saved.json() == body
+    assert registry_call.call_count == 1
+    assert API_KEY not in response.text
+    _post_inline(v2_client, definition, body_key="another-key")
+    assert registry_call.call_count == 2
+
+
+def test_v2_dynamic_and_third_party_models_do_not_contact_registry(
+    v2_client, registry_call, monkeypatch
+):
+    definition = {
+        "version": "2.0",
+        "inputs": [
+            {"type": "WorkflowImage", "name": "image"},
+            {
+                "type": "WorkflowParameter",
+                "name": "model",
+                "default_value": "overridable/1",
+            },
+        ],
+        "steps": [
+            {
+                "type": OBJECT_DETECTION_MODEL,
+                "name": "detect",
+                "image": "$inputs.image",
+                "model_id": "$inputs.model",
+            },
+            {
+                "type": "roboflow_core/open_ai@v7",
+                "name": "gpt",
+                "images": "$inputs.image",
+                "task_type": "instance-segmentation",
+                "classes": ["car"],
+            },
+        ],
+        "outputs": [
+            {"name": "out", "selector": "$steps.gpt.output"},
+            {"name": "boxes", "selector": "$steps.detect.predictions"},
+        ],
+    }
+    monkeypatch.setattr(
+        workload.configuration, "ENABLE_WORKFLOWS_V2_EXTERNAL_SERVICES", False
+    )
+    assert _post_inline(v2_client, definition).status_code == 400
+    registry_call.assert_not_called()
+    monkeypatch.setattr(
+        workload.configuration, "ENABLE_WORKFLOWS_V2_EXTERNAL_SERVICES", True
+    )
+    monkeypatch.setattr(workload.configuration, "LEGACY_OFFLINE_MODE", False)
+    response = _post_inline(v2_client, definition)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    models = body["summary"]["models"]
+    assert not models["complete"]
+    (reason,) = models["unknown_reasons"]
+    assert reason["code"] == "unresolved_selector"
+    (model,) = models["items"]
+    assert model["provider"] != "roboflow"
+    assert model["metadata_status"] == "unavailable"
+    assert "external_request" in body["report"]["operations"]["items"]
+    registry_call.assert_not_called()
+
+
+def test_v2_active_workload_no_source_or_model_startup(
+    v2_client, monkeypatch, registry_call
+):
+    monkeypatch.setattr(workload.configuration, "ENABLE_STREAM_API", True)
+    monkeypatch.setattr(workload.configuration, "ENABLE_WORKFLOWS_V2_VIDEO", True)
+    monkeypatch.setattr(workload.configuration, "LEGACY_OFFLINE_MODE", True)
+    definition = {
+        "version": "2.0",
+        "sources": [{"name": "camera", "type": "video/stream@v1"}],
+        "steps": [
+            {
+                "type": OBJECT_DETECTION_MODEL,
+                "name": "detect",
+                "image": "$sources.camera.image",
+                "model_id": "my-project/3",
+            }
+        ],
+        "outputs": [
+            {
+                "type": "OutputGroup",
+                "name": "frames",
+                "anchor": "$sources.camera.image",
+                "outputs": [{"name": "boxes", "selector": "$steps.detect.predictions"}],
+            }
+        ],
+    }
+    response = _post_inline(v2_client, definition)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert (
+        body["report"]["sources"]["$sources.camera"]["source_type"] == "video/stream@v1"
+    )
+    assert _models_by_id(body)["my-project/3"]["metadata_status"] == "unavailable"
+    nodes = {n["id"] for n in body["nodes"]}
+    assert {
+        "$sources.camera",
+        "$output_groups.frames",
+        "$output_groups.frames.boxes",
+    } <= nodes
+    assert all({e["source"], e["target"]} <= nodes for e in body["edges"])
+    registry_call.assert_not_called()
+    monkeypatch.setattr(workload.configuration, "ENABLE_WORKFLOWS_V2_VIDEO", False)
+    assert _post_inline(v2_client, definition).status_code == 422
+
+
+def test_v2_workload_scopes_handler_steps(v2_client, registry_call):
+    definition = {
+        "version": "2.0",
+        "signals": [{"name": "tick"}],
+        "handlers": [
+            {
+                "name": "stamp",
+                "on": "$signals.tick",
+                "workflow": {
+                    "steps": [
+                        {"type": "roboflow_core/current_time@v1", "name": "clock"}
+                    ],
+                    "outputs": [{"name": "date", "selector": "$steps.clock.date"}],
+                },
+            }
+        ],
+    }
+    response = _post_inline(v2_client, definition)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["steps"][0]["node_id"] == "$handlers.stamp: $steps.clock"
+    assert "$handlers.stamp" in body["report"]["handlers"]
+    ids = {node["id"] for node in body["nodes"]}
+    assert all({edge["source"], edge["target"]} <= ids for edge in body["edges"])
+    registry_call.assert_not_called()
+
+
+def test_v2_workload_nested_control_and_runtime_restrictions(
+    v2_client, registry_call, monkeypatch
+):
+    definition = {
+        "version": "2.0",
+        "inputs": [
+            {"type": "WorkflowImage", "name": "image"},
+            {"type": "WorkflowParameter", "name": "text", "kind": ["string"]},
+        ],
+        "steps": [
+            {
+                "type": "inner_workflow",
+                "name": "child",
+                "parameter_bindings": {"image": "$inputs.image"},
+                "workflow_definition": {
+                    "version": "2.0",
+                    "inputs": [{"type": "WorkflowImage", "name": "image"}],
+                    "steps": [
+                        {
+                            "type": "roboflow_core/continue_if_boolean@v1",
+                            "name": "gate",
+                            "condition": True,
+                            "next_steps": ["$steps.invert"],
+                        },
+                        {
+                            "type": "roboflow_core/invert@v1",
+                            "name": "invert",
+                            "image": "$inputs.image",
+                        },
+                    ],
+                    "outputs": [{"name": "result", "selector": "$steps.invert.image"}],
+                },
+            },
+            {
+                "type": "roboflow_core/local_file_sink@v1",
+                "name": "save",
+                "content": "$inputs.text",
+                "target_directory": "unused",
+                "output_mode": "separate_files",
+            },
+        ],
+        "outputs": [
+            {"name": "result", "selector": "$steps.child.result"},
+            {"name": "message", "selector": "$steps.save.message"},
+        ],
+    }
+    # Force discovery of unavailable blocks to check reporting of disabled
+    # storage without granting this test access to the filesystem.
+    from roboflow_workflows.v2.blocks import create_catalogue
+
+    from inference_server.workflows import v2
+
+    assert _post_inline(v2_client, definition).status_code == 400
+    registry_call.assert_not_called()
+    monkeypatch.setattr(v2, "_deployment", lambda video: (create_catalogue(), None))
+    response = _post_inline(v2_client, definition)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert any(
+        edge["kind"] == "control"
+        and edge["source"] == "$steps.child/gate"
+        and edge["target"] == "$steps.child/invert"
+        for edge in body["edges"]
+    )
+    assert "storage_write" in body["report"]["operations"]["items"]
+    assert "local_storage_access_disabled" in {
+        r["code"] for r in body["report"]["restrictions"]["items"]
+    }
+    assert body["summary"]["models"]["items"] == []
+    registry_call.assert_not_called()

@@ -4,6 +4,22 @@ This is the canonical changelog for the `streamvision` package.
 
 ## Unreleased
 
+- Expose per-frame V2 image and video metadata alongside images on individual
+  and grouped video sources, retaining camera indices and available clocks.
+
+- Declare the observation clock of V2 video sources so alignment can reject
+  unsupported timestamp requirements during compilation.
+
+- Support opt-in V2 live stream recovery with capped exponential backoff,
+  per-camera lifecycle events and connection generations. Finite files still
+  end at EOF. Use the matching Workflows package with SourceLifecycle support.
+
+- Defer V2 tensor conversion until frame selection, bound preview buffering and pair watchdog timings by frame.
+
+- Let a pipeline host run active Workflows V2 sessions through the existing
+  stream manager and serialize buffered results on consumption. Video sources
+  accept optional host controls for camera creation and frame pacing.
+
 ## `0.2.4`
 
 ### Changed
@@ -183,6 +199,10 @@ This is the canonical changelog for the `streamvision` package.
 ## `0.1.0`
 
 ### Added
+
+- The optional `streamvision.workflows_v2` module exposes `WORKFLOWS_V2_CATALOGUE` and `create_catalogue()` for explicit discovery through `Catalogue.from_modules`. Ordinary streamvision imports and legacy pipeline selection are unchanged.
+
+- `VideoSource.release_error` exposes the latest credential-redacted producer cleanup failure, retaining it across successful releases and restarts without changing existing status events or exception behavior.
 
 - Camera, stream and stream-manager runtime moved here from `inference.core.interfaces`.
 - `python -m streamvision --host-factory ...` launches the stream manager standalone (needs the `webrtc` extra).

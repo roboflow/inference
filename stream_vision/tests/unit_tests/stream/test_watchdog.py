@@ -402,3 +402,33 @@ def test_importing_watchdog_does_not_import_aiortc_in_a_fresh_interpreter() -> N
     )
     assert result.returncode == 0, f"stdout={result.stdout!r} stderr={result.stderr!r}"
     assert result.stdout.strip() == "ok"
+
+
+def test_latency_monitor_matches_ready_frame_after_newer_start():
+    from streamvision.stream.watchdog import LatencyMonitor
+
+    monitor = LatencyMonitor(source_id=1)
+    first = datetime.now() - timedelta(seconds=5)
+    monitor.register_inference_start(first, frame_id=1)
+    monitor.register_inference_start(datetime.now(), frame_id=2)
+    monitor.register_prediction_ready(first, frame_id=1)
+    report = monitor.summarise_reports()
+    assert report.inference_latency is not None
+    assert report.frame_decoding_latency >= 5
+
+
+def test_preview_queue_coalesces_stalled_producer_and_discards_oldest():
+    import asyncio
+
+    from streamvision.stream.support.async_queue import Queue
+
+    async def verify():
+        queue = Queue(maxsize=1)
+        await queue.async_put(0)
+        for index in range(1, 101):
+            queue.sync_put_latest(index)
+        await asyncio.sleep(0)
+        assert await queue.async_get(timeout=1) == 100
+        assert await queue.async_empty()
+
+    asyncio.run(verify())

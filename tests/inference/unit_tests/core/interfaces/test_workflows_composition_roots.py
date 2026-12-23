@@ -17,6 +17,7 @@ and nothing else. What the pipeline's request does is proven at runtime in
 """
 
 import ast
+import subprocess
 from pathlib import Path
 
 # tests/inference/unit_tests/core/interfaces/<file> -> parents[5] is the repo root
@@ -43,6 +44,14 @@ EXPECTED_ROOTS = {
 
 def _python_files(roots=SEARCH_ROOTS):
     for root in roots:
+        if root == "development" and (REPO_ROOT / ".git").exists():
+            tracked = subprocess.check_output(
+                ["git", "ls-files", "-z", "--", "development/*.py"], cwd=REPO_ROOT
+            )
+            for name in tracked.decode().split("\0"):
+                if name and (REPO_ROOT / name).is_file():
+                    yield REPO_ROOT / name
+            continue
         for path in sorted((REPO_ROOT / root).rglob("*.py")):
             yield path
 

@@ -1,3 +1,4 @@
+import logging
 import sys
 
 import pytest
@@ -49,3 +50,12 @@ def _usage_reporting_off(monkeypatch):
 @pytest.fixture(autouse=True)
 def _pingback_off(monkeypatch):
     monkeypatch.setattr("inference_server.pingback.start_sender", lambda: None)
+
+
+@pytest.fixture
+def caplog(caplog, monkeypatch):
+    """Capture application records when server logging bypasses the root logger."""
+    logger = logging.getLogger("inference_server")
+    if not logger.propagate:
+        monkeypatch.setattr(logger, "handlers", [*logger.handlers, caplog.handler])
+    return caplog

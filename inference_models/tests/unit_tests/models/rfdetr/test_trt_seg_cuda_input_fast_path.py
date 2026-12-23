@@ -19,7 +19,10 @@ from inference_models.models.common.roboflow.model_packages import (
     ResizeMode,
     TrainingInputSize,
 )
-from inference_models.models.optimization.errors import RecoverableStageExecutionError
+from inference_models.models.rfdetr.optimization.contracts import PreprocessRequest
+from inference_models.models.rfdetr.optimization.segmentation_preprocessing import (
+    _SegmentationUniversalPreprocessor,
+)
 from inference_models.models.rfdetr import triton_universal_preprocess_runtime
 from inference_models.models.rfdetr.triton_preprocess import TRITON_AVAILABLE
 
@@ -96,6 +99,7 @@ def _build_model(
     )
     if not torch.cuda.is_available():
         monkeypatch.setattr(torch.cuda, "Stream", lambda device: None)
+        monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device: (8, 0))
     return seg_module.RFDetrForInstanceSegmentationTRT(
         engine=None,
         input_name="input",
@@ -107,7 +111,7 @@ def _build_model(
             network_input=network_input or _network_input(),
         ),
         trt_config=None,
-        device=torch.device("cuda"),
+        device=torch.device("cuda:0"),
         cuda_context=None,
         execution_context=None,
         trt_cuda_graph_cache=None,
@@ -128,12 +132,6 @@ def _cuda_input(image: np.ndarray, layout: str) -> torch.Tensor:
     return hwc.permute(2, 0, 1).contiguous()
 
 
-def _spy_reference(seg_module, monkeypatch: pytest.MonkeyPatch) -> Mock:
-    spy = Mock(wraps=seg_module.pre_process_network_input)
-    monkeypatch.setattr(seg_module, "pre_process_network_input", spy)
-    return spy
-
-
 @pytest.mark.gpu_only
 @pytest.mark.trt_extras
 @_requires_cuda_and_triton
@@ -148,7 +146,6 @@ def test_cuda_tensor_fast_path_matches_numpy_fast_path(
     as_list: bool,
 ) -> None:
     model = _build_model(seg_module, monkeypatch)
-    reference_spy = _spy_reference(seg_module, monkeypatch)
     image = _image(seed=3)
     expected, expected_meta = model.pre_process(
         [image] if as_list else image, input_color_format=color_format
@@ -164,7 +161,7 @@ def test_cuda_tensor_fast_path_matches_numpy_fast_path(
 
     assert torch.equal(actual, expected)
     assert actual_meta == expected_meta
-    assert reference_spy.call_count == 0
+    assert model.last_preprocessor_selection["effective_id"] == "triton-universal-v1"
 
 
 @pytest.mark.gpu_only
@@ -209,7 +206,7 @@ def test_fast_path_output_does_not_reuse_block_freed_by_pending_caller_work(
     torch.cuda.synchronize()
     expected = expected.clone()
     caller = torch.cuda.Stream()
-    execute = model._fast_preprocess_runtime._preprocess_validated
+    execute = model._preprocessor._runtime._preprocess_validated
 
     def execute_after_pending_caller_work(**kwargs):
         with torch.cuda.stream(caller):
@@ -220,7 +217,7 @@ def test_fast_path_output_does_not_reuse_block_freed_by_pending_caller_work(
         return execute(**kwargs)
 
     monkeypatch.setattr(
-        model._fast_preprocess_runtime,
+        model._preprocessor._runtime,
         "_preprocess_validated",
         execute_after_pending_caller_work,
     )
@@ -242,7 +239,6 @@ def test_four_concurrent_callers_keep_independent_outputs(
     input_kind: str,
 ) -> None:
     model = _build_model(seg_module, monkeypatch)
-    reference_spy = _spy_reference(seg_module, monkeypatch)
     images = [_image(seed=10 + index) for index in range(4)]
     if input_kind == "cuda":
         images = [_cuda_input(image, "chw_view") for image in images]
@@ -276,7 +272,7 @@ def test_four_concurrent_callers_keep_independent_outputs(
     assert errors == []
     for output, expected_output in zip(outputs, expected):
         assert torch.equal(output, expected_output)
-    assert reference_spy.call_count == 0
+    assert model.last_preprocessor_selection["effective_id"] == "triton-universal-v1"
 
 
 @pytest.mark.gpu_only
@@ -289,7 +285,15 @@ def test_forward_waits_on_readiness_of_its_own_tensor(
     method: str,
 ) -> None:
     model = _build_model(seg_module, monkeypatch)
-    model._inference_stream = Mock()
+    waited = []
+    original_wait = torch.cuda.Stream.wait_event
+
+    def track_wait(stream, event):
+        if stream == model._inference_stream:
+            waited.append(event)
+        return original_wait(stream, event)
+
+    monkeypatch.setattr(torch.cuda.Stream, "wait_event", track_wait)
     model._trt_cuda_graph_cache = object() if method == "forward_async" else None
     monkeypatch.setattr(
         seg_module, "use_cuda_context", lambda context: contextlib.nullcontext()
@@ -299,10 +303,15 @@ def test_forward_waits_on_readiness_of_its_own_tensor(
         "infer_from_trt_engine",
         lambda **kwargs: (kwargs["pre_processed_images"],) * 3,
     )
-    tensor_a, meta_a = model.pre_process(_image(seed=20), input_color_format="rgb")
-    tensor_b, _ = model.pre_process(_image(seed=21), input_color_format="rgb")
-    event_a = tensor_a._trt_ready_event
-    event_b = tensor_b._trt_ready_event
+    record = Mock(wraps=model._preprocess_readiness.record)
+    monkeypatch.setattr(model._preprocess_readiness, "record", record)
+    tensor_a, meta_a = model.pre_process(
+        _image(seed=20), input_color_format="rgb", independent_stage_execution=False
+    )
+    model.pre_process(
+        _image(seed=21), input_color_format="rgb", independent_stage_execution=False
+    )
+    event_a, event_b = [call.kwargs["ready_event"] for call in record.call_args_list]
     assert event_a is not event_b
 
     if method == "forward":
@@ -310,88 +319,71 @@ def test_forward_waits_on_readiness_of_its_own_tensor(
     else:
         model.forward_async(tensor_a, meta_a)
 
-    waited = [call.args[0] for call in model._inference_stream.wait_event.mock_calls]
     assert waited == [event_a]
     torch.cuda.synchronize()
 
 
-def _call_fast(model, images, input_color_format="rgb", image_size=None):
-    return model._try_fast_pre_process(
-        images=images,
-        input_color_format=input_color_format,
-        image_size=image_size,
-        stream=None,
-    )
-
-
 def test_fast_path_disabled_uses_reference_path_without_warning(
-    seg_module,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    model = _build_model(seg_module, monkeypatch, fast_enabled=False)
-
+    seg_module, monkeypatch
+):
     with warnings.catch_warnings(record=True) as recorded:
         warnings.simplefilter("always")
-        assert _call_fast(model, np.zeros((8, 8, 3), dtype=np.uint8)) is None
-    assert recorded == []
+        model = _build_model(seg_module, monkeypatch, fast_enabled=False)
+    assert model.preprocessor_implementation_id == "base"
+    assert not [item for item in recorded if item.category is RuntimeWarning]
 
 
 @pytest.mark.parametrize(
-    ("kwargs", "reason"),
+    ("images", "color", "size", "reason"),
     [
-        ({"images": torch.zeros((3, 8, 8), dtype=torch.uint8)}, "CUDA device"),
+        (torch.zeros((3, 0, 8), dtype=torch.uint8), "rgb", None, "empty"),
         (
-            {"images": torch.zeros((3, 8, 8), dtype=torch.uint8, device="meta")},
-            "CUDA device",
+            torch.empty((3, 8, 8), dtype=torch.uint8, device="meta"),
+            "rgb",
+            None,
+            "device",
         ),
-        ({"images": torch.zeros((3, 8, 8), dtype=torch.float32)}, "uint8"),
-        ({"images": torch.zeros((4, 8, 8), dtype=torch.uint8)}, "3 channels"),
-        ({"images": torch.zeros((3, 0, 8), dtype=torch.uint8)}, "empty"),
-        ({"images": np.zeros((8, 8, 3), dtype=np.float32)}, "uint8"),
-        ({"images": np.zeros((8, 8, 1), dtype=np.uint8)}, "3 channels"),
-        ({"images": [np.zeros((8, 8, 3), dtype=np.uint8)] * 2}, "batch size 1"),
-        (
-            {"images": np.zeros((8, 8, 3), dtype=np.uint8), "image_size": (32, 32)},
-            "image_size",
-        ),
-        (
-            {"images": np.zeros((8, 8, 3), dtype=np.uint8), "input_color_format": None},
-            "implicit color order",
-        ),
+        (torch.zeros((3, 8, 8), dtype=torch.float32), "rgb", None, "dtype/device"),
+        (torch.zeros((4, 8, 8), dtype=torch.uint8), "rgb", None, "three channels"),
+        (np.zeros((8, 8, 1), dtype=np.uint8), "rgb", None, "three channels"),
+        (_image(0), "rgb", (32, 32), "image_size"),
+        (_image(0), None, None, "implicit color order"),
     ],
 )
 def test_unsupported_requests_use_reference_path(
-    seg_module,
-    monkeypatch: pytest.MonkeyPatch,
-    kwargs,
-    reason: str,
-) -> None:
-    model = _build_model(
-        seg_module, monkeypatch, network_input=_network_input(ColorMode.BGR)
-    )
-    executor = Mock()
-    monkeypatch.setattr(
-        model._fast_preprocess_runtime, "_preprocess_validated", executor
-    )
-
-    with pytest.warns(RuntimeWarning, match=reason):
-        assert _call_fast(model, **kwargs) is None
-    executor.assert_not_called()
-
-
-def test_recognized_triton_jit_failure_falls_back_to_reference_path(
-    seg_module,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+    monkeypatch, images, color, size, reason
+):
     monkeypatch.setattr(triton_universal_preprocess_runtime, "TRITON_AVAILABLE", True)
-    model = _build_model(seg_module, monkeypatch)
-    executor = Mock(
-        side_effect=RecoverableStageExecutionError("Failed to find C compiler")
+    stage = _SegmentationUniversalPreprocessor(device=torch.device("cuda:0"))
+    request = PreprocessRequest(
+        images=images,
+        input_color_format=color,
+        image_pre_processing=ImagePreProcessing(),
+        network_input=_network_input(ColorMode.BGR),
+        pre_processing_overrides=None,
+        image_size_wh=size,
     )
-    monkeypatch.setattr(
-        model._fast_preprocess_runtime, "_preprocess_validated", executor
+    result = stage.check_request_compatibility(
+        request=request, context=SimpleNamespace(device="cuda:0")
     )
+    assert not result.supported and reason in result.reason
 
-    with pytest.warns(RuntimeWarning, match="Failed to find C compiler"):
-        assert _call_fast(model, np.zeros((8, 8, 3), dtype=np.uint8)) is None
+
+@pytest.mark.gpu_only
+@pytest.mark.trt_extras
+@_requires_cuda_and_triton
+def test_recognized_triton_jit_failure_falls_back_to_reference_path(
+    seg_module, monkeypatch
+):
+    model = _build_model(seg_module, monkeypatch)
+    executor = Mock(side_effect=RuntimeError("Failed to find C compiler"))
+    monkeypatch.setattr(
+        triton_universal_preprocess_runtime,
+        "triton_preprocess_rfdetr_stretch_two_pass_preallocated",
+        executor,
+    )
+    model.pre_process(_image(0), input_color_format="rgb")
     executor.assert_called_once()
+    selection = model.last_preprocessor_selection
+    assert selection["effective_id"] != "triton-universal-v1"
+    assert "Failed to find C compiler" in selection["fallback_reason"]
