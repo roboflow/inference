@@ -18,6 +18,7 @@ for contributor and maintainer responsibilities.
 
 ### Added
 
+- Data Aggregator v1 can now report cumulative counts and numeric statistics per video on every frame with `interval_unit="cumulative"` and `video_reference_image`. Distinct values, distinct counts and value frequencies remain interval-only.
 - Add Claude Opus 5.6 and Sonnet 5.6 to `roboflow_core/anthropic_claude@v6` for all existing tasks and instance segmentation with disconnected regions and holes.
 - `roboflow_core/decision_model@v1` answers a yes/no, multiple-choice or scoring question with GPT-6 Luna or Gemini Decision 2. A threshold turns the probability of yes into a boolean for Continue If and Expression. Gemini Decision 2 can also evaluate the preceding video from a Video Clip Recorder anchor.
 

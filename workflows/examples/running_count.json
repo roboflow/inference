@@ -1,0 +1,28 @@
+{
+  "version": "1.3.0",
+  "inputs": [
+    {"type": "WorkflowImage", "name": "image"},
+    {"type": "WorkflowBatchInput", "name": "events"}
+  ],
+  "steps": [
+    {
+      "type": "roboflow_core/data_aggregator@v1",
+      "name": "totals",
+      "interval_unit": "cumulative",
+      "video_reference_image": "$inputs.image",
+      "data": {"events": "$inputs.events"},
+      "aggregation_mode": {"events": ["count"]}
+    },
+    {
+      "type": "roboflow_core/text_display@v1",
+      "name": "display",
+      "image": "$inputs.image",
+      "text": "Events: {{ $parameters.total }}",
+      "text_parameters": {"total": "$steps.totals.events_count"}
+    }
+  ],
+  "outputs": [
+    {"type": "JsonField", "name": "total", "selector": "$steps.totals.events_count"},
+    {"type": "JsonField", "name": "display", "selector": "$steps.display.image"}
+  ]
+}
