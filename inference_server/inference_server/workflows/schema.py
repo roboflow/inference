@@ -3,7 +3,9 @@
 from roboflow_workflows.v2.engine.compilation import definition
 from roboflow_workflows.v2.engine.operators.contract import INPUT_MAP_ROLES
 from roboflow_workflows.v2.engine.reactions.plan import (
+    DEFAULT_HANDLER_INPUT_OWNERSHIP,
     HANDLER_ERROR_POLICIES,
+    HANDLER_INPUT_OWNERSHIPS,
     OVERFLOW_POLICIES,
     SYSTEM_EVENTS,
 )
@@ -151,14 +153,21 @@ def _reactions(segment):
             "overflow": {"enum": list(OVERFLOW_POLICIES)},
         }
     )
-    on_error = {"enum": list(HANDLER_ERROR_POLICIES)}
+
+    def execution_fields(mode):
+        return {
+            "mode": {"const": mode},
+            "on_error": {"enum": list(HANDLER_ERROR_POLICIES)},
+            "input_ownership": {
+                "enum": list(HANDLER_INPUT_OWNERSHIPS),
+                "default": DEFAULT_HANDLER_INPUT_OWNERSHIP[mode],
+            },
+        }
+
     execution = {
         "oneOf": [
-            _object({"mode": {"const": "sync"}, "on_error": on_error}),
-            _object(
-                {"mode": {"const": "async"}, "queue": queue, "on_error": on_error},
-                "mode",
-            ),
+            _object(execution_fields("sync")),
+            _object({**execution_fields("async"), "queue": queue}, "mode"),
         ]
     }
     names = {"anyOf": [name, _array(name, minItems=1, uniqueItems=True)]}
@@ -212,6 +221,17 @@ def _reactions(segment):
                     "scope": {"enum": list(definition.MACHINE_SCOPES)},
                     "states": names,
                     "initial_state": name,
+                    "on_state_loss": {
+                        "default": "fail",
+                        "oneOf": [
+                            {"enum": ["fail", "reinitialize"]},
+                            _object(
+                                {"action": {"const": "recover"}, "state": name},
+                                "action",
+                                "state",
+                            ),
+                        ],
+                    },
                     "transitions": _array(transition),
                     "description": {"type": "string"},
                 },

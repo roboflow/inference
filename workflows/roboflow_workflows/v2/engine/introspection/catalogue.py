@@ -17,7 +17,9 @@ from roboflow_workflows.v2.engine.declaration import (
     BlockSpec,
 )
 from roboflow_workflows.v2.engine.reactions.plan import (
+    DEFAULT_HANDLER_INPUT_OWNERSHIP,
     HANDLER_ERROR_POLICIES,
+    HANDLER_INPUT_OWNERSHIPS,
     SYSTEM_EVENTS,
 )
 from roboflow_workflows.v2.engine.recovery import ERROR_POLICIES, RECOVERY_MODES, Policy
@@ -134,6 +136,10 @@ def describe_catalogue(catalogue: Catalogue) -> Dict[str, Any]:
                 "recovery_mode": {"enum": list(RECOVERY_MODES), "inherits": "workflow"},
             },
             "handler": {
+                "input_ownership": {
+                    "enum": list(HANDLER_INPUT_OWNERSHIPS),
+                    "when_omitted": dict(DEFAULT_HANDLER_INPUT_OWNERSHIP),
+                },
                 "on_error": {
                     "enum": list(HANDLER_ERROR_POLICIES),
                     "when_omitted": {"sync": "propagate", "async": "continue"},

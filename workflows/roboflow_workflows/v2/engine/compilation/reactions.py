@@ -36,6 +36,9 @@ from roboflow_workflows.v2.engine.compilation.composition import (
     ComposedHandler,
     Scope,
 )
+from roboflow_workflows.v2.engine.compilation.handler_ownership import (
+    check_shared_mutations,
+)
 from roboflow_workflows.v2.engine.compilation.machines import (
     EventResolver,
     plan_machines,
@@ -241,11 +244,14 @@ def _plan_handler(
             mode=declaration.mode,
             queue=declaration.queue,
             on_error=declaration.on_error,
+            input_ownership=declaration.input_ownership,
         )
     except ContractError as error:
         raise as_compile_error(
             error, where=declaration.location, step_path=path
         ) from error
+
+    check_shared_mutations(handler)
 
     return handler
 

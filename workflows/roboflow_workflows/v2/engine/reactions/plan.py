@@ -39,6 +39,7 @@ from typing import (
     Optional,
     Tuple,
     Type,
+    get_args,
 )
 
 from roboflow_workflows.v2.data.kinds import kinds_compatible
@@ -63,12 +64,17 @@ if TYPE_CHECKING:
     from roboflow_workflows.v2.engine.plan import CompiledWorkflow
 
 HandlerMode = Literal["sync", "async"]
+HandlerInputOwnership = Literal["borrowed", "shared", "private"]
 OverflowPolicy = Literal["leaky", "synchronous"]
 OriginKind = Literal["step", "signal", "system", "machine"]
 MachineScope = Literal["source", "global"]
 FieldSource = Literal["event", "transition", "literal"]
 
 HANDLER_ERROR_POLICIES = ("fail", "continue")
+HANDLER_INPUT_OWNERSHIPS = get_args(HandlerInputOwnership)
+DEFAULT_HANDLER_INPUT_OWNERSHIP: Mapping[str, HandlerInputOwnership] = MappingProxyType(
+    {"sync": "borrowed", "async": "shared"}
+)
 HANDLER_MODES: Tuple[str, ...] = ("sync", "async")
 OVERFLOW_POLICIES: Tuple[str, ...] = ("leaky", "synchronous")
 ORIGIN_KINDS: Tuple[str, ...] = ("step", "signal", "system", "machine")
@@ -296,6 +302,8 @@ class PlannedHandler:
             ``queue``.
         queue: Queue policy; required for async handlers, ``None`` for sync.
         on_error: Explicit failure policy, or ``None`` for mode defaults.
+        input_ownership: How this handler receives event inputs. Omission selects
+            ``borrowed`` for sync and ``shared`` for async.
 
     Raises:
         ContractError: On an empty path, an active or reacting handler plan, an
@@ -313,6 +321,7 @@ class PlannedHandler:
     mode: HandlerMode = "sync"
     queue: Optional[QueuePolicy] = None
     on_error: Optional[Literal["fail", "continue"]] = None
+    input_ownership: Optional[HandlerInputOwnership] = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "path", tuple(self.path))
@@ -332,6 +341,14 @@ class PlannedHandler:
         if self.mode not in HANDLER_MODES:
             raise ContractError(
                 f"{where} mode must be one of {list(HANDLER_MODES)}, got {self.mode!r}"
+            )
+        if self.input_ownership is None:
+            object.__setattr__(
+                self, "input_ownership", DEFAULT_HANDLER_INPUT_OWNERSHIP[self.mode]
+            )
+        elif self.input_ownership not in HANDLER_INPUT_OWNERSHIPS:
+            raise ContractError(
+                f"{where} input_ownership must be one of {list(HANDLER_INPUT_OWNERSHIPS)}"
             )
         if self.mode == "async" and not isinstance(self.queue, QueuePolicy):
             raise ContractError(f"{where} is async and needs a QueuePolicy")
@@ -379,6 +396,7 @@ class PlannedHandler:
         description = {
             "on": self.origin.selector,
             "mode": self.mode,
+            "input_ownership": self.input_ownership,
             **({"on_error": self.on_error} if self.on_error is not None else {}),
             "queue": self.queue.describe() if self.queue is not None else None,
             "bindings": {

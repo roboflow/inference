@@ -187,9 +187,55 @@ and invalid asynchronous callback returns remain terminal.
 ```
 
 The example keeps the newest four waiting events. With `"synchronous"`
-overflow the publisher waits and runs the overflow event. Each async handler
-snapshots its own payload. Queue depth counts waiting events, excluding the
+overflow the publisher waits and runs the overflow event. Queue depth counts waiting events, excluding the
 running payload and blocked publishers. Bind only the fields you need.
+
+### Choose handler input ownership
+
+Set `execution.input_ownership` on each handler. All three values work
+with either execution mode. Running an overflowing async handler on the
+publisher thread preserves its async ownership settings.
+
+| Value | Default for | Behavior |
+|---|---|---|
+| `borrowed` | `sync` | Pass references to the original bound values. |
+| `shared` | `async` | Share a read-only snapshot of overlapping values within one emission. |
+| `private` | | Give the handler an independent snapshot of its bound values. |
+
+Use the following execution settings for an async handler that annotates
+frames in place or otherwise requires independent mutable inputs.
+
+```json
+{
+  "execution": {
+    "mode": "async",
+    "input_ownership": "private",
+    "queue": {"max_depth": 4, "overflow": "leaky"}
+  }
+}
+```
+
+The engine resolves demanded fields and prepares all shared and private
+snapshots before dispatching any transition or handler. A shared consumer
+only receives its bound fields. Shared consumers of the same object reuse
+the copy even when the object occurs inside different containers. Opaque
+copy hooks control how they copy their own internals.
+
+**Treat shared inputs as read-only.** The compiler rejects declared
+mutations it can trace directly to a shared binding. Undeclared writes
+or mutations through aliases may still affect other consumers. Select
+`private` to preserve the previous async isolation behavior.
+
+Use async `borrowed` only if you can keep the underlying data stable until
+all handlers finish. An emitter reusing a frame buffer could change what
+a queued handler sees. A small borrowed crop can retain an entire frame.
+Borrowing bypasses snapshot hooks and supports values without a copy hook.
+
+In `run.reaction_counters`, `snapshots` counts shared and private deliveries.
+The first handler in declaration order that needs a shared copy gets its
+`snapshot_bytes` and `snapshot_unknown_sizes` charges. These counters
+measure copying, not total memory retained. Borrowed deliveries add no
+snapshot charges.
 For example, passing a zone ID avoids retaining a frame per event.
 
 Handler scheduling and error handling are independent. Set

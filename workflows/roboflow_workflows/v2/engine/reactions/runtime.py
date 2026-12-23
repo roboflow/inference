@@ -187,9 +187,10 @@ class HandlerCounters:
     handler output groups). An emitter cancelled while it waits adds no
     ``inline`` run and no time; its event is ``discarded``.
 
-    Async payload copies: ``snapshots`` taken, ``snapshot_bytes`` copied into
-    arrays/tensors/byte arrays, and ``snapshot_unknown_sizes`` copies whose
-    size is unknown (not in the bytes).
+    ``snapshots`` counts shared or private deliveries. ``snapshot_bytes``
+    counts bytes copied into arrays, tensors and byte arrays. Copies with
+    unknown size contribute to ``snapshot_unknown_sizes``. Shared copies are
+    charged to the first binding handler in declaration order.
     """
 
     emitted: int = 0
@@ -290,7 +291,18 @@ class _Handler:
 
     # Synchronous ----------------------------------------------------------
 
-    def run_sync(self, cause: EventCause, fields: Mapping[str, Any]) -> None:
+    def _count_snapshot(self, snapshot: Snapshot) -> None:
+        self.counters.snapshots += 1
+        self.counters.snapshot_bytes += snapshot.known_bytes
+        self.counters.snapshot_unknown_sizes += snapshot.unknown_sizes
+
+    def run_sync(
+        self,
+        cause: EventCause,
+        fields: Mapping[str, Any],
+        *,
+        snapshot: Optional[Snapshot] = None,
+    ) -> None:
         if self.owner == threading.get_ident():
             raise ReactionCycleError(
                 "the handler is already running on this thread; an event chain "
@@ -304,6 +316,8 @@ class _Handler:
         started = time.perf_counter()
         with self.condition:
             self.counters.emitted += 1
+            if snapshot is not None:
+                self._count_snapshot(snapshot)
         with self.lock:
             self.owner = threading.get_ident()
             with self.condition:
@@ -391,9 +405,8 @@ class _Handler:
                     )
 
                 self.counters.emitted += 1
-                self.counters.snapshots += 1
-                self.counters.snapshot_bytes += snapshot.known_bytes
-                self.counters.snapshot_unknown_sizes += snapshot.unknown_sizes
+                if self.handler.input_ownership != "borrowed":
+                    self._count_snapshot(snapshot)
                 if self.counters.pending < policy.max_depth:
                     self._queue(_Entry(cause, fields, inline=False))
                     return
@@ -873,7 +886,7 @@ class ReactionRuntime:
             handlers: Subscribed handlers.
             cause: The emitted event.
             fields: Ready demanded field values (handlers and transitions).
-            snapshots: Owned field snapshot per async handler path.
+            snapshots: Prepared fields for shared and private handlers.
 
         Raises:
             EventEmissionError: After the seal (late ingress).
@@ -890,15 +903,23 @@ class ReactionRuntime:
             self._machines.on_event(cause.origin, cause, fields)
         for handler in handlers:
             state = self._handlers[handler.path]
+            snapshot = (
+                None if handler.input_ownership == "borrowed" else snapshots[handler.path]
+            )
+            selected = (
+                snapshot.fields
+                if snapshot is not None
+                else {name: fields[name] for name in handler.bound_fields}
+            )
             if handler.mode == "async":
-                state.admit(cause, snapshots[handler.path])
+                state.admit(
+                    cause, snapshot if snapshot is not None else Snapshot(selected)
+                )
                 continue
             if self._state in (_CLOSED, _CANCELLED):
                 _reject(self._state, cause=cause, selector=state.selector)
             try:
-                state.run_sync(
-                    cause, {name: fields[name] for name in handler.bound_fields}
-                )
+                state.run_sync(cause, selected, snapshot=snapshot)
             finally:
                 self._flush_machine_lifecycle(cause)
 

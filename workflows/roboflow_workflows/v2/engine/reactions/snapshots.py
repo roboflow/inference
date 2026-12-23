@@ -1,8 +1,8 @@
-"""Owned snapshots of event fields handed to asynchronous handlers.
+"""Owned snapshots of event fields handed to shared and private handlers.
 
 An asynchronous handler reads its fields later, on another thread, while the
 emitting block and downstream steps keep using theirs. ``snapshot_fields``
-gives the handler values nobody else can change::
+isolates those fields from subsequent producer mutations::
 
     value                         snapshot
     ----------------------------  ----------------------------------------------
@@ -35,8 +35,9 @@ Work on another stream must be synchronized, or returned as a ``Future``
 that resolves when complete, before ``emit``; the engine does not probe
 side streams. Futures are resolved before snapshotting.
 
-Synchronous handlers never get snapshots: they run before ``emit`` returns,
-with ordinary aliasing rules.
+Shared consumers of an emission reuse copies and must treat them as read-only.
+Private consumers have separate copies. Borrowed consumers keep the original
+references and are responsible for any mutation and backing-storage lifetime.
 """
 
 import dataclasses
@@ -47,7 +48,16 @@ from dataclasses import dataclass
 from decimal import Decimal
 from fractions import Fraction
 from types import MappingProxyType
-from typing import Any, Callable, Dict, Mapping, Optional
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Dict,
+    Iterable,
+    Mapping,
+    Optional,
+    Sequence,
+)
 
 from roboflow_workflows.v2.data.batch import (
     Axis,
@@ -60,6 +70,9 @@ from roboflow_workflows.v2.data.batch import (
     Timestamp,
 )
 from roboflow_workflows.v2.engine.errors import EventEmissionError
+
+if TYPE_CHECKING:
+    from roboflow_workflows.v2.engine.reactions.plan import PlannedHandler
 
 __all__ = ["SNAPSHOT_HOOK", "Snapshot", "register_snapshot", "snapshot_fields"]
 
@@ -118,7 +131,7 @@ def register_snapshot(payload_type: type, snapshot: Callable[[Any], Any]) -> Non
 
 @dataclass(frozen=True)
 class Snapshot:
-    """Owned field values of one event for one asynchronous handler.
+    """Selected field values and incremental copy costs for one handler.
 
     Args:
         fields: Field name to snapshotted value.
@@ -141,6 +154,39 @@ class _Copies:
         self.unknown_sizes = 0
 
 
+def prepare_snapshots(
+    handlers: Sequence["PlannedHandler"], fields: Mapping[str, Any], *, where: str
+) -> Dict[Any, Snapshot]:
+    """Prepare owned deliveries before any handler or transition can mutate fields.
+
+    Args:
+        handlers: Subscribers in declaration order.
+        fields: Ready fields of this emission.
+        where: Origin for snapshot errors.
+
+    Returns:
+        Snapshot by non-borrowing handler path. Each dictionary contains only
+        bound fields. Shared snapshots reuse one identity memo per emission.
+        Only the first consumer of an object is charged for its copy.
+    """
+    shared = None
+    snapshots = {}
+    for handler in handlers:
+        if handler.input_ownership == "borrowed":
+            continue
+        if handler.input_ownership == "shared":
+            if shared is None:
+                shared = _Copies()
+            copies = shared
+        else:
+            copies = _Copies()
+        snapshots[handler.path] = _select(
+            fields, names=handler.bound_fields, copies=copies, where=where
+        )
+
+    return snapshots
+
+
 def snapshot_fields(fields: Mapping[str, Any], *, where: str) -> Snapshot:
     """Return owned copies of event field values for an asynchronous handler.
 
@@ -154,15 +200,23 @@ def snapshot_fields(fields: Mapping[str, Any], *, where: str) -> Snapshot:
     Raises:
         EventEmissionError: When a value has no supported snapshot.
     """
-    copies = _Copies()
+    snapshot = _select(fields, names=fields, copies=_Copies(), where=where)
+
+    return snapshot
+
+
+def _select(
+    fields: Mapping[str, Any], *, names: Iterable[str], copies: _Copies, where: str
+) -> Snapshot:
+    before_bytes, before_unknown = copies.known_bytes, copies.unknown_sizes
     snapshotted = {
-        name: _snapshot(value, copies=copies, where=f"{where} field '{name}'")
-        for name, value in fields.items()
+        name: _snapshot(fields[name], copies=copies, where=f"{where} field '{name}'")
+        for name in names
     }
     snapshot = Snapshot(
         fields=snapshotted,
-        known_bytes=copies.known_bytes,
-        unknown_sizes=copies.unknown_sizes,
+        known_bytes=copies.known_bytes - before_bytes,
+        unknown_sizes=copies.unknown_sizes - before_unknown,
     )
 
     return snapshot
@@ -235,10 +289,10 @@ def _copy(value: Any, *, copies: "_Copies", where: str) -> Any:
 
     raise EventEmissionError(
         f"{where}: {type(value).__module__}.{type(value).__qualname__} has no "
-        "supported ownership snapshot, so an asynchronous handler cannot "
+        "supported ownership snapshot, so a shared or private handler cannot "
         f"receive it safely. Define {SNAPSHOT_HOOK}(self) on the class, call "
         "reactions.snapshots.register_snapshot, bind a different field, or "
-        "use a synchronous handler"
+        "explicitly borrow stable inputs"
     )
 
 
@@ -252,7 +306,7 @@ def _array(value: Any, *, numpy: Any, copies: "_Copies", where: str) -> Any:
             f"{where}: a structured array with object fields has no supported "
             f"ownership snapshot; define {SNAPSHOT_HOOK}(self) on a wrapper "
             "class, call reactions.snapshots.register_snapshot, or use a "
-            "synchronous handler"
+            "handler with borrowed inputs"
         )
 
     copied = numpy.empty(value.shape, dtype=value.dtype)

@@ -333,6 +333,8 @@ def test_state_defaults_describe_and_emptiness() -> None:
 def test_planned_handler_exposes_identity_bindings_and_inputs() -> None:
     handler = _handler(path=("child", "notify"), constants={})
 
+    assert handler.input_ownership == "borrowed"
+    assert _handler(mode="async", queue=QueuePolicy()).input_ownership == "shared"
     assert handler.name == "notify"
     assert handler.scope == ("child",)
     assert handler.bound_fields == frozenset({"zone_id"})
@@ -348,6 +350,7 @@ def test_planned_handler_exposes_identity_bindings_and_inputs() -> None:
         ({"queue": QueuePolicy()}, "must not declare a queue"),
         ({"mode": "later"}, "mode must be one of"),
         ({"on_error": "retry"}, "on_error must be one of"),
+        ({"input_ownership": "clone"}, "input_ownership must be one of"),
         ({"bindings": {"other": "zone_id"}}, "not an input"),
         ({"bindings": {}}, "leaves required input 'zone' unbound"),
         ({"bindings": {"zone": "missing"}}, "declares fields"),

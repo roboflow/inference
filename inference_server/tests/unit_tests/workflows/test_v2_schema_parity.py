@@ -126,7 +126,9 @@ def test_schema_matches_public_parser_fields():
     inputs = defs["Input"]["oneOf"]
     controls = root["controls"]["additionalProperties"]["oneOf"]
     handler = root["handlers"]["items"]
-    asynchronous = handler["properties"]["execution"]["oneOf"][1]
+    synchronous, asynchronous = handler["properties"]["execution"]["oneOf"]
+    assert synchronous["properties"]["input_ownership"]["default"] == "borrowed"
+    assert asynchronous["properties"]["input_ownership"]["default"] == "shared"
     shapes = {
         "definition": schema,
         "explicit_input": inputs[0],
@@ -225,6 +227,10 @@ def test_recovery_settings_are_discoverable_and_step_settings_inherit():
     assert policies["workflow"]["recovery_mode"]["default"] == "best_effort"
     assert policies["step"]["on_error"]["inherits"] == "workflow"
     assert policies["handler"]["on_error"]["when_omitted"]["sync"] == "propagate"
+    assert policies["handler"]["input_ownership"] == {
+        "enum": ["borrowed", "shared", "private"],
+        "when_omitted": {"sync": "borrowed", "async": "shared"},
+    }
     assert catalogue["system_events"]["handler_failed"]["fields"]["handler"] == ["string"]
     block = next(b for b in catalogue["blocks"] if b["type"] == "roboflow_core/invert@v1")
     assert "run" in block["implementations"][0]["recovery"]
@@ -256,8 +262,21 @@ def test_recovery_settings_are_discoverable_and_step_settings_inherit():
 
 
 @pytest.mark.parametrize("mode", ["sync", "async"])
-@pytest.mark.parametrize("on_error", ["continue", "fail", "retry", None])
-def test_handler_policy_schema_matches_parser(mode, on_error):
+@pytest.mark.parametrize(
+    "field, value, allowed",
+    [
+        ("on_error", "continue", True),
+        ("on_error", "fail", True),
+        ("on_error", "retry", False),
+        ("on_error", None, False),
+        ("input_ownership", "borrowed", True),
+        ("input_ownership", "shared", True),
+        ("input_ownership", "private", True),
+        ("input_ownership", "copy", False),
+        ("input_ownership", None, False),
+    ],
+)
+def test_handler_policy_schema_matches_parser(mode, field, value, allowed):
     schema = definition_schema(v2.catalogue_description(video=True))
     workflow = {
         "version": "2.0",
@@ -265,7 +284,7 @@ def test_handler_policy_schema_matches_parser(mode, on_error):
             {
                 "name": "monitor",
                 "on": "$system.events.handler_failed",
-                "execution": {"mode": mode, "on_error": on_error},
+                "execution": {"mode": mode, field: value},
                 "workflow": {
                     "inputs": [{"name": "frame", "type": "WorkflowImage"}],
                     "steps": [
@@ -279,10 +298,44 @@ def test_handler_policy_schema_matches_parser(mode, on_error):
             }
         ],
     }
-    allowed = on_error in {"continue", "fail"}
     assert Draft202012Validator(schema).is_valid(workflow) is allowed
     if allowed:
         parse_workflow(workflow)
     else:
-        with pytest.raises(WorkflowCompileError, match="execution.on_error"):
+        with pytest.raises(WorkflowCompileError, match=f"execution.{field}"):
+            parse_workflow(workflow)
+
+
+@pytest.mark.parametrize(
+    "policy, valid",
+    [
+        ("fail", True),
+        ("reinitialize", True),
+        ({"action": "recover", "state": "safe"}, True),
+        ({"action": "recover"}, False),
+        ({"action": "recover", "state": "safe", "extra": True}, False),
+        ("recover", False),
+        (None, False),
+    ],
+)
+def test_machine_state_loss_schema_matches_parser(policy, valid):
+    schema = definition_schema(v2.catalogue_description(video=True))
+    workflow = {
+        "version": "2.0",
+        "state_machines": [
+            {
+                "name": "gate",
+                "scope": "global",
+                "initial_state": "idle",
+                "states": ["idle", "safe"],
+                "transitions": [],
+                "on_state_loss": policy,
+            }
+        ],
+    }
+    assert Draft202012Validator(schema).is_valid(workflow) is valid
+    if valid:
+        parse_workflow(workflow)
+    else:
+        with pytest.raises(WorkflowCompileError, match="on_state_loss"):
             parse_workflow(workflow)

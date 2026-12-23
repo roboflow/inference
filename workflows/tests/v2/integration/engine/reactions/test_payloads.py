@@ -8,17 +8,11 @@ from typing import Any, List
 import numpy as np
 import pytest
 import torch
-from roboflow_workflows.v2.data.batch import (
-    Batch,
-    EntryMetadata,
-    SampleContext,
-)
+from roboflow_workflows.v2.data.batch import Batch, EntryMetadata, SampleContext
 from roboflow_workflows.v2.data.image import ImageData
-from roboflow_workflows.v2.engine.errors import (
-    EventEmissionError,
-    StepExecutionError,
-)
+from roboflow_workflows.v2.engine.errors import EventEmissionError, StepExecutionError
 from roboflow_workflows.v2.engine.reactions.snapshots import (
+    prepare_snapshots,
     register_snapshot,
     snapshot_fields,
 )
@@ -150,6 +144,71 @@ def test_hooks_and_registrations_provide_owned_copies():
 
 
 # In engine runs -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda",
+            marks=pytest.mark.skipif(
+                not torch.cuda.is_available(), reason="requires CUDA"
+            ),
+        ),
+    ],
+)
+def test_shared_bindings_preserve_nested_aliases_and_charge_copies_once(device):
+    tensor = torch.arange(5, device=device, dtype=torch.float32)
+    extra = np.zeros(3, dtype=np.uint8)
+    full = handler("first", bindings=BOTH, workflow=PAYLOAD_HANDLER)
+    other = handler("second", bindings={"value": "value"})
+    ready = {"value": tensor, "payload": [tensor, extra], "unused": object()}
+    snapshots = prepare_snapshots([other, full], ready, where="test")
+    first = snapshots[other.path]
+    second = snapshots[full.path]
+    assert set(first.fields) == {"value"}
+    clone = first.fields["value"]
+    assert clone is second.fields["value"] is second.fields["payload"][0]
+    assert clone.device == tensor.device and clone.data_ptr() != tensor.data_ptr()
+    assert first.known_bytes == 20
+    assert second.known_bytes == 3
+    assert torch.equal(tensor, clone)
+
+
+def test_snapshot_counters_attribute_shared_allocations_to_first_consumer():
+    probe = Probe()
+    frame = np.ones(8, dtype=np.uint8)
+    probe.payloads[0] = [frame, frame, Tracked()]
+
+    def subscriber(name, mode, ownership):
+        return dataclasses.replace(
+            handler(name, mode=mode, bindings=BOTH, workflow=PAYLOAD_HANDLER),
+            input_ownership=ownership,
+        )
+
+    plan = reacting(
+        active_definition(),
+        subscriber("one", "sync", "shared"),
+        subscriber("two", "async", "shared"),
+        subscriber("three", "async", "private"),
+        subscriber("four", "sync", "private"),
+        subscriber("five", "async", "borrowed"),
+    )
+    run = start(plan, probe, {"cam_a": [0]})
+    assert run.wait(WAIT)
+    counters = run.reaction_counters
+    costs = {
+        key: (c.snapshots, c.snapshot_bytes, c.snapshot_unknown_sizes)
+        for key, c in counters.items()
+    }
+    assert costs == {
+        "$handlers.one": (1, 8, 1),
+        "$handlers.two": (1, 0, 0),
+        "$handlers.three": (1, 8, 1),
+        "$handlers.four": (1, 8, 1),
+        "$handlers.five": (0, 0, 0),
+    }
 
 
 def test_async_handler_reads_the_value_at_emit_despite_later_mutation():

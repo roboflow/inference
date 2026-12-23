@@ -13,7 +13,7 @@ One step emission, on the emitting thread, inside the block call::
                     boundary), their kinds checked; the demand is the union of
                     handler bindings and fixed-transition ``$event`` fields;
                     other fields are dropped
-      snapshot      one owned snapshot per asynchronous handler, all taken
+      snapshot      shared or private copies of bound fields, all taken
                     before any transition or handler runs
       cause         EventCause: origin kind, event, emitter, run, pulse,
                     index, source, time, parent cause, machine stamp
@@ -38,11 +38,7 @@ from typing import (
     Sequence,
 )
 
-from roboflow_workflows.v2.data.batch import (
-    Index,
-    SampleContext,
-    TemporalContext,
-)
+from roboflow_workflows.v2.data.batch import Index, SampleContext, TemporalContext
 from roboflow_workflows.v2.data.kinds import WILDCARD_KIND_NAME
 from roboflow_workflows.v2.data.readiness import resolve_futures
 from roboflow_workflows.v2.engine.context import ExecutionContext
@@ -53,10 +49,7 @@ from roboflow_workflows.v2.engine.errors import (
 )
 from roboflow_workflows.v2.engine.events import Event, EventPayloadError
 from roboflow_workflows.v2.engine.reactions.plan import EventOrigin
-from roboflow_workflows.v2.engine.reactions.snapshots import (
-    Snapshot,
-    snapshot_fields,
-)
+from roboflow_workflows.v2.engine.reactions.snapshots import Snapshot, prepare_snapshots
 
 if TYPE_CHECKING:
     from roboflow_workflows.v2.engine.reactions.machines import MachineStamp
@@ -295,13 +288,7 @@ def publish(
     handlers = reactions.handlers_for(origin)
     ready = _ready(fields, bound=reactions.bound_fields(origin), where=where)
     _check_kinds(declared, event=origin.event, values=ready)
-    snapshots = {
-        handler.path: snapshot_fields(
-            {name: ready[name] for name in handler.bound_fields}, where=where
-        )
-        for handler in handlers
-        if handler.mode == "async"
-    }
+    snapshots = prepare_snapshots(handlers, ready, where=where)
     cause = EventCause(
         event=origin.event,
         emitter=origin.path,

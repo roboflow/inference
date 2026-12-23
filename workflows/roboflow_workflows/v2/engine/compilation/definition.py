@@ -141,11 +141,14 @@ from roboflow_workflows.v2.engine.errors import (
 from roboflow_workflows.v2.engine.events import EVENT_NAME
 from roboflow_workflows.v2.engine.operators.contract import INPUT_MAP_ROLES
 from roboflow_workflows.v2.engine.reactions.plan import (
+    DEFAULT_HANDLER_INPUT_OWNERSHIP,
     HANDLER_ERROR_POLICIES,
+    HANDLER_INPUT_OWNERSHIPS,
     HANDLER_MODES,
     MACHINE_SCOPES,
     SYSTEM_EVENTS,
     TRANSITION_VALUES,
+    HandlerInputOwnership,
     QueuePolicy,
     StateDefaults,
 )
@@ -227,7 +230,7 @@ _OUTPUT_KEYS = frozenset({"type", "name", "selector", "coordinates_system"})
 _OUTPUT_GROUP_KEYS = frozenset({"type", "name", "anchor", "outputs"})
 _OUTPUT_OPTION_KEYS = ("coordinates_system",)
 _HANDLER_KEYS = frozenset({"name", "on", "execution", "bindings", "workflow"})
-_EXECUTION_KEYS = frozenset({"mode", "queue", "on_error"})
+_EXECUTION_KEYS = frozenset({"mode", "queue", "on_error", "input_ownership"})
 _QUEUE_KEYS = frozenset({"max_depth", "overflow"})
 _SIGNAL_KEYS = frozenset({"name", "fields", "description"})
 _STATE_KEYS = frozenset({"global", "source"})
@@ -496,6 +499,7 @@ class HandlerDeclaration:
         workflow: The raw handler workflow definition; composed later.
         location: Definition path of the handler.
         on_error: Failure policy override, if supplied.
+        input_ownership: Ownership of event inputs, including mode defaults.
     """
 
     name: str
@@ -507,6 +511,7 @@ class HandlerDeclaration:
     workflow: Mapping[str, Any]
     location: str
     on_error: Optional[str] = None
+    input_ownership: Optional[HandlerInputOwnership] = None
 
 
 @dataclass(frozen=True)
@@ -1674,7 +1679,9 @@ def _parse_handlers(
         if name in names:
             raise WorkflowCompileError(f"{where}: duplicate handler name {name!r}")
         names.add(name)
-        mode, queue, on_error = _parse_execution(raw.get("execution"), location=where)
+        mode, queue, on_error, ownership = _parse_execution(
+            raw.get("execution"), location=where
+        )
         bindings, constants = _parse_handler_bindings(
             raw.get("bindings"), location=f"{where}.bindings"
         )
@@ -1690,6 +1697,7 @@ def _parse_handlers(
                 mode=mode,
                 queue=queue,
                 on_error=on_error,
+                input_ownership=ownership,
                 bindings=MappingProxyType(bindings),
                 constants=MappingProxyType(constants),
                 workflow=workflow,
@@ -1736,10 +1744,10 @@ def _parse_event_selector(value: Any, *, location: str) -> EventSelector:
 
 def _parse_execution(
     raw: Any, *, location: str
-) -> Tuple[str, Optional[QueuePolicy], Optional[str]]:
+) -> Tuple[str, Optional[QueuePolicy], Optional[str], HandlerInputOwnership]:
     where = f"{location}.execution"
     if raw is None:
-        return "sync", None, None
+        return "sync", None, None, DEFAULT_HANDLER_INPUT_OWNERSHIP["sync"]
     if not isinstance(raw, Mapping):
         raise WorkflowCompileError(f"{where} must be a mapping")
 
@@ -1755,6 +1763,12 @@ def _parse_execution(
             f"{where}.on_error must be one of {list(HANDLER_ERROR_POLICIES)}",
             field_path=("execution", "on_error"),
         )
+    ownership = raw.get("input_ownership", DEFAULT_HANDLER_INPUT_OWNERSHIP[mode])
+    if ownership not in HANDLER_INPUT_OWNERSHIPS:
+        raise WorkflowCompileError(
+            f"{where}.input_ownership must be one of {list(HANDLER_INPUT_OWNERSHIPS)}",
+            field_path=("execution", "input_ownership"),
+        )
     raw_queue = raw.get("queue")
     if mode == "sync":
         if raw_queue is not None:
@@ -1762,7 +1776,7 @@ def _parse_execution(
                 f"{where} declares a queue for a sync handler; a sync handler "
                 "runs before emit returns and queues nothing"
             )
-        return mode, None, on_error
+        return mode, None, on_error, ownership
 
     raw_queue = {} if raw_queue is None else raw_queue
     if not isinstance(raw_queue, Mapping):
@@ -1773,7 +1787,7 @@ def _parse_execution(
     except ContractError as error:
         raise WorkflowCompileError(f"{where}.queue is invalid: {error}") from error
 
-    return mode, queue, on_error
+    return mode, queue, on_error, ownership
 
 
 def _parse_handler_bindings(

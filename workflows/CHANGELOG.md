@@ -95,6 +95,11 @@ for contributor and maintainer responsibilities.
 
 ### Execution engine
 
+- **V2 handler input ownership** — Async handlers now share read-only
+  snapshots of overlapping event bindings by default. Set
+  `execution.input_ownership` to `"private"` for the previous per-handler
+  copy behavior, especially when mutating inputs. Sync handlers continue
+  to borrow by default. Both modes support all three ownership choices.
 - **V2 state machines** — Choose first-use restore and retained-state update
   policies, recover a deleted record into a declared state, and observe
   machine lifecycle events. Explicit resets and recovery rotate the record

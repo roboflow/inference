@@ -289,6 +289,7 @@ def test_defaults_constants_and_versioned_handler_workflows() -> None:
     (notify,) = plan.reactions.handlers
 
     assert notify.mode == "sync"
+    assert notify.input_ownership == "borrowed"
     assert dict(notify.constants) == {"zone": "fixed"} and not notify.bindings
     assert notify.inputs_for({}) == {"zone": "fixed"}
 
@@ -300,6 +301,31 @@ def test_async_queue_defaults_to_a_bounded_synchronous_queue() -> None:
     plan = compile_(active(handlers=[handler(execution={"mode": "async"})]))
 
     assert plan.reactions.handlers[0].queue == QueuePolicy()
+
+
+@pytest.mark.parametrize("mode, default", [("sync", "borrowed"), ("async", "shared")])
+@pytest.mark.parametrize("ownership", [None, "borrowed", "shared", "private"])
+def test_resolved_handler_ownership_in_compiled_plan(mode, default, ownership):
+    execution = {"mode": mode}
+    if ownership is not None:
+        execution["input_ownership"] = ownership
+
+    plan = compile_(active(handlers=[handler(execution=execution)]))
+
+    expected = ownership or default
+    assert plan.reactions.handlers[0].input_ownership == expected
+    described = plan.describe()["reactions"]["handlers"]["notify"]
+    assert described["input_ownership"] == expected
+
+
+@pytest.mark.parametrize("ownership", [None, [], "copy", 0])
+def test_bad_input_ownership_identifies_handler_execution_field(ownership):
+    with pytest.raises(
+        WorkflowCompileError, match="execution.input_ownership"
+    ) as error:
+        compile_(active(handlers=[handler(execution={"input_ownership": ownership})]))
+
+    assert error.value.field_path == ("execution", "input_ownership")
 
 
 def test_passive_sync_handler_runs_with_its_persistent_session() -> None:
