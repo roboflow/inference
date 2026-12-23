@@ -84,6 +84,52 @@ def test_combine_model_output_with_declared_input_without_parent_ids(upload_firs
     assert [row["heading"] for row in rows] == [True, False] * 2
 
 
+@pytest.mark.parametrize(
+    "first_width,second_width,conflict",
+    [
+        (202, None, False),
+        (None, 202, False),
+        (202, 202, False),
+        (None, None, False),
+        (202, 200, True),
+        (200, 202, True),
+    ],
+)
+def test_combine_reconciles_original_dimensions(first_width, second_width, conflict):
+    from roboflow_workflows.core_steps.common.oriented import deserialize_native_obb
+    from roboflow_workflows.core_steps.transformations.detections_combine import (
+        v1,
+        v1_tensor,
+    )
+    from roboflow_workflows.environment import ENABLE_TENSOR_DATA_REPRESENTATION
+    from roboflow_workflows.errors import RuntimeInputError
+
+    def projected(name, width):
+        payload = response()
+        payload["perspective_transform"] = [0.5, 0, -0.25, 0, 0.5, -0.25, 0, 0, 1]
+        if width is not None:
+            payload["original_image"] = {"width": width, "height": 158}
+        return deserialize_native_obb(name, payload)
+
+    first = projected("first", first_width)
+    second = projected("second", second_width)
+    module = v1_tensor if ENABLE_TENSOR_DATA_REPRESENTATION else v1
+    block = module.DetectionsCombineBlockV1()
+    if conflict:
+        with pytest.raises(RuntimeInputError, match="original image dimensions"):
+            block.run(first, second)
+        return
+
+    combined = block.run(first, second)["predictions"]
+    result = serialise_native_obb(combined)
+    assert result["image"] == {"width": 101, "height": 79}
+    assert len(result["predictions"]) == 4
+    if first_width is None and second_width is None:
+        assert "original_image" not in result
+    else:
+        assert result["original_image"] == {"width": 202, "height": 158}
+
+
 def test_native_serialization_never_drops_heading_or_rounds_geometry():
     original = response()
     transport = native_obb_from_inference(original)

@@ -566,6 +566,25 @@ def set_native_projection(
     )
 
 
+def _combined_native_header(first: dict, second: dict, *, class_heading: dict) -> dict:
+    """Keep the first input's lineage and reconcile the shared source dimensions."""
+    header = {**first, "class_heading": class_heading}
+    original = second.get("original_image")
+    if original is None:
+        return header
+
+    if "original_image" in first and first["original_image"] != original:
+        raise RuntimeInputError(
+            public_message="Both sets of oriented detections must have the same original image dimensions.",
+            context="workflow_execution | native_obb",
+        )
+
+    header["original_image"] = original
+    # An implicit crop offset must survive JSON replay alongside original_image.
+    header.setdefault(PERSPECTIVE_TRANSFORM_KEY, second[PERSPECTIVE_TRANSFORM_KEY])
+    return header
+
+
 def merge_native_semantics(first, second):
     """Reconcile frozen capabilities before combining native prediction rows.
 

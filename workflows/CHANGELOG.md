@@ -38,8 +38,10 @@ for contributor and maintainer responsibilities.
 - After Camera Calibration or Stability AI Outpainting, an explicit null
   `perspective_transform` means the original coordinates are unavailable.
   Use `coordinates_system: own` to draw on the processed image.
-- Detections Combine reports an input error when it cannot verify that
-  both sets of oriented detections use the same image coordinate system.
+- Detections Combine keeps `original_image` when either input provides it.
+  It reports an input error if the original dimensions disagree or if it
+  cannot verify that both sets of oriented detections use the same image
+  coordinate system.
 
 ### Execution engine
 
