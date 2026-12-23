@@ -39,6 +39,11 @@
 
 ### Added
 
+- `Cosmos3EdgeActionRecognition.infer(..., prompt=...)` replaces the zero-shot
+  instruction ("List all action segments in the video."). The answer format block
+  is always appended, so the output still parses into spans. A fine-tuned model
+  raises `ModelInputError` when given a prompt. `ActionRecognitionModel` gains
+  `supports_prompt` (default `False`).
 - The Hugging Face streaming video tracker accepts a single pixel-space XYXY `box` with optional labeled points for the same object, or an exclusive binary `mask` matching the frame.
 - DINOv3 ViT-S/16 (`dinov3/vits16`) pretrained image embedding ONNX packages,
   registered as `("dinov3", "embedding", "onnx")` and served by
