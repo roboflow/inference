@@ -847,6 +847,10 @@ class UsageCollector:
                 if api_key_hash not in api_keys_hashes_failed:
                     del payload[api_key_hash]
             if payload:
+                # Rows queued by earlier versions can hold the API key.
+                for resource_payloads in payload.values():
+                    for resource_payload in resource_payloads.values():
+                        resource_payload.pop("api_key", None)
                 logger.debug("Enqueuing back unsent payload")
                 self._enqueue_payload(payload=payload)
 

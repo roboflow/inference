@@ -2226,7 +2226,7 @@ def send_inference_results_to_model_monitoring(
 
 
 @functools.lru_cache(maxsize=1)
-def _sendable_service_secret(raw_secret: str) -> Optional[str]:
+def sendable_service_secret(raw_secret: str) -> Optional[str]:
     """Return the secret without surrounding whitespace, or None if not sendable.
 
     ``requests`` puts a header value it rejects in the text of its error, and
@@ -2241,7 +2241,7 @@ def _sendable_service_secret(raw_secret: str) -> Optional[str]:
     except (requests.exceptions.InvalidHeader, UnicodeEncodeError):
         logger.warning(
             "ROBOFLOW_INTERNAL_SERVICE_SECRET is not a valid header value and is "
-            "not sent with model weights requests"
+            "left out of usage and model weights requests"
         )
         return None
     return secret
@@ -2258,7 +2258,7 @@ def get_extra_weights_provider_headers(
         skip = countinference is False and service_secret_is_valid(service_secret)
         if not skip:
             headers[ENFORCE_CREDITS_VERIFICATION_HEADER] = "true"
-    internal_secret = _sendable_service_secret(ROBOFLOW_INTERNAL_SERVICE_SECRET or "")
+    internal_secret = sendable_service_secret(ROBOFLOW_INTERNAL_SERVICE_SECRET or "")
     if internal_secret:
         headers[INTERNAL_SERVICE_SECRET_HEADER] = internal_secret
     return build_roboflow_api_headers(explicit_headers=headers)

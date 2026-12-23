@@ -5,7 +5,10 @@ from urllib.parse import urlparse
 
 from inference.core.env import API_BASE_URL, ROBOFLOW_INTERNAL_SERVICE_SECRET
 from inference.core.logger import logger
-from inference.core.roboflow_api import INTERNAL_SERVICE_SECRET_HEADER
+from inference.core.roboflow_api import (
+    INTERNAL_SERVICE_SECRET_HEADER,
+    sendable_service_secret,
+)
 
 signatures = {}
 lock = Lock()
@@ -69,10 +72,10 @@ def internal_service_secret_headers(url: str) -> Dict[str, str]:
         url: URL that will be requested, after any secure gateway wrapping.
 
     Returns:
-        The secret header, or no header when the secret may not be sent.
+        The secret header, or no header when the secret is unset, is not a valid
+        header value or may not be sent to ``url``.
     """
-    # Whitespace around the value makes requests reject the header.
-    secret = (ROBOFLOW_INTERNAL_SERVICE_SECRET or "").strip()
+    secret = sendable_service_secret(ROBOFLOW_INTERNAL_SERVICE_SECRET or "")
     if not secret:
         return {}
 
