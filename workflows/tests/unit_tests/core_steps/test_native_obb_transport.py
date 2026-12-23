@@ -964,6 +964,8 @@ def test_perspective_correction_maps_cropped_predictions_to_the_source_image(ten
         warped["warped_image"].perspective_transform
     )
     for predictions in (local_envelope, serialise_native_obb(root)):
+        assert predictions["image"] == {"width": 201, "height": 157}
+        assert predictions["original_image"] == {"width": 150, "height": 110}
         x, y = predictions["predictions"][0]["obb"][:2]
         transform = np.asarray(predictions["perspective_transform"]).reshape(3, 3)
         source_x, source_y, w = np.linalg.solve(transform, [x, y, 1])
@@ -971,14 +973,31 @@ def test_perspective_correction_maps_cropped_predictions_to_the_source_image(ten
 
 
 class FixtureModel:
+    def __init__(self, empty=False):
+        self.empty = empty
+
     def add_model(self, **_):
         pass
 
     def run_oriented_object_detection(self, **_):
-        return [response()]
+        payload = response()
+        if self.empty:
+            payload["predictions"] = []
+        return [payload]
 
 
-def test_native_resize_json_maps_prediction_back_to_original_canvas():
+def test_native_obb_rejects_transform_that_becomes_singular_when_normalized():
+    payload = response()
+    payload["perspective_transform"] = [1e200, 0, 0, 0, 1e200, 0, 0, 0, 1e-200]
+    with pytest.raises(ValueError, match="invertible"):
+        native_obb_from_inference(payload)
+
+    payload["predictions"] = []
+    assert not len(native_obb_from_inference(payload))
+
+
+@pytest.mark.parametrize("empty", [False, True])
+def test_native_resize_json_maps_prediction_back_to_original_canvas(empty):
     from roboflow_workflows.core_steps.common.entities import StepExecutionMode
     from roboflow_workflows.execution_engine.core import ExecutionEngine
 
@@ -1007,11 +1026,17 @@ def test_native_resize_json_maps_prediction_back_to_original_canvas():
                     "type": "JsonField",
                     "name": "boxes",
                     "selector": "$steps.detect.predictions",
-                }
+                },
+                {
+                    "type": "JsonField",
+                    "name": "local",
+                    "selector": "$steps.detect.predictions",
+                    "coordinates_system": "own",
+                },
             ],
         },
         init_parameters={
-            "workflows_core.model_manager": FixtureModel(),
+            "workflows_core.model_manager": FixtureModel(empty=empty),
             "workflows_core.api_key": None,
             "workflows_core.step_execution_mode": StepExecutionMode.LOCAL,
         },
@@ -1025,9 +1050,20 @@ def test_native_resize_json_maps_prediction_back_to_original_canvas():
         engine.close()
 
     boxes = result["boxes"]
-    assert boxes["image"] == {"width": 202, "height": 158}
+    assert boxes["image"] == result["local"]["image"] == {"width": 101, "height": 79}
+    assert (
+        boxes["original_image"]
+        == result["local"]["original_image"]
+        == {"width": 202, "height": 158}
+    )
+    restored = serialise_native_obb(native_obb_from_inference(boxes))
+    assert restored["original_image"] == boxes["original_image"]
+    if empty:
+        assert boxes["predictions"] == []
+        return
     transform = np.asarray(boxes["perspective_transform"]).reshape(3, 3)
     x, y = boxes["predictions"][0]["obb"][:2]
+    assert (x, y) == pytest.approx((40.25, 30.75))
     sx, sy, w = np.linalg.solve(transform, [x, y, 1])
     assert (sx / w, sy / w) == pytest.approx((81, 62))
 

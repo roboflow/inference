@@ -14,6 +14,8 @@ from roboflow_workflows.execution_engine.core import ExecutionEngine
     [
         ("ordinary", "bounding_box_visualization", False),
         ("oriented", "bounding_box_visualization", True),
+        ("oriented", "label_visualization", True),
+        ("oriented", "byte_tracker", True),
         ("oriented", "detection_offset", True),
         ("oriented", "oriented_box_visualization", False),
         ("wildcard", "bounding_box_visualization", True),
@@ -88,7 +90,14 @@ def test_native_obb_requires_a_compatible_consumer(source, consumer, blocked):
                 ],
             }
     step = {"type": f"roboflow_core/{consumer}@v1", "name": "consumer"}
-    if consumer == "detection_offset":
+    if consumer == "byte_tracker":
+        input_name, output_name = "detections", "tracked_detections"
+        step.update(
+            type="roboflow_core/byte_tracker@v3",
+            image="$inputs.image",
+            detections=prediction_selector,
+        )
+    elif consumer == "detection_offset":
         input_name, output_name = "predictions", "predictions"
         step.update(predictions=prediction_selector, offset_width=10, offset_height=10)
     else:

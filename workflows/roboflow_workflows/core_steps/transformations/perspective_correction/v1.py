@@ -8,11 +8,10 @@ from pydantic import AliasChoices, ConfigDict, Field
 from roboflow_workflows.core_steps.common.oriented import (
     NATIVE_OBB,
     UNPROJECTABLE_FRAME_ID_KEY,
-    compose_native_source_projection,
+    set_native_projection,
 )
 from roboflow_workflows.execution_engine.constants import (
     KEYPOINTS_XY_KEY_IN_SV_DETECTIONS,
-    PERSPECTIVE_TRANSFORM_KEY,
 )
 from roboflow_workflows.execution_engine.entities.base import (
     Batch,
@@ -727,17 +726,15 @@ def correct_detections(
     """
     if detections.metadata.get(NATIVE_OBB):
         detections = detections[:]
-        detections.metadata = dict(detections.metadata)
+        source_metadata = detections.metadata
+        detections.metadata = dict(source_metadata)
         detections.metadata.pop(UNPROJECTABLE_FRAME_ID_KEY, None)
         dimensions = [
             int(round(transformed_rect_height)),
             int(round(transformed_rect_width)),
         ]
-        detections.metadata["image_dimensions"] = dimensions
-        detections.metadata[PERSPECTIVE_TRANSFORM_KEY] = (
-            compose_native_source_projection(
-                detections.metadata, perspective_transformer
-            )
+        set_native_projection(
+            detections.metadata, source_metadata, perspective_transformer, dimensions
         )
         detections.data["image_dimensions"] = np.tile(dimensions, (len(detections), 1))
         if not len(detections):

@@ -593,8 +593,9 @@ def test_native_detection_on_warped_image_matches_projected_frame(tensor, empty)
         detected.metadata[PERSPECTIVE_TRANSFORM_KEY]
         == transformed.metadata[PERSPECTIVE_TRANSFORM_KEY]
     )
-    assert detected.metadata[ROOT_PARENT_DIMENSIONS_KEY] == [100, 120]
-    assert transformed.metadata[ROOT_PARENT_DIMENSIONS_KEY] == [100, 120]
+    for result in (detected, transformed):
+        assert result.metadata[ROOT_PARENT_DIMENSIONS_KEY] == [90, 80]
+        assert result.metadata["original_image"] == {"width": 120, "height": 100}
 
     if empty:
         return
@@ -605,8 +606,9 @@ def test_native_detection_on_warped_image_matches_projected_frame(tensor, empty)
     [cropped] = crop_image(warped_image, warped_prediction, 0, "black")
     cropped_prediction = _native_obb_to_sv(cropped["predictions"])
     detected_in_crop = _native_obb_to_sv(predict(cropped["crops"]))
-    assert cropped_prediction.metadata[ROOT_PARENT_DIMENSIONS_KEY] == [100, 120]
-    assert detected_in_crop.metadata[ROOT_PARENT_DIMENSIONS_KEY] == [100, 120]
+    for result in (cropped_prediction, detected_in_crop):
+        assert result.metadata[ROOT_PARENT_DIMENSIONS_KEY] == [90, 80]
+        assert result.metadata["original_image"] == {"width": 120, "height": 100}
     assert cropped_prediction.metadata[PERSPECTIVE_TRANSFORM_KEY] == (
         detected_in_crop.metadata[PERSPECTIVE_TRANSFORM_KEY]
     )

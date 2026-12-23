@@ -38,20 +38,24 @@ for contributor and maintainer responsibilities.
   Workflow JSON so exported coordinates stay aligned with their image frame.
 - Preserve the source coordinate mapping for native oriented detections after
   resize, rotation, flip, and deskew, including when they follow a crop.
-  With the default `coordinates_system: parent`, `image` gives the source
-  size. With `own`, it gives the processed image size. Apply the inverse of
-  an invertible `perspective_transform` to draw corners on the original.
+  For both the default `coordinates_system: parent` and `own`, `image`
+  describes the pixel grid of the returned boxes. Projected detections
+  report the source dimensions separately in `original_image`. Apply the
+  inverse of `perspective_transform` to draw corners on the original.
 - In legacy local tensor execution, direct an oriented model to the Oriented
   Object Detection Model block when an ordinary Object Detection Model block
   would drop its angles.
 
 ### Execution engine
 
-- Report an incompatible input when native oriented detections or their
-  serialized responses reach a block that only accepts other kinds through a
-  mixed-kind or wildcard reference. Dictionary-only inputs can still read a
-  serialized response as data. To process the boxes, connect the native
-  predictions to a block that declares oriented detection support.
+- **Breaking change**. Workflows that passed oriented detections through
+  Detections Filter to Bounding Box Visualization, Label Visualization,
+  Byte Tracker or Detection Offset could previously run. They now raise
+  `RuntimeInputError` because those blocks do not support oriented detections.
+  Use Oriented Box Visualization to draw rotated boxes. For other operations,
+  choose a block that accepts oriented detections. The check also applies to
+  serialized detections passed through mixed or wildcard inputs. Dictionary
+  inputs can still read the response as data.
 - Report when native oriented detections cannot be mapped to the original image
   after Camera Calibration or Stability AI Outpainting. Those detections can
   still be drawn on the processed image. Combining native predictions from different

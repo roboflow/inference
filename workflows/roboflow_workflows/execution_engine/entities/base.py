@@ -344,6 +344,7 @@ class WorkflowImageData:
         perspective_transform: Optional[Tuple[float, ...]] = None,
         source_projection_unavailable: bool = False,
         projection_root_dimensions: Optional[Tuple[int, int]] = None,
+        projected_crop: Optional[OriginCoordinatesSystem] = None,
     ):
         if (
             not base64_image
@@ -371,6 +372,7 @@ class WorkflowImageData:
             str(uuid4()) if source_projection_unavailable else None
         )
         self._projection_root_dimensions = projection_root_dimensions
+        self._projected_crop = projected_crop
         self._perspective_transform = (
             None if source_projection_unavailable else perspective_transform
         )
@@ -434,12 +436,13 @@ class WorkflowImageData:
         # Reading the lazy root property here would pin ordinary segmentation
         # masks to the pre-resize canvas. Only projected detections need that size.
         dimensions = origin_image_data._projection_root_dimensions
-        if (
-            projection is not None
-            and dimensions is None
-            and workflow_root_ancestor_metadata.origin_coordinates is None
-        ):
-            dimensions = origin_image_data.get_height_and_width()
+        if projection is not None and dimensions is None:
+            root = workflow_root_ancestor_metadata.origin_coordinates
+            dimensions = (
+                (root.origin_height, root.origin_width)
+                if root is not None
+                else origin_image_data._read_shape_without_materialization()
+            )
 
         return cls(
             parent_metadata=parent_metadata,
@@ -451,6 +454,11 @@ class WorkflowImageData:
             video_metadata=video_metadata,
             perspective_transform=projection,
             projection_root_dimensions=dimensions,
+            projected_crop=(
+                origin_image_data._projected_crop
+                if "perspective_transform" not in kwargs
+                else None
+            ),
             source_projection_unavailable=kwargs.get(
                 "source_projection_unavailable",
                 origin_image_data.source_projection_unavailable,
@@ -512,6 +520,7 @@ class WorkflowImageData:
             numpy_image=cropped_image,
             video_metadata=video_metadata,
             projection_root_dimensions=origin_image_data._projection_root_dimensions,
+            projected_crop=origin_image_data._projected_crop_after(offset_x, offset_y),
             perspective_transform=origin_image_data._perspective_transform_after_crop(
                 offset_x=offset_x, offset_y=offset_y
             ),
@@ -567,6 +576,7 @@ class WorkflowImageData:
             tensor_image=cropped_tensor_image,
             video_metadata=video_metadata,
             projection_root_dimensions=origin_image_data._projection_root_dimensions,
+            projected_crop=origin_image_data._projected_crop_after(offset_x, offset_y),
             perspective_transform=origin_image_data._perspective_transform_after_crop(
                 offset_x=offset_x, offset_y=offset_y
             ),
@@ -579,17 +589,33 @@ class WorkflowImageData:
         return self._perspective_transform
 
     @property
-    def projected_root_metadata(self) -> ImageParentMetadata:
-        """Return the source canvas for predictions that carry a projection."""
-        root = self.workflow_root_ancestor_metadata
-        if self._projection_root_dimensions is None:
-            return root
+    def projection_root_dimensions(self) -> Optional[Tuple[int, int]]:
+        """Source height and width before the first projection."""
+        return self._projection_root_dimensions
 
-        height, width = self._projection_root_dimensions
-        coordinates = replace(
-            root.origin_coordinates, origin_height=height, origin_width=width
-        )
+    @property
+    def projected_root_metadata(self) -> ImageParentMetadata:
+        """A projection starts a new pixel grid. Only subsequent crops offset it."""
+        root = self.workflow_root_ancestor_metadata
+        if self.perspective_transform is None:
+            return root
+        coordinates = self._projected_crop
+        if coordinates is None:
+            height, width = self._read_shape_without_materialization()
+            coordinates = OriginCoordinatesSystem(0, 0, width, height)
         return replace(root, origin_coordinates=coordinates)
+
+    def _projected_crop_after(
+        self, offset_x: int, offset_y: int
+    ) -> Optional[OriginCoordinatesSystem]:
+        if self.perspective_transform is None:
+            return None
+        frame = self.projected_root_metadata.origin_coordinates
+        return replace(
+            frame,
+            left_top_x=frame.left_top_x + offset_x,
+            left_top_y=frame.left_top_y + offset_y,
+        )
 
     @property
     def source_projection_unavailable(self) -> bool:

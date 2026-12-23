@@ -262,14 +262,9 @@ class ImagePreprocessingBlockV1(WorkflowBlock):
 def _preprocessing_result(
     image: WorkflowImageData, *, transform: Optional[np.ndarray] = None, **pixels
 ) -> BlockResult:
-    projection = (
-        image.perspective_transform
-        if transform is None
-        else image.compose_source_transform(transform)
-    )
-    output_image = WorkflowImageData.copy_and_replace(
-        origin_image_data=image, perspective_transform=projection, **pixels
-    )
+    if transform is not None:
+        pixels["perspective_transform"] = image.compose_source_transform(transform)
+    output_image = WorkflowImageData.copy_and_replace(origin_image_data=image, **pixels)
     return {"image": output_image}
 
 

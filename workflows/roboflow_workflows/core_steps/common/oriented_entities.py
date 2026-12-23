@@ -5,6 +5,7 @@ from typing import Dict, List, Literal, Optional, Tuple, Union
 from pydantic import BaseModel, Field, FiniteFloat, StrictBool, field_validator
 from roboflow_workflows.core_steps.common.inference_response_entities import (
     CvInferenceResponse,
+    InferenceResponseImage,
     WithVisualizationResponse,
 )
 
@@ -87,14 +88,17 @@ class OrientedWorkflowInferenceResponse(CvInferenceResponse):
     class_heading: Dict[str, bool] = Field(
         description="Frozen class heading capabilities."
     )
+    original_image: Optional[InferenceResponseImage] = Field(
+        default=None,
+        description="Source dimensions before projection. The image field always "
+        "describes the pixel coordinates of the returned predictions.",
+    )
     perspective_transform: Optional[List[FiniteFloat]] = Field(
         default=None,
         min_length=9,
         max_length=9,
         description=(
             "Row-major 3x3 matrix from source pixels to prediction coordinates. "
-            "With coordinates_system set to parent (default), image gives the "
-            "source size. With own, it gives the processed image size. "
             "To draw corners on the source, apply the inverse to each [x, y, 1] "
             "and divide by the third component. "
             "Image preprocessing maps pixel centers using zero-based OpenCV coordinates. "
