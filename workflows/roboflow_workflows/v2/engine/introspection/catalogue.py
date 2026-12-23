@@ -166,6 +166,9 @@ def describe_catalogue(catalogue: Catalogue) -> Dict[str, Any]:
         "connection_inputs": _connection_inputs(specs, connections=connections),
     }
 
+    if "excluded" in described:
+        description["excluded"] = described["excluded"]
+
     return description
 
 

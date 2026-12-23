@@ -16,8 +16,8 @@ The engine never inspects payloads itself. Image, detection and other media
 kinds live in block catalogues, not here. This module only provides the
 wildcard and a few plain Python kinds whose names match V1.
 
-Compatibility follows V1: a producer and a consumer are compatible when their
-kind lists share a name or either side contains the wildcard.
+A producer can supply a matching kind or the broader scalar kind of a
+specialized value. Either side may also declare the wildcard.
 """
 
 from dataclasses import dataclass
@@ -167,6 +167,10 @@ def _is_float(payload: Any) -> bool:
     return isinstance(payload, (int, float)) and not isinstance(payload, bool)
 
 
+def _is_float_zero_to_one(payload: Any) -> bool:
+    return _is_float(payload) and 0 <= payload <= 1
+
+
 def _is_string(payload: Any) -> bool:
     return isinstance(payload, str)
 
@@ -193,6 +197,55 @@ LIST_OF_VALUES_KIND = Kind(
     validate=_is_list_of_values,
 )
 
+FLOAT_ZERO_TO_ONE_KIND = Kind(
+    name="float_zero_to_one",
+    description="Number in the inclusive range [0, 1].",
+    validate=_is_float_zero_to_one,
+)
+ROBOFLOW_MODEL_ID_KIND = Kind(
+    name="roboflow_model_id",
+    description="Roboflow model identifier or alias.",
+    validate=_is_string,
+)
+ROBOFLOW_PROJECT_KIND = Kind(
+    name="roboflow_project", description="Roboflow project name.", validate=_is_string
+)
+ROBOFLOW_SOLUTION_KIND = Kind(
+    name="roboflow_solution",
+    description="Roboflow Vision Events use case identifier.",
+    validate=_is_string,
+)
+INFERENCE_ID_KIND = Kind(
+    name="inference_id", description="Opaque inference identifier.", validate=_is_string
+)
+PARENT_ID_KIND = Kind(
+    name="parent_id",
+    description="Identifier of a prediction's parent.",
+    validate=_is_string,
+)
+PREDICTION_TYPE_KIND = Kind(
+    name="prediction_type", description="Prediction type name.", validate=_is_string
+)
+TOP_CLASS_KIND = Kind(
+    name="top_class", description="Top predicted class label.", validate=_is_string
+)
+
+
+_STRING_KINDS = (
+    ROBOFLOW_MODEL_ID_KIND,
+    ROBOFLOW_PROJECT_KIND,
+    ROBOFLOW_SOLUTION_KIND,
+    INFERENCE_ID_KIND,
+    PARENT_ID_KIND,
+    PREDICTION_TYPE_KIND,
+    TOP_CLASS_KIND,
+)
+SPECIALIZED_SCALAR_KINDS = (FLOAT_ZERO_TO_ONE_KIND, *_STRING_KINDS)
+_SCALAR_BASES = {
+    FLOAT_ZERO_TO_ONE_KIND.name: FLOAT_KIND.name,
+    **{kind.name: STRING_KIND.name for kind in _STRING_KINDS},
+}
+
 BUILTIN_KINDS: Tuple[Kind, ...] = (
     WILDCARD_KIND,
     BOOLEAN_KIND,
@@ -201,6 +254,7 @@ BUILTIN_KINDS: Tuple[Kind, ...] = (
     STRING_KIND,
     DICTIONARY_KIND,
     LIST_OF_VALUES_KIND,
+    *SPECIALIZED_SCALAR_KINDS,
 )
 
 
@@ -244,13 +298,19 @@ def kinds_compatible(produced: Iterable[str], accepted: Iterable[str]) -> bool:
         accepted: Kind names a consumer accepts.
 
     Returns:
-        ``True`` when the names overlap or either side contains the wildcard.
+        ``True`` for matching names, a wildcard, or a specialized scalar
+        flowing into its base kind. The reverse requires an explicit conversion.
     """
     produced_names = set(produced)
     accepted_names = set(accepted)
     if WILDCARD_KIND_NAME in produced_names or WILDCARD_KIND_NAME in accepted_names:
         return True
 
-    compatible = bool(produced_names & accepted_names)
+    if produced_names & accepted_names:
+        return True
+
+    compatible = any(
+        _SCALAR_BASES.get(name) in accepted_names for name in produced_names
+    )
 
     return compatible

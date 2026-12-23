@@ -33,9 +33,11 @@ callable returning one). The V1 loader, its ``load_blocks()`` convention and the
 
 Kinds referenced by registered blocks are collected automatically. Two
 different kind objects with one name, two blocks claiming one identity, and a
-block whose ``engine_compatibility`` excludes this engine are rejected. The
-built-in wildcard is a neutral placeholder: an explicit wildcard policy replaces
-it and survives later registration of the placeholder.
+block whose ``engine_compatibility`` excludes this engine are rejected.
+During module discovery only, incompatible declarations are excluded with
+diagnostics and their identities remain reserved. The built-in wildcard is
+a neutral placeholder. An explicit wildcard policy replaces it and survives
+later registration of the placeholder.
 
 Recording codecs (``PayloadCodec``) are registered like kinds. Two different
 codecs with one name, two codecs for one payload type, and a codec replacing a
@@ -43,8 +45,10 @@ generic built-in codec are rejected.
 """
 
 import importlib
-from difflib import get_close_matches
+import logging
+from contextvars import ContextVar
 from dataclasses import dataclass
+from difflib import get_close_matches
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Dict, Iterable, Mapping, Optional, Tuple, Union
 
@@ -70,6 +74,21 @@ if TYPE_CHECKING:
 
 V2_ENGINE_VERSION = "2.0.0"
 CATALOGUE_ATTRIBUTE = "WORKFLOWS_V2_CATALOGUE"
+# Plugins can construct their catalogue at import time or in a zero-argument
+# factory. Scope the exception to discovery without changing the plugin API.
+_DISCOVERY_MODULE: ContextVar[Optional[str]] = ContextVar(
+    "discovery_module", default=None
+)
+
+
+@dataclass(frozen=True)
+class _Exclusion:
+    category: str
+    identity: str
+    identities: Tuple[str, ...]
+    owner: type
+    namespace: str
+    reason: str
 
 
 @dataclass(frozen=True)
@@ -160,6 +179,7 @@ class Catalogue:
         providers: Optional[Mapping[str, Any]] = None,
         codecs: Iterable[PayloadCodec] = (),
     ):
+        self._excluded: Dict[Tuple[str, str], _Exclusion] = {}
         self._entries: Dict[str, CatalogueEntry] = {}
         self._identities: Dict[str, str] = {}
         self._source_entries: Dict[str, SourceEntry] = {}
@@ -246,7 +266,9 @@ class Catalogue:
                 zero-argument callable returning one.
 
         Returns:
-            The merged catalogue of all modules.
+            The merged catalogue. Declarations requiring another engine
+            version are logged and excluded. Their names remain reserved
+            so conflicting registrations still fail.
 
         Raises:
             CatalogueError: When a module cannot be imported or does not expose
@@ -254,16 +276,20 @@ class Catalogue:
         """
         catalogues = []
         for module_name in module_names:
+            token = _DISCOVERY_MODULE.set(module_name)
             try:
-                module = importlib.import_module(module_name)
-            except ImportError as error:
-                raise CatalogueError(
-                    f"Cannot import V2 plugin module {module_name!r}: {error}"
-                ) from error
+                try:
+                    module = importlib.import_module(module_name)
+                except ImportError as error:
+                    raise CatalogueError(
+                        f"Cannot import V2 plugin module {module_name!r}: {error}"
+                    ) from error
 
-            exposed = getattr(module, attribute, None)
-            if callable(exposed) and not isinstance(exposed, Catalogue):
-                exposed = exposed()
+                exposed = getattr(module, attribute, None)
+                if callable(exposed) and not isinstance(exposed, Catalogue):
+                    exposed = exposed()
+            finally:
+                _DISCOVERY_MODULE.reset(token)
             if not isinstance(exposed, Catalogue):
                 raise CatalogueError(
                     f"V2 plugin module {module_name!r} must expose `{attribute}` as a "
@@ -393,6 +419,27 @@ class Catalogue:
 
         return self._entries[canonical]
 
+    def exclusion_reason(self, category: str, identity: str) -> Optional[str]:
+        """Return the version mismatch for a discovered type or alias.
+
+        Args:
+            category: One of block, source or operator.
+            identity: Canonical type or alias used by the definition.
+
+        Returns:
+            The diagnostic, or ``None`` for available or unknown entries.
+        """
+        excluded = self._excluded.get((category, identity))
+
+        return excluded.reason if excluded else None
+
+    def exclusions_only(self) -> "Catalogue":
+        """Return only discovery exclusions for merging into a filtered catalogue."""
+        result = Catalogue()
+        result._excluded.update(self._excluded)
+
+        return result
+
     def block_type_hint(self, identity: str) -> str:
         """Suggest a bounded set of known identities for an unknown block."""
         matches = get_close_matches(identity, sorted(self._identities), n=3)
@@ -415,6 +462,9 @@ class Catalogue:
         """
         found = self.find(identity)
         if found is None:
+            reason = self.exclusion_reason("block", identity)
+            if reason:
+                raise CatalogueError(reason)
             raise CatalogueError(
                 f"Unknown block type {identity!r}; {self.block_type_hint(identity)}"
             )
@@ -450,6 +500,9 @@ class Catalogue:
         """
         found = self.find_source(identity)
         if found is None:
+            reason = self.exclusion_reason("source", identity)
+            if reason:
+                raise CatalogueError(reason)
             raise CatalogueError(
                 f"Unknown source type {identity!r}; known source types: "
                 f"{sorted(self._source_identities)}"
@@ -486,6 +539,9 @@ class Catalogue:
         """
         found = self.find_operator(identity)
         if found is None:
+            reason = self.exclusion_reason("operator", identity)
+            if reason:
+                raise CatalogueError(reason)
             raise CatalogueError(
                 f"Unknown operator type {identity!r}; known operator types: "
                 f"{sorted(self._operator_identities)}"
@@ -528,6 +584,13 @@ class Catalogue:
             "kinds": [_describe_kind(kind) for kind in self._kinds.values()],
         }
 
+        if self._excluded:
+            description["excluded"] = [
+                {"category": category, "type": name, "reason": excluded.reason}
+                for (category, name), excluded in self._excluded.items()
+                if name == excluded.identity
+            ]
+
         return description
 
     def __contains__(self, identity: object) -> bool:
@@ -551,6 +614,9 @@ class Catalogue:
     ) -> None:
         # block_specs replaces the description of blocks by canonical type;
         # with_contributions passes the extended ones.
+        for (_, name), excluded in catalogue._excluded.items():
+            if name == excluded.identity:
+                self._reserve(excluded)
         replacements = block_specs or {}
         for kind in catalogue._kinds.values():
             self._add_kind(kind)
@@ -584,6 +650,62 @@ class Catalogue:
 
         return entry
 
+    def _reserve(self, excluded: _Exclusion) -> None:
+        registered = {
+            "block": self._identities,
+            "source": self._source_identities,
+            "operator": self._operator_identities,
+        }[excluded.category]
+        for name in excluded.identities:
+            key = (excluded.category, name)
+            prior = self._excluded.get(key)
+            if name in registered or (prior is not None and prior != excluded):
+                raise CatalogueError(
+                    f"{excluded.category} identity {name!r} is already registered"
+                )
+            self._excluded[key] = excluded
+
+    def _admit(
+        self,
+        category: str,
+        entry: Union[CatalogueEntry, SourceEntry, OperatorEntry],
+        owner: type,
+    ) -> bool:
+        spec = entry.spec
+        requirement = spec.engine_compatibility
+        if requirement is None or Version(V2_ENGINE_VERSION) in SpecifierSet(
+            requirement
+        ):
+            for name in spec.identities:
+                if (category, name) in self._excluded:
+                    raise CatalogueError(
+                        f"{category} identity {name!r} is already registered"
+                    )
+            return True
+
+        reason = (
+            f"{spec.type} requires engine {requirement}, "
+            f"but this engine is {V2_ENGINE_VERSION}"
+        )
+        module = _DISCOVERY_MODULE.get()
+        if module is None:
+            raise CatalogueError(reason)
+        self._reserve(
+            _Exclusion(
+                category,
+                spec.type,
+                tuple(spec.identities),
+                owner,
+                entry.namespace,
+                reason,
+            )
+        )
+        logging.getLogger(__name__).warning(
+            "Excluding %s from %s. %s", category, module, reason
+        )
+
+        return False
+
     def _add_entry(self, entry: CatalogueEntry) -> None:
         spec = entry.spec
         existing = self._entries.get(spec.type)
@@ -597,7 +719,8 @@ class Catalogue:
                 raise CatalogueError(problem)
             return
 
-        _require_compatible(spec)
+        if not self._admit("block", entry, spec.block_class):
+            return
         for identity in spec.identities:
             owner = self._identities.get(identity)
             if owner is not None:
@@ -623,7 +746,8 @@ class Catalogue:
         ):
             return
 
-        _require_compatible(spec)
+        if not self._admit("source", entry, spec.source_class):
+            return
         for identity in spec.identities:
             owner = self._source_identities.get(identity)
             if owner is not None:
@@ -649,7 +773,8 @@ class Catalogue:
         ):
             return
 
-        _require_compatible(spec)
+        if not self._admit("operator", entry, spec.operator_class):
+            return
         for identity in spec.identities:
             owner = self._operator_identities.get(identity)
             if owner is not None:
@@ -792,17 +917,6 @@ def _describe_implementations(spec: BlockSpec) -> str:
     ]
 
     return repr(described)
-
-
-def _require_compatible(spec: Union[BlockSpec, SourceSpec, "OperatorSpec"]) -> None:
-    if spec.engine_compatibility is None:
-        return
-
-    if Version(V2_ENGINE_VERSION) not in SpecifierSet(spec.engine_compatibility):
-        raise CatalogueError(
-            f"{spec.type} requires engine {spec.engine_compatibility}, but this "
-            f"engine is {V2_ENGINE_VERSION}"
-        )
 
 
 def _describe_kind(kind: Kind) -> Dict[str, Any]:

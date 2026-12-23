@@ -315,6 +315,7 @@ from roboflow_workflows.v2.blocks.visualization.annotations.text_display.v1 impo
 from roboflow_workflows.v2.data.boundaries import MEDIA_WILDCARD_KIND, NUMPY_ARRAY_KIND
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.image_kinds import CROP_SUMMARY_KIND, IMAGE_KIND
+from roboflow_workflows.v2.data.kinds import SPECIALIZED_SCALAR_KINDS
 from roboflow_workflows.v2.data.language import LANGUAGE_MODEL_OUTPUT_KIND
 from roboflow_workflows.v2.data.masks.grid import (
     INSTANCE_SEGMENTATION_VIEW_KIND,
@@ -440,6 +441,7 @@ def create_catalogue() -> Catalogue:
             IMAGE_KIND,
             CROP_SUMMARY_KIND,
             *NATIVE_KINDS,
+            *SPECIALIZED_SCALAR_KINDS,
             PREDICTION_ROWS_KIND,
             INSTANCE_SEGMENTATION_VIEW_KIND,
             MEDIA_WILDCARD_KIND,

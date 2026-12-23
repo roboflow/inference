@@ -42,6 +42,7 @@ from roboflow_workflows.v2.engine.compilation.definition import (
 )
 from roboflow_workflows.v2.engine.errors import (
     ContractError,
+    EngineCompatibilityError,
     KindMismatchError,
     LineageError,
     OperatorInputError,
@@ -155,6 +156,14 @@ def prepare_operator_sites(
         path = operator_step_path(declaration.name)
         entry = catalogue.find_operator(declaration.type)
         if entry is None:
+            reason = catalogue.exclusion_reason("operator", declaration.type)
+            if reason:
+                raise EngineCompatibilityError(
+                    category="operator",
+                    identity=declaration.type,
+                    reason=reason,
+                    step_path=path,
+                )
             raise UnknownBlockError(
                 f"{declaration.location} ($operators.{declaration.name}) uses unknown "
                 f"operator type {declaration.type!r}; known operator types: "

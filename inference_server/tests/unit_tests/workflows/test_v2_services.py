@@ -616,3 +616,53 @@ def test_gateway_grid_mask_transport_does_not_expand_to_image_resolution():
     view = _run(graph, provider)
     assert view.mask.shape == (3, 10, 10)
     provider.run_tensor_native_inference.assert_called_once()
+
+
+def test_enterprise_discovery_preserves_exclusion_after_server_filtering(monkeypatch):
+    import sys
+
+    from roboflow_workflows.v2.engine import Block, Catalogue
+
+    class Incompatible(Block):
+        type = "test/newer@v1"
+        engine_compatibility = ">=3"
+
+        def run(self):
+            return {}
+
+    module = SimpleNamespace(WORKFLOWS_V2_CATALOGUE=lambda: Catalogue([Incompatible]))
+    monkeypatch.setitem(sys.modules, "workflows_enterprise", module)
+    catalogue, _ = v2._compose.__wrapped__(
+        video=False,
+        types=(),
+        patterns=(),
+        available=frozenset(),
+        enterprise=True,
+        plugins=False,
+    )
+    assert catalogue.block_types
+    assert Incompatible.type not in catalogue
+    assert "requires engine >=3" in catalogue.exclusion_reason(
+        "block", Incompatible.type
+    )
+    assert v2.describe_catalogue(catalogue)["excluded"][0]["type"] == Incompatible.type
+    monkeypatch.setattr(v2, "_deployment", lambda video: (catalogue, None))
+    with pytest.raises(HTTPException) as caught:
+        v2.prepare(
+            {
+                "version": "2.0",
+                "steps": [
+                    {
+                        "type": Incompatible.type,
+                        "name": "newer",
+                        "prompt": "private text",
+                    }
+                ],
+            }
+        )
+    assert caught.value.status_code == 400
+    assert caught.value.detail["message"] == catalogue.exclusion_reason(
+        "block", Incompatible.type
+    )
+    assert caught.value.detail["step_path"] == ["newer"]
+    assert "private text" not in str(caught.value.detail)

@@ -31,6 +31,7 @@ from roboflow_workflows.v2.engine import (
 )
 from roboflow_workflows.v2.engine.errors import (
     ContractError,
+    EngineCompatibilityError,
     ResolvedParameterError,
     StepExecutionError,
     WorkflowCompileError,
@@ -368,6 +369,8 @@ def _compose(*, video, types, patterns, available, enterprise, plugins):
         codecs=core.codecs.values(),
         providers=core.providers.get("", {}),
     )
+    if enterprise:
+        base = Catalogue.merge(base, core.exclusions_only())
     if video:
         base = Catalogue.merge(
             base, Catalogue.from_modules(["streamvision.workflows_v2"])
@@ -646,13 +649,15 @@ def prepare(definition, *, video=False, api_key=None, excluded_fields=None):
             options=options,
         )
     except WorkflowCompileError as error:
-        raise _failure(
-            error,
-            status=400,
-            message=_COMPILE_MESSAGES.get(
-                type(error).__name__, "Invalid workflow definition."
-            ),
-        ) from None
+        message = _COMPILE_MESSAGES.get(
+            type(error).__name__, "Invalid workflow definition."
+        )
+        if isinstance(error, EngineCompatibilityError):
+            # Only expose diagnostics from the installed catalogue.
+            message = (
+                catalogue.exclusion_reason(error.category, error.identity) or message
+            )
+        raise _failure(error, status=400, message=message) from None
     except (ValueError, ContractError, TypeError) as error:
         raise _failure(
             error, status=400, message="Invalid workflow definition."

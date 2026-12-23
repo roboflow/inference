@@ -29,6 +29,7 @@ from roboflow_workflows.v2.engine.compilation.definition import (
 )
 from roboflow_workflows.v2.engine.declaration import parse_selector
 from roboflow_workflows.v2.engine.errors import (
+    EngineCompatibilityError,
     KindMismatchError,
     SelectorError,
     WorkflowCompileError,
@@ -110,6 +111,14 @@ def plan_sources(
     for declaration in root.workflow.sources:
         entry = catalogue.find_source(declaration.type)
         if entry is None:
+            reason = catalogue.exclusion_reason("source", declaration.type)
+            if reason:
+                raise EngineCompatibilityError(
+                    category="source",
+                    identity=declaration.type,
+                    reason=reason,
+                    step_path=source_step_path(declaration.name),
+                )
             raise WorkflowCompileError(
                 f"$sources.{declaration.name} uses unknown source type "
                 f"{declaration.type!r}; known source types: "

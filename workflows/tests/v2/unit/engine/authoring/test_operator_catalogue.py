@@ -19,7 +19,7 @@ from roboflow_workflows.v2.engine import (
     SourceOutput,
     compile_workflow,
 )
-from roboflow_workflows.v2.engine.catalogue import OperatorEntry
+from roboflow_workflows.v2.engine.catalogue import OperatorEntry, V2_ENGINE_VERSION
 from roboflow_workflows.v2.engine.declaration import (
     Block,
     BlockParams,
@@ -175,7 +175,11 @@ def test_merge_keeps_one_registration_and_catalogues_stay_immutable() -> None:
 
     merged = Catalogue.merge(first, second, Catalogue(operators=[Align]))
 
-    assert merged.operator_types == ("acme/pair_up@v1", "roboflow_core/window@v1", "roboflow_core/align@v1")
+    assert merged.operator_types == (
+        "acme/pair_up@v1",
+        "roboflow_core/window@v1",
+        "roboflow_core/align@v1",
+    )
     assert first.operator_types == ("acme/pair_up@v1",)
     assert merged.with_blocks([Spread]).operator_types == merged.operator_types
     with pytest.raises(CatalogueError, match="already registered"):
@@ -286,3 +290,76 @@ def test_catalogue_descriptions_list_operators_with_roles_and_parameters() -> No
     assert window["input_roles"] == ["collect", "hold"]
     assert window["parameters"]["size"] == {"default": None}
     assert "operator_input_maps" in tooling["selector_grammar"]
+
+
+def test_discovery_keeps_compatible_entries_and_reports_excluded_aliases(monkeypatch):
+    from roboflow_workflows.v2.engine.errors import WorkflowCompileError
+
+    class NextReading(Reading):
+        type = "acme/next_reading@v1"
+        aliases = ("NextReading",)
+        engine_compatibility = ">=3"
+
+    class NextPair(PairUp):
+        type = PairUp.type
+        aliases = PairUp.aliases
+        engine_compatibility = ">=3"
+
+    class NextSpread(Spread):
+        type = "acme/next_spread@v1"
+        aliases = ("NextSpread",)
+        engine_compatibility = ">=3"
+
+    module = types.ModuleType("v2_mixed_versions")
+    module.WORKFLOWS_V2_CATALOGUE = lambda: Catalogue(
+        [Spread, NextSpread], sources=[Reading, NextReading], operators=[NextPair]
+    )
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    discovered = Catalogue.from_modules([module.__name__])
+    catalogue = Catalogue.merge(discovered, discovered)
+    assert catalogue.block_types == (Spread.type,)
+    assert catalogue.source_types == (Reading.type,)
+    assert not catalogue.operator_types
+    assert len(catalogue.describe()["excluded"]) == 3
+    source = {"type": Reading.type, "name": "probe"}
+    compile_workflow(
+        {
+            "version": "2.0",
+            "sources": [source],
+            "steps": [
+                {"type": Spread.type, "name": "spread", "value": "$sources.probe.value"}
+            ],
+        },
+        catalogue=catalogue,
+    )
+    for declaration, identity in [
+        ({"steps": [{"type": "NextSpread", "name": "spread"}]}, NextSpread.type),
+        ({"sources": [{"type": "NextReading", "name": "probe"}]}, NextReading.type),
+        (
+            {
+                "sources": [source],
+                "operators": [
+                    {
+                        "type": "PairUp",
+                        "name": "pairs",
+                        "inputs": {"reading": "$sources.probe.value"},
+                    }
+                ],
+            },
+            NextPair.type,
+        ),
+    ]:
+        with pytest.raises(WorkflowCompileError) as caught:
+            compile_workflow(
+                {"version": "2.0", "steps": [], **declaration}, catalogue=catalogue
+            )
+        assert (
+            f"{identity} requires engine >=3, but this engine is {V2_ENGINE_VERSION}"
+            in str(caught.value)
+        )
+    for register in (
+        lambda: Catalogue(sources=[NextReading]),
+        lambda: Catalogue(operators=[NextPair]),
+    ):
+        with pytest.raises(CatalogueError, match="requires engine"):
+            register()

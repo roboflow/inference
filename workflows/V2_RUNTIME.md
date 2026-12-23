@@ -6,6 +6,37 @@ example uses the test catalogue in
 It assumes a step named `zone` that emits `entered` and an implementation
 of `test/note@v1`.
 
+## Declaring scalar inputs
+
+The default V2 catalogue supports eight specialized scalar kinds.
+A workflow parameter with `"kind": ["float_zero_to_one"]` accepts numeric
+values from 0 through 1 inclusive and feeds a `float` port. Booleans,
+nonfinite numbers and numeric strings fail validation.
+
+The string kinds are `roboflow_model_id`, `roboflow_project`,
+`roboflow_solution`, `inference_id`, `parent_id`, `prediction_type` and
+`top_class`. Each accepts strings and feeds a `string` port. Validation
+preserves aliases and opaque identifiers without contacting the platform.
+
+Compatibility is directional. A generic `string` output cannot feed a
+`roboflow_model_id` port, and neither can a `roboflow_project` output.
+A custom catalogue can include these kinds via `kinds=BUILTIN_KINDS`
+from `roboflow_workflows.v2.data`.
+
+## Discovering plugins
+
+Use `Catalogue.from_modules(["my_plugin"])` to load a plugin catalogue.
+During import and factory execution, declarations with incompatible
+`engine_compatibility` ranges are excluded. Compatible entries remain
+available. A warning identifies each exclusion. Inspect
+`catalogue.describe().get("excluded", [])` for the category, type and reason.
+A workflow referencing an excluded type or alias fails at compilation with
+the required range and installed engine version.
+
+Explicit construction with `Catalogue(...)` outside discovery remains strict.
+Invalid declarations, import errors and duplicate identities still fail
+discovery. Excluded declarations reserve their aliases within their category.
+
 ## Returning results from blocks
 
 Return ready values from `run`, `run_many` and every phase. This also applies

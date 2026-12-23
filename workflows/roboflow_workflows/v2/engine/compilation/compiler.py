@@ -151,6 +151,7 @@ from roboflow_workflows.v2.engine.declaration import (
 from roboflow_workflows.v2.engine.errors import (
     ContractError,
     CycleError,
+    EngineCompatibilityError,
     KindMismatchError,
     LineageError,
     MutationConflictError,
@@ -509,6 +510,14 @@ def _prepare_sites(root: Scope, *, catalogue: Catalogue) -> Dict[StepPath, _Site
         path = scope.step_path(declaration.name)
         entry = catalogue.find(declaration.type)
         if entry is None:
+            reason = catalogue.exclusion_reason("block", declaration.type)
+            if reason:
+                raise EngineCompatibilityError(
+                    category="block",
+                    identity=declaration.type,
+                    reason=reason,
+                    step_path=path,
+                )
             raise UnknownBlockError(
                 f"{format_step_path(path)} uses unknown block type "
                 f"{declaration.type!r}; {_unknown_block_hint(catalogue, declaration.type)}",

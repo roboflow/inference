@@ -183,6 +183,21 @@ class UnknownBlockError(WorkflowCompileError):
     """A step names a block type the catalogue does not contain."""
 
 
+class EngineCompatibilityError(UnknownBlockError):
+    """A discovered declaration excludes the installed engine version."""
+
+    def __init__(
+        self, *, category: str, identity: str, reason: str, step_path: StepPath
+    ):
+        super().__init__(
+            f"{format_step_path(step_path)} uses unavailable {category} "
+            f"{identity!r}. {reason}",
+            step_path=step_path,
+        )
+        self.category = category
+        self.identity = identity
+
+
 class KindMismatchError(WorkflowCompileError):
     """A bound value's kinds are incompatible with the consuming field."""
 

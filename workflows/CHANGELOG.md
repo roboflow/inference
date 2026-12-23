@@ -95,6 +95,17 @@ for contributor and maintainer responsibilities.
 
 ### Execution engine
 
+- **V2 scalar kinds** — Added `float_zero_to_one`, `roboflow_model_id`,
+  `roboflow_project`, `roboflow_solution`, `inference_id`, `parent_id`,
+  `prediction_type` and `top_class`. These can feed their respective
+  `float` or `string` ports. Generic values cannot satisfy narrower ports
+  by name alone.
+
+- **V2 plugin discovery** — `Catalogue.from_modules()` logs and excludes
+  blocks, sources and operators whose declared engine version range excludes
+  the installed engine. Compilation reports the mismatch for the type or any
+  alias. Explicit catalogue construction still rejects incompatible entries.
+
 - **V2 requires ready values** — Workflow inputs, bound event fields and
   block and phase results reject futures and awaitables, even when complete.
   Resolve deferred work inside the producer. Pipeline submissions still

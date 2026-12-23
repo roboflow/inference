@@ -340,3 +340,64 @@ def test_generic_catalogue_never_imports_media_modules() -> None:
     )
 
     assert completed.returncode == 0, completed.stderr
+
+
+def test_import_time_catalogue_excludes_only_incompatible_declarations(
+    tmp_path, monkeypatch, caplog
+):
+    module_name = "v2_import_time_catalogue"
+    (tmp_path / f"{module_name}.py").write_text(
+        textwrap.dedent(
+            """
+        from roboflow_workflows.v2.engine import Catalogue, Block
+
+        class Older(Block):
+            type = "plugin/old@v1"
+            engine_compatibility = "<2"
+            aliases = ("Legacy",)
+
+            def run(self):
+                return {}
+
+        WORKFLOWS_V2_CATALOGUE = Catalogue([Older])
+    """
+        )
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    try:
+        discovered = Catalogue.from_modules([module_name])
+        assert not discovered.block_types
+        assert "plugin/old@v1 requires engine <2" in caplog.text
+        assert module_name in caplog.text
+        with pytest.raises(CatalogueError, match="requires engine <2"):
+            discovered.entry("Legacy")
+        assert discovered.describe()["excluded"] == [
+            {
+                "category": "block",
+                "type": "plugin/old@v1",
+                "reason": discovered.exclusion_reason("block", "Legacy"),
+            }
+        ]
+    finally:
+        sys.modules.pop(module_name, None)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_exclusions_reserve_aliases_even_across_module_merges(monkeypatch, reverse):
+    class Incompatible(ScaleClone):
+        type = ScaleClone.type
+        aliases = ScaleClone.aliases
+        engine_compatibility = ">=3"
+
+    plugin = ModuleType("v2_collision")
+    plugin.WORKFLOWS_V2_CATALOGUE = lambda: Catalogue([Incompatible])
+    monkeypatch.setitem(sys.modules, plugin.__name__, plugin)
+    excluded = Catalogue.from_modules([plugin.__name__])
+    available = Catalogue([Scale])
+    with pytest.raises(CatalogueError, match="already registered"):
+        Catalogue.merge(*((available, excluded) if reverse else (excluded, available)))
+    plugin.WORKFLOWS_V2_CATALOGUE = lambda: Catalogue([Incompatible, AbstractHelper])
+    with pytest.raises(CatalogueError, match="Cannot register"):
+        Catalogue.from_modules([plugin.__name__])
+    with pytest.raises(CatalogueError, match="requires engine"):
+        Catalogue([FutureOnly])
