@@ -193,6 +193,19 @@ def test_invalid_effort_fails_before_the_request(model: str, effort: str) -> Non
     assert client.posts == []
 
 
+@pytest.mark.parametrize("temperature", [-0.1, 2.1, float("nan")])
+def test_large_4_checks_fixed_and_resolved_temperatures(temperature: float) -> None:
+    with pytest.raises(ValidationError, match="temperature"):
+        BlockManifest.model_validate(_specification(temperature=temperature))
+
+    BlockManifest.model_validate(_specification(temperature="$inputs.temperature"))
+    client = RecordingPlatformClient(post_response=PROXY_RESPONSE)
+    with pytest.raises(ValueError, match="temperature"):
+        _run_block(client, temperature=temperature)
+
+    assert client.posts == []
+
+
 @pytest.mark.parametrize("model", MISTRAL_5_MODELS)
 def test_mistral_5_rejects_temperature_before_the_request(model: str) -> None:
     with pytest.raises(ValidationError, match="temperature"):

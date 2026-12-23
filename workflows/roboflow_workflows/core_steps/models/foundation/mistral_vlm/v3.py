@@ -17,7 +17,7 @@ from uuid import uuid4
 
 import cv2
 import numpy as np
-from pydantic import ConfigDict, Field, field_validator, model_validator
+from pydantic import ConfigDict, Field, model_validator
 from roboflow_workflows.core_steps.common.model_discontinuation import (
     MODEL_DISCONTINUATION_POLICIES_METADATA,
     MODEL_FIELD_DISCONTINUATION_NOTE,
@@ -470,18 +470,22 @@ directly.
 def _validate_model_settings(
     model: str, *, reasoning_effort: str, temperature: Optional[Union[float, str]]
 ) -> None:
+    """Validate fixed settings and repeat the checks after selectors resolve."""
     validate_reasoning_level(
         model=model,
         level=reasoning_effort,
         levels_by_model=MODEL_REASONING_LEVELS,
     )
 
-    # Selector-fed models are checked again once the model is known at runtime.
+    if temperature is None:
+        return
     variant = MODEL_VARIANTS.get(model)
-    if variant and not variant["supports_temperature"] and temperature is not None:
+    if variant and not variant["supports_temperature"]:
         raise ValueError(
             f"{model} does not support temperature on OpenRouter. Leave it unset."
         )
+    if not isinstance(temperature, str) and not 0.0 <= temperature <= 2.0:
+        raise ValueError("temperature must be between 0.0 and 2.0.")
 
 
 class BlockManifest(OpenRouterBlockManifestMixin):
@@ -664,19 +668,6 @@ class BlockManifest(OpenRouterBlockManifestMixin):
             temperature=self.temperature,
         )
         return self
-
-    @field_validator("temperature")
-    @classmethod
-    def validate_temperature(
-        cls, value: Optional[Union[str, float]]
-    ) -> Optional[Union[str, float]]:
-        if value is None or isinstance(value, str):
-            return value
-        if value < 0.0 or value > 2.0:
-            raise ValueError(
-                "'temperature' parameter required to be in range [0.0, 2.0]"
-            )
-        return value
 
     @classmethod
     def get_air_gapped_availability(cls) -> AirGappedAvailability:
