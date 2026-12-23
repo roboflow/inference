@@ -18,7 +18,7 @@ for contributor and maintainer responsibilities.
 
 ### Added
 
-- Add Mistral 5 Nano and Mistral 5 Flash to `roboflow_core/mistral_vlm@v2` via OpenRouter with `low`, `high` and `max` reasoning effort. Mistral Large 4 remains the default.
+- Add `roboflow_core/mistral_vlm@v3` with Mistral 5 Nano and Flash (`low`, `high`, `max`) and Mistral Large 4 (`high` only) via OpenRouter. The default is Large 4 with `high` reasoning. When upgrading, remove `reasoning_effort` or set it to `high`. Existing v1 and v2 workflows keep their original settings.
 
 ## `0.8.2`
 

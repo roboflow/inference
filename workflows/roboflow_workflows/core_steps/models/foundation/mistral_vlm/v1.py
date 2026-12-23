@@ -81,8 +81,9 @@ RECOMMENDED_PARSERS = {
 # sibling of that format for both the prompt and the coordinate conversion.
 DETECTION_BOX_FORMAT = "xyxy_0_999"
 
-# Keep `none` as a legacy alias so saved v1 workflows remain valid. Mistral
-# no longer supports disabling reasoning; normalize the alias before sending.
+# Preserve saved workflows, including the legacy mapping from none to low.
+# OpenRouter currently forwards low and medium as high on Mistral Large 4.
+# Restrict that model to high only in v3 to avoid invalidating old workflows.
 REASONING_EFFORT_OPTIONS = ["low", "medium", "high", "none"]
 ReasoningEffort = Literal[tuple(REASONING_EFFORT_OPTIONS)]
 DEFAULT_REASONING_EFFORT = "low"
@@ -90,11 +91,11 @@ DEFAULT_REASONING_EFFORT = "low"
 REASONING_EFFORT_METADATA = {
     "low": {
         "name": "Low (default)",
-        "description": "Request low reasoning effort.",
+        "description": "Kept for saved workflows. OpenRouter forwards low as high for Mistral Large 4.",
     },
     "medium": {
         "name": "Medium",
-        "description": "Request medium reasoning effort.",
+        "description": "Kept for saved workflows. OpenRouter forwards medium as high for Mistral Large 4.",
     },
     "high": {
         "name": "High",
@@ -102,7 +103,7 @@ REASONING_EFFORT_METADATA = {
     },
     "none": {
         "name": "Low (legacy alias)",
-        "description": "Legacy setting, sent as low. Mistral no longer supports disabling reasoning.",
+        "description": "The block sends low. OpenRouter forwards it as high for Mistral Large 4.",
     },
 }
 
@@ -394,10 +395,12 @@ captioning, structured answering, visual question answering).
 * `inference_id` is generated per image.
 
 Every request sends the image before the instruction text in a single user
-message. `reasoning_effort` supports `low` (default), `medium`, and `high`.
-The legacy `none` value is accepted for saved workflows and sent as `low`,
-since Mistral no longer supports disabling reasoning. Historical benchmarks
-with reasoning disabled do not describe this new default.
+message. For Mistral Large 4, OpenRouter currently forwards `low` (the
+default) and `medium` as `high`. The block sends the legacy `none` setting
+as `low`, so it also reaches the model as `high`. These options remain
+available for compatibility with saved workflows. Use `high` explicitly
+when upgrading to v3.
+
 `max_tokens` is unset by default: your own OpenRouter key gets the model's
 own output limit, the managed key gets the Roboflow proxy maximum of 16384.
 When setting a token cap, leave room for both reasoning and the final answer.
@@ -501,9 +504,9 @@ class BlockManifest(OpenRouterBlockManifestMixin):
     reasoning_effort: ReasoningEffort = Field(
         default=DEFAULT_REASONING_EFFORT,
         description=(
-            "Reasoning effort: low (default), medium, or high. "
-            "Legacy none is accepted and sent as low because Mistral "
-            "no longer supports disabling reasoning."
+            "OpenRouter currently forwards low (default) and medium as high for "
+            "Mistral Large 4. The block sends legacy none as low. These settings "
+            "remain available for compatibility with saved workflows."
         ),
         json_schema_extra={"values_metadata": REASONING_EFFORT_METADATA},
     )

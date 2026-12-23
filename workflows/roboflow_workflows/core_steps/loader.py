@@ -666,6 +666,9 @@ from roboflow_workflows.core_steps.models.foundation.mistral_vlm.v1 import (
 from roboflow_workflows.core_steps.models.foundation.mistral_vlm.v2 import (
     MistralVlmBlockV2,
 )
+from roboflow_workflows.core_steps.models.foundation.mistral_vlm.v3 import (
+    MistralVlmBlockV3,
+)
 
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.models.foundation.moondream2.v1 import (
@@ -2149,6 +2152,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         MetaVlmBlockV4,
         MistralVlmBlockV1,
         MistralVlmBlockV2,
+        MistralVlmBlockV3,
         GoogleGemmaBlockV1,
         GoogleGemmaBlockV2,
         GoogleGemmaBlockV3,

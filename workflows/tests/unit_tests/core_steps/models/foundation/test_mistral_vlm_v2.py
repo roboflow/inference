@@ -1,6 +1,7 @@
 """Tests for the Mistral VLM v2 block.
 
-This file covers the whole module on its own: manifest, prompt builders, image
+The block is a full copy of v1 plus ``on_selected_model_discontinuation``, so
+this file covers the whole module on its own: manifest, prompt builders, image
 preparation, the request handed to the Roboflow proxy, ``run()`` wiring and
 model discontinuation.
 
@@ -44,15 +45,13 @@ from tests.unit_tests.prototypes.platform_client_double import RecordingPlatform
 
 BLOCK_TYPE = "roboflow_core/mistral_vlm@v2"
 
-# Default model and its OpenRouter slug.
+# The only model the block offers, and its OpenRouter slug.
 SERVED_MODEL = "Mistral Large 4"
 SERVED_MODEL_SLUG = "mistralai/mistral-large-4-0"
-MISTRAL_5_MODELS = {
-    "Mistral 5 Nano": "mistralai/mistral-5-nano",
-    "Mistral 5 Flash": "mistralai/mistral-5-flash",
-}
 
-# The discontinuation tests simulate a retired model replaced by SERVED_MODEL.
+# The block offers one model, so there is no offered model to retire. The
+# discontinuation tests use a made-up label and pretend OpenRouter retired it
+# and replaced it with SERVED_MODEL.
 RETIRED_MODEL = "Mistral Large 3"
 
 PROXY_RESPONSE = {
@@ -221,7 +220,7 @@ def test_manifest_accepts_tasks_that_need_no_extra_field() -> None:
 
 
 @pytest.mark.parametrize("reasoning_effort", ["low", "medium", "high", "none"])
-def test_large_4_accepts_every_reasoning_level_including_legacy_none(
+def test_manifest_accepts_every_reasoning_level_including_legacy_none(
     reasoning_effort: str,
 ) -> None:
     # when
@@ -231,73 +230,6 @@ def test_large_4_accepts_every_reasoning_level_including_legacy_none(
 
     # then
     assert manifest.reasoning_effort == reasoning_effort
-
-
-def test_manifest_exposes_model_specific_reasoning_choices() -> None:
-    fields = BlockManifest.model_json_schema()["properties"]
-    models = fields["model_version"]["values_metadata"]
-
-    assert models[SERVED_MODEL]["reasoning_levels"] == ["low", "medium", "high", "none"]
-    for model in MISTRAL_5_MODELS:
-        assert models[model]["reasoning_levels"] == ["low", "high", "max"]
-    assert "max" in fields["reasoning_effort"]["values_metadata"]
-
-
-@pytest.mark.parametrize("model", MISTRAL_5_MODELS)
-@pytest.mark.parametrize("effort", ["low", "high", "max"])
-def test_mistral_5_sends_selected_model_and_effort(model: str, effort: str) -> None:
-    manifest = BlockManifest.model_validate(
-        _specification(model_version=model, reasoning_effort=effort)
-    )
-    client = RecordingPlatformClient(post_response=PROXY_RESPONSE)
-
-    _run_block(
-        client,
-        model_version=manifest.model_version,
-        reasoning_effort=manifest.reasoning_effort,
-    )
-
-    (request,) = client.posts
-    assert request["payload"]["model"] == MISTRAL_5_MODELS[model]
-    assert request["payload"]["reasoning"] == {"effort": effort}
-    assert "temperature" not in request["payload"]
-
-
-@pytest.mark.parametrize("model", MISTRAL_5_MODELS)
-@pytest.mark.parametrize(
-    "settings, field",
-    [
-        ({"reasoning_effort": "medium"}, "reasoning_effort"),
-        ({"reasoning_effort": "none"}, "reasoning_effort"),
-        ({"temperature": 0.0}, "temperature"),
-    ],
-)
-def test_mistral_5_rejects_large_4_settings_before_request(
-    model: str, settings: dict, field: str
-) -> None:
-    with pytest.raises(ValidationError, match=field):
-        BlockManifest.model_validate(_specification(model_version=model, **settings))
-
-    # A model supplied by a selector is only known at runtime.
-    BlockManifest.model_validate(
-        _specification(model_version="$inputs.model", **settings)
-    )
-    client = RecordingPlatformClient(post_response=PROXY_RESPONSE)
-    with pytest.raises(ValueError, match=field):
-        _run_block(client, model_version=model, **settings)
-
-    assert client.posts == []
-
-
-def test_large_4_rejects_max_before_request() -> None:
-    with pytest.raises(ValidationError, match="reasoning_effort"):
-        BlockManifest.model_validate(_specification(reasoning_effort="max"))
-
-    client = RecordingPlatformClient(post_response=PROXY_RESPONSE)
-    with pytest.raises(ValueError, match="reasoning_effort"):
-        _run_block(client, reasoning_effort="max")
-
-    assert client.posts == []
 
 
 def test_manifest_rejects_a_reasoning_level_mistral_does_not_offer() -> None:
@@ -604,26 +536,16 @@ def test_run_decodes_detections_into_pixels_of_the_original_image() -> None:
 # --------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    "model, slug", [(SERVED_MODEL, SERVED_MODEL_SLUG), *MISTRAL_5_MODELS.items()]
-)
-def test_fixed_and_selector_models_resolve_to_the_same_openrouter_slug(
-    model: str, slug: str
-) -> None:
+def test_fixed_model_is_reported_under_its_openrouter_slug() -> None:
     # given
-    manifest = BlockManifest.model_validate(_specification(model_version=model))
-    dynamic = BlockManifest.model_validate(
-        _specification(model_version="$inputs.model")
-    )
+    manifest = BlockManifest.model_validate(_specification(model_version=SERVED_MODEL))
 
     # when
     (resource,) = manifest.discover_dependent_resources()
-    (selector,) = dynamic.discover_dependent_resources()
 
     # then
     assert resource.metadata.provider == "openrouter"
-    assert resource.metadata.model_id == slug
-    assert selector.metadata.model_id_resolver(model) == slug
+    assert resource.metadata.model_id == SERVED_MODEL_SLUG
 
 
 # --------------------------------------------------------------------------
@@ -633,8 +555,9 @@ def test_fixed_and_selector_models_resolve_to_the_same_openrouter_slug(
 # These tests cover this block's table, defaults and wiring. The table ships
 # empty, so the `retired_model` fixture pretends OpenRouter retired a model.
 #
-# The accepted model names are fixed at import time, so a test cannot put a
-# made-up retired model into a manifest as a fixed value. This excludes:
+# The block offers one model and the values `model_version` accepts are fixed
+# when the module is imported, so a test cannot put a retired model into a
+# manifest as a fixed value. Tests that need that are left out here:
 #   * the manifest keeps a fixed discontinued model and reports its successor,
 #   * the manifest rejects a fixed discontinued model under `raise_error`,
 #   * the manifest rejects a task the transition refuses,
