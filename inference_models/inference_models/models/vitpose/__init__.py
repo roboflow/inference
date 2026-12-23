@@ -1,0 +1,15 @@
+from inference_models.models.vitpose.vitpose_hf import (
+    COCO_PERSON_KEYPOINT_NAMES,
+    COCO_PERSON_SKELETON,
+    DEFAULT_DETECTOR_MODEL_ID,
+    DEFAULT_VITPOSE_MODEL_ID,
+    ViTPoseHF,
+)
+
+__all__ = [
+    "COCO_PERSON_KEYPOINT_NAMES",
+    "COCO_PERSON_SKELETON",
+    "DEFAULT_DETECTOR_MODEL_ID",
+    "DEFAULT_VITPOSE_MODEL_ID",
+    "ViTPoseHF",
+]

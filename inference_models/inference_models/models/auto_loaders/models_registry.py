@@ -727,6 +727,10 @@ REGISTERED_MODELS: Dict[
         module_name="inference_models.models.rfdetr_two_stage.rfdetr_two_stage_key_points_onnx",
         class_name="RFDetrTwoStageKeyPointsONNX",
     ),
+    ("vitpose", KEYPOINT_DETECTION_TASK, BackendType.HF): LazyClass(
+        module_name="inference_models.models.vitpose.vitpose_hf",
+        class_name="ViTPoseHF",
+    ),
     ("l2cs-net", GAZE_DETECTION_TASK, BackendType.ONNX): LazyClass(
         module_name="inference_models.models.l2cs.l2cs_onnx",
         class_name="L2CSNetOnnx",
