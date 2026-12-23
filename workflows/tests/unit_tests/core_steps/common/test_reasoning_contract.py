@@ -195,7 +195,7 @@ BLOCK_CONTRACTS = {
         mistral_vlm_v3.MODEL_REASONING_LEVELS,
         mistral_vlm_v3.REASONING_EFFORT_OPTIONS,
         mistral_vlm_v3.MODEL_VERSION_METADATA,
-        mistral_vlm_v3.DEFAULT_REASONING_EFFORT,
+        None,
     ),
 }
 

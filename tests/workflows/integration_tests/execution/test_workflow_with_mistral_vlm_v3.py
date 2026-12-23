@@ -60,8 +60,8 @@ def _compile(
         ("v1", "Mistral Large 4", "mistralai/mistral-large-4-0", "low"),
         ("v2", "Mistral Large 4", "mistralai/mistral-large-4-0", "low"),
         ("v3", "Mistral Large 4", "mistralai/mistral-large-4-0", "high"),
-        ("v3", "Mistral 5 Nano", "mistralai/mistral-5-nano", "high"),
-        ("v3", "Mistral 5 Flash", "mistralai/mistral-5-flash", "high"),
+        ("v3", "Mistral 5 Nano", "mistralai/mistral-5-nano", "low"),
+        ("v3", "Mistral 5 Flash", "mistralai/mistral-5-flash", "low"),
     ],
 )
 def test_model_selector_uses_version_specific_default_effort(

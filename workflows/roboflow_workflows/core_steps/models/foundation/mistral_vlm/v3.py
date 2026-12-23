@@ -5,7 +5,7 @@ Supports Mistral Large 4, Mistral 5 Nano and Mistral 5 Flash. The
 successor or reject a model OpenRouter stops serving.
 
 OpenRouter receives one user message with the image before the instruction
-text. All three models default to high reasoning. Detection uses ``box_2d``
+text. Reasoning defaults depend on the model. Detection uses ``box_2d``
 coordinates in ``[x_min, y_min, x_max, y_max]`` order on a 0-999 grid. The
 block decodes detection and classification results alongside the raw output.
 """
@@ -92,20 +92,19 @@ RECOMMENDED_PARSERS = {
 # sibling of that format for both the prompt and the coordinate conversion.
 DETECTION_BOX_FORMAT = "xyxy_0_999"
 
-# OpenRouter forwards low and medium as high for Mistral Large 4. Expose
-# only the levels each model receives, with a default valid for every model.
+# OpenRouter forwards low and medium as high for Mistral Large 4. Keep
+# the lower default on Nano and Flash, where high can make detection slow.
 REASONING_EFFORT_OPTIONS = ["low", "high", "max"]
 ReasoningEffort = Literal[tuple(REASONING_EFFORT_OPTIONS)]
-DEFAULT_REASONING_EFFORT = "high"
 
 REASONING_EFFORT_METADATA = {
     "low": {
         "name": "Low",
-        "description": "Request low reasoning effort on Mistral 5 Nano or Flash.",
+        "description": "Default for Mistral 5 Nano and Flash.",
     },
     "high": {
-        "name": "High (default)",
-        "description": "Request high reasoning effort on any supported model.",
+        "name": "High",
+        "description": "Default for Mistral Large 4. Also available on Nano and Flash.",
     },
     "max": {
         "name": "Max",
@@ -120,16 +119,19 @@ MODEL_VARIANTS: Dict[str, Dict[str, Any]] = {
     "Mistral Large 4": {
         "model_id": "mistralai/mistral-large-4-0",
         "reasoning_levels": ["high"],
+        "default_reasoning_effort": "high",
         "supports_temperature": True,
     },
     "Mistral 5 Nano": {
         "model_id": "mistralai/mistral-5-nano",
         "reasoning_levels": ["low", "high", "max"],
+        "default_reasoning_effort": "low",
         "supports_temperature": False,
     },
     "Mistral 5 Flash": {
         "model_id": "mistralai/mistral-5-flash",
         "reasoning_levels": ["low", "high", "max"],
+        "default_reasoning_effort": "low",
         "supports_temperature": False,
     },
 }
@@ -443,13 +445,15 @@ captioning, structured answering, visual question answering).
 * `inference_id` is generated per image.
 
 Every request sends the image before the instruction text in a single user
-message. The default `reasoning_effort` is `high` for all models.
+message. Leave `reasoning_effort` unset to use the block default for the
+selected model.
 
 * Mistral Large 4 accepts only `high` in this block. OpenRouter forwards
   `low` and `medium` as `high` for this model. When upgrading a v1 or v2
   workflow, remove `reasoning_effort` or set it to `high`.
-* Mistral 5 Nano and Flash support `low`, `high` and `max`. Leave
-  `temperature` unset for these models on OpenRouter.
+* Mistral 5 Nano and Flash support `low` (default), `high` and `max`. Leave
+  `temperature` unset. For object detection on busy images, `high` and
+  `max` can take long enough for a managed request to fail.
 
 With `max_tokens` unset, your own OpenRouter key uses the model's output
 limit. The Roboflow proxy caps managed requests at 16,384 tokens.
@@ -468,7 +472,10 @@ directly.
 
 
 def _validate_model_settings(
-    model: str, *, reasoning_effort: str, temperature: Optional[Union[float, str]]
+    model: str,
+    *,
+    reasoning_effort: Optional[str],
+    temperature: Optional[Union[float, str]],
 ) -> None:
     """Validate fixed settings and repeat the checks after selectors resolve."""
     validate_reasoning_level(
@@ -594,11 +601,12 @@ class BlockManifest(OpenRouterBlockManifestMixin):
             },
         },
     )
-    reasoning_effort: ReasoningEffort = Field(
-        default=DEFAULT_REASONING_EFFORT,
+    reasoning_effort: Optional[ReasoningEffort] = Field(
+        default=None,
         description=(
             "Mistral Large 4 accepts only high. Mistral 5 Nano and Flash "
-            "accept low, high and max. The default is high for all models."
+            "accept low (default), high and max. Leave unset to use the "
+            "default for the selected model."
         ),
         json_schema_extra={"values_metadata": REASONING_EFFORT_METADATA},
     )
@@ -792,7 +800,7 @@ class MistralVlmBlockV3(OpenRouterWorkflowBlockBase):
         prompt: Optional[str],
         output_structure: Optional[Dict[str, str]],
         classes: Optional[List[str]],
-        reasoning_effort: str,
+        reasoning_effort: Optional[str],
         api_key: str,
         privacy_level: str,
         max_tokens: Optional[int],
@@ -814,6 +822,9 @@ class MistralVlmBlockV3(OpenRouterWorkflowBlockBase):
                 f"Unknown Mistral AI model '{model_version}'. "
                 f"Pick one of: {list(MODEL_VARIANTS)}"
             )
+        # Choose the default only once a selector or substitution has resolved.
+        if reasoning_effort is None:
+            reasoning_effort = variant["default_reasoning_effort"]
         _validate_model_settings(
             model_version, reasoning_effort=reasoning_effort, temperature=temperature
         )

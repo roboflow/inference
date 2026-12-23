@@ -76,7 +76,7 @@ def _run_block(
     task_type: str = "caption",
     classes: Optional[List[str]] = None,
     image: Optional[WorkflowImageData] = None,
-    reasoning_effort: str = "high",
+    reasoning_effort: Optional[str] = None,
     temperature: Optional[float] = None,
     on_selected_model_discontinuation: str = "substitute_with_successor",
 ) -> List[dict]:
@@ -110,7 +110,7 @@ def test_manifest_parses_minimal_specification_with_defaults() -> None:
     # then
     assert manifest.type == BLOCK_TYPE
     assert manifest.model_version == SERVED_MODEL
-    assert manifest.reasoning_effort == "high"
+    assert manifest.reasoning_effort is None
     assert manifest.max_tokens is None
     assert manifest.temperature is None
     assert manifest.api_key == "rf_key:account"
@@ -130,6 +130,23 @@ def test_manifest_exposes_model_specific_reasoning_choices() -> None:
         "values": [SERVED_MODEL],
         "required": False,
     }
+
+
+@pytest.mark.parametrize("model, variant", v3.MODEL_VARIANTS.items())
+def test_each_model_has_a_supported_default_effort(model: str, variant: dict) -> None:
+    manifest = BlockManifest.model_validate(_specification(model_version=model))
+    client = RecordingPlatformClient(post_response=PROXY_RESPONSE)
+
+    _run_block(
+        client,
+        model_version=manifest.model_version,
+        reasoning_effort=manifest.reasoning_effort,
+    )
+
+    (request,) = client.posts
+    expected = variant["default_reasoning_effort"]
+    assert expected in variant["reasoning_levels"]
+    assert request["payload"]["reasoning"] == {"effort": expected}
 
 
 @pytest.mark.parametrize("model", MISTRAL_5_MODELS)
