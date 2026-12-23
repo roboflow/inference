@@ -27,6 +27,7 @@ for every source.
 
 from typing import Any, Dict, Optional
 from pydantic import Field, StrictFloat, StrictInt
+from roboflow_workflows.v2.blocks._native_state import SOURCE_STATE
 from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.tracking.base import (
     DEFAULT_INSTANCES_CACHE_SIZE,
@@ -85,6 +86,7 @@ class OCSORTTrackerBlock(Block):
     a track matched in the current frame is reported early (warm-up rule).
     """
 
+    state_requirements = SOURCE_STATE
     type = "roboflow_core/trackers_ocsort@v1"
     workload = work.TEMPORAL_TRACKING
     outputs = TRACKER_OUTPUTS

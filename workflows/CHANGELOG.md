@@ -95,6 +95,13 @@ for contributor and maintainer responsibilities.
 
 ### Execution engine
 
+- V2 passive submissions now start with fresh engine-owned state. Use
+  `plan.create_session(state_lifetime="session")` for continuity across calls.
+  Active sessions retain state. Stateful implementations can declare ordered
+  access, source partitions, native or serializable storage and failure behavior.
+  Anonymous HTTP images no longer consume named camera capacity. Release async
+  handler payloads retained by chained exceptions.
+
 - **V2 typed inputs and predictions** — Add geometry, binary, image keypoint,
   frame metadata and credential kinds. Support native oriented detection,
   polygon suppression, exact transformed corners, explicit axis projection

@@ -79,12 +79,14 @@ from inference_models.models.base.instance_segmentation import InstanceDetection
 from inference_models.models.base.object_detection import Detections
 from pydantic import Field, StrictBool, StrictFloat, StrictStr, model_validator
 from roboflow_workflows.v2.blocks import workload as work
+from roboflow_workflows.v2.blocks._native_state import StateSlots
 from roboflow_workflows.v2.blocks.models._shared.sam_points import labeled_points
 from roboflow_workflows.v2.blocks.geometry._rows import without_host_mirrors
 from roboflow_workflows.v2.blocks.models._shared.segment_anything import (
     FOREGROUND,
     MASK_LOGIT_THRESHOLD,
     PREDICTION_TYPE,
+    SAM_STATE,
     _Embedding,
     _mask_boxes,
     _metadata,
@@ -155,6 +157,7 @@ class SegmentAnything3InteractiveBlock(Block):
     """
 
     type = BLOCK_TYPE
+    state_requirements = SAM_STATE
     workload = work.MODEL_INFERENCE
     metadata = {
         "name": "SAM 3 Interactive",
@@ -287,7 +290,7 @@ class SegmentAnything3InteractiveBlock(Block):
 
     def __init__(self, *, models: Union[Mapping[Any, Any], ModelCache]):
         self._models = models_cache(models, block=self.type)
-        self._embeddings: Dict[Tuple[ModelRequest, str], _Embedding] = {}
+        self._embeddings = StateSlots()
 
     @classmethod
     def discover_dependent_resources(
@@ -401,7 +404,7 @@ class SegmentAnything3InteractiveBlock(Block):
 
     def reset_state(self) -> None:
         """Forget the kept image embeddings; the shared model stays loaded."""
-        self._embeddings = {}
+        self._embeddings.clear()
 
     def _embed(
         self,
@@ -418,7 +421,8 @@ class SegmentAnything3InteractiveBlock(Block):
         call's embeddings. Unhit embeddings are released before that call, so
         if it fails only this call's hits stay kept.
         """
-        previous = self._embeddings
+        cache = self._embeddings.global_state()
+        previous = cache.get("embeddings", {})
         kept: Dict[Tuple[ModelRequest, str], _Embedding] = {}
         found: List[Any] = [None] * len(images)
         missing = []
@@ -436,7 +440,7 @@ class SegmentAnything3InteractiveBlock(Block):
 
         # Release unhit embeddings before the model allocates new ones (as the
         # SAM2 block does); the loop's ``entry`` may still hold a stale one.
-        self._embeddings = kept
+        cache["embeddings"] = kept
         previous = entry = None
 
         if missing:
@@ -456,7 +460,6 @@ class SegmentAnything3InteractiveBlock(Block):
                     member.tensor_image, embeddings
                 )
                 found[row] = embeddings
-        self._embeddings = kept
 
         return found
 

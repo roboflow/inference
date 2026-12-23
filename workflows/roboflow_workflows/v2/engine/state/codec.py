@@ -227,3 +227,11 @@ def _validate_value(value: Any, *, path: str, depth: int, parents: set) -> None:
                 item, path=f"{path}[{item_key!r}]", depth=depth + 1, parents=parents
             )
     parents.discard(id(value))
+
+
+def processing_storage_key(namespace: str, step_path: tuple, partition: tuple) -> str:
+    """Isolate a step's partition from user keys, machine records and sibling paths."""
+    identity = encode_value([list(step_path), list(partition)])
+    key = f"{_KEY_PREFIX}:{_escape(namespace)}:p:{identity}"
+
+    return key

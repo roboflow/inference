@@ -399,7 +399,39 @@ CASES = [
 def test_every_implementation_field_has_a_merge_case() -> None:
     fields = {item.name for item in dataclasses.fields(ImplementationSpec)}
 
-    assert fields == set(CHANGES)
+    # Local state cannot be added to the stateless public block by a provider.
+    # Its declaration and the plan-only negotiated storage are covered below.
+    assert fields == set(CHANGES) | {"state_requirements", "state_storage"}
+
+
+def test_state_merge_checks_storage_and_callable_identity() -> None:
+    from roboflow_workflows.v2.engine.catalogue import _same_implementation
+    from roboflow_workflows.v2.engine.state import (
+        NativeState,
+        StatePartition,
+        StateRequirements,
+        StateStorage,
+    )
+
+    class Factory(NoEquality):
+        def __call__(self):
+            raise AssertionError("declaration must never invoke user factories")
+
+    def snapshot(factory):
+        return dataclasses.replace(
+            spec_of(Public).implementations[0],
+            state_requirements=StateRequirements(
+                StatePartition.SOURCE, (NativeState(factory),)
+            ),
+        )
+
+    factory = Factory()
+    first = snapshot(factory)
+    assert _same_implementation(first, snapshot(factory))
+    assert not _same_implementation(first, snapshot(Factory()))
+    assert not _same_implementation(
+        first, dataclasses.replace(first, state_storage=StateStorage.NATIVE)
+    )
 
 
 @pytest.mark.parametrize("change, message", CASES)

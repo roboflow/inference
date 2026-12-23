@@ -148,7 +148,7 @@ def _ids(prediction):
 
 
 def test_four_variants_confirm_the_same_frames_differently():
-    session = _plan().create_session()
+    session = _plan().create_session(state_lifetime="session")
     try:
         rows = [_run(session, frame) for frame in range(5)]
     finally:
@@ -164,8 +164,10 @@ def test_four_variants_confirm_the_same_frames_differently():
 
 
 def test_demanding_one_output_still_advances_each_tracker():
-    reference = _plan().create_session()
-    limited = _plan(_definition(outputs=("already_seen_instances",))).create_session()
+    reference = _plan().create_session(state_lifetime="session")
+    limited = _plan(_definition(outputs=("already_seen_instances",))).create_session(
+        state_lifetime="session"
+    )
     try:
         for frame in range(4):
             expected = _run(reference, frame)
@@ -181,7 +183,7 @@ def test_demanding_one_output_still_advances_each_tracker():
 
 def test_missing_predictions_skip_and_empty_predictions_age_tracks():
     lost_fast = {name: {"lost_track_buffer": 1} for name in STEPS}
-    session = _plan(_definition(**lost_fast)).create_session()
+    session = _plan(_definition(**lost_fast)).create_session(state_lifetime="session")
     try:
         for frame in range(3):
             before = _run(session, frame)
@@ -206,7 +208,7 @@ def test_missing_predictions_skip_and_empty_predictions_age_tracks():
 
 
 def test_processing_reset_replaces_every_tracker():
-    session = _plan().create_session()
+    session = _plan().create_session(state_lifetime="session")
     try:
         for frame in range(3):
             _run(session, frame)
@@ -222,7 +224,9 @@ def test_processing_reset_replaces_every_tracker():
 
 
 def test_source_without_fps_still_tracks():
-    session = _plan(_definition(steps=("ocsort",))).create_session()
+    session = _plan(_definition(steps=("ocsort",))).create_session(
+        state_lifetime="session"
+    )
     try:
         session.run({"image": [_image(fps=None)], "predictions": [_predictions(0)]})
     finally:
@@ -254,7 +258,7 @@ def test_selected_knob_is_validated_after_resolution():
     definition["inputs"].append(
         {"type": "WorkflowParameter", "name": "knob", "kind": ["float"]}
     )
-    session = _plan(definition).create_session()
+    session = _plan(definition).create_session(state_lifetime="session")
     try:
         with pytest.raises(
             StepExecutionError,
@@ -297,7 +301,7 @@ def test_botsort_cmc_selector_keeps_ids_on_a_panning_camera(enable_cmc, expected
     definition["inputs"].append(
         {"type": "WorkflowParameter", "name": "cmc", "kind": ["boolean"]}
     )
-    session = _plan(definition).create_session()
+    session = _plan(definition).create_session(state_lifetime="session")
     try:
         rows = [
             session.run({**_panning_inputs(frame), "cmc": enable_cmc}).rows()[0]

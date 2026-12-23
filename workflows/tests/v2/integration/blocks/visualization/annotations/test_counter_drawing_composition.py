@@ -234,7 +234,7 @@ def _run(session, *, frame, empty=False, line=LINE, zone=ZONE, pretracked=False)
 @pytest.mark.parametrize("mode", ("run", "phases"))
 def test_real_counter_outputs_draw_correct_labels_and_shared_zone_across_sources(mode):
     """Check crossing totals, zone membership and glyph pixels across seven frames."""
-    session = _plan(mode=mode).create_session()
+    session = _plan(mode=mode).create_session(state_lifetime="session")
     try:
         frames = [_run(session, frame=frame) for frame in range(7)]
     finally:
@@ -264,7 +264,7 @@ def test_empty_frames_keep_real_totals_and_selected_geometry_updates_both_consum
     mode,
 ):
     """Keep counts on empty frames, then reset the producer with a new line."""
-    session = _plan(mode=mode).create_session()
+    session = _plan(mode=mode).create_session(state_lifetime="session")
     moved_line = [[60, 100], [150, 100]]
     try:
         for frame in range(7):
@@ -291,7 +291,7 @@ def test_empty_frames_keep_real_totals_and_selected_geometry_updates_both_consum
 @pytest.mark.parametrize("mode", ("run", "phases"))
 def test_same_tracker_id_in_distinct_sources_keeps_counts_and_labels_separate(mode):
     """Feed tracked rows with id 7 to real counters in both independent sources."""
-    session = _plan(mode=mode, tracking=False).create_session()
+    session = _plan(mode=mode, tracking=False).create_session(state_lifetime="session")
     try:
         frames = [_run(session, frame=frame, pretracked=True) for frame in range(7)]
     finally:
@@ -313,7 +313,7 @@ def test_same_tracker_id_in_distinct_sources_keeps_counts_and_labels_separate(mo
 @pytest.mark.parametrize("mode", ("run", "phases"))
 def test_equal_endpoint_shared_line_is_rejected_without_changing_counter_totals(mode):
     """Reject invalid selected geometry and retain the previous source totals."""
-    session = _plan(mode=mode, tracking=False).create_session()
+    session = _plan(mode=mode, tracking=False).create_session(state_lifetime="session")
     try:
         for frame in range(7):
             _run(session, frame=frame, pretracked=True)

@@ -1094,7 +1094,9 @@ def test_compiled_bound_points_change_per_run_and_embeddings_are_kept(
     loader = _Loader()
     step = {**SAM_STEP, "points": "$inputs.points", "confidence": 0.0}
     plan = _compile([DETECTOR_STEP, step], OUTPUTS, mode=mode)
-    session = plan.create_session({"models": ModelCache(loader)})
+    session = plan.create_session(
+        {"models": ModelCache(loader)}, state_lifetime="session"
+    )
     images = _images()
 
     first = session.run({"image": images, "points": POINT}).rows()
@@ -1191,7 +1193,7 @@ def test_compiled_new_session_embeds_again() -> None:
     images = [_flat(BRIGHT, "x")]
 
     for _ in range(2):
-        session = plan.create_session({"models": cache})
+        session = plan.create_session({"models": cache}, state_lifetime="session")
         session.run({"image": images})
         session.run({"image": images})
         session.close()

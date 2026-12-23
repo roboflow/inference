@@ -40,8 +40,20 @@ import copy
 import threading
 import uuid
 import warnings
+from contextlib import contextmanager
+from contextvars import ContextVar
 from enum import Enum
-from typing import Any, Callable, Dict, Mapping, Optional, Protocol, Set, Tuple
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Iterator,
+    Mapping,
+    Optional,
+    Protocol,
+    Set,
+    Tuple,
+)
 
 from roboflow_workflows.v2.engine.state import _resolution
 from roboflow_workflows.v2.engine.state.codec import (
@@ -53,6 +65,7 @@ from roboflow_workflows.v2.engine.state.codec import (
     validate_name,
 )
 from roboflow_workflows.v2.engine.state.errors import StateRestoreError, StateValueError
+from roboflow_workflows.v2.engine.state.local import current as _current_private_state
 from roboflow_workflows.v2.engine.state.memory import InMemoryStateBackend
 
 __all__ = [
@@ -135,12 +148,14 @@ class StateScope:
         namespace: str,
         source_id: Optional[str],
         source_defaults: Optional["_SourceDefaults"] = None,
+        seeding: Optional["_Seeding"] = None,
         lazy_source: bool = False,
     ) -> None:
         self._backend = backend
         self._namespace = namespace
         self._source_id = source_id
         self._source_defaults = source_defaults
+        self._seeding = seeding
         self._lazy_source = lazy_source
 
     @property
@@ -172,7 +187,7 @@ class StateScope:
             StateBackendError: When the backend fails.
         """
         storage_key = self._storage_key(key)
-        stored = self._backend.get(storage_key)
+        stored = self._store().get(storage_key)
         if stored is None:
             return default
 
@@ -198,7 +213,7 @@ class StateScope:
         """
         encoded = encode_value(value)
         storage_key = self._storage_key(key)
-        stored = self._backend.set(storage_key, encoded, only_if_absent=only_if_absent)
+        stored = self._store().set(storage_key, encoded, only_if_absent=only_if_absent)
 
         return stored
 
@@ -213,7 +228,7 @@ class StateScope:
             StateOutcomeUnknownError: When the reply was lost; maybe applied.
         """
         storage_key = self._storage_key(key)
-        existed = self._backend.delete(storage_key)
+        existed = self._store().delete(storage_key)
 
         return existed
 
@@ -240,7 +255,7 @@ class StateScope:
         """
         validate_amount(amount)
         storage_key = self._storage_key(key)
-        result = self._backend.incr(storage_key, amount)
+        result = self._store().incr(storage_key, amount)
 
         return result
 
@@ -267,7 +282,7 @@ class StateScope:
         encoded_expected = None if expected is MISSING else encode_value(expected)
         encoded_new = None if new is MISSING else encode_value(new)
         storage_key = self._storage_key(key)
-        applied = self._backend.compare_and_set(
+        applied = self._store().compare_and_set(
             storage_key, encoded_expected, encoded_new
         )
 
@@ -289,6 +304,12 @@ class StateScope:
             return source_id
 
         return self._source_id
+
+    def _store(self) -> StateBackend:
+        if self._seeding is not None:
+            return self._seeding.current().backend
+
+        return self._backend
 
     def _storage_key(self, key: str) -> str:
         validate_name(key, what="key")
@@ -394,7 +415,17 @@ class ManagedState:
     @property
     def backend(self) -> StateBackend:
         """Backend holding the values."""
-        return self._backend
+        return self._seeding.current().backend
+
+    @contextmanager
+    def invocation(self) -> Iterator[None]:
+        """Run with fresh portable state for this service and every cached view.
+
+        The caller owns the boundary and must finish all work using the
+        inherited context before it exits. Nested invocations are independent.
+        """
+        with self._seeding.invocation():
+            yield
 
     @property
     def global_(self) -> StateScope:
@@ -447,6 +478,7 @@ class ManagedState:
         validate_name(source_id, what="source id")
         scope = StateScope(
             self._backend,
+            seeding=self._seeding,
             namespace=self._namespace,
             source_id=source_id,
             source_defaults=self._source_defaults,
@@ -498,7 +530,7 @@ class ManagedState:
 
         for key, encoded in encoded_global.items():
             storage_key = global_storage_key(self._namespace, key)
-            self._seeding.initialize(storage_key, encoded)
+            self._seeding.current().initialize_default(storage_key, encoded)
 
         view = copy.copy(self)
         view._owns_backend = False
@@ -512,6 +544,35 @@ class ManagedState:
         view._build_scopes()
 
         return view
+
+    def current(
+        self,
+        *,
+        index: Optional[Tuple[int, ...]] = None,
+        source_id: Optional[str] = None,
+        max_sources: Optional[int] = None,
+    ) -> Any:
+        """Borrow the running step's private state until this call returns.
+
+        Args:
+            index: Logical batch member to resolve for source-partitioned state.
+            source_id: Explicit source taking precedence over sample metadata.
+            max_sources: Refuse additional partitions when this bound is reached.
+
+        Returns:
+            The selected representation's live object. Do not retain it outside
+            the call or pass it to other threads.
+
+        Raises:
+            StateScopeError: Outside an eligible step or for an ambiguous member.
+            OverflowError: A new source would exceed the supplied limit.
+            StateBackendError: Persistent storage failed without a fallback.
+        """
+        value = _current_private_state(
+            self, index=index, source_id=source_id, max_sources=max_sources
+        )
+
+        return value
 
     def initialize_machine_once(self, storage_key: str, initial_state: str) -> None:
         """Check or seed one machine instance on its first use by this service.
@@ -535,7 +596,7 @@ class ManagedState:
 
             return encode_value(record)
 
-        self._seeding.initialize(
+        self._seeding.current().initialize(
             storage_key, initial_record, policy=self._restore_policy
         )
 
@@ -563,7 +624,9 @@ class ManagedState:
                 attempt refuses any existing record, even after a lost reply.
         """
         encoded = encode_value(value)
-        self._seeding.initialize(storage_key, encoded, policy=self._restore_policy)
+        self._seeding.current().initialize(
+            storage_key, encoded, policy=self._restore_policy
+        )
 
     def close(self) -> None:
         """Close the backend if this object created it; otherwise do nothing."""
@@ -578,11 +641,13 @@ class ManagedState:
     def _build_scopes(self) -> None:
         self._global_scope = StateScope(
             self._backend,
+            seeding=self._seeding,
             namespace=self._namespace,
             source_id=None,
         )
         self._current_source_scope = StateScope(
             self._backend,
+            seeding=self._seeding,
             namespace=self._namespace,
             source_id=None,
             source_defaults=self._source_defaults,
@@ -598,10 +663,36 @@ class _Seeding:
     """
 
     def __init__(self, backend: StateBackend) -> None:
-        self._backend = backend
+        self.backend = backend
+        self._active: ContextVar[Optional[_Seeding]] = ContextVar(
+            "invocation_state", default=None
+        )
+        self._defaults: Dict[str, str] = {}
         self._seeded: Set[str] = set()
         self._lock = threading.Lock()
         self._initializing: Dict[str, threading.Event] = {}
+
+    def current(self) -> "_Seeding":
+        return self._active.get() or self
+
+    def initialize_default(self, storage_key: str, encoded: str) -> None:
+        self.initialize(storage_key, encoded)
+        with self._lock:
+            self._defaults.setdefault(storage_key, encoded)
+
+    @contextmanager
+    def invocation(self) -> Iterator[None]:
+        local = _Seeding(InMemoryStateBackend())
+        with self._lock:
+            defaults = self._defaults.copy()
+        token = self._active.set(local)
+        try:
+            for key, encoded in defaults.items():
+                local.initialize_default(key, encoded)
+            yield
+        finally:
+            self._active.reset(token)
+            local.backend.close()
 
     def initialize(
         self,
@@ -624,13 +715,13 @@ class _Seeding:
 
         try:
             if policy is StateRestorePolicy.REQUIRE_EXISTING:
-                if self._backend.get(storage_key) is None:
+                if self.backend.get(storage_key) is None:
                     raise StateRestoreError(
                         "require_existing refused a missing state-machine record"
                     )
             else:
                 payload = encoded() if callable(encoded) else encoded
-                created = self._backend.set(storage_key, payload, only_if_absent=True)
+                created = self.backend.set(storage_key, payload, only_if_absent=True)
                 if policy is StateRestorePolicy.REQUIRE_NEW and not created:
                     raise StateRestoreError(
                         "require_new refused an existing state-machine record"
@@ -654,13 +745,15 @@ class _SourceDefaults:
         self._ready: Set[str] = set()
 
     def ensure_seeded(self, source_id: str) -> None:
-        if source_id in self._ready:
+        seeding = self._seeding.current()
+        if seeding is self._seeding and source_id in self._ready:
             return
 
         for key, encoded in self.values.items():
             storage_key = source_storage_key(self._namespace, source_id, key)
-            self._seeding.initialize(storage_key, encoded)
-        self._ready.add(source_id)
+            seeding.initialize(storage_key, encoded)
+        if seeding is self._seeding:
+            self._ready.add(source_id)
 
 
 def _encoded_defaults(defaults: Optional[Mapping[str, Any]]) -> Dict[str, str]:

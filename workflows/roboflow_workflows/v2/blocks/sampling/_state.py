@@ -19,7 +19,6 @@ from typing import (
     Annotated,
     Any,
     Callable,
-    Dict,
     Generic,
     Hashable,
     Literal,
@@ -29,6 +28,7 @@ from typing import (
 
 import torch
 from pydantic import Field, StrictFloat, StrictInt
+from roboflow_workflows.v2.blocks._native_state import StateSlots
 from roboflow_workflows.v2.engine.declaration import Block
 
 __all__ = [
@@ -73,7 +73,7 @@ class SourceStates(Generic[State]):
         self.lock = threading.Lock()
         self._block_type = block_type
         self._create = create
-        self._states: Dict[Hashable, State] = {}
+        self._states = StateSlots()
 
     def get(self, key: Hashable) -> Optional[State]:
         """Return the state of a source.
@@ -84,7 +84,7 @@ class SourceStates(Generic[State]):
         Returns:
             The state, or ``None`` before the source's first call.
         """
-        state = self._states.get(key)
+        state = self._states.global_state().get(key)
 
         return state
 
@@ -101,16 +101,17 @@ class SourceStates(Generic[State]):
         Raises:
             SamplingCapacityError: When ``max_sources`` states exist already.
         """
-        if len(self._states) >= max_sources:
+        states = self._states.global_state()
+        if len(states) >= max_sources:
             raise SamplingCapacityError(
                 f"{self._block_type}: source {key!r} would be source "
-                f"{len(self._states) + 1} of max_sources={max_sources}; raise "
+                f"{len(states) + 1} of max_sources={max_sources}; raise "
                 "max_sources, use scope='global', or reset processing to drop "
                 "ended sources"
             )
 
         state = self._create()
-        self._states[key] = state
+        states[key] = state
 
         return state
 

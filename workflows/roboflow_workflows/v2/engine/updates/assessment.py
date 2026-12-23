@@ -37,6 +37,7 @@ from typing import (
 )
 
 from roboflow_workflows.v2.engine.errors import (
+    ResourceError,
     SessionClosedError,
     format_step_path,
 )
@@ -266,7 +267,6 @@ def assess_reset(
 
     generation = session.generation
     old = generation.plan
-    diff = compare_plans(old, plan)
     from roboflow_workflows.v2.engine.state import session as state_session
 
     decision = state_session.plan_reset_state(
@@ -280,6 +280,35 @@ def assess_reset(
         provided=generation.resolver.provided,
         resources=resources,
     )
+    needs_backend = None
+    if decision.action == state_session.STATE_FRESH or session.owned_state is not None:
+        from roboflow_workflows.v2.engine.state.lifetime import effective_plan
+
+        try:
+            native = effective_plan(plan, owned=True)
+            if decision.action == state_session.STATE_FRESH:
+                plan = native
+        except ResourceError as error:
+            needs_backend = str(error)
+            if decision.action == state_session.STATE_FRESH:
+                decision = decision._replace(
+                    blockers=(
+                        *decision.blockers,
+                        ("persistent_backend_required", needs_backend),
+                    ),
+                )
+    diff = compare_plans(old, plan)
+    if needs_backend and diff.compatible:
+        # Merely adding a step is usually preservable, but a preserving
+        # update cannot switch the existing session to a caller's backend.
+        change = PlanChange(
+            "managed_state",
+            "managed_state",
+            "persistent_backend_required",
+            detail=needs_backend,
+            requires=RESET,
+        )
+        diff = PlanDiff(diff.retained, diff.added, (*diff.changes, change))
     blockers = tuple(
         PlanChange(
             "managed_state",

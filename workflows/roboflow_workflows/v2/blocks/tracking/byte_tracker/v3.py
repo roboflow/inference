@@ -15,6 +15,7 @@ rate. Processing throughput does not change that scaling.
 from typing import Any, Dict, Optional
 import supervision as sv
 from pydantic import Field, StrictFloat, StrictInt
+from roboflow_workflows.v2.blocks._native_state import SOURCE_STATE
 from roboflow_workflows.v2.blocks.tracking.base import (
     DEFAULT_INSTANCES_CACHE_SIZE,
     DEFAULT_MAX_SOURCES,
@@ -70,6 +71,7 @@ class ByteTrackerBlock(Block):
     whether the source reported the id before. The input is not changed.
     """
 
+    state_requirements = SOURCE_STATE
     type = "roboflow_core/byte_tracker@v3"
     outputs = TRACKER_OUTPUTS
 

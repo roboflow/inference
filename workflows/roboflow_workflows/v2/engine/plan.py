@@ -184,6 +184,13 @@ from roboflow_workflows.v2.engine.sources import (
     SourceSpec,
     source_step_path,
 )
+from roboflow_workflows.v2.engine.processing import (
+    StateLifetime,
+    StateStorage,
+    StorageFailure,
+    StorageRequest,
+    validate_storage_request,
+)
 from roboflow_workflows.v2.engine.targets import (
     ImplementationChoice,
     QualityRequest,
@@ -860,7 +867,7 @@ class PlannedStep:
         if self.implementation is None:
             return default_implementation(self.spec)
 
-        return self.implementation.spec
+        return self.implementation.selected
 
     @property
     def delivers_batches(self) -> bool:
@@ -1723,6 +1730,10 @@ class CompileOptions:
         quality: Deployment-level quality label, the lowest precedence after
             a definition's step and workflow settings (``targets``). ``None``
             asks for none.
+        state_storage: A storage requirement or preference tuple for step-local
+            state. AUTO uses declaration order. Persistent storage requires an
+            explicit managed-state service at session creation.
+        on_storage_failure: Runtime policy for persistent storage faults.
         dynamic_block_conflicts: Keep the first definition with a warning or
             reject distinct definitions of the same dynamic block type.
 
@@ -1741,8 +1752,11 @@ class CompileOptions:
     requested_outputs: Optional[Tuple[str, ...]] = None
     quality: Optional[str] = None
     dynamic_block_conflicts: Literal["warn", "error"] = "warn"
+    state_storage: StorageRequest = StateStorage.AUTO
+    on_storage_failure: StorageFailure = StorageFailure.FAIL
 
     def __post_init__(self) -> None:
+        validate_storage_request(self.state_storage, self.on_storage_failure)
         if self.dynamic_block_conflicts not in ("warn", "error"):
             raise ContractError(
                 "dynamic_block_conflicts must be 'warn' or 'error', "
@@ -2287,6 +2301,7 @@ class CompiledWorkflow:
         error_handler: Optional["ErrorHandler"] = None,
         reaction_observer: Any = None,
         record_trace: bool = True,
+        state_lifetime: StateLifetime | str = StateLifetime.AUTO,
     ) -> "ExecutionSession":
         """Resolve resources and construct every step once.
 
@@ -2297,6 +2312,7 @@ class CompiledWorkflow:
             resources: Caller resources keyed by ``name`` or
                 ``namespace.name``; values are passed without copying.
             observer: Receives workflow and step notifications.
+            state_lifetime: Fresh per passive submission by default. Use session for continuity.
             record_trace: Set to False for an empty result trace. Observer
                 callbacks still run.
             error_handler: Called with each ``StepExecutionError`` before it
@@ -2317,6 +2333,7 @@ class CompiledWorkflow:
             error_handler=error_handler,
             reaction_observer=reaction_observer,
             record_trace=record_trace,
+            state_lifetime=state_lifetime,
         )
 
         return session
@@ -2507,6 +2524,14 @@ def _check_selections(plan: CompiledWorkflow) -> None:
                 f"{location} selected {choice.name!r} for target "
                 f"{choice.target.describe()}, but the plan targets "
                 f"{options.target.describe()}"
+            )
+        if step.spec.state_partition is not None and (
+            choice is None
+            or choice.state_storage != options.state_storage
+            or choice.on_storage_failure != options.on_storage_failure
+        ):
+            raise ContractError(
+                f"{location} needs an ImplementationChoice for the plan's state_storage and on_storage_failure"
             )
         expected_request = settings.request_for(step.path, deployment=options.quality)
         if choice is None and not expected_request.is_empty:
@@ -3863,6 +3888,8 @@ class ExecutionSession:
         reaction_observer: Any = None,
         record_trace: bool = True,
         resolver: Optional[ResourceResolver] = None,
+        state_lifetime: StateLifetime | str = StateLifetime.AUTO,
+        state_prefix: StepPath = (),
     ):
         handler_paths = {handler.path for handler in plan.reactions.handlers}
         if set(handler_sessions or {}) != handler_paths:
@@ -3886,6 +3913,9 @@ class ExecutionSession:
         self.source_resources = MappingProxyType(dict(source_resources or {}))
         self.managed_state = managed_state
         self.owned_state = owned_state
+        self.state_lifetime = StateLifetime(state_lifetime)
+        self._state_prefix = state_prefix
+        self._ownership = self._new_ownership()
         self.handler_sessions = MappingProxyType(dict(handler_sessions or {}))
         self.reaction_observer = reaction_observer
         # Passive use of the instances: direct runs or one open pipeline. A
@@ -3961,6 +3991,14 @@ class ExecutionSession:
     def mark_reset(self, path: StepPath, epoch: int) -> None:
         """Record that the step's instance was reset for ``epoch``."""
         self._reset_epochs[tuple(path)] = epoch
+
+    def _new_ownership(self):
+        if self.managed_state is None:
+            return None
+
+        from roboflow_workflows.v2.engine.state.lifetime import Ownership
+
+        return Ownership(self, self.state_lifetime, self._state_prefix)
 
     def run(self, inputs: Mapping[str, Any]) -> "RunResult":
         """Execute the plan once with this session's block instances.
@@ -4226,6 +4264,8 @@ class ExecutionSession:
             if self.owned_state is not None:
                 cleanup.callback(self.owned_state.close)
             cleanup.callback(self._generation.resolver.close)
+            if self._ownership is not None:
+                cleanup.callback(self._ownership.close)
             if history is not None:
                 history.close()
 
@@ -4723,10 +4763,20 @@ class ExecutionSession:
             retirement.run_operators.update(self._passive_history.retire())
             self._passive_history = None
         retirement.dropped = (replaced, self.handler_sessions)
-        retirement.session_objects = replaced.resolver.close
+        previous = self._ownership
+
+        def close_previous():
+            try:
+                if previous is not None:
+                    previous.close()
+            finally:
+                replaced.resolver.close()
+
+        retirement.session_objects = close_previous
         self._last_cleanup = retirement.cleanup
         self.managed_state = parts.managed_state
         self.owned_state = parts.owned_state
+        self._ownership = self._new_ownership()
         self.handler_sessions = parts.handler_sessions
         self._activities = activities
         self._reset_epochs = dict.fromkeys(activities, 0)
@@ -4756,6 +4806,8 @@ def create_session(
     error_handler: Optional[ErrorHandler] = None,
     reaction_observer: Any = None,
     record_trace: bool = True,
+    state_lifetime: StateLifetime | str = StateLifetime.AUTO,
+    state_prefix: StepPath = (),
 ) -> ExecutionSession:
     """Resolve resources and construct every step of ``plan`` once.
 
@@ -4763,6 +4815,8 @@ def create_session(
         plan: Compiled plan.
         resources: Caller resources keyed by ``name`` or ``namespace.name``.
         observer: Receives run notifications; defaults to a no-op observer.
+        state_lifetime: State ownership for calls on this session.
+        state_prefix: Private storage path of the parent handler.
         record_trace: Collect per-run trace events, including handler runs.
         error_handler: Called before raising. May raise to translate the error.
         reaction_observer: ``observer.ReactionObserver`` receiving handler
@@ -4785,6 +4839,10 @@ def create_session(
             constructor raises or ``managed_state`` resolves to different
             services for the session and its handlers.
     """
+    state_lifetime = StateLifetime(state_lifetime)
+    if plan.is_active and state_lifetime is StateLifetime.INVOCATION:
+        raise ContractError("Active sources require session state across pulses")
+
     session_id = uuid.uuid4().hex
     managed_state, owned_state, resources = _session_state(
         plan, resources=resources, session_id=session_id
@@ -4792,6 +4850,9 @@ def create_session(
     with contextlib.ExitStack() as cleanup:
         if owned_state is not None:
             cleanup.callback(owned_state.close)
+            from roboflow_workflows.v2.engine.state.lifetime import effective_plan
+
+            plan = effective_plan(plan, owned_state)
         resolver = ResourceResolver(
             provided=resources, providers=plan.catalogue.providers
         )
@@ -4807,6 +4868,8 @@ def create_session(
             error_handler=error_handler,
             reaction_observer=reaction_observer,
             record_trace=record_trace,
+            state_lifetime=state_lifetime,
+            state_prefix=state_prefix,
         )
         cleanup.pop_all()
 
@@ -4825,6 +4888,8 @@ def _build_session(
     error_handler: Optional[ErrorHandler],
     reaction_observer: Any,
     record_trace: bool,
+    state_lifetime: StateLifetime,
+    state_prefix: StepPath,
 ) -> ExecutionSession:
     source_resources: Dict[str, Mapping[str, ResolvedResource]] = {}
     for planned_source in plan.sources.values():
@@ -4850,7 +4915,11 @@ def _build_session(
     handler_sessions = {}
     for handler in plan.reactions.handlers:
         child = create_session(
-            handler.plan, resources=resources, record_trace=record_trace
+            handler.plan,
+            resources=resources,
+            record_trace=record_trace,
+            state_lifetime=StateLifetime.SESSION if plan.is_active else state_lifetime,
+            state_prefix=(*state_prefix, *handler.path),
         )
         resolver.own(child)
         handler_sessions[handler.path] = child
@@ -4868,6 +4937,8 @@ def _build_session(
         reaction_observer=reaction_observer,
         record_trace=record_trace,
         resolver=resolver,
+        state_lifetime=state_lifetime,
+        state_prefix=state_prefix,
     )
 
     return session
@@ -4934,6 +5005,8 @@ def requests_managed_state(plan: CompiledWorkflow) -> bool:
     Returns:
         Whether ``create_session`` provides managed state.
     """
+    if any(step.selected.state_requirements is not None for step in plan.steps):
+        return True
     if not plan.reactions.state.is_empty or plan.reactions.machines:
         return True
     specs = [

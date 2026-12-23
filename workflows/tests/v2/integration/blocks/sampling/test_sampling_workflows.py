@@ -326,7 +326,7 @@ def _passive_rows(session, *, with_sources: bool, extra=None) -> Rows:
 @pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize("with_sources", [True, False], ids=["sources", "positions"])
 def test_passive_runs_keep_one_state_per_camera(mode, with_sources):
-    session = _passive_plan(mode).create_session()
+    session = _passive_plan(mode).create_session(state_lifetime="session")
 
     rows = _passive_rows(session, with_sources=with_sources)
     session.close()
@@ -336,7 +336,9 @@ def test_passive_runs_keep_one_state_per_camera(mode, with_sources):
 
 @pytest.mark.parametrize("mode", MODES)
 def test_passive_global_scope_reproduces_v1_shared_state(mode):
-    session = _passive_plan(mode, scope="global").create_session()
+    session = _passive_plan(mode, scope="global").create_session(
+        state_lifetime="session"
+    )
 
     rows = _passive_rows(session, with_sources=True)
     session.close()
@@ -355,7 +357,7 @@ def test_selected_threshold_and_warmup_reach_the_block():
         threshold_percentile="$inputs.threshold",
         warmup="$inputs.warmup",
     )
-    session = plan.create_session()
+    session = plan.create_session(state_lifetime="session")
 
     rows = _passive_rows(
         session, with_sources=True, extra={"threshold": 0.2, "warmup": 100}
@@ -388,7 +390,9 @@ def _window_session(scope: str):
             {"type": "JsonField", "name": "p", "selector": "$steps.outliers.percentile"}
         ],
     }
-    session = compile_workflow(definition, catalogue=CATALOGUE).create_session()
+    session = compile_workflow(definition, catalogue=CATALOGUE).create_session(
+        state_lifetime="session"
+    )
 
     return session
 
@@ -467,7 +471,7 @@ def _config_session(mode: str, *, scope: str):
     plan = compile_workflow(
         definition, catalogue=CATALOGUE, options=CompileOptions(block_execution=mode)
     )
-    session = plan.create_session()
+    session = plan.create_session(state_lifetime="session")
 
     return session
 

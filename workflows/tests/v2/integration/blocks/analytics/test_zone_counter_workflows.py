@@ -194,7 +194,7 @@ def _create_tracks(session, step=0, predictions=None, **parameters):
 
 
 def _run_steps(plan, steps):
-    session = plan.create_session()
+    session = plan.create_session(state_lifetime="session")
     try:
         _create_tracks(session)
         frames = [_run(session, step, _frame(step)) for step in steps]
@@ -277,7 +277,9 @@ def test_out_of_zone_rows_are_kept_when_asked():
 
 
 def test_selected_line_change_restarts_counts_and_empty_frames_keep_them():
-    session = _plan(line={"triggering_anchor": "CENTER"}).create_session()
+    session = _plan(line={"triggering_anchor": "CENTER"}).create_session(
+        state_lifetime="session"
+    )
     try:
         _create_tracks(session)
         for step in range(1, 5):
@@ -307,7 +309,7 @@ def test_selected_anchor_change_restarts_counts_without_a_static_crossing():
     steps = [(80, "TOP_CENTER"), (75, "TOP_CENTER"), (70, "TOP_CENTER")]
     steps += [(65, "TOP_CENTER"), (60, "TOP_CENTER"), (60, "BOTTOM_CENTER")]
     steps += [(55, "BOTTOM_CENTER"), (50, "BOTTOM_CENTER"), (45, "BOTTOM_CENTER")]
-    session = plan.create_session()
+    session = plan.create_session(state_lifetime="session")
     try:
         _create_tracks(session, 0, {s: _box(85) for s in SOURCES}, anchor="TOP_CENTER")
         frames = [
@@ -325,7 +327,7 @@ def test_selected_anchor_change_restarts_counts_without_a_static_crossing():
 
 def test_processing_reset_drops_counts_and_entries():
     plan = _plan(line={"triggering_anchor": "CENTER"})
-    session = plan.create_session()
+    session = plan.create_session(state_lifetime="session")
     try:
         _create_tracks(session)
         for step in range(1, 6):
@@ -360,7 +362,7 @@ def test_processing_reset_drops_entries_for_reused_external_ids():
             prediction.bboxes_metadata = [{"tracker_id": ids[source]}]
         return _run(session, frame, predictions)
 
-    session = plan.create_session()
+    session = plan.create_session(state_lifetime="session")
     try:
         entered = run(5)
         before = run(6)
@@ -415,7 +417,9 @@ def test_selected_geometry_is_checked_per_run(inputs, match):
 
 @pytest.mark.parametrize("step", ["line", "zone"])
 def test_each_counter_bounds_sources(step):
-    session = _plan(**{step: {"max_sources": 1}}).create_session()
+    session = _plan(**{step: {"max_sources": 1}}).create_session(
+        state_lifetime="session"
+    )
     try:
         with pytest.raises(StepExecutionError, match="max_sources=1"):
             _run(session, 1, _frame(1))
@@ -464,7 +468,7 @@ def test_oriented_tracking_zone_and_dynamic_crop_preserve_corners(quadrilateral)
     source = with_row_identity(source, namespace="test")
     inputs = {name: source for name in SOURCES}
     plan = compile_workflow(definition, catalogue=_catalogue())
-    with plan.create_session() as session:
+    with plan.create_session(state_lifetime="session") as session:
         _create_tracks(session, predictions=inputs)
         result = _run(session, 1, inputs)["cam-a"]
         later = _run(session, 2, inputs)["cam-a"]

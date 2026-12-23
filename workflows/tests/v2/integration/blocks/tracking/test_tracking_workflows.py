@@ -143,9 +143,17 @@ def _without_ids(prediction):
     return metadata
 
 
+def test_passive_invocations_do_not_confirm_a_previous_invocations_tracks():
+    with _plan().create_session() as session:
+        for _ in range(2):
+            rows = _run(session, sources=("a",))
+            assert len(rows) == 1
+            assert len(rows[0]["tracked_detections"]) == 0
+
+
 def test_interleaved_sources_partition_and_reset():
     plan = _plan()
-    session = plan.create_session()
+    session = plan.create_session(state_lifetime="session")
     try:
         created = _run(session, sources=("b", "a"))
         assert all(len(value) == 0 for row in created for value in row.values())
@@ -173,7 +181,7 @@ def test_interleaved_sources_partition_and_reset():
 
 
 def test_missing_predictions_skip_but_empty_predictions_age_tracks():
-    session = _plan().create_session()
+    session = _plan().create_session(state_lifetime="session")
     try:
         _run(session)
         first = _run(session)[0]
@@ -198,7 +206,7 @@ def test_missing_predictions_skip_but_empty_predictions_age_tracks():
 
 
 def test_capacity_and_resolved_selector_validation():
-    session = _plan(max_sources=1).create_session()
+    session = _plan(max_sources=1).create_session(state_lifetime="session")
     try:
         _run(session)
         ids = _ids(_run(session)[0]["new_instances"])
@@ -251,8 +259,8 @@ def test_engine_only_gathers_demanded_payload_and_state_matches_all_outputs(
         selected_rows.append(rows.tolist())
         return original(prediction, rows=rows, ids=ids)
 
-    reference = _plan().create_session()
-    limited = _plan(outputs=(demanded,)).create_session()
+    reference = _plan().create_session(state_lifetime="session")
+    limited = _plan(outputs=(demanded,)).create_session(state_lifetime="session")
     try:
         reported = 0
         for _ in range(3):
@@ -293,7 +301,7 @@ def test_each_tracker_knob_accepts_and_validates_a_resolved_selector(
     )
     definition["steps"][0][parameter] = "$inputs.knob"
     plan = compile_workflow(definition, catalogue=create_catalogue())
-    session = plan.create_session()
+    session = plan.create_session(state_lifetime="session")
     try:
         with pytest.raises(
             StepExecutionError, match=f"{parameter} is invalid after resolution"

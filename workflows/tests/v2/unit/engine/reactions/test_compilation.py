@@ -907,7 +907,7 @@ def test_draft_style_state_handler_counts_entries_through_managed_state() -> Non
         passive(state={"global": {"entry_count": 10}}, handlers=[count_entry]),
         catalogue=catalogue,
     )
-    session = plan.create_session()
+    session = plan.create_session(state_lifetime="session")
 
     session.run({"value": 1.0})
     session.run({"value": 2.0})

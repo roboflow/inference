@@ -413,7 +413,9 @@ def _plan(
 def test_compiled_interleaved_sources_retain_distinct_handles_and_fresh_rows(execution):
     backend = _VisualBackend()
     cache = ModelCache(supplied={SAM2_VIDEO_MODEL_ID: backend})
-    session = _plan(mode=execution, points=POINTS).create_session({"models": cache})
+    session = _plan(mode=execution, points=POINTS).create_session(
+        {"models": cache}, state_lifetime="session"
+    )
     first = session.run({"image": [_image("a", 0), _image("b", 0)]}).rows()
     second = session.run({"image": [_image("b", 1), _image("a", 1)]}).rows()
     third = session.run({"image": [_image("a", 2), _image("b", 2)]}).rows()
@@ -448,7 +450,7 @@ def test_compiled_reset_new_session_and_model_switch_drop_handles(execution):
     backend = _VisualBackend()
     cache = ModelCache(supplied={"one": backend, "two": backend})
     plan = _plan(mode=execution, points=POINTS, model_id="$inputs.model")
-    session = plan.create_session({"models": cache})
+    session = plan.create_session({"models": cache}, state_lifetime="session")
     for frame, model in enumerate(["one", "one", "two", "one"]):
         session.run({"image": [_image(frame=frame)], "model": model})
     assert [call[0] for call in backend.calls] == [
@@ -459,7 +461,7 @@ def test_compiled_reset_new_session_and_model_switch_drop_handles(execution):
     ]
     session.update(plan, reset=True)
     session.run({"image": [_image(frame=4)], "model": "one"})
-    other = plan.create_session({"models": cache})
+    other = plan.create_session({"models": cache}, state_lifetime="session")
     other.run({"image": [_image(frame=5)], "model": "one"})
     assert len(backend.handles) == 5
     assert len({id(h["opaque"]) for h in backend.handles}) == 5
@@ -476,7 +478,8 @@ def test_compiled_mode_and_concept_changes_start_fresh_sessions(execution):
         points=POINTS,
     )
     session = plan.create_session(
-        {"models": {SAM3_VISUAL_MODEL_ID: visual, SAM3_CONCEPT_MODEL_ID: concept}}
+        {"models": {SAM3_VISUAL_MODEL_ID: visual, SAM3_CONCEPT_MODEL_ID: concept}},
+        state_lifetime="session",
     )
     options = [
         ("concept", ["car"]),
@@ -504,7 +507,9 @@ def test_compiled_visual_prompt_policies(prompt_mode, interval, expected):
     backend = _VisualBackend()
     session = _plan(
         points=POINTS, prompt_mode=prompt_mode, prompt_interval=interval
-    ).create_session({"models": {SAM2_VIDEO_MODEL_ID: backend}})
+    ).create_session(
+        {"models": {SAM2_VIDEO_MODEL_ID: backend}}, state_lifetime="session"
+    )
     for frame in range(4):
         session.run({"image": [_image(frame=frame)]})
     assert [c[0] for c in backend.calls] == expected
@@ -679,7 +684,7 @@ def test_malformed_concept_record_is_rejected(bad, match):
 def test_compiled_backend_failure_discards_only_failed_stream():
     backend = _VisualBackend()
     session = _plan(points=POINTS).create_session(
-        {"models": {SAM2_VIDEO_MODEL_ID: backend}}
+        {"models": {SAM2_VIDEO_MODEL_ID: backend}}, state_lifetime="session"
     )
     session.run({"image": [_image("a"), _image("b")]})
     a, b = backend.handles
@@ -767,7 +772,7 @@ def test_output_demand_emits_only_requested_prediction_form(wanted):
 def test_compiled_source_context_fallback_is_per_member_and_video_metadata_wins():
     backend = _VisualBackend()
     session = _plan(points=POINTS).create_session(
-        {"models": {SAM2_VIDEO_MODEL_ID: backend}}
+        {"models": {SAM2_VIDEO_MODEL_ID: backend}}, state_lifetime="session"
     )
     for frame in range(2):
         images = [
@@ -809,7 +814,9 @@ def test_compiled_detector_empty_first_frame_then_boxes_seed_and_track(execution
     cache = ModelCache(
         supplied={SAM2_VIDEO_MODEL_ID: backend, "detector": NmsDetector()}
     )
-    session = _plan(detector=True, mode=execution).create_session({"models": cache})
+    session = _plan(detector=True, mode=execution).create_session(
+        {"models": cache}, state_lifetime="session"
+    )
     first = session.run({"image": [_image()]}).rows()[0]["predictions"]
     assert len(first) == 0 and not backend.calls
     image = _image(frame=1)
@@ -958,7 +965,9 @@ def test_compiled_video_raster_bounds_compose_with_dynamic_crop(
     mask = _raster_mask(pixels)
     backend.bad = lambda r: (mask[None].numpy(), r[1], r[2])
     plan = _plan(mode=execution, points=POINTS, crop_from=route)
-    session = plan.create_session({"models": {SAM2_VIDEO_MODEL_ID: backend}})
+    session = plan.create_session(
+        {"models": {SAM2_VIDEO_MODEL_ID: backend}}, state_lifetime="session"
+    )
     for frame in range(2):
         row = session.run({"image": [_image(frame=frame)]}).rows()[0]
         predictions = row["predictions"]
@@ -998,7 +1007,9 @@ def test_compiled_concept_raster_bounds_compose_with_dynamic_crop(
         state_dict=r.state_dict,
     )
     plan = _plan(sam3=True, mode=execution, class_names=["car"], crop_from=route)
-    session = plan.create_session({"models": {SAM3_CONCEPT_MODEL_ID: backend}})
+    session = plan.create_session(
+        {"models": {SAM3_CONCEPT_MODEL_ID: backend}}, state_lifetime="session"
+    )
     for frame in range(2):
         row = session.run({"image": [_image(frame=frame)]}).rows()[0]
         predictions = row["predictions"]
@@ -1075,7 +1086,9 @@ def test_direct_reset_and_failed_call_release_backend_sessions():
 def test_compiled_processing_reset_releases_backend_sessions(execution):
     backend = _indexed_backend(SAM2Video)
     plan = _plan(mode=execution, points=POINTS)
-    session = plan.create_session({"models": {SAM2_VIDEO_MODEL_ID: backend}})
+    session = plan.create_session(
+        {"models": {SAM2_VIDEO_MODEL_ID: backend}}, state_lifetime="session"
+    )
     session.run({"image": [_image("a"), _image("b")]})
     assert _live_sessions(backend) == 2
 
@@ -1083,6 +1096,8 @@ def test_compiled_processing_reset_releases_backend_sessions(execution):
     assert _live_sessions(backend) == 0
     session.run({"image": [_image("a", 1)]})
     assert _live_sessions(backend) == 1
+    session.close()
+    assert _live_sessions(backend) == 0
 
 
 @pytest.mark.parametrize(
@@ -1220,7 +1235,9 @@ def test_compiled_aligned_reset_is_local_and_held_true_resets_each_frame(
         points=POINTS,
         max_session_frames=1,
         reset_source="$inputs.reset",
-    ).create_session({"models": {SAM2_VIDEO_MODEL_ID: backend}})
+    ).create_session(
+        {"models": {SAM2_VIDEO_MODEL_ID: backend}}, state_lifetime="session"
+    )
     first = session.run(
         {"image": [_image("a"), _image("b")], "reset": [False, False]}
     ).rows()
@@ -1493,7 +1510,9 @@ def test_compiled_selected_empty_model_id_does_not_expire_other_sources(executio
         max_session_frames=10,
         max_idle_pulses=1,
     )
-    session = plan.create_session({"models": {SAM2_VIDEO_MODEL_ID: backend}})
+    session = plan.create_session(
+        {"models": {SAM2_VIDEO_MODEL_ID: backend}}, state_lifetime="session"
+    )
     (first,) = session.run(
         {"image": [_image("a")], "model": SAM2_VIDEO_MODEL_ID}
     ).rows()
@@ -1615,7 +1634,9 @@ def test_workflow_host_cleanup_releases_expired_slot_and_preserves_peer_episode(
         max_session_frames=10,
         max_idle_pulses=1,
         max_sources=2,
-    ).create_session({"models": {SAM2_VIDEO_MODEL_ID: backend}})
+    ).create_session(
+        {"models": {SAM2_VIDEO_MODEL_ID: backend}}, state_lifetime="session"
+    )
     first = session.run({"image": [_image("a"), _image("b")]}).rows()
     a_ref, b_ref = backend._processor.sessions
     for frame in (1, 2):
@@ -1770,7 +1791,9 @@ def test_compiled_generation_reset_is_member_local_and_binds_prior_episode(kind)
         return {"image": InputValue(images, metadata=EntryMetadata(sample=sample))}
 
     with plan.create_session(
-        {"models": {model: backend}}, reaction_observer=Outcomes()
+        {"models": {model: backend}},
+        reaction_observer=Outcomes(),
+        state_lifetime="session",
     ) as session:
         a, b = session.run(inputs(0, [("a", 0), ("b", 0)])).rows()
         b2, a2 = session.run(inputs(1, [("b", 0), ("a", 1)])).rows()
@@ -1807,7 +1830,9 @@ def test_new_generation_recovers_stopped_source_and_preserves_input_order(kind):
         }
         return {"image": InputValue(images, metadata=EntryMetadata(sample=sample))}
 
-    with plan.create_session({"models": {model: backend}}) as session:
+    with plan.create_session(
+        {"models": {model: backend}}, state_lifetime="session"
+    ) as session:
         session.run(inputs(0))
         with pytest.raises(StepExecutionError, match="reached"):
             session.run(inputs(0))
@@ -1819,3 +1844,15 @@ def test_new_generation_recovers_stopped_source_and_preserves_input_order(kind):
         )
         assert _episode(first)["episode_id"] != _episode(second)["episode_id"]
         assert len(backend.calls) == 3
+
+
+@pytest.mark.parametrize("sam3", [False, True])
+def test_passive_invocations_use_fresh_video_sessions_by_default(sam3):
+    backend = _VisualBackend()
+    model = SAM3_VISUAL_MODEL_ID if sam3 else SAM2_VIDEO_MODEL_ID
+    visual = {"tracking_mode": "visual"} if sam3 else {}
+    plan = _plan(sam3=sam3, points=POINTS, **visual)
+    with plan.create_session({"models": {model: backend}}) as session:
+        for frame in range(2):
+            session.run({"image": [_image(frame=frame)]})
+    assert [call[0] for call in backend.calls] == ["prompt", "prompt"]

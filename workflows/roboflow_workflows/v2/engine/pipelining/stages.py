@@ -564,6 +564,13 @@ def step_stage_units(step: "PlannedStep") -> Tuple[str, ...]:
     """
     if gates_each_phase(step):
         units = tuple(spec.name for spec in step.selected.phases.phases)
+        requirements = step.selected.state_requirements
+        if requirements is not None and requirements.access.start is not None:
+            # One ticket covers the whole inclusive interval. Never wait for
+            # another gate while holding the state stage.
+            first = units.index(requirements.access.start)
+            last = units.index(requirements.access.end)
+            units = units[: first + 1] + units[last + 1 :]
         return units
 
     return (WHOLE_CALL,)
@@ -571,7 +578,13 @@ def step_stage_units(step: "PlannedStep") -> Tuple[str, ...]:
 
 def gates_each_phase(step: "PlannedStep") -> bool:
     """Whether each phase of the step is its own stage (see ``step_stage_units``)."""
-    each_phase = step.execution == "phases" and step.selected.phase_overlap
+    if step.execution != "phases" or not step.selected.phase_overlap:
+        return False
+
+    requirements = step.selected.state_requirements
+    each_phase = requirements is None or (
+        requirements.access.phase is not None or requirements.access.start is not None
+    )
 
     return each_phase
 

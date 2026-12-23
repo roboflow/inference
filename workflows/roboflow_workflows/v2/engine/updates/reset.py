@@ -318,6 +318,10 @@ def _prepare(
         provided=state.resources, providers=plan.catalogue.providers
     )
     try:
+        if owned is not None:
+            from roboflow_workflows.v2.engine.state.lifetime import effective_plan
+
+            plan = effective_plan(plan, owned)
         instances, chosen = _construct(plan, resolver=resolver, session=session)
         handler_sessions = {}
         for handler in plan.reactions.handlers:
@@ -325,6 +329,8 @@ def _prepare(
                 handler.plan,
                 resources=state.resources,
                 record_trace=session.record_trace,
+                state_lifetime="session" if plan.is_active else session.state_lifetime,
+                state_prefix=(*session._state_prefix, *handler.path),
             )
             resolver.own(child)
             handler_sessions[handler.path] = child

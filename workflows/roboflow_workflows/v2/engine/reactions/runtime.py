@@ -115,6 +115,7 @@ from roboflow_workflows.v2.engine.events import (
     MACHINE_EVENTS,
     AlignmentLifecycle,
     MachineLifecycle,
+    ProcessingLifecycle,
     SourceLifecycle,
 )
 from roboflow_workflows.v2.engine.observer import (
@@ -251,11 +252,22 @@ def _clear_frames(error: BaseException) -> None:
     failed event's payload alive until the cyclic collector runs. The text
     of the traceback stays printable.
     """
+    # Explicit chaining can skip a wrapper frame that still holds payloads
+    # through __context__. Both edges may point back to a visited exception.
+    pending = [error]
     seen = set()
-    while error is not None and id(error) not in seen:
-        seen.add(id(error))
-        traceback.clear_frames(error.__traceback__)
-        error = error.__cause__ or error.__context__
+    while pending:
+        current = pending.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        traceback.clear_frames(current.__traceback__)
+        if current.__cause__ is not None:
+            pending.append(current.__cause__)
+        if current.__context__ is not None:
+            pending.append(current.__context__)
+        if isinstance(current, BaseExceptionGroup):
+            pending.extend(current.exceptions)
 
 
 class _Entry:
@@ -1027,7 +1039,12 @@ class ReactionRuntime:
         event: str,
         *,
         lifecycle: Optional[
-            Union[SourceLifecycle, AlignmentLifecycle, MachineLifecycle]
+            Union[
+                SourceLifecycle,
+                AlignmentLifecycle,
+                MachineLifecycle,
+                ProcessingLifecycle,
+            ]
         ] = None,
         pulse: Optional["PulseKey"] = None,
         parent: Optional[EventCause] = None,

@@ -163,7 +163,9 @@ def green(image: ImageData) -> np.ndarray:
 
 @pytest.mark.parametrize("mode", MODES)
 def test_a_tracked_object_leaves_a_trail_and_a_heat_track(mode: str) -> None:
-    session = compile_plan(mode).create_session({"models": ModelCache(SceneLoader())})
+    session = compile_plan(mode).create_session(
+        {"models": ModelCache(SceneLoader())}, state_lifetime="session"
+    )
     warm_up_tracker(session, [video_frame("street", 0, x=8)])
     frames = [
         [video_frame("street", number + 1, x=8 + 8 * number)]
@@ -188,7 +190,9 @@ def test_a_tracked_object_leaves_a_trail_and_a_heat_track(mode: str) -> None:
 
 
 def test_two_cameras_in_one_batch_keep_their_own_trails() -> None:
-    session = compile_plan().create_session({"models": ModelCache(SceneLoader())})
+    session = compile_plan().create_session(
+        {"models": ModelCache(SceneLoader())}, state_lifetime="session"
+    )
     warm_up_tracker(
         session, [video_frame("left", 0, x=6), video_frame("right", 0, x=80)]
     )
@@ -244,7 +248,9 @@ def test_a_resized_frame_gets_its_trail_and_heat_at_its_own_scale() -> None:
         HEAT,
     ]
     plan = compile_steps(steps, OUTPUTS)
-    session = plan.create_session({"models": ModelCache(SceneLoader())})
+    session = plan.create_session(
+        {"models": ModelCache(SceneLoader())}, state_lifetime="session"
+    )
     warm_up_tracker(session, [video_frame("street", 0, x=8)])
     frames = [
         [video_frame("street", number + 1, x=8 + 8 * number)]

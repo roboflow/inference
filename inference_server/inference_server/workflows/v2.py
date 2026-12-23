@@ -15,6 +15,7 @@ from roboflow_workflows.prototypes.platform_errors import (
     RoboflowAPIRequestError,
 )
 from roboflow_workflows.v2.blocks import create_catalogue
+from roboflow_workflows.v2.blocks._native_state import AnonymousSource
 from roboflow_workflows.v2.blocks.models.cache import ModelCache
 from roboflow_workflows.v2.blocks.models.vision_language_models.chat import (
     ChatRequestError,
@@ -744,7 +745,7 @@ def _image(value, *, name):
             image = replace(
                 image,
                 video_metadata=decoded.video_metadata.model_copy(
-                    update={"video_identifier": image.image_id}
+                    update={"video_identifier": AnonymousSource(image.image_id)}
                 ),
             )
 

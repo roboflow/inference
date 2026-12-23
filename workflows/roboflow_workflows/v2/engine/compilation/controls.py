@@ -254,9 +254,11 @@ def _compile_enable(
 
 
 def _state_class(step: PlannedStep) -> str:
+    selected = step.selected
+    if selected.state_requirements is not None:
+        return "local"
     if step.spec.prunable:
         return "pure"
-    selected = step.selected
     if any(resource.name == MANAGED_STATE_RESOURCE for resource in selected.resources):
         return "managed"
     if callable(getattr(selected.implementation_class, "reset_state", None)):

@@ -30,8 +30,8 @@ source is still registered); a filtered or missing prediction skips the
 call. Every row needs a ``tracker_id``.
 
 Source key: ``video_metadata.video_identifier``, else the ``image`` input's
-own ``SampleContext.source_id``, else ``"default"`` (also for a plain
-``run()`` outside the engine). ``max_sources`` (default 256) bounds the
+own ``SampleContext.source_id``, else the top-level batch position.
+Direct calls without metadata use ``"default"``. ``max_sources`` (default 256) bounds the
 sources; the first frame of one source too many raises
 ``TrackerCapacityError`` before any state changes. Sources are never
 evicted; a processing reset replaces the block and drops them all. Each
@@ -63,6 +63,11 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Dict, List, Optional
 import torch
 from pydantic import Field, StrictFloat, StrictInt
+from roboflow_workflows.v2.blocks._native_state import (
+    DEFAULT_SOURCE,
+    SOURCE_STATE,
+    StateSlots,
+)
 from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.query.detections import replace_boxes
 from roboflow_workflows.v2.blocks.tracking.base import (
@@ -88,7 +93,6 @@ __all__ = [
     "VelocityBlock",
 ]
 
-DEFAULT_SOURCE = "default"
 
 MAX_TRACKS_PER_SOURCE = 4096
 
@@ -127,6 +131,7 @@ class VelocityBlock(Block):
         smoothed [m/s]      0      1.5    2.25   2.625
     """
 
+    state_requirements = SOURCE_STATE
     type = "roboflow_core/velocity@v1"
     workload = work.TEMPORAL_DETECTIONS
     metadata = {
@@ -190,7 +195,7 @@ class VelocityBlock(Block):
         )
 
     def __init__(self) -> None:
-        self._sources: Dict[str, _SourceTracks] = {}
+        self._sources = StateSlots()
 
     def reset_state(self) -> None:
         """Forget every source's remembered positions and velocities."""
@@ -270,20 +275,21 @@ class VelocityBlock(Block):
 
     def _source_state(self, image: ImageData, *, max_sources: int) -> _SourceTracks:
         source = _source_key(self, image)
-        state = self._sources.get(source)
+        states = self._sources.partition(source, max_sources, TrackerCapacityError)
+        state = states.get(source)
         generation = connection_generation(source)
         if state is not None and (generation is None or state.generation == generation):
             return state
 
-        if state is None and len(self._sources) >= max_sources:
+        if state is None and len(states) >= max_sources:
             raise TrackerCapacityError(
                 f"{self.type}: source {source!r} would be source "
-                f"{len(self._sources) + 1} of max_sources={max_sources}; "
+                f"{len(states) + 1} of max_sources={max_sources}; "
                 "raise max_sources or reset processing to drop ended sources"
             )
 
         state = _SourceTracks(generation=generation)
-        self._sources[source] = state
+        states[source] = state
 
         return state
 

@@ -69,6 +69,7 @@ from roboflow_workflows.v2.blocks.visualization.annotations.rows import (
     placed_in,
     read_rows,
 )
+from roboflow_workflows.v2.blocks._native_state import SOURCE_STATE
 from roboflow_workflows.v2.blocks.visualization.annotations.sources import SourceStates
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
@@ -213,6 +214,7 @@ class HeatmapVisualizationBlock(Block):
     absent there (true, the default).
     """
 
+    state_requirements = SOURCE_STATE
     type = "roboflow_core/heatmap_visualization@v1"
     workload = work.TEMPORAL_VISUALIZATION
     prunable = False

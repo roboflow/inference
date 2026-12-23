@@ -81,7 +81,7 @@ def _session(
     plan = compile_workflow(
         definition, catalogue=catalogue, options=CompileOptions(block_execution=mode)
     )
-    session = plan.create_session({"models": models})
+    session = plan.create_session({"models": models}, state_lifetime="session")
 
     return session
 

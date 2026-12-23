@@ -56,6 +56,7 @@ from roboflow_workflows.v2.engine.events import (
     ALIGNMENT_EVENTS,
     HANDLER_FAILED,
     MACHINE_EVENTS,
+    PROCESSING_EVENT,
     SOURCE_EVENTS,
     Event,
 )
@@ -90,6 +91,7 @@ SYSTEM_EVENTS: Mapping[str, Event] = MappingProxyType(
         **SOURCE_EVENTS,
         **ALIGNMENT_EVENTS,
         **MACHINE_EVENTS,
+        "processing_state_lost": PROCESSING_EVENT,
         "handler_failed": HANDLER_FAILED,
         "started": Event(
             description=(

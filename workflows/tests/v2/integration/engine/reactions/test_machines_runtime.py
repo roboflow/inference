@@ -489,7 +489,9 @@ def test_a_passive_session_applies_fixed_transitions_and_runs_machine_handlers()
         ],
     }
     plan = compile_workflow(definition, catalogue=CATALOGUE)
-    session = plan.create_session(resources={"journal": journal})
+    session = plan.create_session(
+        state_lifetime="session", resources={"journal": journal}
+    )
     session.run({"score": 1.0})
     session.run({"score": 2.0})
 

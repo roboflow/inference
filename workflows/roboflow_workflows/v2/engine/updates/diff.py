@@ -75,7 +75,7 @@ from typing import (
     Union,
 )
 
-from roboflow_workflows.v2.engine.catalogue import Catalogue
+from roboflow_workflows.v2.engine.catalogue import Catalogue, _same_state
 from roboflow_workflows.v2.engine.controls import PlannedControl
 from roboflow_workflows.v2.engine.errors import (
     ContractError,
@@ -88,6 +88,7 @@ from roboflow_workflows.v2.engine.plan import (
     PlannedStep,
     requests_managed_state,
 )
+from roboflow_workflows.v2.engine.processing import StateRequirements
 from roboflow_workflows.v2.engine.recording.codecs import PayloadCodec
 from roboflow_workflows.v2.engine.recording.replay import REPLAY_SOURCE_TYPE
 from roboflow_workflows.v2.engine.recording.retrospective import (
@@ -550,6 +551,12 @@ def _compare_sections(
             "",
         ),
         ("target", _same(old.options.target, new.options.target), RESET, ""),
+        (
+            "managed_state",
+            old.options.on_storage_failure is new.options.on_storage_failure,
+            RESET,
+            "The state owner fixes on_storage_failure at creation.",
+        ),
     )
     for component, same, requires, detail in sections:
         if not same:
@@ -856,6 +863,8 @@ def _same(a: Any, b: Any) -> bool:
         return False
     if isinstance(a, _SCALARS):
         return a == b
+    if isinstance(a, StateRequirements):
+        return _same_state(a, b)
     if isinstance(a, CompiledWorkflow):
         return _same_plan(a, b)
     if dataclasses.is_dataclass(a):

@@ -46,7 +46,7 @@ or a hint every step overrides shows in ``plan.describe()["quality"]``.
 """
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import (
     TYPE_CHECKING,
@@ -67,6 +67,14 @@ from roboflow_workflows.v2.engine.errors import (
     StepPath,
     WorkflowCompileError,
     format_step_path,
+)
+
+from roboflow_workflows.v2.engine.processing import (
+    StateStorage,
+    StorageFailure,
+    StorageRequest,
+    resolve_storage,
+    validate_storage_request,
 )
 
 if TYPE_CHECKING:
@@ -362,8 +370,25 @@ class ImplementationChoice:
     selected_quality: Optional[QualityChoice] = None
     ignored: Tuple[IgnoredQuality, ...] = ()
     strict_execution: Optional[str] = None
+    state_storage: StorageRequest = StateStorage.AUTO
+    on_storage_failure: StorageFailure = StorageFailure.FAIL
+    selected: "ImplementationSpec" = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
+        selected = self.spec
+        if self.spec.state_requirements is not None:
+            validate_storage_request(self.state_storage, self.on_storage_failure)
+            decision = resolve_storage(
+                self.spec.state_requirements,
+                self.state_storage,
+                self.on_storage_failure,
+            )
+            if decision is None:
+                raise ContractError(
+                    f"{self.spec.name!r} cannot use state_storage={self.state_storage!r}"
+                )
+            selected = replace(self.spec, state_storage=decision[1])
+        object.__setattr__(self, "selected", selected)
         considered = tuple((name, tuple(missing)) for name, missing in self.considered)
         object.__setattr__(self, "considered", considered)
         object.__setattr__(self, "ignored", tuple(self.ignored))
@@ -397,6 +422,12 @@ class ImplementationChoice:
                 for name, missing in self.considered
             ],
         }
+        if self.selected.state_storage is not None:
+            description["state_storage"] = self.selected.state_storage.value
+            description["state_requirements"] = (
+                self.selected.state_requirements.describe()
+            )
+            description["on_storage_failure"] = self.on_storage_failure.value
         if self.spec.origin is not None:
             description["origin"] = self.spec.origin.describe()
         if not self.request.is_empty:
@@ -484,6 +515,8 @@ def select_implementation(
     step_path: StepPath,
     quality_request: Optional[QualityRequest] = None,
     strict_execution: Optional[str] = None,
+    state_storage: StorageRequest = StateStorage.AUTO,
+    on_storage_failure: StorageFailure = StorageFailure.FAIL,
 ) -> ImplementationChoice:
     """Select the implementation of ``block`` for ``target`` and ``quality_request``.
 
@@ -495,6 +528,10 @@ def select_implementation(
         target: Compile target.
         step_path: Step being compiled, for error messages.
         strict_execution: Requested execution mode when isolation is mandatory.
+        state_storage: Required storage or ranked choices. AUTO uses each
+            implementation's first declared representation.
+        on_storage_failure: RESTART_LOCAL requires a native representation on
+            the same implementation as the persistent one.
         quality_request: Labels asked for at each level; ``None`` asks for
             none.
 
@@ -508,11 +545,33 @@ def select_implementation(
     """
     request = quality_request if quality_request is not None else QualityRequest()
     considered = consider(block, target=target)
+    ranks = {}
+    if block.state_partition is not None:
+        validate_storage_request(state_storage, on_storage_failure)
+        alternatives = []
+        for candidate, (name, missing) in zip(block.implementations, considered):
+            storage = resolve_storage(
+                candidate.state_requirements, state_storage, on_storage_failure
+            )
+            if storage is None:
+                supported = [
+                    rep.storage.value
+                    for rep in candidate.state_requirements.representations
+                ]
+                missing += (
+                    f"state_storage={state_storage!r} with on_storage_failure={on_storage_failure.value} (supports {supported})",
+                )
+            else:
+                ranks[name] = storage[0]
+            alternatives.append((name, missing))
+        considered = tuple(alternatives)
     fitting = [
         implementation
         for implementation, (_, missing) in zip(block.implementations, considered)
         if not missing
     ]
+    if ranks:
+        fitting.sort(key=lambda item: ranks[item.name])
     if not fitting:
         reasons = "; ".join(
             f"{name!r} needs {list(missing)}" for name, missing in considered
@@ -560,6 +619,8 @@ def select_implementation(
         if serving:
             choice = ImplementationChoice(
                 spec=choose(serving),
+                state_storage=state_storage,
+                on_storage_failure=on_storage_failure,
                 strict_execution=strict_execution,
                 target=target,
                 considered=considered,
@@ -586,6 +647,8 @@ def select_implementation(
 
     choice = ImplementationChoice(
         spec=choose(fitting),
+        state_storage=state_storage,
+        on_storage_failure=on_storage_failure,
         strict_execution=strict_execution,
         target=target,
         considered=considered,
@@ -770,6 +833,8 @@ def check_choice(block: "BlockSpec", choice: Any) -> None:
             step_path=(),
             quality_request=choice.request,
             strict_execution=choice.strict_execution,
+            state_storage=choice.state_storage,
+            on_storage_failure=choice.on_storage_failure,
         )
     except UnsupportedTargetError as error:
         raise ContractError(

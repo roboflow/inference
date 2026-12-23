@@ -47,8 +47,8 @@ changed ``line_segment`` or ``triggering_anchor`` restarts the source, as
 on any call. Every row needs a ``tracker_id``.
 
 Source key: ``video_metadata.video_identifier``, else the ``image`` input's
-own ``SampleContext.source_id``, else ``"default"`` (also for a plain
-``run()`` outside the engine).
+own ``SampleContext.source_id``, else the top-level batch position.
+Direct calls without metadata use ``"default"``.
 
 CPU boundary: the boxes are copied to the host once per non-empty call as
 float64 (V1's precision; line sides are exact for integer coordinates). The
@@ -71,6 +71,11 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Literal, Optional, Tuple
 import torch
 from pydantic import Field, StrictInt, field_validator
+from roboflow_workflows.v2.blocks._native_state import (
+    DEFAULT_SOURCE,
+    SOURCE_STATE,
+    StateSlots,
+)
 from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.analytics import zones
 from roboflow_workflows.v2.blocks.query.detections import boxes_of, select_rows
@@ -104,7 +109,6 @@ __all__ = [
     "MAX_TRACKS_PER_SOURCE",
 ]
 
-DEFAULT_SOURCE = "default"
 
 MAX_TRACKED_SOURCES = 256
 
@@ -151,6 +155,7 @@ class LineCounterBlock(Block):
         detections_out    -     row   -     -
     """
 
+    state_requirements = SOURCE_STATE
     type = "roboflow_core/line_counter@v2"
     workload = work.TEMPORAL_DETECTIONS
     metadata = {
@@ -234,7 +239,7 @@ class LineCounterBlock(Block):
             return value
 
     def __init__(self) -> None:
-        self._sources: Dict[str, _SourceLine] = {}
+        self._sources = StateSlots()
 
     def run(
         self,
@@ -320,8 +325,9 @@ class LineCounterBlock(Block):
         max_sources: int,
     ) -> _SourceLine:
         source = _source_key(self, image)
-        state = self._sources.get(source)
-        if state is None and len(self._sources) >= max_sources:
+        states = self._sources.partition(source, max_sources, LineCounterCapacityError)
+        state = states.get(source)
+        if state is None and len(states) >= max_sources:
             raise LineCounterCapacityError(
                 f"{self.type} cannot count source {source!r}: "
                 f"max_sources={max_sources} is full. The rejected source changes "
@@ -331,7 +337,7 @@ class LineCounterBlock(Block):
 
         if state is None or (state.line, state.anchors) != (line, anchors):
             state = _SourceLine(line=line, anchors=anchors)
-            self._sources[source] = state
+            states[source] = state
 
         return state
 

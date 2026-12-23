@@ -91,7 +91,9 @@ def _predictions(frame: int, *, rows: int = 3) -> Detections:
 
 
 def test_botsort_zero_row_frames_draw_nothing_and_confirmed_tracks_draw_dots():
-    session = compile_workflow(DEFINITION, catalogue=CATALOGUE).create_session()
+    session = compile_workflow(DEFINITION, catalogue=CATALOGUE).create_session(
+        state_lifetime="session"
+    )
     try:
         rows = [
             session.run({"image": [_image()], "predictions": [predictions]}).rows()[0]

@@ -31,6 +31,9 @@ from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
 from roboflow_workflows.v2.data.kinds import FLOAT_KIND
 from roboflow_workflows.v2.data.masks import INSTANCE_SEGMENTATION_VIEW_KIND
+from roboflow_workflows.v2.data.oriented import (
+    ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
+)
 from roboflow_workflows.v2.data.predictions import (
     INSTANCE_SEGMENTATION_PREDICTION_KIND,
     KEYPOINT_DETECTION_PREDICTION_KIND,
@@ -421,6 +424,7 @@ def test_tracker_declares_the_native_detection_families() -> None:
 
     assert block_kinds == {
         OBJECT_DETECTION_PREDICTION_KIND.name,
+        ORIENTED_OBJECT_DETECTION_PREDICTION_KIND.name,
         INSTANCE_SEGMENTATION_PREDICTION_KIND.name,
         RLE_INSTANCE_SEGMENTATION_PREDICTION_KIND.name,
         INSTANCE_SEGMENTATION_VIEW_KIND.name,
@@ -514,7 +518,9 @@ def _tracking_plan(
 @pytest.mark.parametrize("mode", ["run", "phases"])
 def test_batched_detector_feeds_per_source_trackers(mode: str) -> None:
     model = SourceKeyedModel()
-    session = _tracking_plan(mode).create_session({"models": {"fake": model}})
+    session = _tracking_plan(mode).create_session(
+        {"models": {"fake": model}}, state_lifetime="session"
+    )
     results: Dict[int, list] = {0: [], 1: []}
 
     for frame in range(FRAMES):
@@ -536,7 +542,9 @@ def test_pipelined_runs_keep_each_source_in_frame_order() -> None:
     # Jitter in forward lets detector phases of different runs overlap; the
     # tracker must still see every source's frames in submission order.
     model = SourceKeyedModel(jitter_seconds=0.004)
-    session = _tracking_plan("phases").create_session({"models": {"fake": model}})
+    session = _tracking_plan("phases").create_session(
+        {"models": {"fake": model}}, state_lifetime="session"
+    )
     submitted = []
     with session.pipeline(options=PipelineOptions(max_in_flight=3)) as pipeline:
         for frame in range(FRAMES):
@@ -555,7 +563,7 @@ def test_pipelined_runs_keep_each_source_in_frame_order() -> None:
 
 def test_workflow_capacity_overflow_names_the_bound() -> None:
     session = _tracking_plan("run", max_sources=1).create_session(
-        {"models": {"fake": SourceKeyedModel()}}
+        {"models": {"fake": SourceKeyedModel()}}, state_lifetime="session"
     )
     session.run({"image": [_image(0, 0)]})
 
@@ -568,7 +576,7 @@ def test_workflow_capacity_overflow_names_the_bound() -> None:
 
 def test_workflow_frame_rate_tracks_sources_without_fps_independently() -> None:
     session = _tracking_plan("run", frame_rate=30.0).create_session(
-        {"models": {"fake": SourceKeyedModel()}}
+        {"models": {"fake": SourceKeyedModel()}}, state_lifetime="session"
     )
     results: Dict[int, list] = {0: [], 1: []}
 
@@ -586,7 +594,7 @@ def test_workflow_frame_rate_tracks_sources_without_fps_independently() -> None:
 
 def test_workflow_without_frame_rate_matches_v1_on_a_source_without_fps() -> None:
     session = _tracking_plan("run").create_session(
-        {"models": {"fake": SourceKeyedModel()}}
+        {"models": {"fake": SourceKeyedModel()}}, state_lifetime="session"
     )
 
     with session:

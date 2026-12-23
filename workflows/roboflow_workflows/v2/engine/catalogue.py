@@ -887,11 +887,28 @@ def _same_implementation(a: ImplementationSpec, b: ImplementationSpec) -> bool:
         and a.phase_overlap == b.phase_overlap
         and a.run_many == b.run_many
         and a.recovery == b.recovery
+        and a.state_storage is b.state_storage
+        and _same_state(a.state_requirements, b.state_requirements)
         and len(a.resources) == len(b.resources)
         and all(map(_same_resource, a.resources, b.resources))
     )
 
     return same
+
+
+def _same_state(a, b) -> bool:
+    # Factories and codecs may have arbitrary user-defined equality.
+    if a is b:
+        return True
+    if a is None or b is None or a.describe() != b.describe():
+        return False
+
+    return all(
+        left.factory is right.factory
+        and getattr(left, "serialize", None) is getattr(right, "serialize", None)
+        and getattr(left, "deserialize", None) is getattr(right, "deserialize", None)
+        for left, right in zip(a.representations, b.representations)
+    )
 
 
 def _same_resource(a: ResourceSpec, b: ResourceSpec) -> bool:

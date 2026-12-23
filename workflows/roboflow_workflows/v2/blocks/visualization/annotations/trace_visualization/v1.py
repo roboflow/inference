@@ -31,8 +31,8 @@ Different from V1, on purpose:
 
 State and its limits (``sources.SourceStates``): the source is
 ``video_metadata.video_identifier``, else the image's source in the engine,
-else ``"default"``. A lower ``frame_number`` than the source's last restarts
-it. ``max_sources`` bounds sources; nothing is evicted. ``reset_state()``
+else the top-level batch position. A lower frame number restarts the trail.
+``max_sources`` bounds named sources; nothing is evicted. ``reset_state()``
 forgets every source. Calls of one step run in pulse order, which the trail
 relies on, so the block is never pruned.
 """
@@ -81,6 +81,7 @@ from roboflow_workflows.v2.blocks.visualization.annotations.rows import (
     placed_in,
     read_rows,
 )
+from roboflow_workflows.v2.blocks._native_state import SOURCE_STATE
 from roboflow_workflows.v2.blocks.visualization.annotations.sources import SourceStates
 from roboflow_workflows.v2.blocks.visualization.annotations.strokes import (
     Strokes,
@@ -146,6 +147,7 @@ class TraceVisualizationBlock(Block):
     20-30-40 on the fourth.
     """
 
+    state_requirements = SOURCE_STATE
     type = "roboflow_core/trace_visualization@v1"
     workload = work.TEMPORAL_VISUALIZATION
     prunable = False

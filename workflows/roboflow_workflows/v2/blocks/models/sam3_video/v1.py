@@ -19,12 +19,16 @@ from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.models._shared.sam_video import (
     SESSION_EVENTS,
     VideoTracker,
+    VideoTrackerSlots,
     _concept_names,
     _is_selector,
     _positive_int,
     _session_frame_limit,
 )
-from roboflow_workflows.v2.blocks.models._shared.segment_anything import PREDICTION_TYPE
+from roboflow_workflows.v2.blocks.models._shared.segment_anything import (
+    PREDICTION_TYPE,
+    SAM_STATE,
+)
 from roboflow_workflows.v2.blocks.models.cache import ModelCache
 from roboflow_workflows.v2.blocks.models.common import (
     models_cache,
@@ -65,6 +69,7 @@ class SegmentAnything3VideoBlock(Block):
     """Track concepts continuously, or visual prompts, with local SAM3 video."""
 
     type = "roboflow_core/sam3_video@v1"
+    state_requirements = SAM_STATE
     workload = work.VIDEO_MODEL
     metadata = {
         "name": "SAM3 Video Tracker",
@@ -254,7 +259,11 @@ class SegmentAnything3VideoBlock(Block):
 
     def __init__(self, models: Mapping[Any, Any] | ModelCache):
         models = models_cache(models, block=self.type)
-        self._tracker = VideoTracker(models, block=self.type)
+        self._trackers = VideoTrackerSlots(models, block=self.type)
+
+    @property
+    def _tracker(self) -> VideoTracker:
+        return self._trackers.latest()
 
     @classmethod
     def discover_dependent_resources(cls, params: Params) -> List[DependentResource]:
@@ -354,7 +363,7 @@ class SegmentAnything3VideoBlock(Block):
                 under "error", or sends frames while stopped.
         """
         selected = visual_model_id if tracking_mode == "visual" else model_id
-        results = self._tracker.track(
+        results = self._trackers.current().track(
             image,
             reader=self,
             boxes=boxes,
@@ -381,7 +390,7 @@ class SegmentAnything3VideoBlock(Block):
         Engine processing resets instead create a fresh block instance. Cached
         model weights remain owned by the host's models resource.
         """
-        self._tracker.reset()
+        self._trackers.reset()
 
     def release_source(self, source_id: str) -> bool:
         """Drop one source's handle and state, stopped/expired entries included.

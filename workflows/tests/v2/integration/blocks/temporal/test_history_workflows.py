@@ -314,7 +314,7 @@ def _passive_values(result) -> dict:
 @pytest.mark.parametrize("mode", MODES)
 def test_passive_run_keys_by_video_identifier(mode):
     plan = _passive_plan(mode, steps=_steps("$inputs.image"), fields=FIELDS)
-    session = plan.create_session()
+    session = plan.create_session(state_lifetime="session")
     rows = {
         key: _row(_passive_values(session.run(inputs)))
         for key, inputs in _passive_inputs([])
@@ -327,7 +327,7 @@ def test_passive_run_keys_by_video_identifier(mode):
 @pytest.mark.parametrize("mode", MODES)
 def test_passive_pipeline_matches_serial(mode):
     plan = _passive_plan(mode, steps=_steps("$inputs.image"), fields=FIELDS)
-    session = plan.create_session()
+    session = plan.create_session(state_lifetime="session")
     with session.pipeline(options=PipelineOptions(max_in_flight=2)) as pipeline:
         futures = [
             (key, pipeline.submit(inputs)) for key, inputs in _passive_inputs([])
@@ -341,7 +341,7 @@ def test_passive_pipeline_matches_serial(mode):
 def test_passive_kept_frames_and_copies_release_the_producer_tensors():
     tensors = []
     plan = _passive_plan("run", steps=_steps("$inputs.image"), fields=FIELDS)
-    session = plan.create_session()
+    session = plan.create_session(state_lifetime="session")
     results = [session.run(inputs) for _, inputs in _passive_inputs(tensors)]
     produced = [weakref.ref(tensor.untyped_storage()) for tensor in tensors]
     del tensors
@@ -363,7 +363,7 @@ def test_compiled_delay_keeps_interleaved_camera_history_and_resets(mode, count,
         step["max_sources"] = limit
     fields = {name: FIELDS[name] for name in ("image", "ok", "ref")}
     plan = _passive_plan(mode, steps=[step], fields=fields)
-    with plan.create_session() as session:
+    with plan.create_session(state_lifetime="session") as session:
         for number in (1, 2):
             for camera in range(count):
                 current = frame(camera, number, number, [])
@@ -402,7 +402,7 @@ def test_compiled_capacity_error_names_the_limit_and_processing_reset_releases_i
         steps=[step],
         fields={name: FIELDS[name] for name in ("image", "ok", "ref")},
     )
-    with plan.create_session() as session:
+    with plan.create_session(state_lifetime="session") as session:
         for camera in (0, 1):
             session.run({"image": frame(camera, 1, 0, [])})
         with pytest.raises(StepExecutionError) as failed:
@@ -447,7 +447,7 @@ def test_a_selected_offset_keeps_the_deepest_history_seen(mode):
         fields={"image": "$steps.delay.output"},
         inputs=[{"type": "WorkflowParameter", "name": "offset"}],
     )
-    session = plan.create_session()
+    session = plan.create_session(state_lifetime="session")
     offsets = [-3, -1, -1, -1, -3, -1, -3]
 
     delayed = [
@@ -485,7 +485,7 @@ def test_a_present_none_is_delayed_while_a_gated_value_is_never_kept(mode):
         fields=fields,
         inputs=[{"type": "WorkflowParameter", "name": "keep"}],
     )
-    session = plan.create_session()
+    session = plan.create_session(state_lifetime="session")
     keep = {1: True, 2: True, 3: False, 4: True, 5: True}
 
     rows = [
@@ -560,7 +560,7 @@ def test_context_free_data_is_kept_under_the_image_source(
         fields=fields,
         inputs=[{"type": "WorkflowParameter", "name": "value"}],
     )
-    session = plan.create_session()
+    session = plan.create_session(state_lifetime="session")
     calls = zip(sources, [1, 1, 2, 2], ["A1", "B1", "A2", "B2"])
 
     rows = [
@@ -745,7 +745,7 @@ def test_mutating_a_delayed_value_warns_and_strict_compilation_rejects_it(
 def test_a_warned_mutation_of_the_output_changes_the_kept_value():
     # Frame 1's dict is returned at offset 0 and again at -1, bumped each time.
     plan = _mutation_plan("$steps.delay.output")
-    session = plan.create_session()
+    session = plan.create_session(state_lifetime="session")
     calls = zip(_one_camera([1, 2, 3]), [0, -1, -1])
 
     rows = [

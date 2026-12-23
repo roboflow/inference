@@ -195,7 +195,7 @@ def _create_tracks(session, frame=0, **inputs):
 
 
 def test_tracked_sources_get_path_deviation_and_event_logs():
-    session = _plan().create_session()
+    session = _plan().create_session(state_lifetime="session")
     try:
         _create_tracks(session)
         frames = [_run(session, step, _frame(step)) for step in range(1, 6)]
@@ -223,7 +223,7 @@ def test_tracked_sources_get_path_deviation_and_event_logs():
 
 
 def test_missing_frames_skip_and_empty_frames_age_events():
-    session = _plan().create_session()
+    session = _plan().create_session(state_lifetime="session")
     try:
         _create_tracks(session)
         for step in range(1, 4):
@@ -251,7 +251,7 @@ def test_missing_frames_skip_and_empty_frames_age_events():
 
 
 def test_selected_path_anchor_and_threshold_change_between_runs():
-    session = _plan().create_session()
+    session = _plan().create_session(state_lifetime="session")
     try:
         _create_tracks(session)
         _run(session, 1, _frame(1))
@@ -271,7 +271,7 @@ def test_selected_path_anchor_and_threshold_change_between_runs():
 
 
 def test_processing_reset_drops_paths_and_logs():
-    session = _plan().create_session()
+    session = _plan().create_session(state_lifetime="session")
     try:
         _create_tracks(session)
         for step in range(1, 4):
@@ -306,7 +306,7 @@ def test_processing_reset_drops_paths_and_logs_for_reused_external_ids():
             prediction.bboxes_metadata = [{"tracker_id": ids[source]}]
         return _run(session, frame, predictions)
 
-    session = plan.create_session()
+    session = plan.create_session(state_lifetime="session")
     try:
         for frame in (1, 2, 3):
             before = run(frame)
@@ -364,7 +364,9 @@ def test_selected_values_are_checked_per_run(inputs, match):
 
 def test_each_stateful_block_bounds_sources():
     for step in ("deviation", "log"):
-        session = _plan(**{step: {"max_sources": 1}}).create_session()
+        session = _plan(**{step: {"max_sources": 1}}).create_session(
+            state_lifetime="session"
+        )
         try:
             with pytest.raises(StepExecutionError, match="max_sources=1"):
                 _run(session, 1, _frame(1))
@@ -407,7 +409,9 @@ def test_images_without_video_identifier_use_their_own_source(monkeypatch):
             }
         ],
     }
-    session = compile_workflow(definition, catalogue=_catalogue()).create_session()
+    session = compile_workflow(definition, catalogue=_catalogue()).create_session(
+        state_lifetime="session"
+    )
     tracked = _boxes((0, 30.0, 30.0))
     tracked.bboxes_metadata = [{"tracker_id": 1}]
     try:
@@ -470,7 +474,7 @@ def _riders_definition():
 
 def test_filtered_riders_are_tracked_and_logged_per_source():
     plan = compile_workflow(_riders_definition(), catalogue=_catalogue())
-    session = plan.create_session()
+    session = plan.create_session(state_lifetime="session")
     # cam-a: a rider on a bicycle and a pedestrian; cam-b: a pedestrian only.
     scenes = {
         "cam-a": _boxes((0, 30.0, 30.0), (1, 30.0, 40.0), (0, 90.0, 90.0)),

@@ -146,12 +146,17 @@ from roboflow_workflows.v2.engine.implementations import (
     ImplementationSpec,
     check_keyword_signature,
     read_implementation_specs,
+    read_state_requirements,
     read_phase_overlap,
     read_quality_labels,
 )
 from roboflow_workflows.v2.engine.phases import (
     declare_phases,
     read_phase_graph,
+)
+from roboflow_workflows.v2.engine.processing import (
+    StatePartition,
+    StateRequirements,
 )
 from roboflow_workflows.v2.engine.resources import (
     MANAGED_STATE_RESOURCE,
@@ -817,6 +822,7 @@ class BlockSpec:
     prunable: bool = False
     retains_inputs: Tuple[str, ...] = ()
     retains_outputs: Tuple[str, ...] = ()
+    state_partition: Optional[StatePartition] = None
 
     @property
     def resources(self) -> Optional[Tuple[ResourceSpec, ...]]:
@@ -1091,6 +1097,8 @@ class BlockSpec:
             "engine_compatibility": self.engine_compatibility,
             "metadata": dict(self.metadata),
         }
+        if self.state_partition is not None:
+            description["state_partition"] = self.state_partition.value
         if resources is None:
             del description["resources"]
         if self.events:
@@ -1293,6 +1301,10 @@ class Block(ExecutionContextReader):
             of this block's one instance at once, for different pulses
             (default ``True``); see ``Implementation``. ``False`` holds the
             whole call, including every phase, per pulse.
+        state_requirements: Private state of an ordinary block. The partition
+            is part of the block contract.
+        state_partition: Shared logical partition required of every listed
+            implementation, including contributions.
         quality: Quality labels an ordinary block (its own single
             implementation) serves; see ``Implementation.quality``.
 
@@ -1345,6 +1357,8 @@ class Block(ExecutionContextReader):
     metadata: ClassVar[Mapping[str, Any]] = MappingProxyType({})
     events: ClassVar[Mapping[str, Event]] = MappingProxyType({})
     implementations: ClassVar[Tuple[type, ...]] = ()
+    state_partition: ClassVar[Optional[StatePartition]] = None
+    state_requirements: ClassVar[Optional[StateRequirements]] = None
     phase_overlap: ClassVar[bool] = True
     quality: ClassVar[Tuple[str, ...]] = ()
 
@@ -1553,6 +1567,11 @@ def _build_spec(block_class: type) -> BlockSpec:
         configured_outputs=configured_outputs,
         output_fields=output_fields,
         implementations=implementations,
+        state_partition=(
+            implementations[0].state_requirements.partition
+            if implementations[0].state_requirements is not None
+            else None
+        ),
         is_control=is_control,
         accepts_batches=accepts_batches,
         accepts_empty=accepts_empty,
@@ -1899,6 +1918,9 @@ def _read_implementations(
     if getattr(block_class, "run_many", None) is not None:
         raise fail("run_many belongs on an Implementation class, not on a Block")
     declared = block_class.implementations
+    partition = block_class.state_partition
+    if partition is not None and not isinstance(partition, StatePartition):
+        raise fail("state_partition must be a StatePartition")
     own_init = block_class.__init__ is not Block.__init__
     own_phases = read_phase_graph(block_class, external=fields, fail=fail)
     if declared:
@@ -1925,7 +1947,13 @@ def _read_implementations(
                 "lists implementations, so quality belongs to each Implementation "
                 "class that serves a label, not to the block"
             )
-        specs = read_implementation_specs(declared, fields=fields, fail=fail)
+        if block_class.state_requirements is not None:
+            raise fail(
+                "lists implementations, so state_requirements belongs to each Implementation"
+            )
+        specs = read_implementation_specs(
+            declared, fields=fields, fail=fail, state_partition=partition
+        )
         return specs
 
     if block_class.run is Block.run:
@@ -1936,7 +1964,13 @@ def _read_implementations(
     except ContractError as error:
         raise fail(str(error)) from error
 
+    requirements = read_state_requirements(block_class, phases=own_phases, fail=fail)
+    if partition is not None and (
+        requirements is None or requirements.partition is not partition
+    ):
+        raise fail("state_partition must match state_requirements.partition")
     default = ImplementationSpec(
+        state_requirements=requirements,
         name=DEFAULT_IMPLEMENTATION,
         implementation_class=block_class,
         recovery=_recovery._capabilities(block_class, fail=fail),

@@ -159,6 +159,15 @@ class ExecutionContext:
     wanted_outputs: Optional[FrozenSet[str]] = None
     queried_outputs: Set[str] = field(default_factory=set, compare=False, repr=False)
     quality: Optional[str] = None
+    processing_state: Any = field(default=None, compare=False, repr=False)
+
+    @property
+    def managed_state(self):
+        """Return the service bound to a step declaring private state."""
+        if self.processing_state is None:
+            raise ContractError("The step did not declare private state")
+
+        return self.processing_state.service
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "step_path", tuple(self.step_path))

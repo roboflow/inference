@@ -14,13 +14,11 @@ its own root (an input, a mosaic or another new canvas) always covers it.
 """
 
 import math
-from typing import Callable, Dict, Generic, TypeVar
+from typing import Callable, Generic, TypeVar
 
+from roboflow_workflows.v2.blocks._native_state import DEFAULT_SOURCE, StateSlots
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.engine.declaration import Block
-
-DEFAULT_SOURCE = "default"
-"""Source key of an image with neither a video identifier nor a source."""
 
 State = TypeVar("State")
 
@@ -42,8 +40,7 @@ class SourceStates(Generic[State]):
 
     def __init__(self, create: Callable[[], State]) -> None:
         self._create = create
-        self._states: Dict[str, State] = {}
-        self._last_frame_numbers: Dict[str, int] = {}
+        self._states = StateSlots()
 
     def __len__(self) -> int:
         return len(self._states)
@@ -74,32 +71,29 @@ class SourceStates(Generic[State]):
             )
 
         key = source_key(block, image)
-        state = self._states.get(key)
-        if state is None and len(self._states) >= max_sources:
+        states = self._states.partition(key, max_sources, SourceCapacityError)
+        state, previous = states.get(key, (None, None))
+        if state is None and len(states) >= max_sources:
             raise SourceCapacityError(
                 f"{block.type}: source {key!r} would be source "
-                f"{len(self._states) + 1} of max_sources={max_sources}; raise "
+                f"{len(states) + 1} of max_sources={max_sources}; raise "
                 "max_sources or reset processing to drop ended sources"
             )
 
         number = (
             None if image.video_metadata is None else image.video_metadata.frame_number
         )
-        restarted = number is not None and number < self._last_frame_numbers.get(
-            key, number
-        )
-        if state is None or restarted:
+        if state is None or (
+            number is not None and previous is not None and number < previous
+        ):
             state = self._create()
-            self._states[key] = state
-        if number is not None:
-            self._last_frame_numbers[key] = number
+        states[key] = (state, previous if number is None else number)
 
         return state
 
     def clear(self) -> None:
         """Forget every source."""
         self._states.clear()
-        self._last_frame_numbers.clear()
 
 
 def covers_root(image: ImageData) -> bool:

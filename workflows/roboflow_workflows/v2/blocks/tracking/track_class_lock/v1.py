@@ -26,8 +26,8 @@ tracks; a filtered or missing prediction skips the call and is not counted.
 Every parameter applies from the call that passes it.
 
 Source key: ``video_metadata.video_identifier``, else the ``image`` input's
-own ``SampleContext.source_id``, else ``"default"`` (also for a plain
-``run()`` outside the engine). ``max_sources`` (default 256) bounds the
+own ``SampleContext.source_id``, else the top-level batch position.
+Direct calls without metadata use ``"default"``. ``max_sources`` (default 256) bounds the
 sources; the first frame of one source too many raises
 ``TrackerCapacityError`` before any state changes. Sources are never
 evicted; a processing reset replaces the block and drops them all.
@@ -58,6 +58,11 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Dict, List, Optional, Set, Tuple
 import numpy as np
 from pydantic import Field, StrictFloat, StrictInt, model_validator
+from roboflow_workflows.v2.blocks._native_state import (
+    DEFAULT_SOURCE,
+    SOURCE_STATE,
+    StateSlots,
+)
 from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.query.detections import (
     replace_boxes,
@@ -95,7 +100,6 @@ __all__ = [
 
 CLASS_LOCKED_KEY = "class_locked"
 
-DEFAULT_SOURCE = "default"
 
 MAX_STATE_TTL = 1_000_000
 
@@ -154,6 +158,7 @@ class TrackClassLockBlock(Block):
     streak, frame 4 breaks it, frames 5-6 complete it and move the lock.
     """
 
+    state_requirements = SOURCE_STATE
     type = "roboflow_core/track_class_lock@v1"
     workload = work.TEMPORAL_DETECTIONS
     metadata = {
@@ -262,7 +267,7 @@ class TrackClassLockBlock(Block):
             return self
 
     def __init__(self) -> None:
-        self._sources: Dict[str, _SourceTracks] = {}
+        self._sources = StateSlots()
 
     def reset_state(self) -> None:
         """Forget every source's locked classes and votes."""
@@ -367,19 +372,20 @@ class TrackClassLockBlock(Block):
 
     def _source_state(self, image: ImageData, *, max_sources: int) -> _SourceTracks:
         source = _source_key(self, image)
-        state = self._sources.get(source)
+        states = self._sources.partition(source, max_sources, TrackerCapacityError)
+        state = states.get(source)
         if state is not None:
             return state
 
-        if len(self._sources) >= max_sources:
+        if len(states) >= max_sources:
             raise TrackerCapacityError(
                 f"{self.type}: source {source!r} would be source "
-                f"{len(self._sources) + 1} of max_sources={max_sources}; "
+                f"{len(states) + 1} of max_sources={max_sources}; "
                 "raise max_sources or reset processing to drop ended sources"
             )
 
         state = _SourceTracks()
-        self._sources[source] = state
+        states[source] = state
 
         return state
 

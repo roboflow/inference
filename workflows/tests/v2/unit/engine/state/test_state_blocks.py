@@ -31,7 +31,7 @@ def state(request):
     managed_state.backend.close()
 
 
-def test_default_state_lives_for_one_session():
+def test_passive_state_is_fresh_unless_session_lifetime_requested():
     plan = _plan(
         [
             {
@@ -43,7 +43,14 @@ def test_default_state_lives_for_one_session():
         ],
         {"count": "$steps.count.value"},
     )
-    first, second = plan.create_session(), plan.create_session()
+    with plan.create_session() as isolated:
+        assert [isolated.run({"x": 1}).outputs.data["count"] for _ in range(3)] == [
+            1,
+            1,
+            1,
+        ]
+
+    first, second = plan.create_session(state_lifetime="session"), plan.create_session()
 
     counts = [first.run({"x": 1}).outputs.data["count"] for _ in range(3)]
     fresh = second.run({"x": 1}).outputs.data["count"]

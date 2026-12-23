@@ -358,6 +358,24 @@ class AlignmentLifecycle:
         return fields
 
 
+PROCESSING_EVENT = Event(
+    fields={"step": STRING_KIND, "reason": STRING_KIND},
+    description="A step lost private state after a failed call or backend fallback.",
+)
+
+
+@dataclass(frozen=True)
+class ProcessingLifecycle:
+    """Sanitized notification of private state loss."""
+
+    step: str
+    reason: str
+
+    def payload(self) -> Dict[str, Any]:
+        """Return the affected step and reason code."""
+        return {"step": self.step, "reason": self.reason}
+
+
 MACHINE_EVENTS = MappingProxyType(
     {
         name: Event(

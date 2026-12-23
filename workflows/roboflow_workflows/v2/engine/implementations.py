@@ -72,6 +72,11 @@ from roboflow_workflows.v2.engine.resources import (
     ResourceSpec,
     read_resource_specs,
 )
+from roboflow_workflows.v2.engine.processing import (
+    StatePartition,
+    StateRequirements,
+    StateStorage,
+)
 from roboflow_workflows.v2.engine.targets import check_quality_label
 
 __all__ = [
@@ -105,6 +110,7 @@ CONTRACT_ATTRIBUTES: Tuple[str, ...] = (
     "retains_inputs",
     "retains_outputs",
     "prunable",
+    "state_partition",
     "engine_compatibility",
     "metadata",
     "implementations",
@@ -123,6 +129,7 @@ RUN_MANY_METHOD = "run_many"
 RESERVED_PHASE_NAMES: Tuple[str, ...] = CONTRACT_ATTRIBUTES + (
     "name",
     "requires",
+    "state_requirements",
     PHASE_OVERLAP_ATTRIBUTE,
     QUALITY_ATTRIBUTE,
     "run",
@@ -152,6 +159,8 @@ class Implementation(ExecutionContextReader):
             digits, ``_``, ``-`` and ``.``.
         requires: Capabilities the compile target must have, e.g.
             ``("cpu", "torch")``.
+        state_requirements: Private state representations, access interval
+            and failure policy. The partition must match the logical block.
         quality: Quality labels this implementation serves, e.g.
             ``("fast",)`` or ``("balanced", "accurate")``; letters, digits,
             ``_`` and ``-``. Empty (default) opts out of quality selection.
@@ -197,6 +206,7 @@ class Implementation(ExecutionContextReader):
 
     name: ClassVar[str]
     requires: ClassVar[Tuple[str, ...]] = ()
+    state_requirements: ClassVar[Optional[StateRequirements]] = None
     quality: ClassVar[Tuple[str, ...]] = ()
     phase_overlap: ClassVar[bool] = True
 
@@ -261,6 +271,9 @@ class ImplementationSpec:
             Part of equality, so a plan comparison sees a provider or version
             change even when the class is the same.
         recovery: Guaranteed failure isolation per execution method.
+        state_requirements: State contract, if declared.
+        state_storage: Concrete storage on a planned step's selected spec.
+            Unresolved catalogue specs carry None.
         run_many: Whether the class declares a validated ``run_many``
             method. ``False`` for an ordinary block's ``default`` and for a
             hand-built spec unless set.
@@ -276,6 +289,8 @@ class ImplementationSpec:
     origin: Optional[ImplementationOrigin] = None
     run_many: bool = False
     recovery: _recovery.RecoveryCapabilities = _recovery.RecoveryCapabilities()
+    state_requirements: Optional[StateRequirements] = None
+    state_storage: Optional[StateStorage] = None
 
     def serves(self, label: str) -> bool:
         """Whether this implementation declares the quality ``label``."""
@@ -283,8 +298,10 @@ class ImplementationSpec:
 
     @property
     def resettable(self) -> bool:
-        """Whether the class declares ``reset_state()`` (a ``reset_on_enable`` control may reset it)."""
-        return callable(getattr(self.implementation_class, "reset_state", None))
+        """Whether a control may reset private state or an explicit reset hook."""
+        return self.state_requirements is not None or callable(
+            getattr(self.implementation_class, "reset_state", None)
+        )
 
     def describe(self) -> Dict[str, Any]:
         """Return a JSON-friendly description without constructing anything."""
@@ -297,6 +314,10 @@ class ImplementationSpec:
             "phases": self.phases.describe() if self.phases is not None else None,
             "phase_overlap": self.phase_overlap,
         }
+        if self.state_requirements is not None:
+            description["state_requirements"] = self.state_requirements.describe()
+        if self.state_storage is not None:
+            description["state_storage"] = self.state_storage.value
         if self.quality:
             description["quality"] = sorted(self.quality)
         if self.resettable:
@@ -363,9 +384,22 @@ def read_phase_overlap(owner: type, *, fail: Callable[[str], Exception]) -> bool
     return value
 
 
+def read_state_requirements(
+    owner: type, *, phases: Optional[PhaseGraph], fail: Callable[[str], Exception]
+) -> Optional[StateRequirements]:
+    """Validate an implementation's state declaration against its own phases."""
+    requirements = owner.state_requirements
+    if requirements is not None:
+        if not isinstance(requirements, StateRequirements):
+            raise fail("state_requirements must be StateRequirements")
+        requirements.access.validate(phases, fail=fail)
+    return requirements
+
+
 def read_implementation_specs(
     declared: Any,
     *,
+    state_partition: Optional[StatePartition] = None,
     fields: Iterable[str],
     fail: Callable[[str], Exception],
 ) -> Tuple[ImplementationSpec, ...]:
@@ -395,6 +429,14 @@ def read_implementation_specs(
     specs = tuple(
         _read_implementation(item, fields=field_names, fail=fail) for item in declared
     )
+    for spec in specs:
+        req = spec.state_requirements
+        partition = req.partition if req is not None else None
+        if partition is not state_partition:
+            raise fail(
+                f"implementation {spec.name!r} has state partition {partition!r}, "
+                f"but the block declares state_partition={state_partition!r}"
+            )
     names = [spec.name for spec in specs]
     repeated = sorted({name for name in names if names.count(name) > 1})
     if repeated:
@@ -453,12 +495,16 @@ def _read_implementation(
     except ContractError as error:
         raise fail_here(str(error)) from error
 
+    phases = read_phase_graph(implementation, external=fields, fail=fail_here)
     spec = ImplementationSpec(
         name=name,
         implementation_class=implementation,
         requires=frozenset(requires),
         resources=resources,
-        phases=read_phase_graph(implementation, external=fields, fail=fail_here),
+        phases=phases,
+        state_requirements=read_state_requirements(
+            implementation, phases=phases, fail=fail_here
+        ),
         phase_overlap=read_phase_overlap(implementation, fail=fail_here),
         quality=read_quality_labels(implementation, fail=fail_here),
         recovery=_recovery._capabilities(implementation, fail=fail_here),

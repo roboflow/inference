@@ -1,9 +1,14 @@
 """Bounded per-source JPEG history with a tensor-facing image input."""
 
-from typing import Any, Dict, Tuple
+from typing import Any, Dict
 import cv2
 from pydantic import Field, StrictBool, StrictInt, field_validator
 from roboflow_workflows.utils.image_encoding import encode_image_to_jpeg_bytes
+from roboflow_workflows.v2.blocks._native_state import (
+    DEFAULT_SOURCE,
+    SOURCE_STATE,
+    StateSlots,
+)
 from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
@@ -52,12 +57,13 @@ class ImageStackBlock(Block):
     restarts only that source; an equal number adds another arrival.
 
     Source identity is video identifier, then the image input's sample source,
-    then "default". No source is evicted. Returned lists are fresh; immutable
+    then the top-level batch position. Returned lists are fresh. Immutable
     JPEG bytes are shared safely. Input tensors are never retained or mutated.
     Outputs carry the current image context, not individual historical geometry.
     The bytes list is one payload and introduces no temporal axis.
     """
 
+    state_requirements = SOURCE_STATE
     type = "roboflow_core/image_stack@v1"
     workload = work.FRAME_STACK
     metadata = {
@@ -112,8 +118,7 @@ class ImageStackBlock(Block):
             return value
 
     def __init__(self) -> None:
-        self._buffers: Dict[str, Tuple[bytes, ...]] = {}
-        self._last_numbers: Dict[str, int] = {}
+        self._buffers = StateSlots()
 
     def run(
         self,
@@ -152,7 +157,8 @@ class ImageStackBlock(Block):
             raise ValueError("max_sources must be a positive integer")
 
         key = self._source_key(image)
-        if key not in self._buffers and len(self._buffers) >= max_sources:
+        buffers = self._buffers.partition(key, max_sources, ImageStackCapacityError)
+        if key not in buffers and len(buffers) >= max_sources:
             raise ImageStackCapacityError(
                 f"{self.type}: max_sources={max_sources} is full; source {key!r} "
                 "was not added. Raise max_sources or reset processing."
@@ -176,12 +182,11 @@ class ImageStackBlock(Block):
 
         metadata = image.video_metadata
         number = metadata.frame_number if metadata is not None else None
-        restart = number is not None and number < self._last_numbers.get(key, number)
-        kept = () if clear or restart else self._buffers.get(key, ())
+        previous, last = buffers.get(key, ((), None))
+        restart = number is not None and last is not None and number < last
+        kept = () if clear or restart else previous
         history = (compressed, *kept)[:stack_size]
-        self._buffers[key] = history
-        if number is not None:
-            self._last_numbers[key] = number
+        buffers[key] = (history, number if number is not None else last)
         frames = list(history)
         result = {"frames": frames, "frames_count": len(frames)}
 
@@ -190,7 +195,6 @@ class ImageStackBlock(Block):
     def reset_state(self) -> None:
         """Forget all sources, their histories and restart markers."""
         self._buffers.clear()
-        self._last_numbers.clear()
 
     def _source_key(self, image: ImageData) -> str:
         metadata = image.video_metadata
@@ -199,6 +203,6 @@ class ImageStackBlock(Block):
 
         context = self.execution_context
         sample = context.sample_at(context.indices[0], field="image")
-        key = sample.source_id if sample is not None else "default"
+        key = sample.source_id if sample is not None else DEFAULT_SOURCE
 
         return key

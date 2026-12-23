@@ -153,7 +153,7 @@ def scores(*sources: Any) -> dict:
 
 def test_each_member_of_a_batch_call_moves_the_machine_of_its_own_source():
     plan = compile_workflow(BATCH, catalogue=Catalogue([BatchInspect]))
-    session = plan.create_session()
+    session = plan.create_session(state_lifetime="session")
     session.run(scores("a", "b", "a"))
     machines = session_reactions(session)
 

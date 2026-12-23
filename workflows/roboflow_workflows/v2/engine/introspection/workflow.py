@@ -498,6 +498,9 @@ def _describe_implementation(step: PlannedStep) -> Dict[str, Any]:
         "considered": choice.describe()["considered"] if choice is not None else None,
     }
 
+    if choice is not None and step.selected.state_requirements is not None:
+        description["on_storage_failure"] = choice.on_storage_failure.value
+
     return description
 
 

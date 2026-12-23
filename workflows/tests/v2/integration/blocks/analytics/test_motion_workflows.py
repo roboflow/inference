@@ -181,7 +181,7 @@ def test_interleaved_cameras_keep_separate_models(mode, scenario_catalogue):
         catalogue=scenario_catalogue or CATALOGUE,
     )
     rows = {}
-    with plan.create_session() as session:
+    with plan.create_session(state_lifetime="session") as session:
         for camera, t, inputs in interleaved(12):
             row = values(session.run(inputs))
             rows[(camera, t)] = summary(row)
@@ -198,7 +198,7 @@ def test_interleaved_cameras_keep_separate_models(mode, scenario_catalogue):
 @pytest.mark.parametrize("mode", MODES)
 def test_pipelined_run_keeps_each_cameras_frame_order(mode):
     plan = compile_plan(mode, [MOTION_STEP], MOTION_OUTPUTS)
-    with plan.create_session() as session:
+    with plan.create_session(state_lifetime="session") as session:
         with session.pipeline(options=PipelineOptions(max_in_flight=2)) as pipeline:
             futures = [
                 (camera, t, pipeline.submit(inputs))
@@ -223,7 +223,7 @@ def test_gated_frames_never_reach_the_model(mode):
     inputs = [{"type": "WorkflowParameter", "name": "keep"}]
     plan = compile_plan(mode, [gate, MOTION_STEP], MOTION_OUTPUTS, inputs=inputs)
     rows = {}
-    with plan.create_session() as session:
+    with plan.create_session(state_lifetime="session") as session:
         for t in range(10):
             keep = t not in (2, 8)
             row = values(session.run({"image": frame("moving", t), "keep": keep}))
@@ -253,7 +253,7 @@ def test_selected_parameters_are_used_and_bad_values_fail_clearly(mode):
     ]
     plan = compile_plan(mode, [step], MOTION_OUTPUTS, inputs=inputs)
     zone = [[0, 0], [110, 0], [110, HEIGHT], [0, HEIGHT]]
-    with plan.create_session() as session:
+    with plan.create_session(state_lifetime="session") as session:
         rows = [
             summary(
                 values(
@@ -289,7 +289,7 @@ def test_literal_zone_is_checked_when_compiling():
 @pytest.mark.parametrize("mode", MODES)
 def test_capacity_is_explicit_and_a_processing_reset_frees_it(mode):
     plan = compile_plan(mode, [{**MOTION_STEP, "max_sources": 1}], MOTION_OUTPUTS)
-    with plan.create_session() as session:
+    with plan.create_session(state_lifetime="session") as session:
         for t in range(7):
             session.run({"image": frame("moving", t)})
         with pytest.raises(StepExecutionError) as failed:
@@ -319,7 +319,7 @@ def test_motion_boxes_crop_the_newly_covered_strip(mode):
         "predictions": "$steps.motion.detections",
     }
     plan = compile_plan(mode, [MOTION_STEP, crop], {"crops": "$steps.crop.crops"})
-    with plan.create_session() as session:
+    with plan.create_session(state_lifetime="session") as session:
         for t in range(HISTORY + 2):
             result = session.run({"image": frame("moving", t)})
 
@@ -346,7 +346,7 @@ def test_literal_fractional_zone_emits_no_motion_regions_or_crops(mode):
     plan = compile_plan(
         mode, [step, crop], {**MOTION_OUTPUTS, "crops": "$steps.crop.crops"}
     )
-    with plan.create_session() as session:
+    with plan.create_session(state_lifetime="session") as session:
         result = session.run({"image": frame("moving", 0)})
 
     row = values(result)
@@ -380,7 +380,7 @@ def test_fractional_region_transitions_rearm_alarm_and_survive_reset(
         {**MOTION_OUTPUTS, "crops": "$steps.crop.crops"},
         inputs=[{"type": "WorkflowParameter", "name": "zone"}],
     )
-    with plan.create_session() as session:
+    with plan.create_session(state_lifetime="session") as session:
         for lifetime in range(2):
             if lifetime and reset == "processing":
                 session.update(plan, reset=True)
@@ -451,7 +451,7 @@ def test_unzoned_thin_region_is_quiet_and_the_next_usable_region_alarms(mode):
         "crops": "$steps.crop.crops",
     }
     plan = compile_plan(mode, [MOTION_STEP, subtract, crop], outputs)
-    with plan.create_session() as session:
+    with plan.create_session(state_lifetime="session") as session:
         for t in range(THIN_FRAME + 3):
             image = thin_bar_frame(t)
             result = session.run({"image": image})
@@ -550,7 +550,7 @@ def zone_motion_plan(mode: str, *, dynamic: bool):
 
 
 def run_frames(plan, frames, *, zone=None) -> List[Dict[str, Any]]:
-    with plan.create_session() as session:
+    with plan.create_session(state_lifetime="session") as session:
         rows = [values(session.run({"image": image, "zone": zone})) for image in frames]
 
     return rows
@@ -608,7 +608,7 @@ def test_two_sources_keep_their_zones_and_restart_separately(mode):
     alone_a = [summary(row) for row in run_frames(plan, [a(t) for t in range(8)])]
     alone_b = [summary(row) for row in run_frames(plan, [b(t) for t in range(14)])]
     together = {"a": [], "a again": [], "b": []}
-    with plan.create_session() as session:
+    with plan.create_session(state_lifetime="session") as session:
         for t in range(14):
             if t < 8:
                 together["a"].append(summary(values(session.run({"image": a(t)}))))

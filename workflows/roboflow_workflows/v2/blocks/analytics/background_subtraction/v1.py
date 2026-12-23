@@ -16,8 +16,8 @@ frames it has seen and the source's previous motion.
 State and its limits:
 
 * Source key: ``video_metadata.video_identifier``, else the image's own
-  ``SampleContext.source_id``, else ``"default"`` (also for a plain ``run()``
-  outside the engine). Sources never share a model. V1 kept one model for
+  ``SampleContext.source_id``, else the top-level batch position.
+  Direct calls without metadata use ``"default"``. Sources never share a model. V1 kept one model for
   every frame the step saw.
 * A source restarts (a new record: fresh background, no frames seen, no
   previous motion) when the frame number is lower than the last one seen, or
@@ -43,6 +43,11 @@ import cv2
 import numpy as np
 import torch
 from pydantic import Field, StrictInt
+from roboflow_workflows.v2.blocks._native_state import (
+    DEFAULT_SOURCE,
+    SOURCE_STATE,
+    StateSlots,
+)
 from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
@@ -69,7 +74,6 @@ DEFAULT_HISTORY = 30
 
 DEFAULT_MAX_SOURCES = 16
 
-DEFAULT_SOURCE = "default"
 
 PositiveInt = Annotated[StrictInt, Field(ge=1)]
 
@@ -104,7 +108,7 @@ class SourceModels:
 
     def __init__(self, owner: str) -> None:
         self._owner = owner
-        self._states: Dict[str, SourceState] = {}
+        self._states = StateSlots()
 
     def apply(
         self,
@@ -135,18 +139,21 @@ class SourceModels:
         """
         shape = tuple(image.tensor_image.shape)
         number = _frame_number(image)
-        state = self._states.get(source)
-        if state is None and len(self._states) >= max_sources:
+        states = self._states.partition(
+            source, max_sources, BackgroundModelCapacityError
+        )
+        state = states.get(source)
+        if state is None and len(states) >= max_sources:
             raise BackgroundModelCapacityError(
                 f"{self._owner}: source {source!r} would be source "
-                f"{len(self._states) + 1} of max_sources={max_sources}; no "
+                f"{len(states) + 1} of max_sources={max_sources}; no "
                 "source state was changed. Raise max_sources, or restart the "
                 "pipeline to free ended sources."
             )
         pixels = _host_pixels(image)
         if state is None or _restarts(state, shape=shape, number=number):
             state = SourceState(_new_subtractor(history, threshold), shape)
-            self._states[source] = state
+            states[source] = state
         state.subtractor.setHistory(history)
         state.subtractor.setVarThreshold(float(threshold))
         mask = state.subtractor.apply(pixels)
@@ -170,6 +177,7 @@ class BackgroundSubtractionBlock(Block):
     OpenCV MOG2 runs on the CPU; GPU frames are copied to the host.
     """
 
+    state_requirements = SOURCE_STATE
     type = "roboflow_core/background_subtraction@v1"
     workload = work.MOTION_ANALYSIS
     metadata = {

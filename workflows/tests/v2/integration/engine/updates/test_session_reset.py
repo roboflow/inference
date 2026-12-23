@@ -262,7 +262,7 @@ def test_preparation_failure_keeps_the_old_processing_and_closes_new_state(
     definition = passive(
         [step(Tally, "tally", value="$inputs.value")], {"n": "$steps.tally.n"}
     )
-    session = compiled(definition).create_session()
+    session = compiled(definition).create_session(state_lifetime="session")
     session.run({"value": 1.0})
     broken = passive(
         [
@@ -739,7 +739,9 @@ def test_a_running_run_resets_a_nested_workflow(log, models) -> None:
 
 
 def test_a_replacement_on_the_engine_owned_backend_is_refused_before_building() -> None:
-    session = compiled(tally(state={"global": {"n": 10}})).create_session()
+    session = compiled(tally(state={"global": {"n": 10}})).create_session(
+        state_lifetime="session"
+    )
     session.run({"value": 1.0})
     owned_backend = session.owned_state.backend
     borrowing = ManagedState(owned_backend, namespace="replacement")
@@ -759,7 +761,7 @@ def test_a_replacement_on_the_engine_owned_backend_is_refused_before_building() 
 
 
 def test_a_factory_service_on_the_engine_owned_backend_fails_preparation() -> None:
-    session = compiled(tally()).create_session()
+    session = compiled(tally()).create_session(state_lifetime="session")
     session.run({"value": 1.0})
     owned_backend = session.owned_state.backend
     providing = Catalogue(

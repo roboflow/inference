@@ -449,6 +449,10 @@ def prepare_update(
     # Preserving updates already require identical reaction declarations.
     StateCompatibilityPolicy.parse(state_compatibility)
     generation = session.generation
+    if session.owned_state is not None:
+        from roboflow_workflows.v2.engine.state.lifetime import effective_plan
+
+        plan = effective_plan(plan, session.owned_state)
     diff = compare_plans(generation.plan, plan)
     if not diff.compatible:
         reasons = "; ".join(

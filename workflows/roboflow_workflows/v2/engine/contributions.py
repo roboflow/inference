@@ -259,7 +259,10 @@ def apply_contribution(
     _check_contract(spec, contract=contribution.contract, fail=fail)
 
     declared = read_implementation_specs(
-        contribution.implementations, fields=spec.fields, fail=fail
+        contribution.implementations,
+        fields=spec.fields,
+        fail=fail,
+        state_partition=spec.state_partition,
     )
     added = tuple(
         dataclasses.replace(implementation, origin=contribution.origin)
@@ -377,6 +380,9 @@ def _contract_of(spec: BlockSpec) -> Dict[str, Any]:
         contract["retains_inputs"] = list(spec.retains_inputs)
     if spec.retains_outputs:
         contract["retains_outputs"] = list(spec.retains_outputs)
+
+    if spec.state_partition is not None:
+        contract["state_partition"] = spec.state_partition.value
 
     return contract
 

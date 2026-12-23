@@ -135,7 +135,7 @@ def run(session, image, **kwargs):
 
 @pytest.mark.parametrize("mode", ["run", "phases"])
 def test_selectors_resize_clear_and_downstream_lists(mode):
-    session = plan(mode).create_session()
+    session = plan(mode).create_session(state_lifetime="session")
     try:
         for n in range(1, 5):
             result, values = run(session, frame(n * 20, number=n))
@@ -158,7 +158,7 @@ def test_selectors_resize_clear_and_downstream_lists(mode):
 
 @pytest.mark.parametrize("mode", ["run", "phases"])
 def test_interleaved_sources_reset_and_current_context(mode):
-    session = plan(mode).create_session()
+    session = plan(mode).create_session(state_lifetime="session")
     try:
         for video, number, marker, expected in [
             ("a", 2, 20, [20]),
@@ -181,7 +181,7 @@ def test_interleaved_sources_reset_and_current_context(mode):
 
 @pytest.mark.parametrize("mode", ["run", "phases"])
 def test_image_context_source_fallback(mode):
-    session = plan(mode).create_session()
+    session = plan(mode).create_session(state_lifetime="session")
     try:
         for source, marker, expected in [
             ("left", 20, [20]),
@@ -203,7 +203,7 @@ def test_image_context_source_fallback(mode):
 
 @pytest.mark.parametrize("mode", ["run", "phases"])
 def test_filtered_image_does_not_clear_or_append(mode):
-    session = plan(mode, gated=True).create_session()
+    session = plan(mode, gated=True).create_session(state_lifetime="session")
     try:
         run(session, frame(20, number=1))
         result, values = run(session, frame(40, number=2), keep=False, clear=True)
@@ -248,7 +248,7 @@ def test_undemanded_history_still_encodes_stateful_arrivals(mode, monkeypatch):
 
 @pytest.mark.parametrize("mode", ["run", "phases"])
 def test_empty_image_batch_skips_without_changing_history(mode):
-    session = plan(mode).create_session()
+    session = plan(mode).create_session(state_lifetime="session")
     try:
         run(session, frame(20, number=1))
         result, values = run(session, [], clear=True)
@@ -261,7 +261,7 @@ def test_empty_image_batch_skips_without_changing_history(mode):
 
 @pytest.mark.parametrize("mode", ["run", "phases"])
 def test_none_or_missing_required_image_rejected_before_history_change(mode):
-    session = plan(mode).create_session()
+    session = plan(mode).create_session(state_lifetime="session")
     try:
         run(session, frame(20, number=1))
         with pytest.raises(WorkflowInputError):
@@ -277,7 +277,7 @@ def test_none_or_missing_required_image_rejected_before_history_change(mode):
 
 @pytest.mark.parametrize("mode", ["run", "phases"])
 def test_session_state_reset_forgets_encoded_history(mode):
-    session = plan(mode).create_session()
+    session = plan(mode).create_session(state_lifetime="session")
     try:
         run(session, frame(20, number=1))
         session.instances[("stack",)].reset_state()
@@ -290,7 +290,7 @@ def test_session_state_reset_forgets_encoded_history(mode):
 @pytest.mark.parametrize("mode", ["run", "phases"])
 def test_mixed_video_identity_and_sample_identity_survive_sparse_reordering(mode):
     """History follows identity, while output context follows the current row."""
-    session = plan(mode).create_session()
+    session = plan(mode).create_session(state_lifetime="session")
 
     def feed(rows, sources, *, indices=None, known=None):
         images = Batch(rows, indices=indices, known_indices=known)
@@ -339,3 +339,34 @@ def test_mixed_video_identity_and_sample_identity_survive_sparse_reordering(mode
         assert list(result.outputs.data["markers"]) == [[100, 40, 20], [120, 80, 60]]
     finally:
         session.close()
+
+
+@pytest.mark.parametrize("mode", ["run", "phases"])
+def test_passive_stack_starts_fresh_for_each_invocation(mode):
+    with plan(mode).create_session() as session:
+        _, first = run(session, frame(20, number=1))
+        _, second = run(session, frame(40, number=2))
+
+    assert first["markers"] == [20]
+    assert second["markers"] == [40]
+
+
+@pytest.mark.parametrize("mode", ["run", "phases"])
+def test_anonymous_batch_positions_are_independent_of_named_default_camera(mode):
+    with plan(mode).create_session(state_lifetime="session") as session:
+        for number in (1, 2):
+            images = [
+                frame(value * number, number=number, video=video)
+                for value, video in [(20, ""), (60, ""), (100, "default")]
+            ]
+            result, _ = run(session, images)
+
+    assert list(result.outputs.data["markers"]) == [[40, 20], [120, 60], [200, 100]]
+
+
+def test_ephemeral_batch_does_not_consume_the_named_source_budget():
+    image = frame(40, number=0, video="", size=(8, 8))
+    with plan("run").create_session() as session:
+        result, _ = run(session, [image] * 300)
+
+    assert list(result.outputs.data["count"]) == [1] * 300

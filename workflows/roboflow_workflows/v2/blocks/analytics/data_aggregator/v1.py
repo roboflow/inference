@@ -36,6 +36,7 @@ import time
 from collections import Counter
 from typing import Any, Callable, Dict, List, Literal, Mapping, Optional, Tuple
 from pydantic import Field, StrictInt, ValidationInfo, field_validator
+from roboflow_workflows.v2.blocks._native_state import GLOBAL_STATE, StateSlots
 from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.query import (
     CompiledOperations,
@@ -100,6 +101,7 @@ class DataAggregatorBlock(Block):
     ``interval_complete`` is True on that third call only.
     """
 
+    state_requirements = GLOBAL_STATE
     type = BLOCK_TYPE
     workload = work.TEMPORAL_DATA_AGGREGATION
     metadata = {
@@ -203,9 +205,7 @@ class DataAggregatorBlock(Block):
     ) -> None:
         self._clock = aggregation_clock
         self._lock = threading.Lock()
-        self._states: Dict[str, "_State"] = {}
-        self._runs = 0
-        self._started = aggregation_clock()
+        self._interval = StateSlots(started=aggregation_clock())
         self._compiled: Optional[Tuple[Any, Dict[str, CompiledOperations]]] = None
 
     def reset_state(self) -> None:
@@ -214,9 +214,8 @@ class DataAggregatorBlock(Block):
         The compiled-operations cache is derived from configuration and kept.
         """
         with self._lock:
-            self._states = {}
-            self._runs = 0
-            self._started = self._clock()
+            self._interval.clear()
+            self._interval["started"] = self._clock()
 
     def run(
         self,
@@ -251,24 +250,27 @@ class DataAggregatorBlock(Block):
         outputs = output_names(aggregation_mode)
 
         with self._lock:
+            current = self._interval.global_state()
+            if "started" not in current:
+                current["started"] = self._clock()
+            states = current.setdefault("states", {})
             for output, (name, mode) in outputs.items():
-                state = self._states.setdefault(output, _State(mode))
+                state = states.setdefault(output, _State(mode))
                 state.add(plain(values[name]), name=name)
-            self._runs += 1
+            current["runs"] = current.get("runs", 0) + 1
             if interval_unit == "runs":
-                ended = self._runs >= interval
+                ended = current["runs"] >= interval
             else:
-                elapsed = self._clock() - self._started
+                elapsed = self._clock() - current["started"]
                 ended = elapsed >= interval * SECONDS_PER_UNIT[interval_unit]
             if not ended:
                 return {INTERVAL_COMPLETE: False, **dict.fromkeys(outputs)}
 
             result = {INTERVAL_COMPLETE: True}
             for output in outputs:
-                result[output] = self._states[output].result()
-            self._states = {}
-            self._runs = 0
-            self._started = self._clock()
+                result[output] = states[output].result()
+            current.clear()
+            current["started"] = self._clock()
 
         return result
 

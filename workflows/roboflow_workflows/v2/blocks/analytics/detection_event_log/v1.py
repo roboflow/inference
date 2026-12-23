@@ -32,14 +32,13 @@ empty prediction is a frame without rows: it ages events. A filtered or
 missing prediction skips the call and is not a frame.
 
 Source key: ``video_metadata.video_identifier``, else the ``image`` input's
-own ``SampleContext.source_id``, else ``"default"`` (also for a plain
-``run()`` outside the engine). ``max_sources`` bounds the sources; the first
+own ``SampleContext.source_id``, else the top-level batch position.
+Direct calls without metadata use ``"default"``. ``max_sources`` bounds the sources; the first
 frame of one source too many raises ``TrackerCapacityError`` before any
 state changes. Sources are never evicted; a processing reset replaces the
 block and drops them all.
-State is block-instance state, one instance per step and session. It relies
-on the engine calling one step one call at a time, in run order (a pipelined
-run serializes each step's calls in pulse order).
+The engine advances each partition in pulse order. Use
+``state_lifetime="session"`` for history across passive submissions.
 
 CPU boundary: one device-to-host copy of the class ids per non-empty call;
 the log is host data.
@@ -60,6 +59,11 @@ import time
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 from pydantic import Field, StrictFloat, StrictInt
+from roboflow_workflows.v2.blocks._native_state import (
+    DEFAULT_SOURCE,
+    SOURCE_STATE,
+    StateSlots,
+)
 from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.query.detections import boxes_of
 from roboflow_workflows.v2.blocks.tracking.base import TrackerCapacityError
@@ -85,7 +89,6 @@ __all__ = [
     "DetectionEventLogBlock",
 ]
 
-DEFAULT_SOURCE = "default"
 
 DEFAULT_MAX_SOURCES = 256
 
@@ -133,6 +136,7 @@ class DetectionEventLogBlock(Block):
         4       {}        {}       {"7": frames 1-2, frame_count 2}
     """
 
+    state_requirements = SOURCE_STATE
     type = "roboflow_core/detection_event_log@v1"
     workload = work.TEMPORAL_DETECTIONS
     metadata = {
@@ -223,7 +227,7 @@ class DetectionEventLogBlock(Block):
         )
 
     def __init__(self) -> None:
-        self._sources: Dict[str, _SourceLog] = {}
+        self._sources = StateSlots()
 
     def reset_state(self) -> None:
         """Forget every source's logged events and frame counters."""
@@ -330,19 +334,20 @@ class DetectionEventLogBlock(Block):
 
     def _source_log(self, image: ImageData, *, max_sources: int) -> _SourceLog:
         source = _source_key(self, image)
-        log = self._sources.get(source)
+        states = self._sources.partition(source, max_sources, TrackerCapacityError)
+        log = states.get(source)
         if log is not None:
             return log
 
-        if len(self._sources) >= max_sources:
+        if len(states) >= max_sources:
             raise TrackerCapacityError(
                 f"{self.type}: source {source!r} would be source "
-                f"{len(self._sources) + 1} of max_sources={max_sources}; "
+                f"{len(states) + 1} of max_sources={max_sources}; "
                 "raise max_sources or reset processing to drop ended sources"
             )
 
         log = _SourceLog()
-        self._sources[source] = log
+        states[source] = log
 
         return log
 

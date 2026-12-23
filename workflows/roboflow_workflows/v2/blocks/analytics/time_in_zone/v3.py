@@ -49,7 +49,7 @@ changes no entry. Every row needs a
 ``tracker_id``; the image needs ``video_metadata``.
 
 Source key: ``video_metadata.video_identifier``, else the ``image`` input's
-own ``SampleContext.source_id``, else ``"default"``.
+own ``SampleContext.source_id``, else the top-level batch position.
 
 CPU boundary: the boxes are copied to the host once per non-empty call as
 float64 and tested against CPU polygon masks (V1's raster). The kept rows are
@@ -77,6 +77,11 @@ from dataclasses import replace
 from typing import Any, Dict, List, Literal
 import torch
 from pydantic import Field, StrictBool, StrictInt, field_validator
+from roboflow_workflows.v2.blocks._native_state import (
+    DEFAULT_SOURCE,
+    SOURCE_STATE,
+    StateSlots,
+)
 from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.analytics import zones
 from roboflow_workflows.v2.blocks.query.detections import (
@@ -118,7 +123,6 @@ __all__ = [
     "ZONE_CACHE_SIZE",
 ]
 
-DEFAULT_SOURCE = "default"
 
 MAX_TRACKED_SOURCES = 256
 
@@ -154,6 +158,7 @@ class TimeInZoneBlock(Block):
         time_in_zone    0.0   0.1   0.2   -     0.0
     """
 
+    state_requirements = SOURCE_STATE
     type = "roboflow_core/time_in_zone@v3"
     workload = work.TEMPORAL_DETECTIONS
     metadata = {
@@ -240,7 +245,7 @@ class TimeInZoneBlock(Block):
 
     def __init__(self) -> None:
         # source -> tracker id -> entry time, least recently seen first.
-        self._entries: Dict[str, "OrderedDict[int, float]"] = {}
+        self._entries = StateSlots()
         self._masks: "OrderedDict[zones.Polygon, torch.Tensor]" = OrderedDict()
 
     def run(
@@ -332,9 +337,10 @@ class TimeInZoneBlock(Block):
         self, image: ImageData, *, max_sources: int
     ) -> "OrderedDict[int, float]":
         source = _source_key(self, image)
-        entries = self._entries.get(source)
+        states = self._entries.partition(source, max_sources, TimeInZoneCapacityError)
+        entries = states.get(source)
         if entries is None:
-            if len(self._entries) >= max_sources:
+            if len(states) >= max_sources:
                 raise TimeInZoneCapacityError(
                     f"{self.type} cannot time source {source!r}: "
                     f"max_sources={max_sources} is full. The rejected source "
@@ -344,7 +350,7 @@ class TimeInZoneBlock(Block):
                 )
 
             entries = OrderedDict()
-            self._entries[source] = entries
+            states[source] = entries
 
         return entries
 

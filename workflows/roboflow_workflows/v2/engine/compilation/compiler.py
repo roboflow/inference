@@ -678,6 +678,8 @@ def _plan_step(
     implementation = select_implementation(
         site.entry.spec,
         target=options.target,
+        state_storage=options.state_storage,
+        on_storage_failure=options.on_storage_failure,
         strict_execution=options.block_execution if site.policy.strict else None,
         step_path=site.path,
         quality_request=quality_settings.request_for(

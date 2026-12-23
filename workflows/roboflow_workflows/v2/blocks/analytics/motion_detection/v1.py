@@ -68,6 +68,7 @@ import cv2
 import numpy as np
 import torch
 from pydantic import Field, StrictBool, StrictInt, field_validator
+from roboflow_workflows.v2.blocks._native_state import SOURCE_STATE
 from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.analytics.background_subtraction.v1 import DEFAULT_HISTORY, DEFAULT_MAX_SOURCES, DEFAULT_THRESHOLD, PositiveInt, SourceModels, check_positive_int, source_key
 from roboflow_workflows.v2.data.geometry_kinds import ZONE_KIND
@@ -118,6 +119,7 @@ class MotionDetectionBlock(Block):
     search run on the CPU; GPU frames are copied to the host.
     """
 
+    state_requirements = SOURCE_STATE
     type = "roboflow_core/motion_detection@v1"
     workload = work.MOTION_ANALYSIS
     metadata = {

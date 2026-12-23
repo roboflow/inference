@@ -11,9 +11,9 @@ numbers earlier, else ``default_value``::
     cam-b frame      -    7    8    1
     cam-b output     -    d    7    d        1 < 8: a restart clears cam-b only
 
-History is block state, so it works in passive ``session.run`` and pipelines
-and in active runs whose camera batches are sparse. Calls of one step run in
-pulse order, which the history relies on.
+Active runs retain history across pulses, including sparse camera batches.
+Use ``state_lifetime="session"`` to keep history across passive submissions.
+Calls of one step run in pulse order.
 
 Two times exist on an output row, deliberately:
 
@@ -34,6 +34,11 @@ from pydantic import (
     StrictStr,
     field_validator,
 )
+from roboflow_workflows.v2.blocks._native_state import (
+    DEFAULT_SOURCE,
+    SOURCE_STATE,
+    StateSlots,
+)
 from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
@@ -53,7 +58,6 @@ MAX_OFFSET = 256
 
 MAX_TRACKED_SOURCES = 256
 
-DEFAULT_SOURCE = "default"
 
 DefaultValue = None | StrictBool | StrictInt | StrictFloat | StrictStr
 
@@ -99,7 +103,7 @@ class FrameDelayBlock(Block):
 
     Source key, as for the cache blocks: ``video_metadata.video_identifier``,
     else the ``image`` input's own ``SampleContext.source_id``, else
-    ``"default"``. A ``data`` without a context, such as a workflow
+    the top-level batch position. A context-free value, such as a workflow
     parameter passed on by a step, does not change the key.
 
     Frames are not told apart by crop: several crops of one frame (for example
@@ -133,6 +137,7 @@ class FrameDelayBlock(Block):
     ``reset_state()`` forgets every source's history and nothing else.
     """
 
+    state_requirements = SOURCE_STATE
     type = "roboflow_core/frame_delay@v1"
     workload = work.FRAME_DELAY
     metadata = {
@@ -227,7 +232,7 @@ class FrameDelayBlock(Block):
             return value
 
     def __init__(self) -> None:
-        self._histories: Dict[str, _History] = {}
+        self._histories = StateSlots()
 
     def run(
         self,
@@ -308,9 +313,10 @@ class FrameDelayBlock(Block):
         return key
 
     def _source_history(self, key: str, *, max_sources: int) -> _History:
-        history = self._histories.get(key)
+        states = self._histories.partition(key, max_sources, FrameHistoryCapacityError)
+        history = states.get(key)
         if history is None:
-            if len(self._histories) >= max_sources:
+            if len(states) >= max_sources:
                 raise FrameHistoryCapacityError(
                     f"{self.type} cannot keep history for source {key!r}: "
                     f"max_sources={max_sources} is full. The rejected source changes "
@@ -319,7 +325,7 @@ class FrameDelayBlock(Block):
                 )
 
             history = _History()
-            self._histories[key] = history
+            states[key] = history
 
         return history
 

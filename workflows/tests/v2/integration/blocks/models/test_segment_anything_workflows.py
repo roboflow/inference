@@ -227,10 +227,22 @@ def test_run_and_phase_execution_give_identical_masks() -> None:
         assert torch.equal(run_masks.class_id, phase_masks.class_id)
 
 
+def test_sam2_default_passive_invocations_release_embeddings() -> None:
+    loader = _Loader()
+    plan = _compile([DETECTOR_STEP, SAM2_STEP], SAM2_OUTPUTS)
+    images = _images()
+    with plan.create_session({"models": ModelCache(loader)}) as session:
+        session.run({"image": images})
+        session.run({"image": images})
+    assert loader.models[SAM2_DEFAULT_MODEL_ID].embedded == [2, 2]
+
+
 def test_sam2_keeps_image_embeddings_across_runs_of_one_session() -> None:
     loader = _Loader()
     plan = _compile([DETECTOR_STEP, SAM2_STEP], SAM2_OUTPUTS)
-    session = plan.create_session({"models": ModelCache(loader)})
+    session = plan.create_session(
+        {"models": ModelCache(loader)}, state_lifetime="session"
+    )
     images = _images()
 
     session.run({"image": images})

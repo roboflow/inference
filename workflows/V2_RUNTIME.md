@@ -432,10 +432,59 @@ Read `run.machine_state("lifecycle")` for the state name and version.
 A block receiving the `managed_state` constructor resource can increment
 `managed_state.global_.incr("entries")` atomically and set
 `managed_state.source.set("last", zone_id)` when the call has one source.
-Defaults seed absent keys once. The default in-memory backend is private to
-the session. With Redis, provide an explicit stable namespace and plan key
-cleanup. There is no automatic expiration and closing the session leaves
-persistent keys intact.
+Defaults seed absent keys once per state lifetime.
+
+### Choose the state lifetime and storage
+
+A passive call or pipeline submission starts with fresh engine-owned state,
+including machine records and synchronous handler state. The session can
+reuse loaded models. To track the same sources across passive submissions,
+use `plan.create_session(state_lifetime="session")`. Active workflows already
+retain state across pulses and reject `state_lifetime="invocation"`. These
+settings govern processing state. Temporal history has its own lifecycle.
+
+An explicitly supplied `ManagedState` service retains its own namespace.
+Use different namespaces for independent tenants and deployments. With
+Redis, use a stable namespace for restart continuity and plan key cleanup.
+There is no automatic expiration. Closing the session leaves persistent
+keys intact. Reusing the same namespace and source ID can restore old records.
+
+A block implementation declares `StateRequirements` with a source or global
+partition and one or more representations. `NativeState` creates a local
+object lazily. `SerializableState` supplies a factory, serializer, deserializer
+and schema version. Access the current partition with `managed_state.current()`
+or pass an input index to disambiguate a batch. Keep mutable processing
+data in that partition and reusable resources on the block instance.
+
+The Python host can require one storage type or list acceptable choices
+in preference order. For example, to prefer persistent state while allowing
+native implementations at startup, use the following options.
+
+```python
+from roboflow_workflows.v2.engine.plan import CompileOptions
+from roboflow_workflows.v2.engine.state import StateStorage, StorageFailure
+
+options = CompileOptions(
+    state_storage=(StateStorage.PERSISTENT, StateStorage.NATIVE),
+    on_storage_failure=StorageFailure.FAIL,
+)
+```
+
+Compilation checks implementation support. Session creation checks the
+available resources. A persistent-only request requires a supplied service.
+Runtime storage failures fail by default. Opting into
+`StorageFailure.RESTART_LOCAL` lets an affected private partition start fresh
+locally and reports the loss through diagnostics. The partition stays local
+for its remaining lifetime. There is no automatic migration back to Redis.
+This policy does not redirect explicit shared key operations.
+
+The engine orders the whole stateful call by default. Implementations can
+declare a single phase or inclusive phase range with `OrderedAccess`.
+Keep all state access inside that interval. The implementation handles
+ordering within a batch and synchronization of device work. A failure
+inside the interval discards touched private state by default. Choose
+`StateOnError.PRESERVE` only if the implementation leaves usable state.
+A failure after the interval does not undo earlier changes.
 
 ### Restore and recover machine instances
 

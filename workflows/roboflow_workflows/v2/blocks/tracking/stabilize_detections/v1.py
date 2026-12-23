@@ -31,8 +31,8 @@ gap rows; a filtered or missing prediction skips the call and is not counted.
 ``bbox_smoothing_coefficient`` applies from the call that passes it.
 
 Source key: ``video_metadata.video_identifier``, else the ``image`` input's
-own ``SampleContext.source_id``, else ``"default"`` (also for a plain
-``run()`` outside the engine). ``max_sources`` (default 256) bounds the
+own ``SampleContext.source_id``, else the top-level batch position.
+Direct calls without metadata use ``"default"``. ``max_sources`` (default 256) bounds the
 sources; the first frame of one source too many raises
 ``TrackerCapacityError`` before any state changes. Sources are never
 evicted; a processing reset replaces the block and drops them all.
@@ -59,6 +59,11 @@ from typing import Any, Deque, Dict, List, Optional, Tuple, Union
 import numpy as np
 import torch
 from pydantic import Field, StrictFloat, StrictInt
+from roboflow_workflows.v2.blocks._native_state import (
+    DEFAULT_SOURCE,
+    SOURCE_STATE,
+    StateSlots,
+)
 from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.query.detections import without_host_mirror
 from roboflow_workflows.v2.blocks.tracking.base import (
@@ -101,7 +106,6 @@ __all__ = [
     "StabilizeDetectionsBlock",
 ]
 
-DEFAULT_SOURCE = "default"
 
 STABILIZED_KINDS = (
     ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
@@ -145,6 +149,7 @@ class StabilizeDetectionsBlock(Block):
     leaves the filter after frame 5.
     """
 
+    state_requirements = SOURCE_STATE
     type = "roboflow_core/stabilize_detections@v1"
     workload = work.TEMPORAL_DETECTIONS
     metadata = {
@@ -206,7 +211,7 @@ class StabilizeDetectionsBlock(Block):
         )
 
     def __init__(self) -> None:
-        self._sources: Dict[str, _SourceRows] = {}
+        self._sources = StateSlots()
 
     def reset_state(self) -> None:
         """Forget every source's remembered rows and smoothing history."""
@@ -297,19 +302,20 @@ class StabilizeDetectionsBlock(Block):
         self, image: ImageData, *, max_sources: int, window: int
     ) -> _SourceRows:
         source = _source_key(self, image)
-        state = self._sources.get(source)
+        states = self._sources.partition(source, max_sources, TrackerCapacityError)
+        state = states.get(source)
         if state is not None:
             return state
 
-        if len(self._sources) >= max_sources:
+        if len(states) >= max_sources:
             raise TrackerCapacityError(
                 f"{self.type}: source {source!r} would be source "
-                f"{len(self._sources) + 1} of max_sources={max_sources}; "
+                f"{len(states) + 1} of max_sources={max_sources}; "
                 "raise max_sources or reset processing to drop ended sources"
             )
 
         state = _SourceRows(rows={}, velocities=_VelocityKalmanFilter(window))
-        self._sources[source] = state
+        states[source] = state
 
         return state
 

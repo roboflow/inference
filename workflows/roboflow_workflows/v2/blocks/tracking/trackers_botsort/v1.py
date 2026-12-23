@@ -41,6 +41,7 @@ from typing import Any, Dict, Literal, Optional
 import cv2
 import numpy as np
 from pydantic import Field, StrictBool, StrictFloat, StrictInt
+from roboflow_workflows.v2.blocks._native_state import SOURCE_STATE
 from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.tracking.base import (
     DEFAULT_INSTANCES_CACHE_SIZE,
@@ -118,6 +119,7 @@ class BoTSORTTrackerBlock(Block):
     source uses CMC is fixed by its first frame, like every other knob.
     """
 
+    state_requirements = SOURCE_STATE
     type = "roboflow_core/trackers_botsort@v1"
     workload = work.TEMPORAL_TRACKING
     outputs = TRACKER_OUTPUTS

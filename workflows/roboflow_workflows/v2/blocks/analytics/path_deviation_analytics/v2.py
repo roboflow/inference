@@ -31,15 +31,14 @@ returned as given and changes no track state (its source is still
 registered); a filtered or missing prediction skips the call.
 
 Source key: ``video_metadata.video_identifier``, else the ``image`` input's
-own ``SampleContext.source_id``, else ``"default"`` (also for a plain
-``run()`` outside the engine). ``max_sources`` bounds the sources; the
+own ``SampleContext.source_id``, else the top-level batch position.
+Direct calls without metadata use ``"default"``. ``max_sources`` bounds the sources; the
 first frame of one source too many raises ``TrackerCapacityError`` before
 any state changes. Sources are never evicted; a processing reset replaces
 the block and drops them all. Each source remembers its
 ``MAX_TRACKS_PER_SOURCE`` most recently seen tracks.
-State is block-instance state, one instance per step and session. It relies
-on the engine calling one step one call at a time, in run order (a pipelined
-run serializes each step's calls in pulse order).
+The engine advances each partition in pulse order. Use
+``state_lifetime="session"`` for history across passive submissions.
 
 CPU boundary: the recurrence is a sequential scan over small host arrays.
 Per non-empty call, the ``(N, 4)`` boxes are copied to the host once and
@@ -68,6 +67,11 @@ from dataclasses import dataclass, replace
 from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple
 import numpy as np
 from pydantic import Field, StrictInt
+from roboflow_workflows.v2.blocks._native_state import (
+    DEFAULT_SOURCE,
+    SOURCE_STATE,
+    StateSlots,
+)
 from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.query.detections import boxes_of, replace_boxes
 from roboflow_workflows.v2.blocks.tracking.base import TrackerCapacityError
@@ -95,7 +99,6 @@ __all__ = [
     "PathDeviationBlock",
 ]
 
-DEFAULT_SOURCE = "default"
 
 DEFAULT_MAX_SOURCES = 256
 
@@ -146,6 +149,7 @@ class PathDeviationBlock(Block):
         path_deviation   20.2    10.4     3.0
     """
 
+    state_requirements = SOURCE_STATE
     type = "roboflow_core/path_deviation_analytics@v2"
     workload = work.TEMPORAL_DETECTIONS
     metadata = {
@@ -203,7 +207,7 @@ class PathDeviationBlock(Block):
         )
 
     def __init__(self) -> None:
-        self._sources: Dict[str, "OrderedDict[int, _Track]"] = {}
+        self._sources = StateSlots()
 
     def reset_state(self) -> None:
         """Forget every source's remembered track paths."""
@@ -269,19 +273,20 @@ class PathDeviationBlock(Block):
         self, image: ImageData, *, max_sources: int
     ) -> "OrderedDict[int, _Track]":
         source = _source_key(self, image)
-        tracks = self._sources.get(source)
+        states = self._sources.partition(source, max_sources, TrackerCapacityError)
+        tracks = states.get(source)
         if tracks is not None:
             return tracks
 
-        if len(self._sources) >= max_sources:
+        if len(states) >= max_sources:
             raise TrackerCapacityError(
                 f"{self.type}: source {source!r} would be source "
-                f"{len(self._sources) + 1} of max_sources={max_sources}; "
+                f"{len(states) + 1} of max_sources={max_sources}; "
                 "raise max_sources or reset processing to drop ended sources"
             )
 
         tracks = OrderedDict()
-        self._sources[source] = tracks
+        states[source] = tracks
 
         return tracks
 

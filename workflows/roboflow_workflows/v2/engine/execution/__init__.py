@@ -26,12 +26,13 @@ and origin, its handler identity (for ``state_machine_set`` steps) and the
 parent's reaction runtime. Events of the handler plan's own steps reach no
 subscriber.
 
-The session owns the block instances, so state persists across runs of one
-session; every run starts with fresh entries. Block and phase calls must
+The session reuses block instances. Passive runs have fresh engine-owned
+state unless the caller requests session continuity. Block and phase calls must
 return ready results before dependent steps can execute.
 """
 
 import uuid
+from contextlib import nullcontext
 from typing import Any, Callable, Dict, Mapping, Optional
 
 from roboflow_workflows.v2.engine.context import use_pulse_run_id
@@ -199,7 +200,13 @@ def _run(
         reactions = session_reactions(session)
     run_id = uuid.uuid4().hex
     observer = coordination.observer(session)
-    with use_pulse_run_id(run_id):
+    ownership = session._ownership
+    lifetime = (
+        ownership.invocation(session)
+        if handler is None and ownership is not None and ownership.temporary
+        else nullcontext()
+    )
+    with use_pulse_run_id(run_id), lifetime:
         observer.on_run_started(session_id=session.session_id, run_id=run_id)
         try:
             run = RunState(

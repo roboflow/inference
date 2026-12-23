@@ -52,7 +52,7 @@ import dataclasses
 import logging
 import threading
 from collections.abc import Mapping
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from typing import (
     Any,
@@ -810,7 +810,10 @@ def _reset_if_due(
         )
         try:
             with use_execution_context(context):
-                instance.reset_state()
+                if step.selected.state_requirements is not None:
+                    session._ownership.current.discard(step.path)
+                else:
+                    instance.reset_state()
         except Exception as error:
             _fail(
                 run,
@@ -1073,6 +1076,15 @@ class _StepScope:
         self._resolved: Optional[Dict[Index, Tuple[Any, Any]]] = None
         self._field_resolved: Optional[Dict[Tuple[str, Index], Tuple[Any, Any]]] = None
 
+    def processing_event(self, lifecycle):
+        """Emit one sanitized diagnostic when a step loses its private state."""
+        run = self._run
+        run.record("processing_state_lost", **lifecycle.payload())
+        if run.reactions is not None and run.handler is None:
+            run.reactions.system(
+                "processing_state_lost", lifecycle=lifecycle, pulse=run.pulse
+            )
+
     @property
     def cause(self) -> Optional[EventCause]:
         return self._run.cause
@@ -1256,11 +1268,18 @@ def _invoke(
         indices=call.indices,
         batched=call.batched,
         call_scope=scope,
+        processing_state=(
+            run.session._ownership.current
+            if step.selected.state_requirements is not None
+            else None
+        ),
         wanted_outputs=wanted,
         quality=choice.quality_label if choice is not None else None,
     )
     try:
-        if gates_each_phase(step):
+        if context.processing_state is not None:
+            result = _stateful_result(run, step, call, context=context, stages=stages)
+        elif gates_each_phase(step):
             result = _ready_result(
                 run, step, call, context=context, around_phase=stages.call
             )
@@ -1350,6 +1369,57 @@ def _split_rows(
     return split
 
 
+def _stateful_result(run, step, call, *, context, stages):
+    """Own mutable state only while holding its single ordered stage.
+
+    A declared inclusive interval uses the first phase's ticket. The exit
+    stack releases that ticket even if a later phase fails before the end.
+    """
+    phased = gates_each_phase(step)
+    access = step.selected.state_requirements.access
+    first = access.phase or access.start
+    last = access.phase or access.end
+    owner = context.processing_state
+
+    if first is None or step.execution != "phases":
+        with (
+            stages.call(WHOLE_CALL),
+            use_execution_context(context),
+            owner.call(step, context) as binding,
+        ):
+            result = _checked_call(run, step, call)
+            if call.invocations is not None and isinstance(result, (list, tuple)):
+                for index, row in zip(call.indices, result):
+                    if isinstance(row, _recovery.InvocationFailure):
+                        binding.failed(index)
+            return result
+
+    with use_execution_context(context), ExitStack() as lifetime:
+        if not phased:
+            lifetime.enter_context(stages.call(WHOLE_CALL))
+        interval = lifetime.enter_context(ExitStack())
+        in_interval = False
+
+        @contextmanager
+        def around_phase(name):
+            nonlocal in_interval
+            if name == first:
+                in_interval = True
+                if phased:
+                    interval.enter_context(stages.call(first))
+                interval.enter_context(owner.call(step, context))
+            if in_interval:
+                yield
+                if name == last:
+                    interval.close()
+                    in_interval = False
+            else:
+                with stages.call(name) if phased else nullcontext():
+                    yield
+
+        return _checked_call(run, step, call, around_phase=around_phase)
+
+
 def _ready_result(
     run: RunState,
     step: PlannedStep,
@@ -1360,26 +1430,28 @@ def _ready_result(
 ) -> Any:
     """Call the block and check its result inside the call's context."""
     with use_execution_context(context):
-        try:
-            raw = _call_block(run, step, call, around_phase=around_phase)
-        except PhaseFailure as failure:
-            original = failure.__cause__
-            raise _BlockFailure(str(failure), phase=failure.phase) from original
-        except InvocationBatchError as error:
-            failure, cause = _invocation_failure(call, error)
-            raise failure from cause
-        except Exception as error:
-            raise _BlockFailure(
-                f"block raised {type(error).__name__}: {error}"
-            ) from error
-        try:
-            require_ready(raw)
-        except Exception as error:
-            # The failure's traceback keeps this frame; it must not keep the result.
-            raw = None
-            raise _BlockFailure(
-                f"invalid block result, {type(error).__name__}: {error}"
-            ) from error
+        return _checked_call(run, step, call, around_phase=around_phase)
+
+
+def _checked_call(run, step, call, *, around_phase=None):
+    try:
+        raw = _call_block(run, step, call, around_phase=around_phase)
+    except PhaseFailure as failure:
+        original = failure.__cause__
+        raise _BlockFailure(str(failure), phase=failure.phase) from original
+    except InvocationBatchError as error:
+        failure, cause = _invocation_failure(call, error)
+        raise failure from cause
+    except Exception as error:
+        raise _BlockFailure(f"block raised {type(error).__name__}: {error}") from error
+    try:
+        require_ready(raw)
+    except Exception as error:
+        # The failure's traceback keeps this frame; it must not keep the result.
+        raw = None
+        raise _BlockFailure(
+            f"invalid block result, {type(error).__name__}: {error}"
+        ) from error
 
     return raw
 

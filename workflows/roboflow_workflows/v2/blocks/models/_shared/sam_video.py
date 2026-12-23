@@ -43,6 +43,7 @@ Frame and source bounds do not bound bytes, objects per frame or the cache.
 
 import re
 import uuid
+import weakref
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Tuple
@@ -50,6 +51,7 @@ from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Tuple
 import numpy as np
 import torch
 from inference_models.models.base.instance_segmentation import InstanceDetections
+from roboflow_workflows.v2.blocks._native_state import StateSlots
 from roboflow_workflows.v2.blocks.geometry._rows import without_host_mirrors
 from roboflow_workflows.v2.blocks.models._shared.segment_anything import (
     FOREGROUND,
@@ -188,6 +190,40 @@ class _SourceSession:
         self.handle = handle
         self.episode_frames += 1
         self.frames_since_prompt += 1
+
+
+class VideoTrackerSlots:
+    """Own only model resources and a weak handle for between-call release."""
+
+    def __init__(self, models: ModelCache, *, block: str):
+        self._models = models
+        self._block = block
+        self._slots = StateSlots()
+        self._latest = None
+
+    def current(self) -> "VideoTracker":
+        """Resolve the tracker anew for each invocation's state owner."""
+        state = self._slots.global_state()
+        tracker = state.get("tracker")
+        if tracker is None:
+            tracker = VideoTracker(self._models, block=self._block)
+            state["tracker"] = tracker
+        self._latest = weakref.ref(tracker)
+
+        return tracker
+
+    def latest(self) -> "VideoTracker":
+        """Allow explicit source release between calls without retaining a session."""
+        tracker = self._latest() if self._latest is not None else None
+        return tracker if tracker is not None else self.current()
+
+    def reset(self) -> None:
+        """Drop all handles and forget the last processing scope."""
+        tracker = self._latest() if self._latest is not None else None
+        if tracker is not None:
+            tracker.reset()
+        self._latest = None
+        self._slots.clear()
 
 
 class VideoTracker:

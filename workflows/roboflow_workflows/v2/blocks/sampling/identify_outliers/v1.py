@@ -43,6 +43,7 @@ import warnings
 from typing import Any, Dict, List
 import torch
 from pydantic import Field, StrictInt, model_validator
+from roboflow_workflows.v2.blocks._native_state import GLOBAL_STATE
 from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.sampling._state import (
     DEFAULT_MAX_SOURCES,
@@ -73,6 +74,7 @@ class _Window:
 class IdentifyOutliersBlock(Block):
     """Flag an embedding whose direction ranks at either end of its source's window."""
 
+    state_requirements = GLOBAL_STATE
     type = "roboflow_core/identify_outliers@v1"
     workload = work.TEMPORAL_STATISTICS
     metadata = {

@@ -64,6 +64,7 @@ from typing import (
 import numpy as np
 import supervision as sv
 import torch
+from roboflow_workflows.v2.blocks._native_state import StateSlots
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.masks import (
     INSTANCE_SEGMENTATION_VIEW_KIND,
@@ -259,7 +260,7 @@ class SourceTrackers(Mapping):
 
     def __init__(self, *, block_type: str) -> None:
         self._block_type = block_type
-        self._states: Dict[str, SourceState] = {}
+        self._states = StateSlots()
 
     def __getitem__(self, source: str) -> SourceState:
         return self._states[source]
@@ -307,15 +308,16 @@ class SourceTrackers(Mapping):
                 ``max_sources``.
         """
         source = self._source_of(image)
-        state = self._states.get(source)
+        states = self._states.partition(source, max_sources, TrackerCapacityError)
+        state = states.get(source)
         generation = connection_generation(source)
         if state is not None and (generation is None or state.generation == generation):
             return state
 
-        if state is None and len(self._states) >= max_sources:
+        if state is None and len(states) >= max_sources:
             raise TrackerCapacityError(
                 f"{self._block_type}: source {source!r} would be source "
-                f"{len(self._states) + 1} of max_sources={max_sources}; "
+                f"{len(states) + 1} of max_sources={max_sources}; "
                 "raise max_sources or reset processing to drop ended sources"
             )
 
@@ -324,7 +326,7 @@ class SourceTrackers(Mapping):
         state = SourceState(
             tracker=create_tracker(rate), instances=instances, generation=generation
         )
-        self._states[source] = state
+        states[source] = state
 
         return state
 

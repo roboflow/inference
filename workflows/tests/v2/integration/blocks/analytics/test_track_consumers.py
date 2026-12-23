@@ -194,7 +194,7 @@ def _create_tracks(session, **inputs):
 
 
 def test_tracked_sources_get_analytic_velocity_smoothing_and_locks():
-    session = _plan().create_session()
+    session = _plan().create_session(state_lifetime="session")
     try:
         _create_tracks(session)
         frames = [
@@ -229,7 +229,7 @@ def test_tracked_sources_get_analytic_velocity_smoothing_and_locks():
 
 
 def test_missing_frames_skip_empty_frames_age_and_returning_tracks_keep_time():
-    session = _plan().create_session()
+    session = _plan().create_session(state_lifetime="session")
     try:
         _create_tracks(session)
         for frame in range(1, 5):
@@ -255,7 +255,7 @@ def test_missing_frames_skip_empty_frames_age_and_returning_tracks_keep_time():
 
 
 def test_selected_parameters_change_between_runs():
-    session = _plan().create_session()
+    session = _plan().create_session(state_lifetime="session")
     try:
         _create_tracks(session, min_votes=5)
         _run(session, 1, min_votes=5)
@@ -271,7 +271,7 @@ def test_selected_parameters_change_between_runs():
 
 
 def test_processing_reset_drops_every_consumer_state():
-    session = _plan().create_session()
+    session = _plan().create_session(state_lifetime="session")
     try:
         _create_tracks(session)
         for frame in range(1, 4):
@@ -307,7 +307,7 @@ def test_processing_reset_drops_consumer_state_for_reused_external_ids():
             prediction.bboxes_metadata = [{"tracker_id": ids[source]}]
         return _run(session, frame, predictions=predictions)
 
-    session = plan.create_session()
+    session = plan.create_session(state_lifetime="session")
     try:
         for frame in (1, 2, 3):
             before = run(frame)
@@ -328,7 +328,9 @@ def test_processing_reset_drops_consumer_state_for_reused_external_ids():
 
 @pytest.mark.parametrize("step", ["lock", "stable", "speed"])
 def test_each_consumer_bounds_sources(step):
-    session = _plan(**{step: {"max_sources": 1}}).create_session()
+    session = _plan(**{step: {"max_sources": 1}}).create_session(
+        state_lifetime="session"
+    )
     try:
         with pytest.raises(StepExecutionError, match="max_sources=1"):
             _run(session, 1)
@@ -396,7 +398,9 @@ def test_images_without_video_identifier_use_their_own_source():
             }
         ],
     }
-    session = compile_workflow(definition, catalogue=_catalogue()).create_session()
+    session = compile_workflow(definition, catalogue=_catalogue()).create_session(
+        state_lifetime="session"
+    )
     tracked = _box("cam-a", 1)
     tracked.bboxes_metadata = [{"tracker_id": 1}]
     try:

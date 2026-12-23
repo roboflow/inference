@@ -17,11 +17,14 @@ asks for another mode fails validation before any request is made.
 """
 
 import weakref
+from dataclasses import replace
 from typing import Any, Dict, Mapping, Optional
 
 import torch
 from inference_models.models.base.instance_segmentation import InstanceDetections
 from inference_models.models.base.object_detection import Detections
+from roboflow_workflows.v2.blocks._native_state import GLOBAL_STATE
+from roboflow_workflows.v2.engine.processing import StateOnError
 from roboflow_workflows.v2.data.errors import ContractError
 from roboflow_workflows.v2.data.frames import FrameRef, require_compatible_frame
 from roboflow_workflows.v2.data.image import ImageData
@@ -35,6 +38,10 @@ from roboflow_workflows.v2.data.prediction_ops import (
 from roboflow_workflows.v2.data.row_identity import ROW_RECORD_KEY, with_row_identity
 from roboflow_workflows.v2.engine.declaration import Block
 
+
+# One cache or source registry spans the whole batch. SAM already evicts
+# failed source handles and unhit embeddings, preserving unrelated entries.
+SAM_STATE = replace(GLOBAL_STATE, on_error=StateOnError.PRESERVE)
 
 PREDICTION_TYPE = "instance-segmentation"
 

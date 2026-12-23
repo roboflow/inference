@@ -547,6 +547,37 @@ def test_http_images_retain_metadata_and_identity(client, guarded_urls, input_ty
     )
 
 
+def test_http_stills_are_isolated_without_consuming_camera_slots(client, guarded_urls):
+    graph = _http_image_graph()
+    graph["steps"] = [
+        {
+            "type": "roboflow_core/image_stack@v1",
+            "name": "stack",
+            "image": "$inputs.frame",
+            "max_sources": 1,
+        }
+    ]
+    graph["outputs"] = [{"name": "count", "selector": "$steps.stack.frames_count"}]
+    still = {**_url_image(), "parent_id": "shared"}
+    camera = {
+        **_url_image(),
+        "video_metadata": {
+            "video_identifier": "shared",
+            "frame_number": 0,
+            "frame_timestamp": "2026-01-01T04:05:06",
+            "fps": 30,
+        },
+    }
+    # Exercise both unique generated identifiers and collisions with the camera.
+    frames = [_url_image()] * 150 + [camera] + [still] * 150 + [camera]
+    response = client.post(
+        "/workflows/run", json={"specification": graph, "inputs": {"frame": frames}}
+    )
+
+    assert response.status_code == 200, response.text
+    assert [row["count"] for row in response.json()["outputs"]] == [1] * 301 + [2]
+
+
 def test_http_parallel_steps_use_configured_budget(client, guarded_urls, monkeypatch):
     from threading import Barrier
 
