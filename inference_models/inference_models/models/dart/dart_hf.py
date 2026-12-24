@@ -85,10 +85,18 @@ class DARTForwardOutput:
 
 
 def _resolve_confidence_threshold(confidence: Optional[Confidence]) -> float:
-    if confidence is None or confidence == "default":
+    if confidence is None or confidence in ("default", "best"):
         return DEFAULT_DART_CONFIDENCE
 
-    return float(confidence)
+    if isinstance(confidence, str):
+        raise ModelInputError(
+            message='DART confidence must be a float, "best", or "default".',
+            help_url="https://inference-models.roboflow.com/errors/input-validation/#modelinputerror",
+        )
+
+    threshold = float(confidence)
+
+    return threshold
 
 
 def _resolve_download_lock(
@@ -1611,7 +1619,7 @@ class DARTHF(
         presence_probs = presence_logits.sigmoid()  # (B, N, 1)
         probs = pred_logits.sigmoid() * presence_probs  # (B, N, Q)
 
-        if presence_threshold > 0.0:
+        if presence_threshold is not None and float(presence_threshold) > 0.0:
             present_mask = presence_probs > float(presence_threshold)
             probs = probs.masked_fill(~present_mask, 0.0)
 

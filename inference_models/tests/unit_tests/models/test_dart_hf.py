@@ -682,6 +682,12 @@ def test_error_conditions() -> None:
             device=torch.device("cpu"),
         )
 
+    # Confidence string literals ("default", "best") work; unknown strings raise.
+    dart.infer(img, confidence="default")
+    dart.infer(img, confidence="best")
+    with pytest.raises(ModelInputError):
+        dart.infer(img, confidence="invalid")
+
 
 def test_to_supervision_contract() -> None:
     sam3_model = _build_tiny_sam3_model(image_size=56, num_queries=6, seed=41)
