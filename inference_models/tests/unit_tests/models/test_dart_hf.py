@@ -1,11 +1,15 @@
 """Unit and numerical parity tests for DARTHF against Hugging Face Sam3Model."""
 
+from contextlib import nullcontext
+from pathlib import Path
 from typing import Dict, List, Sequence
 from unittest.mock import patch
 
 import numpy as np
 import pytest
+import supervision as sv
 import torch
+from filelock import FileLock
 from PIL import Image
 from transformers import Sam3Config, Sam3Model
 from transformers.models.sam3.image_processing_sam3 import Sam3ImageProcessor
@@ -19,6 +23,7 @@ from inference_models.models.auto_loaders.models_registry import (
 from inference_models.models.dart.dart_hf import (
     DARTHF,
     DARTForwardOutput,
+    _resolve_download_lock,
 )
 
 
@@ -676,3 +681,44 @@ def test_error_conditions() -> None:
             freeze_classes=True,
             device=torch.device("cpu"),
         )
+
+
+def test_to_supervision_contract() -> None:
+    sam3_model = _build_tiny_sam3_model(image_size=56, num_queries=6, seed=41)
+    tokenizer = _DeterministicWordTokenizer()
+    dart = DARTHF.from_sam3_model(
+        sam3_model,
+        tokenizer=tokenizer,
+        classes=["person", "car"],
+        device=torch.device("cpu"),
+        use_amp=False,
+    )
+    img = np.zeros((64, 80, 3), dtype=np.uint8)
+
+    det = dart.infer(img, confidence=0.05)[0]
+    sv_det = det.to_supervision()
+
+    assert isinstance(sv_det, sv.Detections)
+    assert len(sv_det) == len(det)
+    assert sv_det.xyxy.shape == (len(det), 4)
+    np.testing.assert_allclose(sv_det.xyxy, det.xyxy.cpu().numpy())
+    np.testing.assert_array_equal(sv_det.class_id, det.class_id.cpu().numpy())
+    np.testing.assert_allclose(sv_det.confidence, det.confidence.cpu().numpy())
+
+
+def test_download_lock_online_only(tmp_path: Path) -> None:
+    offline_lock = _resolve_download_lock(
+        model_name_or_path="facebook/sam3",
+        cache_dir=tmp_path,
+        local_files_only=True,
+    )
+    assert isinstance(offline_lock, nullcontext)
+    assert not (tmp_path / ".locks").exists()
+
+    online_lock = _resolve_download_lock(
+        model_name_or_path="facebook/sam3",
+        cache_dir=tmp_path,
+        local_files_only=False,
+    )
+    assert isinstance(online_lock, FileLock)
+    assert (tmp_path / ".locks").is_dir()

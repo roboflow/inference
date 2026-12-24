@@ -1,5 +1,6 @@
 """Unit tests for the Roboflow Inference DART model adapter."""
 
+from datetime import datetime
 from typing import Dict, Optional, Sequence
 from unittest.mock import patch
 
@@ -14,6 +15,11 @@ from inference.core.entities.requests.inference import (
 )
 from inference.core.entities.responses.inference import (
     ObjectDetectionInferenceResponse,
+)
+from inference.core.interfaces.camera.entities import VideoFrame
+from inference.core.interfaces.stream.entities import ModelConfig
+from inference.core.interfaces.stream.model_handlers.roboflow_models import (
+    default_process_frame,
 )
 from inference.core.registries.roboflow import get_model_type
 from inference.models.dart import (
@@ -147,8 +153,8 @@ def test_resolve_dart_checkpoint() -> None:
 
 
 def test_dart_registry_resolution() -> None:
-    assert get_model_type("dart") == ("object-detection", "dart")
-    assert get_model_type("dart/sam3") == ("object-detection", "dart")
+    assert get_model_type("dart", api_key=None) == ("object-detection", "dart")
+    assert get_model_type("dart/sam3", api_key=None) == ("object-detection", "dart")
     assert ROBOFLOW_MODEL_TYPES[("object-detection", "dart")] is DART
 
 
@@ -227,3 +233,49 @@ def test_dart_adapter_export_fixed_class_and_tensor_native() -> None:
     rendered = exported.draw_predictions(request, response)
     assert isinstance(rendered, bytes)
     assert len(rendered) > 0
+
+
+def test_dart_infer_from_request() -> None:
+    model = _build_tiny_dart_adapter(["person", "car"])
+    rng = np.random.default_rng(19)
+    img = rng.integers(0, 256, size=(80, 120, 3), dtype=np.uint8)
+    request = ObjectDetectionInferenceRequest(
+        model_id="dart/sam3",
+        image=InferenceRequestImage(type="numpy_object", value=img),
+        confidence=0.05,
+    )
+
+    response = model.infer_from_request(request)
+
+    assert isinstance(response, ObjectDetectionInferenceResponse)
+    assert response.image.width == 120
+    assert response.image.height == 80
+    assert len(response.predictions) > 0
+    assert response.time is not None
+
+
+def test_dart_works_with_inference_pipeline_default_process_frame() -> None:
+    model = _build_tiny_dart_adapter(["person", "car"])
+    frames = [
+        VideoFrame(
+            image=np.zeros((80, 120, 3), dtype=np.uint8),
+            frame_id=idx + 1,
+            frame_timestamp=datetime.now(),
+            fps=30.0,
+        )
+        for idx in range(2)
+    ]
+    config = ModelConfig.init(confidence=0.05)
+
+    serialized = default_process_frame(
+        video_frame=frames,
+        model=model,
+        inference_config=config,
+    )
+
+    assert len(serialized) == 2
+    for frame_out in serialized:
+        assert frame_out["image"] == {"width": 120, "height": 80}
+        assert len(frame_out["predictions"]) > 0
+        for pred in frame_out["predictions"]:
+            assert pred["class"] in {"person", "car"}

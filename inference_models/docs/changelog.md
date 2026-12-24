@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Added
+
+- DART (Detect Anything in Real Time) fixed-class batched zero-shot object
+  detection (`DARTHF`), registered as
+  `("dart", "object-detection", BackendType.HF)`. Wraps Hugging Face
+  `Sam3Model` by precomputing class text embeddings and `Sam3DotProductScoring`
+  projections once, stripping the text encoder, mask decoder, geometry encoder,
+  and unused FPN upsampling levels, and batching multi-image × multi-class
+  inference into a single forward pass with optional `shared_encoder`,
+  `skip_blocks`, `max_enc_dec_batch_size`, and `torch.compile` support.
+
 ## `0.45.1`
 
 ### Fixed
