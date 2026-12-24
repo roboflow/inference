@@ -6,10 +6,12 @@ Uses mock backends — no real models, no GPU, no torch. Fast.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import gc
 import logging
 import threading
+import time
 import weakref
 from concurrent.futures import Future, ThreadPoolExecutor
 from types import SimpleNamespace
@@ -2719,6 +2721,12 @@ def _pending_counts(manager: ModelManager) -> Dict[str, int]:
     return counts
 
 
+def _wait_until(condition, timeout_s: float = 2.0) -> None:
+    deadline = time.monotonic() + timeout_s
+    while not condition() and time.monotonic() < deadline:
+        time.sleep(0.01)
+
+
 async def _until_pending(manager: ModelManager, expected: Dict[str, int]) -> None:
     while _pending_counts(manager) != expected:
         await asyncio.sleep(0)
@@ -2893,6 +2901,136 @@ class TestCapacityChurn:
         assert refused == [{"a", "b"}] * 4
         assert len(after) == 2
         assert "c" in after
+
+    def test_cap_is_restored_when_busy_requests_end_after_a_skipped_trim(
+        self, monkeypatch
+    ):
+        # A load evicts "a". While it builds, "a" is requested again and loads
+        # too: the in-progress load holds no slot, so the second load evicts
+        # nothing. When the first load registers, every other resident has a
+        # request in flight, so its post-load pass cannot trim. Nothing else
+        # trims, so the cap stays exceeded after the requests end.
+        import inference_model_manager.configuration as cfg
+
+        monkeypatch.setattr(cfg, "INFERENCE_MAX_ACTIVE_MODELS", 2)
+        mm = ModelManager()
+        backends: dict = {}
+        _patch_create_backend(mm, backends)
+        mm.load("a", api_key="")
+        mm.load("b", api_key="")
+        backends["a"].last_used_ts = 1.0
+        backends["b"].last_used_ts = 2.0
+        busy = contextlib.ExitStack()
+        fake_create = mm._create_backend
+
+        def create_while_a_reloads(model_id, api_key, backend, **kwargs):
+            if model_id == "c":
+                mm.load("a", api_key="")
+                busy.enter_context(mm._pending_request("a"))
+                busy.enter_context(mm._pending_request("b"))
+            return fake_create(model_id, api_key, backend, **kwargs)
+
+        mm._create_backend = create_while_a_reloads
+        try:
+            mm.load("c", api_key="")
+            assert set(mm.loaded_models) == {"a", "b", "c"}
+            busy.close()
+            _wait_until(lambda: len(mm) <= 2)
+            after = set(mm.loaded_models)
+        finally:
+            busy.close()
+            mm.shutdown()
+
+        assert len(after) == 2
+        assert "c" in after
+
+    def test_deferred_trim_waits_while_every_resident_stays_busy(self, monkeypatch):
+        import inference_model_manager.configuration as cfg
+
+        monkeypatch.setattr(cfg, "INFERENCE_MAX_ACTIVE_MODELS", 2)
+        mm = ModelManager()
+        backends: dict = {}
+        _patch_create_backend(mm, backends)
+        mm.load("a", api_key="")
+        mm.load("b", api_key="")
+        backends["a"].last_used_ts = 1.0
+        backends["b"].last_used_ts = 2.0
+        first_a, rest = contextlib.ExitStack(), contextlib.ExitStack()
+        fake_create = mm._create_backend
+
+        def create_while_a_reloads(model_id, api_key, backend, **kwargs):
+            if model_id == "c":
+                mm.load("a", api_key="")
+                first_a.enter_context(mm._pending_request("a"))
+                rest.enter_context(mm._pending_request("a"))
+                rest.enter_context(mm._pending_request("b"))
+            return fake_create(model_id, api_key, backend, **kwargs)
+
+        mm._create_backend = create_while_a_reloads
+        try:
+            mm.load("c", api_key="")
+            first_a.close()
+            _wait_until(lambda: mm._deferred_trim_for == "c")
+            while_busy = set(mm.loaded_models)
+            rest.close()
+            _wait_until(lambda: len(mm) <= 2)
+            after = set(mm.loaded_models)
+        finally:
+            first_a.close()
+            rest.close()
+            mm.shutdown()
+
+        assert while_busy == {"a", "b", "c"}
+        assert len(after) == 2
+        assert "c" in after
+
+    def test_deferred_trim_runs_only_when_the_last_request_of_a_model_ends(
+        self, monkeypatch
+    ):
+        import inference_model_manager.configuration as cfg
+
+        monkeypatch.setattr(cfg, "INFERENCE_MAX_ACTIVE_MODELS", 3)
+        mm = ModelManager()
+        _patch_create_backend(mm, {})
+        for model_id in ("a", "b", "c"):
+            mm.load(model_id, api_key="")
+        monkeypatch.setattr(cfg, "INFERENCE_MAX_ACTIVE_MODELS", 2)
+        retries: list = []
+        monkeypatch.setattr(mm, "_run_deferred_trim", retries.append)
+        mm._deferred_trim_for = "c"
+        first, second = contextlib.ExitStack(), contextlib.ExitStack()
+        try:
+            first.enter_context(mm._pending_request("a"))
+            second.enter_context(mm._pending_request("a"))
+            first.close()
+            after_first = list(retries)
+            second.close()
+            _wait_until(lambda: len(retries) == 1)
+        finally:
+            first.close()
+            second.close()
+            mm.shutdown()
+
+        assert after_first == []
+        assert retries == ["c"]
+
+    def test_finished_load_does_not_trim_after_shutdown_starts(self, monkeypatch):
+        import inference_model_manager.configuration as cfg
+
+        monkeypatch.setattr(cfg, "INFERENCE_MAX_ACTIVE_MODELS", 3)
+        mm = ModelManager()
+        _patch_create_backend(mm, {})
+        for model_id in ("a", "b", "c"):
+            mm.load(model_id, api_key="")
+        monkeypatch.setattr(cfg, "INFERENCE_MAX_ACTIVE_MODELS", 2)
+        mm._closed = True
+        try:
+            mm._run_deferred_trim("c")
+            after = set(mm.loaded_models)
+        finally:
+            mm.shutdown()
+
+        assert after == {"a", "b", "c"}
 
     @pytest.mark.parametrize("pressure", [False, True])
     def test_idle_unserved_model_is_evicted_before_a_busy_one(
