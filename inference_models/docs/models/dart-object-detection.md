@@ -94,7 +94,7 @@ Returns: `List[Detections]` (one `Detections` object per image in batch) from `D
 
 ## Performance Notes
 
-- On an NVIDIA L4 GPU (1008px, FP16), `DARTHF` delivers **3.4x–4.1x** speedup over single-image per-class SAM3 for 4 classes and **5.6x–6.5x** for 8 classes (**1.5x–2.3x** over cached-vision SAM3), with `IoU = 0.9999` parity.
+- On an NVIDIA L4 GPU (1008px, FP16, `facebook/sam3`), `DARTHF` delivers **3.4x–4.0x** speedup over single-image per-class SAM3 for 4 classes and **5.6x–6.4x** for 8 classes (**1.5x–2.2x** over cached-vision SAM3), with mean IoU **0.992–0.998** (`P = 1.000`, `R = 0.969–1.000`) parity.
 - For large batches or high class counts, set `max_enc_dec_batch_size` (e.g. `16`) to bound peak encoder/decoder VRAM.
 - Set `shared_encoder=True` to run the DETR encoder once per image with a generic prompt (`"object"`) for additional speedup on many classes.
 
