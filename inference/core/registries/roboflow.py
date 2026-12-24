@@ -98,6 +98,7 @@ GENERIC_MODELS = {
     "easy_ocr": ("ocr", "easy_ocr"),
     "trocr": ("ocr", "trocr"),
     "grounding_dino": ("object-detection", "grounding-dino"),
+    "dart": ("object-detection", "dart"),
     "paligemma": ("llm", "paligemma"),
     "yolo_world": ("object-detection", "yolo-world"),
     "owlv2": ("object-detection", "owlv2"),

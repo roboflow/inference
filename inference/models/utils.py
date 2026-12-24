@@ -1,6 +1,7 @@
 from inference.core.env import (
     API_KEY,
     CORE_MODEL_CLIP_ENABLED,
+    CORE_MODEL_DART_ENABLED,
     CORE_MODEL_DOCTR_ENABLED,
     CORE_MODEL_EASYOCR_ENABLED,
     CORE_MODEL_GAZE_ENABLED,
@@ -148,6 +149,12 @@ _CORE_MODEL_YOLO_WORLD_DEPENDENCY_WARNING = (
     "Your `inference` configuration does not support YoloWorld model. "
     "Use pip install 'inference[yolo-world]' to install missing requirements."
     "To suppress this warning, set CORE_MODEL_YOLO_WORLD_ENABLED to False."
+)
+
+_CORE_MODEL_DART_DEPENDENCY_WARNING = (
+    "Your `inference` configuration does not support DART model. "
+    "Use pip install 'inference[transformers]' to install missing requirements. "
+    "To suppress this warning, set CORE_MODEL_DART_ENABLED to False."
 )
 
 _CORE_MODEL_PE_DEPENDENCY_WARNING = (
@@ -924,6 +931,16 @@ if CORE_MODELS_ENABLED and CORE_MODEL_YOLO_WORLD_ENABLED:
     )
 
     ROBOFLOW_MODEL_TYPES[("object-detection", "yolo-world")] = YOLOWorld
+
+if CORE_MODELS_ENABLED and CORE_MODEL_DART_ENABLED:
+    DART = _LazyModelClass(
+        "inference.models:DART",
+        optional=True,
+        warning_message=_CORE_MODEL_DART_DEPENDENCY_WARNING,
+        warning_category=ModelDependencyMissing,
+    )
+
+    ROBOFLOW_MODEL_TYPES[("object-detection", "dart")] = DART
 
 
 if CORE_MODEL_PE_ENABLED:

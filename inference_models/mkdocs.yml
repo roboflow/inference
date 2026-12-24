@@ -48,6 +48,7 @@ nav:
           - YOLOv12: models/yolov12-object-detection.md
           - YOLO26: models/yolo26-object-detection.md
           - YOLO-NAS: models/yolonas-object-detection.md
+          - DART: models/dart-object-detection.md
           - Roboflow Instant: models/roboflow-instant-object-detection.md
       - Instance Segmentation:
           - RF-DETR: models/rfdetr-instance-segmentation.md

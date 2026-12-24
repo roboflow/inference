@@ -20,6 +20,7 @@ except:
 
 from inference.core.env import (
     CORE_MODEL_CLIP_ENABLED,
+    CORE_MODEL_DART_ENABLED,
     CORE_MODEL_DOCTR_ENABLED,
     CORE_MODEL_EASYOCR_ENABLED,
     CORE_MODEL_GAZE_ENABLED,
@@ -56,6 +57,7 @@ CORE_MODELS = {
         CORE_MODEL_GROUNDINGDINO_ENABLED,
     ),
     "YOLOWorld": ("inference.models.yolo_world", CORE_MODEL_YOLO_WORLD_ENABLED),
+    "DART": ("inference.models.dart", CORE_MODEL_DART_ENABLED),
     "DepthEstimator": (
         "inference.models.depth_estimation.depthestimation",
         DEPTH_ESTIMATION_ENABLED,
