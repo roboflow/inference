@@ -42,7 +42,7 @@ def resize_pillow_image(
     max_height: Optional[int],
     max_width: Optional[int],
 ) -> Tuple[Image.Image, Optional[float]]:
-    """Resize a Pillow image while preserving palette colors and alpha.
+    """Resize a Pillow image, preserving colors, alpha and unsigned 16-bit values.
 
     Args:
         image (Image.Image): The image to resize.
@@ -66,6 +66,11 @@ def resize_pillow_image(
     )
     if scaling_ratio is None:
         return image, None
+
+    if image.mode in ("I;16L", "I;16B"):
+        # Normalize byte order before Pillow's unsigned 16-bit resampling.
+        image = Image.fromarray(np.asarray(image).astype(np.uint16))
+
     new_width = round(scaling_ratio * width)
     new_height = round(scaling_ratio * height)
     if image.mode == "PA":
