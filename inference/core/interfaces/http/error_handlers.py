@@ -54,6 +54,7 @@ from inference.core.interfaces.stream_manager.manager_app.errors import (
     MessageToBigError,
 )
 from inference.core.telemetry import record_error, record_error_metric
+from inference.core.workflows import errors as workflow_errors
 from inference.core.workflows.core_steps.common.query_language.errors import (
     InvalidInputTypeError,
     OperationTypeNotRecognisedError,
@@ -149,6 +150,19 @@ def _build_vllm_connection_error_response(
         else VLLM_UNAVAILABLE_MESSAGE
     )
     return JSONResponse(status_code=error.status_code, content={"message": message})
+
+
+def _step_error_response(error: StepExecutionError) -> JSONResponse:
+    # Servers can still be paired with a Workflows release predating Decisions limits.
+    limit_type = getattr(workflow_errors, "DecisionRateLimitError", ())
+    limit = error.inner_error if isinstance(error.inner_error, limit_type) else None
+    return JSONResponse(
+        status_code=429 if limit else 500,
+        headers=(
+            {"Retry-After": limit.retry_after} if limit and limit.retry_after else None
+        ),
+        content=_build_execution_error_response(error).model_dump(),
+    )
 
 
 def _build_execution_error_response(
@@ -606,11 +620,7 @@ def with_route_exceptions(route):
             )
         except StepExecutionError as error:
             logger.exception("%s: %s", type(error).__name__, error)
-            content = _build_execution_error_response(error)
-            resp = JSONResponse(
-                status_code=500,
-                content=content.model_dump(),
-            )
+            resp = _step_error_response(error)
         except WorkflowError as error:
             logger.exception("%s: %s", type(error).__name__, error)
             resp = JSONResponse(
@@ -1089,11 +1099,7 @@ def with_route_exceptions_async(route):
             )
         except StepExecutionError as error:
             logger.exception("%s: %s", type(error).__name__, error)
-            content = _build_execution_error_response(error)
-            resp = JSONResponse(
-                status_code=500,
-                content=content.model_dump(),
-            )
+            resp = _step_error_response(error)
         except WorkflowError as error:
             logger.exception("%s: %s", type(error).__name__, error)
             resp = JSONResponse(

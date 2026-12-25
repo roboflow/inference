@@ -20,7 +20,9 @@ from inference.core.utils import image_utils
 from inference.core.utils.image_utils import load_image_base64
 from inference.core.workflows.errors import (
     ClientCausedStepExecutionError,
+    DecisionRateLimitError,
     RuntimeLimitsCausedStepExecutionError,
+    StepExecutionError,
 )
 from inference.core.workflows.execution_engine.v1.inner_workflow.errors import (
     InnerWorkflowCompositionCycleError,
@@ -851,3 +853,26 @@ def test_with_route_exceptions_when_vllm_http_error_raised():
 
     assert resp.status_code == 500
     assert json.loads(resp.body) == {"message": "Internal error."}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retry_after", ["8", None, "bad value"])
+async def test_decision_limits_on_both_workflow_routes(retry_after):
+    def run():
+        limit = DecisionRateLimitError(retry_after)
+        raise StepExecutionError(
+            block_id="check",
+            block_type="roboflow_core/decision_model@v1",
+            public_message=str(limit),
+            context="workflow_execution",
+            inner_error=limit,
+        )
+
+    @with_route_exceptions_async
+    async def run_async():
+        run()
+
+    for resp in (with_route_exceptions(run)(), await run_async()):
+        assert resp.status_code == 429
+        assert resp.headers.get("retry-after") == ("8" if retry_after == "8" else None)
+        assert "bad value" not in resp.body.decode()

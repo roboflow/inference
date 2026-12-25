@@ -16,6 +16,13 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Added
+
+- Decision Model v1 accepts Jev 1.16 through managed OpenRouter, a list of questions per item,
+  options from a Workflow parameter, option descriptions, labeled example images and an image
+  size limit. The ordered `answers` output preserves partial results and single questions keep
+  their existing outputs.
+
 ## `0.9.0`
 
 Bundled execution engine: `1.21.0`.

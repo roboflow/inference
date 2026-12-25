@@ -36,6 +36,7 @@ from roboflow_workflows.core_steps.common.vlms import VLM_TASKS_METADATA
 from roboflow_workflows.environment import (
     WORKFLOWS_REMOTE_EXECUTION_MAX_STEP_CONCURRENT_REQUESTS,
 )
+from roboflow_workflows.errors import DecisionRateLimitError
 from roboflow_workflows.execution_engine.entities.base import (
     Batch,
     OutputDefinition,
@@ -621,6 +622,7 @@ def _execute_proxied_decision_request(
             endpoint="apiproxy/openai/decisions",
             api_key=roboflow_api_key,
             payload=payload,
+            http_errors_handlers={429: DecisionRateLimitError.from_http_error},
         )
     except requests.exceptions.RequestException as e:
         raise RuntimeError(f"Failed to connect to Roboflow proxy: {e}") from e

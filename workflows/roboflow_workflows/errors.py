@@ -1,6 +1,9 @@
+import math
+import time
+from email.utils import parsedate_to_datetime
 from typing import List, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 
 class BlockTraceback(BaseModel):
@@ -206,6 +209,35 @@ class NotSupportedExecutionEngineError(WorkflowExecutionEngineError):
 
 class InvalidBlockBehaviourError(WorkflowExecutionEngineError):
     pass
+
+
+class DecisionRateLimitError(Exception):
+    """A decision request was throttled. Never include provider payloads or keys."""
+
+    def __init__(self, retry_after: Optional[str]):
+        self.retry_after = None
+        if retry_after and retry_after.isascii():
+            if retry_after.isdigit():
+                self.retry_after = retry_after
+            else:
+                try:
+                    at = parsedate_to_datetime(retry_after)
+                    if at.tzinfo is not None:
+                        self.retry_after = str(
+                            max(0, math.ceil(at.timestamp() - time.time()))
+                        )
+                except (ValueError, TypeError, OverflowError):
+                    pass
+        hint = f" Retry after {self.retry_after} seconds." if self.retry_after else ""
+        super().__init__("Decision request rate limit exceeded." + hint)
+
+    @classmethod
+    def from_http_error(cls, error: Exception) -> None:
+        """Translate a managed proxy 429 without forwarding its response body."""
+        response = getattr(error, "response", None)
+        raise cls(
+            response.headers.get("Retry-After") if response is not None else None
+        ) from None
 
 
 class StepExecutionError(WorkflowExecutionEngineError):
