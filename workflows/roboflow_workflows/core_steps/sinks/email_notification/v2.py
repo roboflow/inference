@@ -1078,8 +1078,6 @@ def _send_email_using_smtp_server_v2(
     e_mail_message["To"] = ",".join(receiver_email)
     if cc_receiver_email:
         e_mail_message["Cc"] = ",".join(cc_receiver_email)
-    if bcc_receiver_email:
-        e_mail_message["Bcc"] = ",".join(bcc_receiver_email)
     e_mail_message["Subject"] = subject
 
     # Attach message as HTML
@@ -1122,4 +1120,10 @@ def _send_email_using_smtp_server_v2(
         smtp_server=smtp_server, smtp_port=smtp_port
     ) as server:
         server.login(sender_email, sender_email_password)
-        server.sendmail(sender_email, receiver_email, to_sent)
+        # smtp delivers to the envelope recipients only, the To and Cc headers do not
+        # add any. bcc addresses go there and nowhere else, so no recipient sees them
+        server.sendmail(
+            sender_email,
+            receiver_email + (cc_receiver_email or []) + (bcc_receiver_email or []),
+            to_sent,
+        )
