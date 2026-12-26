@@ -855,3 +855,34 @@ async def test_execute_requests_packages_async_when_all_requests_succeed() -> No
     assert (
         result == [{"status": "ok"}] * 3
     ), "All requests are expected to return predefined result"
+
+
+@pytest.mark.asyncio
+@pytest.mark.slow
+async def test_make_parallel_requests_async_when_retryable_error_occurs_and_does_not_recover() -> (
+    None
+):
+    # given
+    request_data = RequestData(
+        url="https://some.com",
+        request_elements=1,
+        headers=None,
+        data="some",
+        parameters=None,
+        payload=None,
+        image_scaling_factors=[None],
+    )
+
+    with aioresponses() as m:
+        m.post("https://some.com", status=503, repeat=True)
+
+        # when
+        with pytest.raises(ClientResponseError) as error:
+            _ = await make_parallel_requests_async(
+                requests_data=[request_data],
+                request_method=RequestMethod.POST,
+            )
+
+    # then
+    assert error.value.status == 503
+    assert str(error.value.request_info.url) == "https://some.com"
