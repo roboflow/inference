@@ -68,6 +68,10 @@ Bundled execution engine: `1.21.0`.
 - The default in-memory workflows cache now sweeps expired entries periodically on writes, so entries that are never read again no longer accumulate.
 - Muse Ember 1.1 in the Meta VLM block (`roboflow_core/meta_vlm@v4`) now calls `meta/muse-ember-1.1`. OpenRouter withdrew the `meta/muse-ember-1.1:free` endpoint on 2026-12-16, so every run of that model failed with a 404, or was refused by the Roboflow managed proxy. The model is now billed at OpenRouter's paid rate.
 
+### Fixed
+
+- Stitch OCR Detections (`roboflow_core/stitch_ocr_detections@v1`, and `@v2` with the `tolerance` algorithm) no longer puts the `delimiter` around line breaks. With `delimiter=" "` two lines came out as `"H I \n B Y E"`; they now come out as `"H I\nB Y E"`, as the `otsu` and `collimate` algorithms already did.
+
 ## `0.7.0`
 
 Bundled execution engine: `1.21.0`.
