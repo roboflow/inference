@@ -98,9 +98,8 @@ OMITTED_STEP_ERROR_HANDLER = _OmittedStepErrorHandler()
 # `dynamic_workflows_blocks.configuration` - is a supported, pre-existing path
 # (`steps_initialiser.py:124-133`; a plugin picks its BLOCKS_SOURCE freely,
 # `blocks_loader.py:297`) and must pass through untouched. Generated dynamic
-# blocks request only `api_key`, `workspace_resolver` and `execution_observer`
-# (`block_scaffolding.py:481`), so no dynamic-block key is reserved either
-# (round-2 defect 1, round-3 defect 4).
+# blocks request only `block_scaffolding.DYNAMIC_BLOCK_INIT_PARAMETERS`, so no
+# dynamic-block key is reserved either (round-2 defect 1, round-3 defect 4).
 CONFIGURATION_INIT_PARAMETER_KEY = "workflows_core.configuration"
 
 PRE_INIT_SUPPORTED_DEPENDENCIES = {DependentResourceType.ROBOFLOW_PLATFORM_MODEL}
@@ -375,8 +374,10 @@ def _mirror_dynamic_block_parameters(
     to `workflows_core.*` - `load_core_blocks_initializers` registers the core
     defaults only under `workflows_core.`. Anything a dynamic block declares in
     `get_init_parameters()` has to be mirrored here, which is why `api_key`
-    already was. Operates on the engine's PRIVATE copy of init_parameters (see
-    `init`), never on a caller's dictionary.
+    already was. `custom_python_sandbox` is the exception: `compile_workflow`
+    sets it, also for callers that compile without the engine. Operates on the
+    engine's PRIVATE copy of init_parameters (see `init`), never on a caller's
+    dictionary.
     """
     init_parameters["dynamic_workflows_blocks.api_key"] = init_parameters.get(
         "dynamic_workflows_blocks.api_key",

@@ -38,6 +38,7 @@ def process_video_with_workflow(
     save_image_outputs_as_video: bool = True,
     api_key: Optional[str] = None,
     on_prediction: Optional[SinkHandler] = None,
+    workflows_execution_engine_init_params: Optional[Dict[str, Any]] = None,
 ) -> VideoProcessingDetails:
     structured_sink = WorkflowsStructuredDataSink(
         output_directory=output_directory,
@@ -69,6 +70,8 @@ def process_video_with_workflow(
         image_input_name=image_input_name,
         max_fps=max_fps,
         status_update_handlers=[errors_interceptor.status_handler],
+        # A copy: the pipeline adds its own parameters to this dictionary.
+        workflow_init_parameters=copy(workflows_execution_engine_init_params),
     )
     progress_sink.start()
     pipeline.start(use_main_thread=True)
