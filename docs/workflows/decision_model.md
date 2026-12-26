@@ -1,7 +1,7 @@
 # Decision Model
 
-Use `roboflow_core/decision_model@v1` to ask one question per image or recorded
-clip. Select `gpt-6-luna` (default) or `gemini-decision-2` for images. The output
+Use `roboflow_core/decision_model@v1` to ask one or more questions per image or
+recorded clip. Select `gpt-6-luna` (default) or `gemini-decision-2` for images. The output
 selectors stay the same when you switch models. Video requires Gemini Decision 2.
 
 ## Route images with a boolean
@@ -84,6 +84,31 @@ The default `api_key` is `rf_key:account` for Roboflow credits. Use
 `rf_key:user:workspace` for a stored workspace key or supply the selected
 provider's own key through a secret input. Each response includes
 `input_tokens` and `output_tokens` when the provider reports them.
+
+## Ask several questions about one image
+
+Pass a list as `question` to send all questions in one request, so the image is
+sent once. The questions share a type, options and threshold. Both `question`
+and `options` can come from Workflow inputs.
+
+```json
+{
+  "type": "roboflow_core/decision_model@v1",
+  "name": "check",
+  "media": "$inputs.image",
+  "model_version": "gemini-decision-2",
+  "question_type": "choice",
+  "question": ["How is the lid?", "How is the base?"],
+  "options": ["intact", "dented"]
+}
+```
+
+`$steps.check.answers` has one entry per question, in the same order. Each entry
+holds the outputs of the question type and its own `error_status`. If the model
+answers only the second question, the first entry has `error_status: true` and
+null fields, and the second is complete. The `error_status` of the step is true
+if any answer is missing. The single outputs, such as `choice`, are null for a
+list.
 
 ## Ask about the preceding video
 
