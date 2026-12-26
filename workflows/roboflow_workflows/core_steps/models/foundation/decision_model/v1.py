@@ -1,4 +1,4 @@
-"""Typed decisions per image or recorded clip."""
+"""One typed decision per image or recorded clip."""
 
 import json
 from functools import partial
@@ -12,8 +12,8 @@ from roboflow_workflows.core_steps.flow_control.openai_decisions_switch.v1 impor
 )
 from roboflow_workflows.core_steps.models.foundation.decision_model._providers import (
     ANSWER_OUTPUTS,
-    JEV,
     MODELS,
+    SINGLE_QUESTION,
     Media,
     QuestionType,
     _decide,
@@ -22,11 +22,7 @@ from roboflow_workflows.core_steps.models.foundation.decision_model._providers i
 from roboflow_workflows.environment import (
     WORKFLOWS_REMOTE_EXECUTION_MAX_STEP_CONCURRENT_REQUESTS,
 )
-from roboflow_workflows.execution_engine.entities.base import (
-    Batch,
-    OutputDefinition,
-    WorkflowImageData,
-)
+from roboflow_workflows.execution_engine.entities.base import Batch, OutputDefinition
 from roboflow_workflows.execution_engine.entities.types import (
     BOOLEAN_KIND,
     DICTIONARY_KIND,
@@ -60,8 +56,9 @@ from roboflow_workflows.prototypes.platform_client import (
 )
 
 _LONG_DESCRIPTION = """
-Ask one question or a list of questions about an image or recorded video clip. Change the model without
-changing the selectors in later steps. Each item in a batch gets its own request.
+Ask one question or a list of questions about an image or a recorded video clip.
+Change the model without changing the selectors in later steps. Each item in a batch
+gets its own request.
 
 * **Predicate** returns the probability of yes and a boolean `decision` that is
   true at or above `threshold`. Connect it to Continue If or Expression.
@@ -70,12 +67,12 @@ changing the selectors in later steps. Each item in a batch gets its own request
 * **Score** returns a fractional `score` on a scale from zero to the index of
   the last option, plus the probability of each level in `probabilities`.
 
-All models take images. Jev 1.16 uses Roboflow credits via OpenRouter.
-For a list, each entry in `answers` corresponds to the same position in the
-input. All questions use the same type, options and threshold. Missing or invalid
-answers have their own `error_status`. Token counts cover the whole request.
+Questions in a list go out together in one request and share the type, options and
+threshold. `answers` holds one entry per question, in the same order. An entry has
+the outputs above and its own `error_status`, so one missing answer does not affect
+the others. The single outputs stay empty for a list.
 
-For video, select Gemini Decision 2 and connect the
+Both models take images. For video, select Gemini Decision 2 and connect the
 `anchor` of a Video Clip Recorder. The block sends the recorded pre-roll just
 before the trigger. Keep the recorder running on every frame and put a Rate
 Limiter before this block to control how often it calls the model.
@@ -85,56 +82,27 @@ leaves the answer empty. A failed provider request fails the step.
 """
 
 
-def _validate_inputs(
-    question: str | list[str],
-    *,
-    options: str | list[str],
-    question_type: QuestionType,
-    model: str,
-    descriptions: dict[str, str],
-    image_labels: list[str],
-    image_count: int,
-    max_image_size: int | None,
-) -> None:
+def _validate_question(question: str | list[str]) -> None:
     questions = question if isinstance(question, list) else [question]
-    if not questions or any(not isinstance(q, str) or not q.strip() for q in questions):
+    if not questions or any(not text.strip() for text in questions):
         raise ValueError("Provide a non-empty question.")
-    if len(questions) > (400 if model == "gpt-6-luna" else 1000):
-        raise ValueError("Too many questions for the selected model.")
-    if (
-        model == JEV
-        and max_image_size is not None
-        and not 280 <= max_image_size <= 1568
-    ):
-        raise ValueError("Jev image size must be between 280 and 1568 pixels.")
+
+
+def _validate_options(options: list[str], *, question_type: QuestionType) -> None:
     if question_type == "predicate":
-        if descriptions or image_labels or image_count:
-            raise ValueError(
-                "Examples and descriptions require choice or score questions."
-            )
         return
-    if image_labels and len(image_labels) != image_count:
-        raise ValueError("Provide one label per example image.")
-    if isinstance(options, str):
-        # The engine resolves a selector before run() validates the resulting list.
-        return
-    if any(
-        not isinstance(value, str) or not value or value.strip() != value
-        for value in options
+    if (
+        not isinstance(options, list)
+        or not 2 <= len(options) <= 255
+        or len(set(options)) != len(options)
     ):
-        raise ValueError("Options must be non-empty with no surrounding whitespace.")
-    if not 2 <= len(options) <= 255 or len(set(options)) != len(options):
         raise ValueError("Provide 2 to 255 distinct options for choice or score.")
-    if model == JEV and question_type == "score" and len(options) > 10:
-        raise ValueError("Jev supports up to ten score levels.")
+    if any(not value or value.strip() != value for value in options):
+        raise ValueError("Options must be non-empty with no surrounding whitespace.")
     if question_type == "choice" and any(
         len(value) > 128 or not value.isprintable() for value in options
     ):
         raise ValueError("Use up to 128 printable characters per choice.")
-    if not (set(descriptions) | set(image_labels)).issubset(options):
-        raise ValueError("Use option labels for descriptions and example images.")
-    if image_count and not image_labels and len(options) != image_count:
-        raise ValueError("Provide one image per option or specify option_image_labels.")
 
 
 class BlockManifest(WorkflowBlockManifest):
@@ -151,8 +119,6 @@ class BlockManifest(WorkflowBlockManifest):
             "search_keywords": [
                 "OpenAI",
                 "Gemini",
-                "Jev",
-                "OpenRouter",
                 "decisions",
                 "boolean",
                 "video",
@@ -169,7 +135,7 @@ class BlockManifest(WorkflowBlockManifest):
     )
     model_version: Literal[tuple(MODELS)] = Field(
         default="gpt-6-luna",
-        description="Jev 1.16 requires Roboflow credits via OpenRouter. Only Gemini accepts clips.",
+        description="Decision model to run. Use the corresponding provider's API key.",
         json_schema_extra={
             "always_visible": True,
             "values_metadata": {
@@ -191,8 +157,12 @@ class BlockManifest(WorkflowBlockManifest):
     )
     question: Selector(kind=[STRING_KIND, LIST_OF_VALUES_KIND]) | str | list[str] = (
         Field(
-            description="One question or a list to ask together in one request per item.",
-            examples=["Is the package damaged?", "$inputs.question"],
+            description="One question, or a list of questions to ask in one request. Shared by all items in the batch.",
+            examples=[
+                "Is the package damaged?",
+                ["Is the lid open?", "Is the label missing?"],
+                "$inputs.question",
+            ],
             json_schema_extra={"multiline": True},
         )
     )
@@ -205,35 +175,6 @@ class BlockManifest(WorkflowBlockManifest):
                 "question_type": {"values": {"choice", "score"}, "required": True}
             }
         },
-    )
-    option_descriptions: dict[str, str] = Field(
-        default_factory=dict,
-        description="Optional guidance keyed by choice or score label.",
-        examples=[{"dented": "A visible indentation with no broken seams."}],
-        json_schema_extra={
-            "relevant_for": {"question_type": {"values": {"choice", "score"}}}
-        },
-    )
-    option_images: list[Selector(kind=[IMAGE_KIND])] = Field(
-        default_factory=list,
-        description="Example images in option order. Use option_image_labels to skip or repeat options.",
-        examples=[["$inputs.intact", "$inputs.dented"]],
-        json_schema_extra={
-            "relevant_for": {"question_type": {"values": {"choice", "score"}}}
-        },
-    )
-    option_image_labels: list[str] = Field(
-        default_factory=list,
-        description="One label per example image. Repeat a label to give it multiple examples. Defaults to the options in order.",
-        examples=[["dented", "dented"]],
-        json_schema_extra={
-            "relevant_for": {"question_type": {"values": {"choice", "score"}}}
-        },
-    )
-    max_image_size: int | None = Field(
-        default=None,
-        ge=1,
-        description="Maximum long edge in pixels for the target and example images. Keeps aspect ratio. Jev requires 280–1568 pixels.",
     )
     threshold: FloatZeroToOne | Selector(kind=[FLOAT_ZERO_TO_ONE_KIND]) = Field(
         default=0.5,
@@ -263,17 +204,10 @@ class BlockManifest(WorkflowBlockManifest):
     )
 
     @model_validator(mode="after")
-    def _validate_question(self) -> "BlockManifest":
-        _validate_inputs(
-            self.question,
-            options=self.options,
-            question_type=self.question_type,
-            model=self.model_version,
-            descriptions=self.option_descriptions,
-            image_labels=self.option_image_labels,
-            image_count=len(self.option_images),
-            max_image_size=self.max_image_size,
-        )
+    def _validate(self) -> "BlockManifest":
+        _validate_question(self.question)
+        if isinstance(self.options, list):
+            _validate_options(self.options, question_type=self.question_type)
         return self
 
     @classmethod
@@ -286,17 +220,17 @@ class BlockManifest(WorkflowBlockManifest):
 
     @classmethod
     def get_parameters_accepting_batches_and_scalars(cls) -> list[str]:
-        return ["context", "option_images"]
+        return ["context"]
 
     @classmethod
     def describe_outputs(cls) -> list[OutputDefinition]:
         return [
-            OutputDefinition(name="answers", kind=[LIST_OF_VALUES_KIND]),
             OutputDefinition(name="decision", kind=[BOOLEAN_KIND]),
             OutputDefinition(name="probability", kind=[FLOAT_ZERO_TO_ONE_KIND]),
             OutputDefinition(name="choice", kind=[STRING_KIND]),
             OutputDefinition(name="score", kind=[FLOAT_KIND]),
             OutputDefinition(name="probabilities", kind=[DICTIONARY_KIND]),
+            OutputDefinition(name="answers", kind=[LIST_OF_VALUES_KIND]),
             OutputDefinition(name="error_status", kind=[BOOLEAN_KIND]),
             *TOKEN_OUTPUT_DEFINITIONS,
         ]
@@ -368,23 +302,15 @@ class DecisionModelBlockV1(WorkflowBlock):
         context: dict[str, Any],
         api_key: str,
         max_concurrent_requests: int | None,
-        option_descriptions: dict[str, str],
-        option_images: list[Batch[WorkflowImageData]],
-        option_image_labels: list[str],
-        max_image_size: int | None,
     ) -> BlockResult:
-        """Evaluate the same question independently for each item.
+        """Evaluate the same questions independently for each item.
 
         Args:
             media: Images or anchors in input order.
             model_version: Decision model identifier.
             question_type: Kind of answer to produce.
-            question: One instruction or an ordered list.
+            question: One question, or several to ask in one request.
             options: Choices or ordered levels.
-            option_descriptions: Guidance per option.
-            option_images: Example images per item.
-            option_image_labels: One label per example, defaulting to option order.
-            max_image_size: Optional maximum long edge in pixels.
             threshold: Inclusive probability threshold for predicates.
             context: Named scalar or batched values to include.
             api_key: Provider key or managed reference.
@@ -393,20 +319,10 @@ class DecisionModelBlockV1(WorkflowBlock):
         Returns:
             One result per item, in input order.
         """
-        if not isinstance(options, list):
-            raise ValueError("Options must resolve to a list.")
-        _validate_inputs(
-            question,
-            options=options,
-            question_type=question_type,
-            model=model_version,
-            descriptions=option_descriptions,
-            image_labels=option_image_labels,
-            image_count=len(option_images),
-            max_image_size=max_image_size,
-        )
+        _validate_question(question)
+        _validate_options(options, question_type=question_type)
         if not 0 <= threshold <= 1:
-            raise ValueError("Provide a question and a threshold between 0 and 1.")
+            raise ValueError("Provide a threshold between 0 and 1.")
         api_key = api_key.strip() if api_key else ""
         if not api_key:
             raise ValueError("Provide a provider key or a managed key reference.")
@@ -421,18 +337,14 @@ class DecisionModelBlockV1(WorkflowBlock):
         ):
             raise ValueError("Invalid managed key reference.")
 
-        if model_version == JEV and api_key != "rf_key:account":
-            raise ValueError("Jev requires Roboflow credits through OpenRouter.")
         request = _Request(
             model=model_version,
             question_type=question_type,
             questions=(
-                {"result": question}
+                {SINGLE_QUESTION: question}
                 if isinstance(question, str)
-                else {f"q{i}": q for i, q in enumerate(question)}
+                else {f"question_{i}": text for i, text in enumerate(question, 1)}
             ),
-            descriptions=option_descriptions,
-            max_image_size=max_image_size,
             options=options,
             threshold=threshold,
             api_key=api_key,
@@ -447,15 +359,7 @@ class DecisionModelBlockV1(WorkflowBlock):
                 else None
             )
             prompt = json.dumps(values, allow_nan=False) if values else None
-            examples = [
-                (label, images[index])
-                for label, images in zip(option_image_labels or options, option_images)
-            ]
-            tasks.append(
-                partial(
-                    _decide, item, request=request, context=prompt, examples=examples
-                )
-            )
+            tasks.append(partial(_decide, item, request=request, context=prompt))
 
         results = run_in_parallel(
             tasks=tasks,

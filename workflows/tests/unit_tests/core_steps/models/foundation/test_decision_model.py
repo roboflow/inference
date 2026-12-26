@@ -10,7 +10,6 @@ from unittest.mock import Mock, patch
 import cv2
 import numpy as np
 import pytest
-import requests
 from pydantic import ValidationError
 from roboflow_workflows.core_steps.common.video_clips.admission import default_budget
 from roboflow_workflows.core_steps.common.video_clips.capture import (
@@ -23,11 +22,7 @@ from roboflow_workflows.core_steps.models.foundation.decision_model._clips impor
 from roboflow_workflows.core_steps.models.foundation.decision_model.v1 import (
     BlockManifest,
 )
-from roboflow_workflows.errors import (
-    DecisionRateLimitError,
-    RuntimeInputError,
-    StepExecutionError,
-)
+from roboflow_workflows.errors import RuntimeInputError, StepExecutionError
 from roboflow_workflows.execution_engine.core import ExecutionEngine
 
 from tests.unit_tests.prototypes.platform_client_double import RecordingPlatformClient
@@ -47,7 +42,7 @@ def _engine(
     *,
     step=STEP,
     outputs=("decision", "error_status"),
-    extra_inputs=(),
+    parameters=(),
     before=(),
     after=(),
     **init,
@@ -59,7 +54,10 @@ def _engine(
     engine = ExecutionEngine.init(
         workflow_definition={
             "version": "1.0",
-            "inputs": [{"type": "WorkflowImage", "name": "image"}, *extra_inputs],
+            "inputs": [
+                {"type": "WorkflowImage", "name": "image"},
+                *({"type": "WorkflowParameter", "name": name} for name in parameters),
+            ],
             "steps": [*before, step, *after],
             "outputs": [
                 {"type": "JsonField", "name": name, "selector": selector}
@@ -104,7 +102,7 @@ def test_predicate_controls_branch_per_image_at_threshold(model):
             }
 
         return {
-            "answers": [{"type": "predicate", "probability": p}],
+            "answers": [{"type": "predicate", "name": "result", "probability": p}],
             "usage": {"input_tokens": 91, "output_tokens": 0},
         }
 
@@ -186,7 +184,7 @@ def test_choice_and_score_share_outputs_across_models(model, kind):
             {key: "minor", "probability": 0.2},
             {key: "severe", "probability": 0.8},
         ]
-        answers = [answer]
+        answers = [{**answer, "name": "result"}]
     client = RecordingPlatformClient(post_response={"answers": answers})
     expected = {"probabilities": {"minor": 0.2, "severe": 0.8}, "error_status": False}
     expected.update(
@@ -212,6 +210,80 @@ def test_choice_and_score_share_outputs_across_models(model, kind):
         assert questions[0]["choices" if kind == "choice" else "levels"] == [
             {key: label} for label in options
         ]
+
+
+@pytest.mark.parametrize("model", ["gpt-6-luna", GEMINI])
+def test_a_missing_answer_leaves_the_others_in_place(model):
+    options = ["intact", "dented"]
+    if model == GEMINI:
+        answer = {
+            "type": "choice",
+            "choice": "dented",
+            "probabilities": {"intact": 0.1, "dented": 0.9},
+        }
+        answers = {"question_3": answer, "question_1": None}
+    else:
+        answer = {
+            "type": "choice",
+            "choice": "dented",
+            "probabilities": [
+                {"value": "intact", "probability": 0.1},
+                {"value": "dented", "probability": 0.9},
+            ],
+        }
+        answers = [
+            {**answer, "name": "question_3"},
+            {"type": "refusal", "name": "question_1"},
+        ]
+    client = RecordingPlatformClient(post_response={"answers": answers})
+    step = {
+        **STEP,
+        "model_version": model,
+        "question_type": "choice",
+        "question": "$inputs.questions",
+        "options": "$inputs.options",
+    }
+    with _engine(
+        client,
+        step=step,
+        parameters=("questions", "options"),
+        outputs=("answers", "choice", "error_status"),
+    ) as engine:
+        results = engine.run(
+            runtime_parameters={
+                "image": [IMAGE, IMAGE],
+                "questions": ["The lid?", "The base?", "The side?"],
+                "options": options,
+            }
+        )
+
+    missing = {
+        "choice": None,
+        "probability": None,
+        "probabilities": None,
+        "error_status": True,
+    }
+    found = {
+        "choice": "dented",
+        "probability": 0.9,
+        "probabilities": {"intact": 0.1, "dented": 0.9},
+        "error_status": False,
+    }
+    assert results == 2 * [
+        {"answers": [missing, missing, found], "choice": None, "error_status": True}
+    ]
+    assert [len(post["payload"]["questions"]) for post in client.posts] == [3, 3]
+
+
+@pytest.mark.parametrize("options", ["dented", ["dented"], [" dented", "intact"]])
+def test_invalid_options_from_an_input_stop_before_the_request(options):
+    client = RecordingPlatformClient()
+    step = {**STEP, "question_type": "choice", "options": "$inputs.options"}
+    with _engine(
+        client, step=step, parameters=("options",), outputs=("choice",)
+    ) as engine, pytest.raises(RuntimeInputError):
+        engine.run(runtime_parameters={"image": [IMAGE], "options": options})
+    assert not client.posts
 
 
 @pytest.mark.parametrize("choice", ["minor", "severe"])
@@ -261,10 +333,10 @@ def test_choice_routes_to_the_matching_switch_case(choice):
 @pytest.mark.parametrize(
     "answer",
     [
-        {"type": "refusal"},
-        {"type": "predicate", "probability": -0.1},
-        {"type": "predicate", "probability": float("nan")},
-        {"type": "predicate", "probability": True},
+        {"type": "refusal", "name": "result"},
+        {"type": "predicate", "name": "result", "probability": -0.1},
+        {"type": "predicate", "name": "result", "probability": float("nan")},
+        {"type": "predicate", "name": "result", "probability": True},
         None,
     ],
 )
@@ -313,7 +385,7 @@ def test_incomplete_or_invalid_distribution_is_an_error(answer):
 def test_direct_openai_uses_decisions_sdk_without_managed_proxy(get_client):
     sdk = get_client.return_value
     sdk.decisions.create.return_value.to_dict.return_value = {
-        "answers": [{"type": "predicate", "probability": 0.5}]
+        "answers": [{"type": "predicate", "name": "result", "probability": 0.5}]
     }
     client = RecordingPlatformClient()
     with _engine(client, step={**STEP, "api_key": "sk-test"}) as engine:
@@ -521,168 +593,3 @@ def test_recorded_mp4_reaches_gemini_without_waiting_for_a_future_frame(
             frame.to_ndarray(format="bgr24").mean() for frame in video.decode(video=0)
         ]
         assert frames == pytest.approx(clip_frames, abs=5)
-
-
-@pytest.mark.parametrize("model", ["gpt-6-luna", GEMINI, "typesafe/jev-1.16"])
-def test_named_questions_keep_missing_slots_and_usage(model):
-    if model == "gpt-6-luna":
-        response = {
-            "answers": [
-                {"type": "predicate", "name": "q2", "probability": 0.2},
-                {"type": "predicate", "name": "q0", "probability": 0.9},
-            ],
-            "usage": {"input_tokens": 23, "output_tokens": 0},
-        }
-    else:
-        response = {
-            "answers": {
-                "q2": {"type": "noul", "noul": 0.2},
-                "q1": None,
-                "q0": {"type": "noul", "noul": 0.9},
-            },
-            "usage": {"total_input_tokens": 23},
-        }
-    client = RecordingPlatformClient(post_response=response)
-    with _engine(
-        client,
-        step={**STEP, "model_version": model, "question": "$inputs.questions"},
-        extra_inputs=[{"type": "WorkflowParameter", "name": "questions"}],
-        outputs=("answers", "error_status", "input_tokens"),
-    ) as engine:
-        results = engine.run(
-            runtime_parameters={
-                "image": [IMAGE, IMAGE],
-                "questions": ["First?", "Second?", "Third?"],
-            }
-        )
-    assert len(client.posts) == 2
-    for post in client.posts:
-        assert len(post["payload"]["questions"]) == 3
-        if model == "typesafe/jev-1.16":
-            assert post["endpoint"] == "apiproxy/openrouter/decisions"
-            assert post["payload"]["openrouter_api_key"] == "rf_key:account"
-    assert (
-        results
-        == [
-            {
-                "answers": [
-                    {"decision": True, "probability": 0.9, "error_status": False},
-                    {"decision": None, "probability": None, "error_status": True},
-                    {"decision": False, "probability": 0.2, "error_status": False},
-                ],
-                "input_tokens": 23,
-                "error_status": True,
-            }
-        ]
-        * 2
-    )
-
-
-@pytest.mark.parametrize("model", ["gpt-6-luna", GEMINI, "typesafe/jev-1.16"])
-def test_runtime_options_and_labelled_images(model):
-    client = RecordingPlatformClient()
-    step = {
-        **STEP,
-        "model_version": model,
-        "question_type": "choice",
-        "question": ["Condition?", "Appearance?"],
-        "options": "$inputs.options",
-        "option_descriptions": {"dent": "A dent"},
-        "option_images": ["$inputs.example", "$inputs.image"],
-        "option_image_labels": ["dent", "dent"],
-        "max_image_size": 320,
-    }
-    with _engine(
-        client,
-        step=step,
-        extra_inputs=[
-            {"type": "WorkflowParameter", "name": "options"},
-            {"type": "WorkflowImage", "name": "example"},
-        ],
-        outputs=("answers",),
-    ) as engine:
-        engine.run(
-            runtime_parameters={
-                "image": [np.zeros((600, 800, 3), np.uint8)],
-                "options": ["dent", "ok"],
-                "example": [255 - IMAGE],
-            }
-        )
-    payload = client.posts[0]["payload"]
-    if model == "gpt-6-luna":
-        parts = payload["input"][0]["content"]
-        assert payload["questions"][1]["choices"][0] == {
-            "value": "dent",
-            "description": "A dent",
-        }
-    else:
-        parts = payload["input"]
-        assert payload["questions"]["q1"]["criteria"] == {"dent": "A dent", "ok": "ok"}
-    assert "dent" in parts[0]["text"]
-    assert "dent" in parts[2]["text"]
-    assert "target" in parts[4]["text"]
-
-    def decode(part):
-        data = part["data"] if "data" in part else part["image_url"].split(",")[1]
-        return cv2.imdecode(
-            np.frombuffer(base64.b64decode(data), np.uint8), cv2.IMREAD_COLOR
-        )
-
-    example = decode(parts[1])
-    assert example[example.shape[0] // 2, example.shape[1] // 2, 0] > 245
-    assert decode(parts[5]).shape[:2] == (
-        (280, 320) if model == "typesafe/jev-1.16" else (240, 320)
-    )
-
-
-@pytest.mark.parametrize("model", ["gpt-6-luna", GEMINI, "typesafe/jev-1.16"])
-def test_proxy_limits_preserve_retry_delay_without_error_body(model):
-    def reject(**kwargs):
-        response = requests.Response()
-        response.status_code = 429
-        response.headers["Retry-After"] = "13"
-        kwargs["http_errors_handlers"][429](
-            requests.HTTPError("private provider response", response=response)
-        )
-
-    client = RecordingPlatformClient()
-    client.post_mock.side_effect = reject
-    with _engine(
-        client, step={**STEP, "model_version": model}
-    ) as engine, pytest.raises(StepExecutionError) as exc:
-        engine.run(runtime_parameters={"image": [IMAGE]})
-    assert isinstance(exc.value.inner_error, DecisionRateLimitError)
-    assert exc.value.inner_error.retry_after == "13"
-    assert "private provider response" not in str(exc.value)
-
-
-def test_jev_rejects_provider_key_before_sending_images():
-    client = RecordingPlatformClient()
-    with _engine(
-        client,
-        step={**STEP, "model_version": "typesafe/jev-1.16", "api_key": "other-key"},
-    ) as engine, pytest.raises(StepExecutionError, match="Roboflow credits"):
-        engine.run(runtime_parameters={"image": [IMAGE]})
-    assert not client.posts
-
-
-def test_runtime_options_reject_unknown_example_label_before_request():
-    client = RecordingPlatformClient()
-    step = {
-        **STEP,
-        "question_type": "choice",
-        "options": "$inputs.options",
-        "option_images": ["$inputs.image"],
-        "option_image_labels": ["smashed"],
-    }
-    with _engine(
-        client,
-        step=step,
-        extra_inputs=[{"type": "WorkflowParameter", "name": "options"}],
-        outputs=("choice",),
-    ) as engine, pytest.raises(RuntimeInputError, match="property options") as exc:
-        engine.run(
-            runtime_parameters={"image": [IMAGE], "options": ["dented", "intact"]}
-        )
-    assert "Use option labels" in str(exc.value.inner_error)
-    assert not client.posts

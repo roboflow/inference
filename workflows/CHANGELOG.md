@@ -18,10 +18,7 @@ for contributor and maintainer responsibilities.
 
 ### Added
 
-- Decision Model v1 accepts Jev 1.16 through managed OpenRouter, a list of questions per item,
-  options from a Workflow parameter, option descriptions, labeled example images and an image
-  size limit. The ordered `answers` output preserves partial results and single questions keep
-  their existing outputs.
+- `roboflow_core/decision_model@v1` accepts a list of questions and sends them in one request per image or clip. The new `answers` output holds one entry per question, in order, and a missing answer does not affect the others. `question` and `options` can come from a Workflow input. A single question keeps its outputs.
 
 ## `0.9.0`
 

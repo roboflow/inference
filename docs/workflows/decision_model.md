@@ -1,8 +1,7 @@
 # Decision Model
 
 Use `roboflow_core/decision_model@v1` to ask one or more questions per image or
-recorded clip. Select `gpt-6-luna` (default), `gemini-decision-2` or
-`typesafe/jev-1.16` (via OpenRouter) for images. The output
+recorded clip. Select `gpt-6-luna` (default) or `gemini-decision-2` for images. The output
 selectors stay the same when you switch models. Video requires Gemini Decision 2.
 
 ## Route images with a boolean
@@ -81,45 +80,35 @@ compare `score` in **Expression**. An optional `context` dictionary can include
 values from prior steps, such as `{"line": "$inputs.line"}`. Each item in a
 batch gets its own request and the corresponding context.
 
-The default `api_key` is `rf_key:account` for Roboflow credits. Jev requires
-this key and supports up to ten score levels. For OpenAI and Gemini, use
+The default `api_key` is `rf_key:account` for Roboflow credits. Use
 `rf_key:user:workspace` for a stored workspace key or supply the selected
 provider's own key through a secret input. Each response includes
 `input_tokens` and `output_tokens` when the provider reports them.
 
-## Ask multiple questions about an image
+## Ask several questions about one image
 
-Pass a list as `question` to send all questions together in one request per item.
-The questions share a type, threshold and options. Both `question` and `options`
-can reference Workflow parameters. This step uses two examples of one option.
+Pass a list as `question` to send all questions in one request, so the image is
+sent once. The questions share a type, options and threshold. Both `question`
+and `options` can come from Workflow inputs.
 
 ```json
 {
   "type": "roboflow_core/decision_model@v1",
   "name": "check",
   "media": "$inputs.image",
-  "model_version": "typesafe/jev-1.16",
+  "model_version": "gemini-decision-2",
   "question_type": "choice",
   "question": ["How is the lid?", "How is the base?"],
-  "options": ["intact", "dented"],
-  "option_descriptions": {"dented": "Visible indentation, even if the seam is closed."},
-  "option_images": ["$inputs.dent_side", "$inputs.dent_top"],
-  "option_image_labels": ["dented", "dented"],
-  "max_image_size": 768
+  "options": ["intact", "dented"]
 }
 ```
 
-Connect the example selectors to image inputs or earlier image outputs. If you
-supply one example per option in order, omit `option_image_labels`.
-`max_image_size` limits the long edge of each JPEG before it is sent. Resizing
-preserves aspect ratio. Jev caps the long edge at 1568 pixels and pads short
-edges to at least 280 pixels. The setting does not resize recorded clips.
-
-Read `$steps.check.answers` in question order. For example, if only the second
-answer arrives, the first entry has `error_status: true` and null fields.
-The second entry contains the choice and probabilities. The step reports any
-error and counts usage once for the request. Scalar outputs such as `choice`
-are available for a string question and null for a list.
+`$steps.check.answers` has one entry per question, in the same order. Each entry
+holds the outputs of the question type and its own `error_status`. If the model
+answers only the second question, the first entry has `error_status: true` and
+null fields, and the second is complete. The `error_status` of the step is true
+if any answer is missing. The single outputs, such as `choice`, are null for a
+list.
 
 ## Ask about the preceding video
 
@@ -187,5 +176,4 @@ and null answer fields. This includes disabled recording, an empty window,
 an incomplete capture and an oversized clip. Guard negative branches with
 `error_status == false` so they only consume valid answers. When the limiter
 skips the whole step, all output fields are null. A failed provider request
-raises a step error. A rate limit returns HTTP 429 on a Workflow API request,
-with `Retry-After` in seconds when a delay is available.
+raises a step error.
