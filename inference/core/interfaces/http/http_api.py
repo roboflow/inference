@@ -3820,7 +3820,7 @@ class HttpInterface(BaseInterface):
                     "/sam/embed_image",
                     response_model=SamEmbeddingResponse,
                     summary="SAM Image Embeddings",
-                    description="Run the Meta AI Segmant Anything Model to embed image data.",
+                    description="Run the Meta AI Segment Anything Model to embed image data.",
                 )
                 @with_route_exceptions
                 @usage_collector("request")
@@ -3835,7 +3835,7 @@ class HttpInterface(BaseInterface):
                     service_secret: Optional[str] = None,
                 ):
                     """
-                    Embeds image data using the Meta AI Segmant Anything Model (SAM).
+                    Embeds image data using the Meta AI Segment Anything Model (SAM).
 
                     Args:
                         inference_request (SamEmbeddingRequest): The request containing the image to be embedded.
@@ -3871,7 +3871,7 @@ class HttpInterface(BaseInterface):
                     "/sam/segment_image",
                     response_model=SamSegmentationResponse,
                     summary="SAM Image Segmentation",
-                    description="Run the Meta AI Segmant Anything Model to generate segmenations for image data.",
+                    description="Run the Meta AI Segment Anything Model to generate segmentations for image data.",
                 )
                 @with_route_exceptions
                 @usage_collector("request")
@@ -3886,7 +3886,7 @@ class HttpInterface(BaseInterface):
                     service_secret: Optional[str] = None,
                 ):
                     """
-                    Generates segmentations for image data using the Meta AI Segmant Anything Model (SAM).
+                    Generates segmentations for image data using the Meta AI Segment Anything Model (SAM).
 
                     Args:
                         inference_request (SamSegmentationRequest): The request containing the image to be segmented.
@@ -3965,7 +3965,7 @@ class HttpInterface(BaseInterface):
                     "/sam2/segment_image",
                     response_model=Sam2SegmentationResponse,
                     summary="SAM2 Image Segmentation",
-                    description="Run the Meta AI Segment Anything 2 Model to generate segmenations for image data.",
+                    description="Run the Meta AI Segment Anything 2 Model to generate segmentations for image data.",
                 )
                 @with_route_exceptions
                 @usage_collector("request")
@@ -4471,7 +4471,7 @@ class HttpInterface(BaseInterface):
                     service_secret: Optional[str] = None,
                 ):
                     """
-                    Embeds image data using the Meta AI Segmant Anything Model (SAM).
+                    Embeds image data using the Meta AI Segment Anything Model (SAM).
 
                     Args:
                         inference_request (SamEmbeddingRequest): The request containing the image to be embedded.
@@ -5010,7 +5010,7 @@ class HttpInterface(BaseInterface):
                 ),
                 image: Optional[str] = Query(
                     None,
-                    description="The publically accessible URL of an image to use for inference.",
+                    description="The publicly accessible URL of an image to use for inference.",
                 ),
                 image_type: Optional[str] = Query(
                     "base64",
