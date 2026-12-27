@@ -12,6 +12,7 @@ from inference_model_manager.memory_profiles.contracts import (
     Envelope,
     Evidence,
     Family,
+    PublishedRange,
     Request,
     Template,
 )
@@ -133,7 +134,9 @@ class MemoryProfilesClient:
 
     def _post(self, operation: str, payload: dict) -> dict[str, Any]:
         allowed = (
-            {"register", "approve", "withdraw"} if self._publisher else {"resolve"}
+            {"register", "approve", "withdraw", "coverage"}
+            if self._publisher
+            else {"resolve"}
         )
         if operation not in allowed:
             raise MemoryProfileError("memory_access_denied", "Wrong service role")
@@ -219,17 +222,27 @@ class MemoryProfilesClient:
         """
         if request.package_context.get("registryProject") != self.project:
             raise MemoryProfileError("memory_access_denied", "Registry mismatch")
+        if {
+            "modelId",
+            "packageId",
+            "registeredFilesSha256",
+        } & request.structural_key.keys():
+            raise MemoryProfileError(
+                "unsupported_family_descriptor", "Identity in structural key"
+            )
+
         result = self._post(
             "resolve",
             {
-                "request": request.model_dump(mode="json"),
+                "request": request.model_dump(mode="json", exclude={"package_context"}),
+                "registry_project": self.project,
                 "deployment_group": deployment_group,
                 "batch_limit": batch_limit,
             },
         )
         if (
             result.get("requestId") != request.request_id
-            or result.get("packageContext") != request.package_context
+            or result.get("structuralKey") != request.structural_key
             or not isinstance(result.get("policyId"), str)
             or not result["policyId"]
         ):
@@ -237,6 +250,42 @@ class MemoryProfilesClient:
 
         _verify_peaks(result)
         return result
+
+    def coverage(
+        self,
+        *,
+        family_contract_id: str,
+        structural_key: dict,
+        environment: dict,
+        runtime: dict,
+    ) -> list[dict]:
+        """Get approved measurement boundaries for an exact hardware and runtime target.
+
+        Args:
+            family_contract_id: Reviewed execution family.
+            structural_key: Model structure without package identity.
+            environment: Requested device facts.
+            runtime: Measured software versions.
+
+        Returns:
+            Published ranges and measurement fingerprints without raw evidence.
+        """
+        result = self._post(
+            "coverage",
+            {
+                "family_contract_id": family_contract_id,
+                "structural_key": structural_key,
+                "environment": environment,
+                "runtime": runtime,
+            },
+        )
+        try:
+            return [
+                PublishedRange.model_validate(item).model_dump()
+                for item in result["ranges"]
+            ]
+        except (KeyError, TypeError, ValidationError):
+            raise _invalid() from None
 
     def register(
         self,

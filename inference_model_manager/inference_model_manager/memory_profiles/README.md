@@ -14,9 +14,17 @@ gpu_bytes = estimate["estimatedGpuPeakBytes"]
 rss_bytes = estimate["estimatedHostRssPeakBytes"]
 ```
 
-Use a trusted deployment group and an authorized candidate. Never accept these from a user request. The API checks
-a single package and selected device. The client verifies the request and package identities, positive independent
-peaks and the references for their contributing measurements. It does not download the evidence at admission.
+Use a trusted deployment group and an authorized candidate. The client checks local authorization context
+and sends only the registry project, family, structural facts, device, runtime and effective workload with the
+deployment information. Model and package IDs, file hashes and labels stay outside the resolver request.
+The response must echo the structural key. Authentication, provenance and evidence publication are separate.
+
+RF-DETR Torch FP32 segmentation uses the standard dedicated-worker layout. Read verified package metadata before
+loading weights. Match variant, batch policy, training dimensions, dynamic spatial support, resize mode, input
+channels, query count (including an explicit default marker) and unremapped class count exactly. Neither class
+labels nor weight identity affect lookup. Unknown facts cannot authorize an estimate. A different fine-tuning
+job can share a template only when its structural descriptor matches. Validate that assumption on held-out
+models before enabling enforcement.
 
 ## What counts as coverage
 
@@ -25,9 +33,11 @@ peaks and the references for their contributing measurements. It does not downlo
   dimensions and independent overrides. Unreviewed overrides cannot silently disappear from the effective workload.
 - A complete known workload needs joint coverage, including the effective batch limit. Missing request context
   selects the maximum and still needs batch coverage. A preload cannot infer safety for arbitrary future inputs.
-- The API chooses the most specific deployment binding from package, model, family and default. Multiple policies
+- The API prefers the family binding over the deployment default. Multiple policies
   can use the same measurements. Tightest coverage retains equal or incomparable minimal ranges. A broader policy
   requires an additional enclosing range. Maximum coverage may use separate witnesses for each resource.
+- A deployment can declare its own workload envelope. Check the actual workload and effective batch against it.
+  GPU SKU matching is the default. Transfer by compute capability or family needs both source and policy consent.
 - `MemoryProfileError.fallback_allowed` is possible only for a policy-authorized missing template or device.
   Serving decides whether to use its configured floor and warn. Credential failures, invalid responses and
   known coverage gaps never grant fallback.

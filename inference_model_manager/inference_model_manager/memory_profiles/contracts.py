@@ -145,10 +145,24 @@ class Evidence(Contract):
     sha256: Digest = Field(description="SHA256 of the exact manifest bytes.")
 
 
+class PublishedRange(Contract):
+    """Read-only measurement projection for offline coverage planning."""
+
+    template_id: Digest = Field(description="Approved evidence digest.")
+    bounds: WorkloadRange = Field(description="One joint applicability range.")
+    case_hashes: list[Digest] = Field(
+        description="Case, dataset and package fingerprints."
+    )
+
+
 class RangeEstimate(Contract):
     """Measured peak and source records for one workload range."""
 
     range_id: Identifier = Field(description="Range in the template envelope.")
+    case_hashes: list[Digest] = Field(
+        default_factory=list,
+        description="Exact measured inputs including source and dataset.",
+    )
     estimated_gpu_peak_bytes: Positive = Field(
         description="Maximum measured process GPU peak for this range."
     )
@@ -186,6 +200,11 @@ class Template(Contract):
     )
     validation_status: Literal["validated"] = Field(
         description="Successful evidence and applicability validation."
+    )
+    transfer_levels: list[Literal["gpu-cc", "gpu-family"]] = Field(
+        default_factory=list,
+        max_length=2,
+        description="Reviewed device transfers. The deployment policy must also allow them.",
     )
     limitations: list[str] = Field(description="Accepted limitation registry tags.")
 
@@ -238,7 +257,7 @@ class Request(WorkloadQuery):
 
     request_id: str = Field(description="Correlation ID.")
     package_context: dict[str, str] = Field(
-        description="Provider/project/canonical model/package identifiers."
+        description="Local authorization binding, excluded from resolver payloads."
     )
     family_contract_id: str = Field(description="Resolved family contract.")
     structural_key: dict[str, str | int | bool] = Field(

@@ -49,7 +49,7 @@ def query():
         request_id="q",
         package_context=CONTEXT,
         family_contract_id="seg",
-        structural_key={"modelId": "org/model", "packageId": "pkg"},
+        structural_key={"modelVariant": "small"},
         environment={"gpuSku": "L40S"},
         runtime=RuntimeIdentity(
             components={"cuda": "13"},
@@ -64,7 +64,7 @@ def estimate():
     return {
         "status": "success",
         "requestId": "q",
-        "packageContext": CONTEXT,
+        "structuralKey": {"modelVariant": "small"},
         "policyId": "pilot",
         GPU: 900,
         RSS: 2100,
@@ -103,7 +103,8 @@ def test_resolve_uses_deployment_credential_and_independent_peaks(
         "x-memory-resolver-token": "reader",
     }
     assert json.loads(call.kwargs["body"]) == {
-        "request": query.model_dump(),
+        "request": query.model_dump(exclude={"package_context"}),
+        "registry_project": PROJECT,
         "deployment_group": "demo",
         "batch_limit": 4,
     }
@@ -113,7 +114,7 @@ def test_resolve_uses_deployment_credential_and_independent_peaks(
 @pytest.mark.parametrize(
     "key,value",
     [
-        ("packageContext", {}),
+        ("structuralKey", {}),
         ("requestId", "other"),
         (RSS, 1500),
         (GPU, 900.0),
@@ -264,3 +265,31 @@ def test_joint_boundary_and_range_integrity():
         band.profiled_values({**rules, "batch": "exact"})
     with pytest.raises(ValueError, match="every"):
         band.profiled_values({"batch": "higher"})
+
+
+def test_rfdetr_matches_structure_across_owners_and_rejects_ambiguous_shape():
+    from inference_model_manager.memory_profiles.rfdetr import SegmentationShape
+
+    network = dict(
+        training_input_size={"width": 384, "height": 384},
+        dynamic_spatial_size_supported=True,
+        resize_mode="stretch",
+        input_channels=3,
+    )
+    variant = "rfdetr-seg-small"
+
+    def key(queries=None, slots=3):
+        shape = SegmentationShape.from_metadata(
+            network=network,
+            model_type={"model_type": variant, "num_queries": queries},
+            class_slots=slots,
+        )
+        return shape.structural_key(variant=variant, static_batch=None)
+
+    assert key()["numQueries"] == "default"
+    assert key(100) != key()
+    assert key(slots=27) != key()
+    with pytest.raises(ValueError):
+        key(True)
+    with pytest.raises(ValueError):
+        key(slots=0)
