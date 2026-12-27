@@ -24,8 +24,7 @@ def numpy_array_to_base64_jpeg(
         # Scale unsigned 16-bit to 8-bit with a right shift instead of clipping.
         image = (image >> 8).astype(np.uint8)
     _, img_encoded = cv2.imencode(".jpg", image)
-    image_bytes = np.array(img_encoded).tobytes()
-    return encode_base_64(payload=image_bytes)
+    return encode_base_64(payload=memoryview(img_encoded))
 
 
 def pillow_image_to_base64_jpeg(image: Image.Image) -> str:
@@ -48,11 +47,11 @@ def pillow_image_to_base64_jpeg(image: Image.Image) -> str:
         return encode_base_64(payload=buffer.getvalue())
 
 
-def encode_base_64(payload: bytes) -> str:
-    """Encode a bytes object to a base64 string.
+def encode_base_64(payload: Union[bytes, memoryview]) -> str:
+    """Encode a contiguous bytes-like object to a base64 string.
 
     Args:
-        payload: The bytes object to encode.
+        payload: The bytes-like object to encode.
 
     Returns:
         The base64 string.
