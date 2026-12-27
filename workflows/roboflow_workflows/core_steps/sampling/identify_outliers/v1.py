@@ -60,6 +60,7 @@ This block detects outliers by statistically comparing embedding vectors against
 7. Calculates empirical percentile of current embedding:
    - Computes alignment scores for all historical embeddings against the mean direction
    - Ranks the current embedding's alignment score among historical scores
+   - Counts exact repeats of the current embedding as half below it, so a constant stream is not an outlier
    - Determines percentile position (0.0 = lowest, 1.0 = highest) of current embedding
 8. Determines outlier status based on percentile thresholds:
    - Flags as outlier if percentile is below threshold_percentile (e.g., bottom 5%)
@@ -264,16 +265,17 @@ class IdentifyOutliersBlockV1(WorkflowBlock):
             mu = embedding_normed
             kappa = 0.0
 
-        # Compute alignment score with the current mean direction
-        t_new = np.dot(mu, embedding_normed)
-
-        # Compute empirical percentile of t_new relative to historical t_i
-        # Using all previous embeddings (excluding the current one if desired)
+        # Compute alignment scores with the current mean direction
         t_values = np.einsum("ij,j->i", all_emb_array, mu)
-        # Sort t-values to find percentile
-        sorted_t = np.sort(t_values)
-        rank = np.searchsorted(sorted_t, t_new, side="left")
-        percentile = rank / len(sorted_t)
+        # The current embedding is the last row. Its score has to come from the same
+        # product as the others, as a separate one can round differently.
+        t_new = t_values[-1]
+        # Exact repeats of the current embedding count as half below it, so that a
+        # constant stream ranks in the middle rather than at the bottom.
+        repeats = np.all(all_emb_array[:-1] == embedding_normed, axis=1)
+        below = (t_values[:-1] < t_new) & ~repeats
+        rank = below.sum() + repeats.sum() / 2
+        percentile = rank / len(t_values)
 
         # Determine outlier based on percentile thresholds
         is_outlier = (percentile < threshold_percentile) or (

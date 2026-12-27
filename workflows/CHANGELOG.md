@@ -16,6 +16,11 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Fixed
+
+- Identify Outliers (`roboflow_core/identify_outliers@v1`) no longer flags every sample of a constant stream. Exact repeats of the current embedding count as half below it, not as all above it.
+- Identify Outliers (`roboflow_core/identify_outliers@v1`) no longer misses clear outliers in a short history. The current embedding was scored separately from the history, and rounding could rank it above its own entry there.
+
 ## `0.9.0`
 
 Bundled execution engine: `1.21.0`.
