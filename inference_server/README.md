@@ -253,11 +253,6 @@ A few legacy behaviours are not (yet) available here:
   `MODELS_AUTO_NEGOTIATION_OVERRIDES` entry for either id applies to both, and
   different parameters for the two stop startup. The `/v2` routes still load
   `sam3/sam3_interactive` separately.
-- Native oriented object detection is not served here: `POST
-  /infer/oriented_object_detection` is not ported (it is listed in
-  `scripts/openapi_allowlist.txt`), `oriented-object-detection` models are not
-  supported on `/{dataset_id}/{version_id}`, and the Oriented Object Detection
-  workflow block (`run_oriented_object_detection`) answers 501.
 - `/infer/action_recognition` answers without `confidence_threshold` and
   `per_class_confidence_thresholds`, which the legacy response carries.
 - Prediction visualization (`format=image`, `visualize_predictions`) uses the

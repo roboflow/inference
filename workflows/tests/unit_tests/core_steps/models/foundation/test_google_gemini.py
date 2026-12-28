@@ -1,3 +1,5 @@
+from importlib import import_module
+from threading import Event
 from typing import Any
 from unittest.mock import Mock, patch
 
@@ -17,6 +19,9 @@ from roboflow_workflows.core_steps.models.foundation.google_gemini.v3 import (
 )
 from roboflow_workflows.core_steps.models.foundation.google_gemini.v4 import (
     MODEL_VERSION_IDS as V4_MODEL_VERSION_IDS,
+)
+from roboflow_workflows.core_steps.models.foundation.google_gemini.v4 import (
+    execute_gemini_request as execute_v4_gemini_request,
 )
 
 STALE_MODEL_IDS = {
@@ -475,3 +480,65 @@ def test_execute_gemini_request_http_error(mock_post: Mock) -> None:
         )
 
     assert "HTTP Error" in str(exc_info.value)
+
+
+@patch("roboflow_workflows.core_steps.models.foundation.google_gemini.v4.requests.post")
+def test_v4_own_key_request_waits_up_to_300_seconds(mock_post: Mock) -> None:
+    # given
+    prompt = {"contents": {"parts": [{"text": "test"}]}}
+    mock_post.return_value = Mock(status_code=200)
+    mock_post.return_value.json.return_value = {
+        "candidates": [{"content": {"parts": [{"text": "ok"}]}, "finishReason": "STOP"}]
+    }
+
+    # when
+    result = execute_v4_gemini_request(
+        roboflow_api_key=None,
+        platform_client=Mock(),
+        google_api_key="google-key",
+        prompt=prompt,
+        model_version="gemini-2.5-pro",
+    )
+
+    # then
+    assert result == "ok"
+    mock_post.assert_called_once_with(
+        "https://generativelanguage.googleapis.com/v1beta/models/"
+        "gemini-2.5-pro:generateContent",
+        headers={"Content-Type": "application/json", "x-goog-api-key": "google-key"},
+        json=prompt,
+        timeout=300,
+    )
+
+
+@pytest.mark.parametrize("version", ["v4", "v5", "v6", "v7", "v8"])
+def test_queued_requests_do_not_start_after_a_request_fails(version: str) -> None:
+    # given
+    block_module = import_module(
+        f"roboflow_workflows.core_steps.models.foundation.google_gemini.{version}"
+    )
+    queued_request_started = Event()
+
+    def execute_request(prompt: str, **_: Any) -> None:
+        if prompt == "queued":
+            queued_request_started.set()
+        if prompt == "failing last":
+            # Ends early only when the queued request starts, which fails the test.
+            queued_request_started.wait(0.2)
+
+        raise RuntimeError(prompt)
+
+    # when
+    with patch.object(block_module, "execute_gemini_request", execute_request):
+        with pytest.raises(RuntimeError, match="failing last"):
+            block_module.execute_gemini_requests(
+                roboflow_api_key=None,
+                platform_client=Mock(),
+                google_api_key="google-key",
+                gemini_prompts=["failing last", "failing at once", "queued"],
+                model_version="gemini-2.5-pro",
+                max_concurrent_requests=2,
+            )
+
+    # then
+    assert not queued_request_started.is_set()

@@ -124,7 +124,7 @@ Every streaming step returns a `SAM3VideoFrameResult`:
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `masks` | `(N, H, W)` bool | Binary masks at the input frame's resolution |
+| `masks` | `(N, H, W)` bool | Binary masks at the input frame's resolution, without the parts smaller than 1% of the mask's largest part |
 | `object_ids` | `(N,)` int64 | Object ids, stable across the session's frames |
 | `scores` | `(N,)` float32 | Per-object detection scores |
 | `boxes` | `(N, 4)` float32 | Boxes in `xyxy`, derived from the masks |
