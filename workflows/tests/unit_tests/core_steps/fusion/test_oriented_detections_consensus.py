@@ -350,8 +350,37 @@ def test_different_perspective_frames_of_the_same_size_cannot_vote(wire_format):
         second = json.loads(json.dumps(serialise_native_obb(second)))
 
     # Two different source objects now occupy the same rectified coordinates.
-    with pytest.raises(RuntimeInputError, match="share the same image frame"):
+    with pytest.raises(RuntimeInputError, match="same image coordinate system"):
         run_consensus(first, second)
+
+
+@pytest.mark.parametrize("known_first", [False, True])
+def test_consensus_keeps_the_known_original_size_in_either_order(known_first):
+    transform = [0.5, 0, -0.25, 0, 0.5, -0.25, 0, 0, 1]
+    known = native((0, 0.8, "first"))
+    known["perspective_transform"] = transform
+    known["original_image"] = {"width": 256, "height": 256}
+    unknown = native((0, 0.9, "second"))
+    unknown["perspective_transform"] = transform
+
+    result = (
+        run_consensus(known, unknown) if known_first else run_consensus(unknown, known)
+    )
+
+    assert result["prediction"]["original_image"] == known["original_image"]
+    assert result["prediction"]["perspective_transform"] == transform
+    assert result["prediction"]["predictions"][0]["detection_id"] == "second"
+
+
+def test_consensus_rejects_conflicting_original_sizes_after_an_unknown_size():
+    inputs = [native((0, 0.8, name)) for name in ("a", "b", "c")]
+    for source in inputs:
+        source["perspective_transform"] = [0.5, 0, -0.25, 0, 0.5, -0.25, 0, 0, 1]
+    inputs[1]["original_image"] = {"width": 256, "height": 256}
+    inputs[2]["original_image"] = {"width": 300, "height": 256}
+
+    with pytest.raises(RuntimeInputError, match="same original image dimensions"):
+        run_consensus(*inputs)
 
 
 def test_parent_coordinate_exports_of_warped_and_cropped_predictions_can_vote():

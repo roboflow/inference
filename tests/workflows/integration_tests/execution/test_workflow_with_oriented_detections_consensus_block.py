@@ -87,7 +87,7 @@ def test_consensus_feeds_combine_and_rejects_a_different_projection():
             assert [row["detection_id"] for row in rows] == expected
 
         inputs["extra"][0]["perspective_transform"] = [1, 0, 4, 0, 1, 0, 0, 0, 1]
-        with pytest.raises(RuntimeInputError, match="share the same image frame"):
+        with pytest.raises(RuntimeInputError, match="same image coordinate system"):
             engine.run(runtime_parameters=inputs, serialize_results=True)
     finally:
         engine.close()

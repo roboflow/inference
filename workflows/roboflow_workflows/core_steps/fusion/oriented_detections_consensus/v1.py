@@ -12,6 +12,7 @@ from roboflow_workflows.core_steps.common.oriented import (
     _NATIVE_FRAME_KEYS,
     CORNERS,
     INPUT_FRAME_DEFAULTS,
+    _combined_native_header,
     _native_obb_in_frame,
     _native_obb_to_sv,
     is_native_obb,
@@ -328,20 +329,19 @@ def _prepare_sources(
         )
 
     sources = [_native_obb_to_sv(source) for source in batch]
-    header = dict(
-        next((source for source in sources if len(source)), sources[0]).metadata
-    )
+    primary = next((source for source in sources if len(source)), sources[0])
+    carrier = primary[:0]
     # Match explicit frame IDs only. Preserve the selected header's default
     # if none of the sources supplies a real ID.
     frame = {}
-    carrier = sources[0][:0]
-    for index, source in enumerate(sources):
+    for source in sources:
         serialise_native_obb(source)
-        if index:
-            carrier.metadata = {
-                **carrier.metadata,
-                "class_heading": merge_native_semantics(carrier, source),
-            }
+        if source is not primary:
+            carrier.metadata = _combined_native_header(
+                carrier.metadata,
+                source.metadata,
+                class_heading=merge_native_semantics(carrier, source),
+            )
         defaults = source.metadata.get(INPUT_FRAME_DEFAULTS, {})
         for key in _NATIVE_FRAME_KEYS:
             if key not in source.metadata:
@@ -355,10 +355,9 @@ def _prepare_sources(
                 raise ValueError(
                     "Oriented consensus inputs must share the same image frame"
                 )
-    header.update(frame)
+    header = {**carrier.metadata, **frame}
     for key in frame:
         header.get(INPUT_FRAME_DEFAULTS, {}).pop(key, None)
-    header["class_heading"] = carrier.metadata["class_heading"]
     return sources, header
 
 
