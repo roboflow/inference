@@ -6,6 +6,7 @@ import numpy as np
 import supervision as sv
 from fastapi import BackgroundTasks
 from roboflow_workflows.core_steps.sinks.roboflow.model_monitoring_inference_aggregator.v1 import (
+    BlockManifest,
     ModelMonitoringInferenceAggregatorBlockV1,
 )
 
@@ -28,6 +29,10 @@ def _platform_client() -> MagicMock:
         "processor": "x86_64",
     }
     return platform_client
+
+
+def test_block_manifest_is_marked_deprecated() -> None:
+    assert BlockManifest.model_config["json_schema_extra"]["deprecated"] is True
 
 
 def test_run_not_in_reporting_range_success() -> None:

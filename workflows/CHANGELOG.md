@@ -27,9 +27,18 @@ for contributor and maintainer responsibilities.
   independent outputs because a filtered copy can vote separately from its source.
   For multiple sources, class IDs follow the sorted combined class names. Match
   by class name when comparing the result with a model's original predictions.
+- Expose `detection_id` through `DetectionsPropertyExtract` and `ExtractDetectionProperty` to join tracker IDs to original predictions and filter individual detections by ID.
+- Allow `image_slicer@v2` to preserve timestamps and stable per-tile video IDs for fixed grids with `preserve_video_metadata=True`.
+- Add `roboflow_core/mistral_vlm@v3` with Mistral 5 Nano and Flash (`low` by default, `high`, `max`) and Mistral Large 4 (default model, `high` only) via OpenRouter. When upgrading Large 4, remove `reasoning_effort` or set it to `high`. Existing v1 and v2 workflows keep their original settings.
+
+### Changed
+
+- SAM2 and SAM3 video blocks now read tensor box prompts in bulk to reduce
+  CUDA synchronization when a frame contains multiple detections.
 
 ### Fixed
 
+- The query language models no longer fail when two threads use them for the first time together. Seven models in `core_steps/common/query_language/entities/operations.py` (`OperationsChain` and the models that it contains) built their schemas on first use, and that build is not thread-safe. On a new server, two requests at the same time could fail: `POST /workflows/blocks/describe` answered HTTP 500 (`AssertionError: this is a bug! please report it` from `model_json_schema()`), and workflow execution could fail in `execute_operations` with `AttributeError: type object 'OperationsChain' has no attribute '__pydantic_core_schema__'`. The schemas are now built at import. They are unchanged.
 - Workflow JSON now preserves `perspective_transform` for oriented detections
   after resizing, rotation, flipping, deskew or perspective correction,
   including after a crop. With both `coordinates_system: parent`
@@ -57,6 +66,10 @@ for contributor and maintainer responsibilities.
 
 ### Execution engine
 
+- After Camera Calibration, resizing or warping a crop starts a new coordinate
+  system for oriented boxes. Detections Combine now returns the same box
+  positions in either input order when combining corrected predictions with
+  new detections on the warped image.
 - **Breaking change**. A Workflow can compile when an output allows several
   prediction types or uses a wildcard. If that output sends oriented detections
   to a block input that does not support them, execution now raises
@@ -76,6 +89,10 @@ Bundled execution engine: `1.21.0`.
 - Add Claude Opus 5.6 and Sonnet 5.6 to `roboflow_core/anthropic_claude@v6` for all existing tasks and instance segmentation with disconnected regions and holes.
 - `roboflow_core/decision_model@v1` answers a yes/no, multiple-choice or scoring question with GPT-6 Luna or Gemini Decision 2. A threshold turns the probability of yes into a boolean for Continue If and Expression. Gemini Decision 2 can also evaluate the preceding video from a Video Clip Recorder anchor.
 
+### Deprecated
+
+- Roboflow Custom Metadata (`roboflow_core/roboflow_custom_metadata@v1`) and Model Monitoring Inference Aggregator (`roboflow_core/model_monitoring_inference_aggregator@v1`), because Roboflow Model Monitoring is being removed. Saved Workflows that use them still run. Use Roboflow Vision Events to record predictions with custom metadata.
+
 ### Fixed
 
 - A clip whose window already ended when it is requested no longer waits for another frame if the frame after the window was skipped, either because the encoder's queue was full or because `clip_fps` left it out. The recorder closes the window once the frames queued before it are encoded. Decision Model asks for such a clip while the stream waits for its answer, so that frame could not arrive: the clip timed out after 5 seconds and the block returned no answer.
@@ -87,6 +104,7 @@ Bundled execution engine: `1.21.0`.
   error, without first waiting for requests whose answers it would discard. Requests already running are not interrupted.
 - Gemini 4 Helium in the Google Gemini blocks (`roboflow_core/google_gemini@v6`, `@v7` and `@v8`) now uses `gemini-helium`, the id Google serves. `0.8.2` sent `gemini-4-helium`, so every run of that model failed with a 400. Workflows that select `gemini-4-helium` must select `gemini-helium`.
 - Bounding Rectangle (`roboflow_core/bounding_rect@v1`) passes an empty prediction set through. A frame where the segmentation model found nothing comes with no mask, and the block used to raise `ValueError: Mask missing`, which stopped the workflow.
+- Text Display (`roboflow_core/text_display@v1`) accepts a workflow input or a step output for `font_scale`, `font_thickness`, `padding` and `border_radius`. Linking any of the four used to raise `TypeError` during validation, which the hosted API returned as a 500 `Internal error.` Linked values follow the same limits as fixed ones, and a value outside them fails with an error that names the field.
 
 ## `0.8.2`
 

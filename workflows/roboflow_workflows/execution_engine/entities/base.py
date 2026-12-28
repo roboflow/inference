@@ -461,6 +461,7 @@ class WorkflowImageData:
             projected_crop=(
                 origin_image_data._projected_crop
                 if "perspective_transform" not in kwargs
+                and not kwargs.get("source_projection_unavailable", False)
                 else None
             ),
             source_projection_unavailable=kwargs.get(
@@ -599,9 +600,12 @@ class WorkflowImageData:
 
     @property
     def projected_root_metadata(self) -> ImageParentMetadata:
-        """A projection starts a new pixel grid. Only subsequent crops offset it."""
+        """A warp starts a new pixel grid even when the source mapping is unavailable."""
         root = self.workflow_root_ancestor_metadata
-        if self.perspective_transform is None:
+        if (
+            self.perspective_transform is None
+            and not self.source_projection_unavailable
+        ):
             return root
         coordinates = self._projected_crop
         if coordinates is None:
@@ -612,7 +616,10 @@ class WorkflowImageData:
     def _projected_crop_after(
         self, offset_x: int, offset_y: int
     ) -> Optional[OriginCoordinatesSystem]:
-        if self.perspective_transform is None:
+        if (
+            self.perspective_transform is None
+            and not self.source_projection_unavailable
+        ):
             return None
         frame = self.projected_root_metadata.origin_coordinates
         return replace(
