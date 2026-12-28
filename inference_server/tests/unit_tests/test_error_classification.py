@@ -177,6 +177,23 @@ class TestAuthBackendFailureStatus:
         assert session.calls == 2
         assert auth_mod._cache == {}
 
+    @pytest.mark.parametrize("status", [201, 204, 301, 302, 304, 307])
+    def test_other_non_200_answer_is_502_and_not_cached(self, monkeypatch, status):
+        # With redirects followed (no secret sent, or through the secure
+        # gateway), a 3xx still arrives when it names no Location, and a 304
+        # is never followed.
+        _fresh_auth_state(monkeypatch)
+        session = _FakeSession(_FakeResp(status))
+        monkeypatch.setattr(auth_mod, "_get_session", lambda: session)
+
+        for _ in range(2):
+            with pytest.raises(AuthBackendUnavailable) as raised:
+                asyncio.run(validate_api_key("valid-key"))
+            assert raised.value.status_code == 502
+
+        assert session.calls == 2
+        assert auth_mod._cache == {}
+
     @pytest.mark.parametrize("payload", [None, ["workspace"], "workspace"])
     def test_body_that_is_not_an_object_is_502(self, monkeypatch, payload):
         _fresh_auth_state(monkeypatch)

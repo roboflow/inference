@@ -141,7 +141,7 @@ async def validate_api_key(
 
     Raises:
         AuthBackendUnavailable: Roboflow API unreachable (transport failure)
-            or answering 5xx/429. NOT cached — a brief outage must not
+            or answering anything but 200 or a key refusal. NOT cached — a brief outage must not
             hard-fail keys for the negative-cache TTL, and must surface as
             503, never 403.
 
@@ -179,23 +179,19 @@ async def _validate_uncached(
         session = _get_session()
         async with session.get(url, **request_kwargs) as resp:
             # Only a refusal of the key is cached as an invalid key. Any other
-            # 4xx (400, 408, 409, 429, ...) or 5xx is a fault of this call to
-            # the API, answered 502 like the legacy server does.
-            if resp.status >= 500 or (
-                400 <= resp.status < 500 and resp.status not in KEY_REFUSAL_STATUSES
-            ):
-                raise AuthBackendUnavailable(
-                    f"auth backend returned status {resp.status}", status_code=502
-                )
-            redirects_off = request_kwargs.get("allow_redirects") is False
-            if redirects_off and 300 <= resp.status < 400:
-                # A 3xx is a backend problem, not a rejected key.
-                logger.warning("Auth validation got redirect status %s", resp.status)
-                raise AuthBackendUnavailable(
-                    f"auth backend returned status {resp.status}", status_code=502
-                )
-            if resp.status != 200:
+            # answer than 200 (a 204 or 304, a 3xx that was not followed, a 4xx
+            # such as 400/408/409/429, a 5xx) is a fault of this call to the
+            # API, answered 502 like the legacy server does.
+            if resp.status in KEY_REFUSAL_STATUSES:
                 return _store(key_hash, valid=False)
+            if resp.status != 200:
+                if 300 <= resp.status < 400:
+                    logger.warning(
+                        "Auth validation got redirect status %s", resp.status
+                    )
+                raise AuthBackendUnavailable(
+                    f"auth backend returned status {resp.status}", status_code=502
+                )
 
             data = await resp.json()
             workspace_id = data.get("workspace")
