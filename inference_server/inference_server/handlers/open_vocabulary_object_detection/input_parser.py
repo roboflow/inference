@@ -12,6 +12,9 @@ from inference_server.framework.input_parsers import (
     fetch_images_from_urls,
 )
 from inference_server.framework.input_parsers.image_check import looks_like_image
+from inference_server.handlers.object_detection.input_parser import (
+    parse_object_detection_input,
+)
 
 
 def _collect_classes(query_list: list[str], body_value: Any) -> list[str]:
@@ -77,3 +80,39 @@ async def parse_open_vocabulary_object_detection_input(
     merged["classes"] = classes
     common.extra["classes"] = classes
     return {"images": images, "params": merged}
+
+
+def _is_url_reference(example: Any) -> bool:
+    if not isinstance(example, dict):
+        return False
+
+    image = example.get("image")
+
+    return isinstance(image, str) and image.startswith(("http://", "https://"))
+
+
+async def parse_open_vocabulary_few_shot_input(
+    request: Request, common: CommonRequestParams
+) -> dict:
+    input_data = await parse_object_detection_input(request, common)
+    params = input_data["params"]
+    examples = params.get("reference_examples")
+    if not isinstance(examples, list):
+        return input_data
+
+    url_positions = [i for i, ex in enumerate(examples) if _is_url_reference(ex)]
+    if not url_positions:
+        return input_data
+
+    fetched, err = await fetch_images_from_urls(
+        [examples[i]["image"] for i in url_positions]
+    )
+    if err is not None:
+        raise InputParseError(err)
+
+    resolved = list(examples)
+    for position, data in zip(url_positions, fetched):
+        resolved[position] = {**examples[position], "image": data}
+    params["reference_examples"] = resolved
+
+    return input_data

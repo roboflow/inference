@@ -80,7 +80,9 @@ def test_embedding_endpoint_negotiates_capability_and_preserves_auth(
     assert manager.infer_from_request_sync.call_args.args[1].output_type == output_type
 
 
-@pytest.mark.parametrize("model_id", ["dinov2/small", "siglip2/base-patch16-224"])
+@pytest.mark.parametrize(
+    "model_id", ["dinov2/small", "dinov3/vits16", "siglip2/base-patch16-224"]
+)
 def test_embedding_endpoint_negotiates_capability_for_pretrained_models(
     monkeypatch, model_id
 ):
@@ -202,6 +204,7 @@ def test_pretrained_embedding_endpoint_returns_vectors_and_rejects_logits(
     "model_id",
     [
         "dinov2/small",
+        "dinov3/vits16",
         "siglip2/base-patch16-224",
         "clip/ViT-B-16",
         "ws/project/3",

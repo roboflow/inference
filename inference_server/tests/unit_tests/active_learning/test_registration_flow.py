@@ -169,9 +169,9 @@ def test_downscaled_image_rescales_the_registered_prediction() -> None:
     annotation = json.loads(
         client.annotate_image_at_roboflow.call_args.kwargs["annotation_content"]
     )
-    assert annotation["image"] == {"width": 400, "height": 200}
-    assert annotation["predictions"][0]["x"] == 200.0
-    assert annotation["predictions"][0]["height"] == 40.0
+    assert annotation["image"] == {"width": 100, "height": 50}
+    assert annotation["predictions"][0]["x"] == 50.0
+    assert annotation["predictions"][0]["height"] == 10.0
 
 
 def test_image_smaller_than_the_limit_is_not_upscaled() -> None:

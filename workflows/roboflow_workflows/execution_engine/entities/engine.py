@@ -22,6 +22,7 @@ class BaseExecutionEngine(ABC):
             Union[str, Callable[[str, Exception], None]]
         ] = None,
         dependencies_pre_init: Optional[List[str]] = None,
+        run_single_step_waves_inline: bool = False,
     ) -> "BaseExecutionEngine":
         pass
 

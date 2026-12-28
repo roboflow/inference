@@ -16,6 +16,10 @@ Step context is split in two because the engine runs steps on a
 ``ThreadPoolExecutor``: ``capture_step_context()`` runs in the thread that
 submits the work, ``step_scope()`` in the worker that executes it. The opaque
 token in between is whatever the host needs to carry across that boundary.
+The two may be the same thread: when the host passes
+``ExecutionEngine.init(run_single_step_waves_inline=True)``, a wave of one step
+on the host's executor runs in the thread that would have submitted it, and
+``step_scope()`` is entered there.
 Note this is the host's *second* layer: the engine already re-enters a
 snapshot of the submitting thread's whole ``contextvars`` context per task
 (``execution_engine/v1/executor/utils.py``). Hosts that need an explicit

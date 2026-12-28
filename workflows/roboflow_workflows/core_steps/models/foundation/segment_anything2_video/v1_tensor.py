@@ -35,11 +35,14 @@ from roboflow_workflows.core_steps.common.workload_presets import (
     STATEFUL_VIDEO_ACTUAL_RESTRICTION,
 )
 from roboflow_workflows.core_steps.models.foundation.segment_anything_common.streaming_video import (
+    VideoMaskFormat,
+    VideoMaskFormatField,
     VideoSessionBookkeeping,
     build_obj_id_metadata_from_boxes,
     decide_prompt_vs_track,
 )
 from roboflow_workflows.core_steps.models.foundation.segment_anything_common.streaming_video_tensor import (
+    TensorVideoMaskManifest,
     extract_box_prompts_tensor,
     masks_to_instance_detections,
 )
@@ -53,11 +56,7 @@ from roboflow_workflows.environment import (
     GCP_SERVERLESS,
     WORKFLOWS_SAM_VIDEO_MASK_REPRESENTATION,
 )
-from roboflow_workflows.execution_engine.entities.base import (
-    Batch,
-    OutputDefinition,
-    WorkflowImageData,
-)
+from roboflow_workflows.execution_engine.entities.base import Batch, WorkflowImageData
 from roboflow_workflows.execution_engine.entities.tensor_native_types import (
     TENSOR_NATIVE_INSTANCE_SEGMENTATION_PREDICTION_KIND,
     TENSOR_NATIVE_KEYPOINT_DETECTION_PREDICTION_KIND,
@@ -97,15 +96,9 @@ from roboflow_workflows.prototypes.platform_client import (
 PromptMode = Literal["first_frame", "every_n_frames", "every_frame"]
 
 
-def _resolve_mask_representation() -> str:
-    """Execution-level selection of the instance-mask carrier ("rle"/"dense").
-
-    Deliberately NOT a manifest field: the numpy sibling has no such knob and
-    manifests must stay identical across the flag swap. Driven by the
-    ``WORKFLOWS_SAM_VIDEO_MASK_REPRESENTATION`` env variable ("rle" default);
-    ``GCP_SERVERLESS`` forces the compact RLE carrier regardless.
-    """
-    if GCP_SERVERLESS:
+def _resolve_mask_representation(output_format: VideoMaskFormat) -> str:
+    """Use compact masks for RLE output and serverless execution."""
+    if output_format == "rle" or GCP_SERVERLESS:
         return "rle"
     return WORKFLOWS_SAM_VIDEO_MASK_REPRESENTATION
 
@@ -121,7 +114,7 @@ frames.
 """
 
 
-class BlockManifest(WorkflowBlockManifest):
+class BlockManifest(TensorVideoMaskManifest):
     model_config = ConfigDict(
         json_schema_extra={
             "name": "SAM2 Video Tracker",
@@ -196,19 +189,11 @@ class BlockManifest(WorkflowBlockManifest):
         description="Minimum confidence for emitted masks.",
         examples=[0.0],
     )
+    output_format: VideoMaskFormat = VideoMaskFormatField
 
     @classmethod
     def get_parameters_accepting_batches(cls) -> List[str]:
         return ["images", "boxes"]
-
-    @classmethod
-    def describe_outputs(cls) -> List[OutputDefinition]:
-        return [
-            OutputDefinition(
-                name="predictions",
-                kind=[TENSOR_NATIVE_INSTANCE_SEGMENTATION_PREDICTION_KIND],
-            ),
-        ]
 
     @classmethod
     def get_execution_engine_compatibility(cls) -> Optional[str]:
@@ -363,10 +348,28 @@ class SegmentAnything2VideoBlockV1(WorkflowBlock):
         prompt_mode: PromptMode,
         prompt_interval: int,
         threshold: float,
+        output_format: VideoMaskFormat = "polygons",
     ) -> BlockResult:
+        """Track objects across input frames and format the output masks.
+
+        Args:
+            images: Video frames with identifiers and frame numbers.
+            boxes: Bounding box prompts aligned with the frames.
+            model_id: Model identifier for the SAM2 tracker.
+            prompt_mode: When to seed or refresh the visual tracks.
+            prompt_interval: Number of frames between periodic prompts.
+            threshold: Minimum prompt confidence.
+            output_format: Polygon points or full COCO RLE masks in serialized results.
+
+        Returns:
+            Instance predictions aligned with the input frames.
+
+        Raises:
+            NotImplementedError: If remote step execution is requested.
+        """
         if self._step_execution_mode is not StepExecutionMode.LOCAL:
             raise NotImplementedError(self._REMOTE_EXECUTION_NOT_SUPPORTED_MESSAGE)
-        mask_representation = _resolve_mask_representation()
+        mask_representation = _resolve_mask_representation(output_format)
         model = self._get_model(model_id=model_id)
         boxes_iter = boxes if boxes is not None else [None] * len(images)
 
@@ -454,7 +457,9 @@ class SegmentAnything2VideoBlockV1(WorkflowBlock):
                         obj_id_metadata=session.obj_id_metadata,
                         threshold=threshold,
                         mask_representation=mask_representation,
+                        output_format=output_format,
                     )
                 }
             )
+
         return results

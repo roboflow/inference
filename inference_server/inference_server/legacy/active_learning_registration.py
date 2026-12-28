@@ -51,6 +51,10 @@ class _Slot:
     busy: int = 0
 
 
+class _FailedConfiguration:
+    active = False
+
+
 class ActiveLearningRegistrar:
     """Owns the worker pool and the per-key middlewares of active learning."""
 
@@ -192,11 +196,16 @@ class ActiveLearningRegistrar:
             with slot.lock:
                 expired = self._clock() - slot.created_at >= self._max_age_s
                 if slot.middleware is None or expired:
-                    slot.middleware = self._create_middleware(
-                        api_key=job.api_key,
-                        target_dataset=job.target_dataset,
-                        model_id=job.model_id,
-                    )
+                    try:
+                        slot.middleware = self._create_middleware(
+                            api_key=job.api_key,
+                            target_dataset=job.target_dataset,
+                            model_id=job.model_id,
+                        )
+                    except Exception:
+                        slot.middleware = _FailedConfiguration()
+                        slot.created_at = self._clock()
+                        raise
                     slot.created_at = self._clock()
                 middleware = slot.middleware
         finally:
@@ -329,6 +338,25 @@ async def register_inference(
                 registrar.record_timeout()
     except Exception as error:
         logger.warning("Active learning registration failed: %s", type(error).__name__)
+
+
+def registration_possible(inference_request: Any) -> bool:
+    """Tell whether registering a request can do anything, before images load.
+
+    Args:
+        inference_request: Request entity of the inference.
+
+    Returns:
+        False when active learning is off, the request opts out or has no key,
+        or the project is known to have no configuration; True otherwise.
+    """
+    registrar = _REGISTRAR
+    if registrar is None:
+        return False
+
+    job = _job_for(inference_request, task_type="", payloads=[], responses=[])
+
+    return job is not None and not registrar.is_known_inactive(job)
 
 
 def _workflows_installed() -> bool:

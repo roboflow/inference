@@ -40,6 +40,7 @@ __all__ = [
     "prepare_image_to_registration_with_metadata",
     "register_datapoint_at_roboflow",
     "safe_register_image_at_roboflow",
+    "should_persist_prediction",
 ]
 
 logger = logging.getLogger(__name__)
@@ -112,8 +113,10 @@ def execute_datapoint_registration(
     )
     prediction = adjust_prediction_to_client_scaling_factor(
         prediction=prediction,
-        scaling_factor=prepared_image.scaling_factor,
         prediction_type=prediction_type,
+        scale_x=prepared_image.scale_x,
+        scale_y=prepared_image.scale_y,
+        final_size_wh=prepared_image.final_size_wh,
     )
     matching_strategies_limits = OrderedDict(
         (strategy_name, configuration.strategies_limits[strategy_name])
@@ -194,6 +197,13 @@ def register_datapoint_at_roboflow(
         tags=tags,
         inference_id=inference_id,
         platform_client=platform_client,
+        annotation_follows=should_persist_prediction(
+            prediction=prediction,
+            persist_predictions=configuration.persist_predictions,
+        )
+        and prediction_has_supported_annotation_format(
+            prediction=prediction, prediction_type=prediction_type
+        ),
     )
     if is_prediction_registration_forbidden(
         prediction=prediction,
@@ -260,6 +270,7 @@ def safe_register_image_at_roboflow(
     tags: List[str],
     inference_id: Optional[str],
     platform_client: "ServerRoboflowPlatformClient",
+    annotation_follows: bool = False,
 ) -> Optional[str]:
     """Upload an image, returning the strategy credit when nothing was added.
 
@@ -274,13 +285,15 @@ def safe_register_image_at_roboflow(
         tags: Tags the image carries.
         inference_id: Identifier of the inference, sent with the image.
         platform_client: Roboflow platform client of the server.
+        annotation_follows: Whether the caller annotates the image next.
 
     Returns:
         The Roboflow image identifier, None when the image is a duplicate.
 
     Raises:
         RoboflowAPIRequestError: If the platform cannot be reached or rejects
-            the upload.
+            the upload, or cannot tell whether a retried upload added the image
+            the annotation is for.
     """
     credit_to_be_returned = False
     try:
@@ -292,6 +305,7 @@ def safe_register_image_at_roboflow(
             batch_name=batch_name,
             tags=tags,
             inference_id=inference_id,
+            annotation_follows=annotation_follows,
         )
         image_duplicated = registration_response.get("duplicate", False)
         if image_duplicated:
@@ -330,9 +344,27 @@ def is_prediction_registration_forbidden(
         True when the image was not added, predictions are not kept, the
         prediction is a stub, or it is empty.
     """
-    return (
-        roboflow_image_id is None
-        or persist_predictions is False
+    return roboflow_image_id is None or not should_persist_prediction(
+        prediction=prediction, persist_predictions=persist_predictions
+    )
+
+
+def should_persist_prediction(
+    prediction: Prediction,
+    persist_predictions: bool,
+) -> bool:
+    """Tell whether a prediction is kept as an annotation of its image.
+
+    Args:
+        prediction: Prediction in the response format of the server.
+        persist_predictions: Whether the configuration keeps predictions.
+
+    Returns:
+        False when predictions are not kept, the prediction is a stub, or it
+        is empty; True otherwise.
+    """
+    return not (
+        persist_predictions is False
         or prediction.get("is_stub", False) is True
         or (len(prediction.get("predictions", [])) == 0 and "top" not in prediction)
     )

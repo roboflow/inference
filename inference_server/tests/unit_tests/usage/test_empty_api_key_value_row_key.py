@@ -17,7 +17,7 @@ from tests.unit_tests.legacy.conftest import FakeGateway
 FORM_CONTENT_TYPE = {"Content-Type": "application/x-www-form-urlencoded"}
 HEADER = {"Authorization": "Bearer header-key"}
 KNOWN_KEYS = ("body-key", "header-key", "env-key", "query-key", "other-key")
-INTERACTIVE_SAM3_MODEL_ID = "sam3/sam3_interactive"
+SAM3_MODEL_ID = "sam3/sam3_final"
 PASSTHROUGH_WF = {
     "version": "1.0",
     "inputs": [{"type": "WorkflowParameter", "name": "x"}],
@@ -361,11 +361,9 @@ def test_local_sam3_empty_query_key_loads_with_server_key_bills_the_body_key(
     monkeypatch.setattr(configuration, "SAM3_EXEC_MODE", "local")
     gateway = FakeGateway(
         predictions={
-            (INTERACTIVE_SAM3_MODEL_ID, "embed_images"): [
-                SimpleNamespace(image_hash="server-hash")
-            ]
+            (SAM3_MODEL_ID, "embed_images"): [SimpleNamespace(image_hash="server-hash")]
         },
-        model_info={INTERACTIVE_SAM3_MODEL_ID: {"actions": {"embed_images": {}}}},
+        model_info={SAM3_MODEL_ID: {"actions": {"embed_images": {}}}},
     )
 
     response = client(gateway).post(

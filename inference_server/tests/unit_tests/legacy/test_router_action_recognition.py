@@ -10,7 +10,7 @@ from inference_models.models.base.action_recognition import (
     ActionRecognitionPrediction as ModelPrediction,
 )
 from inference_server import configuration
-from inference_server.legacy import action_recognition, video
+from inference_server.legacy import action_recognition, router, video
 from tests.unit_tests.legacy.conftest import FakeGateway
 from tests.unit_tests.legacy.test_action_recognition import (
     IMAGE_ERROR_PREFIX,
@@ -98,6 +98,7 @@ def test_route_classifies_each_window_in_order(legacy_client, fake_stat, clip):
         "source_fps",
         "frame_count",
         "windows_classified",
+        "span_semantics",
         "inference_id",
         "time",
         "resolved_model",
@@ -116,6 +117,74 @@ def test_route_classifies_each_window_in_order(legacy_client, fake_stat, clip):
         assert len(params["frames"]) == len(indices)
         assert params["fps"] == SAMPLING["sample_fps"]
         assert params["class_names"] == ["wave", "jump"]
+
+
+def test_route_returns_candidates_when_asked(legacy_client, fake_stat, clip):
+    gateway = _gateway(
+        fake_stat, model_class_name="VJepaActionRecognition", supports_confidence=True
+    )
+
+    def scored(image, params):
+        threshold = params.get("confidence", 0.5)
+        return [
+            ModelPrediction(0, 1, name, confidence=score)
+            for name, score in [("wave", 0.72), ("jump", 0.30)]
+            if score >= threshold
+        ]
+
+    gateway.predictions[(MODEL_ID, "infer")] = scored
+    response = legacy_client(gateway).post(
+        "/infer/action_recognition",
+        json=_request(clip, confidence=0.5, include_candidates=True),
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["span_semantics"] == "class_union"
+    assert {span["class"] for span in body["timeline"]} == {"wave"}
+    assert {span["class"] for span in body["candidates"]} == {"wave", "jump"}
+
+
+def test_route_counts_the_stamped_fields_against_the_response_byte_limit(
+    legacy_client, fake_stat, clip, monkeypatch
+):
+    monkeypatch.setattr(
+        action_recognition, "MAX_ACTION_RECOGNITION_RESPONSE_BYTES", 4096
+    )
+    client = legacy_client(_gateway(fake_stat))
+
+    fitting = client.post("/infer/action_recognition", json=_request(clip, id="r"))
+    too_large = client.post(
+        "/infer/action_recognition", json=_request(clip, id="r" * 8192)
+    )
+
+    assert fitting.status_code == 200, fitting.text
+    assert too_large.status_code == 413
+    assert "MAX_ACTION_RECOGNITION_RESPONSE_BYTES" in too_large.text
+
+
+def test_route_renders_the_response_off_the_event_loop(
+    legacy_client, fake_stat, clip, monkeypatch
+):
+    real_render = router.orjson_response
+    on_loop = []
+
+    def render(*args, **kwargs):
+        try:
+            asyncio.get_running_loop()
+            on_loop.append(True)
+        except RuntimeError:
+            on_loop.append(False)
+        return real_render(*args, **kwargs)
+
+    monkeypatch.setattr(router, "orjson_response", render)
+
+    response = legacy_client(_gateway(fake_stat)).post(
+        "/infer/action_recognition", json=_request(clip)
+    )
+
+    assert response.status_code == 200, response.text
+    assert on_loop == [False]
 
 
 def test_route_stamps_the_request_id(legacy_client, fake_stat, clip):
@@ -197,7 +266,9 @@ def test_route_sends_no_class_filter_as_none(legacy_client, fake_stat, clip):
 def test_route_skips_a_short_trailing_window(
     legacy_client, fake_stat, clip, monkeypatch
 ):
-    monkeypatch.setattr(action_recognition, "probe_video", lambda path: (10.0, 35))
+    monkeypatch.setattr(
+        action_recognition, "probe_video", lambda path, check_cancelled=None: (10.0, 35)
+    )
     gateway = _gateway(fake_stat)
 
     response = legacy_client(gateway).post(
@@ -333,6 +404,27 @@ def test_catch_all_dispatches_action_recognition_with_class_filter(
     assert [call[3]["confidence"] for call in calls] == [expected] * len(
         PLANNED_WINDOWS
     )
+
+
+def test_catch_all_returns_candidates_when_asked(legacy_client, fake_stat, clip):
+    gateway = _gateway(
+        fake_stat, model_class_name="VJepaActionRecognition", supports_confidence=True
+    )
+    gateway.predictions[(MODEL_ID, "infer")] = lambda image, params: [
+        ModelPrediction(0, 1, "wave", confidence=0.72),
+        ModelPrediction(0, 1, "jump", confidence=0.30),
+    ]
+
+    response = legacy_client(gateway).post(
+        f"/{MODEL_ID}?api_key=k&confidence=50&include_candidates=true",
+        content=clip_base64(clip).encode("ascii"),
+        headers=FORM_CONTENT_TYPE,
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert {span["class"] for span in body["timeline"]} == {"wave"}
+    assert {span["class"] for span in body["candidates"]} == {"wave", "jump"}
 
 
 def test_catch_all_without_class_filter_sends_none(legacy_client, fake_stat, clip):

@@ -39,6 +39,7 @@ LEGACY_GENERIC_MODEL_KEYS = [
     "moondream2",
     "perception_encoder",
     "dinov2/small",
+    "dinov3/vits16",
     "siglip2/base-patch16-224",
     "qwen3_5-0.8b",
     "qwen3_5-2b",
@@ -87,6 +88,7 @@ STATIC_TYPING_BY_MODEL_ID = {
     "moondream2/moondream2_2b_jul24": VLM,
     "perception_encoder/PE-Core-L14-336": EMBEDDING,
     "dinov2/small": EMBEDDING,
+    "dinov3/vits16": EMBEDDING,
     "siglip2/base-patch16-224": EMBEDDING,
     "qwen3_5-0.8b": VLM,
     "qwen3_5-2b": VLM,
@@ -213,7 +215,9 @@ def test_lmm_route_serves_core_vlm_unknown_to_the_platform(legacy_client, model_
     assert [call[1:3] for call in _infer_calls(gateway)] == [(model_id, "prompt")]
 
 
-@pytest.mark.parametrize("model_id", ["dinov2/small", "siglip2/base-patch16-224"])
+@pytest.mark.parametrize(
+    "model_id", ["dinov2/small", "dinov3/vits16", "siglip2/base-patch16-224"]
+)
 def test_embeddings_route_serves_pretrained_model_unknown_to_the_platform(
     legacy_client, model_id
 ):

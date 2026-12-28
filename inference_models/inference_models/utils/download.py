@@ -163,6 +163,7 @@ def download_files_to_directory(
     on_file_created: Optional[Callable[[str], None]] = None,
     on_file_renamed: Optional[Callable[[str, str], None]] = None,
     content_addressed_artifact_cache: Optional[ContentAddressedArtifactCache] = None,
+    on_file_verified: Optional[Callable[[str], None]] = None,
 ) -> Dict[str, str]:
     """Download multiple files to a directory with parallel downloads and hash verification.
 
@@ -213,6 +214,10 @@ def download_files_to_directory(
 
         content_addressed_artifact_cache: Optional cache used for files with
             declared hashes. Defaults to a no-op cache.
+
+        on_file_verified: Optional callback called with the final path of each file
+            that this call downloaded and checked against its declared MD5 hash.
+            Not called for files that already existed or came from the blob cache.
 
     Returns:
         Dictionary mapping file handles to their absolute paths in the target directory.
@@ -328,6 +333,7 @@ def download_files_to_directory(
                     on_file_created=on_file_created,
                     on_file_renamed=on_file_renamed,
                     content_addressed_artifact_cache=content_addressed_artifact_cache,
+                    on_file_verified=on_file_verified,
                 )
                 futures.append(future)
                 file_handles[future] = file_handle
@@ -395,6 +401,7 @@ def safe_download_file(
     on_file_created: Optional[Callable[[str], None]] = None,
     on_file_renamed: Optional[Callable[[str, str], None]] = None,
     content_addressed_artifact_cache: Optional[ContentAddressedArtifactCache] = None,
+    on_file_verified: Optional[Callable[[str], None]] = None,
 ) -> None:
     ensure_parent_dir_exists(path=target_file_path)
     target_file_dir, target_file_name = os.path.split(target_file_path)
@@ -445,6 +452,8 @@ def safe_download_file(
                 on_file_created=on_file_created,
                 on_file_renamed=on_file_renamed,
             )
+            if verify_hash_while_download and md5_hash is not None and on_file_verified:
+                on_file_verified(target_file_path)
             if verify_hash_while_download:
                 try:
                     artifact_cache.schedule_store(
