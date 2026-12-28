@@ -396,10 +396,30 @@ def get_roboflow_workspace(api_key: str) -> WorkspaceID:
         params=[("api_key", api_key), ("nocache", "true")],
     )
     api_key_info = _get_from_url(url=api_url)
-    workspace_id = api_key_info.get("workspace")
+    workspace_id = _workspace_from_api_key_info(api_key_info)
     if not workspace_id_is_valid(workspace_id):
         raise WorkspaceLoadError("Empty workspace encountered, check your API key.")
     return workspace_id
+
+
+def _workspace_from_api_key_info(api_key_info: Any) -> Any:
+    """Read the workspace from the Roboflow API answer to an API key lookup.
+
+    Args:
+        api_key_info: Decoded JSON body of the answer.
+
+    Returns:
+        The ``workspace`` value, or None when the body has none.
+
+    Raises:
+        MalformedRoboflowAPIResponseError: The body is not a JSON object.
+    """
+    if not isinstance(api_key_info, dict):
+        raise MalformedRoboflowAPIResponseError(
+            "Roboflow API answered the API key lookup with something other "
+            "than a JSON object."
+        )
+    return api_key_info.get("workspace")
 
 
 @wrap_roboflow_api_errors_async()
@@ -440,8 +460,15 @@ async def get_roboflow_workspace_async(api_key: str) -> WorkspaceID:
                             message=str(error), inner_error=error
                         ) from error
                     raise error
-                response_payload = await response.json()
-                workspace_id = response_payload.get("workspace")
+                try:
+                    response_payload = await response.json()
+                except UnicodeDecodeError:
+                    # A body that is not valid text is a malformed answer,
+                    # like a body that is not valid JSON.
+                    raise MalformedRoboflowAPIResponseError(
+                        "Could not decode JSON response from Roboflow API."
+                    ) from None
+                workspace_id = _workspace_from_api_key_info(response_payload)
                 if not workspace_id_is_valid(workspace_id):
                     raise WorkspaceLoadError(
                         "Empty workspace encountered, check your API key."

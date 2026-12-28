@@ -77,7 +77,7 @@ class AuthBackendUnavailable(Exception):
     A transport failure is not a key rejection: never cached, never surfaced
     as 403 'Invalid API key'. ``status_code`` tells the cause the way the
     legacy server reports it: 502 for an answer that cannot be used (5xx,
-    429, a redirect, a body that is not JSON), 503 when the API cannot be
+    408, 429, a redirect, a body that is not a JSON object), 503 when the API cannot be
     reached, 504 on a timeout. Callers that do not need the cause answer 503.
     """
 

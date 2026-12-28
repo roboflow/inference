@@ -102,7 +102,8 @@ class TestAuthBackendFailureStatus:
     """The status of each failure matches what the legacy server answers."""
 
     @pytest.mark.parametrize(
-        "status,expected", [(500, 502), (503, 502), (429, 502), (307, 502)]
+        "status,expected",
+        [(500, 502), (503, 502), (408, 502), (429, 502), (307, 502)],
     )
     def test_unusable_answer_is_502(self, monkeypatch, status, expected):
         _fresh_auth_state(monkeypatch)
@@ -138,6 +139,39 @@ class TestAuthBackendFailureStatus:
         with pytest.raises(AuthBackendUnavailable) as raised:
             asyncio.run(validate_api_key("some-key"))
         assert raised.value.status_code == expected
+        assert auth_mod._cache == {}
+
+    @pytest.mark.parametrize("status", [408, 429])
+    def test_retryable_answer_is_not_cached_as_an_invalid_key(
+        self, monkeypatch, status
+    ):
+        _fresh_auth_state(monkeypatch)
+        session = _FakeSession(_FakeResp(status))
+        monkeypatch.setattr(auth_mod, "_get_session", lambda: session)
+
+        for _ in range(2):
+            with pytest.raises(AuthBackendUnavailable):
+                asyncio.run(validate_api_key("valid-key"))
+
+        # The second call asks the API again instead of answering 401 from cache.
+        assert session.calls == 2
+        assert auth_mod._cache == {}
+
+    @pytest.mark.parametrize("payload", [None, ["workspace"], "workspace"])
+    def test_body_that_is_not_an_object_is_502(self, monkeypatch, payload):
+        _fresh_auth_state(monkeypatch)
+
+        class _PayloadResp(_FakeResp):
+            async def json(self):
+                return payload
+
+        session = _FakeSession(_PayloadResp(200))
+        monkeypatch.setattr(auth_mod, "_get_session", lambda: session)
+
+        with pytest.raises(AuthBackendUnavailable) as raised:
+            asyncio.run(validate_api_key("some-key"))
+
+        assert raised.value.status_code == 502
         assert auth_mod._cache == {}
 
 

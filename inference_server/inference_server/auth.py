@@ -172,7 +172,9 @@ async def _validate_uncached(
     try:
         session = _get_session()
         async with session.get(url, **request_kwargs) as resp:
-            if resp.status >= 500 or resp.status == 429:
+            # 408 and 429 say the API did not answer this time, not that the
+            # key is bad: never cache them as an invalid key.
+            if resp.status >= 500 or resp.status in (408, 429):
                 raise AuthBackendUnavailable(
                     f"auth backend returned status {resp.status}", status_code=502
                 )
