@@ -52,6 +52,9 @@ With rollback approval, use an authenticated registry operator in the same
 quiet window. Restore one affected row at a time. Set `REPO` to the full image
 repository in that registry, `ALIAS` to its exact alias and `OLD` and `NEW`
 to the previous and promoted digests from that row of the approved plan.
+Take `OLD` from the summary of the first apply run that changed the row. A
+preview made after an interrupted apply shows the same digest in both columns
+for rows that were already updated, so it cannot be used for rollback.
 A row whose previous digest is `missing` has nothing to restore. Undo it by
 deleting that alias in the registry.
 Use the following in Bash with Docker Buildx and `sha256sum` available.
@@ -61,6 +64,7 @@ set -euo pipefail
 : "${REPO:?}" "${ALIAS:?}" "${OLD:?}" "${NEW:?}"
 [[ "$ALIAS" == latest || "$ALIAS" == latest-ubuntu24.04 ]] || exit 1
 [[ "$OLD" =~ ^sha256:[0-9a-f]{64}$ && "$NEW" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
+[[ "$OLD" != "$NEW" ]] || exit 1
 manifest_digest() {
   docker buildx imagetools inspect --raw "$1" | sha256sum | awk '{print "sha256:" $1}'
 }

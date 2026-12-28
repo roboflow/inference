@@ -275,8 +275,11 @@ def test_rollback_guards_exit_explicitly():
     path = Path(__file__).resolve().parents[1] / "docker-tag-promotion.md"
     block = re.search(r"```bash\n(.*?)```", path.read_text(), re.S)[1]
     guards = [line for line in block.splitlines() if line.startswith("[[")]
-    assert len(guards) == 5
+    assert len(guards) == 6
     assert all(line.endswith("]] || exit 1") for line in guards)
+    # A row copied from a preview taken after a partial apply has OLD == NEW.
+    # Restoring it would rewrite the alias to itself and report success.
+    assert '[[ "$OLD" != "$NEW" ]] || exit 1' in guards
 
 
 @pytest.mark.parametrize(
