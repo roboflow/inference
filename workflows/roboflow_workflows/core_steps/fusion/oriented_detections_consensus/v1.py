@@ -30,6 +30,7 @@ from roboflow_workflows.core_steps.fusion.detections_consensus.v1 import (
 from roboflow_workflows.errors import RuntimeInputError
 from roboflow_workflows.execution_engine.constants import (
     PERSPECTIVE_TRANSFORM_KEY,
+    ROOT_PARENT_COORDINATES_KEY,
     ROOT_PARENT_DIMENSIONS_KEY,
 )
 from roboflow_workflows.execution_engine.entities.base import Batch, OutputDefinition
@@ -369,12 +370,25 @@ def _prepare_sources(
     primary = next((source for source in sources if len(source)), sources[0])
     carrier = primary[:0]
     frame = {}
+    projected_root = {}
     implicit_ids = set()
     # Reconcile known source sizes before a legacy crop can supply its local
     # size as a fallback. Preserve the original order for voting.
     for source in sorted(sources, key=_has_source_size, reverse=True):
         if len(source):
             source.data["class_name"] = np.asarray(source["class_name"])
+            if source.confidence is None or not np.all(
+                (source.confidence >= 0) & (source.confidence <= 1)
+            ):
+                raise ValueError("Native OBB confidence must be finite and in [0,1]")
+            if any(
+                not isinstance(key, str) or not key for key in source["detection_id"]
+            ):
+                raise ValueError("Native OBB detection identity is required")
+            if not set(source["class_name"]).issubset(
+                source.metadata.get("class_heading") or {}
+            ):
+                raise ValueError("Native OBB heading must match frozen class semantics")
         serialise_native_obb(source)
         if source is not primary:
             carrier.metadata = _combined_native_header(
@@ -383,6 +397,14 @@ def _prepare_sources(
                 class_heading=merge_native_semantics(carrier, source),
             )
         defaults = source.metadata.get(INPUT_FRAME_DEFAULTS, {})
+        local_canvas = (
+            PERSPECTIVE_TRANSFORM_KEY in source.metadata
+            and np.array_equal(source.metadata.get(ROOT_PARENT_COORDINATES_KEY), [0, 0])
+            and np.array_equal(
+                source.metadata.get(ROOT_PARENT_DIMENSIONS_KEY),
+                source.metadata["image_dimensions"],
+            )
+        )
         for key in _NATIVE_FRAME_KEYS:
             if key not in source.metadata:
                 continue
@@ -392,11 +414,20 @@ def _prepare_sources(
                 implicit_ids.add(key)
                 continue
 
-            if not np.array_equal(frame.setdefault(key, value), value):
+            # Perspective Correction resets the root columns to the local
+            # canvas. merge_native_semantics already compared the mappings.
+            # Prefer the crop origin for parent-coordinate exports in either order.
+            target = frame
+            if local_canvas and key in (
+                ROOT_PARENT_COORDINATES_KEY,
+                ROOT_PARENT_DIMENSIONS_KEY,
+            ):
+                target = projected_root
+            if not np.array_equal(target.setdefault(key, value), value):
                 raise ValueError(
                     "Oriented consensus inputs must share the same image frame"
                 )
-    header = {**carrier.metadata, **frame}
+    header = {**carrier.metadata, **projected_root, **frame}
     # Root projection needs an ID column even when no source knows the ID.
     # An empty internal ID keeps the column without exporting an input name
     # as a real photo ID on JSON replay. Explicit IDs always win.

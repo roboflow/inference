@@ -553,3 +553,52 @@ def test_python_list_class_names_support_class_aware_voting():
         source.data["class_name"] = ["object"]
 
     assert run_consensus(*sources)["present"]
+
+
+@pytest.mark.parametrize("crop_first", [True, False])
+def test_identity_correction_keeps_crop_and_original_coordinates(crop_first):
+    crop = native((0, 0.9, "crop-box"), parent="crop")
+    origin = {"offset_x": 16, "offset_y": 32, "width": 256, "height": 256}
+    crop["predictions"][0].update(parent_origin=origin, root_parent_origin=origin)
+    raw = native_obb_from_inference(crop)
+    raw.metadata.update(
+        root_parent_dimensions=[256, 256], root_parent_coordinates=[16, 32]
+    )
+    corrected = correct_detections(raw, np.eye(3), 128, 128)
+    # A prior Consensus can carry both the crop offset and its explicit mapping.
+    raw.metadata.update(
+        perspective_transform=corrected.metadata["perspective_transform"],
+        original_image=corrected.metadata["original_image"],
+    )
+    inputs = (crop, corrected) if crop_first else (corrected, crop)
+
+    own = run_consensus(*inputs)["prediction"]
+    parent = run_consensus(*inputs, coordinates="parent")["prediction"]
+
+    assert own["image"] == crop["image"]
+    assert own["predictions"][0]["obb"][:2] == pytest.approx([64.25, 64.5])
+    assert parent["image"] == own["original_image"] == {"width": 256, "height": 256}
+    assert parent["predictions"][0]["obb"][:2] == pytest.approx([80.25, 96.5])
+    saved = json.loads(json.dumps(serialise_native_obb(corrected)))
+    assert run_consensus(crop, saved)["prediction"] == own
+    assert run_consensus(raw, corrected)["prediction"] == own
+
+
+@pytest.mark.parametrize(
+    "field, value, message",
+    [
+        ("confidence", np.nan, "confidence"),
+        ("confidence", 1.1, "confidence"),
+        ("detection_id", "", "detection identity"),
+        ("class_name", "other", "frozen class"),
+    ],
+)
+def test_invalid_in_memory_votes_fail_before_matching(field, value, message):
+    source = native_obb_from_inference(native((0, 0.9, "first")))
+    if field == "confidence":
+        source.confidence[0] = value
+    else:
+        source.data[field][0] = value
+
+    with pytest.raises(RuntimeInputError, match=message):
+        run_consensus(source, native((0, 0.9, "second")), confidence=1.0)
