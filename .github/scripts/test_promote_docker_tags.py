@@ -26,6 +26,23 @@ def _provenance(revision="b" * 40):
     }
 
 
+def _checkout_provenance(revision="b" * 40):
+    """Match CPU images built from a local checkout, whose source has no URI."""
+    return {
+        "SLSA": {
+            "invocation": {"configSource": {"entryPoint": "Dockerfile.onnx.cpu"}},
+            "metadata": {
+                "https://mobyproject.org/buildkit@v1#metadata": {
+                    "vcs": {
+                        "source": "https://github.com/roboflow/inference",
+                        "revision": revision,
+                    }
+                }
+            },
+        }
+    }
+
+
 @pytest.fixture
 def registry(monkeypatch):
     monkeypatch.setenv("GITHUB_SHA", "a" * 40)
@@ -56,7 +73,10 @@ def registry(monkeypatch):
             )
             if "server-cpu" in repo:
                 return json.dumps(
-                    {"linux/amd64": _provenance(), "linux/arm64": _provenance()}
+                    {
+                        "linux/amd64": _checkout_provenance(),
+                        "linux/arm64": _checkout_provenance(),
+                    }
                 )
 
             return json.dumps(_provenance())
@@ -133,6 +153,22 @@ def test_preview_apply_and_idempotent_resume(registry):
     assert sum(name.endswith(":latest-ubuntu24.04") for name in writes) == 2
     run("apply", run())
     assert len(writes) == 17
+
+
+def test_preview_reports_previous_and_target_digests_and_plan(registry):
+    state, _ = registry
+    summary = io.StringIO()
+    digest = run(summary=summary)
+    report = summary.getvalue().splitlines()
+    assert "| Registry | Image | Previous digest | Target digest |" in report
+    for registry_name, prefix in (("Docker Hub", ""), ("Mirror", MIRROR)):
+        previous, target = (
+            "sha256:" + hashlib.sha256(state[f"{prefix}{CPU}:{tag}"]).hexdigest()
+            for tag in ("latest", "1.12.0")
+        )
+        assert previous != target
+        assert f"| {registry_name} | cpu:latest | `{previous}` | `{target}` |" in report
+    assert f"Plan SHA-256 `{digest}` for run #12" in report
 
 
 @pytest.mark.parametrize("version", ["1.12.0-rc1", "1.11.0", "latest", "1.12.0\n"])
@@ -213,6 +249,8 @@ def test_manual_only_on_main_and_preview_by_default():
         == "github.repository != 'roboflow/inference' || github.ref != 'refs/heads/main'"
     )
     assert reject["permissions"] == {}
+    assert reject["steps"][-1]["run"].splitlines()[-1] == "exit 1"
+    assert job["steps"][-1]["run"] == "python3 .github/scripts/promote_docker_tags.py"
     assert inputs["selection"]["default"] == "all"
     assert set(inputs["selection"]["options"]) == {
         "all",
@@ -230,6 +268,15 @@ def test_manual_only_on_main_and_preview_by_default():
     env = job["steps"][-1]["env"]
     for field in inputs:
         assert env[field.upper()] == "${{ inputs." + field + " }}"
+
+
+def test_rollback_guards_exit_explicitly():
+    """Bash 3.2 on macOS ignores a failed [[ ]] under set -e."""
+    path = Path(__file__).resolve().parents[1] / "docker-tag-promotion.md"
+    block = re.search(r"```bash\n(.*?)```", path.read_text(), re.S)[1]
+    guards = [line for line in block.splitlines() if line.startswith("[[")]
+    assert len(guards) == 5
+    assert all(line.endswith("]] || exit 1") for line in guards)
 
 
 @pytest.mark.parametrize(

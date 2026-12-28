@@ -2,7 +2,8 @@
 
 Use **Actions → Promote stable Docker tags** on `main` when the versioned
 classic Docker images have been published and a default tag still points to
-an older release. Only a manual dispatch can change these tags.
+an older release. Stable release publishers also move these tags. This
+workflow changes them only through a manual dispatch.
 
 ## Before starting
 
@@ -53,15 +54,15 @@ Use the following in Bash with Docker Buildx and `sha256sum` available.
 ```bash
 set -euo pipefail
 : "${REPO:?}" "${ALIAS:?}" "${OLD:?}" "${NEW:?}"
-[[ "$ALIAS" == latest || "$ALIAS" == latest-ubuntu24.04 ]]
-[[ "$OLD" =~ ^sha256:[0-9a-f]{64}$ && "$NEW" =~ ^sha256:[0-9a-f]{64}$ ]]
+[[ "$ALIAS" == latest || "$ALIAS" == latest-ubuntu24.04 ]] || exit 1
+[[ "$OLD" =~ ^sha256:[0-9a-f]{64}$ && "$NEW" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
 manifest_digest() {
   docker buildx imagetools inspect --raw "$1" | sha256sum | awk '{print "sha256:" $1}'
 }
-[[ "$(manifest_digest "$REPO@$OLD")" == "$OLD" ]]
-[[ "$(manifest_digest "$REPO:$ALIAS")" == "$NEW" ]]
+[[ "$(manifest_digest "$REPO@$OLD")" == "$OLD" ]] || exit 1
+[[ "$(manifest_digest "$REPO:$ALIAS")" == "$NEW" ]] || exit 1
 docker buildx imagetools create --prefer-index=false --tag "$REPO:$ALIAS" "$REPO@$OLD"
-[[ "$(manifest_digest "$REPO:$ALIAS")" == "$OLD" ]]
+[[ "$(manifest_digest "$REPO:$ALIAS")" == "$OLD" ]] || exit 1
 ```
 
 Stop on drift. Verify each restored alias and mirror, record the rollback,
