@@ -19,6 +19,7 @@ from roboflow_workflows.core_steps.common.oriented import (
     _NATIVE_FRAME_KEYS,
     NATIVE_OBB,
     copy_native_source_projection,
+    image_with_prediction_projection,
 )
 from roboflow_workflows.core_steps.common.tensor_native import (
     HOST_MIRROR_KEYS,
@@ -264,6 +265,9 @@ def crop_image(
     bbox_detections = _bbox_carrier(predictions)
     if bbox_detections is None or len(bbox_detections) == 0:
         return []
+    image = image_with_prediction_projection(
+        image, bbox_detections.image_metadata or {}
+    )
     bboxes_metadata = bbox_detections.bboxes_metadata
     if bboxes_metadata is None or any(
         detection_id_key not in (entry or {}) for entry in bboxes_metadata

@@ -4,6 +4,9 @@ import cv2 as cv
 import numpy as np
 import supervision as sv
 from pydantic import ConfigDict
+from roboflow_workflows.core_steps.common.oriented import (
+    image_with_prediction_projection,
+)
 from roboflow_workflows.core_steps.transformations.perspective_correction._mask_geometry import (
     _warp_instance_mask,
 )
@@ -19,6 +22,7 @@ from roboflow_workflows.core_steps.transformations.perspective_correction.v1 imp
     PerspectiveCorrectionManifest as V1Manifest,
 )
 from roboflow_workflows.core_steps.transformations.perspective_correction.v1 import (
+    _share_warped_frame,
     _warp_image,
 )
 from roboflow_workflows.core_steps.transformations.perspective_correction.v1 import (
@@ -50,6 +54,8 @@ def correct_detections(
     perspective_transformer: np.array,
     transformed_rect_width: float,
     transformed_rect_height: float,
+    *,
+    image: Optional[WorkflowImageData] = None,
 ) -> sv.Detections:
     """Transform each detection into the destination coordinate space.
 
@@ -58,6 +64,7 @@ def correct_detections(
         perspective_transformer (np.ndarray): Homography from source to destination.
         transformed_rect_width (float): Width of the destination canvas.
         transformed_rect_height (float): Height of the destination canvas.
+        image: Source image for oriented predictions supplied in local pixels.
 
     Returns:
         sv.Detections: Transformed detections in their original row order.
@@ -68,6 +75,7 @@ def correct_detections(
             perspective_transformer,
             transformed_rect_width,
             transformed_rect_height,
+            image=image,
         )
 
     resolution_wh = (
@@ -238,8 +246,9 @@ class PerspectiveCorrectionBlockV2(PerspectiveCorrectionBlockV1):
             )
             result_image = image
             if warp_image:
+                header = detections.metadata if detections is not None else None
                 result_image = _warp_image(
-                    image,
+                    image_with_prediction_projection(image, header or {}),
                     transform=perspective_transformer,
                     width=int(round(width)) + int(round(extended_width)),
                     height=int(round(height)) + int(round(extended_height)),
@@ -260,10 +269,14 @@ class PerspectiveCorrectionBlockV2(PerspectiveCorrectionBlockV1):
 
             corrected_detections = correct_detections(
                 detections=detections,
+                image=image,
                 perspective_transformer=perspective_transformer,
                 transformed_rect_width=width + int(round(extended_width)),
                 transformed_rect_height=height + int(round(extended_height)),
             )
+
+            if warp_image:
+                _share_warped_frame(result_image, corrected_detections.metadata)
 
             result.append(
                 {

@@ -8,6 +8,7 @@ are never silently refitted into native rectangle annotations.
 import math
 from copy import deepcopy
 from dataclasses import replace
+from uuid import uuid4
 
 import cv2
 import numpy as np
@@ -16,6 +17,7 @@ from roboflow_workflows.errors import RuntimeInputError
 from roboflow_workflows.execution_engine.constants import (
     PERSPECTIVE_TRANSFORM_KEY,
     ROOT_PARENT_COORDINATES_KEY,
+    ROOT_PARENT_DIMENSIONS_KEY,
 )
 from roboflow_workflows.execution_engine.entities.base import (
     WorkflowImageData,
@@ -200,21 +202,35 @@ def native_obb_from_inference(response):
     perspective = response.get(PERSPECTIVE_TRANSFORM_KEY)
     if PERSPECTIVE_TRANSFORM_KEY in response and perspective is None:
         result.metadata[PERSPECTIVE_TRANSFORM_KEY] = None
+        result.metadata[UNPROJECTABLE_FRAME_ID_KEY] = str(uuid4())
     elif perspective is not None:
         coefficients = np.asarray(perspective, dtype=np.float64)
         if coefficients.shape != (9,) or not np.isfinite(coefficients).all():
-            raise ValueError(
-                "Native OBB perspective transform requires nine finite values"
-            )
+            raise ValueError("perspective_transform must contain nine finite numbers.")
 
-        transform = coefficients.reshape(3, 3)
-        # A one-pixel perspective output can be singular and still carry zero boxes.
-        if rows and np.linalg.slogdet(transform)[0] == 0:
-            raise ValueError("Native OBB perspective transform must be invertible")
-
-        result.metadata[PERSPECTIVE_TRANSFORM_KEY] = compose_perspective_transform(
-            transform, previous=None
+        transform = compose_perspective_transform(
+            coefficients.reshape(3, 3), previous=None
         )
+        # Normalization can underflow a coefficient. Check the matrix we return.
+        # A one-pixel perspective output can be singular and still carry zero boxes.
+        if rows and any(
+            np.linalg.slogdet(np.asarray(matrix).reshape(3, 3))[0] not in (-1, 1)
+            for matrix in (coefficients, transform)
+        ):
+            raise ValueError("perspective_transform must be invertible.")
+        result.metadata[PERSPECTIVE_TRANSFORM_KEY] = transform
+        original = response.get("original_image")
+        if original is not None:
+            if not isinstance(original, dict) or any(
+                type(original.get(key)) is not int or original[key] <= 0
+                for key in ("width", "height")
+            ):
+                raise ValueError(
+                    "original_image.width and original_image.height must be positive integers."
+                )
+            result.metadata["original_image"] = {
+                key: original[key] for key in ("width", "height")
+            }
 
     result = _native_obb_to_sv(result)
     return result
@@ -227,7 +243,8 @@ def serialise_native_obb(detections):
         detections: Native supervision transport after transformations/selection.
 
     Returns:
-        Native response; nonrectangular warps explicitly emit quadrilaterals.
+        Native response with the source mapping for crop-local coordinates.
+        Nonrectangular warps explicitly emit quadrilaterals.
 
     Raises:
         ValueError: If front metadata or geometry has been dropped.
@@ -273,11 +290,23 @@ def serialise_native_obb(detections):
         "task_type": "oriented-object-detection",
         "class_heading": class_heading,
     }
+    if "original_image" in detections.metadata:
+        result["original_image"] = dict(detections.metadata["original_image"])
     if PERSPECTIVE_TRANSFORM_KEY in detections.metadata:
         perspective = detections.metadata[PERSPECTIVE_TRANSFORM_KEY]
         result[PERSPECTIVE_TRANSFORM_KEY] = (
             None if perspective is None else list(perspective)
         )
+    elif ROOT_PARENT_DIMENSIONS_KEY in detections.metadata:
+        # A crop at (0, 0) still needs its source size when replayed from JSON.
+        original = _original_image(detections.metadata)
+        if original != result["image"] or any(
+            detections.metadata.get(ROOT_PARENT_COORDINATES_KEY, ())
+        ):
+            result["original_image"] = original
+            result[PERSPECTIVE_TRANSFORM_KEY] = list(
+                _source_projection(detections.metadata)
+            )
 
     return result
 
@@ -439,8 +468,10 @@ def _move_native_obb_perspective_transform_to_root(
     metadata: dict, *, shift_x: float, shift_y: float, root_scale: float = 1.0
 ) -> None:
     """Apply the geometry's inverse scale and root offset to its perspective transform."""
-    if shift_x or shift_y or root_scale != 1.0:
-        metadata.pop(UNPROJECTABLE_FRAME_ID_KEY, None)
+    if UNPROJECTABLE_FRAME_ID_KEY in metadata and (
+        shift_x or shift_y or root_scale != 1.0
+    ):
+        metadata[UNPROJECTABLE_FRAME_ID_KEY] = str(uuid4())
     previous = metadata.get(PERSPECTIVE_TRANSFORM_KEY)
     if not metadata.get(NATIVE_OBB) or previous is None:
         return
@@ -462,6 +493,11 @@ def copy_native_source_projection(metadata: dict, image: WorkflowImageData) -> N
         image: Image in which the native predictions were computed.
     """
     projection = image.perspective_transform
+    if projection is not None and image.projection_root_dimensions is not None:
+        height, width = image.projection_root_dimensions
+        metadata["original_image"] = {"width": width, "height": height}
+    else:
+        metadata.pop("original_image", None)
     metadata.pop(UNPROJECTABLE_FRAME_ID_KEY, None)
     if image.unprojectable_frame_id is not None:
         metadata[UNPROJECTABLE_FRAME_ID_KEY] = image.unprojectable_frame_id
@@ -471,29 +507,143 @@ def copy_native_source_projection(metadata: dict, image: WorkflowImageData) -> N
         metadata.pop(PERSPECTIVE_TRANSFORM_KEY, None)
 
 
-def compose_native_source_projection(
-    metadata: dict, transform: np.ndarray
-) -> tuple[float, ...] | None:
-    """Compose a transform while preserving an unavailable source mapping.
+def image_with_prediction_projection(
+    image: WorkflowImageData, metadata: dict
+) -> WorkflowImageData:
+    """Restore the source mapping when a Workflow receives pixels and predictions separately.
 
     Args:
-        metadata: Native prediction header before changing frames.
-        transform: Projective matrix from the current frame to the new one.
+        image: Processed pixels supplied to the transformation block.
+        metadata: Prediction header in the same pixel coordinates.
 
     Returns:
-        Composed coefficients, or None for an explicitly unavailable mapping.
+        An image carrying the uploaded mapping, or the original image if it
+        already owns the mapping or no mapping was supplied.
     """
-    previous = metadata.get(PERSPECTIVE_TRANSFORM_KEY)
-    if previous is None and PERSPECTIVE_TRANSFORM_KEY in metadata:
-        return None
+    if (
+        not metadata.get(NATIVE_OBB)
+        or PERSPECTIVE_TRANSFORM_KEY not in metadata
+        or image.perspective_transform is not None
+        or image.source_projection_unavailable
+    ):
+        return image
+    projection = metadata[PERSPECTIVE_TRANSFORM_KEY]
+    original = metadata.get("original_image")
+    if projection is not None and original is not None:
+        # Replaying a live crop's own translation must not start a new pixel
+        # grid. A subsequent Dynamic Crop still belongs to the full image.
+        root = image.workflow_root_ancestor_metadata.origin_coordinates
+        size = (root.origin_height, root.origin_width)
+        if (
+            size != image.get_height_and_width()
+            and size == (original["height"], original["width"])
+            and projection == image.compose_source_transform(np.eye(3))
+        ):
+            return image
 
-    if previous is None and ROOT_PARENT_COORDINATES_KEY in metadata:
-        # Crops encode their source offset in the lineage when no homography is needed.
-        x, y = metadata[ROOT_PARENT_COORDINATES_KEY]
-        previous = (1.0, 0.0, -x, 0.0, 1.0, -y, 0.0, 0.0, 1.0)
+    return WorkflowImageData.copy_and_replace(
+        image,
+        perspective_transform=projection,
+        projection_root_dimensions=(
+            (original["height"], original["width"]) if original else None
+        ),
+        source_projection_unavailable=projection is None,
+    )
 
-    projection = compose_perspective_transform(transform, previous=previous)
-    return projection
+
+def _source_projection(metadata):
+    if PERSPECTIVE_TRANSFORM_KEY in metadata:
+        return metadata[PERSPECTIVE_TRANSFORM_KEY]
+    # Before the first warp the mapping is implicit in the crop offset.
+    x, y = metadata.get(ROOT_PARENT_COORDINATES_KEY, (0, 0))
+    return compose_perspective_transform(
+        np.array([[1.0, 0.0, -x], [0.0, 1.0, -y], [0.0, 0.0, 1.0]]), previous=None
+    )
+
+
+def _original_image(source: dict):
+    if PERSPECTIVE_TRANSFORM_KEY in source:
+        return source.get("original_image")
+
+    height, width = source.get(ROOT_PARENT_DIMENSIONS_KEY, source["image_dimensions"])
+    return {"height": int(height), "width": int(width)}
+
+
+def set_native_projection(
+    metadata: dict,
+    source: dict,
+    transform: np.ndarray,
+    dimensions: list[int],
+    *,
+    image: WorkflowImageData | None = None,
+) -> None:
+    """Start a warped canvas, preserving the mapping to the original pixels.
+
+    Args:
+        metadata: Destination prediction header to update in place.
+        source: Prediction header before the warp.
+        transform: Homography from current to destination pixels.
+        dimensions: Destination height and width, in that order.
+        image: Source of the mapping for predictions supplied in local pixels.
+    """
+    if (
+        image is not None
+        and PERSPECTIVE_TRANSFORM_KEY not in source
+        and ROOT_PARENT_COORDINATES_KEY not in source
+    ):
+        # An uploaded prediction can describe only the pixels of the supplied image.
+        source = dict(source)
+        copy_native_source_projection(source, image)
+        if PERSPECTIVE_TRANSFORM_KEY not in source:
+            root = image.workflow_root_ancestor_metadata.origin_coordinates
+            source[ROOT_PARENT_COORDINATES_KEY] = [root.left_top_x, root.left_top_y]
+            source[ROOT_PARENT_DIMENSIONS_KEY] = [root.origin_height, root.origin_width]
+
+    metadata["image_dimensions"] = dimensions
+    metadata[ROOT_PARENT_DIMENSIONS_KEY] = dimensions
+    metadata[ROOT_PARENT_COORDINATES_KEY] = [0, 0]
+    previous = _source_projection(source)
+    if previous is None:
+        metadata[PERSPECTIVE_TRANSFORM_KEY] = None
+        metadata[UNPROJECTABLE_FRAME_ID_KEY] = str(uuid4())
+        return
+    original = _original_image(source)
+    if original is not None:
+        metadata["original_image"] = original
+    metadata[PERSPECTIVE_TRANSFORM_KEY] = compose_perspective_transform(
+        transform, previous=previous
+    )
+
+
+def _combined_native_header(first: dict, second: dict, *, class_heading: dict) -> dict:
+    """Keep the first input's lineage and reconcile the shared source dimensions."""
+    header = {**first, "class_heading": class_heading}
+    left, right = _original_image(first), _original_image(second)
+    if left and right and left != right:
+        # Older crop JSON only reported local dimensions. For matching projections
+        # and canvases, use the known source rather than treating that size as a root.
+        if first["image_dimensions"] == second["image_dimensions"]:
+            for local, known in ((first, second), (second, first)):
+                if (
+                    ROOT_PARENT_DIMENSIONS_KEY not in local
+                    and PERSPECTIVE_TRANSFORM_KEY not in local
+                ):
+                    header["original_image"] = _original_image(known)
+                    header[PERSPECTIVE_TRANSFORM_KEY] = _source_projection(known)
+                    return header
+
+        raise RuntimeInputError(
+            public_message="Both sets of oriented detections must have the same original image dimensions.",
+            context="workflow_execution | native_obb",
+        )
+
+    # A crop can carry its offset implicitly while a replay carries the same
+    # mapping explicitly. Keep the explicit mapping for JSON in either order.
+    if PERSPECTIVE_TRANSFORM_KEY in second:
+        header.setdefault(PERSPECTIVE_TRANSFORM_KEY, second[PERSPECTIVE_TRANSFORM_KEY])
+    if header.get(PERSPECTIVE_TRANSFORM_KEY) is not None and (left or right):
+        header["original_image"] = left or right
+    return header
 
 
 def merge_native_semantics(first, second):
@@ -512,8 +662,7 @@ def merge_native_semantics(first, second):
     """
     maps = []
     native = []
-    projections = []
-    unavailable = False
+    headers = []
     local_frames = []
     for prediction in (first, second):
         metadata = (
@@ -523,9 +672,8 @@ def merge_native_semantics(first, second):
         )
         native.append(bool(metadata.get(NATIVE_OBB)))
         maps.append(metadata.get("class_heading"))
-        projections.append(metadata.get(PERSPECTIVE_TRANSFORM_KEY))
+        headers.append(metadata)
         local_frames.append(metadata.get(UNPROJECTABLE_FRAME_ID_KEY))
-        unavailable |= PERSPECTIVE_TRANSFORM_KEY in metadata and projections[-1] is None
     if not any(native):
         return None
     if not all(native) or any(not isinstance(value, dict) for value in maps):
@@ -533,29 +681,29 @@ def merge_native_semantics(first, second):
             "Native OBB combination requires frozen native semantics on both inputs"
         )
 
-    if unavailable and not (
-        all(projection is None for projection in projections)
-        and local_frames[0] is not None
-        and local_frames[0] == local_frames[1]
-    ):
-        raise RuntimeInputError(
-            public_message="Native OBB inputs must share the same image frame. Their source mapping is unavailable.",
-            context="workflow_execution | native_obb",
-        )
-
-    first_projection, second_projection = projections
-    if first_projection is not None or second_projection is not None:
-        identity = tuple(np.eye(3).ravel())
-        if not np.allclose(
-            first_projection or identity,
-            second_projection or identity,
-            rtol=1e-9,
-            atol=1e-12,
+    a, b = map(_source_projection, headers)
+    if a is None or b is None:
+        if (
+            a is not None
+            or b is not None
+            or local_frames[0] is None
+            or local_frames[0] != local_frames[1]
         ):
             raise RuntimeInputError(
-                public_message="Native OBB inputs must share the same image frame",
+                public_message="Both sets of oriented detections must use the same image coordinate system. "
+                "The original image coordinates are unavailable for one or both inputs.",
                 context="workflow_execution | native_obb",
             )
+    # A tie in the largest coefficient can make equivalent normalized
+    # homographies differ by a global sign after floating-point rounding.
+    elif not (
+        np.allclose(a, b, rtol=1e-9, atol=1e-12)
+        or np.allclose(a, np.negative(b), rtol=1e-9, atol=1e-12)
+    ):
+        raise RuntimeInputError(
+            public_message="Both sets of oriented detections must use the same image coordinate system.",
+            context="workflow_execution | native_obb",
+        )
 
     combined = dict(maps[0])
     for name, heading in maps[1].items():

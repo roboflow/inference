@@ -14,6 +14,8 @@ from roboflow_workflows.execution_engine.core import ExecutionEngine
     [
         ("ordinary", "bounding_box_visualization", False),
         ("oriented", "bounding_box_visualization", True),
+        ("oriented", "label_visualization", True),
+        ("oriented", "byte_tracker", True),
         ("oriented", "detection_offset", True),
         ("oriented", "oriented_box_visualization", False),
         ("oriented", "detections_consensus", True),
@@ -89,7 +91,14 @@ def test_native_obb_requires_a_compatible_consumer(source, consumer, blocked):
                 ],
             }
     step = {"type": f"roboflow_core/{consumer}@v1", "name": "consumer"}
-    if consumer == "detections_consensus":
+    if consumer == "byte_tracker":
+        input_name, output_name = "detections", "tracked_detections"
+        step.update(
+            type="roboflow_core/byte_tracker@v3",
+            image="$inputs.image",
+            detections=prediction_selector,
+        )
+    elif consumer == "detections_consensus":
         input_name, output_name = "predictions_batches", "predictions"
         step.update({input_name: [prediction_selector], "required_votes": 1})
     elif consumer == "detection_offset":
@@ -127,7 +136,7 @@ def test_native_obb_requires_a_compatible_consumer(source, consumer, blocked):
         if blocked:
             with pytest.raises(
                 RuntimeInputError,
-                match=f"consumer.*{input_name}.*does not support native oriented detections",
+                match=f"{input_name}.*consumer.*does not support oriented detections",
             ):
                 engine.run(runtime_parameters=inputs)
         else:
@@ -137,7 +146,10 @@ def test_native_obb_requires_a_compatible_consumer(source, consumer, blocked):
         engine.close()
 
 
-def test_dictionary_input_can_read_the_task_type_of_a_serialized_response(monkeypatch):
+@pytest.mark.parametrize(
+    "kinds", [["dictionary"], ["dictionary", "string"], ["object_detection_prediction"]]
+)
+def test_serialized_response_on_a_non_batch_workflow_parameter(monkeypatch, kinds):
     from roboflow_workflows.execution_engine.v1.dynamic_blocks import block_assembler
 
     monkeypatch.setattr(
@@ -152,7 +164,7 @@ def test_dictionary_input_can_read_the_task_type_of_a_serialized_response(monkey
                 "data": {
                     "type": "DynamicInputDefinition",
                     "selector_types": ["input_parameter"],
-                    "selector_data_kind": {"input_parameter": ["dictionary"]},
+                    "selector_data_kind": {"input_parameter": kinds},
                 }
             },
             "outputs": {
@@ -184,8 +196,14 @@ def test_dictionary_input_can_read_the_task_type_of_a_serialized_response(monkey
             "class_heading": {"plane": True},
             "predictions": [],
         }
-        assert engine.run(runtime_parameters={"response": payload}) == [
-            {"task": payload["task_type"]}
-        ]
+        if "dictionary" in kinds:
+            assert engine.run(runtime_parameters={"response": payload}) == [
+                {"task": payload["task_type"]}
+            ]
+        else:
+            with pytest.raises(
+                RuntimeInputError, match="does not support oriented detections"
+            ):
+                engine.run(runtime_parameters={"response": payload})
     finally:
         engine.close()

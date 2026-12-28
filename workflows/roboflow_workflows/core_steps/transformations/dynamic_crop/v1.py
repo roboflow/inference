@@ -5,7 +5,10 @@ import cv2
 import numpy as np
 import supervision as sv
 from pydantic import AliasChoices, ConfigDict, Field
-from roboflow_workflows.core_steps.common.oriented import NATIVE_OBB
+from roboflow_workflows.core_steps.common.oriented import (
+    NATIVE_OBB,
+    image_with_prediction_projection,
+)
 from roboflow_workflows.core_steps.common.utils import (
     attach_parents_coordinates_to_sv_detections,
 )
@@ -238,6 +241,7 @@ def crop_image(
         mask_opacity: Background-removal strength when masks are available.
         background_color: RGB color used for background removal.
         detection_id_key: Per-detection identifier used to identify each crop.
+        include_source: Return the source image and unmodified detection too.
 
     Returns:
         One result per detection, in input order. Non-intersecting or empty
@@ -256,6 +260,7 @@ def crop_image(
             f"in data dictionary."
         )
 
+    image = image_with_prediction_projection(image, detections.metadata)
     source_image = image.numpy_image
     image_height, image_width = source_image.shape[:2]
     crops = []
@@ -305,6 +310,7 @@ def crop_image(
         translated_detection = replace(
             selected_detection,
             data=selected_detection.data.copy(),
+            metadata=selected_detection.metadata.copy(),
             xyxy=sv.move_boxes(xyxy=selected_detection.xyxy, offset=(-x_min, -y_min)),
             mask=selected_mask,
         )

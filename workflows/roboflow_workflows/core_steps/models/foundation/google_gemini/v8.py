@@ -1173,6 +1173,7 @@ def execute_gemini_requests(
     return run_in_parallel(
         tasks=tasks,
         max_workers=max_workers,
+        stop_on_first_failure=True,
     )
 
 

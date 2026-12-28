@@ -59,9 +59,16 @@ class BlockManifest(WorkflowBlockManifest):
             "name": "Oriented Object Detection Model",
             "version": "v1",
             "block_type": "model",
-            "short_description": "Predict native rectangles and class-specific fronts.",
+            "short_description": "Detect objects with rotated bounding boxes and "
+            "predict which way they face when heading is enabled.",
             "license": "Apache-2.0",
-            "search_keywords": ["obb", "rfdetr", "rotated bounding boxes"],
+            "search_keywords": [
+                "obb",
+                "rfdetr",
+                "rf-detr",
+                "rotated bounding boxes",
+                "oriented bounding boxes",
+            ],
             "ui_manifest": {
                 "section": "model",
                 "icon": "far fa-chart-network",
@@ -225,9 +232,15 @@ class NativeOBBVisualizationManifest(WorkflowBlockManifest):
             "name": "Oriented Box Visualization",
             "version": "v1",
             "block_type": "visualization",
-            "short_description": "Draw oriented footprints and class-specific front edges.",
+            "short_description": "Draw rotated bounding boxes and highlight the "
+            "front edge when available.",
             "license": "Apache-2.0",
-            "search_keywords": ["obb", "annotator", "rotated bounding boxes"],
+            "search_keywords": [
+                "obb",
+                "annotator",
+                "rotated bounding boxes",
+                "oriented bounding boxes",
+            ],
             "ui_manifest": {
                 "section": "visualization",
                 "icon": "far fa-object-group",

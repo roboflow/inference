@@ -8,11 +8,11 @@ from pydantic import AliasChoices, ConfigDict, Field
 from roboflow_workflows.core_steps.common.oriented import (
     NATIVE_OBB,
     UNPROJECTABLE_FRAME_ID_KEY,
-    compose_native_source_projection,
+    image_with_prediction_projection,
+    set_native_projection,
 )
 from roboflow_workflows.execution_engine.constants import (
     KEYPOINTS_XY_KEY_IN_SV_DETECTIONS,
-    PERSPECTIVE_TRANSFORM_KEY,
 )
 from roboflow_workflows.execution_engine.entities.base import (
     Batch,
@@ -694,6 +694,17 @@ def generate_transformation_matrix(
     )
 
 
+def _share_warped_frame(image: WorkflowImageData, metadata: Optional[dict]) -> None:
+    # The image and its corrected detections share one destination even if
+    # the original camera coordinates cannot be recovered.
+    if (
+        image.source_projection_unavailable
+        and metadata
+        and UNPROJECTABLE_FRAME_ID_KEY in metadata
+    ):
+        metadata[UNPROJECTABLE_FRAME_ID_KEY] = image.unprojectable_frame_id
+
+
 def _warp_image(
     image: WorkflowImageData, *, transform: np.ndarray, width: int, height: int
 ) -> WorkflowImageData:
@@ -713,6 +724,8 @@ def correct_detections(
     perspective_transformer: np.array,
     transformed_rect_width: float,
     transformed_rect_height: float,
+    *,
+    image: Optional[WorkflowImageData] = None,
 ) -> sv.Detections:
     """Warp detections into the destination perspective frame.
 
@@ -721,23 +734,26 @@ def correct_detections(
         perspective_transformer: Source-to-destination homography.
         transformed_rect_width: Destination width in pixels.
         transformed_rect_height: Destination height in pixels.
+        image: Source image for oriented predictions supplied in local pixels.
 
     Returns:
         Warped predictions; native outputs retain policy and destination dimensions.
     """
     if detections.metadata.get(NATIVE_OBB):
         detections = detections[:]
-        detections.metadata = dict(detections.metadata)
+        source_metadata = detections.metadata
+        detections.metadata = dict(source_metadata)
         detections.metadata.pop(UNPROJECTABLE_FRAME_ID_KEY, None)
         dimensions = [
             int(round(transformed_rect_height)),
             int(round(transformed_rect_width)),
         ]
-        detections.metadata["image_dimensions"] = dimensions
-        detections.metadata[PERSPECTIVE_TRANSFORM_KEY] = (
-            compose_native_source_projection(
-                detections.metadata, perspective_transformer
-            )
+        set_native_projection(
+            detections.metadata,
+            source_metadata,
+            perspective_transformer,
+            dimensions,
+            image=image,
         )
         detections.data["image_dimensions"] = np.tile(dimensions, (len(detections), 1))
         if not len(detections):
@@ -913,8 +929,9 @@ class PerspectiveCorrectionBlockV1(WorkflowBlock):
             )
             result_image = image
             if warp_image:
+                header = detections.metadata if detections is not None else None
                 result_image = _warp_image(
-                    image,
+                    image_with_prediction_projection(image, header or {}),
                     transform=perspective_transformer,
                     width=int(round(width)) + int(round(extended_width)),
                     height=int(round(height)) + int(round(extended_height)),
@@ -935,10 +952,14 @@ class PerspectiveCorrectionBlockV1(WorkflowBlock):
 
             corrected_detections = correct_detections(
                 detections=detections,
+                image=image,
                 perspective_transformer=perspective_transformer,
                 transformed_rect_width=width + int(round(extended_width)),
                 transformed_rect_height=height + int(round(extended_height)),
             )
+
+            if warp_image:
+                _share_warped_frame(result_image, corrected_detections.metadata)
 
             result.append(
                 {

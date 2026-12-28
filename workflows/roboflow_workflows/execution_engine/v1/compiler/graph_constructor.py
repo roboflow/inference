@@ -30,6 +30,7 @@ from roboflow_workflows.execution_engine.entities.base import (
     OutputDefinition,
 )
 from roboflow_workflows.execution_engine.entities.types import (
+    DICTIONARY_KIND,
     STEP_AS_SELECTED_ELEMENT,
     Kind,
 )
@@ -329,8 +330,9 @@ def add_edge_for_step(
             node=source_step_selector,
             expected_type=StepNode,
         )
-        source_step.inputs_requiring_native_obb_check.add(
-            target_step_parsed_selector.definition.property_name
+        name = target_step_parsed_selector.definition.property_name
+        source_step.inputs_requiring_native_obb_check[name] = not any(
+            kind.name == DICTIONARY_KIND.name for kind in expected_input_kind
         )
     if execution_graph.has_edge(target_step_selector, source_step_selector):
         edge_data = execution_graph.edges[(target_step_selector, source_step_selector)]

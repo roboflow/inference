@@ -558,24 +558,26 @@ def validate_native_obb_inputs(step_node: StepNode, parameters: Dict[str, Any]) 
     Raises:
         RuntimeInputError: If a marked input contains a native oriented detection.
     """
-    for name in step_node.inputs_requiring_native_obb_check:
+    for name, check_wire_format in step_node.inputs_requiring_native_obb_check.items():
         value = parameters[name]
         if step_node.input_data[name].is_compound_input():
             values = value.values() if isinstance(value, dict) else value
         else:
             values = (value,)
-        if any(_contains_native_obb(element) for element in values):
+        if any(_contains_native_obb(element, check_wire_format) for element in values):
             raise RuntimeInputError(
-                public_message=f"Step {step_node.name} input {name} does not support "
-                "native oriented detections. Use a block that accepts oriented detections.",
+                public_message=f"Input '{name}' of step '{step_node.name}' does not support "
+                "oriented detections. Send these predictions to a block that supports rotated bounding boxes.",
                 context="workflow_execution | step_input_assembling",
             )
 
 
-def _contains_native_obb(value: Any) -> bool:
+def _contains_native_obb(value: Any, check_wire_format: bool) -> bool:
     if isinstance(value, Batch):
-        return any(_contains_native_obb(element) for element in value)
-    return is_native_obb(value, include_wire_format=True)
+        return any(
+            _contains_native_obb(element, check_wire_format) for element in value
+        )
+    return is_native_obb(value, include_wire_format=check_wire_format)
 
 
 def get_compound_parameter_value(

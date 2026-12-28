@@ -18,7 +18,9 @@ for contributor and maintainer responsibilities.
 
 ### Added
 
-- `roboflow_core/decision_model@v1` answers a yes/no, multiple-choice or scoring question with GPT-6 Luna or Gemini Decision 2. A threshold turns the probability of yes into a boolean for Continue If and Expression. Gemini Decision 2 can also evaluate the preceding video from a Video Clip Recorder anchor.
+- Oriented Object Detection Model and Oriented Box Visualization now appear
+  in their respective Workflow Builder categories. Search for `OBB` or
+  `rotated bounding boxes` to find both blocks.
 - Add Oriented Detections Consensus. Compare native footprints by rotated IoU
   and preserve the ordered corners, front and identity of the selected contributor.
   Each selected output votes once per object in a shared image frame. Select
@@ -28,37 +30,61 @@ for contributor and maintainer responsibilities.
 
 ### Fixed
 
+- Workflow JSON now preserves `perspective_transform` for oriented detections
+  after resizing, rotation, flipping, deskew or perspective correction,
+  including after a crop. With both `coordinates_system: parent`
+  (the default) and `coordinates_system: own`, `image` gives the dimensions
+  used by the returned boxes. Projected detections include `original_image`
+  when the original dimensions are known. To draw boxes on the original
+  image, apply the inverse of `perspective_transform` to each corner.
+- In legacy local tensor execution, the Object Detection Model block now
+  rejects oriented models because it cannot preserve box angles. Use the
+  Oriented Object Detection Model block instead.
+- After Camera Calibration or Stability AI Outpainting, an explicit null
+  `perspective_transform` means the original coordinates are unavailable.
+  Use `coordinates_system: own` to draw on the processed image.
+- Dynamic Crop v2 keeps the source prediction in the input image's coordinates.
+  Saving oriented detections with `coordinates_system: own` now preserves the
+  crop offset and original size so Detections Combine can reuse them.
+  Older results without an offset can still match a top-left crop of the
+  same size. For other crops, regenerate the results to include the offset.
+- Detections Combine keeps `original_image` when either input provides it.
+  It reports an input error if the original dimensions disagree or if it
+  cannot verify that both sets of oriented detections use the same image
+  coordinate system.
+
+### Execution engine
+
+- **Breaking change**. A Workflow can compile when an output allows several
+  prediction types or uses a wildcard. If that output sends oriented detections
+  to a block input that does not support them, execution now raises
+  `RuntimeInputError`. This includes serialized predictions. Dictionary inputs
+  can still read the response as data.
+  For example, Detections Filter could previously pass oriented detections to
+  Bounding Box Visualization, Label Visualization, Byte Tracker or Detection
+  Offset. Use Oriented Box Visualization to draw rotated boxes. For other
+  operations, choose a block that accepts oriented detections.
+
+## `0.9.0`
+
+Bundled execution engine: `1.21.0`.
+
+### Added
+
+- Add Claude Opus 5.6 and Sonnet 5.6 to `roboflow_core/anthropic_claude@v6` for all existing tasks and instance segmentation with disconnected regions and holes.
+- `roboflow_core/decision_model@v1` answers a yes/no, multiple-choice or scoring question with GPT-6 Luna or Gemini Decision 2. A threshold turns the probability of yes into a boolean for Continue If and Expression. Gemini Decision 2 can also evaluate the preceding video from a Video Clip Recorder anchor.
+
+### Fixed
+
 - A clip whose window already ended when it is requested no longer waits for another frame if the frame after the window was skipped, either because the encoder's queue was full or because `clip_fps` left it out. The recorder closes the window once the frames queued before it are encoded. Decision Model asks for such a clip while the stream waits for its answer, so that frame could not arrive: the clip timed out after 5 seconds and the block returned no answer.
 - Google Gemini blocks (`roboflow_core/google_gemini@v4` to `@v8`) now wait up to 300 s, not 120 s, for an answer
   when the step uses your own Google API key, so long generations no longer fail with a read timeout. Steps on the
   Roboflow managed key are unchanged.
+- Google Gemini blocks (`roboflow_core/google_gemini@v4` to `@v8`) no longer start the queued requests of a step after
+  one of its requests fails, on both your own Google API key and the Roboflow managed key. The step fails with the same
+  error, without first waiting for requests whose answers it would discard. Requests already running are not interrupted.
 - Gemini 4 Helium in the Google Gemini blocks (`roboflow_core/google_gemini@v6`, `@v7` and `@v8`) now uses `gemini-helium`, the id Google serves. `0.8.2` sent `gemini-4-helium`, so every run of that model failed with a 400. Workflows that select `gemini-4-helium` must select `gemini-helium`.
 - Bounding Rectangle (`roboflow_core/bounding_rect@v1`) passes an empty prediction set through. A frame where the segmentation model found nothing comes with no mask, and the block used to raise `ValueError: Mask missing`, which stopped the workflow.
-- Include the OBB model and visualization blocks in their Workflow Builder
-  categories using the block catalog metadata.
-- Preserve the perspective transform of native oriented detections across
-  Workflow JSON so exported coordinates stay aligned with their image frame.
-- Preserve the source coordinate mapping for native oriented detections after
-  resize, rotation, flip, and deskew, including when they follow a crop.
-  With the default `coordinates_system: parent`, `image` gives the source
-  size. With `own`, it gives the processed image size. Apply the inverse of
-  an invertible `perspective_transform` to draw corners on the original.
-- In legacy local tensor execution, direct an oriented model to the Oriented
-  Object Detection Model block when an ordinary Object Detection Model block
-  would drop its angles.
-
-### Execution engine
-
-- Report an incompatible input when native oriented detections or their
-  serialized responses reach a block that only accepts other kinds through a
-  mixed-kind or wildcard reference. Dictionary-only inputs can still read a
-  serialized response as data. To process the boxes, connect the native
-  predictions to a block that declares oriented detection support.
-- Report when native oriented detections cannot be mapped to the original image
-  after Camera Calibration or Stability AI Outpainting. Those detections can
-  still be drawn on the processed image. Combining native predictions from different
-  projections now reports a workflow input error. Ordinary segmentation masks
-  keep their output canvas.
 
 ## `0.8.2`
 

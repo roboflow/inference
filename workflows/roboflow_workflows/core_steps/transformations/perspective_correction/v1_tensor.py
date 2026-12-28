@@ -48,13 +48,15 @@ from pydantic import AliasChoices, ConfigDict, Field
 from roboflow_workflows.core_steps.common.oriented import (
     NATIVE_OBB,
     UNPROJECTABLE_FRAME_ID_KEY,
-    compose_native_source_projection,
+    image_with_prediction_projection,
+    set_native_projection,
 )
 from roboflow_workflows.core_steps.common.tensor_native import (
     attach_native_detection_metadata,
     instance_mask_to_numpy,
 )
 from roboflow_workflows.core_steps.transformations.perspective_correction.v1 import (
+    _share_warped_frame,
     _warp_image,
 )
 from roboflow_workflows.execution_engine.constants import (
@@ -62,7 +64,6 @@ from roboflow_workflows.execution_engine.constants import (
     CLASS_NAMES_KEY,
     IMAGE_DIMENSIONS_KEY,
     KEYPOINTS_XY_KEY_IN_SV_DETECTIONS,
-    PERSPECTIVE_TRANSFORM_KEY,
     PREDICTION_TYPE_KEY,
 )
 from roboflow_workflows.execution_engine.entities.base import (
@@ -1116,26 +1117,25 @@ def _correct_native_detections(
         class_names=class_names,
         prediction_type=prediction_type,
     )
+    dimensions = [
+        int(round(transformed_rect_height)),
+        int(round(transformed_rect_width)),
+    ]
     if (detections.image_metadata or {}).get(NATIVE_OBB):
         corrected.image_metadata.pop(UNPROJECTABLE_FRAME_ID_KEY, None)
         corrected.image_metadata.update(
             native_obb=True,
             class_heading=dict(detections.image_metadata["class_heading"]),
         )
-        corrected.image_metadata[PERSPECTIVE_TRANSFORM_KEY] = (
-            compose_native_source_projection(
-                detections.image_metadata, perspective_transformer
-            )
+        set_native_projection(
+            corrected.image_metadata,
+            detections.image_metadata,
+            perspective_transformer,
+            dimensions,
+            image=image,
         )
-    # The corrected boxes/masks live in the destination (warped) frame, not the
-    # source image. ``attach_native_detection_metadata`` reports the source image
-    # dimensions, so override IMAGE_DIMENSIONS_KEY with the destination rect size
-    # [height, width] (parent/root lineage intentionally left as the source frame).
-    if corrected.image_metadata is not None:
-        corrected.image_metadata[IMAGE_DIMENSIONS_KEY] = [
-            int(round(transformed_rect_height)),
-            int(round(transformed_rect_width)),
-        ]
+    elif corrected.image_metadata is not None:
+        corrected.image_metadata[IMAGE_DIMENSIONS_KEY] = dimensions
     return corrected
 
 
@@ -1316,8 +1316,10 @@ class PerspectiveCorrectionBlockV1(WorkflowBlock):
             )
             result_image = image
             if warp_image:
+                boxes = _bbox_component(prediction)
+                header = boxes.image_metadata if boxes is not None else None
                 result_image = _warp_image(
-                    image,
+                    image_with_prediction_projection(image, header or {}),
                     transform=perspective_transformer,
                     width=int(round(width)) + int(round(extended_width)),
                     height=int(round(height)) + int(round(extended_height)),
@@ -1343,6 +1345,11 @@ class PerspectiveCorrectionBlockV1(WorkflowBlock):
                 transformed_rect_width=width + int(round(extended_width)),
                 transformed_rect_height=height + int(round(extended_height)),
             )
+
+            if warp_image:
+                boxes = _bbox_component(corrected_detections)
+                if boxes is not None:
+                    _share_warped_frame(result_image, boxes.image_metadata)
 
             result.append(
                 {

@@ -207,7 +207,10 @@ def _run_tensor(
 
 
 @pytest.mark.parametrize("tensor", [False, True])
-def test_native_projection_maps_preprocessed_crop_back_to_source(tensor: bool) -> None:
+@pytest.mark.parametrize("crop_again", [False, True])
+def test_native_projection_maps_preprocessed_crop_back_to_source(
+    tensor: bool, crop_again: bool
+) -> None:
     pixels = np.zeros((24, 32, 3), dtype=np.uint8)
     pixels[5:9, 6:10, 0] = 255
     source = WorkflowImageData(
@@ -241,6 +244,15 @@ def test_native_projection_maps_preprocessed_crop_back_to_source(tensor: bool) -
             else _run_v1(image, **operation)
         )
 
+    if crop_again:
+        image = WorkflowImageData.create_crop(
+            image,
+            crop_identifier="second",
+            cropped_image=image.numpy_image[:, 1:],
+            offset_x=1,
+            offset_y=0,
+        )
+    width = 5 if crop_again else 6
     # The synthetic object tracks the transformed pixels, like a detector would.
     ys, xs = np.indices(image.numpy_image.shape[:2])
     mask = image.numpy_image[:, :, 0]
@@ -248,7 +260,7 @@ def test_native_projection_maps_preprocessed_crop_back_to_source(tensor: bool) -
     predictions = native_obb_from_inference(
         {
             "task_type": "oriented-object-detection",
-            "image": {"width": 6, "height": 4},
+            "image": {"width": width, "height": 4},
             "class_heading": {"plane": True},
             "predictions": [
                 {
@@ -269,9 +281,15 @@ def test_native_projection_maps_preprocessed_crop_back_to_source(tensor: bool) -
         else sv_detections_to_root_coordinates(predictions)
     )
 
-    for result, parent_id in ((predictions, "crop"), (root_predictions, "source")):
+    for result, parent_id, expected_width, expected_x in (
+        (predictions, "second" if crop_again else "crop", width, x),
+        (root_predictions, "source", 6, x + int(crop_again)),
+    ):
         envelope = serialise_native_obb(result)
         [row] = envelope["predictions"]
+        assert envelope["image"] == {"width": expected_width, "height": 4}
+        assert row["obb"][0] == pytest.approx(expected_x)
+        assert envelope["original_image"] == {"width": 32, "height": 24}
         assert row["parent_id"] == parent_id
         projection = np.asarray(envelope["perspective_transform"]).reshape(3, 3)
         sx, sy, w = np.linalg.solve(projection, [*row["obb"][:2], 1])
