@@ -254,6 +254,21 @@ def test_extract_json_payload_when_note_with_coordinates_follows(
     assert payload == expected
 
 
+@pytest.mark.parametrize("wrapper", ["objects", "classes"])
+def test_extract_json_payload_when_note_without_brackets_follows_wrapped_list(
+    wrapper: str,
+) -> None:
+    # given
+    raw = f'{{"{wrapper}": [{{"label": "cat", "x_min": 0.1}}]}}\n\nI found one cat.'
+
+    # when
+    error_status, payload = extract_json_payload(raw)
+
+    # then
+    assert error_status is False
+    assert payload == [{"label": "cat", "x_min": 0.1}]
+
+
 @pytest.mark.parametrize(
     "raw",
     [
@@ -262,6 +277,9 @@ def test_extract_json_payload_when_note_with_coordinates_follows(
         '[{"a": 1}, {"a": 2}]\n\nOn a second look there is nothing: []',
         # a second answer truncated at max_tokens
         '[]\n\nOn a second look: [{"box": [1, 2]}, {"box": [3, 4]}, {"box": [5',
+        # a list of strings or of lists may be an answer too
+        '[]\n\nOn a second look: ["dog"]',
+        "[]\n\nOn a second look: [[1, 2, 3, 4]]",
         # bare coordinates are not an answer
         "[94, 245, 638, 773] is a fox and [1, 2, 3, 4] is a dog.",
     ],

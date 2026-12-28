@@ -7,8 +7,8 @@ ANY_MARKDOWN_BLOCK_PATTERN = re.compile(r"```[a-zA-Z0-9_+-]*[ \t]*\r?\n?([\s\S]*
 FENCE_LINE_PATTERN = re.compile(r"^[ \t]*```[a-zA-Z0-9_+-]*[ \t]*$", flags=re.MULTILINE)
 SEQUENCE_SEPARATOR_PATTERN = re.compile(r"^[\s,]*$")
 SEQUENCE_TAIL_PATTERN = re.compile(r"^[\s,]*\]?[\s,]*$")
-# An object, or an array that is empty or holds objects, arrays or strings. Bare
-# coordinates such as `[94, 245, 638, 773]` don't match.
+# Matches any `{`, or a `[` whose next non-space character is `[`, `]`, `{` or `"`.
+# Bare coordinates such as `[94, 245, 638, 773]` don't match.
 POSSIBLE_PAYLOAD_PATTERN = re.compile(r"\{|\[\s*[\[\]{\"]")
 CLASS_ENTRY_LABEL_KEYS = ("class", "class_name", "label")
 
@@ -128,8 +128,13 @@ def _parse_value_sequence(content: str) -> Optional[list]:
 
 
 def _parse_value_before_note(content: str) -> Optional[JsonPayload]:
-    # The note may mention coordinates in brackets. If it holds anything that
-    # could be another answer, it is ambiguous which one the model meant.
+    """Return the leading JSON value when a note with brackets follows it.
+
+    The value must be a dict or a list of dicts (or empty), and the note must
+    hold nothing that looks like another answer (``POSSIBLE_PAYLOAD_PATTERN``).
+    Returns None otherwise, and when the note has no brackets: the outermost
+    substring attempt handles that, and unwraps ``{"objects": [...]}``.
+    """
     content = content.lstrip()
     if not content.startswith(("[", "{")):
         return None
@@ -139,7 +144,10 @@ def _parse_value_before_note(content: str) -> Optional[JsonPayload]:
         return None
     if isinstance(value, list) and not all(isinstance(entry, dict) for entry in value):
         return None
-    if POSSIBLE_PAYLOAD_PATTERN.search(content, end):
+    note = content[end:]
+    if "[" not in note and "]" not in note:
+        return None
+    if POSSIBLE_PAYLOAD_PATTERN.search(note):
         return None
     return value
 
