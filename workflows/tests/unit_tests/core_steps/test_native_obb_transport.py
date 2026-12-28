@@ -257,8 +257,13 @@ def test_combine_accepts_equivalent_projections_after_two_flips():
     from roboflow_workflows.core_steps.classical_cv.image_preprocessing.v1 import (
         _flip_transform,
     )
-    from roboflow_workflows.core_steps.common.oriented import merge_native_semantics
+    from roboflow_workflows.core_steps.common.oriented import (
+        image_with_prediction_projection,
+        merge_native_semantics,
+    )
     from roboflow_workflows.execution_engine.entities.base import (
+        ImageParentMetadata,
+        WorkflowImageData,
         compose_perspective_transform,
     )
 
@@ -274,6 +279,17 @@ def test_combine_accepts_equivalent_projections_after_two_flips():
         )
     flipped.metadata["perspective_transform"] = transform
     assert merge_native_semantics(direct, flipped) == response()["class_heading"]
+
+    # A subsequent crop must keep the live image's full-size parent as well.
+    pixels = np.zeros((158, 202, 3), dtype=np.uint8)
+    root = WorkflowImageData(
+        parent_metadata=ImageParentMetadata("image"), numpy_image=pixels
+    )
+    crop = WorkflowImageData.create_crop(root, "crop", pixels[:79, 1:99], 1, 0)
+    flipped.metadata["original_image"] = {"width": 202, "height": 158}
+    assert image_with_prediction_projection(crop, flipped.metadata) is crop
+    flipped.metadata["original_image"]["width"] = 203
+    assert image_with_prediction_projection(crop, flipped.metadata) is not crop
 
 
 @pytest.mark.parametrize("version", [1, 2])
@@ -1251,6 +1267,54 @@ def test_dynamic_crop_replays_uploaded_projection(tensor, mapped):
         serialise_native_obb(predictions)["perspective_transform"]
         == payload["perspective_transform"]
     )
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+def test_dynamic_crop_pairs_an_unmapped_replay_only_with_its_source_image(tensor):
+    from roboflow_workflows.core_steps.common.oriented import (
+        UNPROJECTABLE_FRAME_ID_KEY,
+        merge_native_semantics,
+    )
+    from roboflow_workflows.core_steps.common.utils import (
+        attach_parents_coordinates_to_sv_detections,
+    )
+    from roboflow_workflows.core_steps.transformations.dynamic_crop import v1, v1_tensor
+    from roboflow_workflows.errors import RuntimeInputError
+    from roboflow_workflows.execution_engine.entities.base import (
+        ImageParentMetadata,
+        WorkflowImageData,
+    )
+
+    upload = native_obb_from_inference(dict(response(), perspective_transform=None))
+    original_id = upload.metadata[UNPROJECTABLE_FRAME_ID_KEY]
+    if tensor:
+        upload = native_obb_to_tensor(upload)
+
+    module = v1_tensor if tensor else v1
+    detections = []
+    for color in (0, 255):
+        image = WorkflowImageData(
+            parent_metadata=ImageParentMetadata("pixels"),
+            numpy_image=np.full((79, 101, 3), color, dtype=np.uint8),
+        )
+        pair = module.crop_image(image, upload, 0, "black", include_source=True)[0]
+        detected = attach_parents_coordinates_to_sv_detections(
+            native_obb_from_inference(response()), pair["source_image"]
+        )
+        if tensor:
+            detected = native_obb_to_tensor(detected)
+        assert (
+            merge_native_semantics(pair["source_prediction"], detected)
+            == response()["class_heading"]
+        )
+        detections.append(detected)
+
+    header = upload.image_metadata if tensor else upload.metadata
+    assert header[UNPROJECTABLE_FRAME_ID_KEY] == original_id
+    with pytest.raises(
+        RuntimeInputError, match="original image coordinates are unavailable"
+    ):
+        merge_native_semantics(*detections)
 
 
 @pytest.mark.parametrize("tensor", [False, True])

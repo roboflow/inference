@@ -265,6 +265,7 @@ def crop_image(
     bbox_detections = _bbox_carrier(predictions)
     if bbox_detections is None or len(bbox_detections) == 0:
         return []
+    input_image = image
     image = image_with_prediction_projection(
         image, bbox_detections.image_metadata or {}
     )
@@ -353,6 +354,12 @@ def crop_image(
             }
         )
         if include_source:
+            # Pair this replay with its pixels without changing the shared upload.
+            if image is not input_image and image.source_projection_unavailable:
+                selected_detection.image_metadata = (
+                    selected_detection.image_metadata.copy()
+                )
+                copy_native_source_projection(selected_detection.image_metadata, image)
             crops[-1].update(source_image=image, source_prediction=selected_detection)
     return crops
 
