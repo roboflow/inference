@@ -16,6 +16,10 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Fixed
+
+- Data Aggregator `count` now counts a string as one value. Before, it added the number of characters, so two class names `cat` and `person` counted as 9. `values_counts` also counts the elements of tuples and sets, like `distinct` does.
+
 ## `0.11.0`
 
 Bundled execution engine: `1.22.0`.
