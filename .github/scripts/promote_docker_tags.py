@@ -5,6 +5,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 # Only the public release images. Models and Server v2 have separate lifecycles.
@@ -93,11 +94,20 @@ def inspect(ref, variant, *, commit=None):
     Raises:
         ValueError: The image or its source metadata fails validation.
     """
+    try:
+        return _inspect(ref, variant, commit=commit)
+    except (AttributeError, KeyError, TypeError) as error:
+        raise ValueError(
+            f"Malformed image or provenance metadata ({type(error).__name__})"
+        ) from error
+
+
+def _inspect(ref, variant, *, commit):
     # --raw preserves the exact bytes of the registry object.
     data = subprocess.check_output([*BUILDX, "inspect", "--raw", ref])
     digest = "sha256:" + hashlib.sha256(data).hexdigest()
     manifest = json.loads(data)
-    pinned = ref.rsplit(":", 1)[0] + "@" + digest
+    pinned = ref if "@" in ref else ref.rsplit(":", 1)[0] + "@" + digest
     if "manifests" in manifest:
         platforms = {
             entry["platform"]["architecture"]
@@ -135,11 +145,49 @@ def inspect(ref, variant, *, commit=None):
     return digest
 
 
+def _read_alias(ref, variant, *, repair):
+    """Read a default tag, tolerating a broken one only when repairing it.
+
+    Args:
+        ref: Default tag to read.
+        variant: Image variant determining the expected Linux platforms.
+        repair: Accept a missing tag or unexpected content.
+
+    Returns:
+        The digest, or None for a missing tag, and any problem found.
+
+    Raises:
+        ValueError: The tag fails validation outside a repair.
+        subprocess.CalledProcessError: The registry could not be read.
+    """
+    if not repair:
+        return inspect(ref, variant), None
+    try:
+        data = subprocess.check_output(
+            [*BUILDX, "inspect", "--raw", ref], stderr=subprocess.PIPE
+        )
+    except subprocess.CalledProcessError as error:
+        message = (error.stderr or b"").decode(errors="replace").strip()
+        # Only an explicit answer for this tag means missing. Access errors and
+        # outages must still stop the run.
+        if message.endswith(f"{ref}: not found"):
+            return None, "Missing tag"
+        print(message, file=sys.stderr)
+        raise
+    digest = "sha256:" + hashlib.sha256(data).hexdigest()
+    try:
+        inspect(ref.rsplit(":", 1)[0] + "@" + digest, variant)
+    except ValueError as error:
+        return digest, str(error)
+    return digest, None
+
+
 def _inventory(version, *, mirror, commit, selection, summary):
     if not re.fullmatch(r"us-docker\.pkg\.dev/[a-z0-9-]+/", mirror):
         raise ValueError("Invalid publisher mirror")
     rows = []
     failures = []
+    repairs = []
     variants = [(name, "") for name in IMAGES] + [("gpu", "-ubuntu24.04")]
     if selection != "all":
         variants = [v for v in variants if "".join(v) == selection]
@@ -161,7 +209,9 @@ def _inventory(version, *, mirror, commit, selection, summary):
                 elif not target or inspect(f"{repo}:{source}", variant) != target:
                     raise ValueError("Mirror source cannot be matched to Docker Hub")
 
-                current = inspect(f"{repo}:{alias}", variant)
+                current, problem = _read_alias(
+                    f"{repo}:{alias}", variant, repair=selection != "all"
+                )
             except (ValueError, subprocess.CalledProcessError) as error:
                 reason = (
                     "Registry read failed"
@@ -173,15 +223,23 @@ def _inventory(version, *, mirror, commit, selection, summary):
 
             rows.append((repo, variant, source, alias, current, target))
             print(
-                f"| {registry} | {variant}:{alias} | `{current}` | `{target}` |",
+                f"| {registry} | {variant}:{alias} | `{current or 'missing'}` "
+                f"| `{target}` |",
                 file=summary,
             )
+            if problem:
+                repairs.append(f"{registry} {variant}:{alias} — {problem}")
 
     if failures:
         print("\n### Blocked before any writes", file=summary)
         for problem in failures:
             print(f"- {problem}", file=summary)
         raise ValueError("\n".join(failures))
+
+    if repairs:
+        print("\n### Default tags to repair", file=summary)
+        for problem in repairs:
+            print(f"- {problem}", file=summary)
 
     return rows
 
@@ -218,7 +276,7 @@ def _promote(version, mirror, mode, confirmation, summary, selection):
         if (
             release(version) != commit
             or inspect(f"{repo}:{source}", variant) != new
-            or inspect(dest, variant) != old
+            or _read_alias(dest, variant, repair=selection != "all")[0] != old
         ):
             raise ValueError(f"Release or tag changed before {label}")
         if old != new:

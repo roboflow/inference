@@ -34,6 +34,9 @@ workflow changes them only through a manual dispatch.
    rows. Fix the publisher or start a fresh preview for an unaffected variant.
    A previous single-platform alias is allowed if its image configuration
    matches the expected platform. A source without provenance is blocked.
+   To repair a default tag that is missing or has unexpected content, select
+   its variant alone. The summary lists it under **Default tags to repair**.
+   Other registry errors still block the run.
 4. After approval, make the **very next dispatch** an **apply** with the same
    selection and version. Paste the full preview SHA-256. The plan binds the
    exact `main` revision, next workflow run number, release commit and all
@@ -49,6 +52,8 @@ With rollback approval, use an authenticated registry operator in the same
 quiet window. Restore one affected row at a time. Set `REPO` to the full image
 repository in that registry, `ALIAS` to its exact alias and `OLD` and `NEW`
 to the previous and promoted digests from that row of the approved plan.
+A row whose previous digest is `missing` has nothing to restore. Undo it by
+deleting that alias in the registry.
 Use the following in Bash with Docker Buildx and `sha256sum` available.
 
 ```bash

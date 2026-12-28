@@ -455,6 +455,136 @@ def test_missing_alias_reports_other_rows_and_requires_new_selection(
     ]
 
 
+def _fail_alias_read(monkeypatch, ref, message):
+    """Fail reads of one tag with a registry message until it is written."""
+    read, write = subprocess.check_output, subprocess.run
+    written = []
+
+    def failing(args, **kwargs):
+        if args[-1] == ref and not written:
+            raise subprocess.CalledProcessError(1, args, stderr=message.encode())
+        return read(args, **kwargs)
+
+    def record(args, check):
+        write(args, check)
+        if args[-2] == ref:
+            written.append(ref)
+
+    monkeypatch.setattr(subprocess, "check_output", failing)
+    monkeypatch.setattr(subprocess, "run", record)
+
+
+@pytest.mark.parametrize("prefix", ["", MIRROR])
+def test_missing_alias_is_repaired_only_when_selected_alone(
+    registry, monkeypatch, prefix
+):
+    ref = prefix + CPU + ":latest"
+    host = "" if prefix else "docker.io/"
+    _fail_alias_read(monkeypatch, ref, f"ERROR: {host}{ref}: not found\n")
+    with pytest.raises(ValueError, match="Registry read failed"):
+        run()
+    summary = io.StringIO()
+    digest = run(selection="cpu", summary=summary)
+    assert "| cpu:latest | `missing` |" in summary.getvalue()
+    assert "cpu:latest — Missing tag" in summary.getvalue()
+    assert not registry[1]
+    run("apply", digest, selection="cpu")
+    assert registry[1] == [CPU + ":latest", MIRROR + CPU + ":latest"]
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "",
+        "ERROR: pull access denied, repository does not exist or may require authorization",
+        "ERROR: failed to do request: connection refused",
+        "ERROR: docker.io/other/image:latest: not found",
+    ],
+)
+def test_other_registry_errors_are_not_treated_as_a_missing_alias(
+    registry, monkeypatch, message
+):
+    _fail_alias_read(monkeypatch, CPU + ":latest", message)
+    with pytest.raises(ValueError, match="Registry read failed"):
+        run(selection="cpu")
+    assert not registry[1]
+
+
+@pytest.mark.parametrize(
+    "content,problem",
+    [
+        (
+            b'{"manifests": [{"platform": {"os": "linux", "architecture": "amd64"}}]}',
+            "Unexpected platforms",
+        ),
+        (b'{"manifests": [{"platform": {"os": "linux"}}]}', "Malformed image"),
+        (b'{"manifests": null}', "Malformed image"),
+        (b"{}", "Unrecognized manifest"),
+    ],
+)
+def test_unexpected_alias_is_repaired_only_when_selected_alone(
+    registry, monkeypatch, content, problem
+):
+    state, writes = registry
+    state[CPU + ":latest"] = content
+    read = subprocess.check_output
+
+    def by_digest(args, **kwargs):
+        if args[-2] == "--raw" and "@" in args[-1]:
+            repo, digest = args[-1].split("@")
+            return next(
+                raw
+                for ref, raw in state.items()
+                if ref.startswith(repo + ":")
+                and digest == "sha256:" + hashlib.sha256(raw).hexdigest()
+            )
+        return read(args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "check_output", by_digest)
+    with pytest.raises(ValueError, match=problem):
+        run()
+    summary = io.StringIO()
+    digest = run(selection="cpu", summary=summary)
+    previous = "sha256:" + hashlib.sha256(content).hexdigest()
+    assert f"| cpu:latest | `{previous}` |" in summary.getvalue()
+    assert f"cpu:latest — {problem}" in summary.getvalue()
+    state[CPU + ":latest"] = content + b" "
+    with pytest.raises(ValueError, match="preview"):
+        run("apply", digest, selection="cpu")
+    assert not writes
+    state[CPU + ":latest"] = content
+    run("apply", digest, selection="cpu")
+    assert writes == [CPU + ":latest", MIRROR + CPU + ":latest"]
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        {"linux/amd64": None, "linux/arm64": None},
+        {"linux/amd64": {"SLSA": []}, "linux/arm64": {"SLSA": {"metadata": None}}},
+        {
+            "linux/amd64": {"SLSA": {"invocation": {"configSource": "x"}}},
+            "linux/arm64": _provenance(),
+        },
+    ],
+)
+def test_malformed_provenance_names_the_image(registry, monkeypatch, record):
+    read = subprocess.check_output
+
+    def replace(args, **kwargs):
+        if args[-2] == "{{json .Provenance}}" and args[-1].startswith(CPU + "@"):
+            return json.dumps(record)
+        return read(args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "check_output", replace)
+    summary = io.StringIO()
+    with pytest.raises(ValueError, match="Malformed image or provenance|Missing Git"):
+        run(summary=summary)
+    assert "- Docker Hub cpu:1.12.0 or latest — M" in summary.getvalue()
+    assert "jetson-7.2.0:latest" in summary.getvalue()
+    assert not registry[1]
+
+
 @pytest.mark.parametrize(
     "mode,selection,mirror",
     [
