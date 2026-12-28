@@ -180,24 +180,41 @@ def test_only_whitelist_configured(client, workspace_lookup, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "reason", ["auth backend returned status 503", "ClientConnectorError"]
+    "status_code,message",
+    [
+        # The status and body the legacy server answers for the same cause.
+        (502, "Internal error. Request to Roboflow API failed."),
+        (503, "Internal error. Could not connect to Roboflow API."),
+        (504, "Timeout when attempting to connect to Roboflow API."),
+    ],
 )
-def test_backend_unavailable_answers_503_and_checks_again(
-    client, workspace_lookup, allow_list, reason
+def test_backend_unavailable_answers_as_legacy_and_checks_again(
+    client, workspace_lookup, allow_list, status_code, message
 ):
-    workspace_lookup.error = AuthBackendUnavailable(reason)
+    workspace_lookup.error = AuthBackendUnavailable("down", status_code=status_code)
 
     responses = [client.get("/infer/x?api_key=k") for _ in range(2)]
 
     for response in responses:
-        assert response.status_code == 503
-        assert response.json() == {
-            "message": "Internal error. Request to Roboflow API failed."
-        }
+        assert response.status_code == status_code
+        assert response.json() == {"message": message}
         assert response.headers["Retry-After"] == "5"
         assert "path" not in response.json()
     # Nothing is cached: the second request checks the key again.
     assert workspace_lookup.calls == ["k", "k"]
+
+
+def test_backend_unavailable_with_unknown_status_answers_503(
+    client, workspace_lookup, allow_list
+):
+    workspace_lookup.error = AuthBackendUnavailable("down", status_code=500)
+
+    response = client.get("/infer/x?api_key=k")
+
+    assert response.status_code == 503
+    assert response.json() == {
+        "message": "Internal error. Could not connect to Roboflow API."
+    }
 
 
 def test_backend_unavailable_log_holds_no_key(

@@ -48,9 +48,16 @@ class PayloadTooLargeError(ValueError):
 class AuthBackendUnavailable(Exception):
     """Roboflow API unreachable during key validation.
 
-    A transport failure is not a key rejection: mapped to 503 (retryable),
-    never cached, never surfaced as 403 'Invalid API key'.
+    A transport failure is not a key rejection: never cached, never surfaced
+    as 403 'Invalid API key'. ``status_code`` tells the cause the way the
+    legacy server reports it: 502 for an answer that cannot be used (5xx,
+    429, a redirect, a body that is not JSON), 503 when the API cannot be
+    reached, 504 on a timeout. Callers that do not need the cause answer 503.
     """
+
+    def __init__(self, message: str = "", status_code: int = 503) -> None:
+        super().__init__(message)
+        self.status_code = status_code
 
 
 class ClientDisconnected(Exception):

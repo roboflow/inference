@@ -23,12 +23,13 @@ from inference_server.hosted.common import (
 
 logger = logging.getLogger(__name__)
 
-# The key check failed on a fault of the Roboflow API (5xx, 429, a redirect,
-# a connection or decoding error), not of the request. The legacy server
-# answers 502, 503 or 504 with this kind of body; this stack cannot tell the
-# three apart, so it answers 503 for all of them.
-KEY_CHECK_FAILED_STATUS = 503
-KEY_CHECK_FAILED_MESSAGE = "Internal error. Request to Roboflow API failed."
+# The key check failed on a fault of the Roboflow API, not of the request.
+# Status and message match what the legacy server answers for the same cause.
+KEY_CHECK_FAILED_MESSAGES = {
+    502: "Internal error. Request to Roboflow API failed.",
+    503: "Internal error. Could not connect to Roboflow API.",
+    504: "Timeout when attempting to connect to Roboflow API.",
+}
 KEY_CHECK_RETRY_AFTER_SECONDS = 5
 
 SKIP_PATHS = frozenset(
@@ -71,15 +72,22 @@ def _skip_check(request: HostedRequest) -> bool:
     return request.path in SKIP_PATHS or request.path.startswith(STATIC_PREFIXES)
 
 
-def key_check_failed_response() -> JSONResponse:
+def key_check_failed_response(error: AuthBackendUnavailable) -> JSONResponse:
     """Answer a request whose API key could not be checked.
 
+    Args:
+        error: The failed lookup; its ``status_code`` tells the cause.
+
     Returns:
-        503 with the legacy ``{"message": ...}`` body and ``Retry-After``.
+        502, 503 or 504 with the legacy ``{"message": ...}`` body and
+        ``Retry-After``.
     """
+    status_code = error.status_code
+    if status_code not in KEY_CHECK_FAILED_MESSAGES:
+        status_code = 503
     return JSONResponse(
-        status_code=KEY_CHECK_FAILED_STATUS,
-        content={"message": KEY_CHECK_FAILED_MESSAGE},
+        status_code=status_code,
+        content={"message": KEY_CHECK_FAILED_MESSAGES[status_code]},
         headers={"Retry-After": str(KEY_CHECK_RETRY_AFTER_SECONDS)},
     )
 
@@ -127,7 +135,7 @@ class DedicatedAuthMiddleware:
             # request checks the key again. The message holds only a status
             # code or an exception type name, never the key or the URL.
             logger.warning("API key check failed: %s", error)
-            response = key_check_failed_response()
+            response = key_check_failed_response(error)
             await response(scope, request.receive, send)
             return
         if not valid or workspace_id not in allowed_workspaces():

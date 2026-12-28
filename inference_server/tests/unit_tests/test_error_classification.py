@@ -7,6 +7,7 @@ import asyncio
 import time
 from unittest.mock import patch
 
+import aiohttp
 import pytest
 
 import inference_server.auth as auth_mod
@@ -97,6 +98,49 @@ class TestAuthBackendFailure:
         assert len(auth_mod._cache) == 1
 
 
+class TestAuthBackendFailureStatus:
+    """The status of each failure matches what the legacy server answers."""
+
+    @pytest.mark.parametrize(
+        "status,expected", [(500, 502), (503, 502), (429, 502), (307, 502)]
+    )
+    def test_unusable_answer_is_502(self, monkeypatch, status, expected):
+        _fresh_auth_state(monkeypatch)
+        session = _FakeSession(_FakeResp(status))
+        monkeypatch.setattr(auth_mod, "_get_session", lambda: session)
+        monkeypatch.setattr(
+            auth_mod,
+            "_lookup_request",
+            lambda key, gateway: ("http://api", {"allow_redirects": False}, False),
+        )
+        with pytest.raises(AuthBackendUnavailable) as raised:
+            asyncio.run(validate_api_key("some-key"))
+        assert raised.value.status_code == expected
+
+    @pytest.mark.parametrize(
+        "error,expected",
+        [
+            (asyncio.TimeoutError(), 504),
+            (aiohttp.ServerTimeoutError("slow"), 504),
+            (aiohttp.ClientConnectionError("refused"), 503),
+            (ConnectionRefusedError("refused"), 503),
+            (ValueError("not json"), 502),
+        ],
+    )
+    def test_transport_failure_status(self, monkeypatch, error, expected):
+        _fresh_auth_state(monkeypatch)
+
+        class _FailingSession:
+            def get(self, *a, **k):
+                raise error
+
+        monkeypatch.setattr(auth_mod, "_get_session", lambda: _FailingSession())
+        with pytest.raises(AuthBackendUnavailable) as raised:
+            asyncio.run(validate_api_key("some-key"))
+        assert raised.value.status_code == expected
+        assert auth_mod._cache == {}
+
+
 class TestAuthCacheBehavior:
     def test_concurrent_validations_share_one_upstream_call(self, monkeypatch):
         _fresh_auth_state(monkeypatch)
@@ -104,9 +148,7 @@ class TestAuthCacheBehavior:
         monkeypatch.setattr(auth_mod, "_get_session", lambda: session)
 
         async def go():
-            return await asyncio.gather(
-                validate_api_key("k1"), validate_api_key("k1")
-            )
+            return await asyncio.gather(validate_api_key("k1"), validate_api_key("k1"))
 
         results = asyncio.run(go())
         assert results == [(True, "ws1"), (True, "ws1")]
