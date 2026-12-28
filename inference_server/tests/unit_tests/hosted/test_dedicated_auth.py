@@ -179,11 +179,37 @@ def test_only_whitelist_configured(client, workspace_lookup, monkeypatch):
     assert client.get("/infer/x?api_key=j").status_code == 401
 
 
-def test_backend_unavailable_propagates(client, workspace_lookup, allow_list):
-    workspace_lookup.error = AuthBackendUnavailable("down")
+@pytest.mark.parametrize(
+    "reason", ["auth backend returned status 503", "ClientConnectorError"]
+)
+def test_backend_unavailable_answers_503_and_checks_again(
+    client, workspace_lookup, allow_list, reason
+):
+    workspace_lookup.error = AuthBackendUnavailable(reason)
 
-    with pytest.raises(AuthBackendUnavailable):
-        client.get("/infer/x?api_key=k")
+    responses = [client.get("/infer/x?api_key=k") for _ in range(2)]
+
+    for response in responses:
+        assert response.status_code == 503
+        assert response.json() == {
+            "message": "Internal error. Request to Roboflow API failed."
+        }
+        assert response.headers["Retry-After"] == "5"
+        assert "path" not in response.json()
+    # Nothing is cached: the second request checks the key again.
+    assert workspace_lookup.calls == ["k", "k"]
+
+
+def test_backend_unavailable_log_holds_no_key(
+    client, workspace_lookup, allow_list, caplog
+):
+    workspace_lookup.error = AuthBackendUnavailable("auth backend returned status 502")
+
+    with caplog.at_level("WARNING", logger=dedicated_auth.__name__):
+        client.get("/infer/x?api_key=secret-key-123")
+
+    assert "auth backend returned status 502" in caplog.text
+    assert "secret-key-123" not in caplog.text
 
 
 @pytest.mark.parametrize(

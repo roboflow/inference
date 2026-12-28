@@ -192,6 +192,13 @@ checked with the load key.
 
 A few legacy behaviours are not (yet) available here:
 
+- On dedicated and whitelisted deployments, an API key check that fails
+  because of the Roboflow API (5xx, 429, a redirect, a connection or decoding
+  error) is answered with 503, `Retry-After: 5` and
+  `{"message": "Internal error. Request to Roboflow API failed."}`. The legacy
+  server answers 502, 503 or 504 depending on the cause, each with
+  `Retry-After: 5`. A key the API refuses is answered with 401 on both.
+
 - Inference pipelines (`/inference_pipelines/*`) are served when
   `ENABLE_STREAM_API=true`: the lifespan starts one `streamvision` stream
   manager process per uvicorn worker (`STREAM_API_PRELOADED_PROCESSES` idle
