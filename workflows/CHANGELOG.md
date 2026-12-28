@@ -22,6 +22,11 @@ for contributor and maintainer responsibilities.
 - Allow `image_slicer@v2` to preserve timestamps and stable per-tile video IDs for fixed grids with `preserve_video_metadata=True`.
 - Add `roboflow_core/mistral_vlm@v3` with Mistral 5 Nano and Flash (`low` by default, `high`, `max`) and Mistral Large 4 (default model, `high` only) via OpenRouter. When upgrading Large 4, remove `reasoning_effort` or set it to `high`. Existing v1 and v2 workflows keep their original settings.
 
+### Changed
+
+- SAM2 and SAM3 video blocks now read tensor box prompts in bulk to reduce
+  CUDA synchronization when a frame contains multiple detections.
+
 ## `0.9.0`
 
 Bundled execution engine: `1.21.0`.
