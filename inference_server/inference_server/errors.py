@@ -76,9 +76,10 @@ class AuthBackendUnavailable(Exception):
 
     A transport failure is not a key rejection: never cached, never surfaced
     as 403 'Invalid API key'. ``status_code`` tells the cause the way the
-    legacy server reports it: 502 for an answer that cannot be used (5xx,
-    408, 429, a redirect, a body that is not a JSON object), 503 when the API cannot be
-    reached, 504 on a timeout. Callers that do not need the cause answer 503.
+    legacy server reports it: 502 for an answer that cannot be used (5xx, a
+    4xx that does not refuse the key, a redirect, a body that is not a JSON
+    object), 503 when the API cannot be reached, 504 on a timeout. Callers
+    that do not need the cause answer 503.
     """
 
     def __init__(self, message: str = "", status_code: int = 503) -> None:

@@ -103,7 +103,16 @@ class TestAuthBackendFailureStatus:
 
     @pytest.mark.parametrize(
         "status,expected",
-        [(500, 502), (503, 502), (408, 502), (429, 502), (307, 502)],
+        [
+            (500, 502),
+            (503, 502),
+            (400, 502),
+            (408, 502),
+            (409, 502),
+            (410, 502),
+            (429, 502),
+            (307, 502),
+        ],
     )
     def test_unusable_answer_is_502(self, monkeypatch, status, expected):
         _fresh_auth_state(monkeypatch)
@@ -141,7 +150,18 @@ class TestAuthBackendFailureStatus:
         assert raised.value.status_code == expected
         assert auth_mod._cache == {}
 
-    @pytest.mark.parametrize("status", [408, 429])
+    @pytest.mark.parametrize("status", [401, 402, 403, 404, 423])
+    def test_key_refusal_is_cached_as_an_invalid_key(self, monkeypatch, status):
+        _fresh_auth_state(monkeypatch)
+        session = _FakeSession(_FakeResp(status))
+        monkeypatch.setattr(auth_mod, "_get_session", lambda: session)
+
+        results = [asyncio.run(validate_api_key("refused-key")) for _ in range(2)]
+
+        assert results == [(False, None), (False, None)]
+        assert session.calls == 1
+
+    @pytest.mark.parametrize("status", [400, 408, 409, 429])
     def test_retryable_answer_is_not_cached_as_an_invalid_key(
         self, monkeypatch, status
     ):

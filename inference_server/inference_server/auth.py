@@ -164,6 +164,12 @@ async def validate_api_key(
     return await asyncio.shield(task)
 
 
+# Statuses with which the Roboflow API refuses a key or its workspace: the
+# legacy server has a handler of its own for each (roboflow_api.py,
+# DEFAULT_ERROR_HANDLERS) and never retries them.
+KEY_REFUSAL_STATUSES = frozenset({401, 402, 403, 404, 423})
+
+
 async def _validate_uncached(
     url: Any,
     request_kwargs: dict[str, Any],
@@ -172,9 +178,12 @@ async def _validate_uncached(
     try:
         session = _get_session()
         async with session.get(url, **request_kwargs) as resp:
-            # 408 and 429 say the API did not answer this time, not that the
-            # key is bad: never cache them as an invalid key.
-            if resp.status >= 500 or resp.status in (408, 429):
+            # Only a refusal of the key is cached as an invalid key. Any other
+            # 4xx (400, 408, 409, 429, ...) or 5xx is a fault of this call to
+            # the API, answered 502 like the legacy server does.
+            if resp.status >= 500 or (
+                400 <= resp.status < 500 and resp.status not in KEY_REFUSAL_STATUSES
+            ):
                 raise AuthBackendUnavailable(
                     f"auth backend returned status {resp.status}", status_code=502
                 )
