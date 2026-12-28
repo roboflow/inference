@@ -502,6 +502,14 @@ def copy_native_source_projection(metadata: dict, image: WorkflowImageData) -> N
         metadata.pop(PERSPECTIVE_TRANSFORM_KEY, None)
 
 
+def _same_projection(a, b) -> bool:
+    # A tie in the largest coefficient can make equivalent normalized
+    # homographies differ by a global sign after floating-point rounding.
+    return np.allclose(a, b, rtol=1e-9, atol=1e-12) or np.allclose(
+        a, np.negative(b), rtol=1e-9, atol=1e-12
+    )
+
+
 def image_with_prediction_projection(
     image: WorkflowImageData, metadata: dict
 ) -> WorkflowImageData:
@@ -513,7 +521,7 @@ def image_with_prediction_projection(
 
     Returns:
         An image carrying the uploaded mapping, or the original image if it
-        already owns the mapping or no mapping was supplied.
+        already has an equivalent mapping or no mapping was supplied.
     """
     if (
         not metadata.get(NATIVE_OBB)
@@ -532,7 +540,7 @@ def image_with_prediction_projection(
         if (
             size != image.get_height_and_width()
             and size == (original["height"], original["width"])
-            and projection == image.compose_source_transform(np.eye(3))
+            and _same_projection(projection, image.compose_source_transform(np.eye(3)))
         ):
             return image
 
@@ -689,12 +697,7 @@ def merge_native_semantics(first, second):
                 "The original image coordinates are unavailable for one or both inputs.",
                 context="workflow_execution | native_obb",
             )
-    # A tie in the largest coefficient can make equivalent normalized
-    # homographies differ by a global sign after floating-point rounding.
-    elif not (
-        np.allclose(a, b, rtol=1e-9, atol=1e-12)
-        or np.allclose(a, np.negative(b), rtol=1e-9, atol=1e-12)
-    ):
+    elif not _same_projection(a, b):
         raise RuntimeInputError(
             public_message="Both sets of oriented detections must use the same image coordinate system.",
             context="workflow_execution | native_obb",

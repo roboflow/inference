@@ -38,6 +38,8 @@ for contributor and maintainer responsibilities.
   `perspective_transform` means the original coordinates are unavailable.
   Use `coordinates_system: own` to draw on the processed image.
 - Dynamic Crop v2 keeps the source prediction in the input image's coordinates.
+  Its source prediction and detections on its source image can be combined
+  even when the mapping back to the original is unavailable.
   Saving oriented detections with `coordinates_system: own` now preserves the
   crop offset and original size so Detections Combine can reuse them.
   Older results without an offset can still match a top-left crop of the

@@ -7,6 +7,7 @@ import supervision as sv
 from pydantic import AliasChoices, ConfigDict, Field
 from roboflow_workflows.core_steps.common.oriented import (
     NATIVE_OBB,
+    copy_native_source_projection,
     image_with_prediction_projection,
 )
 from roboflow_workflows.core_steps.common.utils import (
@@ -260,6 +261,7 @@ def crop_image(
             f"in data dictionary."
         )
 
+    input_image = image
     image = image_with_prediction_projection(image, detections.metadata)
     source_image = image.numpy_image
     image_height, image_width = source_image.shape[:2]
@@ -348,6 +350,10 @@ def crop_image(
             }
         )
         if include_source:
+            # Pair this replay with its pixels without changing the shared upload.
+            if image is not input_image and image.source_projection_unavailable:
+                selected_detection.metadata = selected_detection.metadata.copy()
+                copy_native_source_projection(selected_detection.metadata, image)
             crops[-1].update(source_image=image, source_prediction=selected_detection)
     return crops
 
