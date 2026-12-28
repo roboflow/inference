@@ -1292,17 +1292,26 @@ def test_dynamic_crop_pairs_an_unmapped_replay_only_with_its_source_image(tensor
 
     module = v1_tensor if tensor else v1
     detections = []
-    for color in (0, 255):
+    for color, width in ((0, 101), (255, 101), (0, 202)):
         image = WorkflowImageData(
             parent_metadata=ImageParentMetadata("pixels"),
-            numpy_image=np.full((79, 101, 3), color, dtype=np.uint8),
+            numpy_image=np.full((79, width, 3), color, dtype=np.uint8),
         )
         pair = module.crop_image(image, upload, 0, "black", include_source=True)[0]
+        fresh = response()
+        fresh["image"]["width"] = width
         detected = attach_parents_coordinates_to_sv_detections(
-            native_obb_from_inference(response()), pair["source_image"]
+            native_obb_from_inference(fresh), pair["source_image"]
         )
         if tensor:
             detected = native_obb_to_tensor(detected)
+        if width != response()["image"]["width"]:
+            with pytest.raises(
+                RuntimeInputError, match="original image coordinates are unavailable"
+            ):
+                merge_native_semantics(pair["source_prediction"], detected)
+            continue
+
         assert (
             merge_native_semantics(pair["source_prediction"], detected)
             == response()["class_heading"]
