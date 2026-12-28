@@ -723,6 +723,12 @@ string error field and returns a nonempty message alongside the text.
 A token limit alone triggers neither a retry nor the engine's `on_error`
 handler. Check the error field before using raw text downstream.
 
+When the provider gives no token-limit signal and the detection decoder
+recovers complete boxes from malformed JSON, it returns those boxes with
+`error_status=True`. A caller that requires a complete result must check
+the flag even when predictions are present. An unreadable answer yields
+`error_status=True` and `predictions=None`.
+
 SAM3 interactive accepts points on the outer image boundary. Video prompts
 must fall within the pixel grid. To use one set of prompts for both, require
 `0 <= x < width` and `0 <= y < height`.

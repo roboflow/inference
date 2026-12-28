@@ -127,9 +127,51 @@ def test_truncated_named_boxes_are_salvaged_only_when_asked() -> None:
 
     assert extract_json(answer) == (True, None)
     assert extract_json(answer, salvage_truncated_detections=True) == (
-        False,
+        True,
         [first, second],
     )
+
+
+@pytest.mark.parametrize("count", [1, 2])
+def test_broken_json_returns_complete_boxes_with_error_status(count) -> None:
+    boxes = [
+        {"class_name": name, "x_min": 0.1, "y_min": 0.2, "x_max": 0.3, "y_max": 0.4}
+        for name in ("dog", "cat")[:count]
+    ]
+    answer = json.dumps(boxes)[:-1] + ', {"class_name": "unfinished'
+
+    error_status, predictions = _detect(answer, "named_normalized")
+
+    assert error_status is True
+    labels = [row["class"] for row in predictions.bboxes_metadata]
+    assert labels == ["dog", "cat"][:count]
+    assert row_record(predictions).namespace == "answer-1"
+
+
+def test_reported_token_limit_prevents_partial_box_recovery() -> None:
+    box = {"x_min": 0.1, "y_min": 0.2, "x_max": 0.3, "y_max": 0.4}
+    answer = json.dumps([box, box])[:-1] + ', {"x_min":'
+
+    result = decode_vlm_output(
+        "object-detection",
+        answer,
+        image=_image(),
+        classes=CLASSES,
+        inference_id="answer-1",
+        box_format="named_normalized",
+        truncated=True,
+    )
+
+    assert result == (True, None)
+
+
+def test_complete_embedded_detection_json_is_successful() -> None:
+    answer = 'Found: [{"x_min": 0.1, "y_min": 0.2, "x_max": 0.3, "y_max": 0.4}] done'
+
+    error_status, predictions = _detect(answer, "named_normalized")
+
+    assert error_status is False
+    assert len(predictions.xyxy) == 1
 
 
 # --- classification ---------------------------------------------------------------

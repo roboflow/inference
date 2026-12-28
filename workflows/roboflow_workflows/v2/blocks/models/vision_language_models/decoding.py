@@ -15,8 +15,9 @@ format the prompt asked for, not by the model vendor::
 
 Each decoder returns ``(error_status, predictions)``. ``error_status`` is
 ``True`` and ``predictions`` ``None`` when the answer cannot be read; a model
-answer never raises. A wrong call does raise ``ValueError``: unknown box
-format, invalid or duplicate ``classes``, or missing upload size.
+answer never raises. Recovered detection rows carry ``error_status=True``.
+A wrong call raises ``ValueError`` for an unknown box format, invalid or
+duplicate ``classes``, or missing upload size.
 
 Predictions are native carriers on the image's device:
 
@@ -228,7 +229,7 @@ def extract_json(
     top-level values (JSON Lines, ``{...}, {...}`` or ``[...]\\n[...]``, one
     stray trailing ``]`` allowed), then the outermost ``[...]`` or ``{...}``.
     With ``salvage_truncated_detections``, complete named-box objects of an
-    answer cut off at the token limit are kept when all of that fails.
+    otherwise unreadable answer are kept and flagged as partial.
 
     Args:
         raw_output: Answer text, or an already decoded dict or list, which is
@@ -238,8 +239,8 @@ def extract_json(
             detection; salvaged boxes are not a classification.
 
     Returns:
-        ``(error_status, payload)``; ``payload`` is a dict or list, or
-        ``None`` when ``error_status`` is ``True``.
+        An unreadable answer returns ``(True, None)``. Detection recovery
+        returns ``(True, payload)`` when it finds only partial JSON.
     """
     if isinstance(raw_output, (Mapping, list)):
         return False, raw_output
@@ -247,9 +248,10 @@ def extract_json(
         return True, None
 
     try:
-        payload = _parse_json_text(raw_output)
+        partial, payload = _parse_json_text(raw_output)
         if payload is None and salvage_truncated_detections:
             payload = _named_box_objects(raw_output) or None
+            partial = True
     except (RecursionError, ValueError) as error:
         # json is not total: deep nesting and huge integers raise.
         logger.warning("Could not parse JSON of a VLM answer: %r", error)
@@ -259,7 +261,7 @@ def extract_json(
         logger.warning("Could not find JSON in a VLM answer")
         return True, None
 
-    return False, payload
+    return partial and salvage_truncated_detections, payload
 
 
 def decode_classification(
@@ -337,7 +339,8 @@ def decode_object_detections(
 
     Returns:
         ``(error_status, predictions)``: ``Detections`` on the image's device,
-        possibly empty, or ``None`` when unreadable.
+        possibly empty, or ``None`` when unreadable. Recovered boxes from
+        malformed JSON carry ``error_status=True``.
 
     Raises:
         ValueError: On an unknown format, invalid ``classes`` or a missing
@@ -349,7 +352,7 @@ def decode_object_detections(
         upload_size_wh = checked_upload_size(upload_size_wh, box_format=box_format)
 
     error_status, payload = extract_json(raw_output, salvage_truncated_detections=True)
-    if error_status:
+    if payload is None:
         return True, None
 
     try:
@@ -368,7 +371,7 @@ def decode_object_detections(
     detections = _detections(rows, image=image, classes=classes)
     identified = with_row_identity(detections, namespace=inference_id)
 
-    return False, identified
+    return error_status, identified
 
 
 def decode_instance_segmentations(
@@ -547,7 +550,7 @@ def vlm_prediction_outputs(
         "error_status": Output(
             BOOLEAN_KIND,
             source=source,
-            description="True on a reported token limit or a decoding error.",
+            description="True on token limits, partial recovery or decoding errors.",
         ),
         "inference_id": Output(
             STRING_KIND,
@@ -807,7 +810,8 @@ def entry_label(entry: Mapping) -> str:
 # --- JSON text ---------------------------------------------------------------
 
 
-def _parse_json_text(raw: str) -> Optional[Any]:
+def _parse_json_text(raw: str) -> Tuple[bool, Optional[Any]]:
+    """Return whether extraction skipped broken JSON and the parsed payload."""
     candidates = []
     json_fences = _JSON_FENCE.findall(raw)
     if json_fences:
@@ -819,12 +823,12 @@ def _parse_json_text(raw: str) -> Optional[Any]:
     for candidate in dict.fromkeys(candidates):
         payload = _json_container(candidate)
         if payload is not None:
-            return payload
+            return False, payload
 
     stripped = _FENCE_LINE.sub("", raw)
     sequence = _value_sequence(stripped)
     if sequence is not None:
-        return sequence
+        return False, sequence
 
     pairs = (("[", "]"), ("{", "}"))
     for opening, closing in sorted(pairs, key=lambda pair: stripped.find(pair[0])):
@@ -832,9 +836,18 @@ def _parse_json_text(raw: str) -> Optional[Any]:
         if start != -1 and stop > start:
             payload = _json_container(stripped[start : stop + 1])
             if payload is not None:
-                return payload
+                # A cut-off list with just one complete box can reach this
+                # path before the named-box fallback. Allow ordinary prose.
+                prefix = stripped[:start].strip()
+                suffix = stripped[stop + 1 :].lstrip(", \t\n\r")
+                partial = (
+                    prefix.startswith(("[", "{"))
+                    or prefix.endswith("[")
+                    or suffix.startswith(("[", "{"))
+                )
+                return partial, payload
 
-    return None
+    return False, None
 
 
 def _json_container(text: str) -> Optional[Any]:

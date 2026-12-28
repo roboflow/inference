@@ -95,6 +95,9 @@ for contributor and maintainer responsibilities.
 
 ### Execution engine
 
+- V2 detection decoders flag partial recovery from malformed JSON while
+  preserving complete boxes and their row identities.
+
 - V2 VLM blocks preserve available text and token counts on provider-reported
   output token limits, flag the affected result and suppress predictions.
 
