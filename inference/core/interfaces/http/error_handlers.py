@@ -1,5 +1,6 @@
+from contextlib import contextmanager
 from functools import wraps
-from typing import Optional
+from typing import Iterator, Optional
 
 from fastapi import HTTPException
 from starlette.responses import JSONResponse
@@ -88,6 +89,7 @@ from inference.models.vllm_proxy.errors import (
     VLLM_TIMEOUT_STATUS_CODE,
     VLLMConnectionError,
 )
+from inference.usage_tracking.decorator_helpers import usage_failure_status
 from inference_models.errors import (
     EnvironmentConfigurationError,
     FileHashSumMissmatch,
@@ -196,9 +198,9 @@ def model_call_server_error_status(error: BaseException) -> Optional[int]:
     """Status of the server error a route answers a failed model call with.
 
     A model call fails on its input when an image cannot be loaded or is too
-    large, or when the model rejects it, and ``with_route_exceptions`` answers
-    those with a 4xx. It answers any other error of a model call with a 5xx,
-    reported here as 500.
+    large, when the mask decoding it asks for is invalid, or when the model
+    rejects it, and ``with_route_exceptions`` answers those with a 4xx. It
+    answers any other error of a model call with a 5xx, reported here as 500.
 
     Args:
         error: What the model call raised.
@@ -206,10 +208,36 @@ def model_call_server_error_status(error: BaseException) -> Optional[int]:
     Returns:
         500 for a server error, or None for an error of the caller's input.
     """
-    if isinstance(error, (InputImageLoadError, ModelInputError, PayloadTooLargeError)):
+    if isinstance(
+        error,
+        (
+            InputImageLoadError,
+            InvalidMaskDecodeArgument,
+            ModelInputError,
+            PayloadTooLargeError,
+        ),
+    ):
         return None
 
     return 500
+
+
+@contextmanager
+def _model_rows_report_server_errors() -> Iterator[None]:
+    """Make a failed model call's row report the status of a server error.
+
+    The model rows of a failed call recorded inside take the status
+    ``model_call_server_error_status`` gives when their error carries none of
+    its own, so the platform does not bill a call that failed on the server.
+
+    Yields:
+        Nothing.
+    """
+    token = usage_failure_status.set(model_call_server_error_status)
+    try:
+        yield
+    finally:
+        usage_failure_status.reset(token)
 
 
 def with_route_exceptions(route):
@@ -228,7 +256,8 @@ def with_route_exceptions(route):
     def wrapped_route(*args, **kwargs):
         try:
             try:
-                return route(*args, **kwargs)
+                with _model_rows_report_server_errors():
+                    return route(*args, **kwargs)
             except Exception as error:
                 record_error(error)
                 record_error_metric(type(error).__name__)
@@ -711,7 +740,8 @@ def with_route_exceptions_async(route):
     async def wrapped_route(*args, **kwargs):
         try:
             try:
-                return await route(*args, **kwargs)
+                with _model_rows_report_server_errors():
+                    return await route(*args, **kwargs)
             except Exception as error:
                 record_error(error)
                 record_error_metric(type(error).__name__)

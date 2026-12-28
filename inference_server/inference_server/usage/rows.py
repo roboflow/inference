@@ -235,8 +235,8 @@ def error_status_code(error: Any) -> Optional[int]:
     return None
 
 
-# Gives the status a failed call's row reports when its error carries none of its
-# own; bound by `failure_status_reported_by`.
+# Gives the status a failed call's model row reports when its error carries none
+# of its own; bound by `failure_status_reported_by`.
 _FAILURE_STATUS: contextvars.ContextVar[
     Optional[Callable[[BaseException], Optional[int]]]
 ] = contextvars.ContextVar("failure_status", default=None)
@@ -246,12 +246,13 @@ _FAILURE_STATUS: contextvars.ContextVar[
 def failure_status_reported_by(
     status_of: Callable[[BaseException], Optional[int]],
 ) -> Iterator[None]:
-    """Report the status ``status_of`` gives on failed rows recorded inside.
+    """Report the status ``status_of`` gives on failed model rows recorded inside.
 
-    A route binds the function that tells which status it answers an error
-    with around the calls whose rows should report it, so the platform can
-    leave a server error out of billing, as on the legacy server. An error with
-    a status of its own keeps it, and an image that cannot be loaded keeps none.
+    Every route that records usage binds, while it runs, the status the legacy
+    routes answer an error with, so the platform can leave a model call that
+    failed on the server out of billing, as on the legacy server. Other rows
+    report no status from it. An error with a status of its own keeps it, and
+    an image that cannot be loaded keeps none.
 
     Args:
         status_of: Status to report for an error, or None to report none.
@@ -266,17 +267,21 @@ def failure_status_reported_by(
         _FAILURE_STATUS.reset(token)
 
 
-def exception_error_details(error: BaseException, secrets: tuple) -> Dict[str, Any]:
+def exception_error_details(
+    error: BaseException, secrets: tuple, *, category: str
+) -> Dict[str, Any]:
     """Error fields of a row recording a failed call.
 
     Args:
         error: What the call raised.
         secrets: Values redacted from the message.
+        category: Usage category of the row.
 
     Returns:
         ``error``, ``error_type`` and, when known, ``error_status_code``: the
-        error's own, else the one ``failure_status_reported_by`` gives. An
-        image that cannot be loaded carries no status, as on the legacy server.
+        error's own, else, on a model row, the one
+        ``failure_status_reported_by`` gives. An image that cannot be loaded
+        carries no status, as on the legacy server.
     """
     recorded_error = _recorded_error(error)
     error_type = type(recorded_error).__name__
@@ -287,7 +292,7 @@ def exception_error_details(error: BaseException, secrets: tuple) -> Dict[str, A
     details = {"error": f"{error_type}: {message}", "error_type": error_type}
     status_code = error_status_code(recorded_error)
     status_of = _FAILURE_STATUS.get()
-    if status_code is None and status_of is not None:
+    if status_code is None and status_of is not None and category == MODEL_CATEGORY:
         status_code = status_of(error)
     if status_code is not None and not isinstance(error, InputImageLoadError):
         details["error_status_code"] = status_code
@@ -557,7 +562,7 @@ def _record(
     error_details: Dict[str, Any] = {}
     if error is not None:
         error_details = exception_error_details(
-            error, (api_key, scope.api_key, scope.service_secret)
+            error, (api_key, scope.api_key, scope.service_secret), category=category
         )
     details.update(error_details)
     row = {
