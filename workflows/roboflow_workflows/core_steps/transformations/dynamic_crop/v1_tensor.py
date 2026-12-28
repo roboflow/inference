@@ -355,7 +355,12 @@ def crop_image(
         )
         if include_source:
             # Pair this replay with its pixels without changing the shared upload.
-            if image is not input_image and image.source_projection_unavailable:
+            if (
+                image is not input_image
+                and image.source_projection_unavailable
+                and tuple(selected_detection.image_metadata.get("image_dimensions", ()))
+                == (image_height, image_width)
+            ):
                 selected_detection.image_metadata = (
                     selected_detection.image_metadata.copy()
                 )
