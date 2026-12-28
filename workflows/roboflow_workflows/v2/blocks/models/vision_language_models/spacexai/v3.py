@@ -39,6 +39,9 @@ from roboflow_workflows.v2.blocks.models.vision_language_models.decoding import 
     decode_vlm_output,
     vlm_prediction_outputs,
 )
+from roboflow_workflows.v2.blocks.models.vision_language_models.http_client import (
+    LazyHttpClient,
+)
 from roboflow_workflows.v2.blocks.models.vision_language_models.openrouter.v3 import (
     DETECTION_TASK,
     OPENROUTER_TASKS,
@@ -251,13 +254,14 @@ class SpaceXAIBlock(Block):
         self._platform_client = platform_client
         self._roboflow_api_key = api_key
         self._base_url = xai_base_url
-        self._owns_http_client = xai_http_client is None
-        self._http_client = xai_http_client or DefaultHttpxClient()
+        self._http_client = LazyHttpClient(
+            client=xai_http_client,
+            factory=DefaultHttpxClient,
+        )
 
     def close(self) -> None:
         """Release only the HTTP client created by this block."""
-        if self._owns_http_client:
-            self._http_client.close()
+        self._http_client.close()
 
     @classmethod
     def describe_outputs(cls, params: BlockParams) -> Dict[str, Output]:
@@ -422,7 +426,7 @@ class SpaceXAIBlock(Block):
             api_key=keys.provider_key,
             timeout=DIRECT_TIMEOUT_SECONDS,
             max_retries=0,
-            http_client=self._http_client,
+            http_client=self._http_client.get(),
         )
         try:
             response = client.responses.create(**payload)

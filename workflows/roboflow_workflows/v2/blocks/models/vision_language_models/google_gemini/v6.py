@@ -68,6 +68,9 @@ from roboflow_workflows.v2.blocks.models.vision_language_models.decoding import 
     decode_vlm_output,
     vlm_prediction_outputs,
 )
+from roboflow_workflows.v2.blocks.models.vision_language_models.http_client import (
+    LazyHttpClient,
+)
 from roboflow_workflows.v2.blocks.platform import (
     OFFLINE_PLATFORM_CLIENT,
     PlatformClient,
@@ -654,13 +657,14 @@ class GoogleGeminiBlock(Block):
         self._platform_client = platform_client
         self._roboflow_api_key = api_key
         self._base_url = gemini_base_url.rstrip("/")
-        self._owns_http_client = gemini_http_client is None
-        self._http_client = gemini_http_client or httpx.Client()
+        self._http_client = LazyHttpClient(
+            client=gemini_http_client,
+            factory=httpx.Client,
+        )
 
     def close(self) -> None:
         """Release only the HTTP client created by this block."""
-        if self._owns_http_client:
-            self._http_client.close()
+        self._http_client.close()
 
     @classmethod
     def describe_outputs(cls, params: BlockParams) -> Dict[str, Output]:
@@ -857,7 +861,7 @@ class GoogleGeminiBlock(Block):
     ) -> ChatAnswer:
         if keys.provider_key is None:
             raise ChatRequestError("Google API key is missing.")
-        response = self._http_client.post(
+        response = self._http_client.get().post(
             f"{self._base_url}/models/{model_version}:generateContent",
             headers={
                 "Content-Type": "application/json",

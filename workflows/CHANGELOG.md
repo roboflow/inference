@@ -95,6 +95,9 @@ for contributor and maintainer responsibilities.
 
 ### Execution engine
 
+- V2 VLM blocks create a direct HTTP client only on first use and share it
+  across requests within the block. Proxy-only calls skip client creation.
+
 - V2 VLM blocks honor the V1 host settings for concurrent requests per
   step and segmentation polygon vertex limits. An explicit block concurrency
   value continues to take precedence.

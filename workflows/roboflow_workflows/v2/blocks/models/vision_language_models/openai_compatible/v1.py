@@ -33,6 +33,9 @@ from roboflow_workflows.v2.blocks.models.vision_language_models.chat import (
 from roboflow_workflows.v2.blocks.models.vision_language_models.chat_completions import (
     chat_messages,
 )
+from roboflow_workflows.v2.blocks.models.vision_language_models.http_client import (
+    LazyHttpClient,
+)
 from roboflow_workflows.v2.blocks.query import Operation
 from roboflow_workflows.v2.data.kinds import STRING_KIND
 from roboflow_workflows.v2.data.language import LANGUAGE_MODEL_OUTPUT_KIND
@@ -163,15 +166,14 @@ class OpenAICompatibleBlock(Block):
             url.rstrip("/") for url in allowed_base_urls
         )
         self._allow_any = "*" in allowed_base_urls
-        self._owns_http_client = openai_compatible_http_client is None
-        self._http_client = openai_compatible_http_client or DefaultHttpxClient(
-            follow_redirects=False
+        self._http_client = LazyHttpClient(
+            client=openai_compatible_http_client,
+            factory=lambda: DefaultHttpxClient(follow_redirects=False),
         )
 
     def close(self) -> None:
         """Release only the HTTP client created by this block."""
-        if self._owns_http_client:
-            self._http_client.close()
+        self._http_client.close()
 
     @classmethod
     def discover_dependent_resources(
@@ -276,7 +278,7 @@ class OpenAICompatibleBlock(Block):
             api_key=keys.provider_key or "no-key",
             timeout=COMPATIBLE_TIMEOUT_SECONDS,
             max_retries=0,
-            http_client=self._http_client,
+            http_client=self._http_client.get(),
         )
         response = client.chat.completions.create(**request)
         if not response.choices:

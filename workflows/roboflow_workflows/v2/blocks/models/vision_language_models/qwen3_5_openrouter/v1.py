@@ -24,6 +24,9 @@ from roboflow_workflows.v2.blocks.models.vision_language_models.chat import (
     scrubbed_call,
     third_party_model,
 )
+from roboflow_workflows.v2.blocks.models.vision_language_models.http_client import (
+    LazyHttpClient,
+)
 from roboflow_workflows.v2.blocks.models.vision_language_models.openrouter.v3 import (
     OPENROUTER_API_URL,
     OPENROUTER_TASKS,
@@ -175,7 +178,14 @@ class Qwen35OpenRouterBlock(Block):
         openrouter_http_client: Optional[httpx.Client] = None,
     ) -> None:
         self._base_url = openrouter_base_url
-        self._http_client = openrouter_http_client or DefaultHttpxClient()
+        self._http_client = LazyHttpClient(
+            client=openrouter_http_client,
+            factory=DefaultHttpxClient,
+        )
+
+    def close(self) -> None:
+        """Release only the HTTP client created by this block."""
+        self._http_client.close()
 
     @classmethod
     def discover_dependent_resources(
@@ -288,7 +298,7 @@ class Qwen35OpenRouterBlock(Block):
         client = OpenAI(
             base_url=self._base_url,
             api_key=keys.provider_key,
-            http_client=self._http_client,
+            http_client=self._http_client.get(),
         )
         data = client.chat.completions.create(messages=messages, **request).to_dict()
         answer = read_chat_completion(data, via_proxy=False)

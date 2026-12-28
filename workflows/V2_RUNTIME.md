@@ -710,6 +710,11 @@ first use, as in V1.
 The OpenAI-compatible endpoint allowlist and environment-secret access gate
 still use the host environment.
 
+Each VLM block creates its direct HTTP client on the first direct request
+and reuses it across concurrent calls. A block that only uses the platform
+proxy never creates a direct client. At session shutdown the block closes
+any client it created. The host owns the lifetime of injected clients.
+
 SAM3 interactive accepts points on the outer image boundary. Video prompts
 must fall within the pixel grid. To use one set of prompts for both, require
 `0 <= x < width` and `0 <= y < height`.

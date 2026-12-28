@@ -4,7 +4,9 @@ Every request goes to an in-process fake transport or platform client.
 """
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict
+from unittest.mock import Mock
 
 import pytest
 import torch
@@ -57,14 +59,50 @@ def _answering(content: str, **body: Any) -> FakeChatServer:
     return server
 
 
+def test_managed_request_and_close_never_create_direct_client(monkeypatch) -> None:
+    from roboflow_workflows.v2.blocks.models.vision_language_models.openrouter import v3
+
+    factory = Mock()
+    monkeypatch.setattr(v3, "DefaultHttpxClient", factory)
+    platform = FakePlatformClient(lambda endpoint, payload: chat_completion_body("ok"))
+    block = OpenRouterBlock(platform_client=platform, api_key=ROBOFLOW_KEY)
+
+    _run(block, [_image()], api_key="rf_key:account")
+    block.close()
+
+    assert len(platform.posts) == 1
+    factory.assert_not_called()
+
+
+def test_concurrent_first_use_creates_one_client_and_closes_once(monkeypatch) -> None:
+    from roboflow_workflows.v2.blocks.models.vision_language_models.openrouter import v3
+
+    factory = Mock()
+    monkeypatch.setattr(v3, "DefaultHttpxClient", factory)
+    block = OpenRouterBlock()
+    factory.assert_not_called()
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        calls = [pool.submit(block._http_client.get) for _ in range(16)]
+        assert all(call.result() is factory.return_value for call in calls)
+    block.close()
+    block.close()
+
+    factory.assert_called_once_with()
+    factory.return_value.close.assert_called_once_with()
+    with pytest.raises(RuntimeError, match="closed"):
+        block._http_client.get()
+
+
 def test_block_closes_only_its_own_http_client() -> None:
     owned = OpenRouterBlock()
+    client = owned._http_client.get()
     with _answering("unused").http_client() as borrowed:
         block = OpenRouterBlock(openrouter_http_client=borrowed)
         block.close()
         owned.close()
         assert not borrowed.is_closed
-        assert owned._http_client.is_closed
+        assert client.is_closed
 
 
 def _run(block: OpenRouterBlock, images, resolved=None, **raw: Any):

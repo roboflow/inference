@@ -83,6 +83,9 @@ from roboflow_workflows.v2.blocks.models.vision_language_models.decoding import 
     decode_vlm_output,
     vlm_prediction_outputs,
 )
+from roboflow_workflows.v2.blocks.models.vision_language_models.http_client import (
+    LazyHttpClient,
+)
 from roboflow_workflows.v2.blocks.platform import (
     OFFLINE_PLATFORM_CLIENT,
     PlatformClient,
@@ -737,13 +740,14 @@ class AnthropicClaudeBlock(Block):
         self._platform_client = platform_client
         self._roboflow_api_key = api_key
         self._base_url = anthropic_base_url
-        self._owns_http_client = anthropic_http_client is None
-        self._http_client = anthropic_http_client or DefaultHttpxClient()
+        self._http_client = LazyHttpClient(
+            client=anthropic_http_client,
+            factory=DefaultHttpxClient,
+        )
 
     def close(self) -> None:
         """Release only the HTTP client created by this block."""
-        if self._owns_http_client:
-            self._http_client.close()
+        self._http_client.close()
 
     @classmethod
     def describe_outputs(cls, params: BlockParams) -> Dict[str, Output]:
@@ -944,7 +948,7 @@ class AnthropicClaudeBlock(Block):
             base_url=self._base_url,
             timeout=DIRECT_TIMEOUT_SECONDS,
             max_retries=0,
-            http_client=self._http_client,
+            http_client=self._http_client.get(),
         )
         arguments: Dict[str, Any] = {
             "system": request.system if request.system is not None else NOT_GIVEN,
