@@ -1,4 +1,3 @@
-from dataclasses import replace
 from typing import List, Literal, Optional, Tuple, Type, Union
 from uuid import uuid4
 
@@ -126,6 +125,15 @@ class BlockManifest(WorkflowBlockManifest):
         ],
         validation_alias=AliasChoices("image", "images"),
     )
+    preserve_video_metadata: bool = Field(
+        default=False,
+        description=(
+            "Keep the source timing and give each fixed slice its own stable video ID "
+            "for tracking across frames. Use a fixed grid and restart the stream if "
+            "camera assignments change. Overlapping slices track objects independently. "
+            "This option has no effect on still images."
+        ),
+    )
     slice_width: Union[PositiveInt, Selector(kind=[INTEGER_KIND])] = Field(
         default=640,
         description="Width of each slice in pixels. Should ideally match your detection model's input width for optimal performance. If different, slices will be resized during model inference which may affect accuracy. Common values: 320 (for models with 320px input), 640 (default, for most YOLO models), 1280 (for high-resolution models). Larger slices process fewer total slices but may miss very small objects. Smaller slices detect smaller objects but increase processing time. All slices will have equal width (border slices adjusted to match).",
@@ -194,7 +202,23 @@ class ImageSlicerBlockV2(WorkflowBlock):
         slice_height: int,
         overlap_ratio_width: float,
         overlap_ratio_height: float,
+        *,
+        preserve_video_metadata: bool = False,
     ) -> BlockResult:
+        """Split an image into fixed-size crops.
+
+        Args:
+            image (WorkflowImageData): Image or video frame to slice.
+            slice_width (int): Requested tile width in pixels.
+            slice_height (int): Requested tile height in pixels.
+            overlap_ratio_width (float): Horizontal overlap fraction.
+            overlap_ratio_height (float): Vertical overlap fraction.
+            preserve_video_metadata (bool): Retain source timing and assign a
+                stable video ID to each source and crop rectangle.
+
+        Returns:
+            BlockResult: One entry per slice with a unique crop parent ID.
+        """
         # When a GPU/device tensor image is already materialised, slice the tensor
         # (a zero-copy view) and emit tensor-backed crops so the per-slice
         # tensor-native model reads them without a full-frame device->host round
@@ -206,7 +230,9 @@ class ImageSlicerBlockV2(WorkflowBlock):
                 slice_height=slice_height,
                 overlap_ratio_width=overlap_ratio_width,
                 overlap_ratio_height=overlap_ratio_height,
+                preserve_video_metadata=preserve_video_metadata,
             )
+
         image_numpy = image.numpy_image
         resolution_wh = (image_numpy.shape[1], image_numpy.shape[0])
         offsets = generate_offsets(
@@ -216,7 +242,7 @@ class ImageSlicerBlockV2(WorkflowBlock):
         )
         slices = []
         for offset in offsets:
-            x_min, y_min, _, _ = offset
+            x_min, y_min, x_max, y_max = offset
             crop_numpy = crop_image(image=image_numpy, xyxy=offset)
             if crop_numpy.size:
                 cropped_image = WorkflowImageData.create_crop(
@@ -225,6 +251,8 @@ class ImageSlicerBlockV2(WorkflowBlock):
                     cropped_image=crop_numpy,
                     offset_x=x_min,
                     offset_y=y_min,
+                    preserve_video_metadata=preserve_video_metadata,
+                    video_crop_identifier=f"image_slicer:{x_min},{y_min},{x_max},{y_max}",
                 )
                 slices.append({"slices": cropped_image})
             else:
@@ -238,6 +266,8 @@ class ImageSlicerBlockV2(WorkflowBlock):
         slice_height: int,
         overlap_ratio_width: float,
         overlap_ratio_height: float,
+        *,
+        preserve_video_metadata: bool,
     ) -> BlockResult:
         # tensor_image is CHW; resolution is (W, H) read off the tensor shape so the
         # whole frame is never transferred to host just to compute offsets.
@@ -259,6 +289,8 @@ class ImageSlicerBlockV2(WorkflowBlock):
                     cropped_tensor_image=crop_tensor,
                     offset_x=x_min,
                     offset_y=y_min,
+                    preserve_video_metadata=preserve_video_metadata,
+                    video_crop_identifier=f"image_slicer:{x_min},{y_min},{x_max},{y_max}",
                 )
                 slices.append({"slices": cropped_image})
             else:

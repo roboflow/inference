@@ -2,11 +2,12 @@ import logging
 import os
 from dataclasses import replace
 from enum import Enum
-from functools import partial
+from functools import lru_cache, partial
 from typing import Any, Dict, Optional, Tuple
 
 import numpy as np
 import pytest
+import requests
 
 from inference_sdk import InferenceHTTPClient
 
@@ -232,6 +233,44 @@ GOOGLE_VISION_API_KEY = os.getenv("GOOGLE_VISION_API_KEY")
 ROBOFLOW_MANAGED_API_KEY = "rf_key:account"
 
 
+YOLO_WORLD_UNSUPPORTED_MESSAGE = (
+    "YOLO-World is not supported by this inference server configuration."
+)
+
+
+@lru_cache(maxsize=None)
+def yolo_world_supported(service_url: str) -> bool:
+    """Probe once per service URL whether the deployment serves YOLO-World.
+
+    Args:
+        service_url (str): Base URL of the deployment under test.
+
+    Returns:
+        False only when the server declares YOLO-World unsupported. Any other
+        answer counts as supported, so real failures still surface in tests.
+    """
+    response = requests.post(
+        f"{service_url}/yolo_world/infer",
+        params={"api_key": ROBOFLOW_API_KEY},
+        json={"image": {"type": "url", "value": IMAGE_URL}, "text": ["cat", "dog"]},
+    )
+    declared_unsupported = (
+        response.status_code == 404 and YOLO_WORLD_UNSUPPORTED_MESSAGE in response.text
+    )
+
+    return not declared_unsupported
+
+
+def skip_when_yolo_world_unsupported(service_url: str) -> None:
+    """Skip the running test when the deployment does not serve YOLO-World.
+
+    Args:
+        service_url (str): Base URL of the deployment under test.
+    """
+    if not yolo_world_supported(service_url):
+        pytest.skip("YOLO-World is not served by this deployment")
+
+
 @pytest.fixture(scope="session")
 def platform_environment() -> PlatformEnvironment:
     return PlatformEnvironment(os.environ["HOSTED_PLATFORM_TESTS_PROJECT"])
@@ -415,6 +454,13 @@ def warm_up_yolo_world_model(
     core_models_service_url: str,
 ) -> None:
     if SKIP_WARMUP:
+        return None
+    retry_at_max_n_times(
+        function=partial(yolo_world_supported, core_models_service_url),
+        n=MAXIMUM_CONSECUTIVE_INVOCATION_ERRORS,
+        function_description="probe of YOLO-World support",
+    )
+    if not yolo_world_supported(core_models_service_url):
         return None
     client = InferenceHTTPClient(
         api_url=core_models_service_url,

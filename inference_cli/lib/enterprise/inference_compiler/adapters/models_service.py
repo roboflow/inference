@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field
 from requests import Timeout
 
 from inference_cli.lib.enterprise.inference_compiler.constants import (
+    HTTP_TIMEOUT,
     ROBOFLOW_API_HOST,
     ROBOFLOW_API_KEY,
 )
@@ -160,6 +161,7 @@ class ModelsServiceClient:
                 f"{self._api_host}/models/v1/external/model-packages/register",
                 json=payload,
                 headers=self._add_auth_headers(),
+                timeout=HTTP_TIMEOUT,
             )
         except (ConnectionError, Timeout, requests.exceptions.ConnectionError):
             raise RetryError("Connectivity error")
@@ -191,6 +193,7 @@ class ModelsServiceClient:
                 f"{self._api_host}/models/v1/external/model-packages/artefacts/confirm",
                 json=payload,
                 headers=self._add_auth_headers(),
+                timeout=HTTP_TIMEOUT,
             )
         except (ConnectionError, Timeout, requests.exceptions.ConnectionError):
             raise RetryError("Connectivity error")
@@ -310,6 +313,7 @@ class ModelsServiceClient:
                 f"{self._api_host}/models/v1/external/model-packages/delete",
                 json=payload,
                 headers=self._add_auth_headers(),
+                timeout=HTTP_TIMEOUT,
             )
         except (ConnectionError, Timeout, requests.exceptions.ConnectionError):
             raise RetryError("Connectivity error")
@@ -352,6 +356,7 @@ class ModelsServiceClient:
                 f"{self._api_host}/models/v1/external/trt-compilation/timing-cache/public/get",
                 json={"compilationFeatures": compilation_features},
                 headers=self._add_auth_headers(),
+                timeout=HTTP_TIMEOUT,
             )
         except (ConnectionError, Timeout, requests.exceptions.ConnectionError):
             raise RetryError("Connectivity error")
@@ -374,6 +379,7 @@ class ModelsServiceClient:
                 f"{self._api_host}/models/v1/external/trt-compilation/timing-cache/private/get",
                 json={"compilationFeatures": compilation_features},
                 headers=self._add_auth_headers(),
+                timeout=HTTP_TIMEOUT,
             )
         except (ConnectionError, Timeout, requests.exceptions.ConnectionError):
             raise RetryError("Connectivity error")
@@ -397,6 +403,7 @@ class ModelsServiceClient:
                 f"{self._api_host}/models/v1/external/trt-compilation/timing-cache/private/register",
                 json={"compilationFeatures": compilation_features},
                 headers=self._add_auth_headers(),
+                timeout=HTTP_TIMEOUT,
             )
         except (ConnectionError, Timeout, requests.exceptions.ConnectionError):
             raise RetryError("Connectivity error")
@@ -423,6 +430,7 @@ class ModelsServiceClient:
                 f"{self._api_host}/models/v1/external/trt-compilation/timing-cache/private/confirm",
                 json=payload,
                 headers=self._add_auth_headers(),
+                timeout=HTTP_TIMEOUT,
             )
         except (ConnectionError, Timeout, requests.exceptions.ConnectionError):
             raise RetryError("Connectivity error")

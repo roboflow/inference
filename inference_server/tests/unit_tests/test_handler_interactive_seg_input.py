@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from unittest.mock import patch
 
 import pytest
 
@@ -15,6 +16,9 @@ from inference_model_manager.hash_namespacing import (
 from inference_server.framework.entities import CommonRequestParams, InputParseError
 from inference_server.handlers.interactive_instance_segmentation.input_parser import (
     parse_interactive_instance_segmentation_input,
+)
+from inference_server.handlers.object_detection.input_parser import (
+    parse_object_detection_input,
 )
 
 
@@ -213,8 +217,7 @@ async def test_two_images_with_two_hashes_send_one_hash_each():
     for call in proxy.infer.await_args_list:
         assert len(call.kwargs["params"]["image_hashes"]) == 1
     sent_hashes = sorted(
-        call.kwargs["params"]["image_hashes"][0]
-        for call in proxy.infer.await_args_list
+        call.kwargs["params"]["image_hashes"][0] for call in proxy.infer.await_args_list
     )
     assert sent_hashes == ["h1", "h2"]
 
@@ -316,3 +319,148 @@ def test_sam3_text_segmentation_response_serializes_scalar_scores():
     (image_result,) = body["predictions"]
     assert image_result["type"] == "roboflow-generic-v1"
     assert image_result["data"] == [{"prompt_index": 0, "masks": [], "scores": [0.75]}]
+
+
+class _JsonReq:
+    def __init__(self, body):
+        self.headers = {"content-type": "application/json"}
+        self._body = body
+        self.query_params = _QueryParams()
+
+    async def json(self):
+        return self._body
+
+
+def _hooks() -> ServerHooks:
+    return ServerHooks(request=None, common=_common())
+
+
+@pytest.mark.asyncio
+async def test_two_images_with_different_prompts_send_each_its_own_prompts():
+    proxy = MagicMock()
+    proxy.infer = AsyncMock(return_value=[{"ok": True}])
+    params = {
+        "image_hashes": ["h1", "h2"],
+        "point_coordinates": [[[1, 1]], [[2, 2]]],
+        "point_labels": [[1], [0]],
+        "boxes": [[0, 0, 5, 5], [1, 1, 6, 6]],
+        "mask_input": [[[0.1]], [[0.2]]],
+        "multi_mask_output": False,
+    }
+    await handle_interactive_instance_segmentation(
+        "segment_with_visual_prompts",
+        {"images": [b"img-a", b"img-b"], "params": params},
+        proxy,
+        _hooks(),
+    )
+    sent = {
+        call.kwargs["image"]: call.kwargs["params"]
+        for call in proxy.infer.await_args_list
+    }
+    assert sent[b"img-a"] == {
+        "image_hashes": ["h1"],
+        "point_coordinates": [[[1, 1]]],
+        "point_labels": [[1]],
+        "boxes": [[0, 0, 5, 5]],
+        "mask_input": [[[0.1]]],
+        "multi_mask_output": False,
+    }
+    assert sent[b"img-b"] == {
+        "image_hashes": ["h2"],
+        "point_coordinates": [[[2, 2]]],
+        "point_labels": [[0]],
+        "boxes": [[1, 1, 6, 6]],
+        "mask_input": [[[0.2]]],
+        "multi_mask_output": False,
+    }
+
+
+@pytest.mark.asyncio
+async def test_prompts_shared_by_every_image_reach_every_call_unchanged():
+    proxy = MagicMock()
+    proxy.infer = AsyncMock(return_value=[{"ok": True}])
+    params = {
+        "image_hashes": ["h1", "h2"],
+        "point_coordinates": [[[1, 1]]],
+        "prompts": [{"text": "cat"}, {"text": "dog"}],
+    }
+    await handle_interactive_instance_segmentation(
+        "segment_with_visual_prompts",
+        {"images": [b"img-a", b"img-b"], "params": params},
+        proxy,
+        _hooks(),
+    )
+    for call in proxy.infer.await_args_list:
+        assert call.kwargs["params"]["point_coordinates"] == [[[1, 1]]]
+        assert call.kwargs["params"]["prompts"] == [{"text": "cat"}, {"text": "dog"}]
+
+
+@pytest.mark.asyncio
+async def test_hash_only_request_above_the_cap_gets_the_image_cap_error():
+    image_req = _Req(
+        _MultiFormData([("image", _FilePart(b"\x93NUMPY" + b"\x00" * 16))] * 4)
+    )
+    hash_req = _Req(
+        _FormData({"inputs": json.dumps({"image_hashes": ["h1", "h2", "h3", "h4"]})})
+    )
+    with patch("inference_server.configuration.MAX_IMAGES_PER_REQUEST", 3):
+        with pytest.raises(InputParseError) as image_exc:
+            await parse_interactive_instance_segmentation_input(image_req, _common())
+        with pytest.raises(InputParseError) as hash_exc:
+            await parse_interactive_instance_segmentation_input(hash_req, _common())
+    assert hash_exc.value.response.status_code == 400
+    assert json.loads(hash_exc.value.response.body)["error_code"] == "TOO_MANY_IMAGES"
+    assert hash_exc.value.response.body == image_exc.value.response.body
+
+
+@pytest.mark.asyncio
+async def test_hash_only_request_at_the_cap_is_accepted():
+    req = _Req(_FormData({"inputs": json.dumps({"image_hashes": ["h1", "h2", "h3"]})}))
+    with patch("inference_server.configuration.MAX_IMAGES_PER_REQUEST", 3):
+        out = await parse_interactive_instance_segmentation_input(req, _common())
+    assert len(out["params"]["image_hashes"]) == 3
+
+
+@pytest.mark.asyncio
+async def test_hash_only_json_request_is_accepted():
+    req = _JsonReq({"inputs": {"image_hashes": ["h1"], "point_labels": [[1]]}})
+    out = await parse_interactive_instance_segmentation_input(req, _common())
+    assert out["images"] == []
+    assert out["params"]["image_hashes"] == [namespace_client_hash_id("h1", "k")]
+    assert out["params"]["point_labels"] == [[1]]
+
+
+@pytest.mark.asyncio
+async def test_json_request_without_image_or_hashes_is_still_400():
+    req = _JsonReq({"inputs": {"point_labels": [[1]]}})
+    with pytest.raises(InputParseError) as exc_info:
+        await parse_interactive_instance_segmentation_input(req, _common())
+    assert exc_info.value.response.status_code == 400
+    assert json.loads(exc_info.value.response.body)["error_code"] == "EMPTY_BODY"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "hashes",
+    [{"h1": 0, "h2": 0, "h3": 0, "h4": 0}, [1, 2], 5],
+)
+async def test_hashes_that_are_not_a_string_or_list_of_strings_are_rejected(hashes):
+    req = _JsonReq({"inputs": {"image_hashes": hashes}})
+    with patch("inference_server.configuration.MAX_IMAGES_PER_REQUEST", 3):
+        with pytest.raises(InputParseError) as exc_info:
+            await parse_interactive_instance_segmentation_input(req, _common())
+    assert exc_info.value.response.status_code == 400
+    assert (
+        json.loads(exc_info.value.response.body)["error_code"] == "INVALID_IMAGE_HASHES"
+    )
+
+
+@pytest.mark.asyncio
+async def test_hash_only_json_request_is_still_400_for_a_task_that_needs_an_image():
+    req = _JsonReq({"inputs": {"image_hashes": ["h1"]}})
+    with pytest.raises(InputParseError) as exc_info:
+        await parse_object_detection_input(
+            req, CommonRequestParams(model_id="acme/1", api_key="k")
+        )
+    assert exc_info.value.response.status_code == 400
+    assert json.loads(exc_info.value.response.body)["error_code"] == "MISSING_IMAGE"

@@ -98,6 +98,32 @@ def _autocast_state_queryable() -> bool:
     return True
 
 
+@contextmanager
+def _restore_autocast_on_error() -> Generator[None, None, None]:
+    # A failed build returns no model to take the leaked context from, so put this
+    # thread's autocast state back as it was, including a context the caller has open.
+    if not _autocast_state_queryable():
+        yield
+        return
+    enabled = torch.is_autocast_enabled("cuda")
+    dtype = torch.get_autocast_dtype("cuda")
+    cache_enabled = torch.is_autocast_cache_enabled()
+    nesting = torch.autocast_increment_nesting()
+    torch.autocast_decrement_nesting()
+    try:
+        yield
+    except BaseException:
+        torch.autocast_increment_nesting()
+        while torch.autocast_decrement_nesting() >= nesting:
+            pass
+        if nesting == 1:
+            torch.clear_autocast_cache()
+        torch.set_autocast_enabled("cuda", enabled)
+        torch.set_autocast_dtype("cuda", dtype)
+        torch.set_autocast_cache_enabled(cache_enabled)
+        raise
+
+
 class _CachedTextFeatures:
     def __init__(
         self, forward_text: Callable, max_entries: int = TEXT_FEATURES_CACHE_SIZE
@@ -241,14 +267,15 @@ class SAM3Torch:
         # (SAM2Transforms: Resize + Normalize), mutating the process-global TorchScript
         # registry; serialize against concurrent loads/scripts.
         with torchscript_global_lock(torchscript_state_global_lock):
-            sam3_model = build_sam3_image_model(
-                bpe_path=model_package_content["bpe_simple_vocab_16e6.txt.gz"],
-                checkpoint_path=model_package_content["weights.pt"],
-                device=device_str,
-                load_from_HF=False,
-                compile=compile_model,
-                enable_inst_interactivity=enable_inst_interactivity,
-            )
+            with _restore_autocast_on_error():
+                sam3_model = build_sam3_image_model(
+                    bpe_path=model_package_content["bpe_simple_vocab_16e6.txt.gz"],
+                    checkpoint_path=model_package_content["weights.pt"],
+                    device=device_str,
+                    load_from_HF=False,
+                    compile=compile_model,
+                    enable_inst_interactivity=enable_inst_interactivity,
+                )
         # sam3==0.1.3 Sam3TrackerPredictor.__init__ enters a CUDA bf16
         # torch.autocast context and never exits it, leaking bf16 globally
         # for the rest of the process and breaking unrelated models in the
@@ -502,6 +529,14 @@ class SAM3Torch:
                 embeddings_list.append(cache_content.to(device=self._device))
         else:
             embeddings_list = maybe_wrap_in_list(embeddings)
+            if any(e.embeddings is None for e in embeddings_list):
+                raise ModelInputError(
+                    message="Attempted to use SAM3 model segment_with_visual_prompts(...) method providing "
+                    "`embeddings` without image features (`embeddings.embeddings` is None). Embeddings "
+                    "returned with `return_embeddings=False` cannot be used as input - pass `images` or "
+                    "`image_hashes` instead.",
+                    help_url="https://inference-models.roboflow.com/errors/input-validation/#modelinputerror",
+                )
 
         image_hashes = [e.image_hash for e in embeddings_list]
         original_image_sizes = [e.image_size_hw for e in embeddings_list]
@@ -867,7 +902,9 @@ def decode_sam_version(config_path: str) -> str:
 def compute_image_hash(image: Union[torch.Tensor, np.ndarray]) -> str:
     if isinstance(image, torch.Tensor):
         image = image.cpu().numpy()
-    return hashlib.sha1(image.tobytes()).hexdigest()
+    digest = hashlib.sha1(f"{image.dtype.str}{image.shape}".encode())
+    digest.update(image.tobytes())
+    return digest.hexdigest()
 
 
 def get_image_size(image: Union[torch.Tensor, np.ndarray]) -> Tuple[int, int]:
@@ -1277,6 +1314,12 @@ def _build_visual_query(
         xyxy_pixels.append([x0, y0, x1, y1])
 
     labels_bool = [bool(int(v)) for v in (labels or [])]
+    if len(labels_bool) != len(xyxy_pixels):
+        raise ModelInputError(
+            message=f"SAM3 box prompt requires one label per box, got {len(labels_bool)} "
+            f"labels for {len(xyxy_pixels)} boxes.",
+            help_url="https://inference-models.roboflow.com/errors/input-validation/#modelinputerror",
+        )
 
     return FindQueryLoaded(
         query_text=text if text is not None else "visual",

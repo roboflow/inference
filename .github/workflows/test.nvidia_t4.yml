@@ -34,7 +34,7 @@ on:
         type: string
         default: ""
       image_tag:
-        description: "Prebuilt roboflow/roboflow-inference-server-gpu tag to test (e.g. 1.6.2-post3-rc1). Empty = build the image from this ref."
+        description: "Prebuilt roboflow/roboflow-inference-server-gpu tag to test (e.g. 1.6.2-post3-rc1, or an experimental tag such as py3.14-trt11-cu13-experimental-<version>-<postfix>). Empty = build the image from this ref."
         type: string
         default: ""
       server-image:

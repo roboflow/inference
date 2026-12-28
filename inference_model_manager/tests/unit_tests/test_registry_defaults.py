@@ -1,11 +1,14 @@
 """Unit tests for registry_defaults — class-vs-MRO skip logic on _register_from_config."""
 
+import importlib
 import inspect
+import threading
 
 import pytest
 
 from inference_model_manager import registry_defaults
 from inference_model_manager.registry import ModelRegistry
+from inference_models.errors import MissingDependencyError
 
 PREPROC_FLAGS = {
     "disable_preproc_contrast",
@@ -811,3 +814,136 @@ def test_fast_plate_ocr_registers_structured_reads_beside_text_default(
         "remove_pad_char",
         "input_color_format",
     } <= set(reads.params)
+
+
+_SIGNATURE_CHECKED_MODELS = [
+    ("MoonDream2HF", "inference_models.models.moondream2.moondream2_hf"),
+    ("SAM2ForStream", "inference_models.models.sam2_rt.sam2_pytorch"),
+    ("PaliGemmaHF", "inference_models.models.paligemma.paligemma_hf"),
+    ("Gemma4HF", "inference_models.models.gemma4.gemma4_hf"),
+    ("Qwen25VLHF", "inference_models.models.qwen25vl.qwen25vl_hf"),
+    ("Qwen3VLHF", "inference_models.models.qwen3vl.qwen3vl_hf"),
+    ("Qwen35HF", "inference_models.models.qwen3_5.qwen3_5_hf"),
+    ("SmolVLMHF", "inference_models.models.smolvlm.smolvlm_hf"),
+    ("Cosmos3EdgeReasoner", "inference_models.models.cosmos3.cosmos3_reasoner_hf"),
+    ("Florence2HF", "inference_models.models.florence2.florence2_hf"),
+    ("GlmOcrHF", "inference_models.models.glm_ocr.glm_ocr_hf"),
+]
+
+
+@pytest.mark.parametrize("class_name, module_name", _SIGNATURE_CHECKED_MODELS)
+def test_action_configs_match_the_real_method_signatures(class_name, module_name):
+    try:
+        model_class = getattr(importlib.import_module(module_name), class_name)
+    except (ImportError, MissingDependencyError) as error:
+        pytest.skip(f"{module_name} is not importable here: {error}")
+
+    for cfg in registry_defaults._ACTION_CONFIGS[class_name]:
+        action, method, _, params, _, _, _, aliases = registry_defaults._unpack_config(
+            cfg
+        )
+        signature = inspect.signature(getattr(model_class, method))
+        accepted = {
+            name
+            for name, p in signature.parameters.items()
+            if p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD) and name != "self"
+        }
+        accepts_any_keyword = any(
+            p.kind is p.VAR_KEYWORD for p in signature.parameters.values()
+        )
+        sent = {aliases.get(name, name) for name in params}
+        if not accepts_any_keyword:
+            assert sent <= accepted, (action, sorted(sent - accepted))
+        must_send = {
+            name
+            for name in accepted
+            if signature.parameters[name].default is inspect.Parameter.empty
+        }
+        assert must_send <= sent, (action, sorted(must_send - sent))
+
+
+def _fake_registry_defaults(monkeypatch, configs):
+    test_registry = ModelRegistry()
+    monkeypatch.setattr(registry_defaults, "registry", test_registry)
+    monkeypatch.setattr(registry_defaults, "_ACTION_CONFIGS", configs)
+    monkeypatch.setattr(registry_defaults, "_resolve_validator", lambda _: dict)
+    monkeypatch.setattr(registry_defaults, "_resolve_serializer", lambda _: dict)
+    monkeypatch.setattr(registry_defaults, "_registered_name_keys", set())
+    return test_registry
+
+
+def test_lazy_register_does_not_skip_a_new_class_that_reuses_an_id(monkeypatch):
+    test_registry = _fake_registry_defaults(
+        monkeypatch,
+        {
+            "FirstModel": [("infer", "infer", True, {}, "v", "s", "first-v1")],
+            "SecondModel": [("infer", "infer", True, {}, "v", "s", "second-v1")],
+        },
+    )
+    monkeypatch.setattr(registry_defaults, "id", lambda _: 1, raising=False)
+
+    class FirstModel:
+        pass
+
+    class SecondModel:
+        pass
+
+    registry_defaults.lazy_register(FirstModel)
+    registry_defaults.lazy_register(SecondModel)
+
+    assert test_registry.get_entry(SecondModel(), "infer").response_type == "second-v1"
+
+
+def test_registry_entries_for_class_follow_mro_and_first_name_wins():
+    test_registry = ModelRegistry()
+
+    class Base:
+        pass
+
+    class Sub(Base):
+        pass
+
+    def register(cls, action, tag):
+        test_registry.register(
+            cls,
+            action,
+            method=action,
+            default=False,
+            params={},
+            validator=dict,
+            serializer=dict,
+            response_type=tag,
+        )
+
+    register(Base, "infer", "base")
+    register(Base, "embed", "base")
+    register(Sub, "infer", "sub")
+
+    entries = test_registry.entries_for_class(Sub)
+
+    assert {n: e.response_type for n, e in entries.items()} == {
+        "infer": "sub",
+        "embed": "base",
+    }
+
+
+def test_registry_entries_by_mro_names_first_name_wins():
+    test_registry = ModelRegistry()
+    Sub = type("Sub", (), {})
+    Base = type("Base", (), {})
+    for cls, tag in ((Base, "base"), (Sub, "sub")):
+        test_registry.register(
+            cls,
+            "infer",
+            method="infer",
+            default=False,
+            params={},
+            validator=dict,
+            serializer=dict,
+            response_type=tag,
+        )
+
+    entries = test_registry.entries_by_mro_names(["Sub", "Base"])
+
+    assert entries["infer"].response_type == "sub"
+    assert test_registry.entries_by_mro_names(["Nothing"]) == {}

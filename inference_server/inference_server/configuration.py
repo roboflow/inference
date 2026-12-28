@@ -136,8 +136,8 @@ MAX_CONCURRENT_IMAGES_PER_REQUEST = get_integer_from_env(
 # ── URL image inputs (framework/input_parsers/url_fetch.py) ───────────────
 # Destination guarding for ?image=<url>. Env names match the legacy inference
 # package so one deployment configures both the same way.
-# When set, only these hosts may be fetched — and they are trusted, so the
-# non-global address check does not apply to them.
+# When set, only these hosts may be fetched; on the v2 routes they are also
+# trusted, so the non-global address check does not apply to them there.
 WHITELISTED_DESTINATIONS_FOR_URL_INPUT = _host_set(
     os.environ.get("WHITELISTED_DESTINATIONS_FOR_URL_INPUT")
 )
@@ -738,7 +738,7 @@ METRICS_API_KEY = os.environ.get("ROBOFLOW_API_KEY") or os.environ.get("API_KEY"
 METRICS_COLLECTOR_BASE_URL = os.environ.get("METRICS_COLLECTOR_BASE_URL", API_BASE_URL)
 TELEMETRY_API_USAGE_ENDPOINT_URL = os.environ.get(
     _telemetry_env_name("TELEMETRY_API_USAGE_ENDPOINT_URL"),
-    f"{METRICS_COLLECTOR_BASE_URL}/usage/inference",
+    f"{METRICS_COLLECTOR_BASE_URL.rstrip('/')}/usage/inference",
 )
 TELEMETRY_FLUSH_INTERVAL = min(
     max(

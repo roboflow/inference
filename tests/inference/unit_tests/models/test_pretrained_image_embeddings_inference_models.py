@@ -23,8 +23,9 @@ from inference_models.models.pretrained_image_embeddings.preprocessing import (
     image_processor_config_from_dict,
 )
 
-# Hugging Face `preprocessor_config.json` of DINOv2 small and SigLIP2 base
-# (patch16-224): a center crop and a plain resize, both to 224 x 224.
+# Hugging Face `preprocessor_config.json` of DINOv2 small, DINOv3 ViT-S/16 and
+# SigLIP2 base (patch16-224): a center crop and two plain resizes, all to
+# 224 x 224.
 DINOV2_SMALL_PREPROCESSOR_CONFIG = {
     "crop_size": {"height": 224, "width": 224},
     "do_center_crop": True,
@@ -38,6 +39,26 @@ DINOV2_SMALL_PREPROCESSOR_CONFIG = {
     "resample": 3,
     "rescale_factor": 0.00392156862745098,
     "size": {"shortest_edge": 256},
+}
+DINOV3_VITS16_PREPROCESSOR_CONFIG = {
+    "crop_size": None,
+    "data_format": "channels_first",
+    "default_to_square": True,
+    "device": None,
+    "disable_grouping": None,
+    "do_center_crop": None,
+    "do_convert_rgb": None,
+    "do_normalize": True,
+    "do_rescale": True,
+    "do_resize": True,
+    "image_mean": [0.485, 0.456, 0.406],
+    "image_processor_type": "DINOv3ViTImageProcessorFast",
+    "image_std": [0.229, 0.224, 0.225],
+    "input_data_format": None,
+    "resample": 2,
+    "rescale_factor": 0.00392156862745098,
+    "return_tensors": None,
+    "size": {"height": 224, "width": 224},
 }
 SIGLIP2_BASE_PREPROCESSOR_CONFIG = {
     "do_convert_rgb": None,
@@ -100,6 +121,7 @@ def load_adapter(monkeypatch, model_id="dinov2/small", preprocessing=None, **kwa
     "raw_config, expected_hw",
     [
         (DINOV2_SMALL_PREPROCESSOR_CONFIG, (224, 224)),
+        (DINOV3_VITS16_PREPROCESSOR_CONFIG, (224, 224)),
         (SIGLIP2_BASE_PREPROCESSOR_CONFIG, (224, 224)),
         (
             {
@@ -109,7 +131,7 @@ def load_adapter(monkeypatch, model_id="dinov2/small", preprocessing=None, **kwa
             (224, 160),
         ),
     ],
-    ids=["dinov2", "siglip2", "non_square_crop"],
+    ids=["dinov2", "dinov3", "siglip2", "non_square_crop"],
 )
 def test_usage_telemetry_reads_the_size_the_preprocessing_produces(
     monkeypatch, raw_config, expected_hw
@@ -260,7 +282,7 @@ def test_logits_are_rejected_as_bad_input_before_loading_weights(monkeypatch) ->
     backend.embed_images.assert_not_called()
 
 
-@pytest.mark.parametrize("architecture", ["dinov2", "siglip2"])
+@pytest.mark.parametrize("architecture", ["dinov2", "dinov3", "siglip2"])
 def test_local_packages_resolve_to_the_adapter(
     monkeypatch, tmp_path, architecture
 ) -> None:

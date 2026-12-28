@@ -32,7 +32,7 @@ NOT_FOUND = {
 EMBEDDINGS_UNSUPPORTED = {
     "message": (
         "Image embeddings require a ResNet, ConvNeXt, ViT or DINOv3 classifier, or a "
-        "pretrained embedding model (CLIP, DINOv2, SigLIP2)."
+        "pretrained embedding model (CLIP, DINOv2, DINOv3, SigLIP2)."
     )
 }
 IMAGE_URL = "https://example.com/a.jpg"

@@ -1,5 +1,6 @@
 """_tensors_to_numpy must handle frozen dataclasses (SAM predictions)."""
 
+import copy
 import dataclasses
 import gc
 import random
@@ -47,6 +48,7 @@ def test_mutable_dataclass_and_containers():
 
 def _reference_tensors_to_numpy(result):
     Tensor = torch.Tensor
+    copies = {}
 
     def _walk(obj):
         if isinstance(obj, Tensor):
@@ -55,9 +57,13 @@ def _reference_tensors_to_numpy(result):
                 t = t.float()
             return t.cpu().numpy()
         if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
+            if id(obj) in copies:
+                return copies[id(obj)]
+            converted = copy.copy(obj)
+            copies[id(obj)] = converted
             for f in dataclasses.fields(obj):
-                object.__setattr__(obj, f.name, _walk(getattr(obj, f.name)))
-            return obj
+                object.__setattr__(converted, f.name, _walk(getattr(obj, f.name)))
+            return converted
         if isinstance(obj, list):
             return [_walk(x) for x in obj]
         if isinstance(obj, tuple):
@@ -198,8 +204,8 @@ def _assert_equivalent(actual, expected, actual_input_ids, expected_input_ids):
             assert a == e, path
     actual_ids = _dataclass_ids(actual)
     expected_ids = _dataclass_ids(expected)
-    assert set(actual_ids) == set(actual_input_ids)
-    assert set(expected_ids) == set(expected_input_ids)
+    assert not set(actual_ids) & set(actual_input_ids)
+    assert not set(expected_ids) & set(expected_input_ids)
     assert [actual_ids.index(i) for i in actual_ids] == [
         expected_ids.index(i) for i in expected_ids
     ]
@@ -211,16 +217,25 @@ def _assert_equivalent(actual, expected, actual_input_ids, expected_input_ids):
             ) == np.shares_memory(expected_arrays[i], expected_arrays[j]), (i, j)
 
 
+def _tensor_count(obj):
+    objects = []
+    _flatten(obj, (), [], objects)
+    return sum(isinstance(o, torch.Tensor) for _, o in objects)
+
+
 def _check_seed(seed, devices, side_stream=None):
     actual_input = _random_structure(seed, devices, side_stream)
     expected_input = _random_structure(seed, devices, side_stream)
     actual_input_ids = _dataclass_ids(actual_input)
     expected_input_ids = _dataclass_ids(expected_input)
+    tensors_before = _tensor_count(actual_input)
 
     actual = _tensors_to_numpy(actual_input)
     expected = _reference_tensors_to_numpy(expected_input)
 
     _assert_equivalent(actual, expected, actual_input_ids, expected_input_ids)
+    assert _dataclass_ids(actual_input) == actual_input_ids
+    assert _tensor_count(actual_input) == tensors_before
 
 
 @pytest.mark.parametrize("seed", range(40))

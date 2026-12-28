@@ -73,6 +73,7 @@ from inference_server.legacy.entities import (
     LMMInferenceRequest,
     Moondream2InferenceRequest,
     ObjectDetectionInferenceRequest,
+    OrientedObjectDetectionInferenceRequest,
     OwlV2TextInferenceRequest,
     PerceptionEncoderImageEmbeddingRequest,
     PerceptionEncoderTextEmbeddingRequest,
@@ -139,9 +140,6 @@ _WORKFLOW_SOURCE = "workflow-execution"
 _OPENCV_VIRIDIS_DEPTH_MODEL_CLASS_PREFIX = "DepthAnythingV2"
 _SAM3_3D_UNAVAILABLE = (
     "SAM3 3D object reconstruction is not available on inference_server"
-)
-_ORIENTED_OBJECT_DETECTION_UNAVAILABLE = (
-    "Native oriented object detection is not available on inference_server"
 )
 
 
@@ -360,7 +358,32 @@ class GatewayModelsProvider:
         max_detections: int = 300,
         class_filter: Optional[List[str]] = None,
     ) -> List[dict]:
-        raise LegacyHTTPError(501, f"{_ORIENTED_OBJECT_DETECTION_UNAVAILABLE}.")
+        """Run native OBB inference for a Workflow model block.
+
+        Args:
+            model_id: Registered native model.
+            images: Input images or crop references.
+            api_key: Model access credential.
+            confidence: Numeric class threshold.
+            max_detections: Per-image detection cap.
+            class_filter: Optional accepted names.
+
+        Returns:
+            Native response dictionaries.
+        """
+        request = OrientedObjectDetectionInferenceRequest(
+            api_key=api_key,
+            model_id=model_id,
+            image=images,
+            confidence=confidence,
+            max_detections=max_detections,
+            class_filter=class_filter,
+            source=_WORKFLOW_SOURCE,
+            disable_active_learning=True,
+        )
+        responses = self._dump(self._run_cv(model_id, request, api_key))
+
+        return responses
 
     def run_classification(
         self,

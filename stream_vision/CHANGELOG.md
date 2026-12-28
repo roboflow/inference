@@ -4,6 +4,14 @@ This is the canonical changelog for the `streamvision` package.
 
 ## Unreleased
 
+## `0.2.4`
+
+### Changed
+
+- The `workflows` extra requires `roboflow-workflows>=0.8.1`. No code change since `0.2.3`.
+
+## `0.2.3`
+
 ### Changed
 
 - The `webrtc` extra pins `meteorjson==3.13.0` instead of the range `>=3.13.0,<4.0.0`, so a later version of the fork is not installed without a reviewed version bump.
