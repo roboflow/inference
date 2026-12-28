@@ -1,9 +1,10 @@
 import json
 import logging
 import os.path
+from collections import OrderedDict
 from datetime import datetime
 from io import TextIOWrapper
-from typing import Any, List, Literal, Optional, Type, Union
+from typing import Any, List, Literal, Optional, Tuple, Type, Union
 
 from pydantic import ConfigDict, Field, field_validator
 from roboflow_workflows.core_steps.common.workload_presets import (
@@ -31,6 +32,9 @@ from roboflow_workflows.prototypes.block import (
     WorkflowBlockManifest,
     actual_restrictions_of,
 )
+
+# Append logs kept open by one block, one per (directory, prefix, file type).
+MAX_OPEN_APPEND_LOGS = 100
 
 LONG_DESCRIPTION = """
 Save workflow data as files on the local filesystem, supporting CSV, JSON, and text file formats with configurable output modes for aggregating multiple entries into single files or saving each entry separately, enabling persistent data storage, logging, and file-based data export.
@@ -253,8 +257,10 @@ class LocalFileSinkBlockV1(WorkflowBlock):
         allowed_write_directory: Optional[str],
         disable_sinks: bool = False,
     ):
-        self._active_file_descriptor: Optional[TextIOWrapper] = None
-        self._entries_in_file = 0
+        # (directory, prefix, file type) -> (open file, number of entries written)
+        self._append_logs: (
+            "OrderedDict[Tuple[str, str, str], Tuple[TextIOWrapper, int]]"
+        ) = OrderedDict()
         self._allow_access_to_file_system = allow_access_to_file_system
         self._allowed_write_directory = allowed_write_directory
         self._disable_sinks = disable_sinks
@@ -350,21 +356,19 @@ class LocalFileSinkBlockV1(WorkflowBlock):
             except Exception as error:
                 logging.warning(f"Could not process JSON file in append mode: {error}")
                 return {"error_status": True, "message": "Invalid JSON content"}
-        if (
-            self._active_file_descriptor is None
-            or self._entries_in_file >= max_entries_per_file
-        ):
-            if self._active_file_descriptor is not None:
-                self._active_file_descriptor.close()
-                self._active_file_descriptor = None
-                self._entries_in_file = 0
+        log_key = (os.path.abspath(target_directory), file_name_prefix, file_type)
+        file_descriptor, entries_in_file = self._append_logs.pop(log_key, (None, 0))
+        if file_descriptor is not None and entries_in_file >= max_entries_per_file:
+            file_descriptor.close()
+            file_descriptor = None
+        if file_descriptor is None:
             try:
-                self._active_file_descriptor = self._open_new_append_log_file(
+                file_descriptor = self._open_new_append_log_file(
                     file_type=file_type,
                     target_directory=target_directory,
                     file_name_prefix=file_name_prefix,
                 )
-                self._entries_in_file = 0
+                entries_in_file = 0
             except Exception as error:
                 logging.warning(f"Could not create new sink file: {error}")
                 return {
@@ -374,18 +378,22 @@ class LocalFileSinkBlockV1(WorkflowBlock):
         elif file_type == "csv":
             # deduct CSV headers only on append to existing sink
             content = deduct_csv_header(content=content)
+        self._append_logs[log_key] = (file_descriptor, entries_in_file)
+        if len(self._append_logs) > MAX_OPEN_APPEND_LOGS:
+            _, (oldest_file_descriptor, _) = self._append_logs.popitem(last=False)
+            oldest_file_descriptor.close()
         if not content.endswith("\n"):
             content = f"{content}\n"
         try:
-            self._active_file_descriptor.write(content)
-            self._active_file_descriptor.flush()
+            file_descriptor.write(content)
+            file_descriptor.flush()
         except Exception as error:
             logging.warning(f"Could not append content to append log: {error}")
             return {
                 "error_status": True,
                 "message": "Could not append content to append log",
             }
-        self._entries_in_file += 1
+        self._append_logs[log_key] = (file_descriptor, entries_in_file + 1)
         return {"error_status": False, "message": "Data saved successfully"}
 
     def _open_new_append_log_file(
@@ -406,8 +414,8 @@ class LocalFileSinkBlockV1(WorkflowBlock):
         return open(file_path, "w")
 
     def __del__(self):
-        if self._active_file_descriptor is not None:
-            self._active_file_descriptor.close()
+        for file_descriptor, _ in self._append_logs.values():
+            file_descriptor.close()
 
 
 def generate_new_file_path(
