@@ -26,6 +26,10 @@ from roboflow_workflows.core_steps.fusion.detections_consensus.v1 import (
     check_objects_presence_in_consensus_detections,
 )
 from roboflow_workflows.errors import RuntimeInputError
+from roboflow_workflows.execution_engine.constants import (
+    PERSPECTIVE_TRANSFORM_KEY,
+    ROOT_PARENT_DIMENSIONS_KEY,
+)
 from roboflow_workflows.execution_engine.entities.base import Batch, OutputDefinition
 from roboflow_workflows.execution_engine.entities.types import (
     BOOLEAN_KIND,
@@ -318,6 +322,13 @@ class OrientedDetectionsConsensusBlockV1(WorkflowBlock):
         return results
 
 
+def _has_source_size(source: sv.Detections) -> bool:
+    if PERSPECTIVE_TRANSFORM_KEY in source.metadata:
+        return "original_image" in source.metadata
+
+    return ROOT_PARENT_DIMENSIONS_KEY in source.metadata
+
+
 def _prepare_sources(
     batch: Tuple[Union[sv.Detections, TensorDetections], ...],
 ) -> Tuple[List[sv.Detections], dict]:
@@ -334,7 +345,9 @@ def _prepare_sources(
     # Match explicit frame IDs only. Preserve the selected header's default
     # if none of the sources supplies a real ID.
     frame = {}
-    for source in sources:
+    # Reconcile known source sizes before a legacy crop can supply its local
+    # size as a fallback. Preserve the original order for voting.
+    for source in sorted(sources, key=_has_source_size, reverse=True):
         serialise_native_obb(source)
         if source is not primary:
             carrier.metadata = _combined_native_header(

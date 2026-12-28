@@ -383,6 +383,22 @@ def test_consensus_rejects_conflicting_original_sizes_after_an_unknown_size():
         run_consensus(*inputs)
 
 
+@pytest.mark.parametrize("known_index", [0, 1, 2])
+def test_legacy_crop_does_not_override_a_known_source_size(known_index):
+    legacy = native((0, 0.7, "legacy"))
+    replay = native((0, 0.8, "replay"))
+    replay["perspective_transform"] = np.eye(3).ravel().tolist()
+    known = native((0, 0.9, "known"))
+    known["perspective_transform"] = replay["perspective_transform"]
+    known["original_image"] = {"width": 256, "height": 256}
+    sources = [legacy, replay]
+    sources.insert(known_index, known)
+
+    result = run_consensus(*sources)
+
+    assert result["prediction"]["original_image"] == known["original_image"]
+
+
 def test_parent_coordinate_exports_of_warped_and_cropped_predictions_can_vote():
     specification = {
         "version": "1.0",
