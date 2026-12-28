@@ -278,7 +278,7 @@ def serialise_native_obb(detections):
             row.update(geometry_type="quadrilateral", corners=corners.tolist())
         else:
             row["obb"] = rectangle
-        if "parent_id" in data:
+        if "parent_id" in data and data["parent_id"][i]:
             row["parent_id"] = str(data["parent_id"][i])
         rows.append(row)
     dimensions = detections.metadata.get("image_dimensions")
@@ -340,10 +340,17 @@ def deserialize_native_obb(parameter, detections):
             key = f"{prefix}_id"
             # The input name keeps row columns compatible for Combine. It does
             # not identify a physical image when comparing independent sources.
-            if rows and key not in rows[0]:
+            if rows and rows[0].get(key) is None:
                 result.metadata.setdefault(INPUT_FRAME_DEFAULTS, {})[key] = parameter
             result.data.setdefault(
-                key, np.asarray([row.get(key, parameter) for row in rows], dtype=str)
+                key,
+                np.asarray(
+                    [
+                        row.get(key) if row.get(key) is not None else parameter
+                        for row in rows
+                    ],
+                    dtype=str,
+                ),
             )
             _attach_parent_coordinates_and_dimensions(
                 parameter=parameter,

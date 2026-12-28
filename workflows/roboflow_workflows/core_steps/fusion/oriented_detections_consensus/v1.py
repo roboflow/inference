@@ -1,13 +1,15 @@
 """Consensus over the actual footprints of native oriented detections."""
 
+import math
 from collections import Counter
 from dataclasses import replace
 from typing import Dict, List, Literal, Optional, Tuple, Union
+from uuid import uuid4
 
 import numpy as np
 import shapely
 import supervision as sv
-from pydantic import ConfigDict, Field, PositiveInt, field_validator
+from pydantic import ConfigDict, Field, PositiveInt, TypeAdapter, field_validator
 from roboflow_workflows.core_steps.common.oriented import (
     _NATIVE_FRAME_KEYS,
     CORNERS,
@@ -55,6 +57,13 @@ from roboflow_workflows.prototypes.block import (
 
 from inference_models.models.base.object_detection import Detections as TensorDetections
 
+# Workflow parameters are checked against the manifest but arrive as their
+# original values, e.g. "2" instead of the validated integer.
+_VOTE_COUNT = TypeAdapter(PositiveInt)
+_CLASS_AWARE = TypeAdapter(bool)
+_THRESHOLD = TypeAdapter(FloatZeroToOne)
+_OBJECT_COUNT = TypeAdapter(Optional[Union[PositiveInt, Dict[str, PositiveInt]]])
+
 
 class BlockManifest(WorkflowBlockManifest):
     """Define how native oriented predictions vote in a shared image frame."""
@@ -72,7 +81,8 @@ class BlockManifest(WorkflowBlockManifest):
                 "Select independent outputs, since a model and a filtered copy "
                 "of its predictions count as two sources. "
                 "The output keeps the exact ordered corners, front direction and "
-                "identity of the highest-confidence contributor of the selected class. "
+                "ID of the highest-confidence contributor of the selected class. "
+                "Winners that share an ID receive new IDs to keep crops distinct. "
                 "With multiple sources, class IDs follow the sorted combined class names."
             ),
             "license": "Apache-2.0",
@@ -118,7 +128,10 @@ class BlockManifest(WorkflowBlockManifest):
         ]
     ] = Field(
         default=None,
-        description="Minimum total or per-class count for the object-present output.",
+        description=(
+            "Minimum total or per-class count for the object-present output. "
+            "With class matching off, per-class counts are added together."
+        ),
     )
     presence_confidence_aggregation: AggregationMode = Field(
         default=AggregationMode.MAX,
@@ -249,6 +262,12 @@ class OrientedDetectionsConsensusBlockV1(WorkflowBlock):
         Raises:
             RuntimeInputError: If source frames or class heading policies conflict.
         """
+        required_votes = _VOTE_COUNT.validate_python(required_votes)
+        class_aware = _CLASS_AWARE.validate_python(class_aware)
+        confidence = _THRESHOLD.validate_python(confidence)
+        iou_threshold = _THRESHOLD.validate_python(iou_threshold)
+        required_objects = _OBJECT_COUNT.validate_python(required_objects)
+
         results = []
         for batch in zip(*predictions_batches, strict=True):
             try:
@@ -290,6 +309,13 @@ class OrientedDetectionsConsensusBlockV1(WorkflowBlock):
                         for row in predictions
                     ]
                 )
+                # Dynamic Crop uses each detection ID as its crop's parent ID.
+                ids = consensus["detection_id"]
+                counts = Counter(ids)
+                if len(counts) != len(ids):
+                    consensus.data["detection_id"] = np.asarray(
+                        [str(uuid4()) if counts[key] > 1 else key for key in ids]
+                    )
                 if len(sources) > 1:
                     class_ids = {
                         name: index
@@ -342,12 +368,13 @@ def _prepare_sources(
     sources = [_native_obb_to_sv(source) for source in batch]
     primary = next((source for source in sources if len(source)), sources[0])
     carrier = primary[:0]
-    # Match explicit frame IDs only. Preserve the selected header's default
-    # if none of the sources supplies a real ID.
     frame = {}
+    implicit_ids = set()
     # Reconcile known source sizes before a legacy crop can supply its local
     # size as a fallback. Preserve the original order for voting.
     for source in sorted(sources, key=_has_source_size, reverse=True):
+        if len(source):
+            source.data["class_name"] = np.asarray(source["class_name"])
         serialise_native_obb(source)
         if source is not primary:
             carrier.metadata = _combined_native_header(
@@ -362,6 +389,7 @@ def _prepare_sources(
 
             value = source.metadata[key]
             if key in defaults and defaults[key] == value:
+                implicit_ids.add(key)
                 continue
 
             if not np.array_equal(frame.setdefault(key, value), value):
@@ -369,8 +397,12 @@ def _prepare_sources(
                     "Oriented consensus inputs must share the same image frame"
                 )
     header = {**carrier.metadata, **frame}
-    for key in frame:
-        header.get(INPUT_FRAME_DEFAULTS, {}).pop(key, None)
+    # Root projection needs an ID column even when no source knows the ID.
+    # An empty internal ID keeps the column without exporting an input name
+    # as a real photo ID on JSON replay. Explicit IDs always win.
+    missing = {key: "" for key in implicit_ids - frame.keys()}
+    header.update(missing)
+    header[INPUT_FRAME_DEFAULTS] = missing
     return sources, header
 
 
@@ -429,7 +461,11 @@ def _vote(
                     - intersection
                 )
                 best = int(np.argmax(overlap))
-                if overlap[best] > iou_threshold:
+                # Polygon intersections can round an exact boundary up by a few ulps.
+                best_iou = min(overlap[best], 1.0)
+                if best_iou > iou_threshold and not math.isclose(
+                    best_iou, iou_threshold, rel_tol=1e-12
+                ):
                     matches[other_index] = candidates[best]
             if len(matches) < required_votes:
                 continue

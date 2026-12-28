@@ -22,7 +22,8 @@ for contributor and maintainer responsibilities.
   in their respective Workflow Builder categories. Search for `OBB` or
   `rotated bounding boxes` to find both blocks.
 - Add Oriented Detections Consensus. Compare native footprints by rotated IoU
-  and preserve the ordered corners, front and identity of the selected contributor.
+  and preserve the selected contributor's ordered corners, front and detection ID.
+  Winners with duplicate IDs receive fresh IDs so crops remain distinct.
   Each selected output votes once per object in a shared image frame. Select
   independent outputs because a filtered copy can vote separately from its source.
   For multiple sources, class IDs follow the sorted combined class names. Match

@@ -43,6 +43,7 @@ def run_consensus(
     left,
     right,
     *additional,
+    coordinates="own",
     output_step=None,
     prediction_sources=None,
     kind="oriented_object_detection_prediction",
@@ -79,7 +80,7 @@ def run_consensus(
                 "type": "JsonField",
                 "name": "prediction",
                 "selector": "$steps.votes.predictions",
-                "coordinates_system": "own",
+                "coordinates_system": coordinates,
             },
             {
                 "type": "JsonField",
@@ -265,7 +266,7 @@ def test_repeating_a_prediction_source_cannot_count_as_two_votes():
 
 @pytest.mark.parametrize(
     "parents,expected",
-    [((), "left.[0]"), (("right",), "frame"), (("left", "right"), "frame")],
+    [((), None), (("right",), "frame"), (("left", "right"), "frame")],
 )
 def test_serialized_inputs_use_available_frame_metadata(parents, expected):
     left = native((0, 0.8, "first"))
@@ -280,7 +281,7 @@ def test_serialized_inputs_use_available_frame_metadata(parents, expected):
 
     assert result["present"] is True
     [prediction] = result["prediction"]["predictions"]
-    assert prediction["parent_id"] == expected
+    assert prediction.get("parent_id") == expected
 
 
 def test_near_collinear_edges_use_actual_overlap():
@@ -476,3 +477,79 @@ def test_empty_one_pixel_perspective_output_can_round_trip():
 
     assert result["prediction"] == wire
     assert result["present"] is False
+
+
+@pytest.mark.parametrize("crop_first", [True, False])
+def test_consensus_exports_parent_coordinates_with_implicit_root_id(crop_first):
+    crop = native((0, 0.7, "crop-box"), parent="crop")
+    row = crop["predictions"][0]
+    del row["root_parent_id"]
+    origin = {"offset_x": 16, "offset_y": 32, "width": 256, "height": 256}
+    row.update(parent_origin=origin, root_parent_origin=origin)
+    replay = native((0, 0.9, "winner"), parent="crop")
+    replay["perspective_transform"] = [1, 0, -16, 0, 1, -32, 0, 0, 1]
+    replay["original_image"] = {"width": 256, "height": 256}
+    other = native_obb_from_inference(replay)
+
+    inputs = (crop, other) if crop_first else (other, crop)
+    result = run_consensus(*inputs, coordinates="parent")["prediction"]
+
+    assert result["image"] == replay["original_image"]
+    [winner] = result["predictions"]
+    assert winner["obb"][:2] == pytest.approx([80.25, 96.5])
+    assert "parent_id" not in winner
+
+
+def test_missing_and_null_image_ids_survive_json_replay():
+    left = native((0, 0.7, "first"), parent=None)
+    right = native((0, 0.9, "second"))
+    for key in ("parent_id", "root_parent_id"):
+        del right["predictions"][0][key]
+    known = native((0, 0.8, "third"))
+    for first in (left, right):
+        assert run_consensus(first, known)["present"]
+
+    saved = run_consensus(left, right)["prediction"]
+    assert "parent_id" not in saved["predictions"][0]
+    replay = run_consensus(json.loads(json.dumps(saved)), known)
+    assert replay["prediction"]["predictions"][0]["parent_id"] == "frame"
+
+
+def test_only_colliding_winner_ids_are_replaced():
+    left = native((0, 0.95, "same"), (0, 0.7, "b"), (0, 0.91, "unique"))
+    right = native((0, 0.7, "c"), (0, 0.95, "same"), (0, 0.7, "d"))
+    for source in (left, right):
+        for x, row in zip((20, 64, 108), source["predictions"]):
+            row["obb"] = [x, 32, 18, 8, 0]
+
+    rows = run_consensus(left, right)["prediction"]["predictions"]
+
+    assert len({row["detection_id"] for row in rows}) == 3
+    assert rows[2]["detection_id"] == "unique"
+
+
+@pytest.mark.parametrize("shift,threshold", [(0, 1.0), (10, 0.5)])
+def test_overlap_must_strictly_exceed_threshold_after_rotation(shift, threshold):
+    angle = math.radians(4)
+    left = native((angle, 0.7, "a"))
+    right = native((angle, 0.8, "b"))
+    if shift:
+        left["predictions"][0]["obb"] = [50, 50, 30, 12, angle]
+        right["predictions"][0]["obb"] = [
+            50 + shift * math.cos(angle),
+            50 + shift * math.sin(angle),
+            30,
+            12,
+            angle,
+        ]
+
+    assert not run_consensus(left, right, iou_threshold=threshold)["present"]
+    assert run_consensus(left, right, iou_threshold=threshold - 1e-6)["present"]
+
+
+def test_python_list_class_names_support_class_aware_voting():
+    sources = [native_obb_from_inference(native((0, 0.8, tag))) for tag in ("a", "b")]
+    for source in sources:
+        source.data["class_name"] = ["object"]
+
+    assert run_consensus(*sources)["present"]

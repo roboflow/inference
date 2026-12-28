@@ -91,3 +91,70 @@ def test_consensus_feeds_combine_and_rejects_a_different_projection():
             engine.run(runtime_parameters=inputs, serialize_results=True)
     finally:
         engine.close()
+
+
+@pytest.mark.parametrize(
+    "count,expected", [(2, False), (2.0, False), ("2", False), ("1", True)]
+)
+def test_consensus_uses_validated_workflow_parameters(count, expected):
+    engine = ExecutionEngine.init(
+        workflow_definition={
+            "version": "1.0",
+            "inputs": [
+                {
+                    "type": "WorkflowBatchInput",
+                    "name": name,
+                    "kind": ["oriented_object_detection_prediction"],
+                }
+                for name in ("a", "b")
+            ]
+            + [
+                {"type": "WorkflowParameter", "name": name, "kind": [kind]}
+                for name, kind in (
+                    ("count", "integer"),
+                    ("votes", "integer"),
+                    ("match_class", "boolean"),
+                    ("overlap", "float_zero_to_one"),
+                    ("confidence", "float_zero_to_one"),
+                )
+            ],
+            "steps": [
+                {
+                    "type": "roboflow_core/oriented_detections_consensus@v1",
+                    "name": "vote",
+                    "predictions_batches": ["$inputs.a", "$inputs.b"],
+                    "required_votes": "$inputs.votes",
+                    "required_objects": "$inputs.count",
+                    "class_aware": "$inputs.match_class",
+                    "confidence": "$inputs.confidence",
+                    "iou_threshold": "$inputs.overlap",
+                }
+            ],
+            "outputs": [
+                {
+                    "type": "JsonField",
+                    "name": "present",
+                    "selector": "$steps.vote.object_present",
+                }
+            ],
+        }
+    )
+    other = _prediction("b", 0.8)
+    other["class_heading"] = {"aircraft": True}
+    other["predictions"][0]["class"] = "aircraft"
+    try:
+        [result] = engine.run(
+            runtime_parameters={
+                "a": [_prediction("a", 0.7)],
+                "b": [other],
+                "count": count,
+                "votes": "2",
+                "match_class": "false",
+                "confidence": "0.6",
+                "overlap": "0.5",
+            },
+            serialize_results=True,
+        )
+        assert result["present"] is expected
+    finally:
+        engine.close()
