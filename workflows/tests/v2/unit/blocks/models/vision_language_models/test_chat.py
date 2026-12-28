@@ -103,6 +103,28 @@ def test_scrubbed_call_keeps_own_chat_errors_without_prefix() -> None:
     assert caught.value.__context__ is None
 
 
+@pytest.mark.parametrize("requested, expected", [(None, 2), (1, 1), (3, 3)])
+def test_concurrency_defaults_to_host_setting(monkeypatch, requested, expected) -> None:
+    from roboflow_workflows import environment
+    from roboflow_workflows.v2.blocks.models.vision_language_models import chat
+
+    workers = []
+    executor = chat.ThreadPoolExecutor
+
+    def pool(*, max_workers):
+        workers.append(max_workers)
+        return executor(max_workers=max_workers)
+
+    monkeypatch.setattr(
+        environment, "WORKFLOWS_REMOTE_EXECUTION_MAX_STEP_CONCURRENT_REQUESTS", 2
+    )
+    monkeypatch.setattr(chat, "ThreadPoolExecutor", pool)
+
+    run_concurrently([lambda: 1] * 4, max_concurrent_requests=requested)
+
+    assert workers == [expected]
+
+
 def test_run_concurrently_keeps_call_order_and_respects_the_limit() -> None:
     active = []
     peak = []

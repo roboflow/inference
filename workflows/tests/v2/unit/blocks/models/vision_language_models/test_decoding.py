@@ -509,6 +509,24 @@ def test_unusable_polygons_are_skipped() -> None:
     assert len(instances.mask.masks) == 2
 
 
+def test_polygon_limit_defaults_to_host_setting(monkeypatch) -> None:
+    from roboflow_workflows import environment
+
+    monkeypatch.setattr(
+        environment, "WORKFLOWS_VLM_SEGMENTATION_MAX_POLYGON_VERTICES", 3
+    )
+    answer = [
+        {"polygon": [0, 0, 9, 0, 9, 9]},
+        {"polygon": [0, 0, 9, 0, 9, 9, 0, 9]},
+    ]
+
+    _, configured = _segment(answer)
+    _, overridden = _segment(answer, max_polygon_vertices=4)
+
+    assert len(configured.xyxy) == 1
+    assert len(overridden.xyxy) == 2
+
+
 def test_oversized_polygon_is_skipped_before_encoding() -> None:
     circle = [
         coordinate

@@ -31,8 +31,7 @@ Differences from V1:
   ``error_status``. V1 texts could contain the key.
 * The OpenAI-compatible allowlist is the ``allowed_base_urls`` resource. Its
   default reads V1's ``OPENAI_COMPATIBLE_ALLOWED_BASE_URLS`` setting.
-* ``max_concurrent_requests`` must be at least 1; unset means 8 (V1's
-  default) instead of an environment variable.
+* ``max_concurrent_requests`` must be at least 1; the host supplies the default.
 * Predictions are native V2 carriers; see ``decoding``.
 """
 

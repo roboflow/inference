@@ -55,6 +55,7 @@ from typing import Any, Callable, Dict, List, Literal, Optional, Sequence, Tuple
 import numpy as np
 import torch
 from pycocotools import mask as mask_utils
+from roboflow_workflows.configuration import ModelsConfiguration
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.kinds import BOOLEAN_KIND, STRING_KIND
 from roboflow_workflows.v2.data.predictions import (
@@ -166,8 +167,8 @@ NORMALIZED_0_1000_SCALE = 1000.0
 PERCENT_SCALE = 100.0
 MINIMUM_POLYGON_VERTICES = 3
 MINIMUM_POLYGON_AREA = 1.0
-# V1 WORKFLOWS_VLM_SEGMENTATION_MAX_POLYGON_VERTICES default; bounds RLE work.
-MAX_POLYGON_VERTICES = 500
+# Standalone default retained for callers that import this constant.
+MAX_POLYGON_VERTICES = ModelsConfiguration.vlm_segmentation_max_polygon_vertices
 
 # Upload sizes: VLM blocks resize before upload, and decoders map the answer's
 # absolute pixels back with the same arithmetic.
@@ -377,7 +378,7 @@ def decode_instance_segmentations(
     classes: Sequence[str],
     inference_id: str,
     upload_size_wh: SizeWH,
-    max_polygon_vertices: int = MAX_POLYGON_VERTICES,
+    max_polygon_vertices: Optional[int] = None,
 ) -> Decoded:
     """Decode outline polygons in uploaded-image pixels into RLE instances.
 
@@ -395,7 +396,8 @@ def decode_instance_segmentations(
         classes: Class names; a label outside them gets class id ``-1``.
         inference_id: Namespace of the result's row identity.
         upload_size_wh: ``(width, height)`` of the image as uploaded.
-        max_polygon_vertices: Longest accepted polygon.
+        max_polygon_vertices: Longest accepted polygon. Defaults to
+            ``WORKFLOWS_VLM_SEGMENTATION_MAX_POLYGON_VERTICES``.
 
     Returns:
         ``(error_status, predictions)``: ``InstanceDetections`` with
@@ -404,6 +406,13 @@ def decode_instance_segmentations(
     Raises:
         ValueError: On invalid ``classes`` or ``upload_size_wh``.
     """
+    if max_polygon_vertices is None:
+        from roboflow_workflows import environment
+
+        max_polygon_vertices = (
+            environment.WORKFLOWS_VLM_SEGMENTATION_MAX_POLYGON_VERTICES
+        )
+
     classes = checked_classes(classes)
     upload_size_wh = checked_upload_size(
         upload_size_wh, box_format="instance-segmentation"

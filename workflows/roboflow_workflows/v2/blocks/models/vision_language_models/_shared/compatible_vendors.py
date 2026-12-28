@@ -28,8 +28,8 @@ Differences from V1:
 * A failed request raises ``ChatRequestError`` with the keys scrubbed and no
   chained exception. V1 raised the vendor's exception, whose text may contain
   the key.
-* ``max_concurrent_requests`` must be at least 1; unset means 8 instead of an
-  environment variable. After a failure, requests not yet started are skipped.
+* ``max_concurrent_requests`` must be at least 1; the host supplies the default.
+  After a failure, requests not yet started are skipped.
 * ``inference_id`` is a hex UUID, as in every V2 block; V1 used the dashed form.
 * Predictions are native V2 carriers; see ``decoding``.
 * Qwen: a Roboflow-managed ``rf_key:`` key fails before any request (V1 sent

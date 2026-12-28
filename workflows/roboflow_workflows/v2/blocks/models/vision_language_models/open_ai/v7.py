@@ -251,7 +251,7 @@ class OpenAIBlock(Block):
         max_concurrent_requests: Optional[StrictInt] = Field(
             default=None,
             ge=1,
-            description="Most requests in flight for one batch; None means 8.",
+            description="Concurrent requests per batch. Defaults to the host setting.",
             examples=[4],
         )
 
@@ -370,7 +370,7 @@ class OpenAIBlock(Block):
             image_detail: ``auto``, ``high`` or ``low``.
             max_tokens: Output token limit or ``None``.
             temperature: Sampling temperature or ``None``.
-            max_concurrent_requests: Requests in flight; ``None`` means 8.
+            max_concurrent_requests: Per-batch limit. Defaults to the host setting.
 
         Returns:
             One ``{"output", "classes", "input_tokens", "output_tokens",

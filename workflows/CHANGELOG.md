@@ -95,6 +95,10 @@ for contributor and maintainer responsibilities.
 
 ### Execution engine
 
+- V2 VLM blocks honor the V1 host settings for concurrent requests per
+  step and segmentation polygon vertex limits. An explicit block concurrency
+  value continues to take precedence.
+
 - V2 dynamic crop, visualization and geometry blocks share coordinate
   mapping calculations. Each block retains its existing frame checks.
 

@@ -21,8 +21,7 @@ filters, the reasoning retry and the Roboflow proxy::
 Differences from V1:
 
 * A failed request raises ``ChatRequestError`` with the keys scrubbed.
-* ``max_concurrent_requests`` must be at least 1; unset means 8 instead of an
-  environment variable.
+* ``max_concurrent_requests`` must be at least 1; the host supplies the default.
 * Predictions are native V2 carriers; see ``decoding``.
 * Every check runs again on the resolved values before any request: a key
   that resolved to ``None`` (V1 failed on it too; the shared OpenRouter base

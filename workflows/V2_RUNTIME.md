@@ -694,11 +694,19 @@ with a destination-restricting connector and scoped secrets.
 
 ## Vendor settings and prompts
 
-The V2 shared chat helper defaults to eight concurrent requests per step.
-Use `max_concurrent_requests` on blocks exposing it. The V1
-`WORKFLOWS_REMOTE_EXECUTION_MAX_STEP_CONCURRENT_REQUESTS` setting does
-not change that default. The shared VLM polygon decoder caps polygons at
-500 vertices regardless of `WORKFLOWS_VLM_SEGMENTATION_MAX_POLYGON_VERTICES`.
+V2 uses the same process settings as V1. Set these environment variables
+before starting the inference server.
+
+| Variable | Default | Scope |
+|---|---:|---|
+| `WORKFLOWS_REMOTE_EXECUTION_MAX_STEP_CONCURRENT_REQUESTS` | 8 | Concurrent requests in one VLM block invocation |
+| `WORKFLOWS_VLM_SEGMENTATION_MAX_POLYGON_VERTICES` | 500 | Maximum vertices per polygon before the decoder skips it |
+
+An explicit `max_concurrent_requests` on a block overrides the default in
+either direction. Independent invocations have separate limits. Standalone
+Python hosts can install these settings through `configure_process` before
+first use, as in V1.
+
 The OpenAI-compatible endpoint allowlist and environment-secret access gate
 still use the host environment.
 

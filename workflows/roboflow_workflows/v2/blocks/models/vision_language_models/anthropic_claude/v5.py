@@ -29,7 +29,7 @@ Differences from V1:
 * A failed request raises ``ChatRequestError`` with the keys scrubbed. V1
   raised the vendor's exception or ``ValueError``.
 * ``max_concurrent_requests``, ``max_tokens`` and ``max_image_size`` must be
-  at least 1; unset concurrency means 8 instead of an environment variable.
+  at least 1; unset concurrency uses the host default.
 * A dropped ``temperature`` or thinking budget is logged once per step run,
   not once per process.
 * Predictions are native V2 carriers; see ``decoding``.
@@ -700,7 +700,7 @@ class AnthropicClaudeBlock(Block):
         max_concurrent_requests: Optional[StrictInt] = Field(
             default=None,
             ge=1,
-            description="Most requests in flight for one batch; None means 8.",
+            description="Concurrent requests per batch. Defaults to the host setting.",
             examples=[4],
         )
 
@@ -817,7 +817,7 @@ class AnthropicClaudeBlock(Block):
             max_tokens: Output token limit, or ``None`` for the model's.
             temperature: Sampling temperature, or ``None``.
             max_image_size: Longest edge of a non-detection upload.
-            max_concurrent_requests: Requests in flight; ``None`` means 8.
+            max_concurrent_requests: Per-batch limit. Defaults to the host setting.
 
         Returns:
             One ``{"output", "classes", "input_tokens", "output_tokens",

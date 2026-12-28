@@ -23,8 +23,7 @@ OpenRouter-served blocks only build their prompts.
 Differences from V1:
 
 * A failed request raises ``ChatRequestError`` with the keys scrubbed.
-* ``max_concurrent_requests`` must be at least 1; unset means 8 instead of an
-  environment variable.
+* ``max_concurrent_requests`` must be at least 1; the host supplies the default.
 * Predictions are native V2 carriers; see ``decoding``.
 """
 
@@ -502,7 +501,7 @@ class OpenRouterBlockBase(Block):
             temperature: Sampling temperature; ``None`` keeps the provider's.
             privacy_level: ``allow``, ``deny`` or ``zdr``.
             reasoning_effort: Reasoning level or ``None``.
-            max_concurrent_requests: Requests in flight; ``None`` means 8.
+            max_concurrent_requests: Per-batch limit. Defaults to the host setting.
 
         Returns:
             One answer per request.
@@ -827,7 +826,7 @@ class OpenRouterBlock(OpenRouterBlockBase):
         max_concurrent_requests: Optional[StrictInt] = Field(
             default=None,
             ge=1,
-            description="Most requests in flight for one batch; None means 8.",
+            description="Concurrent requests per batch. Defaults to the host setting.",
             examples=[4],
         )
 
@@ -911,7 +910,7 @@ class OpenRouterBlock(OpenRouterBlockBase):
             max_tokens: Output token limit.
             temperature: Sampling temperature.
             reasoning_effort: Reasoning level or ``None``.
-            max_concurrent_requests: Requests in flight; ``None`` means 8.
+            max_concurrent_requests: Per-batch limit. Defaults to the host setting.
 
         Returns:
             One ``{"output", "classes", "thinking", "input_tokens",

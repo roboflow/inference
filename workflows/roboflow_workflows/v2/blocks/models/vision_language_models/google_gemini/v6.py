@@ -25,7 +25,7 @@ Differences from V1:
   gives the status, not a JSON decoding error.
 * A failed request raises ``ChatRequestError`` with the keys scrubbed.
 * ``max_concurrent_requests`` and ``max_tokens`` must be at least 1; unset
-  concurrency means 8 instead of an environment variable.
+  concurrency uses the host default.
 * Predictions are native V2 carriers; see ``decoding``.
 """
 
@@ -624,7 +624,7 @@ class GoogleGeminiBlock(Block):
         max_concurrent_requests: Optional[StrictInt] = Field(
             default=None,
             ge=1,
-            description="Most requests in flight for one batch; None means 8.",
+            description="Concurrent requests per batch. Defaults to the host setting.",
             examples=[4],
         )
 
@@ -731,7 +731,7 @@ class GoogleGeminiBlock(Block):
             temperature: Sampling temperature, or ``None``.
             max_tokens: Output token limit, or ``None``.
             google_code_execution: Whether to offer code execution.
-            max_concurrent_requests: Requests in flight; ``None`` means 8.
+            max_concurrent_requests: Per-batch limit. Defaults to the host setting.
 
         Returns:
             One ``{"output", "classes", "input_tokens", "output_tokens",

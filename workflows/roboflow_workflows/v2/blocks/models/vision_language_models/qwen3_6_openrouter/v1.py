@@ -145,7 +145,7 @@ class Qwen36OpenRouterBlock(Block):
         max_concurrent_requests: Optional[StrictInt] = Field(
             default=None,
             ge=1,
-            description="Most requests in flight for one batch; None means 8.",
+            description="Concurrent requests per batch. Defaults to the host setting.",
             examples=[4],
         )
         model_version: Literal[tuple(QWEN3_6_MODELS)] | Ref(STRING_KIND) = Field(
@@ -226,7 +226,7 @@ class Qwen36OpenRouterBlock(Block):
             model_version: A label of ``QWEN3_6_MODELS``.
             max_tokens: Output token limit.
             temperature: Sampling temperature.
-            max_concurrent_requests: Requests in flight; ``None`` means 8.
+            max_concurrent_requests: Per-batch limit. Defaults to the host setting.
 
         Returns:
             One ``{"output", "classes"}`` per image.

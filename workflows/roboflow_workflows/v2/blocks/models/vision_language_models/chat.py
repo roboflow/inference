@@ -26,9 +26,7 @@ Differences from V1, applied by every block that uses these helpers:
 
 * A failed request raises ``ChatRequestError`` with the keys scrubbed. V1
   raised the vendor's exception, whose text may contain the key.
-* The default concurrency is ``DEFAULT_MAX_CONCURRENT_REQUESTS`` (8, V1's
-  default) instead of an environment variable. After the first failure,
-  requests that have not started are cancelled.
+* After the first failure, requests that have not started are cancelled.
 """
 
 import base64
@@ -54,6 +52,7 @@ from typing import (
 
 import cv2
 from pydantic import AfterValidator, Field, StrictFloat, StrictInt, StrictStr
+from roboflow_workflows.configuration import RemoteExecutionConfiguration
 from roboflow_workflows.execution_engine.entities.workload import WorkOperation
 from roboflow_workflows.prototypes.platform_errors import RoboflowAPIRequestError
 from roboflow_workflows.v2.data.image import ImageData
@@ -76,7 +75,9 @@ MANAGED_KEY_PREFIXES = ("rf_key:account", "rf_key:user:")
 """Provider keys stored by Roboflow; requests go through the platform proxy."""
 
 DEFAULT_MANAGED_KEY = "rf_key:account"
-DEFAULT_MAX_CONCURRENT_REQUESTS = 8
+DEFAULT_MAX_CONCURRENT_REQUESTS = (
+    RemoteExecutionConfiguration.max_step_concurrent_requests
+)
 DIRECT_TIMEOUT_SECONDS = 120.0
 JPEG_QUALITY = 90
 """V1 ``encode_image_to_jpeg_bytes`` default quality."""
@@ -440,7 +441,7 @@ def run_concurrently(
     Args:
         calls: Zero-argument callables, one per request.
         max_concurrent_requests: Most calls at once; ``None`` uses
-            ``DEFAULT_MAX_CONCURRENT_REQUESTS``.
+            ``WORKFLOWS_REMOTE_EXECUTION_MAX_STEP_CONCURRENT_REQUESTS``.
 
     Returns:
         One result per call, in order.
@@ -448,11 +449,13 @@ def run_concurrently(
     Raises:
         ValueError: When ``max_concurrent_requests`` is below 1.
     """
-    limit = (
-        DEFAULT_MAX_CONCURRENT_REQUESTS
-        if max_concurrent_requests is None
-        else max_concurrent_requests
-    )
+    limit = max_concurrent_requests
+    if limit is None:
+        # Read the process setting only when the block needs its default.
+        from roboflow_workflows import environment
+
+        limit = environment.WORKFLOWS_REMOTE_EXECUTION_MAX_STEP_CONCURRENT_REQUESTS
+
     if limit < 1:
         raise ValueError(f"max_concurrent_requests must be at least 1, got {limit}")
     if len(calls) <= 1:
