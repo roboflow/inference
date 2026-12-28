@@ -1,6 +1,5 @@
 """Request parsing shared by the hosted authentication middlewares."""
 
-import hmac
 import json
 import re
 from typing import Any, Dict, Optional
@@ -13,6 +12,7 @@ from starlette.routing import Match
 
 from inference_server import configuration
 from inference_server.auth import extract_bearer
+from inference_server.credentials import primary_or_secondary_secret_matches
 from inference_server.errors import error_response as v2_error_response
 from inference_server.hosted.assume_identity import enforce_credits_verification
 from inference_server.legacy.errors import PAYLOAD_TOO_LARGE_MESSAGE
@@ -271,23 +271,16 @@ def service_secret_is_valid(service_secret: object) -> bool:
         service_secret: Value taken from the request.
 
     Returns:
-        True only when ``ROBOFLOW_SERVICE_SECRET`` is set and equal in constant time.
+        True only when ``ROBOFLOW_SERVICE_SECRET`` or the optional
+        ``ROBOFLOW_SERVICE_SECRET_SECONDARY`` is set and equal in constant time.
     """
-    configured_secret = configuration.ROBOFLOW_SERVICE_SECRET
-    if (
-        not isinstance(configured_secret, str)
-        or not configured_secret
-        or not isinstance(service_secret, str)
-        or not service_secret
-    ):
-        return False
-    try:
-        supplied_secret = service_secret.encode("utf-8")
-        expected_secret = configured_secret.encode("utf-8")
-    except UnicodeEncodeError:
-        return False
-
-    return hmac.compare_digest(supplied_secret, expected_secret)
+    is_valid = primary_or_secondary_secret_matches(
+        service_secret,
+        primary=configuration.ROBOFLOW_SERVICE_SECRET,
+        secondary=configuration.ROBOFLOW_SERVICE_SECRET_SECONDARY,
+        credential_name="ROBOFLOW_SERVICE_SECRET",
+    )
+    return is_valid
 
 
 def is_non_billable_internal_request(request: HostedRequest) -> bool:

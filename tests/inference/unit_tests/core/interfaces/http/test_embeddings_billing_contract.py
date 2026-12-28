@@ -137,8 +137,8 @@ def _clip_adapter() -> InferenceModelsClipAdapter:
 
 
 def _pretrained_adapter() -> InferenceModelsPretrainedImageEmbeddingAdapter:
-    """DINOv2 or SigLIP2, with a fake backend and the size its constructor reads
-    off the package's preprocessing."""
+    """DINOv2, DINOv3 or SigLIP2, with a fake backend and the size its
+    constructor reads off the package's preprocessing."""
     model = InferenceModelsPretrainedImageEmbeddingAdapter.__new__(
         InferenceModelsPretrainedImageEmbeddingAdapter
     )

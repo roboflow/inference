@@ -1,16 +1,12 @@
 from abc import ABC, abstractmethod
 from typing import List, Literal, Optional, Union
 
-import supervision as sv
 from pydantic import Field
 from roboflow_workflows.core_steps.visualizations.common.base import (
     PredictionsVisualizationBlock,
     PredictionsVisualizationManifest,
 )
-from roboflow_workflows.core_steps.visualizations.common.utils import (
-    str_to_color,
-    wrap_color_palette,
-)
+from roboflow_workflows.core_steps.visualizations.common.utils import get_color_palette
 from roboflow_workflows.execution_engine.entities.base import WorkflowImageData
 from roboflow_workflows.execution_engine.entities.types import (
     INTEGER_KIND,
@@ -117,38 +113,13 @@ class ColorableVisualizationManifest(PredictionsVisualizationManifest, ABC):
 class ColorableVisualizationBlock(PredictionsVisualizationBlock, ABC):
     @classmethod
     def getPalette(self, color_palette, palette_size, custom_colors):
-        if color_palette == "CUSTOM":
-            palette = sv.ColorPalette(
-                colors=[str_to_color(color) for color in custom_colors]
-            )
-        elif hasattr(sv.ColorPalette, color_palette):
-            palette = getattr(sv.ColorPalette, color_palette)
-        else:
-            palette_name = color_palette.replace("Matplotlib ", "")
+        """Return the palette for these settings; it is resolved once and kept.
 
-            if palette_name in [
-                "Greys_R",
-                "Purples_R",
-                "Blues_R",
-                "Greens_R",
-                "Oranges_R",
-                "Reds_R",
-                "Wistia",
-                "Pastel1",
-                "Pastel2",
-                "Paired",
-                "Accent",
-                "Dark2",
-                "Set1",
-                "Set2",
-                "Set3",
-            ]:
-                palette_name = palette_name.capitalize()
-            else:
-                palette_name = palette_name.lower()
+        Each call returns its own palette object. See ``get_color_palette``.
+        """
+        palette = get_color_palette(color_palette, palette_size, custom_colors)
 
-            palette = sv.ColorPalette.from_matplotlib(palette_name, int(palette_size))
-        return wrap_color_palette(palette)
+        return palette
 
     @abstractmethod
     def run(

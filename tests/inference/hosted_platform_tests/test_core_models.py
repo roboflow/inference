@@ -9,6 +9,7 @@ from tests.inference.hosted_platform_tests.conftest import (
     PlatformEnvironment,
     api_key_auth_headers,
     apply_auth_mode,
+    skip_when_yolo_world_unsupported,
     without_api_key_in_header_mode,
 )
 from tests.inference.owlv2_fixture import DOGS_IMAGE, TEXT_PROMPTS, assert_dogs_detected
@@ -367,6 +368,7 @@ def test_infer_from_yolo_world_model_when_valid_input_given(
     auth_mode: str,
 ) -> None:
     # given
+    skip_when_yolo_world_unsupported(core_models_service_url)
     client = InferenceHTTPClient(
         api_url=core_models_service_url,
         api_key=ROBOFLOW_API_KEY,
@@ -392,6 +394,8 @@ def test_infer_from_yolo_world_model_when_non_https_input_url_given(
     core_models_service_url: str,
     auth_mode: str,
 ) -> None:
+    skip_when_yolo_world_unsupported(core_models_service_url)
+
     # when
     response = requests.post(
         f"{core_models_service_url}/yolo_world/infer",
@@ -421,6 +425,8 @@ def test_infer_from_yolo_world_model_when_ip_based_input_url_given(
     core_models_service_url: str,
     auth_mode: str,
 ) -> None:
+    skip_when_yolo_world_unsupported(core_models_service_url)
+
     # when
     response = requests.post(
         f"{core_models_service_url}/yolo_world/infer",

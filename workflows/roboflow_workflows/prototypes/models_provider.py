@@ -285,6 +285,35 @@ class ModelsProvider(Protocol):
         text_recognition: Union[str, None, _Unset] = UNSET,
     ) -> dict: ...
 
+    def run_fast_plate_ocr(
+        self,
+        model_id: str,
+        images: List[Any],
+        *,
+        input_color_format: str,
+        api_key: Optional[str] = None,
+        return_region: bool = False,
+        return_confidence: bool = False,
+        remove_pad_char: bool = True,
+    ) -> List[dict]:
+        """Read license plate crops with a registered FastPlateOCR model.
+
+        Args:
+            model_id: Previously registered FastPlateOCR model id.
+            images: Materialized CHW RGB tensors or HWC BGR NumPy crops.
+            input_color_format: Color ordering of the supplied images.
+            api_key: Credential used to register the model.
+            return_region: Ask the model for the predicted plate region.
+            return_confidence: Ask for per-slot character probabilities, and
+                the region probability when the region is requested.
+            remove_pad_char: Strip trailing padding characters from the text.
+
+        Returns:
+            One dict per crop, in input order, with ``result``, ``char_probs``,
+            ``region`` and ``region_prob``; unrequested fields are ``None``.
+        """
+        ...
+
     def run_owlv2_text(
         self,
         model_id: str,

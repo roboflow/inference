@@ -1,6 +1,5 @@
 """Per-request execution context of the GCP serverless deployment."""
 
-import hmac
 import time
 from typing import Any, Dict, List, Optional, Tuple
 from uuid import uuid4
@@ -14,6 +13,7 @@ from inference_sdk.config import (
     remote_processing_times,
 )
 from inference_server import configuration
+from inference_server.credentials import primary_or_secondary_secret_matches
 from inference_server.middlewares.headers import (
     PROCESSING_TIME_HEADER,
     REMOTE_PROCESSING_TIME_HEADER,
@@ -34,16 +34,13 @@ def _request_header(headers: List[Tuple[bytes, bytes]], name: str) -> Optional[s
 
 
 def _is_verified_internal(headers: List[Tuple[bytes, bytes]]) -> bool:
-    secret = configuration.ROBOFLOW_INTERNAL_SERVICE_SECRET
-    if not secret:
-        return False
-
     supplied = _request_header(headers, INTERNAL_REMOTE_EXEC_REQ_HEADER)
-    if supplied is None:
-        return False
-
-    verified = hmac.compare_digest(supplied.encode("utf-8"), secret.encode("utf-8"))
-
+    verified = primary_or_secondary_secret_matches(
+        supplied,
+        primary=configuration.ROBOFLOW_INTERNAL_SERVICE_SECRET,
+        secondary=configuration.ROBOFLOW_INTERNAL_SERVICE_SECRET_SECONDARY,
+        credential_name="ROBOFLOW_INTERNAL_SERVICE_SECRET",
+    )
     return verified
 
 

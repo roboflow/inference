@@ -74,12 +74,8 @@ class ModelManagerDecorator(ModelManager):
             model (Model): The model instance.
             endpoint_type (ModelEndpointType, optional): The endpoint type to use for the model.
         """
-        cache_id = (
-            model_cache_key(
-                model_id_alias or model_id, required_capabilities, output_type
-            )
-            if required_capabilities
-            else model_id
+        cache_id = model_cache_key(
+            model_id_alias or model_id, required_capabilities, output_type
         )
         if cache_id in self:
             self.model_manager.record_request_metadata(

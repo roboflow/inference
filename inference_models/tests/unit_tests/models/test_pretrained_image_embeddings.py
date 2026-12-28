@@ -28,6 +28,26 @@ DINOV2_SMALL_PREPROCESSOR = {
     "rescale_factor": 0.00392156862745098,
     "size": {"shortest_edge": 256},
 }
+DINOV3_VITS16_PREPROCESSOR = {
+    "crop_size": None,
+    "data_format": "channels_first",
+    "default_to_square": True,
+    "device": None,
+    "disable_grouping": None,
+    "do_center_crop": None,
+    "do_convert_rgb": None,
+    "do_normalize": True,
+    "do_rescale": True,
+    "do_resize": True,
+    "image_mean": [0.485, 0.456, 0.406],
+    "image_processor_type": "DINOv3ViTImageProcessorFast",
+    "image_std": [0.229, 0.224, 0.225],
+    "input_data_format": None,
+    "resample": 2,
+    "rescale_factor": 0.00392156862745098,
+    "return_tensors": None,
+    "size": {"height": 224, "width": 224},
+}
 SIGLIP2_BASE_PREPROCESSOR = {
     "do_convert_rgb": None,
     "do_normalize": True,
@@ -304,6 +324,8 @@ def test_graph_with_external_weights_loads(tmp_path):
         {"resample": 1},
         {"size": {"shortest_edge": 224, "longest_edge": 448}},
         {"do_center_crop": False},
+        {"do_pad": True},
+        {"return_tensors": "pt"},
     ],
 )
 def test_unsupported_preprocessor_configs_are_rejected(change):
@@ -332,6 +354,7 @@ def synthetic_rgb_image(height, width, seed):
     [
         (DINOV2_SMALL_PREPROCESSOR, "BitImageProcessor", False),
         (DINOV2_SMALL_PREPROCESSOR, "BitImageProcessorPil", True),
+        (DINOV3_VITS16_PREPROCESSOR, "DINOv3ViTImageProcessor", False),
         (SIGLIP2_BASE_PREPROCESSOR, "SiglipImageProcessor", False),
         (SIGLIP2_BASE_PREPROCESSOR, "SiglipImageProcessorPil", True),
     ],
@@ -372,7 +395,7 @@ def test_preprocessing_matches_transformers(config, processor_name, pil, image_s
     )
 
 
-@pytest.mark.parametrize("architecture", ["dinov2", "siglip2"])
+@pytest.mark.parametrize("architecture", ["dinov2", "dinov3", "siglip2"])
 def test_registry_resolves_pretrained_embedding_architectures(architecture):
     model_class = resolve_model_class(
         model_architecture=architecture,

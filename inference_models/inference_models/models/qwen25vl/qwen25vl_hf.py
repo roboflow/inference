@@ -179,7 +179,7 @@ class Qwen25VLHF:
             images=images,
             prompt=prompt,
             input_color_format=input_color_format,
-            prompt_overrides=pre_processing_overrides,
+            pre_processing_overrides=pre_processing_overrides,
         )
         generated_ids = self.generate(
             inputs=inputs,

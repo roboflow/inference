@@ -15,6 +15,10 @@ Events it sends. Two blocks work together:
 This page describes what a clip contains, how to wire the blocks, where they run,
 what they cost and how to configure them.
 
+To ask a model about the video leading up to a frame, connect the recorder's
+`anchor` to [Decision Model](decision_model.md#ask-about-the-preceding-video).
+That path works independently of Vision Events and uses only the pre-roll.
+
 ## Enabling recording
 
 Recording is off by default. The operator of the process that runs the Workflow (an

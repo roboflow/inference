@@ -810,7 +810,7 @@ def test_get_driver_version_when_file_not_found() -> None:
     try:
         with mock.patch("builtins.open") as open_mock, mock.patch.object(
             core, "is_running_on_jetson", return_value=False
-        ):
+        ), mock.patch.object(core, "get_driver_version_from_nvml", return_value=None):
             open_mock.side_effect = FileNotFoundError()
             # when
             result = get_driver_version()
@@ -828,7 +828,7 @@ def test_get_driver_version_when_file_not_parsable() -> None:
     try:
         with mock.patch("builtins.open", mocked_open_results), mock.patch.object(
             core, "is_running_on_jetson", return_value=False
-        ):
+        ), mock.patch.object(core, "get_driver_version_from_nvml", return_value=None):
             # when
             result = get_driver_version()
     finally:
@@ -874,6 +874,84 @@ def test_get_driver_version_falls_back_to_l4t_version_on_jetson_when_file_missin
 
     # then
     assert result == Version("36.4.0")
+
+
+def test_get_driver_version_falls_back_to_nvml_when_file_missing() -> None:
+    # given - WSL2: no NVIDIA kernel module in the Linux guest, NVML available
+    get_driver_version.cache_clear()
+    try:
+        with mock.patch("builtins.open") as open_mock, mock.patch.object(
+            core, "is_running_on_jetson", return_value=False
+        ), mock.patch.object(
+            core, "get_driver_version_from_nvml", return_value=Version("560.94")
+        ):
+            open_mock.side_effect = FileNotFoundError()
+            # when
+            result = get_driver_version()
+    finally:
+        get_driver_version.cache_clear()
+
+    # then
+    assert result == Version("560.94")
+
+
+def _nvml_library_mock(init_status: int = 0, query_status: int = 0) -> MagicMock:
+    def write_driver_version(buffer, length) -> int:
+        buffer.value = b"560.94"
+        return query_status
+
+    nvml = MagicMock()
+    nvml.nvmlInit_v2.return_value = init_status
+    nvml.nvmlSystemGetDriverVersion.side_effect = write_driver_version
+    return nvml
+
+
+def test_get_driver_version_from_nvml_when_library_reports_version() -> None:
+    # given
+    nvml = _nvml_library_mock()
+
+    # when
+    with mock.patch.object(core.ctypes, "CDLL", return_value=nvml):
+        result = core.get_driver_version_from_nvml()
+
+    # then
+    assert result == Version("560.94")
+    nvml.nvmlShutdown.assert_called_once()
+
+
+def test_get_driver_version_from_nvml_when_library_missing() -> None:
+    # when
+    with mock.patch.object(core.ctypes, "CDLL", side_effect=OSError("not found")):
+        result = core.get_driver_version_from_nvml()
+
+    # then
+    assert result is None
+
+
+def test_get_driver_version_from_nvml_when_initialisation_fails() -> None:
+    # given
+    nvml = _nvml_library_mock(init_status=9)
+
+    # when
+    with mock.patch.object(core.ctypes, "CDLL", return_value=nvml):
+        result = core.get_driver_version_from_nvml()
+
+    # then
+    assert result is None
+    nvml.nvmlShutdown.assert_not_called()
+
+
+def test_get_driver_version_from_nvml_when_query_fails() -> None:
+    # given
+    nvml = _nvml_library_mock(query_status=1)
+
+    # when
+    with mock.patch.object(core.ctypes, "CDLL", return_value=nvml):
+        result = core.get_driver_version_from_nvml()
+
+    # then
+    assert result is None
+    nvml.nvmlShutdown.assert_called_once()
 
 
 def test_is_trt_python_package_available_when_trt_cannot_be_imported() -> None:

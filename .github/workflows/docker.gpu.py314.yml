@@ -14,8 +14,15 @@ on:
         default: false
       custom_tag:
         type: string
-        description: "Custom tag postfix; the image tag is py3.14-experimental-<VERSION>[-<custom_tag>]"
+        description: "Custom tag postfix; the image tag is <prefix><VERSION>[-<custom_tag>], prefix py3.14-experimental- (cu12) or py3.14-trt11-cu13-experimental- (cu13)"
         default: ""
+      cuda:
+        type: choice
+        description: "CUDA variant to build. cu12: Dockerfile.onnx.gpu.py314. cu13: Dockerfile.onnx.gpu.py314.cu13."
+        default: cu12
+        options:
+          - cu12
+          - cu13
 
 concurrency:
   # One live run per workflow per ref. A newer merge to main cancels the older
@@ -28,12 +35,21 @@ env:
   VERSION: "0.0.0" # Default version, will be overwritten
   # Same repository as Dockerfile.onnx.gpu; the tag prefix keeps the tags apart.
   BASE_IMAGE: "roboflow/roboflow-inference-server-gpu"
-  TAG_PREFIX: "py3.14-experimental-"
-  DOCKERFILE: "./docker/dockerfiles/Dockerfile.onnx.gpu.py314"
 
 jobs:
   docker:
+    name: docker (${{ matrix.cuda }})
     if: ${{ github.repository == 'roboflow/inference' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # A manual dispatch builds the selected variant. A merge to main builds both.
+        cuda: ${{ fromJSON(github.event_name == 'workflow_dispatch' && format('["{0}"]', inputs.cuda || 'cu12') || '["cu12","cu13"]') }}
+    env:
+      # CUDA 12 is the default variant. The CUDA 13 variant has its own Dockerfile
+      # and its own tag prefix, so the two never write the same tag.
+      TAG_PREFIX: ${{ matrix.cuda == 'cu13' && 'py3.14-trt11-cu13-experimental-' || 'py3.14-experimental-' }}
+      DOCKERFILE: ${{ matrix.cuda == 'cu13' && './docker/dockerfiles/Dockerfile.onnx.gpu.py314.cu13' || './docker/dockerfiles/Dockerfile.onnx.gpu.py314' }}
     runs-on:
       labels: depot-ubuntu-24.04
       group: public-depot
@@ -47,8 +63,8 @@ jobs:
       - name: Read version from file
         run: echo "VERSION=$(DISABLE_VERSION_CHECK=true python3 ./inference/core/version.py)" >> "$GITHUB_ENV"
       - name: Determine Image Tags
-        # workflow_dispatch -> py3.14-experimental-<VERSION>[-<custom_tag>]
-        # push to main      -> py3.14-experimental-main (built, never pushed)
+        # workflow_dispatch -> <TAG_PREFIX><VERSION>[-<custom_tag>]
+        # push to main      -> <TAG_PREFIX>main (built, never pushed)
         id: tags
         uses: ./.github/actions/determine-tags
         with:

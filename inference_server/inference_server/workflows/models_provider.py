@@ -24,7 +24,10 @@ from roboflow_workflows.prototypes.models_provider import (
 )
 from roboflow_workflows.prototypes.platform_errors import FeatureDeprecatedError
 
-from inference_model_manager.registry_defaults import IMAGE_EMBEDDINGS_ACTION
+from inference_model_manager.registry_defaults import (
+    FAST_PLATE_OCR_ACTION,
+    IMAGE_EMBEDDINGS_ACTION,
+)
 from inference_model_manager.stream_pipeline import STREAM_PIPELINE_PRODUCER_ID_KWARG
 from inference_models.errors import BaseInferenceModelsError
 from inference_models.models.base.action_recognition import VideoSampling
@@ -70,6 +73,7 @@ from inference_server.legacy.entities import (
     LMMInferenceRequest,
     Moondream2InferenceRequest,
     ObjectDetectionInferenceRequest,
+    OrientedObjectDetectionInferenceRequest,
     OwlV2TextInferenceRequest,
     PerceptionEncoderImageEmbeddingRequest,
     PerceptionEncoderTextEmbeddingRequest,
@@ -136,9 +140,6 @@ _WORKFLOW_SOURCE = "workflow-execution"
 _OPENCV_VIRIDIS_DEPTH_MODEL_CLASS_PREFIX = "DepthAnythingV2"
 _SAM3_3D_UNAVAILABLE = (
     "SAM3 3D object reconstruction is not available on inference_server"
-)
-_ORIENTED_OBJECT_DETECTION_UNAVAILABLE = (
-    "Native oriented object detection is not available on inference_server"
 )
 
 
@@ -357,7 +358,32 @@ class GatewayModelsProvider:
         max_detections: int = 300,
         class_filter: Optional[List[str]] = None,
     ) -> List[dict]:
-        raise LegacyHTTPError(501, f"{_ORIENTED_OBJECT_DETECTION_UNAVAILABLE}.")
+        """Run native OBB inference for a Workflow model block.
+
+        Args:
+            model_id: Registered native model.
+            images: Input images or crop references.
+            api_key: Model access credential.
+            confidence: Numeric class threshold.
+            max_detections: Per-image detection cap.
+            class_filter: Optional accepted names.
+
+        Returns:
+            Native response dictionaries.
+        """
+        request = OrientedObjectDetectionInferenceRequest(
+            api_key=api_key,
+            model_id=model_id,
+            image=images,
+            confidence=confidence,
+            max_detections=max_detections,
+            class_filter=class_filter,
+            source=_WORKFLOW_SOURCE,
+            disable_active_learning=True,
+        )
+        responses = self._dump(self._run_cv(model_id, request, api_key))
+
+        return responses
 
     def run_classification(
         self,
@@ -903,6 +929,50 @@ class GatewayModelsProvider:
         core_model_id = request.model_id
         self.add_model(core_model_id, api_key)
         return self._dump(self._run_ocr(core_model_id, request, api_key))[0]
+
+    def run_fast_plate_ocr(
+        self,
+        model_id: str,
+        images: List[Any],
+        *,
+        input_color_format: str,
+        api_key: Optional[str] = None,
+        return_region: bool = False,
+        return_confidence: bool = False,
+        remove_pad_char: bool = True,
+    ) -> List[dict]:
+        """Read plate crops with the structured FastPlateOCR action.
+
+        Crops cross the model manager as NumPy arrays without a colour
+        conversion, so ``input_color_format`` keeps describing them.
+
+        Args:
+            model_id: Previously registered FastPlateOCR model id.
+            images: Materialized CHW RGB tensors or HWC BGR NumPy crops.
+            input_color_format: Color ordering of the supplied images.
+            api_key: Credential used to register the model.
+            return_region: Ask the model for the predicted plate region.
+            return_confidence: Ask for per-slot and region probabilities.
+            remove_pad_char: Strip trailing padding characters from the text.
+
+        Returns:
+            One structured read per crop, in input order.
+        """
+        key = self._key_for(model_id, api_key)
+        route = self._resolve(model_id, key)
+        with self._bridge.image_load_usage(route, key, len(images)):
+            payloads = native_image_payloads(
+                images, ndarray_ok=self._bridge.accepts_ndarray
+            )
+        params = {
+            "input_color_format": input_color_format,
+            "return_region": return_region,
+            "return_confidence": return_confidence,
+            "remove_pad_char": remove_pad_char,
+        }
+        reads = self._bridge.infer(route, key, FAST_PLATE_OCR_ACTION, payloads, params)
+
+        return reads
 
     def run_owlv2_text(
         self,

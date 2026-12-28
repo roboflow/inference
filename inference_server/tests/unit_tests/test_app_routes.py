@@ -14,6 +14,7 @@ HIDDEN_ON_ANY_HOSTED_FLAG = (
     "/infer/semantic_segmentation",
     "/infer/classification",
     "/infer/embeddings",
+    "/infer/oriented_object_detection",
     "/infer/keypoints_detection",
     "/clear_cache",
     "/start/{dataset_id}/{version_id}",

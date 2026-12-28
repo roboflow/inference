@@ -410,6 +410,18 @@ def test_usage_endpoint_follows_the_api_and_metrics_collector_base_urls():
     )
 
 
+@pytest.mark.parametrize("name", ["API_BASE_URL", "METRICS_COLLECTOR_BASE_URL"])
+def test_usage_endpoint_ignores_trailing_slash_of_base_url(name):
+    code = (
+        "from inference_server import configuration as c; "
+        "print(c.TELEMETRY_API_USAGE_ENDPOINT_URL)"
+    )
+
+    result = _run_with_usage_settings(code, **{name: "https://api.example.com/"})
+
+    assert result.stdout.strip() == "https://api.example.com/usage/inference"
+
+
 def test_usage_settings_read_the_legacy_telemetry_names():
     code = (
         "from inference_server import configuration as c; "
@@ -684,4 +696,53 @@ def test_max_detections_is_read_from_the_environment(raw, expected):
     result = subprocess.run(
         [sys.executable, "-c", code], env=env, capture_output=True, text=True
     )
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(
+    "primary_name",
+    ["ROBOFLOW_SERVICE_SECRET", "ROBOFLOW_INTERNAL_SERVICE_SECRET"],
+)
+@pytest.mark.parametrize("primary_value", [None, ""])
+def test_secondary_secret_without_primary_stops_the_server(primary_name, primary_value):
+    env = {key: value for key, value in os.environ.items() if key != primary_name}
+    if primary_value is not None:
+        env[primary_name] = primary_value
+    env[f"{primary_name}_SECONDARY"] = "secondary-value"
+
+    result = subprocess.run(
+        [sys.executable, "-c", "import inference_server.configuration"],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode != 0
+    assert f"{primary_name}_SECONDARY is set but {primary_name} is not" in result.stderr
+    assert "secondary-value" not in result.stderr
+
+
+@pytest.mark.parametrize(
+    "primary_name",
+    ["ROBOFLOW_SERVICE_SECRET", "ROBOFLOW_INTERNAL_SERVICE_SECRET"],
+)
+@pytest.mark.parametrize(
+    "primary_value,secondary_value",
+    [("primary-value", "secondary-value"), (None, ""), ("", "")],
+)
+def test_secondary_secret_with_primary_or_empty_is_accepted(
+    primary_name, primary_value, secondary_value
+):
+    env = {key: value for key, value in os.environ.items() if key != primary_name}
+    if primary_value is not None:
+        env[primary_name] = primary_value
+    env[f"{primary_name}_SECONDARY"] = secondary_value
+
+    result = subprocess.run(
+        [sys.executable, "-c", "import inference_server.configuration"],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+
     assert result.returncode == 0, result.stderr

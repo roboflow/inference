@@ -1,22 +1,24 @@
 import json
 from copy import deepcopy
-from io import BytesIO
 from time import perf_counter
 from typing import Dict
 
 import numpy as np
 import pytest
-import requests
 import torch
-from PIL import Image
 
 from inference.core.entities.requests.sam2 import Sam2PromptSet, Sam2SegmentationRequest
 from inference.core.entities.responses.sam2 import Sam2SegmentationPrediction
+from inference.core.utils.image_utils import load_image_bgr
 from inference.core.workflows.core_steps.common.utils import (
     convert_inference_detections_batch_to_sv_detections,
 )
 from inference.core.workflows.core_steps.models.foundation.segment_anything2.v1 import (
     convert_sam2_segmentation_response_to_inference_instances_seg_response,
+)
+from inference.core.workflows.execution_engine.entities.base import (
+    ImageParentMetadata,
+    WorkflowImageData,
 )
 
 try:
@@ -183,15 +185,21 @@ def test_sam2_single_prompted_image_segmentation_mask_cache_changes_behavior(
     assert np.allclose(sam2_small_truck_mask_from_cached_logits, masks2, atol=0.01)
 
 
-def convert_response_dict_to_sv_detections(image: Image, response_dict: Dict):
-    class DummyImage:
-        def __init__(self, image_array):
-            self.numpy_image = image_array
+def convert_response_dict_to_sv_detections(
+    image: WorkflowImageData, response_dict: Dict
+):
+    """Convert SAM2 polygons into detections for mask comparison.
 
-    image_object = DummyImage(np.asarray(image))
+    Args:
+        image (WorkflowImageData): Image defining the mask dimensions.
+        response_dict (Dict): Serialized SAM2 response containing polygon predictions.
+
+    Returns:
+        Detections with the polygon masks rasterized at the image resolution.
+    """
     preds = convert_sam2_segmentation_response_to_inference_instances_seg_response(
         [Sam2SegmentationPrediction(**p) for p in response_dict["predictions"]],
-        image_object,
+        image,
         [],
         [],
         [],
@@ -222,8 +230,10 @@ def test_sam2_multi_poly(sam2_tiny_model: str, sam2_multipolygon_response: Dict)
         data = response.model_dump(by_alias=True, exclude_none=True)
         with open("test_multi.json", "w") as f:
             json.dump(data, f)
-        response = requests.get(image_url)
-        image = Image.open(BytesIO(response.content))
+        image = WorkflowImageData(
+            parent_metadata=ImageParentMetadata(parent_id=request.image_id),
+            numpy_image=load_image_bgr(request.image),
+        )
         preds = convert_response_dict_to_sv_detections(image, data)
         ground_truth = convert_response_dict_to_sv_detections(
             image, sam2_multipolygon_response

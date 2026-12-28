@@ -126,11 +126,7 @@ if modal is not None:
             f"{WEBRTC_MODAL_IMAGE_NAME}:{docker_tag}"
         )
 
-    video_processing_image = (
-        video_processing_image.apt_install("ffmpeg", "python3-pip")
-        .pip_install("modal", "msgpack", "websocket-client")
-        .entrypoint([])
-    )
+    video_processing_image = video_processing_image.apt_install("ffmpeg").entrypoint([])
 
     # https://modal.com/docs/reference/modal.Volume
     rfcache_volume = modal.Volume.from_name(

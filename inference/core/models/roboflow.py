@@ -818,6 +818,49 @@ class RoboflowCoreModel(RoboflowInferenceModel):
         return CORE_MODEL_BUCKET
 
 
+def create_onnx_session(
+    weights_path: str,
+    providers: list,
+    session_options: onnxruntime.SessionOptions,
+) -> onnxruntime.InferenceSession:
+    """Create the ONNX Runtime session, repairing `Upsample` scales when the load fails on them.
+
+    ONNX Runtime 1.28+ refuses some opset 9 exports (YOLACT) with a `ShapeInferenceError`:
+    a float32 `Upsample` scale sits just below the exact size ratio, and shape inference
+    rounds the output size down while the kernel does not. The weights file is loaded as it
+    is. Only after that specific failure, the scales are repaired in memory by
+    `inference_models` and the session is created from the repaired model. Runtimes that
+    load the file keep their outputs. When the installed `inference_models` has no repair,
+    or the repair does not apply, the original error is raised.
+    """
+    try:
+        return onnxruntime.InferenceSession(
+            weights_path, providers=providers, sess_options=session_options
+        )
+    except Exception as error:
+        repaired_model = _repair_upsample_scales_after(error, weights_path=weights_path)
+        if repaired_model is None:
+            raise
+    return onnxruntime.InferenceSession(
+        repaired_model, providers=providers, sess_options=session_options
+    )
+
+
+def _repair_upsample_scales_after(
+    error: Exception, weights_path: str
+) -> Optional[bytes]:
+    try:
+        from inference_models.models.common.onnx_upsample_scales import (
+            is_shape_inference_failure,
+            repair_upsample_scales,
+        )
+    except ImportError:
+        return None
+    if not is_shape_inference_failure(error):
+        return None
+    return repair_upsample_scales(model_path=weights_path)
+
+
 class OnnxRoboflowInferenceModel(RoboflowInferenceModel):
     """Roboflow Inference Model that operates using an ONNX model file."""
 
@@ -1007,10 +1050,10 @@ class OnnxRoboflowInferenceModel(RoboflowInferenceModel):
                     session_options.graph_optimization_level = (
                         onnxruntime.GraphOptimizationLevel.ORT_DISABLE_ALL
                     )
-                self.onnx_session = onnxruntime.InferenceSession(
-                    self.cache_file(self.weights_file),
+                self.onnx_session = create_onnx_session(
+                    weights_path=self.cache_file(self.weights_file),
                     providers=providers,
-                    sess_options=session_options,
+                    session_options=session_options,
                 )
             except Exception as e:
                 if not OFFLINE_MODE:

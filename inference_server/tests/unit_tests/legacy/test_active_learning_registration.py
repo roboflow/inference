@@ -25,6 +25,7 @@ from inference_server.framework.entities import (
     ModelHandlerDescription,
     ModelInterfaceDescription,
 )
+from inference_server.framework.model_stat import ModelStat
 from inference_server.framework.registry import _HANDLERS
 from inference_server.legacy import active_learning_registration as registration
 from inference_server.legacy import entities as entities_module
@@ -356,6 +357,26 @@ def test_dedicated_ocr_route_does_not_register(
     assert active_learning.created == []
 
 
+def test_catch_all_route_does_not_register_an_oriented_box_model(
+    legacy_client, fake_stat, active_learning
+):
+    fake_stat["ds/1"] = ("oriented-object-detection", "infer")
+    prediction = SimpleNamespace(
+        obb=np.array([[4.0, 3.0, 2.5, 1.5, 0.25]], dtype=np.float32),
+        class_id=np.array([0], dtype=np.int32),
+        confidence=np.array([0.75], dtype=np.float32),
+        heading=np.array([True]),
+        image_metadata={"class_heading": {"forklift": True}},
+    )
+    client = legacy_client(_gateway(prediction=prediction, class_names=["forklift"]))
+
+    response = _post_catch_all(client)
+
+    assert response.status_code == 200, response.text
+    assert active_learning.submitted == []
+    assert active_learning.created == []
+
+
 def test_keypoints_route_does_not_register(legacy_client, fake_stat, active_learning):
     fake_stat["ds/1"] = ("keypoint-detection", "infer")
     client = legacy_client(_keypoints_gateway())
@@ -440,8 +461,8 @@ async def test_v2_inference_does_not_register(active_learning):
     _HANDLERS[("active-learning-pin", "infer")] = description
     try:
         with patch(
-            "inference_server.framework.dispatch.stat_model_while_checking_auth",
-            new=AsyncMock(return_value=("active-learning-pin", "infer")),
+            "inference_server.framework.dispatch.stat_model_details_while_checking_auth",
+            new=AsyncMock(return_value=ModelStat("active-learning-pin", "infer")),
         ):
             response = await handle_model_inference_request(
                 Request(scope, receive), proxy
