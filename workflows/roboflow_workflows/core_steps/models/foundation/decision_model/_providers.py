@@ -1,4 +1,4 @@
-"""Translate a single Workflow question to provider requests and typed answers."""
+"""Translate Workflow questions to provider requests and typed answers."""
 
 import base64
 from dataclasses import dataclass, field
@@ -28,6 +28,7 @@ ANSWER_OUTPUTS = {
     "score": ("score", "probabilities"),
 }
 Media = WorkflowImageData | ClipAnchor
+SINGLE_QUESTION = "result"
 _GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/decisions"
 
 
@@ -35,7 +36,7 @@ _GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/decisions"
 class _Request:
     model: str
     question_type: QuestionType
-    question: str
+    questions: dict[str, str]
     options: list[str]
     threshold: float
     api_key: str = field(repr=False)
@@ -45,7 +46,7 @@ class _Request:
 
 @dataclass(frozen=True)
 class _Response:
-    answer: dict | None = None
+    answers: dict[str, dict | None] = field(default_factory=dict)
     usage: tuple[int | None, int | None] = (None, None)
 
 
@@ -55,11 +56,7 @@ def _openai(media: Media, *, request: _Request, context: str | None) -> _Respons
             "Video clips require a video decision model such as Gemini Decision 2."
         )
 
-    question: dict[str, Any] = {
-        "type": request.question_type,
-        "instructions": request.question,
-        "name": "result",
-    }
+    question: dict[str, Any] = {"type": request.question_type}
     if request.question_type == "choice":
         question["choices"] = [{"value": option} for option in request.options]
     elif request.question_type == "score":
@@ -70,28 +67,31 @@ def _openai(media: Media, *, request: _Request, context: str | None) -> _Respons
         platform_client=request.platform_client,
         openai_api_key=request.api_key,
         decision_input=build_decision_input(media, image_detail="auto", prompt=context),
-        questions=[question],
+        questions=[
+            {**question, "name": name, "instructions": instructions}
+            for name, instructions in request.questions.items()
+        ],
         model_version=request.model,
     )
 
     if not isinstance(response, dict):
         return _Response()
 
+    answers = response.get("answers")
+    if not isinstance(answers, list):
+        answers = []
+
     return _Response(
-        answer=_openai_answer(response.get("answers")),
+        answers={
+            answer.get("name"): _openai_answer(answer)
+            for answer in answers
+            if isinstance(answer, dict)
+        },
         usage=parse_responses_api_usage(response.get("usage")),
     )
 
 
-def _openai_answer(answers: Any) -> dict | None:
-    if (
-        not isinstance(answers, list)
-        or len(answers) != 1
-        or not isinstance(answers[0], dict)
-    ):
-        return None
-
-    answer = answers[0]
+def _openai_answer(answer: dict) -> dict | None:
     if answer.get("type") not in ("choice", "score"):
         return answer
 
@@ -138,7 +138,6 @@ def _gemini(media: Media, *, request: _Request, context: str | None) -> _Respons
         "type": (
             "noul" if request.question_type == "predicate" else request.question_type
         ),
-        "instructions": request.question,
     }
     if request.question_type == "choice":
         question["criteria"] = {option: option for option in request.options}
@@ -148,7 +147,10 @@ def _gemini(media: Media, *, request: _Request, context: str | None) -> _Respons
     payload = {
         "model": request.model,
         "input": parts,
-        "questions": {"result": question},
+        "questions": {
+            name: {**question, "instructions": instructions}
+            for name, instructions in request.questions.items()
+        },
     }
     if request.api_key.startswith("rf_key:"):
         if not request.roboflow_api_key:
@@ -179,8 +181,15 @@ def _gemini(media: Media, *, request: _Request, context: str | None) -> _Respons
     if not isinstance(usage, dict):
         usage = {}
 
+    answers = response.get("answers")
+    if not isinstance(answers, dict):
+        answers = {}
+
     return _Response(
-        answer=_gemini_answer(response.get("answers"), request.options),
+        answers={
+            name: _gemini_answer(answer, request.options)
+            for name, answer in answers.items()
+        },
         usage=(
             as_optional_int(usage.get("total_input_tokens")),
             as_optional_int(usage.get("total_output_tokens")),
@@ -188,11 +197,7 @@ def _gemini(media: Media, *, request: _Request, context: str | None) -> _Respons
     )
 
 
-def _gemini_answer(answers: Any, options: list[str]) -> dict | None:
-    if not isinstance(answers, dict) or set(answers) != {"result"}:
-        return None
-
-    answer = answers["result"]
+def _gemini_answer(answer: Any, options: list[str]) -> dict | None:
     if not isinstance(answer, dict):
         return None
 
@@ -268,20 +273,33 @@ def _outputs(answer: dict | None, *, request: _Request) -> dict:
     }
 
 
-def _decide(media: Media, *, request: _Request, context: str | None) -> dict:
-    response = MODELS[request.model].run(media, request=request, context=context)
+def _typed_answer(answer: dict | None, *, request: _Request) -> dict:
     try:
-        outputs = _outputs(response.answer, request=request)
-        error_status = False
+        return {**_outputs(answer, request=request), "error_status": False}
     except (ValueError, KeyError, TypeError):
         # A refusal, unreadable response or unavailable clip is never a negative answer.
-        outputs = dict.fromkeys(ANSWER_OUTPUTS[request.question_type])
-        error_status = True
+        return {
+            **dict.fromkeys(ANSWER_OUTPUTS[request.question_type]),
+            "error_status": True,
+        }
 
+
+def _decide(media: Media, *, request: _Request, context: str | None) -> dict:
+    response = MODELS[request.model].run(media, request=request, context=context)
+    answers = [
+        _typed_answer(response.answers.get(name), request=request)
+        for name in request.questions
+    ]
     input_tokens, output_tokens = response.usage
+    single = (
+        answers[0]
+        if SINGLE_QUESTION in request.questions
+        else dict.fromkeys(ANSWER_OUTPUTS[request.question_type])
+    )
     return {
-        **outputs,
-        "error_status": error_status,
+        **single,
+        "answers": answers,
+        "error_status": any(answer["error_status"] for answer in answers),
         "input_tokens": input_tokens,
         "output_tokens": output_tokens,
     }

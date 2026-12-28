@@ -13,6 +13,7 @@ from roboflow_workflows.core_steps.flow_control.openai_decisions_switch.v1 impor
 from roboflow_workflows.core_steps.models.foundation.decision_model._providers import (
     ANSWER_OUTPUTS,
     MODELS,
+    SINGLE_QUESTION,
     Media,
     QuestionType,
     _decide,
@@ -28,6 +29,7 @@ from roboflow_workflows.execution_engine.entities.types import (
     FLOAT_KIND,
     FLOAT_ZERO_TO_ONE_KIND,
     IMAGE_KIND,
+    LIST_OF_VALUES_KIND,
     ROBOFLOW_MANAGED_KEY,
     SECRET_KIND,
     STRING_KIND,
@@ -54,8 +56,9 @@ from roboflow_workflows.prototypes.platform_client import (
 )
 
 _LONG_DESCRIPTION = """
-Ask one question about an image or a recorded video clip. Change the model without
-changing the selectors in later steps. Each item in a batch gets its own request.
+Ask one question or a list of questions about an image or a recorded video clip.
+Change the model without changing the selectors in later steps. Each item in a batch
+gets its own request.
 
 * **Predicate** returns the probability of yes and a boolean `decision` that is
   true at or above `threshold`. Connect it to Continue If or Expression.
@@ -63,6 +66,11 @@ changing the selectors in later steps. Each item in a batch gets its own request
   `probabilities` of all options. Route the choice with Switch Case.
 * **Score** returns a fractional `score` on a scale from zero to the index of
   the last option, plus the probability of each level in `probabilities`.
+
+Questions in a list go out together in one request and share the type, options and
+threshold. `answers` holds one entry per question, in the same order. An entry has
+the outputs above and its own `error_status`, so one missing answer does not affect
+the others. The single outputs stay empty for a list.
 
 Both models take images. For video, select Gemini Decision 2 and connect the
 `anchor` of a Video Clip Recorder. The block sends the recorded pre-roll just
@@ -74,6 +82,29 @@ leaves the answer empty. A failed provider request fails the step.
 """
 
 
+def _validate_question(question: str | list[str]) -> None:
+    questions = question if isinstance(question, list) else [question]
+    if not questions or any(not text.strip() for text in questions):
+        raise ValueError("Provide a non-empty question.")
+
+
+def _validate_options(options: list[str], *, question_type: QuestionType) -> None:
+    if question_type == "predicate":
+        return
+    if (
+        not isinstance(options, list)
+        or not 2 <= len(options) <= 255
+        or len(set(options)) != len(options)
+    ):
+        raise ValueError("Provide 2 to 255 distinct options for choice or score.")
+    if any(not value or value.strip() != value for value in options):
+        raise ValueError("Options must be non-empty with no surrounding whitespace.")
+    if question_type == "choice" and any(
+        len(value) > 128 or not value.isprintable() for value in options
+    ):
+        raise ValueError("Use up to 128 printable characters per choice.")
+
+
 class BlockManifest(WorkflowBlockManifest):
     """Describe the Decision Model inputs and the outputs of each question type."""
 
@@ -81,7 +112,7 @@ class BlockManifest(WorkflowBlockManifest):
         json_schema_extra={
             "name": "Decision Model",
             "version": "v1",
-            "short_description": "Answer a yes/no, multiple-choice or scoring question about an image or clip.",
+            "short_description": "Answer yes/no, multiple-choice or scoring questions about an image or clip.",
             "long_description": _LONG_DESCRIPTION,
             "license": "Apache-2.0",
             "block_type": "model",
@@ -124,15 +155,21 @@ class BlockManifest(WorkflowBlockManifest):
             },
         },
     )
-    question: Selector(kind=[STRING_KIND]) | str = Field(
-        description="The question or instructions shared by all items in the batch.",
-        examples=["Is the package damaged?", "$inputs.question"],
-        json_schema_extra={"multiline": True},
+    question: Selector(kind=[STRING_KIND, LIST_OF_VALUES_KIND]) | str | list[str] = (
+        Field(
+            description="One question, or a list of questions to ask in one request. Shared by all items in the batch.",
+            examples=[
+                "Is the package damaged?",
+                ["Is the lid open?", "Is the label missing?"],
+                "$inputs.question",
+            ],
+            json_schema_extra={"multiline": True},
+        )
     )
-    options: list[str] = Field(
+    options: Selector(kind=[LIST_OF_VALUES_KIND]) | list[str] = Field(
         default_factory=list,
         description="Two to 255 distinct choices or ordered score levels, lowest first.",
-        examples=[["intact", "dented", "crushed"]],
+        examples=[["intact", "dented", "crushed"], "$inputs.options"],
         json_schema_extra={
             "relevant_for": {
                 "question_type": {"values": {"choice", "score"}, "required": True}
@@ -167,26 +204,10 @@ class BlockManifest(WorkflowBlockManifest):
     )
 
     @model_validator(mode="after")
-    def _validate_question(self) -> "BlockManifest":
-        if not self.question.strip():
-            raise ValueError("Provide a non-empty question.")
-
-        if self.question_type != "predicate":
-            if not 2 <= len(self.options) <= 255 or len(set(self.options)) != len(
-                self.options
-            ):
-                raise ValueError(
-                    "Provide 2 to 255 distinct options for choice or score."
-                )
-            if any(not value or value.strip() != value for value in self.options):
-                raise ValueError(
-                    "Options must be non-empty with no surrounding whitespace."
-                )
-            if self.question_type == "choice" and any(
-                len(value) > 128 or not value.isprintable() for value in self.options
-            ):
-                raise ValueError("Use up to 128 printable characters per choice.")
-
+    def _validate(self) -> "BlockManifest":
+        _validate_question(self.question)
+        if isinstance(self.options, list):
+            _validate_options(self.options, question_type=self.question_type)
         return self
 
     @classmethod
@@ -209,6 +230,7 @@ class BlockManifest(WorkflowBlockManifest):
             OutputDefinition(name="choice", kind=[STRING_KIND]),
             OutputDefinition(name="score", kind=[FLOAT_KIND]),
             OutputDefinition(name="probabilities", kind=[DICTIONARY_KIND]),
+            OutputDefinition(name="answers", kind=[LIST_OF_VALUES_KIND]),
             OutputDefinition(name="error_status", kind=[BOOLEAN_KIND]),
             *TOKEN_OUTPUT_DEFINITIONS,
         ]
@@ -216,6 +238,7 @@ class BlockManifest(WorkflowBlockManifest):
     def get_actual_outputs(self) -> list[OutputDefinition]:
         names = {
             *ANSWER_OUTPUTS[self.question_type],
+            "answers",
             "error_status",
             "input_tokens",
             "output_tokens",
@@ -250,7 +273,7 @@ class BlockManifest(WorkflowBlockManifest):
 
 
 class DecisionModelBlockV1(WorkflowBlock):
-    """Run one provider-neutral question for each item in a batch."""
+    """Run provider-neutral questions for each item in a batch."""
 
     def __init__(
         self,
@@ -273,20 +296,20 @@ class DecisionModelBlockV1(WorkflowBlock):
         media: Batch[Media],
         model_version: str,
         question_type: QuestionType,
-        question: str,
+        question: str | list[str],
         options: list[str],
         threshold: float,
         context: dict[str, Any],
         api_key: str,
         max_concurrent_requests: int | None,
     ) -> BlockResult:
-        """Evaluate the same question independently for each item.
+        """Evaluate the same questions independently for each item.
 
         Args:
             media: Images or anchors in input order.
             model_version: Decision model identifier.
             question_type: Kind of answer to produce.
-            question: Instructions for the model.
+            question: One question, or several to ask in one request.
             options: Choices or ordered levels.
             threshold: Inclusive probability threshold for predicates.
             context: Named scalar or batched values to include.
@@ -296,8 +319,10 @@ class DecisionModelBlockV1(WorkflowBlock):
         Returns:
             One result per item, in input order.
         """
-        if not question.strip() or not 0 <= threshold <= 1:
-            raise ValueError("Provide a question and a threshold between 0 and 1.")
+        _validate_question(question)
+        _validate_options(options, question_type=question_type)
+        if not 0 <= threshold <= 1:
+            raise ValueError("Provide a threshold between 0 and 1.")
         api_key = api_key.strip() if api_key else ""
         if not api_key:
             raise ValueError("Provide a provider key or a managed key reference.")
@@ -315,7 +340,11 @@ class DecisionModelBlockV1(WorkflowBlock):
         request = _Request(
             model=model_version,
             question_type=question_type,
-            question=question,
+            questions=(
+                {SINGLE_QUESTION: question}
+                if isinstance(question, str)
+                else {f"question_{i}": text for i, text in enumerate(question, 1)}
+            ),
             options=options,
             threshold=threshold,
             api_key=api_key,

@@ -16,6 +16,10 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Added
+
+- `roboflow_core/decision_model@v1` accepts a list of questions and sends them in one request per image or clip. The new `answers` output holds one entry per question, in order, and a missing answer does not affect the others. `question` and `options` can come from a Workflow input. A single question keeps its outputs.
+
 ## `0.9.0`
 
 Bundled execution engine: `1.21.0`.
