@@ -19,6 +19,7 @@ for contributor and maintainer responsibilities.
 ### Added
 
 - `roboflow_core/decision_model@v1` accepts a list of questions and sends them in one request per image or clip. The new `answers` output holds one entry per question, in order, and a missing answer does not affect the others. `question` and `options` can come from a Workflow input. A single question keeps its outputs.
+- `roboflow_core/decision_model@v1` accepts a list of images, such as the frames of Image Stack, and sends them in one request, labeled `Frame 1:`, `Frame 2:` and so on in list order. Each question gets one answer about all of them. An empty list sets `error_status`. A single image or clip works as before.
 
 ## `0.9.0`
 

@@ -27,7 +27,9 @@ ANSWER_OUTPUTS = {
     "choice": ("choice", "probability", "probabilities"),
     "score": ("score", "probabilities"),
 }
-Media = WorkflowImageData | ClipAnchor
+# Image Stack outputs its frames as JPEG bytes.
+Frames = list[WorkflowImageData | bytes]
+Media = WorkflowImageData | ClipAnchor | Frames
 SINGLE_QUESTION = "result"
 _GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/decisions"
 
@@ -50,6 +52,43 @@ class _Response:
     usage: tuple[int | None, int | None] = (None, None)
 
 
+def _jpeg_bytes(image: WorkflowImageData | bytes) -> bytes:
+    if isinstance(image, bytes):
+        return image
+
+    data = encode_image_to_jpeg_bytes(image.numpy_image)
+
+    return data
+
+
+def _openai_input(
+    media: WorkflowImageData | Frames, *, context: str | None
+) -> list[dict]:
+    if not isinstance(media, list):
+        decision_input = build_decision_input(
+            media, image_detail="auto", prompt=context
+        )
+        return decision_input
+
+    content = []
+    for i, image in enumerate(media, 1):
+        data = base64.b64encode(_jpeg_bytes(image)).decode("ascii")
+        content += [
+            {"type": "input_text", "text": f"Frame {i}:"},
+            {
+                "type": "input_image",
+                "image_url": f"data:image/jpeg;base64,{data}",
+                "detail": "auto",
+            },
+        ]
+    if context:
+        content.append({"type": "input_text", "text": context})
+
+    decision_input = [{"role": "user", "content": content}]
+
+    return decision_input
+
+
 def _openai(media: Media, *, request: _Request, context: str | None) -> _Response:
     if isinstance(media, ClipAnchor):
         raise ValueError(
@@ -66,7 +105,7 @@ def _openai(media: Media, *, request: _Request, context: str | None) -> _Respons
         roboflow_api_key=request.roboflow_api_key,
         platform_client=request.platform_client,
         openai_api_key=request.api_key,
-        decision_input=build_decision_input(media, image_detail="auto", prompt=context),
+        decision_input=_openai_input(media, context=context),
         questions=[
             {**question, "name": name, "instructions": instructions}
             for name, instructions in request.questions.items()
@@ -111,6 +150,14 @@ def _openai_answer(answer: dict) -> dict | None:
     return {**answer, "probabilities": probabilities}
 
 
+def _gemini_part(data: bytes, *, kind: str, mime: str) -> dict:
+    return {
+        "type": kind,
+        "mime_type": mime,
+        "data": base64.b64encode(data).decode("ascii"),
+    }
+
+
 # https://aistudio.google.com/docs/decisions-api
 def _gemini(media: Media, *, request: _Request, context: str | None) -> _Response:
     if isinstance(media, ClipAnchor):
@@ -118,18 +165,17 @@ def _gemini(media: Media, *, request: _Request, context: str | None) -> _Respons
         if data is None:
             return _Response()
 
-        kind, mime = "video", "video/mp4"
+        parts = [_gemini_part(data, kind="video", mime="video/mp4")]
+    elif isinstance(media, list):
+        parts = []
+        for i, image in enumerate(media, 1):
+            parts += [
+                {"type": "text", "text": f"Frame {i}:"},
+                _gemini_part(_jpeg_bytes(image), kind="image", mime="image/jpeg"),
+            ]
     else:
-        data = encode_image_to_jpeg_bytes(media.numpy_image)
-        kind, mime = "image", "image/jpeg"
+        parts = [_gemini_part(_jpeg_bytes(media), kind="image", mime="image/jpeg")]
 
-    parts = [
-        {
-            "type": kind,
-            "mime_type": mime,
-            "data": base64.b64encode(data).decode("ascii"),
-        }
-    ]
     if context:
         parts.append({"type": "text", "text": context})
 
@@ -285,7 +331,11 @@ def _typed_answer(answer: dict | None, *, request: _Request) -> dict:
 
 
 def _decide(media: Media, *, request: _Request, context: str | None) -> dict:
-    response = MODELS[request.model].run(media, request=request, context=context)
+    if isinstance(media, list) and not media:
+        response = _Response()
+    else:
+        response = MODELS[request.model].run(media, request=request, context=context)
+
     answers = [
         _typed_answer(response.answers.get(name), request=request)
         for name in request.questions

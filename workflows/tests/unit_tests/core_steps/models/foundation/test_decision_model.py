@@ -21,6 +21,7 @@ from roboflow_workflows.core_steps.models.foundation.decision_model._clips impor
 )
 from roboflow_workflows.core_steps.models.foundation.decision_model.v1 import (
     BlockManifest,
+    DecisionModelBlockV1,
 )
 from roboflow_workflows.errors import RuntimeInputError, StepExecutionError
 from roboflow_workflows.execution_engine.core import ExecutionEngine
@@ -273,6 +274,129 @@ def test_a_missing_answer_leaves_the_others_in_place(model):
         {"answers": [missing, missing, found], "choice": None, "error_status": True}
     ]
     assert [len(post["payload"]["questions"]) for post in client.posts] == [3, 3]
+
+
+@pytest.mark.parametrize("model", ["gpt-6-luna", GEMINI])
+@pytest.mark.parametrize(
+    "source,media",
+    [
+        (
+            {
+                "type": "roboflow_core/buffer@v1",
+                "data": "$inputs.image",
+                "length": 2,
+            },
+            "$steps.frames.output",
+        ),
+        (
+            {"type": "roboflow_core/image_stack@v2", "image": "$inputs.image"},
+            "$steps.frames.frames",
+        ),
+    ],
+)
+def test_list_of_images_shares_one_request_in_order(model, source, media):
+    if model == GEMINI:
+        answers = {
+            "question_1": {"type": "noul", "noul": 0.9},
+            "question_2": {"type": "noul", "noul": 0.1},
+        }
+    else:
+        answers = [
+            {"type": "predicate", "name": "question_1", "probability": 0.9},
+            {"type": "predicate", "name": "question_2", "probability": 0.1},
+        ]
+    client = RecordingPlatformClient(post_response={"answers": answers})
+    step = {
+        **STEP,
+        "model_version": model,
+        "media": media,
+        "question": ["Did it move?", "Did it tip over?"],
+        "context": {"line": 5},
+    }
+    with _engine(
+        client,
+        step=step,
+        before=[{**source, "name": "frames"}],
+        outputs=("answers", "error_status"),
+    ) as engine:
+        engine.run(runtime_parameters={"image": [IMAGE]})
+        results = engine.run(runtime_parameters={"image": [IMAGE + 200]})
+
+    assert results == [
+        {
+            "answers": [
+                {"decision": True, "probability": 0.9, "error_status": False},
+                {"decision": False, "probability": 0.1, "error_status": False},
+            ],
+            "error_status": False,
+        }
+    ]
+    assert len(client.posts) == 2
+    request = client.posts[-1]["payload"]["input"]
+    if model == GEMINI:
+        parts = request
+        jpegs = [part["data"] for part in parts[1:4:2]]
+    else:
+        parts = request[0]["content"]
+        jpegs = [part["image_url"].split(",")[1] for part in parts[1:4:2]]
+    assert [part["text"] for part in parts[::2]] == [
+        "Frame 1:",
+        "Frame 2:",
+        '{"line": 5}',
+    ]
+    brightness = [
+        cv2.imdecode(
+            np.frombuffer(base64.b64decode(jpeg), np.uint8), cv2.IMREAD_COLOR
+        ).mean()
+        for jpeg in jpegs
+    ]
+    assert brightness == pytest.approx([200, 0], abs=5)
+
+
+def test_batch_of_lists_gets_one_request_per_list():
+    client = RecordingPlatformClient()
+    client.post_mock.side_effect = lambda **kwargs: {
+        "answers": {
+            "result": {"type": "noul", "noul": len(kwargs["payload"]["input"]) / 10}
+        }
+    }
+    block = DecisionModelBlockV1(api_key="rf-test", platform_client=client)
+    results = block.run(
+        media=[[b"a"], [], [b"a", b"b", b"c"]],
+        model_version=GEMINI,
+        question_type="predicate",
+        question=STEP["question"],
+        options=[],
+        threshold=0.5,
+        context={},
+        api_key="rf_key:account",
+        max_concurrent_requests=None,
+    )
+
+    # The empty list is an error without a request.
+    assert [result["probability"] for result in results] == [0.2, None, 0.6]
+    assert [result["error_status"] for result in results] == [False, True, False]
+    assert len(client.posts) == 2
+
+
+@pytest.mark.parametrize(
+    "length,message", [(2, "contains only images"), (65, "up to 64 images")]
+)
+def test_invalid_list_of_images_stops_before_the_request(length, message):
+    client = RecordingPlatformClient()
+    buffer = {
+        "type": "roboflow_core/buffer@v1",
+        "name": "buffer",
+        "data": "$inputs.image",
+        "length": length,
+        "pad": True,
+    }
+    step = {**STEP, "media": "$steps.buffer.output"}
+    with _engine(client, step=step, before=[buffer]) as engine, pytest.raises(
+        StepExecutionError, match=message
+    ):
+        engine.run(runtime_parameters={"image": [IMAGE]})
+    assert not client.posts
 
 
 @pytest.mark.parametrize("options", ["dented", ["dented"], [" dented", "intact"]])
