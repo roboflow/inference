@@ -339,8 +339,8 @@ def decode_object_detections(
 
     Returns:
         ``(error_status, predictions)``: ``Detections`` on the image's device,
-        possibly empty, or ``None`` when unreadable. Recovered boxes from
-        malformed JSON carry ``error_status=True``.
+        possibly empty, or ``None`` when unreadable. Skipped entries and
+        recovered boxes from malformed JSON set ``error_status=True``.
 
     Raises:
         ValueError: On an unknown format, invalid ``classes`` or a missing
@@ -356,8 +356,9 @@ def decode_object_detections(
         return True, None
 
     try:
+        entries = _detection_entries(payload)
         rows = _detection_rows(
-            _detection_entries(payload),
+            entries,
             detection_format=detection_format,
             image_size_wh=_size_wh(image),
             upload_size_wh=upload_size_wh,
@@ -371,7 +372,7 @@ def decode_object_detections(
     detections = _detections(rows, image=image, classes=classes)
     identified = with_row_identity(detections, namespace=inference_id)
 
-    return error_status, identified
+    return error_status or len(rows) != len(entries), identified
 
 
 def decode_instance_segmentations(
@@ -404,7 +405,8 @@ def decode_instance_segmentations(
 
     Returns:
         ``(error_status, predictions)``: ``InstanceDetections`` with
-        ``InstancesRLEMasks`` on the image's device, or ``None``.
+        ``InstancesRLEMasks`` on the image's device, or ``None``. Skipping any
+        polygon sets ``error_status=True``.
 
     Raises:
         ValueError: On invalid ``classes`` or ``upload_size_wh``.
@@ -425,8 +427,9 @@ def decode_instance_segmentations(
         return True, None
 
     try:
+        entries = _segmentation_entries(payload)
         rows, masks = _segmentation_rows(
-            _segmentation_entries(payload),
+            entries,
             image_size_wh=_size_wh(image),
             upload_size_wh=upload_size_wh,
             max_polygon_vertices=max_polygon_vertices,
@@ -444,7 +447,7 @@ def decode_instance_segmentations(
     )
     identified = with_row_identity(detections, namespace=inference_id)
 
-    return False, identified
+    return len(rows) != len(entries), identified
 
 
 def decode_vlm_output(
@@ -993,31 +996,21 @@ def _classification_metadata(image: ImageData, *, names: List[str]) -> Dict[str,
 # --- detection ---------------------------------------------------------------
 
 
-def _detection_entries(payload: Any) -> List[Mapping]:
+def _detection_entries(payload: Any) -> List[Any]:
     if isinstance(payload, Mapping):
         wrapped = payload.get(DETECTIONS_WRAPPER_KEY)
         if isinstance(wrapped, list):
-            return _mapping_entries(wrapped)
+            return wrapped
         named = all(key in payload for key in NAMED_BOX_FIELDS)
         if named or any(key in payload for key in BOX_2D_KEYS):
             return [payload]
         raise ValueError("answer is neither a list of detections nor one detection")
 
-    entries = _mapping_entries(payload)
-
-    return entries
-
-
-def _mapping_entries(items: list) -> List[Mapping]:
-    entries = [entry for entry in items if isinstance(entry, Mapping)]
-    if items and not entries:
-        raise ValueError("answer is a list without entry objects")
-
-    return entries
+    return payload
 
 
 def _detection_rows(
-    entries: List[Mapping],
+    entries: List[Any],
     *,
     detection_format: DetectionBoxFormat,
     image_size_wh: SizeWH,
@@ -1025,6 +1018,8 @@ def _detection_rows(
 ) -> List[Tuple[List[float], str, float]]:
     rows = []
     for entry in entries:
+        if not isinstance(entry, Mapping):
+            continue
         box = detection_format.converter(entry, image_size_wh, upload_size_wh)
         if box is None:
             logger.warning(
@@ -1112,7 +1107,10 @@ def _read_number(value: Any) -> Optional[float]:
     elif not isinstance(value, (int, float)):
         return None
 
-    number = float(value)
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
     if not math.isfinite(number):
         return None
 
@@ -1294,24 +1292,22 @@ DETECTION_BOX_FORMATS: Dict[str, DetectionBoxFormat] = {
 # --- segmentation ------------------------------------------------------------
 
 
-def _segmentation_entries(payload: Any) -> List[Mapping]:
+def _segmentation_entries(payload: Any) -> List[Any]:
     if isinstance(payload, Mapping):
         for wrapper in (SEGMENTATIONS_WRAPPER_KEY, DETECTIONS_WRAPPER_KEY):
             if isinstance(payload.get(wrapper), list):
-                return _mapping_entries(payload[wrapper])
+                return payload[wrapper]
         if any(key in payload for key in POLYGON_KEYS):
             return [payload]
         raise ValueError(
             "answer is neither a list of segmentations nor one segmentation"
         )
 
-    entries = _mapping_entries(payload)
-
-    return entries
+    return payload
 
 
 def _segmentation_rows(
-    entries: List[Mapping],
+    entries: List[Any],
     *,
     image_size_wh: SizeWH,
     upload_size_wh: SizeWH,
@@ -1320,6 +1316,8 @@ def _segmentation_rows(
     (width, height), (upload_width, upload_height) = image_size_wh, upload_size_wh
     rows, masks = [], []
     for entry in entries:
+        if not isinstance(entry, Mapping):
+            continue
         polygon = _read_polygon(entry)
         if polygon is None or len(polygon) > max_polygon_vertices:
             # The entry is not logged: it may be the oversized payload.

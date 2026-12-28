@@ -422,8 +422,9 @@ def test_malformed_entries_are_skipped_when_another_entry_matches() -> None:
         "not an entry",
     ]
 
-    _, detections = _detect(answer, "xyxy_percent")
+    error, detections = _detect(answer, "xyxy_percent")
 
+    assert error is True
     assert [row["class"] for row in detections.bboxes_metadata] == ["dog", "quoted"]
 
 
@@ -545,8 +546,9 @@ def test_unusable_polygons_are_skipped() -> None:
         {"points": [0, 0, 20, 0, 20, 20], "label": "alias"},
     ]
 
-    _, instances = _segment(answer)
+    error, instances = _segment(answer)
 
+    assert error is True
     assert [row["class"] for row in instances.bboxes_metadata] == ["dog", "alias"]
     assert len(instances.mask.masks) == 2
 
@@ -577,8 +579,9 @@ def test_oversized_polygon_is_skipped_before_encoding() -> None:
     ]
     answer = [{"polygon": circle, "label": "big"}, {"polygon": [0, 0, 9, 0, 9, 9]}]
 
-    _, instances = _segment(answer, max_polygon_vertices=39)
+    error, instances = _segment(answer, max_polygon_vertices=39)
 
+    assert error is True
     assert [row["class"] for row in instances.bboxes_metadata] == ["unknown"]
 
 
@@ -748,3 +751,23 @@ def test_fallback_rejects_pixel_coordinates_and_hides_bad_entry(box_format, capl
 
     assert _detect(answer, box_format, upload_size_wh=(400, 200)) == (True, None)
     assert "private text" not in caplog.text
+
+
+@pytest.mark.parametrize("invalid", [None, "bad", {"box_2d": [1, 2, 3, 10**400]}])
+def test_mixed_detection_wrapper_flags_dropped_entries(invalid) -> None:
+    valid = {"box_2d": [10, 10, 20, 20], "label": "cat"}
+    error, detections = _detect({"detections": [invalid, valid]}, "xyxy_percent")
+
+    assert error is True
+    assert detections.class_id.tolist() == [1]
+    assert _detect([invalid], "xyxy_percent") == (True, None)
+
+
+def test_mixed_segmentation_wrapper_flags_non_object_entries() -> None:
+    valid = {"polygon": [0, 0, 9, 0, 9, 9], "label": "dog"}
+    error, instances = _segment({"segmentations": [None, valid]})
+
+    assert error is True
+    assert instances.class_id.tolist() == [0]
+    assert len(instances.mask.masks) == 1
+    assert _segment([None]) == (True, None)

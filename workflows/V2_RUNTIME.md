@@ -726,8 +726,12 @@ handler. Check the error field before using raw text downstream.
 When the provider gives no token-limit signal and the detection decoder
 recovers complete boxes from malformed JSON, it returns those boxes with
 `error_status=True`. A caller that requires a complete result must check
-the flag even when predictions are present. An unreadable answer yields
-`error_status=True` and `predictions=None`.
+the flag even when predictions are present.
+
+The same partial-result rule applies to valid JSON containing a mix of usable
+and unusable boxes or polygons. An explicit empty list succeeds. A nonempty
+list with no usable entries yields `error_status=True` and `predictions=None`.
+Florence-2 requires equal box and label counts to preserve row alignment.
 
 SAM3 interactive accepts points on the outer image boundary. Video prompts
 must fall within the pixel grid. To use one set of prompts for both, require

@@ -151,6 +151,8 @@ def test_florence_2_ocr_keeps_the_box_enclosing_each_quad() -> None:
         {"bboxes": [[1, 2, 3]], "labels": ["a"]},
         {"bboxes": [[1, 2, 3, float("nan")]], "labels": ["a"]},
         {"bboxes": ["1234"], "labels": ["a"]},
+        {"bboxes": [[True, 1, 2, 3]], "labels": ["a"]},
+        {"bboxes": [[1, 2, 3, 4]], "labels": "a"},
         {"labels": ["a"]},
         ["not", "a", "dict"],
         "no json",
@@ -172,3 +174,17 @@ def test_empty_florence_2_answer_is_an_empty_prediction() -> None:
 def test_florence_helper_keeps_the_supplied_row_namespace() -> None:
     result = _decode({"bboxes": [[1, 2, 3, 4]], "labels": ["car"]})
     assert row_record(result["predictions"]).namespace == "florence-helper-test"
+
+
+def test_florence_partial_recovery_preserves_box_label_pairs() -> None:
+    result = _decode(
+        {
+            "bboxes": [[1, 2, 3, 4], [1, "bad", 3, 4], [5, 6, 7, 8]],
+            "labels": ["dog", "bad", "cat"],
+        }
+    )
+
+    assert result["error_status"] is True
+    predictions = result["predictions"]
+    assert predictions.xyxy.tolist() == [[1, 2, 3, 4], [5, 6, 7, 8]]
+    assert predictions.bboxes_metadata == [{"class": "dog"}, {"class": "cat"}]

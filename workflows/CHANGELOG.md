@@ -95,6 +95,9 @@ for contributor and maintainer responsibilities.
 
 ### Execution engine
 
+- V2 VLM detection and segmentation results flag skipped entries while
+  retaining valid boxes, labels and masks. Empty lists remain successful.
+
 - V2 detection decoders flag partial recovery from malformed JSON while
   preserving complete boxes and their row identities.
 

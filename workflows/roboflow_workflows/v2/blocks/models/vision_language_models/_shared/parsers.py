@@ -26,8 +26,8 @@ be read; downstream steps that need ``predictions`` are then skipped.
 Differences from V1, besides those of ``decoding``:
 
 * One decoder per box format replaces the per-vendor parsers. An entry
-  without a well-formed box is skipped instead of failing the answer; an
-  answer in which no entry has one still sets ``error_status``. Boxes are
+  without a well-formed box is skipped and sets ``error_status``. Valid
+  boxes remain available even when other entries fail. Boxes are
   clamped to their format's range and corners are reordered.
 * Florence-2 ``open-vocabulary-object-detection`` needs ``classes``; V1
   accepted the step and then failed at run time.
@@ -99,7 +99,8 @@ def decode_florence_2_detections(
     0-9999 id derived from the label for object detection and phrase
     grounding, the ``classes`` index (else ``-1``) for open vocabulary, and
     ``0`` otherwise. Region proposals are labelled ``roi``. Confidence is 1.
-    Boxes are kept as answered: no clamping or rounding.
+    Skipped boxes set the error flag. Unequal box and label counts make
+    the entire response unreadable. Valid coordinates are kept as supplied.
 
     Every row's text is its ``"class"``. ``class_names`` maps ids to names
     only where an id stands for one name. Caption, OCR and region-proposal
@@ -131,7 +132,9 @@ def decode_florence_2_detections(
         return True, None
 
     try:
-        boxes, labels = _florence_2_rows(payload, task=FLORENCE_2_TASKS[task_type])
+        boxes, labels, partial = _florence_2_rows(
+            payload, task=FLORENCE_2_TASKS[task_type]
+        )
     except (KeyError, TypeError, ValueError):
         return True, None
 
@@ -161,34 +164,45 @@ def decode_florence_2_detections(
     )
     identified = with_row_identity(detections, namespace=inference_id)
 
-    return False, identified
+    return partial, identified
 
 
 def _florence_2_rows(
     payload: Mapping, *, task: str
-) -> Tuple[List[List[float]], List[str]]:
-    if task == "<OCR_WITH_REGION>":
-        boxes = [_enclosing_box(quad) for quad in payload["quad_boxes"]]
-    else:
-        boxes = [_number_list(box, length=4) for box in payload["bboxes"]]
-
+) -> Tuple[List[List[float]], List[str], bool]:
+    ocr = task == "<OCR_WITH_REGION>"
+    entries = payload["quad_boxes" if ocr else "bboxes"]
     if task == "<REGION_PROPOSAL>":
-        labels = [REGION_PROPOSAL_LABEL] * len(boxes)
+        names = [REGION_PROPOSAL_LABEL] * len(entries)
     else:
         key = "bboxes_labels" if task == "<OPEN_VOCABULARY_DETECTION>" else "labels"
-        labels = [str(label) for label in payload[key]]
+        names = payload[key]
 
-    if len(labels) != len(boxes):
-        raise ValueError(f"{len(boxes)} boxes but {len(labels)} labels")
+    if not isinstance(entries, (list, tuple)) or not isinstance(names, (list, tuple)):
+        raise ValueError("Expected arrays of Florence-2 boxes and labels")
+    if len(names) != len(entries):
+        raise ValueError(f"{len(entries)} boxes but {len(names)} labels")
 
-    return boxes, labels
+    boxes, labels = [], []
+    for entry, name in zip(entries, names):
+        try:
+            box = _enclosing_box(entry) if ocr else _number_list(entry, length=4)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        boxes.append(box)
+        labels.append(str(name))
+
+    if entries and not boxes:
+        raise ValueError("No usable Florence-2 boxes")
+    return boxes, labels, len(boxes) != len(entries)
 
 
 def _number_list(values: Any, *, length: int) -> List[float]:
-    numbers = [float(value) for value in values]
-    malformed = isinstance(values, (str, bytes)) or len(numbers) != length
-    if malformed or not all(math.isfinite(number) for number in numbers):
-        raise ValueError(f"expected {length} finite numbers, got {values!r}")
+    if not isinstance(values, (list, tuple)) or len(values) != length:
+        raise ValueError(f"expected {length} coordinates")
+    numbers = [float(value) for value in values if not isinstance(value, bool)]
+    if len(numbers) != length or not all(math.isfinite(number) for number in numbers):
+        raise ValueError(f"expected {length} finite numbers")
 
     return numbers
 
