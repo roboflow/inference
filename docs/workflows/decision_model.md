@@ -1,8 +1,9 @@
 # Decision Model
 
-Use `roboflow_core/decision_model@v1` to ask one or more questions per image or
-recorded clip. Select `gpt-6-luna` (default) or `gemini-decision-2` for images. The output
-selectors stay the same when you switch models. Video requires Gemini Decision 2.
+Use `roboflow_core/decision_model@v1` to ask one or more questions per image,
+list of images or recorded clip. Select `gpt-6-luna` (default) or `gemini-decision-2`
+for images. The output selectors stay the same when you switch models. Video
+requires Gemini Decision 2.
 
 ## Route images with a boolean
 
@@ -110,6 +111,39 @@ null fields, and the second is complete. The `error_status` of the step is true
 if any answer is missing. The single outputs, such as `choice`, are null for a
 list.
 
+## Ask about several images together
+
+Connect a list of images as `media` to send them in one request. Each question
+gets one answer about the whole list. These steps ask about the last four frames
+of a video.
+
+```json
+[
+  {
+    "type": "roboflow_core/image_stack@v2",
+    "name": "stack",
+    "image": "$inputs.image",
+    "stack_size": 4,
+    "resolution_width": 640,
+    "resolution_height": 640
+  },
+  {
+    "type": "roboflow_core/decision_model@v1",
+    "name": "check",
+    "media": "$steps.stack.frames",
+    "model_version": "gemini-decision-2",
+    "question_type": "predicate",
+    "question": "Frame 1 is the newest. Did the package tip over?"
+  }
+]
+```
+
+The images go out in list order, labeled `Frame 1:`, `Frame 2:` and so on.
+**Image Stack** and **Buffer** put the newest frame first. Early requests hold
+fewer frames, while the stack fills. A list holds up to 64 images. Connect it from
+a step, because a list in a Workflow parameter is rejected. Leave padding off in
+**Buffer**, because a list with anything other than images raises a step error.
+
 ## Ask about the preceding video
 
 Run this definition on a streaming host that manages the Workflow lifecycle.
@@ -171,7 +205,7 @@ the resolution for larger clips.
 
 ## Handle missing answers
 
-A refusal, invalid answer or unavailable clip returns `error_status: true`
+A refusal, invalid answer, empty list or unavailable clip returns `error_status: true`
 and null answer fields. This includes disabled recording, an empty window,
 an incomplete capture and an oversized clip. Guard negative branches with
 `error_status == false` so they only consume valid answers. When the limiter

@@ -1,4 +1,4 @@
-"""One typed decision per image or recorded clip."""
+"""One typed decision per image, list of images or recorded clip."""
 
 import json
 from functools import partial
@@ -10,6 +10,7 @@ from roboflow_workflows.core_steps.common.utils import run_in_parallel
 from roboflow_workflows.core_steps.flow_control.openai_decisions_switch.v1 import (
     build_image_context,
 )
+from roboflow_workflows.core_steps.fusion.image_stack.v1 import MAX_STACK_SIZE
 from roboflow_workflows.core_steps.models.foundation.decision_model._providers import (
     ANSWER_OUTPUTS,
     MODELS,
@@ -22,7 +23,11 @@ from roboflow_workflows.core_steps.models.foundation.decision_model._providers i
 from roboflow_workflows.environment import (
     WORKFLOWS_REMOTE_EXECUTION_MAX_STEP_CONCURRENT_REQUESTS,
 )
-from roboflow_workflows.execution_engine.entities.base import Batch, OutputDefinition
+from roboflow_workflows.execution_engine.entities.base import (
+    Batch,
+    OutputDefinition,
+    WorkflowImageData,
+)
 from roboflow_workflows.execution_engine.entities.types import (
     BOOLEAN_KIND,
     DICTIONARY_KIND,
@@ -72,13 +77,18 @@ threshold. `answers` holds one entry per question, in the same order. An entry h
 the outputs above and its own `error_status`, so one missing answer does not affect
 the others. The single outputs stay empty for a list.
 
+Connect a list of images, such as consecutive video frames, to ask about them
+together. The list is one item. Its images go out in one request, in list order,
+labeled "Frame 1:", "Frame 2:" and so on. Image Stack and Buffer put the newest
+frame first.
+
 Both models take images. For video, select Gemini Decision 2 and connect the
 `anchor` of a Video Clip Recorder. The block sends the recorded pre-roll just
 before the trigger. Keep the recorder running on every frame and put a Rate
 Limiter before this block to control how often it calls the model.
 
-A refusal, invalid answer or unavailable clip sets `error_status` to true and
-leaves the answer empty. A failed provider request fails the step.
+A refusal, invalid answer, empty list or unavailable clip sets `error_status` to
+true and leaves the answer empty. A failed provider request fails the step.
 """
 
 
@@ -105,6 +115,16 @@ def _validate_options(options: list[str], *, question_type: QuestionType) -> Non
         raise ValueError("Use up to 128 printable characters per choice.")
 
 
+def _validate_media(media: Media) -> None:
+    if not isinstance(media, list):
+        return
+
+    if len(media) > MAX_STACK_SIZE:
+        raise ValueError(f"Provide up to {MAX_STACK_SIZE} images in a list.")
+    if any(not isinstance(image, (WorkflowImageData, bytes)) for image in media):
+        raise ValueError("Provide a list that contains only images.")
+
+
 class BlockManifest(WorkflowBlockManifest):
     """Describe the Decision Model inputs and the outputs of each question type."""
 
@@ -129,9 +149,15 @@ class BlockManifest(WorkflowBlockManifest):
         protected_namespaces=(),
     )
     type: Literal["roboflow_core/decision_model@v1"]
-    media: Selector(kind=[IMAGE_KIND, VIDEO_CLIP_ANCHOR_KIND]) = Field(
-        description="Image or Video Clip Recorder anchor. Video requires Gemini Decision 2.",
-        examples=["$inputs.image", "$steps.recorder.anchor"],
+    media: Selector(kind=[IMAGE_KIND, LIST_OF_VALUES_KIND, VIDEO_CLIP_ANCHOR_KIND]) = (
+        Field(
+            description="Image, list of images to send in one request, or Video Clip Recorder anchor. Video requires Gemini Decision 2.",
+            examples=[
+                "$inputs.image",
+                "$steps.stack.frames",
+                "$steps.recorder.anchor",
+            ],
+        )
     )
     model_version: Literal[tuple(MODELS)] = Field(
         default="gpt-6-luna",
@@ -186,7 +212,7 @@ class BlockManifest(WorkflowBlockManifest):
     )
     context: dict[str, Selector() | str | int | float | bool] = Field(
         default_factory=dict,
-        description="Optional named values sent as JSON alongside each image or clip.",
+        description="Optional named values sent as JSON alongside each image, list of images or clip.",
         examples=[{"air_temperature_c": "$inputs.air_temperature_c"}],
     )
     api_key: Selector(kind=[STRING_KIND, SECRET_KIND, ROBOFLOW_MANAGED_KEY]) | str = (
@@ -306,7 +332,7 @@ class DecisionModelBlockV1(WorkflowBlock):
         """Evaluate the same questions independently for each item.
 
         Args:
-            media: Images or anchors in input order.
+            media: Images, lists of images or anchors in input order.
             model_version: Decision model identifier.
             question_type: Kind of answer to produce.
             question: One question, or several to ask in one request.
@@ -319,6 +345,8 @@ class DecisionModelBlockV1(WorkflowBlock):
         Returns:
             One result per item, in input order.
         """
+        for item in media:
+            _validate_media(item)
         _validate_question(question)
         _validate_options(options, question_type=question_type)
         if not 0 <= threshold <= 1:
