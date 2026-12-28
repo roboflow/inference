@@ -589,6 +589,8 @@ def test_identity_correction_keeps_crop_and_original_coordinates(crop_first):
     [
         ("confidence", np.nan, "confidence"),
         ("confidence", 1.1, "confidence"),
+        ("confidence", -0.1, "confidence"),
+        ("confidence", np.inf, "confidence"),
         ("detection_id", "", "detection identity"),
         ("class_name", "other", "frozen class"),
     ],
@@ -602,3 +604,11 @@ def test_invalid_in_memory_votes_fail_before_matching(field, value, message):
 
     with pytest.raises(RuntimeInputError, match=message):
         run_consensus(source, native((0, 0.9, "second")), confidence=1.0)
+
+
+def test_class_filter_allows_an_empty_source():
+    result = run_consensus(
+        native(), native((0, 0.9, "second")), classes_to_consider=["object"]
+    )
+    assert result["prediction"]["predictions"] == []
+    assert result["present"] is False

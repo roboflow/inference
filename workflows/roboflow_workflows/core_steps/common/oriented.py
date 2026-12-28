@@ -338,20 +338,13 @@ def deserialize_native_obb(parameter, detections):
         rows = detections["predictions"]
         for prefix in ("parent", "root_parent"):
             key = f"{prefix}_id"
-            # The input name keeps row columns compatible for Combine. It does
-            # not identify a physical image when comparing independent sources.
-            if rows and rows[0].get(key) is None:
-                result.metadata.setdefault(INPUT_FRAME_DEFAULTS, {})[key] = parameter
-            result.data.setdefault(
-                key,
-                np.asarray(
-                    [
-                        row.get(key) if row.get(key) is not None else parameter
-                        for row in rows
-                    ],
-                    dtype=str,
-                ),
+            ids = result.data.setdefault(
+                key, np.asarray([row.get(key, parameter) for row in rows], dtype=str)
             )
+            # Keep legacy columns unchanged for other blocks. Consensus needs
+            # to distinguish placeholders for absent or null IDs from real IDs.
+            if rows and rows[0].get(key) is None:
+                result.metadata.setdefault(INPUT_FRAME_DEFAULTS, {})[key] = ids[0]
             _attach_parent_coordinates_and_dimensions(
                 parameter=parameter,
                 raw_detections=rows,
