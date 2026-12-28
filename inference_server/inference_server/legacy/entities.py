@@ -409,6 +409,8 @@ class ActionRecognitionInferenceRequest(BaseRequest):
         model_id (str): The model to classify with.
         video (InferenceRequestVideo): The clip to classify.
         confidence: Threshold for scored predictions before merging windows.
+        include_candidates (bool): Return the unmerged scored candidates the
+            threshold was applied to.
         class_filter (Optional[List[str]]): The subset of a fine-tuned
             model's classes to report. A zero-shot model answers in its own
             words and ignores this.
@@ -429,6 +431,10 @@ class ActionRecognitionInferenceRequest(BaseRequest):
             'from 0 to 1, "best" for model-evaluation thresholds, or "default" '
             "for the model's built-in threshold."
         ),
+    )
+    include_candidates: bool = Field(
+        default=False,
+        description="Return unmerged scored candidates for threshold evaluation",
     )
     class_filter: Optional[List[str]] = Field(
         None,
@@ -556,6 +562,21 @@ class ObjectDetectionInferenceRequest(CVInferenceRequest):
         default=None,
         examples=["my_dataset"],
         description="Parameter to be used when Active Learning data registration should happen against different dataset than the one pointed by model_id",
+    )
+
+
+class OrientedObjectDetectionInferenceRequest(ObjectDetectionInferenceRequest):
+    """Run a native OBB model using numeric confidence and shared image fields."""
+
+    confidence: float = Field(
+        default=0.5,
+        ge=0,
+        le=1,
+        description="Minimum sigmoid class confidence for native OBB.",
+    )
+    disable_active_learning: bool = Field(
+        default=True,
+        description="Native OBB writeback requires a compatible platform adapter.",
     )
 
 
@@ -707,7 +728,7 @@ class ImageEmbeddingRequest(CVInferenceRequest):
     model_id: str = Field(
         min_length=1,
         description="Classification model ID, pretrained classifier alias, or "
-        "pretrained embedding model ID such as `dinov2/small`",
+        "pretrained embedding model ID such as `dinov3/vits16`",
     )
     model_type: Literal["classification"] = "classification"
     output_type: Literal["feature_vector", "logits"] = Field(
@@ -1905,6 +1926,10 @@ class ActionRecognitionInferenceResponse(InferenceResponse):
         source_fps (float): Frames per second of the clip.
         frame_count (int): Frames the clip holds.
         windows_classified (int): Model calls the clip was cut into.
+        span_semantics (Literal["instances", "class_union"]): Whether the
+            timeline holds separate instances or one union of ranges per class.
+        candidates (Optional[List[ActionRecognitionPrediction]]): Unmerged
+            scored candidates, present when the request asked for them.
     """
 
     timeline: List[ActionRecognitionPrediction] = Field(
@@ -1913,6 +1938,17 @@ class ActionRecognitionInferenceResponse(InferenceResponse):
     source_fps: float = Field(description="Frames per second of the clip")
     frame_count: int = Field(description="Frames the clip holds")
     windows_classified: int = Field(description="Model calls the clip was cut into")
+    span_semantics: Literal["instances", "class_union"] = Field(
+        default="instances",
+        description=(
+            "Whether the timeline holds separate instances or one union of "
+            "ranges per class"
+        ),
+    )
+    candidates: Optional[List[ActionRecognitionPrediction]] = Field(
+        default=None,
+        description="Unmerged scored candidates, present when the request asked for them",
+    )
 
 
 class ClipEmbeddingResponse(InferenceResponse):
@@ -1938,14 +1974,14 @@ class EmbeddingInfo(BaseModel):
 
     model_id: str = Field(
         description="Resolved model ID used to produce the vectors: a classifier version or a pretrained embedding model.",
-        examples=["my-classifier/1", "dinov2/small"],
+        examples=["my-classifier/1", "dinov3/vits16"],
     )
     feature_definition: str = Field(
         description="Versioned definition of the feature or logit extraction boundary.",
         examples=[
             "classifier-linear-input@v1",
             "classifier-linear-output@v1",
-            "dinov2-cls-token@v1",
+            "dinov3-cls-token@v1",
         ],
     )
     output_type: Literal["feature_vector", "logits"] = Field(

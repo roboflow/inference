@@ -11,7 +11,7 @@ from tests.unit_tests.legacy.conftest import FakeGateway
 
 FORM_CONTENT_TYPE = {"Content-Type": "application/x-www-form-urlencoded"}
 HEADER = {"Authorization": "Bearer header-key"}
-INTERACTIVE_SAM3_MODEL_ID = "sam3/sam3_interactive"
+SAM3_MODEL_ID = "sam3/sam3_final"
 
 
 def _jpeg():
@@ -328,11 +328,9 @@ def test_local_sam3_with_empty_query_key_checks_without_a_key_and_loads_with_ser
     key_gated_stat.task_type = "instance-segmentation"
     gateway = FakeGateway(
         predictions={
-            (INTERACTIVE_SAM3_MODEL_ID, "embed_images"): [
-                SimpleNamespace(image_hash="server-hash")
-            ]
+            (SAM3_MODEL_ID, "embed_images"): [SimpleNamespace(image_hash="server-hash")]
         },
-        model_info={INTERACTIVE_SAM3_MODEL_ID: {"actions": {"embed_images": {}}}},
+        model_info={SAM3_MODEL_ID: {"actions": {"embed_images": {}}}},
     )
 
     response = legacy_client(gateway).post(
@@ -342,7 +340,7 @@ def test_local_sam3_with_empty_query_key_checks_without_a_key_and_loads_with_ser
     )
 
     assert response.status_code == 200, response.text
-    assert key_gated_stat.calls == [(INTERACTIVE_SAM3_MODEL_ID, None)]
+    assert key_gated_stat.calls == [(SAM3_MODEL_ID, None)]
     assert _load_keys(gateway) == {"env-key"}
 
 

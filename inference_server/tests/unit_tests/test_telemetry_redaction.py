@@ -119,7 +119,7 @@ async def test_invalid_platform_url_does_not_export_configured_key(
         "inference_server.legacy.errors.LegacyHTTPError"
     )
     assert "MissingSchema" in event.attributes["exception.stacktrace"]
-    assert "api_key=[REDACTED]" in event.attributes["exception.stacktrace"]
+    assert "api_key=***" in event.attributes["exception.stacktrace"]
     assert api_key not in span.to_json()
 
 
