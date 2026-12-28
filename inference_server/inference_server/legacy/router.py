@@ -2432,10 +2432,9 @@ def _sam3_remote_headers() -> dict:
         headers["X-Roboflow-Internal-Service-Name"] = (
             configuration.ROBOFLOW_INTERNAL_SERVICE_NAME
         )
-    if configuration.ROBOFLOW_INTERNAL_SERVICE_SECRET:
-        headers["X-Roboflow-Internal-Service-Secret"] = (
-            configuration.ROBOFLOW_INTERNAL_SERVICE_SECRET
-        )
+    secret = platform_http.sendable_internal_service_secret()
+    if secret:
+        headers[platform_http.INTERNAL_SERVICE_SECRET_HEADER] = secret
     all_headers = platform_http.build_api_headers(explicit_headers=headers)
 
     return all_headers
