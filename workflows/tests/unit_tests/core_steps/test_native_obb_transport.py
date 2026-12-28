@@ -1473,6 +1473,101 @@ def test_perspective_correction_maps_cropped_predictions_to_the_source_image(
         assert (source_x / w, source_y / w) == pytest.approx((60.25, 43.75))
 
 
+@pytest.mark.parametrize("tensor", [False, True])
+def test_combine_after_warp_uses_the_new_canvas_in_either_order(tensor):
+    from roboflow_workflows.core_steps.common.utils import (
+        attach_parents_coordinates_to_sv_detections,
+    )
+    from roboflow_workflows.core_steps.transformations.detections_combine import (
+        v1,
+        v1_tensor,
+    )
+    from roboflow_workflows.core_steps.transformations.perspective_correction import (
+        v2,
+        v2_tensor,
+    )
+    from roboflow_workflows.execution_engine.entities.base import (
+        ImageParentMetadata,
+        WorkflowImageData,
+    )
+
+    pixels = np.zeros((158, 202, 3), dtype=np.uint8)
+    calibrated = WorkflowImageData(
+        parent_metadata=ImageParentMetadata("image"),
+        numpy_image=pixels,
+        source_projection_unavailable=True,
+    )
+    crop = WorkflowImageData.create_crop(
+        origin_image_data=calibrated,
+        crop_identifier="crop",
+        cropped_image=pixels[11:90, 20:121],
+        offset_x=20,
+        offset_y=11,
+    )
+
+    def predict(image):
+        height, width = image.get_height_and_width()
+        payload = response()
+        payload["image"] = {"width": width, "height": height}
+        boxes = attach_parents_coordinates_to_sv_detections(
+            native_obb_from_inference(payload), image
+        )
+        return native_obb_to_tensor(boxes) if tensor else boxes
+
+    warp = (v2_tensor if tensor else v2).PerspectiveCorrectionBlockV2()
+    combine = (v1_tensor if tensor else v1).DetectionsCombineBlockV1()
+    to_root = (
+        native_detections_to_root_coordinates
+        if tensor
+        else sv_detections_to_root_coordinates
+    )
+    [result] = warp.run(
+        images=[crop],
+        predictions=[predict(crop)],
+        perspective_polygons=[[0, 0], [100, 0], [100, 78], [0, 78]],
+        transformed_rect_width=201,
+        transformed_rect_height=157,
+        extend_perspective_polygon_by_detections_anchor="",
+        warp_image=True,
+    )
+    corrected = result["corrected_coordinates"]
+    fresh = predict(result["warped_image"])
+    for first, second in ((corrected, fresh), (fresh, corrected)):
+        combined = combine.run(first, second)["predictions"]
+        output = serialise_native_obb(to_root(combined))
+        assert output["image"] == {"width": 201, "height": 157}
+        assert output["perspective_transform"] is None
+        centers = sorted(row["obb"][:2] for row in output["predictions"])
+        np.testing.assert_allclose(
+            centers, [[40.25, 30.75], [70, 50], [80.5, 61.5], [140, 100]]
+        )
+
+
+def test_only_crops_after_a_new_unmapped_frame_contribute_offsets():
+    from roboflow_workflows.execution_engine.entities.base import (
+        ImageParentMetadata,
+        OriginCoordinatesSystem,
+        WorkflowImageData,
+    )
+
+    pixels = np.zeros((158, 202, 3), dtype=np.uint8)
+    image = WorkflowImageData(
+        parent_metadata=ImageParentMetadata("image"),
+        numpy_image=pixels,
+        source_projection_unavailable=True,
+    )
+    crop = WorkflowImageData.create_crop(image, "crop", pixels[11:90, 20:121], 20, 11)
+    new_frame = WorkflowImageData.copy_and_replace(
+        crop, numpy_image=crop.numpy_image.copy(), source_projection_unavailable=True
+    )
+    nested = WorkflowImageData.create_crop(
+        new_frame, "nested", new_frame.numpy_image[5:70, 6:90], 6, 5
+    )
+    assert nested.projected_root_metadata.origin_coordinates == OriginCoordinatesSystem(
+        left_top_x=6, left_top_y=5, origin_width=101, origin_height=79
+    )
+
+
 class FixtureModel:
     def __init__(self, empty=False):
         self.empty = empty
@@ -1711,6 +1806,11 @@ def test_native_camera_calibration_preserves_local_boxes_without_a_source_mappin
     assert prediction["perspective_transform"] is None
     roundtrip = serialise_native_obb(native_obb_from_inference(prediction))
     assert roundtrip["perspective_transform"] is None
+    assert prediction["image"] == serialized["local"]["image"]
+    assert (
+        prediction["predictions"][0]["obb"]
+        == serialized["local"]["predictions"][0]["obb"]
+    )
     assert serialized["combined"] == prediction
     assert np.any(np.all(result["preview"].numpy_image == [51, 182, 255], axis=-1))
 

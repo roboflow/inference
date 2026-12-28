@@ -60,6 +60,10 @@ for contributor and maintainer responsibilities.
 
 ### Execution engine
 
+- After Camera Calibration, resizing or warping a crop starts a new coordinate
+  system for oriented boxes. Detections Combine now returns the same box
+  positions in either input order when combining corrected predictions with
+  new detections on the warped image.
 - **Breaking change**. A Workflow can compile when an output allows several
   prediction types or uses a wildcard. If that output sends oriented detections
   to a block input that does not support them, execution now raises
