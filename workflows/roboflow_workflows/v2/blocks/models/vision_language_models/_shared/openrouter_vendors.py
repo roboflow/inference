@@ -269,6 +269,7 @@ def decode_answers(
         error_status, predictions = decode_vlm_output(
             task_type,
             answer.text,
+            truncated=answer.truncated,
             image=image,
             classes=classes,
             inference_id=inference_id,
@@ -280,7 +281,7 @@ def decode_answers(
             result["input_tokens"] = answer.input_tokens
             result["output_tokens"] = answer.output_tokens
         result["predictions"] = predictions
-        result["error_status"] = error_status or answer.truncated
+        result["error_status"] = error_status
         result["inference_id"] = inference_id
         results.append(result)
 

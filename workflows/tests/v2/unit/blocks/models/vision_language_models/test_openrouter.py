@@ -358,7 +358,6 @@ def test_unknown_selected_detection_format_fails_before_sending() -> None:
             {**chat_completion_body("x"), "choices": []},
             "provider failed in delivering response",
         ),
-        (chat_completion_body(None, finish_reason="length"), "ran out of tokens"),
         (chat_completion_body(None, finish_reason="tool_calls"), "only tool calls"),
     ],
 )
@@ -494,3 +493,31 @@ def test_openrouter_does_not_encode_when_proxy_credentials_are_missing(monkeypat
     with pytest.raises(ValueError, match="Roboflow API key"):
         _run(_block(server), [_image()], api_key="rf_key:account")
     assert server.requests == []
+
+
+def test_token_limit_during_reasoning_keeps_usage_without_text() -> None:
+    body = chat_completion_body(None, finish_reason="length")
+    server = FakeChatServer(lambda path, request: (200, body))
+
+    result = _run(_block(server), [_image()])[0]
+
+    assert result["output"] == ""
+    assert result["error_status"] is True
+    assert result["predictions"] is None
+    assert (result["input_tokens"], result["output_tokens"]) == (13, 5)
+
+
+def test_token_limit_only_flags_the_affected_batch_entry() -> None:
+    replies = iter(
+        [
+            chat_completion_body("part", finish_reason="length"),
+            chat_completion_body("ok"),
+        ]
+    )
+    server = FakeChatServer(lambda path, request: (200, next(replies)))
+
+    results = _run(_block(server), [_image(), _image()], max_concurrent_requests=1)
+
+    assert [row["output"] for row in results] == ["part", "ok"]
+    assert [row["error_status"] for row in results] == [True, False]
+    assert len(server.requests) == 2

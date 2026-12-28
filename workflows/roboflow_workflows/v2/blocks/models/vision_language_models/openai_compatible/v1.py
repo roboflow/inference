@@ -23,6 +23,7 @@ from roboflow_workflows.v2.blocks.models.vision_language_models.chat import (
     OptionalTemperature,
     WORK_OPERATIONS,
     ApiKeyValue,
+    ChatAnswer,
     ChatKeys,
     ChatPrompt,
     ChatRequestError,
@@ -57,7 +58,8 @@ class OpenAICompatibleBlock(Block):
     ``prompt="Describe {{ $parameters.photo }}"`` with
     ``prompt_parameters={"photo": "$inputs.image"}`` sends the text
     "Describe" and the image as a vision part. Failures do not raise: the
-    step returns ``output=""`` and the message in ``error_status``.
+    step returns ``output=""`` and the message in ``error_status``. Token-limit
+    stops keep the partial output with a nonempty error message.
     """
 
     type = "roboflow_core/openai_compatible@v1"
@@ -74,7 +76,7 @@ class OpenAICompatibleBlock(Block):
         ),
         "error_status": Output(
             STRING_KIND,
-            description="Empty on success, else the scrubbed failure message.",
+            description="Empty on success, else a failure or token-limit message.",
         ),
     }
 
@@ -232,7 +234,7 @@ class OpenAICompatibleBlock(Block):
 
         Returns:
             ``{"output": answer, "error_status": ""}``, or ``output=""`` and
-            the scrubbed failure message.
+            the scrubbed failure message. Token-limit stops keep partial text.
 
         Raises:
             QueryRuntimeError: When an operation cannot process a value.
@@ -260,18 +262,25 @@ class OpenAICompatibleBlock(Block):
 
         complete = partial(self._complete, base_url, keys=keys, request=request)
         try:
-            output = scrubbed_call(complete, keys=keys, provider="OpenAI-compatible")
+            answer = scrubbed_call(complete, keys=keys, provider="OpenAI-compatible")
         except ChatRequestError as error:
             result = {"output": "", "error_status": str(error)}
             return result
 
-        result = {"output": output, "error_status": ""}
+        result = {
+            "output": answer.text,
+            "error_status": (
+                "Token limit reached (finish_reason=length)."
+                if answer.truncated
+                else ""
+            ),
+        }
 
         return result
 
     def _complete(
         self, base_url: str, *, keys: ChatKeys, request: Dict[str, Any]
-    ) -> str:
+    ) -> ChatAnswer:
         url = self._approved_url(base_url)
         client = OpenAI(
             base_url=url,
@@ -288,13 +297,14 @@ class OpenAICompatibleBlock(Block):
             raise ChatRequestError(f"API returned no choices. Details: {details}")
 
         content = response.choices[0].message.content
-        if content is None:
-            finish_reason = getattr(response.choices[0], "finish_reason", None)
+        finish_reason = getattr(response.choices[0], "finish_reason", None)
+        truncated = finish_reason == "length"
+        if content is None and not truncated:
             raise ChatRequestError(
                 f"API returned empty message content (finish_reason={finish_reason})."
             )
 
-        return content
+        return ChatAnswer(text=content or "", truncated=truncated)
 
     def _approved_url(self, base_url: str) -> str:
         url = base_url.rstrip("/")

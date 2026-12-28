@@ -453,6 +453,7 @@ def decode_vlm_output(
     inference_id: str,
     box_format: Optional[str] = None,
     upload_size_wh: Optional[SizeWH] = None,
+    truncated: bool = False,
 ) -> Decoded:
     """Decode an answer according to the task the VLM block ran.
 
@@ -466,15 +467,18 @@ def decode_vlm_output(
         box_format: Box format of a detection task.
         upload_size_wh: ``(width, height)`` of the upload, for absolute box
             formats and segmentation.
+        truncated: The provider stopped at its token limit. Discard all predictions.
 
     Returns:
-        ``(error_status, predictions)``; ``(False, None)`` for a task that
-        decodes nothing.
+        A truncated answer returns ``(True, None)``. A complete answer for a
+        task without predictions returns ``(False, None)``.
 
     Raises:
         ValueError: When the task needs ``classes``, ``box_format`` or
             ``upload_size_wh`` and it is missing or invalid.
     """
+    if truncated:
+        return True, None
     decodes = task_type in (CLASSIFICATION_TASKS + DETECTION_TASKS + SEGMENTATION_TASKS)
     if not decodes:
         return False, None
@@ -543,7 +547,7 @@ def vlm_prediction_outputs(
         "error_status": Output(
             BOOLEAN_KIND,
             source=source,
-            description="True when the answer could not be decoded.",
+            description="True on a reported token limit or a decoding error.",
         ),
         "inference_id": Output(
             STRING_KIND,

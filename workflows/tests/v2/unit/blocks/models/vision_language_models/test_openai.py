@@ -367,9 +367,9 @@ def test_segmentation_defaults_to_its_own_model_and_structured_output() -> None:
         (
             {
                 "status": "incomplete",
-                "incomplete_details": {"reason": "max_output_tokens"},
+                "incomplete_details": {"reason": "content_filter"},
             },
-            "max_tokens limit was reached",
+            "Reason: content_filter",
         ),
         ({"status": "cancelled"}, "was cancelled"),
         ({"status": "completed", "output": []}, "no text content"),
@@ -679,3 +679,46 @@ def test_chat_completion_compatibility_exports_are_the_shared_helpers():
 
     assert openai.chat_messages is chat_completions.chat_messages
     assert openai.chat_completion_usage is chat_completions.chat_completion_usage
+
+
+@pytest.mark.parametrize("managed", [True, False])
+def test_token_limit_retains_usage_but_suppresses_complete_boxes(managed) -> None:
+    box = {
+        "class_name": "car",
+        "confidence": 0.9,
+        "x_min": 0.1,
+        "y_min": 0.1,
+        "x_max": 0.9,
+        "y_max": 0.9,
+    }
+    text = json.dumps({"detections": [box]})
+    body = responses_body(text, status="incomplete")
+    body["incomplete_details"] = {"reason": "max_output_tokens"}
+    server = FakeChatServer(lambda path, request: (200, body))
+    platform = FakePlatformClient(lambda endpoint, payload: body)
+    block = _openai(server, platform_client=platform, api_key=ROBOFLOW_KEY)
+
+    result = _run_openai(
+        block,
+        [_image()],
+        task_type="object-detection",
+        classes=["car"],
+        api_key="rf_key:account" if managed else OPENAI_KEY,
+    )[0]
+
+    assert result["error_status"] is True
+    assert result["predictions"] is None
+    assert result["output"] == text
+    assert (result["input_tokens"], result["output_tokens"]) == (11, 7)
+    assert len(platform.posts) == int(managed)
+    assert len(server.requests) == int(not managed)
+
+
+def test_compatible_length_stop_returns_text_with_error_message() -> None:
+    body = chat_completion_body("partial", finish_reason="length")
+    server = FakeChatServer(lambda path, request: (200, body))
+
+    result = _run_compatible(_compatible(server))
+
+    assert result["output"] == "partial"
+    assert "finish_reason=length" in result["error_status"]

@@ -438,6 +438,7 @@ class OpenAIBlock(Block):
             error_status, predictions = decode_vlm_output(
                 task_type,
                 answer.text,
+                truncated=answer.truncated,
                 image=image,
                 classes=labels,
                 inference_id=inference_id,

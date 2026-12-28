@@ -265,7 +265,6 @@ def test_reading_skips_code_parts() -> None:
     "body, error",
     [
         ({"candidates": []}, "returned no response candidates"),
-        (gemini_body("x", finish_reason="MAX_TOKENS"), "max_tokens limit"),
         (gemini_body("x", finish_reason="SAFETY"), "finish reason: SAFETY"),
         (gemini_body(None, parts=[]), "Unable to parse Gemini API response"),
         (gemini_body(None, parts=[{"inlineData": {}}]), "Unable to parse"),
@@ -638,3 +637,18 @@ def test_explicit_own_key_needs_no_host_key() -> None:
     assert results[0]["output"] == "Own key."
     assert len(server.requests) == 1 and platform.posts == []
     assert server.requests[0].headers["x-goog-api-key"] == GOOGLE_KEY
+
+
+@pytest.mark.parametrize("text", ["partial", None])
+def test_gemini_token_limit_preserves_available_text_and_usage(text) -> None:
+    body = gemini_body(
+        text,
+        finish_reason="MAX_TOKENS",
+        usage={"promptTokenCount": 11, "candidatesTokenCount": 7},
+    )
+
+    answer = read_gemini_response(body)
+
+    assert answer.truncated
+    assert answer.text == (text or "")
+    assert (answer.input_tokens, answer.output_tokens) == (11, 7)

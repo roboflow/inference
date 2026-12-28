@@ -425,34 +425,26 @@ def read_chat_completion(data: Dict[str, Any], *, via_proxy: bool) -> ChatAnswer
 
     message = choices[0].get("message") or {}
     content = message.get("content")
-    if content is None:
-        length_hint = (
-            " The model may be a reasoning model that ran out of tokens during its "
-            "internal thinking step. Try increasing `max_tokens` (e.g. 1000+) or pick "
-            "a non-reasoning model variant."
-        )
-        ran_out = choices[0].get("finish_reason") == "length"
+    truncated = choices[0].get("finish_reason") == "length"
+    if content is None and not truncated:
         if via_proxy:
-            hint = length_hint if ran_out else ""
             raise ChatRequestError(
-                "OpenRouter response missing message.content via Roboflow proxy." + hint
+                "OpenRouter response missing message.content via Roboflow proxy."
             )
-        hint = (
-            length_hint
-            if ran_out
-            else " This can happen when the model returns only tool calls or "
-            "reasoning tokens. Try a different prompt or model."
+        raise ChatRequestError(
+            "OpenRouter response missing message.content. This can happen when the "
+            "model returns only tool calls or reasoning tokens. Try a different "
+            "prompt or model."
         )
-        raise ChatRequestError("OpenRouter response missing message.content." + hint)
 
     thinking = message.get("reasoning")
     input_tokens, output_tokens = chat_completion_usage(data.get("usage"))
     answer = ChatAnswer(
-        text=content,
+        text=content or "",
         input_tokens=input_tokens,
         output_tokens=output_tokens,
         thinking=thinking if isinstance(thinking, str) else "",
-        truncated=choices[0].get("finish_reason") == "length",
+        truncated=truncated,
     )
 
     return answer
@@ -962,6 +954,7 @@ class OpenRouterBlock(OpenRouterBlockBase):
             error_status, predictions = decode_vlm_output(
                 task_type,
                 answer.text,
+                truncated=answer.truncated,
                 image=image,
                 classes=classes,
                 inference_id=inference_id,
@@ -976,7 +969,7 @@ class OpenRouterBlock(OpenRouterBlockBase):
                     "input_tokens": answer.input_tokens,
                     "output_tokens": answer.output_tokens,
                     "predictions": predictions,
-                    "error_status": error_status or answer.truncated,
+                    "error_status": error_status,
                     "inference_id": inference_id,
                 }
             )

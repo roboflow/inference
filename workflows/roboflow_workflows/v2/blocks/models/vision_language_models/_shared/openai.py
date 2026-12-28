@@ -646,8 +646,7 @@ def read_responses_answer(data: Dict[str, Any]) -> ChatAnswer:
         The concatenated ``output_text`` parts and token usage.
 
     Raises:
-        ChatRequestError: With V1's message on a failed, cancelled, incomplete
-            or unexpected status, or an answer without text.
+        ChatRequestError: On unexpected stops or missing text in a complete response.
     """
     status = data.get("status")
     if status == "failed":
@@ -658,18 +657,14 @@ def read_responses_answer(data: Dict[str, Any]) -> ChatAnswer:
         raise ChatRequestError(f"OpenAI API request failed: {details}")
     if status == "cancelled":
         raise ChatRequestError("OpenAI API request was cancelled.")
-    if status == "incomplete":
+    truncated = status == "incomplete"
+    if truncated:
         reason = (data.get("incomplete_details") or {}).get("reason", "Unknown reason")
-        if reason == "max_output_tokens":
+        if reason != "max_output_tokens":
             raise ChatRequestError(
-                "OpenAI API stopped generation because the max_tokens limit was "
-                "reached. Please increase the max_tokens parameter to allow for a "
-                "complete response."
+                f"OpenAI API returned an incomplete response. Reason: {reason}"
             )
-        raise ChatRequestError(
-            f"OpenAI API returned an incomplete response. Reason: {reason}"
-        )
-    if status not in ("completed", "in_progress", "queued", None):
+    elif status not in ("completed", "in_progress", "queued", None):
         raise ChatRequestError(f"OpenAI API returned unexpected status: {status}")
 
     texts = [
@@ -680,12 +675,13 @@ def read_responses_answer(data: Dict[str, Any]) -> ChatAnswer:
         if content.get("type") == "output_text"
     ]
     text = "".join(texts)
-    if not text:
+    if not text and not truncated:
         raise ChatRequestError("OpenAI API returned no text content in response.")
 
     usage = data.get("usage") or {}
     answer = ChatAnswer(
         text=text,
+        truncated=truncated,
         input_tokens=token_count(usage.get("input_tokens")),
         output_tokens=token_count(usage.get("output_tokens")),
     )

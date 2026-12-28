@@ -487,7 +487,6 @@ def test_reading_skips_thinking_and_reports_usage() -> None:
 @pytest.mark.parametrize(
     "message, via_proxy, error",
     [
-        (claude_message("x", stop_reason="max_tokens"), True, "max_tokens limit"),
         (claude_message("x", stop_reason="refusal"), False, "unexpected stop reason"),
         (claude_message("x", stop_reason=None), False, "unexpected stop reason"),
         (claude_message(None), True, "returned no content"),
@@ -865,3 +864,14 @@ def test_retired_claude_is_unselectable_and_advertises_replacement():
     assert info["successor"] in CLAUDE_MODELS
     with pytest.raises(ValidationError):
         _params(prompt="test", model_version=retired)
+
+
+@pytest.mark.parametrize("text", ["partial", None])
+def test_claude_token_limit_preserves_available_text_and_usage(text) -> None:
+    message = claude_message(text, stop_reason="max_tokens")
+
+    answer = read_claude_message(message, via_proxy=True)
+
+    assert answer.truncated
+    assert answer.text == (text or "")
+    assert (answer.input_tokens, answer.output_tokens) == (21, 9)

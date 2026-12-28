@@ -715,6 +715,14 @@ and reuses it across concurrent calls. A block that only uses the platform
 proxy never creates a direct client. At session shutdown the block closes
 any client it created. The host owns the lifetime of injected clients.
 
+When a provider explicitly reports an output token limit, the affected
+image keeps its available raw text and any token counts exposed by the block.
+The block returns `error_status=True` and `predictions=None`, even if the
+text contains complete boxes. The OpenAI-compatible block uses its existing
+string error field and returns a nonempty message alongside the text.
+A token limit alone triggers neither a retry nor the engine's `on_error`
+handler. Check the error field before using raw text downstream.
+
 SAM3 interactive accepts points on the outer image boundary. Video prompts
 must fall within the pixel grid. To use one set of prompts for both, require
 `0 <= x < width` and `0 <= y < height`.

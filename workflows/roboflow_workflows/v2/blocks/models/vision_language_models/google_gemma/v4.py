@@ -283,6 +283,7 @@ class GoogleGemmaBlock(OpenRouterBlockBase):
             error_status, predictions = decode_vlm_output(
                 task_type,
                 answer.text,
+                truncated=answer.truncated,
                 image=image,
                 classes=classes,
                 inference_id=inference_id,
@@ -297,7 +298,7 @@ class GoogleGemmaBlock(OpenRouterBlockBase):
                     "input_tokens": answer.input_tokens,
                     "output_tokens": answer.output_tokens,
                     "predictions": predictions,
-                    "error_status": error_status or answer.truncated,
+                    "error_status": error_status,
                     "inference_id": inference_id,
                 }
             )

@@ -548,36 +548,35 @@ def read_claude_message(data: Dict[str, Any], *, via_proxy: bool) -> ChatAnswer:
         The first text block and token usage.
 
     Raises:
-        ChatRequestError: When generation hit ``max_tokens``, stopped for
-            another reason, or returned no text.
+        ChatRequestError: On unexpected stop reasons or missing text in a
+            complete response.
     """
     stop_reason = data.get("stop_reason")
-    if stop_reason == "max_tokens":
-        raise ChatRequestError(
-            "Claude API stopped generation because the max_tokens limit was reached. "
-            "Please increase the max_tokens parameter to allow for a complete response."
-        )
-    accepted = ("end_turn", "stop_sequence")
+    truncated = stop_reason == "max_tokens"
+    accepted = ("end_turn", "stop_sequence", "max_tokens")
     if stop_reason not in accepted and not (via_proxy and stop_reason is None):
         raise ChatRequestError(
             f"Claude API stopped generation with unexpected stop reason: {stop_reason}."
         )
 
     content = data.get("content") or []
-    if via_proxy and not content:
+    if via_proxy and not content and not truncated:
         raise ChatRequestError("Claude API returned no content in response.")
     texts = [
         block.get("text", "")
         for block in content
-        if isinstance(block, dict) and block.get("type") == "text"
+        if isinstance(block, dict)
+        and block.get("type") == "text"
+        and isinstance(block.get("text"), str)
     ]
-    if not texts:
+    if not texts and not truncated:
         raise ChatRequestError("Claude API returned no text content in response.")
 
     usage = data.get("usage")
     usage = usage if isinstance(usage, dict) else {}
     answer = ChatAnswer(
-        text=texts[0],
+        text="".join(texts) if truncated else texts[0],
+        truncated=truncated,
         input_tokens=token_count(usage.get("input_tokens")),
         output_tokens=token_count(usage.get("output_tokens")),
     )
@@ -878,6 +877,7 @@ class AnthropicClaudeBlock(Block):
             error_status, predictions = decode_vlm_output(
                 task_type,
                 answer.text,
+                truncated=answer.truncated,
                 image=image,
                 classes=classes,
                 inference_id=inference_id,

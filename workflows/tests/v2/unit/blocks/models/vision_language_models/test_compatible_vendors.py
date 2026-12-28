@@ -471,9 +471,9 @@ def test_xai_proxied_errors_are_not_retried() -> None:
         (
             {
                 "status": "incomplete",
-                "incomplete_details": {"reason": "max_output_tokens"},
+                "incomplete_details": {"reason": "content_filter"},
             },
-            "xAI API stopped generation because the max_tokens limit was reached",
+            "Reason: content_filter",
         ),
         ({"status": "cancelled"}, "xAI API request was cancelled."),
         ({"output": []}, "xAI API returned no text content in response."),
@@ -668,4 +668,20 @@ def test_xai_server_errors_are_not_retried_without_reasoning():
             task_type="ocr",
             reasoning_effort="low",
         )
+    assert len(server.requests) == 1
+
+
+def test_xai_token_limit_retains_text_and_usage() -> None:
+    body = responses_body("partial", status="incomplete")
+    body["incomplete_details"] = {"reason": "max_output_tokens"}
+    server = FakeChatServer(lambda path, request: (200, body))
+
+    result = _run(
+        SpaceXAIBlock, _xai(server), [_image()], api_key=XAI_KEY, task_type="ocr"
+    )[0]
+
+    assert result["output"] == "partial"
+    assert result["error_status"] is True
+    assert result["predictions"] is None
+    assert (result["input_tokens"], result["output_tokens"]) == (11, 7)
     assert len(server.requests) == 1

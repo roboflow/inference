@@ -455,8 +455,8 @@ def read_gemini_response(data: Dict[str, Any]) -> ChatAnswer:
         The first text part. Output tokens include thinking tokens.
 
     Raises:
-        ChatRequestError: When there is no candidate, generation hit the
-            token limit or stopped for another reason, or no text is found.
+        ChatRequestError: On missing candidates, unexpected stop reasons or
+            missing text in a complete response.
     """
     candidates = data.get("candidates")
     if not candidates:
@@ -464,27 +464,30 @@ def read_gemini_response(data: Dict[str, Any]) -> ChatAnswer:
 
     candidate = candidates[0]
     finish_reason = candidate.get("finishReason", "FINISH_REASON_UNSPECIFIED")
-    if finish_reason == "MAX_TOKENS":
-        raise ChatRequestError(
-            "Gemini API stopped generation because the max_tokens limit was reached. "
-            "Please increase the max_tokens parameter to allow for a complete response."
-        )
-    if finish_reason not in ("STOP", "FINISH_REASON_UNSPECIFIED"):
+    truncated = finish_reason == "MAX_TOKENS"
+    if finish_reason not in ("STOP", "FINISH_REASON_UNSPECIFIED", "MAX_TOKENS"):
         raise ChatRequestError(
             f"Gemini API stopped generation with finish reason: {finish_reason}."
         )
 
     # With code execution, text parts sit between executableCode parts.
-    try:
-        parts = candidate["content"]["parts"]
-        texts = [part["text"] for part in parts if "text" in part]
-        text = texts[0] if texts else parts[0]["text"]
-    except (KeyError, IndexError, TypeError):
-        raise ChatRequestError("Unable to parse Gemini API response.") from None
+    content = candidate.get("content")
+    parts = content.get("parts") if isinstance(content, dict) else None
+    texts = [
+        part["text"]
+        for part in (parts if isinstance(parts, list) else [])
+        if isinstance(part, dict) and isinstance(part.get("text"), str)
+    ]
+    if not texts and not truncated:
+        raise ChatRequestError("Unable to parse Gemini API response.")
+    text = "".join(texts) if truncated else texts[0]
 
     input_tokens, output_tokens = gemini_usage(data.get("usageMetadata"))
     answer = ChatAnswer(
-        text=text, input_tokens=input_tokens, output_tokens=output_tokens
+        text=text,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        truncated=truncated,
     )
 
     return answer
@@ -805,6 +808,7 @@ class GoogleGeminiBlock(Block):
             error_status, predictions = decode_vlm_output(
                 task_type,
                 answer.text,
+                truncated=answer.truncated,
                 image=image,
                 classes=classes,
                 inference_id=inference_id,

@@ -268,8 +268,7 @@ def read_xai_answer(data: Dict[str, Any]) -> ChatAnswer:
         The concatenated ``output_text`` parts and token usage.
 
     Raises:
-        ChatRequestError: On a failed, cancelled, incomplete or unexpected
-            status, or an answer without text.
+        ChatRequestError: On unexpected stops or missing text in a complete response.
     """
     try:
         answer = read_responses_answer(data)

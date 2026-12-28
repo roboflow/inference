@@ -384,7 +384,6 @@ def test_a_failed_request_names_no_key_anywhere_in_the_chain() -> None:
     ("body", "message"),
     [
         ({"choices": [], "error": {"message": "overloaded"}}, "Details: overloaded"),
-        (chat_completion_body(None, finish_reason="length"), "increasing `max_tokens`"),
     ],
 )
 def test_malformed_completions_fail_with_v1_messages(body, message) -> None:

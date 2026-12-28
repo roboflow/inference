@@ -95,6 +95,9 @@ for contributor and maintainer responsibilities.
 
 ### Execution engine
 
+- V2 VLM blocks preserve available text and token counts on provider-reported
+  output token limits, flag the affected result and suppress predictions.
+
 - V2 VLM blocks create a direct HTTP client only on first use and share it
   across requests within the block. Proxy-only calls skip client creation.
 
