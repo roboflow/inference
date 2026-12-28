@@ -272,6 +272,17 @@ def test_running_on_jetson_spelling_is_honoured():
     assert built["runs_on_jetson"] is True
 
 
+def test_webrtc_modal_function_time_limit_is_carried(monkeypatch):
+    from inference_server import configuration
+    from inference_server.streams.configuration import build_streams_configuration
+
+    monkeypatch.setattr(configuration, "WEBRTC_MODAL_FUNCTION_TIME_LIMIT", 1234)
+
+    built = build_streams_configuration()
+
+    assert built.webrtc_modal_function_time_limit == 1234
+
+
 @pytest.fixture
 def _fresh_streams_configuration():
     reset_configuration()

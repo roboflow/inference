@@ -26,7 +26,9 @@ Categories:
 - **(c) default** - same spelling, different default. One row in `LEGACY_DEFAULTS`
   carrying the `inference/core/env.py` default, so self-hosted defaults equal
   legacy defaults. Hosted pools override through infra env, never through the
-  module.
+  module. One exception has no row: `WEBRTC_WORKER_ENABLED` is `True` by default
+  on the legacy server and `False` on the new one, where the route it turns on is
+  opt-in; it is listed under (a) with the other settings of that route.
 - **(d) legacy-only** - no new-stack behaviour reads it. Listed with a reason;
   never aliased, never defaulted.
 
@@ -181,8 +183,9 @@ pool summary lists only `VLLM_PROXY_ENABLED`, `VLLM_BASE_URL` and
 Hosted names from the summary that are legacy-only today and therefore need an
 infra decision rather than a mapping:
 `MODELS_CACHE_AUTH_ENABLED`,
-`ENABLE_PROMETHEUS`, `WEBRTC_*`,
-`VLLM_PROXY_ENABLED`. Each is in the (d) table.
+`ENABLE_PROMETHEUS`, the `WEBRTC_*` names of the (d) table,
+`VLLM_PROXY_ENABLED`. Each is in the (d) table. `WEBRTC_WORKER_ENABLED` is read,
+but a pool that relied on its legacy default has to set it.
 
 ## (a) Shared names
 
@@ -501,6 +504,28 @@ and, for `ModelConfigDefaults`, `CLASS_AGNOSTIC_NMS` plus the
 `CONFIDENCE` / `IOU_THRESHOLD` / `MAX_CANDIDATES` / `MAX_DETECTIONS` names
 stay the `ModelConfigDefaults` defaults, see the next table.
 
+### Read for the WebRTC worker route (`inference_server/configuration.py`, used by `webrtc_worker/`)
+
+Settings of `POST /initialise_webrtc_worker`, read under the legacy names. The
+defaults are the legacy ones, except for `WEBRTC_WORKER_ENABLED`. Workers run only
+as functions of a Modal application that is already deployed; the new server never
+deploys it.
+
+| name | legacy | new | default |
+|---|---|---|---|
+| `WEBRTC_WORKER_ENABLED` | `env.py:1537` | `configuration.py:614`; `app.py` mounts the route when it is on and `roboflow-workflows` is installed; the server then does not start without `streamvision`, and starting a worker needs the `modal` package (500 without it) | legacy `True`; new `False`, with no `LEGACY_DEFAULTS` row, see (c) under "Categories" |
+| `WEBRTC_MODAL_TOKEN_ID` | `env.py:1540,1544-1546,1550-1558` | `configuration.py:615-617,621-623` (same quote stripping; dropped in offline mode); without it the route answers 501 | unset |
+| `WEBRTC_MODAL_TOKEN_SECRET` | `env.py:1541,1547-1549,1550-1558` | `configuration.py:618-623` (same quote stripping; dropped in offline mode); without it the route answers 501 | unset |
+| `WEBRTC_MODAL_APP_NAME` | `env.py:1559-1561` | `configuration.py:624-627`; `webrtc_worker/modal_worker.py`: name of the deployed Modal application; the route answers 503 when it is not deployed | `inference-webrtc-{PROJECT}` |
+| `WEBRTC_MODAL_RESPONSE_TIMEOUT` | `env.py:1563` | `configuration.py:628-630`; `webrtc_worker/modal_worker.py`: seconds to wait for the worker's answer once the worker is spawned; then the server tries to cancel the call and the route answers 504 | `60` |
+| `WEBRTC_MODAL_FUNCTION_TIME_LIMIT` | `env.py:1567-1569` | `configuration.py:631-633`; `streams/configuration.py` copies it onto `StreamsConfiguration`: `processing_timeout` of a request that does not name one | `3600` |
+| `WEBRTC_MODAL_FUNCTION_MAX_TIME_LIMIT` | `env.py:1575-1577` | `configuration.py:634-636`; `webrtc_worker/modal_worker.py`: timeout of a request whose `processing_timeout` is null | `604800` |
+| `WEBRTC_MODAL_PRELOAD_HF_IDS` | `env.py:1613` | `configuration.py:637`; `webrtc_worker/modal_worker.py`: handed to the worker when an object detection step of the workflow uses an instant model | unset |
+| `WEBRTC_MODAL_PRELOAD_MODELS` | `env.py:1612` | `configuration.py:638`; `webrtc_worker/modal_worker.py`: comma list, handed to the worker when a step of the workflow uses one of the models | unset |
+| `WEBRTC_MODAL_USAGE_QUOTA_ENABLED` | `env.py:1638-1640` | `configuration.py:639-641`; read only to refuse it, the feature is not ported: with the route enabled `app.py` raises `RuntimeError` at import when it is on | `False` |
+| `WEBRTC_WORKSPACE_STREAM_QUOTA_ENABLED` | `env.py:1657-1659` | `configuration.py:642-644`; read only to refuse it, like `WEBRTC_MODAL_USAGE_QUOTA_ENABLED` | `False` |
+| `WEBRTC_MODAL_ENFORCE_REGION` | `env.py:1644-1646` | `configuration.py:645-647`; read only to refuse it, like `WEBRTC_MODAL_USAGE_QUOTA_ENABLED` | `False` |
+
 ### Read by `streamvision/stream/configuration.py` (`ModelConfigDefaults`)
 
 | name | legacy | new | default |
@@ -523,7 +548,9 @@ stay the `ModelConfigDefaults` defaults, see the next table.
 The plan names `TELEMETRY_*` as shared names that stay where they are. The
 `TELEMETRY_*` names that `inference_server/configuration.py` reads are listed in
 its table above; no new package reads the names below yet, and the spelling is
-reserved for the task that adds usage tracking.
+reserved for the task that adds usage tracking. The WebRTC worker route requests
+the plans from `{METRICS_COLLECTOR_BASE_URL}/webrtc_plans` whether or not
+`TELEMETRY_WEBRTC_PLANS_ENDPOINT_URL` is set.
 
 | name | legacy | default |
 |---|---|---|
@@ -564,7 +591,9 @@ reserved for the task that adds usage tracking.
 
 ## (d) Legacy-only names
 
-No new package reads these. They never get an alias or a default row.
+No new package reads these. They never get an alias or a default row. The names
+marked "legacy WebRTC Modal worker" configure the Modal application and its
+workers when the legacy server deploys them; the new server deploys neither.
 
 | name | legacy | reason |
 |---|---|---|
@@ -646,48 +675,36 @@ No new package reads these. They never get an alias or a default row.
 | `USE_PYTORCH_FOR_PREPROCESSING` | `env.py:480` | legacy ORT preprocessing |
 | `VERSION_CHECK_MODE` | `env.py:926` | legacy version check |
 | `WEBEXEC_INFERENCE_VERSION` | `env.py:1214` | legacy webexec version pin; no `ModalConfiguration` field |
-| `WEBRTC_DATA_CHANNEL_ACK_WINDOW` | `env.py:1634` | legacy WebRTC; the new server has no WebRTC |
+| `WEBRTC_DATA_CHANNEL_ACK_WINDOW` | `env.py:1687-1692` | legacy WebRTC; the new server leaves the `StreamsConfiguration` default |
 | `WEBRTC_DATA_CHANNEL_BUFFER_DRAINING_DELAY` | `env.py:1622` | legacy WebRTC |
 | `WEBRTC_DATA_CHANNEL_BUFFER_SIZE_LIMIT` | `env.py:1625` | legacy WebRTC |
 | `WEBRTC_GZIP_PREVIEW_FRAME_COMPRESSION` | `env.py:1643` | legacy WebRTC |
 | `WEBRTC_MJPEG_ALLOW_NON_GLOBAL_ADDRESSES` | `env.py:989` | legacy WebRTC |
-| `WEBRTC_MODAL_APP_NAME` | `env.py:1509` | legacy WebRTC Modal worker |
-| `WEBRTC_MODAL_ENFORCE_REGION` | `env.py:1590` | legacy WebRTC Modal worker |
 | `WEBRTC_MODAL_FUNCTION_BUFFER_CONTAINERS` | `env.py:1540` | legacy WebRTC Modal worker |
 | `WEBRTC_MODAL_FUNCTION_ENABLE_MEMORY_SNAPSHOT` | `env.py:1526` | legacy WebRTC Modal worker |
 | `WEBRTC_MODAL_FUNCTION_GPU` | `env.py:1530` | legacy WebRTC Modal worker |
 | `WEBRTC_MODAL_FUNCTION_MAX_INPUTS` | `env.py:1532` | legacy WebRTC Modal worker |
-| `WEBRTC_MODAL_FUNCTION_MAX_TIME_LIMIT` | `env.py:1521` | legacy WebRTC Modal worker |
 | `WEBRTC_MODAL_FUNCTION_MIN_CONTAINERS` | `env.py:1537` | legacy WebRTC Modal worker |
 | `WEBRTC_MODAL_FUNCTION_SCALEDOWN_WINDOW` | `env.py:1544` | legacy WebRTC Modal worker |
-| `WEBRTC_MODAL_FUNCTION_TIME_LIMIT` | `env.py:1517` | legacy WebRTC Modal worker |
 | `WEBRTC_MODAL_GCP_SECRET_NAME` | `env.py:1556` | legacy WebRTC Modal worker |
 | `WEBRTC_MODAL_IMAGE_NAME` | `env.py:1547` | legacy WebRTC Modal worker |
 | `WEBRTC_MODAL_IMAGE_TAG` | `env.py:1550` | legacy WebRTC Modal worker |
 | `WEBRTC_MODAL_MIN_CPU_CORES` | `env.py:1561` | legacy WebRTC Modal worker |
 | `WEBRTC_MODAL_MIN_RAM_MB` | `env.py:1565` | legacy WebRTC Modal worker |
 | `WEBRTC_MODAL_MODELS_PRELOAD_API_KEY` | `env.py:1557` | legacy WebRTC Modal worker |
-| `WEBRTC_MODAL_PRELOAD_HF_IDS` | `env.py:1559` | legacy WebRTC Modal worker |
-| `WEBRTC_MODAL_PRELOAD_MODELS` | `env.py:1558` | legacy WebRTC Modal worker |
-| `WEBRTC_MODAL_PUBLIC_STUN_SERVERS` | `env.py:1568` | legacy WebRTC Modal worker |
-| `WEBRTC_MODAL_REQUIRED_REGION` | `env.py:1593` | legacy WebRTC Modal worker |
-| `WEBRTC_MODAL_RESPONSE_TIMEOUT` | `env.py:1513` | legacy WebRTC Modal worker |
+| `WEBRTC_MODAL_PUBLIC_STUN_SERVERS` | `env.py:1622-1637` | legacy WebRTC; the new server leaves the `StreamsConfiguration` default |
+| `WEBRTC_MODAL_REQUIRED_REGION` | `env.py:1647` | region forced by `WEBRTC_MODAL_ENFORCE_REGION`, which the new server refuses |
 | `WEBRTC_MODAL_ROBOFLOW_INTERNAL_SERVICE_NAME` | `env.py:1551` | legacy WebRTC Modal worker |
 | `WEBRTC_MODAL_ROUTING_REGION` | `env.py:1596` | legacy WebRTC Modal worker |
 | `WEBRTC_MODAL_RTSP_PLACEHOLDER` | `env.py:1554` | legacy WebRTC Modal worker |
 | `WEBRTC_MODAL_RTSP_PLACEHOLDER_URL` | `env.py:1555` | legacy WebRTC Modal worker |
 | `WEBRTC_MODAL_SHUTDOWN_RESERVE` | `env.py:1525` | legacy WebRTC Modal worker |
-| `WEBRTC_MODAL_TOKEN_ID` | `env.py:1490` | legacy WebRTC Modal worker |
-| `WEBRTC_MODAL_TOKEN_SECRET` | `env.py:1491` | legacy WebRTC Modal worker |
-| `WEBRTC_MODAL_USAGE_QUOTA_ENABLED` | `env.py:1584` | legacy WebRTC Modal worker |
 | `WEBRTC_MODAL_VOLUME_NAME` | `env.py:1594` | legacy WebRTC Modal worker |
 | `WEBRTC_MODAL_WATCHDOG_TIMEMOUT` | `env.py:1515` | legacy WebRTC Modal worker |
 | `WEBRTC_PREVIEW_FRAME_JPEG_QUALITY` | `env.py:1649` | legacy WebRTC |
 | `WEBRTC_SESSION_HEARTBEAT_INTERVAL_SECONDS` | `env.py:1618` | legacy WebRTC |
 | `WEBRTC_SESSION_HEARTBEAT_URL` | `env.py:1613` | legacy WebRTC |
-| `WEBRTC_WORKER_ENABLED` | `env.py:1487` | legacy WebRTC; unread (hosting summary) |
 | `WEBRTC_WORKSPACE_STREAM_QUOTA` | `env.py:1606` | legacy WebRTC |
-| `WEBRTC_WORKSPACE_STREAM_QUOTA_ENABLED` | `env.py:1603` | legacy WebRTC |
 | `WEBRTC_WORKSPACE_STREAM_TTL_SECONDS` | `env.py:1608` | legacy WebRTC |
 | `WORKFLOWS_REMOTE_EXECUTION_TIME_FORWARDING` | `env.py:651` | not present in `roboflow_workflows` |
 | `WORKSPACES_WHITELISTED_FOR_LOCAL_DEPLOYMENT` | `env.py:1233` | legacy dedicated-deployment auth |
