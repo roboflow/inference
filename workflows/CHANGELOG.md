@@ -95,6 +95,9 @@ for contributor and maintainer responsibilities.
 
 ### Execution engine
 
+- V2 dynamic crop, visualization and geometry blocks share coordinate
+  mapping calculations. Each block retains its existing frame checks.
+
 - V2 reinitializes a missing private processing record and reports
   `processing_state_lost` with reason `record_missing` when the current
   state owner previously loaded or stored that record. The event includes

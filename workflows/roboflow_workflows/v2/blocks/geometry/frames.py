@@ -55,8 +55,7 @@ def offset_between(frame: FrameRef, *, target: ImageData) -> Offset:
         )
 
     offset = []
-    for axis in range(2):
-        shift = (local.offset_xy[axis] - outer.offset_xy[axis]) / outer.scale_xy[axis]
+    for shift in local.offset_relative_to(outer):
         if abs(shift - round(shift)) > INTEGER_TOLERANCE:
             raise ValueError(
                 f"image {frame.image_id!r} sits at a fractional offset {shift} in "

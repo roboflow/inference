@@ -42,7 +42,7 @@ import numpy as np
 import torch
 from roboflow_workflows.v2.data.coordinates import prediction_to_frame
 from roboflow_workflows.v2.data.frames import FRAME_RECORD_KEY, FrameRef, frame_of
-from roboflow_workflows.v2.data.image import FrameMapping, ImageData
+from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.masks import (
     INSTANCE_SEGMENTATION_VIEW_KIND,
     SegmentationView,
@@ -302,7 +302,7 @@ def placed_in(prediction: Placeable, image: ImageData, *, block: str) -> Placeab
             "input, e.g. $inputs.image) or on an image derived from it. For perspective correction set warp_image to true and draw on warped_image."
         )
 
-    mapping = _mapping_between(prediction_root, image=image)
+    mapping = prediction_root.relative_to(image)
     placed = prediction_to_frame(
         prediction, mapping=mapping, frame=FrameRef.from_image(image)
     )
@@ -437,26 +437,3 @@ def _has_frame_record(prediction: Placeable) -> bool:
     )
 
     return has_record
-
-
-def _mapping_between(root: FrameMapping, *, image: ImageData) -> FrameMapping:
-    # prediction -> root -> image: image_xy = (root_xy - o_i) / s_i.
-    (prediction_sx, prediction_sy), (prediction_ox, prediction_oy) = (
-        root.scale_xy,
-        root.offset_xy,
-    )
-    (image_sx, image_sy), (image_ox, image_oy) = (
-        image.root.scale_xy,
-        image.root.offset_xy,
-    )
-    mapping = FrameMapping(
-        frame_id=image.image_id,
-        frame_size_hw=image.size_hw,
-        scale_xy=(prediction_sx / image_sx, prediction_sy / image_sy),
-        offset_xy=(
-            (prediction_ox - image_ox) / image_sx,
-            (prediction_oy - image_oy) / image_sy,
-        ),
-    )
-
-    return mapping

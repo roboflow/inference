@@ -54,6 +54,23 @@ def _crop_then_resize(root):
     return resized
 
 
+def test_relative_mapping_between_resized_sibling_crops():
+    root = _root()
+    source = _crop_then_resize(root)
+    target = root.crop((11, 1, 31, 21), image_id="sibling").resize(
+        (5, 20), image_id="target"
+    )
+
+    mapping = source.root.relative_to(target)
+
+    assert mapping.frame_id == target.image_id
+    assert mapping.frame_size_hw == (5, 20)
+    assert mapping.scale_xy == (2.0, 0.5)
+    assert mapping.offset_xy == (-4.0, 0.5)
+    assert mapping.map_xy(4, 3) == (4.0, 2.0)
+    assert mapping.then(target.root) == source.root
+
+
 def _legacy_metadata(image):
     # The V1 keys alone, without the typed record.
     return legacy_prediction_metadata(

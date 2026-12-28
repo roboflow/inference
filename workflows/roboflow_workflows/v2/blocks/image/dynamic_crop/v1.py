@@ -368,26 +368,10 @@ def _mapping_into(image: ImageData, *, detections: Any) -> Optional[FrameMapping
             _mismatch_message(predicted_on, boxes_root=boxes_root, image=image)
         )
 
-    # Through the shared root, per axis:
-    #   image_xy = (local_xy * S_boxes + o_boxes - o_image) / S_image
-    scale_xy = [
-        boxes_scale / image_scale
-        for boxes_scale, image_scale in zip(boxes_root.scale_xy, image_root.scale_xy)
-    ]
-    offset_xy = [
-        (boxes_offset - image_offset) / image_scale
-        for boxes_offset, image_offset, image_scale in zip(
-            boxes_root.offset_xy, image_root.offset_xy, image_root.scale_xy
-        )
-    ]
-    mapping = FrameMapping(
-        frame_id=image.image_id,
-        frame_size_hw=image.size_hw,
-        scale_xy=scale_xy,
-        offset_xy=offset_xy,
-    )
+    mapping = boxes_root.relative_to(image)
 
     return mapping
+
 
 def _predicted_image_id(metadata: Dict[str, Any]) -> Optional[str]:
     if metadata.get(FRAME_RECORD_KEY) is not None:

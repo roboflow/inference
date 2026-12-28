@@ -177,6 +177,44 @@ class FrameMapping:
 
         return composed
 
+    def offset_relative_to(self, other: "FrameMapping") -> Pair:
+        """Express this mapping's origin in another image's local pixels.
+
+        Args:
+            other: Mapping from the other image into the same reference frame.
+                The caller checks frame compatibility.
+
+        Returns:
+            The signed horizontal and vertical offsets in the other image.
+        """
+        ox, oy = self.offset_xy
+        tx, ty = other.offset_xy
+        sx, sy = other.scale_xy
+        offset = ((ox - tx) / sx, (oy - ty) / sy)
+
+        return offset
+
+    def relative_to(self, target: "ImageData") -> "FrameMapping":
+        """Map local pixels into a target image through a shared root.
+
+        Args:
+            target: Image whose root is this mapping's reference frame.
+                The caller checks frame compatibility.
+
+        Returns:
+            Mapping into target pixels, including any change of scale.
+        """
+        sx, sy = self.scale_xy
+        tx, ty = target.root.scale_xy
+        mapping = FrameMapping(
+            frame_id=target.image_id,
+            frame_size_hw=target.size_hw,
+            scale_xy=(sx / tx, sy / ty),
+            offset_xy=self.offset_relative_to(target.root),
+        )
+
+        return mapping
+
     def to_dict(self) -> Dict[str, Any]:
         """Return the JSON-friendly form used by serialization.
 
