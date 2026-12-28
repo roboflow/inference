@@ -15,6 +15,7 @@ class CommonRequestParams:
     model_package_id: Optional[str] = None
     device: str = ""
     extra: dict = field(default_factory=dict)
+    loaded_class_names: Optional[list] = None
 
 
 @dataclass(slots=True)

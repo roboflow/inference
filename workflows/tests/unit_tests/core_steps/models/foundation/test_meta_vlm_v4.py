@@ -559,7 +559,7 @@ def test_run_decodes_detections_into_pixels_of_the_original_image() -> None:
     ("model_version", "model_id"),
     [
         ("Muse Ember", "meta/muse-ember"),
-        ("Muse Ember 1.1", "meta/muse-ember-1.1:free"),
+        ("Muse Ember 1.1", "meta/muse-ember-1.1"),
     ],
 )
 def test_fixed_model_is_reported_under_its_openrouter_slug(

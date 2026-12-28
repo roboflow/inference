@@ -22,6 +22,7 @@ api_key = os.environ.get("API_KEY")
     "model_id, feature_definition, dimension",
     [
         ("dinov2/small", "dinov2-cls-token@v1", 384),
+        ("dinov3/vits16", "dinov3-cls-token@v1", 384),
         ("siglip2/base-patch16-224", "siglip2-pooler-output@v1", 768),
         ("clip/ViT-B-16", "clip-image-embeds@v1", 512),
     ],

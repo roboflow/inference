@@ -63,7 +63,7 @@ OPENROUTER_MODEL = "Qwen 3.7 Plus"
 OPENROUTER_MODEL_SLUG = "qwen/qwen3.7-plus"
 # Rejects disabled reasoning.
 MODEL_REQUIRING_REASONING = "Qwen 3.8 Max"
-# The only model with the `xhigh` reasoning level; it has no `medium`.
+# Supports xhigh but not medium.
 MODEL_WITH_XHIGH_REASONING = "Qwen 4 Max"
 
 # Two models the OpenRouter backend offers. The discontinuation tests pretend
@@ -355,6 +355,7 @@ def test_manifest_resets_a_stale_fine_tuned_label_on_the_openrouter_backend() ->
     [
         (OPENROUTER_MODEL, "xhigh"),
         (MODEL_WITH_XHIGH_REASONING, "medium"),
+        ("Qwen 4 35B A3B", "medium"),
     ],
 )
 def test_manifest_rejects_a_reasoning_level_the_openrouter_model_lacks(

@@ -258,6 +258,7 @@ SAM3_PACKAGE_URL = (
     "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/sam3.zip"
 )
 DINOV2_SMALL_EMBEDDING_ONNX_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/dinov2-small-embedding-onnx.zip"
+DINOV3_VITS16_EMBEDDING_ONNX_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/dinov3-vits16-embedding-onnx.zip"
 SIGLIP2_BASE_PATCH16_224_EMBEDDING_ONNX_URL = "https://storage.googleapis.com/roboflow-tests-assets/rf-platform-models/siglip2-base-patch16-224-embedding-onnx.zip"
 
 
@@ -318,6 +319,14 @@ def dinov2_small_embedding_onnx_package() -> str:
     return download_model_package(
         model_package_zip_url=DINOV2_SMALL_EMBEDDING_ONNX_URL,
         package_name="dinov2-small-embedding-onnx",
+    )
+
+
+@pytest.fixture(scope="module")
+def dinov3_vits16_embedding_onnx_package() -> str:
+    return download_model_package(
+        model_package_zip_url=DINOV3_VITS16_EMBEDDING_ONNX_URL,
+        package_name="dinov3-vits16-embedding-onnx",
     )
 
 

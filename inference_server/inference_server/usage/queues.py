@@ -34,6 +34,7 @@ SQLITE_MAX_PAYLOAD_AGE_S = 30 * 24 * 3600
 STALE_PAYLOADS_LOG_LINE = (
     "Deleted %s usage payloads older than %s days from the persistent queue"
 )
+READ_FAILED_LOG_LINE = "Failed to read the persistent usage queue: %s"
 UNDECODABLE_PAYLOAD_LOG_LINE = "Failed to process a stored usage payload: %s"
 REDIS_SORTED_SET_NAME = "UsageCollector"
 
@@ -346,7 +347,8 @@ class SQLiteQueue:
         """
         try:
             count = self._run(self._count, sqlite_connection)
-        except Exception:
+        except Exception as error:
+            logger.warning(READ_FAILED_LOG_LINE, type(error).__name__)
             return 0
 
         return count
@@ -398,7 +400,8 @@ class SQLiteQueue:
                 ),
                 sqlite_connection,
             )
-        except Exception:
+        except Exception as error:
+            logger.warning(READ_FAILED_LOG_LINE, type(error).__name__)
             return []
         if stale:
             logger.warning(

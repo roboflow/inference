@@ -1,11 +1,17 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
+import functools
 import math
 import time
 from collections import OrderedDict
-from typing import Any, NamedTuple, Optional
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any, Callable, Generic, NamedTuple, Optional, TypeVar
 
+import requests
+
+from inference_model_manager.dispatch import discover_actions_by_mro
 from inference_model_manager.pipelines import (
     InvalidPipelineIdError,
     PipelineRequest,
@@ -14,10 +20,17 @@ from inference_model_manager.pipelines import (
 )
 from inference_models.configuration import ROBOFLOW_API_HOST
 from inference_models.errors import (
+    ForbiddenModelAccessError,
     ModelNotFoundError,
     ModelRetrievalError,
+    PaymentRequiredModelAccessError,
     RetryError,
     UnauthorizedModelAccessError,
+    UsagePausedModelAccessError,
+)
+from inference_models.models.auto_loaders.models_registry import (
+    REGISTERED_MODELS,
+    RegistryEntry,
 )
 from inference_models.weights_providers.roboflow import (
     LOCAL_API_KEY,
@@ -26,8 +39,10 @@ from inference_models.weights_providers.roboflow import (
     roboflow_secure_gateway_proxy_url_builder,
 )
 from inference_server import configuration, platform_http
+from inference_server.auth import _key_hash
 from inference_server.framework.entities import CommonRequestParams
 from inference_server.framework.fanout import gather_bounded
+from inference_server.framework.registry import DYNAMIC_MODELS_HANDLERS
 from inference_server.hosted.assume_identity import (
     ENFORCE_CREDITS_VERIFICATION_HEADER,
     add_assume_identity_headers,
@@ -36,6 +51,14 @@ from inference_server.hosted.assume_identity import (
 
 _CACHE_MAXSIZE = configuration.MODEL_STAT_CACHE_SIZE
 _CACHE_TTL_S = configuration.MODEL_STAT_CACHE_TTL_S
+_NEGATIVE_CACHE_TTL_S = 10.0
+_LOOKUP_DEADLINE_S = platform_http.API_REQUEST_TIMEOUT_S
+_LOOKUP_THREADS = 32
+_ACCESS_REFUSALS = (
+    PaymentRequiredModelAccessError,
+    ForbiddenModelAccessError,
+    UsagePausedModelAccessError,
+)
 
 
 class ModelStat(NamedTuple):
@@ -43,7 +66,7 @@ class ModelStat(NamedTuple):
 
     Attributes:
         task_type: Registry task type, such as ``object-detection``.
-        default_action: Action run when a request names none.
+        default_action: The task type's default action.
         model_architecture: Registry ``modelArchitecture``; None when unknown.
         model_variant: Registry ``modelVariant``; None when unknown.
         model_latency_ms: Registry ``modelLatencyMs`` when finite and positive;
@@ -57,13 +80,22 @@ class ModelStat(NamedTuple):
     model_latency_ms: Optional[float] = None
 
 
-class _TtlLruCache:
+class _Refusal(NamedTuple):
+    error_type: type[ModelRetrievalError]
+    message: str
+    help_url: Optional[str]
+
+
+_V = TypeVar("_V")
+
+
+class _TtlLruCache(Generic[_V]):
     def __init__(self, maxsize: int, ttl_s: float):
         self._maxsize = maxsize
         self._ttl = ttl_s
-        self._data: "OrderedDict[tuple, tuple[float, ModelStat]]" = OrderedDict()
+        self._data: "OrderedDict[tuple, tuple[float, _V]]" = OrderedDict()
 
-    def get(self, key: tuple) -> Optional[ModelStat]:
+    def get(self, key: tuple) -> Optional[_V]:
         entry = self._data.get(key)
         if entry is None:
             return None
@@ -74,7 +106,7 @@ class _TtlLruCache:
         self._data.move_to_end(key)
         return value
 
-    def set(self, key: tuple, value: ModelStat) -> None:
+    def set(self, key: tuple, value: _V) -> None:
         if key in self._data:
             self._data.move_to_end(key)
         self._data[key] = (time.monotonic(), value)
@@ -92,8 +124,79 @@ _DEFAULT_ACTION_BY_TASK_TYPE: dict[str, str] = {
 }
 
 
-_cache: _TtlLruCache = _TtlLruCache(_CACHE_MAXSIZE, _CACHE_TTL_S)
+def _declared_actions(registered: Any) -> Optional[tuple[str, ...]]:
+    lazy_class = (
+        registered.model_class if isinstance(registered, RegistryEntry) else registered
+    )
+    # Only the class's own config is read: walking its MRO would import the model.
+    declared = discover_actions_by_mro([lazy_class._class_name])
+    defaults = [name for name, spec in declared.items() if spec["default"]]
+    if len(defaults) != 1:
+        return None
+
+    actions = (defaults[0], *(name for name in declared if name != defaults[0]))
+
+    return actions
+
+
+def _model_families() -> dict[tuple[str, str], Optional[tuple[str, ...]]]:
+    families: dict[tuple[str, str], Optional[tuple[str, ...]]] = {}
+    for (architecture, task_type, _backend), registered in REGISTERED_MODELS.items():
+        key = (architecture, task_type)
+        actions = _declared_actions(registered)
+        if key in families and families[key] != actions:
+            actions = None
+        families[key] = actions
+
+    return families
+
+
+_MODEL_FAMILIES = _model_families()
+
+
+def model_family_actions(
+    task_type: str, model_architecture: Optional[str]
+) -> Optional[tuple[str, ...]]:
+    """Actions a model family declares, before any model of it is loaded.
+
+    Args:
+        task_type: Registry task type, such as ``vlm``.
+        model_architecture: Registry ``modelArchitecture``, such as ``florence-2``.
+
+    Returns:
+        The family's actions with its default action first, or None when they
+        cannot be known without loading the model.
+    """
+    actions = _MODEL_FAMILIES.get((model_architecture, task_type))
+
+    return actions
+
+
+def model_default_action(stat: ModelStat) -> str:
+    """The action a v2 request that names none runs on the model.
+
+    Args:
+        stat: The model as the registry describes it.
+
+    Returns:
+        The model family's default action when v2 dispatch serves it, else
+        the task type's default action.
+    """
+    family = model_family_actions(stat.task_type, stat.model_architecture)
+    if family is not None and (stat.task_type, family[0]) in DYNAMIC_MODELS_HANDLERS:
+        return family[0]
+
+    return stat.default_action
+
+
+_cache: _TtlLruCache[ModelStat] = _TtlLruCache(_CACHE_MAXSIZE, _CACHE_TTL_S)
+_negative_cache: _TtlLruCache[_Refusal] = _TtlLruCache(
+    _CACHE_MAXSIZE, _NEGATIVE_CACHE_TTL_S
+)
 _inflight: dict[tuple, asyncio.Task] = {}
+_lookup_executor = ThreadPoolExecutor(
+    max_workers=_LOOKUP_THREADS, thread_name_prefix="registry-lookup"
+)
 
 
 async def stat_model_while_checking_auth(
@@ -127,7 +230,8 @@ async def stat_model_details_while_checking_auth(
     Raises:
         PermissionError: When the key may not access the model.
         LookupError: When the model is unknown.
-        RuntimeError: When the registry cannot be reached or answers nothing.
+        RuntimeError: When the registry cannot be reached, answers nothing or
+            refuses the key (see ``registry_refusal_status``).
     """
     if allow_passthrough_ids and (
         common_params.model_id == "passthrough"
@@ -136,16 +240,21 @@ async def stat_model_details_while_checking_auth(
         return ModelStat("passthrough", "infer")
 
     extra_headers = _platform_stat_headers()
-    key = (
+    key = _lookup_key(
         common_params.model_id,
         common_params.api_key,
-        tuple(sorted(extra_headers.items())),
-        via_stat_route,
+        extra_headers=extra_headers,
+        via_stat_route=via_stat_route,
     )
 
     cached = _cache.get(key)
     if cached is not None:
         return cached
+
+    refusal = _negative_cache.get(key)
+    if refusal is not None:
+        registry_error = refusal.error_type(refusal.message, refusal.help_url)
+        raise _server_error(registry_error) from registry_error
 
     task = _inflight.get(key)
     if task is None:
@@ -153,19 +262,59 @@ async def stat_model_details_while_checking_auth(
             _fetch_cache_and_map(common_params, key, extra_headers, via_stat_route)
         )
         _inflight[key] = task
-        task.add_done_callback(lambda _t: _inflight.pop(key, None))
+        task.add_done_callback(functools.partial(_forget_inflight, key))
 
-    return await task
+    stat = await asyncio.shield(task)
+
+    return stat
+
+
+def _lookup_key(
+    model_id: str,
+    api_key: Optional[str],
+    *,
+    extra_headers: dict[str, str],
+    via_stat_route: bool,
+) -> tuple[str, str, str, bool]:
+    headers_hash = _key_hash(repr(sorted(extra_headers.items())))
+    key = (model_id, _key_hash(api_key or ""), headers_hash, via_stat_route)
+
+    return key
+
+
+def _forget_inflight(key: tuple, task: asyncio.Task) -> None:
+    if _inflight.get(key) is task:
+        del _inflight[key]
+    if not task.cancelled():
+        task.exception()
 
 
 async def _fetch_cache_and_map(
     common_params: CommonRequestParams,
-    key: tuple[str, str, tuple[tuple[str, str], ...], bool],
+    key: tuple[str, str, str, bool],
     extra_headers: dict[str, str],
     via_stat_route: bool,
 ) -> ModelStat:
-    result = await _fetch_and_map(common_params, extra_headers, via_stat_route)
-    if not is_pipeline_model_id(common_params.model_id):
+    cacheable = not is_pipeline_model_id(common_params.model_id)
+    deadline = time.monotonic() + _LOOKUP_DEADLINE_S
+    try:
+        result = await asyncio.wait_for(
+            _fetch_and_map(common_params, extra_headers, via_stat_route, deadline),
+            timeout=_LOOKUP_DEADLINE_S,
+        )
+    except asyncio.TimeoutError:
+        raise RuntimeError(
+            "Roboflow registry lookup timed out"
+        ) from requests.exceptions.Timeout()
+    except (LookupError, RuntimeError) as error:
+        cause = error.__cause__
+        if cacheable and isinstance(cause, (ModelNotFoundError, *_ACCESS_REFUSALS)):
+            _negative_cache.set(
+                key, _Refusal(type(cause), str(cause.args[0]), cause.help_url)
+            )
+        raise
+
+    if cacheable:
         _cache.set(key, result)
     return result
 
@@ -215,6 +364,8 @@ def _get_model_stat(
     api_key: Optional[str] = None,
     extra_headers: Optional[dict[str, str]] = None,
     proxy_url_builder: Any = None,
+    *,
+    deadline: float,
 ) -> _RegistryStat:
     headers = dict(extra_headers or {})
     if api_key and api_key != LOCAL_API_KEY:
@@ -222,12 +373,22 @@ def _get_model_stat(
     url = proxy_url_builder(
         f"{ROBOFLOW_API_HOST}/models/v1/external/stat", {"modelId": model_id}
     )
-    try:
-        response = platform_http.retry_transient_platform_failures(
-            lambda: platform_http.get_keeping_secrets_on_origin(
-                url, headers=headers, timeout=platform_http.API_REQUEST_TIMEOUT_S
-            )
+
+    def send() -> requests.Response:
+        remaining_s = deadline - time.monotonic()
+        if remaining_s <= 0:
+            raise requests.exceptions.Timeout("Roboflow registry lookup deadline")
+
+        response = platform_http.get_keeping_secrets_on_origin(
+            url,
+            headers=headers,
+            timeout=min(platform_http.API_REQUEST_TIMEOUT_S, remaining_s),
         )
+
+        return response
+
+    try:
+        response = platform_http.retry_transient_platform_failures(send)
     except OSError as error:
         raise RetryError(
             message="Connectivity error",
@@ -274,6 +435,7 @@ async def _fetch_and_map(
     common_params: CommonRequestParams,
     extra_headers: dict[str, str],
     via_stat_route: bool,
+    deadline: float,
 ) -> ModelStat:
     pipeline_request = _pipeline_request(common_params.model_id)
     if pipeline_request is not None:
@@ -296,15 +458,14 @@ async def _fetch_and_map(
             explicit_headers=extra_headers
         ),
     }
-    fetch = _get_model_stat if via_stat_route else get_one_page_of_model_metadata
+    fetch = get_one_page_of_model_metadata
+    if via_stat_route:
+        fetch = _get_model_stat
+        fetch_kwargs["deadline"] = deadline
     try:
-        meta = await asyncio.to_thread(fetch, **fetch_kwargs)
-    except UnauthorizedModelAccessError as exc:
-        raise PermissionError(str(exc)) from exc
-    except ModelNotFoundError as exc:
-        raise LookupError(str(exc)) from exc
+        meta = await _run_in_lookup_thread(fetch, **fetch_kwargs)
     except (RetryError, ModelRetrievalError, OSError) as exc:
-        raise RuntimeError(str(exc) or "Roboflow registry unreachable") from exc
+        raise _server_error(exc) from exc
 
     task_type = (meta.task_type or "").strip()
     if not task_type:
@@ -322,6 +483,40 @@ async def _fetch_and_map(
     )
 
 
+async def _run_in_lookup_thread(fetch: Callable[..., Any], **kwargs: Any) -> Any:
+    call = functools.partial(contextvars.copy_context().run, fetch, **kwargs)
+    job = _lookup_executor.submit(call)
+    result = await asyncio.wrap_future(job)
+
+    return result
+
+
+def _server_error(error: Exception) -> Exception:
+    if isinstance(error, UnauthorizedModelAccessError):
+        return PermissionError(str(error))
+    if isinstance(error, ModelNotFoundError):
+        return LookupError(str(error))
+
+    return RuntimeError(str(error) or "Roboflow registry unreachable")
+
+
+def registry_refusal_status(error: BaseException) -> Optional[int]:
+    """Status of a registry refusal (402, 403 or 423) behind a lookup error.
+
+    Args:
+        error: What the lookup raised.
+
+    Returns:
+        The registry's status, or None when the error is no such refusal.
+    """
+    cause = error.__cause__
+    if not isinstance(cause, _ACCESS_REFUSALS):
+        return None
+
+    return cause.status_code
+
+
 def _reset_cache_for_tests() -> None:
     _cache.clear()
+    _negative_cache.clear()
     _inflight.clear()

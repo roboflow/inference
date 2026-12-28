@@ -1,5 +1,13 @@
 [
+  "tests/inference/hosted_platform_tests/test_core_models.py::test_infer_from_yolo_world_model_when_valid_input_given[legacy]",
+  "tests/inference/hosted_platform_tests/test_core_models.py::test_infer_from_yolo_world_model_when_valid_input_given[header]",
+  "tests/inference/hosted_platform_tests/test_core_models.py::test_infer_from_yolo_world_model_when_non_https_input_url_given[legacy]",
+  "tests/inference/hosted_platform_tests/test_core_models.py::test_infer_from_yolo_world_model_when_non_https_input_url_given[header]",
+  "tests/inference/hosted_platform_tests/test_core_models.py::test_infer_from_yolo_world_model_when_ip_based_input_url_given[legacy]",
+  "tests/inference/hosted_platform_tests/test_core_models.py::test_infer_from_yolo_world_model_when_ip_based_input_url_given[header]",
   "tests/inference/hosted_platform_tests/test_workflows.py::test_getting_block_descriptions_from_new_post_endpoint_with_dynamic_blocks",
+  "tests/inference/hosted_platform_tests/test_workflows.py::test_yolo_world_workflow_run_when_run_expected_to_succeed[legacy]",
+  "tests/inference/hosted_platform_tests/test_workflows.py::test_yolo_world_workflow_run_when_run_expected_to_succeed[header]",
   "tests/inference/hosted_platform_tests/test_workflows.py::test_workflow_run_with_dynamic_blocks[legacy]",
   "tests/inference/hosted_platform_tests/test_workflows.py::test_workflow_run_with_dynamic_blocks[header]",
   "tests/inference/hosted_platform_tests/test_workflows.py::test_workflow_validate_with_dynamic_blocks[legacy]",

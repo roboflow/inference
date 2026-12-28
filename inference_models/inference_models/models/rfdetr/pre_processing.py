@@ -436,6 +436,8 @@ def _ensure_hwc_uint8(image: np.ndarray) -> np.ndarray:
 
 def _tensor_to_hwc_uint8(image: torch.Tensor) -> np.ndarray:
     arr = image.detach().cpu().numpy()
-    if arr.ndim == 3 and arr.shape[0] in (1, 3, 4) and arr.shape[-1] not in (1, 3, 4):
+    if arr.ndim == 3 and (
+        arr.shape[0] == 3 or (arr.shape[0] in (1, 4) and arr.shape[-1] not in (1, 3, 4))
+    ):
         arr = np.transpose(arr, (1, 2, 0))
     return _ensure_hwc_uint8(arr)

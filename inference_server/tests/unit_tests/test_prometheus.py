@@ -18,6 +18,7 @@ from inference_server.framework.entities import (
     ModelHandlerDescription,
     ModelInterfaceDescription,
 )
+from inference_server.framework.model_stat import ModelStat
 from inference_server.framework.registry import _HANDLERS
 from inference_server.prometheus import (
     MODEL_METRICS,
@@ -811,8 +812,8 @@ async def _dispatch_v2(model_id: str, model, count: int) -> list:
     )
     try:
         with patch(
-            "inference_server.framework.dispatch.stat_model_while_checking_auth",
-            new=AsyncMock(return_value=("metrics-task", "infer")),
+            "inference_server.framework.dispatch.stat_model_details_while_checking_auth",
+            new=AsyncMock(return_value=ModelStat("metrics-task", "infer")),
         ):
             statuses = [
                 (

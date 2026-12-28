@@ -29,6 +29,7 @@ from inference.core.workflows.core_steps.models.foundation.segment_anything3_vid
 from inference.core.workflows.core_steps.models.foundation.segment_anything3_video.v1_tensor import (
     SegmentAnything3VideoBlockV1 as TensorSegmentAnything3VideoBlockV1,
 )
+from inference.core.workflows.errors import RuntimeInputError
 from inference.core.workflows.execution_engine.constants import CLASS_NAMES_KEY
 from inference.core.workflows.execution_engine.entities.base import (
     ImageParentMetadata,
@@ -36,6 +37,12 @@ from inference.core.workflows.execution_engine.entities.base import (
     WorkflowImageData,
 )
 from inference_models.models.base.object_detection import Detections
+from inference_models.models.base.types import InstancesRLEMasks
+from inference_models.models.common.rle_utils import coco_rle_masks_to_numpy_mask
+from inference_models.models.sam3_tracker_video.sam3_tracker_video_hf import (
+    SAM3TrackerVideo,
+)
+from inference_models.models.sam3_video.sam3_video_hf import SAM3Video
 from tests.workflows.unit_tests.prototypes.platform_client_double import (
     RecordingPlatformClient,
 )
@@ -170,12 +177,17 @@ class _FakeVisualModel:
         state_dict=None,
         clear_old_prompts=True,
         frame_idx=0,
+        *,
+        box=None,
+        mask=None,
     ):
         self.calls.append(
             (
                 "prompt",
                 {
                     "bboxes": list(bboxes),
+                    "box": box,
+                    "mask": mask,
                     "points": list(points),
                     "frame_idx": frame_idx,
                     "had_prior_state": state_dict is not None,
@@ -183,7 +195,9 @@ class _FakeVisualModel:
                 },
             )
         )
-        object_count = len(bboxes) + (1 if points else 0)
+        object_count = len(bboxes) + int(
+            bool(points) or box is not None or mask is not None
+        )
         return self._result(
             image=image,
             object_count=object_count,
@@ -508,17 +522,17 @@ def test_run_selects_model_id_for_tracking_mode(block_type):
         api_key=None,
         step_execution_mode=StepExecutionMode.LOCAL,
     )
-    block._get_model = MagicMock(return_value=object())
+    block._get_model = MagicMock(side_effect=[_FakeConceptModel(), _FakeVisualModel()])
 
     block.run(
-        images=[],
+        images=[_make_frame()],
         class_names=[],
         model_id="custom-concept-model",
         visual_model_id="custom-visual-model",
         threshold=0.5,
     )
     block.run(
-        images=[],
+        images=[_make_frame()],
         class_names=None,
         model_id="custom-concept-model",
         visual_model_id="custom-visual-model",
@@ -1013,6 +1027,107 @@ def test_tensor_visual_boxes_and_points_keep_class_zero_distinct_from_point_prom
     }
 
 
+# ---------------------------------------------------------------------------
+# Specks beside the object
+# ---------------------------------------------------------------------------
+
+
+class _FakeTransformersModel:
+    config = SimpleNamespace(num_maskmem=1, max_object_pointers_in_encoder=1)
+
+    def __call__(self, **_kwargs):
+        return None
+
+
+class _FakeTransformersProcessor:
+    """What the model wrappers call on a processor, with the same mask every frame."""
+
+    def __init__(self, mask: np.ndarray):
+        self._mask = torch.from_numpy(mask)
+
+    def __call__(self, images, device=None, return_tensors="pt"):
+        return SimpleNamespace(pixel_values=[None], original_sizes=[images.shape[:2]])
+
+    def init_video_session(self, **_kwargs):
+        return SimpleNamespace(
+            num_frames=1,
+            processed_frames={},
+            output_dict_per_obj={},
+            frames_tracked_per_obj={},
+        )
+
+    def add_text_prompt(self, inference_session, text):
+        return inference_session
+
+    def add_inputs_to_inference_session(self, **_kwargs):
+        pass
+
+    def postprocess_outputs(self, session, model_outputs, original_sizes=None):
+        return {
+            "object_ids": torch.tensor([3]),
+            "scores": torch.tensor([0.9]),
+            "boxes": torch.tensor([[0.0, 2.0, 129.0, 79.0]]),
+            "masks": self._mask[None],
+            "prompt_to_obj_ids": {"player": [3]},
+        }
+
+
+@pytest.mark.parametrize(
+    "block_type",
+    [SegmentAnything3VideoBlockV1, TensorSegmentAnything3VideoBlockV1],
+    ids=["numpy", "tensor"],
+)
+@pytest.mark.parametrize(
+    ("tracking_mode", "model_type", "prompts"),
+    [
+        ("concept", SAM3Video, {"class_names": ["player"]}),
+        (
+            "visual",
+            SAM3TrackerVideo,
+            {"class_names": None, "points": [{"x": 110, "y": 50, "positive": True}]},
+        ),
+    ],
+    ids=["concept", "visual"],
+)
+def test_specks_do_not_stretch_the_box(block_type, tracking_mode, model_type, prompts):
+    player = np.zeros((120, 160), dtype=bool)
+    player[40:80, 100:130] = True
+    with_specks = player.copy()
+    with_specks[2, 0:3] = True
+    block = block_type(
+        model_manager=MagicMock(),
+        api_key=None,
+        step_execution_mode=StepExecutionMode.LOCAL,
+    )
+    block._model = model_type(
+        model=_FakeTransformersModel(),
+        processor=_FakeTransformersProcessor(mask=with_specks),
+        device=torch.device("cpu"),
+        dtype=torch.float32,
+    )
+    block._current_model_id = (
+        "sam3video" if tracking_mode == "concept" else "sam3trackervideo"
+    )
+
+    # The first frame is prompted and the second one is tracked.
+    for frame_number in range(2):
+        result = block.run(
+            images=[_make_frame(frame_number=frame_number)],
+            model_id="sam3video",
+            visual_model_id="sam3trackervideo",
+            threshold=0.0,
+            tracking_mode=tracking_mode,
+            **prompts,
+        )
+
+        predictions = result[0]["predictions"]
+        masks = predictions.mask
+        if isinstance(masks, InstancesRLEMasks):
+            masks = coco_rle_masks_to_numpy_mask(masks)
+        assert predictions.xyxy.tolist() == [[100.0, 40.0, 129.0, 79.0]]
+        assert np.array_equal(np.asarray(masks), player[None])
+
+
 def _recorded_model_rows(run_block):
     """Run `run_block` and return the model-category rows the collector built."""
     from unittest.mock import patch
@@ -1086,3 +1201,336 @@ def test_sam3_visual_mode_row_is_attributed_to_the_visual_model():
     # then
     assert len(rows) == 1, rows
     assert rows[0]["resource_id"] == "sam3trackervideo"
+
+
+def _visual_manifest(manifest_type, **seed):
+    return manifest_type.model_validate(
+        {
+            "type": "roboflow_core/sam3_video@v1",
+            "name": "track",
+            "images": "$inputs.image",
+            "tracking_mode": "visual",
+            **seed,
+        }
+    )
+
+
+@pytest.mark.parametrize("manifest_type", [BlockManifest, TensorBlockManifest])
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("box", [1, 2.5, 4, 5]),
+        ("box", "$inputs.box"),
+        ("mask", {"size": [3, 4], "counts": [4, 3, 5]}),
+        ("mask", {"size": [3, 4], "counts": "435"}),
+        ("mask", "$inputs.mask"),
+    ],
+)
+def test_visual_manifest_accepts_single_seed(manifest_type, field, value):
+    manifest = _visual_manifest(manifest_type, **{field: value})
+
+    assert getattr(manifest, field) == value
+
+
+@pytest.mark.parametrize("manifest_type", [BlockManifest, TensorBlockManifest])
+@pytest.mark.parametrize(
+    "seed,error",
+    [
+        ({"mask": "$inputs.mask", "box": "$inputs.box"}, "mask.*cannot"),
+        ({"mask": "$inputs.mask", "points": "$inputs.points"}, "mask.*cannot"),
+        ({"mask": "$inputs.mask", "boxes": "$steps.det.predictions"}, "mask.*cannot"),
+        ({"box": "$inputs.box", "boxes": "$steps.det.predictions"}, "box.*cannot"),
+        ({"box": [1, 2, 3]}, "box"),
+        ({"box": [0, 1, float("inf"), 4]}, "finite"),
+        ({"box": [float("nan"), 1, 3, 4]}, "finite"),
+        ({"box": [False, 1, 3, 4]}, "box"),
+        ({"box": [1, 2, 3, 2]}, "box"),
+        ({"box": [3, 2, 1, 4]}, "box"),
+        ({"mask": {"size": [3, 4], "counts": [1, 3]}}, "counts"),
+        ({"mask": {"size": [3, 4], "counts": "o"}}, "counts"),
+    ],
+)
+def test_visual_manifest_rejects_invalid_single_seed(manifest_type, seed, error):
+    with pytest.raises(ValueError, match=error):
+        _visual_manifest(manifest_type, **seed)
+
+
+@pytest.mark.parametrize("counts", [[4, 3, 5], "435"])
+def test_seed_mask_decodes_in_column_order(counts):
+    block, fake = _make_visual_block_with_fake_model()
+
+    block.run(
+        images=[_make_frame(shape=(3, 4, 3))],
+        class_names=None,
+        model_id="sam3video",
+        threshold=0,
+        tracking_mode="visual",
+        mask={"size": [3, 4], "counts": counts},
+    )
+
+    mask = fake.calls[0][1]["mask"]
+    np.testing.assert_array_equal(mask, [[0, 0, 1, 0], [0, 1, 0, 0], [0, 1, 0, 0]])
+
+
+@pytest.fixture(scope="module")
+def reduced_sam3_tracker():
+    hf = pytest.importorskip("transformers", minversion="5.10.0")
+    from inference_models.models.sam3_tracker_video.sam3_tracker_video_hf import (
+        SAM3TrackerVideo,
+    )
+
+    size = {"height": 56, "width": 56}
+    config = hf.Sam3TrackerVideoConfig(
+        image_size=56,
+        vision_config={
+            "backbone_config": {
+                "hidden_size": 32,
+                "intermediate_size": 64,
+                "num_hidden_layers": 2,
+                "num_attention_heads": 2,
+                "image_size": 56,
+                "window_size": 2,
+                "global_attn_indexes": [1],
+                "pretrain_image_size": 28,
+            },
+            "backbone_feature_sizes": [[16, 16], [8, 8], [4, 4]],
+        },
+    )
+    with torch.random.fork_rng(devices=[]):
+        model = hf.Sam3TrackerVideoModel(config).eval()
+        with torch.no_grad():
+            # Keep foreground and presence logits positive on untrained predictions.
+            for parameter in model.parameters():
+                parameter.zero_()
+            decoder = model.mask_decoder
+            decoder.pred_obj_score_head.proj_out.bias.fill_(1)
+            decoder.upscale_conv2.bias.fill_(1)
+            for head in decoder.output_hypernetworks_mlps:
+                head.proj_out.bias.fill_(1)
+    processor = hf.Sam3TrackerVideoProcessor(
+        image_processor=hf.Sam2ImageProcessor(size=size),
+        video_processor=hf.Sam2VideoVideoProcessor(size=size),
+        target_size=56,
+    )
+    return SAM3TrackerVideo(
+        model=model,
+        processor=processor,
+        device=torch.device("cpu"),
+        dtype=torch.float32,
+    )
+
+
+@pytest.mark.parametrize(
+    "block_type", [SegmentAnything3VideoBlockV1, TensorSegmentAnything3VideoBlockV1]
+)
+@pytest.mark.parametrize(
+    "seed",
+    [
+        {"box": [12, 8, 35, 30]},
+        {"box": [12, 8, 35, 30], "points": [{"x": 20, "y": 15, "positive": True}]},
+        {"mask": {"size": [60, 80], "counts": [728, 22] + [38, 22] * 22 + [2730]}},
+    ],
+    ids=["box", "box-with-points", "mask"],
+)
+def test_single_seed_tracks_one_object_on_next_frame(
+    block_type, seed, reduced_sam3_tracker
+):
+    block = block_type(
+        model_manager=MagicMock(),
+        api_key=None,
+        step_execution_mode=StepExecutionMode.LOCAL,
+    )
+    block._model = reduced_sam3_tracker
+    block._current_model_id = "sam3trackervideo"
+    for index in range(2):
+        frame = _make_frame(frame_number=index, shape=(60, 80, 3))
+        result = block.run(
+            images=[frame],
+            class_names=None,
+            model_id="sam3video",
+            threshold=0,
+            tracking_mode="visual",
+            **seed,
+        )[0]["predictions"]
+        if isinstance(result, sv.Detections):
+            assert result.tracker_id.tolist() == [0]
+        else:
+            assert [item["tracker_id"] for item in result.bboxes_metadata] == [0]
+            result = result.to_supervision()
+        if index == 0 and "mask" in seed:
+            expected = np.zeros((60, 80), dtype=bool)
+            expected[8:30, 12:35] = True
+            iou = (result.mask[0] & expected).sum() / (result.mask[0] | expected).sum()
+            assert iou > 0.9
+
+
+@pytest.mark.parametrize("manifest_type", [BlockManifest, TensorBlockManifest])
+@pytest.mark.parametrize("mode", ["every_frame", "every_n_frames"])
+@pytest.mark.parametrize(
+    "seed",
+    [
+        {"box": [0, 1, 3, 4]},
+        {"mask": {"size": [2, 2], "counts": [0, 4]}},
+        {"box": "$inputs.box"},
+        {"mask": "$inputs.mask"},
+    ],
+    ids=["literal-box", "literal-mask", "box-selector", "mask-selector"],
+)
+def test_single_seed_requires_first_frame(manifest_type, mode, seed):
+    with pytest.raises(ValueError, match="box or mask.*first_frame"):
+        _visual_manifest(manifest_type, prompt_mode=mode, **seed)
+
+
+@pytest.mark.parametrize("manifest_type", [BlockManifest, TensorBlockManifest])
+@pytest.mark.parametrize("mode", ["every_frame", "every_n_frames"])
+@pytest.mark.parametrize(
+    "points", [[{"x": 1, "y": 2, "positive": True}], "$inputs.points"]
+)
+def test_points_allow_reprompt(manifest_type, mode, points):
+    _visual_manifest(manifest_type, prompt_mode=mode, points=points)
+
+
+@pytest.mark.parametrize("manifest_type", [BlockManifest, TensorBlockManifest])
+@pytest.mark.parametrize(
+    "seed", [{"box": [0, 1, 3, 4]}, {"mask": {"size": [2, 2], "counts": [0, 4]}}]
+)
+def test_single_object_seeds_require_visual_mode(manifest_type, seed):
+    with pytest.raises(ValueError, match="visual"):
+        _visual_manifest(
+            manifest_type, tracking_mode="concept", class_names=["person"], **seed
+        )
+
+
+@pytest.mark.parametrize(
+    "block_factory",
+    [_make_visual_block_with_fake_model, _make_tensor_visual_block_with_fake_model],
+)
+@pytest.mark.parametrize(
+    "seed,error",
+    [
+        ({"mask": {"size": [4, 3], "counts": [4, 3, 5]}}, "mask.*size.*frame"),
+        (
+            {"box": [0, 0, 4, 3], "mask": {"size": [3, 4], "counts": [4, 3, 5]}},
+            "mask.*cannot",
+        ),
+        ({"box": [5, 1, 7, 3]}, "box.*pixel"),
+        ({"box": [-3, 1, -1, 3]}, "box.*pixel"),
+        ({"box": [0, -2, 3, 0.5]}, "box.*pixel"),
+        ({"box": [0.1, 0.1, 0.5, 0.5]}, "box.*normalized"),
+        ({"box": [0, 0, 1, 1]}, "box.*normalized"),
+        ({"mask": {"size": [3, 4], "counts": [12]}}, "mask.*foreground"),
+        ({"mask": {"size": [3, 4], "counts": "<"}}, "mask.*foreground"),
+    ],
+)
+def test_invalid_seed_precedes_model_load(block_factory, seed, error, monkeypatch):
+    block, _ = block_factory()
+    block._model = None
+    monkeypatch.setattr(
+        block, "_get_model", lambda **_: pytest.fail("loaded tracker for invalid seed")
+    )
+
+    with pytest.raises(RuntimeInputError, match=error):
+        block.run(
+            images=[_make_frame(shape=(3, 4, 3))],
+            class_names=None,
+            model_id="sam3video",
+            threshold=0,
+            tracking_mode="visual",
+            **seed,
+        )
+    assert not block._visual_sessions
+
+
+@pytest.mark.parametrize(
+    "block_factory",
+    [_make_visual_block_with_fake_model, _make_tensor_visual_block_with_fake_model],
+)
+def test_partial_box_and_points_reach_tracker_together(block_factory):
+    block, fake = block_factory()
+    result = block.run(
+        images=[_make_frame(shape=(3, 4, 3))],
+        class_names=None,
+        model_id="sam3video",
+        threshold=0,
+        tracking_mode="visual",
+        box=[-2, 1, 1, 2],
+        points=[{"x": 0, "y": 1, "positive": False}],
+    )
+    [(method, inputs)] = fake.calls
+    assert method == "prompt"
+    assert inputs["box"] == [-2, 1, 1, 2]
+    assert inputs["points"] == [(0, 1, False)]
+    assert len(inputs["bboxes"]) == 0
+    assert len(result[0]["predictions"]) == 1
+
+
+@pytest.mark.parametrize(
+    "block_factory",
+    [_make_visual_block_with_fake_model, _make_tensor_visual_block_with_fake_model],
+)
+def test_rejected_seed_on_restart_drops_previous_stream(block_factory, monkeypatch):
+    block, fake = block_factory()
+    args = dict(
+        class_names=None, model_id="sam3video", threshold=0, tracking_mode="visual"
+    )
+    seed = {"size": [3, 4], "counts": "435"}
+
+    block.run(images=[_make_frame(frame_number=3, shape=(3, 4, 3))], mask=seed, **args)
+    # The restarted stream has another resolution, so the seed no longer fits.
+    with pytest.raises(RuntimeInputError, match="mask.*size.*frame"):
+        block.run(images=[_make_frame(frame_number=0)], mask=seed, **args)
+    assert "stream-0" not in block._visual_sessions
+
+    with monkeypatch.context() as guard:
+        guard.setattr(
+            block, "_get_model", lambda **_: pytest.fail("invalid seed reached loader")
+        )
+        with pytest.raises(RuntimeInputError, match="mask.*size.*frame"):
+            block.run(
+                images=[_make_frame(frame_number=4)],
+                mask=seed,
+                visual_model_id="other",
+                **args,
+            )
+
+    block.run(images=[_make_frame(frame_number=4, shape=(3, 4, 3))], mask=seed, **args)
+    assert [name for name, _ in fake.calls] == ["prompt", "prompt"]
+    assert [inputs["had_prior_state"] for _, inputs in fake.calls] == [False, False]
+
+
+@pytest.mark.parametrize(
+    "block_factory",
+    [_make_visual_block_with_fake_model, _make_tensor_visual_block_with_fake_model],
+    ids=["numpy", "tensor"],
+)
+@pytest.mark.parametrize(
+    "seed",
+    [{"points": [{"x": 10, "y": 12, "positive": True}]}, {"box": [10, 20, 80, 90]}],
+    ids=["points", "box"],
+)
+def test_failed_prompt_on_restart_does_not_track_previous_stream(
+    block_factory, seed, monkeypatch
+):
+    block, fake = block_factory()
+    args = dict(
+        class_names=None,
+        model_id="sam3video",
+        threshold=0,
+        tracking_mode="visual",
+        **seed,
+    )
+    for frame_number in (5, 6):
+        block.run(images=[_make_frame(frame_number=frame_number)], **args)
+
+    with monkeypatch.context() as failing:
+        failing.setattr(
+            fake, "prompt", MagicMock(side_effect=RuntimeError("tracker failed"))
+        )
+        with pytest.raises(RuntimeError, match="tracker failed"):
+            block.run(images=[_make_frame(frame_number=0)], **args)
+
+    # Frame 6 is not a rewind of the old session, so a kept session would track.
+    block.run(images=[_make_frame(frame_number=6)], **args)
+
+    assert [name for name, _ in fake.calls] == ["prompt", "track", "prompt"]
+    assert fake.calls[-1][1]["had_prior_state"] is False

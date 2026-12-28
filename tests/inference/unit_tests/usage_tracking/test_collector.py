@@ -14,6 +14,7 @@ import numpy as np
 import pytest
 import requests
 
+from inference.core import roboflow_api
 from inference.core.env import LAMBDA
 from inference.core.version import __version__ as inference_version
 from inference.core.workflows.errors import (
@@ -1590,6 +1591,31 @@ def test_authenticated_opt_out_marks_request_workflow_and_model_rows_non_billabl
         is False
     )
     assert seen["outbound_in_workflow"] == configured_service_secret
+    assert outbound_service_secret.get() is None
+
+
+def test_opt_out_with_the_secondary_value_forwards_the_primary_value(
+    usage_collector_with_mocked_threads,
+    configured_service_secret,
+    monkeypatch,
+):
+    monkeypatch.setattr(roboflow_api, "ROBOFLOW_SERVICE_SECRET_SECONDARY", "n3w")
+    usage_collector = usage_collector_with_mocked_threads
+    seen = {}
+
+    @usage_collector(category="request")
+    def handler(
+        inference_request,
+        countinference=None,
+        service_secret=None,
+        api_key="test_key",
+    ):
+        seen["outbound_inside"] = outbound_service_secret.get()
+        return "ok"
+
+    handler(_FakeRequest(), countinference=False, service_secret="n3w")
+
+    assert seen["outbound_inside"] == configured_service_secret
     assert outbound_service_secret.get() is None
 
 

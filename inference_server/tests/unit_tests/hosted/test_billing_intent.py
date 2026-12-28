@@ -58,6 +58,19 @@ def test_valid_non_billable_intent_from_query(client, secret):
     assert response.json()["enforce"] is False
 
 
+def test_service_secret_accepts_secondary_value(client, monkeypatch):
+    monkeypatch.setattr(configuration, "ROBOFLOW_SERVICE_SECRET", "s3cret")
+    monkeypatch.setattr(configuration, "ROBOFLOW_SERVICE_SECRET_SECONDARY", "n3w")
+
+    primary = client.get("/x?countinference=false&service_secret=s3cret")
+    secondary = client.get("/x?countinference=false&service_secret=n3w")
+    wrong = client.get("/x?countinference=false&service_secret=other")
+
+    assert primary.json()["enforce"] is False
+    assert secondary.json()["enforce"] is False
+    assert wrong.json()["enforce"] is True
+
+
 def test_valid_non_billable_intent_from_body_and_body_replayed(client, secret):
     payload = {"countinference": False, "service_secret": "s3cret", "v": 1}
 
@@ -113,7 +126,13 @@ def test_contextvar_reset_after_request(client, secret):
 def stat_recorder(monkeypatch):
     calls = []
 
-    def _metadata(model_id, api_key=None, extra_headers=None, proxy_url_builder=None):
+    def _metadata(
+        model_id,
+        api_key=None,
+        extra_headers=None,
+        proxy_url_builder=None,
+        deadline=None,
+    ):
         calls.append(extra_headers)
         return MagicMock(task_type="object-detection")
 

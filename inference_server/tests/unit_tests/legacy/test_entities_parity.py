@@ -152,7 +152,14 @@ def test_action_recognition_response_carries_legacy_fields_and_workflows_timelin
     source = workflows_action_recognition.ActionRecognitionPrediction
     assert set(entities.ActionRecognitionInferenceResponse.model_fields) == (
         _LEGACY_INFERENCE_RESPONSE_FIELDS
-        | {"timeline", "source_fps", "frame_count", "windows_classified"}
+        | {
+            "timeline",
+            "source_fps",
+            "frame_count",
+            "windows_classified",
+            "span_semantics",
+            "candidates",
+        }
     )
     assert set(schema["required"]) == {
         "timeline",
@@ -173,6 +180,7 @@ def test_action_recognition_request_carries_legacy_fields():
         "model_id",
         "video",
         "confidence",
+        "include_candidates",
         "class_filter",
     }
     assert request_fields["model_id"].is_required()

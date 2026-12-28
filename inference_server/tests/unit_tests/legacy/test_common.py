@@ -13,7 +13,7 @@ from inference_server.legacy.common import (
     load_request_images,
     resolve_api_key,
 )
-from inference_server.legacy.errors import LegacyHTTPError
+from inference_server.legacy.errors import InputImageLoadError, LegacyHTTPError
 
 
 def _jpeg(w=7, h=5) -> bytes:
@@ -51,7 +51,7 @@ def test_image_dims_reports_exif_oriented_size(orientation, expected):
 @pytest.mark.parametrize("orientation", [3, 6, 8])
 @pytest.mark.parametrize("fmt", ["JPEG", "PNG", "TIFF", "WEBP"])
 def test_image_dims_match_decoded_pixels_per_format(fmt, orientation):
-    """Reported size follows cv2.imdecode: JPEG/PNG/TIFF oriented, WebP not."""
+    """Reported size follows cv2.imdecode: all oriented, WebP as OpenCV 4.13.0+."""
     from inference_model_manager.backends.decode import make_decoder
 
     exif = Image.Exif()
@@ -64,7 +64,7 @@ def test_image_dims_match_decoded_pixels_per_format(fmt, orientation):
         assert image.getexif().get(0x0112) == orientation
     decoded = make_decoder("imagecodecs")(data)
     assert image_dims(data) == (decoded.shape[1], decoded.shape[0])
-    transposed = fmt != "WEBP" and orientation in (6, 8)
+    transposed = orientation in (6, 8)
     assert image_dims(data) == ((5, 7) if transposed else (7, 5))
 
 
@@ -72,6 +72,15 @@ def test_image_dims_reads_npy_header():
     buf = io.BytesIO()
     np.save(buf, np.zeros((5, 7, 3), dtype=np.uint8), allow_pickle=False)
     assert image_dims(buf.getvalue()) == (7, 5)
+
+
+@pytest.mark.parametrize("shape", ["(-2, 3)", "(0, 3)", "(2, -3)"])
+def test_image_dims_rejects_npy_header_with_non_positive_dimension(shape):
+    buf = io.BytesIO()
+    np.save(buf, np.zeros((2, 3), dtype=np.uint8), allow_pickle=False)
+    data = buf.getvalue().replace(b"(2, 3)", shape.encode().ljust(6))
+    with pytest.raises(InputImageLoadError):
+        image_dims(data)
 
 
 def test_decode_inline_image_base64_with_data_url_prefix():

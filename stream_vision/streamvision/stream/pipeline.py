@@ -14,6 +14,7 @@ Settings come from the installed `StreamsConfiguration`
 except `RFDETR_PIPELINE_DEPTH`, which is deliberately read when it is used.
 """
 
+import inspect
 import logging
 import os
 from concurrent.futures import ThreadPoolExecutor
@@ -123,6 +124,30 @@ def build_workflows_profiler(
     return NullWorkflowsProfiler.init()
 
 
+def _single_step_waves_inline_arguments(
+    engine_init: Callable[..., Any],
+) -> Dict[str, bool]:
+    """Return the `ExecutionEngine.init` arguments asking for inline one-step waves.
+
+    Empty when the installed roboflow-workflows has no
+    `run_single_step_waves_inline` parameter: every step then goes through the
+    engine pool, as it did before the parameter existed.
+    """
+    try:
+        parameters = inspect.signature(engine_init).parameters
+    except (TypeError, ValueError):
+        return {}
+
+    accepts_argument = "run_single_step_waves_inline" in parameters or any(
+        parameter.kind is inspect.Parameter.VAR_KEYWORD
+        for parameter in parameters.values()
+    )
+    if not accepts_argument:
+        return {}
+
+    return {"run_single_step_waves_inline": True}
+
+
 class SinkMode(Enum):
     ADAPTIVE = "adaptive"
     BATCH = "batch"
@@ -204,7 +229,11 @@ class InferencePipeline:
             workflows_thread_pool_workers: Workers of the pool the workflow
                 blocks and sinks use for background tasks.
             execution_engine_thread_pool_workers: Workers of the separate pool
-                the Execution Engine runs workflow steps in.
+                the Execution Engine runs workflow steps in. The pool belongs
+                to this pipeline, which runs one frame (or one batch of
+                frames) at a time, so the pipeline asks the engine to run a
+                wave of one step on the inference thread instead; the pool
+                runs waves of two or more steps.
             cancel_thread_pool_tasks_on_exit: Whether to cancel background
                 tasks that have not started when the pipeline ends.
             video_metadata_input_name: Workflow input receiving frame metadata.
@@ -267,6 +296,11 @@ class InferencePipeline:
                 executor=execution_engine_thread_pool_executor,
                 dependencies_pre_init=workflows_dependencies_pre_init,
                 step_error_handler=step_error_handler,
+                # The engine pool is this pipeline's own and the pipeline runs
+                # one frame at a time: sending a wave of one step to the pool
+                # only adds two thread hand-offs, so the engine is asked to
+                # run it on the thread that runs the frame.
+                **_single_step_waves_inline_arguments(ExecutionEngine.init),
             )
             workflow_runner = WorkflowRunner(
                 workflows_parameters=workflows_parameters,

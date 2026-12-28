@@ -2,6 +2,7 @@ import asyncio
 import base64
 import binascii
 import contextvars
+import functools
 import hashlib
 import hmac
 import json
@@ -60,6 +61,7 @@ from inference.core.env import (
     ROBOFLOW_ASSUME_IDENTITY_SERVICE_ACCESS_TOKEN,
     ROBOFLOW_INTERNAL_SERVICE_SECRET,
     ROBOFLOW_SERVICE_SECRET,
+    ROBOFLOW_SERVICE_SECRET_SECONDARY,
     SINGLE_TENANT_WORKFLOW_CACHE,
     TRANSIENT_ROBOFLOW_API_ERRORS,
     TRANSIENT_ROBOFLOW_API_ERRORS_RETRIES,
@@ -89,6 +91,7 @@ from inference.core.exceptions import (
     WorkspaceLoadError,
 )
 from inference.core.telemetry import record_api_call, record_error, start_span
+from inference.core.utils.credentials import primary_or_secondary_secret_matches
 from inference.core.utils.file_system import sanitize_path_segment
 from inference.core.utils.requests import (
     api_key_safe_raise_for_status,
@@ -135,21 +138,19 @@ assume_identity_authorised_workspace_db_id: contextvars.ContextVar[
 
 
 def service_secret_is_valid(service_secret: object) -> bool:
-    """Return whether a supplied service secret matches a configured secret."""
+    """Return whether a supplied service secret matches a configured secret.
 
-    if (
-        not isinstance(ROBOFLOW_SERVICE_SECRET, str)
-        or not ROBOFLOW_SERVICE_SECRET
-        or not isinstance(service_secret, str)
-        or not service_secret
-    ):
-        return False
-    try:
-        supplied_secret = service_secret.encode("utf-8")
-        configured_secret = ROBOFLOW_SERVICE_SECRET.encode("utf-8")
-    except UnicodeEncodeError:
-        return False
-    return hmac.compare_digest(supplied_secret, configured_secret)
+    Both ``ROBOFLOW_SERVICE_SECRET`` and the optional
+    ``ROBOFLOW_SERVICE_SECRET_SECONDARY`` are accepted.
+    """
+
+    is_valid = primary_or_secondary_secret_matches(
+        service_secret,
+        primary=ROBOFLOW_SERVICE_SECRET,
+        secondary=ROBOFLOW_SERVICE_SECRET_SECONDARY,
+        credential_name="ROBOFLOW_SERVICE_SECRET",
+    )
+    return is_valid
 
 
 def workspace_id_is_valid(workspace_id: object) -> bool:
@@ -305,6 +306,14 @@ def wrap_roboflow_api_errors(
                     # service_secret, in the text of these errors.
                     safe_error = RoboflowAPIConnectionError(
                         "Could not build a valid Roboflow API URL. Check API_BASE_URL."
+                    )
+                    record_error(safe_error)
+                    raise safe_error from None
+                except requests.exceptions.InvalidHeader:
+                    # requests puts the header value, which can be the internal
+                    # service secret, in the text of this error.
+                    safe_error = requests.exceptions.InvalidHeader(
+                        "Could not build valid Roboflow API request headers."
                     )
                     record_error(safe_error)
                     raise safe_error from None
@@ -2216,6 +2225,28 @@ def send_inference_results_to_model_monitoring(
     api_key_safe_raise_for_status(response=response)
 
 
+@functools.lru_cache(maxsize=1)
+def sendable_service_secret(raw_secret: str) -> Optional[str]:
+    """Return the secret without surrounding whitespace, or None if not sendable.
+
+    ``requests`` puts a header value it rejects in the text of its error, and
+    ``inference_models`` chains that error, so the value would reach the logs.
+    """
+    secret = raw_secret.strip()
+    if not secret:
+        return None
+    try:
+        requests.utils.check_header_validity((INTERNAL_SERVICE_SECRET_HEADER, secret))
+        secret.encode("latin-1")
+    except (requests.exceptions.InvalidHeader, UnicodeEncodeError):
+        logger.warning(
+            "ROBOFLOW_INTERNAL_SERVICE_SECRET is not a valid header value and is "
+            "left out of usage and model weights requests"
+        )
+        return None
+    return secret
+
+
 def get_extra_weights_provider_headers(
     countinference: Optional[bool] = None,
     service_secret: Optional[str] = None,
@@ -2227,8 +2258,9 @@ def get_extra_weights_provider_headers(
         skip = countinference is False and service_secret_is_valid(service_secret)
         if not skip:
             headers[ENFORCE_CREDITS_VERIFICATION_HEADER] = "true"
-    if ROBOFLOW_INTERNAL_SERVICE_SECRET:
-        headers["X-Roboflow-Internal-Service-Secret"] = ROBOFLOW_INTERNAL_SERVICE_SECRET
+    internal_secret = sendable_service_secret(ROBOFLOW_INTERNAL_SERVICE_SECRET or "")
+    if internal_secret:
+        headers[INTERNAL_SERVICE_SECRET_HEADER] = internal_secret
     return build_roboflow_api_headers(explicit_headers=headers)
 
 

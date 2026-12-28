@@ -44,12 +44,14 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
+import supervision as sv
 import torch
 
 from inference_models.errors import MissingDependencyError, ModelRuntimeError
 from inference_models.models.common.hf_streaming_video import (
     SESSION_KEY,
     HFVideoModelBase,
+    _drop_specks,
     _ensure_numpy_image,
 )
 
@@ -175,11 +177,15 @@ class SAM3Video(HFVideoModelBase):
             model_outputs,
             original_sizes=inputs.original_sizes,
         )
+        masks = _drop_specks(_to_numpy(processed["masks"]).astype(bool))
+
         return SAM3VideoFrameResult(
-            masks=_to_numpy(processed["masks"]).astype(bool),
+            masks=masks,
             object_ids=_to_numpy(processed["object_ids"]).astype(np.int64),
             scores=_to_numpy(processed["scores"]).astype(np.float32),
-            boxes=_to_numpy(processed["boxes"]).astype(np.float32),
+            # The processor measures its boxes before it gives each pixel to one
+            # object, so they can be larger than the masks it returns.
+            boxes=sv.mask_to_xyxy(masks).astype(np.float32),
             prompt_to_object_ids={
                 str(prompt): [int(obj_id) for obj_id in obj_ids]
                 for prompt, obj_ids in processed["prompt_to_obj_ids"].items()

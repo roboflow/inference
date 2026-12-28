@@ -1,3 +1,4 @@
+import copy
 import dataclasses
 import functools
 import inspect
@@ -38,7 +39,7 @@ _PINNED_TRANSFER_MAX_BYTES = 1 << 20
 
 
 def tensors_to_numpy(result: Any) -> Any:
-    """Convert every torch.Tensor in a result to CPU numpy, in place.
+    """Convert every torch.Tensor in a result to CPU numpy.
 
     Pickling numpy is ~10x faster than pickling torch tensors, and keeps CUDA
     tensors off the wire so the receiver needs no GPU. Walks any result shape:
@@ -52,6 +53,7 @@ def tensors_to_numpy(result: Any) -> Any:
     Tensor = _torch.Tensor
     pending_devices = set()
     pending_sources = []
+    copies = {}
 
     def _walk(obj: Any) -> Any:
         if isinstance(obj, Tensor):
@@ -64,11 +66,13 @@ def tensors_to_numpy(result: Any) -> Any:
                 return t.to("cpu", non_blocking=True).numpy()
             return t.cpu().numpy()
         if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
-            # object.__setattr__ so frozen dataclasses (SAM predictions,
-            # embeddings) convert too instead of raising FrozenInstanceError
+            if id(obj) in copies:
+                return copies[id(obj)]
+            converted = copy.copy(obj)
+            copies[id(obj)] = converted
             for f in dataclasses.fields(obj):
-                object.__setattr__(obj, f.name, _walk(getattr(obj, f.name)))
-            return obj
+                object.__setattr__(converted, f.name, _walk(getattr(obj, f.name)))
+            return converted
         if isinstance(obj, list):
             return [_walk(x) for x in obj]
         if isinstance(obj, tuple):

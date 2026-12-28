@@ -14,7 +14,7 @@ from tests.unit_tests.legacy.test_router_stub_models import fake_platform  # noq
 
 EMBEDDINGS_UNSUPPORTED = (
     "Image embeddings require a ResNet, ConvNeXt, ViT or DINOv3 classifier, or a "
-    "pretrained embedding model (CLIP, DINOv2, SigLIP2)."
+    "pretrained embedding model (CLIP, DINOv2, DINOv3, SigLIP2)."
 )
 FEATURE_VECTOR_ONLY = (
     "Error with model input. Cause: Pretrained embedding models return only "
@@ -672,6 +672,7 @@ def test_serverless_records_the_model_specific_embedding_request_path(
     "model_id",
     [
         "dinov2/small",
+        "dinov3/vits16",
         "siglip2/base-patch16-224",
         "clip/ViT-B-16",
         "ws/project/3",
@@ -880,6 +881,16 @@ def test_model_add_reports_the_canonical_model_id(legacy_client, fake_stat):
     assert r.headers["X-Model-Id"] == "coco/3"
 
 
+def test_model_add_reports_the_interactive_sam3_id(legacy_client, fake_stat):
+    r = legacy_client(FakeGateway()).post(
+        "/model/add", json={"model_id": "sam3/sam3_interactive", "api_key": "k"}
+    )
+
+    assert r.status_code == 200, r.text
+    assert r.headers["X-Model-Id"] == "sam3/sam3_interactive"
+    assert [m["model_id"] for m in r.json()["models"]] == ["sam3/sam3_interactive"]
+
+
 PRETRAINED_PREPROCESSING = {
     "image_processor_type": "BitImageProcessor",
     "do_convert_rgb": True,
@@ -1032,7 +1043,9 @@ def test_pretrained_embedding_models_have_no_logits(legacy_client, fake_stat, mo
     assert gw.calls == []
 
 
-@pytest.mark.parametrize("model_id", ["dinov2/small", "siglip2/base-patch16-224"])
+@pytest.mark.parametrize(
+    "model_id", ["dinov2/small", "dinov3/vits16", "siglip2/base-patch16-224"]
+)
 def test_pretrained_embedding_models_have_no_logits_offline(
     legacy_client, fake_stat, monkeypatch, model_id
 ):
