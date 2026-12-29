@@ -18,6 +18,71 @@ for contributor and maintainer responsibilities.
 
 ### Added
 
+- Expose `detection_id` through `DetectionsPropertyExtract` and `ExtractDetectionProperty` to join tracker IDs to original predictions and filter individual detections by ID.
+- Allow `image_slicer@v2` to preserve timestamps and stable per-tile video IDs for fixed grids with `preserve_video_metadata=True`.
+- Add `roboflow_core/mistral_vlm@v3` with Mistral 5 Nano and Flash (`low` by default, `high`, `max`) and Mistral Large 4 (default model, `high` only) via OpenRouter. When upgrading Large 4, remove `reasoning_effort` or set it to `high`. Existing v1 and v2 workflows keep their original settings.
+
+### Changed
+
+- SAM2 and SAM3 video blocks now read tensor box prompts in bulk to reduce
+  CUDA synchronization when a frame contains multiple detections.
+- Dynamic Crop (`roboflow_core/dynamic_crop@v1` and `@v2`, NumPy and tensor paths) preserves the source image's `video_metadata` with a per-track `video_identifier` suffix (`track:<tracker_id>`) whenever a detection carries a `tracker_id`. Untracked detections keep the previous default behavior.
+- Action Recognition Model (`roboflow_core/roboflow_action_recognition_model@v1` and `@v2`) center-pads frames within a window to a uniform even size when sampled frames differ in dimensions (such as dynamic crops of a moving tracked object), preventing batching and remote clip-encoding failures while leaving fixed-size streams untouched.
+  
+ ### Fixed
+
+- The query language models no longer fail when two threads use them for the first time together. Seven models in `core_steps/common/query_language/entities/operations.py` (`OperationsChain` and the models that it contains) built their schemas on first use, and that build is not thread-safe. On a new server, two requests at the same time could fail: `POST /workflows/blocks/describe` answered HTTP 500 (`AssertionError: this is a bug! please report it` from `model_json_schema()`), and workflow execution could fail in `execute_operations` with `AttributeError: type object 'OperationsChain' has no attribute '__pydantic_core_schema__'`. The schemas are now built at import. They are unchanged.
+
+
+## `0.9.0`
+
+Bundled execution engine: `1.21.0`.
+
+### Added
+
+- Add Claude Opus 5.6 and Sonnet 5.6 to `roboflow_core/anthropic_claude@v6` for all existing tasks and instance segmentation with disconnected regions and holes.
+- `roboflow_core/decision_model@v1` answers a yes/no, multiple-choice or scoring question with GPT-6 Luna or Gemini Decision 2. A threshold turns the probability of yes into a boolean for Continue If and Expression. Gemini Decision 2 can also evaluate the preceding video from a Video Clip Recorder anchor.
+
+### Deprecated
+
+- Roboflow Custom Metadata (`roboflow_core/roboflow_custom_metadata@v1`) and Model Monitoring Inference Aggregator (`roboflow_core/model_monitoring_inference_aggregator@v1`), because Roboflow Model Monitoring is being removed. Saved Workflows that use them still run. Use Roboflow Vision Events to record predictions with custom metadata.
+
+### Fixed
+
+- Blocks that read JSON from a VLM answer no longer fail when the model adds a note with coordinates in brackets after the JSON, for example `[]` followed by `Note: the animal at [94, 245, 638, 773] is a fox.` A note after the JSON is ignored, including corrections written in prose or as bare coordinates. If the note contains another object or list of objects, the answer is read as before.
+- A clip whose window already ended when it is requested no longer waits for another frame if the frame after the window was skipped, either because the encoder's queue was full or because `clip_fps` left it out. The recorder closes the window once the frames queued before it are encoded. Decision Model asks for such a clip while the stream waits for its answer, so that frame could not arrive: the clip timed out after 5 seconds and the block returned no answer.
+- Google Gemini blocks (`roboflow_core/google_gemini@v4` to `@v8`) now wait up to 300 s, not 120 s, for an answer
+  when the step uses your own Google API key, so long generations no longer fail with a read timeout. Steps on the
+  Roboflow managed key are unchanged.
+- Google Gemini blocks (`roboflow_core/google_gemini@v4` to `@v8`) no longer start the queued requests of a step after
+  one of its requests fails, on both your own Google API key and the Roboflow managed key. The step fails with the same
+  error, without first waiting for requests whose answers it would discard. Requests already running are not interrupted.
+- Gemini 4 Helium in the Google Gemini blocks (`roboflow_core/google_gemini@v6`, `@v7` and `@v8`) now uses `gemini-helium`, the id Google serves. `0.8.2` sent `gemini-4-helium`, so every run of that model failed with a 400. Workflows that select `gemini-4-helium` must select `gemini-helium`.
+- Bounding Rectangle (`roboflow_core/bounding_rect@v1`) passes an empty prediction set through. A frame where the segmentation model found nothing comes with no mask, and the block used to raise `ValueError: Mask missing`, which stopped the workflow.
+- Text Display (`roboflow_core/text_display@v1`) accepts a workflow input or a step output for `font_scale`, `font_thickness`, `padding` and `border_radius`. Linking any of the four used to raise `TypeError` during validation, which the hosted API returned as a 500 `Internal error.` Linked values follow the same limits as fixed ones, and a value outside them fails with an error that names the field.
+
+## `0.8.2`
+
+Bundled execution engine: `1.21.0`.
+
+### Added
+
+- Add Gemini 4 Helium (`gemini-4-helium`) to the Google Gemini blocks (`roboflow_core/google_gemini@v6`, `@v7` and `@v8`) with `low`, `medium`, `high`, `xhigh` and `max` thinking levels and instance segmentation.
+
+## `0.8.1`
+
+Bundled execution engine: `1.21.0`.
+
+### Removed
+
+- Withdrew Action Recognition Model v3 (`roboflow_core/roboflow_action_recognition_model@v3`) and the `ActionRecognitionPredictionsPropertyExtract` and `ActionRecognitionPredictionsToDictionaries` query operations, which `0.8.0` shipped, because a stream reset could report an interrupted action on new footage. Existing v1 and v2 workflows keep their behavior.
+
+## `0.8.0`
+
+Bundled execution engine: `1.21.0`.
+
+### Added
+
 - Add Qwen4-35B-A3B via FP8-only OpenRouter routing to the Qwen VLM block (`roboflow_core/qwen_vlm@v5`) with `none`, `low`, `high` and `xhigh` reasoning levels.
 - SAM2 and SAM3 Video Tracker blocks accept `output_format="rle"` to preserve holes and disconnected regions in serialized masks. The default `"polygons"` emits the largest contour. Both formats connect to blocks that accept instance segmentation predictions.
 - SAM3 Video Tracker (`roboflow_core/sam3_video@v1`) can start visual tracking from a single XYXY pixel box or a COCO RLE mask in the workflow JSON or a workflow parameter. Labeled points can refine the single box. Both literal and parameter-supplied single-object seeds require `first_frame`. A box must overlap the frame by at least one pixel on each axis. A mask must match the frame size, include foreground pixels and be used on its own. For each video, the block checks the seed against the frame that consumes it before it loads weights; a bad seed is a runtime input error (HTTP 400). When a restarted stream rejects the seed or fails to prompt, the block drops that video's previous session, so later frames prompt again instead of tracking from the previous stream. These inputs require the corresponding `inference-models` update (`0.44.0` and earlier lack both arguments).
@@ -26,10 +91,6 @@ for contributor and maintainer responsibilities.
 
 - The default in-memory workflows cache now sweeps expired entries periodically on writes, so entries that are never read again no longer accumulate.
 - Muse Ember 1.1 in the Meta VLM block (`roboflow_core/meta_vlm@v4`) now calls `meta/muse-ember-1.1`. OpenRouter withdrew the `meta/muse-ember-1.1:free` endpoint on 2026-12-16, so every run of that model failed with a 404, or was refused by the Roboflow managed proxy. The model is now billed at OpenRouter's paid rate.
-
-### Removed
-
-- Withdrew the unreleased Action Recognition Model v3 and its two query operations because a stream reset could report an interrupted action on new footage. Existing v1 and v2 workflows keep their behavior.
 
 ## `0.7.0`
 
@@ -48,8 +109,6 @@ Bundled execution engine: `1.21.0`.
 
 - `WorkflowImageData.numpy_image` is much faster for an image held as a tensor with more than one channel, which is what every block that reads pixels pays once per frame when `ENABLE_TENSOR_DATA_REPRESENTATION` is on. The tensor is now copied to host memory as it is and OpenCV interleaves the colour planes; before, numpy reversed the channels three bytes at a time. In a local measurement with a CPU tensor, a 1920x1920 frame converts in 0.2 ms instead of 7.3 ms. The returned array holds the same bytes as before and is still contiguous, writeable and independent of the tensor. Single-channel images already took a fast path and are unchanged.
 - Visualization blocks with a colour palette (Bounding Box, Label, Mask, Dot and the other blocks built on `ColorableVisualizationBlock`) resolve the palette once per `(color_palette, palette_size, custom_colors)` and keep it; the 64 most recently used combinations are kept. supervision builds `sv.ColorPalette.DEFAULT`, `ROBOFLOW` and `LEGACY` from hex strings on every access, the blocks read the attribute twice, and the tensor-native Bounding Box and Label blocks asked for the palette on every frame. The colours are unchanged. `getPalette` still returns a new palette object on every call, with its own list of colours; the `sv.Color` objects in that list are now shared between calls, so a caller must not modify one in place.
-- Dynamic Crop (`roboflow_core/dynamic_crop@v1` and `@v2`, NumPy and tensor paths) preserves the source image's `video_metadata` with a per-track `video_identifier` suffix (`track:<tracker_id>`) whenever a detection carries a `tracker_id`. Untracked detections keep the previous default behavior.
-- Action Recognition Model (`roboflow_core/roboflow_action_recognition_model@v1` and `@v2`) center-pads frames within a window to a uniform even size when sampled frames differ in dimensions (such as dynamic crops of a moving tracked object), preventing batching and remote clip-encoding failures while leaving fixed-size streams untouched.
 
 ## `0.6.0`
 

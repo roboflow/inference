@@ -4,6 +4,12 @@ This is the canonical changelog for the `streamvision` package.
 
 ## Unreleased
 
+## `0.2.4`
+
+### Changed
+
+- The `workflows` extra requires `roboflow-workflows>=0.8.1`. No code change since `0.2.3`.
+
 ## `0.2.3`
 
 ### Changed

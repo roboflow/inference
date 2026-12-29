@@ -679,8 +679,6 @@ def test_yolo_world_workflow_run_when_run_expected_to_succeed(
     object_detection_service_url: str,
     auth_mode: str,
 ) -> None:
-    skip_when_yolo_world_unsupported(object_detection_service_url)
-
     # when
     response = requests.post(
         f"{object_detection_service_url}/workflows/run",
@@ -705,6 +703,8 @@ def test_yolo_world_workflow_run_when_run_expected_to_succeed(
     )
 
     # then
+    if response.status_code == 404:
+        skip_when_yolo_world_unsupported(object_detection_service_url)
     response.raise_for_status()
     response_data = response.json()
     assert isinstance(
