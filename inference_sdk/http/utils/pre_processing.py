@@ -5,6 +5,31 @@ import numpy as np
 from PIL import Image
 
 
+class _ResizeScale(float):
+    """Keep the numeric loader contract and carry the geometry of this image.
+
+    The rounded output size and nominal ratio cannot identify the source size.
+    RequestData keeps the scale with its image, outside the HTTP payload.
+    """
+
+    original_size: Tuple[int, int]
+    axis_scales: Tuple[float, float]
+
+    def __new__(
+        cls,
+        ratio: float,
+        original_size: Tuple[int, int],
+        axis_scales: Tuple[float, float],
+    ) -> "_ResizeScale":
+        scale = super().__new__(cls, ratio)
+        scale.original_size = original_size
+        scale.axis_scales = axis_scales
+        return scale
+
+    def __getnewargs__(self) -> Tuple[float, Tuple[int, int], Tuple[float, float]]:
+        return float(self), self.original_size, self.axis_scales
+
+
 def resize_opencv_image(
     image: np.ndarray,
     max_height: Optional[int],
@@ -34,7 +59,13 @@ def resize_opencv_image(
     resized_image = cv2.resize(
         src=image, dsize=None, fx=scaling_ratio, fy=scaling_ratio
     )
-    return resized_image, scaling_ratio
+    # With dsize=None OpenCV samples using fx and fy even when a side rounds.
+    scale = _ResizeScale(
+        ratio=scaling_ratio,
+        original_size=(width, height),
+        axis_scales=(scaling_ratio, scaling_ratio),
+    )
+    return resized_image, scale
 
 
 def resize_pillow_image(
@@ -74,7 +105,13 @@ def resize_pillow_image(
 
     resized_image = image.resize(size=(new_width, new_height))
 
-    return resized_image, scaling_ratio
+    # Pillow instead maps the whole image into the explicit integer size.
+    scale = _ResizeScale(
+        ratio=scaling_ratio,
+        original_size=(width, height),
+        axis_scales=(new_width / width, new_height / height),
+    )
+    return resized_image, scale
 
 
 def determine_scaling_aspect_ratio(
