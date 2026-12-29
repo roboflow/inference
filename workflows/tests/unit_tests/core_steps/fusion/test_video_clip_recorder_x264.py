@@ -107,6 +107,40 @@ def test_capture_resolves_into_mp4_after_post_roll() -> None:
 
 
 @pytest.mark.timeout(60)
+@pytest.mark.parametrize("clip_fps", [None, 10.0])
+def test_clip_keeps_its_post_roll_after_the_wall_clock_went_back(clip_fps) -> None:
+    # given - the clock steps back an hour halfway, like at the end of DST
+    block = VideoClipRecorderBlockV1(host_manages_block_lifecycle=True)
+    start = datetime.now()
+    pending = None
+
+    try:
+        # when
+        for index in range(2 * FRAMES):
+            clock = start + timedelta(hours=1) if index < FRAMES else start
+            (result,) = block.run(
+                image=[_frame(index, clock)],
+                pre_roll_seconds=0.5,
+                post_roll_seconds=0.5,
+                clip_fps=clip_fps,
+            )
+            _pace()
+            if index == FRAMES + 30:
+                pending = result["anchor"].capture(0.5, 0.5)
+        artifact = pending.future.result(timeout=30)
+
+        # then
+        _, requested_end = artifact.report.requested_window
+        assert artifact.report.partial is None
+        assert artifact.report.actual_end >= requested_end - timedelta(seconds=0.1)
+        artifact.release()
+    finally:
+        if pending is not None:
+            pending.release()
+        block.close()
+
+
+@pytest.mark.timeout(60)
 def test_close_finalises_pending_capture_as_partial_shutdown() -> None:
     # given
     block = VideoClipRecorderBlockV1(host_manages_block_lifecycle=True)

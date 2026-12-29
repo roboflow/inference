@@ -30,6 +30,10 @@ from roboflow_workflows.core_steps.common.video_clips.capture import (
     ClipAnchor,
     bind_capture,
 )
+from roboflow_workflows.core_steps.common.video_clips.grid import (
+    WALL_CLOCK_JUMP_SECONDS,
+    to_seconds,
+)
 from roboflow_workflows.core_steps.common.video_clips.x264_ring import X264Ring
 from roboflow_workflows.core_steps.common.workload_presets import (
     STATEFUL_VIDEO_TEMPORAL_RESTRICTIONS,
@@ -711,6 +715,7 @@ class VideoClipRecorderBlockV1(WorkflowBlock):
             self._reset_if_needed(
                 state=state,
                 frame_number=frame_number,
+                frame_timestamp=frame_timestamp,
                 resolution=resolution,
             )
             is_duplicate = (
@@ -832,14 +837,23 @@ class VideoClipRecorderBlockV1(WorkflowBlock):
         self,
         state: _StreamState,
         frame_number: int,
+        frame_timestamp: datetime,
         resolution: Optional[Tuple[int, int]],
     ) -> None:
         if state.last_frame_number is None:
             return
 
+        clock_step = to_seconds(frame_timestamp) - to_seconds(
+            state.last_frame_timestamp
+        )
+
         if frame_number < state.last_frame_number:
             # A restarted stream reusing the identifier (e.g. a reconnect): its
             # footage must never be spliced onto the previous recording.
+            reason = PARTIAL_RESET
+        elif clock_step < -WALL_CLOCK_JUMP_SECONDS:
+            # The host clock went back (end of DST, an NTP step). The ring only
+            # moves forward in time, so it would cut clips until the clock catches up.
             reason = PARTIAL_RESET
         elif resolution is not None and state.resolution not in (None, resolution):
             reason = PARTIAL_RESOLUTION_CHANGE
