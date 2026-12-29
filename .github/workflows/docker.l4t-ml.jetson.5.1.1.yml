@@ -1,0 +1,121 @@
+name: Build and Push Jetson 5.1.1 l4t-ml Base Image
+
+# Builds the private base image of the JetPack 5.1.1 server image,
+# roboflow/l4t-ml:r35.2.1-py3.12-cu118-trt-10-<tag_postfix>, from
+# inference_models/dockerfiles/jp51.cu114.core.dockerfile. Manual dispatch only.
+# Pull requests check the patch registry offline in the unit tests
+# (tests/docker/test_apply_source_patches.py).
+
+permissions:
+  contents: read
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag_postfix:
+        type: string
+        description: "Tag postfix: the image is roboflow/l4t-ml:r35.2.1-py3.12-cu118-trt-10-<tag_postfix>"
+        required: true
+      force_push:
+        type: boolean
+        description: "Push the image after building"
+        default: false
+      allow_overwrite:
+        type: boolean
+        description: "Allow pushing over a tag that already exists"
+        default: false
+
+concurrency:
+  # Each dispatch gets its own group (keyed by run id), so runs never cancel each other.
+  group: ${{ github.workflow }}-${{ github.run_id }}
+  cancel-in-progress: false
+
+env:
+  IMAGE_REPOSITORY: "roboflow/l4t-ml"
+  IMAGE_TAG_PREFIX: "r35.2.1-py3.12-cu118-trt-10-"
+  # A tag known to exist (the one the JP5 Dockerfiles use). The overwrite guard
+  # trusts a 404 for the new tag only after this tag answers 200.
+  CONTROL_TAG: "r35.2.1-py3.12-cu118-trt-10-v0.0.4-experimental"
+
+jobs:
+  verify-patches:
+    name: Verify source patches
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - name: Check the patch registry
+        run: python3 docker/patches/apply_source_patches.py check
+      - name: Apply every patch to its pinned upstream source
+        run: python3 docker/patches/apply_source_patches.py verify-upstream --workdir "$RUNNER_TEMP"
+
+  build:
+    name: Build l4t-ml base image
+    needs: verify-patches
+    # Depot-hosted runner, as in docker.jetson.6.2.0.yml: a cold build compiles
+    # GCC 11, onnxruntime, torch and torchvision, and GitHub-hosted runners stop
+    # every job after 6 hours.
+    runs-on:
+      labels: depot-ubuntu-24.04-4
+      group: public-depot
+    timeout-minutes: 480
+    permissions:
+      # Lets the workflow issue OIDC tokens, required by depot.dev auth.
+      id-token: write
+      contents: read
+    steps:
+      - name: Determine image tag
+        id: tag
+        env:
+          TAG_POSTFIX: ${{ inputs.tag_postfix }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$TAG_POSTFIX" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$ ]]; then
+            echo "Invalid tag postfix: use letters, digits, '.', '_' or '-', starting with a letter or digit." >&2
+            exit 1
+          fi
+          tag="${IMAGE_TAG_PREFIX}${TAG_POSTFIX}"
+          echo "Image: ${IMAGE_REPOSITORY}:${tag}"
+          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
+          printf 'image=%s\n' "${IMAGE_REPOSITORY}:${tag}" >> "$GITHUB_OUTPUT"
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - name: Login to Docker Hub
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Refuse to overwrite an existing tag
+        if: ${{ inputs.force_push && !inputs.allow_overwrite }}
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # Docker Hub's public tag API, no credentials: 200 = the tag exists, 404 = it does not.
+          # The control tag must answer 200 first; otherwise (API error, rate limit, or the
+          # repository turned private) a 404 proves nothing and the push stops.
+          status() { curl -sS -o /dev/null -w '%{http_code}' --retry 3 "https://hub.docker.com/v2/repositories/${IMAGE_REPOSITORY}/tags/$1" || true; }
+          control=$(status "$CONTROL_TAG")
+          if [ "$control" != 200 ]; then
+            echo "Cannot check tags: control tag ${CONTROL_TAG} answered HTTP ${control}." >&2
+            exit 1
+          fi
+          case "$(status "$TAG")" in
+            404) echo "${IMAGE_REPOSITORY}:${TAG} is a new tag." ;;
+            200) echo "${IMAGE_REPOSITORY}:${TAG} already exists. Choose a new tag_postfix, or set allow_overwrite." >&2; exit 1 ;;
+            *) echo "Cannot confirm that ${IMAGE_REPOSITORY}:${TAG} is absent; not pushing." >&2; exit 1 ;;
+          esac
+      - name: Set up Depot CLI
+        uses: depot/setup-action@91bc8495a33ebfc504ffc89e5674379ccf23c29c # v1.7.2
+      - name: Build and push
+        uses: depot/build-push-action@0f27be7c41d76663a98518dfe68f1c46582242c4 # v1.19.0
+        with:
+          push: ${{ inputs.force_push }}
+          project: grl7ffzxd7
+          tags: ${{ steps.tag.outputs.image }}
+          platforms: linux/arm64
+          file: ./inference_models/dockerfiles/jp51.cu114.core.dockerfile
+          context: ./inference_models
+          build-contexts: |
+            patches=./docker/patches
