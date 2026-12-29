@@ -89,21 +89,23 @@ jobs:
       - name: Refuse to overwrite an existing tag
         if: ${{ inputs.force_push && !inputs.allow_overwrite }}
         env:
-          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
           TAG: ${{ steps.tag.outputs.tag }}
         run: |
-          set -uo pipefail
-          # Push only when the registry confirms the tag is absent. Exit 1 = the tag
-          # exists, 2 = unknown (auth, rate limit, network): both stop the build.
-          python3 .github/scripts/docker_hub_tag_state.py "$IMAGE_REPOSITORY" "$TAG" "$CONTROL_TAG"
-          state=$?
-          if [ "$state" -eq 1 ]; then
-            echo "${IMAGE_REPOSITORY}:${TAG} already exists. Choose a new tag_postfix, or set allow_overwrite." >&2
-          elif [ "$state" -ne 0 ]; then
-            echo "Could not confirm that ${IMAGE_REPOSITORY}:${TAG} is absent; not pushing." >&2
+          set -euo pipefail
+          # Docker Hub's public tag API, no credentials: 200 = the tag exists, 404 = it does not.
+          # The control tag must answer 200 first; otherwise (API error, rate limit, or the
+          # repository turned private) a 404 proves nothing and the push stops.
+          status() { curl -sS -o /dev/null -w '%{http_code}' --retry 3 "https://hub.docker.com/v2/repositories/${IMAGE_REPOSITORY}/tags/$1" || true; }
+          control=$(status "$CONTROL_TAG")
+          if [ "$control" != 200 ]; then
+            echo "Cannot check tags: control tag ${CONTROL_TAG} answered HTTP ${control}." >&2
+            exit 1
           fi
-          exit "$state"
+          case "$(status "$TAG")" in
+            404) echo "${IMAGE_REPOSITORY}:${TAG} is a new tag." ;;
+            200) echo "${IMAGE_REPOSITORY}:${TAG} already exists. Choose a new tag_postfix, or set allow_overwrite." >&2; exit 1 ;;
+            *) echo "Cannot confirm that ${IMAGE_REPOSITORY}:${TAG} is absent; not pushing." >&2; exit 1 ;;
+          esac
       - name: Set up Depot CLI
         uses: depot/setup-action@91bc8495a33ebfc504ffc89e5674379ccf23c29c # v1.7.2
       - name: Build and push
